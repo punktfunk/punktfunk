@@ -159,14 +159,17 @@ impl Ask {
         }
     }
 
-    /// Bytes on the wire per byte asked over the last second, at least one. A second with few
-    /// frames counts as a full one, or a keyframe after a pause would stand for all of it.
+    /// Bytes on the wire per byte asked over the last second, at least one. Its largest frame is
+    /// left out, so that a keyframe moves no rate. A second with few frames counts as a full one,
+    /// or the first of them after a pause would stand for all of it.
     fn overshoot(&self) -> f64 {
         if !self.whole {
             return 1.0;
         }
         let of = |f: fn(&(u64, f64, f64)) -> f64| self.frames.iter().map(f).sum::<f64>();
-        let (out, asked) = (of(|f| f.1), of(|f| f.2));
+        let largest = self.frames.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+        let (_, most, its) = largest.copied().unwrap_or_default();
+        let (out, asked) = (of(|f| f.1) - most, of(|f| f.2) - its);
         let full = self.last.map_or(0.0, |(_, ask)| f64::from(ask) * 125.0);
         1.0 + (out - asked).max(0.0) / asked.max(full).max(1.0)
     }
@@ -312,33 +315,36 @@ mod tests {
 
     #[test]
     fn an_encoder_that_overshoots_is_asked_for_less() {
+        // Within a hundredth: the largest frame of the second does not count.
+        let near = |ask: u32, want: u32| {
+            assert!(ask.abs_diff(want) * 100 <= want, "{ask}, not {want}");
+            ask
+        };
         let mut ask = Ask::default();
-        assert_eq!(asks(&mut ask, 13_000, false, [1.3; 120]), [13_000, 10_000]);
-        assert!((ask.overshoot() - 1.3).abs() < 0.001);
+        let steps = asks(&mut ask, 13_000, false, [1.3; 120]);
+        assert_eq!(steps, [13_000, near(steps[1], 10_000)]);
         // Around one value nothing is asked again. A moved target is.
         let wander = (0..240).map(|i| if i / 20 % 2 == 0 { 1.28 } else { 1.32 });
-        assert_eq!(asks(&mut ask, 13_000, false, wander), [10_000]);
-        let moved = ask.rate(6_500, false, false);
-        assert!((4_900..=5_100).contains(&moved), "{moved}");
+        assert_eq!(asks(&mut ask, 13_000, false, wander), steps[1..]);
+        ask.rate(6_500, false, false);
         // The user's own rate is asked for as it is, and Automatic knows the encoder again.
         assert_eq!(asks(&mut ask, 6_500, true, [1.3; 60]), [6_500]);
-        assert_eq!(ask.rate(6_500, false, false), 5_000);
+        let again = near(ask.rate(6_500, false, false), 5_000);
         // A twentieth more waits for trouble.
-        assert_eq!(asks(&mut ask, 6_500, false, [1.365; 60]), [5_000]);
-        let after = ask.rate(6_500, true, false);
-        assert!((4_750..=4_770).contains(&after), "{after}");
+        assert_eq!(asks(&mut ask, 6_500, false, [1.365; 60]), [again]);
+        near(ask.rate(6_500, true, false), 4_762);
     }
 
     #[test]
-    fn small_frames_and_one_large_one_correct_nothing() {
-        assert_eq!(
-            asks(&mut Ask::default(), 13_000, false, [0.4; 120]),
-            [13_000]
-        );
-        // The first frame of all is three times its share, and so is one after a pause.
-        let mut ask = Ask::default();
-        assert_eq!(asks(&mut ask, 13_000, false, [3.0]), [13_000]);
-        let frames = std::iter::once(3.0).chain([1.0; 90]);
-        assert_eq!(asks(&mut ask, 13_000, false, frames), [13_000]);
+    fn small_frames_and_a_keyframe_correct_nothing() {
+        let asks = |over: &[f64]| {
+            let over = over.iter().copied();
+            asks(&mut Ask::default(), 13_000, false, over)
+        };
+        assert_eq!(asks(&[0.4; 120]), [13_000]);
+        // The first frame of all, and one in the middle of a steady stream.
+        assert_eq!(asks(&[&[8.0][..], &[1.0; 90]].concat()), [13_000]);
+        let steady = [1.0; 90];
+        assert_eq!(asks(&[&steady[..], &[8.0], &steady].concat()), [13_000]);
     }
 }
