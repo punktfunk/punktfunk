@@ -237,7 +237,7 @@ public:
 };
 
 static Hmd g_hmd;
-static Controller g_controllers[4] = {Controller(0), Controller(1), Controller(2), Controller(3)};
+static Controller g_controllers[6] = {Controller(0), Controller(1), Controller(2), Controller(3), Controller(4), Controller(5)};
 static Provider g_provider;
 
 // Whether vrserver's interfaces can be asked for: between `Init` and `Cleanup`.
@@ -264,7 +264,7 @@ bool pf_shim_add_hmd(const char *serial) {
 }
 
 bool pf_shim_add_controller(uint32_t n, const char *serial) {
-    if (!live() || n > 3) return false;
+    if (!live() || n > 5) return false;
     IVRServerDriverHost *host = VRServerDriverHost();
     return host && host->TrackedDeviceAdded(serial, TrackedDeviceClass_Controller, &g_controllers[n]);
 }

@@ -363,7 +363,8 @@ fn no_touch_name_is_left_behind() {
 }
 
 /// SteamVR takes a pose from the render model's component of its name, and one without a component
-/// is the raw pose: a game would aim about 40 degrees off.
+/// is the raw pose: a game would aim about 40 degrees off. The model goes with this driver's profile
+/// and with Touch's own.
 #[test]
 fn each_model_holds_the_poses() {
     let profile = profile();
@@ -382,6 +383,10 @@ fn each_model_holds_the_poses() {
         let poses = sources(&profile, hand).filter(|(_, s)| s["type"] == "pose");
         for (pose, _) in poses.filter(|(pose, _)| *pose != "/pose/raw") {
             assert!(posed.contains(pose), "{} {pose}", HANDS[hand]);
+        }
+        let touch = TOUCH_MORE[0].iter().filter(|n| n.starts_with("/pose/"));
+        for pose in touch.filter(|pose| **pose != "/pose/raw") {
+            assert!(posed.contains(*pose), "{} Touch's {pose}", HANDS[hand]);
         }
         // The driver places the raw pose by the grip, so the two must agree on where the grip is.
         let ([x, y, z], turn) = GRIP_IN_RAW;
