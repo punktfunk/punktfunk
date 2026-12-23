@@ -250,9 +250,20 @@ pub struct Plate {
     /// Its tree appears at once and takes no plate from another: the first plate lands on
     /// its target in the frame the tree first paints, with or without Reduce Motion.
     in_place: bool,
+    /// How far width and height give way to a stretch or a squash of the other ([`cross`]), on
+    /// [`LEAD`]: a plate that lands fast bulges without a jolt. `None` has them there at once.
+    gives: Option<[Spring; 2]>,
 }
 
 impl Plate {
+    /// A plate whose width and height give way to each other on a spring.
+    pub(crate) fn soft() -> Plate {
+        Plate {
+            gives: Some([Spring::rest(0.0); 2]),
+            ..Plate::default()
+        }
+    }
+
     /// Chase `target`, `id`'s content rect in the scroll `space` shifted by `shift` this
     /// frame, by `dt` seconds. Dormant, it fades out on the way; a plate that had faded
     /// out starts over on its target instead of gliding in from where it vanished.
@@ -381,6 +392,7 @@ impl Plate {
         self.edges = Some(at.map(Spring::rest));
         self.size = [Spring::rest(at[2] - at[0]), Spring::rest(at[3] - at[1])];
         self.flat = Spring::rest(f64::from(u8::from(self.flush)));
+        self.gives = self.gives.map(|_| [Spring::rest(0.0); 2]);
     }
 
     /// Whether the first plate lands at once in place, taking none from another tree.
@@ -464,9 +476,10 @@ impl Plate {
         self.space
     }
 
-    /// Spring the edges and size `dt` toward the goal and fade toward `live` at the state fade:
-    /// out with no target or while dormant, in on the way back. Along the hop the leading edge
-    /// takes [`LEAD`] and the trailing edge [`TRAIL`].
+    /// Spring the edges and size `dt` toward the goal, a soft plate's width and height toward what
+    /// that has them give way by, and fade toward `live` at the state fade: out with no target or
+    /// while dormant, in on the way back. Along the hop the leading edge takes [`LEAD`] and the
+    /// trailing edge [`TRAIL`].
     fn travel(&mut self, dt: f64, live: bool) {
         self.t += dt;
         let Some(edges) = self.edges.as_mut() else {
@@ -489,6 +502,15 @@ impl Plate {
             s.step_spec(g, TRAVEL, dt);
             s.settle(g, 0.25, 4.0);
         }
+        for (i, give) in self.gives.iter_mut().flatten().enumerate() {
+            let along = 1 - i;
+            let (lo, hi, size) = (edges[along], edges[along + 2], self.size[along]);
+            let to = cross(shape(lo.pos, hi.pos, size.pos, None).2);
+            give.step_spec(to, LEAD, dt);
+            if to == 0.0 {
+                give.settle(to, 0.0002, 0.004);
+            }
+        }
         let flat = f64::from(u8::from(self.flush));
         self.flat.step_spec(flat, TRAVEL, dt);
         self.flat.settle(flat, 0.001, 0.01);
@@ -507,6 +529,7 @@ impl Plate {
             .zip(self.goal)
             .chain(self.size.iter().zip(size))
             .chain([(&self.flat, flat)])
+            .chain(self.gives.iter().flatten().zip([0.0; 2]))
             .all(|(s, g)| s.pos == g && s.vel == 0.0);
         self.arriving &= !landed;
         self.armed = !landed;
@@ -548,7 +571,8 @@ impl Plate {
         let (w, h) = (self.size[0].pos, self.size[1].pos);
         let (l, r, rx) = shape(e[0].pos, e[2].pos, w, leader(self.axis.0));
         let (t, b, ry) = shape(e[1].pos, e[3].pos, h, leader(self.axis.1));
-        let (qx, qy) = (cross(ry) * w / 2.0, cross(rx) * h / 2.0);
+        let gives = (self.gives).map_or([cross(ry), cross(rx)], |g| g.map(|g| g.pos));
+        let (qx, qy) = (gives[0] * w / 2.0, gives[1] * h / 2.0);
         let r = Rect::from_ltrb(
             (l - qx) as f32,
             (t - qy) as f32,

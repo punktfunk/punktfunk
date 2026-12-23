@@ -302,7 +302,8 @@ mod tests {
     }
 
     /// Every frame of a script of inputs, as this screen draws it and as [`MenuList`] draws the
-    /// same rows. At rest they are the same but for a rounding error.
+    /// same rows. At rest they are the same but for a rounding error. On the way the plate's width
+    /// follows its travel on a spring here, and in a [`MenuList`] at once.
     #[test]
     fn the_rows_look_and_move_as_a_menu_list_has_them() {
         use crate::theme::Frame;

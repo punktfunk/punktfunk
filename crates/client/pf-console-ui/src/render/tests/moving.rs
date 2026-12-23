@@ -455,6 +455,8 @@ struct Walk {
     /// What the last frame drew.
     drew: Vec<Drew>,
     ms: usize,
+    /// How wide the frame is, design units.
+    wide: f64,
 }
 
 impl Walk {
@@ -469,12 +471,13 @@ impl Walk {
             reduced,
             drew: Vec::new(),
             ms: 0,
+            wide: 400.0,
         }
     }
 
     fn run(&mut self, ms: usize) {
         let canvas = skia_safe::utils::new_null_canvas();
-        let rect = Rect::from_wh((400.0 * self.k) as f32, (300.0 * self.k) as f32);
+        let rect = Rect::from_wh((self.wide * self.k) as f32, (300.0 * self.k) as f32);
         for _ in 0..ms {
             self.ms += 1;
             crate::el::frame_begins();
@@ -715,6 +718,36 @@ fn a_finger_keeps_the_rules() {
             let edge = Frame::default().edge(k) as f32;
             assert_eq!(w.tree.on_screen(on).left, edge.round());
         }
+    }
+}
+
+/// A plate that comes in fast from far off narrows on its way and bulges as it lands. It goes from
+/// one to the other without a jolt, after a held key and after a jump by a page.
+#[test]
+fn a_plate_lands_softly() {
+    for (rows, ms) in [
+        ([1; 14], 40),
+        ([10, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0], 6),
+    ] {
+        let (tree, _, blocks) = list(30);
+        let mut w = Walk::new(tree, 1.35, false, 0.8);
+        w.wide = 1280.0;
+        w.settle();
+        let to: usize = rows.iter().sum();
+        let mut lefts = Vec::new();
+        for (rows, ms) in rows.map(|n| (n, ms)).into_iter().chain([(0, 600)]) {
+            (0..rows).for_each(|_| w.go(MenuDir::Down));
+            for _ in 0..ms {
+                w.run(1);
+                lefts.push(crate::el::drawn()[0].rect.left);
+            }
+        }
+        assert_eq!(w.tree.focus, Some(blocks[to]));
+        let [least, most] = [f32::min, f32::max].map(|f| lefts.iter().copied().fold(0.0, f));
+        assert!(least < -10.0 && most > 10.0, "{least} to {most}");
+        let jolts = lefts.windows(3).map(|l| (l[2] - 2.0 * l[1] + l[0]).abs());
+        let most = jolts.fold(0.0, f32::max);
+        assert!(most < 0.3, "{most} px from one millisecond to the next");
     }
 }
 

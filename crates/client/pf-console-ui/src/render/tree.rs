@@ -536,7 +536,7 @@ impl Default for Tree {
             heir: None,
             comes: None,
             away: false,
-            plate: Plate::default(),
+            plate: Plate::soft(),
             leaving: Vec::new(),
             surfaces: Vec::new(),
             pressed: None,
