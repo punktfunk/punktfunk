@@ -45,6 +45,8 @@ no Windows build compiles the solver.
   - D, `K_REALIGN`: the alignment of the motion sensor's turn is taken afresh at every exposure.
   - `kTippedDeg`: a fit that puts down in another place than the motion sensor does is refused, in all three
     steps, while the expected turn's down agrees with the sensor's (`kLevelDeg`).
+  - A device whose motion sensor is silent, its turn known but no longer tracked, is followed but not
+    searched for.
 - `joint_pose_solver.hpp`: added `WorkBudget`, `budget_spend` and `budget_refine_steps`, the work
   one exposure's first-pose searches may do, in steps of about 1 ns on an Apple M-series core.
 - `stereo_bootstrap.cpp`, `.hpp` and `oriented_bootstrap.cpp`, `.hpp`: a budget pointer in the

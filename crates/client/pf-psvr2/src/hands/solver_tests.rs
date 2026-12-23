@@ -627,7 +627,11 @@ fn a_controller_at_rest_is_never_shown_turned_round() {
 
 /// For half a second the lights fit a slipped pose without fault, and the sensor feels no turn.
 /// The controller is not shown turned: not while it is followed, not when it was out of view for
-/// 0.1 s before, and not while three reports are lost. The second right exposure places it again.
+/// 0.1 s before, and not while reports are lost: three, for which the solver goes by the last one,
+/// or eight and more, for which it does not. The second right exposure places it again.
+///
+/// Not in the list: 15 or 20 degrees while the hand is followed. The follow step gets there in
+/// steps under the limit.
 #[test]
 fn a_slip_the_sensor_did_not_feel_is_refused() {
     let (level, askew) = ([0.3, 0.0, 0.0], [0.9, 0.4, 0.0]);
@@ -638,6 +642,10 @@ fn a_slip_the_sensor_did_not_feel_is_refused() {
         (level, 180.0, 6, 0),
         (level, 20.0, 6, 3),
         (level, 180.0, 6, 3),
+        (askew, 28.0, 0, 8),
+        (level, 180.0, 0, 8),
+        (level, 20.0, 6, 8),
+        (level, 180.0, 6, 12),
     ];
     for slip in slips {
         let (turn, degrees, gone, lost) = slip;
