@@ -1364,6 +1364,50 @@ mod tests {
         assert!(s.pad_rumble);
     }
 
+    /// The mode a desktop client asks for. `pf-console-app` holds the same rows for a console, in
+    /// `a_console_asks_for_its_output_or_the_picked_size`.
+    #[test]
+    fn a_window_asks_for_each_axis_then_scales() {
+        use punktfunk_core::Mode;
+        const TV: Mode = Mode::exact(3840, 2160, 119_880);
+        const NTSC: Mode = Mode::exact(1920, 1080, 59_940);
+        const FILM: Mode = Mode::exact(1920, 1080, 24_000);
+        // The row, the stored size and rate, match_window, render scale, codec, the display, the
+        // mode asked for.
+        #[rustfmt::skip]
+        let rows = [
+            ("both axes native", (0, 0, 0), false, 1.0, "auto", TV, (3840, 2160, 119_880)),
+            ("width native", (0, 1080, 0), false, 1.0, "auto", TV, (3840, 1080, 119_880)),
+            ("height native", (1920, 0, 0), false, 1.0, "auto", TV, (1920, 2160, 119_880)),
+            ("match window", (0, 0, 0), true, 1.0, "auto", TV, (3840, 2160, 119_880)),
+            ("match window over a size", (1920, 1080, 0), true, 1.0, "auto", TV, (1920, 1080, 119_880)),
+            ("a size", (1920, 1080, 0), false, 1.0, "auto", TV, (1920, 1080, 119_880)),
+            ("half scale", (0, 0, 0), false, 0.5, "auto", TV, (1920, 1080, 119_880)),
+            ("scale under the codec limit", (1920, 1080, 0), false, 1.5, "h264", TV, (2880, 1620, 119_880)),
+            ("scale at the codec limit", (2560, 1440, 0), false, 2.0, "h264", TV, (4096, 2304, 119_880)),
+            ("size past the codec limit", (5120, 2880, 0), false, 1.0, "h264", TV, (4096, 2304, 119_880)),
+            ("odd size", (1367, 769, 0), false, 1.0, "auto", TV, (1366, 768, 119_880)),
+            ("native 59.94 Hz", (0, 0, 0), false, 1.0, "auto", NTSC, (1920, 1080, 59_940)),
+            ("native 24 Hz", (0, 0, 0), false, 1.0, "auto", FILM, (1920, 1080, 30_000)),
+            ("picked rate", (0, 0, 60), false, 1.0, "auto", TV, (3840, 2160, 60_000)),
+        ];
+        for (name, (width, height, refresh_hz), match_window, render_scale, codec, native, want) in
+            rows
+        {
+            let settings = Settings {
+                width,
+                height,
+                refresh_hz,
+                match_window,
+                render_scale,
+                codec: codec.into(),
+                ..Settings::default()
+            };
+            let asked = settings.stream_mode(native);
+            assert_eq!(asked, Mode::exact(want.0, want.1, want.2), "{name}");
+        }
+    }
+
     /// Native asks for the display's exact rate; a picked rate is whole hertz as picked.
     #[test]
     fn native_refresh_is_the_displays_exact_rate() {
