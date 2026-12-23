@@ -49,50 +49,6 @@ pub fn host_api(addr: &str, mgmt_port: u16, identity: &(String, String), pin: [u
     }
 }
 
-/// The agent of a management call, within [`budget::REQUEST`].
-pub fn agent(identity: &(String, String), pin: [u8; 32]) -> Result<ureq::Agent, LibraryError> {
-    agent_within(identity, pin, budget::limits(budget::REQUEST))
-}
-
-/// One JSON GET on the management lane under an explicit whole-request budget `whole`, errors
-/// pre-classified for the UI (401/403→NotPaired, a pin mismatch→PinMismatch, everything else
-/// by status). Every mgmt read goes through here, so the classification and the "couldn't
-/// read/parse" wording are stated once.
-pub fn get_json<T: serde::de::DeserializeOwned>(
-    addr: &str,
-    mgmt_port: u16,
-    identity: &(String, String),
-    pin: [u8; 32],
-    path: &str,
-    whole: std::time::Duration,
-) -> Result<T, LibraryError> {
-    let agent = agent_within(identity, pin, budget::limits(whole))?;
-    let url = format!("{}{path}", base_url(addr, mgmt_port));
-    read_json(agent.get(url.as_str()).call())
-}
-
-/// One answer, decoded, with its failure sorted for the UI.
-fn read_json<T: serde::de::DeserializeOwned>(
-    answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-) -> Result<T, LibraryError> {
-    decode(&read_body(answer)?)
-}
-
-/// One answer's body, with its failure sorted for the UI.
-fn read_body(
-    answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-) -> Result<String, LibraryError> {
-    answer
-        .map_err(classify)?
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| LibraryError::BadReply(format!("read body: {e}")))
-}
-
-fn decode<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, LibraryError> {
-    serde_json::from_str(body).map_err(|e| LibraryError::BadReply(format!("bad JSON: {e}")))
-}
-
 /// One host's library as [`load_games_async`] read it, with what its covers are fetched by.
 pub struct GamesLoaded {
     pub host: String,
@@ -190,6 +146,7 @@ fn fetch_public_art(url: &str) -> Result<Vec<u8>, LibraryError> {
 mod tests {
     use super::*;
     use crate::services::test_host::{json, reply, Asked, TestHost};
+    use pf_client_core::host_actions;
     use punktfunk_core::quic::endpoint::generate_identity;
     use std::time::Duration;
 
@@ -347,9 +304,11 @@ mod tests {
         let me = generate_identity().expect("this device's identity");
         let host = TestHost::start(|_| json(200, "{}"));
         let (port, pin) = (host.port, host.pin);
-        let get = |pin| {
-            let whole = budget::REQUEST;
-            get_json::<serde_json::Value>("127.0.0.1", port, &me, pin, "/", whole)
+        let api = host_api("127.0.0.1", port, &me, pin);
+        let get = |pin| -> Result<serde_json::Value, LibraryError> {
+            let https = agent_within(&me, pin, budget::limits(budget::REQUEST))?;
+            let body = host_actions::request(&api, &https, "power.sleep")?.ok()?;
+            Ok(serde_json::from_slice(&body).expect("JSON"))
         };
         assert_eq!(
             get(pin).expect("the pinned host answers"),
