@@ -20,12 +20,13 @@ use super::control_wire::{decrypt_control, encrypt_control, ControlMsg, Scheme};
 use super::GsState;
 use super::{LaunchSession, CONTROL_PORT};
 use crate::events::Plane;
-use crate::inject::gamepad::GamepadManager;
 use crate::inject::pad_pool::{PadIdentity, PadSlotMap};
+use crate::inject::pad_router::{subject, PadRouter, Placed};
 use crate::inject::{InputSender, Queued};
 use crate::session_status::GrantDrops;
 use anyhow::{anyhow, Context, Result};
 use pf_frame::HdrMeta;
+use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::{GamepadEvent, GamepadFrame, MAX_PADS};
 use punktfunk_core::quic::{
     classify, GrantClass, GRANT_ALL, GRANT_GAMEPAD, GRANT_KEYBOARD, GRANT_POINTER,
@@ -182,39 +183,14 @@ impl SessionAccess {
     }
 }
 
-/// The virtual Xbox pad this session presents, and the only place this plane picks a backend.
-///
-/// Windows has two, and they are not interchangeable: XUSB registers only
-/// `GUID_DEVINTERFACE_XUSB` and has no HID collection, so hidapi/SDL/RawInput/DirectInput/
-/// `joy.cpl`/WGI cannot see it — only `XInputGetState`. Both planes read
-/// `inject::windows_xbox_hid` (`cfg(windows)`, so not an intra-doc link): HID where
-/// `xinputhid` exists, XUSB where it does not, `PUNKTFUNK_XBOX_BACKEND` overriding both.
-///
-/// Elsewhere there is no choice: Linux is one uinput X-Box pad and macOS one virtual Xbox
-/// Wireless; other platforms drop events.
-enum PadDevices {
-    /// Linux uinput / the Windows XUSB companion / the macOS Xbox Wireless —
-    /// `crate::inject::gamepad`.
-    Xusb(GamepadManager),
-    /// Windows UMDF HID Xbox pad — the native plane's default.
-    #[cfg(target_os = "windows")]
-    Hid(crate::inject::xbox_windows::XboxWindowsManager),
-    /// Pads with no device behind them.
-    #[cfg(test)]
-    Fake(crate::inject::uhid_manager::UhidManager<tests::Buzzing>),
-}
-
-/// This session's pads, made under host-wide OS slots ([`crate::inject::pad_pool`]). Every
-/// client numbers its first pad 0, and the OS names a pad by its index, so the wire index
-/// is never the device's: a native session beside this one holds slots too.
+/// This session's pads, each an Xbox 360 one, on the router both planes share ([`PadRouter`]).
+/// A native session beside this one holds OS slots too, so the wire index is never the device's.
 struct SessionPads {
-    dev: PadDevices,
-    slots: PadSlotMap<'static>,
-    /// Native sessions sharing one of these slots post into it ([`crate::inject::pad_buddy`]).
-    buddy: crate::inject::pad_buddy::BuddyMember,
+    router: PadRouter,
     /// Each present wire pad's last frame, written again when a buddy moves.
     last: [Option<GamepadFrame>; MAX_PADS],
-    /// The buddy-post stamp last written, by OS slot.
+    /// The buddy-post stamp last written, by OS slot. Native sessions sharing one of these slots
+    /// post into it ([`crate::inject::pad_buddy`]).
     posts_seen: [u32; MAX_PADS],
 }
 
@@ -224,18 +200,8 @@ impl SessionPads {
     }
 
     fn with_slots(slots: PadSlotMap<'static>) -> SessionPads {
-        #[cfg(target_os = "windows")]
-        let dev = if crate::inject::windows_xbox_hid() {
-            PadDevices::Hid(crate::inject::xbox_windows::XboxWindowsManager::new())
-        } else {
-            PadDevices::Xusb(GamepadManager::new())
-        };
-        #[cfg(not(target_os = "windows"))]
-        let dev = PadDevices::Xusb(GamepadManager::new());
         SessionPads {
-            dev,
-            slots,
-            buddy: crate::inject::pad_buddy::BuddyMember::new(crate::inject::pad_buddy::global()),
+            router: PadRouter::new(slots, GamepadPref::Xbox360),
             last: [None; MAX_PADS],
             posts_seen: [0; MAX_PADS],
         }
@@ -254,57 +220,30 @@ impl SessionPads {
         crate::inject::pad_moves(last, *f)
     }
 
-    /// Apply one decoded controller event (create/destroy by mask, then state) in OS-slot space.
+    /// Apply one decoded controller event: create or destroy by mask, then state.
     fn handle(&mut self, ev: &GamepadEvent) {
-        let Some(ev) = self.in_slot_space(ev, std::time::Instant::now()) else {
-            return;
-        };
-        match &mut self.dev {
-            PadDevices::Xusb(m) => m.handle(&ev),
-            #[cfg(target_os = "windows")]
-            PadDevices::Hid(m) => m.handle(&ev),
-            #[cfg(test)]
-            PadDevices::Fake(m) => m.handle(&ev),
+        if let Some(placed) = self.place(ev, std::time::Instant::now()) {
+            self.router.deliver(&placed);
         }
     }
 
-    /// The event in the slot space its device is made under (`PadSlotMap::seat`), with the
-    /// slot's buddy posts folded in. `None`: out of range, a removal of a pad that holds no slot,
-    /// or every slot held.
-    fn in_slot_space(
-        &mut self,
-        ev: &GamepadEvent,
-        now: std::time::Instant,
-    ) -> Option<GamepadEvent> {
-        let (wire, present) = match ev {
-            GamepadEvent::State(f) => {
-                let wire = usize::try_from(f.index).ok().filter(|&w| w < MAX_PADS)?;
-                (wire, f.active_mask & (1 << wire) != 0)
-            }
-            GamepadEvent::Arrival { index, .. } => (usize::from(*index), true),
-        };
-        let slot = self.slots.seat(wire, present, now)?;
-        if !present {
-            self.buddy.stop_leading(slot);
-        }
+    /// [`PadRouter::place`], keeping the pad's last frame for [`Self::follow_buddies`].
+    fn place(&mut self, ev: &GamepadEvent, now: std::time::Instant) -> Option<Placed> {
+        let (wire, present) = subject(ev)?;
+        let placed = self.router.place(ev, now)?;
         if let GamepadEvent::State(f) = *ev {
             self.last[wire] = present.then_some(f);
         }
-        Some(match self.slots.to_slot(ev, slot) {
-            GamepadEvent::State(f) if present => {
-                GamepadEvent::State(self.buddy.hub().merge_into(slot, f))
-            }
-            ev => ev,
-        })
+        Some(placed)
     }
 
     /// A buddy moved a slot one of these pads is on: write its last frame again.
     fn follow_buddies(&mut self) {
         for wire in 0..MAX_PADS {
-            let (Some(f), Some(slot)) = (self.last[wire], self.slots.slot_of(wire)) else {
+            let (Some(f), Some(slot)) = (self.last[wire], self.router.slots.slot_of(wire)) else {
                 continue;
             };
-            let stamp = self.buddy.hub().posts_gen(slot);
+            let stamp = self.router.buddy.hub().posts_gen(slot);
             if stamp != self.posts_seen[usize::from(slot)] {
                 self.posts_seen[usize::from(slot)] = stamp;
                 self.handle(&GamepadEvent::State(f));
@@ -312,47 +251,26 @@ impl SessionPads {
         }
     }
 
-    /// Rests each pad's device: it forgets the rumble its game last wrote, so a level still held
-    /// goes to the client again. Only a macOS pad ever rests ([`crate::inject::pads_play`]).
+    /// Rests each pad's device, one in its unplug grace included: it forgets the rumble its game
+    /// last wrote, so a level still held goes to the client again. Only a macOS pad ever rests
+    /// ([`crate::inject::pads_play`]).
     fn rest(&mut self) {
-        #[cfg(any(target_os = "macos", test))]
-        for slot in (0..MAX_PADS).filter_map(|wire| self.slots.slot_of(wire)) {
-            match &mut self.dev {
-                #[cfg(target_os = "macos")]
-                PadDevices::Xusb(m) => m.rest(usize::from(slot)),
-                #[cfg(test)]
-                PadDevices::Fake(m) => m.rest(usize::from(slot)),
-                #[cfg(not(target_os = "macos"))]
-                _ => {}
+        for wire in 0..MAX_PADS {
+            let slot = self.router.slots.slot_of(wire);
+            if let (Some(slot), Some(kind)) = (slot, self.router.device_kind(wire)) {
+                self.router.backends.rest(kind, slot);
             }
         }
     }
 
-    /// Pump force-feedback every tick: games block inside the kernel handshake until answered.
-    /// HID rich-feedback is discarded — GameStream's rumble (`0x010B`) carries the two handle
-    /// motors only, so trigger levels are dropped at the call site. `rumble` gets the client's
-    /// wire index; feedback from a slot this session does not hold is dropped. Buddy posts are
-    /// followed here, and the rumble goes to the slot's buddies too. Removed pads whose grace has
-    /// run give their slots back. With `forward` false the handshakes are still answered, and the
-    /// rumble goes nowhere.
-    fn pump_rumble(&mut self, forward: bool, mut rumble: impl FnMut(u16, u16, u16, u16, u16)) {
-        self.slots.release_due(std::time::Instant::now());
+    /// Pump force-feedback every tick, buddy posts first: games block inside the kernel
+    /// handshake until answered. `rumble` gets the client's wire index. HID feedback is
+    /// discarded: GameStream's rumble (`0x010B`) carries the two handle motors only, so trigger
+    /// levels are dropped at the call site. With `forward` false the handshakes are still
+    /// answered, and the rumble goes nowhere ([`PadRouter::pump`]).
+    fn pump_rumble(&mut self, forward: bool, rumble: impl FnMut(u16, u16, u16, u16, u16)) {
         self.follow_buddies();
-        let (slots, buddy) = (&self.slots, &mut self.buddy);
-        let to_wire = |slot: u16, low, high, lt, rt| {
-            let wire = u8::try_from(slot).ok().and_then(|s| slots.wire_of(s));
-            if let Some(wire) = wire.filter(|_| forward) {
-                buddy.lead_rumble(slot as u8, (low, high, lt, rt));
-                rumble(wire as u16, low, high, lt, rt);
-            }
-        };
-        match &mut self.dev {
-            PadDevices::Xusb(m) => m.pump_rumble(to_wire),
-            #[cfg(target_os = "windows")]
-            PadDevices::Hid(m) => m.pump(to_wire, |_| {}),
-            #[cfg(test)]
-            PadDevices::Fake(m) => m.pump(to_wire, |_| {}),
-        }
+        self.router.pump(forward, rumble, |_| {});
     }
 }
 
@@ -925,7 +843,7 @@ impl ControlPeer {
         if self.id.is_some() {
             self.reset(inj_tx);
         }
-        self.pads.slots = PadSlotMap::new(pad_identity(state));
+        self.pads.router.slots = PadSlotMap::new(pad_identity(state));
         self.id = Some(id);
     }
 
@@ -1621,6 +1539,28 @@ mod tests {
             got
         }
 
+        /// Every payload the host queued for the client on channel 0.
+        fn sent_to_client(&mut self) -> Vec<Vec<u8>> {
+            use std::time::{Duration, Instant};
+            let mark = rusty_enet::Packet::reliable(&b"mark"[..]);
+            self.host.peer_mut(self.peer).send(0, &mark).unwrap();
+            let mut got: Vec<Vec<u8>> = Vec::new();
+            let end = Instant::now() + Duration::from_secs(20);
+            loop {
+                assert!(Instant::now() < end, "the client hears the mark");
+                while let Ok(Some(_)) = self.host.service() {}
+                while let Ok(Some(event)) = self.client.service() {
+                    if let rusty_enet::Event::Receive { packet, .. } = event {
+                        if packet.data() == b"mark" {
+                            return got;
+                        }
+                        got.push(packet.data().to_vec());
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
         /// What the host counts against `MAX_WAITING_DATA` for the client.
         fn waiting(&self) -> usize {
             debug_field(
@@ -1973,6 +1913,7 @@ mod tests {
         assert!(next.admitted(), "the next peer's key types");
     }
 
+    use punktfunk_core::config::GamepadPref;
     use punktfunk_core::input::InputKind;
     use punktfunk_core::quic::{GRANT_ALL, GRANT_GAMEPAD, GRANT_KEYBOARD};
     use std::sync::atomic::Ordering;
@@ -2003,6 +1944,31 @@ mod tests {
         body[8] = 0x10; // buttons, low half
         b.extend_from_slice(&body);
         msg(0x0206, &b)
+    }
+
+    /// Pad 0's arrival as a controller of `kind`, declaring every capability.
+    fn arrival_msg(kind: u8) -> Vec<u8> {
+        let mut b = 12u32.to_be_bytes().to_vec();
+        b.extend_from_slice(&0x5500_0004u32.to_le_bytes());
+        b.extend_from_slice(&[0, kind, 0xff, 0x01, 0xff, 0xff, 0x3f, 0x00]);
+        msg(0x0206, &b)
+    }
+
+    /// This session's pads on slots of the test's own, so no other test's pads are in the way.
+    fn own_pads() -> super::SessionPads {
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+        super::SessionPads::with_slots(PadSlotMap::with_pool(pool))
+    }
+
+    /// [`own_pads`] with [`Buzzing`](crate::inject::fake_pads::Buzzing) as every device. They
+    /// are DualSense pads: Linux has no manager row for an Xbox 360 one to stand in for.
+    fn buzzing_pads() -> super::SessionPads {
+        let mut pads = own_pads();
+        pads.router.kinds = [GamepadPref::DualSense; super::MAX_PADS];
+        let fake = crate::inject::fake_pads::Buzzing;
+        pads.router.backends.fake(GamepadPref::DualSense, fake);
+        pads
     }
 
     /// Seal as stock Moonlight does (`SS_ENC_CONTROL_V2`): forward key, 12-byte nonce with
@@ -2627,11 +2593,9 @@ mod tests {
     /// only the pad's first state, a change and its removal do.
     #[test]
     fn a_resting_pad_does_not_lift_the_suspend_veto() {
-        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
         let state = launched_state();
         let mut peer = super::ControlPeer::new();
-        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
-        peer.pads = super::SessionPads::with_slots(PadSlotMap::with_pool(pool));
+        peer.pads = own_pads();
         let (tx, _rx) = channel();
         let held = gamepad_msg();
         let mut released = held.clone();
@@ -2669,49 +2633,13 @@ mod tests {
         );
     }
 
-    /// A pad whose game holds one rumble level and writes it again on every poll.
-    #[derive(Default)]
-    pub(super) struct Buzzing;
-
-    impl crate::inject::uhid_manager::PadProto for Buzzing {
-        type Pad = ();
-        type State = crate::inject::xbox_proto::XboxState;
-        const LABEL: &'static str = "buzzing";
-        const DEVICE: &'static str = "test pad";
-        const CREATE_HINT: &'static str = "";
-
-        fn open(&mut self, _idx: u8) -> anyhow::Result<()> {
-            Ok(())
-        }
-
-        fn merge_frame(&self, _prev: &Self::State, f: &super::GamepadFrame) -> Self::State {
-            Self::State::from_frame(f)
-        }
-
-        fn apply_rich(&self, _st: &mut Self::State, _rich: punktfunk_core::quic::RichInput) {}
-
-        fn write_state(&self, _pad: &mut (), _st: &Self::State) {}
-
-        fn service(&self, _pad: &mut (), _idx: u8) -> crate::inject::uhid_manager::PadFeedback {
-            crate::inject::uhid_manager::PadFeedback {
-                rumble: Some((0x8000, 0x4000, 0, 0)),
-                hidout: Vec::new(),
-                rumble_drove: Some(true),
-                resync: false,
-            }
-        }
-    }
-
     /// A rumble the game holds while the pads rest off the console was stopped on the client, so
     /// it goes out again once the console is back, though its level never changed.
     #[test]
     fn a_held_rumble_plays_again_once_the_console_is_back() {
-        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
         let state = launched_state();
         let mut peer = super::ControlPeer::new();
-        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
-        peer.pads = super::SessionPads::with_slots(PadSlotMap::with_pool(pool));
-        peer.pads.dev = super::PadDevices::Fake(Default::default());
+        peer.pads = buzzing_pads();
         let (tx, _rx) = channel();
         super::on_receive(
             &state,
@@ -2735,6 +2663,46 @@ mod tests {
         assert_eq!(heard(&mut peer), buzz, "the console is back");
     }
 
+    /// Whatever controller a client says its pad is, the host builds an Xbox 360 pad for it.
+    #[test]
+    fn a_moonlight_pad_is_built_as_an_xbox_360_pad() {
+        let state = launched_state();
+        let (tx, _rx) = channel();
+        for kind in 0..=4 {
+            let mut peer = super::ControlPeer::new();
+            peer.pads = own_pads();
+            assert_eq!(peer.pads.router.owner[0], None);
+            for (seq, pt) in [arrival_msg(kind), gamepad_msg()].iter().enumerate() {
+                let sealed = client_seal(seq as u32, pt);
+                super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+            }
+            let built = peer.pads.router.owner[0];
+            assert_eq!(built, Some(GamepadPref::Xbox360), "type {kind}");
+        }
+    }
+
+    /// A game's rumble reaches the client as one sealed rumble message on its wire pad. The
+    /// light bar the game sets with it goes nowhere.
+    #[test]
+    fn a_games_rumble_reaches_the_client_in_these_bytes() {
+        let state = launched_state();
+        let mut pair = EnetPair::new();
+        let mut peer = super::ControlPeer::new();
+        peer.id = Some(pair.peer);
+        peer.pads = buzzing_pads();
+        let (tx, _rx) = channel();
+        let sealed = client_seal(0, &gamepad_msg());
+        super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+        peer.pump_outbound(&mut pair.host, &state);
+        #[rustfmt::skip]
+        let rumble = [
+            0x0b, 0x01, 10, 0, 0xee, 0xff, 0xc0, 0x00, // type, length, filler
+            0, 0, 0x00, 0x80, 0x00, 0x40, // pad, low, high
+        ];
+        let want = super::encrypt_control(&KEY, &client_scheme(), 0, &rumble);
+        assert_eq!(pair.sent_to_client(), [want]);
+    }
+
     /// A Moonlight pad takes a host-wide slot: alone, wire 0 is slot 0; beside a native
     /// session that holds slot 0, it is made elsewhere and still answers to wire 0.
     #[test]
@@ -2749,7 +2717,7 @@ mod tests {
                 ..Default::default()
             })
         };
-        let os = |ev: Option<GamepadEvent>| match ev {
+        let os = |placed: Option<super::Placed>| match placed.map(|p| p.ev) {
             Some(GamepadEvent::State(f)) => Some((f.index, f.active_mask)),
             Some(GamepadEvent::Arrival { index, .. }) => Some((i16::from(index), 0)),
             None => None,
@@ -2757,46 +2725,47 @@ mod tests {
         let now = std::time::Instant::now();
 
         let mut lone = SessionPads::with_slots(PadSlotMap::with_pool(pool()));
-        assert_eq!(os(lone.in_slot_space(&frame(0, 0b1), now)), Some((0, 0b1)));
+        assert_eq!(os(lone.place(&frame(0, 0b1), now)), Some((0, 0b1)));
 
         let shared = pool();
         let mut native = PadSlotMap::with_pool(shared);
         assert_eq!(native.claim_for(0), Some(0));
         let mut gs = SessionPads::with_slots(PadSlotMap::with_pool(shared));
-        assert_eq!(os(gs.in_slot_space(&frame(0, 0b1), now)), Some((1, 0b10)));
+        assert_eq!(os(gs.place(&frame(0, 0b1), now)), Some((1, 0b10)));
         let arrival = GamepadEvent::Arrival {
             index: 1,
             kind: 1,
             capabilities: 0,
             audio_caps: 0,
         };
-        assert_eq!(os(gs.in_slot_space(&arrival, now)), Some((2, 0)));
+        assert_eq!(os(gs.place(&arrival, now)), Some((2, 0)));
         assert_eq!(
-            gs.slots.wire_of(1),
+            gs.router.slots.wire_of(1),
             Some(0),
             "rumble on slot 1 is wire pad 0"
         );
         assert_eq!(native.wire_of(1), None);
 
         // Wire 0 unplugs: the frame reaches its device, and the slot follows it out.
-        assert_eq!(os(gs.in_slot_space(&frame(0, 0b10), now)), Some((1, 0b100)));
-        gs.slots
+        assert_eq!(os(gs.place(&frame(0, 0b10), now)), Some((1, 0b100)));
+        gs.router
+            .slots
             .release_due(now + RELEASE_GRACE - std::time::Duration::from_millis(1));
         assert_eq!(
-            gs.slots.slot_of(0),
+            gs.router.slots.slot_of(0),
             Some(1),
             "held through the device's grace"
         );
-        gs.slots.release_due(now + RELEASE_GRACE);
-        assert_eq!(gs.slots.slot_of(0), None);
+        gs.router.slots.release_due(now + RELEASE_GRACE);
+        assert_eq!(gs.router.slots.slot_of(0), None);
 
         assert_eq!(
-            os(gs.in_slot_space(&frame(3, 0), now)),
+            os(gs.place(&frame(3, 0), now)),
             None,
             "no slot, nothing to remove"
         );
-        assert_eq!(os(gs.in_slot_space(&frame(-1, 0xffff), now)), None);
-        assert_eq!(os(gs.in_slot_space(&frame(16, 0xffff), now)), None);
+        assert_eq!(os(gs.place(&frame(-1, 0xffff), now)), None);
+        assert_eq!(os(gs.place(&frame(16, 0xffff), now)), None);
     }
 
     /// A live session ends on the tick its owner's access runs out: on the deadline's own
@@ -2908,11 +2877,19 @@ mod tests {
         let (tx, _rx) = channel();
 
         peer.track(&state, rusty_enet::PeerID(0), &tx);
-        assert_eq!(peer.pads.slots.claim_for(0), Some(PLAYER), "the pick");
+        assert_eq!(
+            peer.pads.router.slots.claim_for(0),
+            Some(PLAYER),
+            "the pick"
+        );
         assert!(np.set_pad_slot(&fp_hex, None).unwrap());
         peer.reset(&tx);
         peer.track(&state, rusty_enet::PeerID(0), &tx);
-        assert_eq!(peer.pads.slots.claim_for(0), Some(PLAYER), "a reconnect");
+        assert_eq!(
+            peer.pads.router.slots.claim_for(0),
+            Some(PLAYER),
+            "a reconnect"
+        );
     }
 
     /// A removal sent again restarts the pad's grace: the slot goes back 400 ms after the last
@@ -2929,28 +2906,25 @@ mod tests {
                 ..Default::default()
             })
         };
-        let os = |ev: Option<GamepadEvent>| match ev {
+        let os = |placed: Option<super::Placed>| match placed.map(|p| p.ev) {
             Some(GamepadEvent::State(f)) => Some((f.index, f.active_mask)),
             _ => None,
         };
         let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
         let mut gs = SessionPads::with_slots(PadSlotMap::with_pool(pool));
         let t = std::time::Instant::now();
-        assert_eq!(os(gs.in_slot_space(&frame(0b1), t)), Some((0, 0b1)));
-        assert_eq!(os(gs.in_slot_space(&frame(0), t)), Some((0, 0)));
-        assert_eq!(os(gs.in_slot_space(&frame(0), t + ms(300))), Some((0, 0)));
-        gs.slots.release_due(t + ms(699));
+        assert_eq!(os(gs.place(&frame(0b1), t)), Some((0, 0b1)));
+        assert_eq!(os(gs.place(&frame(0), t)), Some((0, 0)));
+        assert_eq!(os(gs.place(&frame(0), t + ms(300))), Some((0, 0)));
+        gs.router.slots.release_due(t + ms(699));
         assert_eq!(
-            gs.slots.slot_of(0),
+            gs.router.slots.slot_of(0),
             Some(0),
             "the second removal restarted it"
         );
-        gs.slots.release_due(t + ms(700));
-        assert_eq!(gs.slots.slot_of(0), None);
-        assert_eq!(
-            os(gs.in_slot_space(&frame(0b1), t + ms(800))),
-            Some((0, 0b1))
-        );
+        gs.router.slots.release_due(t + ms(700));
+        assert_eq!(gs.router.slots.slot_of(0), None);
+        assert_eq!(os(gs.place(&frame(0b1), t + ms(800))), Some((0, 0b1)));
     }
 
     /// The rumble pump gives back the slot of a removed pad once its grace has run.
@@ -2968,15 +2942,19 @@ mod tests {
         let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
         let mut gs = SessionPads::with_slots(PadSlotMap::with_pool(pool));
         let now = std::time::Instant::now();
-        assert!(gs.in_slot_space(&frame(0b1), now).is_some());
-        assert!(gs.in_slot_space(&frame(0), now - RELEASE_GRACE).is_some());
+        assert!(gs.place(&frame(0b1), now).is_some());
+        assert!(gs.place(&frame(0), now - RELEASE_GRACE).is_some());
         assert_eq!(
-            gs.slots.slot_of(0),
+            gs.router.slots.slot_of(0),
             Some(0),
             "held until something frees it"
         );
         gs.pump_rumble(true, |_, _, _, _, _| {});
-        assert_eq!(gs.slots.slot_of(0), None, "the pump left the slot held");
+        assert_eq!(
+            gs.router.slots.slot_of(0),
+            None,
+            "the pump left the slot held"
+        );
         assert!(!pool.is_taken(0), "the pool never got the slot back");
     }
 }

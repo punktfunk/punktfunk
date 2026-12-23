@@ -10,6 +10,12 @@ pub(crate) use pf_inject::*;
 
 use punktfunk_core::input::GamepadFrame;
 
+#[cfg(test)]
+pub(crate) mod fake_pads;
+pub(crate) mod pad_backends;
+pub(crate) mod pad_kind;
+pub(crate) mod pad_router;
+
 /// The head's mode as the pointer warp's extent ([`set_stream_extent`]), in pixels. A display
 /// mode never exceeds `u16`; anything that does is not one, so it publishes nothing.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -59,7 +65,8 @@ pub(crate) fn aim_at_target(
 /// that filter (Windows Server) XInput cannot see the HID pad at all.
 ///
 /// The two backends are mutually exclusive per pad: both would be two controllers for one pair
-/// of hands. Read by both input planes (`Pads::handle` and `gamestream::control::SessionPads`).
+/// of hands. Read where a pad's kind is resolved ([`pad_kind`]) and where it is built
+/// ([`pad_backends`]).
 #[cfg(target_os = "windows")]
 pub(crate) fn windows_xbox_hid() -> bool {
     static HID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

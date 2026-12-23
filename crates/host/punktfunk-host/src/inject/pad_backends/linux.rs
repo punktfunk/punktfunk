@@ -1,5 +1,5 @@
 //! The Linux virtual-pad managers behind [`PadBackends`](super::PadBackends): UHID/usbip, one
-//! per identity, and the uinput Xbox One and Elite. Xbox360 over uinput stays in `Pads`.
+//! per identity, and the uinput Xbox One and Elite. Xbox360 over uinput has no row here.
 
 use super::*;
 use crate::inject::eightbitdo_proto::Model as EightBitDo;
