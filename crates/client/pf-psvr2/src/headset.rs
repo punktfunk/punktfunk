@@ -6,6 +6,8 @@ use thiserror::Error;
 
 use crate::floor::{Floor, FloorMove};
 use crate::math::{Quat, Vec3};
+#[cfg(feature = "hands")]
+use crate::psvr2::protocol::SLAM_RECORD_SIZE;
 use crate::psvr2::protocol::{
     ImuRecord, ParseError, SlamRecord, StatusReport, IMU_RECORD_SIZE, STATUS_HEADER_SIZE,
 };
@@ -164,6 +166,9 @@ struct State {
     /// The newest pose reports taken, as sent, for the hand tracker: headset time, head pose.
     #[cfg(feature = "hands")]
     poses: std::collections::VecDeque<(u32, crate::math::Pose)>,
+    /// The newest pose report taken, whole: it says how the cameras sit in the head.
+    #[cfg(feature = "hands")]
+    record: Option<[u8; SLAM_RECORD_SIZE]>,
     /// The newest motion sample's label, as sent, and its arrival.
     #[cfg(feature = "hands")]
     newest_sample: Option<(u32, i64)>,
@@ -173,11 +178,12 @@ struct State {
 #[cfg(feature = "hands")]
 const KEPT_POSES: usize = 16;
 
-/// What the hand tracker reads of the headset: the newest pose reports, oldest first, and the
-/// newest motion sample's headset time with its arrival.
+/// What the hand tracker reads of the headset: the newest pose reports, oldest first, the newest
+/// of them as sent, and the newest motion sample's headset time with its arrival.
 #[cfg(feature = "hands")]
 pub(crate) struct HeadView {
     pub poses: Vec<(u32, crate::math::Pose)>,
+    pub record: Option<[u8; SLAM_RECORD_SIZE]>,
     pub motion: Option<(u32, i64)>,
 }
 
@@ -201,6 +207,8 @@ impl State {
             shown: None,
             #[cfg(feature = "hands")]
             poses: std::collections::VecDeque::with_capacity(KEPT_POSES),
+            #[cfg(feature = "hands")]
+            record: None,
             #[cfg(feature = "hands")]
             newest_sample: None,
         }
@@ -312,6 +320,7 @@ impl Headset {
                 s.poses.pop_front();
             }
             s.poses.push_back((record.vts_us, pose));
+            s.record = report.first_chunk().copied();
         }
         Ok(s.floor.pose(pose.position[1], arrival_ns))
     }
@@ -409,6 +418,7 @@ impl Headset {
         let state = lock(&self.state);
         HeadView {
             poses: state.poses.iter().copied().collect(),
+            record: state.record,
             motion: state.newest_sample,
         }
     }

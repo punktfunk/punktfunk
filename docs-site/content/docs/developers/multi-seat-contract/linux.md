@@ -158,11 +158,15 @@ owner alone.
 ## The owner's libraries
 
 At each start the daemon shows every library the owner's Steam lists
-(`steamapps/libraryfolders.vdf`) at `seats/<id>/libraries/<key>`, where `<key>` is a hash of its
+(`config/libraryfolders.vdf`) at `seats/<id>/libraries/<key>`, where `<key>` is a hash of its
 path.
 
 - Its `steamapps` is the owner's own, through an idmapped mount. The seat's Steam plays, updates
   and runs Proton from it as the seat user, and every file stays the owner's on disk.
+- The daemon reads that list alone, not the copy Steam keeps in `steamapps`, where seats write.
+- A `steamapps` may be a link to another drive when the owner or root made it, outside any folder
+  seats write.
+- A drive that is mounted inside `steamapps` isn't part of what a seat sees.
 - The seat's own `compatdata` and `shadercache` cover the owner's.
 - A library is skipped, with a line in the daemon's log, when it is gone, when its `steamapps`
   isn't the owner's, or when its filesystem takes no idmapped mount (anything but btrfs, ext4,

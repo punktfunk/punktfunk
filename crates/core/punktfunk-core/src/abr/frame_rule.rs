@@ -989,6 +989,31 @@ impl Host {
         }
     }
 
+    /// The client has read frame `index` of a session, so its path has carried all that left before
+    /// that frame's end and may still carry only what left after. Without this bound a cost above
+    /// the true one adds up to a queue that is not there.
+    fn read(&mut self, at: usize, now_us: f64, index: u64) {
+        let me = &self.sessions[at];
+        let Some(end_us) = me.in_flight(index).map(|f| me.flight[f].sent.end_us()) else {
+            return;
+        };
+        let path: Vec<usize> = (0..self.sessions.len())
+            .filter(|s| self.one_path(self.sessions[*s].id, me.id))
+            .collect();
+        let after = path.iter().flat_map(|s| {
+            let sent = self.sessions[*s].flight.iter().rev();
+            sent.take_while(|f| f.sent.end_us() > end_us)
+        });
+        let (from_us, busy_us) = after.fold((now_us, 0.0), |(from_us, busy_us), f| {
+            let start_us = f.sent.start_us();
+            (start_us.max(from_us), busy_us + f.sent.bytes() * f.cost)
+        });
+        for s in path {
+            let s = &mut self.sessions[s];
+            s.busy_until_us = s.busy_until_us.min(from_us + busy_us);
+        }
+    }
+
     /// The budget of a session's link: its share of the client's path and of the host's port.
     fn link_budget(&self, at: usize, cost: f64) -> f64 {
         let me = &self.sessions[at];
@@ -1114,6 +1139,11 @@ pub fn step(mut host: Host, id: u32, now_us: f64, fact: Fact<'_>) -> (Host, Opti
     let cut = s.check_silence(now_us) || joined.is_some_and(|j| j.2);
     if cut {
         host.note_together(at, now_us);
+    }
+    if let (Fact::Report(r), Some(_)) = (fact, joined) {
+        if r.packets > 0 {
+            host.read(at, now_us, r.index);
+        }
     }
     let trouble = cut || joined.is_some_and(|j| j.1);
     let mut decision = host.decide(at, now_us, trouble, cut);

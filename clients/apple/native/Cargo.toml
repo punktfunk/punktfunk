@@ -14,12 +14,12 @@ repository.workspace = true
 name = "punktfunk_apple"
 crate-type = ["staticlib"]
 
-[features]
-# punktfunk-ffi's `hands`: links the PS VR2 hand library from `PF_HANDS_LIB_DIR`.
-hands = ["punktfunk-ffi/hands"]
-
 [dependencies]
 punktfunk-ffi = { path = "../../../crates/client/punktfunk-ffi", features = ["quic"] }
+
+# Only the Mac takes a PS VR2, so only its slices carry the C++ solver that places the controllers.
+[target.'cfg(target_os = "macos")'.dependencies]
+punktfunk-ffi = { path = "../../../crates/client/punktfunk-ffi", features = ["hands"] }
 
 # The console: the shell every other client shows, drawn through Skia's Metal backend into a
 # texture Swift hands over (`src/console.rs`). `metal` + `ganesh` + `textlayout` = the prebuilt key

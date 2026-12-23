@@ -1,7 +1,8 @@
 //! The hand calibration file: one headset's cameras, lenses, head fit and controllers, as JSON
 //! with `format` and `version`. The fields are those of [`Calibration`] and its parts; the file's
-//! own `about` field names every unit and axis. Every number is checked here, before any of them
-//! reaches the library.
+//! own `about` field names every unit and axis. A controller's `lights`, `sensor_turn` and
+//! `sensor_place` may be left out: module `light_table` has them. Every number is checked here,
+//! before any of them reaches the library, and so are those of [`Calibration::of_headset`].
 
 use std::io::Read;
 use std::path::Path;
@@ -9,7 +10,9 @@ use std::path::Path;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::CameraCalibration;
+use super::light_table;
+use super::of_headset::lenses;
+use crate::{CameraCalibration, CameraLens, Side};
 
 /// The only format and version read.
 pub const FORMAT: &str = "punktfunk-psvr2-hands";
@@ -57,9 +60,9 @@ struct CameraFile {
 
 #[derive(Deserialize)]
 struct ControllerFile {
-    lights: Vec<[f64; 6]>,
-    sensor_turn: [f64; 4],
-    sensor_place: [f64; 3],
+    lights: Option<Vec<[f64; 6]>>,
+    sensor_turn: Option<[f64; 4]>,
+    sensor_place: Option<[f64; 3]>,
     accel_end: [f64; 3],
     gyro_end: f64,
     light_half_angle: f64,
@@ -89,7 +92,7 @@ pub struct Camera {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Controller {
-    /// Place and facing of each light, in the light frame.
+    /// Place, in true metres, and facing of each light, in the light frame.
     pub lights: [[f64; 6]; 17],
     /// Turns the motion sensor's axes into the light frame: x, y, z, w.
     pub sensor_turn: [f64; 4],
@@ -111,6 +114,20 @@ pub struct Calibration {
     pub cameras: [Camera; 4],
     pub head_late_ns: f64,
     pub controllers: [Controller; 2],
+}
+
+/// The file at `path`; `None` when it is too large for a calibration.
+pub(super) fn bytes_of(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= MAX_BYTES).then_some(bytes))
+}
+
+/// The same number, but for the last bit that reading a decimal may cost.
+pub(super) fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-12 * a.abs().max(b.abs())
 }
 
 fn within(v: &[f64], limit: f64, what: &'static str) -> Result<(), CalibrationError> {
@@ -142,14 +159,7 @@ fn lens(k: &[f64; 8], size: [u32; 2], what: &'static str) -> Result<(), Calibrat
 impl Calibration {
     /// Reads and checks the file at `path`.
     pub fn read(path: &Path) -> Result<Calibration, CalibrationError> {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(CalibrationError::TooLarge);
-        }
-        Calibration::parse(&bytes)
+        Calibration::parse(&bytes_of(path)?.ok_or(CalibrationError::TooLarge)?)
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Calibration, CalibrationError> {
@@ -159,29 +169,16 @@ impl Calibration {
         }
         let range = CalibrationError::Range;
         let cameras: [CameraFile; 4] = file.cameras.try_into().map_err(|_| range("cameras"))?;
-        let controllers: [ControllerFile; 2] = file
+        let [left, right]: [ControllerFile; 2] = file
             .controllers
             .try_into()
             .map_err(|_| range("controllers"))?;
-        within(&[file.head_late_ns], 1e9, "head_late_ns")?;
         let cameras = cameras.try_map_each(|c| {
-            let factory: [f64; 29] = c
-                .factory_lens
-                .try_into()
-                .map_err(|_| range("factory_lens"))?;
-            within(&factory, 1e6, "factory_lens")?;
-            if !(factory[0] > 1.0 && factory[4] > 1.0) {
-                return Err(range("factory_lens"));
-            }
-            if !c.size.iter().all(|s| (1..=4096).contains(s)) {
-                return Err(range("size"));
-            }
-            lens(&c.moved_onto, c.size, "moved_onto")?;
-            lens(&c.lens, c.size, "lens")?;
-            within(&c.in_head.position, 1.0, "in_head")?;
-            unit(&c.in_head.orientation, "in_head")?;
-            Ok(Camera {
-                factory,
+            Ok::<_, CalibrationError>(Camera {
+                factory: c
+                    .factory_lens
+                    .try_into()
+                    .map_err(|_| range("factory_lens"))?,
                 moved_onto: c.moved_onto,
                 lens: c.lens,
                 size: c.size,
@@ -191,9 +188,52 @@ impl Calibration {
                 },
             })
         })?;
-        let controllers = controllers.try_map_each(|c| {
-            let lights: [[f64; 6]; 17] = c.lights.try_into().map_err(|_| range("lights"))?;
-            for light in &lights {
+        let controllers = [(Side::Left, left), (Side::Right, right)];
+        let controllers = controllers.try_map_each(|(side, c)| {
+            Ok::<_, CalibrationError>(Controller {
+                lights: match c.lights {
+                    Some(own) => own.try_into().map_err(|_| range("lights"))?,
+                    None => light_table::lights(side),
+                },
+                sensor_turn: c.sensor_turn.unwrap_or(light_table::SENSOR_TURN),
+                sensor_place: c
+                    .sensor_place
+                    .unwrap_or_else(|| light_table::sensor_place(side)),
+                accel_end: c.accel_end,
+                gyro_end: c.gyro_end,
+                light_half_angle: c.light_half_angle,
+                grip_place: c.grip_place,
+                lever: c.lever,
+                motion_late_ns: c.motion_late_ns,
+            })
+        })?;
+        Calibration {
+            cameras,
+            head_late_ns: file.head_late_ns,
+            controllers,
+        }
+        .checked()
+    }
+
+    /// The calibration, if every number in it lies in its range.
+    pub(super) fn checked(self) -> Result<Calibration, CalibrationError> {
+        let range = CalibrationError::Range;
+        within(&[self.head_late_ns], 1e9, "head_late_ns")?;
+        for c in &self.cameras {
+            within(&c.factory, 1e6, "factory_lens")?;
+            if !(c.factory[0] > 1.0 && c.factory[4] > 1.0) {
+                return Err(range("factory_lens"));
+            }
+            if !c.size.iter().all(|s| (1..=4096).contains(s)) {
+                return Err(range("size"));
+            }
+            lens(&c.moved_onto, c.size, "moved_onto")?;
+            lens(&c.lens, c.size, "lens")?;
+            within(&c.in_head.position, 1.0, "in_head")?;
+            unit(&c.in_head.orientation, "in_head")?;
+        }
+        for c in &self.controllers {
+            for light in &c.lights {
                 within(&light[..3], 0.2, "lights")?;
                 unit(&light[3..], "lights")?;
             }
@@ -213,45 +253,21 @@ impl Calibration {
             within(&c.grip_place, 0.2, "grip_place")?;
             within(&c.lever, 1.0, "lever")?;
             within(&[c.motion_late_ns], 1e9, "motion_late_ns")?;
-            Ok(Controller {
-                lights,
-                sensor_turn: c.sensor_turn,
-                sensor_place: c.sensor_place,
-                accel_end: c.accel_end,
-                gyro_end: c.gyro_end,
-                light_half_angle: c.light_half_angle,
-                grip_place: c.grip_place,
-                lever: c.lever,
-                motion_late_ns: c.motion_late_ns,
-            })
-        })?;
-        Ok(Calibration {
-            cameras,
-            head_late_ns: file.head_late_ns,
-            controllers,
-        })
+        }
+        Ok(self)
     }
 
-    /// Whether the headset's own factory calibration is the one this file was made for: every
-    /// lens's matrix and distortion as the file holds them. The file keeps a matrix entry in the
-    /// shortest decimal of its `f32`, so that is compared as an `f32`. A distortion term may
-    /// differ in its last bit, which reading the decimal may cost.
+    /// Whether the headset's own factory calibration is the one this calibration was made for:
+    /// each camera's matrix and distortion, the lens found by its number. A file keeps a matrix
+    /// entry in the shortest decimal of its `f32`, so that is compared as an `f32`. A distortion
+    /// term may differ in its last bit, which reading the decimal may cost.
     pub fn is_of(&self, headset: &CameraCalibration) -> bool {
-        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs());
-        headset.lenses.len() == 4
-            && self
-                .cameras
-                .iter()
-                .zip(&headset.lenses)
-                .all(|(mine, theirs)| {
-                    let matrix = theirs.matrix.iter().flatten();
-                    let same_matrix = mine.factory[..9]
-                        .iter()
-                        .zip(matrix)
-                        .all(|(a, b)| *a as f32 == *b);
-                    let distortion = mine.factory[9..].iter().zip(&theirs.distortion);
-                    same_matrix && distortion.into_iter().all(|(a, b)| close(*a, *b))
-                })
+        let same = |(mine, theirs): (&Camera, &CameraLens)| {
+            let mut matrix = mine.factory[..9].iter().zip(theirs.matrix.iter().flatten());
+            let mut distortion = mine.factory[9..].iter().zip(&theirs.distortion);
+            matrix.all(|(a, b)| *a as f32 == *b) && distortion.all(|(a, b)| close(*a, *b))
+        };
+        lenses(&headset.lenses).is_some_and(|theirs| self.cameras.iter().zip(theirs).all(same))
     }
 }
 
@@ -340,7 +356,7 @@ pub(crate) mod tests {
     use super::*;
 
     /// A lens of the headset measured (camera 0 of the first sitting) and its four-term fit.
-    const FACTORY: [f64; 29] = [
+    pub(crate) const FACTORY: [f64; 29] = [
         380.00977, 0.0, 508.36072, 0.0, 380.00977, 506.99396, 0.0, 0.0, 1.0, 0.5, 0.1, 0.0, 0.0,
         0.0, 0.8, 0.2, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     ];
@@ -386,6 +402,59 @@ pub(crate) mod tests {
         let c = Calibration::parse(&file(|_| {})).unwrap();
         assert_eq!(c.cameras[3].factory[0], 380.00977);
         assert_eq!(c.controllers[1].motion_late_ns, 7.5e6);
+    }
+
+    /// A file without the numbers every controller shares gets the built-in ones; a file that
+    /// carries its own keeps them.
+    #[test]
+    fn the_built_in_table_fills_in_for_the_files_own() {
+        let own = Calibration::parse(&file(|_| {})).unwrap();
+        assert_eq!(own.controllers[0].sensor_place, [0.009, -0.012, -0.006]);
+        assert_eq!(
+            own.controllers[1].lights[0],
+            [0.06, 0.0, 0.02, 1.0, 0.0, 0.0]
+        );
+        let bare = Calibration::parse(&file(without_a_table)).unwrap();
+        for (side, c) in [Side::Left, Side::Right].into_iter().zip(&bare.controllers) {
+            assert_eq!(c.lights, light_table::lights(side));
+            assert_eq!(c.sensor_turn, light_table::SENSOR_TURN);
+            assert_eq!(c.sensor_place, light_table::sensor_place(side));
+        }
+    }
+
+    pub(crate) fn without_a_table(v: &mut serde_json::Value) {
+        for c in v["controllers"].as_array_mut().unwrap() {
+            for field in ["lights", "sensor_turn", "sensor_place"] {
+                c.as_object_mut().unwrap().remove(field).unwrap();
+            }
+        }
+    }
+
+    /// The built-in table against the one a real calibration file carries: the same sensor mount,
+    /// and the same lights, in true metres or as Sony's driver has them.
+    #[test]
+    #[ignore = "needs PF_HANDS_CALIBRATION"]
+    fn the_built_in_table_is_the_one_a_real_file_carries() {
+        let path = std::env::var("PF_HANDS_CALIBRATION").expect("set PF_HANDS_CALIBRATION");
+        let c = Calibration::read(path.as_ref()).unwrap();
+        // The JSON reader may cost a number its last bit.
+        let same = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-12);
+        for (side, c) in [Side::Left, Side::Right].into_iter().zip(&c.controllers) {
+            assert!(same(&c.sensor_turn, &light_table::SENSOR_TURN));
+            assert!(same(&c.sensor_place, &light_table::sensor_place(side)));
+            let table = light_table::lights(side);
+            let scale = table[0][1] / c.lights[0][1];
+            assert!((scale - 1.0).abs() < 1e-12 || (scale - 1.02).abs() < 1e-12);
+            for (own, ours) in c.lights.iter().zip(&table) {
+                let [x, y, z, facing @ ..] = *own;
+                let place = [x, y, z].map(|v| v * scale);
+                assert!(
+                    same(&place, &ours[..3]) && same(&facing, &ours[3..]),
+                    "{own:?} {ours:?}"
+                );
+            }
+            println!("{side:?}: 17 lights equal, the file's places times {scale:.4}");
+        }
     }
 
     /// Each broken part refuses the whole file.
@@ -461,6 +530,10 @@ pub(crate) mod tests {
             (
                 "late 2 s",
                 Box::new(|v| v["controllers"][0]["motion_late_ns"] = 2e9.into()),
+            ),
+            (
+                "head late 2 s",
+                Box::new(|v| v["head_late_ns"] = 2e9.into()),
             ),
             (
                 "missing field",

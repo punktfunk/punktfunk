@@ -4,12 +4,13 @@
 //! and nobody waits for a newer one, so a rule that stands still leaves the session at the last
 //! decision.
 
+use crate::send_pacing::Turns;
 use punktfunk_core::abr::frame_rule::{Decision, Stage, Why};
 use punktfunk_core::abr::record::Sent;
 use punktfunk_core::quic::{RateLine, RateReason};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use tokio::sync::watch;
 
@@ -23,6 +24,12 @@ pub(crate) struct Decided {
     opened: AtomicBool,
     /// `sent << 32 | arrived`: packets of the frames whose fate is known, both counts wrapping.
     packets: AtomicU64,
+    /// The most bytes of a frame one turn covers.
+    turn_bytes: AtomicUsize,
+    /// The turns of the session's path, from the first time another session shared it.
+    turns: OnceLock<Arc<Turns>>,
+    /// Another session shares the path now.
+    shared: AtomicBool,
     line: watch::Sender<Option<RateLine>>,
 }
 
@@ -33,6 +40,9 @@ impl Default for Decided {
             train: OnceLock::new(),
             opened: AtomicBool::new(false),
             packets: AtomicU64::new(0),
+            turn_bytes: AtomicUsize::new(0),
+            turns: OnceLock::new(),
+            shared: AtomicBool::new(false),
             line: watch::channel(None).0,
         }
     }
@@ -92,6 +102,26 @@ impl Decided {
         self.packets.store(packets, Ordering::Relaxed);
     }
 
+    /// The turns its frames take on a path another session shares, and the most bytes of a frame
+    /// one covers. `None` for a session alone on its path.
+    pub(crate) fn turns(&self) -> Option<(Arc<Turns>, usize)> {
+        let shared = self.shared.load(Ordering::Acquire);
+        let turns = self.turns.get().filter(|_| shared)?;
+        Some((turns.clone(), self.turn_bytes.load(Ordering::Relaxed)))
+    }
+
+    /// Takes in the sessions that share the path now. The first to share one begins its turns.
+    pub(crate) fn share_with<'a>(&self, others: impl Iterator<Item = &'a Decided>) {
+        // Two pairs of sessions that turn out to share one path keep the turns of each pair.
+        let mut others = others.peekable();
+        let shared = others.peek().is_some();
+        if shared {
+            let mut theirs = || others.find_map(|o| o.turns.get().cloned());
+            self.turns.get_or_init(|| theirs().unwrap_or_default());
+        }
+        self.shared.store(shared, Ordering::Release);
+    }
+
     /// Takes in a decision of a session with a rate the user `fixed`, or with none, and the rate to
     /// `ask` the encoder for. The line names the rule's own. A decision from before the opening
     /// train or a frame left, before the session `began`, opens nothing.
@@ -100,6 +130,8 @@ impl Decided {
         let pace = d.pace.map_or(0, |bytes_per_us| kbps(bytes_per_us * 8e6));
         let rates = u64::from(ask) << 32 | u64::from(pace);
         self.rates.store(rates, Ordering::Relaxed);
+        let turn_bytes = (TURN_BUDGETS * d.budget) as usize;
+        self.turn_bytes.store(turn_bytes, Ordering::Relaxed);
         if d.hold_video || !began {
             return;
         }
@@ -119,6 +151,10 @@ impl Decided {
         });
     }
 }
+
+/// The part of a frame one turn covers, in budgets. The slack a link's share leaves takes a frame
+/// this large, and an encoder that puts out more is at fault for the rest.
+const TURN_BUDGETS: f64 = 1.4;
 
 fn kbps(bits_per_s: f64) -> u32 {
     (bits_per_s / 1e3).round() as u32
@@ -196,6 +232,7 @@ impl Decided {
     pub(crate) fn set(&self, ask_kbps: u32, pace_kbps: u32) {
         let rates = u64::from(ask_kbps) << 32 | u64::from(pace_kbps);
         self.rates.store(rates, Ordering::Relaxed);
+        self.turn_bytes.store(1 << 20, Ordering::Relaxed);
         self.opened.store(true, Ordering::Release);
     }
 }
@@ -285,6 +322,24 @@ mod tests {
         assert!(!lines.has_changed().unwrap());
         cell.decide(&decision(Why::HostLate, Stage::Link), 14_000, true, false);
         assert!(lines.has_changed().unwrap());
+    }
+
+    #[test]
+    fn sessions_on_one_path_take_the_same_turns() {
+        let [a, b, c] = std::array::from_fn(|_| Decided::default());
+        a.decide(&decision(Why::Bound, Stage::Link), 20_000, true, false);
+        a.share_with([].into_iter());
+        assert!(a.turns().is_none(), "alone");
+        a.share_with([&b].into_iter());
+        b.share_with([&a].into_iter());
+        let (turns, most) = a.turns().unwrap();
+        assert_eq!(most, 58_333, "1.4 budgets");
+        assert!(Arc::ptr_eq(&turns, &b.turns().unwrap().0));
+        // The first leaves, and one more comes to the second.
+        b.share_with([].into_iter());
+        assert!(b.turns().is_none());
+        c.share_with([&b].into_iter());
+        assert!(Arc::ptr_eq(&turns, &c.turns().unwrap().0));
     }
 
     /// `frames` of a 60 Hz stream leave `over` their ask, which is asked for anew after each.
