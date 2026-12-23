@@ -403,7 +403,7 @@ t_imu_optical_filter_get_relation_far(const t_imu_optical_filter *f,
 	}
 	double dt = (double)(timestamp_ns - s.t) * 1e-9;
 	dt = std::max(0.0, std::min(dt, far_s > 0.0 ? far_s : (double)f->params.max_prediction_ns * 1e-9));
-	// F4 (K_HOLD=2): ahead of the last IMU sample its push goes on as well as the speed, turning with the
+	// F4 (K_HOLD): ahead of the last IMU sample its push goes on as well as the speed, turning with the
 	// controller, in steps of 4 ms.
 	if (!f->imu.empty() && dt > 0.0) {
 		const ImuSample last = f->imu.back();
@@ -477,7 +477,7 @@ t_imu_optical_filter_get_stats(const t_imu_optical_filter *f, t_imu_optical_filt
 }
 
 /*
- * Two copies of one filter (switch A with REDO): the first takes a pose only when an IMU sample at or after its
+ * Two copies of one filter: the first takes a pose only when an IMU sample at or after its
  * exposure is there; the second is the first plus the poses still waiting, each fused with the last sample held.
  */
 

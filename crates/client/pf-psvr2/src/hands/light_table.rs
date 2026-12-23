@@ -4,7 +4,7 @@
 //! Origin: these numbers were read out of Sony's PC driver for the PS VR2. We did not measure
 //! them. They come through `pssense_led_model.h` of Monado's Mac port (Copyright 2026, Beyley
 //! Cardellio, BSL-1.0; commit and licence text in `vendor/monado`), which says "Data extracted
-//! from Sony's PC driver". The maintainer decided on 2026-12-23 that Punktfunk ships them.
+//! from Sony's PC driver".
 //!
 //! Only [`TABLE_SCALE`] is ours.
 

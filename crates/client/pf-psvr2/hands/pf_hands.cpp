@@ -770,5 +770,3 @@ pf_hands_pose(const pf_hands *p, int side, int64_t at_ns, pf_hand *out)
 	*out = x;
 	return true;
 }
-
-// --- For the replay harness only (pf_hands_replay.h, built with PF_HANDS_REPLAY) -----------------------------------

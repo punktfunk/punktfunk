@@ -104,7 +104,7 @@ void
 t_imu_optical_filter_destroy(struct t_imu_optical_filter **filter_ptr);
 
 //! Push one IMU sample (body frame). Samples must arrive in time order. @p limited: an accelerometer axis is at
-//! the end of its range, so the push is trusted less (switch F2).
+//! the end of its range, so the push is trusted less (F2, K_LIMIT).
 void
 t_imu_optical_filter_push_imu(struct t_imu_optical_filter *filter,
                               int64_t timestamp_ns,
