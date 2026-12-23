@@ -89,7 +89,7 @@ impl Tree {
             && scrolls.all(|s| self.axis(s) == Axis::Horizontal)
     }
 
-    fn axis(&self, scroll: NodeId) -> Axis {
+    pub(super) fn axis(&self, scroll: NodeId) -> Axis {
         match &self.node(scroll).kind {
             Kind::Scroll(s) => s.axis,
             _ => Axis::Vertical,

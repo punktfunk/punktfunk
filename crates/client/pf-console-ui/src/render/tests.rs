@@ -826,7 +826,7 @@ fn a_carousel_tells_its_card_that_it_rests() {
     tree.menu(MenuEvent::Move(Right), &mut |_, _| false);
     tree.menu(MenuEvent::Move(Down), &mut |_, _| false);
     let heard = run(&mut tree, 90);
-    assert_eq!(heard, [rests(2), rests(13)], "and the verb");
+    assert_eq!(heard, [rests(13), rests(2)], "the verb has less to go");
 
     // At the row's end nothing scrolls, and the card's own motion counts.
     let last = cards[11];
@@ -843,6 +843,39 @@ fn a_carousel_tells_its_card_that_it_rests() {
     tree.remove(last);
     assert_eq!(run(&mut tree, 90), [rests(10)], "what took its place");
     assert_eq!(tree.current(row), Some(cards[10]));
+}
+
+/// A card has come to rest in the frame in which the spring of the cursor would have less than a
+/// twentieth of a step to go: where the row scrolls, and where its end holds it and only the card
+/// moves.
+#[test]
+fn a_card_rests_before_the_last_of_its_glide() {
+    let kc = (crate::anim::SPRING_K, crate::anim::SPRING_C);
+    let mut cursor = crate::anim::Spring::rest(0.0);
+    let spring = (1..).find(|_| {
+        cursor.step(1.0, kc.0, kc.1, 1.0 / 60.0);
+        (cursor.pos - 1.0).abs() < motion::LEFT
+    });
+    for from in [0, 6] {
+        let (mut tree, _, cards) = page(8, Follow::Start);
+        tree.set(cards[from + 1], Attr::Send(Moves::Scale, Some(To(1.0, kc))));
+        rest_after(&mut tree, &[MenuDir::Right; 6][..from]);
+        tree.listen(cards[from + 1], "rest", true);
+        tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
+        tree.set(
+            cards[from + 1],
+            Attr::Send(Moves::Scale, Some(To(1.04, kc))),
+        );
+        let rested = (1..200).find(|_| {
+            let mut heard = false;
+            frame_heard(&mut tree, (400.0, 300.0), 1.0, &mut |_, ev| {
+                heard |= ev == Event::Rest;
+                true
+            });
+            heard
+        });
+        assert_eq!(rested, spring, "from card {from}");
+    }
 }
 
 /// Focus that went elsewhere by name leaves nothing for the next one that is gone.

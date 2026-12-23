@@ -41,8 +41,9 @@ pub(crate) enum Event {
     /// Focus arrived on it: a person moved it here, or it landed here on its own, as the first
     /// target or in place of one that went.
     Focus,
-    /// It is its scroll's current target ([`Tree::current`]), and it has come to rest: neither its
-    /// own motion nor the scroll moves it any more. Once for each time it becomes current.
+    /// It is its scroll's current target ([`Tree::current`]), and as good as stands: neither its own
+    /// motion nor the scroll has [`motion::LEFT`] of a step to go. Once for each time it becomes
+    /// current.
     Rest,
     /// The pad's second verb, on what has focus.
     Secondary,

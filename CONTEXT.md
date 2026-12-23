@@ -291,8 +291,9 @@ tree takes it there, and no component runs on the way.
 
 **Current**: the node a list or a row goes by: the one in it that has focus, or had it last.
 
-**Rest**: a list or a row has come to rest once its current node stands and nothing moves it any
-more. Home asks for a host's games then, not for every host it passes.
+**Rest**: a list or a row has come to rest once its current node has less than a twentieth of a step
+to go. What is left of the glide then is too small to wait for. Home asks for a host's games then,
+not for every host it passes.
 
 **Hang**: a row hangs from the row before it when it belongs to that row's current node and stands
 under it, as a host's buttons stand under its card.

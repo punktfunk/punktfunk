@@ -70,14 +70,24 @@ pub(crate) enum Moves {
     Number,
 }
 
+/// What moves by less than this share of its way counts as come to rest for its owner: a glide's
+/// last few pixels take as long as all the others.
+pub(super) const LEFT: f64 = 0.05;
+
 /// A value on its way to its goal.
 #[derive(Clone, Copy)]
 struct Track {
     now: Spring,
     to: To,
+    /// The furthest it was from a goal since it last stood on one.
+    way: f64,
 }
 
 impl Track {
+    fn still(&self) -> bool {
+        self.now.pos == self.to.0 && self.now.vel == 0.0
+    }
+
     fn step(&mut self, moves: Moves, dt: f64, snap: bool) {
         let To(to, (k, c)) = self.to;
         if snap {
@@ -105,14 +115,22 @@ impl Motion {
     /// Sends `moves` to `to`. Without one the node stands as laid out again, at once.
     pub(super) fn send(&mut self, moves: Moves, to: Option<To>) {
         let track = &mut self.tracks[moves as usize];
-        *track = to.map(|to| Track {
-            now: track.map_or(Spring::rest(to.0), |t| t.now),
-            to,
+        *track = to.map(|to| {
+            let now = track.map_or(Spring::rest(to.0), |t| t.now);
+            let was = track.filter(|t| !t.still()).map_or(0.0, |t| t.way);
+            let way = was.max((now.pos - to.0).abs());
+            Track { now, to, way }
         });
     }
 
     fn still(&self) -> bool {
-        (self.tracks.iter().flatten()).all(|t| t.now.pos == t.to.0 && t.now.vel == 0.0)
+        self.tracks.iter().flatten().all(Track::still)
+    }
+
+    /// Each value has less than [`LEFT`] of its way to go.
+    fn near(&self) -> bool {
+        let near = |t: &Track| (t.now.pos - t.to.0).abs() <= LEFT * t.way;
+        self.tracks.iter().flatten().all(near)
     }
 
     fn now(&self, moves: Moves) -> Option<f64> {
@@ -233,23 +251,38 @@ impl Tree {
         }
     }
 
-    /// Tells each scroll's current target that it has come to rest, once it has.
+    /// Tells each scroll's current target that it has come to rest, once it has. How far the scroll
+    /// has to go counts in steps, from one target to the next.
     pub(super) fn rest_current(&mut self, fire: Fire) {
         for i in 0..self.scrolls().len() {
             let scroll = self.scrolls()[i];
             let Kind::Scroll(s) = &self.node(scroll).kind else {
                 continue;
             };
-            let Some((on, _)) = s.current.filter(|_| !s.rested) else {
+            let Some((on, at)) = s.current.filter(|_| !s.rested) else {
                 continue;
             };
-            let moves = (self.node(on).motion.as_ref()).is_some_and(|m| !m.still());
-            if moves || s.scroll.moving() || s.scroll.following() {
+            let near = (self.node(on).motion.as_ref()).is_none_or(|m| m.near());
+            let to_go = (s.scroll.offset - s.scroll.destination()).abs();
+            if !near || s.scroll.moving() || f64::from(to_go) >= LEFT * self.pitch(scroll, at) {
                 continue;
             }
             self.scrolled(scroll).expect("a scroll").rested = true;
             self.fire(on, Event::Rest, fire);
         }
+    }
+
+    /// How far the `at`th target of `scroll` is from the one beside it, px, or how long it is when
+    /// it is alone.
+    fn pitch(&self, scroll: NodeId, at: usize) -> f64 {
+        let along = |t: &NodeId| match self.axis(scroll) {
+            Axis::Vertical => (self.node(*t).rect.top, self.node(*t).rect.height()),
+            Axis::Horizontal => (self.node(*t).rect.left, self.node(*t).rect.width()),
+        };
+        let held = || (self.targets().iter()).filter(|t| self.around(**t) == Some(scroll));
+        let own = held().nth(at).map_or((0.0, 0.0), along);
+        let beside = held().nth(at + 1).or(held().nth(at.wrapping_sub(1)));
+        f64::from(beside.map_or(own.1, |t| (along(t).0 - own.0).abs()))
     }
 
     /// A move `dir` from `from` was refused: the container that takes it is kicked back.
