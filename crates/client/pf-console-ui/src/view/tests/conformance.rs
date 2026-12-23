@@ -433,7 +433,7 @@ impl Rolls {
                 tree.focus_on(&key.to_string(), fire);
                 return;
             }
-            8 => return tree.leave(),
+            8 => return tree.leave(fire),
             _ => return self.point(tree, fire),
         };
         tree.menu(menu, fire);
@@ -451,7 +451,7 @@ impl Rolls {
         let (x, y) = (self.roll(200) as f64, self.roll(300) as f64);
         let p = Pointer { x, y, kind };
         match kind {
-            PointerKind::PanStart { .. } | PointerKind::Pan { .. } => tree.pan(p),
+            PointerKind::PanStart { .. } | PointerKind::Pan { .. } => tree.pan(p, fire),
             _ => tree.pointer(p, fire),
         };
     }

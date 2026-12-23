@@ -407,7 +407,8 @@ fn a_list_lags_past_its_end_and_springs_back() {
     let (mut tree, scroll, _) = list(20);
     frame(&mut tree);
     let offset = |t: &mut Tree| t.scrolled(scroll).unwrap().scroll.offset;
-    let finger = |tree: &mut Tree, kind| assert!(tree.pan(at(100.0, 200.0, kind)));
+    let finger =
+        |tree: &mut Tree, kind| assert!(tree.pan(at(100.0, 200.0, kind), &mut |_, _| false));
     finger(&mut tree, PointerKind::PanStart { horizontal: false });
     for past in [-50.0..-49.0, -70.0..-55.0] {
         finger(&mut tree, PointerKind::Pan { dx: 0.0, dy: 50.0 });
@@ -606,7 +607,7 @@ fn a_node_asks_for_focus_when_it_comes() {
     frame(&mut tree);
     assert_eq!(tree.focus, Some(blocks[19]), "once");
     tree.remove(choice);
-    tree.leave();
+    tree.leave(&mut |_, _| false);
     opens(&mut tree);
     frame(&mut tree);
     assert_eq!(tree.focus, None, "focus is outside the tree");
@@ -700,9 +701,7 @@ fn a_node_hears_that_focus_left_it() {
     frame_heard(&mut tree, (400.0, 300.0), 1.0, &mut hear);
     tree.remove(blocks[2]);
     frame_heard(&mut tree, (400.0, 300.0), 1.0, &mut hear);
-    tree.leave();
-    frame_heard(&mut tree, (400.0, 300.0), 1.0, &mut hear);
-    frame_heard(&mut tree, (400.0, 300.0), 1.0, &mut hear);
+    tree.leave(&mut hear);
     use Event::{Blur, Focus};
     assert_eq!(heard[..3], [(0, Focus), (0, Blur), (1, Focus)]);
     assert_eq!(heard[3..5], [(1, Blur), (2, Focus)], "it takes none");
@@ -725,7 +724,7 @@ fn focus_leaves_the_tree_and_comes_back_by_name() {
     tree.set(scroll, Attr::Id(Some("list".into())));
     rest_after(&mut tree, &[MenuDir::Down]);
     assert_eq!(tree.plate_rect().unwrap().0, tree.rect("b").unwrap());
-    tree.leave();
+    tree.leave(&mut |_, _| false);
     frame(&mut tree);
     assert!(tree.plate_busy(), "the plate fades");
     for _ in 0..90 {
@@ -747,7 +746,7 @@ fn focus_leaves_the_tree_and_comes_back_by_name() {
     assert_eq!(heard, [(2, Event::Focus)]);
     frame(&mut tree);
     assert_eq!(tree.focus, Some(blocks[2]));
-    tree.leave();
+    tree.leave(&mut |_, _| false);
     let over = at(100.0, 25.0, PointerKind::Move);
     assert!(tree.pointer(over, &mut |_, _| false) && tree.focus == Some(blocks[0]));
 
@@ -782,7 +781,10 @@ fn drag(tree: &mut Tree, dy: f64) {
         PointerKind::Pan { dx: 0.0, dy },
         PointerKind::Fling { vx: 0.0, vy: 0.0 },
     ] {
-        assert!(tree.pan(at(100.0, 200.0, kind)), "{kind:?}");
+        assert!(
+            tree.pan(at(100.0, 200.0, kind), &mut |_, _| false),
+            "{kind:?}"
+        );
     }
 }
 
@@ -804,7 +806,7 @@ fn a_drag_parks_the_list_until_focus_moves() {
     }
     assert_eq!(offset(&mut tree), 75.0, "the fifth block in the middle");
     let aside = PointerKind::PanStart { horizontal: true };
-    assert!(!tree.pan(at(100.0, 200.0, aside)));
+    assert!(!tree.pan(at(100.0, 200.0, aside), &mut |_, _| false));
 }
 
 /// The first blocks share the list's start as their target, so a step between two of them asks
@@ -912,7 +914,7 @@ fn an_open_field_takes_what_is_typed() {
 /// it leaves is the tree's.
 #[test]
 fn a_node_meets_the_pointer_in_its_own_rectangle() {
-    use PointerKind::{Cancel, Move, Press, Release};
+    use PointerKind::{Cancel, LongPress, Move, Press, Release};
     let (mut tree, scroll, blocks) = list(3);
     tree.name(scroll, 9);
     for node in [blocks[1], scroll] {
@@ -971,6 +973,8 @@ fn a_node_meets_the_pointer_in_its_own_rectangle() {
         go(&mut tree, 0.0, 0.0, ends);
         assert_eq!(go(&mut tree, 0.0, 0.0, ends), (false, vec![]));
     }
+    assert!(go(&mut tree, 300.0, 120.0, LongPress).0, "a hold too");
+    assert!(!go(&mut tree, 40.0, 120.0, LongPress).0, "it left that");
     // What lies over it takes its points.
     let root = tree.root();
     let over = cell(&mut tree, root);
@@ -1000,7 +1004,7 @@ fn a_click_acts_on_its_press_and_a_tap_at_its_lift() {
         let mut acted = Vec::new();
         finger.feed(input, 1.0, 0.0, |p| match p.kind {
             PointerKind::PanStart { .. } | PointerKind::Pan { .. } | PointerKind::Fling { .. } => {
-                tree.pan(p)
+                tree.pan(p, &mut |_, _| false)
             }
             _ => tree.pointer(p, &mut |name, _| {
                 acted.push(name);
@@ -1834,7 +1838,10 @@ fn a_wheel_and_a_finger_run_along_a_sideways_scroll() {
     tree.pointer(wheel, &mut |_, _| false);
     assert_eq!(tree.focus, Some(cards[1]));
     let (x, y) = (200.0, 25.0);
-    assert!(!tree.pan(at(x, y, PointerKind::PanStart { horizontal: false })));
+    assert!(!tree.pan(
+        at(x, y, PointerKind::PanStart { horizontal: false }),
+        &mut |_, _| false
+    ));
     for kind in [
         PointerKind::PanStart { horizontal: true },
         PointerKind::Pan {
@@ -1842,12 +1849,15 @@ fn a_wheel_and_a_finger_run_along_a_sideways_scroll() {
             dy: 9.0,
         },
     ] {
-        assert!(tree.pan(at(x, y, kind)), "{kind:?}");
+        assert!(tree.pan(at(x, y, kind), &mut |_, _| false), "{kind:?}");
     }
     rest_after(&mut tree, &[]);
     let offset = |tree: &mut Tree| tree.scrolled(row).unwrap().scroll.offset;
     assert_eq!(offset(&mut tree), 300.0, "where the finger holds it");
-    tree.pan(at(x, y, PointerKind::Fling { vx: 0.0, vy: 0.0 }));
+    tree.pan(
+        at(x, y, PointerKind::Fling { vx: 0.0, vy: 0.0 }),
+        &mut |_, _| false,
+    );
     rest_after(&mut tree, &[]);
     rest_after(&mut tree, &[MenuDir::Right]);
     assert_eq!(offset(&mut tree), 360.0);
@@ -1870,7 +1880,7 @@ fn a_carousel_let_go_lands_on_a_card() {
             PointerKind::Pan { dx, dy: 0.0 },
             PointerKind::Fling { vx, vy: 0.0 },
         ] {
-            assert!(tree.pan(at(60.0, y, kind)));
+            assert!(tree.pan(at(60.0, y, kind), &mut |_, _| false));
         }
         let mut was = offset(tree);
         let mut step = |_| {
@@ -1919,7 +1929,7 @@ fn a_tap_on_a_flying_carousel_acts_on_nothing() {
             vy: 0.0,
         },
     ] {
-        tree.pan(at(60.0, 25.0, kind));
+        tree.pan(at(60.0, 25.0, kind), &mut |_, _| false);
     }
     frame(&mut tree);
     let tap = |tree: &mut Tree| {
@@ -1955,12 +1965,15 @@ fn a_slide_goes_with_a_finger_and_lands_on_an_end() {
             PointerKind::PanStart { horizontal: false },
             PointerKind::Pan { dx: 0.0, dy },
         ] {
-            assert!(tree.pan(at(60.0, 200.0, kind)));
+            assert!(tree.pan(at(60.0, 200.0, kind), &mut |_, _| false));
         }
         let was = tree.on_screen(on).top;
         frame(tree);
         assert!((tree.on_screen(on).top - was - dy as f32).abs() < 0.001);
-        tree.pan(at(60.0, 200.0, PointerKind::Fling { vx: 0.0, vy }));
+        tree.pan(
+            at(60.0, 200.0, PointerKind::Fling { vx: 0.0, vy }),
+            &mut |_, _| false,
+        );
         let was = tree.on_screen(on).top;
         frame(tree);
         tree.on_screen(on).top - was
@@ -2823,7 +2836,7 @@ fn a_fling_runs_through_a_window() {
             vy: -6_000.0,
         },
     ] {
-        assert!(long.tree.pan(at(100.0, 200.0, kind)));
+        assert!(long.tree.pan(at(100.0, 200.0, kind), &mut |_, _| false));
     }
     let mut most = 0;
     for _ in 0..240 {
@@ -3096,7 +3109,7 @@ fn a_lost_plate_fades_out_where_it_was() {
     let (mut tree, _, _) = page(8, Follow::Start);
     rest_after(&mut tree, &[MenuDir::Right, MenuDir::Right]);
     let was = tree.plate_rect().unwrap().0;
-    tree.leave();
+    tree.leave(&mut |_, _| false);
     frame(&mut tree);
     let now = tree.plate_rect().unwrap().0;
     assert_eq!(now, was);
@@ -3227,7 +3240,7 @@ fn a_look_changes_at_once_with_focus() {
     tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
     frame(&mut tree);
     assert_eq!((on(0), on(1)), (false, true));
-    tree.leave();
+    tree.leave(&mut |_, _| false);
     frame(&mut tree);
     assert_eq!((on(0), on(1)), (false, false));
 }

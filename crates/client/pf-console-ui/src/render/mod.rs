@@ -106,8 +106,8 @@ impl Event {
 /// corner. A node that took a press gets every move until the release, also from outside of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Touched {
-    /// [`PointerKind::Press`], [`PointerKind::Move`], [`PointerKind::Release`] or
-    /// [`PointerKind::Cancel`].
+    /// [`PointerKind::Press`], [`PointerKind::LongPress`], [`PointerKind::Move`],
+    /// [`PointerKind::Release`] or [`PointerKind::Cancel`].
     pub(crate) kind: PointerKind,
     pub(crate) x: f64,
     pub(crate) y: f64,

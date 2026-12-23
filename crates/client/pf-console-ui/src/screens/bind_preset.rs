@@ -252,7 +252,7 @@ impl ScreenView for BindPresetScreen {
     }
 
     fn pan(&mut self, p: Pointer) -> bool {
-        self.list.tree().pan(p)
+        self.list.tree().pan(p, &mut |_, _| false)
     }
 
     fn announcement(&self, _ctx: &Ctx) -> Option<String> {

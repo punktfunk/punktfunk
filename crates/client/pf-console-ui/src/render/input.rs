@@ -103,9 +103,9 @@ impl Tree {
     /// Offers `p` to the topmost node under it, and up from there, each in its own rectangle. The
     /// one that takes a press gets focus, and has the pointer until it is released.
     fn touch(&mut self, p: Pointer, fire: Fire) -> bool {
-        use PointerKind::{Cancel, Move, Press, Release};
+        use PointerKind::{Cancel, LongPress, Move, Press, Release};
         let ends = matches!(p.kind, Release | Cancel);
-        if !ends && !matches!(p.kind, Move | Press) {
+        if !ends && !matches!(p.kind, Move | Press | LongPress) {
             return false;
         }
         if let Some(on) = self
@@ -184,7 +184,11 @@ impl Tree {
     /// A finger's drag: the scroll it started on along its axis follows it, and flies on at its
     /// lift. A drag up or down that started on none goes to the node that slides
     /// ([`super::Slide`]). `false` when nothing takes it.
-    pub(crate) fn pan(&mut self, p: Pointer) -> bool {
+    pub(crate) fn pan(&mut self, p: Pointer, fire: Fire) -> bool {
+        if self.deaf() {
+            return false;
+        }
+        self.reseat(fire);
         if let PointerKind::PanStart { horizontal } = p.kind {
             self.dragging = self.draggable(p, horizontal);
         }
@@ -329,20 +333,18 @@ impl Tree {
         true
     }
 
-    /// Focus goes to something that is no node here. Nothing in the tree has it until
-    /// [`Self::focus_on`] or a pointer brings it back. The node that had it hears so with the next
-    /// input or frame.
-    pub(crate) fn leave(&mut self) {
+    /// Focus goes to something that is no node here, and the node that had it hears so. Nothing in
+    /// the tree has it until [`Self::focus_on`] or a pointer brings it back.
+    pub(crate) fn leave(&mut self, fire: Fire) {
         self.away = true;
-        self.left = self.focus.take().or(self.left);
+        let left = self.focus.take();
+        self.blur(left, fire);
     }
 
-    /// Tells the node that lost focus, if it still stands.
-    fn tell_left(&mut self, fire: Fire) {
-        if let Some(node) = self.left.take() {
-            if self.nodes.get_node_context(node).is_some() {
-                self.fire(node, Event::Blur, fire);
-            }
+    /// Tells `node` that focus left it, if it still stands.
+    fn blur(&self, node: Option<NodeId>, fire: Fire) {
+        if let Some(node) = node.filter(|n| self.nodes.get_node_context(*n).is_some()) {
+            self.fire(node, Event::Blur, fire);
         }
     }
 
@@ -368,11 +370,7 @@ impl Tree {
     /// took its place in its scroll, or else the nearest to where it was. A new one hears of it, and
     /// so does one that lost it and still stands.
     pub(crate) fn reseat(&mut self, fire: Fire) {
-        if self.deaf() {
-            return;
-        }
-        self.tell_left(fire);
-        if self.away {
+        if self.deaf() || self.away {
             return;
         }
         let focus = self.focus;
@@ -395,8 +393,8 @@ impl Tree {
                 let places = self.targets().iter().map(|t| (id(*t), self.on_screen(*t)));
                 nearest(was, places.filter(|(_, r)| !r.is_empty()))
             });
-        self.left = self.focus.take();
-        self.tell_left(fire);
+        let left = self.focus.take();
+        self.blur(left, fire);
         let near = near.map(|i| NodeId::from(i.0));
         if let Some(to) = self.heir.take().or(near).or(first) {
             self.give(to, fire);
@@ -544,8 +542,7 @@ impl Tree {
         (self.away, self.heir, self.comes) = (false, None, None);
         self.vacated = None;
         let was = self.focus.replace(to).filter(|was| *was != to);
-        self.left = was.or(self.left);
-        self.tell_left(fire);
+        self.blur(was, fire);
         self.make_current(to);
         // Now and not with the next frame: a second step can come before it.
         self.places.remember(self.focus.map(id));

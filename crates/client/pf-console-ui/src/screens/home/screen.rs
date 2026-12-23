@@ -203,7 +203,7 @@ impl HomeScreen {
         };
         self.view.show(props);
         match to {
-            Spot::Games => self.view.tree().leave(),
+            Spot::Games => self.view.tree().leave(&mut |_, _| false),
             Spot::Verb(i) => self.focus(&verb_id(i), ctx, fx),
             Spot::Tile => {
                 let key = keys(ctx).nth(self.state.at(ctx.hosts));
@@ -267,7 +267,7 @@ impl HomeScreen {
         let mut games = |p| self.shelf.as_mut().is_some_and(|s| s.pan(p));
         match p.kind {
             PointerKind::PanStart { .. } if self.under => {
-                self.held = tree.pan(p);
+                self.held = tree.pan(p, &mut |_, _| false);
                 // The games stop too, wherever on the page the finger is.
                 if let Some(on) = tree.room_from(GAMES) {
                     let (x, y) = (on.center_x().into(), f64::from(on.top) + 1.0);
@@ -280,10 +280,11 @@ impl HomeScreen {
                     false => (dy - scrolled).max(0.0),
                 };
                 let kind = |dy| PointerKind::Pan { dx, dy };
-                tree.pan(Pointer {
+                let p = Pointer {
                     kind: kind(row),
                     ..p
-                });
+                };
+                tree.pan(p, &mut |_, _| false);
                 games(Pointer {
                     kind: kind(dy - row),
                     ..p
@@ -296,10 +297,11 @@ impl HomeScreen {
                     false => (vy, 0.0),
                 };
                 let kind = |vy| PointerKind::Fling { vx, vy };
-                tree.pan(Pointer {
+                let p = Pointer {
                     kind: kind(row),
                     ..p
-                });
+                };
+                tree.pan(p, &mut |_, _| false);
                 games(Pointer {
                     kind: kind(on),
                     ..p
@@ -376,7 +378,7 @@ impl ScreenView for HomeScreen {
             return true;
         }
         let games = self.view.tree().room_from(GAMES);
-        self.view.tree().pan(p) || self.under && games.is_some_and(|r| p.hits(r))
+        self.view.tree().pan(p, &mut |_, _| false) || self.under && games.is_some_and(|r| p.hits(r))
     }
 
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {

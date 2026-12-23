@@ -434,7 +434,10 @@ fn a_scroll_that_leaves_flies_on() {
         assert!(now > was, "{was} {now}");
         was = now;
     }
-    assert!(!tree.pan(at(200.0, 100.0, PointerKind::Pan { dx: 0.0, dy: 30.0 })));
+    assert!(!tree.pan(
+        at(200.0, 100.0, PointerKind::Pan { dx: 0.0, dy: 30.0 }),
+        &mut |_, _| false
+    ));
 }
 
 /// A tree drawn in steps of a millisecond. The first frame that breaks a rule ends the test.
@@ -671,7 +674,7 @@ fn a_finger_keeps_the_rules() {
         w.settle();
         let pan = |w: &mut Walk, kind| {
             let p = at(200.0 * k, 25.0 * k, kind);
-            w.act(|t| assert!(t.pan(p)));
+            w.act(|t| assert!(t.pan(p, &mut |_, _| false)));
         };
         for (ways, ends) in [
             (vec![(-0.8, 250)], -800.0),
