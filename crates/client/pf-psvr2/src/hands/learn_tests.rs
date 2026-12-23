@@ -753,6 +753,97 @@ fn a_wrong_size_of_camera_0_is_worth_a_new_version() {
     }
 }
 
+/// One second in a minute shows a camera a degree off its place. An hour of that makes no rig stale,
+/// be it learned here or known from before.
+#[test]
+fn a_bad_second_a_minute_never_makes_a_rig_stale() {
+    let good = Play::default();
+    let bad = Play {
+        truth: turned(1, 1.0),
+        ..Play::default()
+    };
+    for known in [None, Some(&eyes())] {
+        let mut l = learner(&spoiled(&USUAL), known);
+        good.watch(&mut l, 0.0, 60.0, TAKEN);
+        for t in (0..9_000).map(|k| 60_000 * MS + k * 400 * MS) {
+            let minute = t % (60_000 * MS);
+            let w = if minute < 1_000 * MS { &bad } else { &good };
+            if l.add(t, &w.lights(t)) {
+                while l.work() {}
+            }
+            assert_eq!(l.result().stale, 0, "after {} minutes", t / (60_000 * MS));
+        }
+    }
+}
+
+/// A camera moves and moves back: the start lands on the rig handed out before. The rig stays marked
+/// stale until a new version, and that comes.
+#[test]
+fn only_a_new_version_ends_stale() {
+    let w = Play::default();
+    let mut l = learner(&spoiled(&USUAL), None);
+    w.watch(&mut l, 0.0, 200.0, |r| r.done != 0);
+    let moved = Play {
+        truth: turned(1, 1.0),
+        ..Play::default()
+    };
+    let mut t = moved.watch(&mut l, 200.0, 300.0, |r| r.stale != 0);
+    let before = l.result().version;
+    while t < 400.0 && l.result().version == before {
+        assert_eq!(l.result().stale, 1);
+        if l.add((t * 1e9) as i64, &w.lights((t * 1e9) as i64)) {
+            while l.work() {
+                let r = l.result();
+                assert!(r.stale == 1 || r.version > before);
+            }
+        }
+        t += 0.1;
+    }
+    let r = l.result();
+    let (deg, _) = away(&r, &w.truth);
+    assert!(r.version > before && r.stale == 0 && deg < 0.15);
+}
+
+/// Memory runs out in each of many pieces in turn, before and after the first rig: the rig handed
+/// out is untouched and not called stale, and the learner goes on.
+#[test]
+fn no_memory_costs_the_poses_and_not_the_rig() {
+    let w = Play::default();
+    let mut l = learner(&spoiled(&USUAL), None);
+    let mut t = 0.0;
+    for piece in 0..60 {
+        let mut n = 0;
+        while n <= piece {
+            if l.add((t * 1e9) as i64, &w.lights((t * 1e9) as i64)) {
+                while n < piece && l.work() {
+                    n += 1;
+                }
+                n += 1;
+            }
+            t += 0.1;
+        }
+        l.ignore(check::NO_MEMORY);
+        l.work();
+        l.ignore(0);
+        assert_eq!(l.result().stale, 0);
+    }
+    t = w.watch(&mut l, t, t + 60.0, TAKEN);
+    let r = l.result();
+    assert!(r.version > 0);
+    l.ignore(check::NO_MEMORY);
+    t = w.watch(&mut l, t + 0.5, t + 2.0, NEVER);
+    let after = l.result();
+    assert_eq!((after.version, after.stale), (r.version, 0));
+    assert_eq!(format!("{:?}", after.cameras), format!("{:?}", r.cameras));
+    t = w.watch(&mut l, t, t + 200.0, |r| r.done != 0);
+    let moved = Play {
+        truth: turned(1, 1.0),
+        ..Play::default()
+    };
+    moved.watch(&mut l, t, t + 100.0, |r| r.stale != 0);
+    assert_eq!(l.result().stale, 1);
+}
+
 /// The library takes no camera, light or controller that cannot be.
 #[test]
 fn a_rig_that_cannot_be_is_refused() {

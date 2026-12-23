@@ -27,6 +27,7 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <new>
 #include <vector>
 
 using namespace xrt::tracking::constellation;
@@ -60,9 +61,11 @@ constexpr int kMostNeed = 40;
 constexpr double kSamePx = 8;
 //! Exposures kept for a rig at work while other pieces are done.
 constexpr size_t kQueued = 8;
-//! A camera has moved when leaving it out alone found hands in this many exposures: a camera in its place hides three
-//! in ten minutes, one turned by a degree a dozen in one or two.
+//! A camera has moved when leaving it out alone found hands in this many exposures. The counts are halved every
+//! kHiddenHalved exposures, so it takes more than one exposure in 40 to get there. Bad ones are rarer, and a
+//! camera turned by a degree hides a hand in more than one in 20.
 constexpr int kMoved = 12;
+constexpr int kHiddenHalved = 240;
 //! A start that ends this close to the rig at work found nothing new.
 constexpr double kNewPx = 1.5;
 constexpr double kCellM = 0.06;
@@ -662,8 +665,16 @@ struct pf_hands_learn
 	std::vector<View> views, half[2];
 	Cameras half_rig[2];
 	std::map<Cell, int> cells;
-	int bad{0}, grown{0}, missed{0}, found{0};
-	int hidden[kCameras]{}; // hands found only without that camera
+	int bad{0}, grown{0}, missed{0}, found{0}, looked{0};
+	int hidden[kCameras]{}; // hands found only without that camera, of late
+
+	//! The camera Join tries, and the best of those tried in a start.
+	struct
+	{
+		int camera{0}, pass{0}, best{-1};
+		double part{0};
+		Cameras turned, joined;
+	} joining;
 
 	//! The rig at work while a start looks for another.
 	struct
@@ -757,7 +768,7 @@ struct pf_hands_learn
 	begin_again()
 	{
 		refining = false;
-		bad = grown = missed = found = fresh = 0;
+		bad = grown = missed = found = looked = fresh = 0;
 		std::fill(hidden, hidden + kCameras, 0);
 		need = kFirstNeed;
 		waiting.clear();
@@ -768,6 +779,22 @@ struct pf_hands_learn
 		stage = Stage::Rest;
 		out.done = false;
 		out.stale = out.learned != 0;
+	}
+
+	//! Drops the work in hand and all poses. What was handed out stays as it was, `stale` too. The rig in it goes on
+	//! collecting poses; without one, or with a stale one, a start is next.
+	void
+	no_memory()
+	{
+		const bool stale = out.stale;
+		samples.clear();
+		begin_again();
+		out.stale = stale;
+		if (out.learned != 0 && !stale) {
+			rig = passed;
+			with = out.learned;
+			refining = true;
+		}
 	}
 
 	//! Ends a start that led nowhere: the rig at work, if there was one, goes on.
@@ -857,6 +884,10 @@ struct pf_hands_learn
 			judge();
 			break;
 		}
+		if ((ignored & PF_LEARN_NO_MEMORY) != 0) {
+			ignored &= ~PF_LEARN_NO_MEMORY;
+			throw std::bad_alloc();
+		}
 	}
 
 	void
@@ -895,6 +926,12 @@ struct pf_hands_learn
 		if (missed + found >= 60) {
 			missed /= 2;
 			found /= 2;
+		}
+		if (++looked >= kHiddenHalved) {
+			looked = 0;
+			for (int &h : hidden) {
+				h /= 2;
+			}
 		}
 		if (v.empty()) {
 			wait(Sample(x));
@@ -1012,12 +1049,13 @@ struct pf_hands_learn
 			start_failed();
 			return;
 		}
-		out.stale = out.learned != 0 && apart(rig, passed, with & out.learned) > kNewPx;
+		// Only a new version ends `stale`: a start may land on the rig handed out.
+		out.stale = out.stale || (out.learned != 0 && apart(rig, passed, with & out.learned) > kNewPx);
 		out.done = false;
 		kept.with = 0;
 		refining = true;
 		need = kFirstNeed;
-		bad = grown = missed = found = fresh = 0;
+		bad = grown = missed = found = looked = fresh = 0;
 		std::fill(hidden, hidden + kCameras, 0);
 		samples.clear();
 		waiting.clear();
@@ -1356,9 +1394,8 @@ pf_hands_learn_work(pf_hands_learn *l)
 	}
 	try {
 		l->piece();
-	} catch (...) { // no memory: the rig handed out stays, the work in hand is dropped
-		l->samples.clear();
-		l->begin_again();
+	} catch (...) {
+		l->no_memory();
 	}
 	return l->due();
 }

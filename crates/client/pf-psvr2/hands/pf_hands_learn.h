@@ -26,7 +26,8 @@ enum {
 	PF_LEARN_LIGHTS = 8,    /* 40 lights in each learned camera, in each half */
 	PF_LEARN_EXPLAINED = 16, /* each learned camera sees 80 % of the lights that face it */
 	PF_LEARN_RANGE = 32,    /* within 5 degrees, 6 mm and 3 % of the factory */
-	PF_LEARN_CAMERAS = 64   /* three cameras learned, and one left out has hardly faced a light */
+	PF_LEARN_CAMERAS = 64,  /* three cameras learned, and one left out has hardly faced a light */
+	PF_LEARN_NO_MEMORY = 1 << 30 /* no check: for pf_hands_learn_ignore */
 };
 
 typedef struct pf_hands_learned
@@ -38,7 +39,7 @@ typedef struct pf_hands_learned
 	pf_camera cameras[4];
 	uint32_t version;     /* 0: none passed yet. Counts up with each rig worth swapping in */
 	uint32_t learned;     /* bit c: camera c is learned */
-	bool stale;           /* a camera has moved since: the rig handed out, or the known one, no longer fits */
+	bool stale;           /* the rig handed out, or the known one, no longer fits. Ends with the next version */
 	bool done;            /* learned well enough: only one exposure a second is still used */
 	/* The newest fit, passed or not, for the log. */
 	uint32_t refused;     /* the checks it failed */
@@ -89,7 +90,7 @@ pf_hands_learn_result(const pf_hands_learn *learn, pf_hands_learned *out);
 
 /*
  * For tests only, nothing in the app calls it: the checks in this mask no longer hold a rig back. They are still
- * reported.
+ * reported. With PF_LEARN_NO_MEMORY the next piece of work ends as if memory had run out.
  */
 void
 pf_hands_learn_ignore(pf_hands_learn *learn, uint32_t checks);

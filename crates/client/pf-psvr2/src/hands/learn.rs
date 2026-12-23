@@ -15,6 +15,9 @@ pub(crate) mod check {
     pub(crate) const EXPLAINED: u32 = 16;
     pub(crate) const RANGE: u32 = 32;
     pub(crate) const CAMERAS: u32 = 64;
+    /// No check. Given to [`super::Learner::ignore`], the next piece of work finds no memory.
+    #[cfg(test)]
+    pub(crate) const NO_MEMORY: u32 = 1 << 30;
 }
 
 /// One `pf_hands_learn` object, for one thread of low priority: [`Learner::work`] takes long.
