@@ -58,6 +58,17 @@ fn camera_calibration() -> Vec<u8> {
             put(&mut block, lens + at, &value.to_le_bytes());
         }
     }
+    // The cameras in a row, all looking ahead.
+    for (n, (to, from, apart)) in [(0, 1, 0.05f32), (2, 3, 0.1), (2, 0, 0.15)]
+        .iter()
+        .enumerate()
+    {
+        let link = 24 + 4 * 228 + n * 52;
+        (block[link], block[link + 1]) = (*to, *from);
+        for (at, value) in [(4, 1.0), (20, 1.0), (36, 1.0), (40, *apart)] {
+            put(&mut block, link + at, &value.to_le_bytes());
+        }
+    }
     let mut b = vec![0; 2560];
     put(&mut b, 0, b"VD\x00\x02");
     put(&mut b, 4, &2560u32.to_le_bytes());

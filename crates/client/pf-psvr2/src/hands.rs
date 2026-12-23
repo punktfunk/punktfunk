@@ -33,6 +33,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 pub use calibration::{Calibration, CalibrationError};
+pub(crate) use learn::RecordingLearner;
 use learner_thread::{Exposure, LearnerThread, NewRig};
 use of_headset::{FactoryRig, Mount, KEPT_FROM, TURN_STEP};
 
