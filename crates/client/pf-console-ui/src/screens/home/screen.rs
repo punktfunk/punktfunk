@@ -287,12 +287,12 @@ impl ScreenView for HomeScreen {
         }
     }
 
-    /// A finger drag on the games scrolls them. Lifted with them pulled down past their
-    /// top, it hands focus back to the row.
+    /// A finger drag along the row takes the row with it, and one on the games scrolls them. Lifted
+    /// with the games pulled down past their top, it hands focus back to the row.
     fn pan(&mut self, p: Pointer) -> bool {
         let below = self.below();
         let Some(shelf) = self.shelf.as_mut().filter(|_| below) else {
-            return false;
+            return self.view.tree().pan(p);
         };
         let taken = shelf.pan(p);
         if taken && matches!(p.kind, PointerKind::Fling { .. }) && shelf.pulled_past_top() {
