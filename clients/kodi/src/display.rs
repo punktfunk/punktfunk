@@ -23,6 +23,11 @@ const FBIOGET_VSCREENINFO: u32 = 0x4600;
 const FBIOPAN_DISPLAY: u32 = 0x4606;
 const FBIO_WAITFORVSYNC: u32 = 0x4004_4620;
 
+/// Reads `disabled` while the TV or the receiver has the cable down. Kernel 4.9 has no such file.
+const CONNECTOR: &str = "/sys/class/drm/card0-HDMI-A-1/enabled";
+/// Bringing the output back took the kernel 100 ms.
+const OUTPUT_SETTLES: Duration = Duration::from_millis(500);
+
 /// `struct fb_var_screeninfo` is 40 words. These are the ones read or written here.
 type VarInfo = [u32; 40];
 const XRES: usize = 0;
@@ -88,6 +93,9 @@ struct Pages {
     /// A pan returns at the refresh that shows the page. Where it returns at once, the display
     /// waits for the refresh itself.
     pan_waits: bool,
+    period: Duration,
+    /// When the output was last seen off.
+    off_at: Option<Instant>,
 }
 
 /// What the thread that shows menu frames takes, and gives back once the frame is up.
@@ -165,6 +173,8 @@ impl FbDisplay {
             var,
             page: 0,
             pan_waits: true,
+            period: Duration::from_nanos(output.refresh.period_ns()),
+            off_at: None,
         };
         // The kernel may skip the first pan, and the second ends at a refresh if pans wait. Two
         // more that wait take two refreshes then.
@@ -173,8 +183,7 @@ impl FbDisplay {
         let started = Instant::now();
         pages.flip(&mut black)?;
         pages.flip(&mut black)?;
-        let period = Duration::from_nanos(output.refresh.period_ns());
-        pages.pan_waits = started.elapsed() > period * 3 / 2;
+        pages.pan_waits = started.elapsed() > pages.period * 3 / 2;
         let (show, todo) = channel::<Shown>();
         let (done, shown) = channel();
         std::thread::Builder::new()
@@ -261,7 +270,15 @@ impl Pages {
 
     /// Shows the current page, again if it is up already, and returns at the refresh. A kernel
     /// whose pans wait may return from `FBIO_WAITFORVSYNC` at once, so only the others use it.
+    ///
+    /// A pan while the kernel brings the output back corrupts the kernel's memory, and the box
+    /// restarts when the output next goes off. Without an output this only waits.
     fn show_page(&mut self) -> Result<()> {
+        let on = std::fs::read_to_string(CONNECTOR).map_or(true, |s| s.trim() == "enabled");
+        if !may_pan(on, &mut self.off_at, Instant::now()) {
+            std::thread::sleep(self.period);
+            return Ok(());
+        }
         ioctl(&self.fb, FBIOPAN_DISPLAY, &mut self.var).context("show the framebuffer page")?;
         if !self.pan_waits {
             ioctl(&self.fb, FBIO_WAITFORVSYNC, &mut 0u32).context("wait for the display")?;
@@ -363,6 +380,14 @@ impl Display for FbDisplay {
     }
 }
 
+/// Whether the output is on, and has been for long enough.
+fn may_pan(on: bool, off_at: &mut Option<Instant>, now: Instant) -> bool {
+    if !on {
+        *off_at = Some(now);
+    }
+    off_at.is_none_or(|at| now - at > OUTPUT_SETTLES)
+}
+
 /// The refresh each of the pictures in `given`, oldest first, came on screen at, with a refresh
 /// at `now_ns`. The plane shows the newest it has at every refresh, whether or not the display
 /// waits for that one. A picture followed by another before its refresh is never seen.
@@ -415,6 +440,18 @@ mod tests {
         let seen = first_seen(&given, 100, 10);
         let seen: Vec<_> = seen.iter().map(|(p, at)| (p.decoded_ns, *at)).collect();
         assert_eq!(seen, [(70, 70), (85, 90), (99, 100)]);
+    }
+
+    #[test]
+    fn no_page_is_shown_until_the_output_has_settled() {
+        let start = Instant::now();
+        let mut off_at = None;
+        let mut at = |on, ms| may_pan(on, &mut off_at, start + Duration::from_millis(ms));
+        assert!(at(true, 0));
+        assert!(!at(false, 16));
+        assert!(!at(true, 32));
+        assert!(!at(true, 516));
+        assert!(at(true, 517));
     }
 
     #[test]
