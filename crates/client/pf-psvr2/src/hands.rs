@@ -27,6 +27,7 @@ mod learn;
 mod light_log;
 mod light_table;
 mod of_headset;
+mod stored_rig;
 mod sys;
 
 use std::collections::VecDeque;

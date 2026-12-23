@@ -4,8 +4,10 @@
 use std::ffi::c_int;
 use std::ptr::NonNull;
 
+use serde::{Deserialize, Serialize};
+
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Pose {
     pub position: [f32; 3],
     /// x, y, z, w.
@@ -13,7 +15,7 @@ pub struct Pose {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Camera {
     pub fx: f32,
     pub fy: f32,
@@ -64,9 +66,10 @@ pub struct Hand {
     pub seen_ns: i64,
 }
 
-/// The learner's rig and the numbers of its newest fit: `pf_hands_learned`.
+/// The learner's rig and the numbers of its newest fit: `pf_hands_learned`. The stored file holds
+/// it by these names.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Learned {
     /// The rig, for [`Tracker::new`]. A camera not learned has a picture of one pixel: give the
     /// tracker no lights of it.
