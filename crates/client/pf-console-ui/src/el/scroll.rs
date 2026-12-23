@@ -174,9 +174,13 @@ impl Scroll {
         if self.held {
             return;
         }
-        // Past an end: spring back to it, the fling's speed carried into the bounce.
-        // The spring owns the offset until it settles, swings into range included.
-        if self.bounce.is_none() && self.excess() != 0.0 {
+        // Past an end: spring back to it, at the speed of the fling or the glide that led there.
+        // The spring owns the offset until it settles, swings into range included. The end moves
+        // with the content's length, which can change in every frame.
+        if self.excess() != 0.0 {
+            if let Some((_, vel)) = self.goal.take() {
+                self.vel = vel;
+            }
             self.bounce = Some(self.offset - self.excess());
         }
         if let Some(end) = self.bounce {

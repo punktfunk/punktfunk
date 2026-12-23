@@ -175,6 +175,25 @@ fn a_pan_follows_the_finger_and_rubber_bands_past_an_end() {
     assert!(!tree.moving(list));
 }
 
+/// Content that gets shorter while a scroll glides over what goes takes the scroll back with it, to
+/// where the content ends at last.
+#[test]
+fn an_end_that_moves_in_springs_a_glide_back() {
+    let mut s = scroll::Scroll::default();
+    s.lay_out(Axis::Horizontal, 100.0, 200.0);
+    let (mut was, mut step) = (0.0, 0.0);
+    for f in 0..1000 {
+        s.follow(150.0_f32.min(s.max), false);
+        s.tick(0.001);
+        s.clamp();
+        s.max = (200.0 - f as f32).max(0.0);
+        let now = s.offset - was;
+        assert!((now - step).abs() < 0.5, "{f}: {step} to {now}");
+        (was, step) = (s.offset, now);
+    }
+    assert_eq!((s.offset, s.moving()), (0.0, false));
+}
+
 #[test]
 fn a_fling_decays_to_a_stop_and_bounces_off_an_end() {
     let list = Id::new("list", 0);
