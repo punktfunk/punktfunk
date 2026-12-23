@@ -81,6 +81,8 @@ pub(crate) type Fire<'a> = &'a mut dyn FnMut(usize, Event) -> bool;
 pub(crate) struct Look {
     /// How far it has gone to its focused look, 0–1.
     pub(crate) focus: f64,
+    /// It has focus: what changes at once and not by [`Self::focus`].
+    pub(crate) on: bool,
     /// How far it, or a node around it, has arrived ([`Enter::Row`], [`Enter::Cell`]).
     pub(crate) arrived: EntranceAt,
     /// How far the recoil of a refused move has it along the axis of the move, px

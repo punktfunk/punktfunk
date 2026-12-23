@@ -1682,3 +1682,17 @@ fn the_cells_of_a_grid_arrive_once_and_again_when_told() {
         tree.arrive_again();
     }
 }
+
+#[test]
+fn a_look_changes_at_once_with_focus() {
+    let (mut tree, _, looks) = cells();
+    let on = |i: usize| looks[i].get().unwrap().on;
+    frame(&mut tree);
+    assert_eq!((on(0), on(1)), (true, false));
+    tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+    frame(&mut tree);
+    assert_eq!((on(0), on(1)), (false, true));
+    tree.leave();
+    frame(&mut tree);
+    assert_eq!((on(0), on(1)), (false, false));
+}

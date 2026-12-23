@@ -207,6 +207,7 @@ impl Tree {
         }
         let still = Look {
             focus: 0.0,
+            on: false,
             arrived: EntranceAt::SETTLED,
             recoil: 0.0,
             number: None,
@@ -329,6 +330,7 @@ impl<'a> Walk<'a> {
         let shown = view.clip.is_none_or(|c| visible.intersect(c));
         if let Some(corner) = n.focusable {
             look = self.look(n, look);
+            look.on = self.focus.is_some_and(|(on, _)| on == node);
             // A target out of view still answers a direction; it only stops taking a pointer.
             let shows = if shown { visible } else { Rect::new_empty() };
             self.placed.push(Placed {
@@ -533,6 +535,7 @@ impl<'a> Walk<'a> {
         self.targets += 1;
         Look {
             focus: n.lit,
+            on: false,
             arrived: around.arrived,
             recoil: match self.focus.filter(|_| self.pushed) {
                 Some((_, on)) => self.recoil * self.k * whip(i.abs_diff(on)),
