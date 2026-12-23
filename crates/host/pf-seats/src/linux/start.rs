@@ -15,8 +15,9 @@
 use super::copy_lock::CopyGuard;
 use super::owner_host::{door_reader, owner_at_desk, user_host};
 use super::resources::{Order, UnitChange};
-use super::{accounts, layout, libraries, login, login_password, session, shortcuts, steam_home};
+use super::{accounts, layout, libraries, library_folder, login, login_password};
 use super::{err, run, Inner, LinuxBackend, SeatAccount, START_TIMEOUT};
+use super::{session, shortcuts, steam_home};
 use crate::backend::BackendError;
 use crate::backend::PlatformBackend as _;
 use crate::model::{RuntimeStatus, Seat, SeatId};
@@ -386,10 +387,12 @@ impl LinuxBackend {
     ) -> Result<(), BackendError> {
         let mut reload = false;
         if delete_account {
-            if let Some(source) = self.steam_source() {
+            let source = self.steam_source();
+            if let Some(source) = &source {
                 libraries::forget(id, &source.root);
             }
-            if let Ok(Some(user)) = accounts::lookup(account) {
+            let user = accounts::lookup(account).ok().flatten();
+            if let Some(user) = &user {
                 let manager = session::manager_dropin(user.uid);
                 reload |= std::fs::remove_file(&manager).is_ok();
                 if let Some(dir) = manager.parent() {
@@ -397,6 +400,9 @@ impl LinuxBackend {
                 }
             }
             accounts::delete(account, id)?;
+            if let (Some(source), Some(user)) = (&source, &user) {
+                library_folder::forget_user(&source.root, user.uid);
+            }
         }
         layout::remove_seat_dirs(&self.inner.state, id)?;
         let _ = std::fs::remove_file(session::env_path(account));
