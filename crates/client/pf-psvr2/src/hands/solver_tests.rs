@@ -16,6 +16,8 @@ const START_NS: i64 = ORIGIN_NS;
 /// A light shows while the camera is within 70 degrees of where it faces.
 const SHOWS: f64 = 0.342;
 const NAN: f32 = f32::NAN;
+/// Each controller tells its turn in a world of its own: this far about y from the head's.
+const OWN_WORLD: f64 = 1.2;
 
 fn rig() -> Rig {
     let bytes = file(|v| {
@@ -71,7 +73,8 @@ fn reading(rig: &Rig, side: usize, t: i64) -> ([f32; 3], [f32; 3], [f32; 4]) {
         std::array::from_fn(|k| (after.p[k] - 2.0 * now.p[k] + before.p[k]) / (h * h));
     felt[1] += 9.80665;
     let accel = rotate(conj(now.q), felt).map(|v| v as f32);
-    (gyro, accel, now.q.map(|v| v as f32))
+    let own = qmul(from_rotvec([0.0, OWN_WORLD, 0.0]), now.q);
+    (gyro, accel, own.map(|v| v as f32))
 }
 
 /// The lights of the hands in `seen` that face each camera, each up to 0.15 px off its place.
@@ -149,18 +152,46 @@ impl World {
         let end = self.exposed + ms * MS;
         let mut off = Vec::new();
         while self.exposed < end {
-            while self.reported <= self.exposed {
-                for side in 0..2 {
-                    self.report(side, self.reported);
-                }
-                self.reported += REPORT_NS;
-            }
             let t = self.exposed;
-            self.expose(t, &pictures(&self.rig, seen, t));
+            self.step(&pictures(&self.rig, seen, t));
             off.push([0, 1].map(|side| self.off(side, t)));
-            self.exposed += EXPOSURE_NS;
         }
         off
+    }
+
+    /// The next exposure, after the reports up to it.
+    fn step(&mut self, lights: &[Vec<sys::Light>; 4]) {
+        while self.reported <= self.exposed {
+            for side in 0..2 {
+                self.report(side, self.reported);
+            }
+            self.reported += REPORT_NS;
+        }
+        self.expose(self.exposed, lights);
+        self.exposed += EXPOSURE_NS;
+    }
+
+    /// Runs `count` exposures on with both hands in view. For each exposure and hand: whether
+    /// five of its lights show in one camera, which the search for a first pose needs, and
+    /// whether this very exposure placed it.
+    fn placed_by(&mut self, count: usize) -> Vec<[(bool, bool); 2]> {
+        let one = |w: &mut World| {
+            let t = w.exposed;
+            w.run(1, [true; 2]);
+            [0, 1].map(|side| {
+                let own = pictures(&w.rig, [side == 0, side == 1], t);
+                let placed = w.tracker.pose(side, t).is_some_and(|h| h.seen_ns == t);
+                if placed {
+                    let (mm, degrees) = w.off(side, t).expect("a hand just placed is tracked");
+                    assert!(
+                        mm < 5.0 && degrees < 2.0,
+                        "{mm:.1} mm, {degrees:.2} degrees"
+                    );
+                }
+                (own.iter().any(|lights| lights.len() >= 5), placed)
+            })
+        };
+        (0..count).map(|_| one(self)).collect()
     }
 
     fn off(&self, side: usize, t: i64) -> Option<(f64, f64)> {
@@ -211,36 +242,141 @@ fn a_hand_is_not_taken_for_the_other() {
     }
 }
 
-/// A hand that left the pictures for 0.1 s in a swing is placed again by the third exposure with
-/// five of its lights in one camera. The search for a first pose needs that many.
+/// A hand that left the pictures for over 0.1 s is placed again by the third exposure with five
+/// of its lights in one camera: three solves in a row confirm it.
 #[test]
-fn a_hand_that_returns_is_taken_at_once() {
+fn a_hand_gone_for_long_is_placed_by_the_third_exposure() {
     let mut w = World::new();
     w.run(1_000, [true; 2]);
     for turn in 0..8 {
         w.run(100, [false; 2]);
-        let back = w.exposed;
-        let mut waited = [0; 2];
-        for _ in 0..20 {
-            let t = w.exposed;
-            w.run(1, [true; 2]);
-            for (side, waited) in waited.iter_mut().enumerate() {
-                let seen = w.tracker.pose(side, t).is_some_and(|h| h.seen_ns >= back);
-                let own = pictures(&w.rig, [side == 0, side == 1], t);
-                if !seen && own.iter().any(|lights| lights.len() >= 5) {
-                    *waited += 1;
-                }
-                if seen {
-                    let (mm, degrees) = w.off(side, t).expect("a hand just seen is tracked");
-                    assert!(
-                        mm < 5.0 && degrees < 2.0,
-                        "{mm:.1} mm, {degrees:.2} degrees"
-                    );
-                }
+        let back = w.placed_by(20);
+        for side in 0..2 {
+            let unplaced = back.iter().take_while(|hands| !hands[side].1);
+            let waited = unplaced.filter(|hands| hands[side].0).count();
+            assert!(waited < 3, "return {turn}: hand {side} waited {waited}");
+        }
+    }
+}
+
+/// A hand that missed four exposures, and with them its track, goes on as the same track: the
+/// first exposure that finds it places it, with nothing to confirm (`K_OWN`).
+#[test]
+fn a_hand_gone_for_a_moment_is_placed_by_the_first_exposure() {
+    let mut w = World::new();
+    w.run(1_000, [true; 2]);
+    let mut returns = 0;
+    for turn in 0..30 {
+        w.run(60, [false; 2]);
+        let back = w.placed_by(20);
+        for (side, (shows, placed)) in back[0].into_iter().enumerate() {
+            if shows {
+                returns += 1;
+                assert!(placed, "return {turn}: hand {side} is not placed");
             }
         }
-        println!("return {turn}: exposures with five lights before it was placed: {waited:?}");
-        assert!(waited.iter().all(|&n| n < 3));
+    }
+    assert!(returns >= 20, "{returns} returns with five lights");
+}
+
+/// A controller's own turn is in another world than the head's. The first pose moves its filter
+/// from the one to the other, and the exposures after it follow the hand on (`K_REALIGN`).
+#[test]
+fn a_hand_is_followed_from_its_first_pose_on() {
+    let mut w = World::new();
+    let start = w.placed_by(60);
+    for side in 0..2 {
+        let first = start.iter().position(|hands| hands[side].1).unwrap();
+        assert!(
+            first < 10,
+            "hand {side} is first placed by exposure {first}"
+        );
+        let lost = start[first..].iter().position(|hands| !hands[side].1);
+        assert_eq!(lost, None, "hand {side}: exposures after its first pose");
+    }
+}
+
+/// A refused call changes nothing: every later answer equals that of a twin that never got it.
+/// Every tenth exposure has the bad call and a report with a clipped push, which uses the lever.
+#[test]
+fn bad_input_changes_nothing() {
+    type Bad = (&'static str, fn(&mut World));
+    let calls: [Bad; 4] = [
+        ("turn rate", |w| {
+            let still = [0.0, 0.0, 0.0, 1.0];
+            w.tracker
+                .motion(0, w.reported, &[NAN, 0.0, 0.0], &[0.0; 3], &still);
+        }),
+        ("push", |w| {
+            let still = [0.0, 0.0, 0.0, 1.0];
+            w.tracker
+                .motion(1, w.reported, &[0.0; 3], &[0.0, NAN, 0.0], &still);
+        }),
+        ("lever", |w| w.tracker.lever(0, &[0.0, NAN, 0.0])),
+        ("head", |w| {
+            let head = sys::Pose {
+                position: [0.0, NAN, 0.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+            };
+            w.tracker
+                .lights(w.exposed, head, &std::array::from_fn(|_| Vec::new()));
+        }),
+    ];
+    let clipped = |w: &mut World| {
+        let (gyro, _, turn) = reading(&w.rig, 0, w.reported);
+        let push = [200.0, -200.0, 200.0];
+        w.tracker.motion(0, w.reported, &gyro, &push, &turn);
+    };
+    for (what, bad) in calls {
+        let (mut w, mut twin) = (World::new(), World::new());
+        for k in 0..90 {
+            if k % 10 == 0 {
+                bad(&mut w);
+                clipped(&mut w);
+                clipped(&mut twin);
+            }
+            let lights = pictures(&w.rig, [true; 2], w.exposed);
+            w.step(&lights);
+            twin.step(&lights);
+            same_answers(what, &w, &twin);
+        }
+        let newest = w.exposed - EXPOSURE_NS;
+        assert!(w.off(0, newest).is_some() && w.off(1, newest).is_some());
+    }
+}
+
+/// Lights that are not finite are left out: 230 a camera change no answer. Only their cost to
+/// the searches could show, so both hands leave the pictures and the right one returns alone. The
+/// left one is searched for first, and would leave no work for the right.
+#[test]
+fn lights_that_are_not_finite_are_left_out() {
+    let (mut w, mut twin) = (World::new(), World::new());
+    let bad = sys::Light { x: NAN, y: 100.0 };
+    for k in 0..180 {
+        let seen = match k % 60 {
+            0..30 => [true; 2],
+            30..36 => [false; 2],
+            _ => [false, true],
+        };
+        let lights = pictures(&w.rig, seen, w.exposed);
+        w.step(
+            &lights
+                .each_ref()
+                .map(|own| [&[bad; 230], &own[..]].concat()),
+        );
+        twin.step(&lights);
+        same_answers("lights", &w, &twin);
+    }
+    assert!(w.off(1, w.exposed - EXPOSURE_NS).is_some());
+}
+
+#[track_caller]
+fn same_answers(what: &str, w: &World, twin: &World) {
+    let newest = w.exposed - EXPOSURE_NS;
+    for (side, ahead) in [(0, 0), (1, 0), (0, 30 * MS), (1, 30 * MS)] {
+        let [a, b] = [w, twin].map(|w| w.tracker.pose(side, newest + ahead));
+        let at = (newest - START_NS) / MS;
+        assert_eq!(a, b, "{what}: hand {side} at {at} ms");
     }
 }
 

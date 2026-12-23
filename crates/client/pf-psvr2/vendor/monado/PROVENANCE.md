@@ -70,4 +70,13 @@ table is the source of `../../src/hands/light_table.rs`, which says so.
 ## Re-sync
 
 Diff the new commit against the one above for the paths listed, port what applies by hand and
-keep this list current. `cargo test -p pf-psvr2 --features hands` checks the result.
+keep this list current. `cargo test -p pf-psvr2 --features hands` then checks the solver on
+made-up motion. Of the changes above it sees four: each of these, taken out, fails a test.
+
+- B, `K_OWN`, and D, `K_REALIGN`
+- a restart keeps how surely the biases are known
+- `gyro_noise_per_rate`
+
+It does not see F1, F2, F3, F4 and E: with any one of them taken out every test still passes. For
+those, run `tests/hands_sitting.rs` on a recording before and after, and compare the two outputs.
+No test takes out the work budget.
