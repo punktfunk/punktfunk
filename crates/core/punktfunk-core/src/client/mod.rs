@@ -47,6 +47,7 @@ mod probe;
 mod pump;
 pub(crate) mod recovery;
 mod resume;
+mod rfi_log;
 /// cbindgen:ignore
 pub mod sc1_ble;
 /// cbindgen:ignore
@@ -86,10 +87,10 @@ use self::frame_channel::{DecodeLatAcc, FrameChannel, FramePop};
 use self::planes::{PlaneRx, RawRumble};
 use self::probe::ProbeState;
 use self::pump::run_pump;
-pub use self::recovery::{Arrival, Decoded, Shown};
-use self::recovery::{
-    FrameOrder, RecentRfis, RecoveryAsk, RecoveryDriver, RecoveryEvent, ShortFrames,
+pub use self::recovery::{
+    Arrival, Decoded, FrameOrder, RecoveryAsk, RecoveryDriver, RecoveryEvent, RecoveryStep, Shown,
 };
+use self::rfi_log::{RecentRfis, ShortFrames};
 pub use self::sc2::{Sc2Gate, SC2_GATE_CHORDS, SC2_GATE_MASKED, SC2_GATE_SYSTEM_LOCAL};
 use self::worker::{ClientShared, HostCaps, WorkerArgs};
 
@@ -1286,7 +1287,7 @@ impl NativeClient {
     }
 
     /// One embedder event through [`ClientShared::recovery_step`].
-    fn recovery_step(&self, ev: RecoveryEvent, report: bool) -> recovery::RecoveryStep {
+    fn recovery_step(&self, ev: RecoveryEvent, report: bool) -> RecoveryStep {
         self.shared.recovery_step(ev, report)
     }
 
