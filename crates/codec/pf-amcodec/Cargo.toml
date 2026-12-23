@@ -13,6 +13,7 @@ pf-video-codec = { path = "../../core/pf-video-codec" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+pf-bitstream = { path = "../pf-bitstream" }
 # `uapi`: the 64-bit `v4l2_buffer` and its request codes.
 pf-v4l2dec = { path = "../pf-v4l2dec" }
 

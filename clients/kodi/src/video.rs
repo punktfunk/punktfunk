@@ -229,6 +229,8 @@ impl VideoSink for AmlSink {
 
     fn caps(&self) -> VideoSinkCaps {
         VideoSinkCaps {
+            // An anchor brings the picture back. A refresh wave does not, and its HEVC pictures
+            // come in several slices, which the decoder never gets.
             decoder_class: DecoderClass::Strict,
             ..VideoSinkCaps::FEED_ONLY
         }
@@ -251,6 +253,13 @@ impl VideoSink for AmlSink {
 
     fn queue_depth(&self) -> Option<u32> {
         Some(self.sent.queue().len() as u32)
+    }
+
+    fn keyframe_due(&self) -> bool {
+        self.decoder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keyframe_due()
     }
 
     fn is_dead(&self) -> bool {

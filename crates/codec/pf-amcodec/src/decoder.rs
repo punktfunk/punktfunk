@@ -1,5 +1,6 @@
 //! The decoder port, the picture relay and the video plane's settings.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result, Write as _};
 use std::os::fd::{AsRawFd as _, RawFd};
@@ -9,6 +10,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use pf_bitstream::h265::poc_widen::{vcl_nals, PocWidener};
 use pf_v4l2dec::uapi::{V4l2Buffer, VIDIOC_DQBUF, VIDIOC_QBUF};
 use pf_video_codec::Codec;
 
@@ -95,12 +97,27 @@ pub fn caps() -> Caps {
         .unwrap_or_default()
 }
 
+struct Refs(PocWidener);
+
+// SAFETY: only the reference counts of the parser inside keep it on one thread. No copy of them
+// leaves the widener, so all of them move with it, and `Decoder` uses it through `&mut self`.
+unsafe impl Send for Refs {}
+
+impl Refs {
+    fn new() -> Self {
+        Self(PocWidener::new())
+    }
+}
+
 /// One open decoder, its pictures on the video plane. Dropping it closes the port and puts the
 /// plane's settings back.
 pub struct Decoder {
     config: Config,
     /// `None` only while [`Self::reset`] swaps ports.
     port: Option<File>,
+    /// Recodes HEVC. The decoder drops a picture whose set marks two references current, and
+    /// loses a long-term reference behind a wrap of the picture count.
+    refs: Option<Refs>,
     relay: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
     /// Last: a field drops after the ones above it, so the plane is idle when these go back.
@@ -136,6 +153,7 @@ impl Decoder {
         Ok(Self {
             config,
             port: Some(port),
+            refs: (config.codec == Codec::H265).then(Refs::new),
             relay: Some(relay),
             stop,
             _knobs: knobs,
@@ -143,12 +161,29 @@ impl Decoder {
     }
 
     /// Hands the decoder one whole access unit. `pts_us` comes back with its picture; `0` reads
-    /// as none. `WouldBlock` means the decoder has stopped taking input.
-    pub fn feed(&self, au: &[u8], pts_us: u64) -> Result<()> {
+    /// as none. `WouldBlock` means the decoder has stopped taking input. After any error only
+    /// [`Self::reset`] and a keyframe bring a picture.
+    pub fn feed(&mut self, au: &[u8], pts_us: u64) -> Result<()> {
+        let au = match &mut self.refs {
+            Some(refs) => {
+                // The kernel of an Amlogic TV stick panics over these.
+                if vcl_nals(au) > 1 {
+                    return Err(invalid("HEVC picture in several slices"));
+                }
+                match refs.0.recode(au) {
+                    Some(au) => au,
+                    None => {
+                        self.refs = None;
+                        return Err(invalid("HEVC reference sets that do not recode"));
+                    }
+                }
+            }
+            None => Cow::Borrowed(au),
+        };
         let mut port = self.port.as_ref().ok_or(ErrorKind::NotConnected)?;
         ioctl(port.as_raw_fd(), ioc::TSTAMP_US64, &mut { pts_us })?;
         let deadline = Instant::now() + FEED_WAIT;
-        let mut rest = au;
+        let mut rest = &*au;
         while !rest.is_empty() {
             match port.write(rest) {
                 Ok(0) => return Err(ErrorKind::WriteZero.into()),
@@ -167,7 +202,14 @@ impl Decoder {
     pub fn reset(&mut self) -> Result<()> {
         self.port = None;
         self.port = Some(open_port(&self.config)?);
+        self.refs = self.refs.take().map(|_| Refs::new());
         Ok(())
+    }
+
+    /// `true` once when a keyframe is due with nothing lost: the recoded picture count nears its
+    /// end, a quarter of an hour in at 60 pictures a second.
+    pub fn keyframe_due(&mut self) -> bool {
+        self.refs.as_mut().is_some_and(|refs| refs.0.refresh_due())
     }
 }
 
@@ -282,6 +324,10 @@ impl Drop for Knobs {
             let _ = std::fs::write(path, value);
         }
     }
+}
+
+fn invalid(what: &str) -> Error {
+    Error::new(ErrorKind::InvalidData, what)
 }
 
 fn open(path: &str, access: i32) -> Result<File> {

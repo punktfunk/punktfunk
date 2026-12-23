@@ -40,7 +40,7 @@ fn main() -> std::io::Result<()> {
         height,
         fps,
     };
-    let decoder = Decoder::open(config, full, move |pts| {
+    let mut decoder = Decoder::open(config, full, move |pts| {
         if let Some(at) = fed_too.lock().unwrap().remove(&pts) {
             took_too
                 .lock()
