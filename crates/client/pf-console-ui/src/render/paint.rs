@@ -9,7 +9,7 @@
 use super::motion::{stands, Recoil};
 use super::tree::{id, Follow, Kind, Node, Scrolled, Surface, Tree};
 use super::{Fire, Look};
-use crate::anim::{approach, Spring, BUMP_C, BUMP_K};
+use crate::anim::{approach, Spring, BUMP_C, BUMP_K, TRAY_C, TRAY_K};
 use crate::el::layout::{hand_off, take_over};
 use crate::el::places::{GroupBox, Placed};
 use crate::el::{Axis, Group, Id, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
@@ -133,6 +133,8 @@ impl Tree {
         let s = self.scrolled(scroll).expect("a scroll");
         s.scroll.tick(dt as f32);
         s.scroll.clamp();
+        s.end.step(0.0, TRAY_K, TRAY_C, dt);
+        s.end.settle(0.0, 0.25, 4.0);
         if !s.scroll.moving() && !s.scroll.following() {
             // A fling stops anywhere, and a finger lets go anywhere.
             s.scroll.offset = s.scroll.offset.round();
@@ -154,6 +156,7 @@ impl Tree {
         let at = self.step(dt);
         self.run(k, dt, self.fresh);
         self.hang();
+        self.lift();
         self.paint(canvas, ui, fonts, k, dt, at);
         self.rest_current(fire);
         (self.fresh, self.steered) = (false, false);
@@ -179,7 +182,10 @@ impl Tree {
             if (s.to == Some(Follow::Start)) != carousels {
                 continue;
             }
-            let on = self.focus.and_then(|f| self.stop(f, scroll));
+            // Under a modal node a list stays by the row that had focus.
+            let had = self.behind.last().copied();
+            let on = [self.focus, had].into_iter().flatten();
+            let on = on.filter_map(|f| self.stop(f, scroll)).next();
             let to = match (on, s.to, s.axis) {
                 (on, Some(Follow::Start), axis) => {
                     self.beside(on.or(self.current(scroll)), scroll, Follow::Start, axis)
@@ -264,7 +270,7 @@ impl Tree {
     /// Steps each target's look and the recoil. Answers where the focused node
     /// stands among the targets.
     fn step(&mut self, dt: f64) -> Option<usize> {
-        let focus = self.focus;
+        let focus = self.shows_focus();
         let at = (self.targets().iter()).position(|t| Some(*t) == focus);
         for i in 0..self.targets().len() {
             let target = self.targets()[i];
@@ -276,6 +282,10 @@ impl Tree {
             if fresh || (n.lit - to).abs() < 0.002 {
                 n.lit = to;
             }
+        }
+        self.flash = approach(self.flash, 0.0, dt, fade::APPEAR);
+        if self.flash < 0.002 {
+            self.flash = 0.0;
         }
         self.bump.step(0.0, BUMP_K, BUMP_C, dt);
         self.bump.settle(0.0, 0.3, 4.0);
@@ -304,6 +314,7 @@ impl Tree {
         let root = self.root();
         let rides = |s: &Id| self.scrolls().iter().any(|n| id(*n) == *s);
         let lost = self.plate.space().filter(rides);
+        let focus = self.shows_focus().zip(at);
         let (all, gone) = (self.node(root).rect.with_offset(self.origin), self.gone());
         let mut walk = Walk {
             nodes: &self.nodes,
@@ -319,7 +330,10 @@ impl Tree {
             reduced: self.reduced,
             all,
             plate: &mut self.plate,
-            focus: self.focus.zip(at),
+            carried: &mut self.carried,
+            pressed: self.flash,
+            focus,
+            lifted: &self.lifted,
             lost,
             recoil: self.bump.pos,
             recoiling: self.recoiling,
@@ -419,8 +433,14 @@ struct Walk<'a> {
     /// What the tree fills, on screen.
     all: Rect,
     plate: &'a mut Plate,
+    /// [`Tree::carried`]
+    carried: &'a mut ((f32, f32), (f32, f32)),
+    /// [`Tree::flash`]
+    pressed: f64,
     /// The focused node, and its place among the targets.
     focus: Option<(NodeId, usize)>,
+    /// [`Tree::lifted`]
+    lifted: &'a [(NodeId, NodeId)],
     /// The scroll in whose content a plate without a target fades out, or the tree's own.
     lost: Option<Id>,
     recoil: f64,
@@ -516,6 +536,7 @@ impl<'a> Walk<'a> {
         if let Some(corner) = n.focusable {
             look = self.look(n, look);
             look.on = self.focus.is_some_and(|(on, _)| on == node);
+            look.pressed = if look.on { self.pressed } else { 0.0 };
             // A target out of view still answers a direction; it only stops taking a pointer.
             let shows = if shown { visible } else { Rect::new_empty() };
             self.note(Placed {
@@ -542,6 +563,13 @@ impl<'a> Walk<'a> {
             ..*view
         });
         let view = grouped.as_ref().unwrap_or(view);
+        // What is lifted looks and is typed into as where it stands in the tree.
+        let lifted = self.lifted.iter().any(|l| l.0 == node);
+        let lifts = self.lifted.iter().find(|l| l.1 == node);
+        let own = lifts.map_or(n, |l| self.get(l.0));
+        if lifts.is_some() {
+            look.focus = own.lit;
+        }
         look.number = n.moved.number;
         let setting = n.motion.as_ref().and_then(|m| m.setting.as_ref());
         look.swap = setting.and_then(|s| s.swap());
@@ -584,7 +612,7 @@ impl<'a> Walk<'a> {
             self.canvas.translate(self.push);
         }
         match &n.kind {
-            Kind::Paint(Some(p)) if shown => {
+            Kind::Paint(Some(p)) if shown && !lifted => {
                 if p.painter.reads_clock(self.reduced) {
                     (look.t, look.age) = (self.time, self.age - n.born.unwrap_or(self.age));
                     *self.clock_shows |= self.seen(visible, view);
@@ -607,7 +635,7 @@ impl<'a> Walk<'a> {
             }
             _ => self.children(node, view, look),
         }
-        if n.input.is_some() && !self.leaves && self.typing.is_none() {
+        if own.input.is_some() && !lifted && !self.leaves && self.typing.is_none() {
             let on = self.canvas.local_to_device_as_3x3().map_rect(rect).0;
             let caret = self.ui.caret.get();
             *self.typing = Some((on, caret.map(|(field, x)| field.left + x - on.left)));
@@ -675,7 +703,8 @@ impl<'a> Walk<'a> {
     /// cut there, a list fades, and so does a sideways one of words ([`super::Tight`]). At the
     /// tree's own side a sideways one is not cut in view, and it cuts nothing above or below it: a
     /// plate's shadow falls there.
-    fn scroll(&mut self, node: NodeId, s: &Scrolled, rect: Rect, view: &View, look: Look<'a>) {
+    fn scroll(&mut self, node: NodeId, s: &Scrolled, mut rect: Rect, view: &View, look: Look<'a>) {
+        rect.bottom += s.end.pos as f32;
         let (offset, max) = (s.scroll.offset, s.scroll.max);
         let air = (PLATE_AIR * self.k) as f32;
         let past = |hidden: f32| if hidden > 0.5 { 0.0 } else { air };
@@ -753,7 +782,10 @@ impl<'a> Walk<'a> {
     /// Steps and draws the focus plate in the view that the focused node stands in. With no focus
     /// it fades out in the view it was in, and goes where that one's content goes.
     fn plate(&mut self, view: &View) {
-        let on = self.focus.map(|(on, _)| on);
+        let on = self
+            .focus
+            .map(|(on, _)| on)
+            .filter(|on| !self.get(*on).bare);
         let (canvas, ui, k) = (self.canvas, self.ui, self.k as f32);
         let space = view.scroll.map(id);
         if space != on.map_or(self.lost, |on| self.get(on).scroll.map(id)) {
@@ -775,6 +807,23 @@ impl<'a> Walk<'a> {
                 strength *= within.map(|n| self.get(n).moved.opacity).product::<f32>();
                 self.plate.ride(id(on), to, corner);
                 take_over(self.plate, canvas, space, view.shift, ui);
+                // Where the content of its scroll starts on screen.
+                let by = (
+                    view.moved.translate_x() - view.shift.0,
+                    view.moved.translate_y() - view.shift.1,
+                );
+                let (was, speed) = *self.carried;
+                let gone = (by.0 - was.0, by.1 - was.1);
+                let mut goes = (0.0, 0.0);
+                if self.plate.space() != space {
+                    // On screen it goes on from where it is, and as fast.
+                    self.plate
+                        .pass((-gone.0, -gone.1), speed, space, view.shift);
+                } else if self.dt > 0.0 {
+                    let dt = self.dt as f32;
+                    goes = (gone.0 / dt, gone.1 / dt);
+                }
+                *self.carried = (by, goes);
                 (self.plate).step(id(on), to, corner, self.dt, space, view.shift, ui);
             }
             None => {

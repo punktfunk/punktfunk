@@ -56,15 +56,16 @@ impl ScreenState for Names {
 pub(crate) fn List(typed: Option<String>, names: Vec<String>) -> Element {
     let find = typed.clone().unwrap_or_default();
     let field = typed.map(|text| Input {
+        label: "Find".into(),
         text: Some(text),
         digits: false,
+        system: false,
     });
     rsx! {
         row {
             height: 40,
-            label: "Find",
             input: field,
-            ontext: |e: Event<String>| send(Msg::Typed(e.data().to_string())),
+            ontext: |e: Event<Zeroizing<String>>| send(Msg::Typed(e.data().to_string())),
             onkey: |e: Event<Key>| send(Msg::Key(*e.data())),
             text { "{find}" }
         }

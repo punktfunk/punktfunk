@@ -142,7 +142,8 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 Did::Range(span) => Rc::new(span),
                 Did::Key(key) => Rc::new(key),
                 Did::Pointer(at) => Rc::new(at),
-                Did::Text(words) | Did::Preedit(words) => Rc::new(words),
+                Did::Text(words) => Rc::new(words),
+                Did::Preedit(words) => Rc::new(words),
                 Did::Activate
                 | Did::Focus
                 | Did::Blur
@@ -484,6 +485,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "height" => Attr::Height(length()),
         "fill" => Attr::Fill(on()),
         "grow" => Attr::Grow(on()),
+        "least" => Attr::Least(length()),
         "gap" => Attr::Gap(length()),
         "padding" => Attr::Padding(length()),
         "center" => Attr::Center(on()),
@@ -495,7 +497,9 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "label" => Attr::Label(words()),
         "cut" => Attr::Cut(on()),
         "aims" => Attr::Aims(on()),
+        "bare" => Attr::Bare(on()),
         "modal" => Attr::Modal(on()),
+        "line" => Attr::Line(on()),
         "id" => Attr::Id(words()),
         "painter" => Attr::Painter(own::<Painted>(name, value)),
         "value" => Attr::Value(words()),
@@ -508,6 +512,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "enter" => Attr::Enter(own(name, value)),
         "exit" => Attr::Exit(own(name, value)),
         "shown" => Attr::Shown(matches!(value, AttributeValue::None) || on()),
+        "lifts" => Attr::Lifts(words()),
         "recoil" => Attr::Recoil(own(name, value)),
         "slides" => Attr::Slide(own(name, value)),
         "sideways" => Attr::Sideways(on()),
@@ -545,6 +550,7 @@ pub(crate) mod dioxus_elements {
     use super::{Attribute, AttributeValue, Event, ListenerCallback, Span, Touched};
     use crate::input::Key;
     use pf_client_core::menu_nav::MenuDir;
+    use punktfunk_core::quic::v2::msg::Zeroizing;
 
     /// Name, namespace, and whether to write it again when it has not changed.
     type Name = (&'static str, Option<&'static str>, bool);
@@ -568,13 +574,13 @@ pub(crate) mod dioxus_elements {
 
     elements! {
         column {
-            width max_width max_share height fill grow gap padding center edge cut focusable autofocus
-            group modal label id pin clear
+            width max_width max_share height fill grow least gap padding center edge cut focusable
+            autofocus group modal label id pin clear
             shift_x shift_y scale opacity enter exit shown recoil slides
         }
         row {
-            width max_width height fill grow gap padding center edge focusable autofocus group input
-            label id at
+            width max_width height fill grow least gap padding center edge focusable autofocus group
+            line input label id at
             shift_x shift_y scale opacity enter exit shown recoil
         }
         window { count extent gap }
@@ -583,9 +589,9 @@ pub(crate) mod dioxus_elements {
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {
-            painter value width max_width height fill grow focusable autofocus aims input label id at
-            pin
-            shift_x shift_y scale opacity number enter exit shown
+            painter value width max_width height fill grow least focusable bare autofocus aims input
+            label id at pin
+            shift_x shift_y scale opacity number enter exit shown lifts
         }
         text { style tone width max_width grow shift_x shift_y scale opacity exit shown }
     }
@@ -628,7 +634,7 @@ pub(crate) mod dioxus_elements {
         onmenu: ()
         onback: ()
         onkey: Key
-        ontext: String
+        ontext: Zeroizing<String>
         onpreedit: String
         onpointer: Touched
     }
@@ -646,4 +652,5 @@ pub(super) mod exports {
     pub(crate) use dioxus_core_macro::{component, rsx, Props};
     pub(crate) use dioxus_hooks::{use_memo, use_signal};
     pub(crate) use dioxus_signals::{Memo, ReadableExt, Signal, WritableExt};
+    pub(crate) use punktfunk_core::quic::v2::msg::Zeroizing;
 }

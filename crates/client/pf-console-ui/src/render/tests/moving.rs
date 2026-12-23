@@ -209,8 +209,10 @@ fn a_part_that_is_hidden_leaves() {
     tree.set(
         key,
         Attr::Input(Some(Input {
+            label: "Name".into(),
             text: Some(String::new()),
             digits: false,
+            system: false,
         })),
     );
     let mut heard = Vec::new();
@@ -1074,4 +1076,35 @@ fn a_row_shows_its_current_target_without_focus() {
     }
     let middle = tree.on_screen(tabs[3]).center_x();
     assert!((middle - 100.0).abs() <= 0.5, "in the middle: {middle}");
+}
+
+/// From a row to a key on a panel that comes, and back before that has arrived: on screen the plate
+/// goes on from where it is, and as fast.
+#[test]
+fn a_plate_passes_to_what_moves_by_the_rules() {
+    for (k, reduced) in [(1.35, false), (1.0, true)] {
+        let from = Absent {
+            y: 120.0,
+            opacity: 1.0,
+            ..Absent::FADED
+        };
+        let (mut tree, panel, key) = panelled(Some(Enter::From(from)));
+        tree.set(panel, Attr::Exit(Some(from)));
+        tree.set(key, Attr::Id(Some("key".into())));
+        tree.set(panel, Attr::Shown(false));
+        let space = tree.create(Kind::Scroll(Default::default()));
+        tree.append(panel, space);
+        tree.append(space, key);
+        let mut walk = Walk::new(tree, k, reduced, 0.5);
+        walk.settle();
+        for ms in [40, 90, 600] {
+            walk.act(|t| t.set(panel, Attr::Shown(true)));
+            walk.act(|t| t.reseat(&mut |_, _| false));
+            assert!(walk.act(|t| t.focus_on("key", &mut |_, _| false)));
+            walk.run(ms);
+            walk.act(|t| t.set(panel, Attr::Shown(false)));
+            walk.run(ms);
+        }
+        walk.settle();
+    }
 }

@@ -365,6 +365,29 @@ impl Plate {
         }
     }
 
+    /// The plate leaves a scroll for the scroll `space`, shifted by `shift` this frame: it stands
+    /// `by` px further in that one's content and goes `speed` px a second faster, so that on screen
+    /// it goes on as it went.
+    pub(crate) fn pass(
+        &mut self,
+        by: (f32, f32),
+        speed: (f32, f32),
+        space: Option<super::Id>,
+        shift: (f32, f32),
+    ) {
+        let Some(edges) = self.edges.as_mut() else {
+            return;
+        };
+        for (edge, (by, speed)) in edges
+            .iter_mut()
+            .zip([(by.0, speed.0), (by.1, speed.1)].repeat(2))
+        {
+            edge.pos += f64::from(by);
+            edge.vel += f64::from(speed);
+        }
+        (self.space, self.shift, self.arriving) = (space, shift, true);
+    }
+
     /// Has the plate stretch along `axis` from here on. The axis says which edge a stretched plate
     /// keeps its length from, so both edges move by what keeps it where it is drawn, and as fast.
     fn turn(&mut self, axis: (f64, f64)) {

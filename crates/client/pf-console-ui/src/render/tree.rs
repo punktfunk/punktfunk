@@ -101,16 +101,21 @@ pub(crate) enum Align {
     Start,
     Middle,
     End,
+    /// From one end to the other, as a panel does behind what stands on it.
+    Fill,
 }
 
 impl Align {
-    /// Where `len` starts between `from` and `to`, `air` away from the end it stands at.
-    fn place(self, from: f32, to: f32, len: f32, air: f32) -> f32 {
-        match self {
+    /// Where something `len` long starts and ends between `from` and `to`, `air` away from the end it
+    /// stands at.
+    fn place(self, from: f32, to: f32, len: f32, air: f32) -> (f32, f32) {
+        let start = match self {
+            Align::Fill => return (from + air, to - air),
             Align::Start => from + air,
             Align::Middle => from + (to - from - len) / 2.0,
             Align::End => to - len - air,
-        }
+        };
+        (start, start + len)
     }
 }
 
@@ -131,6 +136,9 @@ pub(crate) struct Scrolled {
     pub(super) axis: Axis,
     /// How deep its edges fade, px.
     pub(super) soft: f32,
+    /// How far under its place the end of a list is still drawn, px, once that place is another: what
+    /// it shows is cut off where the end is, so that goes there and does not jump.
+    pub(super) end: Spring,
     /// The target in it that has focus, or had it last, and its place among the scroll's targets.
     pub(super) current: Option<(NodeId, usize)>,
     /// [`Attr::Tight`], and the share of its space that is left.
@@ -158,6 +166,7 @@ impl Default for Scrolled {
             to: None,
             axis: Axis::Vertical,
             soft: 0.0,
+            end: Spring::rest(0.0),
             current: None,
             tight: None,
             share: 1.0,
@@ -224,6 +233,9 @@ pub(crate) enum Attr {
     Fill(bool),
     /// Takes the room its siblings leave, and no more.
     Grow(bool),
+    /// Where its parent is too short for all it holds, this one gives way along it, down to this
+    /// length. Several give way evenly. For one that does not [`Attr::Grow`].
+    Least(Option<f32>),
     /// Between two children.
     Gap(Option<f32>),
     /// Between its sides and what it holds, the same at every side.
@@ -237,6 +249,8 @@ pub(crate) enum Attr {
     Cut(bool),
     /// Focus can rest on it, on a plate with this corner.
     Focusable(Option<f32>),
+    /// Its painter alone shows that it has focus ([`super::Look::focus`]): no plate comes to it.
+    Bare(bool),
     /// Focus goes to it once, when it comes, as to the current choice of a list that opens. Of
     /// several that come together the first gets it. With focus outside the tree ([`Tree::leave`])
     /// none does.
@@ -244,6 +258,9 @@ pub(crate) enum Attr {
     /// A direction it holds looks among its own focus targets first. A step into it from outside
     /// goes to the one that had focus last. A sideways scroll is a [`Group::Row`] without this.
     Group(Option<Group>),
+    /// A step left or right that finds nothing more in it is refused, though something else lies that
+    /// way.
+    Line(bool),
     /// A press on it acts only while it is current in its scroll ([`Tree::current`]), or has focus
     /// where nothing scrolls it. Another press only brings focus to it.
     Aims(bool),
@@ -253,7 +270,7 @@ pub(crate) enum Attr {
     Modal(bool),
     /// It is a text field, and open: what a person types goes to it ([`super::field`]).
     Input(Option<Input>),
-    /// What a screen reader says for it, and what an open text field is called.
+    /// What a screen reader says for it.
     Label(Option<String>),
     /// What its owner finds it by ([`Tree::focus_on`]).
     Id(Option<String>),
@@ -275,6 +292,10 @@ pub(crate) enum Attr {
     /// leaves and once it has, neither focus nor a pointer finds it or what it holds, and nothing in
     /// it hears an event. One that is shown from its first frame on is there at once.
     Shown(bool),
+    /// It is the node with this [`Attr::Id`], lifted out of its place, and as large as that one. As it
+    /// comes it sets out from where that one stands, as it leaves it goes back there, and until it is
+    /// gone that one is not drawn. How it comes and leaves ([`Enter::From`]) says on which spring.
+    Lifts(Option<String>),
     Recoil(Option<Recoil>),
     Slide(Option<Slide>),
     /// A scroll runs to the right.
@@ -309,11 +330,15 @@ pub(super) struct Node {
     pub(super) name: usize,
     pub(super) listens: Vec<&'static str>,
     pub(super) focusable: Option<f32>,
+    /// [`Attr::Bare`]
+    pub(super) bare: bool,
     /// [`Attr::Autofocus`], and whether it has been listed as a target.
     pub(super) autofocus: bool,
     met: bool,
     /// [`Attr::Group`]
     pub(super) group: Option<Group>,
+    /// [`Attr::Line`]
+    pub(super) line: bool,
     /// [`Attr::Cut`]
     pub(super) cut: bool,
     /// [`Attr::Aims`]
@@ -361,6 +386,8 @@ pub(super) struct Lengths {
     max_width: Option<f32>,
     max_share: Option<f32>,
     pub(super) height: Option<f32>,
+    /// [`Attr::Least`]
+    least: Option<f32>,
     pub(super) gap: Option<f32>,
     pub(super) padding: Option<f32>,
     bleed: Option<f32>,
@@ -378,9 +405,17 @@ pub(super) struct Lengths {
 
 impl Lengths {
     /// Puts them in `style`, pixels. `edge` is the margin, `window` is how long an item of the
-    /// window around it is and how far it is to the next one, and `share` is what is left of the
-    /// space beside things ([`Tight`]).
-    fn apply(&self, style: &mut Style, k: f64, edge: f32, window: Option<(f32, f32)>, share: f32) {
+    /// window around it is and how far it is to the next one, `share` is what is left of the space
+    /// beside things ([`Tight`]), and `across` says that the node around it is a row.
+    fn apply(
+        &self,
+        style: &mut Style,
+        k: f64,
+        edge: f32,
+        window: Option<(f32, f32)>,
+        share: f32,
+        across: bool,
+    ) {
         let px = |v: f32| (f64::from(v) * k) as f32;
         let length = |v: Option<f32>| v.map_or(Dimension::auto(), |v| Dimension::length(px(v)));
         style.size.width = match self.fill {
@@ -393,6 +428,13 @@ impl Lengths {
             (None, Some(v)) => LengthPercentageAuto::length(px(v)),
             (None, None) => LengthPercentageAuto::auto(),
         };
+        let least = (self.least).map_or(LengthPercentageAuto::auto(), |v| {
+            LengthPercentageAuto::length(px(v))
+        });
+        match across {
+            true => style.min_size.width = least,
+            false => style.min_size.height = least,
+        }
         let gap = self.gap.map_or(0.0, px);
         style.gap.width = LengthPercentage::length(gap * share);
         style.gap.height = LengthPercentage::length(gap);
@@ -479,6 +521,9 @@ pub(crate) struct Tree {
     /// Where focus was as each modal node came, the last one last.
     pub(super) behind: Vec<NodeId>,
     pub(super) plate: Plate,
+    /// Where the content of the plate's scroll started on screen as it was last drawn, px, and how
+    /// fast that went, px a second.
+    pub(super) carried: ((f32, f32), (f32, f32)),
     /// The removed nodes that still leave ([`Node::removed`]).
     pub(super) leaving: Vec<NodeId>,
     /// The nodes that listen for a pointer, in paint order, as last drawn.
@@ -499,12 +544,17 @@ pub(crate) struct Tree {
     pub(super) time: Option<f64>,
     /// This frame's Reduce Motion.
     pub(super) reduced: bool,
+    /// The nodes lifted out of their places in this frame, each with the one that is drawn for it
+    /// ([`Attr::Lifts`]).
+    pub(super) lifted: Vec<(NodeId, NodeId)>,
     /// The last frame drew a painter that reads the clock where a person sees it.
     pub(super) clock_shows: bool,
     /// The rows, the cards and the cells arriving ([`Enter`]), until the last of them has.
     pub(super) entrance: Option<[Entrance; 3]>,
     /// The nodes have started to arrive.
     pub(super) came: bool,
+    /// How bright a press still has the focused node ([`super::Look::pressed`]).
+    pub(super) flash: f64,
     /// Nothing has been drawn yet: the first frame lands every motion at once.
     pub(super) fresh: bool,
     pub(super) work: Work,
@@ -523,6 +573,8 @@ pub(super) struct Order {
     pub(super) windows: Vec<NodeId>,
     /// Those that move by themselves.
     pub(super) moving: Vec<NodeId>,
+    /// The platform's keyboard types into the open field ([`Input::system`]).
+    pub(super) typed: bool,
 }
 
 /// The name a node has in the parts shared with [`crate::el`].
@@ -555,6 +607,7 @@ impl Default for Tree {
             away: false,
             behind: Vec::new(),
             plate: Plate::soft(),
+            carried: ((0.0, 0.0), (0.0, 0.0)),
             leaving: Vec::new(),
             surfaces: Vec::new(),
             pressed: None,
@@ -566,9 +619,11 @@ impl Default for Tree {
             age: 0.0,
             time: None,
             reduced: false,
+            lifted: Vec::new(),
             clock_shows: false,
             entrance: None,
             came: false,
+            flash: 0.0,
             fresh: true,
             work: Work::default(),
             done: Work::default(),
@@ -583,9 +638,11 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         name: 0,
         listens: Vec::new(),
         focusable: None,
+        bare: false,
         autofocus: false,
         met: false,
         group: None,
+        line: false,
         cut: false,
         aims: false,
         modal: false,
@@ -832,6 +889,7 @@ impl Tree {
                 self.restyle(node, |s| {
                     (s.position, s.align_items) = match pin.map(|p| p.x) {
                         None => (Position::Relative, AlignItems::NORMAL),
+                        Some(Align::Fill) => (Position::Absolute, AlignItems::NORMAL),
                         Some(Align::Start) => (Position::Absolute, AlignItems::START),
                         Some(Align::Middle) => (Position::Absolute, AlignItems::CENTER),
                         Some(Align::End) => (Position::Absolute, AlignItems::END),
@@ -855,6 +913,10 @@ impl Tree {
                     false => (0.0, 0.0, Dimension::auto()),
                 }
             }),
+            Attr::Least(v) => {
+                self.measured(node, |l| l.least = v);
+                self.restyle(node, |s| s.flex_shrink = f32::from(u8::from(v.is_some())));
+            }
             Attr::Center(on) => {
                 self.restyle(node, |s| {
                     s.align_items = match on {
@@ -870,15 +932,23 @@ impl Tree {
                 }
                 self.order = None;
             }
+            Attr::Bare(on) => self.node_mut(node).bare = on,
             Attr::Autofocus(on) => self.node_mut(node).autofocus = on,
             Attr::Group(group) => self.node_mut(node).group = group,
+            Attr::Line(on) => self.node_mut(node).line = on,
             Attr::Cut(on) => self.node_mut(node).cut = on,
             Attr::Aims(on) => self.node_mut(node).aims = on,
             Attr::Modal(on) => {
                 self.node_mut(node).modal = on;
                 self.order = None;
             }
-            Attr::Input(input) => self.node_mut(node).input = input,
+            Attr::Input(input) => {
+                let system = |i: &Option<Input>| i.as_ref().is_some_and(|i| i.system);
+                let was = std::mem::replace(&mut self.node_mut(node).input, input);
+                if system(&was) != system(&self.node(node).input) {
+                    self.order = None;
+                }
+            }
             Attr::Label(label) => self.node_mut(node).label = label,
             Attr::Id(id) => self.node_mut(node).id = id,
             Attr::Painter(painter) => {
@@ -896,6 +966,7 @@ impl Tree {
             Attr::Enter(enter) => self.motion(node).enter = enter,
             Attr::Exit(exit) => self.motion(node).exit = exit,
             Attr::Shown(on) => self.show(node, on),
+            Attr::Lifts(id) => self.motion(node).lifts = id,
             Attr::Recoil(recoil) => self.motion(node).recoil = recoil,
             Attr::Slide(slide) => self.motion(node).slide(slide),
             Attr::Sideways(on) => {
@@ -962,7 +1033,7 @@ impl Tree {
     }
 
     /// `node` and each one around it, up to the root.
-    fn up(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    pub(super) fn up(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(Some(node), |n| self.nodes.parent(*n))
     }
 
@@ -1209,7 +1280,10 @@ impl Tree {
         let was = self.nodes.style(node).expect("a live node");
         let mut style = was.clone();
         let edge = room.edge - hang as f32 * share;
-        (self.node(node).lengths).apply(&mut style, room.k, edge, window, share);
+        let around = self.nodes.parent(node).map(|n| self.nodes.style(n));
+        let across =
+            around.is_some_and(|s| s.expect("a live node").flex_direction == FlexDirection::Row);
+        (self.node(node).lengths).apply(&mut style, room.k, edge, window, share, across);
         if let Some(length) = length {
             style.size.height = Dimension::length(length);
         }
@@ -1263,8 +1337,9 @@ impl Tree {
         );
         if let (Some(pin), Some(parent)) = (self.node(node).lengths.pin, self.nodes.parent(node)) {
             let (room, air) = (self.node(parent).rect, (f64::from(pin.air) * k) as f32);
-            let x = pin.x.place(room.left, room.right, w, air);
-            rect = Rect::from_xywh(x, pin.y.place(room.top, room.bottom, h, air), w, h);
+            let (left, right) = pin.x.place(room.left, room.right, w, air);
+            let (top, bottom) = pin.y.place(room.top, room.bottom, h, air);
+            rect = Rect::from_ltrb(left, top, right, bottom);
         }
         // Each side from its exact place, so that two that touch still do.
         let whole = Rect::from_ltrb(
@@ -1276,8 +1351,10 @@ impl Tree {
         let reach = l.scrollable_overflow_rect;
         let reach = (reach.right().round(), reach.bottom().round());
         let age = self.age;
+        let moves = glides && !self.reduced && self.node(node).born.is_some();
         let n = self.node_mut(node);
         let by = (whole.left - n.rect.left, whole.top - n.rect.top);
+        let shorter = n.rect.bottom - whole.bottom;
         (n.rect, n.scroll) = (whole, scroll);
         n.born.get_or_insert(age);
         let mut inner = scroll;
@@ -1287,7 +1364,13 @@ impl Tree {
                 Axis::Horizontal => (whole.width(), reach.0),
             };
             s.reach = reach;
+            let offset = s.scroll.offset;
             s.scroll.lay_out(s.axis, view, s.furthest(view));
+            if moves && s.axis == Axis::Vertical {
+                // Past its end now, it springs back to it.
+                s.scroll.offset = offset;
+                s.end.pos += f64::from(if by.1 == 0.0 { shorter } else { 0.0 });
+            }
             s.soft = (SOFT_EDGE * k) as f32;
             inner = Some(node);
         }
@@ -1508,6 +1591,12 @@ impl Tree {
         }
     }
 
+    /// The node that shows it has focus: none while the platform's keyboard types into the open field.
+    pub(super) fn shows_focus(&self) -> Option<NodeId> {
+        self.focus
+            .filter(|_| !self.order.as_ref().is_some_and(|o| o.typed))
+    }
+
     /// The scrolls, as last [`Self::listed`].
     pub(super) fn scrolls(&self) -> &[NodeId] {
         self.order.as_ref().map_or(&[], |o| &o.scrolls)
@@ -1541,6 +1630,7 @@ impl Tree {
         if n.motion.is_some() {
             order.moving.push(node);
         }
+        order.typed |= !leaves && n.input.as_ref().is_some_and(|i| i.system);
         for i in 0..self.nodes.child_count(node) {
             let child = self.child(node, i);
             let n = self.node(child);

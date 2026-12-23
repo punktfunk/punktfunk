@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::fmt::Write;
 use taffy::{NodeId, TraversePartialTree};
 
+mod keys;
 mod modal;
 mod moving;
 
@@ -397,7 +398,7 @@ fn a_scroll_answers_for_what_shows_of_it() {
     assert_eq!(hit(&tree, 10.0, 110.0), Some(blocks[2]));
     assert_eq!(hit(&tree, 10.0, 90.0), None, "half of it is cut off");
 
-    // Its content gets shorter than where it stands.
+    // Its content gets shorter than where it stands, and it goes back to the end.
     for b in &blocks[8..] {
         tree.remove(*b);
     }
@@ -407,6 +408,9 @@ fn a_scroll_answers_for_what_shows_of_it() {
         tree.remove(*b);
     }
     frame(&mut tree);
+    let offset = tree.scrolled(scroll).unwrap().scroll.offset;
+    assert!(offset > 100.0 && offset < 125.0, "{offset}");
+    rest_after(&mut tree, &[]);
     assert_eq!(tree.scrolled(scroll).unwrap().scroll.offset, 50.0);
 }
 
@@ -858,7 +862,6 @@ fn an_open_field_takes_what_is_typed() {
     tree.name(scroll, 9);
     let field = tree.create(Kind::Paint(None));
     tree.set(field, Attr::Painter(Some(Painted::new(Typed))));
-    tree.set(field, Attr::Label(Some("Name".into())));
     tree.name(field, 5);
     for event in ["text", "key", "preedit"] {
         tree.listen(field, event, true);
@@ -868,8 +871,10 @@ fn an_open_field_takes_what_is_typed() {
     let holds = |text: Option<&str>| {
         let text = text.map(Into::into);
         Some(Input {
+            label: "Name".into(),
             text,
             digits: false,
+            system: false,
         })
     };
     frame(&mut tree);
@@ -885,7 +890,8 @@ fn an_open_field_takes_what_is_typed() {
     assert!(tree.preedit("d", &mut hear));
     assert!(!tree.key(Key::Left, &mut hear), "nobody's: a direction");
     let left = |at| (at, Event::Key(Key::Left));
-    assert_eq!(heard[0], (5, Event::Text("c".into())));
+    let text = |words: &str| Event::Text(Zeroizing::new(words.into()));
+    assert_eq!(heard[0], (5, text("c")));
     assert_eq!(heard[1], (5, Event::Key(Key::Backspace)));
     assert_eq!(heard[2], (5, Event::Preedit("d".into())));
     assert_eq!(heard[3..], [left(5), left(9)]);
@@ -900,16 +906,13 @@ fn an_open_field_takes_what_is_typed() {
     });
     assert_eq!(tree.done.layouts, 0, "what it holds is for no layout");
     let open = tree.field().unwrap();
-    assert_eq!(
-        (open.label, open.input),
-        (Some("Name"), &holds(Some("ab")).unwrap())
-    );
+    assert_eq!(open.input, &holds(Some("ab")).unwrap());
     assert_eq!(open.rect, Rect::from_xywh(50.0, 120.0, 400.0, 40.0));
     assert_eq!(open.caret, Some(30.0));
 
     tree.set(field, Attr::Input(holds(None)));
     assert!(!tree.preedit("e", &mut |_, _| panic!("a secret shows nothing")));
-    assert!(tree.text("f", &mut |_, ev| ev == Event::Text("f".into())));
+    assert!(tree.text("f", &mut |_, ev| ev == text("f")));
     tree.set(field, Attr::Input(None));
     frame(&mut tree);
     assert!(tree.field().is_none(), "closed");
@@ -1129,6 +1132,7 @@ impl Look<'_> {
         Look {
             focus: self.focus,
             on: self.on,
+            pressed: self.pressed,
             arrived: self.arrived,
             recoil: self.recoil,
             number: self.number,

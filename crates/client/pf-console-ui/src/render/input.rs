@@ -34,6 +34,14 @@ impl Tree {
             return None;
         }
         self.reseat(fire);
+        if self.listed().typed {
+            match ev {
+                MenuEvent::Confirm => self.typed(Event::Secondary, fire),
+                MenuEvent::Back => self.typed(Event::Back, fire),
+                _ => false,
+            };
+            return None;
+        }
         match ev {
             MenuEvent::Move(dir) => {
                 self.stepped(self.focus, along(dir).1);
@@ -361,8 +369,10 @@ impl Tree {
         }
     }
 
-    /// OK went down on what has focus, and has not come up yet: it dips.
+    /// OK went down on what has focus, and has not come up yet: it dips, and [`super::Look::pressed`]
+    /// tells its painter.
     pub(crate) fn press(&mut self) {
+        self.flash = 1.0;
         self.plate.press();
     }
 
@@ -498,11 +508,11 @@ impl Tree {
         }
     }
 
-    /// The target `dir` of `from` in tree order. Left and right step along a sideways scroll, up
-    /// and down leave it, and elsewhere up and down step.
+    /// The target `dir` of `from` in tree order. Left and right step along a sideways scroll and
+    /// along a line, up and down leave the scroll, and elsewhere up and down step.
     fn next(&self, from: NodeId, dir: MenuDir) -> Option<NodeId> {
         let (axis, step) = along(dir);
-        if axis == Axis::Horizontal && self.row(from).is_none() {
+        if axis == Axis::Horizontal && self.row(from).or(self.line(from)).is_none() {
             return None;
         }
         let fits = |t: &NodeId| self.keeps(from, *t, dir);
@@ -514,11 +524,20 @@ impl Tree {
         }
     }
 
-    /// Whether a step `dir` may go from `from` to `to`: left and right stay in a sideways scroll,
-    /// up and down leave it.
+    /// Whether a step `dir` may go from `from` to `to`: left and right stay in a sideways scroll and
+    /// in a line ([`super::Attr::Line`]), up and down leave the scroll.
     fn keeps(&self, from: NodeId, to: NodeId, dir: MenuDir) -> bool {
+        let sideways = along(dir).0 == Axis::Horizontal;
+        if sideways && self.line(from).is_some_and(|l| self.line(to) != Some(l)) {
+            return false;
+        }
         let stays = self.around(to) == self.around(from);
-        self.row(from).is_none() || stays == (along(dir).0 == Axis::Horizontal)
+        self.row(from).is_none() || stays == sideways
+    }
+
+    /// The line `node` stands in.
+    fn line(&self, node: NodeId) -> Option<NodeId> {
+        self.up(node).find(|n| self.node(*n).line)
     }
 
     /// The sideways scroll `node` stands in.

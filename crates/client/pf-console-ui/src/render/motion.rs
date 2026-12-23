@@ -298,6 +298,8 @@ pub(super) struct Motion {
     /// How far it still is from where the last layout put it, px along the carousel it stands in.
     pub(super) behind: Spring,
     pub(super) recoil: Option<Recoil>,
+    /// [`super::Attr::Lifts`]
+    pub(super) lifts: Option<String>,
     pub(super) slide: Option<Sliding>,
     pub(super) setting: Option<Setting>,
 }
@@ -541,13 +543,15 @@ impl Tree {
     /// reads the clock. As of the last frame.
     pub(crate) fn animating(&self) -> bool {
         let gliding = |n: &NodeId| match &self.node(*n).kind {
-            Kind::Scroll(s) => s.scroll.moving() || s.scroll.following(),
+            Kind::Scroll(s) => s.scroll.moving() || s.scroll.following() || s.end.pos != 0.0,
             _ => false,
         };
-        let lit = |n: &NodeId| f64::from(u8::from(self.focus == Some(*n)));
+        let focus = self.shows_focus();
+        let lit = |n: &NodeId| f64::from(u8::from(focus == Some(*n)));
         self.fresh
             || self.clock_shows
             || self.plate.busy()
+            || self.flash != 0.0
             || self.bump.pos != 0.0
             || self.bump.vel != 0.0
             || self.scrolls().iter().chain(self.coasting()).any(gliding)
@@ -739,6 +743,34 @@ impl Tree {
         }
         if gone {
             self.clear_away();
+        }
+    }
+
+    /// Has each node that lifts another one ([`super::Attr::Lifts`]) as far on the way to that one's
+    /// place as it is from being there.
+    pub(super) fn lift(&mut self) {
+        self.lifted.clear();
+        for i in 0..self.moving().len() {
+            let node = self.moving()[i];
+            let motion = self.node(node).motion.as_deref().expect("listed as moving");
+            let Some(id) = motion.lifts.as_ref() else {
+                continue;
+            };
+            let called = |n: &Node| n.id.as_ref() == Some(id);
+            let (off, leaves) = (motion.off.pos as f32, motion.leaves);
+            let Some(from) = self.find(self.root(), &called) else {
+                continue;
+            };
+            if self.reduced {
+                // It stands at once where it goes, and the other one where it comes back.
+                self.lifted.extend((!leaves).then_some((from, node)));
+                continue;
+            }
+            self.lifted.push((from, node));
+            let [from, to] = [from, node].map(|n| stands(&self.nodes, n, None).0);
+            let by = &mut self.node_mut(node).moved.by;
+            by.0 += (from.left - to.left) * off;
+            by.1 += (from.top - to.top) * off;
         }
     }
 }

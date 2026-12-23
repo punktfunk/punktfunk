@@ -39,6 +39,7 @@ use crate::input::Key;
 use crate::pointer::PointerKind;
 use crate::theme::{Fonts, Frame};
 use pf_client_core::menu_nav::MenuDir;
+use punktfunk_core::quic::v2::msg::Zeroizing;
 use skia_safe::{Canvas, Rect};
 use std::any::Any;
 use std::rc::Rc;
@@ -74,7 +75,7 @@ pub(crate) enum Event {
     /// A key of a keyboard, for the open text field ([`Attr::Input`]).
     Key(Key),
     /// What a person typed or an input method committed, for the open text field.
-    Text(String),
+    Text(Zeroizing<String>),
     /// An input method's text in progress, in place of the last. Empty ends it.
     Preedit(String),
     /// The mouse or a finger's tap, before the tree acts on it.
@@ -140,6 +141,8 @@ pub(crate) struct Look<'a> {
     pub(crate) focus: f64,
     /// It has focus: what changes at once and not by [`Self::focus`].
     pub(crate) on: bool,
+    /// How much is left of a press on it, 1–0. It fades, also under Reduce Motion.
+    pub(crate) pressed: f64,
     /// How far it, or a node around it, has arrived ([`Enter::Row`], [`Enter::Cell`]).
     pub(crate) arrived: EntranceAt,
     /// How far the recoil of a refused move has it along the axis of the move, px
@@ -159,6 +162,7 @@ impl Look<'_> {
     const STILL: Look<'static> = Look {
         focus: 0.0,
         on: false,
+        pressed: 0.0,
         arrived: EntranceAt::SETTLED,
         recoil: 0.0,
         number: None,

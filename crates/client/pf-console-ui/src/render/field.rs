@@ -10,24 +10,31 @@
 use super::tree::Tree;
 use super::{Event, Fire};
 use crate::input::Key;
+use punktfunk_core::quic::v2::msg::Zeroizing;
 use skia_safe::Rect;
 use taffy::NodeId;
 
 /// What an open field holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Input {
+    /// What it is called.
+    pub(crate) label: String,
     /// `None` for a secret: only its owner knows what it holds.
     pub(crate) text: Option<String>,
     /// It takes digits alone, so the platform may show a number pad.
     pub(crate) digits: bool,
+    /// The platform's own keyboard types into it, and the console draws none. Then a pad's OK is a
+    /// [`Event::Secondary`] for it, as on the drawn keyboard's Done, Back is for it too, every other
+    /// menu event goes nowhere, and no node shows focus.
+    pub(crate) system: bool,
 }
 
 /// The open field as the last frame drew it.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Field<'a> {
-    pub(crate) label: Option<&'a str>,
     pub(crate) input: &'a Input,
-    /// In the pixels of the surface, counted from its corner. Empty before a frame.
+    /// Where it is drawn, or the node that lifts it ([`super::Attr::Lifts`]), in the pixels of the
+    /// surface, counted from its corner. Empty before a frame.
     pub(crate) rect: Rect,
     /// How far from the left of `rect` its caret stands, px, once its painter has said so
     /// ([`crate::theme::Frame::caret`]).
@@ -42,19 +49,14 @@ impl Tree {
 
     /// The field that is open.
     pub(crate) fn field(&self) -> Option<Field<'_>> {
-        let node = self.node(self.open()?);
+        let input = self.node(self.open()?).input.as_ref()?;
         let (rect, caret) = self.typing.unwrap_or_default();
-        Some(Field {
-            label: node.label.as_deref(),
-            input: node.input.as_ref()?,
-            rect,
-            caret,
-        })
+        Some(Field { input, rect, caret })
     }
 
     /// Committed text for the open field. `false` when none is open or nobody took it.
     pub(crate) fn text(&self, typed: &str, fire: Fire) -> bool {
-        self.typed(Event::Text(typed.into()), fire)
+        self.typed(Event::Text(Zeroizing::new(typed.into())), fire)
     }
 
     /// A key of a keyboard, for the open field. What it leaves goes on as a direction or a verb.
@@ -69,7 +71,7 @@ impl Tree {
         !secret && self.typed(Event::Preedit(text.into()), fire)
     }
 
-    fn typed(&self, ev: Event, fire: Fire) -> bool {
+    pub(super) fn typed(&self, ev: Event, fire: Fire) -> bool {
         self.climb(self.open(), ev, fire)
     }
 }

@@ -193,7 +193,7 @@ impl<S: Drawn> ScreenView for Hosted<S> {
     fn edit_field(&self) -> Option<EditField> {
         let field = self.host.field()?;
         Some(EditField {
-            label: field.label.unwrap_or_default().to_owned(),
+            label: field.input.label.clone(),
             text: field.input.text.clone().unwrap_or_default(),
             digits: field.input.digits,
             secure: field.input.text.is_none(),

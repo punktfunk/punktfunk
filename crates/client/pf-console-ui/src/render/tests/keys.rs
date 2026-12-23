@@ -1,0 +1,314 @@
+//! A tray of keys that comes up under a list, and what of the list goes with it.
+
+use super::*;
+
+/// Where a tray is before it comes, `y` under its place.
+fn under(y: f64) -> Absent {
+    Absent {
+        y,
+        opacity: 1.0,
+        ..Absent::FADED
+    }
+}
+
+/// A list of ten blocks 50 high, called by their numbers, that each say how they look.
+fn rows() -> (Tree, Vec<NodeId>, Vec<Seeing>) {
+    let (mut tree, _, blocks) = list(10);
+    let looks: Vec<Seeing> = blocks.iter().map(|_| Seeing::default()).collect();
+    for (i, (b, look)) in blocks.iter().zip(&looks).enumerate() {
+        tree.set(*b, Attr::Id(Some(i.to_string())));
+        let painter = Painted::new(Looked(look.clone()));
+        tree.set(*b, Attr::Painter(Some(painter)));
+    }
+    (tree, blocks, looks)
+}
+
+/// Under the list: a node that lifts the row called `id`, and a tray 100 high with a line of three
+/// keys on it. Answers with the row's stand-in, how that one looks, the tray and its keys.
+fn keyboard(tree: &mut Tree, id: &str) -> (NodeId, Seeing, NodeId, Vec<NodeId>) {
+    let look = Seeing::default();
+    let slot = tree.create(Kind::Paint(Some(Painted::new(Looked(look.clone())))));
+    tree.set(slot, Attr::Lifts(Some(id.into())));
+    tree.set(slot, Attr::Enter(Some(Enter::From(under(0.0)))));
+    tree.set(slot, Attr::Exit(Some(under(0.0))));
+    tree.append(tree.root(), slot);
+    let tray = tree.create(Kind::Column);
+    tree.set(tray, Attr::Modal(true));
+    tree.set(tray, Attr::Height(Some(100.0)));
+    tree.set(tray, Attr::Enter(Some(Enter::From(under(100.0)))));
+    let keys = tree.create(Kind::Row);
+    tree.set(keys, Attr::Line(true));
+    tree.append(tray, keys);
+    let all = (0..3).map(|_| {
+        let key = block(tree, 50.0);
+        tree.set(key, Attr::Grow(true));
+        tree.append(keys, key);
+        key
+    });
+    let all = all.collect();
+    tree.append(tree.root(), tray);
+    (slot, look, tray, all)
+}
+
+/// The place of what is drawn for `node`, from the top.
+fn top(tree: &Tree, node: NodeId) -> f32 {
+    tree.on_screen(node).top
+}
+
+/// Where its parent is too short, each gives way evenly and none under its least. What says no least
+/// keeps its length.
+#[test]
+fn what_may_be_lower_gives_way_down_to_its_least() {
+    let mut tree = Tree::default();
+    let [fixed, a, b] = [0, 1, 2].map(|_| {
+        let c = tree.create(Kind::Column);
+        tree.set(c, Attr::Height(Some(100.0)));
+        tree.append(tree.root(), c);
+        c
+    });
+    tree.set(a, Attr::Least(Some(40.0)));
+    tree.set(b, Attr::Least(Some(80.0)));
+    let panel = tree.create(Kind::Paint(Some(Painted::new(Block(10.0)))));
+    let air = 5.0;
+    let (x, y) = (Align::Fill, Align::Fill);
+    tree.set(panel, Attr::Pin(Some(Pin { x, y, air })));
+    tree.append(b, panel);
+    let high = |tree: &Tree| [fixed, a, b].map(|n| tree.node(n).rect.height());
+    for (room, expect) in [
+        (300.0, [100.0, 100.0, 100.0]),
+        (280.0, [100.0, 90.0, 90.0]),
+        (240.0, [100.0, 60.0, 80.0]),
+        (100.0, [100.0, 40.0, 80.0]),
+    ] {
+        frame_at(&mut tree, (400.0, room), 1.0);
+        assert_eq!(high(&tree), expect, "in {room}");
+        let inside = tree.node(b).rect.with_inset((air, air));
+        assert_eq!(
+            tree.node(panel).rect,
+            inside,
+            "a panel fills what it is behind"
+        );
+    }
+    // In a row it is the width that gives way.
+    let mut tree = Tree::default();
+    let row = tree.create(Kind::Row);
+    tree.append(tree.root(), row);
+    let cells = [0, 1].map(|_| {
+        let c = block(&mut tree, 20.0);
+        tree.set(c, Attr::Width(Some(100.0)));
+        tree.set(c, Attr::Least(Some(0.0)));
+        tree.append(row, c);
+        c
+    });
+    frame_at(&mut tree, (150.0, 100.0), 1.0);
+    let rects = cells.map(|c| tree.node(c).rect);
+    assert_eq!(rects.map(|r| (r.width(), r.height())), [(75.0, 20.0); 2]);
+}
+
+/// Left and right stop at the ends of a line, though another target lies that way, and up and down
+/// leave it. It is so before a frame has placed anything, too.
+#[test]
+fn a_step_stops_at_the_end_of_a_line() {
+    use MenuDir::{Down, Left, Right};
+    let mut tree = Tree::default();
+    let lines = [(2, 0.0), (3, 40.0)].map(|(count, lead)| {
+        let row = tree.create(Kind::Row);
+        tree.set(row, Attr::Line(true));
+        let gap = tree.create(Kind::Column);
+        tree.set(gap, Attr::Width(Some(lead)));
+        tree.append(row, gap);
+        tree.append(tree.root(), row);
+        let cells = (0..count).map(|_| {
+            let c = block(&mut tree, 40.0);
+            tree.set(c, Attr::Width(Some(100.0)));
+            tree.append(row, c);
+            c
+        });
+        cells.collect::<Vec<_>>()
+    });
+    let go = |tree: &mut Tree, dir| {
+        let pulse = tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+        (matches!(pulse, Some(MenuPulse::Move)), tree.focus.unwrap())
+    };
+    assert_eq!(go(&mut tree, Right), (true, lines[0][1]));
+    assert_eq!(go(&mut tree, Right), (false, lines[0][1]));
+    frame(&mut tree);
+    assert_eq!(
+        go(&mut tree, Right),
+        (false, lines[0][1]),
+        "one lies right of it"
+    );
+    assert_eq!(go(&mut tree, Left), (true, lines[0][0]));
+    assert_eq!(go(&mut tree, Down), (true, lines[1][0]));
+    assert_eq!(go(&mut tree, Left), (false, lines[1][0]));
+}
+
+/// A row that another node lifts goes to that one's place and back to its own. On the way and there
+/// the other one is drawn for it, looks as it does and is where a person types into it.
+#[test]
+fn a_lifted_row_leaves_its_place_and_goes_back() {
+    let (mut tree, blocks, looks) = rows();
+    rest_after(&mut tree, &[MenuDir::Down; 2]);
+    let home = tree.on_screen(blocks[2]);
+    let holds = Input {
+        label: "Name".into(),
+        text: Some("ab".into()),
+        digits: false,
+        system: false,
+    };
+    tree.set(blocks[2], Attr::Input(Some(holds)));
+    frame(&mut tree);
+    assert_eq!(tree.field().unwrap().rect, home);
+    let (slot, look, tray, _) = keyboard(&mut tree, "2");
+    looks[2].set(None);
+    frame(&mut tree);
+    let lit = look.get().expect("drawn").focus;
+    assert!(lit > 0.5, "it had focus until now: {lit}");
+    let mut was = home.top - 1.0;
+    let mut ways = 0;
+    for _ in 0..90 {
+        let now = top(&tree, slot);
+        assert!(looks[2].take().is_none(), "the row itself is not drawn");
+        assert_eq!(tree.field().unwrap().rect.top, now);
+        assert!(now >= was || now > 145.0, "{was} {now}");
+        ways += usize::from(now > was && now < 145.0);
+        was = now;
+        frame(&mut tree);
+    }
+    assert!(ways > 5, "it goes there");
+    assert_eq!((was, top(&tree, tray)), (150.0, 200.0));
+    assert_eq!(look.get().unwrap().focus, 0.0, "focus is on a key");
+
+    tree.set(blocks[2], Attr::Input(None));
+    tree.remove(slot);
+    tree.remove(tray);
+    let mut ways = 0;
+    while looks[2].take().is_none() {
+        frame(&mut tree);
+        ways += 1;
+        assert!(ways < 60, "it comes back");
+    }
+    assert!(ways > 5 && tree.field().is_none());
+    assert_eq!(tree.on_screen(blocks[2]), home);
+
+    // Under Reduce Motion it is there at once, and back at once.
+    let (slot, _, tray, _) = keyboard(&mut tree, "2");
+    frame_reduced(&mut tree);
+    assert_eq!(top(&tree, slot), 150.0);
+    assert!(looks[2].take().is_none());
+    tree.remove(slot);
+    tree.remove(tray);
+    frame_reduced(&mut tree);
+    assert!(looks[2].take().is_some());
+}
+
+/// Where a list gets shorter or longer, its end goes to the new place on a spring, and so does what
+/// it can then no longer scroll to. Under Reduce Motion both are there at once.
+#[test]
+fn the_end_of_a_list_goes_where_it_has_to() {
+    let (mut tree, blocks, _) = rows();
+    rest_after(&mut tree, &[MenuDir::Down; 9]);
+    let whole = list_end(&tree);
+    let last = |tree: &Tree| tree.on_screen(blocks[9]).bottom;
+    assert_eq!(last(&tree), 300.0);
+    let (slot, _, tray, _) = keyboard(&mut tree, "9");
+    tree.set(tray, Attr::Shown(false));
+    let mut seen = vec![(whole, 300.0)];
+    for _ in 0..60 {
+        frame(&mut tree);
+        let (now, was) = ((list_end(&tree), last(&tree)), *seen.last().unwrap());
+        assert!(
+            was.0 - now.0 < 40 && was.1 - now.1 < 40.0,
+            "{was:?} {now:?}"
+        );
+        seen.push(now);
+    }
+    assert_eq!(last(&tree), 150.0, "its last row stays at its end");
+    assert!(!tree.animating());
+    tree.remove(slot);
+    tree.remove(tray);
+    frame_reduced(&mut tree);
+    assert_eq!(list_end(&tree), whole);
+}
+
+/// The bottom of the first thing drawn that is as wide as the tree: the list's own space.
+fn list_end(tree: &Tree) -> i32 {
+    let wide = tree.painted().iter().find(|r| r.width() > 400);
+    wide.expect("a list that scrolls").bottom
+}
+
+/// While the platform's keyboard types into the open field, OK is done and Back closes it from
+/// wherever focus is, nothing else of a pad does anything, and no node shows focus. A pointer still
+/// finds the rows.
+#[test]
+fn the_platforms_keyboard_has_ok_and_back() {
+    let (mut tree, blocks, looks) = rows();
+    tree.name(blocks[2], 5);
+    for event in ["secondary", "back"] {
+        tree.listen(blocks[2], event, true);
+    }
+    rest_after(&mut tree, &[MenuDir::Down]);
+    let holds = |system| Input {
+        label: "Name".into(),
+        text: None,
+        digits: false,
+        system,
+    };
+    tree.set(blocks[2], Attr::Input(Some(holds(false))));
+    frame(&mut tree);
+    assert!(looks[1].get().unwrap().on);
+    tree.set(blocks[2], Attr::Input(Some(holds(true))));
+    let mut heard = Vec::new();
+    let mut hear = |name, ev: Event| {
+        heard.push((name, ev));
+        true
+    };
+    use MenuEvent::{Back, Confirm, JumpForward, Move, Secondary, Tertiary};
+    for ev in [
+        Move(MenuDir::Down),
+        Tertiary,
+        Secondary,
+        JumpForward,
+        Confirm,
+        Back,
+    ] {
+        assert!(tree.menu(ev, &mut hear).is_none(), "{ev:?}");
+    }
+    assert_eq!(heard, [(5, Event::Secondary), (5, Event::Back)]);
+    assert_eq!(tree.focus, Some(blocks[1]));
+    for _ in 0..60 {
+        frame(&mut tree);
+    }
+    let look = looks[1].get().unwrap();
+    assert!(!look.on && look.focus == 0.0 && tree.plate_rect().is_none());
+    assert!(!tree.animating());
+    assert!(tree.pointer(at(20.0, 170.0, PointerKind::Press), &mut |_, _| true));
+    assert_eq!(tree.focus, Some(blocks[3]));
+    tree.set(blocks[2], Attr::Input(None));
+    frame(&mut tree);
+    assert!(looks[3].get().unwrap().on && tree.plate_busy());
+}
+
+/// A node that shows focus by itself has no plate. A press on it is in its look and fades, also under
+/// Reduce Motion.
+#[test]
+fn a_bare_node_has_no_plate_and_shows_a_press() {
+    let (mut tree, blocks, looks) = rows();
+    tree.set(blocks[1], Attr::Bare(true));
+    rest_after(&mut tree, &[]);
+    assert!(tree.plate_rect().is_some());
+    rest_after(&mut tree, &[MenuDir::Down]);
+    assert!(tree.plate_rect().is_none() && looks[1].get().unwrap().on);
+    for draw in [frame, frame_reduced] {
+        assert!(!tree.animating());
+        tree.press();
+        draw(&mut tree);
+        let pressed = looks[1].get().unwrap().pressed;
+        assert!(pressed > 0.5 && tree.animating(), "{pressed}");
+        assert_eq!(looks[0].get().unwrap().pressed, 0.0);
+        for _ in 0..90 {
+            draw(&mut tree);
+        }
+        assert_eq!(looks[1].get().unwrap().pressed, 0.0);
+    }
+}

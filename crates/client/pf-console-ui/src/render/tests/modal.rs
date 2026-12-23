@@ -121,3 +121,21 @@ fn a_modal_node_without_a_target_takes_focus_away() {
     frame(&mut tree);
     assert_eq!(tree.focus, Some(blocks[1]));
 }
+
+/// What it lies over may get shorter meanwhile: a list stays by the row that had focus.
+#[test]
+fn a_list_under_a_modal_node_stays_by_its_row() {
+    let (mut tree, scroll, blocks) = list(12);
+    rest_after(&mut tree, &[MenuDir::Down; 5]);
+    let (modal, _) = over(&mut tree, 1);
+    tree.set(scroll, Attr::Grow(false));
+    tree.set(scroll, Attr::Height(Some(100.0)));
+    for _ in 0..90 {
+        frame(&mut tree);
+    }
+    let row = tree.on_screen(blocks[5]);
+    assert!(row.top >= 0.0 && row.bottom <= 100.0, "{row:?}");
+    tree.remove(modal);
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(blocks[5]));
+}
