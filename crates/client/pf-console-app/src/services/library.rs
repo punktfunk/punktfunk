@@ -75,10 +75,7 @@ pub(crate) fn phrase(line: &str) -> String {
 
 /// Builds mTLS `ureq::Agent` reusable across requests (avoids repeated TLS handshakes).
 /// The console service builds one per host, outside its per-game art loop.
-pub fn agent(
-    identity: &(String, String),
-    pin: Option<[u8; 32]>,
-) -> Result<ureq::Agent, LibraryError> {
+pub fn agent(identity: &(String, String), pin: [u8; 32]) -> Result<ureq::Agent, LibraryError> {
     agent_within(identity, pin, crate::services::budget::REQUEST)
 }
 
@@ -91,10 +88,10 @@ pub fn agent(
 /// [`crate::services::store::mgmt_certs`].
 pub fn agent_within(
     identity: &(String, String),
-    pin: Option<[u8; 32]>,
+    pin: [u8; 32],
     budget: std::time::Duration,
 ) -> Result<ureq::Agent, LibraryError> {
-    let verify = punktfunk_core::tls::PinVerify::new(pin);
+    let verify = punktfunk_core::tls::PinVerify::new(Some(pin));
     // This device's own PEMs or crypto setup, not the host's: nothing is dialled yet.
     let cfg = punktfunk_core::tls::client_auth_config(verify, (&identity.0, &identity.1))
         .map_err(|e| LibraryError::Identity(format!("client auth: {e}")))?;
@@ -120,7 +117,7 @@ pub fn get_json<T: serde::de::DeserializeOwned>(
     addr: &str,
     mgmt_port: u16,
     identity: &(String, String),
-    pin: Option<[u8; 32]>,
+    pin: [u8; 32],
     path: &str,
     budget: std::time::Duration,
 ) -> Result<T, LibraryError> {
@@ -157,7 +154,7 @@ pub fn fetch_games(
     addr: &str,
     mgmt_port: u16,
     identity: &(String, String),
-    pin: Option<[u8; 32]>,
+    pin: [u8; 32],
     budget: std::time::Duration,
 ) -> Result<Vec<GameEntry>, LibraryError> {
     use pf_client_core::library::PAGE_LIMIT;
@@ -209,20 +206,20 @@ pub fn load_games_async(
     port: u16,
     mgmt_port: u16,
     identity: (String, String),
-    fingerprint: Option<[u8; 32]>,
+    pin: [u8; 32],
     budget: std::time::Duration,
 ) -> std::sync::mpsc::Receiver<GamesLoaded> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("pf-library".into())
         .spawn(move || {
-            let result = fetch_games(&host, mgmt_port, &identity, fingerprint, budget);
+            let result = fetch_games(&host, mgmt_port, &identity, pin, budget);
             let _ = tx.send(GamesLoaded {
                 host,
                 port,
                 mgmt_port,
                 identity,
-                fingerprint,
+                fingerprint: Some(pin),
                 result,
             });
         })
@@ -501,8 +498,7 @@ mod tests {
         let host = TestHost::start(|_| json(200, "{}"));
         let (port, pin) = (host.port, host.pin);
         let budget = crate::services::budget::REQUEST;
-        let get =
-            |pin| get_json::<serde_json::Value>("127.0.0.1", port, &me, Some(pin), "/", budget);
+        let get = |pin| get_json::<serde_json::Value>("127.0.0.1", port, &me, pin, "/", budget);
         assert_eq!(
             get(pin).expect("the pinned host answers"),
             serde_json::json!({})
@@ -604,9 +600,9 @@ mod tests {
             let set = agent.expect("an agent").config().timeouts();
             (set.global, set.connect)
         };
-        let whole = limits(agent(&me, Some([7; 32])));
+        let whole = limits(agent(&me, [7; 32]));
         assert_eq!(whole, (Some(budget::REQUEST), Some(budget::PROBE)));
-        let quitting = limits(agent_within(&me, Some([7; 32]), budget::EXIT_ACTION));
+        let quitting = limits(agent_within(&me, [7; 32], budget::EXIT_ACTION));
         let short = Some(budget::EXIT_ACTION);
         assert_eq!(quitting, (short, short));
     }
@@ -622,7 +618,7 @@ mod tests {
             TestHost::start(move |_| own()),
             TestHost::public(move |_| answer()),
         );
-        let agent = agent(&me, Some(host.pin)).expect("an agent");
+        let agent = agent(&me, host.pin).expect("an agent");
         let public = format!("http://127.0.0.1:{}/cover", cdn.port);
         ["/cover", &public].map(|path| fetch_art(&agent, "127.0.0.1", host.port, path))
     }

@@ -374,7 +374,7 @@ fn a_profile_picture_is_read_from_its_rows_path() {
     assert_eq!(accept, Some("image/jpeg,image/png,image/*;q=0.1"));
     assert_eq!(asked.device, Some(desk.device()));
 
-    let (identity, pin) = store::mgmt_certs(&desk.me, Some(desk.host.pin), None);
+    let (identity, pin) = store::mgmt_certs(&desk.me, desk.host.pin, None);
     let (port, path) = (desk.host.port, "/api/v1/profiles/p1/avatar");
     let read = super::super::profiles::fetch_picture("127.0.0.1", port, identity, pin, path);
     assert_eq!(read.expect("the picture"), b"picture");
@@ -403,7 +403,7 @@ fn a_seat_is_woken_by_an_empty_post() {
         assert_eq!(asked.len(), 1);
     }
     let desk = Paired::with(TestHost::start(|_| reply(202, "text/plain", "")));
-    let (identity, pin) = store::mgmt_certs(&desk.me, Some(desk.host.pin), None);
+    let (identity, pin) = store::mgmt_certs(&desk.me, desk.host.pin, None);
     let woken = super::super::profiles::wake("127.0.0.1", desk.host.port, identity, pin, "p1");
     assert!(woken.is_ok(), "{woken:?}");
 }
@@ -660,7 +660,7 @@ fn no_request_dials_the_stream_port() {
     desk.asked(9);
     desk.send_logs();
     desk.asked(10);
-    let (identity, pin) = store::mgmt_certs(&desk.me, Some(desk.host.pin), None);
+    let (identity, pin) = store::mgmt_certs(&desk.me, desk.host.pin, None);
     power::probe_rights("127.0.0.1", desk.host.port, identity, pin).expect("the actions");
 
     let row = trust::hex(&desk.device());

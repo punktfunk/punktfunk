@@ -16,7 +16,7 @@ pub fn fetch(
     addr: &str,
     mgmt_port: u16,
     identity: &(String, String),
-    pin: Option<[u8; 32]>,
+    pin: [u8; 32],
 ) -> Result<Option<Vec<ListedProfile>>, LibraryError> {
     let path = "/api/v1/profiles/enumerate";
     none_on_404(get_json(
@@ -35,7 +35,7 @@ pub fn fetch_picture(
     addr: &str,
     mgmt_port: u16,
     identity: &(String, String),
-    pin: Option<[u8; 32]>,
+    pin: [u8; 32],
     path: &str,
 ) -> Result<Vec<u8>, LibraryError> {
     if !path.starts_with('/') {
@@ -84,7 +84,7 @@ pub fn wake(
     addr: &str,
     mgmt_port: u16,
     identity: &(String, String),
-    pin: Option<[u8; 32]>,
+    pin: [u8; 32],
     id: &str,
 ) -> Result<(), LibraryError> {
     let url = format!("{}/api/v1/profiles/{id}/wake", base_url(addr, mgmt_port));
@@ -106,7 +106,7 @@ mod tests {
             "10.0.0.2",
             47990,
             &id,
-            Some([0; 32]),
+            [0; 32],
             "https://elsewhere.example/x.png",
         );
         assert!(matches!(read, Err(LibraryError::BadReply(_))));

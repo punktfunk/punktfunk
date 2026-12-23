@@ -51,7 +51,7 @@ pub fn probe_rights(
     addr: &str,
     mgmt_port: u16,
     identity: &(String, String),
-    pin: Option<[u8; 32]>,
+    pin: [u8; 32],
 ) -> Result<PowerRights, LibraryError> {
     match fetch_actions(addr, mgmt_port, identity, pin) {
         Ok(actions) => Ok(rights(&actions)),
@@ -86,7 +86,7 @@ fn fetch_actions(
     addr: &str,
     mgmt_port: u16,
     identity: &(String, String),
-    pin: Option<[u8; 32]>,
+    pin: [u8; 32],
 ) -> Result<Vec<ActionInfo>, LibraryError> {
     get_json::<ActionList>(
         addr,
@@ -110,7 +110,7 @@ pub fn invoke(
     addr: &str,
     mgmt_port: u16,
     identity: &(String, String),
-    pin: Option<[u8; 32]>,
+    pin: [u8; 32],
     action_id: &str,
     budget: std::time::Duration,
 ) -> Result<(), LibraryError> {
@@ -161,7 +161,7 @@ impl ExitPlan {
         };
         tracing::info!("power action: {action_id} on {}", self.addr);
         let held = store::load().pq_of(&self.name);
-        let (identity, pin) = store::mgmt_certs(&self.identity, Some(self.name), held);
+        let (identity, pin) = store::mgmt_certs(&self.identity, self.name, held);
         invoke(&self.addr, self.mgmt_port, identity, pin, action_id, budget)
     }
 
@@ -219,7 +219,7 @@ mod tests {
         let me = generate_identity().expect("this console's identity");
         let probe = |status: u16, body: &'static str| {
             let host = TestHost::start(move |_| json(status, body));
-            let (identity, pin) = store::mgmt_certs(&me, Some(host.pin), None);
+            let (identity, pin) = store::mgmt_certs(&me, host.pin, None);
             let rights = probe_rights("127.0.0.1", host.port, identity, pin);
             assert_eq!(host.lines(), ["GET /api/v1/actions"]);
             rights

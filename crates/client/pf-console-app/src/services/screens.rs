@@ -15,12 +15,7 @@ pub const REFRESH_FLOOR: Duration = pf_client_core::display_targets::TTL;
 type Answer = Option<Targets>;
 
 /// What this host lets this device stream. `None` on any miss, never an error.
-pub fn fetch(
-    addr: &str,
-    mgmt_port: u16,
-    identity: &(String, String),
-    pin: Option<[u8; 32]>,
-) -> Answer {
+pub fn fetch(addr: &str, mgmt_port: u16, identity: &(String, String), pin: [u8; 32]) -> Answer {
     let path = "/api/v1/display/targets";
     get_json::<Answer>(
         addr,
@@ -43,7 +38,7 @@ pub fn put_pick(
     mgmt_port: u16,
     device: &str,
     identity: &(String, String),
-    pin: Option<[u8; 32]>,
+    pin: [u8; 32],
     pick: &Pick,
 ) -> Result<(), String> {
     let (path, body) = pick_request(device, pick).map_err(|e| e.phrase())?;
@@ -131,7 +126,7 @@ mod tests {
             "the host names no row by it"
         );
         assert!(
-            agent(&pq, Some([7; 32])).is_ok(),
+            agent(&pq, [7; 32]).is_ok(),
             "the ML-DSA-87 pair builds an agent"
         );
         let monitor = Pick {

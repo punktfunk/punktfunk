@@ -181,14 +181,10 @@ impl Service {
         );
         self.handles.library.set_games(&req, rows::to_model(&games));
         self.handles.library.set_stale(Stale::No);
-        self.art = Some(spawn_art(
-            loaded.host,
-            loaded.mgmt_port,
-            loaded.port,
-            loaded.identity,
-            loaded.fingerprint,
-            games,
-        ));
+        self.art = loaded.fingerprint.map(|pin| {
+            let (host, mgmt) = (loaded.host, loaded.mgmt_port);
+            spawn_art(host, mgmt, loaded.port, loaded.identity, pin, games)
+        });
     }
 
     pub(super) fn drain_art(&mut self) {
@@ -383,13 +379,14 @@ impl Service {
                     .map_or(t.host.addr.as_str(), |(addr, _)| addr);
                 // Only a paired host that answered has anything to say about power or
                 // screens, and only that pairing's own access mask decides it.
-                let asks = online && t.fingerprint.is_some();
-                let (identity, pin) = store::mgmt_certs(&p256, t.fingerprint, t.pq);
-                let rights = asks
-                    .then(|| power::probe_rights(at, t.mgmt, identity, pin).ok())
-                    .flatten();
-                let screens =
-                    (asks && t.screens_due).then(|| screens::fetch(at, t.mgmt, identity, pin));
+                let certs = t.fingerprint.filter(|_| online);
+                let certs = certs.map(|name| store::mgmt_certs(&p256, name, t.pq));
+                let rights = certs.and_then(|(identity, pin)| {
+                    power::probe_rights(at, t.mgmt, identity, pin).ok()
+                });
+                let screens = certs
+                    .filter(|_| t.screens_due)
+                    .map(|(identity, pin)| screens::fetch(at, t.mgmt, identity, pin));
                 if tx
                     .send(Swept {
                         key: t.key,
@@ -736,7 +733,7 @@ fn spawn_art(
     mgmt: u16,
     port: u16,
     identity: (String, String),
-    pin: Option<[u8; 32]>,
+    pin: [u8; 32],
     games: Vec<GameEntry>,
 ) -> ArtReceiver {
     let (tx, rx) = std::sync::mpsc::sync_channel(8);

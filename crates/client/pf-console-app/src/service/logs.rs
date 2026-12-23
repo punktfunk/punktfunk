@@ -13,7 +13,7 @@ pub struct HostTarget {
     pub mgmt_port: u16,
     /// The identity and pin of the management call ([`crate::services::store::mgmt_certs`]).
     pub identity: (String, String),
-    pub pin: Option<[u8; 32]>,
+    pub pin: [u8; 32],
 }
 
 /// Reads the newest `budget` bytes, dropping any partial leading line.
