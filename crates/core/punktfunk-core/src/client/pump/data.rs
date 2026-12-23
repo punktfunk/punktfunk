@@ -203,22 +203,7 @@ impl DataPump {
         self.shared
             .frames
             .set_all_intra(self.negotiated_codec == crate::quic::Codec::PyroWave);
-        let mut lp = PumpLoop {
-            feed: (!self.shared.host_decides()).then(|| self.feed(Instant::now())),
-            loss: loss_window::LossWindow::new(Instant::now()),
-            jump: JumpToLive::new(),
-            standing_lat: StandingLatency::new(),
-            rx_gap: super::rx_gap::RxGap::new(Instant::now()),
-            ingress_since: (Instant::now(), self.session.stats()),
-            last_index: None,
-            unconsumed_aus: 0,
-            awaiting_idr: false,
-            last_epoch: None,
-            sock_read: Instant::now(),
-            perf: std::env::var("PUNKTFUNK_PERF")
-                .is_ok_and(|v| v != "0")
-                .then(PerfWindow::default),
-        };
+        let mut lp = self.start_loop();
         while !self.shared.shutdown.load(Ordering::SeqCst) {
             // Reloaded every iteration so a mid-stream re-sync hits the
             // next frame's latency math.
@@ -292,6 +277,26 @@ impl DataPump {
         // Wake a consumer blocked in `next_frame` with Closed, not a timeout.
         self.shared.frames.close();
         self.shared.screens.close();
+    }
+
+    /// What the loop starts from: a feed only where this client decides the rate.
+    fn start_loop(&self) -> PumpLoop {
+        PumpLoop {
+            feed: (!self.shared.host_decides()).then(|| self.feed(Instant::now())),
+            loss: loss_window::LossWindow::new(Instant::now()),
+            jump: JumpToLive::new(),
+            standing_lat: StandingLatency::new(),
+            rx_gap: super::rx_gap::RxGap::new(Instant::now()),
+            ingress_since: (Instant::now(), self.session.stats()),
+            last_index: None,
+            unconsumed_aus: 0,
+            awaiting_idr: false,
+            last_epoch: None,
+            sock_read: Instant::now(),
+            perf: std::env::var("PUNKTFUNK_PERF")
+                .is_ok_and(|v| v != "0")
+                .then(PerfWindow::default),
+        }
     }
 
     /// Whether a timer the loop above serves is armed: a probe or ramp, the opening train's
@@ -490,8 +495,9 @@ impl DataPump {
     /// Feed one frame's capture → received delay to ABR, which nets out the
     /// host's share by pts, and unchanged to the standing-latency floor and
     /// [`JumpToLive`]. ABR hears of a jump only once its flush is judged
-    /// ([`Shed::tell`]). A host that decides the rate judges a fixed one itself, so no verdict
-    /// on it is made here then. `true` = the backlog was shed, this frame with it.
+    /// ([`Shed::tell`]). A fixed rate that keeps shedding is told to the user whoever decides
+    /// the rate: the backlog is this client's own. `true` = the backlog was shed, this frame
+    /// with it.
     fn jump_to_live(
         &mut self,
         lp: &mut PumpLoop,
@@ -541,8 +547,7 @@ impl DataPump {
                  the queue-depth detector stays armed"
             ),
             Shed::Real { sheds } => {
-                let judged = self.bitrate_kbps != 0 && lp.feed.is_some();
-                if judged && sheds == PIN_SHEDS_TO_WARN {
+                if self.bitrate_kbps != 0 && sheds == PIN_SHEDS_TO_WARN {
                     // The host's rate: under PyroWave the stored number only says Fixed.
                     let pinned_kbps = match self.shared.live_bitrate_kbps.load(Ordering::Relaxed) {
                         0 => self.bitrate_kbps,
@@ -722,6 +727,47 @@ mod tests {
             Some(Codec::H264),
             "in the newest configured format"
         );
+    }
+
+    /// The third real shed at a fixed rate raises the notice, also when the host decides the
+    /// rate. Automatic has no fixed rate to warn about.
+    #[test]
+    fn a_fixed_rate_that_keeps_shedding_is_told_whoever_decides() {
+        use crate::client::frame_channel::{Trip, FLUSH_AFTER};
+        use crate::quic::v2::registry::{FEATURE_FRAME_REPORT, FEATURE_HOST_DECIDES};
+        for (host_decides, fixed_kbps) in [(true, 20_000), (false, 20_000), (true, 0)] {
+            let (_host_tp, session) = idle_client_session(0);
+            let shared = Arc::new(ClientShared::new(crate::config::Mode::default()));
+            if host_decides {
+                let mut caps = shared.host_caps.lock().unwrap();
+                caps.features = caps.features.with(FEATURE_FRAME_REPORT);
+                caps.features = caps.features.with(FEATURE_HOST_DECIDES);
+            }
+            let (mut pump, _ctrl, _fb) =
+                test_pump(session, shared.clone(), crate::quic::Codec::H265);
+            pump.bitrate_kbps = fixed_kbps;
+            let mut lp = pump.start_loop();
+            assert_eq!(lp.feed.is_none(), host_decides);
+
+            // Two real sheds, then a frame a second late at the end of a late run.
+            let trip = Trip {
+                clock: true,
+                queue: false,
+                decoder: false,
+            };
+            for _ in 1..PIN_SHEDS_TO_WARN {
+                lp.jump.after_flush(trip, 0, 1);
+            }
+            let began = Instant::now() - FLUSH_AFTER;
+            assert_eq!(lp.jump.observe(began, 1_000_000_000, true, 0), None);
+            assert_eq!(shared.unsustainable_pin_kbps.load(Ordering::Relaxed), 0);
+            shared.frames.push(frame_of(0, 1));
+            let mut late = frame_of(0, 2);
+            late.pts_ns = (now_realtime_ns() - 1_000_000_000) as u64;
+            assert!(pump.jump_to_live(&mut lp, &late, true, 1));
+            let told = shared.unsustainable_pin_kbps.load(Ordering::Relaxed);
+            assert_eq!(told, fixed_kbps, "host decides: {host_decides}");
+        }
     }
 
     /// An idle pump takes the long wait; each timer it serves keeps the 1 ms one. Not built
