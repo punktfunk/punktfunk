@@ -705,7 +705,7 @@ pub(super) async fn negotiate(
     #[cfg(target_os = "linux")]
     let vr = match vr {
         Some((answer, mut session)) => {
-            session.aim = aim_vr_input().await;
+            session.aim = aim_vr_input(n.stop.clone()).await;
             Some((answer, session))
         }
         None => None,
@@ -1791,12 +1791,15 @@ const VR_AIM_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// [`aim_vr_input`](crate::compositor_route::aim_vr_input) off the async thread, waited for at
 /// most [`VR_AIM_WITHIN`]: a running hand-back of Game Mode or a Steam that closes a game holds
-/// it for longer. It then finishes by itself. Input arrives once it has, and the session starts
-/// SteamVR after it.
+/// it for longer. It then finishes by itself, or ends unused once `stop` is set. Input arrives once
+/// it has finished, and the session starts SteamVR after it.
 #[cfg(target_os = "linux")]
-async fn aim_vr_input() -> super::stream::vr::Aim {
+async fn aim_vr_input(
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> super::stream::vr::Aim {
     use super::stream::vr::Aim;
-    let mut aim = tokio::task::spawn_blocking(crate::compositor_route::aim_vr_input);
+    let aim = move || crate::compositor_route::aim_vr_input(&stop);
+    let mut aim = tokio::task::spawn_blocking(aim);
     match tokio::time::timeout(VR_AIM_WITHIN, &mut aim).await {
         Ok(Ok(true)) => Aim::HandedBack,
         Ok(Ok(false)) => Aim::Settled,

@@ -3577,6 +3577,9 @@ const TAKEN: &str = r#"{"stopped_autologin":[],"steamos":false,"forced_screen_en
 const LEFT: &str =
     r#"{"stopped_autologin":["gamescope-session-plus@steam.service"],"steamos":false}"#;
 
+/// [`LEFT`], with the host's own session still running.
+const LEFT_RUNNING: &str = r#"{"stopped_autologin":["gamescope-session-plus@steam.service"],"steamos":false,"managed_session":true}"#;
+
 /// The connects from here on find a session of `kind` live.
 fn goes_live(kind: crate::vdisplay::ActiveKind) {
     *crate::compositor_route::tests::LIVE.lock().unwrap() = Some(kind);
@@ -3720,6 +3723,7 @@ fn a_vr_connect_on_a_desktop_releases_the_game_mode_left_behind() {
 
 /// An aim that takes longer than the handshake may last does not cost the connect: the client
 /// gets VR after the four seconds a connect waits for it, and its input once the aim is through.
+/// That input goes to the session live then, not to the one the aim found first.
 #[test]
 fn a_slow_aim_does_not_cost_the_vr_connect() {
     use crate::inject::{default_backend, set_backend_id, Backend};
@@ -3742,8 +3746,10 @@ fn a_slow_aim_does_not_cost_the_vr_connect() {
     assert!((4..7).contains(&waited.as_secs()), "{waited:?}");
     assert_eq!(default_backend(), Backend::Libei, "the aim still runs");
     trailed(&client, |n| n >= 10);
+    goes_live(crate::vdisplay::ActiveKind::DesktopNiri);
     go();
-    assert!(wait_for(|| default_backend() == Backend::KwinFakeInput));
+    assert!(wait_for(|| default_backend() != Backend::Libei));
+    assert_eq!(default_backend(), Backend::WlrVirtual);
 }
 
 /// A Game Mode session kept beside a live desktop holds the Steam that starts the VR game, so
@@ -3936,6 +3942,49 @@ fn a_start_goes_on_without_an_aim_that_takes_too_long() {
     );
     assert_eq!(default_backend(), Backend::Libei, "the aim still runs");
     go();
+}
+
+/// An aim that is through only after its session ended leaves the next session alone: its input
+/// backend, the session the host stores and that session's instance.
+#[test]
+fn a_late_aim_leaves_the_next_session_alone() {
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    use crate::vdisplay::ActiveKind;
+    const NAME: &str = "a_late_aim_leaves_the_next_session_alone";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, LEFT_RUNNING, "SIGKILL")
+    })
+    .is_some()
+    {
+        return;
+    }
+    goes_live(ActiveKind::DesktopKde);
+    let _host = host(20023, 0);
+    let _driver = driver(0, 0);
+    set_backend_id("libei");
+    adopted();
+    let client = dial(20023, Some(headset()));
+    assert!(client.vr().is_some());
+    assert!(at_home("held").exists(), "the aim still runs");
+    leaves(client);
+    // The next session's connect, with a display, and what it stores.
+    goes_live(ActiveKind::Gaming);
+    let auto = punktfunk_core::config::CompositorPref::Auto;
+    crate::compositor_route::resolve_compositor(auto, false, false, true).expect("game mode");
+    assert_eq!(default_backend(), Backend::GamescopeEi);
+    let mut env = (*pf_host_config::session::get().expect("stored")).clone();
+    env.xdg_current_desktop = Some("the next session".into());
+    pf_host_config::session::set(env, true);
+    let epoch = crate::vdisplay::session_epoch();
+    // Whatever the late aim reads, it is not what the next session set.
+    goes_live(ActiveKind::DesktopGnome);
+    go();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(default_backend(), Backend::GamescopeEi);
+    assert_eq!(crate::vdisplay::session_epoch(), epoch);
+    let stored = pf_host_config::session::get().expect("stored");
+    let desktop = stored.xdg_current_desktop.as_deref();
+    assert_eq!(desktop, Some("the next session"));
 }
 
 /// A VR connect during a hand-back of Game Mode, which ends before the connect does or, `late`,

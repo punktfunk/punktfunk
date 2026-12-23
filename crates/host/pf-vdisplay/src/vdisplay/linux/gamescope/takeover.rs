@@ -1462,12 +1462,21 @@ fn watch_for_relogin_storm(before: Option<u64>) {
 
 /// Keep-alive reuse never calls `create_managed_session`; skip this and a reconnect inside the
 /// linger window restarts autologin under the live session. A running hand-back is waited out:
-/// racing past it brings Game Mode back under a fresh takeover. `true` when one was: the box's
-/// own session may still be on its way up.
-pub fn cancel_pending_restore() -> bool {
+/// racing past it brings Game Mode back under a fresh takeover.
+pub fn cancel_pending_restore() {
+    cancel_restore_unless(|| false);
+}
+
+/// [`cancel_pending_restore`] for a connect that can end while it waits: a hand-back planned
+/// once `ended` holds stays planned. `true` when one was running: the box's own session may
+/// still be on its way up.
+pub fn cancel_restore_unless(ended: impl Fn() -> bool) -> bool {
     let mut t = takeover();
     let mut told = false;
     loop {
+        if ended() {
+            return told;
+        }
         match t.hand_back.cancel() {
             Cancel::Nothing => return told,
             Cancel::Cancelled => {
@@ -2946,6 +2955,30 @@ mod tests {
             HandBack::Idle,
             "cancel returned without clearing the pending restore"
         );
+    }
+
+    /// A connect that ended while it waited for a hand-back leaves the next one planned. Runs
+    /// in a child: the takeover is a process global.
+    #[test]
+    fn a_connect_that_ended_cancels_no_hand_back() {
+        let name = "a_connect_that_ended_cancels_no_hand_back";
+        crate::fake::in_child(module_path!(), name, &[], || {
+            assert!(!cancel_restore_unless(|| false), "none has run");
+            let next = Instant::now() + Duration::from_secs(300);
+            takeover().hand_back = HandBack::Running { then: Some(next) };
+            // Asked before the wait, and after it.
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            let ended = || asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0;
+            std::thread::scope(|s| {
+                let connect = s.spawn(|| cancel_restore_unless(ended));
+                while asked.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                drop(HandBackRun);
+                assert!(connect.join().unwrap(), "it waited");
+            });
+            assert_eq!(takeover().hand_back, HandBack::Due(next));
+        });
     }
 
     /// A desktop switch hands the box's units to its display manager: the hand-back that follows
