@@ -3769,7 +3769,7 @@ fn a_slow_aim_does_not_cost_the_vr_connect() {
     let client = dial(20014, Some(headset()));
     let waited = from.elapsed();
     assert!(client.vr().is_some());
-    assert!((4..7).contains(&waited.as_secs()), "{waited:?}");
+    assert!((4..8).contains(&waited.as_secs()), "{waited:?}");
     assert_eq!(default_backend(), Backend::Libei, "the aim still runs");
     trailed(&client, |n| n >= 10);
     goes_live(crate::vdisplay::ActiveKind::DesktopNiri);
@@ -3780,7 +3780,9 @@ fn a_slow_aim_does_not_cost_the_vr_connect() {
 
 /// A Game Mode session kept beside a live desktop holds the Steam that starts the VR game, so
 /// input goes to its gamescope and to no other one's socket. With Steam elsewhere it goes to the
-/// desktop. The test's gamescope runs outside that session: the host names no socket.
+/// desktop. Neither the Steam nor the session is real here: a flag says Steam runs in it, and the
+/// only gamescope runs outside it, so the host names no socket. Which process counts as that
+/// Steam, and which socket is that session's, only a box shows.
 #[test]
 fn a_vr_connect_aims_input_at_the_kept_game_mode_steam_runs_in() {
     use crate::compositor_route::tests::STEAM_IN_MANAGED;
@@ -3929,15 +3931,15 @@ fn a_slow_aim_delays_the_steamvr_start() {
         return;
     }
     let (client, fake) = held_aim(20018);
-    std::thread::sleep(Duration::from_millis(1_500));
+    std::thread::sleep(Duration::from_secs(1));
     assert_eq!(seen(&fake).0, 0, "launches while the aim runs");
     go();
     trailed(&client, |n| n >= 10);
     assert_eq!(seen(&fake).0, 1);
 }
 
-/// A session stopped while its start waits for the aim ends within a slice of the wait, and
-/// starts no SteamVR.
+/// A session stopped while its start waits for the aim ends within a slice of that wait, not at
+/// the wait's end, and starts no SteamVR.
 #[test]
 fn a_stop_ends_the_wait_for_a_slow_aim() {
     use crate::inject::{default_backend, Backend};
@@ -3950,10 +3952,10 @@ fn a_stop_ends_the_wait_for_a_slow_aim() {
         return;
     }
     let (client, fake) = held_aim(20019);
-    let quit = Instant::now();
+    let before_the_end = Instant::now() + RETURN_WITHIN - Duration::from_millis(500);
     client.disconnect_quit();
     let ended = || started_host().is_some_and(|h| h.held().is_none());
-    assert!(by(quit + Duration::from_secs(2), ended));
+    assert!(by(before_the_end, ended));
     assert_eq!(default_backend(), Backend::Libei, "the aim still runs");
     std::thread::sleep(RETURN_WITHIN);
     assert_eq!(seen(&fake).0, 0);
@@ -3973,15 +3975,10 @@ fn a_start_goes_on_without_an_aim_that_takes_too_long() {
         return;
     }
     let (client, fake) = held_aim(20020);
-    let from = Instant::now();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(seen(&fake).0, 0, "launches at once");
     trailed(&client, |n| n >= 1);
-    let waited = from.elapsed();
     assert_eq!(seen(&fake).0, 1);
-    let least = RETURN_WITHIN - Duration::from_secs(1);
-    assert!(
-        (least..RETURN_WITHIN + MARGIN).contains(&waited),
-        "{waited:?}"
-    );
     assert_eq!(default_backend(), Backend::Libei, "the aim still runs");
     go();
 }

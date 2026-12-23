@@ -1528,9 +1528,9 @@ mod imp {
         /// one-second slices that check `stopping`: up to [`RETURN_WITHIN`], or [`Owned::by`] of
         /// a run of the host's, this session's or one under way. A slice starts SteamVR once when
         /// none of its processes runs: at bring-up, and once more after the session's first
-        /// frame. A launch waits for the input aim ([`Self::aimed`]) up to
-        /// [`RETURN_WITHIN`], and is then tried without it. A launch whose setup stalls is ended
-        /// and followed by one more ([`VrHost::setup_stalled`]). Each slice applies the ownership
+        /// frame. A launch waits for the input aim ([`Self::aimed`]) up to [`RETURN_WITHIN`],
+        /// then goes ahead while that aim still runs. A launch whose setup stalls is ended and
+        /// followed by one more ([`VrHost::setup_stalled`]). Each slice applies the ownership
         /// rule. A dead source was dropped first, which ended its session on the driver. A new
         /// one draws in the range the request's plan streams. A source that does not start ends
         /// the session with its cause.
