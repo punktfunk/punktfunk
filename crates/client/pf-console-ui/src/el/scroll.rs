@@ -35,6 +35,8 @@ pub(crate) struct Scroll {
     /// it left it until a different target arrives.
     asked: Option<f32>,
     parked: bool,
+    /// The stiffness and damping a follow glides on; the focus spring where nobody sets it.
+    pub(crate) glide: Option<(f64, f64)>,
     /// Furthest in-range offset and the viewport's length, as of the last layout.
     pub(crate) max: f32,
     pub(crate) view: f32,
@@ -79,7 +81,7 @@ impl Scroll {
         self.parked = false;
     }
 
-    /// Glide to `target` on the focus spring; call it every frame. A finger, a fling or a
+    /// Glide to `target` on [`Scroll::glide`]; call it every frame. A finger, a fling or a
     /// bounce holds it off, and a scroll a finger parked waits for a target other than the one
     /// it left. `snap` lands at once. Clamped to the content of the last layout, once there is
     /// one.
@@ -178,7 +180,8 @@ impl Scroll {
                 pos: f64::from(self.offset),
                 vel: f64::from(v),
             };
-            sp.step_spec(f64::from(goal), springs::FOCUS, f64::from(dt));
+            let (k, c) = self.glide.unwrap_or(springs::FOCUS.kc());
+            sp.step(f64::from(goal), k, c, f64::from(dt));
             sp.settle(f64::from(goal), 0.5, 5.0);
             self.offset = sp.pos as f32;
             self.goal = (self.offset != goal || sp.vel != 0.0).then_some((goal, sp.vel as f32));

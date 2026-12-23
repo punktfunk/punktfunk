@@ -15,7 +15,9 @@
 //! removes and reuses the ids of what was under it, so an entry of [`Applied::nodes`] is good
 //! only for as long as the virtual DOM still uses that id.
 
-use crate::render::{Attr, Enter, Event as Did, Fire, Kind, Moves, Painted, Recoil, To, Tree};
+use crate::render::{
+    Attr, Enter, Event as Did, Fire, Follow, Kind, Moves, Painted, Recoil, To, Tree,
+};
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
     provide_context, use_hook, Attribute, AttributeValue, Element, ElementId, ErrorContext, Event,
@@ -407,6 +409,8 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "opacity" => Attr::Send(Moves::Opacity, own(name, value)),
         "enter" => Attr::Enter(own(name, value)),
         "recoil" => Attr::Recoil(own(name, value)),
+        "sideways" => Attr::Sideways(on()),
+        "follow" => Attr::Follow(own(name, value)),
         "number" => Attr::Send(Moves::Number, own(name, value)),
         _ => unreachable!("an attribute without a meaning: {name}"),
     }
@@ -422,7 +426,7 @@ macro_rules! values {
     };
 }
 
-values! { Painted Type Tone To Enter Recoil }
+values! { Painted Type Tone To Enter Recoil Follow }
 
 /// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
@@ -460,7 +464,10 @@ pub(crate) mod dioxus_elements {
             width max_width height fill grow gap center edge focusable label
             shift_x shift_y scale opacity enter recoil
         }
-        scroll { width height grow gap center edge shift_x shift_y scale opacity recoil }
+        scroll {
+            width height grow gap center edge sideways follow
+            shift_x shift_y scale opacity recoil
+        }
         paint {
             painter width max_width height fill grow focusable label
             shift_x shift_y scale opacity number enter
@@ -506,7 +513,7 @@ pub(crate) mod dioxus_elements {
 pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send};
     pub(crate) use crate::el::Axis;
-    pub(crate) use crate::render::{Enter, Recoil, To};
+    pub(crate) use crate::render::{Enter, Follow, Recoil, To};
     pub(crate) use dioxus_core::{use_hook, Element, Event};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};
     pub(crate) use dioxus_hooks::{use_memo, use_signal};

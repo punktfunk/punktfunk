@@ -166,7 +166,8 @@ pub(super) fn stands(nodes: &TaffyTree<Node>, node: NodeId, within: Option<NodeI
             _ => return (rect, scale),
         }
         if let Kind::Scroll(s) = &get(at).kind {
-            rect = rect.with_offset((0.0, -s.scroll.offset));
+            let (x, y) = s.offset();
+            rect = rect.with_offset((-x, -y));
         }
     }
 }

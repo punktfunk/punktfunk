@@ -21,7 +21,8 @@ mod tree;
 pub(crate) use motion::{Enter, Moves, Recoil, To};
 #[cfg(test)]
 pub(crate) use tree::Work;
-pub(crate) use tree::{Attr, Kind, Tree};
+#[allow(unused_imports)] // As above.
+pub(crate) use tree::{Attr, Follow, Kind, Tree};
 
 use crate::anim::EntranceAt;
 use crate::theme::{Fonts, Frame};

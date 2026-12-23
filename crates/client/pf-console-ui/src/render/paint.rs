@@ -1,22 +1,26 @@
 //! One frame: the motion steps, the nodes are laid out if they have to be, and the tree is
 //! walked once from its root, drawing.
 //!
-//! A scroll keeps the focused node where [`rest`] says and draws its children through soft
-//! edges. The focus plate goes under everything in the focused node's scroll, so it covers no
-//! neighbour. What lies wholly outside its scroll is not drawn.
+//! A scroll keeps the focused node where its [`Follow`] says. One that runs down draws its
+//! children through soft edges. The focus plate goes under everything in the focused node's
+//! scroll, so it covers no neighbour. What lies wholly outside its scroll is not drawn.
 
 use super::motion::{stands, Recoil};
-use super::tree::{id, Kind, Node, Scrolled, Tree};
+use super::tree::{id, Follow, Kind, Node, Scrolled, Tree};
 use super::{Fire, Look};
 use crate::anim::{approach, EntranceAt, Spring, BUMP_C, BUMP_K};
 use crate::el::layout::{hand_off, take_over};
-use crate::el::places::Placed;
+use crate::el::places::{GroupBox, Placed};
 use crate::el::PLATE_SHADOW_REACH;
-use crate::el::{Axis, Plate};
+use crate::el::{Axis, Group, Plate};
 use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
 use crate::widgets::{rest, soft_scroll_by, whip, PLATE_AIR};
 use skia_safe::{Canvas, Matrix, Rect};
 use taffy::{NodeId, TaffyTree, TraversePartialTree};
+
+/// How much of the tree's width a sideways scroll draws past the tree's own side. A push shows a
+/// screen at 0.96 of its size, and with it what lies past its sides.
+const BESIDE: f32 = 0.1;
 
 impl Tree {
     /// Draws the tree in `rect`, `dt` seconds after the last frame. `fire` hears where focus
@@ -51,22 +55,59 @@ impl Tree {
         self.done = std::mem::take(&mut self.work);
     }
 
-    /// Takes the scroll around the focused node to where that node rests.
+    /// Takes the scroll around the focused node to where that node rests, and each that is centred
+    /// on focus back to its start once focus is elsewhere. A scroll around that scroll stays.
     fn follow(&mut self, ui: &Frame, k: f64) {
-        let Some((focus, scroll)) = self.focus.and_then(|f| Some((f, self.node(f).scroll?))) else {
-            return;
-        };
-        let view = self.node(scroll).rect;
+        let around = self.focus.and_then(|f| self.node(f).scroll);
+        let snap = self.fresh || ui.reduce_motion;
+        for i in 0..self.listed().scrolls.len() {
+            let scroll = self.listed().scrolls[i];
+            let Kind::Scroll(s) = &self.node(scroll).kind else {
+                continue;
+            };
+            let to = match (around == Some(scroll), s.to, s.axis) {
+                (true, None, Axis::Vertical) => self.rest(scroll, k),
+                (true, to, axis) => self.beside(scroll, to.unwrap_or(Follow::Centre), axis),
+                (false, Some(Follow::Centre), _) | (false, None, Axis::Horizontal) => 0.0,
+                (false, ..) => continue,
+            };
+            let s = self.scrolled(scroll).expect("a scroll");
+            if s.follow {
+                s.scroll.follow(to.clamp(0.0, s.scroll.max), snap);
+            }
+        }
+    }
+
+    /// The offset at which the list `scroll` rests around the focused node ([`rest`]). Its edges
+    /// are as deep there as that leaves them.
+    fn rest(&mut self, scroll: NodeId, k: f64) -> f32 {
+        let (focus, view) = (self.focus, self.node(scroll).rect);
         let rows = || (self.targets().iter()).filter(|t| self.node(**t).scroll == Some(scroll));
         let row = |i: usize| rows().nth(i).map(|t| self.node(*t).rect);
-        let on = rows().position(|t| *t == focus).unwrap_or(0);
+        let on = rows().position(|t| Some(*t) == focus).unwrap_or(0);
         let (centre, soft) = rest(row, on, rows().count(), view, k);
-        let snap = self.fresh || ui.reduce_motion;
-        let s = self.scrolled(scroll).expect("a scroll");
-        s.soft = soft;
-        if s.follow {
-            let to = centre.map_or(0.0, |y| y - view.center_y());
-            s.scroll.follow(to.clamp(0.0, s.scroll.max), snap);
+        self.scrolled(scroll).expect("a scroll").soft = soft;
+        centre.map_or(0.0, |y| y - view.center_y())
+    }
+
+    /// The offset at which the focused node stands `to` in `scroll`, along `axis`.
+    fn beside(&self, scroll: NodeId, to: Follow, axis: Axis) -> f32 {
+        let within =
+            |n: NodeId| Some(self.node(n).rect).filter(|_| self.node(n).scroll == Some(scroll));
+        let first = self.targets().iter().find_map(|t| within(*t));
+        let (Some(on), Some(first)) = (self.focus.and_then(within), first) else {
+            return 0.0;
+        };
+        let by = match to {
+            Follow::Start => (on.left - first.left, on.top - first.top),
+            Follow::Centre => {
+                let by = on.center() - self.node(scroll).rect.center();
+                (by.x, by.y)
+            }
+        };
+        match axis {
+            Axis::Vertical => by.1,
+            Axis::Horizontal => by.0,
         }
     }
 
@@ -105,10 +146,13 @@ impl Tree {
     ) {
         self.places.k = k as f32;
         self.places.placed.clear();
+        self.places.groups.clear();
         let root = self.root();
         let mut walk = Walk {
             nodes: &self.nodes,
+            root,
             placed: &mut self.places.placed,
+            groups: &mut self.places.groups,
             plate: &mut self.plate,
             focus: self.focus.zip(at),
             recoil: self.bump.pos,
@@ -126,6 +170,7 @@ impl Tree {
             shift: (0.0, 0.0),
             clip: None,
             scroll: None,
+            group: None,
             moved: Matrix::new_identity(),
         };
         match walk.focus {
@@ -145,6 +190,7 @@ impl Tree {
         };
         walk.node(root, &view, still);
         ui.el.claim(walk.targets);
+        self.places.remember(self.focus.map(id));
     }
 }
 
@@ -157,6 +203,8 @@ struct View {
     shift: (f32, f32),
     clip: Option<Rect>,
     scroll: Option<NodeId>,
+    /// The row around it that keeps left and right, in [`Places::groups`].
+    group: Option<usize>,
     /// From here to where it is on screen.
     moved: Matrix,
 }
@@ -170,6 +218,7 @@ impl View {
             shift: self.shift,
             clip: self.clip.map(|c| back.map_rect(c).0),
             scroll: self.scroll,
+            group: self.group,
             moved: self.moved * *by,
         }
     }
@@ -185,7 +234,9 @@ impl View {
 
 struct Walk<'a> {
     nodes: &'a TaffyTree<Node>,
+    root: NodeId,
     placed: &'a mut Vec<Placed>,
+    groups: &'a mut Vec<GroupBox>,
     plate: &'a mut Plate,
     /// The focused node, and its place among the targets.
     focus: Option<(NodeId, usize)>,
@@ -254,7 +305,7 @@ impl<'a> Walk<'a> {
                 clip: view.clip.map(|c| view.on_screen(c)),
                 axis: None,
                 focus: Some(corner * self.k as f32),
-                group: None,
+                group: view.group,
             });
         }
         look.number = n.moved.number;
@@ -297,17 +348,30 @@ impl<'a> Walk<'a> {
     }
 
     /// Draws what scrolls in `rect`. The viewport holds the plate's outset around the focused
-    /// node; past an end it does only while the scroll rests on that end.
+    /// node; past an end it does only while the scroll rests on that end. A sideways scroll is
+    /// cut there, a list fades. At the tree's own side a sideways one is not cut in view.
     fn scroll(&mut self, node: NodeId, s: &Scrolled, rect: Rect, view: &View, look: Look) {
         let (offset, max) = (s.scroll.offset, s.scroll.max);
         let air = (PLATE_AIR * self.k) as f32;
         let past = |hidden: f32| if hidden > 0.5 { 0.0 } else { air };
-        let mut clip = Rect::from_ltrb(
-            rect.left - air,
-            rect.top - past(offset),
-            rect.right + air,
-            rect.bottom + past(max - offset),
-        );
+        let mut clip = match s.axis {
+            Axis::Vertical => Rect::from_ltrb(
+                rect.left - air,
+                rect.top - past(offset),
+                rect.right + air,
+                rect.bottom + past(max - offset),
+            ),
+            Axis::Horizontal => {
+                let all = self.get(self.root).rect.with_offset(view.at);
+                let more = |at_side: bool| if at_side { all.width() * BESIDE } else { 0.0 };
+                Rect::from_ltrb(
+                    rect.left - past(offset).max(more(rect.left <= all.left)),
+                    rect.top - air,
+                    rect.right + past(max - offset).max(more(rect.right >= all.right)),
+                    rect.bottom + air,
+                )
+            }
+        };
         if view.clip.is_some_and(|c| !clip.intersect(c)) {
             clip = Rect::new_empty();
         }
@@ -316,25 +380,44 @@ impl<'a> Walk<'a> {
             rect: view.on_screen(clip),
             visible: view.on_screen(clip),
             clip: view.clip.map(|c| view.on_screen(c)),
-            axis: Some(Axis::Vertical),
+            axis: Some(s.axis),
             focus: None,
-            group: None,
+            group: view.group,
         });
+        let by = s.offset();
+        let group = match s.axis {
+            Axis::Vertical => view.group,
+            Axis::Horizontal => {
+                self.groups.push(GroupBox {
+                    id: Some(id(node)),
+                    kind: Group::Row,
+                    parent: view.group,
+                });
+                Some(self.groups.len() - 1)
+            }
+        };
         let inner = View {
-            at: (view.at.0, view.at.1 - offset),
-            shift: (view.shift.0, view.shift.1 + offset),
+            at: (view.at.0 - by.0, view.at.1 - by.1),
+            shift: (view.shift.0 + by.0, view.shift.1 + by.1),
             clip: Some(clip),
             scroll: Some(node),
+            group,
             moved: view.moved,
         };
         let (canvas, ui, k) = (self.canvas, self.ui, self.k);
-        soft_scroll_by(canvas, ui, clip, rect, (offset, max), s.soft, k, || {
+        let mut inside = || {
             self.plate(&inner);
             canvas.save();
             canvas.clip_rect(clip, None, true);
             self.children(node, &inner, look);
             canvas.restore();
-        });
+        };
+        match s.axis {
+            Axis::Vertical => {
+                soft_scroll_by(canvas, ui, clip, rect, (offset, max), s.soft, k, inside);
+            }
+            Axis::Horizontal => inside(),
+        }
     }
 
     /// Steps and draws the focus plate, if the focused node stands in `view`.

@@ -289,6 +289,8 @@ a knob stands. A painter reads it.
 **Goal**: where a component wants a node's place, size, strength or number to be. A spring in the
 tree takes it there, and no component runs on the way.
 
+**Recoil**: how a list or a row gives way and springs back when a move finds nothing that way.
+
 **Component**: a function that says what a screen, or a part of one, holds, from the screen's
 state. It draws nothing.
 

@@ -583,3 +583,153 @@ fn a_refused_move_recoils_in_its_container() {
     frame_reduced(&mut tree);
     assert_eq!(recoil(3), 0.0, "Reduce Motion keeps it still");
 }
+
+/// `count` cards 100 wide and 20 apart in a sideways scroll that keeps `follow`, over a row of
+/// four verbs 60 wide that keeps the focused one in the middle. Every target has its number as
+/// its name.
+fn page(count: usize, follow: Follow) -> (Tree, [NodeId; 2], Vec<NodeId>) {
+    let mut tree = Tree::default();
+    let mut all = Vec::new();
+    let rows = [(count, 100.0, Some(follow)), (4, 160.0, None)].map(|(n, width, follow)| {
+        let row = tree.create(Kind::Scroll(Default::default()));
+        tree.set(row, Attr::Sideways(true));
+        tree.set(row, Attr::Edge(true));
+        tree.set(row, Attr::Gap(Some(20.0)));
+        tree.set(row, Attr::Follow(follow));
+        tree.set(row, Attr::Recoil(Some(Recoil::Whole(Axis::Horizontal))));
+        tree.append(tree.root(), row);
+        for _ in 0..n {
+            let card = block(&mut tree, 50.0);
+            tree.set(card, Attr::Width(Some(width)));
+            tree.name(card, all.len());
+            tree.append(row, card);
+            all.push(card);
+        }
+        row
+    });
+    (tree, rows, all)
+}
+
+fn rest_after(tree: &mut Tree, dirs: &[MenuDir]) {
+    for dir in dirs {
+        tree.menu(MenuEvent::Move(*dir), &mut |_, _| false);
+    }
+    for _ in 0..90 {
+        frame(tree);
+    }
+}
+
+fn lefts(tree: &Tree, of: std::ops::Range<usize>) -> Vec<f32> {
+    of.map(|i| tree.target_rect(i).unwrap().left).collect()
+}
+
+#[test]
+fn a_carousel_keeps_the_focused_card_at_its_start_until_its_end_shows() {
+    use MenuDir::{Left, Right};
+    let (mut tree, [row, _], cards) = page(8, Follow::Start);
+    rest_after(&mut tree, &[]);
+    let edge = Frame::default().edge(1.0) as f32;
+    assert_eq!(lefts(&tree, 0..2), [edge, edge + 120.0]);
+    assert_eq!(tree.node(row).rect.height(), 50.0, "as high as its cards");
+    let view = tree.places.rect(tree::id(row)).unwrap();
+    assert_eq!(
+        (view.left, view.right),
+        (-40.0, 440.0),
+        "a push shows past the side"
+    );
+    rest_after(&mut tree, &[Right, Right]);
+    assert_eq!(tree.focus, Some(cards[2]));
+    assert_eq!(lefts(&tree, 2..3), [edge]);
+    rest_after(&mut tree, &[Right; 5]);
+    assert_eq!(tree.focus, Some(cards[7]));
+    let last = tree.target_rect(7).unwrap();
+    assert_eq!(last.right, 400.0 - edge, "the end keeps the margin too");
+
+    tree.menu(MenuEvent::Move(Right), &mut |_, _| false);
+    frame(&mut tree);
+    assert!(
+        tree.target_rect(7).unwrap().right < last.right,
+        "it recoils"
+    );
+    rest_after(&mut tree, &[Left; 7]);
+    assert_eq!(lefts(&tree, 0..1), [edge]);
+    assert_eq!(tree.done, tree::Work::default());
+}
+
+/// The cards glide on the spring the carousel's cursor chases on, and Reduce Motion jumps.
+#[test]
+fn a_carousel_glides_on_the_cursors_spring() {
+    use crate::anim::{Spring, SPRING_C, SPRING_K};
+    let (mut tree, [row, _], _) = page(8, Follow::Start);
+    frame(&mut tree);
+    tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
+    let mut chase = Spring::rest(0.0);
+    let offset = |t: &mut Tree| t.scrolled(row).unwrap().scroll.offset;
+    // The frame of the step hears of the goal; the next one moves.
+    frame(&mut tree);
+    for _ in 0..6 {
+        frame(&mut tree);
+        chase.step(120.0, SPRING_K, SPRING_C, f64::from(1.0_f32 / 60.0));
+        assert!((offset(&mut tree) - chase.pos as f32).abs() < 0.01);
+    }
+    tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
+    frame_reduced(&mut tree);
+    assert_eq!(offset(&mut tree), 240.0);
+}
+
+#[test]
+fn a_centred_row_goes_back_to_its_start_without_focus() {
+    use MenuDir::{Down, Right, Up};
+    let (mut tree, [_, verbs], all) = page(3, Follow::Start);
+    rest_after(&mut tree, &[Right, Down]);
+    let offset = |t: &mut Tree| t.scrolled(verbs).unwrap().scroll.offset;
+    assert_eq!(
+        offset(&mut tree),
+        0.0,
+        "the first verb is as far as its end lets it"
+    );
+    rest_after(&mut tree, &[Right]);
+    let on = tree.places.rect(tree::id(tree.focus.unwrap())).unwrap();
+    assert_eq!(on.center_x(), 200.0);
+    rest_after(&mut tree, &[Up]);
+    assert_eq!(tree.focus, Some(all[1]), "the card focus left from");
+    assert_eq!(offset(&mut tree), 0.0);
+}
+
+#[test]
+fn a_wheel_and_a_finger_run_along_a_sideways_scroll() {
+    let (mut tree, [row, _], cards) = page(12, Follow::Start);
+    frame(&mut tree);
+    let wheel = at(100.0, 200.0, PointerKind::Scroll { up: false });
+    tree.pointer(wheel, &mut |_, _| false);
+    assert_eq!(tree.focus, Some(cards[1]));
+    let (x, y) = (200.0, 25.0);
+    assert!(!tree.pan(at(x, y, PointerKind::PanStart { horizontal: false })));
+    for kind in [
+        PointerKind::PanStart { horizontal: true },
+        PointerKind::Pan {
+            dx: -300.0,
+            dy: 9.0,
+        },
+        PointerKind::Fling { vx: 0.0, vy: 0.0 },
+    ] {
+        assert!(tree.pan(at(x, y, kind)), "{kind:?}");
+    }
+    rest_after(&mut tree, &[]);
+    assert_eq!(tree.scrolled(row).unwrap().scroll.offset, 300.0, "parked");
+    rest_after(&mut tree, &[MenuDir::Right]);
+    assert_eq!(tree.scrolled(row).unwrap().scroll.offset, 240.0);
+}
+
+/// Before the first frame nothing has a place, and the rows still are rows.
+#[test]
+fn a_step_before_the_first_frame_keeps_to_its_row() {
+    use MenuDir::{Down, Left, Right, Up};
+    let (mut tree, _, all) = page(3, Follow::Start);
+    let mut go = |dir| {
+        tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+        all.iter().position(|n| Some(*n) == tree.focus).unwrap()
+    };
+    assert_eq!([Right, Right, Right].map(&mut go), [1, 2, 2]);
+    assert_eq!([Left, Down, Left, Right, Up].map(&mut go), [1, 3, 3, 4, 2]);
+}

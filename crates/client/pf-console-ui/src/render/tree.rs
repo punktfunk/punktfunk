@@ -11,7 +11,7 @@
 
 use super::motion::{Enter, Motion, Moved, Moves, Recoil, To};
 use super::Painted;
-use crate::anim::{Entrance, Spring};
+use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K};
 use crate::el::places::Places;
 use crate::el::scroll::Scroll;
 use crate::el::{Axis, Id, Plate};
@@ -27,7 +27,8 @@ use taffy::{
 pub(crate) enum Kind {
     Column,
     Row,
-    /// A box that scrolls down its children. It takes its size from its parent.
+    /// A box that scrolls its children, down or [`Attr::Sideways`]. That way it takes its size from
+    /// its parent.
     Scroll(Scrolled),
     /// Draws itself. `None` until its painter is set.
     Paint(Option<Painted>),
@@ -59,11 +60,25 @@ impl Kind {
     }
 }
 
+/// Where a scroll keeps the focused node, as far as its ends let it. A scroll that names none
+/// keeps it as a list does ([`crate::widgets::rest`]), and a sideways one in the middle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // A component names what it needs.
+pub(crate) enum Follow {
+    /// Where its first focus target rests, so that the others pass through that place. It glides
+    /// on the cursor's spring ([`SPRING_K`]).
+    Start,
+    /// In the middle. It goes back to its start once focus is elsewhere.
+    Centre,
+}
+
 /// A scroll between frames.
 pub(crate) struct Scrolled {
     pub(super) scroll: Scroll,
     /// It keeps the focused node in view. A finger's drag lets go until focus moves.
     pub(super) follow: bool,
+    pub(super) to: Option<Follow>,
+    pub(super) axis: Axis,
     /// How deep its edges fade, px.
     pub(super) soft: f32,
 }
@@ -73,7 +88,27 @@ impl Default for Scrolled {
         Scrolled {
             scroll: Scroll::default(),
             follow: true,
+            to: None,
+            axis: Axis::Vertical,
             soft: 0.0,
+        }
+    }
+}
+
+impl Scrolled {
+    /// Which way and how far its content is scrolled, px.
+    pub(super) fn offset(&self) -> (f32, f32) {
+        match self.axis {
+            Axis::Vertical => (0.0, self.scroll.offset),
+            Axis::Horizontal => (self.scroll.offset, 0.0),
+        }
+    }
+
+    /// The part of a finger's way that this scroll takes.
+    pub(super) fn along(&self, dx: f64, dy: f64) -> f32 {
+        match self.axis {
+            Axis::Vertical => dy as f32,
+            Axis::Horizontal => dx as f32,
         }
     }
 }
@@ -105,6 +140,9 @@ pub(crate) enum Attr {
     Send(Moves, Option<To>),
     Enter(Option<Enter>),
     Recoil(Option<Recoil>),
+    /// A scroll runs to the right.
+    Sideways(bool),
+    Follow(Option<Follow>),
 }
 
 pub(super) struct Node {
@@ -391,6 +429,20 @@ impl Tree {
             Attr::Send(moves, to) => self.motion(node).send(moves, to),
             Attr::Enter(enter) => self.motion(node).enter = enter,
             Attr::Recoil(recoil) => self.motion(node).recoil = recoil,
+            Attr::Sideways(on) => {
+                let axis = if on { Axis::Horizontal } else { Axis::Vertical };
+                self.scrolling(node, |s| s.axis = axis);
+                self.restyle(node, |s| {
+                    (s.flex_direction, s.overflow.x, s.overflow.y) = match on {
+                        true => (FlexDirection::Row, Overflow::Scroll, Overflow::Visible),
+                        false => (FlexDirection::Column, Overflow::Visible, Overflow::Scroll),
+                    }
+                });
+            }
+            Attr::Follow(to) => self.scrolling(node, |s| {
+                s.to = to;
+                s.scroll.glide = (to == Some(Follow::Start)).then_some((SPRING_K, SPRING_C));
+            }),
             Attr::Style(style) => self.reword(node, |s, _| *s = style),
             Attr::Tone(tone) => self.reword(node, |_, t| *t = tone),
         }
@@ -443,6 +495,12 @@ impl Tree {
             self.order = None;
         }
         self.node_mut(node).motion.get_or_insert_default()
+    }
+
+    fn scrolling(&mut self, node: NodeId, change: impl FnOnce(&mut Scrolled)) {
+        if let Some(s) = self.scrolled(node) {
+            change(s);
+        }
     }
 
     /// Changes a length. The next layout gives it to taffy.
@@ -555,9 +613,11 @@ impl Tree {
         (n.rect, n.scroll) = (rect, scroll);
         let mut inner = scroll;
         if let Kind::Scroll(s) = &mut n.kind {
-            let past = l.scrollable_overflow_rect.bottom() - l.size.height;
-            s.scroll
-                .lay_out(Axis::Vertical, rect.height(), past.max(0.0));
+            let (view, reach) = match s.axis {
+                Axis::Vertical => (rect.height(), l.scrollable_overflow_rect.bottom()),
+                Axis::Horizontal => (rect.width(), l.scrollable_overflow_rect.right()),
+            };
+            s.scroll.lay_out(s.axis, view, (reach - view).max(0.0));
             s.soft = (SOFT_EDGE * k) as f32;
             inner = Some(node);
         }

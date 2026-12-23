@@ -2,13 +2,13 @@
 //!
 //! An event goes to a listener first. What nobody takes, the tree answers: a direction moves
 //! focus to the next target that way, by where the targets were last painted, and a container
-//! that has none recoils. Before the first frame nothing has a place, and up and down step
-//! through the targets in tree order.
+//! that has none recoils. Before the first frame nothing has a place, and a step goes through
+//! the targets in tree order.
 //!
 //! Everything acts on a press, never on a release: the focused node scrolls toward the middle,
 //! so by its release a finger is over another one.
 
-use super::motion::stands;
+use super::motion::{along, stands};
 use super::tree::{id, Kind, Scrolled, Tree};
 use super::{Event, Fire};
 use crate::el::places::nearest;
@@ -50,7 +50,13 @@ impl Tree {
         let on = (self.targets().iter().copied()).find(|t| Some(id(*t)) == hit);
         match (p.kind, on) {
             (PointerKind::Scroll { up }, _) => {
-                self.travel(if up { MenuDir::Up } else { MenuDir::Down }, fire);
+                let dir = match (self.sideways(), up) {
+                    (false, true) => MenuDir::Up,
+                    (false, false) => MenuDir::Down,
+                    (true, true) => MenuDir::Left,
+                    (true, false) => MenuDir::Right,
+                };
+                self.travel(dir, fire);
                 true
             }
             // A pointer at rest sends a move every frame; only a new node takes focus.
@@ -69,12 +75,31 @@ impl Tree {
         }
     }
 
-    /// A finger's drag: the scroll it started on follows it, and flies on at its lift. `false`
-    /// when it started on none.
+    /// Focus stands in a sideways scroll, and nothing around it runs down: a wheel steps along it.
+    fn sideways(&self) -> bool {
+        let around = |n: &NodeId| self.around(*n);
+        let mut scrolls = std::iter::successors(self.focus.as_ref().and_then(around), around);
+        self.focus.is_some_and(|f| self.row(f).is_some())
+            && scrolls.all(|s| self.axis(s) == Axis::Horizontal)
+    }
+
+    fn axis(&self, scroll: NodeId) -> Axis {
+        match &self.node(scroll).kind {
+            Kind::Scroll(s) => s.axis,
+            _ => Axis::Vertical,
+        }
+    }
+
+    /// A finger's drag: the scroll it started on along its axis follows it, and flies on at its
+    /// lift. `false` when it started on none.
     pub(crate) fn pan(&mut self, p: Pointer) -> bool {
         match p.kind {
-            PointerKind::PanStart { horizontal: false } => {
-                let under = (self.places).scroll_at(p.x as f32, p.y as f32, Axis::Vertical);
+            PointerKind::PanStart { horizontal } => {
+                let axis = match horizontal {
+                    true => Axis::Horizontal,
+                    false => Axis::Vertical,
+                };
+                let under = (self.places).scroll_at(p.x as f32, p.y as f32, axis);
                 self.dragging =
                     (self.listed().scrolls.iter().copied()).find(|s| Some(id(*s)) == under);
                 self.dragged(|s| {
@@ -82,9 +107,9 @@ impl Tree {
                     s.follow = false;
                 })
             }
-            PointerKind::Pan { dy, .. } => self.dragged(|s| s.scroll.pan(-dy as f32)),
-            PointerKind::Fling { vy, .. } => {
-                let taken = self.dragged(|s| s.scroll.release(-vy as f32));
+            PointerKind::Pan { dx, dy } => self.dragged(|s| s.scroll.pan(-s.along(dx, dy))),
+            PointerKind::Fling { vx, vy } => {
+                let taken = self.dragged(|s| s.scroll.release(-s.along(vx, vy)));
                 self.dragging = None;
                 taken
             }
@@ -136,28 +161,23 @@ impl Tree {
         }
     }
 
-    /// One step `dir` from the focused target, or a recoil when there is nothing that way. Up and
-    /// down take the list with them: it follows focus again after a drag.
+    /// One step `dir` from the focused target, or a recoil when there is nothing that way. A step
+    /// takes the scrolls along its axis with it: they follow focus again after a drag.
     fn travel(&mut self, dir: MenuDir, fire: Fire) -> MenuPulse {
         let Some(from) = self.focus else {
             return MenuPulse::Boundary;
         };
-        let step = match dir {
-            MenuDir::Up => -1,
-            MenuDir::Down => 1,
-            MenuDir::Left | MenuDir::Right => 0,
-        };
         let to = match self.places.rect(id(from)) {
-            Some(_) => (self.places.step(id(from), dir)).map(|i| NodeId::from(i.0)),
-            None => self.next(from, step),
+            Some(_) => (self.places.step(id(from), dir))
+                .map(|i| NodeId::from(i.0))
+                .filter(|to| self.keeps(from, *to, dir)),
+            None => self.next(from, dir),
         };
-        if step != 0 {
-            self.follow_again(from);
-        }
+        self.follow_again(from, Some(along(dir).0));
         match to {
             Some(to) => {
                 self.give(to, fire);
-                self.follow_again(to);
+                self.follow_again(to, None);
                 MenuPulse::Move
             }
             None => {
@@ -167,19 +187,53 @@ impl Tree {
         }
     }
 
-    /// The target `step` places from `from` in tree order.
-    fn next(&self, from: NodeId, step: i32) -> Option<NodeId> {
+    /// The target `dir` of `from` in tree order. Left and right step along a sideways scroll, up
+    /// and down leave it, and elsewhere up and down step.
+    fn next(&self, from: NodeId, dir: MenuDir) -> Option<NodeId> {
+        let (axis, step) = along(dir);
+        if axis == Axis::Horizontal && self.row(from).is_none() {
+            return None;
+        }
+        let fits = |t: &NodeId| self.keeps(from, *t, dir);
         let targets = self.targets();
         let i = targets.iter().position(|t| *t == from)?;
-        let to = i.checked_add_signed(step as isize)?;
-        targets.get(to).copied().filter(|to| *to != from)
+        match step < 0 {
+            true => targets[..i].iter().rev().copied().find(fits),
+            false => targets[i + 1..].iter().copied().find(fits),
+        }
     }
 
-    fn follow_again(&mut self, node: NodeId) {
-        let scroll = self.node(node).scroll;
-        if let Some(s) = scroll.and_then(|s| self.scrolled(s)) {
-            s.follow = true;
-            s.scroll.resume();
+    /// Whether a step `dir` may go from `from` to `to`: left and right stay in a sideways scroll,
+    /// up and down leave it.
+    fn keeps(&self, from: NodeId, to: NodeId, dir: MenuDir) -> bool {
+        let stays = self.around(to) == self.around(from);
+        self.row(from).is_none() || stays == (along(dir).0 == Axis::Horizontal)
+    }
+
+    /// The sideways scroll `node` stands in.
+    fn row(&self, node: NodeId) -> Option<NodeId> {
+        self.around(node)
+            .filter(|s| self.axis(*s) == Axis::Horizontal)
+    }
+
+    /// The scroll `node` stands in, laid out or not.
+    fn around(&self, node: NodeId) -> Option<NodeId> {
+        let mut up = std::iter::successors(self.nodes.parent(node), |n| self.nodes.parent(*n));
+        up.find(|n| matches!(self.node(*n).kind, Kind::Scroll(_)))
+    }
+
+    /// Has the scrolls around `node` follow focus again, those on `axis` or all of them.
+    fn follow_again(&mut self, node: NodeId, axis: Option<Axis>) {
+        let mut around = self.node(node).scroll;
+        while let Some(scroll) = around {
+            around = self.node(scroll).scroll;
+            if axis.is_some_and(|a| a != self.axis(scroll)) {
+                continue;
+            }
+            if let Some(s) = self.scrolled(scroll) {
+                s.follow = true;
+                s.scroll.resume();
+            }
         }
     }
 
