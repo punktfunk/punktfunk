@@ -10,6 +10,8 @@
 //! What it draws comes from [`Painter`]s, which hold data and no state. Sizes and places in an
 //! [`Attr`] are design units; the tree turns them into pixels.
 
+#[allow(dead_code)] // The console asks a screen that has a text field.
+mod field;
 mod input;
 mod motion;
 mod paint;
@@ -19,6 +21,8 @@ mod tree;
 mod window;
 
 #[allow(unused_imports)] // A component names what it needs.
+pub(crate) use field::{Field, Input};
+#[allow(unused_imports)] // As above.
 pub(crate) use motion::{Enter, Moves, Recoil, Slide, To};
 #[cfg(test)]
 pub(crate) use tree::Work;
@@ -27,6 +31,7 @@ pub(crate) use tree::{Align, Attr, Follow, Kind, Pin, Tree};
 pub(crate) use window::Span;
 
 use crate::anim::EntranceAt;
+use crate::input::Key;
 use crate::theme::{Fonts, Frame};
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Canvas, Rect};
@@ -34,7 +39,7 @@ use std::any::Any;
 use std::rc::Rc;
 
 /// What happened to a node.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     /// OK or a tap on it.
     Activate,
@@ -61,11 +66,17 @@ pub(crate) enum Event {
     /// ☰, on what has focus.
     Menu,
     Back,
+    /// A key of a keyboard, for the open text field ([`Attr::Input`]).
+    Key(Key),
+    /// What a person typed or an input method committed, for the open text field.
+    Text(String),
+    /// An input method's text in progress, in place of the last. Empty ends it.
+    Preedit(String),
 }
 
 impl Event {
     /// The name a node listens for it by ([`Tree::listen`]).
-    pub(crate) fn name(self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             Event::Activate => "activate",
             Event::Move(_) => "move",
@@ -78,6 +89,9 @@ impl Event {
             Event::Tertiary => "tertiary",
             Event::Menu => "menu",
             Event::Back => "back",
+            Event::Key(_) => "key",
+            Event::Text(_) => "text",
+            Event::Preedit(_) => "preedit",
         }
     }
 }

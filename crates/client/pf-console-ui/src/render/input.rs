@@ -9,7 +9,7 @@
 //! so by its release a finger is over another one.
 
 use super::motion::{along, stands, Sliding, LEFT};
-use super::tree::{id, Kind, Scrolled, Tree};
+use super::tree::{id, Kind, Node, Scrolled, Tree};
 use super::{Event, Fire, Follow};
 use crate::anim::{SPRING_C, SPRING_K};
 use crate::el::places::nearest;
@@ -17,7 +17,7 @@ use crate::el::Axis;
 use crate::pointer::{Pointer, PointerKind};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::Rect;
-use taffy::{NodeId, TraversePartialTree};
+use taffy::NodeId;
 
 /// How many targets of a row a jump passes.
 const JUMP: isize = 5;
@@ -490,21 +490,20 @@ impl Tree {
     /// Offers `ev` to each listener from the focused node up, until one acts on it. With no
     /// focus the first that listens is asked, as a view with nothing to focus still takes Back.
     fn offer(&self, ev: Event, fire: Fire) -> bool {
-        let mut at = self.focus.or_else(|| self.listener(self.root(), ev));
+        let hears = |n: &Node| n.listens.contains(&ev.name());
+        let at = (self.focus).or_else(|| self.find(self.root(), &hears));
+        self.climb(at, ev, fire)
+    }
+
+    /// Offers `ev` to each listener from `at` up, until one acts on it.
+    pub(super) fn climb(&self, mut at: Option<NodeId>, ev: Event, fire: Fire) -> bool {
         while let Some(node) = at {
-            if self.fire(node, ev, fire) {
+            if self.fire(node, ev.clone(), fire) {
                 return true;
             }
             at = self.nodes.parent(node);
         }
         false
-    }
-
-    fn listener(&self, node: NodeId, ev: Event) -> Option<NodeId> {
-        if self.node(node).listens.contains(&ev.name()) {
-            return Some(node);
-        }
-        (0..self.nodes.child_count(node)).find_map(|i| self.listener(self.child(node, i), ev))
     }
 
     pub(super) fn fire(&self, node: NodeId, ev: Event, fire: Fire) -> bool {

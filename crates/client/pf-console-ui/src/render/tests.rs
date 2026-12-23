@@ -248,10 +248,9 @@ fn a_verb_goes_up_from_the_focused_node() {
         });
         assert!(pulse.is_none(), "the listener's owner answers");
     }
-    let second = Event::Secondary;
-    let above = [(9, second), (9, Event::Tertiary), (9, Event::Menu)];
-    assert_eq!(heard[..2], [(1, second), (1, second)]);
-    assert_eq!(heard[2..], above);
+    use Event::{Menu, Secondary, Tertiary};
+    assert_eq!(heard[..2], [(1, Secondary), (1, Secondary)]);
+    assert_eq!(heard[2..], [(9, Secondary), (9, Tertiary), (9, Menu)]);
 }
 
 #[test]
@@ -431,13 +430,12 @@ fn a_node_hears_that_focus_left_it() {
     tree.leave();
     frame_heard(&mut tree, (400.0, 300.0), 1.0, &mut hear);
     frame_heard(&mut tree, (400.0, 300.0), 1.0, &mut hear);
-    let [on, off] = [Event::Focus, Event::Blur];
-    let step = [(0, on), (0, off), (1, on)];
-    let stops = [(1, off), (2, on)];
-    assert_eq!(heard[..5], [&step[..], &stops[..]].concat());
+    use Event::{Blur, Focus};
+    assert_eq!(heard[..3], [(0, Focus), (0, Blur), (1, Focus)]);
+    assert_eq!(heard[3..5], [(1, Blur), (2, Focus)], "it takes none");
     assert_eq!(
         heard[5..],
-        [(3, on), (3, off)],
+        [(3, Focus), (3, Blur)],
         "gone, then out of the tree"
     );
 }
@@ -552,6 +550,89 @@ fn a_step_after_a_drag_brings_the_focused_node_back() {
     }
     assert_eq!(tree.focus, Some(blocks[1]));
     assert_eq!(tree.scrolled(scroll).unwrap().scroll.offset, 0.0);
+}
+
+/// A text field whose caret stands 30 px from its left.
+#[derive(PartialEq)]
+struct Typed;
+
+impl Painter for Typed {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (200.0, 40.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, _: f64, _: &Look) {
+        let on = canvas.local_to_device_as_3x3().map_rect(rect).0;
+        ui.caret.set(Some((on, 30.0)));
+    }
+}
+
+/// What is typed goes to the open field and up from there, though focus is on a row. The field says
+/// what the platform's keyboard asks: what it is called, what it holds, where it and its caret are.
+#[test]
+fn an_open_field_takes_what_is_typed() {
+    let (mut tree, scroll, _) = list(2);
+    tree.name(scroll, 9);
+    let field = tree.create(Kind::Paint(None));
+    tree.set(field, Attr::Painter(Some(Painted::new(Typed))));
+    tree.set(field, Attr::Label(Some("Name".into())));
+    tree.name(field, 5);
+    for event in ["text", "key", "preedit"] {
+        tree.listen(field, event, true);
+        tree.listen(scroll, event, true);
+    }
+    tree.append(scroll, field);
+    let holds = |text: Option<&str>| {
+        let text = text.map(Into::into);
+        Some(Input {
+            text,
+            digits: false,
+        })
+    };
+    frame(&mut tree);
+    assert!(!tree.text("a", &mut |_, _| true) && tree.field().is_none());
+
+    tree.set(field, Attr::Input(holds(Some("ab"))));
+    let mut heard = Vec::new();
+    let mut hear = |name, ev: Event| {
+        heard.push((name, ev.clone()));
+        name == 5 && ev != Event::Key(Key::Left)
+    };
+    assert!(tree.text("c", &mut hear) && tree.key(Key::Backspace, &mut hear));
+    assert!(tree.preedit("d", &mut hear));
+    assert!(!tree.key(Key::Left, &mut hear), "nobody's: a direction");
+    let left = |at| (at, Event::Key(Key::Left));
+    assert_eq!(heard[0], (5, Event::Text("c".into())));
+    assert_eq!(heard[1], (5, Event::Key(Key::Backspace)));
+    assert_eq!(heard[2], (5, Event::Preedit("d".into())));
+    assert_eq!(heard[3..], [left(5), left(9)]);
+
+    let mut surface = skia_safe::surfaces::raster_n32_premul((500, 400)).unwrap();
+    surface.canvas().translate((50.0, 20.0));
+    let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
+    FONTS.with(|fonts| {
+        tree.frame(surface.canvas(), &ui, fonts, rect, 1.0, 0.0, &mut |_, _| {
+            false
+        });
+    });
+    assert_eq!(tree.done.layouts, 0, "what it holds is for no layout");
+    let open = tree.field().unwrap();
+    assert_eq!(
+        (open.label, open.input),
+        (Some("Name"), &holds(Some("ab")).unwrap())
+    );
+    assert_eq!(open.rect, Rect::from_xywh(50.0, 120.0, 400.0, 40.0));
+    assert_eq!(open.caret, Some(30.0));
+
+    tree.set(field, Attr::Input(holds(None)));
+    assert!(!tree.preedit("e", &mut |_, _| panic!("a secret shows nothing")));
+    assert!(tree.text("f", &mut |_, ev| ev == Event::Text("f".into())));
+    tree.set(field, Attr::Input(None));
+    frame(&mut tree);
+    assert!(tree.field().is_none(), "closed");
+    tree.set(field, Attr::Input(holds(Some(""))));
+    tree.remove(field);
+    assert!(!tree.text("g", &mut |_, _| true) && tree.field().is_none());
 }
 
 #[test]

@@ -315,6 +315,8 @@ tree takes it there, and no component runs on the way.
 **Group**: a box whose focus targets a direction tries first, before what lies around the box. A step
 into it goes to the target that had focus last.
 
+**Open field**: the text field that what a person types goes to, wherever focus is, until it is closed.
+
 **Current**: the node a list or a row goes by: the one in it that has focus, or had it last.
 
 **Rest**: a list or a row has come to rest once its current node has less than a twentieth of a step

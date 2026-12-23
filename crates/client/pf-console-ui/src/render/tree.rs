@@ -11,7 +11,7 @@
 
 use super::motion::{Enter, Motion, Moved, Moves, Recoil, Slide, To};
 use super::window::Windowed;
-use super::Painted;
+use super::{Input, Painted};
 use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K};
 use crate::el::places::Places;
 use crate::el::scroll::Scroll;
@@ -224,7 +224,9 @@ pub(crate) enum Attr {
     /// A press on it acts only while it is current in its scroll ([`Tree::current`]), or has focus
     /// where nothing scrolls it. Another press only brings focus to it.
     Aims(bool),
-    /// What a screen reader says for it.
+    /// It is a text field, and open: what a person types goes to it ([`super::field`]).
+    Input(Option<Input>),
+    /// What a screen reader says for it, and what an open text field is called.
     Label(Option<String>),
     /// What its owner finds it by ([`Tree::focus_on`]).
     Id(Option<String>),
@@ -273,6 +275,8 @@ pub(super) struct Node {
     pub(super) cut: bool,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
+    /// [`Attr::Input`]
+    pub(super) input: Option<Input>,
     pub(super) label: Option<String>,
     pub(super) id: Option<String>,
     lengths: Lengths,
@@ -392,6 +396,8 @@ pub(crate) struct Tree {
     pub(super) places: Places,
     /// [`Tree::painted`]
     pub(super) painted: Vec<IRect>,
+    /// [`super::Field::rect`] and [`super::Field::caret`]
+    pub(super) typing: Option<(Rect, Option<f32>)>,
     /// The root's corner in the last frame, px.
     pub(super) origin: (f32, f32),
     pub(super) focus: Option<NodeId>,
@@ -454,6 +460,7 @@ impl Default for Tree {
             order: None,
             places: Places::default(),
             painted: Vec::new(),
+            typing: None,
             origin: (0.0, 0.0),
             focus: None,
             left: None,
@@ -489,6 +496,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         group: None,
         cut: false,
         aims: false,
+        input: None,
         label: None,
         id: None,
         lengths: Lengths::default(),
@@ -684,6 +692,7 @@ impl Tree {
             Attr::Group(group) => self.node_mut(node).group = group,
             Attr::Cut(on) => self.node_mut(node).cut = on,
             Attr::Aims(on) => self.node_mut(node).aims = on,
+            Attr::Input(input) => self.node_mut(node).input = input,
             Attr::Label(label) => self.node_mut(node).label = label,
             Attr::Id(id) => self.node_mut(node).id = id,
             Attr::Painter(painter) => {
@@ -748,18 +757,19 @@ impl Tree {
         self.nodes.child_at_index(node, i).expect("a child")
     }
 
-    /// The node called `id`.
-    fn find(&self, at: NodeId, id: &str) -> Option<NodeId> {
-        if self.node(at).id.as_deref() == Some(id) {
+    /// The first node that `fits`, `at` itself or in it, in tree order.
+    pub(super) fn find(&self, at: NodeId, fits: &dyn Fn(&Node) -> bool) -> Option<NodeId> {
+        if fits(self.node(at)) {
             return Some(at);
         }
-        (0..self.nodes.child_count(at)).find_map(|i| self.find(self.child(at, i), id))
+        (0..self.nodes.child_count(at)).find_map(|i| self.find(self.child(at, i), fits))
     }
 
     /// From the corner of the node called `id` to the tree's far corner, as last drawn: where an
     /// owner draws what is no node of the tree.
     pub(crate) fn room_from(&self, id: &str) -> Option<Rect> {
-        let at = self.on_screen(self.find(self.root, id)?);
+        let called = |n: &Node| n.id.as_deref() == Some(id);
+        let at = self.on_screen(self.find(self.root, &called)?);
         let (width, height) = self.room?.size;
         let (right, bottom) = (self.origin.0 + width, self.origin.1 + height);
         Some(Rect::from_ltrb(at.left, at.top, right, bottom))

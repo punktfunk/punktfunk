@@ -237,6 +237,7 @@ impl Tree {
         self.places.placed.clear();
         self.places.groups.clear();
         self.painted.clear();
+        self.typing = None;
         let root = self.root();
         let rides = |s: &Id| self.scrolls().iter().any(|n| id(*n) == *s);
         let lost = self.plate.space().filter(rides);
@@ -247,6 +248,7 @@ impl Tree {
             placed: &mut self.places.placed,
             groups: &mut self.places.groups,
             painted: &mut self.painted,
+            typing: &mut self.typing,
             plate: &mut self.plate,
             focus: self.focus.zip(at),
             lost,
@@ -336,6 +338,7 @@ struct Walk<'a> {
     placed: &'a mut Vec<Placed>,
     groups: &'a mut Vec<GroupBox>,
     painted: &'a mut Vec<IRect>,
+    typing: &'a mut Option<(Rect, Option<f32>)>,
     plate: &'a mut Plate,
     /// The focused node, and its place among the targets.
     focus: Option<(NodeId, usize)>,
@@ -499,6 +502,11 @@ impl<'a> Walk<'a> {
                 self.children(node, &inner, look);
             }
             _ => self.children(node, view, look),
+        }
+        if n.input.is_some() && self.typing.is_none() {
+            let on = self.canvas.local_to_device_as_3x3().map_rect(rect).0;
+            let caret = self.ui.caret.get();
+            *self.typing = Some((on, caret.map(|(field, x)| field.left + x - on.left)));
         }
         if goes {
             self.canvas.restore();

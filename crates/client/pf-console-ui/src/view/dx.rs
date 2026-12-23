@@ -17,8 +17,8 @@
 
 use crate::el::Group;
 use crate::render::{
-    Attr, Enter, Event as Did, Fire, Follow, Kind, Moves, Painted, Pin, Recoil, Slide, Span, To,
-    Tree,
+    Attr, Enter, Event as Did, Fire, Follow, Input, Kind, Moves, Painted, Pin, Recoil, Slide, Span,
+    To, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -115,10 +115,13 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         let (runtime, queue) = (self.dom.runtime(), &self.queue.0);
         let did = act(&mut self.to.tree, &mut |name, ev| {
             let before = queue.borrow().len();
+            let event = ev.name();
             let data: Rc<dyn Any> = match ev {
                 Did::Move(dir) => Rc::new(dir),
                 Did::Jump(by) => Rc::new(by),
                 Did::Range(span) => Rc::new(span),
+                Did::Key(key) => Rc::new(key),
+                Did::Text(words) | Did::Preedit(words) => Rc::new(words),
                 Did::Activate
                 | Did::Focus
                 | Did::Blur
@@ -129,7 +132,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 | Did::Back => Rc::new(()),
             };
             // The tree has chosen the node; the virtual DOM asks no other.
-            runtime.handle_event(ev.name(), Event::new(data, false), ElementId(name));
+            runtime.handle_event(event, Event::new(data, false), ElementId(name));
             queue.borrow().len() > before
         });
         let sent = queue.take().into_iter().filter_map(|m| {
@@ -429,6 +432,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "focusable" => Attr::Focusable(length()),
         "autofocus" => Attr::Autofocus(on()),
         "group" => Attr::Group(own(name, value)),
+        "input" => Attr::Input(own(name, value)),
         "label" => Attr::Label(words()),
         "cut" => Attr::Cut(on()),
         "aims" => Attr::Aims(on()),
@@ -467,13 +471,14 @@ macro_rules! values {
     };
 }
 
-values! { Painted Type Tone To Enter Recoil Slide Follow Pin Group }
+values! { Painted Type Tone To Enter Recoil Slide Follow Pin Group Input }
 
 /// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
 #[allow(dead_code, non_camel_case_types, non_upper_case_globals)]
 pub(crate) mod dioxus_elements {
     use super::{Attribute, AttributeValue, Event, ListenerCallback, Span};
+    use crate::input::Key;
     use pf_client_core::menu_nav::MenuDir;
 
     /// Name, namespace, and whether to write it again when it has not changed.
@@ -503,8 +508,8 @@ pub(crate) mod dioxus_elements {
             shift_x shift_y scale opacity enter recoil slides
         }
         row {
-            width max_width height fill grow gap padding center edge focusable autofocus group label id
-            at
+            width max_width height fill grow gap padding center edge focusable autofocus group input
+            label id at
             shift_x shift_y scale opacity enter recoil
         }
         window { count extent gap }
@@ -513,7 +518,8 @@ pub(crate) mod dioxus_elements {
             shift_x shift_y scale opacity recoil
         }
         paint {
-            painter width max_width height fill grow focusable autofocus aims label id at pin
+            painter width max_width height fill grow focusable autofocus aims input label id at
+            pin
             shift_x shift_y scale opacity number enter
         }
         text { style tone width max_width grow shift_x shift_y scale opacity }
@@ -556,6 +562,9 @@ pub(crate) mod dioxus_elements {
         ontertiary: ()
         onmenu: ()
         onback: ()
+        onkey: Key
+        ontext: String
+        onpreedit: String
     }
 }
 
@@ -564,7 +573,7 @@ pub(crate) mod dioxus_elements {
 pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send};
     pub(crate) use crate::el::{Axis, Group};
-    pub(crate) use crate::render::{Align, Enter, Follow, Pin, Recoil, Slide, Span, To};
+    pub(crate) use crate::render::{Align, Enter, Follow, Input, Pin, Recoil, Slide, Span, To};
     pub(crate) use dioxus_core::{use_hook, Element, Event};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};
     pub(crate) use dioxus_hooks::{use_memo, use_signal};
