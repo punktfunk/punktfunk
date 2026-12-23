@@ -38,6 +38,10 @@ impl Tree {
     ) {
         self.origin = (rect.left, rect.top);
         self.layout(ui, fonts, (rect.width(), rect.height()), k);
+        self.reseat(fire);
+        // A carousel hears of a step before it moves, so that it starts in the step's own frame,
+        // with the lift of the card. A list starts in the next, as `MenuList` does.
+        self.follow(ui, k, true);
         for i in 0..self.listed().scrolls.len() {
             let scroll = self.listed().scrolls[i];
             if let Some(s) = self.scrolled(scroll) {
@@ -45,8 +49,7 @@ impl Tree {
                 s.scroll.clamp();
             }
         }
-        self.reseat(fire);
-        self.follow(ui, k);
+        self.follow(ui, k, false);
         self.arrive(dt, ui.reduce_motion);
         let at = self.step(ui, dt);
         self.run(k, dt, self.fresh || ui.reduce_motion);
@@ -57,13 +60,17 @@ impl Tree {
 
     /// Takes the scroll around the focused node to where that node rests, and each that is centred
     /// on focus back to its start once focus is elsewhere. A scroll around that scroll stays.
-    fn follow(&mut self, ui: &Frame, k: f64) {
+    /// `carousels` are the ones that keep the focused node at their start, and else all others.
+    fn follow(&mut self, ui: &Frame, k: f64, carousels: bool) {
         let around = self.focus.and_then(|f| self.node(f).scroll);
         for i in 0..self.listed().scrolls.len() {
             let scroll = self.listed().scrolls[i];
             let Kind::Scroll(s) = &self.node(scroll).kind else {
                 continue;
             };
+            if (s.to == Some(Follow::Start)) != carousels {
+                continue;
+            }
             let to = match (around == Some(scroll), s.to, s.axis) {
                 (true, None, Axis::Vertical) => self.rest(scroll, k),
                 (true, to, axis) => self.beside(scroll, to.unwrap_or(Follow::Centre), axis),

@@ -690,8 +690,6 @@ fn a_carousel_glides_on_the_cursors_spring() {
     tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
     let mut chase = Spring::rest(0.0);
     let offset = |t: &mut Tree| t.scrolled(row).unwrap().scroll.offset;
-    // The frame of the step hears of the goal; the next one moves.
-    frame(&mut tree);
     for _ in 0..6 {
         frame(&mut tree);
         chase.step(120.0, SPRING_K, SPRING_C, f64::from(1.0_f32 / 60.0));
