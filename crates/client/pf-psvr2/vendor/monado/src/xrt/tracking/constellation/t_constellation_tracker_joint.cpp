@@ -51,9 +51,9 @@ constexpr float kTippedDegPerRadS = 2.0f;
  */
 constexpr float kLevelDeg = 10.0f;
 /*!
- * A device not solved for kTrackingTimeoutNs is held to its down only below this rate, rad/s. The motion sensor and
- * the expected turn share one gyro and miss a turn alike; up to here the sensor's down comes back at full pace
- * (CALM_RATE in sense.rs) and lets go of a right fit, above it may never. Recorded refusals that late: 0.12 at most.
+ * A device that has turned faster than this, rad/s, for kTrackingTimeoutNs without a solve is no longer held to its
+ * down. The motion sensor and the expected turn share one gyro and miss a turn alike; up to here the sensor's down
+ * comes back at full pace (CALM_RATE in sense.rs) and lets go of a right fit, above it may never.
  */
 constexpr float kCalmRadS = 0.5f;
 
@@ -212,7 +212,8 @@ joint_process(int64_t timestamp_ns,
 		}
 		const xrt_vec3 &w = predictions[device].angular_velocity;
 		const float rate = std::hypot(w.x, w.y, w.z);
-		if (rate > kCalmRadS && timestamp_ns - devices[device].state.last_solved_ns >= kTrackingTimeoutNs) {
+		const JointDeviceState &state = devices[device].state;
+		if (timestamp_ns - std::max(state.last_solved_ns, state.last_calm_ns) >= kTrackingTimeoutNs) {
 			return false;
 		}
 		const float off = off_down_deg(expected, down);
@@ -228,6 +229,10 @@ joint_process(int64_t timestamp_ns,
 		xrt_space_relation predicted = XRT_SPACE_RELATION_ZERO;
 		joint_predict(owner, device, timestamp_ns, &predicted);
 		predictions[device] = predicted;
+		const xrt_vec3 &w = predicted.angular_velocity;
+		if (std::hypot(w.x, w.y, w.z) <= kCalmRadS) {
+			state.last_calm_ns = timestamp_ns;
+		}
 		/*
 		 * D (K_REALIGN): the alignment is taken afresh at every exposure, from the last solve against what the
 		 * filter now says of that moment. After a filter restart the old one sends every search 30-110 deg off.

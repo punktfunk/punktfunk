@@ -32,6 +32,8 @@ struct JointDeviceState
 	//! Last joint solve, in the tracker's OpenCV-convention world.
 	xrt_pose Tcv_world_device{};
 	int64_t last_solved_ns{0};
+	//! The last exposure at which it turned no faster than kCalmRadS.
+	int64_t last_calm_ns{0};
 	uint32_t consecutive_failures{0};
 	//! Consecutive solves since the last bootstrap; poses are only pushed once this confirms the track.
 	uint32_t confirmations{0};

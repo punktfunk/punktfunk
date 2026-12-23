@@ -664,6 +664,25 @@ fn a_slip_the_sensor_did_not_feel_is_refused() {
     }
 }
 
+/// The lights fit a flipped pose without fault for a second. Half way the controller is touched: its
+/// sensor reads 1 rad/s for two reports. That lets no flip in.
+#[test]
+fn a_touch_lets_no_flip_in() {
+    let turn = [0.3, 0.0, 0.0];
+    for degrees in [90.0, 180.0] {
+        let mut w = World::at_rest(rig(), turn);
+        w.turned(60, |side, _| Some(at_rest(side, turn)));
+        let touched = w.exposed + 500 * MS;
+        let more = move |t: i64| ((t - touched) as f64 * 1e-9).clamp(0.0, 0.03).to_degrees();
+        w.at = Box::new(move |side, t| slipped(side, turn, more(t)));
+        for k in 0..60 {
+            let t = w.exposed;
+            let off = w.turned(1, |side, _| Some(slipped(side, turn, degrees + more(t))));
+            assert_eq!(wrong(&off), 0, "{degrees}: shown turned at exposure {k}");
+        }
+    }
+}
+
 /// A hand first found slipped, and shown so for two seconds, is put right within 0.12 s of the
 /// first right exposure: the turn it had has no hold on it.
 #[test]
@@ -711,8 +730,8 @@ fn a_turn_the_sensor_missed_is_believed_soon() {
 }
 
 /// The same with the hand moving on, at up to 3 rad/s: too fast for the sensor's down to come back.
-/// Its lights are back 0.1 s after they last placed it. From 0.25 s on every fit is taken, and
-/// three solves confirm one: 12 exposures.
+/// Its lights are back 0.1 s after they last placed it. Once it has turned faster than 0.5 rad/s for
+/// 0.25 s every fit is taken, and three solves confirm one: 12 exposures.
 #[test]
 fn a_turn_missed_in_motion_is_believed_soon() {
     for degrees in [15.0f64, 25.0, 40.0] {
