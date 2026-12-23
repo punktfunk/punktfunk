@@ -177,6 +177,7 @@ impl Tree {
             focus: self.focus.zip(at),
             recoil: self.bump.pos,
             recoiling: self.recoiling,
+            axis: self.bump_axis,
             pushed: false,
             targets: 0,
             canvas,
@@ -274,6 +275,7 @@ struct Walk<'a> {
     recoil: f64,
     /// The container that recoils, and whether the walk is in it.
     recoiling: Option<NodeId>,
+    axis: Axis,
     pushed: bool,
     /// Targets walked so far.
     targets: usize,
@@ -361,6 +363,15 @@ impl<'a> Walk<'a> {
             self.canvas.save();
             self.canvas.clip_rect(clip, None, true);
         }
+        let drawn = self.recoiling == Some(node) && matches!(recoil, Some(Recoil::Drawn));
+        if drawn {
+            self.canvas.save();
+            let by = (self.recoil * self.k) as f32;
+            self.canvas.translate(match self.axis {
+                Axis::Horizontal => (by, 0.0),
+                Axis::Vertical => (0.0, by),
+            });
+        }
         match &n.kind {
             Kind::Paint(Some(p)) if shown => {
                 (p.painter).paint(self.canvas, self.ui, self.fonts, rect, self.k, &look);
@@ -381,6 +392,9 @@ impl<'a> Walk<'a> {
                 self.children(node, &inner, look);
             }
             _ => self.children(node, view, look),
+        }
+        if drawn {
+            self.canvas.restore();
         }
         if cut.is_some() {
             self.canvas.restore();

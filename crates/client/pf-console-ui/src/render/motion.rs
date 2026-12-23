@@ -43,6 +43,8 @@ pub(crate) enum Recoil {
     Each(Axis),
     /// All it holds goes as one, the plate with it.
     Whole(Axis),
+    /// All it holds is drawn pushed, either way. The plate and what a pointer hits stay.
+    Drawn,
 }
 
 /// The axis a direction runs along, and which way: down and right count up.
@@ -285,12 +287,22 @@ impl Tree {
         f64::from(beside.map_or(own.1, |t| (along(t).0 - own.0).abs()))
     }
 
+    /// The owner found nothing `dir` of what has focus: its container is kicked back.
+    pub(crate) fn refuse(&mut self, dir: MenuDir) {
+        if let Some(on) = self.focus {
+            self.kick(on, dir);
+        }
+    }
+
     /// A move `dir` from `from` was refused: the container that takes it is kicked back.
     pub(super) fn kick(&mut self, from: NodeId, dir: MenuDir) {
         let (axis, step) = along(dir);
         let takes = |n: NodeId| {
             let motion = self.node(n).motion.as_ref()?;
-            matches!(motion.recoil?, Recoil::Each(a) | Recoil::Whole(a) if a == axis).then_some(n)
+            match motion.recoil? {
+                Recoil::Each(a) | Recoil::Whole(a) => (a == axis).then_some(n),
+                Recoil::Drawn => Some(n),
+            }
         };
         let mut up = std::iter::successors(Some(from), |n| self.nodes.parent(*n));
         let Some(container) = up.find_map(takes) else {
@@ -300,6 +312,7 @@ impl Tree {
             self.bump = Spring::rest(0.0);
         }
         self.bump.vel = -BUMP_V * f64::from(step);
+        self.bump_axis = axis;
     }
 
     /// Steps what moves by itself and leaves in each such node how it is drawn. A `fresh` tree
