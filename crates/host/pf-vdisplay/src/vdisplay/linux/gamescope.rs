@@ -1308,9 +1308,22 @@ fn point_injector_at_eis(scope: Scope<'_>) {
     layout_sync::sync_session_keyboard_layout();
 }
 
-/// Whether the gamescope Game Mode runs in takes input: its EIS socket answers.
+/// Whether the gamescope Game Mode runs in takes input and stays: its EIS socket answers, and
+/// SteamOS is not about to stop it.
 pub(crate) fn game_mode_takes_input() -> bool {
     find_gamescope_eis_socket(Scope::Box).is_some()
+        && !(steamos_session_present() && steamos_session_stops(unit_state))
+}
+
+/// Whether SteamOS's session is being stopped, by its units' `state`. While Steam closes a game,
+/// gamescope and Steam still answer. The target is down by then, or one of its units is
+/// deactivating. An unknown state is no stop.
+fn steamos_session_stops(state: impl Fn(&str) -> Option<String>) -> bool {
+    let is = |unit, word| state(unit).as_deref() == Some(word);
+    is(STEAMOS_SESSION_TARGET, "inactive")
+        || [STEAMOS_SESSION_UNIT, STEAMOS_STEAM_UNIT]
+            .into_iter()
+            .any(|unit| is(unit, "deactivating"))
 }
 
 /// Whether the account's Steam runs in a gamescope this host spawned. One the host started on a
@@ -1582,6 +1595,31 @@ pub fn ei_socket_file() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A SteamOS session whose restart waits for Steam reads as stopping, whichever unit systemd
+    /// stops first. One that is up, or that nothing is known of, does not.
+    #[test]
+    fn a_steamos_session_on_its_way_down_is_no_session() {
+        let stops = |target: &str, session: &str, steam: &str| {
+            steamos_session_stops(|unit| {
+                let state = match unit {
+                    STEAMOS_SESSION_TARGET => target,
+                    STEAMOS_SESSION_UNIT => session,
+                    STEAMOS_STEAM_UNIT => steam,
+                    _ => panic!("{unit}"),
+                };
+                Some(state.to_owned())
+            })
+        };
+        assert!(stops("inactive", "active", "deactivating"));
+        assert!(stops("inactive", "active", "active"));
+        assert!(stops("active", "deactivating", "active"));
+        assert!(stops("active", "active", "deactivating"));
+        assert!(!stops("active", "active", "active"));
+        assert!(!stops("active", "active", "activating"));
+        assert!(!stops("", "", ""));
+        assert!(!steamos_session_stops(|_| None));
+    }
 
     /// A session's audio nodes that write down what the displays tell them: `starts` and `ends`
     /// in `$HOME`, and whether `pid` was alive at the end.
