@@ -22,9 +22,11 @@ pub(crate) struct HomeScreen {
 
 impl HomeScreen {
     pub(crate) fn new() -> HomeScreen {
+        let mut view = Host::new(View);
+        view.tree().rest_whole();
         HomeScreen {
             state: Home::default(),
-            view: Host::new(View),
+            view,
             shelf: None,
             scrolled_up: false,
         }
