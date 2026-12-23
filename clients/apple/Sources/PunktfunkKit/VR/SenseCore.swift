@@ -58,7 +58,7 @@ class SenseCore: @unchecked Sendable {
 
     // MARK: The hands, placed by the headset's cameras
 
-    /// Whether the framework was built with the hand library (`MAC_FEATURES=hands`).
+    /// Whether the framework was built with the hand library (`pf-psvr2`'s `hands` feature).
     var hasHands: Bool {
         var out = PunktfunkPsvr2Hands()
         return punktfunk_psvr2_controllers_hands_status(handle, 0, &out) != PUNKTFUNK_STATUS_UNSUPPORTED.rawValue
