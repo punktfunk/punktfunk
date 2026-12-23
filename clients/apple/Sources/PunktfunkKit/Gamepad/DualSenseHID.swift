@@ -1,4 +1,4 @@
-// Raw-HID DualSense rumble and mic-mute LED for macOS.
+// Raw-HID DualSense rumble, mic-mute LED and audio routing for macOS.
 //
 // Apple's GameController/CHHapticEngine path does NOT drive the DualSense's rumble motors on
 // macOS (seen on hardware): adaptive triggers, lightbar and player LEDs all work (different
@@ -21,8 +21,8 @@ import os
 
 private let log = ClientLog(category: "gamepad")
 
-/// Opens one connected Sony DualSense and forwards motor rumble and the mic-mute LED to it over
-/// raw HID.
+/// Opens one connected Sony DualSense and forwards motor rumble, the mic-mute LED and where its
+/// sound plays to it over raw HID.
 ///
 /// A caller that owns a particular pad passes the location id it wants (see
 /// `open(preferringLocationID:)`); the renderer takes that from the `GCController` it is bound to,
@@ -43,6 +43,9 @@ final class DualSenseHID {
 
     /// "USB" or "Bluetooth" — for logs / the debug panel. Valid after a successful `open()`.
     var transport: String { bluetooth ? "Bluetooth" : "USB" }
+
+    /// The pad is on USB, where it is an audio device too. Valid after a successful `open()`.
+    var onUSB: Bool { device != nil && !bluetooth }
 
     init() {
         manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -77,6 +80,16 @@ final class DualSenseHID {
         defer { IOHIDManagerClose(mgr, IOOptionBits(kIOHIDOptionsTypeNone)) }
         let devices = IOHIDManagerCopyDevices(mgr) as? Set<IOHIDDevice> ?? []
         return devices.compactMap(locationID(of:)).sorted()
+    }
+
+    /// The location ids of the DualSenses and Edges attached by USB.
+    static func usbLocationIDs() -> [UInt32] {
+        attachedLocationIDs(matching: productIDs.map { pid in
+            [
+                kIOHIDVendorIDKey: vendorSony, kIOHIDProductIDKey: pid,
+                kIOHIDTransportKey: kIOHIDTransportUSBValue,
+            ] as CFDictionary
+        })
     }
 
     /// Which attached device to drive, as an index into `ids` — the whole selection rule, pure so
@@ -149,6 +162,21 @@ final class DualSenseHID {
         return sent
     }
 
+    /// Hand the coils to the pad's audio device. A rumble report takes them away again.
+    func armCoils() {
+        _ = send(Self.usbArmReport())
+    }
+
+    /// Point the pad's sound at its own speaker: after power-on it plays on the headphone jack.
+    func enableSpeaker() {
+        _ = send(Self.usbSpeakerReport())
+    }
+
+    /// Replay where a game sends the pad's sound and how loud.
+    func audioControl(flags: UInt8, raw: [UInt8]) {
+        _ = send(Self.usbAudioControlReport(flags: flags, raw: raw))
+    }
+
     private func send(_ report: [UInt8]) -> Bool {
         guard let dev = device else { return false }
         let rc = report.withUnsafeBufferPointer { buf in
@@ -212,6 +240,36 @@ final class DualSenseHID {
 
     static func bluetoothMicReport(mode: UInt8) -> [UInt8] {
         bluetoothFrame { fillMicLED(&$0, at: $1, mode: mode) }
+    }
+
+    // Audio routing, USB only: a Bluetooth pad has no audio device. Bits 0 and 1 of flag0 stay
+    // clear in all three, since either one mutes the coils. The bytes are the ones the desktop
+    // client's `ds5.rs` sends.
+
+    /// Nothing marked valid. The clear flag0 is the message: coils to the audio device.
+    static func usbArmReport() -> [UInt8] {
+        usbFrame { _, _ in }
+    }
+
+    /// Speaker volume `0x64` of `0x3D...0x64`, output path `0x20` (the speaker, with the headphone
+    /// jack still on), preamp +6 dB.
+    static func usbSpeakerReport() -> [UInt8] {
+        usbFrame { data, base in
+            data[base + 0] = 0x20 | 0x80 // speaker volume, output path
+            data[base + 1] = 0x80 // preamp
+            data[base + 5] = 0x64
+            data[base + 7] = 0x20
+            data[base + 37] = 0x02
+        }
+    }
+
+    /// `raw` is the game's report bytes 5 to 10. `flags` bits 1 to 4 say which count; bit 0 is the
+    /// game's haptics select, which stays with this client.
+    static func usbAudioControlReport(flags: UInt8, raw: [UInt8]) -> [UInt8] {
+        usbFrame { data, base in
+            data[base + 0] = (flags & 0x1E) << 3
+            for (i, byte) in raw.prefix(6).enumerated() { data[base + 4 + i] = byte }
+        }
     }
 
     /// USB report 0x02: the payload starts at byte 1.

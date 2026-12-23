@@ -77,8 +77,14 @@ protocol ReportRumblePad: AnyObject {
     var backendNote: String { get }
     /// Drive the motors, each 0...255; (0, 0) stops. Returns whether the write reached the pad.
     func rumble(low: UInt8, high: UInt8) -> Bool
+    /// Hand the motors to the pad's own audio device, for a pad that has one.
+    func armCoils()
     /// Stop the motors and release the pad.
     func close()
+}
+
+extension ReportRumblePad {
+    func armCoils() {}
 }
 
 /// Rumble → the active physical controller (CoreHaptics; a `ReportRumblePad` takes its own
@@ -207,10 +213,17 @@ final class RumbleRenderer: @unchecked Sendable {
     /// This controller plays levels only: it is not a Switch Pro, or its device did not open or
     /// refused a write. `retarget` clears it.
     private var levelsOnly = false
+    /// This pad's audio device plays the game's sound (`PadAudio`). Outlives a swap of the
+    /// controller, as `target` does.
+    private var padAudio = false
+    /// The game's haptics play on the coils: `target` is recorded and not written.
+    private var hapticsLive = false
     #endif
 
-    init(actuator: Actuator = .controller) {
+    /// `reportPad` stands in for a pad that takes its own reports, for tests.
+    init(actuator: Actuator = .controller, reportPad: ReportRumblePad? = nil) {
         self.actuator = actuator
+        self.reportPad = reportPad
     }
 
     /// `onBackend`, if given, is invoked (on the internal queue) with a human-readable name of the
@@ -647,6 +660,55 @@ final class RumbleRenderer: @unchecked Sendable {
         #endif
     }
 
+    #if os(macOS)
+    /// The IOKit location of the DualSense this renderer drives, if that is on USB. Waits for a
+    /// `retarget` still in the queue.
+    func usbDualSenseLocation() -> UInt32? {
+        queue.sync {
+            guard let hid = reportPad as? DualSenseHID, hid.onUSB else { return nil }
+            return hid.locationID
+        }
+    }
+
+    /// The pad's audio device plays from here on, or no longer does.
+    func setPadAudio(_ on: Bool) {
+        queue.async {
+            self.padAudio = on
+            if on { self.preparePadAudio() } else { self.takeCoils(live: false) }
+        }
+    }
+
+    /// Haptics own the coils while they arrive. The level the host still asks for is written once
+    /// they end.
+    func setHapticsLive(_ live: Bool) {
+        queue.async { self.takeCoils(live: live) }
+    }
+
+    private func takeCoils(live: Bool) {
+        guard live != hapticsLive else { return }
+        hapticsLive = live
+        if live {
+            reportPad?.armCoils()
+            lastReport = ((0, 0), DispatchTime(uptimeNanoseconds: 0))
+        }
+        render()
+    }
+
+    /// Replay a game's sound routing, on a pad whose audio device plays.
+    func playAudioControl(flags: UInt8, raw: [UInt8]) {
+        queue.async {
+            guard self.padAudio else { return }
+            (self.reportPad as? DualSenseHID)?.audioControl(flags: flags, raw: raw)
+        }
+    }
+
+    private func preparePadAudio() {
+        guard padAudio, let hid = reportPad as? DualSenseHID else { return }
+        hid.armCoils()
+        hid.enableSpeaker()
+    }
+    #endif
+
     private func openReportPad(_ c: GCController?) {
         guard actuator == .controller else { return }
         #if os(macOS)
@@ -659,6 +721,7 @@ final class RumbleRenderer: @unchecked Sendable {
         }
         guard hid.open(preferringLocationID: id) else { return }
         reportPad = hid
+        preparePadAudio()
         #elseif os(iOS)
         reportPad = AccessoryRumble.open(for: c)
         #endif
@@ -686,7 +749,8 @@ final class RumbleRenderer: @unchecked Sendable {
 
     /// Write the target to the `reportPad` if there is one; false → none, so the caller renders
     /// via CoreHaptics. Deduped on the pad's 0...255 resolution, with a keepalive re-write every
-    /// `keepaliveSeconds` while nonzero (the ticker calls back in here).
+    /// `keepaliveSeconds` while nonzero (the ticker calls back in here). Nothing is written while
+    /// haptics own the coils: any rumble report, a stop included, mutes them.
     ///
     /// **The impulse-trigger levels are dropped here.** Neither pad has trigger motors. A
     /// DualSense's *adaptive* triggers are unrelated hardware, driven by the separate 0xCD
@@ -694,6 +758,9 @@ final class RumbleRenderer: @unchecked Sendable {
     /// parameter block would fabricate feedback the game never asked for.
     private func renderReports() -> Bool {
         guard let pad = reportPad else { return false }
+        #if os(macOS)
+        if hapticsLive { return true }
+        #endif
         let levels = (RumbleTuning.hidByte(target.low), RumbleTuning.hidByte(target.high))
         let keepalive = levels != (0, 0)
             && seconds(since: lastReport.at) > pad.keepaliveSeconds

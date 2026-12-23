@@ -239,6 +239,8 @@ public enum VrDial {
         (offer.videoCodecs, offer.preferredCodec) = codecs(setting: settings.codec, pyroWave: pyroWave)
         offer.videoCaps &= PunktfunkConnection.videoCap10Bit | PunktfunkConnection.videoCapHDR
             | PunktfunkConnection.videoCap444
+        // Of the Mac's own client caps: the pad's sound. The headset draws no host cursor.
+        offer.clientCaps |= PunktfunkConnection.clientCapPadAudio
         return offer
     }
 
