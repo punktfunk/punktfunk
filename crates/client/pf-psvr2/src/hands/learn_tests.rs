@@ -373,16 +373,18 @@ fn turned(camera: usize, degrees: f64) -> [Eye; 4] {
     spoiled(&off)
 }
 
+/// A hand that turns and hardly moves.
+fn in_place(side: usize, s: f64) -> Rigid {
+    let (h, still) = (wander(side, s), wander(side, 4.0));
+    let p = std::array::from_fn(|k| still.p[k] + 0.03 * (h.p[k] - still.p[k]));
+    Rigid { p, q: h.q }
+}
+
 /// Scenes in which one check alone holds a rig back, and the check. Hands that turn in place;
 /// a camera that joins late and has seen little; blurred lights; the same late camera; a camera
 /// that misses a third of its lights; a camera further off than a factory's can be; a camera that
 /// faces the hands and sees nothing.
 fn rows() -> [(u32, Play, [Eye; 4]); 7] {
-    fn in_place(side: usize, s: f64) -> Rigid {
-        let (h, still) = (wander(side, s), wander(side, 4.0));
-        let p = std::array::from_fn(|k| still.p[k] + 0.03 * (h.p[k] - still.p[k]));
-        Rigid { p, q: h.q }
-    }
     fn aside(side: usize, s: f64) -> Rigid {
         let mut h = wander(side, s);
         h.p[0] = -0.45 + 0.3 * (h.p[0] + 0.12);
@@ -513,6 +515,7 @@ fn a_camera_that_moved_is_learned_again() {
                 truth: turned(camera, degrees),
                 ..Play::default()
             };
+            let starts = l.result().starts;
             let t = after.watch(&mut l, 200.0, 300.0, |r| r.stale != 0);
             println!(
                 "camera {camera} by {degrees}: stale after {:.1} s",
@@ -520,6 +523,11 @@ fn a_camera_that_moved_is_learned_again() {
             );
             assert_eq!(l.result().stale != 0, moved, "camera {camera} by {degrees}");
             if moved {
+                assert_eq!(
+                    l.result().starts,
+                    starts,
+                    "told before the search for a new rig"
+                );
                 after.watch(&mut l, t, t + 60.0, |r| r.stale == 0);
                 let r = l.result();
                 let (deg, mm) = away(&r, &after.truth);
@@ -528,6 +536,112 @@ fn a_camera_that_moved_is_learned_again() {
             }
         }
     }
+}
+
+/// Exposures that hide a hand by one camera now and by another then are bad exposures. Only a camera
+/// that hides most of them has moved.
+#[test]
+fn bad_exposures_of_two_cameras_are_no_moved_camera() {
+    let good = Play::default();
+    let mut l = learner(&spoiled(&USUAL), None);
+    good.watch(&mut l, 0.0, 200.0, |r| r.done != 0);
+    assert!(l.result().done != 0);
+    let bad = [1, 2].map(|camera| Play {
+        truth: turned(camera, 1.0),
+        ..Play::default()
+    });
+    for second in 200..300 {
+        let w = match second % 4 {
+            0 => &bad[0],
+            2 => &bad[1],
+            _ => &good,
+        };
+        w.watch(&mut l, f64::from(second), f64::from(second + 1), NEVER);
+        assert_eq!(l.result().stale, 0, "after {} s", second - 200);
+    }
+}
+
+/// A start that leaves a camera's lights unexplained ends before a fit over all its poses.
+#[test]
+fn a_start_that_explains_too_little_ends_there() {
+    let w = Play {
+        missed: 0.35,
+        ..Play::default()
+    };
+    let mut l = learner(&spoiled(&USUAL), None);
+    w.watch(&mut l, 0.0, 30.0, |r| r.refused != 0);
+    let r = l.result();
+    assert_eq!((r.refused, r.fits), (check::EXPLAINED, 0));
+}
+
+/// A known rig that finds no hand, not even with one camera left out, gives way to a new one.
+#[test]
+fn a_known_rig_that_finds_no_hand_is_replaced() {
+    let off = Off {
+        turned: [[2.0, 0.0, 0.0], [0.0, 2.5, 0.0], [-2.0, 1.0, 0.0]],
+        ..NONE
+    };
+    let w = Play::default();
+    let mut l = learner(&spoiled(&USUAL), Some(&spoiled(&off)));
+    w.watch(&mut l, 0.0, 60.0, TAKEN);
+    let (deg, mm) = away(&l.result(), &w.truth);
+    assert!(l.result().version == 1 && deg < 0.15 && mm < 1.0);
+}
+
+/// A camera turned far about its own axis sees no light near where it is expected. It joins in
+/// steps, within the first start.
+#[test]
+fn a_camera_far_off_joins_in_steps() {
+    let mut off = Off { ..NONE };
+    off.turned[2][2] = -4.5;
+    let w = Play::default();
+    let mut l = learner(&spoiled(&off), None);
+    w.watch(&mut l, 0.0, 30.0, TAKEN);
+    let r = l.result();
+    assert_eq!((r.version, r.learned, r.starts), (1, 0b1111, 1));
+}
+
+/// Two cameras are too few for a rig, so each start fails. After minutes of that the learner still
+/// starts soon once all four see the hands.
+#[test]
+fn failed_starts_do_not_delay_the_next_for_long() {
+    let covered = Play {
+        covered: 0b1100,
+        ..Play::default()
+    };
+    let mut l = learner(&spoiled(&USUAL), None);
+    covered.watch(&mut l, 0.0, 300.0, NEVER);
+    assert!(l.result().starts > 5 && l.result().version == 0);
+    let t = Play::default().watch(&mut l, 300.0, 340.0, TAKEN);
+    assert!(l.result().version == 1 && t < 320.0, "{:.1} s", t - 300.0);
+}
+
+/// Poses found in blurred pictures are given up when their rig keeps failing: good pictures are not
+/// weighed against them.
+#[test]
+fn poses_of_blurred_pictures_are_given_up() {
+    let blurred = Play {
+        noise: 0.9,
+        ..Play::default()
+    };
+    let mut l = learner(&spoiled(&USUAL), None);
+    blurred.watch(&mut l, 0.0, 60.0, NEVER);
+    assert_eq!(l.result().version, 0);
+    let t = Play::default().watch(&mut l, 60.0, 100.0, TAKEN);
+    assert!(l.result().version == 1 && t < 80.0, "{:.1} s", t - 60.0);
+}
+
+/// A hand that stays in one place gives a dozen poses there and no more.
+#[test]
+fn a_hand_in_one_place_does_not_fill_the_store() {
+    let w = Play {
+        hands: in_place,
+        ..Play::default()
+    };
+    let mut l = learner(&spoiled(&USUAL), None);
+    w.watch(&mut l, 0.0, 120.0, NEVER);
+    let r = l.result();
+    assert!(r.poses > 0 && r.poses <= 12 * r.cells, "{r:?}");
 }
 
 /// Ten minutes of play with cameras that stay where they are: no rig is ever called old, be it
