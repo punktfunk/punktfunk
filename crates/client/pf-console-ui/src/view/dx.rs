@@ -108,7 +108,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
     }
 
     /// What the component was last rendered from.
-    pub(super) fn shown(&self) -> Ref<'_, Option<P>> {
+    pub(crate) fn shown(&self) -> Ref<'_, Option<P>> {
         self.props.borrow()
     }
 

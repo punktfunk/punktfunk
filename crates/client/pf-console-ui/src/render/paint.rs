@@ -80,10 +80,7 @@ impl Tree {
 
     /// Draws the tree in `rect`, `dt` seconds after the last frame: [`Self::aim`], then
     /// [`Self::draw`], for a tree whose owner edits nothing in between.
-    #[cfg(any(
-        test,
-        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
-    ))]
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn frame(
         &mut self,

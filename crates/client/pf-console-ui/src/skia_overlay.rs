@@ -137,6 +137,7 @@ struct Side {
     /// The players on this side, as its stream's chrome shows them while the window is split.
     roster: crate::roster::Roster,
     hud: HudView,
+    hud_drawn_at: Option<Instant>,
     /// What this side's part of the split slot on glass shows, and where. `None` while that
     /// slot holds no part of this side.
     split_drawn: Option<(Rect, PartDrawn)>,
@@ -396,6 +397,7 @@ impl Side {
             ring_k: 1.0,
             roster: Default::default(),
             hud: HudView::new(),
+            hud_drawn_at: None,
             split_drawn: None,
         }
     }
@@ -609,14 +611,15 @@ impl Side {
         if let Some(phase) = c.resize_phase {
             draw_resize_scrim(canvas, fonts, size.0, size.1, phase, scale);
         }
-        self.hud.draw(canvas, ui, fonts);
+        let dt = since(&mut self.hud_drawn_at);
+        self.hud.draw(canvas, ui, fonts, dt);
         let banner = hud_of(ctx, c).pill.is_none() && c.banner_step > 0;
         if let Some(text) = self.banner_text.as_ref().filter(|_| banner) {
             let faded = ui.dim(c.banner_alpha as f32);
             draw_hint_pill(canvas, &faded, fonts, text, size, scale);
         }
         if c.ring_key != 0 {
-            let dt = ring_dt(&mut self.ring_drawn_at);
+            let dt = since(&mut self.ring_drawn_at);
             self.ring
                 .render(canvas, ui, size.0, size.1, scale, fonts, dt);
             self.ring_k = f64::from(scale);
@@ -1187,7 +1190,7 @@ impl SkiaOverlay {
         let console = sides.iter_mut().find_map(|s| s.shell.as_mut());
         if let (Some((_, map)), Some(shell)) = (compact.as_mut(), console) {
             let pads = ctxs.iter().map(|c| c.pads).find(|p| !p.is_empty());
-            let dt = ring_dt(compact_drawn_at);
+            let dt = since(compact_drawn_at);
             let pads = pads.unwrap_or_default();
             shell.draw_map(canvas, map, width, height, fonts, pads, dt);
         } else {
@@ -1225,8 +1228,9 @@ fn flush(gpu: &mut Gpu, slot: &mut Slot) {
     gpu.context.submit(None);
 }
 
-/// Seconds since the ring last drew (spring clock). Cap so a paused loop does not snap.
-fn ring_dt(drawn_at: &mut Option<Instant>) -> f64 {
+/// Seconds since a thing last drew, for what moves in it, and that it draws now. Capped, so that
+/// what comes back after a pause does not snap.
+fn since(drawn_at: &mut Option<Instant>) -> f64 {
     let now = Instant::now();
     let dt = drawn_at
         .map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f64())

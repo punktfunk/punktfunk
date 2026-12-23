@@ -70,14 +70,14 @@ pub(crate) fn draw_hud(
 ) -> Vec<IRect> {
     let mut view = HudView::new();
     view.show(ui, fonts, hud, size, scale);
-    view.draw(canvas, ui, fonts);
+    view.draw(canvas, ui, fonts, 0.0);
     view.painted().to_vec()
 }
 
-/// What one side's HUD shows, and the tree it stands in, kept from one frame to the next.
+/// One side's HUD. It is no screen: a plain `--connect` side has no console to give it a context,
+/// and it takes no input, so it has a view and no step.
 pub(crate) struct HudView {
     host: Host<ViewProps>,
-    shown: Option<Rc<Shown>>,
     /// The part it draws in, from the canvas's corner, px.
     part: Rect,
 }
@@ -86,7 +86,6 @@ impl HudView {
     pub(crate) fn new() -> HudView {
         HudView {
             host: Host::new(View),
-            shown: None,
             part: Rect::new_empty(),
         }
     }
@@ -109,22 +108,43 @@ impl HudView {
             language: pf_l10n::language(),
         };
         self.part = Rect::from_wh(width as f32, height as f32);
-        let kept = self.shown.take().filter(|s| s.is(hud, &room));
-        let shown = kept.unwrap_or_else(|| {
+        let is = |shown: &ViewProps| shown.hud.is(hud, &room);
+        if !self.host.shown().as_ref().is_some_and(is) {
             let hud = Rc::new(Shown::of(hud, fonts, room));
-            self.host.show(ViewProps { hud: hud.clone() });
-            hud
-        });
-        let k = f64::from(shown.room.scale);
-        self.shown = Some(shown);
+            self.host.show(ViewProps { hud });
+        }
+        let k = self.k();
         self.host.tree().needs_frame(ui, fonts, self.part, k)
     }
 
-    /// Draws what [`Self::show`] last brought, all of it, its pills at `ui`'s opacity.
-    pub(crate) fn draw(&mut self, canvas: &Canvas, ui: &Frame, fonts: &Fonts) {
-        let k = (self.shown.as_ref()).map_or(1.0, |s| f64::from(s.room.scale));
-        let (tree, part) = (self.host.tree(), self.part);
-        tree.frame(canvas, ui, fonts, part, k, 0.0, &mut |_, _| false);
+    /// The scale of what is shown, which float noise on one display does not change.
+    fn k(&self) -> f64 {
+        let shown = self.host.shown();
+        (shown.as_ref()).map_or(1.0, |s| f64::from(s.hud.room.scale))
+    }
+
+    /// Draws what [`Self::show`] last brought, all of it, its pills at `ui`'s opacity, `dt`
+    /// seconds after it last drew.
+    pub(crate) fn draw(&mut self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, dt: f64) {
+        let shown = self.host.shown().clone();
+        let Some(props) = shown else {
+            return;
+        };
+        let (k, part) = (self.k(), self.part);
+        let step = |_: &mut Host<_>, (): ()| props.clone();
+        let first = props.clone();
+        Host::frame(
+            &mut self.host,
+            |h| h,
+            first,
+            canvas,
+            ui,
+            fonts,
+            part,
+            k,
+            dt,
+            step,
+        );
     }
 
     /// What it last drew on, in the pixels of its surface: a rectangle each for the loss card,
@@ -813,7 +833,7 @@ pub(crate) mod tests {
         let mut frame = |hud: &Hud, scale: f32| {
             let asks = view.show(&ui, &fonts, hud, size, scale);
             if asks {
-                view.draw(surface.canvas(), &ui, &fonts);
+                view.draw(surface.canvas(), &ui, &fonts, 1.0 / 60.0);
             }
             let done = view.host.tree().last();
             (asks, done.edits, done.layouts, view.painted().to_vec())
