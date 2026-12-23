@@ -16,7 +16,7 @@ enum Msg {
     Typed(Typed),
 }
 
-/// Rows over a button, each a text field: a name, a password, a PIN and an address. `blurb` more
+/// Rows over a button, each a text field: a name, a password, a PIN and an address. `before` more
 /// rows stand over them, and over all a line that says what they are for.
 #[derive(Default)]
 struct Form {

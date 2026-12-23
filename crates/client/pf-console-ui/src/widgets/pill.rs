@@ -446,7 +446,11 @@ impl<'a> Pill<'a> {
     /// The capsule's corner, design units: half its height, or with a tag the tag's corner
     /// grown by the air round the tag, so the two curves share a centre.
     fn corner(&self, r: Rect, k: f64) -> f32 {
-        let h = f64::from(r.height()) / k;
+        self.corner_at(f64::from(r.height()) / k)
+    }
+
+    /// [`Pill::corner`] in a rectangle `h` design units high.
+    pub(crate) fn corner_at(&self, h: f64) -> f32 {
         if self.tagged() {
             let side = tag_side(h);
             return corner::nest(TAG_CORNER * side, (h - side) / 2.0) as f32;

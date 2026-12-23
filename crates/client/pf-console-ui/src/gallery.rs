@@ -4,13 +4,24 @@
 //! `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_kit` writes one
 //! `kit-<sheet>-k<k>.png` per sheet and scale. A primitive joins as one function in [`SHEETS`]:
 //! it draws at `k` from the canvas's origin and returns how far it reached, px.
+//!
+//! What the screens' kit has as a component is drawn by that. A test draws it by its painter too,
+//! where the painter's own callers have it, and compares the two.
 
 use crate::dump::Dump;
+use crate::glyphs::{Hint, HintKey};
+use crate::render::{Look, Painted, Painter};
+use crate::textprobe::{self, Run};
 use crate::theme::{
     corner, panel, test_fonts, Fonts, Frame, Ink, PanelStroke, Tone, Type, ACCENT, ACCENT_FILL,
     ACCENT_WASH, FLOAT_RAISED, FLOAT_REST, ONLINE_GREEN, W,
 };
-use crate::widgets::{heading, notice, sheet};
+use crate::view::kit::{self, NoticeProps, PillProps};
+use crate::view::prelude::*;
+use crate::view::Host;
+use crate::widgets::avatar::draw_pick;
+use crate::widgets::{heading, notice, sheet, Lead, Mark, Pill, Trail};
+use pf_client_core::profiles::ProfilePick;
 use skia_safe::{Canvas, Color4f, Rect};
 
 /// Draws one sheet at `k` and returns the right and bottom edge it reached, px.
@@ -61,6 +72,64 @@ fn dump_kit() {
     }
 }
 
+/// Each piece is the same picture from its component as from its painter, on both inks. A notice's
+/// painter stands it between two pixels, where a component rests on whole ones: its words are the
+/// same and less than a pixel away. Prints how far apart they are at most, piece by piece.
+#[test]
+fn the_components_draw_what_the_painters_do() {
+    type By = fn(&mut Way, &Canvas, &Frame, &Fonts, f64) -> (f64, f64);
+    let fonts = test_fonts(&[]);
+    let (mut most, mut away) = (std::collections::BTreeMap::new(), 0.0f32);
+    for (by, k, id) in [pills_by as By, over_by]
+        .into_iter()
+        .flat_map(|by| [(by, 1.0), (by, 2.0)])
+        .flat_map(|(by, k)| ["violet", "paper"].map(|id| (by, k, id)))
+    {
+        let ui = Frame::new(Ink::of(crate::palette::palette(id)), false, false, 0.0);
+        let draw = |painters: bool| {
+            let size = ((1240.0 * k) as i32, (720.0 * k) as i32);
+            let mut surface = skia_safe::surfaces::raster_n32_premul(size).unwrap();
+            let mut way = Way {
+                painters,
+                ..Way::default()
+            };
+            by(&mut way, surface.canvas(), &ui, &fonts, k);
+            let (info, line) = (surface.image_info(), size.0 as usize * 4);
+            let mut px = vec![0u8; line * size.1 as usize];
+            assert!(surface.read_pixels(&info, &mut px, line, (0, 0)));
+            (way.drew, px)
+        };
+        let ((old, was), (new, now)) = (draw(true), draw(false));
+        assert_eq!(old.len(), new.len());
+        for ((name, r, said), (.., says)) in old.into_iter().zip(new) {
+            assert_eq!(said.len(), says.len(), "{name}");
+            for (a, b) in said.iter().zip(&says) {
+                assert_eq!(a.text, b.text);
+                let by = [a.x0 - b.x0, a.x1 - b.x1, a.y0 - b.y0, a.y1 - b.y1];
+                away = by.iter().fold(away, |far, by| far.max(by.abs()));
+            }
+            let r = skia_safe::RoundOut::<skia_safe::IRect>::round_out(&r);
+            let (mut off, mut lit) = (0, 0);
+            for y in r.top..r.bottom {
+                let line = (y as f64 * 1240.0 * k) as usize * 4;
+                let across = line + r.left as usize * 4..line + r.right as usize * 4;
+                for (a, b) in was[across.clone()].iter().zip(&now[across]) {
+                    (off, lit) = (off.max(a.abs_diff(*b)), lit.max(*a));
+                }
+            }
+            assert!(lit > 40, "{name} is there");
+            let most = most.entry(name).or_insert(0);
+            *most = off.max(*most);
+        }
+    }
+    println!("{} pieces: {most:?}, words {away} px", most.len());
+    assert!(away <= 1.0, "{away} px");
+    assert!(
+        most.iter().all(|(n, off)| *off <= 2 || n == "Notice"),
+        "{most:?}"
+    );
+}
+
 /// A token's name, at the size a sheet labels with, its capitals centred on `cy`.
 fn label(c: &Canvas, ui: &Frame, fonts: &Fonts, text: &str, x: f64, cy: f64, k: f64) {
     let legend = fonts.at(Type::LEGEND, k);
@@ -72,6 +141,56 @@ fn dp(x: f64, y: f64, w: f64, h: f64, k: f64) -> Rect {
     let px = |v: f64| (v * k) as f32;
     Rect::from_xywh(px(x), px(y), px(w), px(h))
 }
+
+/// A piece's name, where it was drawn and the words in it, by the alphabet.
+type Piece = (String, Rect, Vec<Run>);
+
+/// What draws the pieces that have a component, and what it drew.
+#[derive(Default)]
+struct Way {
+    /// Their painters do, not the components.
+    painters: bool,
+    drew: Vec<Piece>,
+}
+
+impl Way {
+    /// Draws one of them in `r`, whose sides go to whole pixels as a node's do: by `old`, or by
+    /// `component` at rest.
+    #[allow(clippy::too_many_arguments)]
+    fn piece<P: Clone + PartialEq + 'static>(
+        &mut self,
+        (c, ui, fonts, k): (&Canvas, &Frame, &Fonts, f64),
+        name: &str,
+        r: Rect,
+        old: impl FnOnce(Rect),
+        (component, props): (fn(P) -> Element, P),
+    ) {
+        let at = (r.left.round(), r.top.round());
+        let r = Rect::from_xywh(at.0, at.1, r.width().ceil(), r.height().ceil());
+        let mut host = Host::new(component);
+        host.tree().clock(SPUN);
+        let mut frame = |c: &Canvas| {
+            let (p, dt) = (props.clone(), 1.0 / 60.0);
+            let same = |_: &mut Host<P>, (): ()| props.clone();
+            Host::frame(&mut host, |h| h, p, c, ui, fonts, r, k, dt, same);
+        };
+        if !self.painters {
+            let mut aside = skia_safe::surfaces::raster_n32_premul((1, 1)).unwrap();
+            (0..90).for_each(|_| frame(aside.canvas()));
+        }
+        textprobe::begin();
+        match self.painters {
+            true => old(r),
+            false => frame(c),
+        }
+        let mut words = textprobe::end();
+        words.sort_by(|a, b| a.text.cmp(&b.text));
+        self.drew.push((name.into(), r, words));
+    }
+}
+
+/// How far the spinner is, seconds.
+const SPUN: f64 = 0.4;
 
 fn weight(w: W) -> &'static str {
     match w {
@@ -258,10 +377,55 @@ fn outlines(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
 /// caller owns, a label cut to its rectangle, the tag at its three sides, low, held, dashed and
 /// ringed, the keyboard's tag, and the switch.
 fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
+    pills_by(&mut Way::default(), c, ui, fonts, k)
+}
+
+/// The profile whose face leads a pill.
+fn somebody() -> ProfilePick {
+    ProfilePick {
+        display_name: "Lena".into(),
+        ..ProfilePick::default()
+    }
+}
+
+/// `pill` as the kit takes it. `None` for a mark that a painter of the shell's own draws.
+fn as_component(pill: &Pill) -> Option<PillProps> {
+    use kit::{Lead as Lead_, Trail as Trail_};
+    let lead = match pill.lead {
+        Lead::None => None,
+        Lead::Icon(icon) => Some(Lead_::Icon(icon)),
+        Lead::Mark(Mark::Pad(icon)) => Some(Lead_::Pad(icon)),
+        Lead::Mark(Mark::Dot(colour)) => Some(Lead_::Dot(colour)),
+        Lead::Mark(Mark::Paint(_)) => return None,
+        Lead::Face(_) => Some(Lead_::Face(Some(somebody()))),
+        Lead::Tag(tag) => Some(Lead_::Tag(tag)),
+        Lead::Spinner(_) => Some(Lead_::Spinner),
+    };
+    let trail = match pill.trail {
+        Trail::None => None,
+        Trail::Chevron => Some(Trail_::Chevron),
+        Trail::Battery(charge) => Some(Trail_::Battery(charge)),
+        Trail::Switch(knob) => Some(Trail_::Switch(knob > 0.5)),
+        Trail::Tags(tags) => Some(Trail_::Tags(tags.to_vec())),
+    };
+    Some(PillProps {
+        size: pill.size,
+        look: pill.look,
+        label: pill.label.into(),
+        lead,
+        trail,
+        ink: pill.ink,
+        id: None,
+        autofocus: false,
+        onpress: None,
+    })
+}
+
+fn pills_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     use crate::icons::{self, Icon};
     use crate::widgets::{
-        dashed_tag, keyboard_tag, open_tag, switch, tag, tag_ring, Lead, Look, Mark, Pill, Size,
-        Tag, Trail, SWITCH_W, TAG_IN_TEXT, TAG_ON_CARD, TAG_ON_STREAM,
+        dashed_tag, keyboard_tag, open_tag, switch, tag, tag_ring, Look, Size, Tag, SWITCH_W,
+        TAG_IN_TEXT, TAG_ON_CARD, TAG_ON_STREAM,
     };
     use pf_client_core::lucide;
     use pf_client_core::menu_nav::PadBattery;
@@ -277,15 +441,9 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
             ..players[2]
         },
     ];
+    let who = somebody();
     let face = |c: &Canvas, cx: f64, cy: f64, r: f64| {
-        let at = (cx as f32, cy as f32);
-        c.draw_circle(at, r as f32, &crate::theme::fill(ui.accent(ACCENT)));
-        let initial = Type {
-            size: r,
-            weight: W::Bold,
-        };
-        let ink = ui.on(ui.accent(ACCENT));
-        fonts.at(initial, 1.0).mid_centered(c, "L", cx, cy, ink);
+        draw_pick(c, ui, fonts, Some(&who), cx as f32, cy as f32, r);
     };
     let ring = |c: &Canvas, cx: f64, cy: f64| {
         let ink = crate::theme::stroke(crate::theme::FAILURE_RED, (1.9 * k) as f32);
@@ -365,7 +523,7 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
                     true,
                 ),
                 (
-                    new(Size::Own(34.0), Look::Raised, "Connecting").lead(Lead::Spinner(0.4)),
+                    new(Size::Own(34.0), Look::Raised, "Connecting").lead(Lead::Spinner(SPUN)),
                     true,
                 ),
             ],
@@ -448,9 +606,16 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
                 w *= 0.6;
             }
             let r = Rect::from_xywh(x as f32, (cy - h / 2.0) as f32, w as f32, h as f32);
-            match whole {
-                true => pill.paint(c, ui, fonts, r, k),
-                false => pill.content(c, ui, fonts, r, k),
+            match as_component(pill).filter(|_| *whole) {
+                Some(props) => way.piece(
+                    (c, ui, fonts, k),
+                    &format!("{name}: {}", pill.label),
+                    r,
+                    |r| pill.paint(c, ui, fonts, r, k),
+                    (kit::Pill, props),
+                ),
+                None if *whole => pill.paint(c, ui, fonts, r, k),
+                None => pill.content(c, ui, fonts, r, k),
             }
             x += w + GAP * k;
         }
@@ -506,10 +671,53 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
 }
 
 /// What lies over a screen and the cards under it: a sheet of rows bare, and a sheet of the
-/// card's shape with a title and hints, ☰ among them, each scrimming only its own box; a notice whose line wraps over two buttons; the
-/// two headings and one with a lead; a card in each state.
+/// card's shape with a title and hints, ☰ among them, each scrimming only its own box; a notice
+/// whose line wraps over two buttons; the two headings and one with a lead; a card in each state.
 fn over(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
-    use crate::glyphs::{Hint, HintKey};
+    over_by(&mut Way::default(), c, ui, fonts, k)
+}
+
+/// A block with words in it, as a sheet's content.
+#[derive(Clone, Copy, PartialEq)]
+struct Slab(&'static str);
+
+impl Painter for Slab {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    fn paint(&self, c: &Canvas, ui: &Frame, fonts: &Fonts, r: Rect, k: f64, _: &Look) {
+        self.draw(c, ui, fonts, r, k);
+    }
+}
+
+impl Slab {
+    fn draw(&self, c: &Canvas, ui: &Frame, fonts: &Fonts, r: Rect, k: f64) {
+        let r = r.with_inset(((4.0 * k) as f32, (5.0 * k) as f32));
+        let (corner, edge) = (corner::BLOCK as f32, PanelStroke::QUIET);
+        panel(c, ui, r, corner, None, edge, k as f32);
+        let (x, cy) = (f64::from(r.left) + 16.0 * k, f64::from(r.center_y()));
+        let row = fonts.at(Type::ROW, k);
+        row.mid(c, self.0, x, cy, ui.ink(Tone::FULL));
+    }
+}
+
+#[component]
+fn OnSheet(
+    title: Option<String>,
+    hints: Vec<Hint>,
+    row: Slab,
+    shape: sheet::Shape,
+    height: f64,
+) -> Element {
+    rsx! {
+        kit::Sheet { title, hints, shape, width: 480.0, height, onclose: |()| (),
+            paint { grow: true, painter: Painted::new(row) }
+        }
+    }
+}
+
+fn over_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     use crate::theme::{card, CardState};
     const BOX: (f64, f64) = (560.0, 300.0);
     const GAP: f64 = 24.0;
@@ -519,44 +727,44 @@ fn over(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         Hint::new(HintKey::Menu, "Split screen"),
     ];
     let sheets = [
-        (None, &hints[..0], "Mouse mode", sheet::Shape::Rows),
+        (None, &hints[..0], "Mouse mode", sheet::Shape::Rows, 60.0),
         (
             Some("Press the buttons or keys now"),
             &hints[..],
             "Select + A",
             sheet::Shape::Card,
+            // An even height in all: the card's middle is on a whole pixel.
+            61.0,
         ),
     ];
-    for (i, (title, hints, row, shape)) in sheets.into_iter().enumerate() {
+    for (i, (title, hints, row, shape, height)) in sheets.into_iter().enumerate() {
         let area = dp(i as f64 * (BOX.0 + GAP), 0.0, BOX.0, BOX.1, k);
         let s = sheet::Sheet {
             title,
             tag: None,
             hints,
             width: 480.0,
-            height: 60.0,
+            height,
             look: sheet::Look::Modal,
             shape,
         };
+        let row = Slab(row);
+        let props = OnSheetProps {
+            title: title.map(String::from),
+            hints: hints.to_vec(),
+            row,
+            shape,
+            height,
+        };
         c.save();
         c.clip_rect(area, None, None);
-        sheet::draw(c, ui, fonts, area, &s, k, |ui, inner| {
-            let r = inner.with_inset(((4.0 * k) as f32, (5.0 * k) as f32));
-            panel(
-                c,
-                ui,
-                r,
-                corner::BLOCK as f32,
-                None,
-                PanelStroke::QUIET,
-                k as f32,
-            );
-            let cy = f64::from(r.center_y());
-            let x = f64::from(r.left) + 16.0 * k;
-            fonts
-                .at(Type::ROW, k)
-                .mid(c, row, x, cy, ui.ink(Tone::FULL));
-        });
+        let old = |area| {
+            sheet::draw(c, ui, fonts, area, &s, k, |ui, inner| {
+                row.draw(c, ui, fonts, inner, k);
+            });
+        };
+        let name = title.unwrap_or("Sheet of rows");
+        way.piece((c, ui, fonts, k), name, area, old, (OnSheet, props));
         c.restore();
     }
     let mut y = BOX.1 + GAP;
@@ -577,7 +785,18 @@ fn over(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         PanelStroke::EdgeDashed,
         k as f32,
     );
-    notice::draw(c, ui, fonts, &n, notice::Stand::Region, area, k, 0.0);
+    let props = NoticeProps {
+        lead: n.lead,
+        title: n.title.into(),
+        line: n.line.into(),
+        buttons: n.buttons.iter().map(|b| String::from(*b)).collect(),
+        autofocus: false,
+        onpick: None,
+    };
+    let old = |area| {
+        notice::draw(c, ui, fonts, &n, notice::Stand::Region, area, k, 0.0);
+    };
+    way.piece((c, ui, fonts, k), "Notice", area, old, (kit::Notice, props));
     let x = BOX.0 + GAP;
     let face = |c: &Canvas, r: Rect| {
         let fill = ui.accent(ACCENT);

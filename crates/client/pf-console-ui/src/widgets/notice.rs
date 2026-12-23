@@ -24,7 +24,7 @@ pub(crate) const BUTTON_AIR: f64 = 18.0;
 const LIFT: f64 = 14.0;
 
 /// What leads a notice.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Lead {
     None,
     /// Something is under way.

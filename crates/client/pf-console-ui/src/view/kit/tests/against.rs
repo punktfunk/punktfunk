@@ -326,7 +326,7 @@ fn focus_stays_on_its_row_where_a_menu_list_loses_it() {
 }
 
 /// How long each of `n` calls takes, in the middle and at most.
-fn timed(n: usize, mut call: impl FnMut()) -> (Duration, Duration) {
+pub(super) fn timed(n: usize, mut call: impl FnMut()) -> (Duration, Duration) {
     let mut all: Vec<_> = (0..n)
         .map(|_| {
             let t = Instant::now();

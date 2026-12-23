@@ -1,6 +1,7 @@
 //! The keyboard and the field's row against the [`TextEntry`] and the [`MenuList`] that they take
 //! over from: the same field, typed into the same way.
 
+use super::super::against::timed;
 use super::*;
 use crate::screens::TextEntry;
 use crate::theme::Fonts;
@@ -143,4 +144,53 @@ fn at_rest_it_draws_what_the_old_keyboard_does() {
             }
         }
     }
+}
+
+/// A step from key to key edits nothing and lays nothing out, and a typed character edits the few
+/// nodes that show it and lays nothing out. It also prints what a frame takes with the old keyboard
+/// and with the new one, in the middle and at most.
+#[test]
+fn a_step_from_key_to_key_edits_nothing() {
+    let (mut old, mut new) = both(NAME);
+    new.settle();
+    let still = (timed(60, || old.frames(1)), timed(60, || new.frames(1)));
+    println!("nothing changes: {:?} and {:?}", still.0, still.1);
+    assert_eq!(new.screen.tree().last(), Default::default());
+    let step = |i: &mut usize| {
+        *i += 1;
+        MenuEvent::Move(if *i % 18 < 9 { Right } else { Left })
+    };
+    let (mut i, mut j, mut work) = (0, 0, Vec::new());
+    let stepped = (
+        timed(60, || {
+            old.pad(step(&mut i));
+            old.frames(1);
+        }),
+        timed(60, || {
+            new.pad(step(&mut j));
+            new.frames(1);
+            work.push(new.screen.tree().last());
+        }),
+    );
+    println!("after a step: {:?} and {:?}", stepped.0, stepped.1);
+    assert!(work.iter().all(|w| *w == Default::default()), "{work:?}");
+    work.clear();
+    let typed = (
+        timed(60, || {
+            old.pad(MenuEvent::Confirm);
+            old.frames(1);
+        }),
+        timed(60, || {
+            new.pad(MenuEvent::Confirm);
+            new.frames(1);
+            work.push(new.screen.tree().last());
+        }),
+    );
+    println!("after a character: {:?} and {:?}", typed.0, typed.1);
+    println!("its work: {:?}", work.last());
+    assert!(
+        work.iter().all(|w| w.layouts == 0 && w.edits < 8),
+        "{work:?}"
+    );
+    assert_eq!(new.holds(NAME).len(), 60);
 }

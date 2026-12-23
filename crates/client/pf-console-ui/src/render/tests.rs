@@ -141,6 +141,11 @@ impl Tree {
         self.plate.rect().filter(|_| self.plate.visible())
     }
 
+    /// Where the modal node on top stands.
+    pub(crate) fn modal_rect(&self) -> Option<Rect> {
+        self.modal().map(|m| self.on_screen(m))
+    }
+
     /// Where the target called `id` was drawn last frame.
     pub(crate) fn rect(&self, id: &str) -> Option<Rect> {
         let called = |t: &&NodeId| self.node(**t).id.as_deref() == Some(id);

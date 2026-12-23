@@ -17,14 +17,13 @@
 //! one its edge, title, hints and content paint with the dark look's ink.
 
 use crate::el::PLATE_OUTSET;
-use crate::glyphs::{hint_row, hint_row_size, Hint, HintKey};
+use crate::glyphs::{hint_row, hint_row_size, GlyphStyle, Hint, HintKey};
 use crate::theme::{
     corner, fill, panel, soft_shadow, space, stroke, Fonts, Frame, PanelStroke, Tone, Type, EDGE,
     HALF_CAP, SHEET_FILL,
 };
 use crate::widgets::{tag, Tag, TAG_ON_CARD};
 use skia_safe::{Canvas, Color4f, RRect, Rect};
-use std::cell::Cell;
 #[cfg(test)]
 use std::cell::RefCell;
 
@@ -42,16 +41,16 @@ const AIR: f64 = space::CONTROL_GAP;
 const WIDTH_SHARE: f32 = 0.92;
 /// The most of the area's height a card takes over a screen, and over video, where the ring
 /// above it stays in sight.
-const MODAL_SHARE: f32 = 0.9;
-const VIDEO_SHARE: f32 = 0.6;
+pub(crate) const MODAL_SHARE: f32 = 0.9;
+pub(crate) const VIDEO_SHARE: f32 = 0.6;
 /// The scrim over a screen, and how far past the area it reaches, dp: the area is the
 /// content's rectangle, and the canvas may be translated for insets or a transition.
-const SCRIM: Color4f = Color4f::new(0.0, 0.0, 0.0, 0.45);
-const SCRIM_REACH: f32 = 2000.0;
+pub(crate) const SCRIM: Color4f = Color4f::new(0.0, 0.0, 0.0, 0.45);
+pub(crate) const SCRIM_REACH: f32 = 2000.0;
 /// Over video: the card's air over the picture's foot and how far it rises into place, dp;
 /// its shadow's drop, blur and strength.
-const VIDEO_FOOT: f32 = 16.0;
-const VIDEO_RISE: f32 = 28.0;
+pub(crate) const VIDEO_FOOT: f32 = 16.0;
+pub(crate) const VIDEO_RISE: f32 = 28.0;
 const SHADOW_DROP: f32 = 4.0;
 const SHADOW_BLUR: f32 = 12.0;
 const SHADOW: f32 = 0.4;
@@ -66,7 +65,7 @@ pub enum Look {
 }
 
 /// How far in a sheet holds its content: one inset on every side.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Shape {
     /// Rows of the block corner, 8 in: the card's corner is [`corner::CARD`].
     Rows,
@@ -75,7 +74,8 @@ pub enum Shape {
 }
 
 impl Shape {
-    fn inset(self) -> f64 {
+    /// The inset, dp.
+    pub(crate) fn inset(self) -> f64 {
         match self {
             Shape::Rows => ROWS_INSET,
             Shape::Card => space::CARD_INSET,
@@ -109,39 +109,28 @@ pub struct Sheet<'a> {
     pub shape: Shape,
 }
 
-/// The frame a sheet paints with on `ui`'s ground: `None` where `ui`'s ink is light already,
-/// else `ui` with the dark look's ink. Its element ledger starts empty.
-fn ink(ui: &Frame) -> Option<Frame> {
-    let pale = ui.ink.scrim.r > 0.5;
-    pale.then(|| Frame {
-        glyphs: ui.glyphs,
-        opacity: ui.opacity,
-        in_layer: Cell::new(ui.in_layer.get()),
-        ..Frame::new(
-            Frame::default().ink,
-            ui.reduce_motion,
-            ui.reduced_ui,
-            ui.side_inset,
-        )
-    })
+/// The card's height above its content, dp: `title` lines on the words' inset and the air under
+/// them, or [`open`].
+pub(crate) fn top(shape: Shape, title: usize) -> f64 {
+    match title {
+        0 => open(shape),
+        n => shape.words() + Type::NAME.size * (1.0 + (n - 1) as f64 * TITLE_LEADING) + AIR,
+    }
 }
 
-/// The card's height above the content and below it, px: the title and the hints on the words'
-/// inset, each with the air between it and the content. An open end holds a focus plate's
-/// outset and the rows' inset past it, so a plate there keeps the air it keeps at the sides.
-/// `title` is the title's lines and `hints_h` the hints' rows' height, px.
-fn ends(s: &Sheet, title: usize, hints_h: f64, k: f64) -> (f64, f64) {
-    let words = s.shape.words();
-    let open = s.shape.inset().max(ROWS_INSET + f64::from(PLATE_OUTSET));
-    let top = match title {
-        0 => open,
-        n => words + Type::NAME.size * (1.0 + (n - 1) as f64 * TITLE_LEADING) + AIR,
-    };
-    let foot = match hints_h > 0.0 {
-        true => (AIR + words) * k + hints_h,
-        false => open * k,
-    };
-    (top * k, foot)
+/// The card's height below its content, px: hints `hints_h` px high on the words' inset and the
+/// air over them, or [`open`].
+pub(crate) fn foot(shape: Shape, hints_h: f64, k: f64) -> f64 {
+    match hints_h > 0.0 {
+        true => (AIR + shape.words()) * k + hints_h,
+        false => open(shape) * k,
+    }
+}
+
+/// An end of the card without words, dp: it holds a focus plate's outset and the rows' inset past
+/// it, so a plate there keeps the air it keeps at the sides.
+fn open(shape: Shape) -> f64 {
+    shape.inset().max(ROWS_INSET + f64::from(PLATE_OUTSET))
 }
 
 /// The card's width in `area`, px, and its title's lines. The card widens to a title wider
@@ -151,12 +140,33 @@ fn card_w(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> (f64, Vec
     let Some(text) = s.title else {
         return (w, Vec::new());
     };
-    let name = fonts.at(Type::NAME, k);
-    let beside = 2.0 * s.shape.words() * k + s.tag.map_or(0.0, |_| tag_step(k));
     let most = f64::from(area.width()) - 2.0 * ui.edge(k);
-    let w = w.max((name.measure(text) as f64 + beside).min(most));
-    let lines = crate::screens::licenses::wrap(text, (w - beside) as f32, |t| name.measure(t));
-    (w, lines)
+    let w = w.max(title_w(fonts, text, s.tag, s.shape, k).min(most));
+    (w, title_lines(fonts, text, s.tag, s.shape, w, k))
+}
+
+/// How wide a card is that holds `title` in one line after its tag, px.
+pub(crate) fn title_w(fonts: &Fonts, title: &str, tag: Option<Tag>, shape: Shape, k: f64) -> f64 {
+    f64::from(fonts.at(Type::NAME, k).measure(title)) + beside(tag, shape, k)
+}
+
+/// `title` in the lines it takes on a card `w` px wide.
+pub(crate) fn title_lines(
+    fonts: &Fonts,
+    title: &str,
+    tag: Option<Tag>,
+    shape: Shape,
+    w: f64,
+    k: f64,
+) -> Vec<String> {
+    let name = fonts.at(Type::NAME, k);
+    let room = (w - beside(tag, shape, k)) as f32;
+    crate::screens::licenses::wrap(title, room, |t| name.measure(t))
+}
+
+/// What a card's width gives its title no room in, px: the words' insets and the tag.
+fn beside(tag: Option<Tag>, shape: Shape, k: f64) -> f64 {
+    2.0 * shape.words() * k + tag.map_or(0.0, |_| tag_step(k))
 }
 
 /// The room a title's tag takes before the title, px.
@@ -164,28 +174,35 @@ fn tag_step(k: f64) -> f64 {
     (TAG_ON_CARD + space::MARK_GAP) * k
 }
 
-/// The hints in rows no wider than the words' width on a card `w` px wide: a row breaks before
+/// `hints` in rows no wider than the words' width on a card `w` px wide: a row breaks before
 /// a hint that would run past it.
-fn hint_rows<'h>(fonts: &Fonts, ui: &Frame, s: &Sheet<'h>, w: f64, k: f64) -> Vec<&'h [Hint]> {
-    let room = w - 2.0 * s.shape.words() * k;
+pub(crate) fn hint_rows<'h>(
+    fonts: &Fonts,
+    glyphs: GlyphStyle,
+    hints: &'h [Hint],
+    shape: Shape,
+    w: f64,
+    k: f64,
+) -> Vec<&'h [Hint]> {
+    let room = w - 2.0 * shape.words() * k;
     let mut rows = Vec::new();
     let mut start = 0;
-    for end in 1..=s.hints.len() {
-        let wide = hint_row_size(fonts, &s.hints[start..end], ui.glyphs, k).0 > room;
+    for end in 1..=hints.len() {
+        let wide = hint_row_size(fonts, &hints[start..end], glyphs, k).0 > room;
         if wide && end - start > 1 {
-            rows.push(&s.hints[start..end - 1]);
+            rows.push(&hints[start..end - 1]);
             start = end - 1;
         }
     }
-    if start < s.hints.len() {
-        rows.push(&s.hints[start..]);
+    if start < hints.len() {
+        rows.push(&hints[start..]);
     }
     rows
 }
 
 /// The height of the hints' rows, px, with the air between rows.
-fn hints_h(fonts: &Fonts, ui: &Frame, rows: &[&[Hint]], k: f64) -> f64 {
-    let row_h = rows.iter().map(|r| hint_row_size(fonts, r, ui.glyphs, k).1);
+pub(crate) fn hints_h(fonts: &Fonts, glyphs: GlyphStyle, rows: &[&[Hint]], k: f64) -> f64 {
+    let row_h = rows.iter().map(|r| hint_row_size(fonts, r, glyphs, k).1);
     let gaps = rows.len().saturating_sub(1) as f64 * space::MARK_GAP * k;
     row_h.sum::<f64>() + gaps
 }
@@ -194,8 +211,9 @@ fn hints_h(fonts: &Fonts, ui: &Frame, rows: &[&[Hint]], k: f64) -> f64 {
 /// card's tallest less its title, its hints and its insets. A content that takes more is cut.
 pub fn room(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> (f64, f64) {
     let (w, title) = card_w(fonts, ui, area, s, k);
-    let rows = hint_rows(fonts, ui, s, w, k);
-    let (top, foot) = ends(s, title.len(), hints_h(fonts, ui, &rows, k), k);
+    let rows = hint_rows(fonts, ui.glyphs, s.hints, s.shape, w, k);
+    let top = top(s.shape, title.len()) * k;
+    let foot = foot(s.shape, hints_h(fonts, ui.glyphs, &rows, k), k);
     let tall = f64::from(area.height() * share(s.look));
     (w - 2.0 * s.shape.inset() * k, (tall - top - foot).max(0.0))
 }
@@ -204,8 +222,9 @@ pub fn room(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> (f64, f
 /// the area.
 pub fn height(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> f32 {
     let (w, title) = card_w(fonts, ui, area, s, k);
-    let rows = hint_rows(fonts, ui, s, w, k);
-    let (top, foot) = ends(s, title.len(), hints_h(fonts, ui, &rows, k), k);
+    let rows = hint_rows(fonts, ui.glyphs, s.hints, s.shape, w, k);
+    let top = top(s.shape, title.len()) * k;
+    let foot = foot(s.shape, hints_h(fonts, ui.glyphs, &rows, k), k);
     ((top + s.height * k + foot) as f32).min(area.height() * share(s.look))
 }
 
@@ -235,15 +254,15 @@ pub fn draw(
     k: f64,
     body: impl FnOnce(&Frame, Rect),
 ) -> (Rect, Vec<(HintKey, Rect)>) {
-    let light = ink(ui);
+    let light = ui.on_dark();
     let ui = light.as_ref().unwrap_or(ui);
     let kf = k as f32;
     let (w, title) = card_w(fonts, ui, area, s, k);
-    let rows = hint_rows(fonts, ui, s, w, k);
-    let (top, foot) = ends(s, title.len(), hints_h(fonts, ui, &rows, k), k);
+    let rows = hint_rows(fonts, ui.glyphs, s.hints, s.shape, w, k);
+    let top = top(s.shape, title.len()) * k;
+    let foot = foot(s.shape, hints_h(fonts, ui.glyphs, &rows, k), k);
     let w = w as f32;
     let h = height(fonts, ui, area, s, k);
-    let corner = s.shape.corner() as f32;
     let card = match s.look {
         Look::Modal => {
             canvas.draw_rect(
@@ -251,28 +270,14 @@ pub fn draw(
                 &fill(SCRIM),
             );
             let card = Rect::from_xywh(area.center_x() - w / 2.0, area.center_y() - h / 2.0, w, h);
-            let edge = PanelStroke::Edge;
-            panel(canvas, ui, card, corner, Some(SHEET_FILL), edge, kf);
+            plate(canvas, ui, card, s.shape, k);
             card
         }
         Look::Video { rise } => {
             let x = area.left + (area.width() - w) / 2.0;
             let y = area.bottom - h - VIDEO_FOOT * kf + (1.0 - rise) * VIDEO_RISE * kf;
             let card = Rect::from_xywh(x, y, w, h);
-            let r = corner * kf;
-            let shadow = soft_shadow(SHADOW * rise, SHADOW_BLUR * kf);
-            let drop = card.with_offset((0.0, SHADOW_DROP * kf));
-            canvas.draw_rrect(RRect::new_rect_xy(drop, r, r), &shadow);
-            let plate = Color4f {
-                a: SHEET_FILL.a * rise,
-                ..SHEET_FILL
-            };
-            canvas.draw_rrect(RRect::new_rect_xy(card, r, r), &fill(plate));
-            let edge = Color4f {
-                a: EDGE * rise,
-                ..skia_safe::colors::WHITE
-            };
-            canvas.draw_rrect(RRect::new_rect_xy(card, r, r), &stroke(edge, kf.max(1.0)));
+            video_plate(canvas, card, s.shape, rise, k);
             card
         }
     };
@@ -283,49 +288,99 @@ pub fn draw(
         card.right - inset,
         card.bottom - foot as f32,
     );
-    let r = corner * kf;
+    let r = (s.shape.corner() * k) as f32;
     canvas.save();
     canvas.clip_rrect(RRect::new_rect_xy(card, r, r), None, true);
     body(ui, content);
     canvas.restore();
-    let words = s.shape.words() * k;
-    let x = f64::from(card.left) + words;
+    draw_title(canvas, ui, fonts, &title, s.tag, s.shape, card, k);
+    let hints = draw_hints(canvas, ui, fonts, ui.glyphs, &rows, s.shape, card, k);
+    (card, hints)
+}
+
+/// The card's plate over a screen.
+pub(crate) fn plate(canvas: &Canvas, ui: &Frame, card: Rect, shape: Shape, k: f64) {
+    let (corner, edge) = (shape.corner() as f32, PanelStroke::Edge);
+    panel(canvas, ui, card, corner, Some(SHEET_FILL), edge, k as f32);
+}
+
+/// The card's plate over video, with a shadow and a white edge, `rise` of the way there.
+pub(crate) fn video_plate(canvas: &Canvas, card: Rect, shape: Shape, rise: f32, k: f64) {
+    let (kf, r) = (k as f32, (shape.corner() * k) as f32);
+    let round = |at: Rect| RRect::new_rect_xy(at, r, r);
+    let shadow = soft_shadow(SHADOW * rise, SHADOW_BLUR * kf);
+    canvas.draw_rrect(round(card.with_offset((0.0, SHADOW_DROP * kf))), &shadow);
+    let faded = |c: Color4f, a: f32| Color4f { a: a * rise, ..c };
+    canvas.draw_rrect(round(card), &fill(faded(SHEET_FILL, SHEET_FILL.a)));
+    let edge = faded(skia_safe::colors::WHITE, EDGE);
+    canvas.draw_rrect(round(card), &stroke(edge, kf.max(1.0)));
+}
+
+/// The title's `lines` at the top left of `card`, after its tag.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_title(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    lines: &[String],
+    player: Option<Tag>,
+    shape: Shape,
+    card: Rect,
+    k: f64,
+) {
     #[cfg(test)]
     TITLE.with_borrow_mut(Vec::clear);
-    if !title.is_empty() {
-        let name = fonts.at(Type::NAME, k);
-        let mid = f64::from(card.top) + words + name.size() / 2.0;
-        let (mut x, mut max_w) = (x, f64::from(w) - 2.0 * words);
-        if let Some(t) = s.tag {
-            let side = TAG_ON_CARD * k;
-            let at = Rect::from_xywh(
-                x as f32,
-                (mid - side / 2.0) as f32,
-                side as f32,
-                side as f32,
-            );
-            tag(canvas, ui, fonts, t, at);
-            (x, max_w) = (x + tag_step(k), max_w - tag_step(k));
-        }
-        for (i, line) in title.iter().enumerate() {
-            let base = mid + name.size() * (HALF_CAP + i as f64 * TITLE_LEADING);
-            name.draw_clipped(canvas, line, x, base, ui.ink(Tone::FULL), max_w);
-            #[cfg(test)]
-            TITLE.with_borrow_mut(|drawn| {
-                let top = base - name.size() * (0.5 + HALF_CAP);
-                let at =
-                    Rect::from_xywh(x as f32, top as f32, name.measure(line), name.size() as f32);
-                drawn.push((line.clone(), at));
-            });
-        }
+    if lines.is_empty() {
+        return;
     }
-    let mut foot = f64::from(card.bottom) - words;
-    let mut hints = Vec::with_capacity(s.hints.len());
+    let (words, name) = (shape.words() * k, fonts.at(Type::NAME, k));
+    let mid = f64::from(card.top) + words + name.size() / 2.0;
+    let mut x = f64::from(card.left) + words;
+    let max_w = f64::from(card.width()) - beside(player, shape, k);
+    if let Some(t) = player {
+        let side = TAG_ON_CARD * k;
+        let (at, size) = ((x as f32, (mid - side / 2.0) as f32), side as f32);
+        tag(
+            canvas,
+            ui,
+            fonts,
+            t,
+            Rect::from_xywh(at.0, at.1, size, size),
+        );
+        x += tag_step(k);
+    }
+    for (i, line) in lines.iter().enumerate() {
+        let base = mid + name.size() * (HALF_CAP + i as f64 * TITLE_LEADING);
+        name.draw_clipped(canvas, line, x, base, ui.ink(Tone::FULL), max_w);
+        #[cfg(test)]
+        TITLE.with_borrow_mut(|drawn| {
+            let top = base - name.size() * (0.5 + HALF_CAP);
+            let at = Rect::from_xywh(x as f32, top as f32, name.measure(line), name.size() as f32);
+            drawn.push((line.clone(), at));
+        });
+    }
+}
+
+/// The hints' `rows` at the bottom left of `card`. Returns each hint's box, px.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_hints(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    glyphs: GlyphStyle,
+    rows: &[&[Hint]],
+    shape: Shape,
+    card: Rect,
+    k: f64,
+) -> Vec<(HintKey, Rect)> {
+    let words = shape.words() * k;
+    let (x, mut foot) = (f64::from(card.left) + words, f64::from(card.bottom) - words);
+    let mut hints = Vec::new();
     for row in rows.iter().rev() {
-        hints.extend(hint_row(canvas, ui, fonts, row, ui.glyphs, x, foot, k));
-        foot -= hint_row_size(fonts, row, ui.glyphs, k).1 + space::MARK_GAP * k;
+        hints.extend(hint_row(canvas, ui, fonts, row, glyphs, x, foot, k));
+        foot -= hint_row_size(fonts, row, glyphs, k).1 + space::MARK_GAP * k;
     }
-    (card, hints)
+    hints
 }
 
 #[cfg(test)]

@@ -1,0 +1,204 @@
+//! A sheet: a card over a screen or over video, with an optional title, its content and an
+//! optional row of keys at its foot. [`crate::widgets::sheet`] draws it.
+//!
+//! It is the last thing its screen draws, for as long as it is asked for: it fades in as it comes and
+//! out as it leaves, and over video it rises from the foot. It is a
+//! [`modal`](crate::render::Attr::Modal) node, and what it holds is drawn with light ink on every
+//! palette, as its plate is dark on every one.
+
+use super::List;
+use crate::glyphs::{GlyphStyle, Hint};
+use crate::render::{Look, Painted, Painter};
+use crate::theme::{fill, Fonts, Frame};
+use crate::view::prelude::*;
+use crate::widgets::picker::{self, PICKER_AIR, PICKER_ROW, PICKER_W};
+use crate::widgets::sheet::{self, Shape, MODAL_SHARE, SCRIM, SCRIM_REACH};
+use crate::widgets::sheet::{VIDEO_FOOT, VIDEO_RISE, VIDEO_SHARE};
+use crate::widgets::{RowSpec, Tag};
+use pf_client_core::overlay_actions::CatalogueGroup;
+use skia_safe::{Canvas, Rect};
+
+/// The sheet, last in its screen. `height` is its content's. Where the screen is too low for that,
+/// the content gets less.
+#[component]
+pub(crate) fn Sheet(
+    title: Option<String>,
+    /// The player whom the sheet asks, before the title.
+    tag: Option<Tag>,
+    #[props(default)] hints: Vec<Hint>,
+    /// How the hints draw their keys: the frame's own way ([`Frame::glyphs`]).
+    #[props(default = GlyphStyle::Letters)]
+    glyphs: GlyphStyle,
+    /// How wide the card is. A longer title widens it as far as the screen's margins.
+    width: f64,
+    height: f64,
+    shape: Shape,
+    /// It stands at the foot of a picture and dims nothing.
+    #[props(default)]
+    video: bool,
+    /// Back, or a press outside of the card.
+    onclose: EventHandler<()>,
+    children: Element,
+) -> Element {
+    let inset = shape.inset();
+    let over = |air| Pin {
+        x: Align::Fill,
+        y: Align::Fill,
+        air,
+    };
+    let (share, y) = match video {
+        true => (VIDEO_SHARE, f64::from(VIDEO_RISE)),
+        false => (MODAL_SHARE, 0.0),
+    };
+    let there = Absent { y, ..Absent::FADED };
+    // In a row the card's width is settled before its height, and what lies pinned in it has no say
+    // in either: only `width` and the title do.
+    rsx! {
+        column { pin: over(0.0), enter: Enter::From(there), exit: there,
+            if !video {
+                paint { pin: over(-SCRIM_REACH), painter: Painted::new(Scrim) }
+            }
+            column { grow: true }
+            row { edge: true, fill: true, max_high: f64::from(share),
+                column { grow: true }
+                column { modal: true, least: 0.0, onback: move |_| onclose.call(()),
+                    paint { pin: over(0.0), painter: Painted::new(Plate { shape, video }) }
+                    column { dark: true, grow: true, least: 0.0,
+                        column { width }
+                        paint { fill: true, painter: Painted::new(Head { title, tag, shape }) }
+                        row { fill: true, height, least: 0.0,
+                            column { width: inset }
+                            column { grow: true,
+                                column { pin: over(0.0), {children} }
+                            }
+                            column { width: inset }
+                        }
+                        paint { fill: true, painter: Painted::new(Keys { hints, glyphs, shape }) }
+                    }
+                }
+                column { grow: true }
+            }
+            if video {
+                column { height: f64::from(VIDEO_FOOT) }
+            } else {
+                column { grow: true }
+            }
+        }
+    }
+}
+
+/// The action catalogue on a sheet: a ring slot's pick and a shortcut's action. `current` is marked
+/// and has focus first.
+#[component]
+pub(crate) fn Picker(
+    groups: Vec<CatalogueGroup>,
+    current: String,
+    /// The id of the entry that was picked.
+    onpick: EventHandler<String>,
+    onclose: EventHandler<()>,
+) -> Element {
+    let rows = picker::rows(groups, &current);
+    let at = rows.iter().position(|(id, _)| *id == current);
+    let (ids, rows): (Vec<String>, Vec<RowSpec>) = rows.into_iter().unzip();
+    let height = rows.len() as f64 * PICKER_ROW + PICKER_AIR;
+    rsx! {
+        Sheet { width: PICKER_W, height, shape: Shape::Rows, onclose,
+            List {
+                rows,
+                at,
+                onpick: move |i: usize| onpick.call(ids[i].clone()),
+            }
+        }
+    }
+}
+
+/// What dims the screen under a sheet.
+#[derive(PartialEq)]
+struct Scrim;
+
+impl Painter for Scrim {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, _: &Frame, _: &Fonts, rect: Rect, _: f64, _: &Look) {
+        canvas.draw_rect(rect, &fill(SCRIM));
+    }
+}
+
+/// The card itself, under all that it holds.
+#[derive(PartialEq)]
+struct Plate {
+    shape: Shape,
+    video: bool,
+}
+
+impl Painter for Plate {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, _: &Look) {
+        let light = ui.on_dark();
+        match self.video {
+            true => sheet::video_plate(canvas, rect, self.shape, 1.0, k),
+            false => sheet::plate(canvas, light.as_ref().unwrap_or(ui), rect, self.shape, k),
+        }
+    }
+}
+
+/// The card from its top to its content: the title, or air.
+#[derive(PartialEq)]
+struct Head {
+    title: Option<String>,
+    tag: Option<Tag>,
+    shape: Shape,
+}
+
+impl Head {
+    /// The title's lines on a card `w` px wide.
+    fn lines(&self, fonts: &Fonts, w: f64, k: f64) -> Vec<String> {
+        let title = self.title.as_ref();
+        // A layout's width is of whole pixels, and may be a hair under what the words take.
+        title.map_or_else(Vec::new, |t| {
+            sheet::title_lines(fonts, t, self.tag, self.shape, w + 0.5, k)
+        })
+    }
+}
+
+impl Painter for Head {
+    fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
+        let whole = |t: &String| sheet::title_w(fonts, t, self.tag, self.shape, k) / k;
+        let whole = self.title.as_ref().map_or(0.0, whole);
+        let lines = self.lines(fonts, width.map_or(whole, f64::from) * k, k);
+        (whole as f32, sheet::top(self.shape, lines.len()) as f32)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
+        let lines = self.lines(fonts, f64::from(rect.width()), k);
+        sheet::draw_title(canvas, ui, fonts, &lines, self.tag, self.shape, rect, k);
+    }
+}
+
+/// The card from its content to its foot: the hints in as many rows as they need, or air.
+#[derive(PartialEq)]
+struct Keys {
+    hints: Vec<Hint>,
+    glyphs: GlyphStyle,
+    shape: Shape,
+}
+
+impl Painter for Keys {
+    fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
+        let wide = width.map_or(f64::INFINITY, |w| f64::from(w) * k + 0.5);
+        let rows = sheet::hint_rows(fonts, self.glyphs, &self.hints, self.shape, wide, k);
+        let hints = sheet::hints_h(fonts, self.glyphs, &rows, k);
+        (0.0, (sheet::foot(self.shape, hints, k) / k) as f32)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
+        let wide = f64::from(rect.width()) + 0.5;
+        let rows = sheet::hint_rows(fonts, self.glyphs, &self.hints, self.shape, wide, k);
+        sheet::draw_hints(canvas, ui, fonts, self.glyphs, &rows, self.shape, rect, k);
+    }
+}

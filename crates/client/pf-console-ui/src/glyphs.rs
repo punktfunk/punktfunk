@@ -215,6 +215,7 @@ pub enum HintKey {
     Key(&'static str),
 }
 
+#[derive(Clone, PartialEq)]
 pub struct Hint {
     pub key: HintKey,
     pub label: String,
