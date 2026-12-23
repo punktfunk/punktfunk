@@ -30,6 +30,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod control;
+mod feedback;
+pub use self::feedback::FeedbackOut;
 pub(crate) mod frame_channel;
 pub mod health;
 pub mod library_watch;
@@ -49,7 +51,7 @@ pub mod sc1_ble;
 pub mod sc2;
 mod screens;
 mod session_end;
-pub use self::session_end::{end_class, PunktfunkEndClass, Redial};
+pub use self::session_end::{end_class, PunktfunkEndClass, PunktfunkEndReason, Redial};
 use crate::rumble;
 /// cbindgen:ignore
 mod touch_surface;
@@ -178,48 +180,6 @@ pub(crate) fn access_deadline_from(now_ns: u64, remaining_secs: u32) -> u64 {
         0
     } else {
         now_ns / 1_000_000_000 + u64::from(remaining_secs)
-    }
-}
-
-/// Why a session ended — [`NativeClient::end_reason`], `punktfunk_connection_end_reason` on C.
-///
-/// Discriminator for a UI: normal finish vs alarm. Values are C ABI: append only, never
-/// renumber. Ordered from user-initiated to fault.
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PunktfunkEndReason {
-    /// Not ended, or unknown future ABI value: an older reader degrades to "no opinion".
-    None = 0,
-    /// This client closed it (stop or drop). The UI already knows.
-    Local = 1,
-    /// Host launched-game exit ([`crate::quic::APP_EXITED_CLOSE_CODE`]). Normal; a launcher
-    /// should return to the library, not host selection.
-    GameExited = 2,
-    /// Host ended cleanly (operator End, or session finished). Normal.
-    HostEnded = 3,
-    /// Host closed with a failure. Host log has the detail.
-    HostError = 4,
-    /// Link died (idle timeout, reset, network). The only "host may be asleep, wake it" case.
-    Lost = 5,
-}
-
-impl PunktfunkEndReason {
-    /// Decode the wire/ABI byte. Unknown values become [`Self::None`]: the writer may be newer.
-    pub fn from_u8(v: u8) -> Self {
-        match v {
-            1 => Self::Local,
-            2 => Self::GameExited,
-            3 => Self::HostEnded,
-            4 => Self::HostError,
-            5 => Self::Lost,
-            _ => Self::None,
-        }
-    }
-
-    /// Ordinary finish vs alarm. [`Self::None`] is normal: no evidence of trouble is not
-    /// evidence of it.
-    pub fn is_normal(self) -> bool {
-        !matches!(self, Self::HostError | Self::Lost)
     }
 }
 
