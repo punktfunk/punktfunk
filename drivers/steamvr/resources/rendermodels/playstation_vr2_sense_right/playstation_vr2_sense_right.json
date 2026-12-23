@@ -1,4 +1,5 @@
 {
+  "thumbnail": "playstation_vr2_sense_right_thumbnail.png",
   "components": {
     "body": {
       "filename": "playstation_vr2_sense_right.obj"

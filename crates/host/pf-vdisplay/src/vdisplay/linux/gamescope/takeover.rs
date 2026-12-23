@@ -2243,6 +2243,7 @@ mod tests {
                 height: 1080,
                 refresh_hz: 60,
                 hdr: false,
+                gpu: None,
                 steam: None,
             }),
             ..Takeover::EMPTY
@@ -3128,6 +3129,7 @@ mod tests {
                     height: 800,
                     refresh_hz: 90,
                     hdr: false,
+                    gpu: None,
                     steam: None,
                 });
             }
@@ -3303,6 +3305,7 @@ mod tests {
                 height: 720,
                 refresh_hz: 60,
                 hdr: false,
+                gpu: None,
                 steam: None,
             });
             t.autologin_masked = true;

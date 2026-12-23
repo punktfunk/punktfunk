@@ -483,20 +483,41 @@ fn a_frame_a_second_sixty_times() {
 }
 
 #[test]
-fn a_stage_nobody_measured_has_no_time() {
+fn a_wait_nobody_measured_has_no_time() {
     let split = |pool| {
         Some(DriverSample::Split {
             pool,
             encode: 4,
+            service: 4,
             ipc: 1,
         })
     };
-    assert_eq!(encode_times((3, 2, false), None), (Some(3), Some(2)));
-    assert_eq!(encode_times((3, 0, true), None), (Some(3), None));
-    assert_eq!(encode_times((4, 0, false), split(None)), (Some(4), None));
-    assert_eq!(encode_times((4, 9, false), split(Some(9))).1, Some(9));
+    assert_eq!(encode_wait(2, false, None), Some(2));
+    assert_eq!(encode_wait(0, true, None), None);
+    assert_eq!(encode_wait(0, false, split(None)), None);
+    assert_eq!(encode_wait(9, false, split(Some(9))), Some(9));
     let lump = Some(DriverSample::Lump(Some(9)));
-    assert_eq!(encode_times((9, 0, false), lump), (None, None));
+    assert_eq!(encode_wait(0, false, lump), None);
+}
+
+#[test]
+fn a_drivers_frame_has_a_service_time_like_any_other() {
+    let split = |encode, service| {
+        Some(DriverSample::Split {
+            pool: None,
+            encode,
+            service,
+            ipc: 1,
+        })
+    };
+    let none = (None, None);
+    assert_eq!(encode_times(none, false, split(4, 4)), (Some(4), None));
+    assert_eq!(encode_times(none, false, split(9, 4)), (Some(4), Some(9)));
+    assert_eq!(encode_times(none, true, split(4, 4)), none);
+    let lump = Some(DriverSample::Lump(Some(9)));
+    assert_eq!(encode_times(none, false, lump), none);
+    let own = (Some(3), Some(8));
+    assert_eq!(encode_times(own, false, None), own);
 }
 
 /// A session whose rate the rule decides, over a link of 20 Mbit/s that the test's own clock runs.

@@ -43,10 +43,12 @@ pub(crate) fn stage(name: &str, v: &mut [u32]) -> StageTiming {
 /// One Windows-driver AU's stages, from the driver encoder's telemetry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DriverSample {
-    /// The driver stamped its slot: pool wait (`None` = unmeasured), its encode, the hand-off.
+    /// The driver stamped its slot: pool wait (`None` = unmeasured), its encode, the part of the
+    /// encode after the frame before came out, the hand-off.
     Split {
         pool: Option<u32>,
         encode: u32,
+        service: u32,
         ipc: u32,
     },
     /// Present → arrival in one lump, from a driver that does not stamp. `None` = unmeasured.
@@ -60,6 +62,7 @@ impl DriverSample {
             Some(s) => DriverSample::Split {
                 pool: s.pool.map(us),
                 encode: us(s.encode),
+                service: us(s.service),
                 ipc: us(s.ipc),
             },
             None => DriverSample::Lump(t.and_then(|t| t.present_to_arrival).map(us)),
@@ -92,7 +95,9 @@ impl DriverStages {
     pub(crate) fn note(&mut self, sample: DriverSample) {
         self.path = true;
         match sample {
-            DriverSample::Split { pool, encode, ipc } => {
+            DriverSample::Split {
+                pool, encode, ipc, ..
+            } => {
                 self.split = true;
                 self.pool.extend(pool);
                 self.encode.push(encode);
@@ -620,6 +625,7 @@ mod tests {
             d.note(DriverSample::Split {
                 pool,
                 encode: 2_000,
+                service: 2_000,
                 ipc: 40,
             });
         }
@@ -631,6 +637,7 @@ mod tests {
             DriverSample::Split {
                 pool: None,
                 encode: 2_000,
+                service: 2_000,
                 ipc: 40
             }
             .queue_encode_us(),
