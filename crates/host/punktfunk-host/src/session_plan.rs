@@ -584,6 +584,11 @@ pub(crate) struct ColourFacts {
     /// The GPU that encodes the session is picked. Until then every GPU it may land on must
     /// encode 10 bits.
     pub gpu_picked: bool,
+    /// The client asks for 4:4:4.
+    pub asks_444: bool,
+    /// The width and height the stream opens at. `None` for an advert, which comes before the
+    /// client names a mode.
+    pub size: Option<(u32, u32)>,
 }
 
 /// What a session captures, as far as its colour depends on it.
@@ -621,13 +626,35 @@ pub(crate) enum NoHdr {
     MonitorLatched,
 }
 
+/// The gate that turns a 4:4:4 ask into 4:2:0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum No444 {
+    /// The host's switch, or a shared capture in 4:2:0.
+    Host,
+    /// The codec carries 4:2:0 only.
+    Codec,
+    /// macOS captures 10-bit SDR in 4:2:0 only.
+    MacSdr10,
+    /// The capture hands the encoder no full chroma, or the encoder can't read it.
+    Ingest,
+    /// The encoder has no 4:4:4 at the session's depth.
+    Gpu,
+    /// PyroWave's rate controller can't count the blocks of a 4:4:4 picture this large.
+    Size,
+}
+
 /// The colour a session streams, and the gates that decided it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Colour {
     /// The stream is BT.2020 PQ, in 10 bits.
     pub hdr: bool,
-    /// The depth of the stream while it is SDR.
+    /// The depth of the stream while it is SDR, at `chroma`.
     pub sdr_bit_depth: u8,
+    /// The session could stream 10-bit SDR, and 4:4:4 holds it at 8 bits.
+    pub sdr10_held: bool,
+    pub chroma: crate::encode::ChromaFormat,
+    /// Why a 4:4:4 ask streams 4:2:0.
+    pub no_444: Option<No444>,
     /// The display is lit in HDR, which holds while its content is SDR.
     pub display_hdr: bool,
     /// Why an HDR ask lights no display in HDR.
@@ -674,6 +701,14 @@ pub(crate) trait ColourProbes {
     fn monitor_hdr(&self) -> bool;
     /// An HDR capture of the portal's monitor failed since the host started.
     fn monitor_latched(&self) -> bool;
+    /// The host's 4:4:4 switch.
+    fn chroma_444(&self) -> bool;
+    /// The capture hands an H.26x encoder full chroma, and that encoder reads it.
+    fn ingests_444(&self) -> bool;
+    /// The encoder writes `codec` in 4:4:4 at `bit_depth`.
+    fn encodes_444(&self, codec: crate::encode::Codec, bit_depth: u8) -> bool;
+    /// PyroWave's rate controller takes a 4:4:4 picture of `size`.
+    fn pyrowave_fits_444(&self, size: (u32, u32)) -> bool;
 }
 
 /// This host with the session's encode resolution.
@@ -736,13 +771,32 @@ impl ColourProbes for Live<'_> {
     fn monitor_latched(&self) -> bool {
         false
     }
+
+    fn chroma_444(&self) -> bool {
+        pf_host_config::config().four_four_four
+    }
+
+    /// The ingest chain, not the capturer alone: Windows needs direct NVENC to read RGB, which
+    /// AMF and QSV do not.
+    fn ingests_444(&self) -> bool {
+        crate::capture::capturer_supports_444(self.0.ingests_rgb_444())
+    }
+
+    /// May open a tiny encoder for HEVC. PyroWave answers the same on every GPU.
+    fn encodes_444(&self, codec: crate::encode::Codec, bit_depth: u8) -> bool {
+        self.0.can_encode_444_at_depth(codec, bit_depth)
+    }
+
+    fn pyrowave_fits_444(&self, (width, height): (u32, u32)) -> bool {
+        crate::encode::pyrowave_mode_fits_rdo(width, height, true)
+    }
 }
 
-/// The colour of a session: HDR or SDR, in 8 or 10 bits, each gated by host, client, codec,
-/// source and GPU. `codec` is `None` for an advert, which comes before the client names one and
-/// asks no live monitor. `source` is read only where the answer can depend on it. The colour
-/// label and the capturer read `hdr`, never the depth: 10 bits without HDR are SDR in BT.709.
-/// Blocks on its probes; the GPU's may open a tiny encoder.
+/// The colour of a session: HDR or SDR, in 8 or 10 bits, 4:4:4 or 4:2:0, each gated by host,
+/// client, codec, source and GPU. `codec` is `None` for an advert, which comes before the client
+/// names one and asks no live monitor. `source` is read only where the answer can depend on it.
+/// The colour label and the capturer read `hdr`, never the depth: 10 bits without HDR are SDR in
+/// BT.709. Blocks on its probes; the GPU's may open a tiny encoder.
 pub(crate) fn colour(
     facts: &ColourFacts,
     source: impl FnOnce() -> ColourSource,
@@ -803,9 +857,25 @@ pub(crate) fn colour_with(
     } else {
         None
     };
+    let hdr = ten_bit && streams_hdr && no_hdr.is_none();
+    let sdr_10 = ten_bit && sdr10.chain_ok;
+    let depth_at_420 = if hdr || sdr_10 { 10 } else { 8 };
+    let no_444 = (facts.asks_444)
+        .then(|| closed_444(facts, codec, depth_at_420, hdr, probes))
+        .flatten();
+    let chroma = if facts.asks_444 && no_444.is_none() {
+        crate::encode::ChromaFormat::Yuv444
+    } else {
+        crate::encode::ChromaFormat::Yuv420
+    };
+    let linux = cfg!(target_os = "linux");
+    let sdr10_held = sdr_10 && linux_444_holds_8_bits(linux, chroma, sdr10.source, codec);
     Colour {
-        hdr: ten_bit && streams_hdr && no_hdr.is_none(),
-        sdr_bit_depth: if ten_bit && sdr10.chain_ok { 10 } else { 8 },
+        hdr,
+        sdr_bit_depth: if sdr_10 && !sdr10_held { 10 } else { 8 },
+        sdr10_held,
+        chroma,
+        no_444,
         // A request lit otherwise finds no display to join, and ends the kept one.
         display_hdr: facts.lit.unwrap_or(display_hdr && no_hdr.is_none()),
         no_hdr,
@@ -814,6 +884,56 @@ pub(crate) fn colour_with(
         hdr_wanted,
         source_hdr,
     }
+}
+
+/// The first closed gate of a session that asks for 4:4:4, `bit_depth` deep at 4:2:0. The GPU is
+/// asked only when every cheaper gate is open. PyroWave converts RGB itself, so it needs no
+/// encoder that reads it. HDR does not cost chroma.
+fn closed_444(
+    facts: &ColourFacts,
+    codec: Option<crate::encode::Codec>,
+    bit_depth: u8,
+    hdr: bool,
+    probes: &impl ColourProbes,
+) -> Option<No444> {
+    use crate::encode::Codec::{PyroWave, H265};
+    if !(probes.chroma_444() && facts.shared.is_none_or(|f| f.chroma_444)) {
+        return Some(No444::Host);
+    }
+    let Some(codec) = codec.filter(|c| matches!(c, H265 | PyroWave)) else {
+        return Some(No444::Codec);
+    };
+    let fits = |size| codec != PyroWave || probes.pyrowave_fits_444(size);
+    if mac_sdr_10_stays_420(cfg!(target_os = "macos"), bit_depth, hdr) {
+        Some(No444::MacSdr10)
+    } else if codec != PyroWave && !probes.ingests_444() {
+        Some(No444::Ingest)
+    } else if !probes.encodes_444(codec, bit_depth) {
+        Some(No444::Gpu)
+    } else if !facts.size.is_none_or(fits) {
+        Some(No444::Size)
+    } else {
+        None
+    }
+}
+
+/// Whether a macOS session stays 4:2:0: macOS capture has no full-chroma buffer for 10-bit
+/// SDR. HDR 4:4:4 arrives as the white lift's P410.
+fn mac_sdr_10_stays_420(mac: bool, bit_depth: u8, session_hdr: bool) -> bool {
+    mac && bit_depth == 10 && !session_hdr
+}
+
+/// Whether 4:4:4 holds 10-bit SDR at 8 bits on Linux: an H.26x session that would widen an 8-bit
+/// desktop. That is this host's choice, not an encoder limit: NVENC would widen the packed RGB,
+/// but the widen adds no source detail. A source that composites 10-bit SDR (`sdr10_source`)
+/// keeps its bits. So does PyroWave, whose own CSC writes 10-bit 4:4:4.
+fn linux_444_holds_8_bits(
+    linux: bool,
+    chroma: crate::encode::ChromaFormat,
+    sdr10_source: bool,
+    codec: Option<crate::encode::Codec>,
+) -> bool {
+    linux && chroma.is_444() && !sdr10_source && codec != Some(crate::encode::Codec::PyroWave)
 }
 
 /// HDR the session asks for: its client's ask, except on a display already `lit` in SDR that this
@@ -1177,6 +1297,11 @@ pub(crate) mod tests {
         /// The picked GPU encodes 10 bits, and every GPU does.
         pub encodes_10bit: (bool, bool),
         pub monitor: Option<(bool, bool)>,
+        pub chroma_444: bool,
+        pub ingests_444: bool,
+        /// The encoder writes 4:4:4 in 8 bits, and in 10.
+        pub encodes_444: (bool, bool),
+        pub pyrowave_fits_444: bool,
     }
 
     impl ColourProbes for FakeHost {
@@ -1206,6 +1331,206 @@ pub(crate) mod tests {
         fn monitor_latched(&self) -> bool {
             self.monitor.expect("the live monitor is not asked").1
         }
+        fn chroma_444(&self) -> bool {
+            self.chroma_444
+        }
+        fn ingests_444(&self) -> bool {
+            self.ingests_444
+        }
+        fn encodes_444(&self, _: Codec, bit_depth: u8) -> bool {
+            let (eight, ten) = self.encodes_444;
+            if bit_depth == 10 {
+                ten
+            } else {
+                eight
+            }
+        }
+        fn pyrowave_fits_444(&self, _: (u32, u32)) -> bool {
+            self.pyrowave_fits_444
+        }
+    }
+
+    /// A host that can do everything, whose 10-bit SDR widens an 8-bit desktop.
+    const HOST: FakeHost = FakeHost {
+        ten_bit: true,
+        display_hdr: true,
+        sdr10: WIDENED,
+        backs_advert: true,
+        encodes_10bit: (true, true),
+        monitor: None,
+        chroma_444: true,
+        ingests_444: true,
+        encodes_444: (true, true),
+        pyrowave_fits_444: true,
+    };
+    const WIDENED: Sdr10 = Sdr10 {
+        source: false,
+        chain_ok: true,
+    };
+    const COMPOSED: Sdr10 = Sdr10 {
+        source: true,
+        chain_ok: true,
+    };
+
+    /// A client that decodes everything and asks for 4:4:4, on a display of its own.
+    const ASKS: ColourFacts = ColourFacts {
+        hdr_asked: false,
+        ten_bit_client: true,
+        game_hdr_off: false,
+        sdr10_widen: Some(true),
+        lit: None,
+        joins: false,
+        shared: None,
+        content_hdr: None,
+        advertised: false,
+        gpu_picked: true,
+        asks_444: true,
+        size: Some((1920, 1080)),
+    };
+
+    fn colour_on(facts: &ColourFacts, codec: Option<Codec>, host: &FakeHost) -> Colour {
+        let source = || ColourSource {
+            kind: SourceKind::Display,
+            compositor: None,
+            gamescope_route: None,
+            mirrored: None,
+        };
+        colour_with(facts, source, codec, host)
+    }
+
+    /// Every codec that asks 4:4:4 of a host that can do everything: the closed gate, and the
+    /// depth at the chroma it streams. The columns are 8-bit SDR, 10-bit SDR widened from an
+    /// 8-bit desktop, 10-bit SDR the source composes, and HDR.
+    #[test]
+    fn a_444_ask_settles_the_chroma_and_then_the_depth() {
+        let (mac, linux) = (cfg!(target_os = "macos"), cfg!(target_os = "linux"));
+        let codec = Some(No444::Codec);
+        // 10-bit SDR has no full-chroma buffer on a Mac, and it wins over the chroma there.
+        let sdr10 = (mac.then_some(No444::MacSdr10), 10);
+        let widened_hevc = if linux { (None, 8) } else { sdr10 };
+        #[rustfmt::skip]
+        let rows = [
+            (Codec::H264, [(codec, 8), (codec, 8), (codec, 8), (codec, 8)]),
+            (Codec::H265, [(None, 8), widened_hevc, sdr10, (None, 10)]),
+            (Codec::Av1, [(codec, 8), (codec, 10), (codec, 10), (codec, 10)]),
+            (Codec::PyroWave, [(None, 8), sdr10, sdr10, (None, 10)]),
+        ];
+        let columns = [
+            (false, false, WIDENED),
+            (true, false, WIDENED),
+            (true, false, COMPOSED),
+            (true, true, WIDENED),
+        ];
+        for (codec, answers) in rows {
+            for ((ten_bit_client, hdr_asked, sdr10), want) in columns.into_iter().zip(answers) {
+                let facts = ColourFacts {
+                    ten_bit_client,
+                    hdr_asked,
+                    ..ASKS
+                };
+                let c = colour_on(&facts, Some(codec), &FakeHost { sdr10, ..HOST });
+                let row = format!("{codec:?}, 10-bit {ten_bit_client}, HDR {hdr_asked}, {sdr10:?}");
+                assert_eq!((c.no_444, c.bit_depth()), want, "{row}");
+                assert_eq!(c.chroma.is_444(), want.0.is_none(), "{row}");
+            }
+        }
+    }
+
+    /// Each gate alone turns a 4:4:4 ask into 4:2:0, which leaves widened SDR its 10 bits. The
+    /// columns are HEVC in 8-bit SDR, HEVC in HDR, HEVC in widened SDR, and PyroWave in HDR.
+    #[test]
+    fn each_gate_of_444_closes_alone() {
+        use crate::vdisplay::admission::SampleFormat;
+        use No444::{Gpu, Host, Ingest, Size};
+        let shared = Some(SampleFormat {
+            bit_depth: 10,
+            chroma_444: false,
+            full_range: true,
+            hdr: true,
+        });
+        let joiner = ColourFacts { shared, ..ASKS };
+        let unasked = ColourFacts {
+            asks_444: false,
+            ..ASKS
+        };
+        let off = FakeHost {
+            chroma_444: false,
+            ..HOST
+        };
+        let no_ingest = FakeHost {
+            ingests_444: false,
+            ..HOST
+        };
+        let no_gpu = |encodes_444| FakeHost {
+            encodes_444,
+            ..HOST
+        };
+        let too_large = FakeHost {
+            pyrowave_fits_444: false,
+            ..HOST
+        };
+        // Widened HEVC never reaches the gates below the Mac's own.
+        let mac = cfg!(target_os = "macos");
+        let widened = |gate| (Some(if mac { No444::MacSdr10 } else { gate }), 10);
+        let open = match (mac, cfg!(target_os = "linux")) {
+            (true, _) => (Some(No444::MacSdr10), 10),
+            (_, linux) => (None, if linux { 8 } else { 10 }),
+        };
+        #[rustfmt::skip]
+        let rows = [
+            ("not asked", unasked, HOST, [(None, 8), (None, 10), (None, 10), (None, 10)]),
+            ("switch off", ASKS, off, [(Some(Host), 8), (Some(Host), 10), (Some(Host), 10), (Some(Host), 10)]),
+            ("4:2:0 capture", joiner, HOST, [(Some(Host), 8), (Some(Host), 10), (Some(Host), 10), (Some(Host), 10)]),
+            ("no ingest", ASKS, no_ingest, [(Some(Ingest), 8), (Some(Ingest), 10), widened(Ingest), (None, 10)]),
+            ("no 4:4:4", ASKS, no_gpu((false, false)), [(Some(Gpu), 8), (Some(Gpu), 10), widened(Gpu), (Some(Gpu), 10)]),
+            ("8-bit 4:4:4", ASKS, no_gpu((true, false)), [(None, 8), (Some(Gpu), 10), widened(Gpu), (Some(Gpu), 10)]),
+            ("too large", ASKS, too_large, [(None, 8), (None, 10), open, (Some(Size), 10)]),
+        ];
+        let columns = [
+            (Codec::H265, false, false),
+            (Codec::H265, true, true),
+            (Codec::H265, true, false),
+            (Codec::PyroWave, true, true),
+        ];
+        for (name, facts, host, answers) in rows {
+            for ((codec, ten_bit_client, hdr_asked), want) in columns.into_iter().zip(answers) {
+                let facts = ColourFacts {
+                    ten_bit_client,
+                    hdr_asked,
+                    ..facts
+                };
+                let c = colour_on(&facts, Some(codec), &host);
+                let row = format!("{name}: {codec:?}, 10-bit {ten_bit_client}, HDR {hdr_asked}");
+                assert_eq!((c.no_444, c.bit_depth()), want, "{row}");
+                let full = facts.asks_444 && want.0.is_none();
+                assert_eq!(c.chroma.is_444(), full, "{row}");
+            }
+        }
+    }
+
+    /// 4:4:4 holds SDR at 8 bits on Linux for an H.26x session that widens an 8-bit desktop. A
+    /// source that composites 10 bits and PyroWave keep them, as does 4:2:0.
+    #[test]
+    fn only_linux_widened_sdr_is_held_at_8_bits() {
+        use crate::encode::ChromaFormat::{Yuv420, Yuv444};
+        let hevc = Some(Codec::H265);
+        // (Linux, chroma, the source composites 10-bit SDR, codec) → held
+        assert!(linux_444_holds_8_bits(true, Yuv444, false, hevc));
+        assert!(!linux_444_holds_8_bits(true, Yuv444, true, hevc));
+        assert!(!linux_444_holds_8_bits(true, Yuv420, false, hevc));
+        let pyrowave = Some(Codec::PyroWave);
+        assert!(!linux_444_holds_8_bits(true, Yuv444, false, pyrowave));
+        assert!(!linux_444_holds_8_bits(false, Yuv444, false, hevc));
+    }
+
+    /// On macOS only 10-bit SDR stays 4:2:0. HDR may take 4:4:4.
+    #[test]
+    fn only_mac_10_bit_sdr_stays_420() {
+        // (macOS, bit depth, HDR) → stays 4:2:0
+        assert!(!mac_sdr_10_stays_420(true, 10, true));
+        assert!(mac_sdr_10_stays_420(true, 10, false));
+        assert!(!mac_sdr_10_stays_420(true, 8, false));
+        assert!(!mac_sdr_10_stays_420(false, 10, false));
     }
 
     /// A display lit in HDR streams SDR while its content is SDR, to its owner and to a joiner

@@ -44,6 +44,9 @@ drivers/steamvr ─► build-steamvr-driver.sh (zig, glibc 2.31; pins in ci/zig.
                       └─► nix               its own derivation          ─► $out/lib/punktfunk/steamvr
 ```
 
+The folder is the library, its manifest and `drivers/steamvr/resources`, the files SteamVR reads
+about the controllers. Every format copies it whole, and `linux/payload.txt` lists each file.
+
 x86_64 only. A build without `PF_PREBUILT_STEAMVR_DRIVER` (the AUR, COPR) ships no folder. The
 package places the folder and registers nothing with SteamVR.
 
