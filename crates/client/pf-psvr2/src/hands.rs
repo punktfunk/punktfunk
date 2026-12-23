@@ -88,6 +88,9 @@ const SWAP_WITHIN_NS: i64 = 5_000 * MS;
 const SWAP_EVERY_NS: i64 = 60_000 * MS;
 /// How often the headset's own turn is looked at. It moves by less than 0.06 degrees a record.
 const LOOK_EVERY_NS: i64 = 1_000 * MS;
+/// The headset's own turn, once at 1 degree, reaches where it settles within minutes. When it stays
+/// this long below the stored one, the cameras' mount has changed.
+const MOUNT_CHANGED_NS: i64 = 300_000 * MS;
 
 /// Where a hand is at one moment, in the head pose's tracking axes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -368,10 +371,16 @@ struct Learning {
     /// The newest rig that is not put in yet, and when the first one since the last swap came.
     waiting: Option<(NewRig, i64)>,
     swapped_ns: Option<i64>,
+    /// A stored rig was put in.
+    stored: bool,
     looked_ns: Option<i64>,
     /// Radians: the turn taken back from camera 0 now. `None` while no record gave its place.
     turn: Option<f64>,
-    /// The headset's own turn as last seen above 1 degree, now or before the last start.
+    /// The turn in the file, while the headset's own has not reached it.
+    stored_turn: Option<f64>,
+    /// Since when the headset's own turn is at 1 degree or more.
+    grown_ns: Option<i64>,
+    /// For the file: `turn` as last at 1 degree or more, `stored_turn` before the first look.
     kept_turn: Option<f64>,
     /// The log was told that the records do not give camera 0's place.
     told: bool,
@@ -383,15 +392,41 @@ impl Learning {
             factory,
             waiting: None,
             swapped_ns: None,
+            stored: false,
             looked_ns: None,
             turn: None,
+            stored_turn: None,
+            grown_ns: None,
             kept_turn: None,
             told: false,
         }
     }
 
-    /// Where a new head pose record puts camera 0, looked at once a second. `None` while that is
-    /// where it is, but for [`TURN_STEP`].
+    /// The turn to take back from camera 0 while the headset's own is `own`: the stored one until
+    /// the headset's own reaches it, then the headset's own, but for [`TURN_STEP`]. A stored one
+    /// that is not reached in [`MOUNT_CHANGED_NS`] goes over to the headset's own a step a look, so
+    /// that no hand jumps.
+    fn turn_for(&mut self, own: f64, arrival_ns: i64) -> f64 {
+        self.grown_ns = (own.abs() >= KEPT_FROM).then(|| self.grown_ns.unwrap_or(arrival_ns));
+        if let Some(stored) = self.stored_turn {
+            if (stored - own) * stored.signum() >= TURN_STEP {
+                let changed = |at| arrival_ns - at >= MOUNT_CHANGED_NS;
+                let step = if self.grown_ns.is_some_and(changed) {
+                    TURN_STEP * stored.signum()
+                } else {
+                    0.0
+                };
+                self.stored_turn = Some(stored - step);
+                return stored - step;
+            }
+            self.stored_turn = None;
+        }
+        let near = |now: &f64| (now - own).abs() < TURN_STEP;
+        self.turn.filter(near).unwrap_or(own)
+    }
+
+    /// Where a new head pose record puts camera 0, looked at once a second. `None` while the turn
+    /// taken back from it stays.
     fn camera0(&mut self, record: Option<&[u8]>, arrival_ns: i64) -> Option<Rigid> {
         let record = record?;
         if (self.looked_ns).is_some_and(|at| arrival_ns - at < LOOK_EVERY_NS) {
@@ -399,17 +434,15 @@ impl Learning {
         }
         self.looked_ns = Some(arrival_ns);
         let found = Mount::read(&self.factory.beside, record).and_then(|mount| {
-            if mount.turn.abs() >= KEPT_FROM {
-                self.kept_turn = Some(mount.turn);
-            }
-            let turn = self.kept_turn.unwrap_or(mount.turn);
+            let turn = self.turn_for(mount.turn, arrival_ns);
             Ok((turn, mount.camera0(turn)?))
         });
         match found {
-            Ok((turn, _)) if (self.turn).is_some_and(|now| (now - turn).abs() < TURN_STEP) => None,
             Ok((turn, camera0)) => {
-                self.turn = Some(turn);
-                Some(camera0)
+                if turn.abs() >= KEPT_FROM {
+                    self.kept_turn = Some(turn);
+                }
+                (self.turn.replace(turn) != Some(turn)).then_some(camera0)
             }
             Err(cause) => {
                 if !std::mem::replace(&mut self.told, true) {
@@ -595,8 +628,9 @@ impl State {
         let put_in = if due { learning.waiting.take() } else { None };
         if let Some((new, _)) = &put_in {
             learning.swapped_ns = Some(arrival_ns);
-            learning.kept_turn = learning.kept_turn.or(new.turn);
+            learning.stored |= new.stored;
             if new.turn.is_some() {
+                (learning.stored_turn, learning.kept_turn) = (new.turn, new.turn);
                 learning.looked_ns = None;
             }
         }
@@ -882,7 +916,8 @@ impl Hands {
         let (rig, learning, replaced) = {
             let mut st = lock(&self.state);
             let replaced = st.renew(new, view.record.as_ref().map(|r| &r[..]), arrival_ns);
-            let learning = (st.learning.as_ref()).map(|l| (l.factory.clone(), l.kept_turn));
+            let learning =
+                (st.learning.as_ref()).map(|l| (l.factory.clone(), l.kept_turn, l.stored));
             (st.rig.clone(), learning, replaced)
         };
         replaced.finish();
@@ -912,7 +947,7 @@ impl Hands {
             )
         };
         self.give_queued();
-        if let (Some(learner), Some((factory, turn)), Some(lights), Ok(Some(t_ns))) =
+        if let (Some(learner), Some((factory, turn, stored)), Some(lights), Ok(Some(t_ns))) =
             (&self.learner, learning, lights, &solved)
         {
             learner.give(Exposure {
@@ -920,6 +955,7 @@ impl Hands {
                 t_ns: *t_ns,
                 lights,
                 turn,
+                stored,
             });
         }
         if let Some((placed, moves)) = placed {

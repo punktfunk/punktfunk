@@ -31,6 +31,8 @@ pub(super) struct Exposure {
     pub lights: [Vec<sys::Light>; 4],
     /// The turn taken back from camera 0, as last above 1 degree, for the file.
     pub turn: Option<f64>,
+    /// The stored rig was put in by then, so `turn` starts from the stored one.
+    pub stored: bool,
 }
 
 /// A rig that passed every check, with a tracker made of it.
@@ -196,7 +198,7 @@ fn give_way() {
 /// until the stop. It is read before each piece of work and before a rig is written.
 fn learn(desk: &Desk, factory: &Arc<FactoryRig>, store: Option<&Path>) -> Option<Arc<FactoryRig>> {
     let mut file = store.map(|dir| RigFile::new(dir, &factory.rig.calibration));
-    let Some((mut learner, _)) = begin(desk, factory, file.as_mut()) else {
+    let Some((mut learner, stored)) = begin(desk, factory, file.as_mut()) else {
         tracing::warn!("vr camera learner refused the factory's numbers");
         loop {
             let x = desk.next()?;
@@ -212,8 +214,10 @@ fn learn(desk: &Desk, factory: &Arc<FactoryRig>, store: Option<&Path>) -> Option
         if !Arc::ptr_eq(&x.factory, factory) {
             return Some(x.factory);
         }
+        // Until the stored rig is in use, the turn is one the headset is still climbing through.
+        let turn = x.turn.filter(|_| x.stored || !stored);
         if let Some(file) = &mut file {
-            file.turned(x.turn, x.t_ns);
+            file.turned(turn, x.t_ns);
         }
         let mut due = learner.add(x.t_ns, &x.lights);
         while due {
@@ -231,7 +235,7 @@ fn learn(desk: &Desk, factory: &Arc<FactoryRig>, store: Option<&Path>) -> Option
                             return None;
                         }
                         if let Some(file) = &mut file {
-                            file.save(&now, x.turn, x.t_ns);
+                            file.save(&now, turn, x.t_ns);
                         }
                         desk.put_out(new);
                     }
