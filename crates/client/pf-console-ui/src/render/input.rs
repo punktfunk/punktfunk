@@ -64,10 +64,13 @@ impl Tree {
                 true
             }
             (PointerKind::Press, Some(on)) => {
+                let current = self.around(on).and_then(|s| self.current(s)) == Some(on);
                 if self.focus != Some(on) {
                     self.give(on, fire);
                 }
-                self.activate(on, fire);
+                if current || !self.node(on).aims {
+                    self.activate(on, fire);
+                }
                 true
             }
             _ => false,
@@ -288,7 +291,6 @@ impl Tree {
     }
 
     /// The target of `scroll` that has focus, or had it last.
-    #[cfg(test)]
     pub(super) fn current(&self, scroll: NodeId) -> Option<NodeId> {
         match &self.node(scroll).kind {
             Kind::Scroll(s) => s.current.map(|c| c.0),

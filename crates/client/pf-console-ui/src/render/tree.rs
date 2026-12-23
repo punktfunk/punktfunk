@@ -138,6 +138,9 @@ pub(crate) enum Attr {
     Edge(bool),
     /// Focus can rest on it, on a plate with this corner.
     Focusable(Option<f32>),
+    /// A press on it acts only while it is current in its scroll ([`Tree::current`]). Another
+    /// press only brings focus to it.
+    Aims(bool),
     /// What a screen reader says for it.
     Label(Option<String>),
     /// What its owner finds it by ([`Tree::focus_on`]).
@@ -160,6 +163,8 @@ pub(super) struct Node {
     pub(super) name: usize,
     pub(super) listens: Vec<&'static str>,
     pub(super) focusable: Option<f32>,
+    /// [`Attr::Aims`]
+    pub(super) aims: bool,
     pub(super) label: Option<String>,
     pub(super) id: Option<String>,
     lengths: Lengths,
@@ -315,6 +320,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         name: 0,
         listens: Vec::new(),
         focusable: None,
+        aims: false,
         label: None,
         id: None,
         lengths: Lengths::default(),
@@ -435,6 +441,7 @@ impl Tree {
                 self.node_mut(node).focusable = corner;
                 self.order = None;
             }
+            Attr::Aims(on) => self.node_mut(node).aims = on,
             Attr::Label(label) => self.node_mut(node).label = label,
             Attr::Id(id) => self.node_mut(node).id = id,
             Attr::Painter(painter) => {

@@ -835,6 +835,32 @@ fn a_carousel_tells_its_card_that_it_rests() {
     assert_eq!(tree.current(row), Some(cards[10]));
 }
 
+/// A press on a card that only aims brings focus to it. It acts on the row's own card, also from
+/// the row below.
+#[test]
+fn a_press_on_a_card_that_aims_acts_once_it_is_current() {
+    let (mut tree, _, cards) = page(3, Follow::Start);
+    for card in &cards {
+        tree.set(*card, Attr::Aims(true));
+    }
+    frame(&mut tree);
+    let press = |tree: &mut Tree, card: usize| {
+        let on = tree.target_rect(card).unwrap().center();
+        let mut acted = false;
+        let p = at(f64::from(on.x), f64::from(on.y), PointerKind::Press);
+        assert!(tree.pointer(p, &mut |_, ev| {
+            acted |= ev == Event::Activate;
+            true
+        }));
+        assert_eq!(tree.focus, Some(cards[card]));
+        acted
+    };
+    assert!(!press(&mut tree, 1));
+    assert!(press(&mut tree, 1));
+    tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+    assert!(press(&mut tree, 1), "the row still goes by it");
+}
+
 #[test]
 fn a_centred_row_goes_back_to_its_start_without_focus() {
     use MenuDir::{Down, Right, Up};
