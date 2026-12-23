@@ -606,9 +606,15 @@ fn direct_capture_hdr(
         Some(head) => pf_capture::output_hdr(&head) == Some(true),
         None => compositor.hdr().headless_in_pq(),
     };
-    lit_in_pq
-        && (!compositor.hdr().needs_capture_plugin()
-            || pf_vdisplay::hyprland_capture_keeps_head_colour())
+    if !lit_in_pq {
+        return false;
+    }
+    if compositor.hdr().needs_capture_plugin() && !pf_vdisplay::hyprland_capture_keeps_head_colour()
+    {
+        tracing::info!("hyprland capture plugin did not answer, so the session is SDR");
+        return false;
+    }
+    true
 }
 
 /// Does the source composite 10-bit SDR itself? As the row says: our own gamescope build from
