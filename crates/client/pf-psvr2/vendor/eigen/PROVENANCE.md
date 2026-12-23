@@ -7,7 +7,8 @@
   here, `Core/arch/Default/BFloat16.h` is Apache-2.0 (`COPYING.APACHE`), the `*_BLAS.h`,
   `*_LAPACKE.h`, `Assign_MKL.h` and `MKL_support.h` ones are Intel's under BSD-3-Clause
   (`COPYING.BSD`), and `Geometry/AlignedBox.h`, `Core/arch/Default/Half.h` and
-  `LU/arch/InverseSize4.h` carry a further notice in the file. No header here is LGPL:
+  `LU/arch/InverseSize4.h` carry a further notice in the file; `NOTICES-IN-HEADERS.txt` has a
+  copy of the three. No header here is LGPL:
   `crates/client/pf-psvr2/build.rs` defines `EIGEN_MPL2_ONLY`, which refuses one.
 - **Used by:** `../monado` and `../../hands/pf_hands.cpp`, compiled into the macOS client.
 - **Watch:** the row in `compliance/vendored-components.md`.

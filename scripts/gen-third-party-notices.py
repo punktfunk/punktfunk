@@ -102,6 +102,23 @@ VENDORED_TREES = [
     ("GAV PSVR2 Player (through Halliday, crates/client/pf-psvr2)",
      "crates/client/pf-psvr2/src/vendor/halliday/LICENSE-GAV",
      "https://github.com/GAVProject/gav-psvr2-player-mac"),
+    # The hand solver, C++ compiled into the macOS client.
+    ("Monado's Mac port, constellation tracker (vendored, crates/client/pf-psvr2)",
+     "crates/client/pf-psvr2/vendor/monado/LICENSES/BSL-1.0.txt",
+     "https://github.com/NikNakk/monado"),
+    ("PS VR2 Sense light table, data read out of Sony's PC driver "
+     "(through Monado's Mac port, crates/client/pf-psvr2)",
+     "crates/client/pf-psvr2/vendor/monado/LICENSES/BSL-1.0.txt",
+     "https://github.com/NikNakk/monado"),
+    ("Eigen 3.4.0 headers (vendored, crates/client/pf-psvr2)",
+     "crates/client/pf-psvr2/vendor/eigen/COPYING.MPL2",
+     "https://gitlab.com/libeigen/eigen/-/tree/3.4.0"),
+    ("Eigen 3.4.0, BFloat16.h (vendored, crates/client/pf-psvr2)",
+     "crates/client/pf-psvr2/vendor/eigen/COPYING.APACHE",
+     "https://gitlab.com/libeigen/eigen/-/tree/3.4.0"),
+    ("Eigen 3.4.0, notices inside three headers (vendored, crates/client/pf-psvr2)",
+     "crates/client/pf-psvr2/vendor/eigen/NOTICES-IN-HEADERS.txt",
+     "https://gitlab.com/libeigen/eigen/-/tree/3.4.0"),
     # The PS VR2 lens model and its table, ported to Swift for the Mac client's VR presenter.
     ("Halliday lens model (Swift port, clients/apple/Sources/PunktfunkKit/VR/vendor)",
      "clients/apple/Sources/PunktfunkKit/VR/vendor/LICENSE-HALLIDAY",
