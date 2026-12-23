@@ -506,6 +506,7 @@ async fn status_reflects_runtime_state() {
         host_audio: false,
         peer_ip: None,
         owner_fp: None,
+        gamepad: Default::default(),
     });
     state.gs.streaming.store(true, Ordering::SeqCst);
 
@@ -534,6 +535,7 @@ async fn stop_session_clears_runtime_state() {
         host_audio: false,
         peer_ip: None,
         owner_fp: None,
+        gamepad: Default::default(),
     });
     // A Moonlight row, and a stand-in for its video loop: the loop ends as `host_ended` the
     // moment `streaming` drops, so the stop's own reason must already be set by then.

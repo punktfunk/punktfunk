@@ -50,8 +50,11 @@ pub(crate) use crate::https as tls;
 mod video;
 
 #[cfg(feature = "gamestream")]
+use crate::inject::pad_kind::{resolve_gamepad, steam_forced};
+#[cfg(feature = "gamestream")]
 use anyhow::Context;
 use anyhow::Result;
+use punktfunk_core::config::GamepadPref;
 #[cfg(feature = "gamestream")]
 use std::net::{IpAddr, UdpSocket};
 use std::sync::Arc;
@@ -483,6 +486,39 @@ pub struct LaunchSession {
     /// client (subject to `mode_conflict`). `[u8; 32]` keeps [`LaunchSession`] `Copy`; `None`
     /// when the peer cert could not be read.
     pub owner_fp: Option<[u8; 32]>,
+    /// The controller its game's override names, which every pad of the session is; `Auto` names
+    /// none. Kept here so a resume, which names no game, keeps it too.
+    pub gamepad: GamepadPref,
+}
+
+/// What the session's pads are built as, as this host resolves it.
+#[cfg(feature = "gamestream")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SessionKind {
+    /// A pad's kind until its client declares one.
+    pub(crate) kind: GamepadPref,
+    /// Every pad is a `kind`, whatever its client declares.
+    pub(crate) pinned: bool,
+}
+
+#[cfg(feature = "gamestream")]
+impl SessionKind {
+    /// Of a session whose game names the controller `named`, `Auto` where it names none: then a
+    /// pad is the host's default until its client declares it.
+    pub(crate) fn of_game(named: GamepadPref) -> SessionKind {
+        SessionKind {
+            kind: resolve_gamepad(named, steam_forced()),
+            pinned: named != GamepadPref::Auto,
+        }
+    }
+
+    /// Whether some pad of the session can take a touch or motion. `builds` is the kind this host
+    /// builds for a declared one. Every pad with a touchpad has motion sensors too, so the
+    /// kind's motion answers for both.
+    pub(crate) fn takes_touch_or_motion(self, builds: impl Fn(GamepadPref) -> GamepadPref) -> bool {
+        self.kind.has_motion()
+            || (!self.pinned && gamepad::declarable_kinds().any(|k| builds(k).has_motion()))
+    }
 }
 
 /// The compat plane's media threads, by handle, and what one session's video and audio threads
@@ -1519,6 +1555,7 @@ mod session_tests {
             host_audio: false,
             peer_ip: None,
             owner_fp: None,
+            gamepad: Default::default(),
         });
         #[cfg(feature = "gamestream")]
         {
@@ -1604,6 +1641,7 @@ mod session_tests {
                     host_audio: false,
                     peer_ip: None,
                     owner_fp: None,
+                    gamepad: Default::default(),
                 });
             }
             let row = (video, audio, launch, quit);

@@ -17,9 +17,12 @@
 //! one is removed. Pairing itself is HTTPS on nvhttp, never this port.
 
 use super::control_wire::{decrypt_control, encrypt_control, ControlMsg, Scheme};
+use super::gamepad::{self, Declared, MotionSensor, PadMotion, PadTouch, TouchPhase};
 use super::GsState;
-use super::{LaunchSession, CONTROL_PORT};
+use super::{LaunchSession, SessionKind, CONTROL_PORT};
 use crate::events::Plane;
+use crate::inject::pad_buddy::BuddyHub;
+use crate::inject::pad_kind::steam_forced;
 use crate::inject::pad_pool::{PadIdentity, PadSlotMap};
 use crate::inject::pad_router::{subject, PadRouter, Placed};
 use crate::inject::{InputSender, Queued};
@@ -27,9 +30,10 @@ use crate::session_status::GrantDrops;
 use anyhow::{anyhow, Context, Result};
 use pf_frame::HdrMeta;
 use punktfunk_core::config::GamepadPref;
+use punktfunk_core::input::gamepad::MOTION_NEUTRAL_ACCEL;
 use punktfunk_core::input::{GamepadEvent, GamepadFrame, MAX_PADS};
 use punktfunk_core::quic::{
-    classify, GrantClass, GRANT_ALL, GRANT_GAMEPAD, GRANT_KEYBOARD, GRANT_POINTER,
+    classify, GrantClass, RichInput, GRANT_ALL, GRANT_GAMEPAD, GRANT_KEYBOARD, GRANT_POINTER,
 };
 use rusty_enet::{Event, Host, HostSettings, Packet, PeerID};
 use std::net::{IpAddr, UdpSocket};
@@ -183,15 +187,41 @@ impl SessionAccess {
     }
 }
 
-/// This session's pads, each an Xbox 360 one, on the router both planes share ([`PadRouter`]).
-/// A native session beside this one holds OS slots too, so the wire index is never the device's.
+/// How often a client is asked to report a motion sensor, in Hz: as often as a DualSense on USB
+/// reports its own.
+const MOTION_HZ: u16 = 250;
+
+/// Gyro, then accelerometer, of a controller lying still.
+const LYING_STILL: ([i16; 3], [i16; 3]) = ([0; 3], MOTION_NEUTRAL_ACCEL);
+
+/// This session's pads, each the kind its client's controller is, on the router both planes
+/// share ([`PadRouter`]). A native session beside this one holds OS slots too, so the wire index
+/// is never the device's.
 struct SessionPads {
     router: PadRouter,
-    /// Each present wire pad's last frame, written again when a buddy moves.
+    /// What a pad is whose client hasn't said, or can't, and whether every pad is that.
+    session: SessionKind,
+    /// Each wire pad's controller, as its client's last arrival describes it. One not described
+    /// is sent nothing but rumble.
+    declared: [Declared; MAX_PADS],
+    /// The trigger levels each client controller plays.
+    trigger_levels: [(u16, u16); MAX_PADS],
+    /// The fingers on each wire pad's touchpads: by touchpad and contact, the client's number.
+    fingers: [[[Option<u32>; 2]; 2]; MAX_PADS],
+    /// What each wire pad's gyro and accelerometer read last. A client sends them apart, and a
+    /// device takes both at once.
+    motion: [([i16; 3], [i16; 3]); MAX_PADS],
+    /// The sensors each client controller reports at this host's asking, by capability bit.
+    asked: [u16; MAX_PADS],
+    /// Each present wire pad's last frame, written again when a buddy moves and when a pad's
+    /// device is made anew ([`Self::follow_pointer`]).
     last: [Option<GamepadFrame>; MAX_PADS],
     /// The buddy-post stamp last written, by OS slot. Native sessions sharing one of these slots
     /// post into it ([`crate::inject::pad_buddy`]).
     posts_seen: [u32; MAX_PADS],
+    /// The pads of the stream's session row, once it is registered: an emulator's players are
+    /// read there.
+    feed: Option<Arc<crate::pad_feed::PadFeed>>,
 }
 
 impl SessionPads {
@@ -202,8 +232,79 @@ impl SessionPads {
     fn with_slots(slots: PadSlotMap<'static>) -> SessionPads {
         SessionPads {
             router: PadRouter::new(slots, GamepadPref::Xbox360),
+            session: SessionKind {
+                kind: GamepadPref::Xbox360,
+                pinned: false,
+            },
+            declared: [Declared::default(); MAX_PADS],
+            trigger_levels: [(0, 0); MAX_PADS],
+            fingers: Default::default(),
+            motion: [LYING_STILL; MAX_PADS],
+            asked: [0; MAX_PADS],
             last: [None; MAX_PADS],
             posts_seen: [0; MAX_PADS],
+            feed: None,
+        }
+    }
+
+    /// Follows the stream's session row to its `feed`. A new one gets every pad, one absent here
+    /// included: a peer that reconnects leaves the pads of its last connection on it.
+    fn follow_feed(&mut self, feed: Option<&Arc<crate::pad_feed::PadFeed>>) {
+        if self.feed.as_ref().map(Arc::as_ptr) == feed.map(Arc::as_ptr) {
+            return;
+        }
+        self.feed = feed.cloned();
+        (0..MAX_PADS).for_each(|wire| self.note(wire));
+    }
+
+    /// Wire pad `wire` on the row's roster: the device it has and its slot, or gone.
+    fn note(&self, wire: usize) {
+        if let Some(feed) = &self.feed {
+            let kind = self.router.owner[wire];
+            feed.note_pad(wire, kind.map(|k| (k, self.router.slots.slot_of(wire))));
+        }
+    }
+
+    /// A session starts: its pads take `slots`, each what `session` says.
+    fn begin(&mut self, slots: PadSlotMap<'static>, session: SessionKind) {
+        self.router.slots = slots;
+        self.router.kinds = [session.kind; MAX_PADS];
+        self.session = session;
+    }
+
+    /// A client says what its controller is. What it can do counts at once. Its kind, `Auto`
+    /// where the client can't say, counts from the pad's next device on, so an arrival after the
+    /// pad's first state changes nothing there until it unplugs. The kind never counts where the
+    /// game names the controller: Moonlight has no setting for one pad of one game, so the host
+    /// is the only place that choice can hold.
+    fn declare(&mut self, declared: Declared) {
+        let Some(last) = self.declared.get_mut(declared.pad) else {
+            return;
+        };
+        *last = declared;
+        if self.session.pinned {
+            return;
+        }
+        let kind = if declared.kind == GamepadPref::Auto {
+            self.session.kind
+        } else {
+            declared.kind
+        };
+        self.router.set_kind(declared.pad, kind, steam_forced());
+    }
+
+    /// Follows whether the pads may move the pointer ([`crate::inject::pads_point`]), before the
+    /// first of them and as it changes. A change takes the pads with a touchpad down on Linux,
+    /// and a client may send a resting pad's state only once, so each pad's last frame is
+    /// written again.
+    fn follow_pointer(&mut self, granted: bool) {
+        let gamepad_only = !crate::inject::pads_point(granted);
+        if self.router.backends.gamepad_only == gamepad_only {
+            return;
+        }
+        self.router.backends.set_gamepad_only(gamepad_only);
+        for frame in self.last.into_iter().flatten() {
+            self.handle(&GamepadEvent::State(frame));
         }
     }
 
@@ -220,21 +321,116 @@ impl SessionPads {
         crate::inject::pad_moves(last, *f)
     }
 
-    /// Apply one decoded controller event: create or destroy by mask, then state.
+    /// Apply one decoded controller event: create or destroy by mask, then state. A slot may
+    /// still hold the identity of a Steam Controller streamed on it before, which a new device
+    /// would answer as. Moonlight sends none, so it is cleared first. The controller behind a new
+    /// device was asked for no motion yet. The pad is on the roster before its device is up,
+    /// since a driver can take longer than a launch waits for a pad.
     fn handle(&mut self, ev: &GamepadEvent) {
-        if let Some(placed) = self.place(ev, std::time::Instant::now()) {
-            self.router.deliver(&placed);
+        let Some((wire, _)) = subject(ev) else {
+            return;
+        };
+        let had_device = self.router.owner[wire].is_some();
+        let Some(placed) = self.place(ev, std::time::Instant::now()) else {
+            return;
+        };
+        self.note(wire);
+        if !had_device {
+            crate::inject::triton_proto::stage_identity(placed.slot, None);
+            self.asked[wire] = 0;
         }
+        self.router.deliver(&placed);
     }
 
-    /// [`PadRouter::place`], keeping the pad's last frame for [`Self::follow_buddies`].
+    /// [`PadRouter::place`], keeping the pad's last frame for [`Self::follow_buddies`]. A
+    /// controller that unplugs takes the levels it plays, the fingers on it and its motion along.
     fn place(&mut self, ev: &GamepadEvent, now: std::time::Instant) -> Option<Placed> {
         let (wire, present) = subject(ev)?;
         let placed = self.router.place(ev, now)?;
         if let GamepadEvent::State(f) = *ev {
             self.last[wire] = present.then_some(f);
         }
+        if !present {
+            self.trigger_levels[wire] = (0, 0);
+            self.fingers[wire] = Default::default();
+            self.motion[wire] = LYING_STILL;
+        }
         Some(placed)
+    }
+
+    /// A reading of a client controller's sensor, for the device of its pad.
+    fn motion(&mut self, m: &PadMotion) {
+        let Some((gyro, accel)) = self.motion.get_mut(m.pad) else {
+            return;
+        };
+        match m.sensor {
+            MotionSensor::Gyro => *gyro = m.axes,
+            MotionSensor::Accel => *accel = m.axes,
+        }
+        self.router.apply_rich(RichInput::Motion {
+            pad: m.pad as u8,
+            gyro: *gyro,
+            accel: *accel,
+        });
+    }
+
+    /// The messages that ask the client for motion or stop it, where that changes. A controller
+    /// reports each sensor it declared while its pad's device is a kind with motion and, as
+    /// `playing` has it, may play: sensors cost a controller its battery.
+    fn ask_motion(&mut self, playing: bool) -> Vec<Vec<u8>> {
+        let mut owed = Vec::new();
+        for wire in 0..MAX_PADS {
+            let device = self.router.owner[wire].filter(|_| playing);
+            let has_motion = device.is_some_and(GamepadPref::has_motion);
+            let was = std::mem::take(&mut self.asked[wire]);
+            for (cap, sensor) in [
+                (gamepad::CCAP_ACCEL, MotionSensor::Accel),
+                (gamepad::CCAP_GYRO, MotionSensor::Gyro),
+            ] {
+                let on = has_motion && self.declared[wire].has(cap);
+                self.asked[wire] |= if on { cap } else { 0 };
+                if on != (was & cap != 0) {
+                    let hz = if on { MOTION_HZ } else { 0 };
+                    owed.push(gamepad::motion_request_plaintext(wire as u16, sensor, hz));
+                }
+            }
+        }
+        owed
+    }
+
+    /// A finger on a client's controller, for the device of its pad. It keeps one of its
+    /// touchpad's two contacts from down to up. A finger that finds both taken is left out, and
+    /// so is a move or a lift of one that isn't down: a move can arrive after the lift.
+    fn touch(&mut self, t: &PadTouch) {
+        let Some(declared) = self.declared.get(t.pad) else {
+            return;
+        };
+        let two = declared.has(gamepad::CCAP_DUAL_TOUCHPAD);
+        let touchpads = &mut self.fingers[t.pad];
+        if t.phase == TouchPhase::AllUp {
+            for (touchpad, contacts) in touchpads.iter_mut().enumerate() {
+                for (contact, finger) in contacts.iter_mut().enumerate() {
+                    if finger.take().is_some() {
+                        let lift = PadTouch { touchpad, ..*t }.rich(contact as u8, two);
+                        self.router.apply_rich(lift);
+                    }
+                }
+            }
+            return;
+        }
+        if t.touchpad > usize::from(two) {
+            return;
+        }
+        let contacts = &mut touchpads[t.touchpad];
+        let mut contact = contacts.iter().position(|f| *f == Some(t.finger));
+        if t.phase == TouchPhase::Down {
+            contact = contact.or_else(|| contacts.iter().position(Option::is_none));
+        }
+        let Some(contact) = contact else {
+            return;
+        };
+        contacts[contact] = (t.phase != TouchPhase::Up).then_some(t.finger);
+        self.router.apply_rich(t.rich(contact as u8, two));
     }
 
     /// A buddy moved a slot one of these pads is on: write its last frame again.
@@ -251,10 +447,13 @@ impl SessionPads {
         }
     }
 
-    /// Rests each pad's device, one in its unplug grace included: it forgets the rumble its game
-    /// last wrote, so a level still held goes to the client again. Only a macOS pad ever rests
-    /// ([`crate::inject::pads_play`]).
+    /// Rests each pad's device, one in its unplug grace included: touch and motion clear, and it
+    /// forgets the rumble its game last wrote, so a level still held goes to the client again. A
+    /// finger still down counts again from its next touch. Buttons, sticks and triggers are the
+    /// caller's.
     fn rest(&mut self) {
+        self.fingers = Default::default();
+        self.motion = [LYING_STILL; MAX_PADS];
         for wire in 0..MAX_PADS {
             let slot = self.router.slots.slot_of(wire);
             if let (Some(slot), Some(kind)) = (slot, self.router.device_kind(wire)) {
@@ -264,13 +463,47 @@ impl SessionPads {
     }
 
     /// Pump force-feedback every tick, buddy posts first: games block inside the kernel
-    /// handshake until answered. `rumble` gets the client's wire index. HID feedback is
-    /// discarded: GameStream's rumble (`0x010B`) carries the two handle motors only, so trigger
-    /// levels are dropped at the call site. With `forward` false the handshakes are still
-    /// answered, and the rumble goes nowhere ([`PadRouter::pump`]).
-    fn pump_rumble(&mut self, forward: bool, rumble: impl FnMut(u16, u16, u16, u16, u16)) {
+    /// handshake until answered. Then the reports a held pad owes its driver
+    /// ([`PadRouter::heartbeat`]). Hands back the messages the client is owed, each on its own
+    /// wire index, and only ones its controller declared it can play. With `forward` false the
+    /// handshakes are still answered, and the client is owed nothing ([`PadRouter::pump`]).
+    fn pump(&mut self, forward: bool) -> Vec<Vec<u8>> {
         self.follow_buddies();
-        self.router.pump(forward, rumble, |_| {});
+        // Both callbacks add to it, in the order the games wrote.
+        let owed = std::cell::RefCell::new(Vec::new());
+        let (declared, played) = (&self.declared, &mut self.trigger_levels);
+        self.router.pump(
+            forward,
+            |pad, low, high, lt, rt| {
+                let mut owed = owed.borrow_mut();
+                owed.push(gamepad::rumble_plaintext(pad, low, high));
+                let wire = usize::from(pad);
+                let has_motors = declared[wire].has(gamepad::CCAP_TRIGGER_RUMBLE);
+                if has_motors && played[wire] != (lt, rt) {
+                    played[wire] = (lt, rt);
+                    owed.push(gamepad::trigger_rumble_plaintext(pad, lt, rt));
+                }
+            },
+            |out| {
+                let to = &declared[usize::from(out.pad())];
+                owed.borrow_mut().extend(gamepad::feedback(to, &out));
+            },
+        );
+        self.router.heartbeat();
+        owed.into_inner()
+    }
+
+    /// The messages that still wire pad `pad`'s motors on the client and let go of its triggers.
+    fn still(&mut self, pad: u16) -> Vec<Vec<u8>> {
+        let mut owed = vec![gamepad::rumble_plaintext(pad, 0, 0)];
+        if std::mem::take(&mut self.trigger_levels[usize::from(pad)]) != (0, 0) {
+            owed.push(gamepad::trigger_rumble_plaintext(pad, 0, 0));
+        }
+        let to = &self.declared[usize::from(pad)];
+        for release in BuddyHub::release_triggers() {
+            owed.extend(gamepad::feedback(to, &release.with_pad(pad)));
+        }
+        owed
     }
 }
 
@@ -531,6 +764,8 @@ fn serve_on(socket: UdpSocket, state: Arc<GsState>) -> Result<Running> {
                 state.end_if_preempted();
                 tick_access(&mut access, &state, &mut peer, &inj_tx);
                 peer.follow_desk(crate::inject::pads_play(), &inj_tx);
+                peer.pads
+                    .follow_pointer(filter_mask(&access) & GRANT_POINTER != 0);
                 let quiet = peer.id.is_none()
                     && state
                         .launch
@@ -621,7 +856,7 @@ fn serve_on(socket: UdpSocket, state: Arc<GsState>) -> Result<Running> {
                     tracing::info!("control: the session ended — telling the client");
                     peer.reset(&inj_tx);
                 }
-                peer.pump_outbound(&mut host, &state);
+                peer.pump_outbound(&mut host, &state, filter_mask(&access));
                 peer.pump_repeat(&inj_tx, filter_mask(&access));
                 // ENet handshake/keepalive/retransmit pacing is the receive pass's idle wait
                 // above. Do not sleep on top of it.
@@ -679,6 +914,7 @@ fn tick_access(
     }
     if let Some(a) = access.as_mut() {
         a.follow_row(state.streaming.load(Ordering::SeqCst));
+        peer.pads.follow_feed(a.row.as_ref().map(|row| &row.pads));
         a.ask_lock(state);
     }
     if let Some(a) = access
@@ -773,8 +1009,8 @@ impl ControlPeer {
     /// A grant withdrawn mid-session: let go of what it covered, or a key, button, stick or
     /// pen stays down until the peer resets (the native plane's `on_grants` and stroke timeout
     /// do this there). Keys, buttons and touches release through the injector and the pen on
-    /// its tablet; the pads rest in place on the mask the client last sent, since tearing a
-    /// live pad is churn.
+    /// its tablet; the pads rest in place on the mask the client last sent, touch and motion
+    /// included, since tearing a live pad is churn.
     fn withdraw(&mut self, lost: u32, inj_tx: &InputSender) {
         let keys = lost & GRANT_KEYBOARD != 0;
         let pointer = lost & GRANT_POINTER != 0;
@@ -803,6 +1039,7 @@ impl ControlPeer {
                 rs_y: 0,
             }));
         }
+        self.pads.rest();
     }
 
     /// Follows whether the pads play ([`crate::inject::pads_play`]). Off the console
@@ -833,9 +1070,9 @@ impl ControlPeer {
         }
     }
 
-    /// Make `id` the session's peer, its pads under the launch owner's player number. A
-    /// reconnect that replaces a tracked peer releases what that peer held: its late Disconnect
-    /// is ignored, so nothing else would.
+    /// Make `id` the session's peer, its pads under the launch owner's player number and the
+    /// controller its game names, if it names one. A reconnect that replaces a tracked peer
+    /// releases what that peer held: its late Disconnect is ignored, so nothing else would.
     fn track(&mut self, state: &GsState, id: PeerID, inj_tx: &InputSender) {
         if self.id == Some(id) {
             return;
@@ -843,7 +1080,10 @@ impl ControlPeer {
         if self.id.is_some() {
             self.reset(inj_tx);
         }
-        self.pads.router.slots = PadSlotMap::new(pad_identity(state));
+        let launch = *state.launch.lock().unwrap_or_else(|e| e.into_inner());
+        let named = launch.map(|l| l.gamepad).unwrap_or_default();
+        let slots = PadSlotMap::new(pad_identity(state));
+        self.pads.begin(slots, SessionKind::of_game(named));
         self.id = Some(id);
     }
 
@@ -898,13 +1138,19 @@ impl ControlPeer {
 
     /// Pump force-feedback every tick (games block in EVIOCSFF until answered) and send the
     /// HDR-mode cue ahead of rumble, then any rumble stops owed since the pads came to rest
-    /// ([`Self::follow_desk`]). Legacy GCM nonces have no direction byte, so `host_seq`
+    /// ([`Self::follow_desk`]) and what `grants` changes about the motion it is asked for
+    /// ([`SessionPads::ask_motion`]). Legacy GCM nonces have no direction byte, so `host_seq`
     /// and the client's seq share (key, nonce) space; V2 separates them with `iv[10..12]`.
     /// Do not invent a per-type counter to "fix" it.
-    fn pump_outbound<S: rusty_enet::Socket>(&mut self, host: &mut Host<S>, state: &GsState) {
+    fn pump_outbound<S: rusty_enet::Socket>(
+        &mut self,
+        host: &mut Host<S>,
+        state: &GsState,
+        grants: u32,
+    ) {
         let (Some(pid), Some(scheme)) = (self.id, self.scheme) else {
             // No client/scheme yet: still answer FF uploads so games do not block.
-            self.pads.pump_rumble(self.desk, |_, _, _, _, _| {});
+            self.pads.pump(false);
             return;
         };
         let key = state
@@ -916,39 +1162,30 @@ impl ControlPeer {
             return;
         };
         self.last_key = Some(key);
-        let mut out: Vec<Vec<u8>> = Vec::new();
+        let mut owed: Vec<Vec<u8>> = Vec::new();
         // HDR-mode (0x010e / `IDX_HDR_MODE`) follows the frames the video thread encodes,
         // off again when they turn SDR. Stock Moonlight switches the TV only on this cue.
         let encoded_hdr = *state.video_hdr.lock().unwrap_or_else(|e| e.into_inner());
         if encoded_hdr != self.hdr_signalled {
             let meta = encoded_hdr.or(self.hdr_signalled).unwrap_or_default();
-            let pt = hdr_mode_plaintext(encoded_hdr.is_some(), &meta);
-            let seq = self.next_seq();
-            out.push(encrypt_control(&key, &scheme, seq, &pt));
+            owed.push(hdr_mode_plaintext(encoded_hdr.is_some(), &meta));
             tracing::info!(
                 on = encoded_hdr.is_some(),
                 "control: signaled HDR mode to client (0x010e)"
             );
             self.hdr_signalled = encoded_hdr;
         }
-        // Handle motors only. `0x010B` has no trigger-rumble id on this plane, and uinput
-        // `FF_RUMBLE` has two fields anyway.
-        let seq = &mut self.host_seq;
-        self.pads
-            .pump_rumble(self.desk, |index, low, high, _lt, _rt| {
-                let pt = super::gamepad::rumble_plaintext(index, low, high);
-                out.push(encrypt_control(&key, &scheme, *seq, &pt));
-                *seq = seq.wrapping_add(1);
-            });
+        owed.extend(self.pads.pump(self.desk));
         // The stops owed since the pads came to rest. Taken past both early returns, so each
         // one is sealed.
         let stop = std::mem::take(&mut self.rumble_stop);
         for index in (0..MAX_PADS as u16).filter(|i| stop & (1 << i) != 0) {
-            let pt = super::gamepad::rumble_plaintext(index, 0, 0);
-            let seq = self.next_seq();
-            out.push(encrypt_control(&key, &scheme, seq, &pt));
+            owed.extend(self.pads.still(index));
         }
-        for wire in out {
+        let playing = self.desk && grants & GRANT_GAMEPAD != 0;
+        owed.extend(self.pads.ask_motion(playing));
+        for pt in owed {
+            let wire = encrypt_control(&key, &scheme, self.next_seq(), &pt);
             if let Err(e) = host.peer_mut(pid).send(0, &Packet::reliable(&wire[..])) {
                 tracing::warn!(error = ?e, "control send failed");
             }
@@ -992,15 +1229,18 @@ impl ControlPeer {
     /// Keys, mouse, touch, pen and a pad's arrival lift the suspend veto whether or not they are
     /// granted. A pad's state lifts it only where it plays and moves the pad
     /// ([`SessionPads::moves`]), since a client repeats the state of a pad nobody touches; a
-    /// keepalive lifts nothing. While the pads rest off the console a pad packet only removes
-    /// pads: its mask goes through on a frame at rest. Keys and mouse carry this peer's end flag.
+    /// finger on its touchpad lifts it where the pad plays; motion and a keepalive lift nothing. While the pads rest off the console a pad packet only removes
+    /// pads: its mask goes through on a frame at rest. What an arrival says its pad is holds
+    /// whether or not the pad may play yet. Keys and mouse carry this peer's end flag.
     fn inject(&mut self, state: &GsState, pt: &[u8], inj_tx: &InputSender, grants: u32) {
+        // A client sends an arrival once, so it is kept before the checks that may drop it.
+        if let Some(declared) = gamepad::decode_arrival(pt) {
+            crate::sleep_inhibit::note_input();
+            self.pads.declare(declared);
+        }
         // Gate gamepad before the manager sees it: without GAMEPAD the creating event never
         // arrives, so no uinput node and no pad-audio streamer.
-        if let Some(gp) = super::gamepad::decode(pt) {
-            if matches!(gp, GamepadEvent::Arrival { .. }) {
-                crate::sleep_inhibit::note_input();
-            }
+        if let Some(gp) = gamepad::decode(pt) {
             if !self.desk {
                 if let GamepadEvent::State(f) = &gp {
                     if f.active_mask != self.pads_active && f.active_mask & !self.pads_active == 0 {
@@ -1022,7 +1262,23 @@ impl ControlPeer {
                     }
                     self.pads_active = f.active_mask;
                 }
+                self.pads.follow_pointer(grants & GRANT_POINTER != 0);
                 self.pads.handle(&gp);
+            }
+            return;
+        }
+        if let Some(touch) = gamepad::decode_touch(pt) {
+            if self.desk && self.drops.permitted(grants, GrantClass::Gamepad) {
+                crate::sleep_inhibit::note_input();
+                state.counters.input_rich.fetch_add(1, Ordering::Relaxed);
+                self.pads.touch(&touch);
+            }
+            return;
+        }
+        if let Some(motion) = gamepad::decode_motion(pt) {
+            if self.desk && self.drops.permitted(grants, GrantClass::Gamepad) {
+                state.counters.input_rich.fetch_add(1, Ordering::Relaxed);
+                self.pads.motion(&motion);
             }
             return;
         }
@@ -1239,6 +1495,8 @@ fn termination_plaintext() -> Vec<u8> {
 mod tests {
     use super::super::control_wire::tests::{fec, loss, msg, rfi};
     use super::super::control_wire::{seal_control, Aad, NonceKind};
+    use crate::inject::fake_pads::Buzzing;
+    use punktfunk_core::quic::HidOutput;
 
     fn launched(peer_ip: Option<std::net::IpAddr>) -> Option<super::LaunchSession> {
         Some(super::LaunchSession {
@@ -1251,6 +1509,7 @@ mod tests {
             host_audio: false,
             peer_ip,
             owner_fp: None,
+            gamepad: Default::default(),
         })
     }
 
@@ -1915,7 +2174,7 @@ mod tests {
 
     use punktfunk_core::config::GamepadPref;
     use punktfunk_core::input::InputKind;
-    use punktfunk_core::quic::{GRANT_ALL, GRANT_GAMEPAD, GRANT_KEYBOARD};
+    use punktfunk_core::quic::{GRANT_ALL, GRANT_GAMEPAD, GRANT_KEYBOARD, GRANT_POINTER};
     use std::sync::atomic::Ordering;
     use std::sync::mpsc::channel;
 
@@ -1946,11 +2205,18 @@ mod tests {
         msg(0x0206, &b)
     }
 
-    /// Pad 0's arrival as a controller of `kind`, declaring every capability.
+    /// Pad 0's arrival as a controller of `kind`, with rumble and no paddles.
     fn arrival_msg(kind: u8) -> Vec<u8> {
+        arrival_with(kind, 0x0002)
+    }
+
+    /// Pad 0's arrival as a controller of `kind` that has `caps`, and no paddles.
+    fn arrival_with(kind: u8, caps: u16) -> Vec<u8> {
         let mut b = 12u32.to_be_bytes().to_vec();
         b.extend_from_slice(&0x5500_0004u32.to_le_bytes());
-        b.extend_from_slice(&[0, kind, 0xff, 0x01, 0xff, 0xff, 0x3f, 0x00]);
+        b.extend_from_slice(&[0, kind]);
+        b.extend_from_slice(&caps.to_le_bytes());
+        b.extend_from_slice(&[0xff, 0xff, 0x00, 0x00]);
         msg(0x0206, &b)
     }
 
@@ -1964,11 +2230,95 @@ mod tests {
     /// [`own_pads`] with [`Buzzing`](crate::inject::fake_pads::Buzzing) as every device. They
     /// are DualSense pads: Linux has no manager row for an Xbox 360 one to stand in for.
     fn buzzing_pads() -> super::SessionPads {
+        pads_playing(Buzzing::default())
+    }
+
+    /// [`own_pads`] with `game` writing to every device.
+    fn pads_playing(game: Buzzing) -> super::SessionPads {
         let mut pads = own_pads();
         pads.router.kinds = [GamepadPref::DualSense; super::MAX_PADS];
-        let fake = crate::inject::fake_pads::Buzzing;
-        pads.router.backends.fake(GamepadPref::DualSense, fake);
+        pads.router.backends.fake(GamepadPref::DualSense, game);
         pads
+    }
+
+    /// A connected client whose pad 0 arrived as a controller of `kind` with `caps`, plugged in
+    /// while `game` writes to it. The session's game names the controller, so its device is the
+    /// fake whatever the arrival says.
+    struct Playing {
+        pair: EnetPair,
+        peer: super::ControlPeer,
+        state: std::sync::Arc<crate::gamestream::GsState>,
+        inj_tx: super::InputSender,
+        grants: u32,
+    }
+
+    impl Playing {
+        fn new(kind: u8, caps: u16, game: Buzzing) -> Playing {
+            let pair = EnetPair::new();
+            let mut peer = super::ControlPeer::new();
+            peer.id = Some(pair.peer);
+            peer.pads = pads_playing(game);
+            peer.pads.session.pinned = true;
+            let mut playing = Playing {
+                pair,
+                peer,
+                state: launched_state(),
+                inj_tx: channel().0,
+                grants: GRANT_ALL,
+            };
+            playing.send(0, &arrival_with(kind, caps));
+            playing.send(1, &gamepad_msg());
+            playing
+        }
+
+        fn send(&mut self, seq: u32, msg: &[u8]) {
+            let sealed = client_seal(seq, msg);
+            super::on_receive(
+                &self.state,
+                &sealed,
+                &mut self.peer,
+                &self.inj_tx,
+                self.grants,
+            );
+        }
+
+        /// What one pass of the control loop sends the client, opened.
+        fn hears(&mut self) -> Vec<Vec<u8>> {
+            (self.peer).pump_outbound(&mut self.pair.host, &self.state, self.grants);
+            let sealed_by_host = super::Scheme {
+                nonce: NonceKind::V2 {
+                    seq_be: false,
+                    marker: *b"HC",
+                },
+                ..client_scheme()
+            };
+            (self.pair.sent_to_client().iter())
+                .map(|wire| super::decrypt_control(&KEY, wire, &Some(sealed_by_host)))
+                .map(|opened| opened.expect("sealed for this client").1)
+                .collect()
+        }
+    }
+
+    /// The device this host builds for a `kind`.
+    fn built_for(kind: GamepadPref) -> GamepadPref {
+        use crate::inject::pad_kind::{resolve_pad_kind, steam_forced};
+        resolve_pad_kind(kind, steam_forced())
+    }
+
+    /// [`own_pads`] with a [`Recording`](crate::inject::fake_pads::Recording) for each of
+    /// `kinds`, and every pad the first. No manager row stands in for Linux's Xbox 360 pad.
+    fn recording_pads(
+        kinds: &[GamepadPref],
+    ) -> (super::SessionPads, crate::inject::fake_pads::Recording) {
+        let written = crate::inject::fake_pads::Recording::default();
+        let mut pads = own_pads();
+        pads.router.kinds = [kinds[0]; super::MAX_PADS];
+        for &kind in kinds {
+            if !cfg!(target_os = "linux") || kind != GamepadPref::Xbox360 {
+                pads.router.backends.fake(kind, written.clone());
+            }
+        }
+        (pads, written)
     }
 
     /// Seal as stock Moonlight does (`SS_ENC_CONTROL_V2`): forward key, 12-byte nonce with
@@ -2491,6 +2841,48 @@ mod tests {
         let _ = std::fs::remove_file(&p);
     }
 
+    /// A Moonlight session's pads stand on its row's roster within a tick, each as the device it
+    /// has, until they unplug: an emulator's players are read from there. A pad that came before
+    /// the row is on it too.
+    #[test]
+    fn a_moonlight_sessions_pads_are_on_its_rows_roster() {
+        use crate::pad_feed::RosterPad;
+        let _registry = crate::session_status::tests::registry_lock();
+        let owner = [0x6b; 32];
+        let fp_hex = hex::encode(owner);
+        let state = launched_state();
+        if let Some(launch) = state.launch.lock().unwrap().as_mut() {
+            launch.owner_fp = Some(owner);
+        }
+        let mut access = None;
+        let mut peer = super::ControlPeer::new();
+        let kind = built_for(GamepadPref::SwitchPro);
+        peer.pads = recording_pads(&[kind]).0;
+        let (tx, _rx) = channel();
+        super::tick_access(&mut access, &state, &mut peer, &tx);
+        let send = |peer: &mut super::ControlPeer, seq, msg: &[u8]| {
+            super::on_receive(&state, &client_seal(seq, msg), peer, &tx, GRANT_ALL)
+        };
+        send(&mut peer, 0, &gamepad_msg());
+        state.streaming.store(true, Ordering::SeqCst);
+        let row = crate::session_status::register(crate::session_status::Registration {
+            plane: crate::events::Plane::Gamestream,
+            ..crate::session_status::Registration::fake(&fp_hex[..12])
+        });
+        let feed = crate::session_status::controls(row.id).unwrap().pads;
+        super::tick_access(&mut access, &state, &mut peer, &tx);
+        let first = RosterPad {
+            pad: 0,
+            kind,
+            slot: Some(0),
+        };
+        assert_eq!(feed.roster(), [first]);
+        send(&mut peer, 1, &gamepad_msg_with(0));
+        super::tick_access(&mut access, &state, &mut peer, &tx);
+        assert_eq!(feed.roster(), [], "unplugged");
+        assert_eq!(feed.seen(), [kind], "it was this session's");
+    }
+
     /// A grant withdrawn mid-press lets go of what it covered: the key-up the client can no
     /// longer send goes out from here, the pads rest, and what the other grants hold stays.
     #[test]
@@ -2590,7 +2982,7 @@ mod tests {
     }
 
     /// A client repeats the state of a pad nobody touches, which must not lift the suspend veto:
-    /// only the pad's first state, a change and its removal do.
+    /// only the pad's first state, a change, a finger on its touchpad and its removal do.
     #[test]
     fn a_resting_pad_does_not_lift_the_suspend_veto() {
         let state = launched_state();
@@ -2613,6 +3005,11 @@ mod tests {
         assert_eq!(lifts(&released, GRANT_ALL), 1, "a button came up");
         assert_eq!(lifts(&released, GRANT_ALL), 0, "at rest");
         assert_eq!(lifts(&held, GRANT_KEYBOARD), 0, "a pad that may not play");
+        let touch = touch_msg(1, 0, 0, 0.5, 0.5);
+        assert_eq!(lifts(&touch, GRANT_ALL), 1, "a finger on its touchpad");
+        assert_eq!(lifts(&touch, GRANT_KEYBOARD), 0, "one that may not play");
+        let turn = motion_msg(2, [1.0, 0.0, 0.0]);
+        assert_eq!(lifts(&turn, GRANT_ALL), 0, "a gyro never lies still");
         assert_eq!(lifts(&gone, GRANT_ALL), 1, "unplugged");
         assert_eq!(lifts(&gone, GRANT_ALL), 0, "its removal again");
         assert_eq!(lifts(&key_msg(true, 30), 0), 1, "a key, granted or not");
@@ -2648,41 +3045,195 @@ mod tests {
             &tx,
             GRANT_ALL,
         );
-        let heard = |peer: &mut super::ControlPeer| {
-            let mut out = Vec::new();
-            peer.pads
-                .pump_rumble(peer.desk, |pad, low, high, _, _| out.push((pad, low, high)));
-            out
-        };
-        let buzz = [(0, 0x8000, 0x4000)];
+        let heard = |peer: &mut super::ControlPeer| peer.pads.pump(peer.desk);
+        let buzz = [super::gamepad::rumble_plaintext(0, 0x8000, 0x4000)];
+        let nothing = Vec::<Vec<u8>>::new();
         assert_eq!(heard(&mut peer), buzz);
-        assert_eq!(heard(&mut peer), [], "a held level goes out once");
+        assert_eq!(heard(&mut peer), nothing, "a held level goes out once");
         peer.follow_desk(false, &tx);
-        assert_eq!(heard(&mut peer), [], "off the console");
+        assert_eq!(heard(&mut peer), nothing, "off the console");
         peer.follow_desk(true, &tx);
         assert_eq!(heard(&mut peer), buzz, "the console is back");
     }
 
-    /// Whatever controller a client says its pad is, the host builds an Xbox 360 pad for it.
+    /// A pad is the controller its client declares, from its first device until it unplugs: an
+    /// arrival heard in between counts from the next device on. One the client cannot name is
+    /// the session's default, whatever stood there before.
     #[test]
-    fn a_moonlight_pad_is_built_as_an_xbox_360_pad() {
+    fn a_moonlight_pad_is_the_kind_its_client_declares_until_it_unplugs() {
+        use GamepadPref::{DualSense, DualShock4, SwitchPro};
         let state = launched_state();
         let (tx, _rx) = channel();
-        for kind in 0..=4 {
-            let mut peer = super::ControlPeer::new();
-            peer.pads = own_pads();
-            assert_eq!(peer.pads.router.owner[0], None);
-            for (seq, pt) in [arrival_msg(kind), gamepad_msg()].iter().enumerate() {
-                let sealed = client_seal(seq as u32, pt);
-                super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+        let (sony, nintendo, session) = (
+            built_for(DualSense),
+            built_for(SwitchPro),
+            built_for(DualShock4),
+        );
+        let mut peer = super::ControlPeer::new();
+        peer.pads = recording_pads(&[session, sony, nintendo]).0;
+        let slots = std::mem::take(&mut peer.pads.router.slots);
+        let undeclared = super::SessionKind {
+            kind: session,
+            pinned: false,
+        };
+        peer.pads.begin(slots, undeclared);
+        let mut seq = 0;
+        let mut after = |msg: &[u8]| {
+            super::on_receive(&state, &client_seal(seq, msg), &mut peer, &tx, GRANT_ALL);
+            seq += 1;
+            peer.pads.router.owner[0]
+        };
+        assert_eq!(after(&gamepad_msg()), Some(session), "no arrival");
+        assert_eq!(after(&arrival_msg(2)), Some(session), "a late arrival");
+        assert_eq!(after(&gamepad_msg()), Some(session), "still the same pad");
+        assert_eq!(after(&gamepad_msg_with(0)), None);
+        assert_eq!(after(&gamepad_msg()), Some(sony), "plugged in again");
+        assert_eq!(after(&gamepad_msg_with(0)), None);
+        assert_eq!(after(&arrival_msg(3)), Some(nintendo));
+        assert_eq!(after(&gamepad_msg_with(0)), None);
+        assert_eq!(after(&arrival_msg(0)), Some(session), "a pad it can't name");
+    }
+
+    /// The controller the launched game's override names holds for every pad of the session,
+    /// whatever its client declares and across an unplug, as the kind this host builds for it.
+    #[test]
+    fn a_games_controller_beats_what_each_pad_declares() {
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        let (tx, _rx) = channel();
+        for named in [GamepadPref::SwitchPro, GamepadPref::SteamDeck] {
+            let want = built_for(named);
+            let state = launched_state();
+            if let Some(launch) = state.launch.lock().unwrap().as_mut() {
+                launch.gamepad = named;
             }
-            let built = peer.pads.router.owner[0];
-            assert_eq!(built, Some(GamepadPref::Xbox360), "type {kind}");
+            let mut peer = super::ControlPeer::new();
+            peer.pads = recording_pads(&[want, built_for(GamepadPref::Xbox360)]).0;
+            peer.track(&state, rusty_enet::PeerID(0), &tx);
+            let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+            peer.pads.router.slots = PadSlotMap::with_pool(pool);
+            let mut seq = 0;
+            let mut after = |msg: &[u8]| {
+                super::on_receive(&state, &client_seal(seq, msg), &mut peer, &tx, GRANT_ALL);
+                seq += 1;
+                peer.pads.router.owner[0]
+            };
+            assert_eq!(after(&arrival_msg(1)), Some(want), "{named:?}, an Xbox pad");
+            assert_eq!(after(&gamepad_msg_with(0)), None);
+            assert_eq!(after(&arrival_msg(1)), Some(want), "{named:?}, again");
+            let kinds = peer.pads.router.kinds;
+            assert_eq!(kinds, [want; super::MAX_PADS], "{named:?}, every pad");
         }
     }
 
+    /// A client says what its pad is once, so an arrival counts though the pad may not play yet:
+    /// its client lacks the grant, or another login session holds the console.
+    #[test]
+    fn an_arrival_heard_before_the_pad_may_play_still_names_its_kind() {
+        let state = launched_state();
+        let (tx, _rx) = channel();
+        let want = built_for(GamepadPref::SwitchPro);
+        for (grants, desk) in [(GRANT_KEYBOARD, true), (GRANT_ALL, false)] {
+            let mut peer = super::ControlPeer::new();
+            peer.pads = recording_pads(&[GamepadPref::Xbox360, want]).0;
+            peer.desk = desk;
+            let sealed = client_seal(0, &arrival_msg(3));
+            super::on_receive(&state, &sealed, &mut peer, &tx, grants);
+            assert_eq!(peer.pads.router.owner[0], None, "no device yet");
+            peer.desk = true;
+            let sealed = client_seal(1, &gamepad_msg());
+            super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+            assert_eq!(
+                peer.pads.router.owner[0],
+                Some(want),
+                "grants {grants:#x}, on the console: {desk}"
+            );
+        }
+    }
+
+    /// A pad built while its client may not move the pointer is marked gamepad-only, so its
+    /// touchpad moves none. A change of the grant follows at once, and each pad's last frame is
+    /// written again: the change may have taken its device.
+    #[test]
+    fn a_pad_without_the_pointer_grant_is_gamepad_only() {
+        let state = launched_state();
+        let (tx, _rx) = channel();
+        let mut peer = super::ControlPeer::new();
+        let (pads, written) = recording_pads(&[built_for(GamepadPref::SwitchPro)]);
+        peer.pads = pads;
+        let sealed = client_seal(0, &gamepad_msg());
+        super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL & !GRANT_POINTER);
+        assert!(peer.pads.router.backends.gamepad_only, "no pointer grant");
+        written.take();
+        peer.pads.follow_pointer(true);
+        assert!(!peer.pads.router.backends.gamepad_only, "granted again");
+        peer.pads.follow_pointer(true);
+        if built_for(GamepadPref::SwitchPro) == GamepadPref::SwitchPro {
+            assert_eq!(written.take().len(), 1, "once, for the change alone");
+        }
+    }
+
+    /// A pad held still is written again on the control loop's own passes, or its driver takes
+    /// the silence for an unplug.
+    #[test]
+    fn a_held_moonlight_pad_is_written_with_no_new_input() {
+        let state = launched_state();
+        let (tx, _rx) = channel();
+        let mut peer = super::ControlPeer::new();
+        let (pads, written) = recording_pads(&[GamepadPref::DualSense]);
+        peer.pads = pads;
+        let sealed = client_seal(0, &gamepad_msg());
+        super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+        let first = written.take();
+        assert_eq!(first.len(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(9));
+        peer.pads.pump(true);
+        let again = written.take();
+        assert_eq!(again.len(), 1, "one report for the silent gap");
+        assert_eq!(again[0].buttons, first[0].buttons, "the state it holds");
+    }
+
+    /// Access that ends mid-touch lifts the finger, stills the gyro and lets go of the triggers:
+    /// the client can no longer send any of the three.
+    #[test]
+    fn a_withdrawn_pad_lets_go_of_touch_motion_and_triggers() {
+        let state = launched_state();
+        let (tx, _rx) = channel();
+        let mut peer = super::ControlPeer::new();
+        let (pads, written) = recording_pads(&[GamepadPref::DualSense]);
+        peer.pads = pads;
+        let mut squeezed = gamepad_msg();
+        squeezed[22..24].fill(0xff);
+        let sealed = client_seal(0, &squeezed);
+        super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+        for (seq, msg) in [
+            (1, touch_msg(1, 0, 0, 0.5, 0.5)),
+            (2, motion_msg(2, [25.0, 0.0, 0.0])),
+        ] {
+            let sealed = client_seal(seq, &msg);
+            super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+        }
+        let held = |r: &crate::inject::dualsense_proto::DsState| {
+            (r.touch[0].active, r.gyro[0], r.l2, r.r2)
+        };
+        let playing = written.take();
+        assert_eq!(playing.last().map(held), Some((true, 500, 255, 255)));
+        peer.withdraw(GRANT_GAMEPAD, &tx);
+        assert_eq!(
+            written.take().last().map(held),
+            Some((false, 0, 0, 0)),
+            "the pad at rest"
+        );
+        let sealed = client_seal(3, &touch_msg(3, 0, 0, 0.5, 0.5));
+        super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+        assert_eq!(written.take().len(), 0, "that finger is no longer down");
+        let sealed = client_seal(4, &motion_msg(1, [0.0, 9.80665, 0.0]));
+        super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+        let level = written.take().last().map(|r| (r.gyro, r.accel));
+        assert_eq!(level, Some(([0; 3], [0, 10_000, 0])), "nor does it turn");
+    }
+
     /// A game's rumble reaches the client as one sealed rumble message on its wire pad. The
-    /// light bar the game sets with it goes nowhere.
+    /// light bar colour set with it stays here: this client sent no arrival.
     #[test]
     fn a_games_rumble_reaches_the_client_in_these_bytes() {
         let state = launched_state();
@@ -2693,7 +3244,7 @@ mod tests {
         let (tx, _rx) = channel();
         let sealed = client_seal(0, &gamepad_msg());
         super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
-        peer.pump_outbound(&mut pair.host, &state);
+        peer.pump_outbound(&mut pair.host, &state, GRANT_ALL);
         #[rustfmt::skip]
         let rumble = [
             0x0b, 0x01, 10, 0, 0xee, 0xff, 0xc0, 0x00, // type, length, filler
@@ -2701,6 +3252,333 @@ mod tests {
         ];
         let want = super::encrypt_control(&KEY, &client_scheme(), 0, &rumble);
         assert_eq!(pair.sent_to_client(), [want]);
+    }
+
+    /// The trigger motors of an Xbox pad play on the client's controller in these bytes, each
+    /// level once, and stop as its pads come to rest. A controller without such motors hears of
+    /// none, and neither does one whose pad drives none.
+    #[test]
+    fn a_games_trigger_rumble_reaches_a_controller_with_trigger_motors() {
+        #[rustfmt::skip]
+        let handles = |low: u8, high: u8| vec![
+            0x0b, 0x01, 10, 0, 0xee, 0xff, 0xc0, 0x00, // type, length, filler
+            0, 0, 0, low, 0, high, // pad, low, high
+        ];
+        let buzz = vec![0x00, 0x55, 6, 0, 0, 0, 0x34, 0x12, 0x78, 0x56]; // type, length, pad, left, right
+        let still = vec![0x00, 0x55, 6, 0, 0, 0, 0, 0, 0, 0];
+        for (caps, triggers, want) in [
+            (0x0006, (0x1234, 0x5678), true),
+            (0x0002, (0x1234, 0x5678), false),
+            (0x0006, (0, 0), false),
+        ] {
+            let of = |handles, triggers: &Vec<u8>| {
+                let mut all = vec![handles];
+                all.extend(want.then(|| triggers.clone()));
+                all
+            };
+            let levels = (0x8000, 0x4000, triggers.0, triggers.1);
+            let mut client = Playing::new(
+                1,
+                caps,
+                Buzzing {
+                    levels,
+                    hidout: vec![],
+                },
+            );
+            let case = format!("capabilities {caps:#06x}, triggers {triggers:x?}");
+            assert_eq!(client.hears(), of(handles(0x80, 0x40), &buzz), "{case}");
+            assert_eq!(client.hears(), Vec::<Vec<u8>>::new(), "{case}, held");
+            client.peer.follow_desk(false, &client.inj_tx);
+            assert_eq!(client.hears(), of(handles(0, 0), &still), "{case}, at rest");
+        }
+    }
+
+    /// The colour a game sets on its pad's light bar goes to the client's controller in these
+    /// bytes, once. A controller with no such light hears of none.
+    #[test]
+    fn a_games_light_bar_colour_reaches_a_controller_with_a_light() {
+        let light = vec![0x02, 0x55, 5, 0, 0, 0, 0x11, 0x22, 0x33]; // type, length, pad, r, g, b
+        for (caps, want) in [(0x0082, vec![light]), (0x0002, vec![])] {
+            let set = HidOutput::Led {
+                pad: 0,
+                r: 0x11,
+                g: 0x22,
+                b: 0x33,
+            };
+            let game = Buzzing {
+                levels: (0, 0, 0, 0),
+                hidout: vec![set],
+            };
+            let mut client = Playing::new(2, caps, game);
+            assert_eq!(client.hears(), want, "capabilities {caps:#06x}");
+            assert_eq!(client.hears(), Vec::<Vec<u8>>::new(), "the same colour");
+        }
+    }
+
+    /// A game's trigger effects go to a PlayStation controller in these bytes, each message for
+    /// the one trigger it names, and let go as the pads come to rest. Another maker's controller
+    /// hears of none, whatever it can do.
+    #[test]
+    fn a_games_trigger_effects_reach_a_playstation_controller() {
+        let effect = |which, block: [u8; 11]| HidOutput::Trigger {
+            pad: 0,
+            which,
+            effect: block.to_vec(),
+        };
+        #[rustfmt::skip]
+        let (left, right) = (
+            vec![0x03, 0x55, 25, 0, 0, 0, // type, length, pad
+                 0x08, 0x26, 0x00, // the left trigger, its mode, the right one's
+                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            vec![0x03, 0x55, 25, 0, 0, 0,
+                 0x04, 0x00, 0x21,
+                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+        );
+        let let_go = |trigger: u8| {
+            let mut pt = vec![0x03, 0x55, 25, 0, 0, 0, trigger];
+            pt.resize(29, 0);
+            pt
+        };
+        let still = super::gamepad::rumble_plaintext(0, 0, 0);
+        for (kind, takes) in [(2, true), (1, false), (0, false)] {
+            let game = Buzzing {
+                levels: (0, 0, 0, 0),
+                hidout: vec![
+                    effect(1, [0x21, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]),
+                    effect(0, [0x26, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+                ],
+            };
+            // Every capability but the sensors, which the client would be asked for.
+            let mut client = Playing::new(kind, 0x01cf, game);
+            let mut want = vec![right.clone(), left.clone()];
+            let mut rest = vec![still.clone(), let_go(0x08), let_go(0x04)];
+            if !takes {
+                want.clear();
+                rest.truncate(1);
+            }
+            assert_eq!(client.hears(), want, "type {kind}");
+            client.peer.follow_desk(false, &client.inj_tx);
+            assert_eq!(client.hears(), rest, "type {kind}, at rest");
+        }
+    }
+
+    /// Pad 0's touch `event` of finger `pointer` on touchpad `pad`, at `x` of its width and `y` of
+    /// its height.
+    fn touch_msg(event: u8, pad: u8, pointer: u32, x: f32, y: f32) -> Vec<u8> {
+        let mut b = 24u32.to_be_bytes().to_vec();
+        b.extend_from_slice(&0x5500_0005u32.to_le_bytes());
+        b.extend_from_slice(&[0, event, 0, pad]);
+        b.extend_from_slice(&pointer.to_le_bytes());
+        for v in [x, y, 0.5] {
+            b.extend_from_slice(&f32::to_le_bytes(v));
+        }
+        msg(0x0206, &b)
+    }
+
+    /// A client's fingers on its controller's touchpad are the game's: each keeps its contact
+    /// from down to up, whatever number the client gives it. One that never came down, a hover
+    /// and a position that is no number move nothing.
+    #[test]
+    fn a_clients_touch_reaches_the_pads_touchpad() {
+        let state = launched_state();
+        let (tx, _rx) = channel();
+        let mut peer = super::ControlPeer::new();
+        let (pads, written) = recording_pads(&[GamepadPref::DualSense]);
+        peer.pads = pads;
+        let mut seq = 0;
+        let mut after = |msg: &[u8]| {
+            super::on_receive(&state, &client_seal(seq, msg), &mut peer, &tx, GRANT_ALL);
+            seq += 1;
+            written
+                .take()
+                .last()
+                .map(|st| st.touch.map(|t| t.active.then_some((t.x, t.y))))
+        };
+        #[rustfmt::skip]
+        let down = [
+            0x06, 0x02, 28, 0, // input, its length
+            0, 0, 0, 24, 0x05, 0x00, 0x00, 0x55, // size, big-endian, then the touch packet's magic
+            0, 1, 0, 0, 7, 0, 0, 0, // pad, down, zero, touchpad, finger
+            0, 0, 0x80, 0x3f, 0, 0, 0, 0, 0, 0, 0, 0x3f, // x 1.0, y 0.0, pressure 0.5
+        ];
+        assert_eq!(down[..], touch_msg(1, 0, 7, 1.0, 0.0), "the packet in full");
+        after(&gamepad_msg());
+        assert_eq!(after(&down), Some([Some((1919, 0)), None]));
+        let two = [Some((1919, 0)), Some((0, 1079))];
+        assert_eq!(after(&touch_msg(1, 0, 90, 0.0, 1.0)), Some(two), "a second");
+        assert_eq!(after(&touch_msg(1, 0, 91, 0.5, 0.5)), None, "a third");
+        assert_eq!(after(&touch_msg(3, 0, 92, 0.5, 0.5)), None, "never down");
+        assert_eq!(after(&touch_msg(0, 0, 7, 0.5, 0.5)), None, "a hover");
+        assert_eq!(after(&touch_msg(3, 0, 7, f32::NAN, 0.5)), None);
+        let moved = [Some((0, 0)), two[1]];
+        assert_eq!(after(&touch_msg(3, 0, 7, 0.0, 0.0)), Some(moved));
+        assert_eq!(after(&touch_msg(2, 0, 7, 0.0, 0.0)), Some([None, two[1]]));
+        assert_eq!(
+            after(&touch_msg(1, 0, 8, 1.0, 0.0)),
+            Some(two),
+            "a free contact"
+        );
+        let lost = touch_msg(4, 0, 90, f32::NAN, f32::NAN);
+        assert_eq!(after(&lost), Some([two[0], None]), "one cancelled");
+        assert_eq!(after(&touch_msg(1, 0, 90, 0.0, 1.0)), Some(two));
+        assert_eq!(after(&touch_msg(7, 0, 0, 0.0, 0.0)), Some([None, None]));
+    }
+
+    /// What pad 0's motion `sensor` reads on its three axes.
+    fn motion_msg(sensor: u8, axes: [f32; 3]) -> Vec<u8> {
+        let mut b = 20u32.to_be_bytes().to_vec();
+        b.extend_from_slice(&0x5500_0006u32.to_le_bytes());
+        b.extend_from_slice(&[0, sensor, 0, 0]);
+        for v in axes {
+            b.extend_from_slice(&f32::to_le_bytes(v));
+        }
+        msg(0x0206, &b)
+    }
+
+    /// A client's gyro, in degrees a second, and its accelerometer, in m/s², are the pad's in the
+    /// units its device takes, on the same axes. Each comes in a packet of its own and leaves the
+    /// other as it was. A value past the range reads as its end; one that is no number, and a
+    /// sensor of another kind, move nothing.
+    #[test]
+    fn a_clients_motion_reaches_the_pad() {
+        let state = launched_state();
+        let (tx, _rx) = channel();
+        let mut peer = super::ControlPeer::new();
+        let (pads, written) = recording_pads(&[GamepadPref::DualSense]);
+        peer.pads = pads;
+        let mut seq = 0;
+        let mut after = |msg: &[u8]| {
+            super::on_receive(&state, &client_seal(seq, msg), &mut peer, &tx, GRANT_ALL);
+            seq += 1;
+            written.take().last().map(|st| (st.gyro, st.accel))
+        };
+        #[rustfmt::skip]
+        let turn = [
+            0x06, 0x02, 24, 0, // input, its length
+            0, 0, 0, 20, 0x06, 0x00, 0x00, 0x55, // size, big-endian, then the motion packet's magic
+            0, 2, 0, 0, // pad, gyro, zero
+            0, 0, 0x80, 0x3f, 0, 0, 0x20, 0xc0, 0, 0, 0xfa, 0x43, // 1.0, -2.5, 500.0
+        ];
+        assert_eq!(
+            turn[..],
+            motion_msg(2, [1.0, -2.5, 500.0]),
+            "the packet in full"
+        );
+        after(&gamepad_msg());
+        let (turning, upright) = ([20, -50, 10_000], [0, 10_000, 0]);
+        assert_eq!(after(&turn), Some((turning, upright)));
+        let tilt = motion_msg(1, [-9.80665, 0.0, 4.903325]);
+        assert_eq!(after(&tilt), Some((turning, [-10_000, 0, 5_000])));
+        let fast = motion_msg(2, [2000.0, -2000.0, 0.0]);
+        let ends = [i16::MAX, i16::MIN, 0];
+        assert_eq!(after(&fast), Some((ends, [-10_000, 0, 5_000])));
+        assert_eq!(after(&motion_msg(2, [0.0, f32::NAN, 0.0])), None);
+        assert_eq!(after(&motion_msg(3, [1.0, 1.0, 1.0])), None);
+    }
+
+    /// A client is asked for the motion its controller declared, in these bytes, while its pad
+    /// is a kind that has it and may play: once as that begins, and told to stop as it ends. A
+    /// controller plugged in again is asked again.
+    #[test]
+    fn a_client_is_asked_for_motion_while_its_pad_can_use_it() {
+        let quiet = || Buzzing {
+            levels: (0, 0, 0, 0),
+            hidout: vec![],
+        };
+        // Type, length, pad, rate, sensor.
+        let ask = |sensor: u8, hz: u8| vec![0x01, 0x55, 5, 0, 0, 0, hz, 0, sensor];
+        let (start, stop) = ([ask(1, 250), ask(2, 250)], [ask(1, 0), ask(2, 0)]);
+        let mut client = Playing::new(3, 0x0032, quiet());
+        assert_eq!(client.hears(), start);
+        assert_eq!(client.hears(), Vec::<Vec<u8>>::new(), "once");
+        client.peer.follow_desk(false, &client.inj_tx);
+        let mut rest = vec![super::gamepad::rumble_plaintext(0, 0, 0)];
+        rest.extend(stop.clone());
+        assert_eq!(client.hears(), rest, "off the console");
+        client.peer.follow_desk(true, &client.inj_tx);
+        assert_eq!(client.hears(), start, "back on it");
+        client.grants = GRANT_ALL & !GRANT_GAMEPAD;
+        assert_eq!(client.hears(), stop, "its grant withdrawn");
+        client.grants = GRANT_ALL;
+        assert_eq!(client.hears(), start, "granted again");
+        client.send(2, &gamepad_msg_with(0));
+        assert_eq!(client.hears(), stop, "unplugged");
+        client.send(3, &gamepad_msg());
+        assert_eq!(client.hears(), start, "plugged in again");
+        client.send(4, &gamepad_msg_with(0));
+        client.send(5, &gamepad_msg());
+        assert_eq!(client.hears(), start, "both between two passes");
+        client.peer.pads.router.owner[0] = Some(GamepadPref::XboxOne);
+        assert_eq!(client.hears(), stop, "a pad with no motion");
+        for (caps, want) in [
+            (0x0010, vec![ask(1, 250)]),
+            (0x0020, vec![ask(2, 250)]),
+            (0x0002, vec![]),
+        ] {
+            let mut client = Playing::new(3, caps, quiet());
+            assert_eq!(client.hears(), want, "capabilities {caps:#06x}");
+        }
+    }
+
+    /// Two touchpads on the client's controller are the left and the right one: on a DualSense,
+    /// its two halves. The second counts only from a controller that declared two.
+    #[test]
+    fn a_controllers_two_touchpads_stay_apart() {
+        for (caps, want) in [
+            (0x0108, [Some((959, 0)), Some((960, 1079))]),
+            (0x0008, [Some((1919, 0)), None]),
+        ] {
+            let state = launched_state();
+            let (tx, _rx) = channel();
+            let mut peer = super::ControlPeer::new();
+            let (pads, written) = recording_pads(&[GamepadPref::DualSense]);
+            peer.pads = pads;
+            peer.pads.session.pinned = true;
+            for (seq, msg) in [
+                arrival_with(0, caps),
+                gamepad_msg(),
+                touch_msg(1, 0, 0, 1.0, 0.0),
+                touch_msg(1, 1, 0, 0.0, 1.0),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let sealed = client_seal(seq as u32, msg);
+                super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+            }
+            let last = written.take().pop().expect("a report");
+            let touch = last.touch.map(|t| t.active.then_some((t.x, t.y)));
+            assert_eq!(touch, want, "capabilities {caps:#06x}");
+        }
+    }
+
+    /// A touch on a pad whose client may not move the pointer stays on that pad, which is marked
+    /// so its touchpad moves none, and nothing goes to the injector. Off the console, or without
+    /// the pad's own grant, it goes nowhere.
+    #[test]
+    fn a_touch_on_a_gamepad_only_pad_moves_no_pointer() {
+        for (grants, desk, lands) in [
+            (GRANT_ALL & !GRANT_POINTER, true, true),
+            (GRANT_ALL & !GRANT_GAMEPAD, true, false),
+            (GRANT_ALL & !GRANT_POINTER, false, false),
+        ] {
+            let state = launched_state();
+            let (tx, rx) = channel();
+            let mut peer = super::ControlPeer::new();
+            let (pads, written) = recording_pads(&[GamepadPref::SwitchPro]);
+            peer.pads = pads;
+            let sealed = client_seal(0, &gamepad_msg());
+            super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL & !GRANT_POINTER);
+            written.take();
+            peer.desk = desk;
+            let sealed = client_seal(1, &touch_msg(1, 0, 0, 0.5, 0.5));
+            super::on_receive(&state, &sealed, &mut peer, &tx, grants);
+            let touched = written.take().iter().any(|st| st.touch[0].active);
+            let case = format!("grants {grants:#x}, on the console: {desk}");
+            assert_eq!(touched, lands, "{case}");
+            assert!(peer.pads.router.backends.gamepad_only, "{case}");
+            assert_eq!(rx.try_iter().count(), 0, "{case}");
+        }
     }
 
     /// A Moonlight pad takes a host-wide slot: alone, wire 0 is slot 0; beside a native
@@ -2927,6 +3805,38 @@ mod tests {
         assert_eq!(os(gs.place(&frame(0b1), t + ms(800))), Some((0, 0b1)));
     }
 
+    /// A Steam Controller a native client streamed leaves its identity on its slot. A Moonlight
+    /// pad there clears it before its device is built, and answers as itself.
+    #[test]
+    fn a_moonlight_pad_takes_no_earlier_sessions_identity() {
+        use super::{GamepadEvent, GamepadFrame, SessionPads};
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        use crate::inject::triton_proto::{identity_for, stage_identity, Sc2Identity};
+        /// The pool's last: other tests build their pads on the first ones.
+        const SLOT: u8 = 15;
+        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+        let mut others = PadSlotMap::with_pool(pool);
+        for wire in 0..usize::from(SLOT) {
+            others.claim_for(wire);
+        }
+        let mut gs = SessionPads::with_slots(PadSlotMap::with_pool(pool));
+        gs.router.kinds = [GamepadPref::DualSense; super::MAX_PADS];
+        let fake = crate::inject::fake_pads::Recording::default();
+        gs.router.backends.fake(GamepadPref::DualSense, fake);
+        let theirs = Sc2Identity::from_wire(&punktfunk_core::quic::PadIdentity {
+            serial: "FXA0000000001".into(),
+            ..Default::default()
+        });
+        stage_identity(SLOT, theirs.map(std::sync::Arc::new));
+        assert!(identity_for(SLOT).is_some());
+        gs.handle(&GamepadEvent::State(GamepadFrame {
+            active_mask: 1,
+            ..Default::default()
+        }));
+        assert_eq!(gs.router.slots.slot_of(0), Some(SLOT));
+        assert!(identity_for(SLOT).is_none());
+    }
+
     /// The rumble pump gives back the slot of a removed pad once its grace has run.
     #[test]
     fn the_rumble_pump_releases_a_removed_pads_slot() {
@@ -2949,7 +3859,7 @@ mod tests {
             Some(0),
             "held until something frees it"
         );
-        gs.pump_rumble(true, |_, _, _, _, _| {});
+        gs.pump(true);
         assert_eq!(
             gs.router.slots.slot_of(0),
             None,

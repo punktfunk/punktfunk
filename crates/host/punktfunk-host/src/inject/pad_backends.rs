@@ -111,7 +111,7 @@ fn boxed<M: PadManager + 'static>(m: M) -> Option<Box<dyn PadManager>> {
 pub(crate) struct PadBackends {
     built: Vec<Option<Box<dyn PadManager>>>,
     /// The session may not move the pointer: managers built now mark their pads.
-    gamepad_only: bool,
+    pub(crate) gamepad_only: bool,
 }
 
 impl Default for PadBackends {
