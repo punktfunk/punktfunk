@@ -244,6 +244,14 @@ mod tests {
             std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o4755)).unwrap();
         }
         std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // POSIX ACLs need a filesystem that keeps them. A CI temp directory can be a tmpfs that
+        // doesn't, and the product falls back there too (a ZFS dataset with acltype=off). Skip,
+        // rather than fail, where an ACL won't take.
+        if acl(&library, "-m", &format!("u:{SEAT}:r-x")).is_err() {
+            eprintln!("skipped: {} keeps no POSIX ACL", library.display());
+            return;
+        }
+        acl(&library, "-x", &format!("u:{SEAT}")).expect("undo the probe");
         // Whether a process with `uid` can read the file by its path on the drive. No access at
         // all is a stronger claim than can't-run, and it needs no exec of a planted binary.
         let reaches = |uid: u32, file: &Path| {
