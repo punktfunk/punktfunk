@@ -29,7 +29,7 @@ pub(super) struct Exposure {
     /// On the exposures' clock.
     pub t_ns: i64,
     pub lights: [Vec<sys::Light>; 4],
-    /// The headset's own turn as last seen above 1 degree, for the file.
+    /// The turn taken back from camera 0, as last above 1 degree, for the file.
     pub turn: Option<f64>,
 }
 
@@ -38,9 +38,9 @@ pub(super) struct NewRig {
     pub factory: Arc<FactoryRig>,
     pub rig: Rig,
     pub tracker: sys::Tracker,
-    /// The headset's own turn, from the file the rig was read from.
+    /// The turn in the file the rig was read from.
     pub turn: Option<f64>,
-    /// For the log: from the file, or learned now.
+    /// From the file, or learned now.
     pub stored: bool,
 }
 
@@ -52,18 +52,14 @@ struct Mail {
     /// The thread waits for an exposure.
     #[cfg(test)]
     idle: bool,
-    /// The thread is at the gate, and how many pieces of work it went to.
     #[cfg(test)]
-    held: (bool, u32),
+    test: Held,
 }
 
 #[derive(Default)]
 pub(super) struct Desk {
     mail: Mutex<Mail>,
     wake: Condvar,
-    /// Held by a test, it holds the thread inside a piece of work.
-    #[cfg(test)]
-    pub gate: Mutex<()>,
 }
 
 impl Desk {
@@ -89,25 +85,23 @@ impl Desk {
         lock(&self.mail).stop
     }
 
-    /// Makes the tracker, then puts it out with its rig, in place of one nobody took.
-    pub(super) fn hand_out(
-        &self,
-        factory: &Arc<FactoryRig>,
-        rig: Rig,
-        turn: Option<f64>,
-        stored: bool,
-    ) {
-        let Some(tracker) = rig.tracker() else {
-            tracing::warn!("learned vr camera rig refused by the tracker");
-            return;
-        };
-        let new = NewRig {
+    /// The rig in `found` with a tracker made of it, or why it is not to be used.
+    fn new_rig(&self, factory: &Arc<FactoryRig>, found: &sys::Learned) -> Result<NewRig, String> {
+        let rig = Rig::learned(factory, found).map_err(|e| e.to_string())?;
+        let tracker = rig.tracker();
+        #[cfg(test)]
+        let tracker = tracker.filter(|_| !lock(&self.mail).test.refuse);
+        Ok(NewRig {
             factory: factory.clone(),
             rig,
-            tracker,
-            turn,
-            stored,
-        };
+            tracker: tracker.ok_or("no tracker can be made of it")?,
+            turn: None,
+            stored: false,
+        })
+    }
+
+    /// Puts a rig out, in place of one nobody took.
+    pub(super) fn put_out(&self, new: NewRig) {
         let before = lock(&self.mail).rig.replace(new);
         // Freed here: the callback must find the mutex free as often as it can.
         drop(before);
@@ -164,7 +158,7 @@ impl LearnerThread {
         try_lock(&self.desk.mail)?.rig.take()
     }
 
-    /// Tells the thread to end after the piece of work it is at.
+    /// Tells the thread to end after what it is at.
     pub(super) fn stop(&self) {
         lock(&self.desk.mail).stop = true;
         self.desk.wake.notify_one();
@@ -176,7 +170,8 @@ impl LearnerThread {
     }
 }
 
-/// Waits for the thread: for one piece of work or one file write, if it was at one.
+/// Waits for what the thread is at: a piece of work with the file's mark if the piece saw a camera
+/// move, the making of a tracker, a file write, or a start from the stored file.
 impl Drop for LearnerThread {
     fn drop(&mut self) {
         self.stop();
@@ -198,12 +193,17 @@ fn give_way() {
 }
 
 /// Learns one headset's rig until an exposure of another headset comes, which is returned, or
-/// until the stop.
+/// until the stop. It is read before each piece of work and before a rig is written.
 fn learn(desk: &Desk, factory: &Arc<FactoryRig>, store: Option<&Path>) -> Option<Arc<FactoryRig>> {
     let mut file = store.map(|dir| RigFile::new(dir, &factory.rig.calibration));
-    let Some(mut learner) = begin(desk, factory, file.as_mut()) else {
+    let Some((mut learner, _)) = begin(desk, factory, file.as_mut()) else {
         tracing::warn!("vr camera learner refused the factory's numbers");
-        return None;
+        loop {
+            let x = desk.next()?;
+            if !Arc::ptr_eq(&x.factory, factory) {
+                return Some(x.factory);
+            }
+        }
     };
     let mut before = learner.result();
     let mut logged_ns = None::<i64>;
@@ -217,22 +217,25 @@ fn learn(desk: &Desk, factory: &Arc<FactoryRig>, store: Option<&Path>) -> Option
         }
         let mut due = learner.add(x.t_ns, &x.lights);
         while due {
-            #[cfg(test)]
-            desk.pass_gate();
-            due = learner.work();
             if desk.stopped() {
                 return None;
             }
+            #[cfg(test)]
+            desk.pass_gate();
+            due = learner.work();
             let now = learner.result();
             if now.version != before.version {
-                match Rig::learned(factory, &now) {
-                    Ok(rig) => {
+                match desk.new_rig(factory, &now) {
+                    Ok(new) => {
+                        if desk.stopped() {
+                            return None;
+                        }
                         if let Some(file) = &mut file {
                             file.save(&now, x.turn, x.t_ns);
                         }
-                        desk.hand_out(factory, rig, None, false);
+                        desk.put_out(new);
                     }
-                    Err(cause) => tracing::warn!(%cause, "learned vr camera rig refused"),
+                    Err(cause) => tracing::warn!(cause, "learned vr camera rig refused"),
                 }
             } else if now.stale > before.stale {
                 tracing::warn!("a vr camera moved, its rig is learned again");
@@ -250,29 +253,37 @@ fn learn(desk: &Desk, factory: &Arc<FactoryRig>, store: Option<&Path>) -> Option
     }
 }
 
-/// The learner, started from the stored rig, which goes to the tracker at once; from the factory's
-/// numbers alone when there is none, or one that is not to be used.
-fn begin(desk: &Desk, factory: &Arc<FactoryRig>, file: Option<&mut RigFile>) -> Option<Learner> {
+/// The learner, and whether it starts from the stored rig, which goes to the tracker at once. It
+/// starts from the factory's numbers alone when there is none, or one that is not to be used.
+fn begin(
+    desk: &Desk,
+    factory: &Arc<FactoryRig>,
+    file: Option<&mut RigFile>,
+) -> Option<(Learner, bool)> {
     let (cameras, controllers) = (&factory.rig.cameras, &factory.rig.controllers);
     let new = |known: Option<&[sys::Camera; 4]>| Learner::new(cameras, known, controllers);
     let Some(file) = file else {
-        return new(None);
+        return Some((new(None)?, false));
     };
     let known = || {
         let Some(content) = file.read()? else {
             return Ok(None);
         };
-        // The learner reads a known rig as none when a camera is further off than a factory's can be.
-        let learner = new(Some(&content.rig.cameras)).filter(|l| l.result().learned != 0);
-        let learner = learner.ok_or("cameras no factory could have made")?;
-        let rig = Rig::learned(factory, &learner.result()).map_err(|e| e.to_string())?;
+        let learner = new(Some(&content.rig.cameras)).ok_or("a number no camera can have")?;
+        // The learner reads a known rig as none when a camera is further off than a factory's can
+        // be. No camera is learned then, and no tracker made.
+        let rig = desk.new_rig(factory, &learner.result())?;
         Ok::<_, String>(Some((learner, rig, content)))
     };
     match known() {
         Ok(Some((learner, rig, content))) => {
-            desk.hand_out(factory, rig, content.turn, true);
+            desk.put_out(NewRig {
+                turn: content.turn,
+                stored: true,
+                ..rig
+            });
             file.keep(content);
-            return Some(learner);
+            return Some((learner, true));
         }
         Ok(None) => {}
         Err(cause) => {
@@ -280,7 +291,7 @@ fn begin(desk: &Desk, factory: &Arc<FactoryRig>, file: Option<&mut RigFile>) -> 
             tracing::warn!(cause, %path, "stored vr camera rig not used");
         }
     }
-    new(None)
+    Some((new(None)?, false))
 }
 
 /// One line on the newest fit, passed or not.
@@ -302,6 +313,32 @@ fn log(r: &sys::Learned) {
     );
 }
 
+/// What a test tells the thread, and what it says back.
+#[cfg(test)]
+#[derive(Default)]
+struct Held {
+    /// The thread stands before the piece of work with this number, from 0, or any after it.
+    from: Option<u32>,
+    /// It does.
+    now: bool,
+    /// Pieces done or begun.
+    pieces: u32,
+    /// The tracker refuses every rig.
+    refuse: bool,
+}
+
+/// Holds the thread before a piece of work, as if inside it, while it lives.
+#[cfg(test)]
+pub(super) struct Gate(Arc<Desk>);
+
+#[cfg(test)]
+impl Drop for Gate {
+    fn drop(&mut self) {
+        lock(&self.0.mail).test.from = None;
+        self.0.wake.notify_one();
+    }
+}
+
 #[cfg(test)]
 impl Desk {
     /// Holds the mutex, as the thread does while it moves a value.
@@ -309,25 +346,37 @@ impl Desk {
         lock(&self.mail)
     }
 
+    /// Holds the thread before piece `from` of its work.
+    pub(super) fn gate(self: &Arc<Desk>, from: u32) -> Gate {
+        lock(&self.mail).test.from = Some(from);
+        Gate(self.clone())
+    }
+
+    fn pass_gate(&self) {
+        let mut mail = lock(&self.mail);
+        while mail.test.from.is_some_and(|from| mail.test.pieces >= from) {
+            mail.test.now = true;
+            mail = (self.wake.wait(mail)).unwrap_or_else(PoisonError::into_inner);
+        }
+        mail.test.now = false;
+        mail.test.pieces += 1;
+    }
+
     /// The moment of the exposure that waits.
     pub(super) fn waiting(&self) -> Option<i64> {
         lock(&self.mail).exposure.as_ref().map(|x| x.t_ns)
     }
 
-    fn pass_gate(&self) {
-        lock(&self.mail).held.0 = true;
-        drop(lock(&self.gate));
-        let held = &mut lock(&self.mail).held;
-        *held = (false, held.1 + 1);
-    }
-
-    /// The thread stands before a piece of work, while the test holds the gate.
     pub(super) fn held(&self) -> bool {
-        lock(&self.mail).held.0
+        lock(&self.mail).test.now
     }
 
     pub(super) fn pieces(&self) -> u32 {
-        lock(&self.mail).held.1
+        lock(&self.mail).test.pieces
+    }
+
+    pub(super) fn refuse(&self, refuse: bool) {
+        lock(&self.mail).test.refuse = refuse;
     }
 }
 

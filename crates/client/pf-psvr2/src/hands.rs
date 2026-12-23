@@ -488,8 +488,9 @@ struct Answer {
 /// one: a light report takes as long as the library solves it.
 ///
 /// Made without a calibration file, it has a thread that learns the cameras. [`Hands::finish`] tells
-/// that thread to end and [`Hands::finished`] waits for it, so dropping a finished one waits for
-/// nothing. Dropping any other waits for a piece of the thread's work, up to 55 ms of processor time.
+/// that thread to end and [`Hands::finished`] is false until it has, so dropping a finished one waits
+/// for nothing. Dropping any other waits for what the thread is at: mostly a piece of work, up to
+/// 55 ms of processor time.
 pub struct Hands {
     headset: Arc<Headset>,
     learner: Option<LearnerThread>,

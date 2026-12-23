@@ -19,7 +19,7 @@ use super::{sys, MS};
 /// size and place count for those only.
 const FORMAT: &str = "punktfunk-psvr2-rig";
 const VERSION: u32 = 1;
-/// A new value of the headset's own turn is written this long after the last write at the
+/// A new value of the turn is written this long after the last write at the
 /// earliest: it grows for minutes.
 const TURN_EVERY_NS: i64 = 60_000 * MS;
 
@@ -32,7 +32,8 @@ pub(super) struct Content {
     /// The learned cameras in camera 0's frame, which of them are learned, whether a camera has
     /// moved since (`stale`), and the numbers of the fit.
     pub rig: sys::Learned,
-    /// Radians: the headset's own turn (word 88) as last seen above 1 degree.
+    /// Radians: the turn taken back from camera 0, as last above 1 degree. The headset's own
+    /// (word 88), or an earlier session's until the headset's own reaches it.
     pub turn: Option<f64>,
     /// When it was written, in seconds since 1970, UTC.
     written: u64,
@@ -118,16 +119,24 @@ impl RigFile {
         }
     }
 
-    /// Takes the headset's own turn as last seen above 1 degree, and writes it now and then.
+    /// Takes the turn now taken back from camera 0, and writes it now and then: into what the file
+    /// holds by then. Another instance of the app may have marked it as old, or stored a newer rig.
     pub(super) fn turned(&mut self, turn: Option<f64>, t_ns: i64) {
-        let (Some(c), Some(turn)) = (&mut self.content, turn) else {
+        let (Some(c), Some(turn)) = (&self.content, turn) else {
             return;
         };
         let moved = c.turn.is_none_or(|t| (t - turn).abs() >= TURN_STEP);
-        if moved && t_ns.abs_diff(self.written_ns) >= TURN_EVERY_NS as u64 {
-            c.turn = Some(turn);
-            self.write(t_ns);
+        if !moved || t_ns.abs_diff(self.written_ns) < TURN_EVERY_NS as u64 {
+            return;
         }
+        self.written_ns = t_ns;
+        match self.read() {
+            Ok(None) => {}
+            Ok(now) => self.content = now,
+            Err(_) => return,
+        }
+        self.content.iter_mut().for_each(|c| c.turn = Some(turn));
+        self.write(t_ns);
     }
 
     fn write(&mut self, t_ns: i64) {
@@ -139,7 +148,8 @@ impl RigFile {
         self.written_ns = t_ns;
         let put = || {
             std::fs::create_dir_all(self.path.parent().unwrap_or(Path::new("")))?;
-            let beside = self.path.with_extension("new");
+            // Two instances of the app may write at once.
+            let beside = (self.path).with_extension(format!("{}.new", std::process::id()));
             std::fs::write(&beside, serde_json::to_vec_pretty(c)?)?;
             std::fs::rename(&beside, &self.path)
         };
