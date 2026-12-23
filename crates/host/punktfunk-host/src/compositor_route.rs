@@ -178,13 +178,18 @@ fn steam_in_managed_session() -> bool {
 }
 
 /// Whether a VR game can be started in the live session with its input there: a desktop at once,
-/// Game Mode once its gamescope takes input.
+/// Game Mode once its gamescope takes input and its Steam runs. A `steam` command sent before
+/// that would become the client itself, and the box's own Steam would exit.
 #[cfg(target_os = "linux")]
 fn session_takes_vr() -> bool {
     use crate::vdisplay::ActiveKind;
     match live_session().kind {
         ActiveKind::None => false,
-        ActiveKind::Gaming => crate::vdisplay::game_mode_takes_input(),
+        ActiveKind::Gaming => {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            crate::vdisplay::game_mode_takes_input()
+                && home.is_some_and(|home| crate::vdisplay::home_steam_pid(&home).is_some())
+        }
         _ => true,
     }
 }

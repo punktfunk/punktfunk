@@ -3580,6 +3580,32 @@ const LEFT: &str =
 /// [`LEFT`], with the host's own session still running.
 const LEFT_RUNNING: &str = r#"{"stopped_autologin":["gamescope-session-plus@steam.service"],"steamos":false,"managed_session":true}"#;
 
+/// The account's Steam, running until this drops: a process of that name, whose pid Steam's own
+/// file names.
+struct Steam(std::process::Child);
+
+impl Drop for Steam {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn steam_runs() -> Steam {
+    use std::os::unix::fs::PermissionsExt;
+    let (steam, dir) = (at_home("steam"), at_home(".steam"));
+    std::fs::write(&steam, "#!/bin/sh\nread -r _\n").expect("a steam");
+    std::fs::set_permissions(&steam, PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(&dir).expect("steam's folder");
+    let stdin = std::process::Stdio::piped();
+    let child = std::process::Command::new(&steam).stdin(stdin).spawn();
+    let steam = Steam(child.expect("steam"));
+    std::fs::write(dir.join("steam.pid"), steam.0.id().to_string()).expect("the pid file");
+    let home = at_home("");
+    assert!(wait_for(|| crate::vdisplay::home_steam_pid(&home).is_some()));
+    steam
+}
+
 /// The connects from here on find a session of `kind` live.
 fn goes_live(kind: crate::vdisplay::ActiveKind) {
     *crate::compositor_route::tests::LIVE.lock().unwrap() = Some(kind);
@@ -4091,10 +4117,33 @@ fn after_a_hand_back_input_waits_for_game_modes_socket() {
     let (socket, answers) = (at_home(EI_SOCKET), at_home("answers"));
     std::fs::rename(&socket, &answers).expect("the live socket");
     drop(std::os::unix::net::UnixListener::bind(&socket).expect("a dead socket"));
+    let _steam = steam_runs();
     let (client, fake, from) = after_hand_back(20024, false);
     goes_live(crate::vdisplay::ActiveKind::Gaming);
     still_waits(&fake);
     std::fs::rename(&answers, &socket).expect("the live socket");
+    aims_at(crate::inject::Backend::GamescopeEi, from);
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 1);
+    assert_eq!(ei_relay().as_deref(), Some(EI_SOCKET));
+}
+
+/// Game Mode comes up after a hand-back without its Steam: SteamVR is started once that runs. A
+/// `steam` command sent before would become the client itself.
+#[test]
+fn after_a_hand_back_steamvr_waits_for_game_modes_steam() {
+    const NAME: &str = "after_a_hand_back_steamvr_waits_for_game_modes_steam";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, TAKEN, "unset-environment")
+    })
+    .is_some()
+    {
+        return;
+    }
+    let (client, fake, from) = after_hand_back(20025, false);
+    goes_live(crate::vdisplay::ActiveKind::Gaming);
+    still_waits(&fake);
+    let _steam = steam_runs();
     aims_at(crate::inject::Backend::GamescopeEi, from);
     trailed(&client, |n| n >= 10);
     assert_eq!(seen(&fake).0, 1);
