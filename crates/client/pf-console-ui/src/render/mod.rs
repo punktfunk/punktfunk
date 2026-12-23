@@ -20,6 +20,8 @@ mod window;
 
 #[allow(unused_imports)] // A component names what it needs.
 pub(crate) use motion::{Enter, Moves, Recoil, To};
+#[allow(unused_imports)] // For the stream's chrome, which is not built on every platform.
+pub(crate) use paint::reach;
 #[cfg(test)]
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.

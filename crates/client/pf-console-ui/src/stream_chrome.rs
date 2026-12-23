@@ -7,12 +7,13 @@
 //! [`crate::roster::Roster`] says what it shows of the players on the side.
 
 use crate::glyphs::pad_icon;
+use crate::render::reach;
 use crate::theme::{fill, spinner, Fonts, Frame, ERROR, W};
 use crate::widgets::notice::{self, Notice};
 use crate::widgets::{Lead, Look, Mark, Pill, Size, Tag, Trail};
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::hud::{HudCorner, HudLine, Role};
-use skia_safe::{Canvas, Color4f, IRect, RRect, Rect, RoundOut};
+use skia_safe::{Canvas, Color4f, IRect, RRect, Rect};
 
 /// Chrome metrics in px at 100 % (96 dpi). Multiply by the display scale: the overlay
 /// is 1:1 in physical pixels, so an unscaled 14 px OSD is half-size on a 200 % panel.
@@ -155,12 +156,6 @@ pub(crate) fn draw_hud(
         drawn.push(at);
     }
     drawn
-}
-
-/// The pixels an anti-aliased fill of `r` can touch: `r` rounded out, plus 2 px. Skia's GPU
-/// analytic AA reaches half a pixel past the edge; the second pixel is slack.
-fn reach(r: Rect) -> IRect {
-    RoundOut::<IRect>::round_out(&r).with_outset((2, 2))
 }
 
 /// Chrome text size at `scale`, px. Chrome draws in Medium; a line is laid out on Geist's
