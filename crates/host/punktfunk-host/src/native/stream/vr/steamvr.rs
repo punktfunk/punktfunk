@@ -225,52 +225,75 @@ impl Real {
         home.is_some() && home == real(&self.home)
     }
 
-    /// Every regular file of the package's driver folder, by its path in there, the manifest
-    /// last. `None` unless both [`DRIVER_FILES`] are among them and all can be read. A link is
-    /// passed over: it may lead out of the package, to what Steam's container does not show.
-    fn package_files(&self) -> Option<Vec<DriverFile>> {
-        let package = self.package.as_ref()?;
-        let found = walk(package).ok()?.into_iter();
+    /// Every regular file of the package's driver folder, by its path in there: the library and
+    /// the manifest last, in this order. An error when one of the two is missing or a file can't
+    /// be read. A link is passed over: it may lead out of the package, to what Steam's container
+    /// does not show.
+    fn package_files(&self) -> Result<Vec<DriverFile>> {
+        let package = self.package.as_ref().context("no driver package")?;
+        let at = || format!("read {}", package.display());
+        let found = walk(package).with_context(at)?.into_iter();
         let regular = found.filter_map(|(name, regular)| regular.then_some(name));
-        let mut files = read_all(package, regular).ok()?;
-        let has = |file: &str| files.iter().any(|(name, _)| name == Path::new(file));
-        if !DRIVER_FILES.into_iter().all(has) {
-            return None;
+        let mut files = read_all(package, regular).with_context(at)?;
+        for file in DRIVER_FILES {
+            let has = files.iter().any(|(name, _)| name == Path::new(file));
+            ensure!(has, "no {file} in {}", package.display());
         }
-        files.sort_by_key(|(name, _)| name == Path::new(DRIVER_FILES[1]));
-        Some(files)
+        files.sort_by_key(|(name, _)| DRIVER_FILES.iter().position(|f| name == Path::new(f)));
+        Ok(files)
     }
 
-    /// Make the copy hold the files of `package` and no other, and say whether it differed. Each
-    /// file lands whole, and a SteamVR that runs keeps the library it has open. The folder is the
-    /// host's alone, unless somebody put a link to their own in its place: that one stays. A
-    /// renewal cut short keeps the old manifest, so SteamVR has a driver at any moment, and the
-    /// host's next start finishes it.
+    /// Make the copy hold the files of `package` and no other, and say whether it differed.
+    ///
+    /// What is no regular file goes first, and so does what stands where a file or a folder of
+    /// the package's goes. Then the files are written in the order of `package`, each whole: a
+    /// new library is never beside older resources, and a SteamVR that runs keeps the library it
+    /// has open. The files the package dropped go last. The host's next start takes up a renewal
+    /// that was cut short.
+    ///
+    /// The folder is the host's alone. When it or the folder above it is a link, it is somebody
+    /// else's, and that is an error. Links further up are followed: a home's data may be on
+    /// another disk.
     fn copy_driver(&self, package: &[DriverFile]) -> Result<bool> {
         // The temporary file of another ask is no file of the package's.
         static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let copy = self.copy();
-        ensure!(!copy.is_symlink(), "{} is a link", copy.display());
+        for folder in copy.ancestors().take(2) {
+            ensure!(!folder.is_symlink(), "{} is a link", folder.display());
+        }
         std::fs::create_dir_all(&copy).with_context(|| format!("create {}", copy.display()))?;
+        let remove = |name: &Path| {
+            let path = copy.join(name);
+            std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))
+        };
         let mut differed = false;
+        let mut dropped = Vec::new();
         for (name, regular) in walk(&copy).with_context(|| format!("list {}", copy.display()))? {
-            if !regular || !package.iter().any(|(in_package, _)| *in_package == name) {
-                let path = copy.join(name);
-                std::fs::remove_file(&path)
-                    .with_context(|| format!("remove {}", path.display()))?;
-                differed = true;
+            if regular && package.iter().any(|(file, _)| *file == name) {
+                continue;
             }
+            let blocks = |file: &Path| file.starts_with(&name) || name.starts_with(file);
+            if regular && !package.iter().any(|(file, _)| blocks(file)) {
+                dropped.push(name);
+            } else {
+                remove(&name)?;
+            }
+            differed = true;
         }
         for (name, bytes) in package {
             let path = copy.join(name);
             if std::fs::read(&path).is_ok_and(|old| old == *bytes) {
                 continue;
             }
+            if path.is_dir() {
+                remove_empty(&path).with_context(|| format!("remove {}", path.display()))?;
+            }
             pf_paths::replace_file(&path, bytes)
                 .with_context(|| format!("write {}", path.display()))?;
             differed = true;
         }
+        dropped.iter().try_for_each(|name| remove(name))?;
         Ok(differed)
     }
 
@@ -434,6 +457,17 @@ fn walk(dir: &Path) -> std::io::Result<Vec<(PathBuf, bool)>> {
     Ok(found)
 }
 
+/// Remove the folder `dir` and the folders below it. An error when anything else is in there.
+fn remove_empty(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            remove_empty(&entry.path())?;
+        }
+    }
+    std::fs::remove_dir(dir)
+}
+
 /// The files `names` of `dir`; an error when one can't be read, as half a package is none.
 fn read_all(dir: &Path, names: impl Iterator<Item = PathBuf>) -> std::io::Result<Vec<DriverFile>> {
     let read = |name: PathBuf| Ok((name.clone(), std::fs::read(dir.join(name))?));
@@ -464,10 +498,10 @@ impl Steamvr for Real {
         if !self.copy().is_dir() || !listed(&paths, DRIVERS).any(|dir| self.is_copy(dir)) {
             return;
         }
-        let Some(package) = self.package_files() else {
-            return;
-        };
-        match self.copy_driver(&package) {
+        let renewed = self
+            .package_files()
+            .and_then(|package| self.copy_driver(&package));
+        match renewed {
             Ok(true) => tracing::info!("steamvr driver copy renewed"),
             Ok(false) => {}
             Err(e) => tracing::warn!(error = %format!("{e:#}"), "steamvr driver copy not renewed"),
@@ -480,7 +514,7 @@ impl Steamvr for Real {
         if self.driver_registered() {
             return Ok(false);
         }
-        let Some(package) = self.package_files().filter(|_| self.installed()) else {
+        let Some(package) = self.package_files().ok().filter(|_| self.installed()) else {
             return Err(VrRefusal::DriverNotRegistered);
         };
         let copy = self.copy();
@@ -1085,25 +1119,135 @@ mod tests {
         assert!(copied(&host), "a link to the package's file");
     }
 
-    /// A folder of somebody's own, linked in the copy's place, keeps its files.
+    /// A renewal that fails at a write has renewed the files before it and none after it: the
+    /// resources, the library, then the manifest. No file of the old copy is gone, a link is, and
+    /// the host's next start finishes it.
+    #[test]
+    fn a_renewal_cut_short_never_puts_a_library_beside_older_resources() {
+        // `walk` finds a file below the library's folder after the library.
+        let below = "bin/linux64/fonts/a";
+        for at in 0..=5 {
+            let (_home, host) = with_steamvr();
+            let package = with_resources(&host);
+            std::fs::create_dir(package.join("bin/linux64/fonts")).unwrap();
+            std::fs::write(package.join(below), below).unwrap();
+            std::fs::write(package.join("dropped"), "").unwrap();
+            assert_eq!(host.register_driver(), Ok(true));
+            std::fs::remove_file(package.join("dropped")).unwrap();
+            for (name, mut bytes) in host.package_files().unwrap() {
+                bytes.push(b'\n');
+                std::fs::write(package.join(name), bytes).unwrap();
+            }
+
+            let files = host.package_files().unwrap();
+            let last: Vec<_> = files[3..].iter().map(|(name, _)| name.as_path()).collect();
+            assert_eq!(last, DRIVER_FILES.map(Path::new));
+            let stray = host.copy().join("stray");
+            std::os::unix::fs::symlink("/gone", &stray).unwrap();
+            let mut failing = files.clone();
+            // No file system takes a name this long, not even from root.
+            failing.insert(at, ("x".repeat(300).into(), Vec::new()));
+            assert!(host.copy_driver(&failing).is_err());
+            for (i, (name, bytes)) in files.iter().enumerate() {
+                let now = std::fs::read(host.copy().join(name)).expect("a file of the old copy");
+                assert_eq!(now == *bytes, i < at, "{name:?}, failed at {at}");
+            }
+            assert!(host.copy().join("dropped").exists(), "failed at {at}");
+            assert!(!stray.is_symlink(), "failed at {at}");
+            host.renew_driver();
+            assert!(copied(&host), "failed at {at}");
+        }
+    }
+
+    /// Folders in a file's place go, and so do files where the package has a folder now, or the
+    /// other way round.
+    #[test]
+    fn what_stands_in_a_files_place_is_removed() {
+        let (_home, host) = with_steamvr();
+        let package = with_resources(&host);
+        assert_eq!(host.register_driver(), Ok(true));
+        for file in [DRIVER_FILES, RESOURCES].concat() {
+            let path = host.copy().join(file);
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir_all(path.join("a/b")).unwrap();
+            host.renew_driver();
+            assert!(copied(&host), "{file}");
+        }
+        std::fs::remove_dir_all(package.join("resources")).unwrap();
+        std::fs::write(package.join("resources"), "a file").unwrap();
+        host.renew_driver();
+        assert!(copied(&host), "a folder became a file");
+        std::fs::remove_file(package.join("resources")).unwrap();
+        with_resources(&host);
+        host.renew_driver();
+        assert!(copied(&host), "a file became a folder");
+    }
+
+    /// A folder of somebody's own keeps its files when a link to it is in the place of the copy
+    /// or of the folder above.
     #[test]
     fn a_link_in_the_copys_place_is_left_alone() {
+        for (up, inside) in [(0, ""), (1, "punktfunk")] {
+            let (home, host) = with_steamvr();
+            let theirs = home.path().join("theirs");
+            let folder = theirs.join(inside);
+            driver_in(&folder, DRIVER_NAME);
+            std::fs::write(folder.join("notes"), "").unwrap();
+            let copy = host.copy();
+            let link = copy.ancestors().nth(up).unwrap();
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&theirs, link).unwrap();
+            let text = serde_json::json!({ "external_drivers": [copy] });
+            paths(&host, text.to_string().as_bytes());
+            let before = listing(&theirs);
+            host.renew_driver();
+            assert_eq!(host.register_driver(), Ok(false), "it holds a driver");
+            assert_eq!(listing(&theirs), before);
+            std::fs::remove_file(folder.join(DRIVER_FILES[1])).unwrap();
+            let before = listing(&theirs);
+            assert_eq!(host.register_driver(), Err(VrRefusal::DriverNotAdded));
+            assert_eq!(listing(&theirs), before);
+        }
+    }
+
+    /// The home's data may be on another disk: links further up are followed.
+    #[test]
+    fn a_copy_below_a_linked_data_folder_is_the_hosts() {
+        for linked in [".local/share/punktfunk", ".local/share"] {
+            let (home, host) = with_steamvr();
+            let link = home.path().join(linked);
+            let disk = home.path().join("disk");
+            std::fs::create_dir_all(&link).unwrap();
+            std::fs::rename(&link, &disk).unwrap();
+            std::os::unix::fs::symlink(&disk, &link).unwrap();
+            assert_eq!(host.register_driver(), Ok(true), "{linked}");
+            with_resources(&host);
+            host.renew_driver();
+            assert!(copied(&host), "{linked}");
+        }
+    }
+
+    /// A package that can't be read leaves the copy as it is, and the log says why.
+    #[test]
+    fn an_unreadable_package_is_said_at_the_hosts_start() {
         let (home, host) = with_steamvr();
-        let theirs = home.path().join("theirs");
-        driver_in(&theirs, DRIVER_NAME);
-        std::fs::write(theirs.join("notes"), "").unwrap();
-        std::fs::create_dir_all(host.copy().parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&theirs, host.copy()).unwrap();
-        let text = serde_json::json!({ "external_drivers": [host.copy()] });
-        paths(&host, text.to_string().as_bytes());
-        let before = listing(&theirs);
-        host.renew_driver();
-        assert_eq!(host.register_driver(), Ok(false), "it holds a driver");
-        assert_eq!(listing(&theirs), before);
-        std::fs::remove_file(theirs.join(DRIVER_FILES[1])).unwrap();
-        let before = listing(&theirs);
-        assert_eq!(host.register_driver(), Err(VrRefusal::DriverNotAdded));
-        assert_eq!(listing(&theirs), before);
+        assert_eq!(host.register_driver(), Ok(true));
+        let package = host.package.clone().unwrap();
+        std::fs::remove_file(package.join(DRIVER_FILES[0])).unwrap();
+        let said = |cause: &str| {
+            let before = listing(home.path());
+            let log = crate::encode_recovery::tests::logged(|| host.renew_driver());
+            assert_eq!(listing(home.path()), before);
+            assert_eq!(
+                log.matches("steamvr driver copy not renewed").count(),
+                1,
+                "{log}"
+            );
+            assert!(log.contains(cause), "{log}");
+        };
+        said("no bin/linux64/driver_punktfunk.so in");
+        std::fs::remove_dir_all(&package).unwrap();
+        said("No such file or directory");
     }
 
     /// A copy that lost its library, its manifest or all is made again at the next ask and listed
@@ -1128,19 +1272,19 @@ mod tests {
         }
     }
 
-    /// Any file that can't be copied leaves no manifest beside it and no entry in SteamVR's list.
+    /// A file that can't be copied leaves no library, no manifest and no entry in SteamVR's list.
     #[test]
     fn a_driver_that_cant_be_copied_is_not_listed() {
-        for file in [DRIVER_FILES[0], RESOURCES[0], RESOURCES[1]] {
-            let (_home, host) = with_steamvr();
-            with_resources(&host);
-            let path = paths(&host, VALVES.as_bytes());
-            // A folder where the file goes.
-            std::fs::create_dir_all(host.copy().join(file)).unwrap();
-            assert_eq!(host.register_driver(), Err(VrRefusal::DriverNotAdded));
-            assert!(!host.copy().join(DRIVER_FILES[1]).exists(), "{file}");
-            assert_eq!(std::fs::read_to_string(path).unwrap(), VALVES);
+        let (_home, host) = with_steamvr();
+        let package = with_resources(&host);
+        // The longest name there is, so the temporary file's is too long, for root too.
+        std::fs::write(package.join("x".repeat(255)), "").unwrap();
+        let path = paths(&host, VALVES.as_bytes());
+        assert_eq!(host.register_driver(), Err(VrRefusal::DriverNotAdded));
+        for file in DRIVER_FILES {
+            assert!(!host.copy().join(file).exists(), "{file}");
         }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), VALVES);
     }
 
     /// An older copy is replaced at the host's start and not at an ask, and only while SteamVR
