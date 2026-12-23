@@ -648,7 +648,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 103
+#define PUNKTFUNK_ABI_VERSION 104
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -3945,6 +3945,29 @@ int32_t punktfunk_connection_next_pad_audio(PunktfunkConnection *c,
                                             uint8_t *buf,
                                             uintptr_t buf_len,
                                             uint32_t timeout_ms);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Next pad-audio sound of pad `pad`, decoded in-core to interleaved 48 kHz f32 in the pad's own
+// USB audio channel order: speaker on 0/1, voice coils on 2/3 (`channels` = 4). `kinds` is
+// `PUNKTFUNK_PAD_AUDIO_CAP_*` bits; a kind left out plays silence. Lost packets are concealed.
+// Another pad's packets are dropped. `seq` and `pts_ns` are 0.
+//
+// `haptics_live` is written on `Ok` and [`PunktfunkStatus::NoFrame`]: haptics arrived within the
+// last half second, so motor levels must not reach the pad. A rumble report mutes its coils.
+//
+// `*out` borrows until the next call. Drains the queue [`punktfunk_connection_next_pad_audio`]
+// reads: a session uses one or the other.
+//
+// # Safety
+// `c` is a valid connection handle; `out` is writable, `haptics_live` null or writable. One
+// pad-audio puller.
+PunktfunkStatus punktfunk_connection_next_pad_pcm(PunktfunkConnection *c,
+                                                  uint8_t pad,
+                                                  uint8_t kinds,
+                                                  PunktfunkAudioPcm *out,
+                                                  bool *haptics_live,
+                                                  uint32_t timeout_ms);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

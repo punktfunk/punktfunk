@@ -2,7 +2,7 @@
 //! pairing, identity generation and the pre-connect probe.
 
 #[cfg(feature = "quic")]
-use super::planes::AudioPcmState;
+use super::planes::{AudioPcmState, PadPcmState};
 #[cfg(feature = "quic")]
 use crate::*;
 
@@ -1426,6 +1426,7 @@ unsafe fn connect_ex_impl(
                     last_screens: std::sync::Mutex::default(),
                     last_audio: std::sync::Mutex::new(None),
                     audio_pcm: std::sync::Mutex::new(AudioPcmState::default()),
+                    pad_pcm: std::sync::Mutex::new(PadPcmState::default()),
                     last_clip: std::sync::Mutex::new(None),
                     last_cursor_shape: std::sync::Mutex::new(None),
                     hud_snap: std::sync::Mutex::new(punktfunk_core::hud::StatsSnapshot::default()),
