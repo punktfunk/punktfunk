@@ -5,6 +5,7 @@
 import CoreVideo
 import Metal
 import QuartzCore
+import os
 import simd
 import XCTest
 @testable import PunktfunkKit
@@ -570,6 +571,70 @@ final class VrRoomScreenTests: XCTestCase {
             XCTAssertTrue(seen.contains(bare), "\(name): never out of sight, \(seen)")
             XCTAssertEqual(seen.last, 1, name)
         }
+    }
+
+    /// Runs its action when it is freed.
+    private final class Farewell {
+        let action: () -> Void
+        init(_ action: @escaping () -> Void) { self.action = action }
+        deinit { action() }
+    }
+
+    /// The link thread takes the presenter's lock at every refresh. The last picture of an old size is
+    /// freed when the first of a new size comes, and another thread gets that lock meanwhile.
+    func testAnOldPictureIsFreedOutsideTheLock() throws {
+        let s = try Stage(), r = s.renderer, presenter = s.presenter
+        let (old, new) = (try picture(r.device, 32, 18) { _, _ in .one }, try picture(r.device, 64, 36) { _, _ in .one })
+        var free: Bool?
+        try autoreleasepool {
+            presenter.submitRoomScreen(old)
+            // The third of these is the presenter's texture again.
+            let texture = try XCTUnwrap((0..<3).map { _ in r.convertRoomScreen(old) }.last??.texture)
+            let farewell = Farewell {
+                let taken = DispatchSemaphore(value: 0)
+                DispatchQueue.global().async {
+                    _ = presenter.stats()
+                    taken.signal()
+                }
+                free = taken.wait(timeout: .now() + 1) == .success
+            }
+            objc_setAssociatedObject(texture, "farewell", farewell, .OBJC_ASSOCIATION_RETAIN)
+            let cb = try XCTUnwrap(r.queue.makeCommandBuffer())
+            cb.commit()
+            cb.waitUntilCompleted()
+        }
+        Thread.sleep(forTimeInterval: 0.1)
+        XCTAssertNil(free, "the presenter still has it")
+        autoreleasepool { presenter.submitRoomScreen(new) }
+        XCTAssertEqual(free, true, "freed by the new picture, with the lock free")
+    }
+
+    /// Both streams' pictures come on their own threads while the link thread draws, the room screen's
+    /// in changing sizes. Every refresh draws. For Thread Sanitizer too.
+    func testBothStreamsAndTheRefreshesRunAtOnce() throws {
+        let s = try Stage(), presenter = s.presenter, device = s.renderer.device
+        let eyes = ReadyImage.planar(try VrPresenterTests.frame(device, eye: 64) { _, _, _ in SIMD3(repeating: 0.5) })
+        let screens = try [(160, 90), (81, 45), (90, 160)].map { try picture(device, $0.0, $0.1) { _, _ in .one } }
+        presenter.setRoomScreen(.shown)
+        presenter.submitRoomScreen(screens[0])
+        let stop = OSAllocatedUnfairLock(initialState: false), done = DispatchGroup()
+        DispatchQueue.global().async(group: done) {
+            while !stop.withLock({ $0 }) { presenter.submit(eyes, renderPose: nil, trackingGeneration: nil) }
+        }
+        DispatchQueue.global().async(group: done) {
+            var i = 0
+            while !stop.withLock({ $0 }) {
+                presenter.submitRoomScreen(screens[i / 2 % 3])
+                i += 1
+            }
+        }
+        defer {
+            stop.withLock { $0 = true }
+            done.wait()
+        }
+        try s.run(0.4)
+        let end = CACurrentMediaTime() + 1
+        while CACurrentMediaTime() < end { XCTAssertEqual(try s.run(0.02).middle, 1) }
     }
 
     /// Pictures that stop: the last one stays, and the stats tell how long ago it came.

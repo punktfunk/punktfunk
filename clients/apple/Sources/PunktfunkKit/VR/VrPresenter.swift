@@ -331,11 +331,15 @@ public final class VrPresenter: @unchecked Sendable {
     public func placeRoomScreen() { change { $0.places += 1 } }
 
     private func change(_ body: (inout RoomScreen) -> Void) {
-        newest.withLockUnchecked { newest in
-            var screen = newest.screen ?? RoomScreen()
+        // Freeing a texture takes long, and the link thread waits for this lock.
+        let old = newest.withLockUnchecked { newest in
+            let old = newest.screen
+            var screen = old ?? RoomScreen()
             body(&screen)
             newest.screen = screen
+            return old
         }
+        withExtendedLifetime(old) {}
     }
 
     /// What the presenter has counted since `start`.
