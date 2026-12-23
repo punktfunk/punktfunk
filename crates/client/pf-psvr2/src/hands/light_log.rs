@@ -97,18 +97,23 @@ impl LightLog {
     }
 }
 
+/// A hand in a log line.
+pub(super) fn name(side: Side) -> &'static str {
+    match side {
+        Side::Left => "left",
+        Side::Right => "right",
+    }
+}
+
 impl fmt::Display for Line {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let us = |v: Option<i64>| v.map_or("none".into(), |v| v.to_string());
-        let side = match self.side {
-            Side::Left => "left",
-            Side::Right => "right",
-        };
         let lights = self.lights.map_or("none".into(), |l| format!("{l:.1}"));
         write!(
             f,
-            "hand={side} delay_us={} found={} steps_back={} lights={lights} dark={:.1} way_us={} \
+            "hand={} delay_us={} found={} steps_back={} lights={lights} dark={:.1} way_us={} \
              way_moved_us={} seen={} of={}",
+            name(self.side),
             us(self.delay_us),
             u8::from(self.found),
             self.steps_back,

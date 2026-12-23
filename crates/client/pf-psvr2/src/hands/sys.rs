@@ -66,6 +66,39 @@ pub struct Hand {
     pub seen_ns: i64,
 }
 
+/// What the solver did for one hand: `pf_counts`, field by field.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Counts {
+    pub poses: u32,
+    pub matched: u32,
+    pub searches: u32,
+    pub found: u32,
+    pub out_of_budget: u32,
+    pub no_candidate: u32,
+    pub bad_fit: u32,
+    pub low_coverage: u32,
+    pub rival: u32,
+    pub unconfirmed: u32,
+    pub filter_refused: u32,
+}
+
+impl std::ops::AddAssign for Counts {
+    fn add_assign(&mut self, more: Counts) {
+        self.poses += more.poses;
+        self.matched += more.matched;
+        self.searches += more.searches;
+        self.found += more.found;
+        self.out_of_budget += more.out_of_budget;
+        self.no_candidate += more.no_candidate;
+        self.bad_fit += more.bad_fit;
+        self.low_coverage += more.low_coverage;
+        self.rival += more.rival;
+        self.unconfirmed += more.unconfirmed;
+        self.filter_refused += more.filter_refused;
+    }
+}
+
 /// The learner's rig and the numbers of its newest fit: `pf_hands_learned`. The stored file holds
 /// it by these names.
 #[repr(C)]
@@ -132,6 +165,7 @@ unsafe extern "C" {
         count: *const u32,
     );
     fn pf_hands_pose(hands: *const Opaque, side: c_int, at_ns: i64, out: *mut Hand) -> bool;
+    fn pf_hands_take_counts(hands: *mut Opaque, side: c_int, out: *mut Counts);
 
     pub fn pf_hands_learn_new(
         factory: *const Camera,
@@ -208,6 +242,14 @@ impl Tracker {
         let seen = unsafe { pf_hands_pose(self.0.as_ptr(), side as c_int, at_ns, &mut out) };
         seen.then_some(out)
     }
+
+    /// What it did for a hand since the last call.
+    pub fn take_counts(&mut self, side: usize) -> Counts {
+        let mut out = Counts::default();
+        // SAFETY: a live object; `out` is a local the call writes whole or leaves alone.
+        unsafe { pf_hands_take_counts(self.0.as_ptr(), side as c_int, &mut out) };
+        out
+    }
 }
 
 impl Drop for Tracker {
@@ -257,6 +299,18 @@ const _: () = {
     assert!(offset_of!(Hand, place_tracked) == header::HAND_PLACE_TRACKED);
     assert!(offset_of!(Hand, turn_tracked) == header::HAND_TURN_TRACKED);
     assert!(offset_of!(Hand, seen_ns) == header::HAND_SEEN_NS);
+    assert!(size_of::<Counts>() == header::COUNTS);
+    assert!(offset_of!(Counts, poses) == header::COUNTS_POSES);
+    assert!(offset_of!(Counts, matched) == header::COUNTS_MATCHED);
+    assert!(offset_of!(Counts, searches) == header::COUNTS_SEARCHES);
+    assert!(offset_of!(Counts, found) == header::COUNTS_FOUND);
+    assert!(offset_of!(Counts, out_of_budget) == header::COUNTS_OUT_OF_BUDGET);
+    assert!(offset_of!(Counts, no_candidate) == header::COUNTS_NO_CANDIDATE);
+    assert!(offset_of!(Counts, bad_fit) == header::COUNTS_BAD_FIT);
+    assert!(offset_of!(Counts, low_coverage) == header::COUNTS_LOW_COVERAGE);
+    assert!(offset_of!(Counts, rival) == header::COUNTS_RIVAL);
+    assert!(offset_of!(Counts, unconfirmed) == header::COUNTS_UNCONFIRMED);
+    assert!(offset_of!(Counts, filter_refused) == header::COUNTS_FILTER_REFUSED);
     assert!(size_of::<Learned>() == header::HANDS_LEARNED);
     assert!(offset_of!(Learned, cameras) == header::HANDS_LEARNED_CAMERAS);
     assert!(offset_of!(Learned, version) == header::HANDS_LEARNED_VERSION);
