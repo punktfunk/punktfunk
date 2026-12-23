@@ -302,6 +302,9 @@ they come near.
 **Hang**: a row hangs from the row before it when it belongs to that row's current node and stands
 under it, as a host's buttons stand under its card.
 
+**Pin**: a node is pinned when it stands at a corner or an edge of the node around it, over what
+else that holds, and takes no room there, as the stats panel does over a stream.
+
 **Recoil**: how a list or a row gives way and springs back when a move finds nothing that way.
 
 **Component**: a function that says what a screen, or a part of one, holds, from the screen's

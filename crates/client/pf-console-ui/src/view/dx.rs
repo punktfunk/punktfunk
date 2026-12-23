@@ -16,7 +16,7 @@
 //! only for as long as the virtual DOM still uses that id.
 
 use crate::render::{
-    Attr, Enter, Event as Did, Fire, Follow, Kind, Moves, Painted, Recoil, Span, To, Tree,
+    Attr, Enter, Event as Did, Fire, Follow, Kind, Moves, Painted, Pin, Recoil, Span, To, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -441,6 +441,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "count" => Attr::Count(whole().unwrap_or(0)),
         "extent" => Attr::Extent(length()),
         "at" => Attr::At(whole()),
+        "pin" => Attr::Pin(own(name, value)),
         "number" => Attr::Send(Moves::Number, own(name, value)),
         _ => unreachable!("an attribute without a meaning: {name}"),
     }
@@ -456,7 +457,7 @@ macro_rules! values {
     };
 }
 
-values! { Painted Type Tone To Enter Recoil Follow }
+values! { Painted Type Tone To Enter Recoil Follow Pin }
 
 /// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
@@ -487,7 +488,7 @@ pub(crate) mod dioxus_elements {
 
     elements! {
         column {
-            width max_width max_share height fill grow gap center edge cut focusable label id
+            width max_width max_share height fill grow gap center edge cut focusable label id pin
             shift_x shift_y scale opacity enter recoil
         }
         row {
@@ -500,7 +501,7 @@ pub(crate) mod dioxus_elements {
             shift_x shift_y scale opacity recoil
         }
         paint {
-            painter width max_width height fill grow focusable aims label id at
+            painter width max_width height fill grow focusable aims label id at pin
             shift_x shift_y scale opacity number enter
         }
         text { style tone width max_width grow shift_x shift_y scale opacity }
@@ -548,7 +549,7 @@ pub(crate) mod dioxus_elements {
 pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send};
     pub(crate) use crate::el::Axis;
-    pub(crate) use crate::render::{Enter, Follow, Recoil, Span, To};
+    pub(crate) use crate::render::{Align, Enter, Follow, Pin, Recoil, Span, To};
     pub(crate) use dioxus_core::{use_hook, Element, Event};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};
     pub(crate) use dioxus_hooks::{use_memo, use_signal};

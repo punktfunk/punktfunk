@@ -25,7 +25,7 @@ pub(crate) use paint::reach;
 #[cfg(test)]
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.
-pub(crate) use tree::{Attr, Follow, Kind, Tree};
+pub(crate) use tree::{Align, Attr, Follow, Kind, Pin, Tree};
 pub(crate) use window::Span;
 
 use crate::anim::EntranceAt;

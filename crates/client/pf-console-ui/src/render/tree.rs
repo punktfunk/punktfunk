@@ -76,6 +76,34 @@ pub(crate) enum Follow {
     Centre,
 }
 
+/// Where along one axis of the node around it a pinned node stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // A component names what it needs.
+pub(crate) enum Align {
+    Start,
+    Middle,
+    End,
+}
+
+impl Align {
+    /// Where `len` starts between `from` and `to`, `air` away from the end it stands at.
+    fn place(self, from: f32, to: f32, len: f32, air: f32) -> f32 {
+        match self {
+            Align::Start => from + air,
+            Align::Middle => from + (to - from - len) / 2.0,
+            Align::End => to - len - air,
+        }
+    }
+}
+
+/// A corner, an edge or the middle of the node around it, `air` design units from its sides.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pin {
+    pub(crate) x: Align,
+    pub(crate) y: Align,
+    pub(crate) air: f32,
+}
+
 /// A scroll between frames.
 pub(crate) struct Scrolled {
     pub(super) scroll: Scroll,
@@ -187,6 +215,9 @@ pub(crate) enum Attr {
     Extent(Option<f32>),
     /// Which item of the window around it it is. It is as long as the window's items are.
     At(Option<usize>),
+    /// Stands at a corner or an edge of its parent, over what else that holds, and takes no room
+    /// there. What it holds stands to the same side of it, each as wide as it is.
+    Pin(Option<Pin>),
 }
 
 pub(super) struct Node {
@@ -224,6 +255,8 @@ struct Lengths {
     bleed: Option<f32>,
     /// [`Attr::At`]
     at: Option<usize>,
+    /// [`Attr::Pin`]
+    pin: Option<Pin>,
     /// [`Attr::Fill`]
     fill: bool,
     /// [`Attr::Edge`]
@@ -498,6 +531,17 @@ impl Tree {
             Attr::Edge(on) => self.measured(node, |l| l.edge = on),
             Attr::Bleed(v) => self.measured(node, |l| l.bleed = v),
             Attr::At(v) => self.measured(node, |l| l.at = v),
+            Attr::Pin(pin) => {
+                self.measured(node, |l| l.pin = pin);
+                self.restyle(node, |s| {
+                    (s.position, s.align_items) = match pin.map(|p| p.x) {
+                        None => (Position::Relative, AlignItems::NORMAL),
+                        Some(Align::Start) => (Position::Absolute, AlignItems::START),
+                        Some(Align::Middle) => (Position::Absolute, AlignItems::CENTER),
+                        Some(Align::End) => (Position::Absolute, AlignItems::END),
+                    }
+                });
+            }
             Attr::Count(n) => self.windowed(node, |w| w.count = n),
             Attr::Extent(v) => self.windowed(node, |w| w.extent = v.unwrap_or(0.0)),
             Attr::Hangs(on) => self.scrolling(node, |s| s.hangs = on),
@@ -753,12 +797,18 @@ impl Tree {
             true => (PLATE_AIR * k) as f32,
             false => 0.0,
         };
-        let rect = Rect::from_xywh(
+        let (w, h) = (l.size.width, l.size.height);
+        let mut rect = Rect::from_xywh(
             (at.0 - air) + (air + l.location.x),
             at.1 + l.location.y,
-            l.size.width,
-            l.size.height,
+            w,
+            h,
         );
+        if let (Some(pin), Some(parent)) = (self.node(node).lengths.pin, self.nodes.parent(node)) {
+            let (room, air) = (self.node(parent).rect, (f64::from(pin.air) * k) as f32);
+            let x = pin.x.place(room.left, room.right, w, air);
+            rect = Rect::from_xywh(x, pin.y.place(room.top, room.bottom, h, air), w, h);
+        }
         let n = self.node_mut(node);
         (n.rect, n.scroll) = (rect, scroll);
         let mut inner = scroll;

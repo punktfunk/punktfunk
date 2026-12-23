@@ -1114,6 +1114,44 @@ fn a_cut_node_hides_what_slides_out_of_it() {
 
 /// A card takes the width it wants, and on a narrow screen the share of the row that lets the
 /// next one show.
+/// A pinned node counts from its parent's corner, edge or middle. It moves nothing beside it, and
+/// what it holds keeps its own width on the side it stands at.
+#[test]
+fn a_pinned_node_stands_at_its_parents_corner() {
+    let mut tree = Tree::default();
+    let under = block(&mut tree, 10.0);
+    tree.set(under, Attr::Grow(true));
+    tree.append(tree.root(), under);
+    let (wide, narrow) = (block(&mut tree, 20.0), block(&mut tree, 20.0));
+    tree.set(wide, Attr::Width(Some(80.0)));
+    tree.set(narrow, Attr::Width(Some(30.0)));
+    let column = tree.create(Kind::Column);
+    tree.set(column, Attr::Gap(Some(5.0)));
+    tree.append(column, wide);
+    tree.append(column, narrow);
+    tree.append(tree.root(), column);
+    // Pinned, where the two blocks start and the top of the first, in a tree of 400 by 300.
+    use Align::{End, Middle, Start};
+    for ((x, y), lefts, top) in [
+        ((Start, Start), [20.0, 20.0], 20.0),
+        ((End, Start), [220.0, 320.0], 20.0),
+        ((Start, End), [20.0, 20.0], 190.0),
+        ((Middle, End), [120.0, 170.0], 190.0),
+        ((End, Middle), [220.0, 320.0], 105.0),
+    ] {
+        tree.set(column, Attr::Pin(Some(Pin { x, y, air: 10.0 })));
+        frame_at(&mut tree, (400.0, 300.0), 2.0);
+        let (a, b) = (tree.node(wide).rect, tree.node(narrow).rect);
+        assert_eq!([a.left, b.left], lefts, "{x:?} {y:?}");
+        assert_eq!((a.top, b.top), (top, top + 50.0), "{x:?} {y:?}");
+        assert_eq!(tree.node(under).rect, Rect::from_wh(400.0, 300.0));
+    }
+    tree.set(column, Attr::Pin(None));
+    frame_at(&mut tree, (400.0, 300.0), 2.0);
+    let rects = [under, wide, narrow].map(|n| tree.node(n).rect);
+    assert_eq!(rects.map(|r| r.top), [0.0, 210.0, 260.0], "in the flow");
+}
+
 #[test]
 fn a_card_keeps_to_its_share_of_the_row() {
     let (mut tree, _, cards) = page(3, Follow::Start);
