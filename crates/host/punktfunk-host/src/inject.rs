@@ -13,8 +13,6 @@ use punktfunk_core::input::GamepadFrame;
 #[cfg(test)]
 pub(crate) mod fake_pads;
 pub(crate) mod pad_backends;
-// The pad census keys this file by its path, so it stays under `native/`.
-#[path = "native/gamepad.rs"]
 pub(crate) mod pad_kind;
 pub(crate) mod pad_router;
 

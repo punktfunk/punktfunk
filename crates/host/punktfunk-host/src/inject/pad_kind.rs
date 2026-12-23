@@ -1,4 +1,4 @@
-//! Which virtual pad this host builds, for both planes ([`crate::inject::pad_kind`]).
+//! Which virtual pad this host builds, for both planes.
 //!
 //! [`pick_gamepad`] maps client [`GamepadPref`] plus `PUNKTFUNK_GAMEPAD` onto a backend this
 //! host can build (compile-time OS flags). [`resolve_gamepad`] is the session shell: env, logs,
