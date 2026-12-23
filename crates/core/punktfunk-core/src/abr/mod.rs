@@ -27,6 +27,9 @@ pub mod budget;
 mod cap;
 mod controller;
 pub mod feed;
+pub mod frame_rule;
+#[cfg(test)]
+mod frame_rule_sim;
 pub mod governor;
 mod growth;
 #[cfg(test)]
