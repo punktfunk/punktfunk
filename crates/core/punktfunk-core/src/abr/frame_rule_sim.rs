@@ -1038,6 +1038,25 @@ fn h2_grouped_release_of_a_sliced_2160p_frame() {
     h2("H2-2160-whole", "H2-2160-sliced", P2160);
 }
 
+/// Slices of a 6.5 ms encode at 120 fps, and packets released once in `part` of a pause between
+/// them. Returns the lowest rate and the settled one.
+fn h2_short(id: &'static str, part: f64) -> (f64, f64) {
+    let mut sc = scenario(id, 120.0, P1080, 245.0);
+    sc.runs = (4, 6.5e3);
+    sc.group_us = part * sc.runs.1 / 3.0;
+    let rows = &run(&sc)[0];
+    let rate = (lowest(rows, 2.0, 30.0), settled(rows));
+    println!("{id}: {:.0} Mbit/s, lowest {:.0}", rate.1, rate.0);
+    rate
+}
+
+/// The whole first slice often comes in one read.
+#[test]
+fn h2_a_first_slice_read_at_once_is_no_queue() {
+    let (_, rate) = h2_short("H2-first-slice", 0.9);
+    assert!(rate > 0.9 * P1080, "{rate}");
+}
+
 #[test]
 #[ignore = "a stretch shorter than one release period stays unseen"]
 fn t9_grouped_release_settles() {

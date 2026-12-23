@@ -179,16 +179,17 @@ impl Sent {
     }
 
     /// Of the bytes from `offset` on: the time the socket was fed with them, and the time from the
-    /// first of them to the last with the pauses between runs.
+    /// byte before them to the last, with the pauses between runs.
     fn hand_off(&self, mut offset: f64) -> (f64, f64) {
         let mut fed = 0.0;
         let mut from = None;
         for run in &self.runs {
             let skipped = offset.min(run.bytes);
             offset -= skipped;
-            if skipped < run.bytes {
-                fed += (run.bytes - skipped) / run.pace;
-                from.get_or_insert(run.start_us + skipped / run.pace);
+            fed += (run.bytes - skipped) / run.pace;
+            // Less than half a packet into a run is the mean packet size's rounding.
+            if skipped > 0.5 * self.packet() || from.is_none() {
+                from = Some(run.start_us + skipped / run.pace);
             }
         }
         (fed, from.map_or(0.0, |from| self.end_us() - from))
@@ -1346,6 +1347,31 @@ mod tests {
             fixed: None,
             port: None,
         }
+    }
+
+    /// The client counts bytes in packets of the mean size, so a slice's end is not exact.
+    #[test]
+    fn a_first_read_that_ends_with_a_slice_leaves_the_pause_after_it() {
+        let run = |start_us| Run {
+            start_us,
+            bytes: 10.0 * PACKET,
+            pace: PACKET,
+        };
+        let sent = Sent {
+            index: 1,
+            runs: vec![run(0.0), run(1e3)],
+            packets: 20,
+            queued: false,
+            encode_wait_us: None,
+            encode_us: None,
+            encode_stay_us: None,
+        };
+        for off in [-9.0, 0.0, 9.0] {
+            let (_, span_us) = sent.hand_off(10.0 * PACKET + off);
+            assert!(near(span_us, 1e3), "{span_us}");
+        }
+        let (_, span_us) = sent.hand_off(11.0 * PACKET);
+        assert!(near(span_us, 9.0), "{span_us}");
     }
 
     /// Frames `from..to`, big and small in turn, over a link that takes `cost` per byte, through a
