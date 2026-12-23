@@ -18,6 +18,9 @@ use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::Rect;
 use taffy::{NodeId, TraversePartialTree};
 
+/// How many targets of a row a jump passes.
+const JUMP: isize = 5;
+
 impl Tree {
     /// Takes a menu event. The pulse is what the tree did on its own; a listener that acted on
     /// a direction leaves none, as its owner knows better.
@@ -34,6 +37,8 @@ impl Tree {
                 self.activate(on, fire);
                 MenuPulse::Confirm
             }),
+            MenuEvent::JumpBack if self.sideways() => Some(self.skip(-JUMP, fire)),
+            MenuEvent::JumpForward if self.sideways() => Some(self.skip(JUMP, fire)),
             MenuEvent::Secondary => self.told(Event::Secondary, fire),
             MenuEvent::Tertiary => self.told(Event::Tertiary, fire),
             MenuEvent::Back => self.told(Event::Back, fire),
@@ -49,13 +54,11 @@ impl Tree {
         let on = (self.targets().iter().copied()).find(|t| Some(id(*t)) == hit);
         match (p.kind, on) {
             (PointerKind::Scroll { up }, _) => {
-                let dir = match (self.sideways(), up) {
-                    (false, true) => MenuDir::Up,
-                    (false, false) => MenuDir::Down,
-                    (true, true) => MenuDir::Left,
-                    (true, false) => MenuDir::Right,
+                match (self.sideways(), up) {
+                    (false, true) => self.travel(MenuDir::Up, fire),
+                    (false, false) => self.travel(MenuDir::Down, fire),
+                    (true, up) => self.skip(if up { -1 } else { 1 }, fire),
                 };
-                self.travel(dir, fire);
                 true
             }
             // A pointer at rest sends a move every frame; only a new node takes focus.
@@ -77,7 +80,8 @@ impl Tree {
         }
     }
 
-    /// Focus stands in a sideways scroll, and nothing around it runs down: a wheel steps along it.
+    /// Focus stands in a sideways scroll, and nothing around it runs down: a wheel and a jump go
+    /// along it.
     fn sideways(&self) -> bool {
         let around = |n: &NodeId| self.around(*n);
         let mut scrolls = std::iter::successors(self.focus.as_ref().and_then(around), around);
@@ -209,6 +213,35 @@ impl Tree {
             }
             None => {
                 self.kick(from, dir);
+                MenuPulse::Boundary
+            }
+        }
+    }
+
+    /// Goes `by` targets along the focused one's row, as far as the row has them.
+    fn skip(&mut self, by: isize, fire: Fire) -> MenuPulse {
+        let Some((row, from)) = (self.focus).and_then(|f| Some((self.row(f)?, f))) else {
+            return MenuPulse::Boundary;
+        };
+        let held = || (self.targets().iter().copied()).filter(|t| self.around(*t) == Some(row));
+        let at = held().position(|t| t == from).unwrap_or(0);
+        let to = held().take(at.saturating_add_signed(by) + 1).last();
+        self.follow_again(from, Some(Axis::Horizontal));
+        match to.filter(|to| *to != from) {
+            Some(to) => {
+                self.give(to, fire);
+                self.follow_again(to, None);
+                MenuPulse::Move
+            }
+            None => {
+                self.kick(
+                    from,
+                    if by < 0 {
+                        MenuDir::Left
+                    } else {
+                        MenuDir::Right
+                    },
+                );
                 MenuPulse::Boundary
             }
         }

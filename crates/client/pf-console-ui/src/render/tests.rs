@@ -926,6 +926,32 @@ fn a_quick_step_down_still_remembers_its_card() {
     assert_eq!(tree.focus, Some(cards[1]));
 }
 
+/// A jump passes five cards, or as many as there are, and recoils where there is none.
+#[test]
+fn a_jump_goes_along_the_row() {
+    let (mut tree, _, cards) = page(8, Follow::Start);
+    frame(&mut tree);
+    let mut go = |ev, from: usize| {
+        let pulse = tree.menu(ev, &mut |_, _| false);
+        let at = cards.iter().position(|n| Some(*n) == tree.focus).unwrap();
+        assert_eq!(matches!(pulse, Some(MenuPulse::Move)), at != from);
+        assert_eq!(tree.bump.vel != 0.0, at == from);
+        at
+    };
+    use MenuEvent::{JumpBack, JumpForward};
+    assert_eq!(go(JumpForward, 0), 5);
+    assert_eq!(go(JumpForward, 5), 7);
+    assert_eq!(go(JumpBack, 7), 2);
+    assert_eq!(go(JumpBack, 2), 0);
+    assert_eq!(go(JumpBack, 0), 0);
+    let (mut tree, _, blocks) = list(8);
+    let pulse = tree.menu(JumpForward, &mut |_, _| false);
+    assert!(
+        pulse.is_none() && tree.focus == Some(blocks[0]),
+        "not a list's"
+    );
+}
+
 /// Before the first frame nothing has a place, and the rows still are rows.
 #[test]
 fn a_step_before_the_first_frame_keeps_to_its_row() {
