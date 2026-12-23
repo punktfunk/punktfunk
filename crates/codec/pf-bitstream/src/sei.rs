@@ -120,7 +120,7 @@ fn first_recovery_point_payload(rbsp: &[u8]) -> Result<Option<&[u8]>, String> {
 }
 
 /// 7.4.1: `00 00 03` encodes two zeros; drop the `03`.
-fn strip_emulation_prevention(data: &[u8]) -> Vec<u8> {
+pub fn strip_emulation_prevention(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
     let mut zeros = 0usize;
     for &byte in data {

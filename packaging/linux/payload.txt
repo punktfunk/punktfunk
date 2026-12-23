@@ -48,6 +48,11 @@ host usr/share/icons/hicolor/48x48/apps/punktfunk-tray-streaming.png
 host usr/share/punktfunk/install-kind
 host usr/lib/punktfunk/steamvr/driver.vrdrivermanifest
 host usr/lib/punktfunk/steamvr/bin/linux64/driver_punktfunk.so
+host usr/lib/punktfunk/steamvr/resources/driver.vrresources
+host usr/lib/punktfunk/steamvr/resources/icons/playstation_vr2_sense_left.svg
+host usr/lib/punktfunk/steamvr/resources/icons/playstation_vr2_sense_right.svg
+host usr/lib/punktfunk/steamvr/resources/input/playstation_vr2_sense_profile.json
+host usr/lib/punktfunk/steamvr/resources/input/playstation_vr2_sense_remapping.json
 client usr/bin/punktfunk-client
 client usr/bin/punktfunk-session
 client usr/bin/punktfunk

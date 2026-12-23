@@ -498,10 +498,8 @@ done
 # over by absolute path (build-rpm.sh), because the driver is not built from this tarball. Undefined
 # (a plain rpmbuild, or COPR) ships no folder.
 %if %{defined pf_prebuilt_steamvr_driver}
-install -Dm0644 %{pf_prebuilt_steamvr_driver}/driver.vrdrivermanifest \
-                %{buildroot}%{_prefix}/lib/punktfunk/steamvr/driver.vrdrivermanifest
-install -Dm0644 %{pf_prebuilt_steamvr_driver}/bin/linux64/driver_punktfunk.so \
-                %{buildroot}%{_prefix}/lib/punktfunk/steamvr/bin/linux64/driver_punktfunk.so
+install -d %{buildroot}%{_prefix}/lib/punktfunk
+cp -R %{pf_prebuilt_steamvr_driver} %{buildroot}%{_prefix}/lib/punktfunk/steamvr
 %endif
 %endif
 
