@@ -122,6 +122,12 @@ mod linux {
                 pf_seats::linux::mount_share::run(check, mount, options, source, stage, upper);
             return ExitCode::from(code);
         }
+        if let [verb, check, steamapps, stage] = args.as_slice()
+            && verb == pf_seats::linux::mount_share::BESIDE
+        {
+            let code = pf_seats::linux::mount_share::run_beside(check, steamapps, stage);
+            return ExitCode::from(code);
+        }
         match run(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
@@ -401,6 +407,7 @@ mod linux {
             .spawn(move || pads::serve(pads_listener, for_pads))
             .map_err(|e| format!("start the pad broker: {e}"))?;
         notify_ready();
+        service.backend().close_libraries(&service.ledger());
         // A request that arrives while autostart seats come up waits in the socket's queue.
         if let Err(error) = service.reconcile_startup() {
             tracing::warn!(code = ?error.code, "seat autostart: {}", error.message);

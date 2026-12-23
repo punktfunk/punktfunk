@@ -48,7 +48,7 @@ pub fn run_speed_probe_with(
     progress: impl FnMut(u32),
 ) -> Result<SpeedReport, String> {
     let c = connect_for_probe(addr, port, fp_hex, identity, video_codecs, false)?;
-    health::speed_test(&c, progress).map_err(speed_error)
+    health::speed_test(&c, progress).map_err(logged)
 }
 
 /// The whole network check ([`punktfunk_core::client::health::health_check`]) over a
@@ -62,7 +62,7 @@ pub fn run_network_check_with(
     progress: impl FnMut(u32),
 ) -> Result<health::HealthReport, String> {
     let c = connect_for_probe(addr, port, fp_hex, identity, video_codecs, true)?;
-    health::health_check(&c, progress).map_err(speed_error)
+    health::health_check(&c, progress).map_err(logged)
 }
 
 /// The decode-less connect both measurements share: 720p60, no launch, host-default
@@ -118,11 +118,49 @@ fn connect_for_probe(
     })
 }
 
-fn speed_error(e: SpeedError) -> String {
+/// [`speed_error`], with the cause in the log.
+fn logged(e: SpeedError) -> String {
     tracing::warn!(error = ?e, "speed test");
+    speed_error(e)
+}
+
+/// Why a measurement gave no figure, in the player's words. The caller logs the cause.
+pub fn speed_error(e: SpeedError) -> String {
     match e {
-        SpeedError::Request(_) => pf_l10n::client::speedtest_not_started_body().to_string(),
-        SpeedError::Declined => pf_l10n::client::speedtest_declined_body().to_string(),
-        SpeedError::Timeout => pf_l10n::client::speedtest_timeout_body().to_string(),
+        SpeedError::Request(_) => pf_l10n::client::speedtest_not_started_body(),
+        SpeedError::Declined => pf_l10n::client::speedtest_declined_body(),
+        SpeedError::Timeout => pf_l10n::client::speedtest_timeout_body(),
+    }
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pf_l10n::client;
+
+    /// Each kind of failure says its own message, in the app's language.
+    #[test]
+    fn a_failed_measurement_says_its_own_message() {
+        let kinds = || {
+            [
+                SpeedError::Request(punktfunk_core::PunktfunkError::Closed),
+                SpeedError::Declined,
+                SpeedError::Timeout,
+            ]
+        };
+        assert_eq!(
+            kinds().map(speed_error),
+            [
+                client::speedtest_not_started_body(),
+                client::speedtest_declined_body(),
+                client::speedtest_timeout_body(),
+            ]
+        );
+        pf_l10n::with_language("en-XA", || {
+            for said in kinds().map(speed_error) {
+                assert!(said.starts_with('['), "{said}");
+            }
+        });
     }
 }
