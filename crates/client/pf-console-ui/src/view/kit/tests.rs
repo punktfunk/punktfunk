@@ -16,6 +16,7 @@ use MenuDir::{Down, Left, Right, Up};
 
 mod against;
 mod tabs;
+mod typing;
 
 /// What a list told its screen.
 #[derive(Clone, Copy, Debug, PartialEq)]

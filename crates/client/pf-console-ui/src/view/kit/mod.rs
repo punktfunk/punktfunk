@@ -4,12 +4,21 @@
 //! motion are the tree's. It sends no message of its own: it hands what the player did to the
 //! handler it was given, and the screen's handler [`send`](super::prelude::send)s.
 
+#[cfg_attr(not(test), allow(dead_code))]
+// No screen with a text field is drawn from a component yet.
+mod keyboard;
 mod list;
 mod row;
 mod tabs;
 #[cfg(test)]
 mod tests;
+#[cfg_attr(not(test), allow(dead_code))] // As above.
+mod typing;
 
+#[allow(unused_imports)] // As above.
+pub(crate) use keyboard::Keyboard;
 pub(crate) use list::{Foot, List};
 #[allow(unused_imports)] // No screen with sections is drawn from a component yet.
 pub(crate) use tabs::Tabs;
+#[allow(unused_imports)] // As above.
+pub(crate) use typing::{Typed, Typing};

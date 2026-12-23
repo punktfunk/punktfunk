@@ -12,16 +12,16 @@ use pf_client_core::overlay_actions::{key_legend, KEY_GRID};
 use skia_safe::{Canvas, Color4f, Paint, PathBuilder, RRect, Rect};
 
 /// A key's height, the gap between keys and the tray's padding round them, dp.
-const KEY_H: f64 = 42.0;
-const KEY_GAP: f64 = 7.0;
-const TRAY_PAD: f64 = 14.0;
+pub(crate) const KEY_H: f64 = 42.0;
+pub(crate) const KEY_GAP: f64 = 7.0;
+pub(crate) const TRAY_PAD: f64 = 14.0;
 /// The least share of its height a key lowers to: a key half as tall still holds its glyph.
 /// The gap and the padding never lower: the focus plate's outset fills the gap.
-const FIT_FLOOR: f64 = 0.5;
+pub(crate) const FIT_FLOOR: f64 = 0.5;
 /// The tray's width before the screen narrows it, dp, and its least air from each side.
-const TRAY_W: f64 = 560.0;
-const PAD_W: f64 = 344.0;
-const TRAY_SIDE: f64 = 16.0;
+pub(crate) const TRAY_W: f64 = 560.0;
+pub(crate) const PAD_W: f64 = 344.0;
+pub(crate) const TRAY_SIDE: f64 = 16.0;
 /// A key face's strength, and Shift's while it is armed.
 const FACE: f32 = 0.08;
 const FACE_ARMED: f32 = 0.3;
@@ -33,11 +33,11 @@ const GLYPH: Type = Type {
 
 /// The tray of named keys: a key's height, the gap between keys, a letter key's width and the
 /// air a longer name takes beside it, dp. Its width before the screen narrows it, dp.
-const NAME_KEY_H: f64 = 38.0;
-const NAME_GAP: f64 = 6.0;
+pub(crate) const NAME_KEY_H: f64 = 38.0;
+pub(crate) const NAME_GAP: f64 = 6.0;
 const NAME_UNIT: f64 = 34.0;
 const NAME_AIR: f64 = 16.0;
-const NAMES_W: f64 = 640.0;
+pub(crate) const NAMES_W: f64 = 640.0;
 /// A chosen key's face and edge, and how far a press lightens the focused face toward white.
 const CHOSEN: f32 = 0.35;
 const CHOSEN_EDGE: f32 = 0.9;
@@ -68,8 +68,8 @@ pub enum KeyMsg {
     Done,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Key {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Key {
     Char(char),
     /// Arms the next letter as a capital.
     Shift,
@@ -82,7 +82,7 @@ enum Key {
 
 /// Which keys the tray shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-enum Layer {
+pub(crate) enum Layer {
     #[default]
     Letters,
     Symbols,
@@ -94,7 +94,7 @@ enum Layer {
 /// first in the bottom row, so a swap leaves the plate on it; together with Shift they type every
 /// printable ASCII character, and the letters' last column is hostname punctuation. The pad is a
 /// phone's: three rows of three digits, then delete, 0 and Done.
-fn key_rows(layer: Layer) -> &'static [Vec<Key>] {
+pub(crate) fn key_rows(layer: Layer) -> &'static [Vec<Key>] {
     use std::sync::OnceLock;
     static LETTERS: OnceLock<Vec<Vec<Key>>> = OnceLock::new();
     static SYMBOLS: OnceLock<Vec<Vec<Key>>> = OnceLock::new();
@@ -134,6 +134,37 @@ fn key_rows(layer: Layer) -> &'static [Vec<Key>] {
             ]
         }),
     }
+}
+
+/// What pressing `key` asks for, on a keyboard with `shift` armed or not that shows `layer`. Shift
+/// arms one capital; any typed key spends it. The layer key swaps the rows.
+pub(crate) fn strike(key: Key, shift: &mut bool, layer: &mut Layer) -> (KeyMsg, Option<MenuPulse>) {
+    let armed = std::mem::take(shift);
+    match key {
+        Key::Char(c) if armed => (KeyMsg::Type(c.to_ascii_uppercase()), None),
+        Key::Char(c) => (KeyMsg::Type(c), None),
+        Key::Shift => {
+            *shift = !armed;
+            (KeyMsg::None, Some(MenuPulse::Move))
+        }
+        Key::Layer => {
+            *layer = match *layer {
+                Layer::Letters => Layer::Symbols,
+                Layer::Symbols => Layer::Letters,
+                Layer::Pad => Layer::Pad,
+            };
+            (KeyMsg::None, Some(MenuPulse::Move))
+        }
+        Key::Space => (KeyMsg::Type(' '), None),
+        Key::Backspace => (KeyMsg::Backspace, None),
+        Key::Done => (KeyMsg::Done, Some(MenuPulse::Confirm)),
+    }
+}
+
+/// The key that a step up or down goes to from key `col` of a row of `from` keys to one of `to`:
+/// as far along as that one, so Done goes up to the last letter, and to no key in the middle.
+pub(crate) fn across(col: usize, from: usize, to: usize) -> usize {
+    (col as f64 * (to - 1) as f64 / (from - 1).max(1) as f64).round() as usize
 }
 
 /// What input to an open text field asks of the screen that owns it. Typing and deleting
@@ -268,32 +299,13 @@ impl Keyboard {
         self.strike(key)
     }
 
-    /// What pressing `key` asks for. Shift arms one capital; any typed key spends it. The
-    /// layer key swaps the rows under the cursor, which stays in the bottom row's first slot.
+    /// [`strike`]. Once the rows are swapped the cursor stays in the bottom row's first slot.
     fn strike(&mut self, key: Key) -> (KeyMsg, Option<MenuPulse>) {
-        let shift = std::mem::take(&mut self.shift);
-        match key {
-            Key::Char(c) if shift => (KeyMsg::Type(c.to_ascii_uppercase()), None),
-            Key::Char(c) => (KeyMsg::Type(c), None),
-            Key::Shift => {
-                self.shift = !shift;
-                (KeyMsg::None, Some(MenuPulse::Move))
-            }
-            Key::Layer => {
-                self.layer = match self.layer {
-                    Layer::Letters => Layer::Symbols,
-                    Layer::Symbols => Layer::Letters,
-                    Layer::Pad => Layer::Pad,
-                };
-                let rows = key_rows(self.layer);
-                self.row = self.row.min(rows.len() - 1);
-                self.col = self.col.min(rows[self.row].len() - 1);
-                (KeyMsg::None, Some(MenuPulse::Move))
-            }
-            Key::Space => (KeyMsg::Type(' '), None),
-            Key::Backspace => (KeyMsg::Backspace, None),
-            Key::Done => (KeyMsg::Done, Some(MenuPulse::Confirm)),
-        }
+        let asks = strike(key, &mut self.shift, &mut self.layer);
+        let rows = key_rows(self.layer);
+        self.row = self.row.min(rows.len() - 1);
+        self.col = self.col.min(rows[self.row].len() - 1);
+        asks
     }
 
     /// The plate on screen, before its outset; tests follow it in from the field's row.
@@ -323,11 +335,8 @@ impl Keyboard {
                         if next < 0 || next >= rows.len() as i32 {
                             return (KeyMsg::None, Some(MenuPulse::Boundary));
                         }
-                        // Proportional column map across unequal row widths
-                        // (Done goes up to the last letter, not "e").
-                        let from = (rows[row as usize].len() - 1).max(1) as f64;
-                        let to = (rows[next as usize].len() - 1) as f64;
-                        col = (col as f64 * to / from).round() as i32;
+                        let (from, to) = (rows[row as usize].len(), rows[next as usize].len());
+                        col = across(self.col, from, to) as i32;
                         row = next;
                     }
                 }
@@ -522,7 +531,7 @@ fn key_id(row: usize, col: usize) -> Id {
 /// One key's face and legend in `r`. Focus is the plate behind it. Armed, Shift's face is
 /// lit and the letters show the capital they would type. The layer key names the other layer.
 #[allow(clippy::too_many_arguments)]
-fn draw_key(
+pub(crate) fn draw_key(
     canvas: &Canvas,
     ui: &Frame,
     fonts: &Fonts,
@@ -568,7 +577,7 @@ fn draw_key(
 }
 
 /// A tray's plate at `rect`, px, with a card's corner: the keyboard's and the key tray's.
-fn plate(canvas: &Canvas, ui: &Frame, rect: Rect, k: f64) {
+pub(crate) fn plate(canvas: &Canvas, ui: &Frame, rect: Rect, k: f64) {
     // The plate covers the screen's text under it.
     #[cfg(test)]
     crate::textprobe::layer();
@@ -806,23 +815,20 @@ impl KeyTray {
         k: f64,
         chosen: &[&str],
     ) {
-        let kf = k as f32;
         let tray_w = (NAMES_W * k).min(w - 2.0 * TRAY_SIDE * k);
         let tray_h = self.height() * k;
         let x0 = (w - tray_w) / 2.0;
         let y0 = bottom - tray_h * seat;
         let rect = Rect::from_xywh(x0 as f32, y0 as f32, tray_w as f32, tray_h as f32);
         plate(canvas, ui, rect, k);
-        let (gap, key_h, unit) = (NAME_GAP * k, NAME_KEY_H * k, NAME_UNIT * k);
-        let name = fonts.at(Type::NOTE, k);
-        let width = |l: &str| (f64::from(name.measure(l)) + NAME_AIR * k).max(unit);
+        let (gap, key_h) = (NAME_GAP * k, NAME_KEY_H * k);
+        let width = |l: &str| name_w(fonts, l, k) * k;
         let run = |row: &[(&str, String)]| {
             row.iter().map(|(_, l)| width(l)).sum::<f64>() + gap * (row.len() as f64 - 1.0)
         };
         // A row wider than the tray narrows the whole tray: keys, gaps and names alike.
         let widest = self.grid.iter().map(|row| run(row)).fold(0.0, f64::max);
         let fit = ((tray_w - 2.0 * TRAY_PAD * k) / widest).min(1.0);
-        let drawn = fonts.at(Type::NOTE, k * fit);
         for (r, row) in self.grid.iter().enumerate() {
             let widths: Vec<f64> = row.iter().map(|(_, l)| width(l) * fit).collect();
             let total: f64 = widths.iter().sum::<f64>() + gap * fit * (row.len() as f64 - 1.0);
@@ -833,39 +839,57 @@ impl KeyTray {
                 self.keys[r][c] = kr;
                 let focused = r == self.row && c == self.col;
                 let is_chosen = chosen.contains(key);
-                let face = if focused {
-                    let mut b = ui.accent(ACCENT);
-                    if self.flash > 0.02 {
-                        let f = self.flash as f32;
-                        b = Color4f {
-                            r: b.r + (1.0 - b.r) * FLASH * f,
-                            g: b.g + (1.0 - b.g) * FLASH * f,
-                            a: 1.0,
-                            ..b
-                        };
-                    }
-                    b
-                } else if is_chosen {
-                    ui.accent(CHOSEN)
-                } else {
-                    ui.fg(FACE)
-                };
-                let rr = key_face(canvas, kr, corner::KEY as f32 * kf, face);
-                if is_chosen && !focused {
-                    canvas.draw_rrect(rr, &stroke(ui.accent(CHOSEN_EDGE), kf));
-                }
-                // Accent fill: legend ink is `on_accent`, not field `fg`.
-                let ink = if focused {
-                    ui.on_accent()
-                } else {
-                    ui.ink(Tone::FULL)
-                };
-                let tw = f64::from(drawn.measure(legend));
-                drawn.mid(canvas, legend, x + (kw - tw) / 2.0, y + key_h / 2.0, ink);
+                let pressed = focused.then_some(self.flash);
+                draw_name(canvas, ui, fonts, legend, pressed, is_chosen, kr, k);
                 x += kw + gap * fit;
             }
         }
     }
+}
+
+/// How wide the key named `legend` is, dp.
+pub(crate) fn name_w(fonts: &Fonts, legend: &str, k: f64) -> f64 {
+    (f64::from(fonts.at(Type::NOTE, k).measure(legend)) / k + NAME_AIR).max(NAME_UNIT)
+}
+
+/// The key named `legend` in `r`: `pressed` is how much is left of a press on it, for the one with
+/// focus. On a key narrower than [`name_w`] the name is as much smaller.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_name(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    legend: &str,
+    pressed: Option<f64>,
+    chosen: bool,
+    r: Rect,
+    k: f64,
+) {
+    let face = match pressed {
+        Some(f) => {
+            let (b, by) = (ui.accent(ACCENT), FLASH * f as f32);
+            Color4f {
+                r: b.r + (1.0 - b.r) * by,
+                g: b.g + (1.0 - b.g) * by,
+                ..b
+            }
+        }
+        None if chosen => ui.accent(CHOSEN),
+        None => ui.fg(FACE),
+    };
+    let rr = key_face(canvas, r, (corner::KEY * k) as f32, face);
+    if chosen && pressed.is_none() {
+        canvas.draw_rrect(rr, &stroke(ui.accent(CHOSEN_EDGE), k as f32));
+    }
+    // Accent fill: legend ink is `on_accent`, not field `fg`.
+    let ink = match pressed {
+        Some(_) => ui.on_accent(),
+        None => ui.ink(Tone::FULL),
+    };
+    let fit = (f64::from(r.width()) / (name_w(fonts, legend, k) * k)).min(1.0);
+    let (cx, cy) = (f64::from(r.center_x()), f64::from(r.center_y()));
+    let name = fonts.at(Type::NOTE, k * fit);
+    name.mid_centered(canvas, legend, cx, cy, ink);
 }
 
 /// Nearest key centre to `x` — Up/Down keep a keyboard column on staggered rows.

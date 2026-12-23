@@ -9,7 +9,9 @@
 //! keeps its focus and its motion for as long as it keeps its id, wherever it goes in the list.
 
 use super::row::{Heading, Row};
+use super::typing::{Typed, Typing};
 use crate::anim::springs;
+use crate::input::Key;
 use crate::pointer::PointerKind;
 use crate::render::Painted;
 use crate::theme::{corner, space};
@@ -28,6 +30,11 @@ pub(crate) fn List(
     /// have no outline of their own.
     #[props(default)]
     card: bool,
+    /// The open text field. Its row is the one with the caret, and what is typed on a keyboard of
+    /// the platform goes to `ontyped`.
+    #[props(default)]
+    typing: Option<Typing>,
+    ontyped: Option<EventHandler<Typed>>,
     /// OK, a click or a tap on a row, also on one that is not enabled.
     onpick: EventHandler<usize>,
     /// Left (−1) or right (1) on a row. Without it such a step is refused.
@@ -51,12 +58,13 @@ pub(crate) fn List(
                 }
             }
         });
+        let input = typing.filter(|_| row.caret).map(|t| t.input(&row));
         let row = rsx! {
             Line {
                 key: "{id}",
-                id, i, row, dots, card,
+                id, i, row, dots, card, input,
                 at: at == Some(i),
-                onpick, onadjust, onseek, onfocus,
+                onpick, onadjust, onseek, onfocus, ontyped,
             }
         };
         heading.into_iter().chain([row])
@@ -84,11 +92,19 @@ fn Line(
     dots: f64,
     card: bool,
     at: bool,
+    input: Option<Input>,
     onpick: EventHandler<usize>,
     onadjust: Option<EventHandler<(usize, i32)>>,
     onseek: Option<EventHandler<(usize, f32)>>,
     onfocus: Option<EventHandler<usize>>,
+    ontyped: Option<EventHandler<Typed>>,
 ) -> Element {
+    // Without an open field the listeners send nothing, and the event goes on up.
+    let typed = ontyped.filter(|_| input.is_some());
+    let system = typed.filter(|_| input.as_ref().is_some_and(|i| i.system));
+    let tell = |to: Option<EventHandler<Typed>>, what: fn() -> Typed| {
+        move |_: Event<()>| to.iter().for_each(|f| f.call(what()))
+    };
     let knob = match row.control {
         Control::Toggle(on) => Some(To(f64::from(u8::from(on)), springs::FOCUS.kc())),
         _ => None,
@@ -104,6 +120,17 @@ fn Line(
             number: knob,
             painter: Painted::new(Row { spec: row, dots, card }),
             enter: Enter::Row(i),
+            input,
+            ontext: move |e: Event<Zeroizing<String>>| {
+                typed.iter().for_each(|f| f.call(Typed::Text((*e.data()).clone())));
+            },
+            onkey: move |e: Event<Key>| {
+                if let Some((f, key)) = typed.zip(Typed::of(*e.data())) {
+                    f.call(key);
+                }
+            },
+            onsecondary: tell(system, || Typed::Done),
+            onback: tell(system, || Typed::Close),
             onactivate: move |_| onpick.call(i),
             onfocus: move |_| onfocus.iter().for_each(|f| f.call(i)),
             onmove: move |e: Event<MenuDir>| {
