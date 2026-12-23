@@ -1839,12 +1839,16 @@ fn a_glide_goes_on_while_the_solver_is_busy() {
         app.arrive();
         app.now += REFRESH_NS;
         for side in 0..2 {
+            // The solver is busy again at once: this is the answer that its last run left.
+            let left = {
+                let _solving = lock(&app.s.hands.state);
+                app.ask(side, 0)
+            };
             let now = app.told(side);
-            let (off, turn) = (
-                apart(busy[side][1], now.place),
-                turn_apart(busy[side][1], now.place),
-            );
-            assert!(off < 0.02 && turn < 0.1, "hand {side}: {off} m, {turn}");
+            for busy in [busy[side][1], left] {
+                let (off, turn) = (apart(busy, now.place), turn_apart(busy, now.place));
+                assert!(off < 0.02 && turn < 0.1, "hand {side}: {off} m, {turn}");
+            }
             if !before[side].place.tracked && now.place.tracked {
                 let glide = lock(&app.s.hands.state).hands[side].glide.unwrap();
                 assert_eq!(glide.from_ns, now.at_ns);
