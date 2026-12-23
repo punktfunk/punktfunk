@@ -152,8 +152,9 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         return queue.sync {
             let status = file.map { core.startHands($0.path) } ?? core.learnHands(handsStore?.path)
             guard status == PUNKTFUNK_STATUS_OK.rawValue else {
-                senseLog.warning(
-                    "vr hands stay beside the head: \(file?.path ?? "a start without a calibration") refused, status \(status)")
+                // The name alone: the path to it can hold the player's.
+                let start = file?.lastPathComponent ?? "a start without a calibration"
+                senseLog.warning("vr hands stay beside the head: \(start) refused, status \(status)")
                 return nil
             }
             if file == nil {
@@ -262,7 +263,10 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
             queue.asyncAfter(deadline: .now() + Self.handsPollS) { [self] in waitForDark(until: end) }
             return
         }
-        if !dark { senseLog.warning("a sense controller may still be lit: no lights-off in \(Self.handsEndS) s") }
+        if !dark {
+            senseLog.warning("a sense controller may still be lit: no lights-off in \(Self.handsEndS) s")
+            core.isLate = true
+        }
         let then = placing?.then ?? []
         placing?.then = []
         placing?.dark = true

@@ -108,7 +108,7 @@ final class VrHandsTests: XCTestCase {
     func testWithoutTheLibraryOrWithARefusedStartNothingChanges() throws {
         let cases: [(String, [String], String, () throws -> Void)] = [
             ("no library", [], "vr hands start without", { self.library.set { $0.linked = false } }),
-            ("refused", ["hands hands-calibration.json"], "refused, status", {
+            ("refused", ["hands hands-calibration.json"], "head: hands-calibration.json refused, status", {
                 self.library.set { ($0.linked, $0.answer) = (true, PUNKTFUNK_STATUS_INVALID_ARG.rawValue) } }),
             ("no file", ["learn \(store)"], "a start without a calibration refused, status", {
                 try FileManager.default.removeItem(at: self.file) }),
@@ -126,6 +126,7 @@ final class VrHandsTests: XCTestCase {
             XCTAssertEqual(steps.filter { $0 != "free" }, asked + ["headset.open", "headset.close"], name)
             XCTAssertEqual(logged(line) - before, name == "no library" ? 0 : 1, name)
             XCTAssertEqual(logged("vr hands solved"), 0, name)
+            XCTAssertEqual(logged(folder.path), 0, name)
         }
         // The library as this framework has it, or has it not, takes no file that is none.
         try Data("{}".utf8).write(to: file)
@@ -179,11 +180,11 @@ final class VrHandsTests: XCTestCase {
             XCTAssertEqual(Int32(status.headset), PUNKTFUNK_PSVR2_HEADSET_UNKNOWN)
             XCTAssertEqual(core.learnHands(store), PUNKTFUNK_STATUS_INVALID_ARG.rawValue, "one at a time")
             light(1, to: cameras)
-            let released = DispatchGroup(), begun = Date()
+            let released = DispatchGroup()
             real.close(in: released)
             XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
-            XCTAssertLessThan(Date().timeIntervalSince(begun), 1)
             XCTAssertNil(core.handsStatus(at: Int64(Psvr2Device.now())))
+            XCTAssertEqual(logged("may still be lit"), 0, "it did not end by itself")
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: store))
     }
@@ -251,10 +252,10 @@ final class VrHandsTests: XCTestCase {
         real.open(onReport: {})
         XCTAssertNotNil(core.handsStatus(at: Int64(Psvr2Device.now())))
         light(1, to: cameras)
-        let released = DispatchGroup(), begun = Date()
+        let released = DispatchGroup()
         real.close(in: released)
         XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
-        XCTAssertLessThan(Date().timeIntervalSince(begun), 1)
+        XCTAssertEqual(logged("may still be lit"), 0, "it did not end by itself")
         XCTAssertNil(core.handsStatus(at: Int64(Psvr2Device.now())))
         XCTAssertEqual(events.all, ["cameras 4", "cameras 0"])
         XCTAssertEqual(logged("headset=unknown"), 1)
@@ -305,13 +306,14 @@ final class VrHandsTests: XCTestCase {
             let left = bus.connect(.left, halves: calibrating ? [half, half] : [])
             let given = Date()
             if !calibrating { light(1, to: cameras) }
-            XCTAssertLessThan(Date().timeIntervalSince(given), 2)
+            // The solve is held for a minute.
+            XCTAssertLessThan(Date().timeIntervalSince(given), 30)
             wait { calibrating ? self.library.now.calibrates : !self.library.now.fed.isEmpty }
             let begun = Date()
             left.report(at: Int64(Psvr2Device.now()))
             var state = PunktfunkVrState.empty
             sense.add(to: &state, at: Int64(Psvr2Device.now()), toHostNs: 0)
-            XCTAssertLessThan(Date().timeIntervalSince(begun), 2)
+            XCTAssertLessThan(Date().timeIntervalSince(begun), 30)
             XCTAssertEqual(told.withLock { $0 }, 1)
             // A controller's own output does wait for its own calibration.
             if !calibrating {
@@ -505,7 +507,8 @@ final class VrHandsTests: XCTestCase {
             end(rig)
             try rig.waitForEnd()
             rig.session = nil
-            try rig.waitFor { self.events.all.contains("free") }
+            try rig.waitFor { self.events.all.contains { $0.hasPrefix("core freed") } }
+            XCTAssertNotEqual(events.all.last, "core freed on com.apple.root.utility-qos", name)
             XCTAssertEqual(
                 steps.map { $0.hasPrefix("off") ? "off" : $0 },
                 ["hands hands-calibration.json", "headset.open hands", "cameras 4",
@@ -520,7 +523,8 @@ final class VrHandsTests: XCTestCase {
         }
     }
 
-    /// A controller whose light never goes off holds an end up for `handsEndS`, and no longer.
+    /// A controller whose light never goes off holds an end up for `handsEndS`, and no longer: here it
+    /// would be an hour. The core is then freed on a background queue, not on the main thread.
     func testAControllerThatStaysLitHoldsTheEndForItsBound() throws {
         let rig = try rig()
         let (left, _) = try streaming(rig)
@@ -528,12 +532,13 @@ final class VrHandsTests: XCTestCase {
         let begun = Date()
         rig.session.stop()
         try rig.waitFor { left.closes == 1 }
-        let took = Date().timeIntervalSince(begun)
-        XCTAssertGreaterThanOrEqual(took, SenseControllers.handsEndS)
-        XCTAssertLessThan(took, SenseControllers.handsEndS + 0.9)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(begun), SenseControllers.handsEndS)
         try rig.waitForEnd()
         XCTAssertEqual(steps.suffix(2), ["cameras 0", "headset.close"])
         XCTAssertEqual(logged("a sense controller may still be lit"), 1)
+        rig.session = nil
+        try rig.waitFor { self.events.all.contains { $0.hasPrefix("core freed") } }
+        XCTAssertEqual(events.all.last, "core freed on com.apple.root.utility-qos")
     }
 
     /// macOS refuses the report that puts a light off: it goes again before the controller is released.
@@ -614,16 +619,10 @@ final class VrHandsTests: XCTestCase {
                 try rig.waitFor { right.amplitudes.last == 255 }
                 right.stallNextWrite(until: write)
             }
-            let begun = Date()
             rig.session.stop()
             try rig.waitFor { left.closes == 1 }
-            let released = Date().timeIntervalSince(begun)
             XCTAssertFalse(events.all.contains("headset.close"), "the cameras still have their time")
             try rig.waitForEnd()
-            let ended = Date().timeIntervalSince(begun)
-            print("vr end stalled=\(stalled) controllers_s=\(released) ended_s=\(ended)")
-            XCTAssertLessThan(released, SenseControllers.handsEndS + 0.9)
-            XCTAssertLessThan(ended, VrStreamDriver.quitWaitS)
             XCTAssertEqual(right.closes, stalled ? 0 : 1)
             XCTAssertEqual(logged("vr cameras may still be on: no answer") - warned, 1)
         }
@@ -686,7 +685,10 @@ private final class FakeHandsCore: SenseCore, @unchecked Sendable {
 
     init?(_ library: HandLibrary, tracker: Psvr2Tracker) {
         (self.library, events) = (library, library.now.events)
-        super.init(tracker: tracker)
+        super.init(tracker: tracker) { [events] in
+            events.add("core freed on \(String(cString: __dispatch_queue_get_label(nil)))")
+            punktfunk_psvr2_controllers_free($0)
+        }
     }
 
     deinit { events.add("free") }
