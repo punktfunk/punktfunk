@@ -4,10 +4,12 @@ The unit outlives Kodi. `session.sh` keeps Kodi stopped while it runs and starts
 """
 
 import json
+import os
 import subprocess
 
 import xbmc
 import xbmcaddon
+import xbmcgui
 import xbmcvfs
 
 
@@ -26,6 +28,11 @@ def audio_device():
 
 def main():
     addon = xbmcaddon.Addon()
+    # The Amlogic video plane. Without it, Kodi would only restart.
+    if not os.path.exists("/dev/amvideo"):
+        # Kodi's own "The add-on is not compatible with this version of Kodi."
+        xbmcgui.Dialog().ok(addon.getAddonInfo("name"), xbmc.getLocalizedString(24152))
+        return
     root = addon.getAddonInfo("path").rstrip("/")
     data = xbmcvfs.translatePath(addon.getAddonInfo("profile"))
     session = f"/bin/sh {root}/session.sh"
