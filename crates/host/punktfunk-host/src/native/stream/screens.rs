@@ -135,7 +135,8 @@ struct ScreenHandle {
     moved: Arc<std::sync::Mutex<Option<Screen>>>,
     /// What the loop built; `None` before it has, and after it gave up.
     built: Arc<std::sync::Mutex<Option<Screen>>>,
-    /// The picture the loop's last build encodes; `None` before its first.
+    /// The picture the loop's last build encodes; `None` before its first, and while a room
+    /// screen has no picture.
     encodes: Arc<std::sync::Mutex<Option<Picture>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -648,6 +649,10 @@ impl ScreenRun {
     fn set_built(&self, built: Option<Screen>) {
         *self.built.lock().unwrap_or_else(|e| e.into_inner()) = built;
     }
+
+    fn set_encodes(&self, picture: Option<Picture>) {
+        *self.encodes.lock().unwrap_or_else(|e| e.into_inner()) = picture;
+    }
 }
 
 /// How one pipeline's loop ended.
@@ -958,8 +963,7 @@ fn run_pipelines(
                 view: None,
                 ..Default::default()
             });
-            let encodes = Some(pipe.geometry.picture());
-            *run.encodes.lock().unwrap_or_else(|e| e.into_inner()) = encodes;
+            run.set_encodes(Some(pipe.geometry.picture()));
             let _ = base.tell.send(ScreenTell::Config(cfg));
         }
         tracing::info!(screen = run.index, ?delivered, x, y, "screen built");
@@ -973,6 +977,10 @@ fn run_pipelines(
         epoch = epoch.wrapping_add(1);
         if run.leaving(base) {
             break;
+        }
+        if base.desk.is_some() {
+            // The rebuild can take over a minute, and the eyes get the share back meanwhile.
+            run.set_encodes(None);
         }
         let budget = RebuildBudget::start();
         let rebuilt = count_capture_loss(base.plane, &mut rebuilds, lost, &mut *pipe.capturer)
@@ -1545,6 +1553,40 @@ mod tests {
         set.show(false);
         set.show(true);
         assert!(set.loops.is_empty() && set.pending.is_empty());
+        set.shutdown();
+    }
+
+    /// The eyes get the room screen's share back while it builds again after its desk went, and
+    /// give it up again once the desk is back. The loop runs throughout.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_room_screen_that_rebuilds_holds_no_share() {
+        use super::super::fake_desk;
+        let (mut base, frames, _told, wire) = kwin_base();
+        std::thread::spawn(move || frames.iter().for_each(drop));
+        base.desk = Some(Arc::new(fake_desk::open));
+        let (_screens_tx, screens_rx) = std::sync::mpsc::channel();
+        let (eyes, one) = (mode(4000, 2040, 60), mode(1280, 720, 60));
+        let mut set = ScreenSet::new(base, screens_rx, vec![asked(0, eyes), asked(1, one)]);
+        let whole = |set: &mut ScreenSet, want: bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                set.poll(eyes, Picture::of(eyes));
+                if (wire.primary_share.load(Ordering::Relaxed) == SHARE_ALL) == want {
+                    return;
+                }
+                assert!(std::time::Instant::now() < end, "never {want}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        fake_desk::UP.store(true, Ordering::SeqCst);
+        set.show(true);
+        whole(&mut set, false);
+        fake_desk::UP.store(false, Ordering::SeqCst);
+        whole(&mut set, true);
+        assert!(set.loops[0].built().is_some(), "it builds again");
+        fake_desk::UP.store(true, Ordering::SeqCst);
+        whole(&mut set, false);
         set.shutdown();
     }
 
