@@ -7,12 +7,16 @@
 use punktfunk_core::abr::frame_rule::{Decision, Stage, Why};
 use punktfunk_core::quic::{RateLine, RateReason};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::Instant;
 use tokio::sync::watch;
 
 /// Present for a session whose rate the host decides, and for no other.
 pub(crate) struct Decided {
     /// `target << 32 | pace`, both kbps. Zero for one that is not known yet.
     rates: AtomicU64,
+    /// When the opening train left.
+    train: OnceLock<Instant>,
     /// Video may leave: the rule knows the link, or its wait for the opening train is over.
     opened: AtomicBool,
     /// `sent << 32 | arrived`: packets of the frames whose fate is known, both counts wrapping.
@@ -24,6 +28,7 @@ impl Default for Decided {
     fn default() -> Decided {
         Decided {
             rates: AtomicU64::new(0),
+            train: OnceLock::new(),
             opened: AtomicBool::new(false),
             packets: AtomicU64::new(0),
             line: watch::channel(None).0,
@@ -43,6 +48,15 @@ impl Decided {
     pub(crate) fn pace_kbps(&self) -> Option<u32> {
         let pace = self.rates.load(Ordering::Relaxed) as u32;
         (pace > 0).then_some(pace)
+    }
+
+    pub(crate) fn train_left(&self, at: Instant) {
+        let _ = self.train.set(at);
+    }
+
+    /// When the opening train left. `None` before, and for good if it could not be sent.
+    pub(crate) fn train_out(&self) -> Option<Instant> {
+        self.train.get().copied()
     }
 
     pub(crate) fn opened(&self) -> bool {

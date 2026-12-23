@@ -1,5 +1,5 @@
 //! The opening of a session whose rate the host's rule decides: a train of packets the client
-//! times, and no video until its report.
+//! times, sent while the pipeline builds, and no video until its report.
 
 use crate::native::abr::{Decided, Recorder};
 use crate::send_pacing::HandOff;
@@ -7,18 +7,15 @@ use punktfunk_core::session::Session;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// Longest the video waits for the train's report, on this thread's own clock.
+/// Longest the video waits for the train's report, from when the train left.
 const HOLD: Duration = Duration::from_micros(punktfunk_core::abr::frame_rule::TRAIN_WAIT_US as u64);
 
-/// Sends the opening train on a bound data plane that carries nothing yet, and returns once the
-/// rule decided on its report, [`HOLD`] passed or `stop` is set. The caller starts the video after:
-/// no frame is encoded before, so none leaves late, and the first is an IDR at the rate decided.
-/// Does nothing for a session with no `decided`.
-pub(super) fn open(
+/// Sends the opening train on a bound data plane that carries nothing yet. Does nothing for a
+/// session with no `decided`.
+pub(in crate::native) fn send(
     session: &mut Session,
     record: Option<&Recorder>,
     decided: Option<&Decided>,
-    stop: &AtomicBool,
 ) {
     let Some(decided) = decided else {
         return;
@@ -29,6 +26,7 @@ pub(super) fn open(
         Ok((offered, refused)) => (offered as usize, refused as usize),
         Err(error) => return tracing::warn!(?error, "opening train not sent"),
     };
+    decided.train_left(start);
     if let Some(record) = record {
         let bytes = session.stats().bytes_sent - before;
         let calls = (start, Instant::now());
@@ -36,15 +34,26 @@ pub(super) fn open(
         hand_off.add(None, calls, bytes as usize, (packets, packets - refused));
         record.train(&hand_off);
     }
-    while !decided.opened() && !stop.load(Ordering::SeqCst) && start.elapsed() < HOLD {
+}
+
+/// Waits, once the pipeline is ready, until the rule decided on the train's report, [`HOLD`] passed
+/// since the train left or `stop` is set. The caller starts the video after: no frame is encoded
+/// before, so none leaves late, and the first is an IDR at the rate decided. Returns at once for a
+/// session with no train out.
+pub(super) fn wait(decided: Option<&Decided>, stop: &AtomicBool) {
+    let Some((decided, left)) = decided.and_then(|d| d.train_out().map(|left| (d, left))) else {
+        return;
+    };
+    let ready = Instant::now();
+    while !decided.opened() && !stop.load(Ordering::SeqCst) && left.elapsed() < HOLD {
         std::thread::sleep(Duration::from_millis(1));
     }
     tracing::info!(
-        held_ms = start.elapsed().as_millis() as u64,
+        held_ms = ready.elapsed().as_millis() as u64,
         reported = decided.opened(),
         target_kbps = decided.target_kbps(),
         pace_kbps = decided.pace_kbps(),
-        "opening train sent, video held for its report"
+        "video starts after the opening train"
     );
 }
 
@@ -55,41 +64,59 @@ mod tests {
     use punktfunk_core::session::MediaV2;
     use punktfunk_core::transport::{loopback_pair, LoopbackTransport, Transport};
 
-    /// How long `open` held the video, and the packets that left meanwhile.
-    fn held(decided: Option<&Decided>, stop: bool) -> (Duration, usize) {
+    const MS: Duration = Duration::from_millis(1);
+
+    /// How long the video waited behind a pipeline that took `build`, and the packets that left
+    /// before it.
+    fn held(decided: Option<&Decided>, build: Duration, stop: bool) -> (Duration, usize) {
         let (host_tp, client_tp): (LoopbackTransport, _) = loopback_pair(0, 0);
         let config = Config::defaults(Role::Host);
         let mut session = Session::new(config, MediaV2::default(), Box::new(host_tp)).unwrap();
-        let start = Instant::now();
-        open(&mut session, None, decided, &AtomicBool::new(stop));
-        let held = start.elapsed();
+        send(&mut session, None, decided);
+        std::thread::sleep(build);
+        let ready = Instant::now();
+        wait(decided, &AtomicBool::new(stop));
+        let held = ready.elapsed();
         let left = std::iter::from_fn(|| client_tp.recv().unwrap()).count();
         (held, left)
     }
 
     #[test]
-    fn the_video_waits_for_the_report_and_no_longer_than_the_hold() {
+    fn the_video_waits_only_the_rest_of_the_hold() {
         const TRAIN: usize = 32;
+        // No report: the build counts against the hold, and one longer than it adds nothing.
         let silent = Decided::default();
-        let (time, left) = held(Some(&silent), false);
-        assert!(time >= HOLD, "{time:?}");
+        let (time, left) = held(Some(&silent), Duration::ZERO, false);
+        assert!(time > HOLD - 50 * MS, "{time:?}");
         assert_eq!(left, TRAIN, "nothing but the train");
+        let half = Decided::default();
+        let (time, _) = held(Some(&half), HOLD / 2, false);
+        assert!(time <= HOLD / 2 + 50 * MS, "{time:?}");
+        let slow = Decided::default();
+        assert!(held(Some(&slow), HOLD, false).0 < 50 * MS);
 
-        let answered = Decided::default();
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                std::thread::sleep(Duration::from_millis(30));
-                answered.set(14_000, 25_000);
+        // A report during the build adds nothing. One after it ends the wait.
+        for (build, least) in [(100 * MS, Duration::ZERO), (Duration::ZERO, 20 * MS)] {
+            let answered = Decided::default();
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(30 * MS);
+                    answered.set(14_000, 25_000);
+                });
+                let (time, left) = held(Some(&answered), build, false);
+                let most = if build.is_zero() { HOLD / 2 } else { 20 * MS };
+                assert!((least..most).contains(&time), "{build:?}: {time:?}");
+                assert_eq!(left, TRAIN);
             });
-            let (time, left) = held(Some(&answered), false);
-            assert!(
-                (Duration::from_millis(30)..HOLD).contains(&time),
-                "{time:?}"
-            );
-            assert_eq!(left, TRAIN);
-        });
+        }
 
-        assert!(held(Some(&silent), true).0 < HOLD, "the session ended");
-        assert_eq!(held(None, false).1, 0, "the client's controller asks");
+        let stopped = Decided::default();
+        let (time, _) = held(Some(&stopped), Duration::ZERO, true);
+        assert!(time < HOLD / 2, "the session ended");
+        assert_eq!(
+            held(None, Duration::ZERO, false).1,
+            0,
+            "the client's controller asks"
+        );
     }
 }

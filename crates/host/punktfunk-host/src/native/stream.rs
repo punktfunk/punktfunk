@@ -31,7 +31,7 @@ mod session_watch;
 mod state;
 mod swap;
 mod synth_abr;
-mod train;
+pub(super) mod train;
 pub(super) mod vr;
 pub(super) use self::pipeline::{spawn_display_prep, DisplayPrep, PrepHandle, PreparedDisplay};
 // `geometry.rs` derives the rate a build runs at.

@@ -317,9 +317,8 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
     while !life.stopping() && std::time::Instant::now() < build_until {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let (mut session, probe_rx) = ramp.finish()?;
-    let (stop, facts) = (life.stop_flag(), record.as_ref());
-    train::open(&mut session, facts, decided.as_deref(), stop);
+    let (session, probe_rx) = ramp.finish()?;
+    train::wait(decided.as_deref(), life.stop_flag());
     tracing::info!(
         bringup_ms = bringup_delay.as_millis() as u64,
         "synthetic-abr bring-up done — the ramp window is closed"

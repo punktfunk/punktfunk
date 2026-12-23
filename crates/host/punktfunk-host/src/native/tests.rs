@@ -1418,10 +1418,16 @@ fn the_host_decides_the_rate_of_a_whole_session() {
         recovery: std::time::Duration::ZERO,
         answer: KeyframeAnswer::Idr,
         idr_pct: 200,
-        bringup: std::time::Duration::ZERO,
+        bringup: std::time::Duration::from_millis(150),
         serve_ramp: false,
     });
     let (client, host) = synthetic_session(19824, source, |p| p);
+    let connected = std::time::Instant::now();
+    assert!(wait_for(|| {
+        let wait = std::time::Duration::from_millis(100);
+        client.next_frame(wait).is_ok()
+    }));
+    println!("first frame after {:?}", connected.elapsed());
     decides(false);
     let (_, shared) = take_wired();
     let decided = shared.decided.expect("the host decides");

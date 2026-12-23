@@ -1466,7 +1466,7 @@ fn first_live(
 
 /// Start the send thread on the data plane the ramp hands back, and the hook that queues the
 /// control task's NACKs ahead of its frames. A ramp step in flight finishes first, within
-/// `RAMP_STEP_MAX_MS`, and then the opening train where there is one ([`super::train`]).
+/// `RAMP_STEP_MAX_MS`, and then what is left of the opening train's hold ([`super::train`]).
 /// Depth 3: encode blocks if send falls behind, rather than drop a frame (infinite GOP freeze).
 /// Returns the thread and a sender for the further screens.
 #[allow(clippy::too_many_arguments)]
@@ -1512,10 +1512,9 @@ fn start_send(
         record: shared.record.clone(),
         decided: shared.decided.clone(),
     };
-    let (mut session, probe_rx) = ramp.finish()?;
+    let (session, probe_rx) = ramp.finish()?;
     let stop = facts.life.stop_flag().clone();
-    let (record, decided) = (shared.record.as_ref(), shared.decided.as_deref());
-    super::train::open(&mut session, record, decided, &stop);
+    super::train::wait(shared.decided.as_deref(), &stop);
     let perf = facts.perf;
     let send_spread_us = shared.send_spread_us.clone();
     let wire_rekeys = shared.wire_rekeys.clone();

@@ -2826,8 +2826,9 @@ fn hold_over(
 }
 
 /// The stream thread's body. A probe-only session answers probes and builds nothing; otherwise
-/// `source` streams on `common`. The virtual source wraps `common` with `display`, and a display
-/// prep that started at Welcome (`prep`) takes that context over and streams it.
+/// `source` streams on `common`, after the opening train of a session whose rate the host decides.
+/// The virtual source wraps `common` with `display`, and a display prep that started at Welcome
+/// (`prep`) takes that context over and streams it.
 #[allow(clippy::too_many_arguments)]
 fn run_source(
     mut common: StreamCommon,
@@ -2846,6 +2847,9 @@ fn run_source(
         let probe_seq = common.probe_seq;
         return stream::probe_only_stream(&mut common, probe_seq);
     }
+    // Before any pipeline is built, so its report is here by the time video can leave.
+    let (record, decided) = (&common.shared.record, &common.shared.decided);
+    stream::train::send(&mut common.session, record.as_ref(), decided.as_deref());
     match source {
         Punktfunk1Source::Software => software_stream(
             &mut common.session,
