@@ -159,8 +159,8 @@ pub(crate) enum Attr {
     Cut(bool),
     /// Focus can rest on it, on a plate with this corner.
     Focusable(Option<f32>),
-    /// A press on it acts only while it is current in its scroll ([`Tree::current`]). Another
-    /// press only brings focus to it.
+    /// A press on it acts only while it is current in its scroll ([`Tree::current`]), or has focus
+    /// where nothing scrolls it. Another press only brings focus to it.
     Aims(bool),
     /// What a screen reader says for it.
     Label(Option<String>),

@@ -1696,3 +1696,18 @@ fn a_look_changes_at_once_with_focus() {
     frame(&mut tree);
     assert_eq!((on(0), on(1)), (false, false));
 }
+
+#[test]
+fn a_press_on_a_card_outside_a_scroll_acts_once_it_has_focus() {
+    let (mut tree, _, _) = cells();
+    frame(&mut tree);
+    let mut acts = 0;
+    for _ in 0..2 {
+        let press = at(50.0, 75.0, PointerKind::Press);
+        tree.pointer(press, &mut |_, ev| {
+            acts += usize::from(ev == Event::Activate);
+            true
+        });
+    }
+    assert_eq!(acts, 1);
+}

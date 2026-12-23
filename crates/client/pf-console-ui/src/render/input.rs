@@ -67,7 +67,10 @@ impl Tree {
                 true
             }
             (PointerKind::Press, Some(on)) => {
-                let current = self.around(on).and_then(|s| self.current(s)) == Some(on);
+                let current = match self.around(on) {
+                    Some(scroll) => self.current(scroll),
+                    None => self.focus,
+                } == Some(on);
                 if self.focus != Some(on) {
                     self.give(on, fire);
                 }
