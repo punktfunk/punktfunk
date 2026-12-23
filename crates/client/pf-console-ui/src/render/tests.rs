@@ -974,6 +974,30 @@ fn a_row_hangs_from_the_card_it_belongs_to() {
     assert_eq!(tree.focus, Some(cards[2]));
 }
 
+/// What a page slides out of its room does not show there, and takes no pointer.
+#[test]
+fn a_cut_node_hides_what_slides_out_of_it() {
+    let mut tree = Tree::default();
+    let (room, page) = (tree.create(Kind::Column), tree.create(Kind::Column));
+    let first = block(&mut tree, 40.0);
+    tree.append(tree.root(), room);
+    tree.append(room, page);
+    tree.append(page, first);
+    let second = block(&mut tree, 40.0);
+    tree.append(page, second);
+    let kc = crate::anim::springs::FOCUS.kc();
+    tree.set(page, Attr::Send(Moves::Y, Some(To(-20.0, kc))));
+    let up = at(100.0, -10.0, PointerKind::Press);
+    for cut in [false, true] {
+        tree.set(room, Attr::Cut(cut));
+        frame(&mut tree);
+        assert_eq!(tree.target_rect(0).unwrap().top, -20.0);
+        assert_eq!(tree.pointer(up, &mut |_, _| true), !cut);
+    }
+    let shows = tree.places.visible(tree::id(first)).unwrap();
+    assert_eq!((shows.top, shows.bottom), (0.0, 20.0));
+}
+
 /// A jump passes five cards, or as many as there are, and recoils where there is none.
 #[test]
 fn a_jump_goes_along_the_row() {

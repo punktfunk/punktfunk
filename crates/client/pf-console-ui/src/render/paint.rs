@@ -236,6 +236,14 @@ impl View {
         }
     }
 
+    /// The part of `rect` that nothing around the view cuts.
+    fn within(&self, mut rect: Rect) -> Rect {
+        match self.clip.is_none_or(|c| rect.intersect(c)) {
+            true => rect,
+            false => Rect::new_empty(),
+        }
+    }
+
     /// `rect` as a pointer meets it.
     fn on_screen(&self, rect: Rect) -> Rect {
         match self.moved.is_identity() {
@@ -345,12 +353,31 @@ impl<'a> Walk<'a> {
                 font.leading(self.canvas, words, ink, x, y, f64::from(rect.width()));
             }
             Kind::Scroll(s) => self.scroll(node, s, rect, view, look),
+            _ if n.cut => {
+                let clip = view.within(self.across(rect, view));
+                self.canvas.save();
+                self.canvas.clip_rect(clip, None, true);
+                let inner = View {
+                    clip: Some(clip),
+                    moved: view.moved,
+                    ..*view
+                };
+                self.children(node, &inner, look);
+                self.canvas.restore();
+            }
             _ => self.children(node, view, look),
         }
         if dip < 1.0 {
             self.canvas.restore();
         }
         self.pushed = was;
+    }
+
+    /// `rect` with a screen's width more at each side: a push shows a screen smaller than it is.
+    fn across(&self, rect: Rect, view: &View) -> Rect {
+        let all = self.get(self.root).rect.with_offset(view.at);
+        let more = all.width();
+        Rect::from_ltrb(all.left - more, rect.top, all.right + more, rect.bottom)
     }
 
     fn children(&mut self, node: NodeId, view: &View, look: Look) {
@@ -385,9 +412,7 @@ impl<'a> Walk<'a> {
                 )
             }
         };
-        if view.clip.is_some_and(|c| !clip.intersect(c)) {
-            clip = Rect::new_empty();
-        }
+        clip = view.within(clip);
         self.placed.push(Placed {
             id: id(node),
             rect: view.on_screen(clip),

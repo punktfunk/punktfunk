@@ -150,6 +150,8 @@ pub(crate) enum Attr {
     Center(bool),
     /// Keeps the margin every screen shares at its left and right ([`Frame::edge`]).
     Edge(bool),
+    /// Nothing it holds shows above or below it. Its sides cut nothing.
+    Cut(bool),
     /// Focus can rest on it, on a plate with this corner.
     Focusable(Option<f32>),
     /// A press on it acts only while it is current in its scroll ([`Tree::current`]). Another
@@ -182,6 +184,8 @@ pub(super) struct Node {
     pub(super) name: usize,
     pub(super) listens: Vec<&'static str>,
     pub(super) focusable: Option<f32>,
+    /// [`Attr::Cut`]
+    pub(super) cut: bool,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
     pub(super) label: Option<String>,
@@ -344,6 +348,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         name: 0,
         listens: Vec::new(),
         focusable: None,
+        cut: false,
         aims: false,
         label: None,
         id: None,
@@ -467,6 +472,7 @@ impl Tree {
                 self.node_mut(node).focusable = corner;
                 self.order = None;
             }
+            Attr::Cut(on) => self.node_mut(node).cut = on,
             Attr::Aims(on) => self.node_mut(node).aims = on,
             Attr::Label(label) => self.node_mut(node).label = label,
             Attr::Id(id) => self.node_mut(node).id = id,

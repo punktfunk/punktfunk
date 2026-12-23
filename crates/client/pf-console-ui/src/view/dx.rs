@@ -412,6 +412,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "edge" => Attr::Edge(on()),
         "focusable" => Attr::Focusable(length()),
         "label" => Attr::Label(words()),
+        "cut" => Attr::Cut(on()),
         "aims" => Attr::Aims(on()),
         "id" => Attr::Id(words()),
         "painter" => Attr::Painter(own::<Painted>(name, value)),
@@ -473,7 +474,7 @@ pub(crate) mod dioxus_elements {
 
     elements! {
         column {
-            width max_width height fill grow gap center edge focusable label id
+            width max_width height fill grow gap center edge cut focusable label id
             shift_x shift_y scale opacity enter recoil
         }
         row {
