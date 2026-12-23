@@ -84,7 +84,7 @@ const QUEUED: usize = 64;
 /// A learned rig is put in once neither hand was seen for [`TRACKED_NS`], as a new tracker takes
 /// about 50 ms to place one, and after this long whatever is seen.
 const SWAP_WITHIN_NS: i64 = 5_000 * MS;
-/// Two rigs are put in this far apart at least. A better one that comes sooner waits.
+/// A rig that only refines the one in use is put in this long after it at the earliest.
 const SWAP_EVERY_NS: i64 = 60_000 * MS;
 /// How often the headset's own turn is looked at. It moves by less than 0.06 degrees a record.
 const LOOK_EVERY_NS: i64 = 1_000 * MS;
@@ -368,9 +368,11 @@ impl HandState {
 /// What the solver's state keeps for a headset without a calibration file.
 struct Learning {
     factory: Arc<FactoryRig>,
-    /// The newest rig that is not put in yet, and when the first one since the last swap came.
+    /// The newest rig that is not put in yet, and from when on it may be.
     waiting: Option<(NewRig, i64)>,
     swapped_ns: Option<i64>,
+    /// [`NewRig::moved`] of the rig in use.
+    moved: u32,
     /// A stored rig was put in.
     stored: bool,
     looked_ns: Option<i64>,
@@ -392,6 +394,7 @@ impl Learning {
             factory,
             waiting: None,
             swapped_ns: None,
+            moved: 0,
             stored: false,
             looked_ns: None,
             turn: None,
@@ -570,8 +573,8 @@ impl State {
         }
     }
 
-    /// Another library: both hands start over in it, each held where it is kept. Returns the one
-    /// before.
+    /// Another tracker: both hands start over in it, each held where it is kept. Returns the
+    /// tracker before.
     fn put_tracker(&mut self, tracker: Option<sys::Tracker>) -> Option<sys::Tracker> {
         for hand in &mut self.hands {
             (hand.given_ns, hand.status.seen_ns) = (None, None);
@@ -610,8 +613,13 @@ impl State {
             Some(new) if !Arc::ptr_eq(&new.factory, &learning.factory) => out.waiting = Some(new),
             Some(new) => {
                 let before = learning.waiting.take();
-                let since = before.as_ref().map_or(arrival_ns, |(_, since)| *since);
-                learning.waiting = Some((new, since));
+                let mut from = (before.as_ref()).map_or(arrival_ns, |(_, at)| arrival_ns.min(*at));
+                // Another camera, or a rig in use that is known to be wrong: that cannot wait.
+                let refines = new.rig.learned == self.rig.learned && new.moved == learning.moved;
+                if let Some(at) = learning.swapped_ns.filter(|_| refines) {
+                    from = from.max(at + SWAP_EVERY_NS);
+                }
+                learning.waiting = Some((new, from));
                 out.waiting = before.map(|(rig, _)| rig);
             }
             None => {}
@@ -620,14 +628,13 @@ impl State {
         let seen = (self.hands.iter())
             .filter_map(|h| Some(newest? - h.status.seen_ns?))
             .any(|ago| ago < TRACKED_NS);
-        let free_ns = learning.swapped_ns.map(|at| at + SWAP_EVERY_NS);
-        let due = learning.waiting.as_ref().is_some_and(|(_, since)| {
-            let waited = arrival_ns - free_ns.map_or(*since, |free| free.max(*since));
+        let due = learning.waiting.as_ref().is_some_and(|(_, from)| {
+            let waited = arrival_ns - from;
             waited >= SWAP_WITHIN_NS || (waited >= 0 && !seen)
         });
         let put_in = if due { learning.waiting.take() } else { None };
         if let Some((new, _)) = &put_in {
-            learning.swapped_ns = Some(arrival_ns);
+            (learning.swapped_ns, learning.moved) = (Some(arrival_ns), new.moved);
             learning.stored |= new.stored;
             if new.turn.is_some() {
                 (learning.stored_turn, learning.kept_turn) = (new.turn, new.turn);
@@ -636,9 +643,13 @@ impl State {
         }
         let camera0 = learning.camera0(record, arrival_ns);
         if let Some((new, _)) = put_in {
-            // The place kept is from a report newer than the lights then, which can be long ago.
+            // `motion` keeps a place only for a report newer than the newest exposure, and most are
+            // older. So the old tracker is asked once more, for the newest moment it was given.
             if let Some(at) = newest {
-                (0..2).for_each(|i| self.hold(i, at));
+                for i in 0..2 {
+                    let given = self.hands[i].given_ns;
+                    self.hold(i, given.map_or(at, |given| given.max(at)));
+                }
             }
             out.put_in = Some((new.rig.learned, new.stored));
             self.rig = Arc::new(Rig {

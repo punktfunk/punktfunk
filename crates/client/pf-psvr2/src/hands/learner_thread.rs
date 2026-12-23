@@ -44,6 +44,9 @@ pub(super) struct NewRig {
     pub turn: Option<f64>,
     /// From the file, or learned now.
     pub stored: bool,
+    /// How often a camera had moved before this rig was learned. With more of them than the rig in
+    /// use, that one is known to be wrong.
+    pub moved: u32,
 }
 
 #[derive(Default)]
@@ -88,7 +91,12 @@ impl Desk {
     }
 
     /// The rig in `found` with a tracker made of it, or why it is not to be used.
-    fn new_rig(&self, factory: &Arc<FactoryRig>, found: &sys::Learned) -> Result<NewRig, String> {
+    fn new_rig(
+        &self,
+        factory: &Arc<FactoryRig>,
+        found: &sys::Learned,
+        moved: u32,
+    ) -> Result<NewRig, String> {
         let rig = Rig::learned(factory, found).map_err(|e| e.to_string())?;
         let tracker = rig.tracker();
         #[cfg(test)]
@@ -99,6 +107,7 @@ impl Desk {
             tracker: tracker.ok_or("no tracker can be made of it")?,
             turn: None,
             stored: false,
+            moved,
         })
     }
 
@@ -208,6 +217,7 @@ fn learn(desk: &Desk, factory: &Arc<FactoryRig>, store: Option<&Path>) -> Option
         }
     };
     let mut before = learner.result();
+    let mut moved = 0;
     let mut logged_ns = None::<i64>;
     loop {
         let x = desk.next()?;
@@ -229,7 +239,7 @@ fn learn(desk: &Desk, factory: &Arc<FactoryRig>, store: Option<&Path>) -> Option
             due = learner.work();
             let now = learner.result();
             if now.version != before.version {
-                match desk.new_rig(factory, &now) {
+                match desk.new_rig(factory, &now, moved) {
                     Ok(new) => {
                         if desk.stopped() {
                             return None;
@@ -242,6 +252,7 @@ fn learn(desk: &Desk, factory: &Arc<FactoryRig>, store: Option<&Path>) -> Option
                     Err(cause) => tracing::warn!(cause, "learned vr camera rig refused"),
                 }
             } else if now.stale > before.stale {
+                moved += 1;
                 tracing::warn!("a vr camera moved, its rig is learned again");
                 if let Some(file) = &mut file {
                     file.mark_stale(x.t_ns);
@@ -276,7 +287,7 @@ fn begin(
         let learner = new(Some(&content.rig.cameras)).ok_or("a number no camera can have")?;
         // The learner reads a known rig as none when a camera is further off than a factory's can
         // be. No camera is learned then, and no tracker made.
-        let rig = desk.new_rig(factory, &learner.result())?;
+        let rig = desk.new_rig(factory, &learner.result(), 0)?;
         Ok::<_, String>(Some((learner, rig, content)))
     };
     match known() {
