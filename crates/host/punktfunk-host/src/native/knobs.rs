@@ -51,7 +51,7 @@ pub(crate) struct HostKnobs {
     pub(crate) idd_adaptive: bool,
     /// `PUNKTFUNK_ABR_RECORD`, on by default. Off, no session leaves a record ([`super::abr`]).
     pub(crate) abr_record: bool,
-    /// `PUNKTFUNK_VR=1`, exactly: the host listens for the VR driver and answers a headset.
+    /// `PUNKTFUNK_VR`, on by default: a host with SteamVR answers a headset. Only `0` is off.
     pub(crate) vr: bool,
 }
 
@@ -83,9 +83,14 @@ impl HostKnobs {
             },
             idd_adaptive: pf_host_config::env_on("PUNKTFUNK_IDD_ADAPTIVE").unwrap_or(true),
             abr_record: pf_host_config::env_on("PUNKTFUNK_ABR_RECORD").unwrap_or(true),
-            vr: std::env::var("PUNKTFUNK_VR").as_deref() == Ok("1"),
+            vr: vr_on(std::env::var("PUNKTFUNK_VR").ok().as_deref()),
         })
     }
+}
+
+/// [`HostKnobs::vr`] from its variable's value.
+fn vr_on(value: Option<&str>) -> bool {
+    value != Some("0")
 }
 
 /// The knobs each admission reads: the console's registry rows, and the env knobs a session
@@ -163,7 +168,15 @@ impl SessionKnobs {
 
 #[cfg(test)]
 mod tests {
-    use super::Ipv6;
+    use super::{vr_on, Ipv6};
+
+    #[test]
+    fn vr_is_on_unless_its_variable_is_zero() {
+        assert!(!vr_on(Some("0")));
+        for on in [None, Some("1"), Some(""), Some("off")] {
+            assert!(vr_on(on), "{on:?}");
+        }
+    }
 
     /// The row turns the listener on, the env knob opens it, and a seat host follows its box
     /// whatever its own settings say.

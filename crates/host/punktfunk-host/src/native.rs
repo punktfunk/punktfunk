@@ -340,7 +340,7 @@ pub(crate) async fn serve(
     // The door places every connect and runs no session, so it opens no audio, input or display
     // and the senders below reach nobody.
     let door = pf_paths::seat::role().is_door();
-    // The VR driver socket, for as long as the host serves. A door hands every stream on.
+    // VR, for as long as the host serves. A door hands every stream on.
     let vr = stream::vr::VrHost::start(HostKnobs::get().vr && !door);
     // Held for the host lifetime: dropping `_advert` unregisters.
     let offers_vr = vr.as_ref().is_some_and(|v| v.offered());
