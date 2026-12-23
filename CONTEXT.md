@@ -131,6 +131,10 @@ on the box runs there. Before any report, a gamescope the host starts takes the 
 lit at boot; a stream of the desktop is copied and encoded on the card named in the console, else
 on the NVIDIA card.
 
+**Capture plugin**: the Hyprland plugin in the repository `punktfunk/hyprland-plugin`. Hyprland hands screen capture an
+sRGB copy of every head. For a host that asked, the plugin hands out the head's own colour, which
+is what makes a Hyprland stream HDR.
+
 **Hand-back**: the instant a decoder returns a picture to its client: MediaCodec's output
 callback on Android, the decode call returning on the desktop (the core's `returned`). Most
 decoders hand back written pixels. A Qualcomm decoder given its output-fence keys hands back

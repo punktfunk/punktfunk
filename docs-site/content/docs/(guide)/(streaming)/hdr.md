@@ -94,15 +94,38 @@ monitor is in HDR mode, the session streams SDR and says so in the host log.
 
 ### Linux + Hyprland
 
-The host makes the virtual display 10-bit HDR when the client asks for HDR. SDR content inside
-it shows at **SDR brightness** (the Game Mode setting, by default 203 nits). If Hyprland is too old
-to make the display HDR, the session streams SDR until the host restarts.
+HDR on Hyprland needs **Punktfunk's capture plugin** for Hyprland. Hyprland hands screen capture
+an SDR copy of every display, and the plugin gives the host the display's own picture. Without
+the plugin every session streams SDR.
+
+With the plugin loaded, the host makes the virtual display 10-bit HDR when the client asks for
+HDR, at the client's peak brightness. SDR content inside it shows at **SDR brightness** (the Game
+Mode setting, by default 203 nits). If Hyprland is too old to make the display HDR, the session
+streams SDR until the host restarts.
 
 HDR needs Hyprland's colour management, which is on by default. With `render:cm_enabled = false`
 the session streams SDR.
 
-**Streaming a physical monitor** on Hyprland is HDR when that monitor is in HDR mode. Nothing
-to set on the host.
+**Streaming a physical monitor** on Hyprland is HDR when that monitor is in HDR mode and the
+plugin is loaded.
+
+#### Install the capture plugin
+
+The plugin installs through `hyprpm`, Hyprland's plugin manager, which builds it on your PC for
+the Hyprland you run. It needs Hyprland 0.57 on an x86-64 PC.
+
+```sh
+hyprpm update
+hyprpm add https://github.com/punktfunk/hyprland-plugin
+hyprpm enable punktfunk-capture
+```
+
+`hyprctl punktfunk-capture` answers `punktfunk-capture 1 0 0` once it is loaded. To load it at
+every start, run `hyprpm reload` from your Hyprland config, as
+[its page](https://github.com/punktfunk/hyprland-plugin#install) shows. After a Hyprland update,
+run `hyprpm update`.
+
+Other screen capture, such as a recording or a screenshot, stays as Hyprland makes it.
 
 ### Other Linux desktops
 

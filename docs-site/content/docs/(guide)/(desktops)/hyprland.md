@@ -15,7 +15,7 @@ Stream a Hyprland session. Install the host first: [Arch](/docs/arch), [Ubuntu](
 - Library launches open on their own workspace on the streamed output.
 - When the streamed output goes, its windows move to a remaining monitor.
 - A `hyprctl reload` mid-stream keeps the client's mode.
-- HDR, when the client asks for it: see [HDR](/docs/hdr#linux--hyprland).
+- HDR, with Punktfunk's capture plugin loaded: see [HDR](/docs/hdr#linux--hyprland).
 
 It needs a running Hyprland session and xdph. If another portal backend (gtk, wlr) is installed
 too, route ScreenCast to xdph in `~/.config/xdg-desktop-portal/hyprland-portals.conf`, then run

@@ -1486,6 +1486,32 @@ fn hyprctl(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The protocol of our Hyprland capture plugin (repository `punktfunk/hyprland-plugin`) that
+/// this host speaks.
+const CAPTURE_PLUGIN_PROTOCOL: u32 = 1;
+
+/// The protocol in a reply of our capture plugin: `punktfunk-capture <protocol> <clients>
+/// <frames>`. A Hyprland without the plugin answers `unknown request`.
+fn capture_plugin_protocol(reply: &str) -> Option<u32> {
+    let mut words = reply.split_whitespace();
+    (words.next()? == "punktfunk-capture").then_some(())?;
+    words.next()?.parse().ok()
+}
+
+/// Asks our capture plugin to hand this process each output in the output's own colour.
+/// Hyprland alone captures an sRGB copy, so only a capture that asked carries HDR. False
+/// without the plugin, or with one that speaks another protocol.
+///
+/// The plugin keeps the ask while this process lives. The capture's Wayland connection must
+/// belong to this process: the plugin knows a client by its process id.
+pub(crate) fn capture_keeps_head_colour() -> bool {
+    let pid = std::process::id().to_string();
+    let protocol = hyprctl(&["punktfunk-capture", "add", &pid])
+        .ok()
+        .and_then(|reply| capture_plugin_protocol(&reply));
+    protocol == Some(CAPTURE_PLUGIN_PROTOCOL)
+}
+
 /// `hyprctl -j <args>`, parsed.
 fn hyprctl_json(args: &[&str]) -> Result<serde_json::Value> {
     let argv: Vec<&str> = std::iter::once("-j").chain(args.iter().copied()).collect();
@@ -2789,6 +2815,21 @@ mod tests {
             lua.ends_with("position = \"1920x0\", scale = 1.25 }"),
             "{lua}"
         );
+    }
+
+    #[test]
+    fn only_our_capture_plugin_answers_with_a_protocol() {
+        assert_eq!(
+            capture_plugin_protocol("punktfunk-capture 1 2 77\n"),
+            Some(1)
+        );
+        assert_eq!(capture_plugin_protocol("punktfunk-capture 2 0 0"), Some(2));
+        assert_eq!(capture_plugin_protocol("unknown request"), None);
+        assert_eq!(
+            capture_plugin_protocol("punktfunk-capture: unknown request"),
+            None
+        );
+        assert_eq!(capture_plugin_protocol(""), None);
     }
 
     #[test]
