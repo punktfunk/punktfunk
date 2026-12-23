@@ -202,6 +202,10 @@ impl Sent {
     }
 }
 
+/// This many pictures fed since the last one came out, a second at 60 Hz, and the decoder starts
+/// over. It holds one or two.
+const STUCK: usize = 60;
+
 struct AmlSink {
     decoder: Mutex<Decoder>,
     plane: Arc<Plane>,
@@ -226,7 +230,11 @@ impl VideoSink for AmlSink {
     fn feed(&self, au: &[u8], _pts_ns: u64, flags: FeedFlags) -> Result<()> {
         let mut decoder = self.decoder.lock().unwrap_or_else(PoisonError::into_inner);
         let pts_us = self.sent.note(flags.host_pts_ns);
-        let fed = decoder.feed(au, pts_us);
+        let fed = if self.sent.queue().len() > STUCK {
+            Err(std::io::Error::other("no picture comes out"))
+        } else {
+            decoder.feed(au, pts_us)
+        };
         if fed.is_err() {
             // The port holds half a picture now, or takes nothing more.
             self.sent.queue().clear();

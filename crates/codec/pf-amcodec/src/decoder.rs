@@ -172,10 +172,7 @@ impl Decoder {
                 }
                 match refs.0.recode(au) {
                     Some(au) => au,
-                    None => {
-                        self.refs = None;
-                        return Err(invalid("HEVC reference sets that do not recode"));
-                    }
+                    None => return Err(invalid("HEVC reference sets that do not recode")),
                 }
             }
             None => Cow::Borrowed(au),
@@ -206,8 +203,8 @@ impl Decoder {
         Ok(())
     }
 
-    /// `true` once when a keyframe is due with nothing lost: the recoded picture count nears its
-    /// end, a quarter of an hour in at 60 pictures a second.
+    /// `true` once when a keyframe is due with nothing lost: the picture count or the distance to
+    /// a reference nears its end, eight minutes in at 60 pictures a second.
     pub fn keyframe_due(&mut self) -> bool {
         self.refs.as_mut().is_some_and(|refs| refs.0.refresh_due())
     }
