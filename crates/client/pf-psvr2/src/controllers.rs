@@ -511,7 +511,7 @@ enum Placing {
     Waiting {
         /// Where what is learned is kept.
         store: Option<std::path::PathBuf>,
-        /// The one that came holds a number no headset can have. No other is tried.
+        /// The camera calibration that came holds a number no headset can have. No other one is tried.
         refused: bool,
     },
     Runs(Arc<crate::hands::Hands>),
@@ -632,7 +632,8 @@ impl Controllers {
         }
         let out = self.hands()[side as usize].next_output(now_ns);
         #[cfg(feature = "hands")]
-        if matches!(*lock(&self.tracking), Placing::Waiting { .. }) {
+        // Also when the tracker was made since the look above.
+        if !matches!(*lock(&self.tracking), Placing::Off) {
             return Self::ask_soon(out, now_ns);
         }
         out
@@ -2085,6 +2086,32 @@ mod tests {
                     assert_eq!(t.finishing(), ends, "round {round}");
                 }
                 assert!(ends || now.is_some(), "round {round}: missed");
+            }
+        }
+
+        /// A hand asked for its report at any moment of a start is asked again within 100 ms, so its
+        /// first light command waits no longer.
+        #[test]
+        fn a_start_never_loses_the_next_ask() {
+            for round in 0..400 {
+                let (_, c) = rig();
+                assert!(c.learn_hands(None));
+                let gate = std::sync::Barrier::new(2);
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        gate.wait();
+                        c.take_cameras(factory());
+                    });
+                    gate.wait();
+                    loop {
+                        let runs = c.tracking().is_some();
+                        let due = c.next_output(Side::Left, T0).due_ns;
+                        assert_eq!(due, Some(T0 + 100 * MS), "round {round}");
+                        if runs {
+                            break;
+                        }
+                    }
+                });
             }
         }
 
