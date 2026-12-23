@@ -187,7 +187,8 @@ impl Tree {
         };
         let view = View {
             at: self.origin,
-            shift: (0.0, 0.0),
+            // Places count from the tree's corner, so the plate goes where that goes.
+            shift: (-self.origin.0, -self.origin.1),
             clip: None,
             scroll: None,
             group: None,
@@ -197,7 +198,7 @@ impl Tree {
             Some(_) => walk.plate(&view),
             None => {
                 let was = walk.plate.live();
-                walk.plate.lose(dt, None, ui);
+                walk.plate.lose(dt, Some(view.shift), ui);
                 hand_off(walk.plate, canvas, was, ui);
                 walk.plate.draw(canvas, None, k as f32, ui.reduced_ui, ui);
             }
@@ -219,7 +220,8 @@ impl Tree {
 struct View {
     /// Added to a node's rectangle, where it is on screen.
     at: (f32, f32),
-    /// How far the scrolls around it have taken it.
+    /// Added to where something is on screen, where it is in what the focus plate counts from:
+    /// the tree's corner, or the content of the scrolls.
     shift: (f32, f32),
     clip: Option<Rect>,
     scroll: Option<NodeId>,
