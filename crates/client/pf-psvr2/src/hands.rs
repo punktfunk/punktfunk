@@ -23,6 +23,7 @@
 //! made from what the headset says of itself ([`Calibration::of_headset`]).
 
 mod calibration;
+mod learn;
 mod light_log;
 mod light_table;
 mod of_headset;
