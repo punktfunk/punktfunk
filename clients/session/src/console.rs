@@ -1873,17 +1873,9 @@ impl ServiceState {
     }
 
     fn set_pin(&self, to: &ConsoleHandles, key: CardKey, preset_id: String, pin: bool) {
-        // Presentation only (client-settings-profiles.md §5.2a): order = card order,
-        // appended at the end; never touches `preset_id` (the default binding).
-        // Idempotent, so a repeated press inside one refresh window can't double-pin.
-        self.edit_host(to, &key, "pin toggle", |h| {
-            if pin && !h.pinned_presets.contains(&preset_id) {
-                h.pinned_presets.push(preset_id);
-            } else if !pin {
-                h.pinned_presets.retain(|id| *id != preset_id);
-            }
-            true
-        });
+        // Presentation only (client-settings-profiles.md §5.2a): order = card order; never
+        // touches `preset_id` (the default binding).
+        self.edit_host(to, &key, "pin toggle", |h| h.set_pinned(&preset_id, pin));
         // `run` refreshes the rows right after this drain, so the carousel and
         // the pin screen reflect the new card within the same service pass.
     }
