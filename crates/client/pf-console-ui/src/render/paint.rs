@@ -59,7 +59,6 @@ impl Tree {
     /// on focus back to its start once focus is elsewhere. A scroll around that scroll stays.
     fn follow(&mut self, ui: &Frame, k: f64) {
         let around = self.focus.and_then(|f| self.node(f).scroll);
-        let snap = self.fresh || ui.reduce_motion;
         for i in 0..self.listed().scrolls.len() {
             let scroll = self.listed().scrolls[i];
             let Kind::Scroll(s) = &self.node(scroll).kind else {
@@ -71,7 +70,9 @@ impl Tree {
                 (false, Some(Follow::Centre), _) | (false, None, Axis::Horizontal) => 0.0,
                 (false, ..) => continue,
             };
+            let fresh = self.fresh;
             let s = self.scrolled(scroll).expect("a scroll");
+            let snap = fresh || (ui.reduce_motion && s.to != Some(Follow::Start));
             if s.follow {
                 s.scroll.follow(to.clamp(0.0, s.scroll.max), snap);
             }

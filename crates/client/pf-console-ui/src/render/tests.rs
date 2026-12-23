@@ -681,7 +681,7 @@ fn a_carousel_keeps_the_focused_card_at_its_start_until_its_end_shows() {
     assert_eq!(tree.done, tree::Work::default());
 }
 
-/// The cards glide on the spring the carousel's cursor chases on, and Reduce Motion jumps.
+/// The cards glide on the spring the carousel's cursor chases on, under Reduce Motion too.
 #[test]
 fn a_carousel_glides_on_the_cursors_spring() {
     use crate::anim::{Spring, SPRING_C, SPRING_K};
@@ -697,9 +697,35 @@ fn a_carousel_glides_on_the_cursors_spring() {
         chase.step(120.0, SPRING_K, SPRING_C, f64::from(1.0_f32 / 60.0));
         assert!((offset(&mut tree) - chase.pos as f32).abs() < 0.01);
     }
+    rest_after(&mut tree, &[]);
     tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
     frame_reduced(&mut tree);
-    assert_eq!(offset(&mut tree), 240.0);
+    frame_reduced(&mut tree);
+    let on = offset(&mut tree);
+    assert!(on > 120.0 && on < 180.0, "{on}: it glides");
+}
+
+/// Reduce Motion takes any other scroll to its place at once.
+#[test]
+fn a_list_and_a_centred_row_jump_under_reduce_motion() {
+    use MenuDir::{Down, Right};
+    let (mut tree, scroll, _) = list(20);
+    frame(&mut tree);
+    for _ in 0..10 {
+        tree.menu(MenuEvent::Move(Down), &mut |_, _| false);
+    }
+    frame_reduced(&mut tree);
+    let s = tree.scrolled(scroll).unwrap().scroll;
+    assert!(s.offset > 0.0 && !s.following());
+
+    let (mut tree, [_, verbs], _) = page(3, Follow::Start);
+    rest_after(&mut tree, &[Down]);
+    for _ in 0..2 {
+        tree.menu(MenuEvent::Move(Right), &mut |_, _| false);
+    }
+    frame_reduced(&mut tree);
+    let s = tree.scrolled(verbs).unwrap().scroll;
+    assert!(s.offset > 0.0 && !s.following());
 }
 
 #[test]
