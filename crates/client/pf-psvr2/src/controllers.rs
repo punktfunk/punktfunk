@@ -2098,16 +2098,16 @@ mod tests {
                 assert!(c.learn_hands(None));
                 let gate = std::sync::Barrier::new(2);
                 std::thread::scope(|s| {
-                    s.spawn(|| {
+                    let maker = s.spawn(|| {
                         gate.wait();
                         c.take_cameras(factory());
                     });
                     gate.wait();
                     loop {
-                        let runs = c.tracking().is_some();
+                        let made = maker.is_finished();
                         let due = c.next_output(Side::Left, T0).due_ns;
                         assert_eq!(due, Some(T0 + 100 * MS), "round {round}");
-                        if runs {
+                        if made {
                             break;
                         }
                     }
