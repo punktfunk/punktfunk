@@ -1682,6 +1682,7 @@ pub(crate) mod tests {
         let file = calibration();
         for (c, cam) in file.cameras.iter().enumerate() {
             let at = 24 + c * 228;
+            block[at] = c as u8;
             for (k, m) in cam.factory[..9].iter().enumerate() {
                 let m = if k == 0 { focal } else { *m as f32 };
                 block[at + 8 + k * 4..at + 12 + k * 4].copy_from_slice(&m.to_le_bytes());

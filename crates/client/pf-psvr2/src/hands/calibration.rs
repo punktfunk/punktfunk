@@ -11,7 +11,8 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use super::light_table;
-use crate::{CameraCalibration, Side};
+use super::of_headset::lenses;
+use crate::{CameraCalibration, CameraLens, Side};
 
 /// The only format and version read.
 pub const FORMAT: &str = "punktfunk-psvr2-hands";
@@ -249,26 +250,18 @@ impl Calibration {
         Ok(self)
     }
 
-    /// Whether the headset's own factory calibration is the one this file was made for: every
-    /// lens's matrix and distortion as the file holds them. The file keeps a matrix entry in the
-    /// shortest decimal of its `f32`, so that is compared as an `f32`. A distortion term may
-    /// differ in its last bit, which reading the decimal may cost.
+    /// Whether the headset's own factory calibration is the one this calibration was made for:
+    /// each camera's matrix and distortion, the lens found by its number. A file keeps a matrix
+    /// entry in the shortest decimal of its `f32`, so that is compared as an `f32`. A distortion
+    /// term may differ in its last bit, which reading the decimal may cost.
     pub fn is_of(&self, headset: &CameraCalibration) -> bool {
         let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs());
-        headset.lenses.len() == 4
-            && self
-                .cameras
-                .iter()
-                .zip(&headset.lenses)
-                .all(|(mine, theirs)| {
-                    let matrix = theirs.matrix.iter().flatten();
-                    let same_matrix = mine.factory[..9]
-                        .iter()
-                        .zip(matrix)
-                        .all(|(a, b)| *a as f32 == *b);
-                    let distortion = mine.factory[9..].iter().zip(&theirs.distortion);
-                    same_matrix && distortion.into_iter().all(|(a, b)| close(*a, *b))
-                })
+        let same = |(mine, theirs): (&Camera, &CameraLens)| {
+            let mut matrix = mine.factory[..9].iter().zip(theirs.matrix.iter().flatten());
+            let mut distortion = mine.factory[9..].iter().zip(&theirs.distortion);
+            matrix.all(|(a, b)| *a as f32 == *b) && distortion.all(|(a, b)| close(*a, *b))
+        };
+        lenses(&headset.lenses).is_some_and(|theirs| self.cameras.iter().zip(theirs).all(same))
     }
 }
 

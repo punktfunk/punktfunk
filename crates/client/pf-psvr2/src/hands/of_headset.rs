@@ -138,7 +138,7 @@ fn controller(side: Side) -> Controller {
 }
 
 /// The lens of each camera, by its number. `None` unless each of the four has one, and only one.
-fn lenses(all: &[CameraLens]) -> Option<[&CameraLens; CAMERAS]> {
+pub(super) fn lenses(all: &[CameraLens]) -> Option<[&CameraLens; CAMERAS]> {
     let mut own = [None; CAMERAS];
     for lens in all {
         if let Some(place) = own.get_mut(lens.id as usize) {
@@ -612,6 +612,39 @@ pub(super) mod tests {
         ] {
             assert_eq!(numbered(ids), Err("cameras"), "{ids:?}");
         }
+    }
+
+    /// A calibration is its own headset's in whatever order the lenses come, and no other's.
+    #[test]
+    fn a_headset_is_known_by_its_lenses_in_any_order() {
+        let mut h = headset(four());
+        for lens in &mut h.lenses {
+            lens.matrix[0][2] += lens.id as f32;
+        }
+        let of = |edit: &dyn Fn(&mut CameraCalibration)| {
+            let mut other = h.clone();
+            edit(&mut other);
+            let own = Calibration::of_headset(&other, None).map(|c| c.is_of(&other));
+            (
+                Calibration::of_headset(&h, None).unwrap().is_of(&other),
+                own.ok(),
+            )
+        };
+        let yes = (true, Some(true));
+        assert_eq!(of(&|_| {}), yes);
+        assert_eq!(of(&|h| h.lenses.reverse()), yes);
+        let fifth = CameraLens {
+            id: 4,
+            ..h.lenses[0].clone()
+        };
+        assert_eq!(of(&|h| h.lenses.insert(0, fifth.clone())), yes);
+        // The same four lenses on other cameras, or not each once.
+        assert_eq!(
+            of(&|h| (h.lenses[0].id, h.lenses[1].id) = (1, 0)),
+            (false, Some(true))
+        );
+        assert_eq!(of(&|h| h.lenses[3].id = 2), (false, None));
+        assert_eq!(of(&|h| h.lenses.truncate(3)), (false, None));
     }
 
     /// The checks of the file hold here too.
