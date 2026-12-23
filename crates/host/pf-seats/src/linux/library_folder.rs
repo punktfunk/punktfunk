@@ -14,7 +14,7 @@
 //!
 //! ZFS keeps no ACL until its `acltype` is set. There only the seat's units hide `steamapps`.
 
-use super::libraries::{fstype, key, listed_in, unit_safe, IDMAP_FS};
+use super::libraries::{fstype, key, listed_in, steamapps_of, unit_safe, IDMAP_FS};
 use super::{accounts, run, safe_open, session, LinuxBackend, SeatAccount};
 use crate::backend::BackendError;
 use crate::model::{Ledger, Seat};
@@ -52,7 +52,7 @@ pub(super) fn folders(
 ) -> Vec<Folder> {
     let mut out: Vec<Folder> = Vec::new();
     for path in paths {
-        let Ok(steamapps) = std::fs::canonicalize(Path::new(path).join("steamapps")) else {
+        let Ok(steamapps) = steamapps_of(path, owner) else {
             continue;
         };
         let owned = std::fs::metadata(&steamapps).is_ok_and(|m| m.is_dir() && m.uid() == owner);
@@ -244,14 +244,6 @@ mod tests {
             std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o4755)).unwrap();
         }
         std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        // POSIX ACLs need a filesystem that keeps them. A CI temp directory can be a tmpfs that
-        // doesn't, and the product falls back there too (a ZFS dataset with acltype=off). Skip,
-        // rather than fail, where an ACL won't take.
-        if acl(&library, "-m", &format!("u:{SEAT}:r-x")).is_err() {
-            eprintln!("skipped: {} keeps no POSIX ACL", library.display());
-            return;
-        }
-        acl(&library, "-x", &format!("u:{SEAT}")).expect("undo the probe");
         // Whether a process with `uid` can read the file by its path on the drive. No access at
         // all is a stronger claim than can't-run, and it needs no exec of a planted binary.
         let reaches = |uid: u32, file: &Path| {

@@ -256,10 +256,7 @@ mod linux {
                     }
                     _ => return Ok(()),
                 }
-                attach(&entry, &at)?;
-                // As a peer of the drive's mount it would get what the owner mounts below later,
-                // and the stage's unmount would take that from the owner too.
-                Ok(mount_change(&at, MountPropagationFlags::PRIVATE)?)
+                attach(&entry, &at)
             };
             if let Err(e) = show() {
                 eprintln!("seat stage: {}/{name} not shown: {e}", library.display());
@@ -423,15 +420,20 @@ mod linux {
     }
 
     /// A clone of `entry`'s mount, rooted at `entry`, attached at `at`. Mounts below `entry` stay
-    /// out.
+    /// out, now and later: as a peer of the drive's mount the clone would get what the owner mounts
+    /// there, and its unmount would take that from the owner too.
     fn attach(entry: &OwnedFd, at: &str) -> std::io::Result<()> {
-        use rustix::mount::{move_mount, open_tree, MoveMountFlags, OpenTreeFlags};
+        use rustix::mount::{
+            mount_change, move_mount, open_tree, MountPropagationFlags, MoveMountFlags,
+            OpenTreeFlags,
+        };
         let flags = OpenTreeFlags::OPEN_TREE_CLONE
             | OpenTreeFlags::OPEN_TREE_CLOEXEC
             | OpenTreeFlags::AT_EMPTY_PATH;
         let tree = open_tree(entry, "", flags)?;
         let attach = MoveMountFlags::MOVE_MOUNT_F_EMPTY_PATH;
-        Ok(move_mount(&tree, "", rustix::fs::CWD, at, attach)?)
+        move_mount(&tree, "", rustix::fs::CWD, at, attach)?;
+        Ok(mount_change(at, MountPropagationFlags::PRIVATE)?)
     }
 
     #[cfg(test)]
@@ -533,6 +535,41 @@ mod linux {
             assert_eq!(names, ["file", "link", "roms"]);
             assert_eq!(texts, ["rom", "rom", "file"]);
             assert!(kept, "the owner's later mount went with the view");
+        }
+
+        /// A drive the owner mounts inside a folder that is staged stays mounted when the stage
+        /// goes, and doesn't show in the stage.
+        #[test]
+        #[ignore = "needs root with CAP_SYS_ADMIN: mounts a tmpfs"]
+        fn a_mounted_stage_leaves_the_owner_s_later_drive() {
+            use rustix::mount::{mount, mount_change, MountFlags, MountPropagationFlags};
+            let temp = tempfile::tempdir().unwrap();
+            let base = std::fs::canonicalize(temp.path()).unwrap();
+            let [drive, stage] = ["drive", "stage"].map(|name| base.join(name));
+            let tmpfs = |at: &Path| mount("t", at, "tmpfs", MountFlags::empty(), None).unwrap();
+            // The stage's parent is shared too, as `/run` is.
+            tmpfs(&base);
+            for made in [&drive, &stage] {
+                std::fs::create_dir(made).unwrap();
+            }
+            mount_change(&base, MountPropagationFlags::SHARED).unwrap();
+            tmpfs(&drive);
+            let inside = drive.join("steamapps/common");
+            std::fs::create_dir_all(&inside).unwrap();
+            let scratch = format!("{}.src", stage.display());
+            let folder = open_dir(&drive.join("steamapps")).unwrap();
+            clone_to(&folder, &scratch).unwrap();
+            let args = ["--bind", &scratch, stage.to_str().unwrap()];
+            super::super::super::run("mount", "mount", &args).unwrap();
+            rustix::mount::unmount(scratch.as_str(), UnmountFlags::DETACH).unwrap();
+            tmpfs(&inside);
+            std::fs::write(inside.join("late"), "").unwrap();
+            let shown = stage.join("common/late").exists();
+            rustix::mount::unmount(&stage, UnmountFlags::DETACH).unwrap();
+            let kept = inside.join("late").exists();
+            rustix::mount::unmount(&base, UnmountFlags::DETACH).unwrap();
+            assert!(kept, "the owner's later mount went with the stage");
+            assert!(!shown);
         }
 
         /// A link anywhere on the path refuses it, the last part too; the folder it names opens.

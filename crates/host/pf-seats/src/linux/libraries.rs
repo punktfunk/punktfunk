@@ -326,16 +326,34 @@ pub(super) fn unit_safe(path: &str) -> bool {
         .any(|c| c.is_control() || matches!(c, '"' | '\\' | '%' | '$' | ':'))
 }
 
+/// The list of library folders the Steam at `root` keeps. Steam writes the same list into
+/// `steamapps`, where a seat's user can replace it, so root reads only this one.
+pub(super) fn library_list(root: &Path) -> PathBuf {
+    root.join("config").join(LIST)
+}
+
+/// The `steamapps` of the library at `path`, which may be a link to another drive, `owner`'s or
+/// root's. A link a seat could have made would name any folder of the owner's to share, so it is
+/// refused: another user's, or one inside a folder a seat writes, where new files are the owner's.
+pub(super) fn steamapps_of(path: &str, owner: u32) -> Result<PathBuf, &'static str> {
+    let library = std::fs::canonicalize(path).map_err(|_| "not found")?;
+    let steamapps = library.join("steamapps");
+    let meta = std::fs::symlink_metadata(&steamapps).map_err(|_| "no steamapps folder")?;
+    let shared = |part: &std::ffi::OsStr| part == "steamapps" || part == steam::SEAT_ROOTS;
+    if meta.is_symlink() && (![0, owner].contains(&meta.uid()) || library.iter().any(shared)) {
+        return Err("its steamapps is a link a seat could have made");
+    }
+    std::fs::canonicalize(steamapps).map_err(|_| "no steamapps folder")
+}
+
 /// The library at `path` as a seat would see it, with its `steamapps`' device and inode, or why
-/// a seat can't. A `steamapps` linked to another drive is the folder it names.
+/// a seat can't.
 fn check(
     path: &str,
     owner_uid: u32,
     fstype: &impl Fn(&Path) -> Option<String>,
 ) -> Result<(Library, (u64, u64)), &'static str> {
-    let canonical = std::fs::canonicalize(path).map_err(|_| "not found")?;
-    let steamapps =
-        std::fs::canonicalize(canonical.join("steamapps")).map_err(|_| "no steamapps folder")?;
+    let steamapps = steamapps_of(path, owner_uid)?;
     if !steamapps.to_str().is_some_and(unit_safe) {
         return Err("its path has characters a unit file can't carry");
     }
@@ -635,7 +653,7 @@ fn steam_libraries(
         tracing::info!(%steam, "steam is root's or the seat's; no library shown");
         return None;
     }
-    let list = steam_root.join("steamapps").join(LIST);
+    let list = library_list(steam_root);
     let list_path = list.display();
     let vdf = match safe_open::read(&list, MAX_TEXT_VDF_BYTES) {
         Ok(Some((bytes, _))) => match String::from_utf8(bytes) {
@@ -1428,8 +1446,7 @@ fn make_anchor(id: &SeatId, owner: (u32, u32), steamapps: &Path) -> Option<PathB
 /// be read or the Steam is root's.
 pub(super) fn listed_in(steam_root: &Path) -> Option<((u32, u32), Vec<String>)> {
     let meta = std::fs::metadata(steam_root).ok()?;
-    let list = steam_root.join("steamapps").join(LIST);
-    let (bytes, _) = safe_open::read(&list, MAX_TEXT_VDF_BYTES).ok()??;
+    let (bytes, _) = safe_open::read(&library_list(steam_root), MAX_TEXT_VDF_BYTES).ok()??;
     let paths = listed(&String::from_utf8_lossy(&bytes), steam_root);
     (meta.uid() != 0).then_some(((meta.uid(), meta.gid()), paths))
 }
@@ -1444,8 +1461,7 @@ pub(super) fn forget(id: &SeatId, steam_root: &Path) {
     let (uid, gid) = (owner.0.to_string(), owner.1.to_string());
     for path in paths {
         // Beside the `steamapps` the anchor was made for, linked or not.
-        let steamapps = std::fs::canonicalize(Path::new(&path).join("steamapps"));
-        let Some(drive) = steamapps
+        let Some(drive) = steamapps_of(&path, owner.0)
             .ok()
             .and_then(|s| s.parent().map(Path::to_path_buf))
         else {
@@ -2056,6 +2072,47 @@ mod tests {
         assert!(!stage.join("00aa").exists());
         assert!(stage.join("11bb/mounted").exists(), "not recursive");
         remove_empty_dirs(&temp.path().join("gone"));
+    }
+
+    /// A seat's user can replace the list in `steamapps` and link a `steamapps` of its own to any
+    /// folder of the owner's. Neither makes a library.
+    #[test]
+    fn a_seat_can_t_name_a_folder_to_share() {
+        use std::os::unix::fs::{chown, lchown, symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let steam = std::fs::canonicalize(temp.path()).unwrap().join("Steam");
+        let common = steam.join("steamapps/common");
+        let home = steam.join("home");
+        for made in [
+            &common.join("trap"),
+            &home,
+            &steam.join("theirs"),
+            &steam.join("config"),
+        ] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        let [trap, theirs] = [common.join("trap"), steam.join("theirs")];
+        for library in [&trap, &theirs] {
+            symlink(&home, library.join("steamapps")).unwrap();
+        }
+        let text = |path: &Path| path.to_str().unwrap().to_owned();
+        let list = |paths: &[String]| steam::library_folders_vdf(paths);
+        std::fs::write(library_list(&steam), list(&[text(&steam)])).unwrap();
+        let swapped = list(&[text(&steam), text(&trap)]);
+        std::fs::write(steam.join("steamapps").join(LIST), swapped).unwrap();
+        // Root's own Steam lists nothing, so root hands it to a user.
+        let root = chown(&steam, Some(4321), Some(4321)).is_ok();
+        let uid = std::fs::metadata(&steam).unwrap().uid();
+        let (_, paths) = listed_in(&steam).unwrap();
+        assert_eq!(paths, [text(&steam)]);
+
+        assert!(steamapps_of(&text(&trap), uid).is_err());
+        assert_eq!(steamapps_of(&text(&theirs), uid), Ok(home));
+        if root {
+            lchown(theirs.join("steamapps"), Some(uid), None).unwrap();
+        }
+        let refused = steamapps_of(&text(&theirs), uid + 1);
+        assert!(refused.is_err(), "another user's link");
     }
 
     #[test]
