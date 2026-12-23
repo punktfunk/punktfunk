@@ -494,6 +494,8 @@ pub struct Frames {
     game_pid: AtomicU32,
     /// Whether a VR game drew in the last frame: a change is logged.
     game_logged: AtomicBool,
+    /// Whether each process that asked for textures is SteamVR's own, as last logged.
+    judged: Mutex<HashMap<u32, bool>>,
     /// Recorded copies, to the submit thread, which hands each on to the completion thread.
     jobs: Mutex<Option<SyncSender<Job>>>,
     asks: Mutex<Option<Sender<Arc<Texture>>>>,
@@ -550,6 +552,7 @@ impl Frames {
             hdr_logged: AtomicBool::new(false),
             game_pid: AtomicU32::new(0),
             game_logged: AtomicBool::new(false),
+            judged: Mutex::default(),
             jobs: Mutex::new(Some(tx)),
             asks: Mutex::new(Some(ask)),
             threads: Mutex::new(threads),
@@ -600,7 +603,19 @@ impl Frames {
             }
         }
         let set = [0, 1, 2].map(|i| made.get(i).map_or(0, |m| m.0));
-        let steamvrs = steamvrs_own(Path::new("/proc"), pid);
+        let (program, steamvrs) = steamvrs_own(Path::new("/proc"), pid);
+        if lock(&self.judged).insert(pid, steamvrs) != Some(steamvrs) {
+            let whose = if steamvrs {
+                "steamvr's own"
+            } else {
+                "a game's"
+            };
+            let program = program.unwrap_or_else(|| "can't be read".into());
+            ffi::log(&format!(
+                "process {pid} is {whose}, program {}",
+                program.display()
+            ));
+        }
         let textures: Vec<_> = made
             .into_iter()
             .map(|(handle, image, memory, view)| {
@@ -1553,15 +1568,16 @@ fn still_holds(last: &AtomicU32, drawn: Option<u32>, mut held: impl Iterator<Ite
     held.any(|pid| pid == game)
 }
 
-/// Whether process `pid` is a program in SteamVR's own folder, as its compositor and SteamVR Home
-/// are. The folder is three above this process's own program, `bin/linux64/vrserver`. The
-/// compositor holds a file capability, so its `exe` link reads for nobody and its command line
-/// answers. A process that can't be read is a game's.
-fn steamvrs_own(proc: &Path, pid: u32) -> bool {
+/// The program of process `pid`, and whether it is one in SteamVR's own folder, as its compositor
+/// and SteamVR Home are. The folder is three above this process's own program,
+/// `bin/linux64/vrserver`. The compositor holds a file capability, so its `exe` link reads for
+/// nobody and its command line answers. That names the path as it was typed, `/home/…` where the
+/// kernel says `/var/home/…`, so links are resolved on both sides. A process that can't be read is
+/// a game's.
+fn steamvrs_own(proc: &Path, pid: u32) -> (Option<PathBuf>, bool) {
     let link = |pid: &str| std::fs::read_link(proc.join(pid).join("exe")).ok();
-    let Some(folder) = link("self").and_then(|exe| Some(exe.ancestors().nth(3)?.to_owned())) else {
-        return false;
-    };
+    let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let folder = link("self").and_then(|exe| Some(resolved(exe.ancestors().nth(3)?)));
     let pid = pid.to_string();
     let first = || {
         use std::os::unix::ffi::OsStrExt;
@@ -1569,9 +1585,9 @@ fn steamvrs_own(proc: &Path, pid: u32) -> bool {
         let arg = argv.split(|b| *b == 0).next()?;
         Some(PathBuf::from(std::ffi::OsStr::from_bytes(arg)))
     };
-    link(&pid)
-        .or_else(first)
-        .is_some_and(|exe| exe.starts_with(&folder))
+    let program = link(&pid).or_else(first).map(|exe| resolved(&exe));
+    let own = matches!((&program, &folder), (Some(p), Some(f)) if p.starts_with(f));
+    (program, own)
 }
 
 /// Each texture once, in layer order.
@@ -2340,6 +2356,42 @@ mod tests {
         assert!(draws((8, false), &[1, 8]), "the next game");
     }
 
+    /// A process of a made-up `/proc`: its number, where its `exe` link leads if it reads, and its
+    /// command line.
+    fn add_process(proc: &Path, pid: &str, exe: Option<String>, argv: &str) {
+        let dir = proc.join(pid);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cmdline"), argv).unwrap();
+        if let Some(exe) = exe {
+            std::os::unix::fs::symlink(exe, dir.join("exe")).unwrap();
+        }
+    }
+
+    /// Bazzite's `/home` leads to `/var/home`. The compositor is SteamVR's own whichever of the
+    /// two names it and this process, and a game beside SteamVR is a game's.
+    #[test]
+    fn steamvrs_own_programs_are_found_through_a_linked_home() {
+        let root = std::env::temp_dir().join(format!("pf-vr-home-{}", std::process::id()));
+        for program in ["SteamVR/bin/linux64/vrcompositor", "Game/bin/game"] {
+            let program = root.join("var/home").join(program);
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            std::fs::write(program, "").unwrap();
+        }
+        std::os::unix::fs::symlink("var/home", root.join("home")).unwrap();
+        let own = [("var/home", "home"), ("home", "var/home")].map(|(this, typed)| {
+            let at = |home: &str, program: &str| format!("{}/{home}/{program}", root.display());
+            let proc = root.join(format!("proc-{}", typed.len()));
+            let vrserver = at(this, "SteamVR/bin/linux64/vrserver");
+            add_process(&proc, "self", Some(vrserver), "");
+            let vrcompositor = at(typed, "SteamVR/bin/linux64/vrcompositor");
+            add_process(&proc, "2", None, &format!("{vrcompositor}\0--x"));
+            add_process(&proc, "3", None, &at(typed, "Game/bin/game"));
+            [2, 3].map(|pid| steamvrs_own(&proc, pid).1)
+        });
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(own, [[true, false]; 2]);
+    }
+
     /// SteamVR's own are the programs in its folder: the compositor by its command line, as its
     /// link can't be read, and Home by its link. A game beside that folder and a process that
     /// can't be read are not.
@@ -2347,14 +2399,7 @@ mod tests {
     fn steamvrs_own_programs_are_the_ones_in_its_folder() {
         let proc = std::env::temp_dir().join(format!("pf-vr-own-{}", std::process::id()));
         let folder = "/lib/steamapps/common/SteamVR";
-        let add = |pid: &str, exe: Option<String>, argv: &str| {
-            let dir = proc.join(pid);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("cmdline"), argv).unwrap();
-            if let Some(exe) = exe {
-                std::os::unix::fs::symlink(exe, dir.join("exe")).unwrap();
-            }
-        };
+        let add = |pid: &str, exe, argv: &str| add_process(&proc, pid, exe, argv);
         add("self", Some(format!("{folder}/bin/linux64/vrserver")), "");
         add(
             "2",
@@ -2370,7 +2415,11 @@ mod tests {
         add("5", None, "");
         let own = [2, 3, 4, 5, 6].map(|pid| steamvrs_own(&proc, pid));
         let _ = std::fs::remove_dir_all(&proc);
-        assert_eq!(own, [true, true, false, false, false]);
+        assert_eq!(
+            own.each_ref().map(|o| o.1),
+            [true, true, false, false, false]
+        );
+        assert_eq!(own[4].0, None, "no such process");
     }
 
     /// A copy is clean while no texture got a newer write; without a semaphore, while
