@@ -26,6 +26,23 @@ impl Tree {
             .collect();
         Some(format!("{name}({})", inside.join(" ")))
     }
+
+    /// The plate still travels, fades or dips.
+    pub(crate) fn plate_busy(&self) -> bool {
+        self.plate.busy()
+    }
+
+    /// Where the plate is, before its outset, and its corner. `None` once it has faded out.
+    pub(crate) fn plate_rect(&self) -> Option<(Rect, f32)> {
+        self.plate.rect().filter(|_| self.plate.visible())
+    }
+
+    /// Where the target called `id` was drawn last frame.
+    pub(crate) fn rect(&self, id: &str) -> Option<Rect> {
+        let called = |t: &&NodeId| self.node(**t).id.as_deref() == Some(id);
+        let on = self.targets().iter().find(called)?;
+        self.places.rect(tree::id(*on))
+    }
 }
 
 /// A block of a fixed height, as wide as it is let.
@@ -237,6 +254,48 @@ fn a_node_hears_that_focus_landed_on_it() {
     tree.remove(blocks[2]);
     assert_eq!(landed(&mut tree), [], "nothing to land on");
     assert_eq!(tree.focus, None);
+}
+
+/// Focus outside the tree lights nothing here, and comes back to the node that is named or
+/// hovered.
+#[test]
+fn focus_leaves_the_tree_and_comes_back_by_name() {
+    let (mut tree, scroll, blocks) = list(3);
+    for (b, id) in blocks.iter().zip(["a", "b", "c"]) {
+        tree.set(*b, Attr::Id(Some(id.into())));
+        tree.listen(*b, "focus", true);
+    }
+    tree.set(scroll, Attr::Id(Some("list".into())));
+    rest_after(&mut tree, &[MenuDir::Down]);
+    assert_eq!(tree.plate_rect().unwrap().0, tree.rect("b").unwrap());
+    tree.leave();
+    frame(&mut tree);
+    assert!(tree.plate_busy(), "the plate fades");
+    for _ in 0..90 {
+        frame(&mut tree);
+    }
+    assert!(tree.focus.is_none() && !tree.animating());
+    assert_eq!(tree.node(blocks[1]).lit, 0.0);
+    assert!(tree.plate_rect().is_none(), "the plate has faded");
+    let right = tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| true);
+    assert!(matches!(right, Some(MenuPulse::Boundary)) && tree.focus.is_none());
+
+    let mut heard = Vec::new();
+    let mut hear = |name, ev| {
+        heard.push((name, ev));
+        true
+    };
+    assert!(tree.focus_on("c", &mut hear));
+    assert!(!tree.focus_on("list", &mut hear), "it takes no focus");
+    assert_eq!(heard, [(2, Event::Focus)]);
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(blocks[2]));
+    tree.leave();
+    let over = at(100.0, 25.0, PointerKind::Move);
+    assert!(tree.pointer(over, &mut |_, _| false) && tree.focus == Some(blocks[0]));
+
+    let from = tree.room_from("b").unwrap();
+    assert_eq!(from, Rect::from_ltrb(0.0, 50.0, 400.0, 300.0));
 }
 
 #[test]

@@ -409,6 +409,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "edge" => Attr::Edge(on()),
         "focusable" => Attr::Focusable(length()),
         "label" => Attr::Label(words()),
+        "id" => Attr::Id(words()),
         "painter" => Attr::Painter(own::<Painted>(name, value)),
         "style" => Attr::Style(own(name, value).unwrap_or(Type::BODY)),
         "tone" => Attr::Tone(own(name, value).unwrap_or(Tone::TEXT)),
@@ -466,11 +467,11 @@ pub(crate) mod dioxus_elements {
 
     elements! {
         column {
-            width max_width height fill grow gap center edge focusable label
+            width max_width height fill grow gap center edge focusable label id
             shift_x shift_y scale opacity enter recoil
         }
         row {
-            width max_width height fill grow gap center edge focusable label
+            width max_width height fill grow gap center edge focusable label id
             shift_x shift_y scale opacity enter recoil
         }
         scroll {
@@ -478,7 +479,7 @@ pub(crate) mod dioxus_elements {
             shift_x shift_y scale opacity recoil
         }
         paint {
-            painter width max_width height fill grow focusable label
+            painter width max_width height fill grow focusable label id
             shift_x shift_y scale opacity number enter
         }
         text { style tone width max_width grow shift_x shift_y scale opacity }

@@ -59,6 +59,22 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         taken
     }
 
+    /// Takes focus to the node called `id`, as a step asked. `false` when there is none, or it
+    /// takes no focus. The input that led here has its pulse, so what comes of this has none.
+    #[cfg_attr(not(test), allow(dead_code))] // A screen asks for it where it needs it.
+    pub(crate) fn focus<M: 'static>(
+        &mut self,
+        id: &str,
+        fx: &mut Outbox,
+        mut step: impl FnMut(M, &mut Outbox) -> Option<MenuPulse>,
+    ) -> bool {
+        let (found, sent) = self.input(|tree, fire| tree.focus_on(id, fire));
+        for msg in sent {
+            step(msg, fx);
+        }
+        found
+    }
+
     /// Lets focus land on a target before an input asks for one. What comes of it is no answer
     /// to the input, so its pulse is dropped.
     fn land<M: 'static>(

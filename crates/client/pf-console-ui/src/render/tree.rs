@@ -134,6 +134,8 @@ pub(crate) enum Attr {
     Focusable(Option<f32>),
     /// What a screen reader says for it.
     Label(Option<String>),
+    /// What its owner finds it by ([`Tree::focus_on`]).
+    Id(Option<String>),
     Painter(Option<Painted>),
     Style(Type),
     Tone(Tone),
@@ -153,6 +155,7 @@ pub(super) struct Node {
     pub(super) listens: Vec<&'static str>,
     pub(super) focusable: Option<f32>,
     pub(super) label: Option<String>,
+    pub(super) id: Option<String>,
     lengths: Lengths,
     /// As laid out, px, from the root's corner, in the content of `scroll`.
     pub(super) rect: Rect,
@@ -236,6 +239,8 @@ pub(crate) struct Tree {
     /// The root's corner in the last frame, px.
     pub(super) origin: (f32, f32),
     pub(super) focus: Option<NodeId>,
+    /// Focus is outside the tree ([`Tree::leave`]).
+    pub(super) away: bool,
     pub(super) plate: Plate,
     /// The scroll a finger is dragging.
     pub(super) dragging: Option<NodeId>,
@@ -282,6 +287,7 @@ impl Default for Tree {
             places: Places::default(),
             origin: (0.0, 0.0),
             focus: None,
+            away: false,
             plate: Plate::default(),
             dragging: None,
             bump: Spring::rest(0.0),
@@ -304,6 +310,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         listens: Vec::new(),
         focusable: None,
         label: None,
+        id: None,
         lengths: Lengths::default(),
         rect: Rect::new_empty(),
         scroll: None,
@@ -423,6 +430,7 @@ impl Tree {
                 self.order = None;
             }
             Attr::Label(label) => self.node_mut(node).label = label,
+            Attr::Id(id) => self.node_mut(node).id = id,
             Attr::Painter(painter) => {
                 self.node_mut(node).kind = Kind::Paint(painter);
                 self.resized(node);
@@ -480,6 +488,24 @@ impl Tree {
 
     pub(crate) fn child(&self, node: NodeId, i: usize) -> NodeId {
         self.nodes.child_at_index(node, i).expect("a child")
+    }
+
+    /// The node called `id`.
+    fn find(&self, at: NodeId, id: &str) -> Option<NodeId> {
+        if self.node(at).id.as_deref() == Some(id) {
+            return Some(at);
+        }
+        (0..self.nodes.child_count(at)).find_map(|i| self.find(self.child(at, i), id))
+    }
+
+    /// From the corner of the node called `id` to the tree's far corner, as last drawn: where an
+    /// owner draws what is no node of the tree.
+    #[cfg_attr(not(test), allow(dead_code))] // A screen asks for it where it needs it.
+    pub(crate) fn room_from(&self, id: &str) -> Option<Rect> {
+        let at = self.on_screen(self.find(self.root, id)?);
+        let (width, height) = self.room?.size;
+        let (right, bottom) = (self.origin.0 + width, self.origin.1 + height);
+        Some(Rect::from_ltrb(at.left, at.top, right, bottom))
     }
 
     pub(super) fn node(&self, node: NodeId) -> &Node {

@@ -36,6 +36,7 @@ fn List(rows: Vec<(u32, String)>) -> Element {
                     focusable: 4.0,
                     height: 50,
                     label: "{name}",
+                    id: "{n}",
                     onactivate: move |_| send(Msg::Open(n)),
                     onfocus: move |_| send(Msg::Reached(n)),
                     onmove: move |ev: Event<MenuDir>| {
@@ -253,6 +254,21 @@ fn a_landed_focus_sends_and_answers_no_input() {
     );
     assert_eq!(got, [Msg::Reached(3)]);
     assert!(pulse.is_none() && fx.nav.is_some(), "Back still leaves");
+}
+
+#[test]
+fn a_screen_takes_focus_to_a_node_by_name() {
+    let mut host = Host::new(List);
+    frame(&mut host, &rows(&[(1, "One"), (2, "Two"), (3, "Three")]));
+    let (mut fx, mut got) = (Outbox::default(), Vec::new());
+    for id in ["3", "9"] {
+        let found = host.focus(id, &mut fx, |msg: Msg, _| {
+            got.push(msg);
+            None
+        });
+        assert_eq!(found, id == "3");
+    }
+    assert_eq!(got, [Msg::Reached(3)]);
 }
 
 /// Fails on 1 and, one component further in, on 2.

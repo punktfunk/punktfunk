@@ -123,6 +123,26 @@ impl Tree {
             .is_some()
     }
 
+    /// Takes focus to the target called `id`, from wherever it is. `false` when there is none.
+    pub(crate) fn focus_on(&mut self, id: &str, fire: Fire) -> bool {
+        self.listed();
+        let called = |t: &NodeId| self.node(*t).id.as_deref() == Some(id);
+        let Some(to) = self.targets().iter().copied().find(called) else {
+            return false;
+        };
+        self.give(to, fire);
+        self.follow_again(to, None);
+        true
+    }
+
+    /// Focus goes to something that is no node here. Nothing in the tree has it until
+    /// [`Self::focus_on`] or a pointer brings it back.
+    #[cfg_attr(not(test), allow(dead_code))] // A screen asks for it where it needs it.
+    pub(crate) fn leave(&mut self) {
+        self.away = true;
+        self.focus = None;
+    }
+
     /// OK went down on what has focus, and has not come up yet: it dips.
     pub(crate) fn press(&mut self) {
         self.plate.press();
@@ -143,6 +163,9 @@ impl Tree {
     /// Focus rests on a target that stands, where there is one: the first, or once the focused
     /// one is gone, the one nearest to where it was. A new one hears of it.
     pub(crate) fn reseat(&mut self, fire: Fire) {
+        if self.away {
+            return;
+        }
         let focus = self.focus;
         let targets = &self.listed().targets;
         if focus.is_some_and(|f| targets.contains(&f)) {
@@ -244,6 +267,7 @@ impl Tree {
     }
 
     fn give(&mut self, to: NodeId, fire: Fire) {
+        self.away = false;
         self.focus = Some(to);
         self.fire(to, Event::Focus, fire);
     }
