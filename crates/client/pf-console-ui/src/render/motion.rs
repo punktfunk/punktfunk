@@ -110,6 +110,10 @@ impl Motion {
         });
     }
 
+    fn still(&self) -> bool {
+        (self.tracks.iter().flatten()).all(|t| t.now.pos == t.to.0 && t.now.vel == 0.0)
+    }
+
     fn now(&self, moves: Moves) -> Option<f64> {
         self.tracks[moves as usize].map(|t| t.now.pos)
     }
@@ -188,6 +192,25 @@ impl Tree {
             self.entrance = Some([new(entrances::ROWS), new(entrances::CARDS)]);
         }
         self.entrance = (self.entrance).filter(|both| both.iter().any(|e| !e.done(self.age)));
+    }
+
+    /// Whether the next frame moves something though nobody acts: an arrival, a value on its way
+    /// to a goal, a focused look, the plate, a recoil or a scroll. As of the last frame.
+    pub(crate) fn animating(&self) -> bool {
+        let gliding = |n: &NodeId| match &self.node(*n).kind {
+            Kind::Scroll(s) => s.scroll.moving() || s.scroll.following(),
+            _ => false,
+        };
+        let lit = |n: &NodeId| f64::from(u8::from(self.focus == Some(*n)));
+        self.fresh
+            || self.entrance.is_some()
+            || self.plate.busy()
+            || self.bump.pos != 0.0
+            || self.bump.vel != 0.0
+            || self.scrolls().iter().any(gliding)
+            || self.targets().iter().any(|n| self.node(*n).lit != lit(n))
+            || (self.moving().iter())
+                .any(|n| !self.node(*n).motion.as_ref().is_some_and(|m| m.still()))
     }
 
     /// A move `dir` from `from` was refused: the container that takes it is kicked back.

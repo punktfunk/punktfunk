@@ -641,6 +641,11 @@ impl Tree {
         self.order.as_ref().map_or(&[], |o| &o.targets)
     }
 
+    /// The scrolls, as last [`Self::listed`].
+    pub(super) fn scrolls(&self) -> &[NodeId] {
+        self.order.as_ref().map_or(&[], |o| &o.scrolls)
+    }
+
     /// The nodes that move by themselves, as last [`Self::listed`].
     pub(super) fn moving(&self) -> &[NodeId] {
         self.order.as_ref().map_or(&[], |o| &o.moving)

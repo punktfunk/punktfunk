@@ -527,6 +527,7 @@ mod tests {
                     assert!(k != 1.0 && list.animating(), "frame {n} at {k}: {off} off");
                     assert!(off <= 5, "frame {n} at {k}: {off} off");
                 }
+                assert_eq!(s.list.animating(), list.animating(), "frame {n} at {k}");
                 rested += usize::from(!list.animating());
                 uis = uis.map(|ui| ui.next(ink, reduce, false, 0.0));
             }

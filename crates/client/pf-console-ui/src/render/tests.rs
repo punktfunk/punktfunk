@@ -733,3 +733,84 @@ fn a_step_before_the_first_frame_keeps_to_its_row() {
     assert_eq!([Right, Right, Right].map(&mut go), [1, 2, 2]);
     assert_eq!([Left, Down, Left, Right, Up].map(&mut go), [1, 3, 3, 4, 2]);
 }
+
+/// Each kind of motion on its own asks for frames, and stops once it has landed.
+#[test]
+fn a_tree_says_whether_it_still_moves() {
+    let (mut tree, [row, _], cards) = page(8, Follow::Start);
+    assert!(tree.animating(), "nothing is drawn yet");
+    let settle = |t: &mut Tree, what: &str| {
+        assert!(t.animating(), "{what} moves");
+        let mut n = 0;
+        while t.animating() {
+            frame(t);
+            n += 1;
+            assert!(n < 200, "{what} lands");
+        }
+        assert_eq!(t.done, tree::Work::default());
+    };
+    frame(&mut tree);
+    frame(&mut tree);
+    assert!(!tree.animating(), "no node arrives");
+
+    let kc = crate::anim::springs::FOCUS.kc();
+    for to in [1.0, 2.0] {
+        tree.set(cards[7], Attr::Send(Moves::Scale, Some(To(to, kc))));
+        frame(&mut tree);
+    }
+    settle(&mut tree, "a goal");
+    tree.press();
+    settle(&mut tree, "a press");
+    tree.menu(MenuEvent::Move(MenuDir::Left), &mut |_, _| false);
+    settle(&mut tree, "a recoil");
+    tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
+    frame(&mut tree);
+    settle(&mut tree, "a step");
+    let to = tree.scrolled(row).unwrap();
+    to.scroll.pan(40.0);
+    to.scroll.release(300.0);
+    settle(&mut tree, "a fling");
+
+    let (mut tree, _, blocks) = list(1);
+    tree.set(blocks[0], Attr::Enter(Some(Enter::Row(0))));
+    frame(&mut tree);
+    settle(&mut tree, "an arrival");
+}
+
+/// What a person sees of a pointer: it takes focus where it hovers, and a press dips the focused
+/// node with its plate. A painter draws neither.
+#[test]
+fn a_hover_lights_a_node_and_a_press_dips_it() {
+    let (mut tree, _, blocks) = list(3);
+    frame(&mut tree);
+    let over = |kind| at(100.0, 75.0, kind);
+    tree.pointer(over(PointerKind::Move), &mut |_, _| false);
+    for _ in 0..90 {
+        frame(&mut tree);
+    }
+    assert_eq!(tree.node(blocks[1]).lit, 1.0);
+    let picture = |t: &mut Tree| {
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+        let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
+        let fonts = test_fonts(&[]);
+        let canvas = surface.canvas();
+        t.frame(canvas, &ui, &fonts, rect, 1.0, 1.0 / 60.0, &mut |_, _| {
+            false
+        });
+        let mut bytes = vec![0_u8; 400 * 300 * 4];
+        let info = surface.image_info();
+        assert!(surface.read_pixels(&info, &mut bytes, 400 * 4, (0, 0)));
+        bytes
+    };
+    let rest = picture(&mut tree);
+    tree.pointer(over(PointerKind::Press), &mut |_, _| false);
+    assert_ne!(picture(&mut tree), rest, "it dips");
+    assert_eq!(
+        tree.target_rect(1),
+        Some(Rect::from_xywh(0.0, 50.0, 400.0, 50.0))
+    );
+    for _ in 0..90 {
+        frame(&mut tree);
+    }
+    assert_eq!(picture(&mut tree), rest);
+}
