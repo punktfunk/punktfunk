@@ -24,13 +24,13 @@ pub(crate) use decided::Decided;
 use crate::send_pacing::HandOff;
 use crate::stats_recorder::DriverSample;
 use files::Store;
-use punktfunk_core::abr::frame_rule;
+use punktfunk_core::abr::frame_rule::{self, Why};
 use punktfunk_core::abr::record::{self, AskedBy, Config, Control, Entry, Sent, Told};
 use punktfunk_core::abr::rule_feed::{self, RuleFeed};
-use punktfunk_core::quic::v2::report;
+use punktfunk_core::quic::v2::report::{self, Arrival};
 use punktfunk_core::quic::VideoFormat;
 use punktfunk_core::Mode;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
@@ -498,8 +498,47 @@ struct Session {
 struct Ruled {
     feed: RuleFeed,
     told: Told,
+    count: Count,
     train_left: bool,
     decided: Arc<Decided>,
+}
+
+/// The packets of the frames whose fate is known. A frame's is once its report came, a later
+/// frame's came, or the rule gave the reports up. The last two count it lost whole; a report that
+/// comes after all brings its packets back.
+#[derive(Default)]
+struct Count {
+    /// Index and packets of each frame that waits for its report, oldest first.
+    waiting: VecDeque<(u32, u32)>,
+    sent: u32,
+    arrived: u32,
+}
+
+impl Count {
+    /// Packets the socket refused never reached the link.
+    fn sent(&mut self, sent: &Sent) {
+        let packets = sent.packets.saturating_sub(sent.refused);
+        self.waiting.push_back((sent.index, packets));
+        if self.waiting.len() > SENT_KEPT {
+            self.settle(1);
+        }
+    }
+
+    fn arrived(&mut self, arrival: &Arrival) {
+        let at = self.waiting.iter().position(|w| w.0 == arrival.index);
+        self.settle(at.map_or(0, |at| at + 1));
+        let packets = arrival.packets.unwrap_or(0).into();
+        self.arrived = self.arrived.wrapping_add(packets);
+    }
+
+    fn give_up(&mut self) {
+        self.settle(self.waiting.len());
+    }
+
+    fn settle(&mut self, frames: usize) {
+        let packets: u32 = self.waiting.drain(..frames).map(|w| w.1).sum();
+        self.sent = self.sent.wrapping_add(packets);
+    }
 }
 
 impl Ruled {
@@ -515,7 +554,16 @@ impl Ruled {
         let host = std::mem::replace(rule, frame_rule::Host::new(None));
         let (host, decision) = self.feed.step(host, at_us, entry);
         *rule = host;
+        match entry {
+            Entry::Sent(sent) => self.count.sent(sent),
+            Entry::Arrival(arrival) => self.count.arrived(arrival),
+            _ => {}
+        }
         let decision = decision?;
+        if decision.why == Why::NoReports {
+            self.count.give_up();
+        }
+        self.decided.count(self.count.sent, self.count.arrived);
         self.train_left |= matches!(entry, Entry::Train(_));
         self.decided.decide(&decision, self.train_left, fixed);
         self.told.take(&decision)
@@ -557,6 +605,7 @@ impl Session {
             ruled: b.decided.map(|decided| Ruled {
                 feed: RuleFeed::new(id as u32, start_us),
                 told: Told::default(),
+                count: Count::default(),
                 train_left: false,
                 decided,
             }),

@@ -1,7 +1,7 @@
 use super::files::Limits;
 use super::*;
 use punktfunk_core::abr::record::{read, replay, timeline, Record};
-use punktfunk_core::quic::v2::report::{Arrival, FrameTime};
+use punktfunk_core::quic::v2::report::FrameTime;
 use std::path::{Path, PathBuf};
 
 const ROOMY: Limits = Limits {
@@ -695,4 +695,41 @@ fn an_ended_session_leaves_the_rule() {
     let _ = s.recorder.0.shared.ended.set(s.at_us);
     s.host.sweep();
     assert!(s.host.sessions.is_empty() && !s.host.rule.one_path(id, id));
+}
+
+/// Each reader gets the loss since its own last look. A frame nobody reported is lost whole once a
+/// later one is reported or the reports stop, and is not once its report comes late.
+#[test]
+fn a_frame_that_never_came_is_lost_whole() {
+    let mut s = Ruling::begin(None);
+    s.train();
+    let (mut often, mut seldom) = (0, 0);
+    let mut lost = |s: &Ruling| s.decided.lost_ppm(&mut often);
+    s.frames(20);
+    assert_eq!(lost(&s), 0);
+    // Every other frame is lost on the way.
+    let mut late = None;
+    for _ in 0..10 {
+        let (sent, arrival) = s.over_the_link(14_400, 20_000);
+        s.tell(s.at_us + 6_000, What::Sent(sent));
+        late = Some(arrival);
+        (s.at_us, s.next) = (s.at_us + 16_667, s.next + 1);
+        s.frames(1);
+    }
+    let half = lost(&s);
+    assert!((300_000..500_000).contains(&half), "{half}");
+    assert_eq!(lost(&s), 0, "nothing since");
+    let since_start = s.decided.lost_ppm(&mut seldom);
+    assert!((50_000..half).contains(&since_start), "{since_start}");
+    // The last of them was only late. Then the link dies.
+    let report = vec![report::Entry::Frame(late.unwrap())];
+    s.tell(s.at_us, What::Report(report));
+    s.frames(1);
+    assert_eq!(lost(&s), 0);
+    for _ in 0..60 {
+        let (sent, _) = s.over_the_link(14_400, 20_000);
+        s.tell(s.at_us + 6_000, What::Sent(sent));
+        (s.at_us, s.next) = (s.at_us + 16_667, s.next + 1);
+    }
+    assert_eq!(lost(&s), 1_000_000);
 }

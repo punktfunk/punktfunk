@@ -173,6 +173,16 @@ fn window_shows_loss(unrecovered_run: u32, fb: &Feedback) -> bool {
         || punktfunk_core::abr::shows_loss_shape(fb.head, fb.mid, fb.tail, fb.sock_drops)
 }
 
+/// The loss of a report window: what the client says, or since `mark` what the host counted where
+/// its rule decides the rate.
+fn window_loss_ppm(
+    decided: Option<&crate::native::abr::Decided>,
+    mark: &mut u64,
+    fb: &Feedback,
+) -> u32 {
+    decided.map_or(fb.loss_ppm, |decided| decided.lost_ppm(mark))
+}
+
 /// A probe's target, the bring-up ramp's steps included, under 0.9 `L_hard` when a port is
 /// known. The result reports what was offered, so a bounded round says so itself.
 fn probe_bound(target_kbps: u32, ports: crate::send_pacing::Ports) -> u32 {
@@ -477,6 +487,8 @@ struct ControlTask {
     /// The link's loss over a horizon one report window cannot see, which is what sizes
     /// parity against the frame this session's budget buys.
     fec_horizon: punktfunk_core::abr::budget::LossHorizon,
+    /// The loss this task last read off the rule's count ([`crate::native::abr::Decided`]).
+    lost_mark: u64,
     /// What this session offered and what reached it over the last window, read at one
     /// boundary so a shortfall describes one stretch of link, and the clocks an up-move rides.
     window: ShareWindow,
@@ -626,6 +638,7 @@ impl ControlTask {
             unrecovered: UnrecoveredRun::default(),
             offload_guard,
             fec_horizon: Default::default(),
+            lost_mark: 0,
             window: ShareWindow::new(now, task.counters.link.egress_bytes()),
             share_clocks: ShareClocks::new(now),
             link: crate::link_health::LinkWindow::new(&task.counters.link),
@@ -737,11 +750,14 @@ impl ControlTask {
     /// A report window, newly closed: the offload guard, the dead-window refutation, the loss
     /// and link notes, adaptive FEC, the delivery count, then the share of the path this
     /// session is on. Link health and the hold on confirmed references read the dead frames'
-    /// share too; the guard and FEC read `loss_ppm` alone ([`Feedback::dead_ppm`]).
+    /// share too; the guard and FEC read `loss_ppm` alone ([`Feedback::dead_ppm`]). Where the
+    /// host's rule decides, those two read the packets the host itself counted as lost.
     async fn on_report_window(&mut self, fb: &Feedback) -> Step {
+        let decided = self.task.shared.decided.as_deref();
+        let loss_ppm = window_loss_ppm(decided, &mut self.lost_mark, fb);
         // Before FEC: the send mode is not FEC's business, pinned or adaptive.
         if let Some(g) = self.offload_guard.as_mut() {
-            g.on_report(fb.loss_ppm, self.task.counters.link.send_dropped());
+            g.on_report(loss_ppm, self.task.counters.link.send_dropped());
         }
         let unrecovered_run = self.unrecovered.report(std::time::Instant::now());
         let shared = &self.task.shared;
@@ -759,7 +775,7 @@ impl ControlTask {
         );
         // No-op when FEC is pinned (`PUNKTFUNK_FEC_PCT`).
         if self.task.adaptive_fec {
-            self.adapt_fec(fb, unrecovered_run);
+            self.adapt_fec(loss_ppm, fb.dead_ppm, unrecovered_run);
         }
         // Unconditional: stall diagnosis needs `loss_ppm = 0` even when FEC is pinned or
         // adaptive FEC is off. Saturate into the u32 bridge; the value only matters near zero.
@@ -784,15 +800,15 @@ impl ControlTask {
         }
     }
 
-    /// Adaptive FEC's proposal for this window: the percent, and [`FEC_WHOLE_FRAME`] while the
+    /// Adaptive FEC's proposal for a window that lost `loss_ppm`: the percent, and [`FEC_WHOLE_FRAME`] while the
     /// link reads lossy. It lands on `fec_requested`; the stream loop publishes it to
     /// `fec_target` (what the send loop reads per frame) once the encoder accepts the matching
     /// rate.
-    fn adapt_fec(&mut self, fb: &Feedback, unrecovered_run: u32) {
+    fn adapt_fec(&mut self, loss_ppm: u32, dead_ppm: u32, unrecovered_run: u32) {
         let shared = &self.task.shared;
         let prev = fec_pct(shared.fec_target.load(Ordering::Relaxed));
         let target = punktfunk_core::abr::budget::fec_target(
-            fb.loss_ppm,
+            loss_ppm,
             prev,
             unrecovered_run,
             punktfunk_core::abr::budget::FrameBudget {
@@ -818,15 +834,15 @@ impl ControlTask {
         if asked & FEC_WHOLE_FRAME != whole && self.task.codec == crate::encode::Codec::PyroWave {
             tracing::info!(
                 whole_frame = whole != 0,
-                loss_ppm = fb.loss_ppm,
+                loss_ppm,
                 unrecovered_run,
                 "PyroWave parity span moved (whole frame while the link loses, head once clean)"
             );
         }
         if prev != target {
             tracing::debug!(
-                loss_ppm = fb.loss_ppm,
-                dead_ppm = fb.dead_ppm,
+                loss_ppm,
+                dead_ppm,
                 unrecovered_run,
                 fec_pct = target,
                 prev_fec_pct = prev,
@@ -1281,6 +1297,21 @@ pub(crate) mod tests {
         // No pool entry holds generation 7, so nobody shares it.
         cell.adopt(&joiner, Some(7));
         assert_eq!(cell.held(shared), !cfg!(target_os = "linux"));
+    }
+
+    /// Parity and the offload guard read one number a window: the host's own where it decides.
+    #[test]
+    fn a_window_loses_what_the_host_counted_where_it_decides() {
+        let fb = Feedback {
+            loss_ppm: 7_000,
+            ..Feedback::default()
+        };
+        let decided = crate::native::abr::Decided::default();
+        let mut mark = 0;
+        decided.count(200, 190);
+        assert_eq!(window_loss_ppm(Some(&decided), &mut mark, &fb), 50_000);
+        assert_eq!(window_loss_ppm(Some(&decided), &mut mark, &fb), 0);
+        assert_eq!(window_loss_ppm(None, &mut mark, &fb), 7_000);
     }
 
     #[test]

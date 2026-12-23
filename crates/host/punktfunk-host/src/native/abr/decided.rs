@@ -15,6 +15,8 @@ pub(crate) struct Decided {
     rates: AtomicU64,
     /// Video may leave: the rule knows the link, or its wait for the opening train is over.
     opened: AtomicBool,
+    /// `sent << 32 | arrived`: packets of the frames whose fate is known, both counts wrapping.
+    packets: AtomicU64,
     line: watch::Sender<Option<RateLine>>,
 }
 
@@ -23,6 +25,7 @@ impl Default for Decided {
         Decided {
             rates: AtomicU64::new(0),
             opened: AtomicBool::new(false),
+            packets: AtomicU64::new(0),
             line: watch::channel(None).0,
         }
     }
@@ -56,6 +59,21 @@ impl Decided {
     /// The newest of [`Self::lines`].
     pub(crate) fn line(&self) -> Option<RateLine> {
         *self.line.borrow()
+    }
+
+    /// The packets lost per million since the last call with the same `mark`, which starts at zero.
+    pub(crate) fn lost_ppm(&self, mark: &mut u64) -> u32 {
+        let now = self.packets.load(Ordering::Relaxed);
+        let was = std::mem::replace(mark, now);
+        let sent = ((now >> 32) as u32).wrapping_sub((was >> 32) as u32);
+        let arrived = (now as u32).wrapping_sub(was as u32);
+        let lost = u64::from(sent.saturating_sub(arrived));
+        (lost * 1_000_000 / u64::from(sent.max(1))) as u32
+    }
+
+    pub(crate) fn count(&self, sent: u32, arrived: u32) {
+        let packets = u64::from(sent) << 32 | u64::from(arrived);
+        self.packets.store(packets, Ordering::Relaxed);
     }
 
     /// Takes in a decision of a session with a rate the user `fixed`, or with none. One from before
