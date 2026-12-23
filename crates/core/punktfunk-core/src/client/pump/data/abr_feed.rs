@@ -38,7 +38,8 @@ impl DataPump {
 
     /// Read what the feed hears this iteration and tick it. The control task's events are
     /// drained once, first; every read precedes the tick, in the order the driver hears it.
-    /// Returns whether a probe burst is in flight, and the tick.
+    /// Without a feed the loss window ticks on the same reads. Returns whether a probe burst is
+    /// in flight, and the tick.
     pub(super) fn feed_driver(&mut self, lp: &mut PumpLoop, clock_offset_ns: i64) -> (bool, Tick) {
         let events = drain_events(&self.events);
         // Re-sync invalidates the staleness run under the old offset.
@@ -105,7 +106,7 @@ impl DataPump {
         // stay bounded and no count leaks into a later window.
         let dec = std::mem::take(&mut *self.shared.decode_lat.lock().unwrap());
         let enc = std::mem::take(&mut *self.encode_lat.lock().unwrap());
-        let tick = lp.feed.tick(Inputs {
+        let inputs = Inputs {
             clock_offset_ns,
             gap_ms: events.gap_ms,
             stats: st,
@@ -125,7 +126,11 @@ impl DataPump {
             host_timings: enc.timings,
             keyframe_asks: self.shared.recovery_kf.swap(0, Ordering::Relaxed),
             starved_keyframe_asks: self.shared.starved_kf.swap(0, Ordering::Relaxed),
-        });
+        };
+        let tick = match &mut lp.feed {
+            Some(feed) => feed.tick(inputs),
+            None => lp.loss.tick(inputs),
+        };
         (probe_active, tick)
     }
 
@@ -178,12 +183,14 @@ impl DataPump {
     }
 
     /// Send what the tick asked for. Returns the rate this window asked
-    /// for, recorded beside the window it came out of.
+    /// for, recorded beside the window it came out of. Only a feed asks for a rate, a probe, a
+    /// shape or a link rate, and it hears when one of those did not leave.
     pub(super) fn dispatch(
         &mut self,
-        abr: &mut crate::abr::Driver,
+        feed: &mut Option<Feed>,
         actions: Vec<Action>,
     ) -> Option<u32> {
+        let mut abr = feed.as_mut().map(|f| &mut f.driver);
         let mut request_kbps = None;
         for action in actions {
             match action {
@@ -215,7 +222,9 @@ impl DataPump {
                     self.shared.feedback.lock().unwrap().shape(shape);
                 }
                 Action::LinkRate(kbps) => {
-                    *self.shared.link.lock().unwrap() = abr.link();
+                    if let Some(abr) = &abr {
+                        *self.shared.link.lock().unwrap() = abr.link();
+                    }
                     let fb = self.shared.feedback.lock().unwrap().link(kbps);
                     if let Some(fb) = fb {
                         self.shared.send_feedback(&fb);
@@ -230,7 +239,9 @@ impl DataPump {
                     {
                         // Never reached the control task: uncount it, or a full
                         // queue retires the controller as "the host never acked".
-                        abr.on_request_dropped(kbps);
+                        if let Some(abr) = &mut abr {
+                            abr.on_request_dropped(kbps);
+                        }
                     }
                 }
                 Action::Keyframe => self.shared.ask_keyframe(None),
@@ -244,7 +255,9 @@ impl DataPump {
                     let mut p = self.shared.probe.lock().unwrap();
                     if p.active && !p.done {
                         drop(p);
-                        abr.on_probe_dropped();
+                        if let Some(abr) = &mut abr {
+                            abr.on_probe_dropped();
+                        }
                         continue;
                     }
                     // Armed before the request leaves: a fast link hands
@@ -269,7 +282,9 @@ impl DataPump {
                         .is_err()
                     {
                         self.shared.probe.lock().unwrap().active = false; // ctrl queue full — skip
-                        abr.on_probe_dropped();
+                        if let Some(abr) = &mut abr {
+                            abr.on_probe_dropped();
+                        }
                     }
                 }
                 Action::AbandonProbe => self.shared.probe.lock().unwrap().active = false,
@@ -278,20 +293,15 @@ impl DataPump {
         request_kbps
     }
 
-    /// The report window closed: publish it for the embedder, then run the
-    /// standing-latency ladder and the per-window logs.
-    pub(super) fn close_window(
-        &mut self,
-        lp: &mut PumpLoop,
-        window: crate::abr::ClosedWindow,
+    /// What the controller made of the window, for the embedder: the ramp once it stopped, the
+    /// window beside what it asked for, why the rate is low.
+    fn publish_verdicts(
+        &self,
+        feed: &Feed,
+        window: &crate::abr::ClosedWindow,
         request_kbps: Option<u32>,
     ) {
-        if !window.discarded {
-            self.shared
-                .draining
-                .store(window.sample.sock_drops > 0, Ordering::Relaxed);
-        }
-        let abr = &lp.feed.driver;
+        let abr = &feed.driver;
         // Published at the first window, not the moment the ramp
         // stopped: the rate it opened at is the one the host acked,
         // and that ack is still in flight while the ramp finishes.
@@ -318,7 +328,37 @@ impl DataPump {
             if q.len() == ABR_TRAJECTORY_WINDOWS {
                 q.pop_front();
             }
-            q.push_back(lp.feed.record(&window, request_kbps));
+            q.push_back(feed.record(window, request_kbps));
+        }
+        // The overlay names why Automatic sits low; the cut
+        // stands until the host grants a climb.
+        self.shared.rate_cut.store(
+            feed.driver
+                .last_cut()
+                .and_then(crate::hud::RateCut::of_reason)
+                .map_or(0, |c| c as u8),
+            Ordering::Relaxed,
+        );
+        self.shared
+            .quality_floor_kbps
+            .store(feed.driver.quality_floor().unwrap_or(0), Ordering::Relaxed);
+    }
+
+    /// The report window closed: publish what a controller made of it, then run the
+    /// standing-latency ladder and the per-window logs.
+    pub(super) fn close_window(
+        &mut self,
+        lp: &mut PumpLoop,
+        window: crate::abr::ClosedWindow,
+        request_kbps: Option<u32>,
+    ) {
+        if !window.discarded {
+            self.shared
+                .draining
+                .store(window.sample.sock_drops > 0, Ordering::Relaxed);
+        }
+        if let Some(feed) = &lp.feed {
+            self.publish_verdicts(feed, &window, request_kbps);
         }
         // No-op clock flush suspected a wall-clock step: re-sync
         // once. The 60 s periodic covers everything else.
@@ -366,20 +406,6 @@ impl DataPump {
                 );
             }
         }
-        // The overlay names why Automatic sits low; the cut
-        // stands until the host grants a climb.
-        self.shared.rate_cut.store(
-            lp.feed
-                .driver
-                .last_cut()
-                .and_then(crate::hud::RateCut::of_reason)
-                .map_or(0, |c| c as u8),
-            Ordering::Relaxed,
-        );
-        self.shared.quality_floor_kbps.store(
-            lp.feed.driver.quality_floor().unwrap_or(0),
-            Ordering::Relaxed,
-        );
         if let Some(perf) = lp.perf.as_mut() {
             if let Some(p) = self.session.take_pump_perf() {
                 let per_pkt_ns = |ns: u64| ns.checked_div(p.packets).unwrap_or(0);

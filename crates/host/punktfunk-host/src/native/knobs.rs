@@ -49,7 +49,9 @@ pub(crate) struct HostKnobs {
     /// verdict for the ABR climb gate, and the encoder never escalates to pipelined retrieve.
     /// The encode headroom bounds the rate either way.
     pub(crate) idd_adaptive: bool,
-    /// `PUNKTFUNK_VR=1`, exactly: the host listens for the VR driver and answers a headset.
+    /// `PUNKTFUNK_ABR_RECORD`, on by default. Off, no session leaves a record ([`super::abr`]).
+    pub(crate) abr_record: bool,
+    /// `PUNKTFUNK_VR`, on by default: a host with SteamVR answers a headset.
     pub(crate) vr: bool,
 }
 
@@ -80,7 +82,8 @@ impl HostKnobs {
                 _ => None,
             },
             idd_adaptive: pf_host_config::env_on("PUNKTFUNK_IDD_ADAPTIVE").unwrap_or(true),
-            vr: std::env::var("PUNKTFUNK_VR").as_deref() == Ok("1"),
+            abr_record: pf_host_config::env_on("PUNKTFUNK_ABR_RECORD").unwrap_or(true),
+            vr: pf_host_config::env_on("PUNKTFUNK_VR").unwrap_or(true),
         })
     }
 }
@@ -114,6 +117,9 @@ pub(crate) struct SessionKnobs {
     pub(crate) pad_audio: bool,
     /// `PUNKTFUNK_SESSION_WATCH`; `None` is auto.
     pub(crate) session_watch: Option<bool>,
+    /// `PUNKTFUNK_HOST_ABR`, the New Automatic bitrate row: the host decides the rate for an app
+    /// that can leave it to the host. Off, the app's own controller asks for it.
+    pub(crate) host_abr: bool,
 }
 
 impl SessionKnobs {
@@ -144,6 +150,10 @@ impl SessionKnobs {
             slice_stream: pf_host_config::env_on("PUNKTFUNK_SLICE_STREAM").unwrap_or(true),
             pad_audio: pf_host_config::row_bool("PUNKTFUNK_PAD_AUDIO"),
             session_watch: pf_host_config::row_tri("PUNKTFUNK_SESSION_WATCH"),
+            #[cfg(not(test))]
+            host_abr: pf_host_config::row_bool("PUNKTFUNK_HOST_ABR"),
+            #[cfg(test)]
+            host_abr: super::tests::host_abr(),
         }
     }
 }

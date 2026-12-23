@@ -1051,9 +1051,11 @@ fn a_made_seat_s_delete_forgets_its_folders_on_the_owner_s_library_drives() {
         let steam = rig.home.join(".local/share/Steam");
         let anchor = steam.join(crate::steam::SEAT_ROOTS).join(seat.id.as_str());
         std::fs::create_dir_all(&anchor).unwrap();
-        std::fs::create_dir_all(steam.join("steamapps")).unwrap();
+        for made in ["steamapps", "config"] {
+            std::fs::create_dir_all(steam.join(made)).unwrap();
+        }
         let list = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"/elsewhere\"\n\t}\n}\n";
-        std::fs::write(steam.join("steamapps/libraryfolders.vdf"), list).unwrap();
+        std::fs::write(steam.join("config/libraryfolders.vdf"), list).unwrap();
         std::os::unix::fs::chown(&steam, Some(OWNER_UID), Some(OWNER_UID)).unwrap();
         *rig.backend.inner.owner.lock().unwrap() = Some(owner);
     });

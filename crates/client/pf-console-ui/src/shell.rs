@@ -394,6 +394,9 @@ pub(crate) struct Shell {
     /// The wake card, as the shared slot holds it. [`Self::send_cmd`] raises the slot with
     /// the `Wake`, so input is gated in the same press.
     wake: Option<WakeStatus>,
+    /// The connect that waits for the wake card's host ([`Self::connect_awake`]). `None` for a
+    /// wake sent by its row alone, whose connect is the host's own.
+    waking: Option<ConnectIntent>,
     /// The speed-test takeover, as the shared slot holds it. [`Self::send_cmd`] seeds the slot,
     /// so the service thread only ever advances the phase and `sync` can mirror the slot
     /// verbatim — including the `None` a dismiss writes.
@@ -531,6 +534,7 @@ impl Shell {
             last_connect_title: None,
             field_up: 0.0,
             wake: None,
+            waking: None,
             speed: None,
             speed_view: overlays::SpeedView::default(),
             toast: None,
@@ -1059,16 +1063,20 @@ impl Shell {
 
     /// Mirrors the wake and speed slots. A woken host with `then_connect` goes straight into
     /// its connect, once: the slot is cleared here, and a late status for that wake is dropped.
+    /// The connect is the one that waited, else the host's own.
     fn sync_wake(&mut self) {
         self.wake = self.console.wake();
         self.speed = self.console.speed();
+        let waiting = self.waking.take();
         if let Some(w) = &self.wake {
             if w.online {
                 let intent = w.then_connect.then(|| {
-                    self.hosts
-                        .iter()
-                        .find(|h| h.key == w.key)
-                        .map(|h| ConnectIntent::to_host(h, None))
+                    waiting.or_else(|| {
+                        self.hosts
+                            .iter()
+                            .find(|h| h.key == w.key)
+                            .map(|h| ConnectIntent::to_host(h, None))
+                    })
                 });
                 self.bus.send(ConsoleCmd::CancelWake);
                 self.console.put_wake(None);
@@ -1076,6 +1084,8 @@ impl Shell {
                 if let Some(Some(intent)) = intent {
                     self.start_connect(intent);
                 }
+            } else {
+                self.waking = waiting;
             }
         }
     }
@@ -1963,6 +1973,21 @@ impl Shell {
         pf_l10n::client::speedtest_applied_default(rate)
     }
 
+    /// A screen's connect. A sleeping host that OK wakes ([`HostRow::wakes_on_ok`]) is woken
+    /// first, and `intent` waits for it. A picked profile's host has just listed it, so it is
+    /// awake whatever its row still says.
+    fn connect_awake(&mut self, intent: ConnectIntent) {
+        let asleep = (self.hosts.iter())
+            .find(|h| !h.fp_hex.is_empty() && h.fp_hex == intent.fp_hex)
+            .filter(|h| h.wakes_on_ok() && !intent.local && intent.seat.is_none())
+            .map(|h| h.key.clone());
+        let Some(key) = asleep else {
+            return self.start_connect(intent);
+        };
+        self.send_cmd(ConsoleCmd::wake(&key, true));
+        self.waking = Some(intent);
+    }
+
     fn apply(&mut self, fx: Outbox) {
         for cmd in fx.cmds {
             if let ConsoleCmd::FetchProfiles { fp_hex, .. } = &cmd {
@@ -1984,7 +2009,7 @@ impl Shell {
         if let Some(intent) = fx.connect {
             match fx.unlock {
                 Some(unlock) => self.dial(intent, Some(unlock)),
-                None => self.start_connect(intent),
+                None => self.connect_awake(intent),
             }
         }
         if let Some(tab) = fx.tab {

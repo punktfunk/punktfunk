@@ -1,50 +1,8 @@
-//! A host's profiles over the management API, on the pinned mTLS lane `library` uses:
-//! `GET /api/v1/profiles/enumerate` for the console's picker, a row's picture, and `POST
-//! /api/v1/profiles/{id}/wake` to start a stopped seat. The rules for using the list live in
-//! `pf_client_core::profiles`, shared with every other client.
-
+//! A profile's picture on this console: the copy it keeps, then the host's.
 use std::path::Path;
 
-use pf_client_core::profiles::ListedProfile;
-
 use crate::services::art;
-use crate::services::budget;
-use crate::services::library::{agent, base_url, classify, fetch_art, get_json, LibraryError};
-
-/// The profiles on the box. `Ok(None)`: it has none, or predates the route (404).
-pub fn fetch(
-    addr: &str,
-    mgmt_port: u16,
-    identity: &(String, String),
-    pin: Option<[u8; 32]>,
-) -> Result<Option<Vec<ListedProfile>>, LibraryError> {
-    let path = "/api/v1/profiles/enumerate";
-    none_on_404(get_json(
-        addr,
-        mgmt_port,
-        identity,
-        pin,
-        path,
-        budget::REQUEST,
-    ))
-}
-
-/// The picture at `path`, a row's `avatar`. Only a path: a row never sends this console
-/// elsewhere.
-pub fn fetch_picture(
-    addr: &str,
-    mgmt_port: u16,
-    identity: &(String, String),
-    pin: Option<[u8; 32]>,
-    path: &str,
-) -> Result<Vec<u8>, LibraryError> {
-    if !path.starts_with('/') {
-        return Err(LibraryError::BadReply(format!(
-            "picture {path:?} is not host-relative"
-        )));
-    }
-    fetch_art(&agent(identity, pin)?, addr, mgmt_port, path)
-}
+use crate::services::library::LibraryError;
 
 /// Hands `show` this console's copy of the picture at `path`, then the host's when it differs.
 /// The copy keeps a face up with the host off. A `?v=` URL names its bytes, so a hit ends there;
@@ -70,45 +28,25 @@ pub fn load_picture(
     Ok(())
 }
 
-fn none_on_404<T>(answer: Result<T, LibraryError>) -> Result<Option<T>, LibraryError> {
-    match answer {
-        Ok(listed) => Ok(Some(listed)),
-        Err(LibraryError::Http(404)) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-/// Starts profile `id`'s stopped seat. The host answers before the seat is up; the console
-/// polls [`fetch`] until it is.
-pub fn wake(
-    addr: &str,
-    mgmt_port: u16,
-    identity: &(String, String),
-    pin: Option<[u8; 32]>,
-    id: &str,
-) -> Result<(), LibraryError> {
-    let url = format!("{}/api/v1/profiles/{id}/wake", base_url(addr, mgmt_port));
-    agent(identity, pin)?
-        .post(url.as_str())
-        .send_empty()
-        .map(drop)
-        .map_err(classify)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::budget;
+    use crate::services::library::{host_api, IMAGE_TYPES};
+    use crate::services::test_host::{json, TestHost};
+    use pf_client_core::library::{agent_within, fetch_host_art};
+    use pf_client_core::profiles::enumerate;
+    use punktfunk_core::quic::endpoint::generate_identity;
 
     #[test]
     fn a_picture_must_be_a_path_on_the_host() {
-        let id = (String::new(), String::new());
-        let read = fetch_picture(
-            "10.0.0.2",
-            47990,
-            &id,
-            Some([0; 32]),
-            "https://elsewhere.example/x.png",
-        );
+        let me = generate_identity().expect("this console's identity");
+        punktfunk_core::tls::install_default_provider();
+        let limits = budget::limits(budget::REQUEST);
+        let https = agent_within(&me, [0; 32], limits).expect("an agent");
+        let api = host_api("10.0.0.2", 47990, &me, [0; 32]);
+        let elsewhere = "https://elsewhere.example/x.png";
+        let read = fetch_host_art(&api, &https, elsewhere, &IMAGE_TYPES);
         assert!(matches!(read, Err(LibraryError::BadReply(_))));
     }
 
@@ -144,14 +82,15 @@ mod tests {
     /// Only a 404 means "no profiles": any other failure is the host not answering the ask.
     #[test]
     fn only_a_404_reads_as_no_profiles() {
-        assert!(matches!(none_on_404(Ok(1)), Ok(Some(1))));
-        assert!(matches!(
-            none_on_404::<u8>(Err(LibraryError::Http(404))),
-            Ok(None)
-        ));
-        assert!(matches!(
-            none_on_404::<u8>(Err(LibraryError::NotPaired)),
-            Err(LibraryError::NotPaired)
-        ));
+        let me = generate_identity().expect("this console's identity");
+        let listed = |status: u16| {
+            let host = TestHost::start(move |_| json(status, "[]"));
+            let limits = budget::limits(budget::REQUEST);
+            let https = agent_within(&me, host.pin, limits).expect("an agent");
+            enumerate(&host_api("127.0.0.1", host.port, &me, host.pin), &https)
+        };
+        assert!(matches!(listed(200), Ok(Some(_))));
+        assert!(matches!(listed(404), Ok(None)));
+        assert!(matches!(listed(401), Err(LibraryError::NotPaired)));
     }
 }

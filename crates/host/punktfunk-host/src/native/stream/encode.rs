@@ -3,6 +3,7 @@
 
 use super::state::{Flow, StreamState, Tick};
 use super::*;
+use crate::encode::parameter_sets::slice_count;
 use crate::encode_recovery::{
     grab_frame, on_submit_error, reset_stalled_encoder, run_parked_stage,
 };
@@ -649,6 +650,19 @@ impl StreamState {
         self.check_encode_stall(poll_err)
     }
 
+    /// Logs the slices in the session's first AU beside the count the client asked for. A no-op
+    /// after that AU, and on a codec without slices.
+    fn log_slices(&self, cut: u32) {
+        if self.sent == 0 && cut > 0 {
+            tracing::info!(
+                asked = self.facts.terms.slices,
+                cut,
+                codec = self.plan.codec.label(),
+                "slices per picture"
+            );
+        }
+    }
+
     /// Fold the time this AU spent waiting on the encoder into the tick's longest submit+poll
     /// chain — the backend-neutral pressure input `adapt_to_cadence` reads. `waited` is the
     /// poll calls alone: on the chunked path the sends between them are the wire's cost, not
@@ -712,6 +726,7 @@ impl StreamState {
         let mut first_chunk_us = 0u32;
         let mut flags = 0u32;
         let (mut bytes, mut keyframe) = (0usize, false);
+        let mut slices_cut = 0;
         loop {
             let t_poll = std::time::Instant::now();
             let polled = self.live.enc.poll_chunk();
@@ -734,6 +749,10 @@ impl StreamState {
             }
             self.clock.wire_frame_open = !c.last;
             bytes += c.data.len();
+            // A chunk ends on a NAL boundary: the chunks' counts add up to the AU's.
+            if self.sent == 0 {
+                slices_cut += slice_count(self.plan.codec, &c.data);
+            }
             if c.first {
                 keyframe = c.keyframe;
                 first_chunk_us = t_wait.elapsed().as_micros() as u32;
@@ -776,6 +795,7 @@ impl StreamState {
                 return Polled::SendGone;
             }
             if last {
+                self.log_slices(slices_cut);
                 self.clock.inflight.pop_front();
                 self.clock.au_seq = self.clock.au_seq.wrapping_add(1);
                 self.sent += 1;
@@ -844,6 +864,9 @@ impl StreamState {
             self.clock.keyframe_out();
         }
         self.send_hdr_meta(au.keyframe);
+        if self.sent == 0 {
+            self.log_slices(slice_count(self.plan.codec, &au.data));
+        }
         let msg = FrameMsg {
             meta: self.au_meta(st, inflight, au.pts_ns, flags, wait_us),
             data: self.au_tail(au.data, au.pts_ns),
@@ -947,10 +970,9 @@ impl StreamState {
 
     /// Once a tick, after its access units: the headroom's answer, then the retrieve switch.
     ///
-    /// The headroom ([`punktfunk_core::abr::headroom`]) says how far a climb may go, and its
-    /// own step down reaches the encoder here ([`Self::judge_headroom`]). Pipelined retrieve
-    /// answers an encoder that loses frames at any rate: a behind score at the escalation
-    /// line escalates, unless the rate is about to answer first. So do frames that outlast
+    /// The headroom ([`punktfunk_core::abr::headroom`]) says how far a climb may go
+    /// ([`Self::judge_headroom`]). Pipelined retrieve answers an encoder that loses frames:
+    /// a behind score at the escalation line escalates. So do frames that outlast
     /// the loop's period on an encoder that rings: its poll gives up before such a frame is
     /// done, the loop stays on cadence, and the score never rises. It is wound back after
     /// [`DEESCALATE_CLEAN`] on cadence that sync retrieve would have fitted, with a growing
@@ -1048,7 +1070,6 @@ impl StreamState {
         } else if (p.behind_score >= escalate_at
             || (self.au_rings && self.headroom.sync_misses(now, budget)))
             && !p.pipeline_asked
-            && !self.headroom.switch_waits(now)
             && p.may_escalate(now)
         {
             p.pipeline_asked = true;
@@ -1091,9 +1112,8 @@ impl StreamState {
         }
     }
 
-    /// Read the headroom for this tick, and move the encoder where it asks for a step
-    /// ([`Self::step_rate`]). A client's rate change reaches the headroom here, a tick's
-    /// access units after the encoder took it. Pipelined on an encoder that rings no wake,
+    /// Read the headroom for this tick. A client's rate change reaches the headroom here, a
+    /// tick's access units after the encoder took it. Pipelined on an encoder that rings no wake,
     /// the headroom is shown no frame ([`Self::note_service`]): it holds no climb for want
     /// of them there, and cadence alone refuses.
     fn judge_headroom(
@@ -1101,15 +1121,11 @@ impl StreamState {
         now: std::time::Instant,
     ) -> punktfunk_core::abr::headroom::Outcome {
         use punktfunk_core::abr::headroom::Zone;
-        self.note_headroom_rate(false);
+        self.note_headroom_rate();
         let mut out = self.headroom.tick(now);
         let unseen = self.pipelining.pipelined_active && !self.au_rings;
         if unseen && out.zone == Zone::NoEvidence {
             (out.limit_kbps, out.zone) = (u32::MAX, Zone::Open);
-        }
-        if let Some(to_kbps) = out.step_kbps {
-            self.step_rate(to_kbps, &out);
-            out.limit_kbps = self.live.bitrate_kbps;
         }
         self.diag.room = Some(out);
         // One line per zone change, a second apart at the least: a rate at the line's edge
@@ -1593,11 +1609,8 @@ mod tests {
     /// A headroom whose encoder opened long enough ago for its frames to count.
     fn warm_headroom(st: &mut super::StreamState) {
         let opened = std::time::Instant::now() - std::time::Duration::from_secs(3);
-        st.headroom = punktfunk_core::abr::headroom::EncodeHeadroom::new(
-            st.live.geometry.interval(),
-            false,
-            opened,
-        );
+        st.headroom =
+            punktfunk_core::abr::headroom::EncodeHeadroom::new(st.live.geometry.interval(), opened);
     }
 
     /// While encode is behind cadence no climb is granted, and for the verdict's hold after.
@@ -1654,7 +1667,6 @@ mod tests {
         assert_eq!(fed_ticks(&mut f.st, 64, true, 0.94), (live, false));
         let (limit, _) = fed_ticks(&mut f.st, 64, true, 0.7);
         assert!(limit > live && limit < u32::MAX, "limit {limit}");
-        assert_eq!(f.st.live.bitrate_kbps, live, "a fixed rate was stepped");
     }
 
     /// A climb waits for full frames at the live rate. Pipelined on an encoder that rings no
@@ -1670,10 +1682,9 @@ mod tests {
         let (interval, live) = (st.live.geometry.interval(), st.live.bitrate_kbps);
         st.headroom = punktfunk_core::abr::headroom::EncodeHeadroom::new(
             interval,
-            false,
             Instant::now() - Duration::from_secs(10),
         );
-        st.note_headroom_rate(false);
+        st.note_headroom_rate();
         // Full frames judged the rate three seconds ago: none is fresh now.
         let then = Instant::now() - Duration::from_secs(3);
         for _ in 0..64 {
@@ -1686,35 +1697,6 @@ mod tests {
         assert_eq!(fed_ticks(st, 1, false, 0.7).0, u32::MAX, "no frame shown");
         st.au_rings = true;
         assert_eq!(fed_ticks(st, 1, false, 0.7), (live, true), "frames shown");
-    }
-
-    /// Behind cadence on full frames that miss the interval, the retrieve switch waits
-    /// where the host may step the rate down, and escalates where it may not.
-    #[test]
-    fn the_retrieve_switch_waits_for_a_rate_step() {
-        for (steps, escalates) in [(true, false), (false, true)] {
-            let mut f = super::super::swap::tests::fake();
-            f.st.live.enc = Box::new(Pipelines);
-            let st = &mut f.st;
-            let p = &mut st.pipelining;
-            (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
-            let interval = st.live.geometry.interval();
-            st.headroom = punktfunk_core::abr::headroom::EncodeHeadroom::new(
-                interval,
-                steps,
-                std::time::Instant::now() - std::time::Duration::from_secs(3),
-            );
-            // Past the loop's warmup and the escalation line, every tick late.
-            for _ in 0..60 + super::escalate_at(interval) + 20 {
-                let now = std::time::Instant::now();
-                st.next = now + interval;
-                st.encode_chain_ns = interval.mul_f32(0.9).as_nanos() as u64;
-                let us = interval.mul_f32(1.1).as_micros() as u32;
-                st.headroom.note_au(u32::MAX, us, false, now);
-                st.adapt_to_cadence(now - interval);
-            }
-            assert_eq!(st.pipelining.pipeline_asked, escalates, "steps {steps}");
-        }
     }
 
     /// An encoder whose poll gives up before a slow frame is done leaves the loop on cadence.

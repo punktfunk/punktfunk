@@ -1,5 +1,5 @@
-//! The VPS/SPS/PPS run at the head of an H.264 or HEVC access unit. Media Foundation caches
-//! the first IDR's run and prepends it to a later IDR an MFT emits without one.
+//! The NAL units of an H.264 or HEVC access unit: its VPS/SPS/PPS run and its slices. Media
+//! Foundation caches the first IDR's run and prepends it to a later IDR an MFT emits without one.
 
 use crate::Codec;
 
@@ -9,6 +9,29 @@ fn is_parameter_set(codec: Codec, nal: u8) -> bool {
         Codec::H264 => matches!(nal, 7 | 8),
         Codec::H265 | Codec::Av1 | Codec::PyroWave => matches!(nal, 32..=34),
     }
+}
+
+/// How many slice NAL units an Annex-B access unit holds. 0 for AV1 and PyroWave, which have none.
+pub fn slice_count(codec: Codec, au: &[u8]) -> u32 {
+    let is_slice = |header: u8| match codec {
+        Codec::H264 => matches!(header & 0x1f, 1 | 5),
+        Codec::H265 => (header >> 1) & 0x3f < 32,
+        Codec::Av1 | Codec::PyroWave => false,
+    };
+    let (mut slices, mut i) = (0, 2);
+    while i + 1 < au.len() {
+        // `i` is where a start code's 1 would be: a byte above 1 is no part of one, so the
+        // next candidate is three on.
+        match au[i] {
+            1 if au[i - 2..i] == [0, 0] => {
+                slices += u32::from(is_slice(au[i + 1]));
+                i += 3;
+            }
+            0 => i += 1,
+            _ => i += 3,
+        }
+    }
+    slices
 }
 
 /// The AU's VPS/SPS/PPS run, or `None` when it carries none. An access-unit delimiter or
@@ -54,6 +77,35 @@ mod tests {
         assert!(!is_parameter_set(Codec::H264, 5));
         assert!(is_parameter_set(Codec::H265, 34));
         assert!(!is_parameter_set(Codec::H265, 19));
+    }
+
+    /// Slices count, whatever their start code's length; parameter sets, SEI and delimiters do
+    /// not. The start code may sit at any offset, so the scan's stride must not step over one.
+    #[test]
+    fn slice_count_counts_only_slices() {
+        // SPS, PPS, SEI, IDR slice, IDR slice behind a 3-byte start code.
+        let h264 = [
+            0, 0, 0, 1, 0x67, 0xAA, 0, 0, 0, 1, 0x68, 0xBB, 0, 0, 0, 1, 0x06, 5, //
+            0, 0, 0, 1, 0x65, 0xCC, 0, 0, 1, 0x65, 0xDD,
+        ];
+        assert_eq!(slice_count(Codec::H264, &h264), 2);
+        // AUD, VPS, IDR_W_RADL, TRAIL_R.
+        let hevc = [
+            0, 0, 0, 1, 0x46, 1, 0, 0, 0, 1, 0x40, 1, 0, 0, 0, 1, 0x26, 1, 0, 0, 1, 0x02, 1,
+        ];
+        assert_eq!(slice_count(Codec::H265, &hevc), 2);
+        assert_eq!(slice_count(Codec::Av1, &hevc), 0);
+        for pad in 0..7 {
+            for fill in [0, 1, 0xFF] {
+                let mut au = vec![0, 0, 1, 0x41];
+                au.extend(vec![fill; pad]);
+                au.extend([0, 0, 1, 0x41]);
+                assert_eq!(slice_count(Codec::H264, &au), 2, "{pad} bytes of {fill}");
+            }
+        }
+        // A start code with no byte after it opens nothing.
+        assert_eq!(slice_count(Codec::H264, &[0, 0, 1]), 0);
+        assert_eq!(slice_count(Codec::H264, &[]), 0);
     }
 
     /// The cached prefix must end exactly at the first slice NAL, start-code included.

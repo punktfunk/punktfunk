@@ -1285,6 +1285,8 @@
 	"setting_gamestream_hint": "Moonlight kann koppeln und streamen. Nur in vertrauenswürdigen Netzen einschalten.",
 	"setting_webtransport": "Streaming im Browser",
 	"setting_webtransport_hint": "Geräte können im Webbrowser von diesem Host streamen.",
+	"setting_host_abr": "Neue automatische Bitrate",
+	"setting_host_abr_hint": "Ab dem nächsten Stream bestimmt der Host die Bitrate nach den Messwerten der App. Ist die Option aus, gilt die bisherige Automatik.",
 	"setting_clipboard_hint": "Jedes Gerät muss das Teilen der Zwischenablage für diesen Host zusätzlich selbst einschalten.",
 	"setting_clipboard_text": "Text",
 	"setting_clipboard_files": "Text und Dateien",

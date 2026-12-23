@@ -25,7 +25,7 @@ quic = [
     "dep:opus", "dep:quinn", "dep:rand", "dep:rcgen", "dep:tokio",
 ]
 # The PS VR2 controllers placed by the headset's cameras (`punktfunk_psvr2_controllers_hands`).
-# Links `libpf_hands.a` from `PF_HANDS_LIB_DIR`; without it those calls answer `Unsupported`.
+# Compiles a C++ solver; without it those calls answer `Unsupported`.
 hands = ["pf-psvr2/hands"]
 
 [dependencies]

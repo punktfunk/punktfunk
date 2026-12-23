@@ -124,13 +124,15 @@ mod imp {
         timeline: Arc<DecodeTimeline>,
         turn: u64,
         submitted: Instant,
+        index: u32,
         /// pts and receipt stamp while the overlay is on.
         hud: Option<(u64, i128)>,
     }
 
     /// Notices finished decodes, so the lane never waits on one: per frame it waits on the
-    /// decoder's timeline, stamps the HUD's `decode` stage and keeps the GPU time for ADPF
-    /// and the split. Joined on drop, which must come before the decoder's and the device's.
+    /// decoder's timeline, reports the picture out, stamps the HUD's `decode` stage and keeps
+    /// the GPU time for ADPF and the split. Joined on drop, which must come before the
+    /// decoder's and the device's.
     struct Retire {
         tx: Option<mpsc::Sender<Retiring>>,
         thread: Option<std::thread::JoinHandle<()>>,
@@ -143,7 +145,10 @@ mod imp {
         /// wait reports the fault.
         const PATIENCE: Duration = Duration::from_millis(500);
 
-        fn spawn(stats: Arc<crate::stats::VideoStats>) -> Result<Retire> {
+        fn spawn(
+            client: Arc<NativeClient>,
+            stats: Arc<crate::stats::VideoStats>,
+        ) -> Result<Retire> {
             let (tx, rx) = mpsc::channel::<Retiring>();
             let gpu_us = Arc::new(AtomicU64::new(0));
             let last = gpu_us.clone();
@@ -155,8 +160,9 @@ mod imp {
                             continue;
                         }
                         last.store(r.submitted.elapsed().as_micros() as u64, Ordering::Relaxed);
+                        let decoded_ns = now_realtime_ns();
+                        client.report_picture_out(r.index, u64::try_from(decoded_ns).unwrap_or(0));
                         if let Some((pts_ns, received_ns)) = r.hud {
-                            let decoded_ns = now_realtime_ns();
                             let us = crate::stats::sane_us(decoded_ns - received_ns);
                             stats.note_decoded(pts_ns, decoded_ns, us);
                         }
@@ -314,7 +320,7 @@ mod imp {
         let mut decoder = open_decoder(client, &dev, mode, &format)?;
         let mut lent = read_in_place(client, &mut decoder, &dev, None);
         // Declared after the decoder, so it is joined first on every exit.
-        let retire = Retire::spawn(stats.clone())?;
+        let retire = Retire::spawn(client.clone(), stats.clone())?;
         log::info!(
             "pyro: {}x{} {}-bit {}, shard payload {} — decoding",
             mode.width,
@@ -431,6 +437,7 @@ mod imp {
                 timeline: decoder.timeline(),
                 turn: picture.turn,
                 submitted,
+                index: frame.frame_index,
                 hud: stats.enabled().then_some((frame.pts_ns, received_ns)),
             });
 

@@ -53,7 +53,8 @@ const _: () = assert!(
         | USER_FLAG_RECOVERY_CLOSE
         | USER_FLAG_CHUNK_ALIGNED
         | USER_FLAG_SLICE_STREAM
-        | USER_FLAG_REPEAT)
+        | USER_FLAG_REPEAT
+        | FLAG_TRAIN)
         < V2_LAST_BLOCK as u32
 );
 

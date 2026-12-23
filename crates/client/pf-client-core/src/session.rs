@@ -245,7 +245,7 @@ impl SessionParams {
         dial: Dial,
         probes: Probes,
     ) -> Self {
-        let mut mode = settings.stream_mode(probes.mode);
+        let mut mode = settings.stream_mode(probes.mode, crate::settings::StreamSurface::Window);
         if let Some(o) = overrides {
             let max = punktfunk_core::render_scale::max_dimension(&settings.codec);
             mode = punktfunk_core::game_overrides::fit(mode, probes.mode, o, max);
@@ -1079,6 +1079,9 @@ enum HwDone {
 /// next AU's submit is what overlaps it, so the pump holds two pictures at most.
 struct InFlight {
     hw: HwDone,
+    /// The frame whose picture this is, for the frame report; `None` when the decoder gave
+    /// back an earlier unit's.
+    index: Option<u32>,
     received_ns: u64,
     /// The decoder call returned, its pixels maybe still on the GPU.
     returned_ns: u64,
@@ -1119,9 +1122,9 @@ fn wait_hw_done(decoder: &mut crate::video::Decoder, hw: &HwDone) {
     }
 }
 
-/// Hand one decoded picture on, its pixels done: stamp `decoded`, send it (newest wins),
-/// report received → pixels done to the HUD and the ABR, and received → decoder returned as
-/// Moonlight's decoding time.
+/// Hand one decoded picture on, its pixels done: stamp `decoded`, report that as picture
+/// out, send the picture (newest wins), report received → pixels done to the HUD and the
+/// ABR, and received → decoder returned as Moonlight's decoding time.
 fn hand_on(
     p: InFlight,
     frame_tx: &async_channel::Sender<DecodedFrame>,
@@ -1131,6 +1134,9 @@ fn hand_on(
     // Travels with the frame so the presenter can measure `display`.
     let decoded_ns = now_ns();
     connector.hud().note_decoded(p.pts_ns, decoded_ns);
+    if let Some(index) = p.index {
+        connector.report_picture_out(index, decoded_ns);
+    }
     let span_ns = decoded_ns.saturating_sub(p.received_ns);
     match p.image {
         Some(image) => {
@@ -1984,6 +1990,7 @@ impl Pump {
         }
         let next = InFlight {
             hw: hw_fence,
+            index: (!self.decoder.picture_is_late()).then_some(frame.frame_index),
             received_ns,
             returned_ns,
             pts_ns: frame.pts_ns,

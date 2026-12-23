@@ -2,33 +2,39 @@
 //! library (the `hands` feature) doing the solving.
 //!
 //! The headset finds the controllers' lights in each exposure of its four cameras. [`Hands`]
-//! does what the library leaves to its caller: it puts every time on the exposures' clock (a
-//! controller's report through the fastest arrivals of both devices and `motion_late_ns`),
+//! does what the library leaves to its caller: it puts every time on the exposures' clock,
 //! carries the head's pose to each exposure, moves each light from the factory's lens formula
 //! onto the library's four-term lens, and feeds the library in arrival order. Every value from a
-//! device is checked first; a time out of step with its arrival three times in a row is a new
-//! clock, and a controller silent for [`SILENT_NS`] starts over.
+//! device is checked first.
 //!
-//! No hand is placed until the headset's own camera calibration matches the file's. A hand the
-//! cameras lost is carried on its motion for 250 ms by the library; then its place stays where
-//! the library last had it, and its turn follows the motion sensor, until the cameras see it again.
+//! The cameras' places come from a calibration file made for one headset ([`Hands::new`]), or are
+//! learned from the lights while the player plays and kept for the next start
+//! ([`Hands::of_headset`]). Until they are known no hand is placed. A hand the cameras lost is
+//! carried on its motion for 250 ms by the library; then its place stays, and its turn follows the
+//! motion sensor, until the cameras see it again.
 //!
-//! Locks: the solver's state is held through a solve: at most 15 ms of work, and up to
-//! 134 ms measured at low priority on a loaded Mac, where the thread waits for a core. A
-//! controller report never waits for it: it is queued and given to the library, in order, by
-//! whoever holds the solver next. Asking for a place never waits either: while the solver is busy
-//! the answer is its newest one, carried by its speeds for at most [`CARRY_NS`].
-//!
-//! [`Calibration`] reads one headset's file. The file's `about` field names every unit and axis.
+//! Locks: the solver's state is held through a solve: at most 15 ms of work, and up to 134 ms
+//! measured at low priority on a loaded Mac. So a controller report is queued for whoever holds the
+//! solver next, and [`Hands::place_at`] answers from the newest place while the solver is busy.
+//! Under the solver's lock the queue's, the answers' or the timing's is taken, never the other way
+//! round. The learner's thread shares one mutex with [`Hands::lights`], held with no other.
 
 mod calibration;
+mod learn;
+mod learner_thread;
 mod light_log;
+mod light_table;
+mod of_headset;
+mod stored_rig;
 mod sys;
 
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 pub use calibration::{Calibration, CalibrationError};
+use learner_thread::{Exposure, LearnerThread, NewRig};
+use of_headset::{FactoryRig, Mount, KEPT_FROM, TURN_STEP};
 
 use crate::headset::{lock, Headset};
 use crate::light_timing::{Burst, Clock, Timing};
@@ -75,6 +81,16 @@ const CARRY_NS: i64 = 50 * MS;
 const TURN_CARRY_NS: i64 = 80 * MS;
 /// Controller reports waiting for the solver; more are dropped, oldest first.
 const QUEUED: usize = 64;
+/// A learned rig is put in once neither hand was seen for [`TRACKED_NS`], as a new tracker takes
+/// about 50 ms to place one, and after this long whatever is seen.
+const SWAP_WITHIN_NS: i64 = 5_000 * MS;
+/// A rig that only refines the one in use is put in this long after it at the earliest.
+const SWAP_EVERY_NS: i64 = 60_000 * MS;
+/// How often the headset's own turn is looked at. It moves by less than 0.06 degrees a record.
+const LOOK_EVERY_NS: i64 = 1_000 * MS;
+/// The headset's own turn, once at 1 degree, reaches where it settles within minutes. When it stays
+/// this long below the stored one, the cameras' mount has changed.
+const MOUNT_CHANGED_NS: i64 = 300_000 * MS;
 
 /// Where a hand is at one moment, in the head pose's tracking axes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -93,14 +109,15 @@ pub struct Place {
     pub tracked: bool,
 }
 
-/// Whether the headset is the one the calibration file was made for, by its camera calibration.
+/// Whether the headset is the one the hands are placed for, by its camera calibration.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Match {
     /// No camera calibration came yet: nothing is placed.
     #[default]
     Unknown,
     Same,
-    /// Another headset: nothing is placed, and the lights go off.
+    /// Not the calibration file's headset, or without a file one whose numbers no headset can have:
+    /// nothing is placed, and the lights go off.
     Foreign,
 }
 
@@ -125,11 +142,16 @@ pub struct Status {
     pub hands: [HandStatus; 2],
 }
 
-/// The library's rig, from a calibration. It does not change.
+/// The library's rig, from a calibration.
+#[derive(Clone)]
 struct Rig {
     calibration: Calibration,
     cameras: [sys::Camera; 4],
+    /// Bit c: camera c is where it is said to be, so the tracker gets its lights. With none there is
+    /// no tracker.
+    learned: u32,
     controllers: [sys::Controller; 2],
+    /// Camera 0 in the head. For a headset without a file it follows the head pose records.
     camera0: Rigid,
     sensor_turn: [Quat; 2],
     grip: [Vec3; 2],
@@ -182,6 +204,7 @@ impl Rig {
         Rig {
             calibration,
             cameras,
+            learned: 0b1111,
             controllers,
             camera0,
             sensor_turn,
@@ -189,13 +212,52 @@ impl Rig {
         }
     }
 
+    /// The rig with the lens sizes and camera places in `found`, or the number of them that is out
+    /// of its range. The lights still move onto the factory rig's lens: the learner saw them there.
+    ///
+    /// A camera that is not learned has the factory's numbers in `found` and a picture of one pixel,
+    /// which no calibration may have: the calibration keeps the factory's picture.
+    fn learned(factory: &FactoryRig, found: &sys::Learned) -> Result<Rig, CalibrationError> {
+        let mut calibration = factory.rig.calibration.clone();
+        for (c, camera) in calibration.cameras.iter_mut().enumerate() {
+            let sys::Camera {
+                fx, fy, in_head, ..
+            } = found.cameras[c];
+            [camera.lens[0], camera.lens[1]] = [fx, fy].map(f64::from);
+            let at = factory.rig.camera0.compose(Rigid {
+                p: in_head.position.map(f64::from),
+                q: in_head.orientation.map(f64::from),
+            });
+            camera.in_head = calibration::Place {
+                position: at.p,
+                orientation: at.q,
+            };
+        }
+        Ok(Rig {
+            cameras: found.cameras,
+            learned: found.learned,
+            ..Rig::new(calibration.checked()?)
+        })
+    }
+
     fn tracker(&self) -> Option<sys::Tracker> {
+        if self.learned == 0 {
+            return None;
+        }
         let [left, right] = &self.controllers;
         let mut t = sys::Tracker::new(&self.cameras, left, right)?;
         for (side, c) in self.calibration.controllers.iter().enumerate() {
             t.lever(side, &c.lever.map(|v| v as f32));
         }
         Some(t)
+    }
+
+    /// `lights` without those of the cameras that are not learned: the tracker expects none there.
+    fn for_tracker<'a>(&self, lights: &'a [Vec<sys::Light>; 4]) -> [&'a [sys::Light]; 4] {
+        std::array::from_fn(|c| match self.learned >> c & 1 {
+            0 => &[],
+            _ => &lights[c][..],
+        })
     }
 
     /// Each camera's lights: centres moved onto the four-term lens, at most [`MAX_LIGHTS`]. A
@@ -303,8 +365,125 @@ impl HandState {
     }
 }
 
+/// What the solver's state keeps for a headset without a calibration file.
+struct Learning {
+    factory: Arc<FactoryRig>,
+    /// The newest rig that is not put in yet, and from when on it may be.
+    waiting: Option<(NewRig, i64)>,
+    swapped_ns: Option<i64>,
+    /// [`NewRig::moved`] of the rig in use.
+    moved: u32,
+    /// A stored rig was put in.
+    stored: bool,
+    looked_ns: Option<i64>,
+    /// Radians: the turn taken back from camera 0 now. `None` while no record gave its place.
+    turn: Option<f64>,
+    /// The turn in the file, while the headset's own has not reached it.
+    stored_turn: Option<f64>,
+    /// Since when the headset's own turn is at 1 degree or more.
+    grown_ns: Option<i64>,
+    /// For the file: `turn` as last at 1 degree or more, `stored_turn` before the first look.
+    kept_turn: Option<f64>,
+    /// The log was told that the records do not give camera 0's place.
+    told: bool,
+}
+
+impl Learning {
+    fn new(factory: Arc<FactoryRig>) -> Learning {
+        Learning {
+            factory,
+            waiting: None,
+            swapped_ns: None,
+            moved: 0,
+            stored: false,
+            looked_ns: None,
+            turn: None,
+            stored_turn: None,
+            grown_ns: None,
+            kept_turn: None,
+            told: false,
+        }
+    }
+
+    /// The turn to take back from camera 0 while the headset's own is `own`: the stored one until
+    /// the headset's own reaches it, then the headset's own, but for [`TURN_STEP`]. A stored one
+    /// that is not reached in [`MOUNT_CHANGED_NS`] goes over to the headset's own a step a look, so
+    /// that no hand jumps.
+    fn turn_for(&mut self, own: f64, arrival_ns: i64) -> f64 {
+        self.grown_ns = (own.abs() >= KEPT_FROM).then(|| self.grown_ns.unwrap_or(arrival_ns));
+        if let Some(stored) = self.stored_turn {
+            if (stored - own) * stored.signum() >= TURN_STEP {
+                let changed = |at| arrival_ns - at >= MOUNT_CHANGED_NS;
+                let step = if self.grown_ns.is_some_and(changed) {
+                    TURN_STEP * stored.signum()
+                } else {
+                    0.0
+                };
+                self.stored_turn = Some(stored - step);
+                return stored - step;
+            }
+            self.stored_turn = None;
+        }
+        let near = |now: &f64| (now - own).abs() < TURN_STEP;
+        self.turn.filter(near).unwrap_or(own)
+    }
+
+    /// Where a new head pose record puts camera 0, looked at once a second. `None` while the turn
+    /// taken back from it stays.
+    fn camera0(&mut self, record: Option<&[u8]>, arrival_ns: i64) -> Option<Rigid> {
+        let record = record?;
+        if (self.looked_ns).is_some_and(|at| arrival_ns - at < LOOK_EVERY_NS) {
+            return None;
+        }
+        self.looked_ns = Some(arrival_ns);
+        let found = Mount::read(&self.factory.beside, record).and_then(|mount| {
+            let turn = self.turn_for(mount.turn, arrival_ns);
+            Ok((turn, mount.camera0(turn)?))
+        });
+        match found {
+            Ok((turn, camera0)) => {
+                if turn.abs() >= KEPT_FROM {
+                    self.kept_turn = Some(turn);
+                }
+                (self.turn.replace(turn) != Some(turn)).then_some(camera0)
+            }
+            Err(cause) => {
+                if !std::mem::replace(&mut self.told, true) {
+                    of_headset::not_read(&cause);
+                }
+                None
+            }
+        }
+    }
+}
+
+/// What a swap took out of the state, freed and logged by the caller once the solver's lock is
+/// free: freeing a tracker takes longer than the swap.
+#[derive(Default)]
+struct Replaced {
+    tracker: Option<sys::Tracker>,
+    waiting: Option<NewRig>,
+    /// The learned cameras of the rig put in, and whether it is from the file.
+    put_in: Option<(u32, bool)>,
+}
+
+impl Replaced {
+    fn finish(self) {
+        drop((self.tracker, self.waiting));
+        if let Some((learned, stored)) = self.put_in {
+            let learned = format!("{learned:04b}");
+            tracing::info!(learned, stored, "vr hands placed by a camera rig");
+        }
+    }
+}
+
 /// The solver and everything it needs, under one lock.
 struct State {
+    /// The rig in use. Without a calibration file: the factory's until one is learned.
+    rig: Arc<Rig>,
+    /// `None` with a calibration file, whose rig stays.
+    learning: Option<Learning>,
+    /// `None` while no rig may place a hand.
     tracker: Option<sys::Tracker>,
     vts: VtsUnwrapper,
     /// The headset's clock against the arrivals of its light reports.
@@ -343,9 +522,14 @@ struct Answer {
 
 /// Both controllers placed by the cameras of one headset. Feed it from any thread but a real-time
 /// one: a light report takes as long as the library solves it.
+///
+/// Made without a calibration file, it has a thread that learns the cameras. [`Hands::finish`] tells
+/// that thread to end and [`Hands::finished`] is false until it has, so dropping a finished one waits
+/// for nothing. Dropping any other waits for what the thread is at: mostly a piece of work, up to
+/// 55 ms of processor time.
 pub struct Hands {
     headset: Arc<Headset>,
-    rig: Rig,
+    learner: Option<LearnerThread>,
     timing: Mutex<Lights>,
     queue: Mutex<VecDeque<Queued>>,
     asked: Mutex<Asked>,
@@ -372,20 +556,112 @@ fn try_lock<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 }
 
 impl State {
-    /// A new library: both hands start over in it.
-    fn new_tracker(&mut self, rig: &Rig) {
-        self.tracker = None;
-        self.tracker = rig.tracker();
-        for hand in &mut self.hands {
-            (hand.given_ns, hand.status.seen_ns) = (None, None);
+    fn new(rig: Arc<Rig>, tracker: Option<sys::Tracker>) -> State {
+        let hand =
+            |side| HandState::new(side, sense::Calibration::default(), HandStatus::default());
+        State {
+            rig,
+            learning: None,
+            tracker,
+            vts: VtsUnwrapper::default(),
+            exposures: Clock::new(CLOCK_WINDOW_NS, 1),
+            odd: Odd::default(),
+            newest: None,
+            head: None,
+            hands: [hand(Side::Left), hand(Side::Right)],
+            status: Status::default(),
         }
     }
 
+    /// Another tracker: both hands start over in it, each held where it is kept. Returns the
+    /// tracker before.
+    fn put_tracker(&mut self, tracker: Option<sys::Tracker>) -> Option<sys::Tracker> {
+        for hand in &mut self.hands {
+            (hand.given_ns, hand.status.seen_ns) = (None, None);
+        }
+        std::mem::replace(&mut self.tracker, tracker)
+    }
+
     /// The headset's clock jumped: everything starts over but the controllers' clocks.
-    fn restart(&mut self, rig: &Rig) {
+    fn restart(&mut self) {
         (self.vts, self.exposures) = (VtsUnwrapper::default(), Clock::new(CLOCK_WINDOW_NS, 1));
         (self.odd, self.newest, self.head) = (Odd::default(), None, None);
-        self.new_tracker(rig);
+        drop(self.put_tracker(None));
+        self.tracker = self.rig.tracker();
+    }
+
+    /// Another headset without a calibration file: nothing of the one before stays.
+    fn meet(&mut self, factory: Arc<FactoryRig>) -> (Option<sys::Tracker>, Option<Learning>) {
+        self.rig = factory.rig.clone();
+        let tracker = self.put_tracker(None);
+        for hand in &mut self.hands {
+            hand.held = None;
+        }
+        self.restart();
+        (tracker, self.learning.replace(Learning::new(factory)))
+    }
+
+    /// Before an exposure that arrived at `arrival_ns`: takes the learner thread's `new` rig, puts
+    /// the one that waits in when it is time, and moves camera 0 by the newest head pose record.
+    fn renew(&mut self, new: Option<NewRig>, record: Option<&[u8]>, arrival_ns: i64) -> Replaced {
+        let mut out = Replaced::default();
+        let Some(learning) = &mut self.learning else {
+            return out;
+        };
+        match new {
+            // The thread may still work for a headset that is gone.
+            Some(new) if !Arc::ptr_eq(&new.factory, &learning.factory) => out.waiting = Some(new),
+            Some(new) => {
+                let before = learning.waiting.take();
+                let mut from = (before.as_ref()).map_or(arrival_ns, |(_, at)| arrival_ns.min(*at));
+                // Another camera, or a rig in use that is known to be wrong: that cannot wait.
+                let refines = new.rig.learned == self.rig.learned && new.moved == learning.moved;
+                if let Some(at) = learning.swapped_ns.filter(|_| refines) {
+                    from = from.max(at + SWAP_EVERY_NS);
+                }
+                learning.waiting = Some((new, from));
+                out.waiting = before.map(|(rig, _)| rig);
+            }
+            None => {}
+        }
+        let newest = self.newest.map(|(_, at)| at);
+        let seen = (self.hands.iter())
+            .filter_map(|h| Some(newest? - h.status.seen_ns?))
+            .any(|ago| ago < TRACKED_NS);
+        let due = learning.waiting.as_ref().is_some_and(|(_, from)| {
+            let waited = arrival_ns - from;
+            waited >= SWAP_WITHIN_NS || (waited >= 0 && !seen)
+        });
+        let put_in = if due { learning.waiting.take() } else { None };
+        if let Some((new, _)) = &put_in {
+            (learning.swapped_ns, learning.moved) = (Some(arrival_ns), new.moved);
+            learning.stored |= new.stored;
+            if new.turn.is_some() {
+                (learning.stored_turn, learning.kept_turn) = (new.turn, new.turn);
+                learning.looked_ns = None;
+            }
+        }
+        let camera0 = learning.camera0(record, arrival_ns);
+        if let Some((new, _)) = put_in {
+            // `motion` keeps a place only for a report newer than the newest exposure, and most are
+            // older. So the old tracker is asked once more, for the newest moment it was given.
+            if let Some(at) = newest {
+                for i in 0..2 {
+                    let given = self.hands[i].given_ns;
+                    self.hold(i, given.map_or(at, |given| given.max(at)));
+                }
+            }
+            out.put_in = Some((new.rig.learned, new.stored));
+            self.rig = Arc::new(Rig {
+                camera0: self.rig.camera0,
+                ..new.rig
+            });
+            out.tracker = self.put_tracker(Some(new.tracker));
+        }
+        if let Some(camera0) = camera0 {
+            Arc::make_mut(&mut self.rig).camera0 = camera0;
+        }
+        out
     }
 
     /// One controller starts over, with the calibration it had. The library starts its hand over
@@ -414,7 +690,8 @@ impl State {
     }
 
     /// Takes one controller report the queue held.
-    fn motion(&mut self, rig: &Rig, q: &Queued) {
+    fn motion(&mut self, q: &Queued) {
+        let rig = self.rig.clone();
         let (side, report, arrival_ns) = (q.side, &q.report[..], q.arrival_ns);
         let Ok(input) = InputReport::parse(side, report) else {
             return;
@@ -487,15 +764,24 @@ impl State {
         };
         tracker.motion(i, t, &gyro, &accel, &turn);
         self.count_seen();
-        // Where the library has the hand now, and how the controller's own turn maps onto it.
-        if let Some(h) = self.solved(i, t) {
-            let light = from_xyzw(h.orientation);
-            let align = (light * rig.sensor_turn[i] * own.conjugate()).normalized();
-            self.hands[i].held = Some(Held {
-                position: h.position,
-                align,
-            });
-        }
+        self.hold(i, t);
+    }
+
+    /// Keeps where the library has hand `i` at `at_ns`, and how the controller's own turn, carried
+    /// there from its newest report, maps onto the library's. Without a place the one kept stays.
+    fn hold(&mut self, i: usize, at_ns: i64) {
+        let hand = &self.hands[i];
+        let (Some(h), Some(given)) = (self.solved(i, at_ns), hand.given_ns) else {
+            return;
+        };
+        let turned = scale(hand.sense.angular_velocity(), (at_ns - given) as f32 * 1e-9);
+        let own = hand.sense.orientation() * Quat::from_rotation_vector(turned);
+        let light = from_xyzw(h.orientation);
+        let align = (light * self.rig.sensor_turn[i] * own.conjugate()).normalized();
+        self.hands[i].held = Some(Held {
+            position: h.position,
+            align,
+        });
     }
 
     /// The library's place for hand `i` at `at_ns`, if it has one from recent lights, finite,
@@ -509,8 +795,8 @@ impl State {
 
     /// Where hand `i` is at `at_ns` on the exposures' clock; `arrival_ns`, the same moment on the
     /// clock of the arrivals, carries a held turn.
-    fn place(&self, rig: &Rig, i: usize, at_ns: i64, arrival_ns: Option<i64>) -> Option<Place> {
-        let hand = &self.hands[i];
+    fn place(&self, i: usize, at_ns: i64, arrival_ns: Option<i64>) -> Option<Place> {
+        let (rig, hand) = (&self.rig, &self.hands[i]);
         if self.status.headset != Match::Same || hand.heard_ns.is_none() {
             return None;
         }
@@ -565,15 +851,48 @@ fn carried_turn(sense: &Controller, arrival_ns: Option<i64>) -> (Quat, Vec3) {
 }
 
 impl Hands {
-    /// `None` when the library refuses the calibration's rig.
+    /// By a calibration file, whose rig stays as it is: nothing is learned or stored. `None` when
+    /// the library refuses the rig.
     pub fn new(headset: Arc<Headset>, calibration: Calibration) -> Option<Hands> {
         let rig = Rig::new(calibration);
         let tracker = Some(rig.tracker()?);
-        let hand =
-            |side| HandState::new(side, sense::Calibration::default(), HandStatus::default());
-        Some(Hands {
+        Some(Hands::with(
             headset,
-            rig,
+            State::new(Arc::new(rig), tracker),
+            None,
+        ))
+    }
+
+    /// Without a calibration file, from the headset's own camera calibration on. No hand is placed
+    /// until its cameras are learned, which takes a minute or less of play, or read from the file
+    /// that an earlier session left in `store`.
+    ///
+    /// Without a `store` what is learned lasts as long as this value.
+    ///
+    /// # Errors
+    /// When `cameras` holds a number no headset can have.
+    pub fn of_headset(
+        headset: Arc<Headset>,
+        cameras: &CameraCalibration,
+        store: Option<&Path>,
+    ) -> Result<Hands, CalibrationError> {
+        let factory = Arc::new(FactoryRig::new(cameras)?);
+        if store.is_none() {
+            tracing::info!("vr camera rig learned for this session only");
+        }
+        let learner = LearnerThread::start(factory.clone(), store.map(Path::to_path_buf))
+            .inspect_err(|cause| tracing::warn!(%cause, "vr camera learner did not start"))
+            .ok();
+        let mut state = State::new(factory.rig.clone(), None);
+        state.learning = Some(Learning::new(factory));
+        state.status.headset = Match::Same;
+        Ok(Hands::with(headset, state, learner))
+    }
+
+    fn with(headset: Arc<Headset>, state: State, learner: Option<LearnerThread>) -> Hands {
+        Hands {
+            headset,
+            learner,
             timing: Mutex::new(Lights {
                 timing: Timing::default(),
                 log: light_log::LightLog::default(),
@@ -583,42 +902,57 @@ impl Hands {
             }),
             queue: Mutex::new(VecDeque::with_capacity(QUEUED)),
             asked: Mutex::new(Asked::default()),
-            state: Mutex::new(State {
-                tracker,
-                vts: VtsUnwrapper::default(),
-                exposures: Clock::new(CLOCK_WINDOW_NS, 1),
-                odd: Odd::default(),
-                newest: None,
-                head: None,
-                hands: [hand(Side::Left), hand(Side::Right)],
-                status: Status::default(),
-            }),
-        })
+            state: Mutex::new(state),
+        }
     }
 
     /// Takes one light report (interface 8, bulk `0x89`) that arrived at `arrival_ns`. The lens
-    /// correction and the head's pose are worked out before the solver's lock is taken.
+    /// correction and the head's pose are worked out while the solver's lock is free. Never waits
+    /// for the learner's thread.
+    ///
+    /// Without a calibration file the lights are worked on only while a controller is connected and
+    /// was heard in the last [`SILENT_NS`]: without one each light is a lamp's.
     pub fn lights(&self, packet: &[u8], arrival_ns: i64) -> Result<(), Refused> {
         let report = LightReport::parse(packet)?;
         let view = self.headset.hand_view();
-        let news = {
-            let timing = &mut lock(&self.timing).timing;
+        let (news, heard) = {
+            let Lights {
+                timing,
+                heard_ns,
+                gone,
+                ..
+            } = &mut *lock(&self.timing);
+            let heard = (heard_ns.iter().zip(&*gone))
+                .any(|(h, gone)| !gone && h.is_some_and(|h| arrival_ns - h < SILENT_NS));
             if let Some((us, at)) = view.motion {
                 timing.motion(us, at);
             }
             let lights = (0..CAMERAS).map(|c| report.count(c)).sum();
             timing.exposure(lights, report.time_us(), arrival_ns);
-            timing.news()
+            (timing.news(), heard)
         };
         write_down(news);
         let time_us = report.time_us();
-        let head = head_at(&view.poses, time_us, self.rig.calibration.head_late_ns);
-        let lights = head.map(|_| self.rig.lights(&report));
+        let new = self.learner.as_ref().and_then(LearnerThread::take_rig);
+        let (rig, learning, solves, replaced) = {
+            let mut st = lock(&self.state);
+            let replaced = st.renew(new, view.record.as_ref().map(|r| &r[..]), arrival_ns);
+            let learning = (st.learning.as_ref())
+                .filter(|_| heard)
+                .map(|l| (l.factory.clone(), l.kept_turn, l.stored));
+            let solves = st.tracker.is_some() && (heard || st.learning.is_none());
+            (st.rig.clone(), learning, solves, replaced)
+        };
+        replaced.finish();
+        let head = head_at(&view.poses, time_us, rig.calibration.head_late_ns);
+        // The learner needs no head pose.
+        let wanted = solves && head.is_some() || learning.is_some();
+        let lights = wanted.then(|| rig.lights(&report));
         let (solved, placed, seen, of) = {
             let mut guard = lock(&self.state);
             let exposures = guard.status.exposures;
             self.drain(&mut guard);
-            let solved = self.solve(&mut guard, time_us, arrival_ns, head, lights);
+            let solved = self.solve(&mut guard, time_us, arrival_ns, head, lights.as_ref());
             self.drain(&mut guard);
             self.refresh(&guard);
             let seen = guard.hands.each_ref().map(|h| h.status.seen);
@@ -637,13 +971,24 @@ impl Hands {
             )
         };
         self.give_queued();
+        if let (Some(learner), Some((factory, turn, stored)), Some(lights), Ok(Some(t_ns))) =
+            (&self.learner, learning, lights, &solved)
+        {
+            learner.give(Exposure {
+                factory,
+                t_ns: *t_ns,
+                lights,
+                turn,
+                stored,
+            });
+        }
         if let Some((placed, moves)) = placed {
             lock(&self.timing).timing.solved(placed, moves, arrival_ns);
         }
         for line in self.light_lines(arrival_ns, seen, of) {
             tracing::info!("vr hand light {line}");
         }
-        solved
+        solved.map(|_| ())
     }
 
     /// The log lines about the controllers' lights that are due, none once the placing ended.
@@ -657,16 +1002,18 @@ impl Hands {
         log.lines(now_ns, lights, seen, of)
     }
 
+    /// Gives the library one exposure, if it has a tracker and the head's pose is known. Answers
+    /// with the exposure's moment on the exposures' clock, `None` for another headset's.
     fn solve(
         &self,
         st: &mut State,
         time_us: u32,
         arrival_ns: i64,
         head: Option<Rigid>,
-        lights: Option<[Vec<sys::Light>; 4]>,
-    ) -> Result<(), Refused> {
+        lights: Option<&[Vec<sys::Light>; 4]>,
+    ) -> Result<Option<i64>, Refused> {
         if st.status.headset == Match::Foreign {
-            return Ok(());
+            return Ok(None);
         }
         let mut vts_ns = st.vts.unwrap_ns(time_us);
         let way = arrival_ns - vts_ns;
@@ -675,7 +1022,7 @@ impl Hands {
             if !st.odd.again(way) {
                 return Err(Refused::OutOfStep);
             }
-            st.restart(&self.rig);
+            st.restart();
             vts_ns = st.vts.unwrap_ns(time_us);
         }
         st.odd = Odd::default();
@@ -687,14 +1034,14 @@ impl Hands {
         st.newest = Some((time_us, t));
         lock(&self.asked).newest = st.newest;
         let (Some(head), Some(lights), Some(tracker)) = (head, lights, &mut st.tracker) else {
-            return Ok(());
+            return Ok(Some(t));
         };
-        let head = head.compose(self.rig.camera0);
-        tracker.lights(t, head.into_sys(), &lights);
+        let head = head.compose(st.rig.camera0);
+        tracker.lights(t, head.into_sys(), &st.rig.for_tracker(lights));
         st.head = Some(head.p);
         st.status.exposures += 1;
         st.count_seen();
-        Ok(())
+        Ok(Some(t))
     }
 
     /// Gives the library the controller reports that waited, in the order they arrived.
@@ -703,7 +1050,7 @@ impl Hands {
             let Some(q) = lock(&self.queue).pop_front() else {
                 return;
             };
-            st.motion(&self.rig, &q);
+            st.motion(&q);
         }
     }
 
@@ -723,13 +1070,13 @@ impl Hands {
         let mut asked = lock(&self.asked);
         for (i, answer) in asked.answers.iter_mut().enumerate() {
             if let Some(a) = answer {
-                a.place = st.place(&self.rig, i, a.at_ns, a.arrival_ns);
+                a.place = st.place(i, a.at_ns, a.arrival_ns);
             }
         }
     }
 
     /// Takes one transfer from the camera calibration endpoint (interface 10, bulk `0x8B`).
-    /// Whether the headset is the calibration's; `None` when it holds no camera calibration.
+    /// What [`Hands::check`] says of the headset; `None` when it holds no camera calibration.
     pub fn camera_calibration(&self, transfer: &[u8]) -> Option<bool> {
         let found = calibration_entries(transfer)
             .filter(|(kind, _)| *kind == CAMERA_CALIBRATION)
@@ -739,18 +1086,35 @@ impl Hands {
 
     /// Whether `headset` is the calibration's. Hands are placed from the first "same" on; after
     /// a "foreign" never again, and the lights go off.
+    ///
+    /// Without a calibration file another headset is no foreign one: its cameras are learned from
+    /// here on, or read from its own file. Only one with numbers no headset can have is.
     pub fn check(&self, headset: &CameraCalibration) -> bool {
-        let same = self.rig.calibration.is_of(headset);
         let mut st = lock(&self.state);
         if st.status.headset == Match::Foreign {
             return false;
         }
-        st.status.headset = if same { Match::Same } else { Match::Foreign };
-        if !same {
-            st.tracker = None;
-            self.lights_off();
+        if st.rig.calibration.is_of(headset) {
+            st.status.headset = Match::Same;
+            return true;
         }
-        same
+        if st.learning.is_some() {
+            match FactoryRig::new(headset) {
+                Ok(factory) => {
+                    let before = st.meet(Arc::new(factory));
+                    self.refresh(&st);
+                    drop(st);
+                    drop(before);
+                    tracing::info!("another vr headset, its cameras are learned");
+                    return true;
+                }
+                Err(cause) => tracing::warn!(%cause, "vr camera calibration refused"),
+            }
+        }
+        st.status.headset = Match::Foreign;
+        (st.tracker, st.learning) = (None, None);
+        self.lights_off();
+        false
     }
 
     /// Takes the two halves of a controller's motion calibration, as
@@ -818,7 +1182,7 @@ impl Hands {
     /// Where `side` is at `at_ns` on the exposures' clock, waiting for the solver. `None` while
     /// the cameras never placed it, and while the headset is not known to be the file's.
     pub fn place(&self, side: Side, at_ns: i64) -> Option<Place> {
-        lock(&self.state).place(&self.rig, side as usize, at_ns, None)
+        lock(&self.state).place(side as usize, at_ns, None)
     }
 
     /// Where `side` is at `arrival_ns`, on the clock of the arrivals. Never waits for a solve:
@@ -827,7 +1191,7 @@ impl Hands {
         let at = self.exposure_clock(arrival_ns)?;
         let i = side as usize;
         if let Some(st) = try_lock(&self.state) {
-            let place = st.place(&self.rig, i, at, Some(arrival_ns));
+            let place = st.place(i, at, Some(arrival_ns));
             let arrival_ns = Some(arrival_ns);
             lock(&self.asked).answers[i] = Some(Answer {
                 at_ns: at,
@@ -874,8 +1238,12 @@ impl Hands {
         lights.gone[side as usize] = true;
     }
 
-    /// The app ends the placing: from now on only "off" goes to each controller that may be lit.
+    /// The app ends the placing: from now on only "off" goes to each controller that may be lit, and
+    /// nothing more is learned.
     pub fn finish(&self) {
+        if let Some(learner) = &self.learner {
+            learner.stop();
+        }
         self.lights_off();
         lock(&self.timing).ended = true;
     }
@@ -897,10 +1265,13 @@ impl Hands {
         lock(&self.timing).timing.finishing()
     }
 
-    /// [`Hands::finish`] was called, and every "off" went that may go.
+    /// [`Hands::finish`] was called, every "off" went that may go, and the learner's thread is gone.
+    /// Any thread may hold the last reference by then, the one that sends the head's pose too: none
+    /// of them waits in the drop.
     pub fn finished(&self, now_ns: i64) -> bool {
         let lights = lock(&self.timing);
-        lights.ended && lights.timing.finished(now_ns)
+        let dark = lights.ended && lights.timing.finished(now_ns);
+        dark && self.learner.as_ref().is_none_or(LearnerThread::ended)
     }
 
     pub fn status(&self) -> Status {
@@ -1131,6 +1502,13 @@ fn from_rotvec(v: [f64; 3]) -> [f64; 4] {
 }
 
 #[cfg(test)]
+mod learn_tests;
+#[cfg(test)]
+pub(crate) mod learner_thread_tests;
+#[cfg(test)]
+mod solver_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::sense::crc32;
@@ -1148,14 +1526,24 @@ pub(crate) mod tests {
     /// A Bluetooth report of a controller lying level, turning at `gyro` counts, its motion
     /// sensor at `ticks` and its clock at `device`, thirds of a microsecond.
     pub(crate) fn turning_report(n: u32, ticks: u32, device: u32, gyro: [i16; 3]) -> [u8; 78] {
+        moving_report(n, ticks, device, gyro, [0, 2630, 3120])
+    }
+
+    /// The same, pushed by `accel` counts.
+    pub(super) fn moving_report(
+        n: u32,
+        ticks: u32,
+        device: u32,
+        gyro: [i16; 3],
+        accel: [i16; 3],
+    ) -> [u8; 78] {
         let mut b = [0u8; 78];
         b[0] = REPORT_ID_BLUETOOTH;
         b[2..4].copy_from_slice(&[128, 128]);
         b[13..17].copy_from_slice(&n.to_le_bytes());
         for k in 0..3 {
             b[17 + k * 2..19 + k * 2].copy_from_slice(&gyro[k].to_le_bytes());
-            let accel = [0i16, 2630, 3120][k];
-            b[23 + k * 2..25 + k * 2].copy_from_slice(&accel.to_le_bytes());
+            b[23 + k * 2..25 + k * 2].copy_from_slice(&accel[k].to_le_bytes());
         }
         b[29..33].copy_from_slice(&ticks.to_le_bytes());
         b[49..53].copy_from_slice(&device.to_le_bytes());
@@ -1676,6 +2064,7 @@ pub(crate) mod tests {
         let file = calibration();
         for (c, cam) in file.cameras.iter().enumerate() {
             let at = 24 + c * 228;
+            block[at] = c as u8;
             for (k, m) in cam.factory[..9].iter().enumerate() {
                 let m = if k == 0 { focal } else { *m as f32 };
                 block[at + 8 + k * 4..at + 12 + k * 4].copy_from_slice(&m.to_le_bytes());

@@ -158,11 +158,15 @@ owner alone.
 ## The owner's libraries
 
 At each start the daemon shows every library the owner's Steam lists
-(`steamapps/libraryfolders.vdf`) at `seats/<id>/libraries/<key>`, where `<key>` is a hash of its
+(`config/libraryfolders.vdf`) at `seats/<id>/libraries/<key>`, where `<key>` is a hash of its
 path.
 
 - Its `steamapps` is the owner's own, through an idmapped mount. The seat's Steam plays, updates
   and runs Proton from it as the seat user, and every file stays the owner's on disk.
+- The daemon reads that list alone, not the copy Steam keeps in `steamapps`, where seats write.
+- A `steamapps` may be a link to another drive when the owner or root made it, outside any folder
+  seats write.
+- A drive that is mounted inside `steamapps` isn't part of what a seat sees.
 - The seat's own `compatdata` and `shadercache` cover the owner's.
 - A library is skipped, with a line in the daemon's log, when it is gone, when its `steamapps`
   isn't the owner's, or when its filesystem takes no idmapped mount (anything but btrfs, ext4,
@@ -173,6 +177,26 @@ path.
 - The library in the owner's Steam folder is labelled **Host library** in the seat's Steam, in the
   box's language. Steam names the others after their drives. A label the player set stays.
 - The owner's Steam settings are never changed.
+
+What a seat writes there is the owner's on disk, so a seat's user is kept from it by any other
+way: a file could otherwise run as the owner.
+
+```text
+<library>/                   its ACL denies each made seat's user
+  steamapps/                 a seat writes here through its mount alone
+  .punktfunk-seats/<id>/     each seat's own folder; .punktfunk-seats is 0700
+  anything else              a seat sees it at the same path, through a view
+```
+
+- This goes for every library the owner's Steam lists on a filesystem that takes an idmapped
+  mount, a skipped library too. The daemon does it at its own start for the seats that are down,
+  and at each seat's start.
+- The view is made at the seat's start. A file or folder that appears there later is in the next
+  start's view.
+- The folder of the owner's own Steam has no view.
+- A ZFS dataset keeps no ACL until `acltype=posix` is set. The daemon logs that its library
+  folder isn't closed, and only the seat's unit hides `steamapps` there.
+- Deleting a seat takes its entry out of the ACLs.
 
 ## Granted roots
 

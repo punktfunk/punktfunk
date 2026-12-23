@@ -401,6 +401,8 @@ pub struct Counters {
     pub target_kbps: u32,
     /// [`RateCut`] code; `0` = the rate has not been cut since it last climbed.
     pub rate_cut: u8,
+    /// The host's newest line on the rate; `None` while this client runs the controller.
+    pub rate_line: Option<crate::quic::RateLine>,
     /// RFIs this client sent in the last 60 s. A gauge, not windowed.
     pub rfis_last_min: u32,
     /// OS pad slots this session holds, one bit each ([`crate::quic::PadSlots`]).
@@ -453,6 +455,8 @@ pub struct StatsSnapshot {
     pub auto_rate: bool,
     /// Why the controller last lowered `target_kbps`, until it climbs again.
     pub rate_cut: Option<RateCut>,
+    /// What sets the rate, in the host's word, when the host decides it.
+    pub rate_line: Option<crate::quic::RateLine>,
     /// Loss repairs (RFIs) this client asked for in the last 60 s.
     pub rfis_last_min: u32,
     /// Capture → displayed, and capture → decoded (the headline when nothing reached glass).
@@ -1139,6 +1143,7 @@ impl Stats {
             presented: w.counts_presented.then_some(w.presented),
             target_kbps: c.target_kbps,
             rate_cut: RateCut::from_code(c.rate_cut),
+            rate_line: c.rate_line,
             rfis_last_min: c.rfis_last_min,
             e2e: Summary::of(&mut w.e2e),
             e2e_decoded: Summary::of(&mut w.e2e_decoded),
@@ -1346,6 +1351,37 @@ fn rate_cut(s: &StatsSnapshot) -> Option<String> {
             m::overlay_loss_repairs(s.rfis_last_min)
         )
     })
+}
+
+/// What sets the rate, as the host that decides it says. A code this build has no words for
+/// shows the rate alone.
+#[cfg(any(test, feature = "l10n"))]
+fn rate_line(s: &StatsSnapshot) -> Option<HudLine> {
+    use crate::quic::RateReason as R;
+    let l = s.rate_line?;
+    let rate = format!("{} Mbit/s", trim(f64::from(l.bitrate_kbps) / 1e3));
+    let Some(reason) = l.reason() else {
+        return Some(text(Role::Muted, rate));
+    };
+    let words = match reason {
+        R::NoReports => m::overlay_rate_no_reports().into(),
+        R::LinkBelowMode => m::overlay_rate_link_below_mode().into(),
+        R::HostLate => m::overlay_rate_host_late().into(),
+        R::LinkBehind => m::overlay_rate_link_behind().into(),
+        R::LinkLoses => m::overlay_rate_link_loses(trim(f64::from(l.loss_ppm) / 1e4)),
+        R::EncoderSlow => m::overlay_rate_encoder_slow().into(),
+        R::DecoderSlow => m::overlay_rate_decoder_slow().into(),
+        R::PictureFull => m::overlay_rate_picture_full().into(),
+        R::Link => m::overlay_rate_limit_link(rate),
+        R::Encoder => m::overlay_rate_limit_encoder(rate),
+        R::Decoder => m::overlay_rate_limit_decoder(rate),
+        R::Mode => m::overlay_rate_limit_mode(rate),
+        R::FixedLink => m::overlay_rate_fixed_link(rate),
+        R::FixedEncoder => m::overlay_rate_fixed_encoder(rate),
+        R::FixedDecoder => m::overlay_rate_fixed_decoder(rate),
+    };
+    let calm = [R::PictureFull, R::Link, R::Encoder, R::Decoder, R::Mode].contains(&reason);
+    Some(text(if calm { Role::Muted } else { Role::Warn }, words))
 }
 
 #[cfg(any(test, feature = "l10n"))]
@@ -1601,6 +1637,7 @@ fn advanced_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
         };
         out.push(line(role, counters));
     }
+    out.extend(rate_line(s));
     out
 }
 
@@ -2144,6 +2181,78 @@ mod tests {
             Some(RateCut::Encoder)
         );
         assert_eq!(RateCut::from_code(0), None);
+    }
+
+    /// Each reason the host gives has a message of its own, and only the ones that need no
+    /// action are calm. An unknown one leaves the rate.
+    #[test]
+    fn the_hosts_line_says_what_sets_the_rate() {
+        use crate::quic::{RateLine, RateReason as R};
+        let said = |code: u8| {
+            let mut s = desktop();
+            s.rate_line = Some(RateLine {
+                code,
+                bitrate_kbps: 94_500,
+                loss_ppm: 6_000,
+            });
+            let lines = format(&s, StatsVerbosity::Normal, true);
+            assert!(!all(&s, StatsVerbosity::Compact, true).contains("94.5"));
+            let last = lines.last().unwrap();
+            (last.role, last.text.clone())
+        };
+        let rate = "94.5 Mbit/s";
+        for (reason, role, words) in [
+            (
+                R::NoReports,
+                Role::Warn,
+                m::overlay_rate_no_reports().into(),
+            ),
+            (
+                R::LinkBelowMode,
+                Role::Warn,
+                m::overlay_rate_link_below_mode().into(),
+            ),
+            (R::HostLate, Role::Warn, m::overlay_rate_host_late().into()),
+            (
+                R::LinkBehind,
+                Role::Warn,
+                m::overlay_rate_link_behind().into(),
+            ),
+            (R::LinkLoses, Role::Warn, m::overlay_rate_link_loses("0.6")),
+            (
+                R::EncoderSlow,
+                Role::Warn,
+                m::overlay_rate_encoder_slow().into(),
+            ),
+            (
+                R::DecoderSlow,
+                Role::Warn,
+                m::overlay_rate_decoder_slow().into(),
+            ),
+            (
+                R::PictureFull,
+                Role::Muted,
+                m::overlay_rate_picture_full().into(),
+            ),
+            (R::Link, Role::Muted, m::overlay_rate_limit_link(rate)),
+            (R::Encoder, Role::Muted, m::overlay_rate_limit_encoder(rate)),
+            (R::Decoder, Role::Muted, m::overlay_rate_limit_decoder(rate)),
+            (R::Mode, Role::Muted, m::overlay_rate_limit_mode(rate)),
+            (R::FixedLink, Role::Warn, m::overlay_rate_fixed_link(rate)),
+            (
+                R::FixedEncoder,
+                Role::Warn,
+                m::overlay_rate_fixed_encoder(rate),
+            ),
+            (
+                R::FixedDecoder,
+                Role::Warn,
+                m::overlay_rate_fixed_decoder(rate),
+            ),
+        ] {
+            assert_eq!(said(reason as u8), (role, words), "{reason:?}");
+        }
+        assert_eq!(said(200), (Role::Muted, rate.into()));
     }
 
     #[test]

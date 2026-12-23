@@ -645,6 +645,39 @@ pub fn gamescope_captured_pointer(node_id: u32) -> gamescope::CapturedPointer {
     gamescope::captured_pointer(node_id)
 }
 
+/// Point the shared injector at Game Mode's gamescope, for a session that opens no display on
+/// it: the host's managed one and the box's own alike, the newest that answers.
+#[cfg(target_os = "linux")]
+pub fn point_injector_at_game_mode() {
+    gamescope::point_injector_at_game_mode();
+}
+
+/// Point the shared injector at the host's managed Game Mode session, and at no other gamescope.
+#[cfg(target_os = "linux")]
+pub fn point_injector_at_managed_session() {
+    gamescope::point_injector_at_managed_session();
+}
+
+/// Whether the account's Steam runs in the host's managed Game Mode session: what Steam starts
+/// then runs there, also while a desktop is the live session.
+#[cfg(target_os = "linux")]
+pub fn steam_in_managed_session() -> bool {
+    gamescope::steam_in_managed_session()
+}
+
+/// Whether Game Mode's gamescope takes input: [`point_injector_at_game_mode`] finds its socket.
+#[cfg(target_os = "linux")]
+pub fn game_mode_takes_input() -> bool {
+    gamescope::game_mode_takes_input()
+}
+
+/// Whether the account's Steam runs in a gamescope this host spawned, as a seat's Game Mode does.
+/// A spawn without planes of its own named its socket to the shared injector as it started.
+#[cfg(target_os = "linux")]
+pub fn steam_in_spawned_gamescope() -> bool {
+    gamescope::steam_in_spawned_gamescope()
+}
+
 /// Whether a seat's gamescope shows HDR content now.
 #[cfg(target_os = "linux")]
 pub use gamescope::HdrContent as GamescopeHdrContent;
@@ -683,10 +716,10 @@ pub fn flatpak_without_document_portal(cmd: &str) -> Option<String> {
     gamescope::flatpak_with_args(cmd, " --no-documents-portal")
 }
 
-/// Whether the Steam client of `home` runs, from its `.steam/steam.pid`.
+/// The running Steam client of `home`, from its `.steam/steam.pid`.
 #[cfg(target_os = "linux")]
-pub fn home_steam_running(home: &std::path::Path) -> bool {
-    gamescope::home_steam_pid(home).is_some()
+pub fn home_steam_pid(home: &std::path::Path) -> Option<u32> {
+    gamescope::home_steam_pid(home)
 }
 
 /// Steam owns the box's own session (Game Mode): only what Steam starts is shown there.
@@ -721,7 +754,8 @@ pub fn watch_steam_game_exit(
     )
 }
 
-/// Cancel a pending TV-session restore: a client (re)connected. No-op off Linux.
+/// Cancel a pending TV-session restore: a client (re)connected. Waits for a running one. No-op
+/// off Linux.
 #[cfg(target_os = "linux")]
 pub fn cancel_pending_tv_restore() {
     gamescope::cancel_pending_restore();
@@ -729,6 +763,14 @@ pub fn cancel_pending_tv_restore() {
 
 #[cfg(not(target_os = "linux"))]
 pub fn cancel_pending_tv_restore() {}
+
+/// [`cancel_pending_tv_restore`] for a connect that can end while it waits: a hand-back planned
+/// once `ended` holds stays planned. `Some` after a hand-back of Game Mode: the box's own session
+/// may be on its way up until then.
+#[cfg(target_os = "linux")]
+pub fn cancel_tv_restore_unless(ended: impl Fn() -> bool) -> Option<std::time::Instant> {
+    gamescope::cancel_restore_unless(ended)
+}
 
 /// Whether managed gamescope can stand a session up from nothing (SteamOS
 /// `gamescope-session` or Bazzite `gamescope-session-plus`). Lets connect

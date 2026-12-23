@@ -173,10 +173,13 @@ impl BindPresetScreen {
         &self.state.host_name
     }
 
+    /// A preset that is gone launches as no binding does, so the first row is marked. OK there
+    /// still clears it.
     fn props(&self, ctx: &Ctx) -> ViewProps {
+        let has = |id: &String| self.state.presets.iter().any(|p| p.id == *id);
         ViewProps {
             state: self.state.clone(),
-            bound: self.state.bound(ctx),
+            bound: self.state.bound(ctx).filter(has),
         }
     }
 }
@@ -349,7 +352,7 @@ mod tests {
     }
 
     /// With no presets the list still shows its one row, so what OK does is on screen: a host
-    /// bound to a preset that is gone shows no default there, and OK clears the binding.
+    /// bound to a preset that is gone has no default, and OK clears the binding.
     #[test]
     fn no_presets_still_shows_the_row_ok_acts_on() {
         let mut settings = Settings::default();
@@ -380,6 +383,40 @@ mod tests {
                 preset_id: None,
             }]
         );
+    }
+
+    /// A title bound to a preset that is gone launches with the host's default, so that row is
+    /// the one marked in use.
+    #[test]
+    fn a_title_whose_preset_is_gone_marks_the_hosts_default() {
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let mut row = host(Some("p1"));
+        row.game_presets.insert("halo".into(), "gone".into());
+        let hosts = [row];
+        let mut ctx = Ctx {
+            hosts: &hosts,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let game = GameSubject {
+            id: "halo".into(),
+            title: "Halo".into(),
+        };
+        let presets = vec![
+            PresetEntry::named("p1", "Work"),
+            PresetEntry::named("p2", "Game"),
+        ];
+        let mut s = BindPresetScreen::for_game("aa".into(), "Desk".into(), game, presets);
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((800, 600)).unwrap();
+        let rect = Rect::from_xywh(0.0, 0.0, 800.0, 600.0);
+        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+        let marked = format!(
+            "{}, {}",
+            pf_l10n::console::console_preset_bind_host_default(),
+            pf_l10n::console::console_preset_bind_in_use()
+        );
+        assert_eq!(s.list.spoken(), Some(marked.as_str()));
     }
 
     /// Raised on a title: the command names the game, the checkmark comes from

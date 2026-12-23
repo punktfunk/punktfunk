@@ -740,6 +740,7 @@ impl StreamState {
         if e.reassert_sync {
             self.seen_reassert_gen = crate::windows::idd::topology_reassert_gen();
         }
+        self.record_format();
     }
 
     /// Tell the control task what the session may do on the compositor it runs on. A client that

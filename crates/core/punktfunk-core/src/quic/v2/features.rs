@@ -7,8 +7,8 @@
 //! does not have.
 
 use super::registry::{
-    FEATURE_TOUCHPAD, FEATURE_TOUCHPAD_TAPS, FEATURE_V1_CLIENT_CAPS, FEATURE_V1_HOST_CAPS,
-    FEATURE_V1_HOST_CAPS2, FEATURE_V1_VIDEO_CAPS,
+    FEATURE_FRAME_REPORT, FEATURE_HOST_DECIDES, FEATURE_TOUCHPAD, FEATURE_TOUCHPAD_TAPS,
+    FEATURE_V1_CLIENT_CAPS, FEATURE_V1_HOST_CAPS, FEATURE_V1_HOST_CAPS2, FEATURE_V1_VIDEO_CAPS,
 };
 
 /// The features a [`SessionCaps`](crate::quic::SessionCaps) may move, because the compositor
@@ -26,6 +26,12 @@ impl FeatureSet {
 
     pub fn with(self, bit: u32) -> FeatureSet {
         FeatureSet(self.0 | 1u128.checked_shl(bit).unwrap_or(0))
+    }
+
+    /// Whether the host decides the video rate. It decides from the frame report, so the one bit
+    /// without the other leaves the rate to the client.
+    pub fn host_decides(self) -> bool {
+        self.has(FEATURE_FRAME_REPORT) && self.has(FEATURE_HOST_DECIDES)
     }
 
     /// The bits both sets hold.

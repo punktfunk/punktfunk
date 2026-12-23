@@ -151,17 +151,6 @@ pub(super) struct Pipelining {
     pub(super) degraded_at: Option<std::time::Instant>,
 }
 
-/// Whether the loop may step this session's rate itself: an Automatic rate, on an encoder
-/// that takes one at once. PyroWave's rate is its picture quality, and the pin holds it.
-pub(super) fn steps_rate(
-    terms: &crate::native::handshake::SessionTerms,
-    enc: &dyn crate::encode::Encoder,
-) -> bool {
-    terms.bitrate_auto()
-        && terms.codec != crate::encode::Codec::PyroWave
-        && enc.bitrate_retarget_is_synchronous()
-}
-
 /// A run of ticks in one state, with its fastest whole second. A hiccup slows a second, and
 /// no second outruns what the encoder sustains, so one slow second does not read as the rate.
 pub(super) struct Run {
@@ -366,15 +355,13 @@ pub(super) struct StreamState {
     /// submit.
     pub(super) wave_open: bool,
     pub(super) pipelining: Pipelining,
-    /// What the rate costs the encoder inside its frame interval: how far a climb may go,
-    /// and when this loop steps the rate down itself.
+    /// What the rate costs the encoder inside its frame interval: how far a climb may go.
     pub(super) headroom: punktfunk_core::abr::headroom::EncodeHeadroom,
     /// When the last access unit left the encoder, [`now_ns`]. The next one's service time
     /// starts no earlier.
     pub(super) au_done_ns: u64,
-    /// The loop stepped the rate itself since it last applied a client's ask. That ask's ack
-    /// and the step's may have crossed, so the next ask applied is acked again.
-    pub(super) stepped: bool,
+    /// The rate the host's rule decided that the loop last acted on, and the epoch it did in.
+    pub(super) asked: Option<(u32, u8)>,
     pub(super) fec: FecState,
     /// EMA of real-frame arrivals. Negotiated refresh is the wrong deadline when the game is slower.
     pub(super) src_period_ns: Option<u64>,
@@ -554,15 +541,14 @@ impl StreamState {
         }
     }
 
-    /// The rate and the bytes it gives one frame, to the headroom. `own` is a step the
-    /// headroom asked for. The encoder's rate control spends the rate over the mode's frames,
-    /// whatever the source delivers.
-    pub(super) fn note_headroom_rate(&mut self, own: bool) {
+    /// The rate and the bytes it gives one frame, to the headroom. The encoder's rate control
+    /// spends the rate over the mode's frames, whatever the source delivers.
+    pub(super) fn note_headroom_rate(&mut self) {
         let kbps = self.live.bitrate_kbps;
         let per_frame = u128::from(self.enc_now().enc_kbps(kbps))
             * self.live.geometry.interval().as_micros()
             / 8_000;
-        self.headroom.note_rate(kbps, per_frame as u32, own);
+        self.headroom.note_rate(kbps, per_frame as u32);
     }
 
     /// [`Self::enc_derive`] at the FEC target in force now.
@@ -653,6 +639,20 @@ impl StreamState {
             });
     }
 
+    /// Put what the live pipeline delivers and encodes into the session's record.
+    pub(super) fn record_format(&self) {
+        let Some(record) = &self.shared.record else {
+            return;
+        };
+        // The host's newest encoder: another session that opens one at this moment names its own.
+        let encoder = pf_gpu::active().map_or("", |(gpu, _)| gpu.backend);
+        let mode = self.live.geometry.delivered();
+        let format = format_of(&self.plan, &*self.live.capturer, self.bit_depth);
+        let picture = self.live.geometry.picture();
+        let pin_kbps = self.facts.terms.pyrowave_pin_kbps(&picture, format);
+        record.streams(mode, format, encoder, pin_kbps);
+    }
+
     /// Epoch 0 is told when bring-up adopted an ask, or when the first build delivers or
     /// encodes other than the Welcome said. Only an adopted ask the display missed corrects a
     /// client that takes no configs.
@@ -705,8 +705,10 @@ impl StreamState {
             facts.life.stop_flag().clone(),
             c.shared.ramp_open.clone(),
             // Explicit-rate PyroWave: the client's ramp closes with one lower pin, so the
-            // window lingers past pipeline-ready for it to cross.
-            !facts.terms.bitrate_auto() && c.codec == crate::encode::Codec::PyroWave,
+            // window lingers past pipeline-ready for it to cross. No ramp where the host decides.
+            !facts.terms.bitrate_auto()
+                && !facts.terms.host_decides
+                && c.codec == crate::encode::Codec::PyroWave,
         );
         let tenure = ctx.terms.tenure;
         let (mut display, pipe) = match vr {
@@ -787,11 +789,8 @@ impl StreamState {
         // The `seconds` cap counts from a stream that is up.
         facts.deadline = now + std::time::Duration::from_secs(u64::from(c.seconds));
         let kf_gate = super::recovery::KeyframeGate::new(c.shared.refuted.clone());
-        let headroom = punktfunk_core::abr::headroom::EncodeHeadroom::new(
-            live.geometry.interval(),
-            steps_rate(&facts.terms, &*live.enc),
-            now,
-        );
+        let headroom =
+            punktfunk_core::abr::headroom::EncodeHeadroom::new(live.geometry.interval(), now);
         let mut st = Self {
             plan,
             facts,
@@ -847,7 +846,7 @@ impl StreamState {
             pipelining: Pipelining::new(ctx.host_knobs.idd_adaptive),
             headroom,
             au_done_ns: 0,
-            stepped: false,
+            asked: None,
             fec,
             src_period_ns: None,
             encode_chain_ns: 0,
@@ -869,6 +868,7 @@ impl StreamState {
             vr,
         };
         st.tell_connect(adopted);
+        st.record_format();
         let (rx, tell) = (c.ends.screens_rx, c.ends.screen_tell_tx);
         st.screens = ctx
             .screens
@@ -1245,10 +1245,11 @@ fn shared_handles(ctx: &SessionContext) -> (Shared, FecState) {
         encoder_ceiling: s.encoder_ceiling.clone(),
         encode_limit_kbps: s.encode_limit_kbps.clone(),
         encode_unproven: s.encode_unproven.clone(),
-        client_ask_kbps: s.client_ask_kbps.clone(),
         client_packets_received: s.client_packets_received.clone(),
         cursor_client_draws: s.cursor_client_draws.clone(),
         tenure: s.tenure.clone(),
+        record: s.record.clone(),
+        decided: s.decided.clone(),
     };
     let fec = FecState {
         requested: s.fec_requested.clone(),
@@ -1442,7 +1443,7 @@ fn first_live(
 
 /// Start the send thread on the data plane the ramp hands back, and the hook that queues the
 /// control task's NACKs ahead of its frames. A ramp step in flight finishes first, within
-/// `RAMP_STEP_MAX_MS`.
+/// `RAMP_STEP_MAX_MS`, and then what is left of the opening train's hold ([`super::train`]).
 /// Depth 3: encode blocks if send falls behind, rather than drop a frame (infinite GOP freeze).
 /// Returns the thread and a sender for the further screens.
 #[allow(clippy::too_many_arguments)]
@@ -1485,9 +1486,12 @@ fn start_send(
         driver_dropped: shared.driver_dropped.clone(),
         keyframe_left: shared.keyframe_left.clone(),
         counters: facts.counters.clone(),
+        record: shared.record.clone(),
+        decided: shared.decided.clone(),
     };
     let (session, probe_rx) = ramp.finish()?;
     let stop = facts.life.stop_flag().clone();
+    super::train::wait(shared.decided.as_deref(), &stop);
     let perf = facts.perf;
     let send_spread_us = shared.send_spread_us.clone();
     let wire_rekeys = shared.wire_rekeys.clone();
@@ -1769,7 +1773,6 @@ mod tests {
             )),
             encode_limit_kbps: Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX)),
             encode_unproven: Arc::default(),
-            client_ask_kbps: Arc::default(),
             client_packets_received: Arc::default(),
             fec_target: Arc::default(),
             fec_requested: Arc::default(),
@@ -1793,6 +1796,8 @@ mod tests {
                 &crate::native::geometry::Tenure::of(None, false),
             )),
             sinks: Arc::default(),
+            record: None,
+            decided: None,
         };
         let common = StreamCommon {
             session,
@@ -2481,12 +2486,14 @@ mod tests {
                     terms: Arc::new(terms),
                     welcome,
                     client_label: None,
+                    client_os: String::new(),
                     preset: Some(crate::events::PresetRef {
                         id: launch_rows::PRESET.into(),
                         name: "Handheld".into(),
                     }),
                     abr_features: 0,
                     client_link: Default::default(),
+                    stamp_error_us: None,
                     probe_only: false,
                     host_link: Default::default(),
                     prep: None,

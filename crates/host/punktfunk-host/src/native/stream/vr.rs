@@ -1,6 +1,5 @@
-//! A VR session's side of the native plane: the driver socket the host holds while
-//! `PUNKTFUNK_VR=1`, the answer to a client's headset, and the stream that sends what the VR
-//! driver draws.
+//! A VR session's side of the native plane: the driver socket, the answer to a client's headset,
+//! and the stream that sends what the VR driver draws.
 //!
 //! A VR session's first video stream is the driver's frames ([`pf_vr::VrCapturer`]). It opens no
 //! display: the stream loop runs on [`NoDisplay`], and every rebuild but a rate change and a
@@ -33,6 +32,8 @@ pub(in crate::native) use none::*;
 #[cfg(target_os = "linux")]
 mod home;
 #[cfg(target_os = "linux")]
+mod openxr;
+#[cfg(target_os = "linux")]
 mod output;
 #[cfg(target_os = "linux")]
 mod steamvr;
@@ -43,6 +44,10 @@ mod steamvr;
 pub(crate) enum VrRefusal {
     NotInstalled,
     DriverNotRegistered,
+    /// SteamVR's list of drivers did not take the driver.
+    DriverNotAdded,
+    /// SteamVR's settings turn the driver off: SteamVR did after a crash, or the user.
+    DriverBlocked,
     SteamNotRunning,
     DriverSilent,
     /// SteamVR's setup asks something on the host's screen, and no server of SteamVR's runs.
@@ -62,6 +67,8 @@ impl std::fmt::Display for VrRefusal {
         f.write_str(match self {
             VrRefusal::NotInstalled => "steamvr is not installed",
             VrRefusal::DriverNotRegistered => "the punktfunk driver is not registered with steamvr",
+            VrRefusal::DriverNotAdded => "the punktfunk driver was not added to steamvr",
+            VrRefusal::DriverBlocked => "steamvr's settings turn off the punktfunk driver",
             VrRefusal::SteamNotRunning => "steam did not start",
             VrRefusal::DriverSilent => "steamvr runs but its punktfunk driver did not connect",
             VrRefusal::SetupQuestion => "steamvr's setup waits for an answer on the host's screen",
@@ -88,6 +95,14 @@ impl VrRefusal {
             VrRefusal::DriverNotRegistered => Said::new(
                 "close_vr_driver_missing",
                 "SteamVR on the host doesn't have the Punktfunk driver. Reinstall Punktfunk on the host, then connect again.",
+            ),
+            VrRefusal::DriverNotAdded => Said::new(
+                "close_vr_driver_not_added",
+                "Punktfunk couldn't add its driver to SteamVR on the host. Check the host log, then connect again.",
+            ),
+            VrRefusal::DriverBlocked => Said::new(
+                "close_vr_driver_blocked",
+                "The Punktfunk driver is turned off in SteamVR on the host. Turn it on again among the add-ons in SteamVR's settings, then connect again.",
             ),
             VrRefusal::SteamNotRunning => Said::new(
                 "close_vr_steam_not_running",
@@ -217,11 +232,24 @@ mod imp {
     const RETURN_WITHIN: Duration = Duration::from_secs(20);
     #[cfg(test)]
     pub(in crate::native) const RETURN_WITHIN: Duration = Duration::from_secs(3);
+    /// How long a launch waits for an input aim that still runs. A hand-back of Game Mode under
+    /// way can take 30 s more: Steam gets 20 s to end its game, the restart 10 s. The box's own
+    /// session then has 25 s to come up, and the last 5 s are spare.
+    #[cfg(not(test))]
+    const AIM_WITHIN: Duration = Duration::from_secs(60);
+    #[cfg(test)]
+    pub(in crate::native) const AIM_WITHIN: Duration = Duration::from_secs(8);
 
     #[cfg(not(test))]
     use crate::encode::open_video;
     #[cfg(test)]
-    pub(in crate::native) use steamvr::fake::{Fake as FakeSteamvr, Setup as SteamvrSetup};
+    pub(in crate::native) use openxr::steamvr_in;
+    #[cfg(test)]
+    pub(in crate::native) use steamvr::fake::{
+        with_steamvr, Fake as FakeSteamvr, Setup as SteamvrSetup,
+    };
+    #[cfg(test)]
+    pub(in crate::native) use steamvr::{Real as SteamvrFiles, Steamvr};
     #[cfg(test)]
     pub(in crate::native) use tests::{
         driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, Fails,
@@ -292,7 +320,7 @@ mod imp {
         refresh_mhz: 0,
     };
 
-    /// The host's end of the VR driver socket, for as long as the host runs with the gate on.
+    /// The host's VR, for as long as the host runs with the gate on.
     pub(crate) struct VrHost {
         server: VrServer,
         /// The session that holds the driver's one slot, until that session drops or a reconnect
@@ -304,6 +332,11 @@ mod imp {
         /// changes nothing.
         test_effects: Arc<Mutex<u32>>,
         steamvr: Arc<dyn steamvr::Steamvr>,
+        /// SteamVR's server, if one ran when an ask added the driver: it read its drivers before
+        /// that. A SteamVR started since has another, whatever process of the old one hangs on.
+        unread: Mutex<Vec<steamvr::ProcRef>>,
+        /// Done once [`Self::renew_driver`] ran.
+        renewed: std::sync::Once,
         /// SteamVR as VR sessions hold it; `ran` wakes a wait for a stop to finish.
         run: Mutex<Run>,
         ran: Condvar,
@@ -459,73 +492,117 @@ mod imp {
                 effects,
                 test_effects: Arc::default(),
                 steamvr,
+                unread: Mutex::default(),
+                renewed: std::sync::Once::new(),
                 run: Mutex::default(),
                 ran: Condvar::new(),
                 exiting: AtomicBool::new(false),
             }
         }
 
-        /// Listen for the VR driver when `gate` is on. A socket that does not bind is logged, and
-        /// the host serves without VR.
+        /// The host's VR when `gate` is on. The driver's socket is in the home, so the start
+        /// listens only where SteamVR is installed and lists a driver it can load. Elsewhere the
+        /// first VR ask listens ([`Self::refusal`]): a driver dials again until then. A socket
+        /// that does not bind here is logged, and the host serves without VR.
         pub(in crate::native) fn start(gate: bool) -> Option<Arc<VrHost>> {
             if !gate {
                 return None;
             }
             #[cfg(not(test))]
-            let Some(real) = steamvr::Real::new() else {
-                tracing::warn!("no HOME: the host serves no VR");
+            let Some(real) = steamvr::Real::new(std::env::var_os("HOME")) else {
+                tracing::debug!("no absolute HOME: the host serves no VR");
                 return None;
             };
             #[cfg(not(test))]
             let steamvr: Arc<dyn steamvr::Steamvr> = Arc::new(real);
             #[cfg(test)]
             let steamvr = tests::steamvr();
-            let bound = VrServer::default_path().and_then(|path| VrServer::bind(&path));
-            match bound {
-                Ok(server) => {
-                    tracing::info!("vr driver socket listening");
-                    let host = Arc::new(VrHost::new(server, steamvr));
-                    *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
-                    #[cfg(test)]
-                    tests::started(&host);
-                    Some(host)
+            let server = VrServer::new()
+                .inspect_err(|e| tracing::warn!(error = %format!("{e:#}"), "vr not started"))
+                .ok()?;
+            let host = Arc::new(VrHost::new(server, steamvr));
+            if host.steamvr.installed() {
+                if host.steamvr.driver_registered() && !host.listen() {
+                    return None;
                 }
+                host.renew_driver();
+            }
+            *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
+            #[cfg(test)]
+            tests::started(&host);
+            Some(host)
+        }
+
+        /// Bring SteamVR's copy of the driver up to the package's, once a host run: at its start,
+        /// or at the first ask that finds SteamVR. A package updated since then may hold a driver
+        /// that only the next host speaks to.
+        fn renew_driver(&self) {
+            self.renewed.call_once(|| self.steamvr.renew_driver());
+        }
+
+        /// Listen for the VR driver unless the host does already. `false`, and logged, when the
+        /// socket does not bind.
+        fn listen(&self) -> bool {
+            match VrServer::default_path().and_then(|path| self.server.listen(&path)) {
+                Ok(true) => tracing::info!("vr driver socket listening"),
+                Ok(false) => {}
                 Err(e) => {
                     tracing::warn!(error = %format!("{e:#}"), "vr driver socket not bound");
-                    None
+                    return false;
                 }
             }
+            true
         }
 
-        /// Whether the host offers VR: SteamVR is installed. Read per connect and per advert.
+        /// Whether the host offers VR: SteamVR is installed, and has the driver or can get it.
+        /// Read per connect and per advert.
         pub(in crate::native) fn offered(&self) -> bool {
-            self.steamvr.installed()
+            self.steamvr.installed() && self.steamvr.driver_available()
         }
 
-        /// Why a VR ask cannot start now, from what can be read at once: SteamVR missing, the
-        /// driver not registered, or a SteamVR that can't serve ([`Self::unfit`]). Steam itself
-        /// is started with SteamVR when it is down. It may wait for the run's lock.
+        /// Why a VR ask cannot start now, from what can be read at once: SteamVR missing, or a
+        /// SteamVR that can't serve ([`Self::unfit`]). A SteamVR without the driver gets it here,
+        /// before any start. One that runs has read its drivers already: it refuses every ask
+        /// until it is restarted, which the host never does. Steam itself is started with SteamVR
+        /// when it is down. It writes files, may wait for the run's lock, and listens for the
+        /// driver from here on; without a socket [`Self::open`] gives a plain session.
         pub(in crate::native) fn refusal(&self) -> Option<VrRefusal> {
             if !self.steamvr.installed() {
-                Some(VrRefusal::NotInstalled)
-            } else if !self.steamvr.driver_registered() {
-                Some(VrRefusal::DriverNotRegistered)
-            } else {
-                self.unfit()
+                return Some(VrRefusal::NotInstalled);
             }
+            self.renew_driver();
+            let added = match self.steamvr.register_driver() {
+                Ok(added) => added,
+                Err(refusal) => return Some(refusal),
+            };
+            self.listen();
+            let unread = !self.server.driver_connected() && {
+                let mut unread = self.unread.lock().unwrap_or_else(|e| e.into_inner());
+                if added {
+                    *unread = self.steamvr.servers();
+                }
+                !self.steamvr.alive(&unread).is_empty()
+            };
+            self.unfit().or(unread.then_some(VrRefusal::DriverSilent))
         }
 
-        /// Why the SteamVR that runs can serve no session. Another driver's headset is active,
-        /// which the driver reports only at its first `RunFrame`, about 0.7 s after it connects.
+        /// Why SteamVR can serve no session. Another driver's headset is active, which the driver
+        /// reports only at its first `RunFrame`, about 0.7 s after it connects. Or SteamVR's
+        /// settings turn the driver off, which only the user takes back there. They hold from
+        /// SteamVR's next start, so a connected driver serves on.
         /// Or the driver is of another version than the host, known once it has dialled: it does
         /// at least every 5 s. A restart of SteamVR replaces an older driver, unless the host
         /// started that SteamVR itself: then the driver on disk is the older one. Beside the
-        /// owner's SteamVR the driver on disk is taken for the host's own: both ship in one
-        /// package. A SteamVR that the host stops now refuses no ask: the start waits for its end
+        /// owner's SteamVR the driver on disk is taken for the host's own. That is wrong for an
+        /// older one the user listed, and for a copy the host could not renew.
+        /// A SteamVR that the host stops now refuses no ask: the start waits for its end
         /// ([`Self::ensure_running`]).
         fn unfit(&self) -> Option<VrRefusal> {
             if self.server.other_headset() {
                 return Some(VrRefusal::HeadsetInUse);
+            }
+            if !self.server.driver_connected() && self.steamvr.driver_blocked() {
+                return Some(VrRefusal::DriverBlocked);
             }
             let driver = self.server.other_version()?;
             let run = self.run.lock().unwrap_or_else(|e| e.into_inner());
@@ -542,9 +619,9 @@ mod imp {
 
         /// The VR session for `headset` at `mode`, both eyes side by side: answered, opened on
         /// the driver socket and held by `holder`. Its source starts once a driver connects.
-        /// `None` is a plain session: an eye size the wire cannot carry. A slot another session
-        /// holds is [`VrHeld`]. Haptics the driver sent before the session opened are dropped,
-        /// and the driver finds no pose of an earlier session.
+        /// `None` is a plain session: an eye size the wire cannot carry, or no driver socket. A
+        /// slot another session holds is [`VrHeld`]. Haptics the driver sent before the session
+        /// opened are dropped, and the driver finds no pose of an earlier session.
         /// The session's claim on SteamVR counts before it takes the slot: a session evicted
         /// for it that drops meanwhile still finds a claim, so its release stops no SteamVR
         /// under this one. An open that fails gives its claim back.
@@ -556,7 +633,8 @@ mod imp {
             holder: VrHolder,
         ) -> Result<Option<(VrAnswer, VrSession)>> {
             let eye = (mode.width / 2, mode.height);
-            let Some(answer) = VrAnswer::new(eye.0, eye.1) else {
+            let answer = VrAnswer::new(eye.0, eye.1).filter(|_| self.server.listening());
+            let Some(answer) = answer else {
                 return Ok(None);
             };
             let spec = SessionSpec {
@@ -597,6 +675,12 @@ mod imp {
             let (stop, quit) = (holder.stop.clone(), holder.quit.clone());
             *slot = Some(holder);
             drop(slot);
+            // SteamVR and its games read the runtime as they start, so it is set before the
+            // session starts SteamVR.
+            let openxr = self.steamvr.openxr();
+            if let Err(e) = &openxr {
+                tracing::warn!(error = %format!("{e:#}"), "openxr games may not use steamvr");
+            }
             let session = VrSession {
                 host: self.clone(),
                 stop,
@@ -614,7 +698,9 @@ mod imp {
                 au_at: None,
                 reopened: None,
                 before: None,
+                openxr: openxr.is_ok(),
                 reports: Arc::default(),
+                aim: Aim::Settled,
             };
             Ok(Some((answer, session)))
         }
@@ -1446,8 +1532,22 @@ mod imp {
         /// an encoder for the way back opens on its format and size
         /// ([`StreamState::leave_vr_range`]). Its payload is gone, which kept the pool allocated.
         before: Option<CapturedFrame>,
+        /// OpenXR games use SteamVR ([`openxr`]).
+        openxr: bool,
         /// Shared with this session's [`VrPoses`].
         reports: Arc<Mutex<[Reports; 2]>>,
+        /// What a start of SteamVR waits for ([`Self::aimed`]).
+        pub(in crate::native) aim: Aim,
+    }
+
+    /// A connect's aim of the input at the desktop session its game runs in
+    /// ([`aim_vr_input`](crate::compositor_route::aim_vr_input)).
+    pub(in crate::native) enum Aim {
+        /// The aim is through.
+        Settled,
+        /// The aim still waits: for Game Mode's hand-back and the session the hand-back brings back,
+        /// or for a Steam that closes a game.
+        Running(tokio::task::JoinHandle<()>),
     }
 
     impl Drop for VrSession {
@@ -1472,8 +1572,14 @@ mod imp {
     }
 
     impl VrSession {
-        /// Tell the client, through `told`, when SteamVR Home keeps crashing ([`home::watch`]).
-        pub(in crate::native) fn watch_home(&self, told: crate::gamelease::OutcomeTx) {
+        /// Tell the client, through `told`, what keeps games out of the headset: now when OpenXR
+        /// games may not use SteamVR, and later when SteamVR Home keeps crashing
+        /// ([`home::watch`]). Called once a session.
+        pub(in crate::native) fn tell_of_games(&self, told: crate::gamelease::OutcomeTx) {
+            if !self.openxr {
+                let tell = || told.send(openxr::notice());
+                let _ = self.host.while_held(&self.stop, tell);
+            }
             tokio::spawn(home::watch(self.host.clone(), self.stop.clone(), told));
         }
 
@@ -1496,10 +1602,12 @@ mod imp {
         /// one-second slices that check `stopping`: up to [`RETURN_WITHIN`], or [`Owned::by`] of
         /// a run of the host's, this session's or one under way. A slice starts SteamVR once when
         /// none of its processes runs: at bring-up, and once more after the session's first
-        /// frame. A launch whose setup stalls is ended and followed by one more
-        /// ([`VrHost::setup_stalled`]). Each slice applies the ownership rule. A dead source was
-        /// dropped first, which ended its session on the driver. A new one draws in the range the
-        /// request's plan streams. A source that does not start ends the session with its cause.
+        /// frame. While the input aim still runs ([`Self::aimed`]) the wait is [`AIM_WITHIN`], and
+        /// a launch goes ahead without that aim at its end. A launch whose setup stalls is ended
+        /// and followed by one more ([`VrHost::setup_stalled`]). Each slice applies the ownership
+        /// rule. A dead source was dropped first, which ended its session on the driver. A new
+        /// one draws in the range the request's plan streams. A source that does not start ends
+        /// the session with its cause.
         pub(in crate::native::stream) fn start(
             &mut self,
             req: &BuildRequest,
@@ -1510,7 +1618,12 @@ mod imp {
             }
             let may = !self.streamed || !self.relaunched;
             let mut launched = false;
-            let mut deadline = Instant::now() + RETURN_WITHIN;
+            let within = if self.aimed() {
+                RETURN_WITHIN
+            } else {
+                AIM_WITHIN
+            };
+            let mut deadline = Instant::now() + within;
             loop {
                 let mut source = match self.source.take() {
                     Some(source) => source,
@@ -1523,7 +1636,7 @@ mod imp {
                     if stopping() {
                         anyhow::bail!("the session stopped while its vr source started");
                     }
-                    if !launched && may {
+                    if !launched && may && (self.aimed() || Instant::now() >= deadline) {
                         if let Some((by, launch)) = self.host.ensure_running(&stopping)? {
                             launched = true;
                             self.relaunched |= self.streamed && launch;
@@ -1557,6 +1670,14 @@ mod imp {
                 }
                 drop(source);
                 std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        /// Whether the aim is through, so the desktop session SteamVR starts in is there to stay.
+        fn aimed(&self) -> bool {
+            match &self.aim {
+                Aim::Settled => true,
+                Aim::Running(aim) => aim.is_finished(),
             }
         }
 
@@ -2054,11 +2175,13 @@ mod imp {
         }
 
         /// The SteamVR [`fake_steamvr`] set, else the owner's, running, whose driver is the
-        /// test's own.
+        /// test's own. Only a VR test's child has the latter installed: any other test's host
+        /// runs in the home of whoever runs the tests.
         pub(super) fn steamvr() -> Arc<dyn steamvr::Steamvr> {
             let set = STEAMVR.lock().unwrap_or_else(|e| e.into_inner()).clone();
             set.unwrap_or_else(|| {
                 steamvr::fake::Fake::new(steamvr::fake::Setup {
+                    installed: std::env::var_os(crate::native::tests::VR_CHILD).is_some(),
                     owners: true,
                     ..Default::default()
                 })
@@ -2077,7 +2200,7 @@ mod imp {
 
         /// Whether the VR host this test process started listens on its socket.
         pub(in crate::native) fn listening() -> bool {
-            started_host().is_some()
+            started_host().is_some_and(|h| h.server.listening())
         }
 
         /// Sessions this test process opened on its driver socket.
@@ -2716,7 +2839,9 @@ mod imp {
                 au_at: None,
                 reopened: None,
                 before: None,
+                openxr: true,
                 reports: Arc::default(),
+                aim: Aim::Settled,
             }
         }
 
@@ -2750,6 +2875,27 @@ mod imp {
                 drop(said);
                 watch.await.expect("the watch");
                 assert_eq!(Arc::strong_count(&host), 1, "a watch still holds the host");
+            }
+        }
+
+        /// The notice about OpenXR games reaches the session in the driver's slot, and none that
+        /// was evicted.
+        #[tokio::test]
+        async fn an_evicted_session_is_not_told_about_openxr_games() {
+            for holds in [true, false] {
+                let dir = tempfile::tempdir().expect("a runtime dir");
+                let mut session = session(dir.path());
+                session.openxr = false;
+                *session.host.holder.lock().unwrap() = holds.then(|| VrHolder {
+                    identity: None,
+                    session: [0; 16],
+                    stop: session.stop.clone(),
+                    quit: Arc::default(),
+                });
+                let (told, mut said) = tokio::sync::mpsc::unbounded_channel();
+                session.tell_of_games(told);
+                let first = said.try_recv().ok().map(|o| o.message_id);
+                assert_eq!(first.is_some(), holds, "{first:?}");
             }
         }
 
@@ -3976,7 +4122,7 @@ mod none {
     }
 
     impl VrSession {
-        pub(in crate::native) fn watch_home(&self, _told: crate::gamelease::OutcomeTx) {
+        pub(in crate::native) fn tell_of_games(&self, _told: crate::gamelease::OutcomeTx) {
             match *self {}
         }
 

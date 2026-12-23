@@ -366,6 +366,18 @@ pub fn unsent_tail(
     )
 }
 
+/// `NV_ENC_LOCK_BITSTREAM::hwEncodeStatus` of a finished picture. The header names no values:
+/// NVIDIA's low-latency guidance polls until 2, and R620 reports 1 while it encodes.
+pub const HW_ENCODE_DONE: u32 = 2;
+
+/// Whether a doNotWait sample holds the whole AU: the driver says so, or counted all the `cut`
+/// slices of a picture. The count alone is not enough. A picture can hold fewer slices than the
+/// session asked for (an intra refresh wave, a small frame), and R620 hands a complete AU out
+/// once: a sample taken for a partial one there leaves the finishing lock empty.
+pub fn sample_complete(hw_status: u32, n: u32, cut: u32) -> bool {
+    hw_status == HW_ENCODE_DONE || n >= cut
+}
+
 /// Whether a doNotWait sample holds a new slice in `tail`, its bytes past the emitted ones.
 /// A driver counts the slices as it writes them, or reports none until the AU completes
 /// (R620) while the bytes still grow a whole slice at a time: `tail` then opens a NAL.
@@ -986,6 +998,17 @@ mod tests {
         assert_eq!(slice_offsets_len(1920, 1080), 120 * 68);
         assert_eq!(slice_offsets_len(3840, 2160), 240 * 135);
         assert_eq!(slice_offsets_len(1, 1), 1);
+    }
+
+    /// The driver's word ends a picture that holds fewer slices than asked; the count ends one
+    /// on a driver that gives none.
+    #[test]
+    fn a_sample_is_complete_by_status_or_by_count() {
+        assert!(sample_complete(HW_ENCODE_DONE, 12, 16));
+        assert!(!sample_complete(1, 0, 16));
+        assert!(!sample_complete(1, 15, 16));
+        assert!(sample_complete(1, 16, 16));
+        assert!(sample_complete(0, 16, 16));
     }
 
     /// A counted slice is ready. With no count, the bytes past the cursor must open a NAL.

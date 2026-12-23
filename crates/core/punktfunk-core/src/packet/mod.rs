@@ -10,12 +10,14 @@
 //! wire-exactness lives in the GameStream host. Tests in this module pin layout
 //! and round-trip.
 
+mod arrival;
 mod header;
 mod packetize;
 mod reassemble;
 /// cbindgen:ignore
 mod v2;
 
+pub(crate) use arrival::Received;
 pub use header::*;
 pub use packetize::*;
 pub use reassemble::*;

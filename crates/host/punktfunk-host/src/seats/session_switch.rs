@@ -82,14 +82,42 @@ pub(crate) fn connect_route() -> (
     crate::vdisplay::Compositor,
     Option<crate::vdisplay::GamescopeRoute>,
 ) {
+    aim_input(in_game_mode())
+}
+
+/// Points input at the seat's gamescope or, without `game`, at its desktop. Returns that
+/// compositor and its route.
+fn aim_input(
+    game: bool,
+) -> (
+    crate::vdisplay::Compositor,
+    Option<crate::vdisplay::GamescopeRoute>,
+) {
     use crate::vdisplay::{Compositor, GamescopeRoute};
-    let picked = if in_game_mode() {
+    let picked = if game {
         (Compositor::Gamescope, Some(GamescopeRoute::Spawn))
     } else {
         (Compositor::Kwin, None)
     };
     crate::inject::set_backend_id(&input_backend_id(picked.0));
     picked
+}
+
+/// Whether the seat's Steam runs in the gamescope a stream left kept. A test sets
+/// `tests::STEAM_IN_KEPT`.
+fn steam_in_kept_gamescope() -> bool {
+    #[cfg(test)]
+    if tests::STEAM_IN_KEPT.load(Ordering::Relaxed) {
+        return true;
+    }
+    crate::vdisplay::steam_in_spawned_gamescope()
+}
+
+/// Points input at the seat's compositor a VR game runs in. A VR session starts no gamescope, so
+/// Game Mode takes it only while the gamescope a stream left kept has the seat's Steam, which
+/// starts the game. The desktop takes it otherwise, whatever the seat's mode.
+pub(crate) fn aim_vr_input() -> crate::vdisplay::Compositor {
+    aim_input(steam_in_kept_gamescope()).0
 }
 
 /// Reads the saved mode and owns the name for this host's life, in a seat's own session only
@@ -226,8 +254,16 @@ impl SessionManagement {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The seat's Steam runs in a kept gamescope, in a test that runs in a process of its own.
+    pub(crate) static STEAM_IN_KEPT: AtomicBool = AtomicBool::new(false);
+
+    /// The seat plays Game Mode from here on, in a test that runs in a process of its own.
+    pub(crate) fn play_game_mode() {
+        GAME.store(true, Ordering::Relaxed);
+    }
 
     const IFACE: &str = "com.steampowered.SteamOSManager1.SessionManagement1";
 

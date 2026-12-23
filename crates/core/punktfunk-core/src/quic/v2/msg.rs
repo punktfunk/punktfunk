@@ -364,7 +364,8 @@ v2_message!(Reconfigure = reg::MSG_RECONFIGURE,
 v2_message!(Reconfigured = reg::MSG_RECONFIGURED,
     { 1 => accepted, 2 => mode, 3 => exclude_codecs, 5 => hdr }, exact 4 => mode,
     check |m| m.mode.in_reach());
-v2_message!(SetBitrate = reg::MSG_SET_BITRATE, { 1 => bitrate_kbps });
+v2_message!(SetBitrate = reg::MSG_SET_BITRATE, { 1 => bitrate_kbps, 2 => by_user });
+v2_message!(RateLine = reg::MSG_RATE_LINE, { 1 => code, 2 => bitrate_kbps, 3 => loss_ppm });
 v2_message!(PipelineGap = reg::MSG_PIPELINE_GAP, { 1 => gap_ms });
 v2_message!(ProbeShaped = reg::MSG_PROBE_REQUEST,
     { 1 => target_kbps, 2 => duration_ms, 3 => burst_hz, 4 => group_bytes, 5 => group_rate_kbps });
@@ -1135,6 +1136,7 @@ macro_rules! typed_v2_messages {
             $crate::quic::CursorRenderMode,
             $crate::quic::AccessUpdate,
             $crate::quic::SessionCaps,
+            $crate::quic::RateLine,
             $crate::quic::AudioState,
             $crate::quic::LaunchOutcome,
             $crate::quic::PadSlots,
@@ -1218,6 +1220,44 @@ mod tests {
         let (ty, body, _) = split_frame(&wire, reg::max_body).unwrap().unwrap();
         assert!(decode::<StartStatus>(ty, body).is_err());
         assert_eq!(StartStage::from_u8(200), StartStage::Starting);
+    }
+
+    /// Each reason keeps its code; a code no reason has keeps its rate. A cut-off line is
+    /// refused, and a field from a newer host is skipped.
+    #[test]
+    fn a_rate_line_round_trips_with_any_code() {
+        for (i, reason) in RateReason::ALL.into_iter().enumerate() {
+            let line = RateLine {
+                code: i as u8 + 1,
+                bitrate_kbps: 94_000,
+                loss_ppm: 40_000,
+            };
+            assert_eq!(line.reason(), Some(reason));
+            round_trip(line);
+        }
+        for code in [0, 16, 255] {
+            let line = RateLine {
+                code,
+                bitrate_kbps: 94_000,
+                loss_ppm: 0,
+            };
+            assert_eq!(line.reason(), None);
+            round_trip(line);
+        }
+
+        let line = RateLine {
+            code: RateReason::Link as u8,
+            bitrate_kbps: 94_000,
+            loss_ppm: 0,
+        };
+        let body = line.fields().into_body();
+        // Whole fields alone are a line that says less; a cut inside one is no line.
+        for cut in 1..body.len() {
+            let whole = [3, 9].contains(&cut);
+            assert_eq!(RateLine::from_body(&body[..cut]).is_ok(), whole, "{cut}");
+        }
+        let longer = line.fields().bytes(9, &[7; 12]).into_body();
+        assert_eq!(RateLine::from_body(&longer).unwrap(), line);
     }
 
     #[test]
@@ -1344,9 +1384,12 @@ mod tests {
             exclude_codecs: CODEC_HEVC,
             hdr: None,
         });
-        round_trip(SetBitrate {
-            bitrate_kbps: 80_000,
-        });
+        for by_user in [None, Some(true)] {
+            round_trip(SetBitrate {
+                bitrate_kbps: 80_000,
+                by_user,
+            });
+        }
         for reason in [None, Some(AckReason::Cadence), Some(AckReason::Pinned)] {
             round_trip(BitrateChanged {
                 bitrate_kbps: 50_000,
@@ -1509,10 +1552,31 @@ mod tests {
     fn golden_frames() {
         assert_eq!(
             SetBitrate {
-                bitrate_kbps: 80_000
+                bitrate_kbps: 80_000,
+                by_user: None,
             }
             .encode_v2(),
             [0x24, 0x06, 0x01, 0x04, 0x80, 0x38, 0x01, 0x00]
+        );
+        assert_eq!(
+            SetBitrate {
+                bitrate_kbps: 0,
+                by_user: Some(true),
+            }
+            .encode_v2(),
+            [0x24, 0x09, 0x01, 0x04, 0, 0, 0, 0, 0x02, 0x01, 0x01]
+        );
+        assert_eq!(
+            RateLine {
+                code: RateReason::LinkLoses as u8,
+                bitrate_kbps: 80_000,
+                loss_ppm: 40_000,
+            }
+            .encode_v2(),
+            [
+                0x3E, 0x0F, 0x01, 0x01, 0x05, 0x02, 0x04, 0x80, 0x38, 0x01, 0x00, 0x03, 0x04, 0x40,
+                0x9C, 0x00, 0x00
+            ]
         );
         assert_eq!(
             BitrateChanged {

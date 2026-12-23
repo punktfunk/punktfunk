@@ -645,6 +645,8 @@ pub(crate) fn is_permanent_build_error(chain: &str) -> bool {
         "shared capture is taken",
         // A box whose Vulkan loader finds no driver aborts every gamescope it spawns.
         "no vulkan driver loads",
+        // A GPU that refuses devices after a driver fault does so until the box restarts.
+        "refuses every new vulkan device",
     ];
     let lower = chain.to_ascii_lowercase();
     PERMANENT.iter().any(|p| lower.contains(p))
@@ -1159,15 +1161,17 @@ pub(crate) mod tests {
         assert!(is_permanent_build_error(&chain), "{chain}");
     }
 
-    /// A box with no Vulkan driver gets none between attempts. Reads the real error's chain.
+    /// A box gets no Vulkan driver and no GPU reset between attempts. Reads the real chains.
     #[cfg(target_os = "linux")]
     #[test]
-    fn no_vulkan_driver_is_permanent() {
-        let chain = format!(
-            "{:#}",
-            anyhow::Error::new(pf_vdisplay::NoVulkanDriver).context("create virtual output")
-        );
-        assert!(is_permanent_build_error(&chain), "{chain}");
+    fn a_gpu_gamescope_cannot_open_is_permanent() {
+        for e in [
+            anyhow::Error::new(pf_vdisplay::NoVulkanDriver),
+            anyhow::Error::new(pf_vdisplay::GpuNeedsReset),
+        ] {
+            let chain = format!("{:#}", e.context("create virtual output"));
+            assert!(is_permanent_build_error(&chain), "{chain}");
+        }
     }
 
     #[cfg(target_os = "windows")]

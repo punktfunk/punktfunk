@@ -704,7 +704,7 @@ impl HostsPage {
             Act::Unpin { host, preset_id } => {
                 let saved = self.store.update_hosts(|known| {
                     if let Some(i) = host.index(known) {
-                        known.hosts[i].pinned_presets.retain(|p| p != &preset_id);
+                        known.hosts[i].set_pinned(&preset_id, false);
                     }
                 });
                 if let Err(e) = saved {

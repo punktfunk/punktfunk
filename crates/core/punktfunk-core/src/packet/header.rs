@@ -8,6 +8,11 @@ pub const FLAG_SOF: u8 = 0x4;
 /// Punktfunk only; GameStream never sets this bit.
 pub const FLAG_PROBE: u8 = 0x8;
 
+/// `user_flags` bit beside [`FLAG_PROBE`], on every packet of a session's opening train
+/// ([`Session::submit_train`](crate::session::Session::submit_train)). A burst the client asked
+/// for never carries it.
+pub(crate) const FLAG_TRAIN: u32 = 0x400;
+
 /// `user_flags` bit, not a transport `flags` bit. Intra-refresh wave complete:
 /// the picture is loss-free even though the AU is a coded P (no IDR, so the
 /// decoder never sets `AV_FRAME_FLAG_KEY`). `0x10` sits above the FLAG_* nibble

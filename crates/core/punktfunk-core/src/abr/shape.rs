@@ -18,8 +18,9 @@ pub enum Shape {
     Wake = 1,
 }
 
+/// Whether the wake shape is on, from the report windows so far.
 #[derive(Debug, Default)]
-pub(crate) struct ShapeState {
+pub struct ShapeState {
     on: bool,
     head_windows: u8,
     quiet_since: Option<Instant>,
@@ -28,7 +29,7 @@ pub(crate) struct ShapeState {
 impl ShapeState {
     /// One closed window at `now`: whether it carried the head signature, and whether its
     /// head lost no more than the rest. `Some` when the shape changes.
-    pub(crate) fn note(&mut self, head_sig: bool, calm: bool, now: Instant) -> Option<Shape> {
+    pub fn note(&mut self, head_sig: bool, calm: bool, now: Instant) -> Option<Shape> {
         self.head_windows = if head_sig {
             self.head_windows.saturating_add(1)
         } else {
@@ -54,7 +55,7 @@ impl ShapeState {
         Some(Shape::Auto)
     }
 
-    pub(crate) fn on(&self) -> bool {
+    pub fn on(&self) -> bool {
         self.on
     }
 }

@@ -356,6 +356,11 @@ impl NativeV4l2Decoder {
         }
     }
 
+    /// See [`StatefulRung::late`]. A stateless request is its own unit's picture.
+    pub(crate) fn picture_is_late(&self) -> bool {
+        matches!(self, NativeV4l2Decoder::Stateful(d) if d.late)
+    }
+
     pub(crate) fn forgive_unclean(&mut self) {
         match self {
             NativeV4l2Decoder::Stateful(d) => d.forgive_unclean(),
@@ -383,6 +388,8 @@ pub(crate) struct StatefulRung<D: Opened = Node> {
     /// An access unit the planner counted never reached the driver, so the
     /// driver's references are wrong until the next keyframe.
     out_of_step: bool,
+    /// The last picture was an earlier unit's: the driver was still working on the newest.
+    late: bool,
     release_tx: mpsc::Sender<Release>,
     release_rx: mpsc::Receiver<Release>,
 }
@@ -412,6 +419,7 @@ impl<D: Opened> StatefulRung<D> {
             },
             recovery_request: false,
             out_of_step: false,
+            late: false,
             release_tx,
             release_rx,
         }
@@ -489,6 +497,7 @@ impl<D: Opened> StatefulRung<D> {
         let Some(picture) = self.newest_picture(stamp)? else {
             return Ok(Some((None, damaged)));
         };
+        self.late = picture.stamp != stamp;
         let frame = self.ship(picture)?;
         Ok(Some((frame, damaged)))
     }

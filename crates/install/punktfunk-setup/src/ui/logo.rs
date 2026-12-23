@@ -1,6 +1,6 @@
-//! The lens mark, rasterised from the favicon geometry rather than embedded.
+//! The lens mark, rasterised from the brand mark's geometry rather than embedded.
 //!
-//! `web/public/favicon.svg` is two equal circles; their intersection is the lens.
+//! `web/src/components/brand-mark.tsx` is two equal circles; their intersection is the lens.
 //! Each frame is a point-in-circle test over the union's bounding box. Scale by
 //! changing `MARK_COLS` / `MARK_ROWS`.
 //!
@@ -26,7 +26,7 @@ const LIGHT: Rgb = Rgb(0xa7, 0x9f, 0xf8);
 const DEEP: Rgb = Rgb(0x6c, 0x5b, 0xf3);
 const LENS: Rgb = Rgb(0xd2, 0xc9, 0xfb);
 
-/// Circle centres and radius in the favicon's 1000×1000 viewBox.
+/// Circle centres and radius in the brand mark's 1000×1000 viewBox.
 const R: f32 = 194.41;
 const LIGHT_C: (f32, f32) = (403.037, 597.262);
 const DEEP_C: (f32, f32) = (597.808, 402.853);
