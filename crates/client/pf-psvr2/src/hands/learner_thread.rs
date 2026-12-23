@@ -302,8 +302,7 @@ fn begin(
         }
         Ok(None) => {}
         Err(cause) => {
-            let path = file.path().display();
-            tracing::warn!(cause, %path, "stored vr camera rig not used");
+            tracing::warn!(cause, file = %file.name(), "stored vr camera rig not used");
         }
     }
     Some((new(None)?, false))

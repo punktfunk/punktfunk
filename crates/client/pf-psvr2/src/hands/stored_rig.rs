@@ -63,8 +63,9 @@ impl RigFile {
         }
     }
 
-    pub(super) fn path(&self) -> &Path {
-        &self.path
+    /// For a log line: a person may pass the log on, and the directory can hold their name.
+    pub(super) fn name(&self) -> std::borrow::Cow<'_, str> {
+        (self.path.file_name().unwrap_or_default()).to_string_lossy()
     }
 
     /// What is stored for this headset, `None` without a file, or why it is not to be used.
@@ -154,7 +155,7 @@ impl RigFile {
             std::fs::rename(&beside, &self.path)
         };
         if let Err(cause) = put() {
-            tracing::warn!(%cause, path = %self.path.display(), "vr camera rig not stored");
+            tracing::warn!(%cause, file = %self.name(), "vr camera rig not stored");
         }
     }
 }
