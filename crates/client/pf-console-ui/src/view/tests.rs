@@ -1,0 +1,224 @@
+use super::prelude::*;
+use super::Host;
+use crate::pointer::{Pointer, PointerKind};
+use crate::render::Work;
+use crate::screens::Outbox;
+use crate::theme::{test_fonts, Frame};
+use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
+use skia_safe::Rect;
+use std::cell::Cell;
+
+#[derive(Debug, PartialEq)]
+enum Msg {
+    Open(u32),
+    Slide(MenuDir),
+    Reached(u32),
+    Close,
+}
+
+/// A keyed list of named rows. A row under 100 steps sideways; the list keeps Back when it
+/// holds nothing.
+#[component]
+fn List(rows: Vec<(u32, String)>) -> Element {
+    RUNS.set(RUNS.get() + 1);
+    let empty = rows.is_empty();
+    rsx! {
+        column {
+            onback: move |_| {
+                if empty {
+                    send(Msg::Close);
+                }
+            },
+            row { text { "Head" } }
+            for (n, name) in rows {
+                row {
+                    key: "{n}",
+                    focusable: 4.0,
+                    height: 50,
+                    label: "{name}",
+                    onactivate: move |_| send(Msg::Open(n)),
+                    onfocus: move |_| send(Msg::Reached(n)),
+                    onmove: move |ev: Event<MenuDir>| {
+                        if n < 100 && matches!(*ev.data(), MenuDir::Left | MenuDir::Right) {
+                            send(Msg::Slide(*ev.data()));
+                        }
+                    },
+                    text { "{name}" }
+                    if name.is_empty() {
+                        text { "Unnamed" }
+                    }
+                }
+            }
+            row { text { "Foot" } }
+        }
+    }
+}
+
+thread_local! {
+    /// How often [`List`] ran on this test's thread.
+    static RUNS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn rows(rows: &[(u32, &str)]) -> ListProps {
+    ListProps {
+        rows: rows.iter().map(|(n, s)| (*n, (*s).to_owned())).collect(),
+    }
+}
+
+/// What the tree holds for `rows`, by the component read as a plain function.
+fn expected(rows: &ListProps) -> String {
+    let row = |(_, name): &(u32, String)| match name.as_str() {
+        "" => "row(text() text(Unnamed))".to_owned(),
+        name => format!("row(text({name}))"),
+    };
+    let mut all = vec!["row(text(Head))".to_owned()];
+    all.extend(rows.rows.iter().map(row));
+    all.push("row(text(Foot))".to_owned());
+    format!("column(column({}))", all.join(" "))
+}
+
+fn frame(host: &mut Host<ListProps>, props: &ListProps) -> Work {
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+    let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
+    let (canvas, fonts) = (surface.canvas(), test_fonts(&[]));
+    host.frame(props.clone(), canvas, &ui, &fonts, rect, 1.0, 1.0 / 60.0);
+    host.tree().last()
+}
+
+#[test]
+fn an_edit_of_a_keyed_list_reaches_the_tree() {
+    let mut host = Host::new(List);
+    let mut shown = |list: &[(u32, &str)]| {
+        let props = rows(list);
+        let work = frame(&mut host, &props);
+        assert_eq!(host.tree().outline(), expected(&props));
+        work.edits
+    };
+    shown(&[(1, "One"), (2, "Two"), (3, "Three")]);
+    let edits = shown(&[(1, "One"), (4, "Four"), (2, "Two"), (3, "Three")]);
+    println!("insert: {edits} edits");
+    let edits = shown(&[(1, "One"), (4, "Four"), (3, "Three")]);
+    println!("remove: {edits} edits");
+    assert_eq!(edits, 1);
+    let edits = shown(&[(3, "Three"), (1, "One"), (4, "Four")]);
+    println!("reorder: {edits} edits");
+    assert_eq!(edits, 1, "one row moved");
+    let edits = shown(&[(3, "Three"), (1, "Uno"), (4, "Four")]);
+    println!("text: {edits} edits");
+    assert_eq!(edits, 2, "the words and the label");
+    shown(&[(3, "Three"), (1, ""), (4, "Four")]);
+    shown(&[]);
+    shown(&[(9, "Nine"), (1, "")]);
+}
+
+/// The virtual DOM takes ids back without a word and hands them out again, so many edits in a
+/// row are what finds a stale one.
+#[test]
+fn many_edits_of_a_keyed_list_keep_the_tree_right() {
+    let mut host = Host::new(List);
+    let mut seed = 7_u32;
+    let mut roll = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % n
+    };
+    let mut list: Vec<(u32, String)> = Vec::new();
+    for n in 0..400 {
+        for _ in 0..=roll(4) {
+            match roll(4) {
+                0 | 1 => list.insert(
+                    roll(list.len() + 1),
+                    (n * 10 + roll(10) as u32, n.to_string()),
+                ),
+                2 if !list.is_empty() => {
+                    list.remove(roll(list.len()));
+                }
+                _ if !list.is_empty() => {
+                    let row = list.remove(roll(list.len()));
+                    list.insert(roll(list.len() + 1), row);
+                    let named = roll(list.len());
+                    list[named].1 = if roll(3) == 0 {
+                        String::new()
+                    } else {
+                        format!("n{n}")
+                    };
+                }
+                _ => {}
+            }
+            let mut seen = std::collections::HashSet::new();
+            list.retain(|r| seen.insert(r.0));
+        }
+        let props = ListProps { rows: list.clone() };
+        host.show(props.clone());
+        assert_eq!(host.tree().outline(), expected(&props), "after edit {n}");
+    }
+}
+
+#[test]
+fn a_frame_in_which_nothing_changed_runs_nothing() {
+    let mut host = Host::new(List);
+    let props = rows(&[(1, "One"), (2, "Two")]);
+    frame(&mut host, &props);
+    let runs = RUNS.get();
+    let work = frame(&mut host, &props);
+    println!("nothing changed: {work:?}");
+    assert_eq!(work, Work::default());
+    assert_eq!(RUNS.get(), runs, "the component did not run");
+    frame(&mut host, &rows(&[(1, "One"), (2, "Zwei")]));
+    assert_eq!(RUNS.get(), runs + 1);
+}
+
+#[test]
+fn a_new_language_runs_every_component_again() {
+    let mut host = Host::new(List);
+    let props = rows(&[(1, "One")]);
+    frame(&mut host, &props);
+    let runs = RUNS.get();
+    pf_l10n::with_language("de", || frame(&mut host, &props));
+    assert_eq!(RUNS.get(), runs + 1);
+}
+
+#[test]
+fn a_handler_sends_and_the_screen_steps() {
+    let mut host = Host::new(List);
+    let props = rows(&[(1, "One"), (200, "Two")]);
+    frame(&mut host, &props);
+    let mut fx = Outbox::default();
+    let mut got = Vec::new();
+    let mut menu = |ev| {
+        host.menu(props.clone(), ev, &mut fx, |msg: Msg, _| {
+            got.push(msg);
+            None
+        })
+    };
+    assert!(menu(MenuEvent::Confirm).is_none(), "the step's own pulse");
+    menu(MenuEvent::Move(MenuDir::Right));
+    menu(MenuEvent::Move(MenuDir::Down));
+    let side = menu(MenuEvent::Move(MenuDir::Right));
+    assert!(matches!(side, Some(MenuPulse::Boundary)), "nobody took it");
+    menu(MenuEvent::Back);
+    let sent = [Msg::Open(1), Msg::Slide(MenuDir::Right), Msg::Reached(200)];
+    assert_eq!(got, sent);
+    assert!(fx.nav.is_some(), "a Back nobody takes leaves");
+
+    let mut got = Vec::new();
+    let press = Pointer {
+        x: 100.0,
+        y: 60.0,
+        kind: PointerKind::Press,
+    };
+    let taken = host.pointer(props, press, &mut fx, |msg: Msg, _| {
+        got.push(msg);
+        None
+    });
+    assert!(taken);
+    assert_eq!(got, [Msg::Reached(1), Msg::Open(1)]);
+
+    let mut fx = Outbox::default();
+    host.menu(rows(&[]), MenuEvent::Back, &mut fx, |msg: Msg, _| {
+        assert_eq!(msg, Msg::Close);
+        None
+    });
+    assert!(fx.nav.is_none(), "taken by the empty list");
+}

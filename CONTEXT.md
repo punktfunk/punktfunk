@@ -284,3 +284,11 @@ from one frame to the next.
 
 **Look**: how one node of the tree stands in this frame: how far it has gone to its focused look,
 how far it has arrived, and how far a refused move pushes it. A painter reads it.
+
+**Component**: a function that says what a screen, or a part of one, holds, from the screen's
+state. It draws nothing.
+
+**Message**: what a component sends when a person acts on it.
+
+**Step**: the function of a screen that takes a message and changes the screen's state. Nothing else
+changes it.

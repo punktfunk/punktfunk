@@ -81,6 +81,8 @@ mod stream_chrome;
 #[cfg(test)]
 mod textprobe;
 pub mod theme;
+#[allow(dead_code, unused_imports)] // No screen is a component yet.
+mod view;
 pub mod widgets;
 
 pub use art_stats::{art_stats, ArtStats};

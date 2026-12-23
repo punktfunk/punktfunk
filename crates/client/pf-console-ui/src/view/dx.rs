@@ -1,0 +1,483 @@
+//! The adapter: the one file that names Dioxus. It runs a component in a virtual DOM and
+//! applies what changed to a [`Tree`].
+//!
+//! A frame renders what is marked dirty and draws the tree. There is no executor: a component
+//! must not `spawn` or await, as nothing polls it.
+//!
+//! An event finds its listener by the node's [`Tree::name`], which is the node's id in the
+//! virtual DOM. A listener only calls [`send`]; the message waits in the host's queue until the
+//! screen's own code takes it.
+//!
+//! The virtual DOM hands out the ids and takes them back. It names only the topmost node it
+//! removes and reuses the ids of what was under it, so an entry of [`Applied::nodes`] is good
+//! only for as long as the virtual DOM still uses that id.
+
+use crate::render::{Attr, Event as Did, Fire, Kind, Painted, Tree};
+use crate::theme::{Fonts, Frame, Tone, Type};
+use dioxus_core::{
+    Attribute, AttributeValue, Element, ElementId, Event, IntoAttributeValue, ListenerCallback,
+    ScopeId, Template, TemplateAttribute, TemplateNode, VNode, VirtualDom, WriteMutations,
+};
+use skia_safe::{Canvas, Rect};
+use std::any::Any;
+use std::cell::RefCell;
+use std::rc::Rc;
+use taffy::NodeId;
+
+/// The messages sent and not yet taken, oldest first.
+#[derive(Clone, Default)]
+struct Queue(Rc<RefCell<Vec<Box<dyn Any>>>>);
+
+/// Sends `msg` to the screen this component is part of. Its `step` gets it once the input that
+/// raised it is dealt with.
+pub(crate) fn send<M: 'static>(msg: M) {
+    let queue: Queue = dioxus_core::consume_context();
+    queue.0.borrow_mut().push(Box::new(msg));
+}
+
+/// One component and the tree it is drawn in. `P` is the component's props.
+pub(crate) struct Host<P> {
+    dom: VirtualDom,
+    /// What the component is rendered from; `None` until it is first shown.
+    props: Rc<RefCell<Option<P>>>,
+    to: Applied,
+    queue: Queue,
+    /// The language the components last ran in: they read messages.
+    language: &'static str,
+}
+
+impl<P: Clone + PartialEq + 'static> Host<P> {
+    pub(crate) fn new(component: fn(P) -> Element) -> Host<P> {
+        let props: Rc<RefCell<Option<P>>> = Rc::default();
+        let shown = props.clone();
+        let root = move |(): ()| match shown.borrow().clone() {
+            Some(props) => component(props),
+            None => VNode::empty(),
+        };
+        let dom = VirtualDom::new_with_props(root, ());
+        let queue = Queue::default();
+        dom.provide_root_context(queue.clone());
+        Host {
+            dom,
+            props,
+            to: Applied::default(),
+            queue,
+            language: pf_l10n::language(),
+        }
+    }
+
+    /// Brings the tree up to `props`. Components run only where something they read changed.
+    pub(crate) fn show(&mut self, props: P) {
+        let language = pf_l10n::language();
+        let first = self.props.borrow().is_none();
+        if self.props.borrow().as_ref() != Some(&props) {
+            *self.props.borrow_mut() = Some(props);
+            self.dom.mark_dirty(ScopeId::APP);
+        }
+        if std::mem::replace(&mut self.language, language) != language {
+            self.dom.mark_all_dirty();
+        }
+        if first {
+            self.dom.rebuild(&mut self.to);
+        } else {
+            self.dom.render_immediate(&mut self.to);
+        }
+    }
+
+    /// Hands the tree an input through `act` and answers with what the tree did and the
+    /// messages that came of it. A message of another type than `M` is another screen's
+    /// component used here, and is dropped.
+    pub(super) fn input<T, M: 'static>(
+        &mut self,
+        act: impl FnOnce(&mut Tree, Fire) -> T,
+    ) -> (T, Vec<M>) {
+        let (runtime, queue) = (self.dom.runtime(), &self.queue.0);
+        let did = act(&mut self.to.tree, &mut |name, ev| {
+            let before = queue.borrow().len();
+            let data: Rc<dyn Any> = match ev {
+                Did::Move(dir) => Rc::new(dir),
+                Did::Activate | Did::Focus | Did::Back => Rc::new(()),
+            };
+            // The tree has chosen the node; the virtual DOM asks no other.
+            runtime.handle_event(ev.name(), Event::new(data, false), ElementId(name));
+            queue.borrow().len() > before
+        });
+        let sent = queue.take().into_iter().filter_map(|m| {
+            let m = m.downcast::<M>().ok();
+            debug_assert!(m.is_some(), "a message of another screen");
+            m.map(|m| *m)
+        });
+        (did, sent.collect())
+    }
+
+    /// Draws the view of `props` in `rect`, `dt` seconds after its last frame.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn frame(
+        &mut self,
+        props: P,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        rect: Rect,
+        k: f64,
+        dt: f64,
+    ) {
+        self.show(props);
+        self.to.tree.frame(canvas, ui, fonts, rect, k, dt);
+    }
+
+    /// The tree, for what an input asks of it that is for no component: a press, a drag.
+    pub(crate) fn tree(&mut self) -> &mut Tree {
+        &mut self.to.tree
+    }
+
+    /// What a screen reader says for what has focus.
+    pub(crate) fn spoken(&self) -> Option<&str> {
+        self.to.tree.spoken()
+    }
+
+    /// Where the `i`th focus target was drawn last frame.
+    #[cfg(test)]
+    pub(crate) fn row_rect(&self, i: usize) -> Option<Rect> {
+        self.to.tree.target_rect(i)
+    }
+}
+
+/// Applies the virtual DOM's edits to a tree. It is a stack machine: new nodes are pushed, and
+/// an edit places the topmost few.
+struct Applied {
+    tree: Tree,
+    /// By the virtual DOM's id for them.
+    nodes: Vec<Option<NodeId>>,
+    stack: Vec<NodeId>,
+}
+
+impl Default for Applied {
+    /// Id 0 is the tree's root, where the virtual DOM mounts.
+    fn default() -> Applied {
+        let tree = Tree::default();
+        let nodes = vec![Some(tree.root())];
+        Applied {
+            tree,
+            nodes,
+            stack: Vec::new(),
+        }
+    }
+}
+
+impl Applied {
+    fn node(&self, id: ElementId) -> NodeId {
+        self.nodes[id.0].expect("a mounted id")
+    }
+
+    fn name(&mut self, node: NodeId, id: ElementId) {
+        if self.nodes.len() <= id.0 {
+            self.nodes.resize(id.0 + 1, None);
+        }
+        self.nodes[id.0] = Some(node);
+        self.tree.name(node, id.0);
+    }
+
+    fn push(&mut self, kind: Kind, id: ElementId) {
+        let node = self.tree.create(kind);
+        self.name(node, id);
+        self.stack.push(node);
+    }
+
+    /// The node at `path` under the topmost one.
+    fn at(&self, path: &[u8]) -> NodeId {
+        let top = *self.stack.last().expect("a node on the stack");
+        (path.iter()).fold(top, |node, i| self.tree.child(node, usize::from(*i)))
+    }
+
+    /// Takes the topmost `m` nodes, the oldest first.
+    fn take(&mut self, m: usize) -> Vec<NodeId> {
+        self.stack.split_off(self.stack.len() - m)
+    }
+
+    fn replace(&mut self, old: NodeId, new: Vec<NodeId>) {
+        for node in new {
+            self.tree.insert(old, node, false);
+        }
+        self.tree.remove(old);
+    }
+
+    /// Makes a template's node with its fixed attributes and all it holds.
+    fn build(&mut self, from: &TemplateNode) -> NodeId {
+        let (tag, attrs, children) = match from {
+            TemplateNode::Text { text } => return self.tree.create(words(text)),
+            TemplateNode::Dynamic { .. } => return self.tree.create(Kind::Gap),
+            TemplateNode::Element {
+                tag,
+                attrs,
+                children,
+                ..
+            } => (*tag, *attrs, *children),
+        };
+        let node = self.tree.create(element(tag));
+        for a in attrs {
+            if let TemplateAttribute::Static { name, value, .. } = a {
+                let value = AttributeValue::Text((*value).to_owned());
+                self.tree.set(node, attribute(name, &value));
+            }
+        }
+        for child in children {
+            let child = self.build(child);
+            self.tree.append(node, child);
+        }
+        node
+    }
+}
+
+impl WriteMutations for Applied {
+    fn append_children(&mut self, id: ElementId, m: usize) {
+        let parent = self.node(id);
+        for node in self.take(m) {
+            self.tree.append(parent, node);
+        }
+    }
+
+    fn assign_node_id(&mut self, path: &'static [u8], id: ElementId) {
+        self.name(self.at(path), id);
+    }
+
+    fn create_placeholder(&mut self, id: ElementId) {
+        self.push(Kind::Gap, id);
+    }
+
+    fn create_text_node(&mut self, value: &str, id: ElementId) {
+        self.push(words(value), id);
+    }
+
+    fn load_template(&mut self, template: Template, index: usize, id: ElementId) {
+        let node = self.build(&template.roots[index]);
+        self.name(node, id);
+        self.stack.push(node);
+    }
+
+    fn replace_node_with(&mut self, id: ElementId, m: usize) {
+        let new = self.take(m);
+        self.replace(self.node(id), new);
+    }
+
+    /// `path` leads from the node under the new ones.
+    fn replace_placeholder_with_nodes(&mut self, path: &'static [u8], m: usize) {
+        let new = self.take(m);
+        self.replace(self.at(path), new);
+    }
+
+    fn insert_nodes_after(&mut self, id: ElementId, m: usize) {
+        let mut at = self.node(id);
+        for node in self.take(m) {
+            self.tree.insert(at, node, true);
+            at = node;
+        }
+    }
+
+    fn insert_nodes_before(&mut self, id: ElementId, m: usize) {
+        let at = self.node(id);
+        for node in self.take(m) {
+            self.tree.insert(at, node, false);
+        }
+    }
+
+    fn set_attribute(
+        &mut self,
+        name: &'static str,
+        _: Option<&'static str>,
+        value: &AttributeValue,
+        id: ElementId,
+    ) {
+        self.tree.set(self.node(id), attribute(name, value));
+    }
+
+    fn set_node_text(&mut self, value: &str, id: ElementId) {
+        self.tree.set_text(self.node(id), value);
+    }
+
+    fn create_event_listener(&mut self, name: &'static str, id: ElementId) {
+        self.tree.listen(self.node(id), name, true);
+    }
+
+    fn remove_event_listener(&mut self, name: &'static str, id: ElementId) {
+        self.tree.listen(self.node(id), name, false);
+    }
+
+    fn remove_node(&mut self, id: ElementId) {
+        self.tree.remove(self.node(id));
+    }
+
+    fn push_root(&mut self, id: ElementId) {
+        self.stack.push(self.node(id));
+    }
+}
+
+/// Words in the style a text starts with; the tree gives them their text's.
+fn words(text: &str) -> Kind {
+    Kind::Str(text.to_owned(), Type::BODY, Tone::TEXT)
+}
+
+/// The node an element of [`dioxus_elements`] stands for.
+fn element(tag: &str) -> Kind {
+    match tag {
+        "column" => Kind::Column,
+        "row" => Kind::Row,
+        "scroll" => Kind::Scroll(Default::default()),
+        "paint" => Kind::Paint(None),
+        "text" => Kind::Text(Type::BODY, Tone::TEXT),
+        _ => unreachable!("an element without a node: {tag}"),
+    }
+}
+
+/// What an attribute of [`dioxus_elements`] sets. Without a value it puts the default back.
+///
+/// `rsx!` checks an attribute's name and not its type, so a value of the wrong type is found
+/// here, when it is first set.
+fn attribute(name: &str, value: &AttributeValue) -> Attr {
+    fn typed<T>(name: &str, value: &AttributeValue, found: Option<T>) -> Option<T> {
+        let none = matches!(value, AttributeValue::None);
+        debug_assert!(found.is_some() || none, "{name} is no {value:?}");
+        found
+    }
+    let length = || {
+        let v = match value {
+            AttributeValue::Float(v) => Some(*v as f32),
+            AttributeValue::Int(v) => Some(*v as f32),
+            _ => None,
+        };
+        typed(name, value, v)
+    };
+    let on = || {
+        let v = match value {
+            AttributeValue::Bool(on) => Some(*on),
+            _ => None,
+        };
+        typed(name, value, v).unwrap_or(false)
+    };
+    let words = || {
+        let v = match value {
+            AttributeValue::Text(v) => Some(v.clone()),
+            _ => None,
+        };
+        typed(name, value, v)
+    };
+    fn own<T: Clone + 'static>(name: &str, value: &AttributeValue) -> Option<T> {
+        let v = match value {
+            AttributeValue::Any(v) => v.as_any().downcast_ref::<T>().cloned(),
+            _ => None,
+        };
+        typed(name, value, v)
+    }
+    match name {
+        "width" => Attr::Width(length()),
+        "max_width" => Attr::MaxWidth(length()),
+        "height" => Attr::Height(length()),
+        "fill" => Attr::Fill(on()),
+        "grow" => Attr::Grow(on()),
+        "gap" => Attr::Gap(length()),
+        "center" => Attr::Center(on()),
+        "edge" => Attr::Edge(on()),
+        "focusable" => Attr::Focusable(length()),
+        "label" => Attr::Label(words()),
+        "painter" => Attr::Painter(own::<Painted>(name, value)),
+        "style" => Attr::Style(own(name, value).unwrap_or(Type::BODY)),
+        "tone" => Attr::Tone(own(name, value).unwrap_or(Tone::TEXT)),
+        _ => unreachable!("an attribute without a meaning: {name}"),
+    }
+}
+
+impl IntoAttributeValue for Painted {
+    fn into_value(self) -> AttributeValue {
+        AttributeValue::any_value(self)
+    }
+}
+
+impl IntoAttributeValue for Type {
+    fn into_value(self) -> AttributeValue {
+        AttributeValue::any_value(self)
+    }
+}
+
+impl IntoAttributeValue for Tone {
+    fn into_value(self) -> AttributeValue {
+        AttributeValue::any_value(self)
+    }
+}
+
+/// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
+/// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
+#[allow(dead_code, non_camel_case_types, non_upper_case_globals)]
+pub(crate) mod dioxus_elements {
+    use super::{Attribute, AttributeValue, Event, ListenerCallback};
+    use pf_client_core::menu_nav::MenuDir;
+
+    /// Name, namespace, and whether to write it again when it has not changed.
+    type Name = (&'static str, Option<&'static str>, bool);
+
+    macro_rules! elements {
+        ($($element:ident { $($attr:ident)* })*) => {
+            pub(crate) mod elements {
+                $(pub(crate) mod $element {
+                    pub(crate) const TAG_NAME: &str = stringify!($element);
+                    pub(crate) const NAME_SPACE: Option<&str> = None;
+                    $(pub(crate) const $attr: super::super::Name = (stringify!($attr), None, false);)*
+                })*
+
+                /// `rsx!` names an element here so that an editor can complete it.
+                pub(crate) mod completions {
+                    pub(crate) enum CompleteWithBraces { $($element),* }
+                }
+            }
+        };
+    }
+
+    elements! {
+        column { width max_width height fill grow gap center edge focusable label }
+        row { width max_width height fill grow gap center edge focusable label }
+        scroll { width height grow gap center edge }
+        paint { painter width max_width height fill grow focusable label }
+        text { style tone width max_width grow }
+    }
+
+    pub(crate) use elements::*;
+
+    macro_rules! events {
+        ($($event:ident: $data:ty)*) => {
+            pub(crate) mod events {
+                use super::*;
+
+                $(pub(crate) fn $event(f: impl FnMut(Event<$data>) + 'static) -> Attribute {
+                    let listener = AttributeValue::Listener(ListenerCallback::new(f).erase());
+                    Attribute::new(stringify!($event), listener, None, false)
+                }
+
+                pub(crate) mod $event {
+                    use super::*;
+
+                    pub(crate) fn call_with_explicit_closure(
+                        f: impl FnMut(Event<$data>) + 'static,
+                    ) -> Attribute {
+                        super::$event(f)
+                    }
+                })*
+            }
+        };
+    }
+
+    events! {
+        onactivate: ()
+        onmove: MenuDir
+        onfocus: ()
+        onback: ()
+    }
+}
+
+/// What [`super::prelude`] hands on.
+#[allow(unused_imports)] // A component takes what it needs.
+pub(super) mod exports {
+    pub(crate) use super::{dioxus_elements, send};
+    pub(crate) use dioxus_core::{use_hook, Element, Event};
+    pub(crate) use dioxus_core_macro::{component, rsx, Props};
+    pub(crate) use dioxus_hooks::{use_memo, use_signal};
+    pub(crate) use dioxus_signals::{Memo, ReadableExt, Signal, WritableExt};
+}
