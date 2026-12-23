@@ -4,7 +4,8 @@
 //! ([`Scroll::tick`]).
 //!
 //! A finger wins over a follow: a scroll it panned stays parked where the finger left it until
-//! focus asks for somewhere new. Pinned by `el::tests`.
+//! focus asks for somewhere new, or its owner says that focus moved ([`Scroll::resume`]).
+//! Pinned by `el::tests`.
 
 use super::Axis;
 use crate::anim::{springs, Spring};
@@ -103,6 +104,12 @@ impl Scroll {
         } else {
             self.goal = Some((target, self.goal.map_or(0.0, |(_, v)| v)));
         }
+    }
+
+    /// Focus moved: the next [`Scroll::follow`] counts as new, even to where the scroll was
+    /// headed when a finger took it. Two rows near an end share one target.
+    pub(crate) fn resume(&mut self) {
+        self.asked = None;
     }
 
     /// A follow is still gliding: keep drawing frames.

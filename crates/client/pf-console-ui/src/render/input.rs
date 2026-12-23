@@ -178,6 +178,7 @@ impl Tree {
         let scroll = self.node(node).scroll;
         if let Some(s) = scroll.and_then(|s| self.scrolled(s)) {
             s.follow = true;
+            s.scroll.resume();
         }
     }
 

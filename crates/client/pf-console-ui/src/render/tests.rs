@@ -189,25 +189,23 @@ fn a_pointer_focuses_what_it_is_over_and_a_press_acts() {
     assert!(!past, "below the last block");
 }
 
+/// A finger moves what it is on by `dy` and lifts at rest.
+fn drag(tree: &mut Tree, dy: f64) {
+    for kind in [
+        PointerKind::PanStart { horizontal: false },
+        PointerKind::Pan { dx: 0.0, dy },
+        PointerKind::Fling { vx: 0.0, vy: 0.0 },
+    ] {
+        assert!(tree.pan(at(100.0, 200.0, kind)), "{kind:?}");
+    }
+}
+
 #[test]
 fn a_drag_parks_the_list_until_focus_moves() {
     let (mut tree, scroll, _) = list(20);
     frame(&mut tree);
     let offset = |t: &mut Tree| t.scrolled(scroll).unwrap().scroll.offset;
-    assert!(tree.pan(at(
-        100.0,
-        200.0,
-        PointerKind::PanStart { horizontal: false }
-    )));
-    assert!(tree.pan(at(
-        100.0,
-        200.0,
-        PointerKind::Pan {
-            dx: 0.0,
-            dy: -300.0
-        }
-    )));
-    assert!(tree.pan(at(100.0, 200.0, PointerKind::Fling { vx: 0.0, vy: 0.0 })));
+    drag(&mut tree, -300.0);
     for _ in 0..60 {
         frame(&mut tree);
     }
@@ -221,6 +219,24 @@ fn a_drag_parks_the_list_until_focus_moves() {
     assert_eq!(offset(&mut tree), 75.0, "the fifth block in the middle");
     let aside = PointerKind::PanStart { horizontal: true };
     assert!(!tree.pan(at(100.0, 200.0, aside)));
+}
+
+/// The first blocks share the list's start as their target, so a step between two of them asks
+/// for no new place.
+#[test]
+fn a_step_after_a_drag_brings_the_focused_node_back() {
+    let (mut tree, scroll, blocks) = list(20);
+    frame(&mut tree);
+    drag(&mut tree, -300.0);
+    for _ in 0..60 {
+        frame(&mut tree);
+    }
+    tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+    for _ in 0..90 {
+        frame(&mut tree);
+    }
+    assert_eq!(tree.focus, Some(blocks[1]));
+    assert_eq!(tree.scrolled(scroll).unwrap().scroll.offset, 0.0);
 }
 
 #[test]

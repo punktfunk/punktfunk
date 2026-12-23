@@ -930,7 +930,7 @@ impl MenuList {
     pub fn jump_to(&mut self, cursor: usize) {
         self.cursor = cursor;
         self.snap = true;
-        self.follow.set(true);
+        self.follow_again();
     }
 
     /// Up/down move focus (Boundary = recoil). Left/right → [`ListMsg::Adjust`],
@@ -1055,13 +1055,19 @@ impl MenuList {
         taken
     }
 
-    fn step(&mut self, delta: i32, len: usize) -> Option<MenuPulse> {
+    /// Focus moved: the scroll goes to it, wherever a finger left the rows.
+    fn follow_again(&mut self) {
         self.follow.set(true);
+        self.tree.get_mut().resume(Id::new(LIST, 0));
+    }
+
+    /// One row up or down. The scroll follows focus from here, and past an end the rows recoil.
+    fn step(&mut self, delta: i32, len: usize) -> Option<MenuPulse> {
+        self.follow_again();
         // Rows can shrink under the cursor (another writer forgot a host): step from the last.
         self.cursor = self.cursor.min(len.saturating_sub(1));
         let target = self.cursor as i32 + delta;
         if len == 0 || target < 0 || target >= len as i32 {
-            // End of the list: Boundary pulse plus a rubbery vertical recoil.
             self.bump = Spring {
                 pos: self.bump.pos,
                 vel: -BUMP_V * f64::from(delta.signum()),
@@ -2326,6 +2332,50 @@ mod tests {
                 false => assert!(inside(up), "{h}: {up:?} whole too"),
             }
         }
+    }
+
+    /// The first rows of a list share the scroll's start as their target, so a step between two
+    /// of them asks for no new place.
+    #[test]
+    fn a_step_after_a_drag_brings_the_focused_row_back() {
+        let ui = &crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((900, 400)).unwrap();
+        let rect = Rect::from_wh(900.0, 400.0);
+        let rows = value_rows(&["x"; 30]);
+        let mut list = MenuList::new();
+        let mut frames = |list: &mut MenuList| {
+            for _ in 0..90 {
+                list.render(
+                    surface.canvas(),
+                    ui,
+                    rect,
+                    &rows,
+                    &fonts,
+                    1.0,
+                    1.0 / 60.0,
+                    true,
+                );
+            }
+        };
+        frames(&mut list);
+        for kind in [
+            PointerKind::PanStart { horizontal: false },
+            PointerKind::Pan {
+                dx: 0.0,
+                dy: -600.0,
+            },
+            PointerKind::Fling { vx: 0.0, vy: 0.0 },
+        ] {
+            let (x, y) = (450.0, 200.0);
+            assert!(list.pan(Pointer { x, y, kind }), "{kind:?}");
+        }
+        frames(&mut list);
+        let offset = |list: &MenuList| list.tree.borrow().offset(Id::new(LIST, 0));
+        assert_eq!(offset(&list), 600.0, "parked");
+        list.menu(MenuEvent::Move(MenuDir::Down), rows.len());
+        frames(&mut list);
+        assert_eq!((list.cursor, offset(&list)), (1, 0.0));
     }
 
     #[test]
