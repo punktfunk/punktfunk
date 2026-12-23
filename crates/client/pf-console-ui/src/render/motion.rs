@@ -246,12 +246,12 @@ struct Track {
 }
 
 impl Track {
-    /// What the value adds to a node, where one more of it adds `px` pixels. `whole`: on its goal
-    /// that is whole pixels, and on the way there the same share of them. A new goal moves the
+    /// What the value adds to a node, where one more of it adds `px` pixels. On its goal that is
+    /// whole pixels, and on the way there the same share of them. A new goal moves the
     /// node by less than a pixel, however far away it still is.
-    fn adds(&self, none: f64, px: f64, whole: bool) -> f64 {
+    fn adds(&self, none: f64, px: f64) -> f64 {
         let (now, all) = ((self.now.pos - none) * px, (self.far - none) * px);
-        match whole && all != 0.0 {
+        match all != 0.0 {
             true => now + (all.round() - all) * (now / all).clamp(0.0, 1.0),
             false => now,
         }
@@ -652,7 +652,7 @@ impl Tree {
                 true => self.bump.pos,
                 false => 0.0,
             };
-            let (age, whole, reduced) = (self.age, self.whole, self.reduced);
+            let (age, reduced) = (self.age, self.reduced);
             let view = self.room_size().map_or(0.0, |size| f64::from(size.1) / k);
             let n = self.node_mut(node);
             let motion = n.motion.as_deref_mut().expect("listed as moving");
@@ -680,7 +680,7 @@ impl Tree {
                 let up = s.step(view as f32, dt, snap) * k;
                 // Whole pixels at its upper end, and on the way there the same share of them.
                 let way = f64::from(s.scroll.max) * k;
-                match whole && way >= 0.5 {
+                match way >= 0.5 {
                     true => up * way.round() / way,
                     false => up,
                 }
@@ -712,7 +712,7 @@ impl Tree {
             };
             let adds = |moves: Moves, px| {
                 let track = &motion.tracks[moves as usize];
-                (track.as_ref()).map_or(0.0, |t| t.adds(moves.none(), px, whole))
+                (track.as_ref()).map_or(0.0, |t| t.adds(moves.none(), px))
             };
             let px = |moves, more| (adds(moves, k) + more * k) as f32;
             let rise = (1.0 - card.travel) * ENTER_RISE + absent.y * off;

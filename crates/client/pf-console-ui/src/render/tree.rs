@@ -445,8 +445,6 @@ pub(crate) struct Tree {
     filled: Vec<NodeId>,
     /// The scrolls with an [`Attr::Tight`].
     tight: Vec<NodeId>,
-    /// [`Tree::rest_whole`]
-    pub(super) whole: bool,
     /// The nodes a frame visits, in tree order; `None` once an edit moved one.
     pub(super) order: Option<Order>,
     pub(super) places: Places,
@@ -518,7 +516,7 @@ pub(super) fn id(node: NodeId) -> Id {
 impl Default for Tree {
     fn default() -> Tree {
         let mut nodes = TaffyTree::new();
-        // A tree rounds what comes of it, or nothing ([`Tree::rest_whole`]).
+        // The tree rounds each side of a node on its own ([`Tree::settle`]).
         nodes.disable_rounding();
         let root = leaf(&mut nodes, Kind::Column);
         Tree {
@@ -528,7 +526,6 @@ impl Default for Tree {
             dirty: true,
             filled: Vec::new(),
             tight: Vec::new(),
-            whole: false,
             order: None,
             places: Places::default(),
             painted: Vec::new(),
@@ -592,26 +589,11 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
 }
 
 impl Tree {
-    /// Has all that stands still stand on whole pixels, so that its edges are sharp: each side of a
-    /// node, each scroll, and each node that its own motion took somewhere. Without this a node
-    /// stands where its lengths come to at this scale, as a row of a `MenuList` does.
-    pub(crate) fn rest_whole(&mut self) {
-        self.whole = true;
-    }
-
     /// The next frame is drawn at `t` seconds of its owner's clock. Trees that share a clock show
     /// one time, so a spinner goes on where the one before it stood. A tree that is told none
     /// counts from its own first frame.
     pub(crate) fn clock(&mut self, t: f64) {
         self.time = Some(t);
-    }
-
-    /// `v` px, or the whole pixel nearest to it ([`Self::rest_whole`]).
-    pub(super) fn sharp(&self, v: f32) -> f32 {
-        match self.whole {
-            true => v.round(),
-            false => v,
-        }
     }
 
     /// The node everything stands in: a column as large as the frame.
@@ -1146,10 +1128,6 @@ impl Tree {
                 height: Dimension::length(height),
             }
         });
-        // Between two sides that go to the nearest pixel, only a whole size keeps all of its room.
-        // A label a fraction short of it is cut.
-        let whole = self.whole;
-        let room_for = |v: f32| if whole { v.ceil() } else { v };
         let space = Size {
             width: AvailableSpace::Definite(width),
             height: AvailableSpace::Definite(height),
@@ -1170,9 +1148,11 @@ impl Tree {
                             }
                             size
                         });
+                        // Between two sides that go to the nearest pixel, only a whole size keeps
+                        // all of its room. A label a fraction short of it is cut.
                         Size {
-                            width: known.width.unwrap_or(room_for(w)),
-                            height: known.height.unwrap_or(room_for(h)),
+                            width: known.width.unwrap_or(w.ceil()),
+                            height: known.height.unwrap_or(h.ceil()),
                         }
                     },
                 )
@@ -1264,13 +1244,13 @@ impl Tree {
         }
         // Each side from its exact place, so that two that touch still do.
         let whole = Rect::from_ltrb(
-            self.sharp(rect.left),
-            self.sharp(rect.top),
-            self.sharp(rect.right),
-            self.sharp(rect.bottom),
+            rect.left.round(),
+            rect.top.round(),
+            rect.right.round(),
+            rect.bottom.round(),
         );
         let reach = l.scrollable_overflow_rect;
-        let reach = (self.sharp(reach.right()), self.sharp(reach.bottom()));
+        let reach = (reach.right().round(), reach.bottom().round());
         let age = self.age;
         let n = self.node_mut(node);
         let by = (whole.left - n.rect.left, whole.top - n.rect.top);
@@ -1295,7 +1275,7 @@ impl Tree {
             }
             self.settle(child, (rect.left, rect.top), inner, k, glides);
             if let Some(gap) = self.node(child).lengths.clear {
-                self.clear(child, node, i, self.sharp((f64::from(gap) * k) as f32));
+                self.clear(child, node, i, ((f64::from(gap) * k) as f32).round());
             }
         }
         if let Some(held) = held {

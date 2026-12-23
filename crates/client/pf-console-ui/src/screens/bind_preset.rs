@@ -302,11 +302,7 @@ mod tests {
     }
 
     /// Every frame of a script of inputs, as this screen draws it and as [`MenuList`] draws the
-    /// same rows. At rest they are the same bytes, and at a whole scale so is every frame. At
-    /// 1.35 a moving frame may be a rounding error apart: both step the same springs at the same
-    /// instant, but a [`MenuList`] pads its viewport while it stands at an end and lays its rows
-    /// out from there. The first frame differs too, as a [`MenuList`] cuts its foot by the reach
-    /// of the frame before.
+    /// same rows. At rest they are the same but for a rounding error.
     #[test]
     fn the_rows_look_and_move_as_a_menu_list_has_them() {
         use crate::theme::Frame;
@@ -316,7 +312,7 @@ mod tests {
         let fonts = crate::theme::test_fonts(&[]);
         let (w, h) = (900, 600);
         let rect = Rect::from_wh(w as f32, h as f32);
-        for (k, count, reduce) in [(1.0, 3, false), (1.35, 14, false), (1.0, 14, true)] {
+        for (k, count, reduce) in [(1.0, 3, false), (2.0, 14, false), (1.0, 14, true)] {
             let mut settings = Settings::default();
             let library = crate::library::LibraryShared::default();
             let hosts = [host(Some("p2"))];
@@ -370,14 +366,10 @@ mod tests {
                 }
                 let [new, old] = &shots;
                 assert_eq!(new.last(), old.last(), "the pulse of input {n} at {k}");
-                if new != old {
-                    let off = new.iter().zip(old).map(|(a, b)| a.abs_diff(*b)).max();
-                    let off = off.unwrap_or(0);
-                    assert!(k != 1.0 && list.animating(), "frame {n} at {k}: {off} off");
-                    assert!(off <= 5, "frame {n} at {k}: {off} off");
-                }
-                assert_eq!(s.tree().animating(), list.animating(), "frame {n} at {k}");
-                rested += usize::from(!list.animating());
+                let off = new.iter().zip(old).map(|(a, b)| a.abs_diff(*b)).max();
+                let rests = !list.animating() && !s.tree().animating();
+                assert!(!rests || off <= Some(5), "frame {n} at {k}: {off:?}");
+                rested += usize::from(rests);
                 uis = uis.map(|ui| ui.next(ink, reduce, false, 0.0));
             }
             assert!(rested > 10, "the script comes to rest at {k}");

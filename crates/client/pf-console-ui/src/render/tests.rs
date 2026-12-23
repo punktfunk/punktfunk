@@ -512,8 +512,8 @@ fn a_small_target_answers_on_44_dp() {
         tree.append(tree.root(), row);
         let [a, b] = chips(&mut tree, row, 6.0, 32.0);
         frame_at(&mut tree, size, k);
-        assert_eq!(dp(&tree, 74.9, 56.0), Some(a), "short of the middle, {k}");
-        assert_eq!(dp(&tree, 75.1, 56.0), Some(b), "past the middle, {k}");
+        assert_eq!(dp(&tree, 74.3, 56.0), Some(a), "short of the middle, {k}");
+        assert_eq!(dp(&tree, 75.7, 56.0), Some(b), "past the middle, {k}");
         assert_eq!(dp(&tree, 56.0, 34.5), Some(a), "6 dp above, {k}");
         assert_eq!(dp(&tree, 56.0, 33.5), None, "past 44 dp, {k}");
         assert_eq!(dp(&tree, 115.5, 56.0), Some(b), "the free side, {k}");
@@ -1201,9 +1201,9 @@ fn a_node_springs_to_a_new_goal_without_a_layout() {
     assert_eq!(moved(&tree), to);
     assert_eq!(tree.node(blocks[1]).rect, laid);
 
-    // 50 high at 50, half as large again about its middle, 20 up and 30 right.
+    // 50 high at 50, half as large again about its middle, which is 13 px a side, 20 up and 30 right.
     let drawn = tree.target_rect(1).unwrap();
-    assert_eq!((drawn.top, drawn.bottom), (17.5, 92.5));
+    assert_eq!((drawn.top, drawn.bottom), (17.0, 93.0));
     let over = at(200.0, 90.0, PointerKind::Press);
     tree.pointer(over, &mut |_, _| false);
     assert_eq!(tree.focus, Some(blocks[1]), "a pointer meets it as drawn");
@@ -3052,7 +3052,6 @@ fn what_rests_stands_on_whole_pixels() {
     for k in [1.0, 1.1, 1.35] {
         crate::el::frame_begins();
         let (mut tree, _, cards) = page(8, Follow::Start);
-        tree.rest_whole();
         let mut run = |tree: &mut Tree, frames: usize| {
             for _ in 0..frames {
                 let rect = Rect::from_xywh(0.0, (31.0 * k) as f32, 540.0, 420.0);
@@ -3105,7 +3104,6 @@ fn whole_pixels_leave_a_node_the_room_it_measured() {
     }
     for k in [0.75, 0.9, 1.0, 1.35] {
         let mut tree = Tree::default();
-        tree.rest_whole();
         let row = tree.create(Kind::Row);
         tree.set(row, Attr::Gap(Some(7.3)));
         tree.append(tree.root(), row);

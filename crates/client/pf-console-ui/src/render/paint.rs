@@ -130,11 +130,10 @@ impl Tree {
 
     /// Steps `scroll` by `dt` seconds.
     fn glide(&mut self, scroll: NodeId, dt: f64) {
-        let whole = self.whole;
         let s = self.scrolled(scroll).expect("a scroll");
         s.scroll.tick(dt as f32);
         s.scroll.clamp();
-        if whole && !s.scroll.moving() && !s.scroll.following() {
+        if !s.scroll.moving() && !s.scroll.following() {
             // A fling stops anywhere, and a finger lets go anywhere.
             s.scroll.offset = s.scroll.offset.round();
         }
@@ -163,7 +162,7 @@ impl Tree {
 
     /// Where a frame in `rect` puts the root's corner.
     fn corner(&self, rect: Rect) -> (f32, f32) {
-        (self.sharp(rect.left), self.sharp(rect.top))
+        (rect.left.round(), rect.top.round())
     }
 
     /// Takes each scroll around the focused node to where that node rests in it, and each that is
@@ -201,7 +200,7 @@ impl Tree {
                 (None, None, Axis::Vertical) => continue,
             };
             let fresh = self.fresh || self.node(scroll).born == Some(self.age);
-            let (reduced, to) = (self.reduced, self.sharp(to));
+            let (reduced, to) = (self.reduced, to.round());
             let s = self.scrolled(scroll).expect("a scroll");
             let glides = matches!(s.to, Some(Follow::Start | Follow::Current));
             let snap = fresh || (reduced && !glides);

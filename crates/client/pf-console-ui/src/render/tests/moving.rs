@@ -459,8 +459,7 @@ struct Walk {
 
 impl Walk {
     /// `jolt`: how much a side may change its speed by from one frame to the next, design units.
-    fn new(mut tree: Tree, k: f64, reduced: bool, jolt: f32) -> Walk {
-        tree.rest_whole();
+    fn new(tree: Tree, k: f64, reduced: bool, jolt: f32) -> Walk {
         let ink = Frame::default().ink;
         Walk {
             tree,
@@ -1040,5 +1039,6 @@ fn a_row_shows_its_current_target_without_focus() {
     for _ in 0..90 {
         frame_at(&mut tree, size, 1.0);
     }
-    assert_eq!(tree.on_screen(tabs[3]).center_x(), 100.0, "in the middle");
+    let middle = tree.on_screen(tabs[3]).center_x();
+    assert!((middle - 100.0).abs() <= 0.5, "in the middle: {middle}");
 }

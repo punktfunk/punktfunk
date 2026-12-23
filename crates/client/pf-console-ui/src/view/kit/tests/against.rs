@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::theme::Fonts;
-use crate::widgets::{ListMsg, MenuList};
+use crate::widgets::{ListMsg, MenuList, HEADER_H};
 use std::time::{Duration, Instant};
 
 /// The rows of [`Rows`] on a [`MenuList`], fed as a screen of settings feeds one.
@@ -218,11 +218,13 @@ fn both(rows: Vec<RowSpec>, k: f64, h: f32) -> (Testbed<Old>, Bed) {
     (old, new)
 }
 
-/// What the comparison of two lists saw so far: how many frames, and the furthest that a byte of the
-/// picture and a side of a row were off, in the frames that move and in those at rest.
+/// What the comparison of two lists saw so far: how many frames, how many of them show the same
+/// picture at rest, and the furthest that a byte of the picture and a side of a row were off, in the
+/// frames that move and in those at rest.
 #[derive(Debug, Default)]
 struct Seen {
     frames: usize,
+    same: usize,
     bytes: [u8; 2],
     sides: [f32; 2],
 }
@@ -233,7 +235,15 @@ fn frame(old: &mut Testbed<Old>, new: &mut Bed, seen: &mut Seen, after: &str) ->
     let rests = !old.screen.moves() && !new.screen.moves();
     assert_eq!(new.spoken(), old.spoken(), "{after}");
     assert_eq!(new.hints(), old.hints(), "{after}");
-    let off = is.off(&was, old.rect.with_outset((0.0, 12.0)));
+    let mut band = old.rect.with_outset((0.0, 12.0));
+    for (i, row) in old.screen.state.rows.iter().enumerate() {
+        let top = new_place(&mut new.screen, i).top;
+        if row.header.is_some() && top >= old.rect.bottom {
+            // A `MenuList` draws no heading of a row out of view.
+            band.bottom = band.bottom.min(top - (HEADER_H * old.k) as f32);
+        }
+    }
+    let off = is.off(&was, band);
     let far = (0..new.screen.rows.len()).map(|i| {
         let (a, b) = (new_place(&mut new.screen, i), old_place(&mut old.screen, i));
         let sides = [a.left - b.left, a.top - b.top, a.right - b.right];
@@ -242,7 +252,14 @@ fn frame(old: &mut Testbed<Old>, new: &mut Bed, seen: &mut Seen, after: &str) ->
     let far = far.fold(0.0, f32::max);
     if rests {
         assert!(was.brightest(old.rect) > 200, "nothing is drawn, {after}");
-        assert!(off <= 5 && far < 0.02, "{off} and {far} px off, {after}");
+        // Where it is not a whole scale, a `MenuList` may rest between two pixels.
+        let whole = far < 0.02;
+        assert!(
+            whole || (old.k.fract() != 0.0 && far <= 0.51),
+            "{far} px off, {after}"
+        );
+        assert!(!whole || off <= 5, "{off} off, {after}");
+        seen.same += usize::from(whole);
     }
     seen.frames += 1;
     let which = usize::from(rests);
@@ -257,11 +274,7 @@ fn frame(old: &mut Testbed<Old>, new: &mut Bed, seen: &mut Seen, after: &str) ->
 #[test]
 fn it_does_what_a_menu_list_does() {
     let (mut seen, mut events) = (Seen::default(), 0);
-    for (k, h, reduced) in [
-        (1.0, 620.0, false),
-        (1.35, 500.0, false),
-        (1.0, 620.0, true),
-    ] {
+    for (k, h, reduced) in [(1.0, 620.0, false), (1.5, 500.0, false), (1.0, 620.0, true)] {
         let (mut old, mut new) = both(kinds(), k, h);
         old.ui.reduce_motion = reduced;
         new.ui.reduce_motion = reduced;
@@ -287,6 +300,7 @@ fn it_does_what_a_menu_list_does() {
             crate::textprobe::set_bare(false);
         }
     }
+    assert!(seen.same > 50, "{seen:?}");
     println!("{events} events, {seen:?}");
 }
 

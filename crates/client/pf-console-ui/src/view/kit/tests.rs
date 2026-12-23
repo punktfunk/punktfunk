@@ -177,9 +177,11 @@ impl Shot {
         self.0[i..i + 4].try_into().unwrap()
     }
 
-    /// The bytes of each line of `r`.
+    /// The bytes of each line of `r` in the picture.
     fn lines(&self, r: Rect) -> impl Iterator<Item = &[u8]> {
-        let r = r.round();
+        let mut r = r.round();
+        let (w, h) = (self.1 as i32, (self.0.len() / 4 / self.1) as i32);
+        r = skia_safe::IRect::intersect(&r, &skia_safe::IRect::from_wh(w, h)).expect("in it");
         (r.top as usize..r.bottom as usize).map(move |y| {
             let line = y * self.1;
             &self.0[(line + r.left as usize) * 4..(line + r.right as usize) * 4]
@@ -673,7 +675,6 @@ fn a_list_moves_by_the_rules() {
         rows[4].header = Some("Picture");
         let mut bed = bed(rows);
         (bed.k, bed.dt) = (k, DT);
-        bed.screen.tree().rest_whole();
         bed.rect = Rect::from_wh(900.0, 300.0);
         bed.ui = Frame::new(bed.ui.ink, reduced, false, 0.0);
         let mut rules = Rules::new(k, reduced, 0.5);

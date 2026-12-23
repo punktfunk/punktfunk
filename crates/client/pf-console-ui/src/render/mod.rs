@@ -10,7 +10,9 @@
 //! takes it and the [`Event`], and answers with the pulse of a move it made on its own.
 //!
 //! What it draws comes from [`Painter`]s, which hold data and no state. Sizes and places in an
-//! [`Attr`] are design units; the tree turns them into pixels.
+//! [`Attr`] are design units; the tree turns them into pixels. What stands still stands on whole
+//! ones, so that its edges are sharp: each side of a node, each scroll, and each node that its own
+//! motion took somewhere.
 
 #[allow(dead_code)] // The console asks a screen that has a text field.
 mod field;

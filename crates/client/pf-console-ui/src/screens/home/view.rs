@@ -144,7 +144,6 @@ pub(super) fn View(
 impl Drawn for Home {
     type Props = ViewProps;
     const COMPONENT: fn(ViewProps) -> Element = View;
-    const WHOLE: bool = true;
 
     fn props(&self, ctx: &Ctx) -> ViewProps {
         let slot = self.slot(ctx.hosts);

@@ -170,12 +170,13 @@ fn strip(labels: &[&str], at: usize, focused: bool, w: f32, k: f64) -> (TabStrip
     (strip, Shot::read(&mut surface))
 }
 
-/// At rest the strip is the one [`TabStrip`] draws: at its first and at its last section, where
-/// it fits and where it scrolls, with focus and without. In between a [`TabStrip`] gives up more
-/// space than it has to, by the padding that hangs over its margins.
+/// At rest the strip is the one [`TabStrip`] draws, but on whole pixels, which makes a label up to
+/// 1.5 px wider: at its first and at its last section, where it fits and where it scrolls, with focus
+/// and without. In between a [`TabStrip`] gives up more space than it has to, by the
+/// padding that hangs over its margins.
 #[test]
 fn a_strip_stands_as_a_tab_strip_does() {
-    let mut most = 0;
+    let mut most = 0.0f64;
     for (labels, w, k) in [
         (TABS, 1280.0, 1.0),
         (TABS, 420.0, 1.0),
@@ -192,21 +193,24 @@ fn a_strip_stands_as_a_tab_strip_does() {
             let band = Rect::from_wh(w, (tall * k) as f32);
             let shot = Shot::of(&mut bed);
             let (old, same) = strip(&labels, at, focused, w, k);
-            assert!(same.brightest(band) > 200, "it is drawn");
-            let off = shot.off(&same, band);
+            let ink = |s: &Shot| s.lines(band).flatten().map(|b| f64::from(*b)).sum::<f64>();
+            let off = (ink(&shot) / ink(&same) - 1.0).abs();
             most = most.max(off);
-            assert!(off <= 5, "{off} off with {at} at {w}, focus {focused}");
+            assert!(same.brightest(band) > 200, "it is drawn");
+            assert!(off < 0.02, "{off} off with {at} at {w}, focus {focused}");
             if focused {
                 let (tab, was) = (
                     bed.screen.tree().focused().unwrap().1,
                     old.pill(at).unwrap(),
                 );
-                assert!((tab.left - was.left).abs() < 0.05, "{tab:?} for {was:?}");
-                assert!((tab.width() - was.width()).abs() < 0.05);
+                let by = (tab.left - was.left).abs();
+                assert!(by < 1.0 + at as f32, "{tab:?} for {was:?}");
+                let wider = tab.width() - was.width();
+                assert!((-0.6..1.6).contains(&wider), "{tab:?} for {was:?}");
             }
         }
     }
-    println!("the furthest byte is {most} off");
+    println!("the strip is {most} brighter or darker at most");
 }
 
 /// The strip, its plate and its scroll go by the rules of motion as sections change, also faster

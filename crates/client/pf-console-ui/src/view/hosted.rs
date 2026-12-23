@@ -25,9 +25,6 @@ pub(crate) trait Drawn: ScreenState {
 
     const COMPONENT: fn(Self::Props) -> Element;
 
-    /// What stands still stands on whole pixels ([`Tree::rest_whole`]).
-    const WHOLE: bool = false;
-
     /// What the view shows now. A change in the console's data, as of a host or a setting, reaches
     /// the component here and in no other way.
     fn props(&self, ctx: &Ctx) -> Self::Props;
@@ -55,11 +52,10 @@ impl<S: Drawn> Deref for Hosted<S> {
 
 impl<S: Drawn> Hosted<S> {
     pub(crate) fn of(state: S) -> Hosted<S> {
-        let mut host = Host::new(S::COMPONENT);
-        if S::WHOLE {
-            host.tree().rest_whole();
+        Hosted {
+            state,
+            host: Host::new(S::COMPONENT),
         }
-        Hosted { state, host }
     }
 
     /// Has the state take `msg`, which no component sent.
