@@ -3,7 +3,8 @@
 #
 #   packaging/kodi/bundle.sh <punktfunk-kodi> <version> <out-dir>
 #
-# Leaves <out-dir>/script.punktfunk and its zip. The add-on carries its own loader and
+# Leaves <out-dir>/script.punktfunk, its zip, the repository's index of it and the zip of the
+# repository add-on, which keeps a version of its own. The add-on carries its own loader and
 # libraries: CoreELEC 21 has a 64-bit kernel and no 64-bit libraries. They come from the
 # machine this runs on, so run it where the program was built. STRIP names the target's strip.
 set -eu
@@ -48,4 +49,21 @@ while [ -n "$todo" ]; do
 done
 [ -e "$addon/bin/$loader" ] || add $loader "$addon/bin/$loader"
 
-(cd "$out" && python3 -m zipfile -c "script.punktfunk-$version.zip" script.punktfunk)
+zip=script.punktfunk-$version.zip
+# The index is the add-on's own description, plus where its zip is: a folder per version.
+{
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<addons>'
+    sed "1d; s|^ *<platform>|    <path>$version/$zip</path>\n&|" "$addon/addon.xml"
+    echo '</addons>'
+} >"$out/addons.xml"
+cp "$addon/icon.png" "$out/icon.png"
+mkdir -p "$out/repository.punktfunk"
+cp "$here/repository.punktfunk/addon.xml" "$addon/icon.png" "$out/repository.punktfunk/"
+repository=$(sed -n 's/^<addon .* version="\([^"]*\)".*/\1/p' "$here/repository.punktfunk/addon.xml")
+cd "$out"
+python3 -m zipfile -c "$zip" script.punktfunk
+python3 -m zipfile -c "repository.punktfunk-$repository.zip" repository.punktfunk
+for file in "$zip" addons.xml; do
+    sha256sum "$file" >"$file.sha256"
+done
