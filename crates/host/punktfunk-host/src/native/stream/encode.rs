@@ -3,6 +3,7 @@
 
 use super::state::{Flow, StreamState, Tick};
 use super::*;
+use crate::encode::parameter_sets::slice_count;
 use crate::encode_recovery::{
     grab_frame, on_submit_error, reset_stalled_encoder, run_parked_stage,
 };
@@ -649,6 +650,19 @@ impl StreamState {
         self.check_encode_stall(poll_err)
     }
 
+    /// Logs the slices in the session's first AU beside the count the client asked for. A no-op
+    /// after that AU, and on a codec without slices.
+    fn log_slices(&self, cut: u32) {
+        if self.sent == 0 && cut > 0 {
+            tracing::info!(
+                asked = self.facts.terms.slices,
+                cut,
+                codec = self.plan.codec.label(),
+                "slices per picture"
+            );
+        }
+    }
+
     /// Fold the time this AU spent waiting on the encoder into the tick's longest submit+poll
     /// chain — the backend-neutral pressure input `adapt_to_cadence` reads. `waited` is the
     /// poll calls alone: on the chunked path the sends between them are the wire's cost, not
@@ -712,6 +726,7 @@ impl StreamState {
         let mut first_chunk_us = 0u32;
         let mut flags = 0u32;
         let (mut bytes, mut keyframe) = (0usize, false);
+        let mut slices_cut = 0;
         loop {
             let t_poll = std::time::Instant::now();
             let polled = self.live.enc.poll_chunk();
@@ -734,6 +749,10 @@ impl StreamState {
             }
             self.clock.wire_frame_open = !c.last;
             bytes += c.data.len();
+            // A chunk ends on a NAL boundary: the chunks' counts add up to the AU's.
+            if self.sent == 0 {
+                slices_cut += slice_count(self.plan.codec, &c.data);
+            }
             if c.first {
                 keyframe = c.keyframe;
                 first_chunk_us = t_wait.elapsed().as_micros() as u32;
@@ -776,6 +795,7 @@ impl StreamState {
                 return Polled::SendGone;
             }
             if last {
+                self.log_slices(slices_cut);
                 self.clock.inflight.pop_front();
                 self.clock.au_seq = self.clock.au_seq.wrapping_add(1);
                 self.sent += 1;
@@ -844,6 +864,9 @@ impl StreamState {
             self.clock.keyframe_out();
         }
         self.send_hdr_meta(au.keyframe);
+        if self.sent == 0 {
+            self.log_slices(slice_count(self.plan.codec, &au.data));
+        }
         let msg = FrameMsg {
             meta: self.au_meta(st, inflight, au.pts_ns, flags, wait_us),
             data: self.au_tail(au.data, au.pts_ns),

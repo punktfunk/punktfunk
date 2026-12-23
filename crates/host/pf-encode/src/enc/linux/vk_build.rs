@@ -869,6 +869,34 @@ pub(super) fn h265_block_log2(
     (ctb_log2, tb_log2)
 }
 
+/// The first CTB of each slice segment of a `cols`×`rows` CTB picture, for a session that asked
+/// for `asked` slices. `[0]` is one slice.
+///
+/// Our PPS has one tile, so a driver without `MULTIPLE_SLICE_SEGMENTS_PER_TILE` codes one slice.
+/// With `ROW_UNALIGNED_SLICE_SEGMENT` every slice but the last holds the same number of CTBs.
+/// RADV on older VCN firmware makes that split itself from the entry count and ignores the
+/// addresses, so the addresses agree with it on every firmware. Without the flag each slice is
+/// whole CTB rows.
+pub(super) fn h265_slice_cut(
+    asked: u32,
+    max: u32,
+    flags: vk::VideoEncodeH265CapabilityFlagsKHR,
+    cols: u32,
+    rows: u32,
+) -> Vec<u32> {
+    use vk::VideoEncodeH265CapabilityFlagsKHR as Cap;
+    let n = asked.min(max);
+    if n <= 1 || !flags.contains(Cap::MULTIPLE_SLICE_SEGMENTS_PER_TILE) {
+        return vec![0];
+    }
+    if flags.contains(Cap::ROW_UNALIGNED_SLICE_SEGMENT) {
+        let total = cols * rows;
+        return (0..total).step_by(total.div_ceil(n) as usize).collect();
+    }
+    let n = n.min(rows);
+    (0..n).map(|i| i * rows / n * cols).collect()
+}
+
 /// Author VPS/SPS/PPS (Main/Main10, low-latency, conformance-window crop) and return the
 /// session-parameters object plus the encoded header bytes for keyframes.
 pub(super) unsafe fn build_parameters_h265(

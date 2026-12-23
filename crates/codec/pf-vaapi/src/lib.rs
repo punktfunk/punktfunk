@@ -5,8 +5,8 @@
 //! the buffers `vaRenderPicture` delivers. It links no libva, names no `VA*`
 //! handle type, and compiles on macOS. The `cfg(target_os = "linux")` rung lives
 //! in `pf-client-video`; this crate holds layouts, conversion, and export walk.
-//! [`enc_h264`], [`enc_h265`], [`enc_params`], [`hevc`], and [`vpp`] are the same
-//! idea for the host's VAAPI encoder, whose libva calls live in `pf-libva`.
+//! [`enc_h264`], [`enc_h265`], [`enc_params`], [`hevc`], [`slices`], and [`vpp`] are
+//! the same idea for the host's VAAPI encoder, whose libva calls live in `pf-libva`.
 //!
 //! [`va`] / [`va_h265`] / [`va_av1`] hand-declare the libva decode buffers;
 //! sizes and offsets are measured by `layout-probe.c` and pinned as compile-time
@@ -38,6 +38,8 @@ pub mod hevc;
 pub mod pic;
 pub mod pic_av1;
 pub mod pic_h265;
+/// How an encoded picture is cut into slices.
+pub mod slices;
 pub mod va;
 pub mod va_av1;
 pub mod va_h265;
