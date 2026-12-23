@@ -355,46 +355,52 @@ fn every_platform_answers_as_pinned() {
     let pads = "auto/xbox360/xboxone/dualsense/dualshock4/steamdeck/steamcontroller2";
     let tv_pads = "auto/xboxone/dualsense/dualshock4";
     let want = [
-        "rows like: Desktop Android WebOS Web Apple Web Ps5 Ps5".to_string(),
-        "can quit: yes yes yes no no yes yes yes".into(),
-        "window: yes no no yes yes yes no no".into(),
-        "window on a TV: yes no no yes no yes no no".into(),
-        "ring: Desktop Touch Desktop Desktop Touch Desktop Desktop Desktop".into(),
-        format!("bindings: Desktop Android WebOS Web {mac} Tizen Ps5 Switch"),
-        "keys: Keyboard Remote Remote Keyboard Remote Remote Remote Remote".into(),
-        "stats corner: TopLeft TopLeft TopRight TopRight TopRight TopRight TopLeft TopLeft".into(),
-        "bitrate ceiling: 2000000 2000000 200000 2000000 2000000 2000000 2000000 2000000".into(),
+        "rows like: Desktop Android WebOS Web Apple Web Ps5 Ps5 Ps5".to_string(),
+        "can quit: yes yes yes no no yes yes yes yes".into(),
+        "window: yes no no yes yes yes no no no".into(),
+        "window on a TV: yes no no yes no yes no no no".into(),
+        "ring: Desktop Touch Desktop Desktop Touch Desktop Desktop Desktop Desktop".into(),
+        format!("bindings: Desktop Android WebOS Web {mac} Tizen Ps5 Switch Kodi"),
+        "keys: Keyboard Remote Remote Keyboard Remote Remote Remote Remote Remote".into(),
+        "stats corner: TopLeft TopLeft TopRight TopRight TopRight TopRight TopLeft TopLeft TopLeft"
+            .into(),
+        "bitrate ceiling: 2000000 2000000 200000 2000000 2000000 2000000 2000000 2000000 2000000"
+            .into(),
         format!(
             "codecs: {all5} {all5} auto/hevc/h264/av1 {all5} {all5} auto/hevc/h264 \
-             auto/hevc/h264/pyrowave auto/hevc/h264/pyrowave"
+             auto/hevc/h264/pyrowave auto/hevc/h264/pyrowave auto/hevc/h264"
         ),
-        format!("pad types: {pads} {pads} {tv_pads} {pads} {pads} {pads} {tv_pads} {tv_pads}"),
-        "reduce key: device device webos device device device device device".into(),
-        "reduce by default: no yes yes no no yes no no".into(),
-        "reduce with a fallback: no no yes no no yes no no".into(),
-        "safe area: no yes no no no no no no".into(),
-        "typed size clears safe area: no yes no no no no no no".into(),
-        "fresh pad speaker: pad off pad pad pad pad pad pad".into(),
-        "fresh mouse mode: capture desktop capture capture capture capture capture capture".into(),
-        "fresh vsync: yes yes yes yes no yes yes yes".into(),
-        "fresh sc2 capture: unset unset unset unset false unset unset unset".into(),
-        "fresh otherwise shared: yes yes yes yes yes yes yes yes".into(),
-        format!("mouse hint: key none none key {mac_mouse} none none none"),
-        format!("stats hint: key pad none key {mac_stats} none none none"),
-        format!("mic hint: key pad none key {mac_mic} none none none"),
-        "quick actions hint: pad pad pad pad pad pad ps5-pad switch-pad".into(),
-        "console off hint: touch touch cursor touch touch touch touch touch".into(),
-        "console mode hint: touch touch cursor touch touch touch touch touch".into(),
+        format!(
+            "pad types: {pads} {pads} {tv_pads} {pads} {pads} {pads} {tv_pads} {tv_pads} {tv_pads}"
+        ),
+        "reduce key: device device webos device device device device device device".into(),
+        "reduce by default: no yes yes no no yes no no yes".into(),
+        "reduce with a fallback: no no yes no no yes no no yes".into(),
+        "safe area: no yes no no no no no no no".into(),
+        "typed size clears safe area: no yes no no no no no no no".into(),
+        "fresh pad speaker: pad off pad pad pad pad pad pad pad".into(),
+        "fresh mouse mode: capture desktop capture capture capture capture capture capture capture"
+            .into(),
+        "fresh vsync: yes yes yes yes no yes yes yes yes".into(),
+        "fresh sc2 capture: unset unset unset unset false unset unset unset unset".into(),
+        "fresh otherwise shared: yes yes yes yes yes yes yes yes yes".into(),
+        format!("mouse hint: key none none key {mac_mouse} none none none none"),
+        format!("stats hint: key pad none key {mac_stats} none none none none"),
+        format!("mic hint: key pad none key {mac_mic} none none none none"),
+        "quick actions hint: pad pad pad pad pad pad ps5-pad switch-pad pad".into(),
+        "console off hint: touch touch cursor touch touch touch touch touch touch".into(),
+        "console mode hint: touch touch cursor touch touch touch touch touch touch".into(),
         "reduce hint: resolution resolution backdrop resolution resolution resolution \
-         resolution resolution"
+         resolution resolution resolution"
             .into(),
-        "pad test: yes yes yes no yes no yes yes".into(),
-        "pad rumble: no yes no no yes no no no".into(),
-        "grants card: no yes no no no no no no".into(),
-        "add card says: settings settings settings settings settings settings controllers controllers"
+        "pad test: yes yes yes no yes no yes yes yes".into(),
+        "pad rumble: no yes no no yes no no no no".into(),
+        "grants card: no yes no no no no no no no".into(),
+        "add card says: settings settings settings settings settings settings controllers \
+         controllers settings"
             .into(),
-        "turn off row: yes yes no no yes no no no".into(),
-        "steam chord: yes no no no no no no no".into(),
+        "turn off row: yes yes no no yes no no no no".into(),
+        "steam chord: yes no no no no no no no no".into(),
     ];
     assert_eq!(got.join("\n"), want.join("\n"));
 }

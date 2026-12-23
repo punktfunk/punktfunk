@@ -1326,6 +1326,10 @@ pub(crate) const CODECS_WEBOS: &[(&str, Label)] = CODECS.split_at(4).0;
 /// measured on one.
 pub(crate) const CODECS_TIZEN: &[(&str, Label)] = CODECS.split_at(3).0;
 
+/// A CoreELEC box takes H.264 and HEVC. Its newer chips decode AV1 too, which the client does
+/// not feed them yet.
+pub(crate) const CODECS_KODI: &[(&str, Label)] = CODECS.split_at(3).0;
+
 /// The codecs this platform decodes.
 pub(super) fn codecs(platform: crate::platform::Platform) -> &'static [(&'static str, Label)] {
     platform.facts().codecs

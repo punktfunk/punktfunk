@@ -1299,7 +1299,7 @@ fn a_file_is_solved_without_a_controller_too() {
 }
 
 /// Packets of ten exposures a second, for a session that is closed at any moment.
-fn packets(made: &Made, n: usize) -> Vec<(i64, Vec<u8>)> {
+pub(crate) fn packets(made: &Made, n: usize) -> Vec<(i64, Vec<u8>)> {
     let lens = &made.play.rig.calibration.cameras[0].lens;
     let at = |k: usize| T0 + k as i64 * 100 * MS;
     let packet = |t: i64| light_packet((t / 1000) as u32, lens, &made.play.lights(t));
