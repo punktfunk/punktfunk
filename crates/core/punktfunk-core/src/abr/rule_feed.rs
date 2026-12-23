@@ -4,7 +4,7 @@
 //! with each entry it reads, so both take one path to a decision. An entry with nothing the rule
 //! asks about steps nothing, and a value that was not measured stays that way.
 
-use super::frame_rule::{self, Fact, HandIn, Host, Picture, Report, Run};
+use super::frame_rule::{self, Fact, HandIn, Host, Picture, Report, Run, TRAIN_INDEX};
 use super::record::{AskedBy, Config, Control, Entry, Sent};
 use crate::quic::v2::report::Arrival;
 use crate::transport::{LinkFacts, IFACE_KIND_ETHERNET};
@@ -50,6 +50,42 @@ fn upper(config: &Config) -> f64 {
     most * interval_us(config)
 }
 
+/// What the rule is told of a session of `config` that joins.
+fn rule_config(config: &Config) -> frame_rule::Config {
+    let interval_us = interval_us(config);
+    let opening = speed(config.opening_kbps.unwrap_or(OPENING_KBPS)) * interval_us;
+    let ports = [port(config.host_link), port(config.client_link)];
+    frame_rule::Config {
+        address: config.path.unwrap_or(0).into(),
+        interval_us,
+        upper: upper(config),
+        opening,
+        // A clock that names no error proves no stretched arrival.
+        stamp_error_us: config.stamp_error_us.map_or(f64::INFINITY, f64::from),
+        fixed: (config.control == Control::Fixed).then_some(opening),
+        port: ports.into_iter().flatten().reduce(f64::min),
+    }
+}
+
+/// The rule's frame `index` as `sent`, whose last run ended at `end_us`.
+fn facts(index: u64, end_us: f64, sent: &Sent) -> frame_rule::Sent {
+    let start_us = end_us - f64::from(sent.runs.end_us());
+    let runs = sent.runs.iter().filter(|run| run.bytes > 0).map(|run| Run {
+        start_us: start_us + f64::from(run.start_us),
+        bytes: run.bytes.into(),
+        // A run the socket took in less than the clock's step.
+        pace: f64::from(run.bytes) / f64::from(run.fed_us.max(1)),
+    });
+    frame_rule::Sent {
+        index,
+        runs: runs.collect(),
+        packets: sent.packets,
+        queued: sent.queued,
+        encode_wait_us: sent.encode_wait_us.map(f64::from),
+        encode_us: sent.encode_us.map(f64::from),
+    }
+}
+
 impl RuleFeed {
     pub fn new(id: u32, start_us: f64) -> RuleFeed {
         RuleFeed {
@@ -63,8 +99,9 @@ impl RuleFeed {
     }
 
     /// Steps the rule with what `entry`, learned `at_us` microseconds into the session, says. The
-    /// first config joins the session and the end leaves it. The decision is `None` when the entry
-    /// is no fact of the rule.
+    /// first config joins the session and the end leaves it. The opening train joins it anew:
+    /// the rule's wait for the train's report begins when the train leaves, and nothing else was
+    /// sent before. The decision is `None` when the entry is no fact of the rule.
     pub fn step(
         &mut self,
         host: Host,
@@ -94,7 +131,18 @@ impl RuleFeed {
                 Some(sent) => take(host, Fact::Sent(&sent)),
                 None => (host, None),
             },
-            Entry::Arrival(arrival) => match self.report(arrival) {
+            Entry::Train(sent) => {
+                let Some(config) = &self.config else {
+                    return (host, None);
+                };
+                let host = host.join(id, rule_config(config), now_us);
+                take(host, Fact::Sent(&facts(TRAIN_INDEX, now_us, sent)))
+            }
+            Entry::Arrival(arrival) => match self.report(self.index(arrival.index), arrival) {
+                Some(report) => take(host, Fact::Report(&report)),
+                None => (host, None),
+            },
+            Entry::TrainArrival(arrival) => match self.report(Some(TRAIN_INDEX), arrival) {
                 Some(report) => take(host, Fact::Report(&report)),
                 None => (host, None),
             },
@@ -129,19 +177,7 @@ impl RuleFeed {
         let fixed = |kbps: u32| is_fixed.then(|| speed(kbps) * interval_us);
         let before = self.config.replace(config.clone());
         let Some(before) = before else {
-            let opening = config.opening_kbps.unwrap_or(OPENING_KBPS);
-            let ports = [port(config.host_link), port(config.client_link)];
-            let rule = frame_rule::Config {
-                address: config.path.unwrap_or(0).into(),
-                interval_us,
-                upper: upper(config),
-                opening: speed(opening) * interval_us,
-                // A clock that names no error proves no stretched arrival.
-                stamp_error_us: config.stamp_error_us.map_or(f64::INFINITY, f64::from),
-                fixed: fixed(opening),
-                port: ports.into_iter().flatten().reduce(f64::min),
-            };
-            return host.join(self.id, rule, now_us);
+            return host.join(self.id, rule_config(config), now_us);
         };
         if (before.refresh_mhz, before.upper_kbps) != (config.refresh_mhz, config.upper_kbps) {
             host = host.refresh(self.id, interval_us, upper(config));
@@ -175,26 +211,13 @@ impl RuleFeed {
         if self.newest.is_none_or(|(_, newest)| index > newest) {
             self.newest = Some((sent.index, index));
         }
-        let start_us = end_us - f64::from(sent.runs.end_us());
-        let runs = sent.runs.iter().filter(|run| run.bytes > 0).map(|run| Run {
-            start_us: start_us + f64::from(run.start_us),
-            bytes: run.bytes.into(),
-            // A run the socket took in less than the clock's step.
-            pace: f64::from(run.bytes) / f64::from(run.fed_us.max(1)),
-        });
-        Some(frame_rule::Sent {
-            index,
-            runs: runs.collect(),
-            packets: sent.packets,
-            queued: sent.queued,
-            encode_wait_us: sent.encode_wait_us.map(f64::from),
-            encode_us: sent.encode_us.map(f64::from),
-        })
+        Some(facts(index, end_us, sent))
     }
 
-    /// `None` when the client did not say how many packets came.
-    fn report(&mut self, a: &Arrival) -> Option<Report> {
-        let index = self.index(a.index)?;
+    /// `None` for a frame the rule has no `index` for, and when the client did not say how many
+    /// packets came.
+    fn report(&mut self, index: Option<u64>, a: &Arrival) -> Option<Report> {
+        let index = index?;
         let mut report = Report {
             index,
             first_us: None,
@@ -289,7 +312,7 @@ mod tests {
             packets: Some(9),
             last_quarter: None,
         };
-        let report = feed.report(&arrival).unwrap();
+        let report = feed.report(Some(1), &arrival).unwrap();
         assert_eq!((report.first_us, report.last_us), (Some(700.0), 790.0));
         assert_eq!((report.after_first, report.gap_us), (6e3, 0.0));
         assert_eq!((report.packets, report.last_quarter), (9, None));
@@ -298,13 +321,13 @@ mod tests {
             last_quarter: Some(2),
             ..arrival
         };
-        let report = feed.report(&untimed).unwrap();
+        let report = feed.report(Some(1), &untimed).unwrap();
         assert_eq!((report.first_us, report.last_quarter), (None, Some(2)));
         let uncounted = Arrival {
             packets: None,
             ..arrival
         };
-        assert!(feed.report(&uncounted).is_none());
+        assert!(feed.report(Some(1), &uncounted).is_none());
     }
 
     #[test]
@@ -473,11 +496,12 @@ mod tests {
                 Fact::HandIn(h) => h.index,
                 Fact::Picture(p) => p.index,
             };
-            // The host sends no train yet, and a frame about to be encoded leaves no entry.
-            if index == TRAIN_INDEX {
+            // A frame about to be encoded leaves no entry.
+            if matches!(fact, Fact::Next) {
                 return self.decisions.last().map(|d| d.1.clone());
             }
-            let index = self.wire(index);
+            let is_train = index == TRAIN_INDEX;
+            let index = if is_train { 0 } else { self.wire(index) };
             let time = |at: f64| time(index, at.round() as u64);
             match fact {
                 Fact::Next => None,
@@ -510,7 +534,12 @@ mod tests {
                         runs,
                         ..Sent::default()
                     };
-                    self.put(start_us + f64::from(runs.end_us()), Entry::Sent(sent))
+                    let entry = if is_train {
+                        Entry::Train(sent)
+                    } else {
+                        Entry::Sent(sent)
+                    };
+                    self.put(start_us + f64::from(runs.end_us()), entry)
                 }
                 Fact::Report(r) => {
                     let arrival = Arrival {
@@ -522,7 +551,12 @@ mod tests {
                         packets: Some(r.packets as u16),
                         last_quarter: r.last_quarter.map(|n| n as u16),
                     };
-                    self.put(now_us, Entry::Arrival(arrival))
+                    let entry = if is_train {
+                        Entry::TrainArrival(arrival)
+                    } else {
+                        Entry::Arrival(arrival)
+                    };
+                    self.put(now_us, entry)
                 }
                 Fact::HandIn(h) => self.put(now_us, Entry::HandedToDecoder(time(h.hand_in_us))),
                 Fact::Picture(p) => self.put(now_us, Entry::PictureOut(time(p.out_us))),
@@ -563,6 +597,47 @@ mod tests {
             assert!(text.starts_with("replayed alone: a session that shared its path"));
             assert!(text.contains(" decision: "), "{text}");
         }
+    }
+
+    /// The train's wait starts when it leaves, however long the session is up. Its report ends
+    /// the hold at the link's cost, and without one the first frame ends it.
+    #[test]
+    fn the_train_opens_the_session() {
+        let opens = |arrival: Option<Arrival>| {
+            let mut tape = Tape::new(0, false);
+            tape.put(0.0, Entry::Config(config()));
+            let late = tape.put(2e6, Entry::Config(config())).unwrap();
+            assert!(!late.hold_video);
+            let train = Sent {
+                packets: 32,
+                ..frame(0, &[(0, 40, 46_080)])
+            };
+            let held = tape.put(2e6, Entry::Train(train)).unwrap();
+            assert!(held.hold_video && held.cost.is_none());
+            match arrival {
+                Some(a) => tape.put(2_060_000.0, Entry::TrainArrival(a)).unwrap(),
+                None => {
+                    let first = Entry::Sent(frame(0, &[(0, 40, 40_000)]));
+                    tape.put(2_251_000.0, first).unwrap()
+                }
+            }
+        };
+        // 44,640 bytes in 35.7 ms are 10 Mbit/s: seven tenths of it.
+        let at_10_mbit = Arrival {
+            index: 0,
+            first_read_us: Some(1_000),
+            span_us: Some(35_712),
+            later_bytes: Some(44_640),
+            longest_gap_us: Some(1_200),
+            packets: Some(32),
+            last_quarter: Some(8),
+        };
+        let d = opens(Some(at_10_mbit));
+        assert!(!d.hold_video);
+        assert!((d.rate_bps / 7e6 - 1.0).abs() < 0.02, "{d:?}");
+        let d = opens(None);
+        assert!(!d.hold_video);
+        assert_eq!((d.rate_bps / 1e6).round(), 20.0);
     }
 
     /// A paced frame arrives as fast as it left, and costs its pace.

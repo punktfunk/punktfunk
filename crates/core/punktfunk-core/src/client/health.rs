@@ -85,7 +85,8 @@ pub fn speed_test(
     c: &NativeClient,
     mut progress: impl FnMut(u32),
 ) -> Result<SpeedReport, SpeedError> {
-    let ramp = (c.host_caps2() & HOST_CAP2_RAMP != 0)
+    // A stream whose host decides the rate runs no ramp to wait for.
+    let ramp = (c.host_caps2() & HOST_CAP2_RAMP != 0 && !c.shared.host_decides())
         .then(|| wait_for_ramp(c))
         .flatten();
     let Some(ceiling_kbps) = ramp

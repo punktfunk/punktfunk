@@ -241,6 +241,10 @@ pub use seal::{set_lane_boost, SealSink, SendFn};
 /// Batches [`Session::flush_backlog`] discards at most: a line-rate sender cannot pin it.
 const FLUSH_BATCHES: usize = 128 * 1024;
 
+/// Packets of a session's opening train ([`Session::submit_train`]): enough to show a slow
+/// link's rate, few enough to cost a fast one a round trip at most.
+const TRAIN_PACKETS: usize = 32;
+
 /// How a received packet was opened.
 enum Opened {
     /// In place in the received buffer: the packet is this range of it.
@@ -932,9 +936,26 @@ impl Session {
     /// Returns `(wire packets offered, packets the send buffer refused)`. A burst adds these
     /// up itself: video shares the send loop, so a [`Stats`] delta would count its shards too.
     pub fn submit_probe_frame(&mut self, data: &[u8], pts_ns: u64) -> Result<(u32, u32)> {
+        self.submit_probe(data, pts_ns, 0)
+    }
+
+    /// Host: seal and send the session's opening train, [`TRAIN_PACKETS`] packets of the shard
+    /// size back to back, for a client that measures it: call it once, before the first video
+    /// frame. No parity goes with it. Returns what [`Self::submit_probe_frame`] does.
+    pub fn submit_train(&mut self, pts_ns: u64) -> Result<(u32, u32)> {
+        let filler = vec![0u8; TRAIN_PACKETS * self.packetizer.shard_payload()];
+        let fec_percent = self.fec_percent();
+        self.set_fec_percent(0);
+        let sent = self.submit_probe(&filler, pts_ns, crate::packet::FLAG_TRAIN);
+        self.set_fec_percent(fec_percent);
+        sent
+    }
+
+    /// One frame of probe filler, `mark` beside its [`crate::packet::FLAG_PROBE`].
+    fn submit_probe(&mut self, data: &[u8], pts_ns: u64, mark: u32) -> Result<(u32, u32)> {
         let idx = self.packetizer.alloc_probe_index();
-        let wires =
-            self.seal_frame_inner(data, pts_ns, crate::packet::FLAG_PROBE as u32, Some(idx))?;
+        let flags = u32::from(crate::packet::FLAG_PROBE) | mark;
+        let wires = self.seal_frame_inner(data, pts_ns, flags, Some(idx))?;
         let refs: Vec<&[u8]> = wires.iter().map(|w| w.as_slice()).collect();
         let offered = refs.len() as u32;
         let t0 = self.seal_perf.is_some().then(std::time::Instant::now);
@@ -1042,6 +1063,23 @@ impl Session {
     /// Client: note when each frame's packets came in, for [`Self::take_arrivals`].
     pub fn set_note_arrivals(&mut self, on: bool) {
         self.reassembler.set_note_arrivals(on);
+    }
+
+    /// Client: measure the session's opening train, for [`Self::take_train`]. Arrivals must be
+    /// noted too.
+    pub fn set_measure_train(&mut self, on: bool) {
+        self.reassembler.set_measure_train(on);
+    }
+
+    /// See [`Reassembler::take_train`].
+    pub fn take_train(&mut self) -> Option<crate::quic::v2::report::Arrival> {
+        self.reassembler
+            .take_train(crate::stats::now_monotonic_ns() / 1_000)
+    }
+
+    /// The opening train is arriving, so [`Self::take_train`] has a deadline to meet.
+    pub fn train_arriving(&self) -> bool {
+        self.reassembler.train_arriving()
     }
 
     /// See [`Reassembler::take_arrivals`].
@@ -2225,6 +2263,53 @@ mod wire_equivalence_tests {
         host.submit_probe_frame(&pattern(500), origin).unwrap();
         let probe = client.poll_frame().unwrap();
         assert!(probe.flags & crate::packet::FLAG_PROBE as u32 != 0);
+    }
+
+    /// A train is its data packets alone, reported once. The stream's parity stands after it.
+    #[test]
+    fn an_opening_train_is_reported_once() {
+        let origin = 1_700_000_000_000_000_000;
+        let (mut host, mut client) = v2_pair(0);
+        client.set_note_arrivals(true);
+        client.set_measure_train(true);
+        host.submit_probe_frame(&pattern(9_000), origin).unwrap();
+        client.poll_frame().unwrap();
+        assert!(!client.train_arriving(), "a speed test's burst is no train");
+        assert_eq!(client.take_train(), None);
+
+        assert_eq!(host.submit_train(origin).unwrap(), (32, 0));
+        assert_eq!(host.fec_percent(), 25);
+        let filler = client.poll_frame().unwrap();
+        assert!(filler.flags & crate::packet::FLAG_PROBE as u32 != 0);
+        assert!(client.train_arriving());
+        let train = client.take_train().unwrap();
+        assert_eq!((train.packets, train.last_quarter), (Some(32), Some(8)));
+        host.submit_train(origin).unwrap();
+        client.poll_frame().unwrap();
+        assert_eq!(
+            (client.take_train(), client.train_arriving()),
+            (None, false)
+        );
+        assert_eq!(client.take_arrivals(), [], "no video frame came");
+    }
+
+    /// Once video has started, or without [`Session::set_measure_train`], a train is not
+    /// reported.
+    #[test]
+    fn a_train_behind_video_is_not_reported() {
+        let origin = 1_700_000_000_000_000_000;
+        for measured in [true, false] {
+            let (mut host, mut client) = v2_pair(0);
+            client.set_note_arrivals(true);
+            client.set_measure_train(measured);
+            if measured {
+                host.submit_frame(&pattern(5_000), origin, 0).unwrap();
+                client.poll_frame().unwrap();
+            }
+            host.submit_train(origin).unwrap();
+            client.poll_frame().unwrap();
+            assert_eq!(client.take_train(), None);
+        }
     }
 
     /// Parity repairs a dropped shard on the v2 wire.

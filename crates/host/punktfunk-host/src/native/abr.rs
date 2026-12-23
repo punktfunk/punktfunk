@@ -1,26 +1,36 @@
-//! The facts of every session's frames, in one place, and each session's record of them.
+//! The facts of every session's frames, in one place: each session's record of them, and what the
+//! rule decides from them.
 //!
 //! A session's threads push what they learn through its [`Recorder`] into one queue and never
 //! wait on it. One thread for the whole host, started with the first session, takes the facts in
 //! order: [`Host::take`] is one fact for one session, with the state of every session at hand.
 //! Once a second it also ends the sessions whose end a full queue lost ([`Host::sweep`]). It never
 //! waits either: a second thread writes the files ([`writer`]), and what that one is too far
-//! behind to take is counted in the record. Nothing here decides anything yet.
+//! behind to take is counted in the record.
+//!
+//! For a session whose rate the host decides, each fact also steps the rule
+//! ([`punktfunk_core::abr::frame_rule`]), as an entry of the record does in a replay. The
+//! session's threads act on its [`Decided`].
 //!
 //! A client's report costs at most one entry of each kind for each frame the host sent
 //! ([`SentFrames`]), so a client cannot fill the disk.
 
+mod decided;
 mod files;
 mod writer;
+
+pub(crate) use decided::Decided;
 
 use crate::send_pacing::HandOff;
 use crate::stats_recorder::DriverSample;
 use files::Store;
-use punktfunk_core::abr::record::{self, AskedBy, Config, Entry, Sent};
-use punktfunk_core::quic::v2::report;
+use punktfunk_core::abr::frame_rule::{self, Why};
+use punktfunk_core::abr::record::{self, AskedBy, Config, Control, Entry, Sent, Told};
+use punktfunk_core::abr::rule_feed::{self, RuleFeed};
+use punktfunk_core::quic::v2::report::{self, Arrival};
 use punktfunk_core::quic::VideoFormat;
 use punktfunk_core::Mode;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
@@ -53,6 +63,9 @@ enum What {
         kbps: u32,
         by: AskedBy,
     },
+    /// The user's own rate, `None` for Automatic.
+    Chosen(Option<u32>),
+    Train(Sent),
     Sent(Sent),
     /// One datagram of the client's.
     Report(Vec<report::Entry>),
@@ -64,8 +77,10 @@ struct Begins {
     /// Kept in memory only: the record has a number in its place.
     address: IpAddr,
     started_unix_ms: u64,
+    start: Instant,
     config: Config,
     shared: Arc<Shared>,
+    decided: Option<Arc<Decided>>,
 }
 
 /// What a session's recorder tells the thread beside the queue.
@@ -94,15 +109,20 @@ struct Inner {
 
 impl Recorder {
     /// Begins the facts of a session of `device` at `address`, which opens at a rate `by` asked.
-    /// With `PUNKTFUNK_ABR_RECORD=0` they reach no file. `None` in a unit test.
+    /// They step the rule for a session with a `decided`. With `PUNKTFUNK_ABR_RECORD=0` they reach
+    /// no file. `None` in a unit test whose session decides nothing.
     pub(crate) fn begin(
         device: (&str, IpAddr),
         config: Config,
         opening: (u32, AskedBy),
+        decided: Option<Arc<Decided>>,
     ) -> Option<Recorder> {
+        if cfg!(test) && decided.is_none() {
+            return None;
+        }
         static HOST: OnceLock<Option<SyncSender<Fact>>> = OnceLock::new();
-        let queue = HOST.get_or_init(|| (!cfg!(test)).then(start_host).flatten());
-        Recorder::on(queue.clone()?, device, config, opening)
+        let queue = HOST.get_or_init(start_host);
+        Recorder::on(queue.clone()?, device, config, opening, decided)
     }
 
     fn on(
@@ -110,16 +130,20 @@ impl Recorder {
         (device, address): (&str, IpAddr),
         config: Config,
         (kbps, by): (u32, AskedBy),
+        decided: Option<Arc<Decided>>,
     ) -> Option<Recorder> {
         static SESSIONS: AtomicU64 = AtomicU64::new(0);
         let shared = Arc::new(Shared::default());
         let session = SESSIONS.fetch_add(1, Ordering::Relaxed);
+        let start = Instant::now();
         let begins = What::Begins(Box::new(Begins {
             device: device.to_owned(),
             address: address.to_canonical(),
             started_unix_ms: crate::clock::unix_ms(),
+            start,
             config: config.clone(),
             shared: shared.clone(),
+            decided,
         }));
         let begun = queue.try_send(Fact {
             session,
@@ -133,7 +157,7 @@ impl Recorder {
         let recorder = Recorder(Arc::new(Inner {
             queue,
             session,
-            start: Instant::now(),
+            start,
             config,
             shared,
         }));
@@ -154,8 +178,15 @@ impl Recorder {
         };
     }
 
-    /// The session now streams `mode` in `format` out of `encoder`.
-    pub(crate) fn streams(&self, mode: Mode, format: VideoFormat, encoder: &str) {
+    /// The session now streams `mode` in `format` out of `encoder`, a PyroWave stream at no more
+    /// than its `pin`.
+    pub(crate) fn streams(
+        &self,
+        mode: Mode,
+        format: VideoFormat,
+        encoder: &str,
+        pin_kbps: Option<u32>,
+    ) {
         self.push(
             Instant::now(),
             What::Config(Config {
@@ -164,7 +195,7 @@ impl Recorder {
                 refresh_mhz: mode.millihz(),
                 codec: format.codec.as_str().to_owned(),
                 encoder: encoder.to_owned(),
-                upper_kbps: upper_kbps(mode, format),
+                upper_kbps: pin_kbps.or_else(|| upper_kbps(mode, format)),
                 ..self.0.config.clone()
             }),
         );
@@ -175,16 +206,30 @@ impl Recorder {
         self.push(Instant::now(), What::Rate { kbps, by });
     }
 
-    /// A frame left as `hand_off`, which fills in `sent`'s packets and runs. Timed by the end of
-    /// its last run.
+    /// The user fixed the rate of a session the host decides, or chose Automatic again.
+    pub(crate) fn chosen(&self, kbps: Option<u32>) {
+        self.push(Instant::now(), What::Chosen(kbps));
+    }
+
+    /// The opening train left as `hand_off`.
+    pub(crate) fn train(&self, hand_off: &HandOff) {
+        self.left(hand_off, Sent::default(), What::Train);
+    }
+
+    /// A frame left as `hand_off`, which fills in `sent`'s packets and runs.
     pub(crate) fn sent(&self, hand_off: &HandOff, sent: Sent) {
+        self.left(hand_off, sent, What::Sent);
+    }
+
+    /// Timed by the end of the last run.
+    fn left(&self, hand_off: &HandOff, sent: Sent, what: fn(Sent) -> What) {
         let us = Duration::from_micros(hand_off.runs.end_us().into());
         let left = hand_off
             .started
             .map_or_else(Instant::now, |start| start + us);
         self.push(
             left,
-            What::Sent(Sent {
+            what(Sent {
                 packets: hand_off.packets,
                 refused: hand_off.refused,
                 runs: hand_off.runs,
@@ -240,9 +285,10 @@ pub(crate) fn upper_kbps(mode: Mode, format: VideoFormat) -> Option<u32> {
 }
 
 /// Starts the host's one thread for facts, and the one that writes them unless
-/// `PUNKTFUNK_ABR_RECORD=0`. Both queues live as long as the host.
+/// `PUNKTFUNK_ABR_RECORD=0`. Both queues live as long as the host. A test writes no file here.
 fn start_host() -> Option<SyncSender<Fact>> {
-    let writer = super::HostKnobs::get().abr_record.then(|| {
+    let records = super::HostKnobs::get().abr_record && !cfg!(test);
+    let writer = records.then(|| {
         let store = Store::host();
         start("punktfunk-abr-file", move |entries| {
             Writer::new(store).run(&entries)
@@ -298,6 +344,10 @@ struct Host {
     sessions: HashMap<u64, Session>,
     /// The number a record has for each client address. Two sessions with one share a path.
     paths: HashMap<IpAddr, u16>,
+    /// The rule's state of the sessions whose rate the host decides, on the clock that starts at
+    /// `epoch`.
+    rule: frame_rule::Host,
+    epoch: Instant,
 }
 
 impl Host {
@@ -306,6 +356,8 @@ impl Host {
             writer,
             sessions: HashMap::new(),
             paths: HashMap::new(),
+            rule: frame_rule::Host::new(None),
+            epoch: Instant::now(),
         }
     }
 
@@ -335,12 +387,12 @@ impl Host {
     /// Ends each session that is over and has no fact left in the queue. One whose end the full
     /// writer did not take stays for the next sweep.
     fn sweep(&mut self) {
-        let writer = self.writer.as_ref();
+        let (writer, rule) = (self.writer.as_ref(), &mut self.rule);
         self.sessions.retain(|_, session| {
             let shared = &session.shared;
             let drained = session.taken == shared.pushed.load(Ordering::Relaxed);
             match shared.ended.get().copied() {
-                Some(at_us) if drained => !session.note(at_us, Entry::End, writer),
+                Some(at_us) if drained => !session.note(at_us, Entry::End, rule, writer),
                 _ => true,
             }
         });
@@ -358,7 +410,13 @@ impl Host {
                 self.sweep();
                 let next = (self.paths.len() % usize::from(u16::MAX)) as u16;
                 let path = *self.paths.entry(b.address).or_insert(next);
-                let session = Session::begin(id, *b, path, self.writer.as_ref());
+                // Every session shares the host's port. One that begins alone brings its speed.
+                if b.decided.is_some() && self.sessions.values().all(|s| s.ruled.is_none()) {
+                    self.rule = frame_rule::Host::new(rule_feed::port(b.config.host_link));
+                }
+                let start_us = b.start.saturating_duration_since(self.epoch).as_micros() as f64;
+                let writer = self.writer.as_ref();
+                let session = Session::begin(id, *b, path, start_us, &mut self.rule, writer);
                 self.sessions.insert(id, session);
                 return;
             }
@@ -366,7 +424,7 @@ impl Host {
             What::Ends => return self.sweep(),
             what => what,
         };
-        let writer = self.writer.as_ref();
+        let (writer, rule) = (self.writer.as_ref(), &mut self.rule);
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
@@ -374,26 +432,44 @@ impl Host {
         match what {
             What::Begins(_) | What::Ends => {}
             What::Config(config) => {
-                let path = session.config.path;
-                let config = Config { path, ..config };
-                if config != session.config {
-                    session.config = config.clone();
-                    session.note(at_us, Entry::Config(config), writer);
-                }
+                let (path, control) = (session.config.path, session.config.control);
+                let config = Config {
+                    path,
+                    control,
+                    ..config
+                };
+                session.configure(at_us, config, rule, writer);
             }
             What::Rate { kbps, by } => {
                 if std::mem::replace(&mut session.rate_kbps, kbps) != kbps {
-                    session.note(at_us, Entry::Rate { kbps, by }, writer);
+                    session.note(at_us, Entry::Rate { kbps, by }, rule, writer);
                 }
+            }
+            What::Chosen(fixed) => {
+                let control = match fixed {
+                    Some(_) => Control::Fixed,
+                    None => Control::HostDecides,
+                };
+                let config = session.config.clone();
+                session.configure(at_us, Config { control, ..config }, rule, writer);
+                if let Some(kbps) = fixed {
+                    session.rate_kbps = kbps;
+                    let by = AskedBy::Fixed;
+                    session.note(at_us, Entry::Rate { kbps, by }, rule, writer);
+                }
+            }
+            What::Train(sent) => {
+                session.frames.train_out = true;
+                session.note(at_us, Entry::Train(sent), rule, writer);
             }
             What::Sent(sent) => {
                 session.frames.sent(sent.index);
-                session.note(at_us, Entry::Sent(sent), writer);
+                session.note(at_us, Entry::Sent(sent), rule, writer);
             }
             What::Report(entries) => {
                 for entry in entries {
                     if let Some(entry) = session.frames.first_report(entry) {
-                        session.note(at_us, entry, writer);
+                        session.note(at_us, entry, rule, writer);
                     }
                 }
             }
@@ -414,10 +490,104 @@ struct Session {
     recorded: bool,
     /// Facts and entries that a full queue lost since the record last said so.
     missing: u32,
+    /// For a session whose rate the host decides.
+    ruled: Option<Ruled>,
+}
+
+/// One session's way through the rule.
+struct Ruled {
+    feed: RuleFeed,
+    told: Told,
+    count: Count,
+    ask: decided::Ask,
+    /// The opening train left, or video did.
+    began: bool,
+    decided: Arc<Decided>,
+}
+
+/// The packets of the frames whose fate is known. A frame's is once its report came, a later
+/// frame's came, or the rule gave the reports up. The last two count it lost whole; a report that
+/// comes after all brings its packets back.
+#[derive(Default)]
+struct Count {
+    /// Index and packets of each frame that waits for its report, oldest first.
+    waiting: VecDeque<(u32, u32)>,
+    sent: u32,
+    arrived: u32,
+}
+
+impl Count {
+    /// Packets the socket refused never reached the link.
+    fn sent(&mut self, sent: &Sent) {
+        let packets = sent.packets.saturating_sub(sent.refused);
+        self.waiting.push_back((sent.index, packets));
+        if self.waiting.len() > SENT_KEPT {
+            self.settle(1);
+        }
+    }
+
+    fn arrived(&mut self, arrival: &Arrival) {
+        let at = self.waiting.iter().position(|w| w.0 == arrival.index);
+        self.settle(at.map_or(0, |at| at + 1));
+        let packets = arrival.packets.unwrap_or(0).into();
+        self.arrived = self.arrived.wrapping_add(packets);
+    }
+
+    fn give_up(&mut self) {
+        self.settle(self.waiting.len());
+    }
+
+    fn settle(&mut self, frames: usize) {
+        let packets: u32 = self.waiting.drain(..frames).map(|w| w.1).sum();
+        self.sent = self.sent.wrapping_add(packets);
+    }
+}
+
+impl Ruled {
+    /// Steps the rule with `entry` and hands the decision to the session's threads. `Some` when it
+    /// belongs in the record.
+    fn step(
+        &mut self,
+        rule: &mut frame_rule::Host,
+        at_us: u64,
+        entry: &Entry,
+        config: &Config,
+    ) -> Option<record::Decision> {
+        let host = std::mem::replace(rule, frame_rule::Host::new(None));
+        let (host, decision) = self.feed.step(host, at_us, entry);
+        *rule = host;
+        match entry {
+            Entry::Sent(sent) => {
+                self.count.sent(sent);
+                self.ask.sent(at_us, sent, config.refresh_mhz);
+            }
+            Entry::Arrival(arrival) => self.count.arrived(arrival),
+            _ => {}
+        }
+        let decision = decision?;
+        if decision.why == Why::NoReports {
+            self.count.give_up();
+        }
+        self.decided.count(self.count.sent, self.count.arrived);
+        self.began |= matches!(entry, Entry::Train(_) | Entry::Sent(_));
+        let fixed = config.control == Control::Fixed;
+        let target = decided::target_kbps(&decision);
+        let ask = self.ask.rate(target, decision.trouble, fixed);
+        self.decided.decide(&decision, ask, self.began, fixed);
+        self.told.take(&decision)
+    }
 }
 
 impl Session {
-    fn begin(id: u64, b: Begins, path: u16, writer: Option<&SyncSender<ToFile>>) -> Session {
+    /// `start_us`: the session's start on the rule's clock.
+    fn begin(
+        id: u64,
+        b: Begins,
+        path: u16,
+        start_us: f64,
+        rule: &mut frame_rule::Host,
+        writer: Option<&SyncSender<ToFile>>,
+    ) -> Session {
         let config = Config {
             path: Some(path),
             ..b.config
@@ -440,14 +610,54 @@ impl Session {
             shared: b.shared,
             recorded,
             missing: 0,
+            ruled: b.decided.map(|decided| Ruled {
+                feed: RuleFeed::new(id as u32, start_us),
+                told: Told::default(),
+                count: Count::default(),
+                ask: decided::Ask::default(),
+                began: false,
+                decided,
+            }),
         };
-        session.note(0, Entry::Config(config), writer);
+        session.note(0, Entry::Config(config), rule, writer);
         session
+    }
+
+    /// The session goes on with `config`.
+    fn configure(
+        &mut self,
+        at_us: u64,
+        config: Config,
+        rule: &mut frame_rule::Host,
+        writer: Option<&SyncSender<ToFile>>,
+    ) {
+        if config != self.config {
+            self.config = config.clone();
+            self.note(at_us, Entry::Config(config), rule, writer);
+        }
+    }
+
+    /// Steps the rule with an entry where the host decides, and hands the writer the entry and the
+    /// decision. `false` when the writer's full queue did not take the entry.
+    fn note(
+        &mut self,
+        at_us: u64,
+        entry: Entry,
+        rule: &mut frame_rule::Host,
+        writer: Option<&SyncSender<ToFile>>,
+    ) -> bool {
+        let (ruled, config) = (self.ruled.as_mut(), &self.config);
+        let decision = ruled.and_then(|r| r.step(rule, at_us, &entry, config));
+        let taken = self.write(at_us, entry, writer);
+        if let Some(decision) = decision {
+            self.write(at_us, Entry::Decision(decision), writer);
+        }
+        taken
     }
 
     /// Hands the writer an entry, after a note of what was lost before it. `false` when the
     /// writer's full queue did not take it.
-    fn note(&mut self, at_us: u64, entry: Entry, writer: Option<&SyncSender<ToFile>>) -> bool {
+    fn write(&mut self, at_us: u64, entry: Entry, writer: Option<&SyncSender<ToFile>>) -> bool {
         self.missing += self.shared.missed.swap(0, Ordering::Relaxed);
         let Some(writer) = writer.filter(|_| self.recorded) else {
             return true;
@@ -474,18 +684,25 @@ impl Session {
     }
 }
 
-/// The newest [`SENT_KEPT`] frames sent, each with the kinds of report already taken for it.
-struct SentFrames(Vec<Option<(u32, u8)>>);
+struct SentFrames {
+    /// The newest [`SENT_KEPT`] frames sent, each with the kinds of report already taken for it.
+    newest: Vec<Option<(u32, u8)>>,
+    /// The opening train left, and its report did not come yet.
+    train_out: bool,
+}
 
 impl Default for SentFrames {
     fn default() -> SentFrames {
-        SentFrames(vec![None; SENT_KEPT])
+        SentFrames {
+            newest: vec![None; SENT_KEPT],
+            train_out: false,
+        }
     }
 }
 
 impl SentFrames {
     fn sent(&mut self, index: u32) {
-        self.0[index as usize % SENT_KEPT] = Some((index, 0));
+        self.newest[index as usize % SENT_KEPT] = Some((index, 0));
     }
 
     /// `entry` as the record holds it, the first time it comes for a frame that was sent.
@@ -494,10 +711,11 @@ impl SentFrames {
             report::Entry::Frame(a) => (a.index, 1, Entry::Arrival(a)),
             report::Entry::HandedToDecoder(t) => (t.index, 2, Entry::HandedToDecoder(t)),
             report::Entry::PictureOut(t) => (t.index, 4, Entry::PictureOut(t)),
-            // No host sends an opening train.
-            report::Entry::Train(_) => return None,
+            report::Entry::Train(a) => {
+                return std::mem::take(&mut self.train_out).then_some(Entry::TrainArrival(a));
+            }
         };
-        let (_, taken) = self.0[index as usize % SENT_KEPT]
+        let (_, taken) = self.newest[index as usize % SENT_KEPT]
             .as_mut()
             .filter(|(sent, taken)| *sent == index && taken & bit == 0)?;
         *taken |= bit;
@@ -511,7 +729,7 @@ pub(crate) fn for_test() -> (Recorder, impl FnOnce() -> Vec<Sent>) {
     let (queue, facts) = sync_channel(QUEUE);
     let config = Config::default();
     let device = ("test", std::net::Ipv4Addr::LOCALHOST.into());
-    let recorder = Recorder::on(queue, device, config, (20_000, AskedBy::Host));
+    let recorder = Recorder::on(queue, device, config, (20_000, AskedBy::Host), None);
     let sent = move || {
         let sent = facts.into_iter().filter_map(|f| match f.what {
             What::Sent(sent) => Some(sent),

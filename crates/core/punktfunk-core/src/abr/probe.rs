@@ -26,7 +26,7 @@ const PROBE_MS: u32 = 800;
 const PROBE_DELAY: Duration = Duration::from_secs(2);
 /// Queue and QUIC loss recovery sit between the host's "complete" and our
 /// receipt. A result later than this is not about the burst.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// One ramp step. A 5 Mbps step is a dozen packets at this length, and the
 /// whole ramp fits inside one bring-up.

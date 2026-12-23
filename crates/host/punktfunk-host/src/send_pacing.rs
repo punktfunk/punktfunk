@@ -46,7 +46,7 @@ impl HandOff {
     /// Adds one send call of `packets`, of which the socket took `taken`. `clock` is when the
     /// pacer's clock let the call go and the frame's pace in kbps, `None` in a burst. The run ends
     /// where the pause before the call is over twice what the clock asked for.
-    fn add(
+    pub(crate) fn add(
         &mut self,
         clock: Option<(Instant, u32)>,
         (from, to): (Instant, Instant),
@@ -463,6 +463,8 @@ pub(crate) struct Pacer {
     group: usize,
     /// [`GROUP_PACKETS`], or no limit where the cap bounds `R`.
     max_packets: usize,
+    /// `R` is the rule's own ([`Self::decide`]): no group is held to a least size.
+    decided: bool,
     /// The wake shape's first group of this frame is still to leave.
     wake_first: bool,
     started: Option<Instant>,
@@ -487,6 +489,7 @@ impl Pacer {
             bitrate_kbps: 0,
             group: GROUP_MIN,
             max_packets: GROUP_PACKETS,
+            decided: false,
             wake_first: false,
             started: None,
             paced: false,
@@ -531,6 +534,24 @@ impl Pacer {
         self.base_bps
     }
 
+    /// Per AU, in [`Self::update`]'s place, of a session whose rate the host's rule decides. `R` is
+    /// the rule's `pace_kbps` for every frame, however large and in every shape, under 0.9
+    /// `L_hard` alone. `None` is a link the rule does not know yet: three times the stream rate,
+    /// near what the rule opens with. `PUNKTFUNK_DELIVERY` pins nothing here: the rule reads the
+    /// link off frames that left at its own pace.
+    pub(crate) fn decide(&mut self, bitrate_kbps: u32, pace_kbps: Option<u32>, wake: bool) {
+        let pace = u64::from(pace_kbps.unwrap_or(bitrate_kbps.saturating_mul(3))) * 1_000;
+        let most = match self.ports.hard_kbps() {
+            0 => u64::MAX,
+            hard => u64::from(hard) * 900,
+        };
+        self.bitrate_kbps = bitrate_kbps;
+        self.shape = if wake { Shape::Wake } else { Shape::Auto };
+        self.base_bps = pace.min(most).max(1);
+        self.cap_bps = self.base_bps;
+        self.decided = true;
+    }
+
     /// The `L` the last [`Self::update`] resolved.
     pub(crate) fn link(&self) -> LinkRate {
         self.link
@@ -540,7 +561,8 @@ impl Pacer {
     /// A frame whose wire time at `R` would pass its spread leaves at the rate that fits it,
     /// up to the cap: past the link it would only be lost or queued. A wait must clear the
     /// sleep floor to sleep, and a known bottleneck drains a 1 ms group as it arrives: where
-    /// the cap bounds `R` a group is 1 ms of `R` with no packet limit.
+    /// the cap bounds `R` a group is 1 ms of `R` with no packet limit. Of a decided `R` it is that
+    /// down to one packet, since a slow link takes [`GROUP_MIN`] as a burst.
     pub(crate) fn begin(&mut self, frame_bytes: usize) {
         let spread_ns = self.max_spread.min(MAX_PACE_SPREAD).as_nanos().max(1) as u64;
         let floor_bps = (frame_bytes as u64).saturating_mul(8_000_000_000) / spread_ns;
@@ -548,6 +570,7 @@ impl Pacer {
         (self.group, self.max_packets) = match self.shape {
             Shape::Smooth => (GROUP_MIN, GROUP_PACKETS),
             Shape::Burst => (usize::MAX, GROUP_PACKETS),
+            _ if self.decided => ((self.rate_bps / 8_000) as usize, usize::MAX),
             _ if self.cap_bps == u64::MAX => (group_bytes(self.rate_bps), GROUP_PACKETS),
             _ => (group_bytes(self.rate_bps.saturating_mul(2)), usize::MAX),
         };
@@ -579,7 +602,7 @@ impl Pacer {
         let mut rest = pkts;
         while !rest.is_empty() {
             let max = if self.wake_first {
-                GROUP_MIN
+                GROUP_MIN.min(self.group)
             } else {
                 self.group
             };
@@ -1423,6 +1446,36 @@ mod tests {
         };
         assert_eq!(burst(30), [40]);
         assert_eq!(burst(31), [10, 10]);
+    }
+
+    /// The rule's pace is `R` far under the floor of an unmeasured link, in both shapes and for a
+    /// frame past its spread, one packet at a time. Only a wired port bounds it.
+    #[test]
+    fn a_decided_pace_is_the_pace() {
+        for wake in [false, true] {
+            let mut p = Pacer::new(Ports::default(), Some(Forced::Shape(Shape::Burst)));
+            p.update(20_000, 900_000, None, Shape::Auto, Duration::ZERO);
+            p.decide(4_000, Some(6_000), wake);
+            // 60 packets of 1,500 bytes at 6 Mbit/s are 120 ms, the first of them ahead.
+            p.begin(90_000);
+            assert_eq!(p.rates_kbps(), (6_000, 4_000));
+            let groups = run(&mut p, &packets(60, 1_500));
+            assert!(groups.iter().all(|g| g.0 == 1_500), "{groups:?}");
+            let took = groups[59].1 - groups[0].1;
+            assert!(took >= Duration::from_millis(114), "{took:?}");
+            let runs = p.finish().0.hand_off.runs;
+            let bytes: u32 = runs.iter().map(|r| r.bytes).sum();
+            let fed: u32 = runs.iter().map(|r| r.fed_us).sum();
+            let pace = f64::from(bytes) * 8e3 / f64::from(fed);
+            assert!((pace / 6_000.0 - 1.0).abs() < 0.05, "{pace}");
+        }
+        let mut p = Pacer::new(gbe(), None);
+        p.decide(300_000, Some(2_000_000), false);
+        p.begin(1 << 20);
+        assert_eq!(p.rates_kbps().0, 900_000, "0.9 of the port");
+        p.decide(20_000, None, false);
+        p.begin(1 << 20);
+        assert_eq!(p.rates_kbps().0, 60_000, "no link known yet");
     }
 
     /// Only what holds however late the thread wakes. A frame begun next starts with no run.

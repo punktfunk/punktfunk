@@ -163,6 +163,7 @@ fn event(entry: &Entry) -> Option<String> {
             match c.control {
                 Control::ClientAsks => "Automatic, the client asks",
                 Control::Fixed => "fixed rate",
+                Control::HostDecides => "Automatic, the host decides",
             },
         ),
         Entry::Rate { kbps, by } => format!(
@@ -174,6 +175,17 @@ fn event(entry: &Entry) -> Option<String> {
                 AskedBy::Share => "the share between sessions",
                 AskedBy::Fixed => "the user",
             }
+        ),
+        Entry::Train(s) => format!(
+            "opening train: {} packets, {} bytes in {} us",
+            s.packets,
+            s.bytes(),
+            s.runs.end_us(),
+        ),
+        Entry::TrainArrival(a) => format!(
+            "opening train arrived: {} packets, the last {} us after the first",
+            a.packets.unwrap_or(0),
+            a.span_us.unwrap_or(0),
         ),
         Entry::Decision(d) => decision(d),
         Entry::Missing(n) => format!("{n} entries missing: the writer was behind"),

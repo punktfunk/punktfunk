@@ -265,6 +265,9 @@ pub struct Reassembler {
     ignored: bool,
     /// When each frame's packets came in, while the frame report is on.
     arrivals: Option<Box<Arrivals>>,
+    /// The opening train's packets ([`FLAG_TRAIN`]), until the train is reported or video
+    /// starts without one.
+    train: Option<Box<Arrivals>>,
     /// How the packet pushed next came in ([`Self::arriving`]).
     received: Received,
 }
@@ -293,6 +296,7 @@ impl Reassembler {
             log: None,
             ignored: false,
             arrivals: None,
+            train: None,
             received: Received::default(),
         }
     }
@@ -326,6 +330,27 @@ impl Reassembler {
     pub fn take_arrivals(&mut self) -> Vec<crate::quic::v2::report::Arrival> {
         let done = self.arrivals.as_mut().map(|a| std::mem::take(&mut a.done));
         done.unwrap_or_default()
+    }
+
+    /// Measure the session's opening train, for [`Self::take_train`]. Needs
+    /// [`Self::set_note_arrivals`], which stamps the packets.
+    pub fn set_measure_train(&mut self, on: bool) {
+        self.train = on.then(|| Box::new(Arrivals::new()));
+    }
+
+    /// The opening train is arriving, so [`Self::take_train`] has a deadline to meet.
+    pub(crate) fn train_arriving(&self) -> bool {
+        self.train.as_ref().is_some_and(|t| t.begun())
+    }
+
+    /// How the opening train arrived, once per session: when it is complete, or at `now_us` on
+    /// the monotonic clock with what has come 100 ms after its first packet.
+    pub fn take_train(&mut self, now_us: u64) -> Option<crate::quic::v2::report::Arrival> {
+        let train = self.train.as_mut()?;
+        train.close_overdue(now_us);
+        let done = *train.done.first()?;
+        self.train = None;
+        Some(done)
     }
 
     /// The first-shard delays since the last call, oldest first, each beside its
@@ -560,6 +585,7 @@ impl Reassembler {
             log,
             ignored,
             arrivals,
+            train,
             received,
         } = self;
         let parts = *deliver_parts && !screen;
@@ -610,18 +636,25 @@ impl Reassembler {
         // Only the first screen's video counts drops, delivers partials and is timed.
         let primary = !is_probe && !screen;
         // Every packet that arrived counts, also one the frame no longer needs.
+        let packet = || Packet {
+            received: *received,
+            frame: hdr.frame_index,
+            block: hdr.block_index,
+            last_block: !g.sentinel,
+            shard: g.shard_index as u32,
+            data_shards: g.data_shards as u32,
+            shards: (g.data_shards + g.recovery_shards) as u32,
+        };
         match arrivals {
-            Some(a) if primary => a.packet(&Packet {
-                received: *received,
-                frame: hdr.frame_index,
-                block: hdr.block_index,
-                last_block: !g.sentinel,
-                shard: g.shard_index as u32,
-                data_shards: g.data_shards as u32,
-                shards: (g.data_shards + g.recovery_shards) as u32,
-            }),
+            Some(a) if primary => a.packet(&packet()),
             Some(a) => a.interrupt(),
             None => {}
+        }
+        match train {
+            Some(t) if is_probe && hdr.user_flags & FLAG_TRAIN != 0 => t.packet(&packet()),
+            // The train goes out before the first video frame, or not at all.
+            Some(t) if primary && !t.begun() => *train = None,
+            _ => {}
         }
         let win = if is_probe {
             probe
@@ -938,6 +971,7 @@ impl Reassembler {
         if let Some(a) = &mut self.arrivals {
             a.flushed();
         }
+        self.train = None;
     }
 
     /// Test-only in-flight byte commitment. Mixed-geometry tests assert it returns

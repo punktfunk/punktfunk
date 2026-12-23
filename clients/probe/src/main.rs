@@ -1335,6 +1335,7 @@ fn spawn_rebitrate(conn: &Wire, mut rs: CtlTx, mut rr: CtlRx, new_kbps: u32, aft
                     &mut rs,
                     &SetBitrate {
                         bitrate_kbps: new_kbps,
+                        by_user: None,
                     },
                 )
                 .await
