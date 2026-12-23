@@ -292,19 +292,65 @@ const SMOKE_ANCHOR: usize = 6;
 
 /// Full `open` → IDR → P-frames → RFI-recovery. [`SMOKE_LOST`] is dropped; one P still
 /// references it; [`SMOKE_ANCHOR`] re-anchors on pre-loss frame 3 (no IDR).
+/// How many slices each ask gives, from the caps a driver reports.
+#[test]
+fn h265_slice_cut_follows_the_driver_caps() {
+    use super::h265_slice_cut as cut;
+    use ash::vk::VideoEncodeH265CapabilityFlagsKHR as Cap;
+    let several = Cap::MULTIPLE_SLICE_SEGMENTS_PER_TILE;
+    let any = several | Cap::ROW_UNALIGNED_SLICE_SEGMENT;
+    for flags in [Cap::empty(), Cap::ROW_UNALIGNED_SLICE_SEGMENT, several, any] {
+        assert_eq!(cut(0, 128, flags, 30, 17), [0]);
+        assert_eq!(cut(1, 128, flags, 30, 17), [0]);
+        assert_eq!(cut(8, 1, flags, 30, 17), [0]);
+        assert_eq!(cut(8, 0, flags, 30, 17), [0]);
+        if !flags.contains(several) {
+            assert_eq!(cut(8, 128, flags, 30, 17), [0]);
+        }
+    }
+
+    // RADV: 64×64 CTBs, both flags, 128 slices. 720p has 240 CTBs and 32 slices do not divide
+    // them: 8 CTBs each make 30.
+    for ((cols, rows), counts) in [
+        ((20, 12), [4, 8, 16, 30]),
+        ((30, 17), [4, 8, 16, 32]),
+        ((40, 23), [4, 8, 16, 32]),
+        ((60, 34), [4, 8, 16, 32]),
+    ] {
+        for (asked, count) in [4, 8, 16, 32].into_iter().zip(counts) {
+            let c = cut(asked, 128, any, cols, rows);
+            assert_eq!(c.len(), count, "{cols}x{rows} asked {asked}");
+            // The size a driver works out from the entry count alone.
+            let size = (cols * rows).div_ceil(c.len() as u32);
+            assert!(c.iter().enumerate().all(|(i, &a)| a == i as u32 * size));
+        }
+    }
+    assert_eq!(cut(32, 8, any, 60, 34).len(), 8);
+
+    // Whole rows: at most one slice a row, none empty, none starting inside one.
+    assert_eq!(cut(4, 128, several, 30, 17), [0, 120, 240, 360]);
+    let c = cut(32, 128, several, 30, 17);
+    assert_eq!(c, (0..17).map(|r| r * 30).collect::<Vec<_>>());
+}
+
+/// `PF_SMOKE_SLICES=N` runs the hardware tests at N slices a picture, 1 without it.
+pub(super) fn smoke_slices() -> u32 {
+    std::env::var("PF_SMOKE_SLICES").map_or(1, |n| n.parse().unwrap())
+}
+
+/// `PF_SMOKE_W` and `PF_SMOKE_H`, 256×256 without them.
+fn smoke_size() -> (u32, u32) {
+    let dim = |k: &str| std::env::var(k).map_or(256, |v| v.parse().unwrap());
+    (dim("PF_SMOKE_W"), dim("PF_SMOKE_H"))
+}
+
 fn run_smoke(codec: Codec) -> Vec<crate::EncodedFrame> {
     run_smoke_opts(codec, false).expect("smoke")
 }
 
 /// `run_smoke` with RGB-direct explicit. `None` = probe declined (soft-skip).
 fn run_smoke_opts(codec: Codec, rgb: bool) -> Option<Vec<crate::EncodedFrame>> {
-    let env_dim = |k: &str, d: u32| {
-        std::env::var(k)
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(d)
-    };
-    let (w, h) = (env_dim("PF_SMOKE_W", 256), env_dim("PF_SMOKE_H", 256));
+    let (w, h) = smoke_size();
     let mut enc = VulkanVideoEncoder::open_opts(codec, w, h, 60, 10_000_000, rgb).expect("open");
     if rgb && enc.rgb.is_none() {
         eprintln!("run_smoke_opts: RGB-direct unavailable on this driver — skipping");
@@ -429,6 +475,86 @@ fn vulkan_smoke() {
     dump_smoke(&run_smoke(Codec::H265), "h265");
 }
 
+/// Every picture carries the slices the session recorded, for each ask at each size. Writes
+/// `$HOME/vkenc-slices-<W>x<H>-<asked>.h265`, which must decode without an error.
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h265 device"]
+fn vulkan_slice_count_table() {
+    for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
+        for asked in [1, 4, 8, 16, 32] {
+            slice_count_row("", PixelFormat::Bgrx, (w, h), asked, |i| {
+                cpu_frame_scroll(w, h, u64::from(i) * 16_666_667, i)
+            });
+        }
+    }
+}
+
+/// [`vulkan_slice_count_table`] for a producer's own NV12, whose headers state the true size.
+#[test]
+#[ignore = "needs an AMD GPU whose driver encodes HEVC through Vulkan"]
+fn vulkan_slice_count_native_nv12() {
+    let (w, h, stride) = (1920u32, 1080u32, 2048u32);
+    let bufs = [0u32, 1].map(|n| {
+        let texel = |i: u32| (((i % stride) / 8 + i / stride / 8 + n * 5) % 200 + 20) as u8;
+        LinearDmabuf::on(
+            0x1002,
+            &(0..stride * h * 3 / 2).map(texel).collect::<Vec<_>>(),
+        )
+    });
+    for asked in [1, 8, 32] {
+        slice_count_row("nv12-", PixelFormat::Nv12, (w, h), asked, |i| {
+            let buf = &bufs[i as usize % 2];
+            let mut frame =
+                buf.planar_frame(PixelFormat::Nv12, b"NV12", (w, h), stride, stride * h);
+            frame.pts_ns = u64::from(i) * 16_666_667;
+            frame
+        });
+    }
+}
+
+fn slice_count_row(
+    label: &str,
+    format: PixelFormat,
+    (w, h): (u32, u32),
+    asked: u32,
+    frame: impl Fn(u32) -> CapturedFrame,
+) {
+    let mut enc = VulkanVideoEncoder::open(
+        &crate::vk_util::box_node(),
+        Codec::H265,
+        format,
+        w,
+        h,
+        60,
+        50_000_000,
+        format != PixelFormat::Nv12,
+        8,
+        false,
+        false,
+        asked,
+        &Knobs::from_env(),
+    )
+    .expect("open");
+    let mut stream = Vec::new();
+    let mut counts = Vec::new();
+    for i in 0..12 {
+        enc.submit_indexed(&frame(i), i).expect("submit");
+        if i == 11 {
+            enc.flush().expect("flush");
+        }
+        while let Some(au) = enc.poll().expect("poll") {
+            counts.push(crate::parameter_sets::slice_count(Codec::H265, &au.data));
+            stream.extend_from_slice(&au.data);
+        }
+    }
+    eprintln!("{label}{w}x{h} asked {asked}: {counts:?}");
+    if let Ok(home) = std::env::var("HOME") {
+        let p = format!("{home}/vkenc-slices-{label}{w}x{h}-{asked}.h265");
+        std::fs::write(p, &stream).expect("write the stream");
+    }
+    assert_eq!(counts, [enc.h265_slices.len() as u32; 12]);
+}
+
 /// AV1 smoke. Dumps `.obu` (TD + seq-header prefixes ahead of each frame OBU).
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_av1 device (run on the RADV host, not the build box)"]
@@ -454,26 +580,26 @@ fn vulkan_smoke_rgb_av1() {
     }
 }
 
-/// Wave smoke frame plan, 256×256 (4 CTB rows → cycle 4): IDR + 2 P, then an RFI with
-/// every reference tainted, which starts a wave, not an IDR.
+/// Wave smoke frame plan: IDR + 2 P, then an RFI with every reference tainted, which starts a
+/// wave, not an IDR. 256×256 is 4 CTB rows, so a cycle of 4; 1080p at 60 fps is a cycle of 9.
 const WAVE_START: usize = 3;
-const WAVE_CYCLE: usize = 4;
 
 /// The wave replaces the IDR: start mark, plain wave frames, close mark, no IDR, no anchor.
 /// A later loss of the plain P after the wave must re-anchor on the close (a fully swept
 /// picture is trusted) while mid-wave pictures never are.
 fn run_wave_smoke(codec: Codec, ext: &str) {
-    let (w, h) = (256u32, 256u32);
+    let (w, h) = smoke_size();
     let mut enc = VulkanVideoEncoder::open_opts(codec, w, h, 60, 10_000_000, false).expect("open");
-    if enc.intra_refresh.is_none() {
+    let Some(caps) = enc.intra_refresh else {
         eprintln!("run_wave_smoke: intra refresh unavailable on this driver — skipping");
         return;
-    }
+    };
+    let cycle = crate::rfi::wave_cycle(h.div_ceil(64), 60, caps.max_cycle, caps.pinned);
     // `PF_WAVE_RESTART=1`: two frames into the wave a frame inside its sweep is lost, so
     // it restarts there with a fresh start mark; only the restarted close may lift.
     let restart = std::env::var("PF_WAVE_RESTART").is_ok_and(|v| v == "1");
     let start2 = if restart { WAVE_START + 2 } else { WAVE_START };
-    let close = start2 + WAVE_CYCLE - 1;
+    let close = start2 + cycle as usize - 1;
     let after_wave = close + 1; // the plain P after the close
     let anchor_p = after_wave + 1; // re-anchors on the close after `after_wave` is lost
     let mut aus: Vec<crate::EncodedFrame> = Vec::new();
@@ -511,10 +637,7 @@ fn run_wave_smoke(codec: Codec, ext: &str) {
         if i == WAVE_START || i == start2 {
             assert_eq!(
                 enc.wave,
-                Some(crate::rfi::Wave {
-                    cycle: WAVE_CYCLE as u32,
-                    index: 1
-                }),
+                Some(crate::rfi::Wave { cycle, index: 1 }),
                 "frame {i} started a wave at frame-build"
             );
         }
@@ -818,6 +941,7 @@ fn vulkan_encode_cursor_switch_follows_the_cursor() {
         8,
         false,
         true,
+        1,
         &Knobs::from_env(),
     )
     .expect("open");
@@ -1155,6 +1279,7 @@ fn vulkan_white_lands_at_the_session_range() {
             8,
             false,
             full_range,
+            smoke_slices(),
             &Knobs::from_env(),
         )
         .expect("open");

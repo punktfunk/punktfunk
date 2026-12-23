@@ -2,6 +2,7 @@
 //! box. They print what the hardware did and write streams the rig decodes (`qsv-levels.py`).
 //! The two `qsv_live_` tests hold what passed: profile, chroma, depth, signalling, and that the
 //! texture is read in place.
+//! `gate_slices_live` counts the slices the encoder cuts for each count asked.
 //! `gate_clip_live` times encodes over a raw game clip and weighs each frame against its budget.
 //!
 //! `cargo test -p pf-encode-win --features qsv -- --ignored gate_ --nocapture --test-threads 1`
@@ -344,14 +345,16 @@ fn sps(
 /// What one encode left: its AUs, and (allocator, textures with a `MemId`, copy-ring length).
 type Encoded = (Vec<EncodedFrame>, Option<(bool, usize, usize)>);
 
-/// Ten frames through a three-texture ring, as the driver's pool feeds it. `Err` names the
-/// step the encoder refused.
+/// Ten frames through a three-texture ring, as the driver's pool feeds it. Several `slices` also
+/// retarget the bitrate halfway, whose Reset must take the count. `Err` names the step the
+/// encoder refused.
 fn encode(
     device: &ID3D11Device,
     codec: Codec,
     src: Src,
     size: (u32, u32),
     feed: Feed,
+    slices: u32,
 ) -> std::result::Result<Encoded, String> {
     let (format, depth, hdr, full_range) = match src {
         Src::Plain(PixelFormat::P010) => (PixelFormat::P010, 10, true, true),
@@ -372,6 +375,7 @@ fn encode(
     )
     .map_err(|e| format!("open refused: {e:#}"))?;
     enc.set_full_range(full_range);
+    enc.set_slices(slices);
     enc.runtime_surfaces = feed == Feed::Runtime;
     if matches!(feed, Feed::InPlace | Feed::Swapchain) {
         enc.set_input_ring_depth(2);
@@ -402,6 +406,9 @@ fn encode(
         .then(|| VideoConverter::new(device, &ctx, size.0, size.1, false, full_range).expect("VP"));
     let mut out: Vec<EncodedFrame> = Vec::new();
     for i in 0..FRAMES {
+        if slices > 1 && i == FRAMES / 2 && !enc.reconfigure_bitrate(12_000_000) {
+            return Err("bitrate retarget refused".into());
+        }
         let slot = &ring[i as usize % ring.len()];
         // With depth 2 and three textures the slot's last frame is synced before it is written.
         match &vp {
@@ -461,7 +468,7 @@ fn survey_one(
     };
     let tag = format!("{codec:?}-{name}-{feed:?}-{}x{}", size.0, size.1);
     let started = std::time::Instant::now();
-    let (aus, own) = match encode(device, codec, src, size, feed) {
+    let (aus, own) = match encode(device, codec, src, size, feed, 1) {
         Ok(x) => x,
         Err(e) => return println!("gate {tag}: {e}"),
     };
@@ -500,6 +507,7 @@ fn qsv_live_bgra_reads_in_place_as_bt709_420() {
             Src::Plain(PixelFormat::Bgra),
             (1920, 1080),
             Feed::Swapchain,
+            1,
         )
         .unwrap_or_else(|e| panic!("{codec:?}: {e}"));
         assert_eq!(aus.len(), FRAMES as usize, "{codec:?}: one AU per frame");
@@ -531,7 +539,7 @@ fn qsv_live_p010_sdr_signals_bt709() {
         }
         for full_range in [true, false] {
             let src = Src::VpSdr10(full_range);
-            let (aus, own) = encode(&device, codec, src, (1920, 1080), Feed::InPlace)
+            let (aus, own) = encode(&device, codec, src, (1920, 1080), Feed::InPlace, 1)
                 .unwrap_or_else(|e| panic!("{codec:?}: {e}"));
             assert_eq!(aus.len(), FRAMES as usize, "{codec:?}: one AU per frame");
             assert_eq!(own, Some((true, 3, 0)), "{codec:?}: read in place, no copy");
@@ -553,6 +561,53 @@ fn qsv_live_p010_sdr_signals_bt709() {
             );
         }
     }
+}
+
+/// Asks for 1, 4, 8 and 16 slices of H.264 and HEVC and prints the slice NAL units each access
+/// unit carries. Streams land in `%TEMP%\pf_qsv_slices`. The `slices_accepted` log line above
+/// each result is the runtime's answer. Fails after the last line if any ask over one came back
+/// as one slice, or if the bitrate retarget cost a keyframe.
+#[test]
+#[ignore = "gate probe: needs an Intel GPU, prints, writes streams"]
+fn gate_slices_live() {
+    init_tracing();
+    let Some(device) = intel_device() else {
+        eprintln!("skipping: no Intel adapter");
+        return;
+    };
+    let dir = std::env::temp_dir().join("pf_qsv_slices");
+    std::fs::create_dir_all(&dir).expect("stream dir");
+    let mut bad = Vec::new();
+    for (codec, ext) in [(Codec::H264, "h264"), (Codec::H265, "h265")] {
+        for size in [(1920, 1080), (3840, 2160)] {
+            for asked in [1, 4, 8, 16] {
+                let tag = format!("{codec:?} {}x{} asked {asked}", size.0, size.1);
+                let src = Src::Plain(PixelFormat::Nv12);
+                let aus = match encode(&device, codec, src, size, Feed::InPlace, asked) {
+                    Ok((aus, _)) => aus,
+                    Err(e) => {
+                        println!("SLICES {tag}: {e}");
+                        bad.push(tag);
+                        continue;
+                    }
+                };
+                let counted: Vec<_> = aus
+                    .iter()
+                    .map(|a| crate::parameter_sets::slice_count(codec, &a.data))
+                    .collect();
+                let keys = aus.iter().filter(|a| a.keyframe).count();
+                println!("SLICES {tag}: slice NALs per AU {counted:?}, {keys} keyframe(s)");
+                let bytes: Vec<u8> = aus.iter().flat_map(|a| a.data.iter().copied()).collect();
+                let name = format!("{codec:?}-{}-{asked}.{ext}", size.1);
+                std::fs::write(dir.join(name), &bytes).expect("write stream");
+                let cut = asked == 1 || counted.iter().all(|&n| n > 1);
+                if aus.len() != FRAMES as usize || keys != 1 || !cut {
+                    bad.push(tag);
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "not sliced as asked: {bad:?}");
 }
 
 /// G1 and G2 at 640×480, G3 at 1080 and 1800 rows, and the video processor's BT.709 P010 for

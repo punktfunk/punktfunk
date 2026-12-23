@@ -36,6 +36,7 @@ fn params() -> SessionParams {
         initial_qp: 26,
         vbv_frames: 1.0,
         full_range: true,
+        slices: 1,
     }
 }
 
@@ -104,6 +105,23 @@ fn the_hevc_stream_decodes() {
     write_out(&stream);
 }
 
+/// A picture cut into slices, read by the client's planner and by ffmpeg.
+#[test]
+#[ignore = "needs a VAAPI encode device and ffmpeg"]
+fn every_slice_of_an_hevc_picture_decodes() {
+    let is_slice = |nal: &[u8]| nal[0] >> 1 < 32;
+    common::every_slice_decodes(hevc(false), "hevc", is_slice, |aus, cut| {
+        let mut planner = pf_bitstream::h265::H265Planner::new();
+        for (i, au) in aus.iter().enumerate() {
+            let plan = planner
+                .plan_au(au)
+                .unwrap_or_else(|e| panic!("AU {i} did not plan: {e}"));
+            assert!(plan.warnings.is_empty(), "AU {i}: {:?}", plan.warnings);
+            assert_eq!(plan.slices.len(), cut, "AU {i}");
+        }
+    });
+}
+
 /// A height on the 8-row grid but off the 16-row one, as 1080 is: the stream shows exactly the
 /// session's picture on every driver. Intel codes 248 rows; radeonsi codes 256 and must crop
 /// 8, or a client shows the rows below the picture.
@@ -142,7 +160,13 @@ fn the_stream_shows_the_sessions_picture() {
 #[test]
 #[ignore = "needs a VAAPI encode device"]
 fn an_hevc_loss_recovers_through_the_rps() {
-    let p = params();
+    for slices in [1, 8] {
+        recovers_from_a_loss(slices);
+    }
+}
+
+fn recovers_from_a_loss(slices: u32) {
+    let p = SessionParams { slices, ..params() };
     let mut enc = open(p, hevc(false)).expect("an HEVC encoder");
     let aus = common::encode_through_a_loss(&mut enc, p.width as usize, p.height as usize);
 
@@ -160,11 +184,14 @@ fn an_hevc_loss_recovers_through_the_rps() {
             .plan_au(au)
             .unwrap_or_else(|e| panic!("AU {n} did not plan: {e}"));
         assert!(plan.warnings.is_empty(), "AU {n}: {:?}", plan.warnings);
-        let refs: Vec<i32> = plan.slices[0]
-            .ref_list0
+        // Every slice names the picture's one reference. 240 rows hold four 64-px CTU rows.
+        assert_eq!(plan.slices.len() > 1, slices > 1);
+        let mut refs: Vec<i32> = plan
+            .slices
             .iter()
-            .map(|r| r.pic_order_cnt)
+            .flat_map(|s| s.ref_list0.iter().map(|r| r.pic_order_cnt))
             .collect();
+        refs.dedup();
         // The client sees POC 0..=7 then 10: its reference must be 7, and the two
         // pictures it never got are not in the RPS, so nothing is missing.
         if n == 8 {
@@ -182,7 +209,13 @@ fn an_hevc_loss_recovers_through_the_rps() {
 #[test]
 #[ignore = "needs a VAAPI encode device"]
 fn hevc_distrust_with_no_anchor_keeps_the_chain() {
-    let p = params();
+    for slices in [1, 8] {
+        keeps_the_chain(slices);
+    }
+}
+
+fn keeps_the_chain(slices: u32) {
+    let p = SessionParams { slices, ..params() };
     let mut enc = open(p, hevc(false)).expect("an HEVC encoder");
     let aus = common::encode_past_distrust(&mut enc, p.width as usize, p.height as usize);
     write_out(&aus.concat());
@@ -192,11 +225,14 @@ fn hevc_distrust_with_no_anchor_keeps_the_chain() {
             .plan_au(au)
             .unwrap_or_else(|e| panic!("AU {n} did not plan: {e}"));
         assert!(plan.warnings.is_empty(), "AU {n}: {:?}", plan.warnings);
-        let refs: Vec<i32> = plan.slices[0]
-            .ref_list0
+        // Every slice names the picture's one reference. 240 rows hold four 64-px CTU rows.
+        assert_eq!(plan.slices.len() > 1, slices > 1);
+        let mut refs: Vec<i32> = plan
+            .slices
             .iter()
-            .map(|r| r.pic_order_cnt)
+            .flat_map(|s| s.ref_list0.iter().map(|r| r.pic_order_cnt))
             .collect();
+        refs.dedup();
         if n > 0 {
             assert_eq!(refs, vec![plan.picture.pic_order_cnt - 1], "AU {n}");
         }

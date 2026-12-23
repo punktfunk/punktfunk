@@ -93,7 +93,7 @@ pub fn fetch_hidden(
             let body = Reply { status, body }.ok()?;
             Ok(String::from_utf8_lossy(&body).into_owned())
         },
-        LibraryError::Unreachable,
+        LibraryError::BadReply,
     )?;
     Ok(rows
         .into_iter()
@@ -105,7 +105,7 @@ pub fn fetch_hidden(
 /// Hide (`hidden`) or show title `id` for `profile` on the host `api` reaches. Blocking.
 #[cfg(fetch)]
 pub fn set_hidden(api: &crate::library::HostApi, profile: &str, id: &str, hidden: bool) -> Outcome {
-    let https = match crate::library::agent(&api.identity, api.pin) {
+    let https = match api.agent() {
         Ok(a) => a,
         Err(e) => return Outcome::Failed(e.to_string()),
     };
@@ -123,7 +123,7 @@ pub fn fetch_hidden_from(
     api: &crate::library::HostApi,
     profile: &str,
 ) -> Result<Vec<GameEntry>, LibraryError> {
-    let https = crate::library::agent(&api.identity, api.pin)?;
+    let https = api.agent()?;
     fetch_hidden(profile, |path| {
         let reply = api.call(&https, "GET", path, None)?;
         Ok((reply.status, reply.body))

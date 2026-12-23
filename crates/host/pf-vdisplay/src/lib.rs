@@ -104,7 +104,7 @@ pub use routing::{
 pub use routing::{
     claim_workspace, dedicated_game_exited, flatpak_without_document_portal, focus_streamed_output,
     gamescope_captured_pointer, gamescope_presenting, gamescope_xwayland_cursor_targets,
-    held_managed_session, home_steam_running, launch_into_gamescope_session, launch_is_nested,
+    held_managed_session, home_steam_pid, launch_into_gamescope_session, launch_is_nested,
     launch_is_steam, log_silent_gamescope, pin_tablet_to_streamed_head, release_managed_session,
     steam_appid_from_launch, steam_owns_desk, watch_steam_game_exit, GamescopeHdrContent,
     TabletIdentity, WorkspaceClaim,
@@ -615,7 +615,7 @@ fn unconfigured_topology() -> policy::Topology {
 #[path = "vdisplay/linux/gamescope.rs"]
 mod gamescope;
 #[cfg(target_os = "linux")]
-pub use gamescope::NoVulkanDriver;
+pub use gamescope::{GpuNeedsReset, NoVulkanDriver};
 
 /// The SteamOS takeover's restart verdict. Unconditional so its table runs without systemd.
 #[path = "vdisplay/linux/gamescope/launch.rs"]

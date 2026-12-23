@@ -340,7 +340,7 @@ pub(super) fn spawn_planes(
             .inspect(|poses| poses.send_output(conn.clone(), controls.grants.clone())),
     )?;
     if let Some(vr) = &n.vr {
-        vr.watch_home(wired.launch_outcome_tx.clone());
+        vr.tell_of_games(wired.launch_outcome_tx.clone());
     }
     // Handshake complete: CONNECTED. A client rejected earlier never emits either.
     emit_connected(
