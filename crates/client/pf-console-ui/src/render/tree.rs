@@ -953,7 +953,7 @@ impl Tree {
     }
 
     /// How far `node` stands from the start of `scroll` along it, px.
-    fn from_start(&self, node: NodeId, scroll: NodeId) -> f32 {
+    fn in_scroll(&self, node: NodeId, scroll: NodeId) -> f32 {
         let (at, from) = (self.node(node).rect, self.node(scroll).rect);
         match self.axis(scroll) {
             Axis::Vertical => at.top - from.top,
@@ -969,7 +969,7 @@ impl Tree {
         // One made since the last layout stands in no scroll yet.
         let stood = |n: &NodeId| {
             let node = self.nodes.get_node_context(*n)?;
-            (node.scroll == Some(scroll)).then(|| (*n, self.from_start(*n, scroll)))
+            (node.scroll == Some(scroll)).then(|| (*n, self.in_scroll(*n, scroll)))
         };
         let children = (0..self.nodes.child_count(scroll)).map(|i| self.child(scroll, i));
         (s.to == Some(Follow::Start)).then(|| Held {
@@ -984,13 +984,13 @@ impl Tree {
     fn hold(&mut self, scroll: NodeId, was: Held) {
         let by = was
             .current
-            .map_or(0.0, |(n, at)| self.from_start(n, scroll) - at);
+            .map_or(0.0, |(n, at)| self.in_scroll(n, scroll) - at);
         let s = self.scrolled(scroll).expect("a scroll");
         s.scroll.offset = was.offset + by;
         s.scroll.clamp();
         let by = s.scroll.offset - was.offset;
         for (node, at) in was.all {
-            let off = self.from_start(node, scroll) - at - by;
+            let off = self.in_scroll(node, scroll) - at - by;
             if off.abs() > 0.01 {
                 self.motion(node).behind.pos -= f64::from(off);
             }
