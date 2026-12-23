@@ -38,14 +38,30 @@ pub(crate) struct HandOff {
     pub(crate) packets: u32,
     /// Packets of a send call the socket did not take whole.
     pub(crate) refused: u32,
+    /// The end of its last send call.
+    pub(crate) ended: Option<Instant>,
 }
 
 impl HandOff {
-    /// Adds one send call of `packets`, of which the socket took `taken`.
-    fn add(&mut self, (from, to): (Instant, Instant), bytes: usize, packets: usize, taken: usize) {
+    /// Adds one send call of `packets`, of which the socket took `taken`. `clock` is when the
+    /// pacer's clock let the call go and the frame's pace in kbps, `None` in a burst. The run ends
+    /// where the pause before the call is over twice what the clock asked for.
+    fn add(
+        &mut self,
+        clock: Option<(Instant, u32)>,
+        (from, to): (Instant, Instant),
+        bytes: usize,
+        (packets, taken): (usize, usize),
+    ) {
+        let goes_on = self.ended.replace(to).is_some_and(|ended| {
+            let asked = clock.map_or(Duration::ZERO, |c| c.0.saturating_duration_since(ended));
+            from.saturating_duration_since(ended) <= SPIN_FLOOR.max(2 * asked)
+        });
         let started = *self.started.get_or_insert(from);
         let us = |at: Instant| at.duration_since(started).as_micros() as u32;
-        self.runs.add(us(from), us(to), bytes as u32);
+        let pace_kbps = clock.map_or(0, |c| c.1);
+        self.runs
+            .add(goes_on, (us(from), us(to)), bytes as u32, pace_kbps);
         self.packets += packets as u32;
         self.refused += packets.saturating_sub(taken) as u32;
     }
@@ -83,7 +99,8 @@ pub(crate) const WAKE_GAP: Duration = Duration::from_micros(300);
 /// Waits at or over this sleep; shorter ones spin on the send thread.
 const SLEEP_FLOOR: Duration = Duration::from_micros(500);
 
-/// Waits under this are not worth a spin: the clock keeps the debt.
+/// Waits under this are not worth a spin: the clock keeps the debt. A pause no longer than this
+/// ends no run ([`HandOff`]).
 const SPIN_FLOOR: Duration = Duration::from_micros(20);
 
 /// `PUNKTFUNK_PACE_FACTOR`: the multiple of the stream rate a frame may leave at (default 3;
@@ -570,14 +587,16 @@ impl Pacer {
             let (group, tail) = rest.split_at(n);
             rest = tail;
             let bytes: usize = group.iter().map(|p| p.as_ref().len()).sum();
-            if self.shape != Shape::Burst {
+            let clock = (self.shape != Shape::Burst).then(|| {
+                let due = self.clock.next;
                 self.paced |= self.clock.wait_or_spin(bytes, Instant::now());
-            }
+                (due, self.rates_kbps().0)
+            });
             let t0 = Instant::now();
             let taken = send(group)?;
             let t1 = Instant::now();
             self.sock_ns += (t1 - t0).as_nanos() as u64;
-            self.hand_off.add((t0, t1), bytes, n, taken);
+            self.hand_off.add(clock, (t0, t1), bytes, (n, taken));
             if std::mem::take(&mut self.wake_first) {
                 self.clock.wake_gap(Instant::now());
             }
@@ -1367,8 +1386,9 @@ mod tests {
         assert!(!p.finish().0.paced);
     }
 
-    /// A burst is one run, the clock's waits part a paced frame, and the encoder's pause parts a
-    /// sliced one. A frame begun next starts with none.
+    /// The clock's waits part no frame, however long they are: a paced run is as long as its bytes
+    /// take at the pace. An encoder's pause and a stall part one, a slice that is there before the
+    /// clock is due does not. A frame begun next starts with no run.
     #[test]
     fn a_frames_runs_part_at_its_pauses() {
         let sent = |p: &mut Pacer| p.finish().0.hand_off;
@@ -1381,14 +1401,31 @@ mod tests {
         // Another thread may take the core between two calls, which is a pause too.
         assert!((1..=4).contains(&h.runs.len()), "{h:?}");
 
-        // Half-millisecond groups.
-        let mut p = pacer(240_000, Shape::Auto);
-        p.begin(0);
-        let groups = run(&mut p, &packets(200, 1_440)).len();
+        // The clock asks for 5.3 ms between two groups, which no late wake-up doubles.
+        let slow = || {
+            let mut p = pacer(24_000, Shape::Auto);
+            p.begin(0);
+            p
+        };
+        let mut p = slow();
+        assert!(run(&mut p, &packets(60, 1_440)).len() > 4);
         let h = sent(&mut p);
-        assert_eq!(bytes(&h), 200 * 1_440);
-        // A thread that comes late to a group's turn sends it with the one before.
-        assert!((2..=groups).contains(&h.runs.len()), "{h:?}");
+        assert_eq!(h.runs.len(), 1, "{h:?}");
+        let pace_kbps = f64::from(h.runs[0].bytes) * 8e3 / f64::from(h.runs[0].fed_us);
+        assert!((pace_kbps / 24_000.0 - 1.0).abs() < 0.01, "{h:?}");
+
+        let after = |pause_ms| {
+            let mut p = slow();
+            run(&mut p, &packets(11, 1_440));
+            std::thread::sleep(Duration::from_millis(pause_ms));
+            run(&mut p, &packets(11, 1_440));
+            sent(&mut p)
+        };
+        let h = after(1);
+        assert_eq!((h.runs.len(), bytes(&h)), (1, 22 * 1_440), "{h:?}");
+        let h = after(20);
+        assert_eq!((h.runs.len(), bytes(&h)), (2, 22 * 1_440), "{h:?}");
+        assert!(h.runs[1].start_us >= 20_000, "{h:?}");
 
         // Two slices, the second 2 ms after the first. The socket takes half of it.
         let mut p = pacer(24_000, Shape::Burst);

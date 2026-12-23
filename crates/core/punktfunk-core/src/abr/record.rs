@@ -47,8 +47,6 @@ const SENT_QUEUED: u8 = 1 << 2;
 
 /// Most runs one frame keeps.
 pub const RUNS_MAX: usize = 16;
-/// The shortest pause that ends a run, in microseconds: the pacer never waits less.
-const PAUSE_US: u32 = 20;
 
 /// One line of the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,13 +145,15 @@ impl Sent {
     }
 }
 
-/// Bytes handed to the socket without a pause.
+/// Bytes the host sent without a pause of its own: the pacer's waits are part of a run, an
+/// encoder's pause between slices and a stall of the host end it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Run {
     /// From the start of the frame's first run.
     pub start_us: u32,
     pub bytes: u32,
-    /// How long the socket was fed with them. A short run takes 0.
+    /// How long the socket was fed with them: the bytes at the frame's pace, or for a frame
+    /// without one the time of the send calls. A short run takes 0.
     pub fed_us: u32,
 }
 
@@ -172,18 +172,26 @@ impl std::ops::Deref for Runs {
 }
 
 impl Runs {
-    /// Adds the bytes of one send call, with its start and end counted from the frame's first.
-    /// A pause before the call begins a new run. Past [`RUNS_MAX`] the last run takes everything,
-    /// and its time then holds the pauses.
-    pub fn add(&mut self, start_us: u32, end_us: u32, bytes: u32) {
-        let paused = start_us.saturating_sub(self.end_us()) >= PAUSE_US;
-        if self.len == 0 || (paused && self.len < RUNS_MAX) {
+    /// Adds the bytes of one send call of a frame paced at `pace_kbps`, 0 for none, with the
+    /// call's start and end counted from the frame's first. A call that does not go on with the
+    /// run before it begins a new one. Past [`RUNS_MAX`] the last run takes everything.
+    pub fn add(
+        &mut self,
+        goes_on: bool,
+        (start_us, end_us): (u32, u32),
+        bytes: u32,
+        pace_kbps: u32,
+    ) {
+        if self.len == 0 || (!goes_on && self.len < RUNS_MAX) {
             self.list[self.len].start_us = start_us;
             self.len += 1;
         }
         let run = &mut self.list[self.len - 1];
         run.bytes = run.bytes.saturating_add(bytes);
-        run.fed_us = end_us.saturating_sub(run.start_us);
+        run.fed_us = match u64::from(pace_kbps) {
+            0 => end_us.saturating_sub(run.start_us),
+            pace => u32::try_from(u64::from(run.bytes) * 8_000 / pace).unwrap_or(u32::MAX),
+        };
     }
 
     /// The end of the last run, from the start of the first.
@@ -453,7 +461,7 @@ mod tests {
     fn runs(calls: &[(u32, u32, u32)]) -> Runs {
         let mut runs = Runs::default();
         for &(start, end, bytes) in calls {
-            runs.add(start, end, bytes);
+            runs.add(false, (start, end), bytes, 0);
         }
         runs
     }
@@ -595,15 +603,21 @@ mod tests {
     }
 
     #[test]
-    fn a_pause_ends_a_run_and_the_last_takes_the_rest() {
-        // A call right after the other goes on with the run, a pause begins the next.
-        let r = runs(&[(0, 40, 64), (45, 80, 64), (80 + PAUSE_US, 130, 32)]);
+    fn a_run_takes_its_calls_and_the_last_takes_the_rest() {
         let run = |start_us, bytes, fed_us| Run {
             start_us,
             bytes,
             fed_us,
         };
+        let mut r = runs(&[(0, 40, 64)]);
+        r.add(true, (45, 80), 64, 0);
+        r.add(false, (100, 130), 32, 0);
         assert_eq!(r[..], [run(0, 128, 80), run(100, 32, 30)]);
+        // 80 Mbit/s are 10 bytes per microsecond, whenever the calls were.
+        let mut r = Runs::default();
+        r.add(true, (0, 5), 5_000, 80_000);
+        r.add(true, (500, 503), 5_000, 80_000);
+        assert_eq!(r[..], [run(0, 10_000, 1_000)]);
         let calls: Vec<_> = (0..20).map(|i| (i * 1_000, i * 1_000 + 10, 1)).collect();
         let r = runs(&calls);
         assert_eq!(r.len(), RUNS_MAX);

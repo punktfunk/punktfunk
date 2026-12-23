@@ -52,7 +52,7 @@ fn send(recorder: &Recorder, index: u32) {
         packets: 50,
         ..HandOff::default()
     };
-    hand_off.runs.add(0, 40, 65_000);
+    hand_off.runs.add(false, (0, 40), 65_000, 0);
     recorder.sent(
         &hand_off,
         Sent {

@@ -165,7 +165,7 @@ impl Recorder {
     }
 
     /// A frame left as `hand_off`, which fills in `sent`'s packets and runs. Timed by the end of
-    /// its last send call.
+    /// its last run.
     pub(crate) fn sent(&self, hand_off: &HandOff, sent: Sent) {
         let us = Duration::from_micros(hand_off.runs.end_us().into());
         let left = hand_off

@@ -300,7 +300,7 @@ mod tests {
         for (i, second) in [(0, 0), (1, 0), (2, 1), (3, 1), (4, 4)] {
             let at = second * SECOND_US + u64::from(i % 2) * 500_000 + 100;
             let mut runs = Runs::default();
-            runs.add(0, 100, 250_000);
+            runs.add(false, (0, 100), 250_000, 0);
             entries.push((
                 at,
                 Entry::Sent(Sent {

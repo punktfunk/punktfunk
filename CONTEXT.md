@@ -159,8 +159,9 @@ took it, when the picture came back.
 **Session record**: the file the host keeps of one session: how each frame left, the client's
 frame report of it, and each bitrate it was given. `abr-record` prints one.
 
-**Run**: bytes of one frame handed to the socket without a pause. The pacer's waits and an encoder
-that delivers a frame in slices part a frame into several.
+**Run**: bytes of one frame the host sent without a pause of its own. The pacer's waits are part of
+a run. An encoder that delivers a frame in slices parts it into several, and so does a host that
+stalls.
 
 ## VR
 
