@@ -5,6 +5,7 @@ use crate::theme::{test_fonts, Tone, Type};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use skia_safe::{AlphaType, ColorType, Contains, IPoint, IRect, ImageInfo};
 use std::cell::Cell;
+use std::fmt::Write;
 use taffy::{NodeId, TraversePartialTree};
 
 impl Tree {
@@ -28,6 +29,90 @@ impl Tree {
             .filter_map(|i| self.outlined(self.child(node, i)))
             .collect();
         Some(format!("{name}({})", inside.join(" ")))
+    }
+
+    /// A line for each node, further in than the one it stands in: what it is, what it was told
+    /// and what it listens for. The places held for others have none.
+    pub(crate) fn described(&self) -> String {
+        let mut to = String::new();
+        self.describe(self.root(), 0, &mut to);
+        to
+    }
+
+    fn describe(&self, node: NodeId, deep: usize, to: &mut String) {
+        let n = self.node(node);
+        let dim = |tone: &Tone| if *tone == Tone::TEXT { "" } else { " dim" };
+        write!(to, "{:deep$}", "").unwrap();
+        match &n.kind {
+            Kind::Gap => return to.truncate(to.len() - deep),
+            Kind::Str(words, _, tone) => write!(to, "{words:?}{}", dim(tone)),
+            Kind::Text(_, tone) => write!(to, "text{}", dim(tone)),
+            Kind::Column => write!(to, "column"),
+            Kind::Row => write!(to, "row"),
+            Kind::Scroll(_) => write!(to, "scroll"),
+            Kind::Window(_) => write!(to, "window"),
+            Kind::Paint(_) => write!(to, "paint"),
+        }
+        .unwrap();
+        let (l, style) = (&n.lengths, self.nodes.style(node).unwrap());
+        let lengths = [
+            ("width", l.width),
+            ("height", l.height),
+            ("gap", l.gap),
+            ("padding", l.padding),
+        ];
+        for (name, v) in lengths {
+            if let Some(v) = v {
+                write!(to, " {name}={v}").unwrap();
+            }
+        }
+        let center = style.align_items == taffy::AlignItems::CENTER;
+        for (on, what) in [(style.flex_grow > 0.0, " grow"), (center, " center")] {
+            to.push_str(if on { what } else { "" });
+        }
+        if let Some(id) = &n.id {
+            write!(to, " #{id}").unwrap();
+        }
+        if let Some(corner) = n.focusable {
+            write!(to, " focusable={corner}").unwrap();
+        }
+        to.push_str(if n.autofocus { " autofocus" } else { "" });
+        if let Some(label) = &n.label {
+            write!(to, " label={label}").unwrap();
+        }
+        if let Some(group) = n.group {
+            write!(to, " {group:?}").unwrap();
+        }
+        let mut listens = n.listens.clone();
+        listens.sort_unstable();
+        for what in listens {
+            write!(to, " on{what}").unwrap();
+        }
+        to.push('\n');
+        for i in 0..self.nodes.child_count(node) {
+            self.describe(self.child(node, i), deep + 1, to);
+        }
+    }
+
+    /// Where the last layout has each node, in tree order, without the places held for others.
+    pub(crate) fn rects(&self) -> Vec<Rect> {
+        fn add(tree: &Tree, node: NodeId, to: &mut Vec<Rect>) {
+            if !matches!(tree.node(node).kind, Kind::Gap) {
+                to.push(tree.node(node).rect);
+            }
+            for i in 0..tree.nodes.child_count(node) {
+                add(tree, tree.child(node, i), to);
+            }
+        }
+        let mut all = Vec::new();
+        add(self, self.root(), &mut all);
+        all
+    }
+
+    /// The name of the node called `id`.
+    pub(crate) fn name_of(&self, id: &str) -> Option<usize> {
+        let on = self.find(self.root(), &|n| n.id.as_deref() == Some(id))?;
+        Some(self.node(on).name)
     }
 
     /// The plate still travels, fades or dips.

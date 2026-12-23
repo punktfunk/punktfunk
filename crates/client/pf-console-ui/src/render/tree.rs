@@ -277,7 +277,7 @@ pub(super) struct Node {
     pub(super) listens: Vec<&'static str>,
     pub(super) focusable: Option<f32>,
     /// [`Attr::Autofocus`], and whether it has been listed as a target.
-    autofocus: bool,
+    pub(super) autofocus: bool,
     met: bool,
     /// [`Attr::Group`]
     pub(super) group: Option<Group>,
@@ -289,7 +289,7 @@ pub(super) struct Node {
     pub(super) input: Option<Input>,
     pub(super) label: Option<String>,
     pub(super) id: Option<String>,
-    lengths: Lengths,
+    pub(super) lengths: Lengths,
     /// What it measured at each width taffy asked about, px, since it was last [`Tree::resized`].
     asked: Vec<(Option<f32>, (f32, f32))>,
     /// As laid out, px, from the root's corner, in the content of `scroll`.
@@ -305,13 +305,13 @@ pub(super) struct Node {
 
 /// The lengths an owner has set, design units.
 #[derive(Default)]
-struct Lengths {
-    width: Option<f32>,
+pub(super) struct Lengths {
+    pub(super) width: Option<f32>,
     max_width: Option<f32>,
     max_share: Option<f32>,
-    height: Option<f32>,
-    gap: Option<f32>,
-    padding: Option<f32>,
+    pub(super) height: Option<f32>,
+    pub(super) gap: Option<f32>,
+    pub(super) padding: Option<f32>,
     bleed: Option<f32>,
     /// [`Attr::At`]
     at: Option<usize>,

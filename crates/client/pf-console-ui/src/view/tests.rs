@@ -8,6 +8,8 @@ use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::Rect;
 use std::cell::Cell;
 
+mod conformance;
+
 #[derive(Debug, PartialEq)]
 enum Msg {
     Open(u32),
@@ -159,50 +161,6 @@ fn an_edit_of_a_keyed_list_reaches_the_tree() {
     shown(&[(3, "Three"), (1, ""), (4, "Four")]);
     shown(&[]);
     shown(&[(9, "Nine"), (1, "")]);
-}
-
-/// The virtual DOM takes ids back without a word and hands them out again, so many edits in a
-/// row are what finds a stale one.
-#[test]
-fn many_edits_of_a_keyed_list_keep_the_tree_right() {
-    let mut host = Host::new(List);
-    let mut seed = 7_u32;
-    let mut roll = |n: usize| {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        seed as usize % n
-    };
-    let mut list: Vec<(u32, String)> = Vec::new();
-    for n in 0..400 {
-        for _ in 0..=roll(4) {
-            match roll(4) {
-                0 | 1 => list.insert(
-                    roll(list.len() + 1),
-                    (n * 10 + roll(10) as u32, n.to_string()),
-                ),
-                2 if !list.is_empty() => {
-                    list.remove(roll(list.len()));
-                }
-                _ if !list.is_empty() => {
-                    let row = list.remove(roll(list.len()));
-                    list.insert(roll(list.len() + 1), row);
-                    let named = roll(list.len());
-                    list[named].1 = if roll(3) == 0 {
-                        String::new()
-                    } else {
-                        format!("n{n}")
-                    };
-                }
-                _ => {}
-            }
-            let mut seen = std::collections::HashSet::new();
-            list.retain(|r| seen.insert(r.0));
-        }
-        let props = ListProps { rows: list.clone() };
-        host.show(props.clone());
-        assert_eq!(host.tree().outline(), expected(&props), "after edit {n}");
-    }
 }
 
 #[test]
