@@ -29,7 +29,8 @@ pub(crate) use replay::decisions;
 pub use replay::replay;
 
 const MAGIC: [u8; 8] = *b"PFABRREC";
-const VERSION: u16 = 1;
+/// A file of version 1 ends its config and its sent frames earlier, and reads the same.
+const VERSION: u16 = 2;
 /// Bytes of a file before its first entry.
 pub const HEADER_LEN: usize = 20;
 /// Bytes of an entry before its value.
@@ -597,7 +598,7 @@ pub fn read(file: &[u8]) -> Result<Record> {
         .strip_prefix(&MAGIC)
         .ok_or(PunktfunkError::InvalidArg("not a session record"))?;
     let version = front::<2>(&mut v)?;
-    if version != u64::from(VERSION) {
+    if !(1..=u64::from(VERSION)).contains(&version) {
         return Err(PunktfunkError::InvalidArg(
             "a session record of another version",
         ));
@@ -743,8 +744,17 @@ mod tests {
         assert_eq!((record.skipped, record.cut_at), (0, None));
         assert!(read(b"PFPKTLOG").is_err());
         let mut newer = file(&[]);
-        newer[8] = 2;
+        newer[8] = 3;
         assert!(read(&newer).is_err());
+    }
+
+    /// Version 1 has no [`SENT_STAY`] and no `lower_kbps`, and its entries read the same.
+    #[test]
+    fn a_file_of_version_1_reads() {
+        let mut f = file(&[(0, Entry::Decision(DECISION))]);
+        assert_eq!(f[8..10], [2, 0]);
+        f[8] = 1;
+        assert_eq!(read(&f).unwrap().entries.len(), 1);
     }
 
     /// A frame with its report at one run, as a client on a clean link leaves it.
