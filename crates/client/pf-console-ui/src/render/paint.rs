@@ -306,7 +306,7 @@ impl<'a> Walk<'a> {
         Look {
             focus: n.lit,
             arrived: (self.entrance).map_or(EntranceAt::SETTLED, |e| e.at(i, self.age)),
-            recoil: (self.focus).map_or(0.0, |(_, on)| self.recoil * whip(i.abs_diff(on))),
+            recoil: (self.focus).map_or(0.0, |(_, on)| self.recoil * self.k * whip(i.abs_diff(on))),
         }
     }
 }

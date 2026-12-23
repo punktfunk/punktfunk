@@ -61,7 +61,7 @@ pub(crate) struct Look {
     /// How far it has gone to its focused look, 0–1.
     pub(crate) focus: f64,
     pub(crate) arrived: EntranceAt,
-    /// How far down the recoil of a refused move has it, design units.
+    /// How far down the recoil of a refused move has it, px.
     pub(crate) recoil: f64,
 }
 

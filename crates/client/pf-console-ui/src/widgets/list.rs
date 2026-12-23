@@ -1414,7 +1414,7 @@ impl MenuList {
             arrived: self
                 .entrance
                 .map_or(EntranceAt::SETTLED, |e| e.at(i, self.age)),
-            recoil: self.bump.pos * whip(i.abs_diff(self.cursor)),
+            recoil: self.bump.pos * k * whip(i.abs_diff(self.cursor)),
             slip: slip.map(|p| (p, self.slip.pos)),
             in_card: self.in_card,
         };
@@ -1437,7 +1437,7 @@ pub(crate) struct RowLook<'a> {
     /// Where the switch's knob stands, 0–1.
     pub(crate) knob: f64,
     pub(crate) arrived: EntranceAt,
-    /// Down by this much: the recoil of a refused step, design units.
+    /// Down by this much: the recoil of a refused step, px.
     pub(crate) recoil: f64,
     /// The value a step is sliding out, and how far the slide has gone, design units.
     pub(crate) slip: Option<(&'a SlipPrev, f64)>,
@@ -1460,7 +1460,7 @@ impl RowLook<'_> {
     ) {
         let (f, ent) = (self.focus, self.arrived);
         let (x0, row_w) = (f64::from(cell.left), f64::from(cell.width()));
-        let top = f64::from(cell.top) + self.recoil * k + (1.0 - ent.travel) * ROW_RISE * k;
+        let top = f64::from(cell.top) + self.recoil + (1.0 - ent.travel) * ROW_RISE * k;
         if let Some(header) = row.header {
             let (x, base) = (x0 + 16.0 * k, top - HEADER_RISE * k);
             super::heading::draw(canvas, ui, fonts, Kind::Group, None, header, x, base, k);
