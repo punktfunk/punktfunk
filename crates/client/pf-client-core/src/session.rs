@@ -245,7 +245,7 @@ impl SessionParams {
         dial: Dial,
         probes: Probes,
     ) -> Self {
-        let mut mode = settings.stream_mode(probes.mode);
+        let mut mode = settings.stream_mode(probes.mode, crate::settings::StreamSurface::Window);
         if let Some(o) = overrides {
             let max = punktfunk_core::render_scale::max_dimension(&settings.codec);
             mode = punktfunk_core::game_overrides::fit(mode, probes.mode, o, max);
