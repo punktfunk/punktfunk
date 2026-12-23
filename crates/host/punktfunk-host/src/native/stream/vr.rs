@@ -342,8 +342,8 @@ mod imp {
         /// SteamVR's server, if one ran when an ask added the driver: it read its drivers before
         /// that. A SteamVR started since has another, whatever process of the old one hangs on.
         unread: Mutex<Vec<steamvr::ProcRef>>,
-        /// Done once [`Self::renew_driver`] ran.
-        renewed: std::sync::Once,
+        /// [`Self::renew_driver`] has nothing left to do.
+        renewed: Mutex<bool>,
         /// SteamVR as VR sessions hold it; `ran` wakes a wait for a stop to finish.
         run: Mutex<Run>,
         ran: Condvar,
@@ -502,7 +502,7 @@ mod imp {
                 offer: Arc::default(),
                 refreshing: Mutex::default(),
                 unread: Mutex::default(),
-                renewed: std::sync::Once::new(),
+                renewed: Mutex::default(),
                 run: Mutex::default(),
                 ran: Condvar::new(),
                 exiting: AtomicBool::new(false),
@@ -578,10 +578,12 @@ mod imp {
         }
 
         /// Bring SteamVR's copy of the driver up to the package's, once a host run: at its start,
-        /// or at the first ask that finds SteamVR. A package updated since then may hold a driver
-        /// that only the next host speaks to.
+        /// or at the first ask that finds SteamVR. A renewal that fails is tried again at the next
+        /// ask. After one that worked the copy stays: a package updated since then may hold a
+        /// driver that only the next host speaks to.
         fn renew_driver(&self) {
-            self.renewed.call_once(|| self.steamvr.renew_driver());
+            let mut renewed = self.renewed.lock().unwrap_or_else(|e| e.into_inner());
+            *renewed = *renewed || self.steamvr.renew_driver();
         }
 
         /// Listen for the VR driver unless the host does already. `false`, and logged, when the

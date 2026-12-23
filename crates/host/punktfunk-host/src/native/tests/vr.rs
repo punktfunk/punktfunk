@@ -1116,6 +1116,17 @@ fn a_vr_ask_gets_a_plain_session_without_the_gate() {
     );
 }
 
+/// `PUNKTFUNK_VR` set to nothing is on, as it is unset.
+#[test]
+fn an_empty_vr_switch_is_on() {
+    let empty = |child: &mut std::process::Command, _: &std::path::Path| {
+        child.env("PUNKTFUNK_VR", "");
+    };
+    if child_with("an_empty_vr_switch_is_on", false, empty).is_none() {
+        assert!(HostKnobs::get().vr);
+    }
+}
+
 /// With the owner's SteamVR up and no driver on the socket, a VR ask is answered, then ends once
 /// the wait is over, saying the driver did not start. The host starts no SteamVR beside it.
 #[test]
@@ -1571,6 +1582,46 @@ fn a_steamvr_that_appears_after_the_start_gets_the_packages_driver() {
     let client = dial(19937, Some(headset()));
     trailed(&client, |n| n >= 10);
     assert_eq!(std::fs::read(&copy).unwrap(), b"newer");
+}
+
+/// A renewal that fails is tried again at the next ask, whether a file of the package could not be
+/// copied or SteamVR's list of drivers could not be read. After one that worked, a later ask leaves
+/// the copy alone.
+#[test]
+fn a_failed_renewal_is_tried_again_at_the_next_ask() {
+    if let Some(out) = child("a_failed_renewal_is_tried_again_at_the_next_ask", true) {
+        assert_eq!(out.matches("steamvr driver copy not renewed").count(), 2);
+        assert_eq!(out.matches("steamvr driver copy renewed").count(), 1);
+        return;
+    }
+    let files = steamvr_files();
+    assert_eq!(files.register_driver(), Ok(true));
+    let package = in_home("package");
+    std::fs::write(package.join(LIBRARY), "newer").unwrap();
+    // The longest name there is: the temporary file's is too long, so the copy fails before the
+    // library, as on a full disk.
+    let too_long = package.join("x".repeat(255));
+    std::fs::write(&too_long, "").unwrap();
+    let _fake = fake_steamvr(SteamvrSetup {
+        files: Some(files),
+        ..Default::default()
+    });
+    let _host = host(20029, 0);
+    let copy = in_home(".local/share/punktfunk/steamvr/punktfunk").join(LIBRARY);
+    let copied = || std::fs::read_to_string(&copy).unwrap();
+    assert!(offers_vr(20029) && copied() == "library");
+    std::fs::remove_file(&too_long).unwrap();
+    let listed = std::fs::read(paths_file()).unwrap();
+    std::fs::write(paths_file(), &listed[..listed.len() / 2]).unwrap();
+    assert_eq!(refused(20029).1, "close_vr_driver_not_added");
+    assert_eq!(copied(), "library");
+    std::fs::write(paths_file(), &listed).unwrap();
+    for package_has in ["newest", "newer still"] {
+        let client = dial(20029, Some(headset()));
+        trailed(&client, |n| n >= 10);
+        assert_eq!(copied(), "newer");
+        std::fs::write(package.join(LIBRARY), package_has).unwrap();
+    }
 }
 
 /// SteamVR is on a mount that hangs as the host starts. The host serves without waiting for it and
