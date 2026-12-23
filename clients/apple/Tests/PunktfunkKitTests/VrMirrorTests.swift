@@ -280,6 +280,10 @@ final class VrMirrorTests: XCTestCase {
         let both = try XCTUnwrap(watched.withLockUnchecked { $0 })
         for (i, pair) in zip(alone.pictures, both.pictures).enumerated() { XCTAssertTrue(pair.0 == pair.1, "refresh \(i)") }
         XCTAssertGreaterThan(drawn.all.filter { m in both.gpu.all.contains { $0.overlaps(m) } }.count, 5, "of \(drawn.all.count)")
+        // One pass for both would be wrong for moments too short to meet above.
+        let own = s.renderer.pass.colorAttachments[0].texture
+        _ = try s.mirrored()
+        XCTAssertTrue(s.renderer.pass.colorAttachments[0].texture === own)
     }
 
     /// 60 refreshes with a new frame at every third, a notice and the room screen; their pictures, and

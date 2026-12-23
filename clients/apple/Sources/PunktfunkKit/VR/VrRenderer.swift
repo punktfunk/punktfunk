@@ -68,7 +68,7 @@ final class VrRenderer {
     private let lens: MTLLibrary
     var hasRoomScreen: Bool { screen != nil }
     /// Reused each refresh; only the target changes.
-    private let pass = MTLRenderPassDescriptor()
+    let pass = MTLRenderPassDescriptor()
 
     /// What one stream's pictures are converted with. Three textures, used in turn: a refresh that
     /// took the newest one just before the next one arrived still reads the one it took, unless two
