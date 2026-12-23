@@ -120,6 +120,9 @@ console. `setup` turns it on for you.
   and idle entries for you to add instead of editing it.
 - **Snapshot mirror.** Omarchy pins its Arch packages to a snapshot. If pacman says a dependency
   can't be satisfied, wait for the next `omarchy update`.
+- **HDR.** A stream is HDR once Punktfunk's capture plugin for Hyprland is installed:
+  [HDR on Hyprland](/docs/hyprland#hdr-on-hyprland). To load it at every start, add
+  `o.launch_on_start("hyprpm reload")` to `~/.config/hypr/autostart.lua`.
 - **Disk encryption.** Omarchy encrypts the disk by default, so a
   [Wake-on-LAN](/docs/wake-on-lan) cold boot stops at the passphrase. Suspend the box instead.
 

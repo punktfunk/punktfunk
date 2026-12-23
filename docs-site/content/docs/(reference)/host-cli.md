@@ -330,8 +330,8 @@ punktfunk-host probe-compositor
 ```
 
 `hdr-probe` answers "why isn't my stream HDR?": a monitor in HDR mode (GNOME), a
-`punktfunk-gamescope` with HDR on, 10-bit HEVC and AV1 encode, and a verdict for Punktfunk's own
-clients and one for Moonlight. Run it with the host service's environment:
+`punktfunk-gamescope` with HDR on, 10-bit HEVC and AV1 encode, the capture plugin on Hyprland,
+and a verdict for Punktfunk's own clients and one for Moonlight. Run it with the host service's environment:
 [HDR → Check it](/docs/hdr#check-it) has the command and reads the output.
 
 `probe-compositor` exits 0 once the compositor is ready, so a bring-up script can wait on it

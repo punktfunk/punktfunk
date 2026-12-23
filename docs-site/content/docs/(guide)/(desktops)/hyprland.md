@@ -15,7 +15,7 @@ Stream a Hyprland session. Install the host first: [Arch](/docs/arch), [Ubuntu](
 - Library launches open on their own workspace on the streamed output.
 - When the streamed output goes, its windows move to a remaining monitor.
 - A `hyprctl reload` mid-stream keeps the client's mode.
-- HDR, with Punktfunk's capture plugin loaded: see [HDR](/docs/hdr#linux--hyprland).
+- HDR, with Punktfunk's capture plugin: see [HDR on Hyprland](#hdr-on-hyprland).
 
 It needs a running Hyprland session and xdph. If another portal backend (gtk, wlr) is installed
 too, route ScreenCast to xdph in `~/.config/xdg-desktop-portal/hyprland-portals.conf`, then run
@@ -50,6 +50,53 @@ journalctl --user -u punktfunk-host -f    # watch it start and print its fingerp
 
 Open [the web console](/docs/web-console) to pair a [client](/docs/clients). To serve Moonlight
 too, see [What the unit starts](/docs/running-as-a-service#what-the-unit-starts).
+
+## HDR on Hyprland [#hdr-on-hyprland]
+
+Hyprland hands screen capture an SDR copy of every display, HDR or not. Punktfunk's capture
+plugin for Hyprland gives the host the display's own picture, so a stream can be HDR. Without it
+every session streams SDR.
+
+The plugin installs through `hyprpm`, Hyprland's plugin manager, which builds it on your PC for
+the Hyprland you run. It needs Hyprland 0.57 on an x86-64 PC. On Arch and Omarchy, `hyprpm` is a
+package of its own, and it brings the tools it builds with: `sudo pacman -S hyprpm`.
+
+```sh
+hyprpm update
+hyprpm add https://github.com/punktfunk/hyprland-plugin
+hyprpm enable punktfunk-capture
+```
+
+`hyprpm update` asks for your password, and `hyprpm add` asks you to confirm the repository.
+`hyprctl punktfunk-capture` answers `punktfunk-capture 1 0 0` once the plugin is loaded. The next
+session from a device with HDR on is HDR. Nothing changes in `host.env`, and no Hyprland option
+has to change.
+
+**Load it at every start.** Run `hyprpm reload` from `hyprland.lua`:
+
+```lua
+hl.on("hyprland.start", function()
+    hl.exec_cmd("hyprpm reload")
+end)
+```
+
+**After a Hyprland update**, run `hyprpm update`. It builds the plugin again for the new
+Hyprland. Until then Hyprland doesn't load it, and sessions stream SDR.
+
+**To remove it**, run `hyprpm remove punktfunk`.
+
+What the plugin changes:
+
+- HDR apps arrive in HDR, full screen or in a window. SDR windows beside them show at SDR
+  brightness.
+- Games see the peak brightness of the device you stream to. The host turns Hyprland's own
+  tone mapping off for the windows on the streamed display, so a game's picture arrives as the
+  game drew it.
+- Other screen capture, such as a recording, a screenshot or a screen share, stays as Hyprland
+  makes it.
+
+The rest of the HDR chain, and what to check when a stream comes out SDR, is on
+[HDR](/docs/hdr#linux--hyprland).
 
 ## Headless session
 
@@ -97,6 +144,9 @@ or in `hyprland.conf`:
 permission = /usr/bin/punktfunk-host, screencopy, allow
 permission = /usr/(lib|libexec|lib64)/xdg-desktop-portal-hyprland, screencopy, allow
 ```
+
+With the [capture plugin](#hdr-on-hyprland), also let `hyprpm` load plugins, or Hyprland asks each
+time: `hl.permission("/usr/(bin|local/bin)/hyprpm", "plugin", "allow")`.
 
 Restart Hyprland afterwards: it reads permissions only at startup. The virtual pointer needs no
 grant. Keyboards are allowed by default, but a `keyboard` rule that denies new keyboards also
