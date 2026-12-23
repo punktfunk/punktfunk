@@ -1913,6 +1913,84 @@ fn a_painter_of_a_set_size_changes_without_a_layout() {
     }
 }
 
+/// Wraps to as many lines of 10 as `words` of 40 take.
+#[derive(PartialEq)]
+struct Wraps {
+    words: usize,
+    said: &'static str,
+}
+
+impl Painter for Wraps {
+    fn measure(&self, _: &Fonts, _: f64, width: Option<f32>) -> (f32, f32) {
+        let whole = self.words as f32 * 40.0;
+        let wide = width.map_or(whole, |w| w.min(whole));
+        (wide, 10.0 * (whole / wide).ceil())
+    }
+
+    fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, _: &Look) {
+        assert!(!self.said.is_empty());
+    }
+}
+
+/// New data in a painter or a text that comes out as large as the old draws without a layout. It
+/// still lays out when any width the tree has been would give it another size.
+#[test]
+fn content_that_measures_the_same_changes_without_a_layout() {
+    let wraps = |words, said| Attr::Painter(Some(Painted::new(Wraps { words, said })));
+    let build = |words, said| {
+        let mut tree = Tree::default();
+        let (painted, under) = (tree.create(Kind::Paint(None)), block(&mut tree, 20.0));
+        tree.set(painted, wraps(words, said));
+        tree.append(tree.root(), painted);
+        tree.append(tree.root(), under);
+        (tree, painted, under)
+    };
+    let (mut tree, painted, under) = build(5, "one");
+    let top = |tree: &Tree, n| tree.node(n).rect.top;
+    frame_at(&mut tree, (100.0, 300.0), 1.0);
+    assert_eq!((tree.done.layouts, top(&tree, under)), (1, 20.0));
+    tree.set(painted, wraps(5, "two"));
+    frame_at(&mut tree, (100.0, 300.0), 1.0);
+    assert_eq!((tree.done.edits, tree.done.layouts), (1, 0));
+
+    // Four words take the same two lines at this width, but not at the next one.
+    tree.set(painted, wraps(4, "three"));
+    for width in [100.0, 180.0, 100.0] {
+        frame_at(&mut tree, (width, 300.0), 1.0);
+        let (mut new, _, below) = build(4, "three");
+        frame_at(&mut new, (width, 300.0), 1.0);
+        assert_eq!(top(&tree, under), top(&new, below), "{width}");
+    }
+    tree.set(painted, wraps(5, "four"));
+    frame_at(&mut tree, (100.0, 300.0), 1.0);
+    frame_at(&mut tree, (180.0, 300.0), 1.0);
+    assert_eq!(top(&tree, under), 20.0, "as it stood at this width before");
+
+    let text = tree.create(Kind::Text(Type::BODY, Tone::TEXT));
+    let words = tree.create(Kind::Str("Ready".into(), Type::BODY, Tone::TEXT));
+    tree.append(text, words);
+    tree.append(tree.root(), text);
+    frame(&mut tree);
+    tree.set_text(words, "Ready");
+    tree.set(text, Attr::Tone(Tone::THIRD));
+    frame(&mut tree);
+    assert_eq!((tree.done.edits, tree.done.layouts), (2, 0));
+    tree.set_text(words, "Not ready");
+    frame(&mut tree);
+    assert_eq!((tree.done.edits, tree.done.layouts), (1, 1));
+}
+
+/// Content that changed goes with its node.
+#[test]
+fn a_changed_node_can_go_before_the_next_frame() {
+    let (mut tree, _, blocks) = list(2);
+    frame(&mut tree);
+    tree.set(blocks[0], Attr::Painter(Some(Painted::new(Block(70.0)))));
+    tree.remove(blocks[0]);
+    frame(&mut tree);
+    assert_eq!(tree.node(blocks[1]).rect.top, 0.0);
+}
+
 #[test]
 fn a_card_keeps_to_its_share_of_the_row() {
     let (mut tree, _, cards) = page(3, Follow::Start);

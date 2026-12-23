@@ -828,7 +828,7 @@ pub(crate) mod tests {
             ("a pill comes", &|h| h.mic_notice = Some(true), 1),
             ("a corner", &|h| h.stats_corner = HudCorner::BottomLeft, 1),
             ("a held second", &|h| h.held = &[(2, 271)], 1),
-            ("a step of the fade", &|h| h.tags_alpha = 0.9, 1),
+            ("a step of the fade", &|h| h.tags_alpha = 0.9, 0),
         ];
         for (what, change, layouts) in steps {
             let mut hud = first;

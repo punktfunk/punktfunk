@@ -290,6 +290,8 @@ pub(super) struct Node {
     pub(super) label: Option<String>,
     pub(super) id: Option<String>,
     lengths: Lengths,
+    /// What it measured at each width taffy asked about, px, since it was last [`Tree::resized`].
+    asked: Vec<(Option<f32>, (f32, f32))>,
     /// As laid out, px, from the root's corner, in the content of `scroll`.
     pub(super) rect: Rect,
     /// The scroll it stands in.
@@ -399,6 +401,8 @@ pub(crate) struct Tree {
     room: Option<Room>,
     /// An edit since the last layout may have changed a size.
     dirty: bool,
+    /// The nodes whose content changed since then, which may have changed their size.
+    filled: Vec<NodeId>,
     /// [`Tree::rest_whole`]
     pub(super) whole: bool,
     /// The nodes a frame visits, in tree order; `None` once an edit moved one.
@@ -470,6 +474,7 @@ impl Default for Tree {
             root,
             room: None,
             dirty: true,
+            filled: Vec::new(),
             whole: false,
             order: None,
             places: Places::default(),
@@ -516,6 +521,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         label: None,
         id: None,
         lengths: Lengths::default(),
+        asked: Vec::new(),
         rect: Rect::new_empty(),
         scroll: None,
         lit: 0.0,
@@ -719,7 +725,7 @@ impl Tree {
             Attr::Painter(painter) => {
                 self.node_mut(node).kind = Kind::Paint(painter);
                 if !self.sized(node) {
-                    self.resized(node);
+                    self.filled.push(node);
                 }
             }
             Attr::Send(moves, to) => self.motion(node).send(moves, to),
@@ -752,7 +758,7 @@ impl Tree {
         }
         if let Kind::Text(style, tone) | Kind::Str(_, style, tone) = &mut self.node_mut(node).kind {
             change(style, tone);
-            self.resized(node);
+            self.filled.push(node);
         }
     }
 
@@ -760,7 +766,7 @@ impl Tree {
         self.work.edits += 1;
         if let Kind::Str(old, ..) = &mut self.node_mut(node).kind {
             words.clone_into(old);
-            self.resized(node);
+            self.filled.push(node);
         }
     }
 
@@ -851,8 +857,17 @@ impl Tree {
         l.width.is_some() && l.height.is_some() && !grows
     }
 
-    /// `node` may measure another size than it did.
+    /// Whether `node` measures as it did each time the layout asked. If it does, nothing moves.
+    fn measures_alike(&self, node: NodeId, ui: &Frame, fonts: &Fonts, k: f64) -> bool {
+        let n = self.node(node);
+        let alike =
+            |(width, was): &(Option<f32>, _)| measure(&n.kind, ui, fonts, k, *width) == *was;
+        n.asked.len() <= ASKED && n.asked.iter().all(alike)
+    }
+
+    /// `node` measures another size than it did.
     fn resized(&mut self, node: NodeId) {
+        self.node_mut(node).asked.clear();
         self.nodes.mark_dirty(node).expect("a live node");
         self.dirty = true;
     }
@@ -868,13 +883,19 @@ impl Tree {
         self.dirty || self.room.as_ref() != Some(room)
     }
 
-    /// Lays the nodes out to fill `size` pixels, when one is [`Self::due`].
+    /// Lays the nodes out to fill `size` pixels, when one is [`Self::due`] or changed its size.
     pub(super) fn layout(&mut self, ui: &Frame, fonts: &Fonts, size: (f32, f32), k: f64) {
         let room = Room::new(ui, fonts, size, k);
+        let anew = !(self.room).is_some_and(|was| room.measures_as(&was));
+        for node in std::mem::take(&mut self.filled) {
+            let lives = self.nodes.get_node_context(node).is_some();
+            if lives && !anew && !self.measures_alike(node, ui, fonts, k) {
+                self.resized(node);
+            }
+        }
         if !self.due(&room) {
             return;
         }
-        let anew = !(self.room).is_some_and(|was| room.measures_as(&was));
         self.fit(self.root, &room, anew, None);
         let (width, height) = size;
         self.restyle(self.root, |s| {
@@ -899,8 +920,14 @@ impl Tree {
                     |_, _| 0.0,
                     |known, space| {
                         let width = known.width.or(space.width.into_option());
-                        let (w, h) =
-                            node.map_or((0.0, 0.0), |n| measure(&n.kind, ui, fonts, k, width));
+                        let (w, h) = node.map_or((0.0, 0.0), |n| {
+                            let size = measure(&n.kind, ui, fonts, k, width);
+                            n.asked.retain(|(asked, _)| *asked != width);
+                            if n.asked.len() <= ASKED {
+                                n.asked.push((width, size));
+                            }
+                            size
+                        });
                         Size {
                             width: known.width.unwrap_or(room_for(w)),
                             height: known.height.unwrap_or(room_for(h)),
@@ -1181,6 +1208,10 @@ impl Tree {
         }
     }
 }
+
+/// A node asked about more widths than this, as while its room changes size, counts as resized with
+/// any change of its content. Measuring it at each of them again would cost more than a layout.
+const ASKED: usize = 8;
 
 /// The size a node without children wants, px, at most `width` wide.
 fn measure(kind: &Kind, ui: &Frame, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
