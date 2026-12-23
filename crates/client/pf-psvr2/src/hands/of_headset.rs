@@ -42,17 +42,18 @@ const MOTION_LATE_NS: f64 = 7.5e6;
 
 /// Camera 0 in the head of the one headset measured, with the turn of [`turn_back`] taken back.
 pub(super) const CAMERA0: Rigid = Rigid {
-    p: [-0.0364, -0.0106, -0.1076],
-    q: [-0.256_178, 0.110_912, -0.038_096, 0.959_489],
+    p: [-0.0399, -0.0106, -0.1063],
+    q: [-0.256_17, 0.110_72, -0.038_15, 0.959_51],
 };
 
 /// The cameras whose places the head pose record holds, and the first 32-bit word of each.
 const PLACES: [(usize, usize); 3] = [(0, 81), (2, 100), (3, 107)];
 /// Metres one place may miss the factory's by. The headset measured leaves 0.00 mm.
 const PLACES_MISS: f64 = 1e-3;
-/// The word that holds the left turn [`turn_back`] takes back, in radians.
-const TURN_WORD: usize = 90;
-/// Radians, 5 degrees: a larger turn is not the one that word was seen to hold, 0 to 1.91 degrees.
+/// The word that says how far, in radians, the headset's own estimate of camera 0's turn has left
+/// its starting value.
+const TURN_WORD: usize = 88;
+/// Radians, 5 degrees. The word was seen to hold 0 to 1.97 degrees.
 const TURN_LIMIT: f64 = 0.0873;
 
 /// Metres: the smallest height of a triangle that still says how it is turned. Cameras 0, 2 and 3
@@ -71,10 +72,10 @@ impl Calibration {
     /// The calibration of the headset that sent `cameras`, with no file.
     ///
     /// `pose_record` is one of its head pose records (interface 3, 512 bytes); the caller chooses
-    /// which. The camera places are the same in every record. The turn in word 90 is not: it can
-    /// be 0 early on and up to 1.9 degrees later, and camera 0 turns with it. Without a record, or
-    /// with one that does not put camera 0 near its usual place, camera 0 sits where it does in
-    /// the headset measured, and a log line says why.
+    /// which. The camera places are the same in every record. The turn in word 88 is not: it is 0
+    /// early in a session and about 1.9 degrees after a minute of head movement, and camera 0 is
+    /// turned by it. Without a record, or with one that does not put camera 0 near its usual
+    /// place, camera 0 sits where it does in the headset measured, and a log line says why.
     ///
     /// An error is always about `cameras`: a number out of range, links that do not place four
     /// cameras, or a camera without a lens of its own.
@@ -228,7 +229,7 @@ fn camera0_in_head(beside: &[Rigid; CAMERAS], pose_record: Option<&[u8]>) -> Res
     }
     let camera0 = turn_back(camera0, turn);
     let (off, angle) = apart(camera0, CAMERA0);
-    if off > CAMERA0_OFF.0 || angle > CAMERA0_OFF.1 {
+    if !(off <= CAMERA0_OFF.0 && angle <= CAMERA0_OFF.1) {
         let (mm, degrees) = (off * 1e3, angle.to_degrees());
         return Err(format!(
             "head pose record puts camera 0 {mm:.0} mm and {degrees:.0} degrees off its usual place"
@@ -244,20 +245,17 @@ fn in_head([x, y, z]: [f64; 3]) -> [f64; 3] {
     [-y - eyes[0], z - eyes[1], -x - eyes[2]]
 }
 
-/// Takes the head pose record's own left turn, `turn` radians about the head's y, back from a
-/// place in the head.
+/// Turns camera 0 to the right by `turn` radians about the head's y, in its own place.
 ///
-/// Measured: the word grows from 0 to 0.033 as the headset is used, the words 2 and 3 after it are
-/// the cosine and sine of its half, and controllers at rest stay best in one place with this turn
-/// taken back (20.4 mm of spread, 22.0 without). That it is a turn about y through the point
-/// between the eyes, and belongs to the camera places, is a guess. Wrong, it puts both hands
-/// 1.5 cm to one side at arm's length.
-fn turn_back(place: Rigid, turn: f64) -> Rigid {
+/// The factory's links and the record's places leave camera 0 turned too far left. The record says
+/// by how much ([`TURN_WORD`]), as a size alone: that the axis is the head's y and the way is left
+/// is measured on one headset. The places stay, as the record's own do while its turns change.
+/// Left out, the hands sit up to 1.9 degrees to one side.
+fn turn_back(camera0: Rigid, turn: f64) -> Rigid {
     Rigid {
-        p: [0.0; 3],
-        q: from_rotvec([0.0, -turn, 0.0]),
+        p: camera0.p,
+        q: qmul(from_rotvec([0.0, -turn, 0.0]), camera0.q),
     }
-    .compose(place)
 }
 
 /// The turn and place that lay the triangle `from` onto `onto` with the least squares, and how far
@@ -415,7 +413,7 @@ pub(super) mod tests {
             put(w + 1, -(x + 0.000_247) as f32);
             put(w + 2, (y - 0.000_273) as f32);
         }
-        put(90, turn);
+        put(88, turn);
         b
     }
 
@@ -629,17 +627,23 @@ pub(super) mod tests {
         }
     }
 
-    /// Word 90 is taken back about y: a camera goes round to the right.
+    /// Word 88 is taken back about y: camera 0 looks further right from where it was, and the
+    /// others go round it.
     #[test]
     fn the_records_own_turn_is_taken_back() {
+        let [middle, ..] = four().map(|c| c.p);
         for turn in [0.033f32, -0.02] {
             let c = made(Some(&record(sent(&four()), turn)));
             let (sin, cos) = f64::from(turn).sin_cos();
             same_places(
                 &c,
-                four().map(|Rigid { p: [x, y, z], q }| Rigid {
-                    p: [x * cos - z * sin, y, x * sin + z * cos],
-                    q: qmul(degrees([0.0, -f64::from(turn).to_degrees(), 0.0]), q),
+                four().map(|Rigid { p, q }| {
+                    let [x, y, z] = std::array::from_fn(|k| p[k] - middle[k]);
+                    let round = [x * cos - z * sin, y, x * sin + z * cos];
+                    Rigid {
+                        p: std::array::from_fn(|k| middle[k] + round[k]),
+                        q: qmul(degrees([0.0, -f64::from(turn).to_degrees(), 0.0]), q),
+                    }
                 }),
             );
         }
@@ -689,11 +693,11 @@ pub(super) mod tests {
             (Some(good[..511].to_vec()), short),
             (with(0, 0.0), "bad packet signature"),
             (
-                with(90, 0.0875),
+                with(88, 0.0875),
                 "head pose record holds a turn of 5.0 degrees",
             ),
             (
-                with(90, -1.0),
+                with(88, -1.0),
                 "head pose record holds a turn of -57.3 degrees",
             ),
             (
@@ -704,7 +708,7 @@ pub(super) mod tests {
             (moved(1, 2.0), "camera places 1.33 mm off the factory's"),
             (moved(2, 2.0), "camera places 1.33 mm off the factory's"),
         ];
-        for w in [81, 82, 83, 90, 100, 101, 102, 107, 108, 109] {
+        for w in [81, 82, 83, 88, 100, 101, 102, 107, 108, 109] {
             for v in [f32::NAN, f32::INFINITY] {
                 spoiled.push((
                     with(w, v),
@@ -716,8 +720,8 @@ pub(super) mod tests {
             assert_eq!(read(record.as_deref()), Err(cause.to_string()));
             let c = made(record.as_deref());
             let constant = Rigid {
-                p: [-0.0364, -0.0106, -0.1076],
-                q: [-0.256178, 0.110912, -0.038096, 0.959489],
+                p: [-0.0399, -0.0106, -0.1063],
+                q: [-0.25617, 0.11072, -0.03815, 0.95951],
             };
             let (mm, turn) = off(&c.cameras[0], constant);
             assert!(mm < 1e-3 && turn < 1e-3, "{cause}: {mm} mm, {turn}");
@@ -730,7 +734,7 @@ pub(super) mod tests {
         for k in 0..3 {
             assert!(read(moved(k, 1.0).as_deref()).is_ok());
         }
-        assert!(read(with(90, 0.087).as_deref()).is_ok());
+        assert!(read(with(88, 0.087).as_deref()).is_ok());
     }
 
     /// Records whose three places have the right distances from each other, but not where a
