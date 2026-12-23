@@ -11,7 +11,7 @@ use super::{Fire, Look};
 use crate::anim::{approach, EntranceAt, Spring, BUMP_C, BUMP_K};
 use crate::el::layout::{hand_off, take_over};
 use crate::el::places::{GroupBox, Placed};
-use crate::el::{Axis, Group, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
+use crate::el::{Axis, Group, Id, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
 use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
 use crate::widgets::{rest, soft_scroll_by, whip, PLATE_AIR};
 use skia_safe::{Canvas, IRect, Matrix, Rect, RoundOut};
@@ -217,6 +217,8 @@ impl Tree {
         self.places.groups.clear();
         self.painted.clear();
         let root = self.root();
+        let rides = |s: &Id| self.scrolls().iter().any(|n| id(*n) == *s);
+        let lost = self.plate.space().filter(rides);
         let mut walk = Walk {
             nodes: &self.nodes,
             root,
@@ -225,6 +227,7 @@ impl Tree {
             painted: &mut self.painted,
             plate: &mut self.plate,
             focus: self.focus.zip(at),
+            lost,
             recoil: self.bump.pos,
             recoiling: self.recoiling,
             axis: self.bump_axis,
@@ -246,16 +249,7 @@ impl Tree {
             group: None,
             moved: Matrix::new_identity(),
         };
-        match walk.focus {
-            Some(_) => walk.plate(&view),
-            None => {
-                let was = walk.plate.live();
-                walk.plate.lose(dt, Some(view.shift), ui);
-                hand_off(walk.plate, canvas, was, ui);
-                walk.plate.draw(canvas, None, k as f32, ui.reduced_ui, ui);
-                walk.drew_plate();
-            }
-        }
+        walk.plate(&view);
         let still = Look {
             focus: 0.0,
             on: false,
@@ -325,6 +319,8 @@ struct Walk<'a> {
     plate: &'a mut Plate,
     /// The focused node, and its place among the targets.
     focus: Option<(NodeId, usize)>,
+    /// The scroll in whose content a plate without a target fades out, or the tree's own.
+    lost: Option<Id>,
     recoil: f64,
     /// The container that recoils, and whether the walk is in it.
     recoiling: Option<NodeId>,
@@ -585,26 +581,33 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Steps and draws the focus plate, if the focused node stands in `view`.
+    /// Steps and draws the focus plate in the view that the focused node stands in. With no focus
+    /// it fades out in the view it was in, and goes where that one's content goes.
     fn plate(&mut self, view: &View) {
-        let Some((on, n)) = self.focus.map(|(on, _)| (on, self.get(on))) else {
-            return;
-        };
-        if n.scroll != view.scroll {
+        let on = self.focus.map(|(on, _)| on);
+        let (canvas, ui, k) = (self.canvas, self.ui, self.k as f32);
+        let space = view.scroll.map(id);
+        if space != on.map_or(self.lost, |on| self.get(on).scroll.map(id)) {
             return;
         }
-        let (canvas, ui, k) = (self.canvas, self.ui, self.k as f32);
         let was = self.plate.live();
-        let space = view.scroll.map(id);
-        let content = (view.at.0 + view.shift.0, view.at.1 + view.shift.1);
-        // On the node as drawn, so that it goes where the node's motion goes.
-        let (at, scale) = stands(self.nodes, on, view.scroll);
-        let (to, corner) = (
-            at.with_offset(content),
-            n.focusable.unwrap_or(0.0) * k * scale,
-        );
-        take_over(self.plate, canvas, space, view.shift, ui);
-        (self.plate).step(id(on), to, corner, self.dt, space, view.shift, ui);
+        match on {
+            Some(on) => {
+                let content = (view.at.0 + view.shift.0, view.at.1 + view.shift.1);
+                // On the node as drawn, so that it goes where the node's motion goes.
+                let (at, scale) = stands(self.nodes, on, view.scroll);
+                let (to, corner) = (
+                    at.with_offset(content),
+                    self.get(on).focusable.unwrap_or(0.0) * k * scale,
+                );
+                take_over(self.plate, canvas, space, view.shift, ui);
+                (self.plate).step(id(on), to, corner, self.dt, space, view.shift, ui);
+            }
+            None => {
+                let stays = self.plate.space() == space;
+                (self.plate).lose(self.dt, stays.then_some(view.shift), ui);
+            }
+        }
         hand_off(self.plate, canvas, was, ui);
         // A plate still coming in from outside its viewport would be cut at its edge.
         let clip = view.clip.filter(|_| !self.plate.arriving());

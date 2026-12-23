@@ -1816,6 +1816,18 @@ fn the_plate_goes_where_the_tree_goes() {
     }
 }
 
+/// A plate that loses its target fades out in the row it was in: nothing puts it somewhere else.
+#[test]
+fn a_lost_plate_fades_out_where_it_was() {
+    let (mut tree, _, _) = page(8, Follow::Start);
+    rest_after(&mut tree, &[MenuDir::Right, MenuDir::Right]);
+    let was = tree.plate_rect().unwrap().0;
+    tree.leave();
+    frame(&mut tree);
+    let now = tree.plate_rect().unwrap().0;
+    assert_eq!(now, was);
+}
+
 #[test]
 fn a_refused_move_pushes_only_the_drawing() {
     let mut tree = Tree::default();
