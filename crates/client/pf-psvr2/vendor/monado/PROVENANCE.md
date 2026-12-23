@@ -52,7 +52,8 @@ no Windows build compiles the solver.
   one exposure's first-pose searches may do, in steps of about 1 ns on an Apple M-series core.
 - `stereo_bootstrap.cpp`, `.hpp` and `oriented_bootstrap.cpp`, `.hpp`: a budget pointer in the
   parameters. A search charges its steps and ends without a pose when the budget runs out; with
-  budget left it does exactly what upstream's does.
+  budget left it does exactly what upstream's does. The comment on the oriented search's coverage of 0.5
+  is ours: upstream's says the orientation prior rules out a pose slipped round the ring.
 - `t_imu_optical_filter.cpp`, `.h`:
   - F1, `K_START`: `initial_velocity_sigma_m_s` is 5 m/s, was 0.5.
   - F2, `K_LIMIT`: push noise of 10 m/s2 for a sample at the accelerometer's end.
