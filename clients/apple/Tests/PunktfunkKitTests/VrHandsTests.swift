@@ -76,6 +76,7 @@ final class VrHandsTests: XCTestCase {
         let (left, right) = try streaming(rig)
         XCTAssertEqual(
             events.all.prefix(4), ["hands hands-calibration.json", "headset.open hands", "cameras 4", "presenter.start"])
+        XCTAssertEqual(logged("without a calibration"), 0)
         let cameras = try XCTUnwrap(rig.headset.cameras)
         [7].withUnsafeBytes { cameras.calibration($0, at: 70) }
         light(8, to: cameras)
@@ -186,6 +187,56 @@ final class VrHandsTests: XCTestCase {
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: store))
     }
+
+    /// The real library learns the cameras of the calibration that comes, into the store it was given.
+    func testTheRealLibraryKeepsWhatItLearnsInTheStore() throws {
+        CoreLog.install()
+        defer { _ = punktfunk_set_log_callback(0, nil, nil) }
+        for (path, sessionOnly) in [(store, 0), (nil, 1)] {
+            let core = try XCTUnwrap(SenseCore(tracker: XCTUnwrap(Psvr2Tracker())))
+            try XCTSkipUnless(core.hasHands, "a framework built without the hands")
+            XCTAssertEqual(core.learnHands(path), PUNKTFUNK_STATUS_OK.rawValue)
+            let now = Int64(Psvr2Device.now())
+            XCTAssertTrue(Self.cameraCalibration.withUnsafeBytes {
+                core.feed(PUNKTFUNK_PSVR2_SOURCE_CAMERA_CALIBRATION, $0, at: now)
+            })
+            XCTAssertEqual(core.handsStatus(at: now).map { Int32($0.headset) }, PUNKTFUNK_PSVR2_HEADSET_SAME)
+            XCTAssertEqual(logged("learned for this session only"), sessionOnly)
+            core.endHands()
+        }
+    }
+
+    /// The transfer with a headset's camera calibration, every number made up: four cameras 10 cm
+    /// apart that look straight ahead.
+    private static let cameraCalibration: [UInt8] = {
+        let lenses = 24, links = lenses + 4 * 228, size = links + 3 * 52
+        var block = [UInt8](repeating: 0, count: size)
+        func put<T>(_ value: T, _ at: Int, in bytes: inout [UInt8]) {
+            withUnsafeBytes(of: value) { bytes.replaceSubrange(at..<at + $0.count, with: $0) }
+        }
+        block.replaceSubrange(0..<4, with: Array("SIE\u{1}".utf8))
+        put(UInt16(size), 4, in: &block)
+        (block[15], block[16]) = (4, 3)
+        for camera in 0..<4 {
+            let lens = lenses + camera * 228
+            block[lens] = UInt8(camera)
+            for side in [4, 6] { put(UInt16(1016), lens + side, in: &block) }
+            for (k, v) in [(0, 380), (2, 508), (4, 380), (5, 507), (8, 1)] as [(Int, Float)] {
+                put(v, lens + 8 + k * 4, in: &block)
+            }
+        }
+        for n in 0..<3 {
+            let link = links + n * 52
+            block[link] = UInt8(n + 1)
+            for k in [0, 4, 8] { put(Float(1), link + 4 + k * 4, in: &block) }
+            put(Float(0.1), link + 40 + n * 4, in: &block)
+        }
+        var head = [UInt8](repeating: 0, count: 44)
+        head.replaceSubrange(0..<4, with: [0x56, 0x44, 0, 2])
+        head[8] = 1
+        for (at, v) in [(4, 44 + size), (32, 0x11), (36, size), (40, 44)] { put(UInt32(v), at, in: &head) }
+        return head + block
+    }()
 
     /// The real library, from a framework built with it: it takes the file, and the end of a stream
     /// with no light lit needs no second.
