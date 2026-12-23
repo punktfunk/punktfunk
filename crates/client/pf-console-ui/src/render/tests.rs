@@ -829,6 +829,17 @@ fn a_wheel_and_a_finger_run_along_a_sideways_scroll() {
     assert_eq!(tree.scrolled(row).unwrap().scroll.offset, 240.0);
 }
 
+/// Three steps between two frames: the way back up leads to the card focus went down from.
+#[test]
+fn a_quick_step_down_still_remembers_its_card() {
+    let (mut tree, _, cards) = page(3, Follow::Start);
+    frame(&mut tree);
+    for dir in [MenuDir::Right, MenuDir::Down, MenuDir::Up] {
+        tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+    }
+    assert_eq!(tree.focus, Some(cards[1]));
+}
+
 /// Before the first frame nothing has a place, and the rows still are rows.
 #[test]
 fn a_step_before_the_first_frame_keeps_to_its_row() {

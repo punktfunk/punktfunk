@@ -269,6 +269,8 @@ impl Tree {
     fn give(&mut self, to: NodeId, fire: Fire) {
         self.away = false;
         self.focus = Some(to);
+        // Now and not with the next frame: a second step can come before it.
+        self.places.remember(self.focus.map(id));
         self.fire(to, Event::Focus, fire);
     }
 
