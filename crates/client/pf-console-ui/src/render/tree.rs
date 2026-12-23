@@ -412,6 +412,12 @@ impl Tree {
         self.done
     }
 
+    /// How many nodes it holds.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.nodes.total_node_count()
+    }
+
     /// `name` is what a [`super::Fire`] is called with for `node`.
     pub(crate) fn name(&mut self, node: NodeId, name: usize) {
         self.node_mut(node).name = name;

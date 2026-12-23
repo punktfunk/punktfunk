@@ -375,3 +375,159 @@ fn under_home() {
 fn under_home_scaled() {
     beside(Place::Home, 1.35, (1280, 800), false);
 }
+
+/// One side of a measure, what its frames took, ms, and the most nodes and cards it held.
+struct Alone {
+    s: LibraryScreen,
+    library: LibraryShared,
+    ui: Frame,
+    t: f64,
+    took: Vec<f64>,
+    most: (usize, usize),
+}
+
+impl Alone {
+    fn frame(&mut self, canvas: &Canvas, fonts: &Fonts, settings: &mut Settings, act: Act) {
+        self.ui = self.ui.next(Frame::default().ink, false, false, 0.0);
+        self.t += 1.0 / 60.0;
+        let mut ctx = Ctx {
+            ui: &self.ui,
+            t: self.t,
+            ..Ctx::test(settings, &self.library)
+        };
+        let began = std::time::Instant::now();
+        match act {
+            Act::Pad(ev) => drop(self.s.menu(ev, &mut ctx, &mut Outbox::default())),
+            Act::Finger(kind) => drop(self.s.pan(Pointer {
+                x: 640.0,
+                y: 480.0,
+                kind,
+            })),
+            _ => {}
+        }
+        let rect = Rect::from_ltrb(0.0, 64.0, 1280.0, 760.0);
+        (self.s).render(canvas, rect, 1.0, 1.0 / 60.0, fonts, &mut ctx);
+        self.took.push(began.elapsed().as_secs_f64() * 1e3);
+        let view = self.s.cells_view.get_mut();
+        let cards = view.shown().map_or(0, |p| p.titles().len());
+        self.most = (self.most.0.max(view.tree().held()), self.most.1.max(cards));
+    }
+
+    /// The median and the longest of the frames since the last call.
+    fn took(&mut self) -> String {
+        let mut all = std::mem::take(&mut self.took);
+        all.sort_by(f64::total_cmp);
+        format!("{:.2} / {:.2}", all[all.len() / 2], all[all.len() - 1])
+    }
+}
+
+/// Prints what a grid of 2,000 titles costs, drawn and as the component.
+#[test]
+fn two_thousand_titles() {
+    use PointerKind::{Fling, Pan, PanStart};
+    const TITLES: usize = 2_000;
+    crate::screens::settings::tests::fake_home();
+    let fonts = test_fonts(&[]);
+    let host = HostRow {
+        fp_hex: "a".into(),
+        ..HostRow::fixture("a", "a")
+    };
+    let mut settings = Settings {
+        library_view: LibraryView::Grid.id().to_string(),
+        ..Default::default()
+    };
+    let game = |i: usize| LibraryGame {
+        id: format!("t{i}"),
+        title: format!("Title {i:04}"),
+        store: "steam".into(),
+        ..Default::default()
+    };
+    let games: Vec<_> = (0..TITLES).map(game).collect();
+    let some = art();
+    let covers: HashMap<_, _> = (0..TITLES)
+        .filter_map(|i| Some((format!("t{i}"), some.get(&format!("g{}", i % 71))?.clone())))
+        .collect();
+    let mut both = [false, true].map(|next| {
+        let library = LibraryShared::default();
+        library.set_games(&library.req(), games.clone());
+        Alone {
+            s: shelf(Place::Tab, next, &host, &covers),
+            library,
+            ui: Frame::default(),
+            t: 0.0,
+            took: Vec::new(),
+            most: (0, 0),
+        }
+    });
+    let mut raster = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    let mut recorder = skia_safe::PictureRecorder::new();
+    let all = Rect::from_wh(1280.0, 800.0);
+    for drawn in [true, false] {
+        let mut frames = |both: &mut [Alone; 2], act: Act, n: usize| {
+            for i in 0..n {
+                let act = if i == 0 { act } else { Act::Wait(1) };
+                for side in both.iter_mut() {
+                    let canvas = match drawn {
+                        true => raster.canvas(),
+                        false => recorder.begin_recording(all, false),
+                    };
+                    side.frame(canvas, &fonts, &mut settings, act);
+                }
+            }
+        };
+        let on = if drawn { "CPU raster" } else { "recorded" };
+        let say = |both: &mut [Alone; 2], what: &str| {
+            let [old, new] = both.each_mut().map(Alone::took);
+            let runs = cells::RUNS.replace(0);
+            println!(
+                "{on}, {what}: drawn {old} ms, component {new} ms (median / longest), {runs} runs"
+            );
+        };
+        let pad = |dir| Act::Pad(MenuEvent::Move(dir));
+        frames(&mut both, Act::Pad(MenuEvent::Move(MenuDir::Down)), 90);
+        both.iter_mut().for_each(|s| s.took.clear());
+        cells::RUNS.set(0);
+        frames(&mut both, Act::Wait(1), 120);
+        say(&mut both, "unchanged");
+        for dir in [MenuDir::Right, MenuDir::Left, MenuDir::Down, MenuDir::Up] {
+            for _ in 0..5 {
+                frames(&mut both, pad(dir), 12);
+            }
+        }
+        say(&mut both, "focus moves");
+        for vy in [-12_000.0, 12_000.0, -12_000.0, 12_000.0, -12_000.0] {
+            frames(&mut both, Act::Finger(PanStart { horizontal: false }), 1);
+            both.iter_mut().for_each(|s| s.took.clear());
+            frames(&mut both, Act::Finger(Fling { vx: 0.0, vy }), 45);
+            say(&mut both, "a fling");
+        }
+        frames(&mut both, Act::Finger(Fling { vx: 0.0, vy: 0.0 }), 1);
+        frames(&mut both, Act::Pad(MenuEvent::Move(MenuDir::Up)), 120);
+    }
+    // From the first row to the last under a finger, 40 px a frame.
+    let new = &mut both[1];
+    cells::RUNS.set(0);
+    let (mut edits, mut layouts, mut worked, mut n) = (0, 0, 0, 0);
+    let mut act = Act::Finger(PanStart { horizontal: false });
+    while new.s.drawn(TITLES - 1).is_empty() {
+        let canvas = recorder.begin_recording(all, false);
+        new.frame(canvas, &fonts, &mut settings, act);
+        act = Act::Finger(Pan { dx: 0.0, dy: -40.0 });
+        let did = new.s.cells_view.get_mut().tree().last();
+        (edits, layouts) = (edits + did.edits, layouts + did.layouts);
+        worked += usize::from(did.edits > 0);
+        n += 1;
+        assert!(n < 10_000, "it gets there");
+    }
+    let rows = new.s.grid_shape().unwrap().rows();
+    let per = |n: usize| n as f64 / rows as f64;
+    let (nodes, cards) = new.most;
+    println!("top to bottom: {rows} rows in {n} frames");
+    println!(
+        "per row crossed: {:.2} component runs, {:.1} edits, {:.2} layouts",
+        per(cells::RUNS.get()),
+        per(edits),
+        per(layouts)
+    );
+    println!("{worked} frames of {n} edited; most held: {nodes} nodes, {cards} cards");
+}
