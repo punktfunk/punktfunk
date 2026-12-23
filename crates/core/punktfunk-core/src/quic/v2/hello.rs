@@ -95,6 +95,10 @@ pub struct ClientHello {
     /// The headset this client streams to, beside [`reg::FEATURE_VR`]; tag 41. `None` rides as
     /// no tag, and so does a description that does not read.
     pub vr: Option<super::vr::VrHeadset>,
+    /// How far the client's read stamps may be off, µs, beside
+    /// [`reg::FEATURE_FRAME_REPORT`]; tag 42. A frame that took this much longer to arrive than
+    /// to send proves nothing. `None` from a client that did not say.
+    pub stamp_error_us: Option<u32>,
 }
 
 /// A device's offer of its ML-DSA-87 certificate as its pin: tag 37 the fingerprint, tags 38
@@ -237,6 +241,9 @@ impl V2Message for ClientHello {
             .when(self.vr.is_some(), |f| {
                 f.fields(41, self.vr.as_ref().map(|v| v.fields()).unwrap_or_default())
             })
+            .when(self.stamp_error_us.is_some(), |f| {
+                f.u32(42, self.stamp_error_us.unwrap_or_default())
+            })
     }
 
     fn from_body(body: &[u8]) -> Result<Self> {
@@ -270,6 +277,7 @@ impl V2Message for ClientHello {
         let (mut screen_wish, mut exact_mhz, mut display_mm) = (None, 0, None);
         let (mut platform, mut rollover, mut monitor_mm) = (None, None, None);
         let (mut rollover_cert, mut rollover_sig, mut vr) = (Vec::new(), Vec::new(), None);
+        let mut stamp_error_us = None;
         let mut seen = std::collections::HashSet::new();
         let mut r = FieldReader::new(body);
         while let Some((tag, v)) = r.next_field()? {
@@ -339,6 +347,7 @@ impl V2Message for ClientHello {
                 39 => rollover_sig = v.to_vec(),
                 40 => monitor_mm = mm_of(v),
                 41 => vr = super::vr::VrHeadset::from_value(v),
+                42 => stamp_error_us = Some(u32_of(v)?),
                 _ => {}
             }
         }
@@ -380,6 +389,7 @@ impl V2Message for ClientHello {
             platform,
             rollover,
             vr,
+            stamp_error_us,
         })
     }
 }
@@ -1003,7 +1013,7 @@ mod tests {
         /// changes nothing.
         #[test]
         fn hellos_settle_after_one_trip(h in hello_strategy(), w in welcome_strategy()) {
-            let ch = ClientHello { hello: h, client_label: None, abr_features: 0, preset: None, link: LinkFacts::default(), probe_only: false, pyrowave_bpp_x100: 0, slices: 0, resume: None, suites: vec![], features: FeatureSet::default(), profile: None, access_only: false, screens: vec![], view: None, screen_wish: None, display_mm: None, monitor_mm: None, platform: None, rollover: None, vr: None };
+            let ch = ClientHello { hello: h, client_label: None, abr_features: 0, preset: None, link: LinkFacts::default(), probe_only: false, pyrowave_bpp_x100: 0, slices: 0, resume: None, suites: vec![], features: FeatureSet::default(), profile: None, access_only: false, screens: vec![], view: None, screen_wish: None, display_mm: None, monitor_mm: None, platform: None, rollover: None, vr: None, stamp_error_us: None };
             let once = ClientHello::from_body(&ch.fields().into_body()).unwrap();
             let twice = ClientHello::from_body(&once.fields().into_body()).unwrap();
             prop_assert_eq!(twice, once);
@@ -1081,6 +1091,22 @@ mod tests {
         assert_eq!(back.welcome.mode, exact);
         let old = whole.put(sid, 5).into_body();
         assert_eq!(ServerHello::from_body(&old).unwrap().welcome.mode, whole);
+    }
+
+    /// The stamp error rides `ClientHello` tag 42, last; a client that does not state it adds
+    /// nothing, and zero is a statement.
+    #[test]
+    fn a_stamp_error_rides_client_hello() {
+        let mut ch = ClientHello::from_body(&Fields::new().into_body()).unwrap();
+        assert_eq!(ch.stamp_error_us, None);
+        let silent = ch.fields().into_body();
+        for us in [0, 384, 1_000] {
+            ch.stamp_error_us = Some(us);
+            let body = ch.fields().into_body();
+            assert_eq!(body[..silent.len()], silent[..]);
+            assert_eq!(body[silent.len()..silent.len() + 2], [42, 4]);
+            assert_eq!(ClientHello::from_body(&body).unwrap(), ch);
+        }
     }
 
     /// The monitor's size rides `ClientHello` tag 40 as the picture's rides tag 34, after it.
@@ -1524,6 +1550,7 @@ mod tests {
             monitor_mm: None,
             platform: None,
             vr: None,
+            stamp_error_us: None,
         };
         // The bytes on the wire are pinned: a change here is a wire change.
         let frame: String = ch.encode_v2().iter().map(|b| format!("{b:02x}")).collect();

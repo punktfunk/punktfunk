@@ -2284,6 +2284,7 @@ pub(super) fn plain_hello(
     ClientHello {
         rollover: None,
         vr: None,
+        stamp_error_us: None,
         hello,
         client_label: None,
         abr_features: 0,
