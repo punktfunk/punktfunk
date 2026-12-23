@@ -13,7 +13,7 @@
 //! host's quit is raised from `RunFrame` too: only vrserver's own calls into the driver call
 //! back into vrserver.
 
-use crate::controller::Hands;
+use crate::controller::{self, Hands};
 use crate::ffi::{self, PfDisplay, PfPose};
 use crate::gpu::Gpu;
 use crate::link::{self, Shared};
@@ -286,7 +286,9 @@ pub fn init(path: Option<PathBuf>) -> i32 {
         device: Mutex::default(),
         id: AtomicU32::new(NO_DEVICE),
         hands: Hands::new(
-            std::env::var("PUNKTFUNK_VR_CONTROLLER").is_ok_and(|v| v == "sense"),
+            std::env::var("PUNKTFUNK_VR_CONTROLLER")
+                .ok()
+                .and_then(|v| controller::forced(&v)),
             std::env::var("PUNKTFUNK_VR_INPUT_DEBUG").is_ok_and(|v| v == "1"),
         ),
     });
@@ -400,15 +402,15 @@ pub fn deactivate() {
     }
 }
 
-pub fn activate_controller(hand: usize, id: u32, container: u64) {
+pub fn activate_controller(n: usize, id: u32, container: u64) {
     if let Some(d) = driver() {
-        d.hands.activate(hand, id, container);
+        d.hands.activate(n, id, container);
     }
 }
 
-pub fn deactivate_controller(hand: usize) {
+pub fn deactivate_controller(n: usize) {
     if let Some(d) = driver() {
-        d.hands.deactivate(hand);
+        d.hands.deactivate(n);
     }
 }
 

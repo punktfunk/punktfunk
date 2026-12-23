@@ -58,10 +58,12 @@ host usr/lib/punktfunk/steamvr/resources/rendermodels/playstation_vr2_sense_left
 host usr/lib/punktfunk/steamvr/resources/rendermodels/playstation_vr2_sense_left/playstation_vr2_sense_left.mtl
 host usr/lib/punktfunk/steamvr/resources/rendermodels/playstation_vr2_sense_left/playstation_vr2_sense_left.obj
 host usr/lib/punktfunk/steamvr/resources/rendermodels/playstation_vr2_sense_left/playstation_vr2_sense_left.png
+host usr/lib/punktfunk/steamvr/resources/rendermodels/playstation_vr2_sense_left/playstation_vr2_sense_left_thumbnail.png
 host usr/lib/punktfunk/steamvr/resources/rendermodels/playstation_vr2_sense_right/playstation_vr2_sense_right.json
 host usr/lib/punktfunk/steamvr/resources/rendermodels/playstation_vr2_sense_right/playstation_vr2_sense_right.mtl
 host usr/lib/punktfunk/steamvr/resources/rendermodels/playstation_vr2_sense_right/playstation_vr2_sense_right.obj
 host usr/lib/punktfunk/steamvr/resources/rendermodels/playstation_vr2_sense_right/playstation_vr2_sense_right.png
+host usr/lib/punktfunk/steamvr/resources/rendermodels/playstation_vr2_sense_right/playstation_vr2_sense_right_thumbnail.png
 client usr/bin/punktfunk-client
 client usr/bin/punktfunk-session
 client usr/bin/punktfunk
