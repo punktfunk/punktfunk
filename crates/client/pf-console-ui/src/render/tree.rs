@@ -309,6 +309,7 @@ pub(crate) struct Tree {
     /// The recoil of a refused move, design units, and the container it runs in ([`Recoil`]).
     pub(super) bump: Spring,
     pub(super) recoiling: Option<NodeId>,
+    pub(super) bump_axis: Axis,
     pub(super) age: f64,
     /// The rows and the cards arriving ([`Enter`]), until the last of them has.
     pub(super) entrance: Option<[Entrance; 2]>,
@@ -356,6 +357,7 @@ impl Default for Tree {
             dragging: None,
             bump: Spring::rest(0.0),
             recoiling: None,
+            bump_axis: Axis::Vertical,
             age: 0.0,
             entrance: None,
             came: false,

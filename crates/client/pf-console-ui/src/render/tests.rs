@@ -3,6 +3,7 @@ use crate::el::Axis;
 use crate::pointer::{Pointer, PointerKind};
 use crate::theme::{test_fonts, Tone, Type};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use std::cell::Cell;
 use taffy::{NodeId, TraversePartialTree};
 
 impl Tree {
@@ -1507,5 +1508,63 @@ fn the_plate_goes_where_the_tree_goes() {
         if n > 1 {
             assert_eq!(tree.plate_rect().unwrap().0, node, "frame {n}");
         }
+    }
+}
+
+#[test]
+fn a_refused_move_pushes_only_the_drawing() {
+    let mut tree = Tree::default();
+    let above = block(&mut tree, 40.0);
+    tree.set(above, Attr::Focusable(None));
+    tree.append(tree.root(), above);
+    let all = tree.create(Kind::Column);
+    tree.set(all, Attr::Recoil(Some(Recoil::Drawn)));
+    tree.set(all, Attr::Cut(true));
+    tree.append(tree.root(), all);
+    let seen = Rc::new(Cell::new((0.0, 0.0, 0)));
+    let card = tree.create(Kind::Paint(Some(Painted::new(Where(seen.clone())))));
+    tree.set(card, Attr::Focusable(Some(4.0)));
+    tree.append(all, card);
+    for _ in 0..30 {
+        frame(&mut tree);
+    }
+    let at = tree.target_rect(0).unwrap();
+    for (dir, push) in [(MenuDir::Right, (-1.0, 0.0)), (MenuDir::Up, (0.0, 1.0))] {
+        tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+        frame(&mut tree);
+        let (x, y, cut) = seen.get();
+        assert_eq!((sign(x), sign(y)), push, "{dir:?}");
+        assert_eq!(cut, 40, "what cuts it stays");
+        assert_eq!(tree.target_rect(0), Some(at));
+        assert_eq!(tree.plate_rect().unwrap().0, at);
+        for _ in 0..90 {
+            frame(&mut tree);
+        }
+        assert_eq!(seen.get(), (0.0, 0.0, 40), "back again");
+        assert_eq!(tree.done, tree::Work::default());
+    }
+}
+
+fn sign(v: f32) -> f32 {
+    if v == 0.0 {
+        0.0
+    } else {
+        v.signum()
+    }
+}
+
+/// Says how far the canvas is moved when it draws, and from which row of pixels on it shows.
+#[derive(PartialEq)]
+struct Where(Rc<Cell<(f32, f32, i32)>>);
+
+impl Painter for Where {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (100.0, 50.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, _: &Look) {
+        let m = canvas.local_to_device_as_3x3();
+        let top = canvas.device_clip_bounds().unwrap().top;
+        self.0.set((m.translate_x(), m.translate_y(), top));
     }
 }
