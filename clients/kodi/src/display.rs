@@ -2,15 +2,20 @@
 //!
 //! Skia rasters on the CPU into memory of its own, and a finished frame is copied to the page
 //! that is not on screen: a blend reads what it draws over, and reading a framebuffer is slow.
+//! A menu's frame is copied and shown by a thread of its own while the next one is drawn, which
+//! leaves the drawing a whole refresh. A stream's frame waits for its refresh here.
 
 use std::fs::File;
 use std::os::fd::AsRawFd as _;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Context, Result};
 use pf_console_app::platform::{Display, Fit, FrameReport, Refresh, Rgba};
-use skia_safe::{AlphaType, Canvas, Color, ColorType, ImageInfo, Surface};
+use skia_safe::{
+    AlphaType, Canvas, Color, ColorType, ConditionallySend as _, ImageInfo, Sendable, Surface,
+};
 
 use crate::video::{realtime_ns, Plane};
 
@@ -71,7 +76,8 @@ impl Output {
     }
 }
 
-pub struct FbDisplay {
+/// The framebuffer's pages.
+struct Pages {
     fb: File,
     /// Every page. Mapped until the process ends.
     pixels: &'static mut [u8],
@@ -82,7 +88,19 @@ pub struct FbDisplay {
     /// A pan returns at the refresh that shows the page. Where it returns at once, the display
     /// waits for the refresh itself.
     pan_waits: bool,
+}
+
+/// What the thread that shows menu frames takes, and gives back once the frame is up.
+type Shown = (Pages, Sendable<Surface>);
+
+pub struct FbDisplay {
+    /// The pages and the surface of the last menu frame, unless the thread has them.
+    pages: Option<(Pages, Surface)>,
+    show: Sender<Shown>,
+    shown: Receiver<(Shown, Result<()>)>,
+    /// What the next frame is drawn in.
     surface: Surface,
+    size: (u32, u32),
     output: Output,
     plane: Arc<Plane>,
     stream: bool,
@@ -136,44 +154,98 @@ impl FbDisplay {
             AlphaType::Premul,
             None,
         );
-        let surface = skia_safe::surfaces::raster(&info, None, None).context("raster surface")?;
-        let mut display = Self {
+        let raster = || skia_safe::surfaces::raster(&info, None, None).context("raster surface");
+        let (surface, mut black) = (raster()?, raster()?);
+        black.canvas().clear(Color::BLACK);
+        let size = (var[XRES], var[YRES]);
+        let mut pages = Pages {
             fb,
             pixels,
             stride,
-            page: 0,
             var,
+            page: 0,
             pan_waits: true,
+        };
+        // The kernel may skip the first pan, and the second ends at a refresh if pans wait. Two
+        // more that wait take two refreshes then.
+        pages.flip(&mut black)?;
+        pages.flip(&mut black)?;
+        let started = Instant::now();
+        pages.flip(&mut black)?;
+        pages.flip(&mut black)?;
+        let period = Duration::from_nanos(output.refresh.period_ns());
+        pages.pan_waits = started.elapsed() > period * 3 / 2;
+        let (show, todo) = channel::<Shown>();
+        let (done, shown) = channel();
+        std::thread::Builder::new()
+            .name("framebuffer".into())
+            .spawn(move || {
+                for (mut pages, surface) in todo {
+                    let mut surface = surface.into_inner();
+                    let flipped = pages.flip(&mut surface);
+                    let Ok(surface) = surface.wrap_send() else {
+                        return;
+                    };
+                    if done.send(((pages, surface), flipped)).is_err() {
+                        return;
+                    }
+                }
+            })
+            .context("start the framebuffer thread")?;
+        Ok(Self {
+            pages: Some((pages, black)),
+            show,
+            shown,
             surface,
+            size,
             output,
             plane,
             stream: false,
             ui: true,
             clear: false,
             last: Instant::now(),
-        };
-        display.surface.canvas().clear(Color::BLACK);
-        // The kernel may skip the first pan, and the second ends at a refresh if pans wait. Two
-        // more that wait take two refreshes then.
-        display.flip()?;
-        display.flip()?;
-        let started = Instant::now();
-        display.flip()?;
-        display.flip()?;
-        display.pan_waits = started.elapsed() > display.period() * 3 / 2;
-        Ok(display)
+        })
     }
 
-    fn period(&self) -> Duration {
-        Duration::from_nanos(self.output.refresh.period_ns())
+    /// The pages and the last menu frame's surface, once that frame is on screen.
+    fn settle(&mut self) -> Result<(Pages, Surface)> {
+        if let Some(pages) = self.pages.take() {
+            return Ok(pages);
+        }
+        let ((pages, surface), flipped) =
+            (self.shown.recv()).context("wait for the framebuffer thread")?;
+        let back = (pages, surface.into_inner());
+        if let Err(e) = flipped {
+            self.pages = Some(back);
+            return Err(e);
+        }
+        Ok(back)
     }
 
-    /// Shows the surface at the next refresh, and returns then.
-    fn flip(&mut self) -> Result<()> {
+    /// Hands the drawn surface to the thread that shows it, and takes the one before it.
+    fn hand_over(&mut self) -> Result<()> {
+        let (mut pages, spare) = self.settle()?;
+        match std::mem::replace(&mut self.surface, spare).wrap_send() {
+            Ok(drawn) => (self.show.send((pages, drawn)))
+                .ok()
+                .context("show a menu frame"),
+            // Something else still holds the surface, so it cannot leave this thread.
+            Err(mut drawn) => {
+                pages.flip(&mut drawn)?;
+                self.pages = Some((pages, drawn));
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Pages {
+    /// Shows `surface` at the next refresh, and returns then.
+    fn flip(&mut self, surface: &mut Surface) -> Result<()> {
         let pages = (self.var[YRES_VIRTUAL] / self.var[YRES].max(1)).max(1);
         let next = (self.page + 1) % pages;
         let first = next as usize * self.var[YRES] as usize * self.stride;
-        let drawn = self.surface.peek_pixels().context("read the surface")?;
+        let drawn = surface.peek_pixels().context("read the surface")?;
         let from = drawn.bytes().context("read the surface")?;
         let row = self.var[XRES] as usize * 4;
         for (to, from) in
@@ -200,7 +272,7 @@ impl FbDisplay {
 
 impl Display for FbDisplay {
     fn size(&self) -> (u32, u32) {
-        (self.var[XRES], self.var[YRES])
+        self.size
     }
 
     fn refresh(&self) -> Refresh {
@@ -221,13 +293,19 @@ impl Display for FbDisplay {
         }
         // The plane shows its newest picture at the refresh this waits for, UI or not.
         let mut given = self.plane.take();
-        if draws || !self.clear {
-            self.flip()?;
-            self.clear = !draws;
+        if self.stream {
+            let (mut pages, last) = self.settle()?;
+            if draws || !self.clear {
+                pages.flip(&mut self.surface)?;
+                self.clear = !draws;
+            } else {
+                pages.show_page()?;
+            }
+            self.pages = Some((pages, last));
         } else {
-            self.show_page()?;
+            self.hand_over()?;
         }
-        let period = self.period();
+        let period = Duration::from_nanos(self.output.refresh.period_ns());
         let missed = self.last.elapsed() > period * 3 / 2;
         self.last = Instant::now();
         let Some(shown) = given.pop().filter(|_| self.stream) else {
@@ -271,7 +349,14 @@ impl Display for FbDisplay {
             None,
         );
         let mut pixels = vec![0u8; width as usize * height as usize * 4];
-        let read = (self.surface).read_pixels(&info, &mut pixels, width as usize * 4, (0, 0));
+        let (pages, mut last) = self.settle()?;
+        let drawn = if self.stream {
+            &mut self.surface
+        } else {
+            &mut last
+        };
+        let read = drawn.read_pixels(&info, &mut pixels, width as usize * 4, (0, 0));
+        self.pages = Some((pages, last));
         Ok(read.then_some(Rgba {
             width,
             height,
