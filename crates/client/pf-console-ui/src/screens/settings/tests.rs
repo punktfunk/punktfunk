@@ -225,8 +225,16 @@ fn platform_id(p: crate::platform::Platform) -> &'static str {
         Platform::WebOS => "webos",
         Platform::Web => "web",
         Platform::Tizen => "tizen",
-        // The Switch title offers the PS5's rows; the catalogue names no switch.
-        Platform::Ps5 | Platform::Switch => "ps5",
+        // The Switch and Kodi offer the PS5's rows; the catalogue names neither.
+        Platform::Ps5 | Platform::Switch | Platform::Kodi => "ps5",
+    }
+}
+
+/// [`platform_id`], and Kodi by its own name: it offers the PS5's rows with a codec fewer.
+fn picker_id(p: crate::platform::Platform) -> &'static str {
+    match p {
+        crate::platform::Platform::Kodi => "kodi",
+        p => platform_id(p),
     }
 }
 
@@ -241,9 +249,9 @@ fn scalar(v: &serde_json::Value) -> String {
 fn listed_subset(key: &str, platform: &str) -> Option<&'static [&'static str]> {
     Some(match (key, platform) {
         ("codec", "webos") => &["auto", "hevc", "h264", "av1"],
-        ("codec", "tizen") => &["auto", "hevc", "h264"],
+        ("codec", "tizen" | "kodi") => &["auto", "hevc", "h264"],
         ("codec", "ps5") => &["auto", "hevc", "h264", "pyrowave"],
-        ("gamepad", "webos" | "ps5") => &["auto", "xboxone", "dualsense", "dualshock4"],
+        ("gamepad", "webos" | "ps5" | "kodi") => &["auto", "xboxone", "dualsense", "dualshock4"],
         ("decoder", "desktop") if cfg!(windows) => {
             &["auto", "native-vulkan", "native-d3d11va", "software"]
         }
@@ -375,7 +383,7 @@ fn rows_match_the_settings_catalog() {
                 });
                 match (&got, &want) {
                     (None, None) => {}
-                    (Some(got), Some(want)) => match listed_subset(key, name) {
+                    (Some(got), Some(want)) => match listed_subset(key, picker_id(p)) {
                         Some(sub) => {
                             assert_eq!(got, sub, "{key} on {name}");
                             let mut rest = want.iter();
@@ -1722,7 +1730,8 @@ fn every_platform_offers_rows() {
             | Platform::Apple
             | Platform::Tizen
             | Platform::Ps5
-            | Platform::Switch => {}
+            | Platform::Switch
+            | Platform::Kodi => {}
         }
         let n = TABS
             .iter()

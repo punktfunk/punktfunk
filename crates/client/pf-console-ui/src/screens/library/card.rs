@@ -14,7 +14,9 @@ use crate::theme::{
 };
 use crate::widgets::cover::{crop, draw_poster_placeholder};
 use crate::widgets::{Lead, Look, Pill, Size};
-use skia_safe::{Canvas, Color4f, Image, Matrix, RRect, Rect, TileMode};
+use skia_safe::{
+    Canvas, Color4f, FilterMode, Image, Matrix, MipmapMode, RRect, Rect, SamplingOptions, TileMode,
+};
 use std::borrow::Cow;
 
 const TEXT_GAP: f64 = 8.0;
@@ -121,16 +123,26 @@ pub(super) fn paint_cover(
         canvas.restore();
         return;
     };
+    let key = (img.unique_id(), corner.to_bits());
+    // One mip level and not the blend of two, at a third of the time: a row's covers are cut in
+    // one frame.
+    let near = SamplingOptions::new(FilterMode::Linear, MipmapMode::Nearest);
+    let cut = |canvas: &Canvas| fill_cover(canvas, img, rr, 1.0, near);
+    if crate::kept::draw(canvas, key, cell, alpha, cut) {
+        return;
+    }
+    fill_cover(canvas, img, rr, alpha, art_sampling());
+}
+
+/// `img` cropped to fill `rr`, sampled afresh as `how` says.
+fn fill_cover(canvas: &Canvas, img: &Image, rr: RRect, alpha: f32, how: SamplingOptions) {
+    let cell = *rr.rect();
     let src = crop(img, cell);
     // Shader rrect, not clip+image: coverage AA, no clip-stack per card.
     let (sx, sy) = (cell.width() / src.width(), cell.height() / src.height());
     let mut local = Matrix::scale((sx, sy));
     local.post_translate((cell.left - src.left * sx, cell.top - src.top * sy));
-    if let Some(shader) = img.to_shader(
-        (TileMode::Clamp, TileMode::Clamp),
-        art_sampling(),
-        Some(&local),
-    ) {
+    if let Some(shader) = img.to_shader((TileMode::Clamp, TileMode::Clamp), how, Some(&local)) {
         // Opaque: Skia modulates the shader by paint alpha; 0 draws nothing.
         let mut p = crate::theme::shaded();
         p.set_shader(shader);

@@ -8,7 +8,6 @@
 //! stream. A controller is a slot on the stream of its side, or a menu pad of its side's
 //! console.
 
-use super::ds5::Ds5Feedback;
 use super::feedback::{hid_plan, is_dualsense, rumble_verdict, HidPlan, HidTarget, RumbleVerdict};
 use super::numbers::{arrival_flags, counted, flash, Lit, Numbers, Resumed};
 use super::route::{
@@ -19,6 +18,7 @@ use super::{
     is_steam_deck, set_valve_hidapi, Ctl, LinkAction, LinkHook, PadCmd, PadReading, PadsHook,
     ShortcutFired, PAD_TEST,
 };
+use crate::ds5::Ds5Feedback;
 use crate::menu_nav::{MenuPulse, MenuSample, PadBattery, PadInfo, PadLink, MENU_DEADZONE};
 use crate::settings::PAD_SPEAKER_VOLUME_DEFAULT;
 use crate::shortcuts::{pad_events, Binding, Phase};

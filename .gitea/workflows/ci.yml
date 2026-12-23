@@ -476,6 +476,7 @@ jobs:
           git config --global --add safe.directory "$PWD"
           git diff --exit-code -- \
             THIRD-PARTY-NOTICES.txt \
+            clients/kodi/THIRD-PARTY-NOTICES.txt \
             clients/linux/THIRD-PARTY-NOTICES.txt \
             clients/windows/THIRD-PARTY-NOTICES.txt \
             clients/apple/Sources/PunktfunkKit/Resources/THIRD-PARTY-NOTICES.txt \

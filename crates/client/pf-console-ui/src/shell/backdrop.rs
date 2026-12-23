@@ -4,7 +4,7 @@
 use crate::palette::{field_camera, field_motion, field_sksl, palette, VIOLET_FIELD};
 use anyhow::{anyhow, Result};
 use pf_client_core::trust;
-use skia_safe::{Canvas, Data, Paint, Rect, RuntimeEffect, Surface};
+use skia_safe::{Canvas, Data, Image, Paint, Point, Rect, RuntimeEffect, Surface};
 use std::cell::RefCell;
 
 /// Long edge of the backdrop's offscreen, px. The field is a pure function of `xy/u_res`
@@ -16,6 +16,16 @@ const FIELD_EDGE_REDUCED: f64 = 192.0;
 /// Seconds between backdrop re-renders (~25 Hz). The field morphs slowly, so the step is
 /// invisible; a frozen (reduce-motion) field renders once.
 pub(super) const FIELD_STEP: f64 = 0.04;
+
+/// What the device can spend on the field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Detail {
+    Full,
+    /// A smaller buffer and one pass over the sphere.
+    Reduced,
+    /// Rendered once per look at the surface's size, then copied: [`Backdrop::draw_still`].
+    Still,
+}
 
 pub(super) struct Backdrop {
     mesh: RuntimeEffect,
@@ -41,6 +51,26 @@ pub(super) struct Backdrop {
     /// The retained offscreen [`Self::draw`] renders into. A cell because the takeover chain
     /// borrows overlay state while it draws, so `&mut self` never reaches here.
     pub(super) field: RefCell<Option<FieldCache>>,
+    /// The two pictures [`Detail::Still`] draws from.
+    stills: RefCell<Option<Stills>>,
+    /// What [`Self::draw_ground`] keeps.
+    ground: RefCell<Option<Ground>>,
+}
+
+/// The field at rest over a whole surface, for the look in `mesh`.
+struct Stills {
+    size: (i32, i32),
+    mesh: (String, Option<u64>),
+    /// Calm 0 and calm 1.
+    ends: [Image; 2],
+}
+
+/// The launcher's field with a pool of shade over it, for one size, look and pool centre.
+struct Ground {
+    size: (i32, i32),
+    mesh: (String, Option<u64>),
+    centre: Point,
+    image: Image,
 }
 
 impl Backdrop {
@@ -56,6 +86,8 @@ impl Backdrop {
             ink,
             bg_mix,
             field: RefCell::new(None),
+            stills: RefCell::new(None),
+            ground: RefCell::new(None),
         })
     }
 
@@ -130,20 +162,98 @@ impl Backdrop {
             })
     }
 
-    /// The field over `w`×`h` at clock `t`. The reduced interface takes a smaller buffer and
-    /// one pass over the sphere.
-    pub(super) fn draw(&self, canvas: &Canvas, w: f64, h: f64, t: f64, calm: f64, reduced: bool) {
+    /// The field over `w`×`h` at clock `t`, which [`Detail::Still`] ignores.
+    pub(super) fn draw(&self, canvas: &Canvas, w: f64, h: f64, t: f64, calm: f64, detail: Detail) {
         #[cfg(test)]
         if crate::textprobe::bare() {
             return;
         }
-        let mut cache = self.field.borrow_mut();
-        let (edge, passes) = if reduced {
-            (FIELD_EDGE_REDUCED, 1.0)
-        } else {
-            (FIELD_EDGE, 2.0)
+        let (edge, passes) = match detail {
+            Detail::Full => (FIELD_EDGE, 2.0),
+            Detail::Reduced => (FIELD_EDGE_REDUCED, 1.0),
+            Detail::Still => return self.draw_still(canvas, w, h, calm),
         };
+        let mut cache = self.field.borrow_mut();
         self.draw_field(canvas, &mut cache, w, h, t, calm, edge, passes);
+    }
+
+    /// The field at rest, copied at the surface's own size. A calm between 0 and 1 is the two
+    /// ends' crossfade, so a change of screen renders nothing.
+    fn draw_still(&self, canvas: &Canvas, w: f64, h: f64, calm: f64) {
+        let size = (w.ceil() as i32, h.ceil() as i32);
+        let mesh = (self.mesh_palette.clone(), self.mesh_os);
+        let mut stills = self.stills.borrow_mut();
+        if (stills.as_ref()).is_none_or(|s| s.size != size || s.mesh != mesh) {
+            let end = |calm| {
+                let mut surface = field_surface(canvas, size)?;
+                let to = surface.canvas();
+                self.draw_field(to, &mut None, w, h, 0.0, calm, FIELD_EDGE_REDUCED, 1.0);
+                Some(surface.image_snapshot())
+            };
+            *stills = end(0.0).zip(end(1.0)).map(|(launcher, form)| Stills {
+                size,
+                mesh,
+                ends: [launcher, form],
+            });
+        }
+        let Some(Stills { ends, .. }) = &*stills else {
+            canvas.clear(skia_safe::colors::BLACK);
+            return;
+        };
+        let calm = calm as f32;
+        let mut paint = crate::theme::shaded();
+        paint.set_blend_mode(skia_safe::BlendMode::Src);
+        canvas.draw_image(&ends[usize::from(calm >= 1.0)], (0.0, 0.0), Some(&paint));
+        if calm > 0.0 && calm < 1.0 {
+            let mut paint = crate::theme::shaded();
+            paint.set_alpha_f(calm);
+            canvas.draw_image(&ends[1], (0.0, 0.0), Some(&paint));
+        }
+    }
+
+    /// The launcher's field under what `pool` draws around `centre`. At [`Detail::Still`] the
+    /// two are drawn once and copied: a gradient over the surface costs a CPU canvas more than
+    /// the screen in front of it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_ground(
+        &self,
+        canvas: &Canvas,
+        w: f64,
+        h: f64,
+        t: f64,
+        detail: Detail,
+        centre: Point,
+        pool: impl Fn(&Canvas),
+    ) {
+        let both = |canvas: &Canvas| {
+            self.draw(canvas, w, h, t, 0.0, detail);
+            pool(canvas);
+        };
+        if detail != Detail::Still {
+            return both(canvas);
+        }
+        let size = (w.ceil() as i32, h.ceil() as i32);
+        let mesh = (self.mesh_palette.clone(), self.mesh_os);
+        let mut kept = self.ground.borrow_mut();
+        if (kept.as_ref()).is_none_or(|g| g.size != size || g.mesh != mesh || g.centre != centre) {
+            *kept = field_surface(canvas, size).map(|mut surface| {
+                both(surface.canvas());
+                Ground {
+                    size,
+                    mesh,
+                    centre,
+                    image: surface.image_snapshot(),
+                }
+            });
+        }
+        match &*kept {
+            Some(ground) => {
+                let mut paint = crate::theme::shaded();
+                paint.set_blend_mode(skia_safe::BlendMode::Src);
+                canvas.draw_image(&ground.image, (0.0, 0.0), Some(&paint));
+            }
+            None => both(canvas),
+        }
     }
 
     /// The field into a ≤`edge`-px offscreen, blitted up with bilinear sampling.
