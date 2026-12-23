@@ -13,10 +13,13 @@ use crate::theme::{fill, Fonts, Frame};
 use crate::view::prelude::*;
 use crate::widgets::picker::{self, PICKER_AIR, PICKER_ROW, PICKER_W};
 use crate::widgets::sheet::{self, Shape, MODAL_SHARE, SCRIM, SCRIM_REACH};
-use crate::widgets::sheet::{VIDEO_FOOT, VIDEO_RISE, VIDEO_SHARE};
+use crate::widgets::sheet::{VIDEO_FOOT, VIDEO_RISE, VIDEO_SHARE, WIDTH_SHARE};
 use crate::widgets::{RowSpec, Tag};
 use pf_client_core::overlay_actions::CatalogueGroup;
 use skia_safe::{Canvas, Rect};
+
+/// A layout's sides are on whole pixels, so a card may be this much narrower than its words want, px.
+const HAIR: f64 = 0.5;
 
 /// The sheet, last in its screen. `height` is its content's. Where the screen is too low for that,
 /// the content gets less.
@@ -29,7 +32,8 @@ pub(crate) fn Sheet(
     /// How the hints draw their keys: the frame's own way ([`Frame::glyphs`]).
     #[props(default = GlyphStyle::Letters)]
     glyphs: GlyphStyle,
-    /// How wide the card is. A longer title widens it as far as the screen's margins.
+    /// How wide the card is, up to [`WIDTH_SHARE`] of the screen. A longer title widens it as far as
+    /// the screen's margins.
     width: f64,
     height: f64,
     shape: Shape,
@@ -51,6 +55,7 @@ pub(crate) fn Sheet(
         false => (MODAL_SHARE, 0.0),
     };
     let there = Absent { y, ..Absent::FADED };
+    let head = Head { title, tag, shape };
     // In a row the card's width is settled before its height, and what lies pinned in it has no say
     // in either: only `width` and the title do.
     rsx! {
@@ -59,13 +64,14 @@ pub(crate) fn Sheet(
                 paint { pin: over(-SCRIM_REACH), painter: Painted::new(Scrim) }
             }
             column { grow: true }
-            row { edge: true, fill: true, max_high: f64::from(share),
+            row { fill: true, max_high: f64::from(share),
                 column { grow: true }
                 column { modal: true, least: 0.0, onback: move |_| onclose.call(()),
                     paint { pin: over(0.0), painter: Painted::new(Plate { shape, video }) }
                     column { dark: true, grow: true, least: 0.0,
-                        column { width }
-                        paint { fill: true, painter: Painted::new(Head { title, tag, shape }) }
+                        column { width, most: Most::Share(WIDTH_SHARE) }
+                        paint { most: Most::Margins, painter: Painted::new(Words(head.clone())) }
+                        paint { fill: true, painter: Painted::new(head) }
                         row { fill: true, height, least: 0.0,
                             column { width: inset }
                             column { grow: true,
@@ -147,8 +153,22 @@ impl Painter for Plate {
     }
 }
 
-/// The card from its top to its content: the title, or air.
+/// How wide the title wants the card to be.
 #[derive(PartialEq)]
+struct Words(Head);
+
+impl Painter for Words {
+    fn measure(&self, fonts: &Fonts, k: f64, _: Option<f32>) -> (f32, f32) {
+        let Head { title, tag, shape } = &self.0;
+        let whole = |t: &String| sheet::title_w(fonts, t, *tag, *shape, k) / k;
+        (title.as_ref().map_or(0.0, whole) as f32, 0.0)
+    }
+
+    fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, _: &Look) {}
+}
+
+/// The card from its top to its content: the title, or air.
+#[derive(Clone, PartialEq)]
 struct Head {
     title: Option<String>,
     tag: Option<Tag>,
@@ -159,24 +179,23 @@ impl Head {
     /// The title's lines on a card `w` px wide.
     fn lines(&self, fonts: &Fonts, w: f64, k: f64) -> Vec<String> {
         let title = self.title.as_ref();
-        // A layout's width is of whole pixels, and may be a hair under what the words take.
         title.map_or_else(Vec::new, |t| {
-            sheet::title_lines(fonts, t, self.tag, self.shape, w + 0.5, k)
+            sheet::title_lines(fonts, t, self.tag, self.shape, w + HAIR, k)
         })
     }
 }
 
 impl Painter for Head {
     fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
-        let whole = |t: &String| sheet::title_w(fonts, t, self.tag, self.shape, k) / k;
-        let whole = self.title.as_ref().map_or(0.0, whole);
-        let lines = self.lines(fonts, width.map_or(whole, f64::from) * k, k);
-        (whole as f32, sheet::top(self.shape, lines.len()) as f32)
+        let wide = width.map_or(f64::INFINITY, f64::from);
+        let lines = self.lines(fonts, wide * k, k);
+        (0.0, sheet::top(self.shape, lines.len()) as f32)
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
         let lines = self.lines(fonts, f64::from(rect.width()), k);
-        sheet::draw_title(canvas, ui, fonts, &lines, self.tag, self.shape, rect, k);
+        let at = ((rect.left, rect.top), f64::from(rect.width()) + HAIR);
+        sheet::draw_title(canvas, ui, fonts, &lines, self.tag, self.shape, at, k);
     }
 }
 
@@ -190,14 +209,14 @@ struct Keys {
 
 impl Painter for Keys {
     fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
-        let wide = width.map_or(f64::INFINITY, |w| f64::from(w) * k + 0.5);
+        let wide = width.map_or(f64::INFINITY, |w| f64::from(w) * k + HAIR);
         let rows = sheet::hint_rows(fonts, self.glyphs, &self.hints, self.shape, wide, k);
         let hints = sheet::hints_h(fonts, self.glyphs, &rows, k);
         (0.0, (sheet::foot(self.shape, hints, k) / k) as f32)
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let wide = f64::from(rect.width()) + 0.5;
+        let wide = f64::from(rect.width()) + HAIR;
         let rows = sheet::hint_rows(fonts, self.glyphs, &self.hints, self.shape, wide, k);
         sheet::draw_hints(canvas, ui, fonts, self.glyphs, &rows, self.shape, rect, k);
     }

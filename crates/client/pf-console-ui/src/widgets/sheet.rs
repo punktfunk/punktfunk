@@ -38,7 +38,7 @@ const TITLE_LEADING: f64 = 1.25;
 /// Air between the title and the content, and between the content and the hints, dp.
 const AIR: f64 = space::CONTROL_GAP;
 /// The most of the area's width a card takes.
-const WIDTH_SHARE: f32 = 0.92;
+pub(crate) const WIDTH_SHARE: f32 = 0.92;
 /// The most of the area's height a card takes over a screen, and over video, where the ring
 /// above it stays in sight.
 pub(crate) const MODAL_SHARE: f32 = 0.9;
@@ -293,7 +293,8 @@ pub fn draw(
     canvas.clip_rrect(RRect::new_rect_xy(card, r, r), None, true);
     body(ui, content);
     canvas.restore();
-    draw_title(canvas, ui, fonts, &title, s.tag, s.shape, card, k);
+    let at = ((card.left, card.top), f64::from(w));
+    draw_title(canvas, ui, fonts, &title, s.tag, s.shape, at, k);
     let hints = draw_hints(canvas, ui, fonts, ui.glyphs, &rows, s.shape, card, k);
     (card, hints)
 }
@@ -316,7 +317,8 @@ pub(crate) fn video_plate(canvas: &Canvas, card: Rect, shape: Shape, rise: f32, 
     canvas.draw_rrect(round(card), &stroke(edge, kf.max(1.0)));
 }
 
-/// The title's `lines` at the top left of `card`, after its tag.
+/// The title's `lines` after its tag, on a card `w` px wide with its corner at `(left, top)`. A width
+/// read back from the card's sides may be a hair short of a title that just fits, and cut it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_title(
     canvas: &Canvas,
@@ -325,7 +327,7 @@ pub(crate) fn draw_title(
     lines: &[String],
     player: Option<Tag>,
     shape: Shape,
-    card: Rect,
+    ((left, top), w): ((f32, f32), f64),
     k: f64,
 ) {
     #[cfg(test)]
@@ -334,9 +336,9 @@ pub(crate) fn draw_title(
         return;
     }
     let (words, name) = (shape.words() * k, fonts.at(Type::NAME, k));
-    let mid = f64::from(card.top) + words + name.size() / 2.0;
-    let mut x = f64::from(card.left) + words;
-    let max_w = f64::from(card.width()) - beside(player, shape, k);
+    let mid = f64::from(top) + words + name.size() / 2.0;
+    let mut x = f64::from(left) + words;
+    let max_w = w - beside(player, shape, k);
     if let Some(t) = player {
         let side = TAG_ON_CARD * k;
         let (at, size) = ((x as f32, (mid - side / 2.0) as f32), side as f32);

@@ -17,7 +17,7 @@
 
 use crate::el::Group;
 use crate::render::{
-    Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Moves, Painted, Pin,
+    Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Most, Moves, Painted, Pin,
     Recoil, Slide, Span, Tight, To, Touched, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
@@ -482,6 +482,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "width" => Attr::Width(length()),
         "max_width" => Attr::MaxWidth(length()),
         "max_share" => Attr::MaxShare(length()),
+        "most" => Attr::Most(own(name, value)),
         "height" => Attr::Height(length()),
         "max_high" => Attr::MaxHigh(length()),
         "fill" => Attr::Fill(on()),
@@ -545,7 +546,7 @@ macro_rules! values {
     };
 }
 
-values! { Painted Type Tone To Enter Absent Recoil Slide Follow Tight Pin Group Input }
+values! { Painted Type Tone To Enter Absent Recoil Slide Follow Tight Pin Most Group Input }
 
 /// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
@@ -578,7 +579,7 @@ pub(crate) mod dioxus_elements {
 
     elements! {
         column {
-            width max_width max_share height fill grow least gap padding center edge cut dark focusable
+            width max_width max_share most height fill grow least gap padding center edge cut dark focusable
             autofocus group modal label id pin clear
             shift_x shift_y scale opacity enter exit shown recoil slides
         }
@@ -593,7 +594,7 @@ pub(crate) mod dioxus_elements {
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {
-            painter value width max_width height fill grow least focusable bare autofocus aims input
+            painter value width max_width most height fill grow least focusable bare autofocus aims input
             label id at pin
             shift_x shift_y scale opacity number enter exit shown lifts
         }
@@ -650,7 +651,7 @@ pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send};
     pub(crate) use crate::el::{Axis, Group};
     pub(crate) use crate::render::{
-        Absent, Align, Enter, Follow, Input, Pin, Recoil, Slide, Span, Tight, To, Touched,
+        Absent, Align, Enter, Follow, Input, Most, Pin, Recoil, Slide, Span, Tight, To, Touched,
     };
     pub(crate) use dioxus_core::{use_hook, Element, Event, EventHandler};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};

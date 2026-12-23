@@ -183,3 +183,36 @@ fn a_covered_text_does_not_scroll() {
     (0..9).for_each(|_| frame(&mut tree));
     assert_eq!(tree.scrolled(scroll).unwrap().scroll.offset, 0.0);
 }
+
+/// A card is as wide as the wider of two things it holds, each of which takes no more than its part
+/// of the whole tree. A share of the card itself would say nothing to it.
+#[test]
+fn what_a_card_holds_takes_a_part_of_the_whole_tree() {
+    let mut tree = Tree::default();
+    let row = tree.create(Kind::Row);
+    let card = tree.create(Kind::Column);
+    let [one, other] = [300.0, 500.0].map(|w| {
+        let b = block(&mut tree, 20.0);
+        tree.set(b, Attr::Width(Some(w)));
+        tree.append(card, b);
+        b
+    });
+    tree.append(row, card);
+    tree.append(tree.root(), row);
+    let mut wide = |most: [Option<Most>; 2], w: f32| {
+        tree.set(one, Attr::Most(most[0]));
+        tree.set(other, Attr::Most(most[1]));
+        tree.set(other, Attr::Width(Some(w)));
+        frame(&mut tree);
+        tree.node(card).rect.width()
+    };
+    let (share, margins) = (Some(Most::Share(0.5)), Some(Most::Margins));
+    // The tree is 400 wide, with margins of 40.
+    assert_eq!(wide([share, margins], 500.0), 320.0);
+    assert_eq!(wide([share, margins], 250.0), 250.0);
+    assert_eq!(wide([share, margins], 100.0), 200.0);
+    assert_eq!(wide([None, margins], 100.0), 300.0);
+    tree.set(one, Attr::MaxShare(Some(0.5)));
+    frame(&mut tree);
+    assert_eq!(tree.node(card).rect.width(), 300.0);
+}

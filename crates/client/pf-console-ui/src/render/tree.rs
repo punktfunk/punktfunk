@@ -96,6 +96,15 @@ pub(crate) struct Tight {
     pub(crate) hang: f64,
 }
 
+/// The most a node takes of the whole tree's width, whatever is around it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Most {
+    /// This share of it.
+    Share(f32),
+    /// What lies between the margins every screen shares ([`Frame::edge`]).
+    Margins,
+}
+
 /// Where along one axis of the node around it a pinned node stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)] // A component names what it needs.
@@ -231,8 +240,10 @@ impl Scrolled {
 pub(crate) enum Attr {
     Width(Option<f32>),
     MaxWidth(Option<f32>),
-    /// At most this share of its parent's width.
+    /// At most this share of its parent's width. In a parent that is as wide as what it holds this
+    /// says nothing: [`Attr::Most`] does there.
     MaxShare(Option<f32>),
+    Most(Option<Most>),
     Height(Option<f32>),
     /// At most this share of its parent's height.
     MaxHigh(Option<f32>),
@@ -404,6 +415,8 @@ pub(super) struct Lengths {
     pub(super) width: Option<f32>,
     max_width: Option<f32>,
     max_share: Option<f32>,
+    /// [`Attr::Most`]
+    most: Option<Most>,
     pub(super) height: Option<f32>,
     /// [`Attr::MaxHigh`]
     max_high: Option<f32>,
@@ -919,6 +932,7 @@ impl Tree {
             Attr::Width(v) => self.measured(node, |l| l.width = v),
             Attr::MaxWidth(v) => self.measured(node, |l| l.max_width = v),
             Attr::MaxShare(v) => self.measured(node, |l| l.max_share = v),
+            Attr::Most(v) => self.measured(node, |l| l.most = v),
             Attr::Height(v) => self.measured(node, |l| l.height = v),
             Attr::MaxHigh(v) => self.measured(node, |l| l.max_high = v),
             Attr::Yields(on) => {
@@ -1332,7 +1346,14 @@ impl Tree {
         let around = self.nodes.parent(node).map(|n| self.nodes.style(n));
         let across =
             around.is_some_and(|s| s.expect("a live node").flex_direction == FlexDirection::Row);
-        (self.node(node).lengths).apply(&mut style, room.k, edge, window, share, across);
+        let lengths = &self.node(node).lengths;
+        lengths.apply(&mut style, room.k, edge, window, share, across);
+        if let Some(most) = lengths.most {
+            style.max_size.width = LengthPercentageAuto::length(match most {
+                Most::Share(share) => room.size.0 * share,
+                Most::Margins => room.size.0 - 2.0 * room.edge,
+            });
+        }
         if let Some(length) = length {
             style.size.height = Dimension::length(length);
         }

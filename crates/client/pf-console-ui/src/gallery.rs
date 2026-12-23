@@ -80,7 +80,8 @@ fn the_components_draw_what_the_painters_do() {
     type By = fn(&mut Way, &Canvas, &Frame, &Fonts, f64) -> (f64, f64);
     let fonts = test_fonts(&[]);
     let (mut most, mut away) = (std::collections::BTreeMap::new(), 0.0f32);
-    for (by, k, id) in [pills_by as By, over_by]
+    let mut cards = 0.0f32;
+    for (by, k, id) in [pills_by as By, over_by, sheets_by]
         .into_iter()
         .flat_map(|by| [(by, 1.0), (by, 2.0)])
         .flat_map(|(by, k)| ["violet", "paper"].map(|id| (by, k, id)))
@@ -101,7 +102,22 @@ fn the_components_draw_what_the_painters_do() {
         };
         let ((old, was), (new, now)) = (draw(true), draw(false));
         assert_eq!(old.len(), new.len());
-        for ((name, r, said), (.., says)) in old.into_iter().zip(new) {
+        for ((name, r, card, said), (.., is, says)) in old.into_iter().zip(new) {
+            assert_eq!(card.is_some(), is.is_some(), "{name}");
+            if let Some((card, is)) = card.zip(is) {
+                let by = [
+                    card.left - is.left,
+                    card.top - is.top,
+                    card.right - is.right,
+                    card.bottom - is.bottom,
+                ];
+                let by = by.iter().fold(0.0f32, |far, by| far.max(by.abs()));
+                cards = cards.max(by);
+                assert!(
+                    by < 0.01 || (by < 1.0 && BETWEEN.contains(&&*name)),
+                    "{name}: {card:?} {is:?}"
+                );
+            }
             assert_eq!(said.len(), says.len(), "{name}");
             for (a, b) in said.iter().zip(&says) {
                 assert_eq!(a.text, b.text);
@@ -122,10 +138,13 @@ fn the_components_draw_what_the_painters_do() {
             *most = off.max(*most);
         }
     }
-    println!("{} pieces: {most:?}, words {away} px", most.len());
+    println!(
+        "{} pieces: {most:?}, words {away} px, cards {cards} px",
+        most.len()
+    );
     assert!(away <= 1.0, "{away} px");
     assert!(
-        most.iter().all(|(n, off)| *off <= 2 || n == "Notice"),
+        (most.iter()).all(|(n, off)| *off <= 2 || n == "Notice" || BETWEEN.contains(&&**n)),
         "{most:?}"
     );
 }
@@ -142,8 +161,8 @@ fn dp(x: f64, y: f64, w: f64, h: f64, k: f64) -> Rect {
     Rect::from_xywh(px(x), px(y), px(w), px(h))
 }
 
-/// A piece's name, where it was drawn and the words in it, by the alphabet.
-type Piece = (String, Rect, Vec<Run>);
+/// A piece's name, where it was drawn, a sheet's card and the words in it, by the alphabet.
+type Piece = (String, Rect, Option<Rect>, Vec<Run>);
 
 /// What draws the pieces that have a component, and what it drew.
 #[derive(Default)]
@@ -162,7 +181,7 @@ impl Way {
         (c, ui, fonts, k): (&Canvas, &Frame, &Fonts, f64),
         name: &str,
         r: Rect,
-        old: impl FnOnce(Rect),
+        old: impl FnOnce(Rect) -> Option<Rect>,
         (component, props): (fn(P) -> Element, P),
     ) {
         let at = (r.left.round(), r.top.round());
@@ -179,13 +198,16 @@ impl Way {
             (0..90).for_each(|_| frame(aside.canvas()));
         }
         textprobe::begin();
-        match self.painters {
+        let card = match self.painters {
             true => old(r),
-            false => frame(c),
-        }
+            false => {
+                frame(c);
+                host.tree().modal_rect()
+            }
+        };
         let mut words = textprobe::end();
         words.sort_by(|a, b| a.text.cmp(&b.text));
-        self.drew.push((name.into(), r, words));
+        self.drew.push((name.into(), r, card, words));
     }
 }
 
@@ -611,7 +633,10 @@ fn pills_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f6
                     (c, ui, fonts, k),
                     &format!("{name}: {}", pill.label),
                     r,
-                    |r| pill.paint(c, ui, fonts, r, k),
+                    |r| {
+                        pill.paint(c, ui, fonts, r, k);
+                        None
+                    },
                     (kit::Pill, props),
                 ),
                 None if *whole => pill.paint(c, ui, fonts, r, k),
@@ -708,13 +733,108 @@ fn OnSheet(
     hints: Vec<Hint>,
     row: Slab,
     shape: sheet::Shape,
+    video: bool,
+    width: f64,
     height: f64,
 ) -> Element {
     rsx! {
-        kit::Sheet { title, hints, shape, width: 480.0, height, onclose: |()| (),
+        kit::Sheet { title, hints, shape, video, width, height, onclose: |()| (),
             paint { grow: true, painter: Painted::new(row) }
         }
     }
+}
+
+/// `s` with one row on it, in `area`.
+fn on_sheet(
+    way: &mut Way,
+    (c, ui, fonts, k): (&Canvas, &Frame, &Fonts, f64),
+    name: &str,
+    area: Rect,
+    s: &sheet::Sheet,
+    row: &'static str,
+) {
+    let row = Slab(row);
+    let props = OnSheetProps {
+        title: s.title.map(String::from),
+        hints: s.hints.to_vec(),
+        row,
+        shape: s.shape,
+        video: matches!(s.look, sheet::Look::Video { .. }),
+        width: s.width,
+        height: s.height,
+    };
+    c.save();
+    c.clip_rect(area, None, None);
+    let old = |area| {
+        let body = |ui: &Frame, inner| row.draw(c, ui, fonts, inner, k);
+        Some(sheet::draw(c, ui, fonts, area, s, k, body).0)
+    };
+    way.piece((c, ui, fonts, k), name, area, old, (OnSheet, props));
+    c.restore();
+}
+
+/// The sheets that their painter stands between two pixels, for what the title takes.
+const BETWEEN: [&str; 2] = ["One line", "Two lines"];
+
+/// Sheets where something other than their own size says how large they are: a narrow screen, a low
+/// one, and a title.
+fn sheets_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
+    let hints = [
+        Hint::new(HintKey::Confirm, "Choose"),
+        Hint::new(HintKey::Back, "Cancel"),
+    ];
+    let long = "Hold every button of the combination down until the bar is full";
+    let video = sheet::Look::Video { rise: 1.0 };
+    let (modal, wide) = (sheet::Look::Modal, 480.0);
+    for (name, (x, y, w, h), title, look, width) in [
+        // 92 % of the width: 368, 460 and 368.
+        ("Narrow", (0.0, 0.0, 400.0, 240.0), None, modal, wide),
+        (
+            "Narrow, titled",
+            (424.0, 0.0, 500.0, 240.0),
+            Some("Mode"),
+            modal,
+            wide,
+        ),
+        (
+            "Narrow, on video",
+            (0.0, 264.0, 400.0, 240.0),
+            None,
+            video,
+            wide,
+        ),
+        // To the margins, on two lines.
+        (
+            "Two lines",
+            (424.0, 264.0, 580.0, 240.0),
+            Some(long),
+            modal,
+            wide,
+        ),
+        (
+            "One line",
+            (0.0, 528.0, 600.0, 180.0),
+            Some("Press the buttons or keys now"),
+            modal,
+            240.0,
+        ),
+        // 90 % of the height: 108.
+        ("Low", (624.0, 528.0, 500.0, 120.0), None, modal, 300.0),
+    ] {
+        let s = sheet::Sheet {
+            title,
+            tag: None,
+            hints: &hints,
+            width,
+            // Even in all, so that the card's middle is on a whole pixel.
+            height: 61.0,
+            look,
+            shape: sheet::Shape::Rows,
+        };
+        let area = dp(x, y, w, h, k);
+        on_sheet(way, (c, ui, fonts, k), name, area, &s, "Mouse mode");
+    }
+    (1240.0 * k, 720.0 * k)
 }
 
 fn over_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
@@ -748,24 +868,8 @@ fn over_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64
             look: sheet::Look::Modal,
             shape,
         };
-        let row = Slab(row);
-        let props = OnSheetProps {
-            title: title.map(String::from),
-            hints: hints.to_vec(),
-            row,
-            shape,
-            height,
-        };
-        c.save();
-        c.clip_rect(area, None, None);
-        let old = |area| {
-            sheet::draw(c, ui, fonts, area, &s, k, |ui, inner| {
-                row.draw(c, ui, fonts, inner, k);
-            });
-        };
         let name = title.unwrap_or("Sheet of rows");
-        way.piece((c, ui, fonts, k), name, area, old, (OnSheet, props));
-        c.restore();
+        on_sheet(way, (c, ui, fonts, k), name, area, &s, row);
     }
     let mut y = BOX.1 + GAP;
     let n = notice::Notice {
@@ -795,6 +899,7 @@ fn over_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64
     };
     let old = |area| {
         notice::draw(c, ui, fonts, &n, notice::Stand::Region, area, k, 0.0);
+        None
     };
     way.piece((c, ui, fonts, k), "Notice", area, old, (kit::Notice, props));
     let x = BOX.0 + GAP;
