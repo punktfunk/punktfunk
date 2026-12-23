@@ -609,6 +609,9 @@ pub struct GameEntry {
     /// Packaged brand mark token, such as `steam`, for art-less launcher cards.
     #[serde(default)]
     pub icon: Option<String>,
+    /// The host's display string for the game's platform, such as `PC` or `PS2`.
+    #[serde(default)]
+    pub platform: Option<String>,
     /// What the host set for this game, applied at the connect that launches it.
     #[serde(default)]
     pub overrides: Option<pf_client_core::library::GameOverrides>,
