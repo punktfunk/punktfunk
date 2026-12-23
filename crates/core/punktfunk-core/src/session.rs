@@ -15,7 +15,7 @@ use crate::packet::{
     encode_v2, PacketHeader, Packetizer, Reassembler, ReassemblerLimits, StreamedAu, V2Stamp,
     MAX_DATAGRAM_BYTES,
 };
-use crate::packet_log::SessionLog;
+use crate::packet_log::{ReadStamp, SessionLog};
 use crate::stats::{Stats, StatsCounters};
 use crate::transport::Transport;
 
@@ -118,6 +118,8 @@ pub struct Session {
     /// across [`poll_frame`](Self::poll_frame) calls from byte `recv_off`.
     recv_cur: Option<crate::transport::RecvBatch>,
     recv_off: usize,
+    /// Client: the last read [`Self::stamp_batch`] stamped.
+    read: ReadStamp,
     /// Host send pool. `seal_frame` seals in place here; the caller sends then returns the
     /// buffers via [`reclaim_wires`](Self::reclaim_wires). Each buffer keeps its capacity; the
     /// count follows the frame, so the lane split takes exactly the frame's back half.
@@ -286,6 +288,7 @@ impl Session {
             next_seq: 0,
             recv_cur: None,
             recv_off: 0,
+            read: ReadStamp::default(),
             wire_pool: Vec::new(),
             // Read once at construct; set `PUNKTFUNK_PERF` before connecting.
             perf: (crate::env_on("PUNKTFUNK_PERF") == Some(true)).then(PumpPerf::default),
@@ -1036,6 +1039,16 @@ impl Session {
         self.reassembler.take_short_tails()
     }
 
+    /// Client: note when each frame's packets came in, for [`Self::take_arrivals`].
+    pub fn set_note_arrivals(&mut self, on: bool) {
+        self.reassembler.set_note_arrivals(on);
+    }
+
+    /// See [`Reassembler::take_arrivals`].
+    pub fn take_arrivals(&mut self) -> Vec<crate::quic::v2::report::Arrival> {
+        self.reassembler.take_arrivals()
+    }
+
     /// See [`Reassembler::take_loss_positions`].
     pub fn take_loss_positions(&mut self) -> crate::packet::LossPositions {
         self.reassembler.take_loss_positions()
@@ -1095,10 +1108,17 @@ impl Session {
         Ok(self.recv_cur.is_some())
     }
 
-    /// Client: the packet log's stamp for a batch whose transport took none at its read.
+    /// Client: stamp a batch whose transport took no stamp at its read, when the packet log or
+    /// the frame report reads it.
     fn stamp_batch(&mut self) {
-        if let (Some(log), Some(batch)) = (self.log.as_mut(), self.recv_cur.as_mut()) {
-            batch.read = log.stamp(batch.read);
+        let wanted = self.log.is_some() || self.reassembler.notes_arrivals();
+        if let Some(batch) = self
+            .recv_cur
+            .as_mut()
+            .filter(|b| wanted && !b.read.is_set())
+        {
+            self.read = self.read.next();
+            batch.read = self.read;
         }
     }
 
@@ -1208,6 +1228,7 @@ impl Session {
                     continue;
                 }
             }
+            let read = batch.read;
             let wire = batch.bytes(range);
             let (pkt_len, placed) = match &opened {
                 Opened::InPlace(r) => (r.len(), false),
@@ -1216,6 +1237,14 @@ impl Session {
             StatsCounters::add(&self.stats.packets_received, 1);
             StatsCounters::add(&self.stats.bytes_received, pkt_len as u64);
             let t_push = self.perf.is_some().then(std::time::Instant::now);
+            let number = wire
+                .get(1..crate::packet::V2_CLEAR_LEN)
+                .and_then(|b| b.try_into().ok());
+            self.reassembler.arriving(crate::packet::Received {
+                read,
+                bytes: len as u32,
+                number: number.map_or(0, u32::from_le_bytes),
+            });
             let pushed = match opened {
                 Opened::InPlace(r) => {
                     self.reassembler

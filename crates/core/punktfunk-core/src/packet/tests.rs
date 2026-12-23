@@ -2,6 +2,7 @@ use super::reassemble::LOSS_WINDOW_NS;
 use super::*;
 use crate::config::{Config, FecScheme};
 use crate::fec::{coder_for, ErasureCoder};
+use crate::quic::v2::report::Arrival;
 use crate::stats::StatsCounters;
 
 /// One packet as the packetizer hands it over: the logical header and its shard.
@@ -1999,4 +2000,199 @@ fn a_frame_without_a_middle_counts_its_loss_as_the_middle() {
     use super::reassemble::loss_position;
     assert!((0..24).all(|i| loss_position(i, 24) == 1));
     assert_eq!([0, 11, 12, 13].map(|i| loss_position(i, 25)), [0, 0, 1, 2]);
+}
+
+// ---------------------------------------------------------------------------
+// Arrivals (the frame report)
+// ---------------------------------------------------------------------------
+
+/// Pushes the packets of frames sent one after the other, each out of a socket read: read `n`
+/// returned at `n` ms, and every datagram is 100 bytes.
+struct Reads {
+    rig: Rig,
+    sent: Vec<Pkt>,
+}
+
+impl Reads {
+    fn new(cfg: &Config, frames: &[Vec<Pkt>]) -> Reads {
+        let mut rig = Rig::new(cfg);
+        rig.r.set_note_arrivals(true);
+        Reads {
+            rig,
+            sent: frames.concat(),
+        }
+    }
+
+    /// Packet `i` of those sent, under packet number `number`, out of read `read`.
+    fn push_as(&mut self, i: usize, number: usize, read: u16) {
+        self.rig.r.arriving(Received {
+            read: crate::packet_log::ReadStamp {
+                ns: u64::from(read) * 1_000_000,
+                number: read,
+            },
+            bytes: 100,
+            number: number as u32,
+        });
+        let p = self.sent[i].clone();
+        self.rig.push(&p);
+    }
+
+    fn push(&mut self, packets: impl IntoIterator<Item = usize>, read: u16) {
+        packets.into_iter().for_each(|i| self.push_as(i, i, read));
+    }
+
+    fn take(&mut self) -> Vec<Arrival> {
+        self.rig.r.take_arrivals()
+    }
+}
+
+/// `n` frames of 16 packets: ten data shards in blocks of 4, 4 and 2, then two parity each.
+fn sixteens(n: usize) -> Reads {
+    let cfg = e2e_config(FecScheme::Gf8, 50);
+    let (mut pk, coder) = (Packetizer::new(&cfg), coder_for(FecScheme::Gf8));
+    let frames: Vec<_> = (0..n)
+        .map(|_| packetize(&mut pk, &[7; 160], 0, coder.as_ref()))
+        .collect();
+    assert!(frames.iter().all(|f| f.len() == 16));
+    Reads::new(&cfg, &frames)
+}
+
+/// All sixteen packets out of read 1.
+const WHOLE: Arrival = Arrival {
+    index: 0,
+    first_read_us: Some(1_000),
+    span_us: Some(0),
+    later_bytes: Some(0),
+    longest_gap_us: None,
+    packets: Some(16),
+    last_quarter: Some(4),
+};
+
+#[test]
+fn a_whole_frame_is_reported_with_its_last_packet() {
+    let mut r = sixteens(2);
+    r.push(0..15, 1);
+    assert_eq!(r.take(), [], "the last parity is still out");
+    r.push(15..16, 1);
+    assert_eq!(r.take(), [WHOLE]);
+
+    // The next frame over three reads, the last one late.
+    r.push(16..20, 2);
+    r.push(20..24, 3);
+    r.push(24..32, 6);
+    let spread = Arrival {
+        index: 1,
+        first_read_us: Some(2_000),
+        span_us: Some(4_000),
+        later_bytes: Some(1_200),
+        longest_gap_us: Some(3_000),
+        ..WHOLE
+    };
+    assert_eq!(r.take(), [spread]);
+}
+
+#[test]
+fn a_frame_short_of_its_tail_is_reported_by_the_next_frame() {
+    let mut r = sixteens(2);
+    r.push(0..13, 1);
+    assert_eq!(r.take(), []);
+    r.push(16..17, 2);
+    let short = Arrival {
+        packets: Some(13),
+        last_quarter: Some(1),
+        ..WHOLE
+    };
+    assert_eq!(
+        r.take(),
+        [short],
+        "the next frame's read is not this frame's"
+    );
+}
+
+#[test]
+fn a_packet_overtaken_by_the_next_frame_is_in_neither() {
+    let mut r = sixteens(2);
+    r.push(0..15, 1);
+    r.push([16, 15], 2);
+    r.push(17..32, 2);
+    let first = Arrival {
+        packets: Some(15),
+        last_quarter: Some(3),
+        ..WHOLE
+    };
+    let second = Arrival {
+        index: 1,
+        first_read_us: Some(2_000),
+        ..WHOLE
+    };
+    assert_eq!(r.take(), [first, second]);
+
+    // Within a frame, order does not matter.
+    let mut r = sixteens(1);
+    r.push((0..16).rev(), 1);
+    assert_eq!(r.take(), [WHOLE]);
+}
+
+#[test]
+fn a_repeated_or_resent_packet_is_not_an_arrival() {
+    let mut r = sixteens(2);
+    r.push(0..8, 1);
+    r.push(0..8, 2);
+    r.push(8..16, 1);
+    assert_eq!(r.take(), [WHOLE], "duplicates");
+
+    // Packet 3 is lost, and its shard comes back behind the frame under a number of its own.
+    let mut r = sixteens(2);
+    r.push((0..16).filter(|&i| i != 3), 1);
+    r.push_as(3, 16, 5);
+    r.push_as(16, 17, 6);
+    let short = Arrival {
+        packets: Some(15),
+        ..WHOLE
+    };
+    assert_eq!(r.take(), [short]);
+}
+
+/// A sliced frame that lost its whole last block never said how many packets it had: the number
+/// the next frame starts at does, unless something else was sent in between.
+#[test]
+fn a_lost_last_block_is_counted_from_the_next_frame() {
+    let (first, _) = slice_streamed_packets();
+    let next: Vec<Pkt> = first
+        .iter()
+        .map(|p| patch(p, |h| h.frame_index = 1))
+        .collect();
+    let sent = first.len();
+    let lost = select(&first, |h| h.block_count != 0).len();
+    assert!(lost > 0 && lost < sent.div_ceil(4));
+    for interrupted in [false, true] {
+        let mut r = Reads::new(&slice_config(), &[first.clone(), next.clone()]);
+        r.push(0..sent - lost, 1);
+        if interrupted {
+            r.sent[0].0.user_flags |= u32::from(FLAG_PROBE);
+            r.push([0], 1);
+        }
+        r.push([sent], 2);
+        let [a] = r.take()[..] else {
+            panic!("one frame closed")
+        };
+        assert_eq!(a.packets, Some((sent - lost) as u16));
+        let tail = (sent.div_ceil(4) - lost) as u16;
+        assert_eq!(a.last_quarter, (!interrupted).then_some(tail));
+    }
+}
+
+/// What a flush threw away was not lost on the link, so the frames it may have torn are not
+/// reported.
+#[test]
+fn a_flush_reports_no_torn_frame() {
+    let mut r = sixteens(4);
+    r.push(0..8, 1);
+    r.rig.r.reset();
+    r.push(8..16, 1);
+    r.push(20..32, 1);
+    r.push(32..33, 1);
+    assert_eq!(r.take(), []);
+    r.push(33..48, 1);
+    assert_eq!(r.take(), [Arrival { index: 2, ..WHOLE }]);
 }

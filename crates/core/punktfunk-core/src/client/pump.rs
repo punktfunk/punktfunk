@@ -80,6 +80,13 @@ impl ClientConn {
         }
     }
 
+    /// One frame report, its kind included. The next ones repeat what a lost one carried.
+    pub(super) fn send_frame_report(&self, datagram: Vec<u8>) {
+        if let Err(e) = self.conn.send_datagram(datagram.into()) {
+            tracing::debug!(error = %e, "frame report not sent");
+        }
+    }
+
     /// The payload of the next datagram the session logic reads, sharing quinn's buffer; a kind
     /// it takes nothing from is skipped.
     pub(super) async fn read_datagram(
@@ -218,6 +225,13 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         let _ = shared
             .feedback_tx
             .set(Box::new(move |fb| conn.send_feedback(fb)));
+    }
+    let reports = crate::quic::v2::registry::FEATURE_FRAME_REPORT;
+    if negotiated.features.has(reports) {
+        let conn = conn.clone();
+        let _ = shared
+            .frame_report_tx
+            .set(Box::new(move |datagram| conn.send_frame_report(datagram)));
     }
     let frame_parts = negotiated.frame_parts;
     // Before `ready_tx`, so the embedder that holds the client sees VR from the start.

@@ -61,11 +61,15 @@ pub(crate) fn dir() -> Option<PathBuf> {
 /// When a socket read returned, and the wrapping number of that read. `ns` 0 = not stamped.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ReadStamp {
-    ns: u64,
-    number: u16,
+    pub(crate) ns: u64,
+    pub(crate) number: u16,
 }
 
 impl ReadStamp {
+    pub(crate) fn us(self) -> u64 {
+        self.ns / 1_000
+    }
+
     /// The read after `self`, returning now.
     pub(crate) fn next(self) -> ReadStamp {
         ReadStamp {
@@ -287,8 +291,6 @@ fn header_of(packet: &[u8]) -> Option<(PacketHeader, u8)> {
 /// A session's log: the file, and what the session knows before a record can be written.
 pub(crate) struct SessionLog {
     file: Arc<LogFile>,
-    /// Client: the last read this log stamped itself ([`Self::stamp`]).
-    read: ReadStamp,
     /// Host. A cell: a send call has the session borrowed.
     sending: RefCell<Sending>,
 }
@@ -314,7 +316,6 @@ impl SessionLog {
     pub(crate) fn open(dir: &Path, role: Role) -> std::io::Result<SessionLog> {
         Ok(SessionLog {
             file: Arc::new(LogFile::open(dir, role)?),
-            read: ReadStamp::default(),
             sending: RefCell::default(),
         })
     }
@@ -408,15 +409,6 @@ impl SessionLog {
                 self.file.write(frame);
             }
         }
-    }
-
-    /// Client: `read`, or a stamp taken now when the transport did not stamp its read.
-    pub(crate) fn stamp(&mut self, read: ReadStamp) -> ReadStamp {
-        if read.is_set() {
-            return read;
-        }
-        self.read = self.read.next();
-        self.read
     }
 
     /// Client: the record of a packet of `wire_bytes` from `read`, its header now readable in

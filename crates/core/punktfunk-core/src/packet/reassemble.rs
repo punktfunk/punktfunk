@@ -14,6 +14,7 @@
 //! Pinning: `design/shard-payload-reneg.md`. Late-shard netting:
 //! [`crate::stats::Stats::fec_late_shards`].
 
+use super::arrival::{Arrivals, Packet};
 use super::*;
 use crate::au::{AuBuf, AuMemory};
 use crate::config::Config;
@@ -262,6 +263,10 @@ pub struct Reassembler {
     log: Option<std::sync::Arc<LogFile>>,
     /// A packet since the last [`Self::take_ignored`] was a duplicate, late or refused.
     ignored: bool,
+    /// When each frame's packets came in, while the frame report is on.
+    arrivals: Option<Box<Arrivals>>,
+    /// How the packet pushed next came in ([`Self::arriving`]).
+    received: Received,
 }
 
 impl Reassembler {
@@ -287,6 +292,8 @@ impl Reassembler {
             heap: crate::au::HeapPool::default(),
             log: None,
             ignored: false,
+            arrivals: None,
+            received: Received::default(),
         }
     }
 
@@ -297,6 +304,28 @@ impl Reassembler {
     /// Whether a packet pushed since the last call was of no use.
     pub(crate) fn take_ignored(&mut self) -> bool {
         std::mem::take(&mut self.ignored)
+    }
+
+    /// Note when each frame's packets came in, for [`Self::take_arrivals`].
+    pub fn set_note_arrivals(&mut self, on: bool) {
+        self.arrivals = on.then(|| Box::new(Arrivals::new()));
+    }
+
+    pub(crate) fn notes_arrivals(&self) -> bool {
+        self.arrivals.is_some()
+    }
+
+    /// How the packet pushed next came in. Read only while arrivals are noted.
+    pub(crate) fn arriving(&mut self, received: Received) {
+        self.received = received;
+    }
+
+    /// The frames of the first video stream that closed since the last call, oldest first: each
+    /// once all its packets are here, or once a packet of a later frame is. A frame no packet of
+    /// which arrived is not among them.
+    pub fn take_arrivals(&mut self) -> Vec<crate::quic::v2::report::Arrival> {
+        let done = self.arrivals.as_mut().map(|a| std::mem::take(&mut a.done));
+        done.unwrap_or_default()
     }
 
     /// The first-shard delays since the last call, oldest first, each beside its
@@ -530,6 +559,8 @@ impl Reassembler {
             heap,
             log,
             ignored,
+            arrivals,
+            received,
         } = self;
         let parts = *deliver_parts && !screen;
 
@@ -578,6 +609,20 @@ impl Reassembler {
         }
         // Only the first screen's video counts drops, delivers partials and is timed.
         let primary = !is_probe && !screen;
+        // Every packet that arrived counts, also one the frame no longer needs.
+        match arrivals {
+            Some(a) if primary => a.packet(&Packet {
+                received: *received,
+                frame: hdr.frame_index,
+                block: hdr.block_index,
+                last_block: !g.sentinel,
+                shard: g.shard_index as u32,
+                data_shards: g.data_shards as u32,
+                shards: (g.data_shards + g.recovery_shards) as u32,
+            }),
+            Some(a) => a.interrupt(),
+            None => {}
+        }
         let win = if is_probe {
             probe
         } else if !screen {
@@ -890,6 +935,9 @@ impl Reassembler {
         // session no longer has.
         self.shard_delay_ns.clear();
         self.short_tails.clear();
+        if let Some(a) = &mut self.arrivals {
+            a.flushed();
+        }
     }
 
     /// Test-only in-flight byte commitment. Mixed-geometry tests assert it returns

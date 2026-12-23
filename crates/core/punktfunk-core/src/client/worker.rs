@@ -73,6 +73,11 @@ pub(crate) struct ClientShared {
     pub(crate) feedback: Mutex<super::recovery::FeedbackOut>,
     /// Where feedback datagrams leave: the session's connection, from when the pump has one.
     pub(crate) feedback_tx: std::sync::OnceLock<FeedbackTx>,
+    /// What the frame report's next datagram carries.
+    frame_report: Mutex<super::frame_report::FrameReport>,
+    /// Where frame reports leave. Set only when both ends set
+    /// [`FEATURE_FRAME_REPORT`](crate::quic::v2::registry::FEATURE_FRAME_REPORT).
+    pub(crate) frame_report_tx: std::sync::OnceLock<super::frame_report::FrameReportTx>,
     /// Re-picks the source address of the socket the session runs on after the device's path
     /// changed. Every dial replaces it: a redirect dials twice and keeps the second.
     pub(crate) reconnect: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
@@ -199,6 +204,8 @@ impl ClientShared {
             host_link: Mutex::default(),
             feedback: Mutex::default(),
             feedback_tx: std::sync::OnceLock::new(),
+            frame_report: Mutex::default(),
+            frame_report_tx: std::sync::OnceLock::new(),
             reconnect: Mutex::new(None),
             pump_wake: Mutex::new(None),
             pending: AtomicBool::new(false),
@@ -270,6 +277,26 @@ impl ClientShared {
     pub(crate) fn send_feedback(&self, fb: &crate::quic::v2::dgram::Feedback) {
         if let Some(tx) = self.feedback_tx.get() {
             tx(fb);
+        }
+    }
+
+    /// Take one entry of the frame report. Nothing is kept or sent while the report is off.
+    pub(crate) fn report(&self, entry: crate::quic::v2::report::Entry) {
+        if let Some(tx) = self.frame_report_tx.get() {
+            let due = self
+                .frame_report
+                .lock()
+                .unwrap()
+                .note(entry, Instant::now());
+            due.into_iter().for_each(tx);
+        }
+    }
+
+    /// Send the entries no frame's report came to carry.
+    pub(crate) fn report_overdue(&self, now: Instant) {
+        if let Some(tx) = self.frame_report_tx.get() {
+            let due = self.frame_report.lock().unwrap().overdue(now);
+            due.into_iter().for_each(tx);
         }
     }
 

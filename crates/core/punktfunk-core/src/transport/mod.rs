@@ -91,7 +91,7 @@ pub struct RecvBatch {
     len: usize,
     stride: usize,
     home: Option<std::sync::Arc<BufPool>>,
-    /// The socket read it came from; set only while the packet log is on.
+    /// The socket read it came from; unset from a transport that does not stamp its reads.
     pub(crate) read: crate::packet_log::ReadStamp,
 }
 

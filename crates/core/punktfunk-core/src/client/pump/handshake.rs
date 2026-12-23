@@ -245,7 +245,8 @@ pub(super) async fn connect_and_handshake(
 /// its promise to prompt, and live caps its promise to read the host's capabilities again after a
 /// change, so core offers each only when the embedder made it. PCM parts
 /// need no promise: the datagram task joins them before any embedder sees a packet. The VR
-/// offer needs none either: the client only reads it back.
+/// offer needs none either: the client only reads it back. Nor does the frame report: what no
+/// embedder tells core goes out as not measured, or not at all.
 fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     use crate::quic::v2::registry;
     let mut set = crate::quic::v2::features::FeatureSet::default()
@@ -255,7 +256,8 @@ fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
         .with(registry::FEATURE_CLEAR_PLACEMENT)
         .with(registry::FEATURE_SCROLL_AXIS_UNITS)
         .with(registry::FEATURE_PCM_PARTS)
-        .with(registry::FEATURE_VR_OFFER);
+        .with(registry::FEATURE_VR_OFFER)
+        .with(registry::FEATURE_FRAME_REPORT);
     // Triage switch: `PUNKTFUNK_TOUCHPAD=0` keeps the whole touchpad plane off.
     if crate::env_on("PUNKTFUNK_TOUCHPAD") != Some(false) {
         set = set
@@ -496,7 +498,10 @@ async fn dial(
         let hello = ClientHello {
             rollover: offer.clone(),
             vr: p.vr.clone(),
-            stamp_error_us: None,
+            stamp_error_us: Some(
+                p.stamp_error_us
+                    .unwrap_or(crate::transport::shared::STAMP_ERROR_US),
+            ),
             hello: Hello {
                 mode: p.mode,
                 compositor: p.compositor,
@@ -715,6 +720,7 @@ async fn dial(
         let screens = server.features.has(registry::FEATURE_SCREENS);
         args.shared.screens.set_on(screens);
         session.set_screens(screens);
+        session.set_note_arrivals(server.features.has(registry::FEATURE_FRAME_REPORT));
         Ok::<_, PunktfunkError>(Step::Session(Box::new((
             session,
             send,
@@ -1725,6 +1731,57 @@ mod tests {
         rt.block_on(tokio::time::timeout(five, host))
             .unwrap()
             .unwrap();
+    }
+
+    /// The report flows only to a host that set the bit; every client offers it.
+    #[test]
+    fn a_frame_report_goes_only_to_a_host_that_reads_it() {
+        use crate::quic::v2::report::{decode, Entry};
+        use crate::quic::v2::{dgram, features::FeatureSet, registry::FEATURE_FRAME_REPORT};
+        let plain = ConnectParams::new("couch-pc", 9777, mode(), Duration::from_secs(1));
+        assert!(client_features(&plain).has(FEATURE_FRAME_REPORT));
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        for reads in [true, false] {
+            let (door, _media, pin) = media_box();
+            let port = door.local_addr().unwrap().port();
+            let mut hello_out = vr_hello(None);
+            hello_out.features = FeatureSet::default();
+            if reads {
+                hello_out.features = hello_out.features.with(FEATURE_FRAME_REPORT);
+            }
+            let host = rt.spawn(async move {
+                let conn = answer(&door, &hello_out).await;
+                let report = async {
+                    while let Ok(d) = conn.read_datagram().await {
+                        if let Some(dgram::Dgram::FrameReport(p)) = dgram::decode(&d) {
+                            return decode(p).unwrap();
+                        }
+                    }
+                    Vec::new()
+                };
+                let wait = Duration::from_millis(if reads { 5_000 } else { 500 });
+                tokio::time::timeout(wait, report).await.unwrap_or_default()
+            });
+            let client = crate::client::NativeClient::connect(ConnectParams {
+                pin: Some(pin),
+                ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+            })
+            .unwrap();
+            let now = crate::quic::wall_clock_ns();
+            client.report_picture_out(6, now - 2_000_000_000);
+            client.report_picture_out(7, now);
+            let got = rt.block_on(host).unwrap();
+            if reads {
+                assert!(
+                    matches!(got[..], [Entry::PictureOut(t)] if t.index == 7 && t.at_us.is_some()),
+                    "{got:?}"
+                );
+            } else {
+                assert_eq!(got, []);
+            }
+        }
     }
 
     /// A session connected on gamescope with `follows_caps` as given, to a host that grants

@@ -39,6 +39,9 @@ const MEDIA_QUEUE: usize = 8192;
 const QUIC_QUEUE: usize = 1024;
 /// Datagrams one read takes, and the buffer each needs with GRO.
 const BATCH: usize = 32;
+/// How long before its read's stamp a datagram can have arrived, µs: a full batch of full-size
+/// datagrams at 1 Gbit/s.
+pub(crate) const STAMP_ERROR_US: u32 = BATCH as u32 * 1500 * 8 / 1_000;
 const READ_BUF: usize = 64 * 1024;
 /// Receive buffers out at once, read and queued, in bytes: 512 with GRO, ~3600 datagrams without.
 const POOL_BYTES: usize = 32 * 1024 * 1024;
@@ -366,7 +369,6 @@ pub fn client_socket(bind: SocketAddr) -> std::io::Result<(Arc<ClientSocket>, Cl
         pool,
         stats: stats.clone(),
         peer: peer.clone(),
-        log_reads: crate::packet_log::dir().is_some(),
     };
     // As urgent as the pump it feeds: a descheduled reader is socket drops the link never had.
     std::thread::Builder::new()
@@ -403,8 +405,6 @@ struct Reader {
     pool: Arc<BufPool>,
     stats: Arc<SharedStats>,
     peer: Peer,
-    /// The packet log is on: stamp each read for it.
-    log_reads: bool,
 }
 
 impl Reader {
@@ -475,9 +475,7 @@ impl Reader {
                         }
                     }
                 };
-                if self.log_reads {
-                    read = read.next();
-                }
+                read = read.next();
                 self.route(&mut bufs[..n], &meta[..n], read);
                 // A short batch emptied the socket: the wait above returns at once if more
                 // arrived meanwhile, so the read that would only say `WouldBlock` is skipped.
@@ -1320,8 +1318,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(1)).await;
                 continue;
             };
-            let logging = crate::packet_log::dir().is_some();
-            assert_eq!(batch.read.is_set(), logging, "stamped only for the log");
+            assert!(batch.read.is_set(), "every read is stamped");
             let mut off = 0;
             while let Some(r) = batch.at(off) {
                 off = r.end;
