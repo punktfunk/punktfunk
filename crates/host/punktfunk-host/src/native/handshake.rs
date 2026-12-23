@@ -473,6 +473,8 @@ pub(super) struct Negotiated {
     pub(super) abr_features: u8,
     /// The client's end of the path; the default from a client that said nothing.
     pub(super) client_link: punktfunk_core::quic::LinkFacts,
+    /// How far the client says its read stamps may be off, µs.
+    pub(super) stamp_error_us: Option<u32>,
     /// A diagnostic session.
     pub(super) probe_only: bool,
     /// This host's end of the path, for every `StreamConfig`.
@@ -932,6 +934,7 @@ pub(super) async fn negotiate(
         preset: n.first.preset.clone().map(Into::into),
         abr_features: n.first.abr_features,
         client_link: n.first.link,
+        stamp_error_us: n.first.stamp_error_us,
         probe_only: n.first.probe_only,
         host_link,
         prep,
@@ -1233,6 +1236,7 @@ fn server_hello(
         .with(punktfunk_core::quic::v2::registry::FEATURE_STUDIO_RANGE)
         .with(punktfunk_core::quic::v2::registry::FEATURE_STUDIO_RANGE_HDR)
         .with(punktfunk_core::quic::v2::registry::FEATURE_LIVE_CAPS)
+        .with(punktfunk_core::quic::v2::registry::FEATURE_FRAME_REPORT)
         .union(t.caps.features());
     // Further screens only where this session builds displays of its own. gamescope has one
     // output: there the screen set holds them back until the session moves to a desktop, so a

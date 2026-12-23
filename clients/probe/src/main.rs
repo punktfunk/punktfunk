@@ -1068,6 +1068,7 @@ async fn handshake(
         // A measurement tool keeps its pin; it offers no ML-DSA-87 one.
         rollover: None,
         vr: None,
+        stamp_error_us: None,
     };
     v2io::send(send, &hello).await?;
     // `Pending` repeats while the host asks its console about this probe.

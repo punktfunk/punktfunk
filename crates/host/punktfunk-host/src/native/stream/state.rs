@@ -2487,6 +2487,7 @@ mod tests {
                     }),
                     abr_features: 0,
                     client_link: Default::default(),
+                    stamp_error_us: None,
                     probe_only: false,
                     host_link: Default::default(),
                     prep: None,

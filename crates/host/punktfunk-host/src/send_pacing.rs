@@ -416,6 +416,8 @@ pub(crate) struct Pacer {
     base_bps: u64,
     cap_bps: u64,
     rate_bps: u64,
+    /// The stream rate [`Self::update`] was last given.
+    bitrate_kbps: u32,
     group: usize,
     /// [`GROUP_PACKETS`], or no limit where the cap bounds `R`.
     max_packets: usize,
@@ -439,6 +441,7 @@ impl Pacer {
             base_bps: 1,
             cap_bps: u64::MAX,
             rate_bps: 1,
+            bitrate_kbps: 0,
             group: GROUP_MIN,
             max_packets: GROUP_PACKETS,
             wake_first: false,
@@ -466,6 +469,7 @@ impl Pacer {
         shape: Shape,
         max_spread: Duration,
     ) -> u64 {
+        self.bitrate_kbps = bitrate_kbps;
         self.link = LinkRate::resolve(Some(link_kbps), self.ports, self.forced);
         self.link.refuted = self.refuted && !self.link.measured();
         self.shape = match self.forced {
@@ -508,6 +512,15 @@ impl Pacer {
         self.started = None;
         self.paced = false;
         self.sock_ns = 0;
+    }
+
+    /// The begun frame's pacing rate and the stream rate, kbps. A burst has no pacing rate: `0`.
+    pub(crate) fn rates_kbps(&self) -> (u32, u32) {
+        let pace = match self.shape {
+            Shape::Burst => 0,
+            _ => u32::try_from(self.rate_bps / 1_000).unwrap_or(u32::MAX),
+        };
+        (pace, self.bitrate_kbps)
     }
 
     /// Send `pkts` on the clock in groups within `G` and the frame's packet limit. A `send`
@@ -1303,6 +1316,7 @@ mod tests {
         p.update(8_000, 12_000, None, Shape::Auto, spread);
         p.begin(600_000);
         assert_eq!(p.rate_bps, 12_000_000);
+        assert_eq!(p.rates_kbps(), (12_000, 8_000));
         let mut p = Pacer::new(gbe(), None);
         p.update(80_000, 0, None, Shape::Smooth, spread);
         p.begin(6_000_000);
@@ -1314,6 +1328,7 @@ mod tests {
     fn burst_sends_without_waiting() {
         let mut p = pacer(24_000, Shape::Burst);
         p.begin(0);
+        assert_eq!(p.rates_kbps(), (0, 8_000), "no pacing rate");
         let t0 = Instant::now();
         let groups = run(&mut p, &packets(200, 1_440));
         assert!(t0.elapsed() < Duration::from_millis(5));

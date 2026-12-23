@@ -17,6 +17,7 @@ use crate::clipboard::{ClipCommand, ClipEventCore};
 use crate::config::{CompositorPref, GamepadPref, Mode};
 use crate::error::{PunktfunkError, Result};
 use crate::input::{InputEvent, InputKind, PadMouseMode};
+use crate::quic::v2::report::{Entry, FrameTime};
 use crate::quic::{
     endpoint, ClipControl, ClipKind, ClipOffer, ColorInfo, HdrMeta, HidOutput, PadAudioFrame,
     ProbeRequest, RichInput,
@@ -33,6 +34,7 @@ mod control;
 mod feedback;
 pub use self::feedback::FeedbackOut;
 pub(crate) mod frame_channel;
+mod frame_report;
 pub mod health;
 pub mod library_watch;
 pub mod mgmt;
@@ -661,6 +663,9 @@ pub struct ConnectParams {
     /// [`crate::quic::v2::registry::FEATURE_VR`]; [`NativeClient::vr`] says whether the host
     /// took it.
     pub vr: Option<crate::quic::v2::vr::VrHeadset>,
+    /// How far this client's read stamps may be off, µs, when core's own figure is too small for
+    /// it: a clock that ticks in steps of 1 ms states 1000. `None` states core's.
+    pub stamp_error_us: Option<u32>,
     /// Handshake budget. The dial re-dials inside it, so a waking host is not a failure.
     pub timeout: Duration,
     /// Abort while blocked: a request-access knock parks ~185 s. Never alias the session's
@@ -752,6 +757,7 @@ impl ConnectParams {
             prompts_unlock: false,
             unlock: None,
             vr: None,
+            stamp_error_us: None,
             timeout,
             cancel: None,
             on_pending: None,
@@ -1579,6 +1585,21 @@ impl NativeClient {
         acc.count += 1;
     }
 
+    /// The decoder gave frame `frame_index`'s picture back at `decoded_ns`, wall-clock time as
+    /// for the overlay's decode stage. For the frame report: call it once per frame, from any
+    /// thread. A time more than a second old is not reported.
+    pub fn report_picture_out(&self, frame_index: u32, decoded_ns: u64) {
+        let age_ns = crate::quic::wall_clock_ns().saturating_sub(decoded_ns);
+        if age_ns > 1_000_000_000 {
+            return;
+        }
+        let at_ns = crate::stats::now_monotonic_ns().saturating_sub(age_ns);
+        self.shared.report(Entry::PictureOut(FrameTime {
+            index: frame_index,
+            at_us: Some(at_ns / 1_000),
+        }));
+    }
+
     /// Whether the decoder declares at least half again the pixel rate it is being fed: its
     /// own capability figures over the stream's size and rate. Automatic ABR then reads a
     /// decode latency near the frame period as the decoder's pipeline, not its load. Say it
@@ -1787,6 +1808,12 @@ impl NativeClient {
                     .note_received(f.pts_ns, f.received_ns, f.data.len(), completes_au);
                 self.shared
                     .decoder_took(f.frame_index, f.flags, completes_au && f.complete);
+                if completes_au {
+                    self.shared.report(Entry::HandedToDecoder(FrameTime {
+                        index: f.frame_index,
+                        at_us: Some(crate::stats::now_monotonic_ns() / 1_000),
+                    }));
+                }
                 Ok(f)
             }
             FramePop::Timeout => Err(PunktfunkError::NoFrame),

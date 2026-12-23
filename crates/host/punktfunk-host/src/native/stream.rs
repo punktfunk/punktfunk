@@ -494,6 +494,8 @@ fn paced_submit(
     mut ring: Option<&mut recovery::ResendRing>,
 ) -> Result<PaceStat> {
     pacer.begin(session.frame_wire_len(data, flags));
+    let (pace_kbps, bitrate_kbps) = pacer.rates_kbps();
+    session.note_rates(pace_kbps, bitrate_kbps);
     session.drain_plaintext(|_| {});
     if let Some(r) = ring.as_deref_mut() {
         r.begin(frame_index);

@@ -59,6 +59,7 @@ use bitrate::{adaptive_fec_for, audio_reserved_kbps};
 /// streamer per pad; Welcome advertises the cap via `pad_audio::host_cap`.
 mod pad_audio;
 
+mod frame_report;
 mod input;
 /// Per-pad motion inter-arrival ([`motion_cadence::MotionCadence`]), logged at session end.
 mod motion_cadence;

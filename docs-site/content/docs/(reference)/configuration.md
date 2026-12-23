@@ -304,6 +304,7 @@ can't carry them stays at standard size. Native protocol only.
 | `PUNKTFUNK_PERF` | `1` | Log per-stage timing (capture, encode, send). |
 | `RUST_LOG` | `info` · `debug` · `trace` | Log detail. Windows logs go to `%ProgramData%\punktfunk\logs\`. |
 | `PUNKTFUNK_VIDEO_DROP` | `1`–`90` (percent) | Drop that share of video packets to test error correction. Testing only. |
+| `PUNKTFUNK_PACKET_LOG` | directory | Write a binary file per session with the send or receive time of every video packet. The host and the native clients read it. Testing only: the files grow by up to a few MB per second. |
 
 The host also reads debugging variables not listed here; they change between releases.
 

@@ -14,11 +14,13 @@
 //! Pinning: `design/shard-payload-reneg.md`. Late-shard netting:
 //! [`crate::stats::Stats::fec_late_shards`].
 
+use super::arrival::{Arrivals, Packet};
 use super::*;
 use crate::au::{AuBuf, AuMemory};
 use crate::config::Config;
 use crate::error::Result;
 use crate::fec::ErasureCoder;
+use crate::packet_log::{FrameReceived, LogFile};
 use crate::session::{Frame, FramePart};
 use crate::stats::StatsCounters;
 use rustc_hash::FxHashMap;
@@ -75,6 +77,7 @@ struct FrameBuf {
     user_flags: u32,
     /// Config generation (`punktfunk/2`); every packet of the frame carries the same.
     epoch: u8,
+    stream: u8,
     /// Leading blocks already handed up as slice-progressive prefix parts.
     next_part_block: u16,
     /// AU shard offset of the next prefix part (`next_part_block`'s start).
@@ -256,6 +259,14 @@ pub struct Reassembler {
     /// Frame buffers no decoder reads in place: further screens' and probe filler's. The lent
     /// memory is the first screen's decoder's few slots, which a stray probe would pin.
     heap: crate::au::HeapPool,
+    /// Each frame finished or given up on is written here.
+    log: Option<std::sync::Arc<LogFile>>,
+    /// A packet since the last [`Self::take_ignored`] was a duplicate, late or refused.
+    ignored: bool,
+    /// When each frame's packets came in, while the frame report is on.
+    arrivals: Option<Box<Arrivals>>,
+    /// How the packet pushed next came in ([`Self::arriving`]).
+    received: Received,
 }
 
 impl Reassembler {
@@ -279,7 +290,42 @@ impl Reassembler {
             short_tails: Vec::new(),
             memory: std::sync::Arc::new(crate::au::HeapPool::default()),
             heap: crate::au::HeapPool::default(),
+            log: None,
+            ignored: false,
+            arrivals: None,
+            received: Received::default(),
         }
+    }
+
+    pub(crate) fn set_log(&mut self, log: std::sync::Arc<LogFile>) {
+        self.log = Some(log);
+    }
+
+    /// Whether a packet pushed since the last call was of no use.
+    pub(crate) fn take_ignored(&mut self) -> bool {
+        std::mem::take(&mut self.ignored)
+    }
+
+    /// Note when each frame's packets came in, for [`Self::take_arrivals`].
+    pub fn set_note_arrivals(&mut self, on: bool) {
+        self.arrivals = on.then(|| Box::new(Arrivals::new()));
+    }
+
+    pub(crate) fn notes_arrivals(&self) -> bool {
+        self.arrivals.is_some()
+    }
+
+    /// How the packet pushed next came in. Read only while arrivals are noted.
+    pub(crate) fn arriving(&mut self, received: Received) {
+        self.received = received;
+    }
+
+    /// The frames of the first video stream that closed since the last call, oldest first: each
+    /// once all its packets are here, or once a packet of a later frame is. A frame no packet of
+    /// which arrived is not among them.
+    pub fn take_arrivals(&mut self) -> Vec<crate::quic::v2::report::Arrival> {
+        let done = self.arrivals.as_mut().map(|a| std::mem::take(&mut a.done));
+        done.unwrap_or_default()
     }
 
     /// The first-shard delays since the last call, oldest first, each beside its
@@ -319,7 +365,8 @@ impl Reassembler {
         self.screens_on = on;
         if !on {
             for (_, mut w) in self.screens.drain(..) {
-                for f in w.frames.values_mut() {
+                for (idx, f) in w.frames.iter_mut() {
+                    log_frame(self.log.as_deref(), *idx, f, false);
                     self.in_flight_bytes -= frame_cost(f);
                     for block in f.blocks.values_mut() {
                         reclaim_parity(block, &mut self.recovery_pool, &mut self.in_flight_bytes);
@@ -358,6 +405,7 @@ impl Reassembler {
             pending_partial,
             recovery_pool,
             in_flight_bytes,
+            log,
             ..
         } = self;
         let ready = video.frames.get(&frame_index).is_some_and(|f| {
@@ -369,6 +417,7 @@ impl Reassembler {
             return false;
         }
         let mut f = video.frames.remove(&frame_index).expect("checked above");
+        log_frame(log.as_deref(), frame_index, &f, false);
         video.completed.insert(frame_index, Done::of(&f));
         *in_flight_bytes -= frame_cost(&f);
         if hand_up_partial(frame_index, &mut f, pending_partial, stats) != Some(true) {
@@ -403,6 +452,7 @@ impl Reassembler {
             });
         Ok(pushed.unwrap_or_else(|Dropped| {
             StatsCounters::add(&stats.packets_dropped, 1);
+            self.ignored = true;
             None
         }))
     }
@@ -460,6 +510,7 @@ impl Reassembler {
             });
         Ok(pushed.unwrap_or_else(|Dropped| {
             StatsCounters::add(&stats.packets_dropped, 1);
+            self.ignored = true;
             None
         }))
     }
@@ -506,6 +557,10 @@ impl Reassembler {
             short_tails,
             memory,
             heap,
+            log,
+            ignored,
+            arrivals,
+            received,
         } = self;
         let parts = *deliver_parts && !screen;
 
@@ -554,6 +609,20 @@ impl Reassembler {
         }
         // Only the first screen's video counts drops, delivers partials and is timed.
         let primary = !is_probe && !screen;
+        // Every packet that arrived counts, also one the frame no longer needs.
+        match arrivals {
+            Some(a) if primary => a.packet(&Packet {
+                received: *received,
+                frame: hdr.frame_index,
+                block: hdr.block_index,
+                last_block: !g.sentinel,
+                shard: g.shard_index as u32,
+                data_shards: g.data_shards as u32,
+                shards: (g.data_shards + g.recovery_shards) as u32,
+            }),
+            Some(a) => a.interrupt(),
+            None => {}
+        }
         let win = if is_probe {
             probe
         } else if !screen {
@@ -575,6 +644,7 @@ impl Reassembler {
             in_flight_bytes,
             (*deliver_partial && primary).then_some(pending_partial),
             partial_hold.filter(|_| primary),
+            log.as_deref(),
         );
 
         // Terminated (emitted or abandoned): drop. Recovery shards of an early-complete
@@ -613,6 +683,7 @@ impl Reassembler {
                     pts_ns: hdr.pts_ns,
                     user_flags: hdr.user_flags,
                     epoch,
+                    stream,
                     next_part_block: 0,
                     delivered_shards: 0,
                     buf: AuBuf::take(memory, buf_len),
@@ -636,6 +707,7 @@ impl Reassembler {
                     .frames
                     .remove(&hdr.frame_index)
                     .expect("frame entry exists");
+                log_frame(log.as_deref(), hdr.frame_index, &f, false);
                 *in_flight_bytes -= frame_cost(&f);
                 // Remember the index (late-shard memory, like an aged-out frame) so
                 // stragglers cannot resurrect it. Count the drop: recovery-keyframe
@@ -718,6 +790,7 @@ impl Reassembler {
                     // Parity the block no longer needs still arrived: not tail loss.
                     block.recovery_received += 1;
                 }
+                *ignored = true;
                 return Ok(None);
             }
 
@@ -737,6 +810,8 @@ impl Reassembler {
                     }
                     block.have_data[g.shard_index] = true;
                     block.data_received += 1;
+                } else {
+                    *ignored = true;
                 }
             } else {
                 let Some(body) = body else {
@@ -753,6 +828,8 @@ impl Reassembler {
                     rb.extend_from_slice(body);
                     block.recovery[slot] = Some(rb);
                     block.recovery_received += 1;
+                } else {
+                    *ignored = true;
                 }
             }
 
@@ -808,7 +885,9 @@ impl Reassembler {
             *in_flight_bytes -= frame_cost(&done); // before `into_frame` truncates
 
             // The index is already in `completed`, so an untiled frame counts its drop.
-            if !tiles(&done) {
+            let whole = tiles(&done);
+            log_frame(log.as_deref(), hdr.frame_index, &done, whole);
+            if !whole {
                 if primary {
                     StatsCounters::add(&stats.frames_dropped, 1);
                 }
@@ -833,6 +912,12 @@ impl Reassembler {
     /// shard still on the wire for a frame the flush tore, or the parity of one it had
     /// just finished, is a straggler, not a frame lost on the link.
     pub fn reset(&mut self) {
+        let screens = self.screens.iter().map(|(_, w)| w);
+        for w in [&self.video, &self.probe].into_iter().chain(screens) {
+            for (idx, f) in &w.frames {
+                log_frame(self.log.as_deref(), *idx, f, false);
+            }
+        }
         let video = &self.video;
         let completed = video.frames.keys().chain(video.completed.keys());
         self.video = ReassemblyWindow {
@@ -850,6 +935,9 @@ impl Reassembler {
         // session no longer has.
         self.shard_delay_ns.clear();
         self.short_tails.clear();
+        if let Some(a) = &mut self.arrivals {
+            a.flushed();
+        }
     }
 
     /// Test-only in-flight byte commitment. Mixed-geometry tests assert it returns
@@ -1234,6 +1322,24 @@ fn retire(
     }
 }
 
+/// Log that frame `idx` completed or was given up on.
+fn log_frame(log: Option<&LogFile>, idx: u32, f: &FrameBuf, complete: bool) {
+    let Some(log) = log else {
+        return;
+    };
+    let blocks = || f.blocks.values();
+    log.frame_received(&FrameReceived {
+        user_flags: f.user_flags,
+        stream: f.stream,
+        frame_index: idx,
+        complete,
+        parity_used: blocks().any(|b| b.reconstructed),
+        frame_bytes: f.frame_bytes,
+        data_shards: blocks().map(|b| b.data_received).sum(),
+        recovery_shards: blocks().map(|b| b.recovery_received).sum(),
+    });
+}
+
 /// Data shards `f` never got in blocks no parity rebuilt, with its never-seen blocks once its
 /// size is known. A shard parity rebuilt counts in `fec_recovered_shards` instead.
 fn unrepaired(f: &FrameBuf) -> u64 {
@@ -1389,6 +1495,7 @@ impl ReassemblyWindow {
         mut partial_sink: Option<&mut Option<Frame>>,
         // The frame a NACK is out for: it waits for its loss window.
         hold: Option<u32>,
+        log: Option<&LogFile>,
     ) {
         // A packet of a newer frame than any yet: the sender finished the frames before it.
         let opened = self
@@ -1426,6 +1533,7 @@ impl ReassemblyWindow {
                 // (which would re-allocate and double-count the drop). Restored
                 // shards join late-shard memory exactly like an emitted frame.
                 completed.insert(idx, Done::of(f));
+                log_frame(log, idx, f, false);
                 *in_flight_bytes -= frame_cost(f);
                 let (d, h) = retire(idx, f, partial_sink.as_deref_mut(), stats);
                 (dead, holes) = (dead + d, holes + h);

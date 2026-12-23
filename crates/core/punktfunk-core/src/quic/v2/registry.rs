@@ -302,6 +302,9 @@ pub const DGRAM_HDR_META: u64 = 0x09;
 /// Client → host VR state ([`super::vr::State`]): head, hands, gaze and controllers. The host
 /// hands it to its VR driver, never to an injector. [`super::vr::NewestState`] orders it.
 pub const DGRAM_POSE: u64 = 0x0A;
+/// Client → host facts about each video frame ([`super::report`]). Under
+/// [`FEATURE_FRAME_REPORT`].
+pub const DGRAM_FRAME_REPORT: u64 = 0x0B;
 
 /// The clock a datagram's host stamp is mapped onto as it leaves ([`super::clock::SessionClock`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -464,6 +467,9 @@ pub const FEATURE_VR_OFFER: u32 = 51;
 /// compositor and the capabilities again after a change; a host sends `SessionCaps` only to a
 /// client that set it.
 pub const FEATURE_LIVE_CAPS: u32 = 52;
+/// Both ends: the client sends the frame report ([`super::report`], [`DGRAM_FRAME_REPORT`]) and
+/// the host reads it. It goes beside `Feedback`, which stays as it is.
+pub const FEATURE_FRAME_REPORT: u32 = 53;
 
 #[cfg(test)]
 mod tests {
@@ -491,6 +497,7 @@ mod tests {
         ("DGRAM_HOST_TIMING", DGRAM_HOST_TIMING),
         ("DGRAM_HDR_META", DGRAM_HDR_META),
         ("DGRAM_POSE", DGRAM_POSE),
+        ("DGRAM_FRAME_REPORT", DGRAM_FRAME_REPORT),
     ];
 
     /// Bit positions; the four `punktfunk/1` bytes are 8 wide each.
@@ -520,6 +527,7 @@ mod tests {
         ("FEATURE_VR", FEATURE_VR),
         ("FEATURE_VR_OFFER", FEATURE_VR_OFFER),
         ("FEATURE_LIVE_CAPS", FEATURE_LIVE_CAPS),
+        ("FEATURE_FRAME_REPORT", FEATURE_FRAME_REPORT),
     ];
 
     const VR_MODELS: &[(&str, u16)] = &[

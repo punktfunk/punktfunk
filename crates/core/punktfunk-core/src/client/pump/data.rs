@@ -228,7 +228,11 @@ impl DataPump {
             self.session.set_partial_hold(self.shared.frames.held());
             let polled = self.session.poll_frame();
             self.ask_for_short_tails();
+            for arrival in self.session.take_arrivals() {
+                self.shared.report(Entry::Frame(arrival));
+            }
             let now = Instant::now();
+            self.shared.report_overdue(now);
             let resend = self.shared.feedback.lock().unwrap().resend(now);
             if let Some(fb) = resend {
                 self.shared.send_feedback(&fb);
@@ -1020,6 +1024,74 @@ mod tests {
         let want: Vec<(u32, bool)> = (0..40).map(|i| (i, i % 10 != 9)).collect();
         assert_eq!(got, want, "every frame, the short ones partial, in order");
         assert_eq!(shared.frames_dropped.load(Ordering::Relaxed), 0);
+    }
+
+    /// Every frame's arrival is reported, on its own clock: a frame that lost its last packet
+    /// goes with the next frame's first.
+    #[test]
+    fn each_frame_that_arrives_is_reported() {
+        use crate::quic::v2::dgram::{self, Dgram};
+        use crate::transport::Transport;
+        let mode = crate::config::Mode {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        };
+        let origin = crate::quic::wall_clock_ns();
+        let (host_tp, mut session) = idle_client_session(origin);
+        session.set_note_arrivals(true);
+        let shared = Arc::new(ClientShared::new(mode));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = shared.frame_report_tx.set(Box::new(move |datagram| {
+            let _ = tx.send(datagram);
+        }));
+        let (pump, _ctrl_rx, _fb_rx) = test_pump(session, shared.clone(), crate::quic::Codec::H265);
+        let pump_thread = std::thread::spawn(move || pump.run());
+        let (spare, _) = crate::transport::loopback_pair(0, 0);
+        let mut host = Session::new(
+            loopback_config(crate::config::Role::Host),
+            loopback_media(origin),
+            Box::new(spare),
+        )
+        .unwrap();
+        // 32 data and 8 parity shards of 1 KiB, each a datagram of its own.
+        let frame = vec![7u8; 32 * 1024];
+        for i in 0..4 {
+            let wires = host
+                .seal_frame(&frame, crate::quic::wall_clock_ns(), 0)
+                .unwrap();
+            let sent = wires.len() - usize::from(i == 2);
+            for w in &wires[..sent] {
+                host_tp.send(w).unwrap();
+            }
+        }
+        let mut seen: Vec<crate::quic::v2::report::Arrival> = Vec::new();
+        while seen.len() < 4 {
+            let datagram = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let Some(Dgram::FrameReport(p)) = dgram::decode(&datagram) else {
+                panic!("not a report")
+            };
+            for e in crate::quic::v2::report::decode(p).unwrap() {
+                match e {
+                    Entry::Frame(a) if seen.iter().all(|s| s.index != a.index) => seen.push(a),
+                    Entry::Frame(a) => assert!(seen.contains(&a), "a repeat changed: {a:?}"),
+                    e => panic!("{e:?} without a decoder"),
+                }
+            }
+        }
+        shared.shutdown.store(true, Ordering::SeqCst);
+        pump_thread.join().unwrap();
+        for (i, a) in seen.iter().enumerate() {
+            let short = u16::from(i == 2);
+            assert_eq!(a.index, i as u32);
+            assert_eq!(a.packets, Some(40 - short));
+            assert_eq!(a.last_quarter, Some(10 - short));
+            // The loopback gives one packet a read, so all but the first have a time.
+            let bytes = (crate::packet::V2_HEADER_LEN as u32 + 1024) * (39 - u32::from(short));
+            assert_eq!(a.later_bytes, Some(bytes));
+            assert!(a.longest_gap_us <= a.span_us && a.first_read_us.is_some());
+        }
     }
 
     /// Frames short of their parity on a round trip inside a frame interval ask for their
