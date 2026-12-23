@@ -47,12 +47,18 @@ impl Scroll {
         self.offset - self.offset.clamp(0.0, self.max)
     }
 
-    /// The axis it runs on, its viewport's length and its furthest offset, as just laid out. A
-    /// resting offset clamps to the content; one in motion springs back on its own.
+    /// The axis it runs on, its viewport's length and its furthest offset, as just laid out.
     pub(crate) fn lay_out(&mut self, axis: Axis, view: f32, max: f32) {
         self.max = max;
         self.view = view;
         self.axis = Some(axis);
+        self.clamp();
+    }
+
+    /// Keeps a resting or gliding offset on the content; one in motion springs back on its own.
+    /// A glide overshoots its goal, so this runs every frame after [`Scroll::tick`].
+    pub(crate) fn clamp(&mut self) {
+        let max = self.max;
         if let Some((goal, _)) = self.goal.as_mut() {
             *goal = goal.clamp(0.0, max);
         }
