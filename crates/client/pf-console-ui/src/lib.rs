@@ -54,6 +54,8 @@ pub(crate) mod input;
 pub mod launcher_icons;
 pub(crate) mod library;
 pub mod model;
+#[cfg(test)]
+mod motionprobe;
 pub mod os_marks;
 pub mod os_theme;
 mod pad_art;
