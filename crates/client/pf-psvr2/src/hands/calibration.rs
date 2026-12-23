@@ -1,7 +1,8 @@
 //! The hand calibration file: one headset's cameras, lenses, head fit and controllers, as JSON
 //! with `format` and `version`. The fields are those of [`Calibration`] and its parts; the file's
-//! own `about` field names every unit and axis. Every number is checked here, before any of them
-//! reaches the library.
+//! own `about` field names every unit and axis. A controller's `lights`, `sensor_turn` and
+//! `sensor_place` may be left out: module `light_table` has them. Every number is checked here,
+//! before any of them reaches the library.
 
 use std::io::Read;
 use std::path::Path;
@@ -9,7 +10,8 @@ use std::path::Path;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::CameraCalibration;
+use super::light_table;
+use crate::{CameraCalibration, Side};
 
 /// The only format and version read.
 pub const FORMAT: &str = "punktfunk-psvr2-hands";
@@ -57,9 +59,9 @@ struct CameraFile {
 
 #[derive(Deserialize)]
 struct ControllerFile {
-    lights: Vec<[f64; 6]>,
-    sensor_turn: [f64; 4],
-    sensor_place: [f64; 3],
+    lights: Option<Vec<[f64; 6]>>,
+    sensor_turn: Option<[f64; 4]>,
+    sensor_place: Option<[f64; 3]>,
     accel_end: [f64; 3],
     gyro_end: f64,
     light_half_angle: f64,
@@ -89,7 +91,7 @@ pub struct Camera {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Controller {
-    /// Place and facing of each light, in the light frame.
+    /// Place, in true metres, and facing of each light, in the light frame.
     pub lights: [[f64; 6]; 17],
     /// Turns the motion sensor's axes into the light frame: x, y, z, w.
     pub sensor_turn: [f64; 4],
@@ -159,7 +161,7 @@ impl Calibration {
         }
         let range = CalibrationError::Range;
         let cameras: [CameraFile; 4] = file.cameras.try_into().map_err(|_| range("cameras"))?;
-        let controllers: [ControllerFile; 2] = file
+        let [left, right]: [ControllerFile; 2] = file
             .controllers
             .try_into()
             .map_err(|_| range("controllers"))?;
@@ -191,14 +193,22 @@ impl Calibration {
                 },
             })
         })?;
-        let controllers = controllers.try_map_each(|c| {
-            let lights: [[f64; 6]; 17] = c.lights.try_into().map_err(|_| range("lights"))?;
+        let controllers = [(Side::Left, left), (Side::Right, right)];
+        let controllers = controllers.try_map_each(|(side, c)| {
+            let lights: [[f64; 6]; 17] = match c.lights {
+                Some(own) => own.try_into().map_err(|_| range("lights"))?,
+                None => light_table::lights(side),
+            };
+            let sensor_turn = c.sensor_turn.unwrap_or(light_table::SENSOR_TURN);
+            let sensor_place = c
+                .sensor_place
+                .unwrap_or_else(|| light_table::sensor_place(side));
             for light in &lights {
                 within(&light[..3], 0.2, "lights")?;
                 unit(&light[3..], "lights")?;
             }
-            unit(&c.sensor_turn, "sensor_turn")?;
-            within(&c.sensor_place, 0.2, "sensor_place")?;
+            unit(&sensor_turn, "sensor_turn")?;
+            within(&sensor_place, 0.2, "sensor_place")?;
             within(&c.accel_end, 1e3, "accel_end")?;
             if !c.accel_end.iter().all(|a| *a > 10.0) {
                 return Err(range("accel_end"));
@@ -215,8 +225,8 @@ impl Calibration {
             within(&[c.motion_late_ns], 1e9, "motion_late_ns")?;
             Ok(Controller {
                 lights,
-                sensor_turn: c.sensor_turn,
-                sensor_place: c.sensor_place,
+                sensor_turn,
+                sensor_place,
                 accel_end: c.accel_end,
                 gyro_end: c.gyro_end,
                 light_half_angle: c.light_half_angle,
@@ -386,6 +396,59 @@ pub(crate) mod tests {
         let c = Calibration::parse(&file(|_| {})).unwrap();
         assert_eq!(c.cameras[3].factory[0], 380.00977);
         assert_eq!(c.controllers[1].motion_late_ns, 7.5e6);
+    }
+
+    /// A file without the numbers every controller shares gets the built-in ones; a file that
+    /// carries its own keeps them.
+    #[test]
+    fn the_built_in_table_fills_in_for_the_files_own() {
+        let own = Calibration::parse(&file(|_| {})).unwrap();
+        assert_eq!(own.controllers[0].sensor_place, [0.009, -0.012, -0.006]);
+        assert_eq!(
+            own.controllers[1].lights[0],
+            [0.06, 0.0, 0.02, 1.0, 0.0, 0.0]
+        );
+        let bare = Calibration::parse(&file(without_a_table)).unwrap();
+        for (side, c) in [Side::Left, Side::Right].into_iter().zip(&bare.controllers) {
+            assert_eq!(c.lights, light_table::lights(side));
+            assert_eq!(c.sensor_turn, light_table::SENSOR_TURN);
+            assert_eq!(c.sensor_place, light_table::sensor_place(side));
+        }
+    }
+
+    pub(crate) fn without_a_table(v: &mut serde_json::Value) {
+        for c in v["controllers"].as_array_mut().unwrap() {
+            for field in ["lights", "sensor_turn", "sensor_place"] {
+                c.as_object_mut().unwrap().remove(field).unwrap();
+            }
+        }
+    }
+
+    /// The built-in table against the one a real calibration file carries: the same sensor mount,
+    /// and the same lights, in true metres or as Sony's driver has them.
+    #[test]
+    #[ignore = "needs PF_HANDS_CALIBRATION"]
+    fn the_built_in_table_is_the_one_a_real_file_carries() {
+        let path = std::env::var("PF_HANDS_CALIBRATION").expect("set PF_HANDS_CALIBRATION");
+        let c = Calibration::read(path.as_ref()).unwrap();
+        // The JSON reader may cost a number its last bit.
+        let same = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-12);
+        for (side, c) in [Side::Left, Side::Right].into_iter().zip(&c.controllers) {
+            assert!(same(&c.sensor_turn, &light_table::SENSOR_TURN));
+            assert!(same(&c.sensor_place, &light_table::sensor_place(side)));
+            let table = light_table::lights(side);
+            let scale = table[0][1] / c.lights[0][1];
+            assert!((scale - 1.0).abs() < 1e-12 || (scale - 1.02).abs() < 1e-12);
+            for (own, ours) in c.lights.iter().zip(&table) {
+                let [x, y, z, facing @ ..] = *own;
+                let place = [x, y, z].map(|v| v * scale);
+                assert!(
+                    same(&place, &ours[..3]) && same(&facing, &ours[3..]),
+                    "{own:?} {ours:?}"
+                );
+            }
+            println!("{side:?}: 17 lights equal, the file's places times {scale:.4}");
+        }
     }
 
     /// Each broken part refuses the whole file.

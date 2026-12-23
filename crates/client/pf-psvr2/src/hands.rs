@@ -23,6 +23,7 @@
 
 mod calibration;
 mod light_log;
+mod light_table;
 mod sys;
 
 use std::collections::VecDeque;
@@ -1129,6 +1130,9 @@ fn from_rotvec(v: [f64; 3]) -> [f64; 4] {
     };
     [v[0] * k, v[1] * k, v[2] * k, (angle / 2.0).cos()]
 }
+
+#[cfg(test)]
+mod solver_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

@@ -1,5 +1,5 @@
-//! The six calls of `pf_hands.h`, declared by hand. The library is not in this repository: the
-//! `hands` feature links it from `PF_HANDS_LIB_DIR`. Layouts follow the header field by field.
+//! The six calls of `hands/pf_hands.h`, declared by hand. `build.rs` compiles the library behind
+//! them. Layouts follow the header field by field.
 
 use std::ffi::c_int;
 use std::ptr::NonNull;
