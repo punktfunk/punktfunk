@@ -147,21 +147,27 @@ fn in_report(lens: &[f64; 8], px: [f64; 2]) -> [f64; 2] {
     calibration::factory(&FACTORY, d[0] * far, d[1] * far)
 }
 
-/// The messages logged by this test and by the learner threads it starts.
+/// The messages logged by this test and by the learner threads it starts, and their fields' values.
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<String>>>);
 
 impl Log {
+    /// How often `message` came. No line may tell the path to the store: [`Dir`]'s name is in it.
+    #[track_caller]
     fn count(&self, message: &str) -> usize {
-        lock(&self.0).iter().filter(|m| *m == message).count()
+        let all = lock(&self.0);
+        assert!(!all.iter().any(|v| v.contains("pf-rig-")), "{all:?}");
+        all.iter().filter(|m| *m == message).count()
     }
 }
 
 impl tracing::field::Visit for Log {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            lock(&self.0).push(format!("{value:?}"));
-        }
+        let named = match field.name() {
+            "message" => String::new(),
+            other => format!("{other}="),
+        };
+        lock(&self.0).push(format!("{named}{value:?}"));
     }
 }
 
