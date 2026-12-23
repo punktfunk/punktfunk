@@ -286,9 +286,9 @@ first frame.
 
 `--csv` prints a row per video frame.
 
-`--replay` prints the same timeline with a `decision` line for each bitrate the host's new rule would
-have chosen from the same facts. No session runs by that rule yet. A session that shared its path is
-replayed without the others.
+`--replay` prints the same timeline with a `decision` line for each bitrate the
+[new Automatic](/docs/configuration#bitrate) chooses from the same facts. A session that
+shared its path is replayed without the others.
 
 The records are `.pfar` files in `logs/abr` under the host's configuration folder, a folder per
 device: `%ProgramData%\punktfunk\logs\abr` on Windows, `~/.config/punktfunk/logs/abr` on Linux and

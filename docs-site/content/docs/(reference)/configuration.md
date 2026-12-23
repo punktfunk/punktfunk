@@ -119,7 +119,7 @@ whatever **Encoder** says. On Windows, **Encoder** takes `auto` · `nvenc` · `a
 | **On-demand capture** | GNOME 49+: the virtual monitor paints once per streamed frame instead of on a timer. |
 | **KWin capture pacing** | KWin: keep KWin's own recording throttle. |
 | **PyroWave quality** | The most bits per pixel a [PyroWave](/docs/pyrowave) session uses when the client sends no quality of its own; a client's **PyroWave quality** takes its place. With the client's bitrate on **Automatic** the session adapts between 0.5 and this value; a fixed client bitrate runs at it. |
-| **PyroWave bitrate cap** | A ceiling on every [PyroWave](/docs/pyrowave) session's bitrate, Automatic or not, over what the link measurement found. |
+| **PyroWave bitrate cap** | A ceiling on every [PyroWave](/docs/pyrowave) session's bitrate, Automatic or not, whatever the link carries. |
 | **Pause Instant Replay** | Windows, NVIDIA. Instant Replay shares the encoder with the stream. `auto` pauses it once a stream falls behind while another app encodes; `on` pauses it for every stream. Both turn it back on after the last stream. [Stutter while Instant Replay is on](/docs/troubleshooting-stream#stutter-while-nvidia-instant-replay-is-on-windows). |
 | **Where audio plays** | **Device only**: the host goes quiet while streaming. **Device and host**: the host's speakers play too. **Host's own output**: the host leaves its audio devices alone and captures what plays there — a client asks for this per session with **Play audio on**. |
 | **Audio quality** | In stereo, `high` is 256 kbps Opus, `standard` 128 kbps and `low` 96 kbps, for tight links. |
@@ -285,7 +285,7 @@ can't carry them stays at standard size. Native protocol only.
 |---|---|---|
 | `PUNKTFUNK_FRAME_DRIVEN` | `1` · `0` | Encode when a frame arrives instead of on a fixed tick, on by default. `0` restores the tick, which adds about half a frame of latency. |
 | `PUNKTFUNK_GSO` | `1` · `0` | UDP segmentation offload: several packets leave in one send call. On by default on every platform, and a session whose client reports sustained loss drops back to one packet per call for the rest of that session. `1` pins it on and disables that guard. `0` turns it off, which costs send CPU: every packet takes its own call, and past about 1 Gbps the host may not keep up. |
-| `PUNKTFUNK_DELIVERY` | `auto` · `wake` · `burst` · `capped` · `smooth` | How each frame's packets leave, for every session, over what the client asks. Unset, every frame is paced at the rate the link carries, which the client measures and both ends' ports bound. `wake` sends a small first group and a short gap on every frame; `burst` sends each frame at line rate; `capped` paces at about 0.8 Gbit/s whatever the link says; `smooth` spreads every frame at three times its bitrate, which costs a few milliseconds per frame. |
+| `PUNKTFUNK_DELIVERY` | `auto` · `wake` · `burst` · `capped` · `smooth` | How each frame's packets leave, over what the client asks, for Moonlight and for every session whose bitrate the host doesn't decide ([Bitrate](#bitrate)). Where the host decides, it paces each frame itself and ignores this. Unset, every frame is paced at the rate the link carries, which the client measures and both ends' ports bound. `wake` sends a small first group and a short gap on every frame; `burst` sends each frame at line rate; `capped` paces at about 0.8 Gbit/s whatever the link says; `smooth` spreads every frame at three times its bitrate, which costs a few milliseconds per frame. |
 | `PUNKTFUNK_ACKED_REFS` | `on` · `off` | While the link loses packets, each frame is encoded against one the client confirmed it received, so a lost frame is skipped rather than repaired. Unset, this turns on when the client reports loss and off ten seconds after the last; `on` keeps it on, `off` never uses it. NVENC (H.264 and HEVC), Vulkan Video, VA-API, AMF and QSV. |
 | `PUNKTFUNK_SPLIT_ENCODE` | `0` · `1` · `2` · `3` | NVENC split encode for very high pixel rates. Unset splits on its own from about 4K120; `1` forces a split, `2` and `3` force two or three ways, `0` never splits. |
 | `PUNKTFUNK_NVENC_CLOCK_BOOST` | `1` | Windows, NVIDIA: keeps the GPU at full clocks while a session is live. A stream alone leaves the card in its idle clocks, where each frame takes two to three times as long to encode. Off by default: it costs about 40 W on a high-end card for as long as someone is connected. |
@@ -293,7 +293,7 @@ can't carry them stays at standard size. Native protocol only.
 | `PUNKTFUNK_NVENC_PRESET` | `1` … `7` or `p1` … `p7` (default `1`) | The NVENC preset. A higher one looks better at the same bitrate but takes longer to encode each frame, which adds latency and can drop frames at 4K or high refresh rates. Leave it at `1` unless the picture looks soft and the GPU has room to spare. |
 | `PUNKTFUNK_NVENC_SPLIT_ARBITRATE` | `1` | Lets NVENC change its split decision mid-session as the pixel rate moves. |
 | `PUNKTFUNK_GPU_PRIORITY_CLASS` | `realtime` (default) · `high` · `normal` · `off` | Windows: GPU priority of capture and encode under a heavy game; `realtime` preempts the game at some cost to its frame rate. Try `high` if NVENC freezes with HAGS on and VRAM nearly full. The display driver's own raise has its own switch, [`PFVD_NO_RT_GPU`](#virtual-display-driver-switches). |
-| `PUNKTFUNK_IDD_ADAPTIVE` | `1` · `0` | Watches whether encoding keeps up with the frame rate, on by default. While it falls behind, the bitrate stops climbing on every codec but PyroWave, Instant Replay pauses under **Pause Instant Replay** `auto`, and an NVENC, VA-API or Vulkan Video encoder on Linux hands back finished frames about a frame later, unless that only queues them. `0` turns all three off. Either way, Automatic bitrate stays within what the encoder finishes inside one frame. Moonlight sessions don't use it. |
+| `PUNKTFUNK_IDD_ADAPTIVE` | `1` · `0` | Watches whether encoding keeps up with the frame rate, on by default. While it falls behind, the previous [Automatic](#bitrate) stops climbing on every codec but PyroWave, Instant Replay pauses under **Pause Instant Replay** `auto`, and an NVENC, VA-API or Vulkan Video encoder on Linux hands back finished frames about a frame later, unless that only queues them. `0` turns all three off. Either way, both Automatics stay within what the encoder finishes inside one frame. Moonlight sessions don't use it. |
 | `PYROWAVE_QUEUE_PRIORITY` | `realtime` (default) · `high` · `off` | [PyroWave](/docs/pyrowave): ask the GPU to run the encode ahead of the game. On Linux an NVIDIA GPU defaults to `high`, because its `realtime` queue slows every submit. On Linux only `punktfunk-encode-worker` may raise it, never the host — see [GPU scheduling priority](/docs/running-as-a-service#gpu-scheduling-priority). `off` if the desktop stutters while streaming. |
 | `PUNKTFUNK_ENCODE_WORKER` | path · `off` | Where the host finds `punktfunk-encode-worker` (default beside the host, then `PATH`; the NixOS module sets it). `off` runs PyroWave and the NVIDIA frame convert from the host binary at normal priority. |
 | `PUNKTFUNK_SCRIPTING` | path | Where the host finds the `punktfunk-scripting` plugin runner. Set it when `punktfunk-host plugins add` works but the console says the runner isn't installed — the service's `PATH` is shorter than your shell's. |
@@ -346,16 +346,29 @@ An on/off variable here is off at `0`, `false`, `off` or `no` (any case) and on 
 | `PUNKTFUNK_DIRECT_PRESENT` | `0` | Draw every frame through the intermediate video image and a blit, as before, instead of straight into the swapchain image. An A/B; the direct path saves most of the present cost on an iGPU at 4K. |
 | `PUNKTFUNK_NATIVE_SCANOUT` | `1` · `flip` | Linux desktop, Wayland: decoded pictures go to the compositor as the window's own buffer instead of through Vulkan, so it can put them on a display plane. Off by default. After two seconds on screen the client keeps it only where the compositor really scans the picture out (KWin composites it, so Vulkan presents there), and while the stats overlay is up Vulkan draws the frame. VAAPI pictures go as decoded; Vulkan Video and 4:2:0 PyroWave pictures are copied into a buffer the compositor can import first. HDR pictures join only after the compositor has scanned SDR ones out, and a compositor that answers no frame for a second sends the client back to Vulkan; letterboxed pictures stay on Vulkan, and so does every picture where the compositor refuses the buffers (NVIDIA under GNOME). `flip` hands the window between the two paths every three seconds, a bring-up check. |
 | `PUNKTFUNK_VKDECODE_ARRANGEMENT` | `distinct` · `sampler` | Vulkan Video. `distinct` decodes into separate reference and output images on a device that also offers the shared arrangement, the way around a driver whose shared path faults at the first decode. `sampler` reads each picture through a sampler Y'CbCr conversion instead of per-plane views, which a device without those views does on its own. An A/B for that route. |
-| `PUNKTFUNK_ABR_PROBE_KBPS` | kbps | Upper limit for the startup link measurement. |
-| `PUNKTFUNK_ABR_PROBE` | `0` | Skip the startup link measurement; Automatic then opens at the starting rate and climbs. |
-| `PUNKTFUNK_ABR_MAX_MBPS` | Mbps | Cap on Automatic's ceiling, for a client whose decoder can't keep up with what the link carries. |
+| `PUNKTFUNK_ABR_PROBE_KBPS` | kbps | Upper limit for the startup link measurement of the previous [Automatic](#bitrate). |
+| `PUNKTFUNK_ABR_PROBE` | `0` | Skip that measurement; the previous Automatic then opens at the starting rate and climbs. |
+| `PUNKTFUNK_ABR_MAX_MBPS` | Mbps | Cap on the previous Automatic's ceiling, for a client whose decoder can't keep up with what the link carries. |
 
 ## Bitrate
 
-The client picks the bitrate; the host has no setting for it. In a Punktfunk app the bitrate is the
-whole budget: video, error correction and audio all fit inside it. The apps default to
-**Automatic**, which measures the link, and their speed test suggests a fixed rate. With Moonlight,
-set the bitrate in Moonlight.
+The client picks **Automatic** or a fixed bitrate; the host has no setting for the rate. In a
+Punktfunk app the bitrate is the whole budget: video, error correction and audio all fit inside it.
+The apps default to **Automatic**, and their speed test suggests a fixed rate. With Moonlight, set
+the bitrate in Moonlight.
+
+There are two Automatics, and a session in a Punktfunk app runs one of them:
+
+| | New Automatic | Previous Automatic |
+|---|---|---|
+| **Runs when** | The host and the app both have it, and **New Automatic bitrate** is on | The app or the host is older, or the setting is off |
+| **Who decides** | The host, from what the app reports about every frame | The app, which asks the host for each rate |
+| **Opens at** | What a few packets sent before the first picture show the link carries, or 20 Mbps when they show nothing | 20 Mbps, or what a link measurement before the first picture found |
+| **Adapts to** | The link, the host's encoder and the app's decoder, never under three packets a frame (about 2 Mbps at 60 Hz) or, with [PyroWave](/docs/pyrowave#fitting-the-link), 0.5 bits per pixel | The same, never below 2 Mbps |
+| **In the [stats overlay](/docs/stats#what-sets-the-bitrate)** | A line that says what sets the bitrate | `Link`, and `bitrate lowered:` after a cut |
+
+With the new one the host also paces a session on a fixed rate, and the overlay says when the
+link, the encoder or the decoder can't hold that rate.
 
 ## Multiple devices at once
 

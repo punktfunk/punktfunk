@@ -122,8 +122,8 @@ present: mailbox · vrr yes
 ```
 
 **Compact** is `fps · end-to-end ms · Mb/s`, plus `lost` when frames are lost. **Normal** is the
-first two lines, plus the `lost` and `bitrate lowered` line when either applies. **Detailed** is
-everything.
+first two lines, plus the `lost` and `bitrate lowered` line when either applies and the line that
+says [what sets the bitrate](#what-sets-the-bitrate). **Detailed** is everything.
 
 - **`end-to-end`** is measured directly from capture to the point after the arrow. `p50` is the
   typical frame, `p95` the slow ones. It stops where your device can see: `capture→on-glass` on
@@ -160,12 +160,13 @@ everything.
 - **`lost`** counts frames lost beyond error correction, **`skipped`** frames your device chose not
   to show (`⚠ N overflow` when the decoder fell behind), and **`FEC`** the pieces error correction
   rebuilt: loss you didn't see.
-- **`bitrate lowered:`** names why Automatic bitrate last cut the rate (`packet loss`, `decode
-  repairs`, `slow decoding`, `slow host encoding` or `network delay`), until it climbs again.
+- **`bitrate lowered:`** (previous [Automatic](/docs/configuration#bitrate) only) names why it last
+  cut the rate (`packet loss`, `decode repairs`, `slow decoding`, `slow host encoding` or `network
+  delay`), until it climbs again.
   `N loss repairs/min` counts how often, in the last minute, your device asked the host to repair
   the picture. A count that keeps climbing means the link isn't recovering.
-- **`Link`** (Detailed) is the rate the client paces frames at and where it came from: both ends'
-  Ethernet ports, a measurement (`Wi-Fi` when this device is on Wi-Fi), or `not measured yet`.
+- **`Link`** (Detailed, when the host doesn't decide the bitrate) is the rate the client paces frames
+  at and where it came from: both ends' Ethernet ports, a measurement (`Wi-Fi` when this device is on Wi-Fi), or `not measured yet`.
   `receive buffer N KB — raise net.core.rmem_max` appears while this device drops packets.
 - **`audio buffer`** is decoded audio queued ahead of your speakers; **`a/v`** places it against the
   picture, positive meaning audio plays behind. The client steers towards zero.
@@ -178,6 +179,33 @@ everything.
 
 On Android, `⚠ panel 60 Hz, not 120` or `⚠ app capped at 60 Hz by the system` appears at every level
 when the screen runs below the stream. Check the phone's game frame-rate limit.
+
+### What sets the bitrate
+
+When the host decides the bitrate ([new Automatic](/docs/configuration#bitrate)), Normal and
+Detailed end with one line that names what sets it. The figures here are examples:
+
+| The line says | What it means | What you can do |
+|---|---|---|
+| `no reports from this device` | The host stopped hearing how frames arrive. | Check this device's connection. |
+| `the link carries less than this mode needs` | Even the smallest frames of this mode are too much for the link. | Lower the resolution or refresh rate, or use a faster link. |
+| `the host is sending late` | A finished frame waited on the host behind an earlier one. | Nothing, unless it stays. Then close what else is busy on the host. |
+| `the link is falling behind` | Frames took longer and longer to arrive, so the host lowered the bitrate. | Nothing, unless it stays. Then look for other traffic or weak Wi-Fi. |
+| `the link loses 3% of its packets` | That share of the latest packets never arrived. | Use a cable, or move closer to the access point. |
+| `the encoder is slower than the refresh rate` | Even the smallest frames take the host most of a refresh to encode, or longer. | Lower the resolution or refresh rate. |
+| `the decoder is slower than the refresh rate` | Even the smallest frames take this device most of a refresh to decode, or longer. | Lower the resolution or refresh rate, or pick another codec. |
+| `the picture needs no more` | The picture fills less than half of what a frame may have. | Nothing. A still picture does this. |
+| `limited by the link: 20 Mbit/s` | The link allows the least of all stages. | Nothing. A faster link raises it. |
+| `limited by the encoder: 20 Mbit/s` | A larger frame would take the host too long to encode. | Nothing. |
+| `limited by the decoder: 20 Mbit/s` | A larger frame would take this device too long to decode. | Nothing. |
+| `limited by this mode: 20 Mbit/s` | The bitrate is at the most this resolution, refresh rate and codec use, or at your **PyroWave quality**. | Nothing. |
+| `the link can't hold the fixed 20 Mbit/s` | You set a fixed bitrate, and the link carries less. | Lower it, or pick **Automatic**. |
+| `the encoder can't hold the fixed 20 Mbit/s` | The same, for the host's encoder. | Lower it, or pick **Automatic**. |
+| `the decoder can't hold the fixed 20 Mbit/s` | The same, for this device's decoder. | Lower it, or pick **Automatic**. |
+
+The rate alone means a fixed bitrate that every stage holds, or a reason this app is too old to
+name. No such line means the previous Automatic, or a fixed bitrate on a host that doesn't decide.
+The line is part of the Advanced view only.
 
 ### Clocks, and the `(same-host clock)` tag
 
