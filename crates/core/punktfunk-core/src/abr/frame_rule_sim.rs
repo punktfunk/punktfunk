@@ -111,6 +111,8 @@ pub(super) struct Scenario {
     calm: Spans,
     /// Intervals from one calm frame to the next.
     calm_every: u32,
+    /// Mbit/s a picture needs, where that is less than the encoder may make.
+    content: Spans,
     keyframe_every: u64,
     double_every: u64,
     stalls: Spans,
@@ -161,6 +163,7 @@ pub(super) fn scenario(id: &'static str, fps: f64, upper_mbps: f64, mbps: f64) -
         sigma: 0.15,
         calm: vec![],
         calm_every: 1,
+        content: vec![],
         keyframe_every: 0,
         double_every: 0,
         stalls: vec![],
@@ -580,7 +583,8 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
             } else {
                 (sc.sigma * world.rng.normal()).exp().clamp(0.5, 2.0)
             };
-            (decision.target * m * v.seat.fill / PACKET)
+            let content = span(&sc.content, now).map_or(f64::INFINITY, |s| s.1 * MBIT * t);
+            (decision.target.min(content) * m * v.seat.fill / PACKET)
                 .round()
                 .max(1.0) as u32
         };
@@ -1791,7 +1795,6 @@ fn n10_encoder_that_makes_little_recovers_from_a_dip() {
 }
 
 #[test]
-#[ignore = "records what a later first packet on quiet content costs the link's budget"]
 fn n10_quiet_content_behind_a_longer_delay() {
     let once = vec![(10.0, 20.0, 30e3)];
     let pulses: Spans = (10..20)
@@ -1814,14 +1817,38 @@ fn n10_quiet_content_behind_a_longer_delay() {
         let budgets = |a, b| between(rows, a, b).iter().map(|r| r.decision.budget);
         let before = quantile(budgets(5.0, 10.0), 0.5);
         let least = budgets(10.0, 21.0).fold(before, f64::min) / before;
-        let cuts = between(rows, 10.0, 20.0).iter().filter(|r| r.trouble);
-        let mut low = between(rows, 20.0, 30.0).iter();
-        let low = low.rfind(|r| r.decision.budget < 0.9 * before);
-        let back_s = low.map_or(0.0, |r| r.t / SEC - 20.0);
-        println!(
-            "{id}: budget down to {least:.2}, {} cuts, back after {back_s:.2} s",
-            cuts.count()
-        );
+        let quiet = between(rows, 10.0, 21.0);
+        let cuts = quiet.iter().filter(|r| r.trouble).count();
+        println!("{id}: budget down to {least:.2}, {cuts} cuts");
+        assert!(least > 0.9, "{id}: {least}");
+        assert_eq!(share_of(quiet, |d| d.why == Why::LinkBehind), 0.0, "{id}");
+    }
+}
+
+/// The link falls to a fifth under a picture that needs a little more than that, and the client
+/// takes each frame in one read, so only the growing delay tells. Each bound is two half windows
+/// more than a rule takes that cuts at the first rise.
+#[test]
+fn n10_small_frames_on_a_link_that_falls_are_a_queue() {
+    for (id, fps, path, most_s, most_us) in [
+        ("N10-fall-60-100", 60.0, 100.0, 0.33, 100e3),
+        ("N10-fall-120-100", 120.0, 100.0, 0.25, 70e3),
+        ("N10-fall-60-300", 60.0, 300.0, 1.86, 450e3),
+        ("N10-fall-120-300", 120.0, 300.0, 0.99, 200e3),
+    ] {
+        let mut sc = scenario(id, fps, P2160, path);
+        sc.whole_reads = true;
+        let content = 0.3 * settled(&run(&sc)[0]);
+        sc.content = vec![(5.0, 30.0, content)];
+        sc.paths[0].push((10.0, 30.0, 0.2 * path));
+        let rows = &run(&sc)[0];
+        let after = between(rows, 10.0, 30.0);
+        let binds = after.iter().find(|r| mbps(r) < content);
+        let binds_s = binds.map_or(f64::INFINITY, |r| r.t / SEC - 10.0);
+        let worst_us = after.iter().map(|r| r.arrive_us).fold(0.0, f64::max);
+        println!("{id}: {content:.0} Mbit/s, binds after {binds_s:.3} s, latest {worst_us:.0} us");
+        assert!(binds_s < most_s, "{id}: {binds_s}");
+        assert!(worst_us < most_us, "{id}: {worst_us}");
     }
 }
 

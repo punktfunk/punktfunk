@@ -34,6 +34,8 @@ const BACK_LOSS_PART: f64 = 0.125;
 const BACK_LOSS_KEEP: f64 = 0.9;
 /// Rise of the transit, in `T`, that means a queue grows.
 const BEHIND: f64 = 0.5;
+/// Windows in which a second rise of small frames' transit makes both a queue of the stream.
+const NOTED_WINDOWS: f64 = 2.0;
 /// Least factor of one cut.
 const CUT_LEAST: f64 = 0.5;
 /// Part of a wired port's speed a pace may take: the rest is headers and other traffic.
@@ -332,7 +334,8 @@ fn percentile(values: impl Iterator<Item = f64>, p: f64) -> Option<f64> {
 #[derive(Clone, Debug, Default)]
 struct Behind {
     delays: VecDeque<f64>,
-    /// The level that caused the last cut, the last frame sent before it, and later frames seen.
+    /// The level of the last cut or noted rise, the last frame sent before it, and later frames
+    /// seen.
     cut: Option<(f64, u64, usize)>,
 }
 
@@ -350,7 +353,7 @@ impl Behind {
         }
     }
 
-    /// The level a rise is measured from: the last cut's until its effect shows.
+    /// The level a rise is measured from: the last cut's or noted rise's, until later frames show.
     fn reference(&self, half: usize) -> Option<f64> {
         self.cut
             .map(|c| c.0)
@@ -629,6 +632,12 @@ impl Clock {
         2.0 * self.half as f64 * self.interval_us
     }
 
+    /// What one cut leaves of the rate for a queue that grew by `rise_us` in half a window.
+    fn cut_factor(&self, rise_us: f64) -> f64 {
+        let half_us = self.window_us() / 2.0;
+        (LINK_SHARE * half_us / (half_us + rise_us)).max(CUT_LEAST)
+    }
+
     /// Drops what is older than the window, down to its least count.
     fn trim<T>(&self, items: &mut VecDeque<T>, stamp: fn(&T) -> f64) {
         while items.len() > WINDOW_FRAMES && self.now_us - stamp(&items[0]) > WINDOW_US {
@@ -671,6 +680,8 @@ struct Session {
     cost: Option<f64>,
     seen: VecDeque<Seen>,
     lateness: Behind,
+    /// When the transit of small frames last rose without a cut, and by how much.
+    noted: Option<(f64, f64)>,
     /// When the link has carried everything sent so far, by the cost of a byte. Host clock.
     busy_until_us: f64,
     opening: bool,
@@ -794,8 +805,7 @@ impl Session {
     /// left under, so frames that left before a cut do not cut again.
     fn cut(&mut self, now_us: f64, left_under: f64, level_us: f64, rise_us: f64) {
         let c = self.clock(now_us);
-        let half_us = c.half as f64 * c.interval_us;
-        let factor = (LINK_SHARE * half_us / (half_us + rise_us)).max(CUT_LEAST);
+        let factor = c.cut_factor(rise_us);
         let cost = self.cost.unwrap_or(0.0).max(left_under / factor);
         let cost = self.bounded(cost);
         self.cost = Some(cost);
@@ -934,7 +944,22 @@ impl Session {
             late = self.lateness.rise(&c);
         }
         if let Some((level_us, rise_us)) = late {
-            self.cut(now_us, f.cost, level_us, rise_us);
+            // Frames under half the budget: one rise may as well be a longer path, and a cut changes
+            // nothing that is sent. A queue of the stream rises again, and then both rises count.
+            let newest = self.flight.iter().rev().filter(|f| f.sent.index <= r.index);
+            let small = newest.take(c.half).filter(|f| !f.at_least_half).count();
+            let small = 2 * small > c.half;
+            let recent_us = NOTED_WINDOWS * self.window_us();
+            let recent = |at_us: f64| now_us - at_us <= recent_us;
+            let noted = self.noted.take().filter(|n| small && recent(n.0));
+            if small && noted.is_none() && !recent(self.behind_us) {
+                self.noted = Some((now_us, rise_us));
+                self.lateness.cut = Some((level_us, c.last_sent, 0));
+                late = None;
+            } else {
+                let left_under = noted.map_or(f.cost, |n| f.cost / c.cut_factor(n.1));
+                self.cut(now_us, left_under, level_us, rise_us);
+            }
         }
         Some((sample, overran || late.is_some(), late.is_some()))
     }
@@ -1055,6 +1080,7 @@ impl Host {
             cost: None,
             seen: VecDeque::new(),
             lateness: Behind::default(),
+            noted: None,
             busy_until_us: f64::NEG_INFINITY,
             opening: true,
             hold_end_us: f64::NEG_INFINITY,
