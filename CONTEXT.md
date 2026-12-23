@@ -340,6 +340,13 @@ takes it along and lets go of it toward one of its two ends, as Home's hosts mak
 
 **Recoil**: how a list or a row gives way and springs back when a move finds nothing that way.
 
+**Absent**: how a node stands while it is not there: under its place, smaller, or faded. It arrives
+from there.
+
+**Leave**: a node leaves when its component hides it or no longer holds it: it goes out by itself, to
+where it is absent, and is gone after 0.6 seconds at most. On the way it takes no focus and no input.
+One that comes back before that turns round where it is.
+
 **Component**: a function that says what a screen, or a part of one, holds, from the screen's
 state. It draws nothing.
 

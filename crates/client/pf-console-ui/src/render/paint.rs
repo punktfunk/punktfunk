@@ -7,7 +7,7 @@
 //! to takes it along. What lies wholly outside its scroll is not drawn.
 
 use super::motion::{stands, Recoil};
-use super::tree::{id, Follow, Kind, Leaving, Node, Scrolled, Surface, Tree};
+use super::tree::{id, Follow, Kind, Node, Scrolled, Surface, Tree};
 use super::{Fire, Look};
 use crate::anim::{approach, Spring, BUMP_C, BUMP_K};
 use crate::el::layout::{hand_off, take_over};
@@ -63,7 +63,8 @@ impl Tree {
         let mut all = Vec::new();
         let mut left = vec![self.root()];
         while let Some(n) = left.pop() {
-            left.extend((0..self.nodes.child_count(n)).map(|i| self.child(n, i)));
+            let held = (0..self.nodes.child_count(n)).map(|i| self.child(n, i));
+            left.extend(held.filter(|n| !self.node(*n).gone()));
             if matches!(self.node(n).kind, Kind::Paint(_) | Kind::Str(..)) {
                 let called = up(n)
                     .find_map(|n| self.node(n).id.clone())
@@ -119,18 +120,25 @@ impl Tree {
         // with the lift of the card. A list starts in the next, as `MenuList` does.
         self.follow(k, true);
         for i in 0..self.listed().scrolls.len() {
-            let (scroll, whole) = (self.listed().scrolls[i], self.whole);
-            if let Some(s) = self.scrolled(scroll) {
-                s.scroll.tick(dt as f32);
-                s.scroll.clamp();
-                if whole && !s.scroll.moving() && !s.scroll.following() {
-                    // A fling stops anywhere, and a finger lets go anywhere.
-                    s.scroll.offset = s.scroll.offset.round();
-                }
-            }
+            self.glide(self.scrolls()[i], dt);
+        }
+        for i in 0..self.coasting().len() {
+            self.glide(self.coasting()[i], dt);
         }
         self.follow(k, false);
         self.ask(fire);
+    }
+
+    /// Steps `scroll` by `dt` seconds.
+    fn glide(&mut self, scroll: NodeId, dt: f64) {
+        let whole = self.whole;
+        let s = self.scrolled(scroll).expect("a scroll");
+        s.scroll.tick(dt as f32);
+        s.scroll.clamp();
+        if whole && !s.scroll.moving() && !s.scroll.following() {
+            // A fling stops anywhere, and a finger lets go anywhere.
+            s.scroll.offset = s.scroll.offset.round();
+        }
     }
 
     /// The second half of a frame: steps what moves by `dt` seconds and paints it all as
@@ -260,10 +268,6 @@ impl Tree {
                 n.lit = to;
             }
         }
-        for gone in &mut self.leaving {
-            gone.opacity = approach(gone.opacity, 0.0, dt, fade::STATE);
-        }
-        self.leaving.retain(|gone| gone.opacity > 0.01);
         self.bump.step(0.0, BUMP_K, BUMP_C, dt);
         self.bump.settle(0.0, 0.3, 4.0);
         if self.reduced {
@@ -291,10 +295,9 @@ impl Tree {
         let root = self.root();
         let rides = |s: &Id| self.scrolls().iter().any(|n| id(*n) == *s);
         let lost = self.plate.space().filter(rides);
-        let all = self.node(root).rect.with_offset(self.origin);
+        let (all, gone) = (self.node(root).rect.with_offset(self.origin), self.gone());
         let mut walk = Walk {
             nodes: &self.nodes,
-            leaving: &self.leaving,
             root,
             placed: &mut self.places.placed,
             groups: &mut self.places.groups,
@@ -314,6 +317,7 @@ impl Tree {
             pushed: false,
             push: (0.0, 0.0),
             targets: 0,
+            leaves: false,
             canvas,
             ui,
             fonts,
@@ -330,8 +334,10 @@ impl Tree {
             moved: Matrix::new_identity(),
             strength: 1.0,
         };
-        walk.plate(&view);
-        walk.node(root, &view, Look::STILL);
+        if !gone {
+            walk.plate(&view);
+            walk.node(root, &view, Look::STILL);
+        }
         ui.el.claim(walk.targets);
         self.places.remember(self.focus.map(id));
     }
@@ -389,7 +395,6 @@ impl View {
 
 struct Walk<'a> {
     nodes: &'a TaffyTree<Node>,
-    leaving: &'a [Leaving],
     root: NodeId,
     placed: &'a mut Vec<Placed>,
     groups: &'a mut Vec<GroupBox>,
@@ -416,6 +421,8 @@ struct Walk<'a> {
     push: (f32, f32),
     /// Targets walked so far.
     targets: usize,
+    /// The walk is in something that leaves: it is drawn, and stands in the way of nothing.
+    leaves: bool,
     canvas: &'a Canvas,
     ui: &'a Frame,
     fonts: &'a Fonts,
@@ -492,7 +499,7 @@ impl<'a> Walk<'a> {
             look.on = self.focus.is_some_and(|(on, _)| on == node);
             // A target out of view still answers a direction; it only stops taking a pointer.
             let shows = if shown { visible } else { Rect::new_empty() };
-            self.placed.push(Placed {
+            self.note(Placed {
                 id: id(node),
                 rect: view.on_screen(rect),
                 visible: view.on_screen(shows),
@@ -502,7 +509,7 @@ impl<'a> Walk<'a> {
                 group: view.group,
             });
         }
-        if n.listens.contains(&"pointer") {
+        if n.listens.contains(&"pointer") && !self.leaves {
             let shows = if shown { visible } else { Rect::new_empty() };
             self.surfaces.push(Surface {
                 node,
@@ -579,7 +586,7 @@ impl<'a> Walk<'a> {
             }
             _ => self.children(node, view, look),
         }
-        if n.input.is_some() && self.typing.is_none() {
+        if n.input.is_some() && !self.leaves && self.typing.is_none() {
             let on = self.canvas.local_to_device_as_3x3().map_rect(rect).0;
             let caret = self.ui.caret.get();
             *self.typing = Some((on, caret.map(|(field, x)| field.left + x - on.left)));
@@ -595,6 +602,13 @@ impl<'a> Walk<'a> {
             self.canvas.restore();
         }
         self.pushed = was;
+    }
+
+    /// Notes where a target or a scroll is, for an input to find.
+    fn note(&mut self, at: Placed) {
+        if !self.leaves {
+            self.placed.push(at);
+        }
     }
 
     /// Notes `node` as a group inside `parent`, and answers its place in [`Places::groups`].
@@ -626,7 +640,12 @@ impl<'a> Walk<'a> {
     fn children(&mut self, node: NodeId, view: &View, look: Look) {
         for i in 0..self.nodes.child_count(node) {
             let child = self.nodes.child_at_index(node, i).expect("a child");
-            self.node(child, view, look);
+            let (n, was) = (self.get(child), self.leaves);
+            if !n.gone() {
+                self.leaves |= n.leaves();
+                self.node(child, view, look);
+                self.leaves = was;
+            }
         }
     }
 
@@ -658,7 +677,7 @@ impl<'a> Walk<'a> {
         };
         clip = view.within(clip);
         let sides = clip;
-        self.placed.push(Placed {
+        self.note(Placed {
             id: id(node),
             rect: view.on_screen(clip),
             visible: view.on_screen(clip),
@@ -694,7 +713,6 @@ impl<'a> Walk<'a> {
             self.plate(&inner);
             canvas.save();
             canvas.clip_rect(clip, None, true);
-            self.gone(node, (rect.left, rect.top));
             self.children(node, &inner, look);
             canvas.restore();
         };
@@ -703,27 +721,6 @@ impl<'a> Walk<'a> {
                 soft_scroll_by(canvas, ui, clip, rect, (offset, max), s.soft, k, inside);
             }
             Axis::Horizontal => inside(),
-        }
-    }
-
-    /// Draws what went from `scroll`, whose viewport has its corner `at`, under what is there now.
-    fn gone(&mut self, scroll: NodeId, at: (f32, f32)) {
-        let (canvas, ui, all) = (self.canvas, self.ui, self.leaving);
-        for gone in all.iter().filter(|g| g.scroll == scroll) {
-            canvas.save();
-            canvas.translate(at);
-            canvas.concat(&gone.moved);
-            let reach = PLATE_SHADOW_REACH * self.k as f32;
-            let room = gone.rect.with_outset((reach, reach));
-            save_layer_alpha(canvas, room, gone.opacity as f32);
-            let look = Look {
-                focus: gone.lit,
-                ..Look::STILL
-            };
-            (gone.painter.painter).paint(canvas, ui, self.fonts, gone.rect, self.k, &look);
-            self.drew(gone.rect);
-            canvas.restore();
-            canvas.restore();
         }
     }
 
@@ -770,14 +767,15 @@ impl<'a> Walk<'a> {
         self.drew_plate();
     }
 
-    /// The next target's look, standing in a node with the look `around`.
+    /// The next target's look, standing in a node with the look `around`. One that leaves keeps the
+    /// look it had, and is no target.
     fn look(&mut self, n: &Node, around: Look) -> Look {
         let i = self.targets;
-        self.targets += 1;
+        self.targets += usize::from(!self.leaves);
         Look {
             focus: n.lit,
             arrived: around.arrived,
-            recoil: match self.focus.filter(|_| self.pushed) {
+            recoil: match self.focus.filter(|_| self.pushed && !self.leaves) {
                 Some((_, on)) => self.recoil * self.k * whip(i.abs_diff(on)),
                 None => 0.0,
             },

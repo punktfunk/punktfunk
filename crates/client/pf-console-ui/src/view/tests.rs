@@ -274,6 +274,154 @@ fn a_screen_takes_focus_to_a_node_by_name() {
     assert_eq!(got, [Msg::Reached(3)]);
 }
 
+/// A row, a chip while it is `open`, and a tray that the component keeps and shows. `more` of them
+/// take the ids that a chip gives back.
+#[component]
+fn Parts(open: bool, tray: bool, more: u32) -> Element {
+    let below = Absent {
+        y: 40.0,
+        ..Absent::FADED
+    };
+    rsx! {
+        column {
+            row { id: "row", focusable: 4.0, height: 50, onactivate: |_| send(Msg::Open(1)) }
+            if open {
+                row {
+                    id: "chip",
+                    focusable: 4.0,
+                    height: 50,
+                    exit: Absent::FADED,
+                    onactivate: |_| send(Msg::Open(2)),
+                }
+            }
+            for n in 0..more {
+                row { key: "{n}", height: 10, onactivate: |_| send(Msg::Open(3)) }
+            }
+            row {
+                id: "tray",
+                shown: tray,
+                enter: Enter::From(below),
+                autofocus: true,
+                focusable: 4.0,
+                height: 50,
+                onactivate: |_| send(Msg::Open(4)),
+            }
+        }
+    }
+}
+
+/// A component says whether a part is there. The tree has it come and go, and an input finds only
+/// what is there.
+#[test]
+fn a_part_comes_and_goes_at_a_word_of_its_component() {
+    let canvas = skia_safe::utils::new_null_canvas();
+    let mut host = Host::new(Parts);
+    let parts = |open, tray, more| PartsProps { open, tray, more };
+    let act = |host: &mut Host<PartsProps>, props: PartsProps, ev| {
+        let (mut fx, mut got) = (Outbox::default(), Vec::new());
+        host.menu(props, ev, &mut fx, |msg: Msg, _| {
+            got.push(msg);
+            None
+        });
+        got
+    };
+    for _ in 0..40 {
+        draw(&mut host, parts(true, false, 0), &canvas);
+    }
+    assert_eq!(
+        act(&mut host, parts(true, false, 0), MenuEvent::Confirm),
+        [Msg::Open(1)]
+    );
+    draw(&mut host, parts(true, true, 0), &canvas);
+    let work = host.tree().last();
+    assert_eq!((work.edits, work.layouts), (1, 0));
+    let ok = act(&mut host, parts(true, true, 0), MenuEvent::Confirm);
+    assert_eq!(ok, [Msg::Open(4)], "a tray that comes takes focus");
+
+    assert!(host.focus("chip", &mut Outbox::default(), |_: Msg, _| None));
+    let gone = parts(false, false, 9);
+    let chip = host.tree().rect("chip").unwrap().center();
+    draw(&mut host, gone.clone(), &canvas);
+    assert!(host.animating());
+    assert_eq!(
+        act(&mut host, gone.clone(), MenuEvent::Confirm),
+        [Msg::Open(1)]
+    );
+    let press = Pointer {
+        x: f64::from(chip.x),
+        y: f64::from(chip.y),
+        kind: PointerKind::Press,
+    };
+    let taken = host.pointer(
+        gone.clone(),
+        press,
+        &mut Outbox::default(),
+        |msg: Msg, _| panic!("{msg:?} of what is gone"),
+    );
+    assert!(!taken);
+    for _ in 0..40 {
+        draw(&mut host, gone.clone(), &canvas);
+    }
+    assert!(!host.animating());
+}
+
+/// A whole view that leaves is drawn as it was until it is gone, and takes nothing. One that comes
+/// back has its focus.
+#[test]
+fn a_view_leaves_as_a_whole() {
+    let canvas = skia_safe::utils::new_null_canvas();
+    let mut host = Host::new(List);
+    let props = rows(&[(1, "One"), (2, "Two")]);
+    let side = Absent {
+        x: 60.0,
+        ..Absent::FADED
+    };
+    draw(&mut host, props.clone(), &canvas);
+    let mut fx = Outbox::default();
+    assert!(host.focus("2", &mut fx, |_: Msg, _| None));
+    for back_at in [Some(4), None] {
+        host.leave(side);
+        let mut left = 0.0;
+        for n in 0.. {
+            let plate = host.tree().plate_rect().map(|p| p.0.left);
+            assert!(plate.is_none_or(|p| p >= left), "the plate goes along");
+            left = plate.unwrap_or(left);
+            for ev in [
+                MenuEvent::Back,
+                MenuEvent::Confirm,
+                MenuEvent::Move(MenuDir::Up),
+            ] {
+                let none = host.menu(props.clone(), ev, &mut fx, |_: Msg, _| {
+                    panic!("it takes nothing")
+                });
+                assert!(none.is_none() && fx.nav.is_none());
+            }
+            let over = Pointer {
+                x: 100.0,
+                y: 60.0,
+                kind: PointerKind::Press,
+            };
+            assert!(!host.pointer(props.clone(), over, &mut fx, |_: Msg, _| None));
+            assert!(!host.focus("1", &mut fx, |_: Msg, _| None));
+            draw(&mut host, props.clone(), &canvas);
+            if host.gone() || back_at == Some(n) {
+                assert!(n > 3 && n < 37, "{n} frames");
+                break;
+            }
+        }
+        assert!(back_at.is_some() || (host.tree().painted().is_empty() && !host.animating()));
+        host.come_back();
+        for _ in 0..60 {
+            draw(&mut host, props.clone(), &canvas);
+        }
+        let on = host.tree().rect("2").unwrap();
+        assert_eq!(on.left, 0.0);
+        assert_eq!(host.tree().plate_rect().unwrap().0, on, "it has its focus");
+    }
+    host.menu(props, MenuEvent::Back, &mut fx, |_: Msg, _| None);
+    assert!(fx.nav.is_some());
+}
+
 /// Says each event it hears, and what comes with it.
 #[component]
 fn Hears(id: &'static str) -> Element {

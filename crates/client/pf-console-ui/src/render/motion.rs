@@ -1,6 +1,6 @@
 //! What moves a node by itself: its place, its size, its strength, and a number its painter
 //! draws from. An owner names a goal ([`To`]) and the tree gets there. A node can also arrive
-//! ([`Enter`]), and recoil from a refused move ([`Recoil`]).
+//! ([`Enter`]), leave ([`Absent`]), and recoil from a refused move ([`Recoil`]).
 //!
 //! Motion changes how a node is drawn and never how it is laid out, so a frame in which only
 //! motion runs edits nothing and lays nothing out. Each frame [`Tree::run`] leaves what came of
@@ -10,7 +10,7 @@
 use super::tree::{Follow, Kind, Node, Tree};
 use super::{Event, Fire};
 use crate::anim::{entrances, Entrance, EntranceAt, Spring};
-use crate::anim::{springs, BUMP_V, ENTER_RISE, ENTER_SCALE, SPRING_C, SPRING_K};
+use crate::anim::{springs, BUMP_V, ENTER_RISE, ENTER_SCALE, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
 use crate::el::scroll::Scroll;
 use crate::el::Axis;
 use crate::pointer::PointerKind;
@@ -24,21 +24,59 @@ use taffy::{NodeId, TaffyTree};
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) struct To(pub(crate) f64, pub(crate) (f64, f64));
 
-/// How a node arrives, once, and its place in the order at that time. Rows and cards arrive outward
-/// from the place of the focused one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How a node arrives, once, and for the first three its place in the order at that time. Rows and
+/// cards arrive outward from the place of the focused one.
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) enum Enter {
     /// As a row of a list ([`entrances::ROWS`]). Its painter draws it coming, from
-    /// [`super::Look::arrived`].
+    /// [`super::Look::arrived`], and going where [`super::Attr::Shown`] hides it. Removed, it goes at
+    /// once: the next row has its place.
     Row(usize),
     /// As a card ([`entrances::CARDS`]). The tree raises it to its size and place, and fades it in.
-    /// One that comes later than the first arrives on its own.
+    /// One that comes later than the first arrives on its own. It leaves as [`Absent::CARD`].
     Card(usize),
     /// As a cell of a grid ([`entrances::GRID`]), so many steps after the first. Its painter draws
-    /// it coming, from [`super::Look::arrived`].
+    /// it coming and going, as that of a row does.
     Cell(usize),
+    /// On its own, from there. It leaves the same way.
+    From(Absent),
 }
+
+/// How a node stands while it is not there: where it comes from or goes to, from its own place, in
+/// design units. Between the two it goes on `spring` and stays in the layout as if it were there.
+/// Under Reduce Motion it only fades.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Absent {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    /// Times its size, about its middle.
+    pub(crate) scale: f64,
+    pub(crate) opacity: f64,
+    /// Stiffness and damping, as in [`To`].
+    pub(crate) spring: (f64, f64),
+}
+
+impl Absent {
+    /// Where it stands, faded out.
+    pub(crate) const FADED: Absent = Absent {
+        x: 0.0,
+        y: 0.0,
+        scale: 1.0,
+        opacity: 0.0,
+        spring: (TRAY_K, TRAY_C),
+    };
+    /// As a card is before it arrives.
+    pub(crate) const CARD: Absent = Absent {
+        y: ENTER_RISE,
+        scale: ENTER_SCALE,
+        ..Absent::FADED
+    };
+}
+
+/// What leaves is gone after this many seconds, however far it has got. It is long enough for every
+/// spring of [`crate::anim`] to get there.
+const LEAVES_WITHIN: f64 = 0.6;
 
 /// How a container takes a move along its axis that finds nothing: what it holds is pushed back
 /// and springs home. The innermost one around the focused node takes it.
@@ -196,6 +234,16 @@ pub(super) struct Motion {
     /// comes in ahead of it changes nothing.
     begun: bool,
     coming: Option<(Entrance, usize)>,
+    /// Where it goes when it leaves ([`super::Attr::Exit`]), if not back to where it came from.
+    pub(super) exit: Option<Absent>,
+    /// It leaves, or has left.
+    pub(super) leaves: bool,
+    /// How far it is from being there, 0–1.
+    off: Spring,
+    /// How it stands at 1. `None`: as its painter draws a row before it comes, or faded.
+    absent: Option<Absent>,
+    /// The tree's clock when it has left at the latest.
+    until: f64,
     /// How far it still is from where the last layout put it, px along the carousel it stands in.
     pub(super) behind: Spring,
     pub(super) recoil: Option<Recoil>,
@@ -227,8 +275,78 @@ impl Motion {
         });
     }
 
+    fn comes_from(&self) -> Option<Absent> {
+        match self.enter? {
+            Enter::From(absent) => Some(absent),
+            Enter::Card(_) => Some(Absent::CARD),
+            Enter::Row(_) | Enter::Cell(_) => None,
+        }
+    }
+
+    /// Whether a node that is removed leaves, and does not go at once.
+    pub(super) fn has_exit(&self) -> bool {
+        self.exit.or(self.comes_from()).is_some()
+    }
+
+    /// It has left, and nothing of it is drawn.
+    pub(super) fn gone(&self) -> bool {
+        self.leaves && self.off.pos == 1.0
+    }
+
+    /// Sends it out, or back in, from `age` on. One that is on its way turns round where it is, and
+    /// goes back the way it came.
+    pub(super) fn turn(&mut self, leaves: bool, age: f64) {
+        if self.leaves == leaves {
+            return;
+        }
+        if leaves && self.off.pos == 0.0 {
+            self.absent = self.exit.or(self.comes_from());
+        } else if self.gone() {
+            self.absent = self.comes_from().or(self.exit);
+        }
+        (self.leaves, self.until) = (leaves, age + LEAVES_WITHIN);
+    }
+
+    /// Has it not be there, at once.
+    pub(super) fn vanish(&mut self) {
+        self.off = Spring::rest(1.0);
+    }
+
+    /// Puts every value on its goal.
+    pub(super) fn land(&mut self) {
+        for t in self.tracks.iter_mut().flatten() {
+            t.now = Spring::rest(t.to.0);
+        }
+    }
+
+    /// Goes on from where `was` is: the motion of the same thing, which left and is back.
+    pub(super) fn resume(&mut self, was: &Motion) {
+        (self.off, self.absent, self.behind) = (was.off, was.absent, was.behind);
+        (self.begun, self.coming) = (true, was.coming);
+        for (new, old) in self.tracks.iter_mut().zip(&was.tracks) {
+            if let (Some(new), Some(old)) = (new, old) {
+                new.now = old.now;
+                new.way = (new.now.pos - new.to.0).abs();
+            }
+        }
+    }
+
+    /// One step out or in. Answers how far it is from being there. It has left once it first gets
+    /// there: nobody sees it swing.
+    fn go(&mut self, age: f64, dt: f64) -> f64 {
+        let to = f64::from(u8::from(self.leaves));
+        let (k, c) = self.absent.unwrap_or(Absent::FADED).spring;
+        self.off.step(to, k, c, dt);
+        self.off.settle(to, 0.001, 0.01);
+        if self.leaves && (self.off.pos > 0.999 || age >= self.until) {
+            self.vanish();
+        }
+        self.off.pos
+    }
+
     fn still(&self) -> bool {
         let there = self.behind.pos == 0.0 && self.behind.vel == 0.0;
+        let there = there && self.off.vel == 0.0 && (self.off.pos == 0.0 || self.gone());
         let slides = |s: &Sliding| s.scroll.moving() || s.scroll.following();
         there
             && !self.slide.as_ref().is_some_and(slides)
@@ -311,6 +429,7 @@ impl Tree {
         let reduced = self.reduced;
         let place = |n: &Node| match n.motion.as_ref()?.enter? {
             Enter::Row(i) | Enter::Card(i) | Enter::Cell(i) => Some(i),
+            Enter::From(_) => None,
         };
         let first = !self.came && self.moving().iter().any(|n| place(self.node(*n)).is_some());
         if first {
@@ -340,15 +459,20 @@ impl Tree {
                         None => (Entrance::new(entrances::CARDS, i, age, reduced), i),
                     }),
                     Enter::Cell(i) => all.map(|e| (e[2], i)),
+                    Enter::From(absent) => {
+                        motion.absent = Some(absent);
+                        motion.vanish();
+                        None
+                    }
                 };
             }
             motion.coming = motion.coming.filter(|(e, _)| !e.done(age));
         }
     }
 
-    /// Whether the next frame moves something though nobody acts: an arrival, a value on its way
-    /// to a goal, a focused look, the plate, a recoil, a scroll, or a painter in view that reads the
-    /// clock. As of the last frame.
+    /// Whether the next frame moves something though nobody acts: what arrives or leaves, a value on
+    /// its way to a goal, a focused look, the plate, a recoil, a scroll, or a painter in view that
+    /// reads the clock. As of the last frame.
     pub(crate) fn animating(&self) -> bool {
         let gliding = |n: &NodeId| match &self.node(*n).kind {
             Kind::Scroll(s) => s.scroll.moving() || s.scroll.following(),
@@ -359,10 +483,9 @@ impl Tree {
             || self.clock_shows
             || self.entrance.is_some()
             || self.plate.busy()
-            || !self.leaving.is_empty()
             || self.bump.pos != 0.0
             || self.bump.vel != 0.0
-            || self.scrolls().iter().any(gliding)
+            || self.scrolls().iter().chain(self.coasting()).any(gliding)
             || self.targets().iter().any(|n| self.node(*n).lit != lit(n))
             || (self.moving().iter())
                 .any(|n| !self.node(*n).motion.as_ref().is_some_and(|m| m.still()))
@@ -393,6 +516,9 @@ impl Tree {
     /// Tells each scroll's current target that it has come to rest, once it has. How far the scroll
     /// has to go counts in steps, from one target to the next.
     pub(super) fn rest_current(&mut self, fire: Fire) {
+        if self.deaf() {
+            return;
+        }
         for i in 0..self.scrolls().len() {
             let scroll = self.scrolls()[i];
             let Kind::Scroll(s) = &self.node(scroll).kind else {
@@ -447,8 +573,9 @@ impl Tree {
 
     /// Steps what moves by itself and leaves in each such node how it is drawn. A `fresh` tree
     /// has every value on its goal, and so has one under Reduce Motion outside a carousel, which
-    /// glides with what it holds ([`Follow::Start`]).
+    /// glides with what it holds ([`Follow::Start`]). What has left with that is taken away.
     pub(super) fn run(&mut self, k: f64, dt: f64, fresh: bool) {
+        let mut gone = false;
         for i in 0..self.moving().len() {
             let node = self.moving()[i];
             let glides =
@@ -460,7 +587,7 @@ impl Tree {
                 true => self.bump.pos,
                 false => 0.0,
             };
-            let (age, whole) = (self.age, self.whole);
+            let (age, whole, reduced) = (self.age, self.whole, self.reduced);
             let view = self.room_size().map_or(0.0, |size| f64::from(size.1) / k);
             let n = self.node_mut(node);
             let motion = n.motion.as_deref_mut().expect("listed as moving");
@@ -497,6 +624,19 @@ impl Tree {
                     _ => row = Some(entrance.at(i, age)),
                 }
             }
+            let was = motion.gone();
+            let off = motion.go(age, dt);
+            gone |= !was && motion.gone();
+            let mut absent = (motion.absent.filter(|_| !reduced)).unwrap_or(Absent::FADED);
+            let painter = matches!(motion.enter, Some(Enter::Row(_) | Enter::Cell(_)));
+            if painter && motion.absent.is_none() && !reduced && off != 0.0 {
+                let at = row.unwrap_or(EntranceAt::SETTLED);
+                row = Some(EntranceAt {
+                    travel: at.travel * (1.0 - off),
+                    fade: at.fade * (1.0 - off).clamp(0.0, 1.0),
+                });
+                absent.opacity = 1.0;
+            }
             let (right, down) = match motion.recoil {
                 Some(Recoil::Whole(Axis::Horizontal)) => (bump, 0.0),
                 Some(Recoil::Whole(Axis::Vertical)) => (0.0, bump),
@@ -507,18 +647,20 @@ impl Tree {
                 (track.as_ref()).map_or(0.0, |t| t.adds(moves.none(), px, whole))
             };
             let px = |moves, more| (adds(moves, k) + more * k) as f32;
-            let rise = (1.0 - card.travel) * ENTER_RISE;
+            let rise = (1.0 - card.travel) * ENTER_RISE + absent.y * off;
             let grown = ENTER_SCALE + (1.0 - ENTER_SCALE) * card.travel;
+            let grown = grown * (1.0 + (absent.scale - 1.0) * off);
+            let strength = card.fade * (1.0 + (absent.opacity - 1.0) * off);
             // A spring runs past its goal, and nothing is smaller than gone.
             let scale = |len: f32| {
                 let half = f64::from(len.max(1.0)) / 2.0;
                 let own = 1.0 + adds(Moves::Scale, half) / half;
                 (own * grown).max(0.001) as f32
             };
-            let opacity = motion.now(Moves::Opacity).unwrap_or(1.0) * card.fade;
+            let opacity = motion.now(Moves::Opacity).unwrap_or(1.0) * strength;
             n.moved = Moved {
                 by: (
-                    px(Moves::X, right) + behind.0,
+                    px(Moves::X, right + absent.x * off) + behind.0,
                     px(Moves::Y, rise + down) + behind.1 - slid as f32,
                 ),
                 scale: (scale(n.rect.width()), scale(n.rect.height())),
@@ -526,6 +668,9 @@ impl Tree {
                 number: motion.now(Moves::Number),
                 arrived: row,
             };
+        }
+        if gone {
+            self.clear_away();
         }
     }
 }

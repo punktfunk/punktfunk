@@ -2,14 +2,15 @@
 //!
 //! A node is a taffy node, and what this crate knows of it is that node's context, so there is
 //! one store and one handle. A node is made loose, then placed; placing one that already
-//! stands somewhere moves it. Removing a node removes what is under it.
+//! stands somewhere moves it. Removing a node removes what is under it, once that has left
+//! ([`Tree::remove`]).
 //!
 //! A node keeps its lengths in design units, and [`Tree::layout`] hands taffy pixels: scaling
 //! what taffy answers instead would land an edge a rounding error off its pixel, which shows. Each
 //! node's rectangle lies in the content of the scroll around it, so scrolling moves no
 //! rectangle and needs no layout.
 
-use super::motion::{Enter, Motion, Moved, Moves, Recoil, Slide, To};
+use super::motion::{Absent, Enter, Motion, Moved, Moves, Recoil, Slide, To};
 use super::window::Windowed;
 use super::{Input, Painted};
 use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K};
@@ -18,7 +19,7 @@ use crate::el::scroll::Scroll;
 use crate::el::{Axis, Group, Id, Plate};
 use crate::theme::{Fonts, Frame, Tone, Type};
 use crate::widgets::{PLATE_AIR, SOFT_EDGE};
-use skia_safe::{IRect, Matrix, Rect};
+use skia_safe::{IRect, Rect};
 use taffy::{
     AlignItems, AvailableSpace, Dimension, Display, FlexDirection, LengthPercentage,
     LengthPercentageAuto, NodeId, Overflow, Position, Size, Style, TaffyTree, TraversePartialTree,
@@ -72,7 +73,7 @@ pub(crate) enum Follow {
     /// on the cursor's spring ([`SPRING_K`]), and what it holds with it, under Reduce Motion too:
     /// a jump would throw the whole row across the screen. Where something comes or goes in it, its
     /// current target stays where it is on screen, and the others glide to their new places. A finger
-    /// that lets go of it leaves it on a target, which gets focus. What goes from it fades out.
+    /// that lets go of it leaves it on a target, which gets focus.
     Start,
     /// In the middle. It goes back to its start once focus is elsewhere.
     Centre,
@@ -155,17 +156,6 @@ struct Held {
     all: Vec<(NodeId, f32)>,
 }
 
-/// A painter that went from a carousel, until it has faded out where it was.
-pub(super) struct Leaving {
-    pub(super) painter: Painted,
-    pub(super) scroll: NodeId,
-    /// As laid out, px on screen from the start of `scroll`, and what its motion made of that.
-    pub(super) rect: Rect,
-    pub(super) moved: Matrix,
-    pub(super) lit: f64,
-    pub(super) opacity: f64,
-}
-
 /// Where a node that listens for a pointer was drawn, px on screen.
 pub(super) struct Surface {
     pub(super) node: NodeId,
@@ -246,6 +236,13 @@ pub(crate) enum Attr {
     /// Gives a value a goal. The tree moves it there from where it is.
     Send(Moves, Option<To>),
     Enter(Option<Enter>),
+    /// How it leaves once it is removed or not [`Attr::Shown`], where that is not back to where it
+    /// came from ([`Enter`]).
+    Exit(Option<Absent>),
+    /// Without this it leaves, and with it it comes back. It keeps its room either way. While it
+    /// leaves and once it has, neither focus nor a pointer finds it or what it holds, and nothing in
+    /// it hears an event. One that is shown from its first frame on is there at once.
+    Shown(bool),
     Recoil(Option<Recoil>),
     Slide(Option<Slide>),
     /// A scroll runs to the right.
@@ -301,8 +298,22 @@ pub(super) struct Node {
     /// Boxed: few nodes move by themselves.
     pub(super) motion: Option<Box<Motion>>,
     pub(super) moved: Moved,
-    /// The tree's clock when it was first laid out.
+    /// The tree's clock when it was first laid out, or shown again.
     pub(super) born: Option<f64>,
+    /// Its owner has removed it. It takes no room, and stays until nothing in it leaves any more.
+    pub(super) removed: bool,
+}
+
+impl Node {
+    /// It is on its way out or has left, and with it all it holds.
+    pub(super) fn leaves(&self) -> bool {
+        self.removed || self.motion.as_ref().is_some_and(|m| m.leaves)
+    }
+
+    /// It has left: nothing in it is drawn or steps.
+    pub(super) fn gone(&self) -> bool {
+        self.motion.as_ref().is_some_and(|m| m.gone())
+    }
 }
 
 /// The lengths an owner has set, design units.
@@ -428,7 +439,8 @@ pub(crate) struct Tree {
     /// Focus is outside the tree ([`Tree::leave`]).
     pub(super) away: bool,
     pub(super) plate: Plate,
-    pub(super) leaving: Vec<Leaving>,
+    /// The removed nodes that still leave ([`Node::removed`]).
+    pub(super) leaving: Vec<NodeId>,
     /// The nodes that listen for a pointer, in paint order, as last drawn.
     pub(super) surfaces: Vec<Surface>,
     /// The one that has the pointer, from a press it took to the release.
@@ -462,6 +474,8 @@ pub(crate) struct Tree {
 pub(super) struct Order {
     pub(super) targets: Vec<NodeId>,
     pub(super) scrolls: Vec<NodeId>,
+    /// The scrolls in what leaves. They go on to where they were going and follow nothing.
+    pub(super) coasting: Vec<NodeId>,
     pub(super) windows: Vec<NodeId>,
     /// Those that move by themselves.
     pub(super) moving: Vec<NodeId>,
@@ -540,6 +554,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         motion: None,
         moved: Moved::STILL,
         born: None,
+        removed: false,
     };
     nodes
         .new_leaf_with_context(style, node)
@@ -627,48 +642,113 @@ impl Tree {
         }
     }
 
-    /// Removes `node` and all it holds. Out of a carousel its painters fade.
+    /// Removes `node` and all it holds. What in it has a way out ([`Attr::Exit`]) and is in view
+    /// leaves first, in the place where it was, and the rest of the tree closes up at once.
     pub(crate) fn remove(&mut self, node: NodeId) {
-        let from = self.nodes.parent(node).map(|up| (up, &self.node(up).kind));
-        if let Some((scroll, Kind::Scroll(s))) = from {
-            if s.to == Some(Follow::Start) && self.node(node).scroll == Some(scroll) {
-                let (corner, by) = (self.node(scroll).rect, s.offset());
-                let at = (-corner.left - by.0, -corner.top - by.1);
-                self.leave_behind(node, scroll, at, Matrix::new_identity(), 1.0);
-            }
-        }
         self.work.edits += 1;
         self.touched();
-        self.forget(node);
+        if self.up(node).any(|n| self.node(n).gone()) || !self.see_out(node) {
+            return self.forget(node);
+        }
+        self.stand_down(node);
+        self.node_mut(node).removed = true;
+        self.restyle(node, |s| s.display = Display::None);
+        self.leaving.push(node);
     }
 
-    /// Notes each painter under `node`, which `at` takes from the content of `scroll` to where it is.
-    fn leave_behind(
-        &mut self,
-        node: NodeId,
-        scroll: NodeId,
-        at: (f32, f32),
-        around: Matrix,
-        opacity: f64,
-    ) {
+    /// Has what can leave `node` do so, and takes away the rest. `false` when nothing in it leaves.
+    fn see_out(&mut self, node: NodeId) -> bool {
         let n = self.node(node);
-        let rect = n.rect.with_offset(at);
-        let moved = n.moved.place(rect).map_or(around, |m| around * m);
-        let (lit, opacity) = (n.lit, opacity * f64::from(n.moved.opacity));
-        if let Kind::Paint(Some(painter)) = &n.kind {
-            let painter = painter.clone();
-            self.leaving.push(Leaving {
-                painter,
-                scroll,
-                rect,
-                moved,
-                lit,
-                opacity,
-            });
+        if n.born.is_none() || n.gone() {
+            return false;
         }
+        let exits = n.motion.as_ref().is_some_and(|m| m.has_exit());
+        if n.leaves() || (exits && self.in_view(node)) {
+            let age = self.age;
+            if let Some(motion) = &mut self.node_mut(node).motion {
+                motion.turn(true, age);
+            }
+            return true;
+        }
+        let mut any = false;
+        for i in (0..self.nodes.child_count(node)).rev() {
+            let child = self.child(node, i);
+            match self.see_out(child) {
+                true => any = true,
+                false => self.forget(child),
+            }
+        }
+        any
+    }
+
+    /// Whether any of `node` lies in what the tree fills, as last drawn.
+    fn in_view(&self, node: NodeId) -> bool {
+        let (width, height) = self.room_size().unwrap_or_default();
+        let all = Rect::from_wh(width, height).with_offset(self.origin);
+        self.on_screen(node).intersects(all)
+    }
+
+    /// `node` leaves: focus and a pointer can go to nothing in it any more. A target that comes back
+    /// asks for focus anew.
+    fn stand_down(&mut self, node: NodeId) {
         for i in 0..self.nodes.child_count(node) {
-            self.leave_behind(self.child(node, i), scroll, at, moved, opacity);
+            self.stand_down(self.child(node, i));
         }
+        self.unplace(node);
+        self.surfaces.retain(|s| s.node != node);
+        self.node_mut(node).met = false;
+    }
+
+    /// What `node` holds is there again, after it had left: anew, and with nothing on its way.
+    fn stand_up(&mut self, node: NodeId) {
+        for i in 0..self.nodes.child_count(node) {
+            self.stand_up(self.child(node, i));
+        }
+        let age = self.age;
+        let n = self.node_mut(node);
+        n.born = n.born.map(|_| age);
+        if let Some(motion) = &mut n.motion {
+            motion.land();
+        }
+    }
+
+    /// [`Attr::Shown`]. The root is a whole screen: it keeps its focus for when it comes back.
+    fn show(&mut self, node: NodeId, on: bool) {
+        let (age, n) = (self.age, self.node(node));
+        let (new, gone) = (n.born.is_none(), n.gone());
+        let motion = self.motion(node);
+        motion.turn(!on, age);
+        if new && !on {
+            motion.vanish();
+        }
+        if on && gone {
+            self.stand_up(node);
+        } else if !on && node != self.root {
+            self.stand_down(node);
+        }
+        self.order = None;
+    }
+
+    /// Takes away the removed nodes in which nothing leaves any more, and lists the others.
+    pub(super) fn clear_away(&mut self) {
+        for node in self.leaving.clone() {
+            let lives = self.nodes.get_node_context(node).is_some();
+            if lives && !self.leaves_yet(node) {
+                self.forget(node);
+            }
+        }
+        self.order = None;
+        self.listed();
+    }
+
+    /// Whether anything in `node`, or `node` itself, is on its way out where a person can see it.
+    fn leaves_yet(&self, node: NodeId) -> bool {
+        let way = |n: &Node| n.motion.as_ref().is_some_and(|m| m.leaves && !m.gone());
+        fn any(tree: &Tree, at: NodeId, way: &dyn Fn(&Node) -> bool) -> bool {
+            let mut held = (0..tree.nodes.child_count(at)).map(|i| tree.child(at, i));
+            way(tree.node(at)) || held.any(|n| any(tree, n, way))
+        }
+        !self.up(node).any(|n| self.node(n).gone()) && any(self, node, &way)
     }
 
     fn forget(&mut self, node: NodeId) {
@@ -677,6 +757,7 @@ impl Tree {
         }
         self.unplace(node);
         self.surfaces.retain(|s| s.node != node);
+        self.leaving.retain(|n| *n != node);
         self.nodes.remove(node).expect("remove a node");
     }
 
@@ -758,6 +839,8 @@ impl Tree {
             }
             Attr::Send(moves, to) => self.motion(node).send(moves, to),
             Attr::Enter(enter) => self.motion(node).enter = enter,
+            Attr::Exit(exit) => self.motion(node).exit = exit,
+            Attr::Shown(on) => self.show(node, on),
             Attr::Recoil(recoil) => self.motion(node).recoil = recoil,
             Attr::Slide(slide) => self.motion(node).slide(slide),
             Attr::Sideways(on) => {
@@ -812,12 +895,35 @@ impl Tree {
         self.nodes.child_at_index(node, i).expect("a child")
     }
 
-    /// The first node that `fits`, `at` itself or in it, in tree order.
+    /// The first node that `fits`, `at` itself or in it, in tree order. Nothing in it that leaves.
     pub(super) fn find(&self, at: NodeId, fits: &dyn Fn(&Node) -> bool) -> Option<NodeId> {
         if fits(self.node(at)) {
             return Some(at);
         }
-        (0..self.nodes.child_count(at)).find_map(|i| self.find(self.child(at, i), fits))
+        let mut stays = (0..self.nodes.child_count(at))
+            .map(|i| self.child(at, i))
+            .filter(|n| !self.node(*n).leaves());
+        stays.find_map(|n| self.find(n, fits))
+    }
+
+    /// `node` and each one around it, up to the root.
+    fn up(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(Some(node), |n| self.nodes.parent(*n))
+    }
+
+    /// Whether `node` or one around it leaves.
+    pub(super) fn leaves(&self, node: NodeId) -> bool {
+        self.up(node).any(|n| self.node(n).leaves())
+    }
+
+    /// The tree leaves as a whole: it takes no input, and nothing in it hears an event.
+    pub(crate) fn deaf(&self) -> bool {
+        self.node(self.root).leaves()
+    }
+
+    /// The tree has left as a whole.
+    pub(crate) fn gone(&self) -> bool {
+        self.node(self.root).gone()
     }
 
     /// From the corner of the node called `id` to the tree's far corner, as last drawn: where an
@@ -924,6 +1030,16 @@ impl Tree {
         if !self.due(&room) {
             return;
         }
+        let glides = self.room == Some(room);
+        if !glides {
+            // What was removed stands where the last room had it, and nothing lays it out again.
+            for node in std::mem::take(&mut self.leaving) {
+                if self.nodes.get_node_context(node).is_some() {
+                    self.forget(node);
+                }
+            }
+            self.order = None;
+        }
         self.fit(self.root, &room, anew, None);
         let (width, height) = size;
         self.restyle(self.root, |s| {
@@ -964,8 +1080,8 @@ impl Tree {
                 )
             })
             .expect("lay the tree out");
-        let glides = self.room == Some(room);
         self.settle(self.root, (0.0, 0.0), None, k, glides);
+        self.turn_back();
         self.room = Some(room);
         self.dirty = false;
         self.work.layouts += 1;
@@ -1010,7 +1126,8 @@ impl Tree {
     }
 
     /// Reads `node` and all it holds back from taffy, its parent standing at `at`. `glides`: what a
-    /// carousel holds goes to a new place from where it was, and not at once.
+    /// carousel holds goes to a new place from where it was, and not at once. A removed node goes
+    /// where the one it stood in goes.
     fn settle(
         &mut self,
         node: NodeId,
@@ -1050,6 +1167,7 @@ impl Tree {
         let reach = (self.sharp(reach.right()), self.sharp(reach.bottom()));
         let age = self.age;
         let n = self.node_mut(node);
+        let by = (whole.left - n.rect.left, whole.top - n.rect.top);
         (n.rect, n.scroll) = (whole, scroll);
         n.born.get_or_insert(age);
         let mut inner = scroll;
@@ -1065,6 +1183,10 @@ impl Tree {
         }
         for i in 0..self.nodes.child_count(node) {
             let child = self.child(node, i);
+            if self.node(child).removed {
+                self.shift(child, by);
+                continue;
+            }
             self.settle(child, (rect.left, rect.top), inner, k, glides);
             if let Some(gap) = self.node(child).lengths.clear {
                 self.clear(child, node, i, self.sharp((f64::from(gap) * k) as f32));
@@ -1095,6 +1217,7 @@ impl Tree {
             (node.scroll == Some(scroll)).then(|| (*n, self.in_scroll(*n, scroll)))
         };
         let children = (0..self.nodes.child_count(scroll)).map(|i| self.child(scroll, i));
+        let children = children.filter(|n| !self.node(*n).removed);
         (s.to == Some(Follow::Start)).then(|| Held {
             offset: s.scroll.offset,
             current: s.current.and_then(|c| stood(&c.0)),
@@ -1102,8 +1225,8 @@ impl Tree {
         })
     }
 
-    /// Keeps the current target of `scroll` where it was on screen before a layout, and has each
-    /// other thing the scroll holds set out from there.
+    /// Keeps the current target of `scroll` where it was on screen before a layout, with each thing
+    /// that was removed, and has every other thing the scroll holds set out from where it was.
     fn hold(&mut self, scroll: NodeId, was: Held) {
         let by = was
             .current
@@ -1118,6 +1241,49 @@ impl Tree {
                 self.motion(node).behind.pos -= f64::from(off);
             }
         }
+        let by = match self.axis(scroll) {
+            Axis::Vertical => (0.0, by),
+            Axis::Horizontal => (by, 0.0),
+        };
+        for i in 0..self.nodes.child_count(scroll) {
+            let child = self.child(scroll, i);
+            if self.node(child).removed {
+                self.shift(child, by);
+            }
+        }
+    }
+
+    /// Has a new node that carries the [`Attr::Id`] of one that was removed and still leaves go on
+    /// from there, in its place.
+    fn turn_back(&mut self) {
+        fn called(tree: &Tree, at: NodeId, to: &mut Vec<NodeId>) {
+            for i in 0..tree.nodes.child_count(at) {
+                called(tree, tree.child(at, i), to);
+            }
+            if tree.node(at).id.is_some() && tree.node(at).motion.is_some() {
+                to.push(at);
+            }
+        }
+        if self.leaving.is_empty() {
+            return;
+        }
+        let mut olds = Vec::new();
+        for node in &self.leaving {
+            called(self, *node, &mut olds);
+        }
+        for old in olds {
+            let was = self.node(old);
+            let same = |n: &Node| n.id == was.id && n.born == Some(self.age);
+            let (Some(new), lit) = (self.find(self.root, &same), was.lit) else {
+                continue;
+            };
+            if let Some(motion) = self.node_mut(old).motion.take() {
+                self.motion(new).resume(&motion);
+                self.node_mut(new).lit = lit;
+            }
+            self.forget(old);
+        }
+        self.clear_away();
     }
 
     /// Moves `node`, the `i`th child of `parent`, under each pinned child before it that a leaf in
@@ -1125,11 +1291,12 @@ impl Tree {
     fn clear(&mut self, node: NodeId, parent: NodeId, i: usize, gap: f32) {
         for j in 0..i {
             let before = self.node(self.child(parent, j));
-            let Some(rect) = before.lengths.pin.map(|_| before.rect) else {
+            let pinned = before.lengths.pin.is_some() && !before.removed;
+            let Some(rect) = pinned.then_some(before.rect) else {
                 continue;
             };
             if self.meets(node, rect.with_outset((gap, gap))) {
-                self.shift(node, rect.bottom + gap - self.node(node).rect.top);
+                self.shift(node, (0.0, rect.bottom + gap - self.node(node).rect.top));
             }
         }
     }
@@ -1141,8 +1308,8 @@ impl Tree {
         }
     }
 
-    fn shift(&mut self, node: NodeId, by: f32) {
-        self.node_mut(node).rect.offset((0.0, by));
+    fn shift(&mut self, node: NodeId, by: (f32, f32)) {
+        self.node_mut(node).rect.offset(by);
         for i in 0..self.nodes.child_count(node) {
             self.shift(self.child(node, i), by);
         }
@@ -1152,7 +1319,7 @@ impl Tree {
     pub(super) fn listed(&mut self) -> &Order {
         if self.order.is_none() {
             let mut order = Order::default();
-            self.list(self.root, &mut order);
+            self.list(self.root, false, &mut order);
             self.order = Some(order);
             self.keep_current();
             self.meet();
@@ -1214,27 +1381,38 @@ impl Tree {
         self.order.as_ref().map_or(&[], |o| &o.scrolls)
     }
 
+    /// The scrolls in what leaves, as last [`Self::listed`].
+    pub(super) fn coasting(&self) -> &[NodeId] {
+        self.order.as_ref().map_or(&[], |o| &o.coasting)
+    }
+
     /// The nodes that move by themselves, as last [`Self::listed`].
     pub(super) fn moving(&self) -> &[NodeId] {
         self.order.as_ref().map_or(&[], |o| &o.moving)
     }
 
-    fn list(&self, node: NodeId, order: &mut Order) {
+    /// `leaves`: `node` stands in something on its way out. What has left is not listed. A tree that
+    /// leaves as a whole keeps its focus and its look, and takes no input ([`super::input`]).
+    fn list(&self, node: NodeId, leaves: bool, order: &mut Order) {
         let n = self.node(node);
-        if n.focusable.is_some() {
+        if n.focusable.is_some() && !leaves {
             order.targets.push(node);
         }
-        if let Kind::Scroll(_) = n.kind {
-            order.scrolls.push(node);
-        }
-        if let Kind::Window(_) = n.kind {
-            order.windows.push(node);
+        match n.kind {
+            Kind::Scroll(_) if leaves => order.coasting.push(node),
+            Kind::Scroll(_) => order.scrolls.push(node),
+            Kind::Window(_) if !leaves => order.windows.push(node),
+            _ => {}
         }
         if n.motion.is_some() {
             order.moving.push(node);
         }
         for i in 0..self.nodes.child_count(node) {
-            self.list(self.child(node, i), order);
+            let child = self.child(node, i);
+            let n = self.node(child);
+            if !n.gone() {
+                self.list(child, leaves || n.leaves(), order);
+            }
         }
     }
 }

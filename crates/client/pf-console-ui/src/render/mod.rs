@@ -4,7 +4,8 @@
 //!
 //! The tree also keeps what moves by itself: the focus and its plate, each scroll's offset,
 //! how far each node has gone to its focused look, each value on its way to a goal ([`To`]), and
-//! the clock of the painters that read one ([`Painter::reads_clock`]).
+//! the clock of the painters that read one ([`Painter::reads_clock`]). It takes a node in and sees
+//! it out too: an owner says that it is there no more, and the tree has it go ([`Attr::Shown`]).
 //! An input goes in through [`Tree::menu`] or [`Tree::pointer`]. The tree names the node that
 //! takes it and the [`Event`], and answers with the pulse of a move it made on its own.
 //!
@@ -24,7 +25,7 @@ mod window;
 #[allow(unused_imports)] // A component names what it needs.
 pub(crate) use field::{Field, Input};
 #[allow(unused_imports)] // As above.
-pub(crate) use motion::{Enter, Moves, Recoil, Slide, To};
+pub(crate) use motion::{Absent, Enter, Moves, Recoil, Slide, To};
 #[cfg(test)]
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.

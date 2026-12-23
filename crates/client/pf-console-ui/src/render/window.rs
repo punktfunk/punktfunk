@@ -52,6 +52,9 @@ impl Span {
 impl Tree {
     /// Has each window ask for the items it needs, where the scrolls stand now.
     pub(super) fn ask(&mut self, fire: Fire) {
+        if self.deaf() {
+            return;
+        }
         for i in 0..self.listed().windows.len() {
             let window = self.listed().windows[i];
             let Some(span) = self.wanted(window) else {

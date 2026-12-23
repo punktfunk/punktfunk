@@ -7,6 +7,8 @@
 //!
 //! Everything acts on a press, never on a release: the focused node scrolls toward the middle,
 //! so by its release a finger is over another one.
+//!
+//! What leaves takes no input and hears nothing. A tree that leaves as a whole answers none.
 
 use super::motion::{along, stands, Sliding, LEFT};
 use super::tree::{id, Kind, Node, Scrolled, Tree};
@@ -26,6 +28,9 @@ impl Tree {
     /// Takes a menu event. The pulse is what the tree did on its own; a listener that acted on
     /// a direction leaves none, as its owner knows better.
     pub(crate) fn menu(&mut self, ev: MenuEvent, fire: Fire) -> Option<MenuPulse> {
+        if self.deaf() {
+            return None;
+        }
         self.reseat(fire);
         match ev {
             MenuEvent::Move(dir) => {
@@ -51,6 +56,9 @@ impl Tree {
     /// Takes the mouse or a tap. `true` when it moved focus or was for a node; `false` leaves
     /// it to what lies behind.
     pub(crate) fn pointer(&mut self, p: Pointer, fire: Fire) -> bool {
+        if self.deaf() {
+            return false;
+        }
         self.reseat(fire);
         if self.touch(p, fire) {
             return true;
@@ -102,7 +110,7 @@ impl Tree {
         }
         if let Some(on) = self
             .pressed
-            .filter(|h| self.nodes.get_node_context(*h).is_some())
+            .filter(|h| self.nodes.get_node_context(*h).is_some() && !self.leaves(*h))
         {
             self.pressed = Some(on).filter(|_| !ends);
             self.touches(on, p, fire);
@@ -180,6 +188,8 @@ impl Tree {
         if let PointerKind::PanStart { horizontal } = p.kind {
             self.dragging = self.draggable(p, horizontal);
         }
+        self.dragging = (self.dragging)
+            .filter(|d| self.nodes.get_node_context(*d).is_some() && !self.leaves(*d));
         let k = self.places.k;
         let taken = match self.slid() {
             Some(s) => {
@@ -306,6 +316,9 @@ impl Tree {
 
     /// Takes focus to the target called `id`, from wherever it is. `false` when there is none.
     pub(crate) fn focus_on(&mut self, id: &str, fire: Fire) -> bool {
+        if self.deaf() {
+            return false;
+        }
         self.listed();
         let called = |t: &NodeId| self.node(*t).id.as_deref() == Some(id);
         let Some(to) = self.targets().iter().copied().find(called) else {
@@ -355,6 +368,9 @@ impl Tree {
     /// took its place in its scroll, or else the nearest to where it was. A new one hears of it, and
     /// so does one that lost it and still stands.
     pub(crate) fn reseat(&mut self, fire: Fire) {
+        if self.deaf() {
+            return;
+        }
         self.tell_left(fire);
         if self.away {
             return;
@@ -588,7 +604,7 @@ impl Tree {
 
     pub(super) fn fire(&self, node: NodeId, ev: Event, fire: Fire) -> bool {
         let n = self.node(node);
-        n.listens.contains(&ev.name()) && fire(n.name, ev)
+        n.listens.contains(&ev.name()) && !self.leaves(node) && fire(n.name, ev)
     }
 
     /// Where the last frame had `node`, or would have had one it did not draw, px.

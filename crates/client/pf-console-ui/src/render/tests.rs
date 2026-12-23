@@ -27,9 +27,7 @@ impl Tree {
             Kind::Paint(_) => "paint",
             Kind::Text(..) => "text",
         };
-        let inside: Vec<_> = (0..self.nodes.child_count(node))
-            .filter_map(|i| self.outlined(self.child(node, i)))
-            .collect();
+        let inside: Vec<_> = (self.stay(node)).filter_map(|n| self.outlined(n)).collect();
         Some(format!("{name}({})", inside.join(" ")))
     }
 
@@ -91,9 +89,15 @@ impl Tree {
             write!(to, " on{what}").unwrap();
         }
         to.push('\n');
-        for i in 0..self.nodes.child_count(node) {
-            self.describe(self.child(node, i), deep + 1, to);
+        for child in self.stay(node) {
+            self.describe(child, deep + 1, to);
         }
+    }
+
+    /// What `node` holds, without what its owner has removed.
+    fn stay(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let all = (0..self.nodes.child_count(node)).map(move |i| self.child(node, i));
+        all.filter(|n| !self.node(*n).removed)
     }
 
     /// Where the last layout has each node, in tree order, without the places held for others.
@@ -102,8 +106,8 @@ impl Tree {
             if !matches!(tree.node(node).kind, Kind::Gap) {
                 to.push(tree.node(node).rect);
             }
-            for i in 0..tree.nodes.child_count(node) {
-                add(tree, tree.child(node, i), to);
+            for child in tree.stay(node) {
+                add(tree, child, to);
             }
         }
         let mut all = Vec::new();
@@ -1619,9 +1623,11 @@ fn a_carousel_holds_still_round_its_card() {
 
     let own = [place(&tree, 2), place(&tree, 3)];
     let gone = tree.on_screen(cards[2]);
+    tree.set(cards[2], Attr::Exit(Some(Absent::FADED)));
     tree.remove(cards[2]);
     frame(&mut tree);
-    assert!(tree.leaving[0].opacity > 0.5, "it fades out");
+    assert!(tree.node(cards[2]).moved.opacity > 0.5, "it fades out");
+    assert_eq!(tree.on_screen(cards[2]), gone, "where it was");
     assert!(tree.painted().contains(&IRect::from_ltrb(
         gone.left as i32 - 2,
         gone.top as i32 - 2,

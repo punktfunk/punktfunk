@@ -16,13 +16,14 @@ mod tests;
 pub(crate) use dx::Host;
 
 use crate::pointer::Pointer;
-use crate::render::Tree;
+use crate::render::{Absent, Attr, Tree};
 use crate::screens::Outbox;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 
 impl<P: Clone + PartialEq + 'static> Host<P> {
     /// A menu event for the view of `props`. The pulse is the last message's, or what the tree
-    /// answered when nobody sent one. A Back that nobody takes leaves the screen.
+    /// answered when nobody sent one. A Back that nobody takes leaves the screen, and a view that
+    /// leaves already takes nothing.
     pub(crate) fn menu<M: 'static>(
         &mut self,
         props: P,
@@ -30,6 +31,9 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         fx: &mut Outbox,
         mut step: impl FnMut(M, &mut Outbox) -> Option<MenuPulse>,
     ) -> Option<MenuPulse> {
+        if self.tree().deaf() {
+            return None;
+        }
         self.show(props);
         self.land(fx, &mut step);
         let (mut pulse, sent) = self.input(|tree, fire| tree.menu(ev, fire));
@@ -57,6 +61,28 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
             step(msg, fx);
         }
         taken
+    }
+
+    /// Has the whole view leave: it goes to where `exit` has it, takes no input on the way, and is
+    /// [`Self::gone`] within 0.6 seconds of its frames. Whoever holds it draws it until then.
+    #[cfg_attr(not(test), allow(dead_code))] // The shell takes a screen out itself.
+    pub(crate) fn leave(&mut self, exit: Absent) {
+        let root = self.tree().root();
+        self.tree().set(root, Attr::Exit(Some(exit)));
+        self.tree().set(root, Attr::Shown(false));
+    }
+
+    /// Has a view that leaves or has left come back from there, with the focus it had.
+    #[cfg_attr(not(test), allow(dead_code))] // As above.
+    pub(crate) fn come_back(&mut self) {
+        let root = self.tree().root();
+        self.tree().set(root, Attr::Shown(true));
+    }
+
+    /// It has left: a frame draws nothing.
+    #[cfg_attr(not(test), allow(dead_code))] // As above.
+    pub(crate) fn gone(&mut self) -> bool {
+        self.tree().gone()
     }
 
     /// Takes focus to the node called `id`, as a step asked. `false` when there is none, or it

@@ -36,7 +36,8 @@ pub(crate) struct Field<'a> {
 
 impl Tree {
     fn open(&self) -> Option<NodeId> {
-        self.find(self.root(), &|n| n.input.is_some())
+        let open = self.find(self.root(), &|n| n.input.is_some());
+        open.filter(|_| !self.deaf())
     }
 
     /// The field that is open.

@@ -17,8 +17,8 @@
 
 use crate::el::Group;
 use crate::render::{
-    Attr, Enter, Event as Did, Fire, Follow, Input, Kind, Moves, Painted, Pin, Recoil, Slide, Span,
-    To, Touched, Tree,
+    Absent, Attr, Enter, Event as Did, Fire, Follow, Input, Kind, Moves, Painted, Pin, Recoil,
+    Slide, Span, To, Touched, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -496,6 +496,8 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "scale" => Attr::Send(Moves::Scale, own(name, value)),
         "opacity" => Attr::Send(Moves::Opacity, own(name, value)),
         "enter" => Attr::Enter(own(name, value)),
+        "exit" => Attr::Exit(own(name, value)),
+        "shown" => Attr::Shown(matches!(value, AttributeValue::None) || on()),
         "recoil" => Attr::Recoil(own(name, value)),
         "slides" => Attr::Slide(own(name, value)),
         "sideways" => Attr::Sideways(on()),
@@ -522,7 +524,7 @@ macro_rules! values {
     };
 }
 
-values! { Painted Type Tone To Enter Recoil Slide Follow Pin Group Input }
+values! { Painted Type Tone To Enter Absent Recoil Slide Follow Pin Group Input }
 
 /// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
@@ -556,24 +558,24 @@ pub(crate) mod dioxus_elements {
         column {
             width max_width max_share height fill grow gap padding center edge cut focusable autofocus
             group label id pin clear
-            shift_x shift_y scale opacity enter recoil slides
+            shift_x shift_y scale opacity enter exit shown recoil slides
         }
         row {
             width max_width height fill grow gap padding center edge focusable autofocus group input
             label id at
-            shift_x shift_y scale opacity enter recoil
+            shift_x shift_y scale opacity enter exit shown recoil
         }
         window { count extent gap }
         scroll {
             width height grow gap center edge sideways follow hangs bleed
-            shift_x shift_y scale opacity recoil
+            shift_x shift_y scale opacity exit shown recoil
         }
         paint {
             painter width max_width height fill grow focusable autofocus aims input label id at
             pin
-            shift_x shift_y scale opacity number enter
+            shift_x shift_y scale opacity number enter exit shown
         }
-        text { style tone width max_width grow shift_x shift_y scale opacity }
+        text { style tone width max_width grow shift_x shift_y scale opacity exit shown }
     }
 
     pub(crate) use elements::*;
@@ -626,7 +628,7 @@ pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send};
     pub(crate) use crate::el::{Axis, Group};
     pub(crate) use crate::render::{
-        Align, Enter, Follow, Input, Pin, Recoil, Slide, Span, To, Touched,
+        Absent, Align, Enter, Follow, Input, Pin, Recoil, Slide, Span, To, Touched,
     };
     pub(crate) use dioxus_core::{use_hook, Element, Event};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};
