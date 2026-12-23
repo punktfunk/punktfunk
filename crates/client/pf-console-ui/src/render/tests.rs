@@ -1,0 +1,254 @@
+use super::*;
+use crate::pointer::{Pointer, PointerKind};
+use crate::theme::{test_fonts, Tone, Type};
+use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use taffy::{NodeId, TraversePartialTree};
+
+impl Tree {
+    /// The nodes as text, `column(row(text(One)))`, without the places held for others.
+    pub(crate) fn outline(&self) -> String {
+        self.outlined(self.root()).unwrap_or_default()
+    }
+
+    fn outlined(&self, node: NodeId) -> Option<String> {
+        let name = match &self.node(node).kind {
+            Kind::Str(words, ..) => return Some(words.clone()),
+            Kind::Gap => return None,
+            Kind::Column => "column",
+            Kind::Row => "row",
+            Kind::Scroll(_) => "scroll",
+            Kind::Paint(_) => "paint",
+            Kind::Text(..) => "text",
+        };
+        let inside: Vec<_> = (0..self.nodes.child_count(node))
+            .filter_map(|i| self.outlined(self.child(node, i)))
+            .collect();
+        Some(format!("{name}({})", inside.join(" ")))
+    }
+}
+
+/// A block of a fixed height, as wide as it is let.
+#[derive(PartialEq)]
+struct Block(f32);
+
+impl Painter for Block {
+    fn measure(&self, _: &Fonts, _: f64, width: Option<f32>) -> (f32, f32) {
+        (width.unwrap_or(40.0), self.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, _: f64, look: &Look) {
+        canvas.draw_rect(
+            rect,
+            &crate::theme::fill(ui.ink(if look.focus > 0.5 {
+                Tone::FULL
+            } else {
+                Tone::THIRD
+            })),
+        );
+    }
+}
+
+/// `count` blocks 50 high in a scroll that fills the tree.
+fn list(count: usize) -> (Tree, NodeId, Vec<NodeId>) {
+    let mut tree = Tree::default();
+    let scroll = tree.create(Kind::Scroll(Default::default()));
+    tree.set(scroll, Attr::Grow(true));
+    tree.append(tree.root(), scroll);
+    let blocks: Vec<_> = (0..count)
+        .map(|i| {
+            let b = block(&mut tree, 50.0);
+            tree.name(b, i);
+            tree.append(scroll, b);
+            b
+        })
+        .collect();
+    (tree, scroll, blocks)
+}
+
+fn block(tree: &mut Tree, height: f32) -> NodeId {
+    let b = tree.create(Kind::Paint(None));
+    tree.set(b, Attr::Painter(Some(Painted::new(Block(height)))));
+    tree.set(b, Attr::Focusable(Some(14.0)));
+    tree.listen(b, "activate", true);
+    b
+}
+
+fn frame(tree: &mut Tree) {
+    frame_at(tree, (400.0, 300.0), 1.0);
+}
+
+fn frame_at(tree: &mut Tree, size: (f32, f32), k: f64) {
+    let mut surface =
+        skia_safe::surfaces::raster_n32_premul((size.0 as i32, size.1 as i32)).unwrap();
+    let rect = Rect::from_wh(size.0, size.1);
+    let ui = Frame::default();
+    tree.frame(surface.canvas(), &ui, &test_fonts(&[]), rect, k, 1.0 / 60.0);
+}
+
+fn at(x: f64, y: f64, kind: PointerKind) -> Pointer {
+    Pointer { x, y, kind }
+}
+
+#[test]
+fn a_frame_with_no_edit_lays_nothing_out() {
+    let (mut tree, _, blocks) = list(3);
+    frame(&mut tree);
+    assert_eq!(tree.done.layouts, 1);
+    frame(&mut tree);
+    assert_eq!(tree.done, tree::Work::default());
+
+    tree.set(blocks[0], Attr::Label(Some("One".into())));
+    frame(&mut tree);
+    let done = tree.done;
+    assert_eq!((done.edits, done.layouts), (1, 0), "a label has no size");
+
+    tree.set(blocks[0], Attr::Painter(Some(Painted::new(Block(70.0)))));
+    frame(&mut tree);
+    assert_eq!((tree.done.edits, tree.done.layouts), (1, 1));
+    assert_eq!(tree.node(blocks[1]).rect.top, 70.0);
+
+    frame_at(&mut tree, (400.0, 300.0), 2.0);
+    assert_eq!(tree.done.layouts, 1, "a new scale");
+    assert_eq!(tree.node(blocks[1]).rect.top, 140.0);
+}
+
+#[test]
+fn a_direction_moves_focus_until_the_end_refuses() {
+    let (mut tree, _, blocks) = list(2);
+    let down = MenuEvent::Move(MenuDir::Down);
+    let mut heard = Vec::new();
+    let mut fire = |name, ev| {
+        heard.push((name, ev));
+        true
+    };
+    // Before the first frame no block has a place; tree order answers.
+    assert!(matches!(tree.menu(down, &mut fire), Some(MenuPulse::Move)));
+    assert_eq!(tree.focus, Some(blocks[1]));
+    let refused = tree.menu(down, &mut fire);
+    assert!(matches!(refused, Some(MenuPulse::Boundary)));
+    assert!(tree.bump.vel < 0.0, "the list recoils");
+
+    frame(&mut tree);
+    let up = MenuEvent::Move(MenuDir::Up);
+    assert!(matches!(tree.menu(up, &mut fire), Some(MenuPulse::Move)));
+    let side = tree.menu(MenuEvent::Move(MenuDir::Left), &mut fire);
+    assert!(matches!(side, Some(MenuPulse::Boundary)));
+    tree.menu(MenuEvent::Confirm, &mut fire);
+    assert_eq!(
+        heard,
+        [(0, Event::Activate)],
+        "only what a node listens for"
+    );
+}
+
+#[test]
+fn a_listener_that_acts_on_a_direction_keeps_focus() {
+    let (mut tree, scroll, blocks) = list(2);
+    tree.name(scroll, 9);
+    tree.listen(scroll, "move", true);
+    let down = MenuEvent::Move(MenuDir::Down);
+    let taken = tree.menu(down, &mut |name, _| name == 9);
+    assert!(taken.is_none());
+    assert_eq!(tree.focus, Some(blocks[0]));
+    let passed = tree.menu(down, &mut |_, _| false);
+    assert!(matches!(passed, Some(MenuPulse::Move)));
+}
+
+#[test]
+fn a_removed_focus_goes_to_its_nearest_neighbour() {
+    let (mut tree, _, blocks) = list(4);
+    frame(&mut tree);
+    let down = MenuEvent::Move(MenuDir::Down);
+    tree.menu(down, &mut |_, _| false);
+    tree.menu(down, &mut |_, _| false);
+    tree.remove(blocks[2]);
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(blocks[3]), "it took the place");
+    tree.remove(blocks[3]);
+    tree.menu(MenuEvent::Confirm, &mut |_, _| true);
+    assert_eq!(tree.focus, Some(blocks[1]), "without a frame between");
+}
+
+#[test]
+fn a_pointer_focuses_what_it_is_over_and_a_press_acts() {
+    let (mut tree, _, blocks) = list(3);
+    frame(&mut tree);
+    let over = |kind| at(100.0, 75.0, kind);
+    assert!(tree.pointer(over(PointerKind::Move), &mut |_, _| false));
+    assert_eq!(tree.focus, Some(blocks[1]));
+    assert!(!tree.pointer(over(PointerKind::Move), &mut |_, _| false));
+    let mut pressed = None;
+    let took = tree.pointer(at(100.0, 110.0, PointerKind::Press), &mut |name, ev| {
+        pressed = Some((name, ev));
+        true
+    });
+    assert!(took);
+    assert_eq!(pressed, Some((2, Event::Activate)));
+    assert_eq!(tree.focus, Some(blocks[2]));
+    let past = tree.pointer(at(100.0, 290.0, PointerKind::Press), &mut |_, _| false);
+    assert!(!past, "below the last block");
+}
+
+#[test]
+fn a_drag_parks_the_list_until_focus_moves() {
+    let (mut tree, scroll, _) = list(20);
+    frame(&mut tree);
+    let offset = |t: &mut Tree| t.scrolled(scroll).unwrap().scroll.offset;
+    assert!(tree.pan(at(
+        100.0,
+        200.0,
+        PointerKind::PanStart { horizontal: false }
+    )));
+    assert!(tree.pan(at(
+        100.0,
+        200.0,
+        PointerKind::Pan {
+            dx: 0.0,
+            dy: -300.0
+        }
+    )));
+    assert!(tree.pan(at(100.0, 200.0, PointerKind::Fling { vx: 0.0, vy: 0.0 })));
+    for _ in 0..60 {
+        frame(&mut tree);
+    }
+    assert_eq!(offset(&mut tree), 300.0);
+    for _ in 0..4 {
+        tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+    }
+    for _ in 0..90 {
+        frame(&mut tree);
+    }
+    assert_eq!(offset(&mut tree), 75.0, "the fifth block in the middle");
+    let aside = PointerKind::PanStart { horizontal: true };
+    assert!(!tree.pan(at(100.0, 200.0, aside)));
+}
+
+#[test]
+fn a_text_wraps_where_its_parent_ends() {
+    let mut tree = Tree::default();
+    let text = tree.create(Kind::Text(Type::BODY, Tone::TEXT));
+    let words = tree.create(Kind::Str("Two words".into(), Type::BODY, Tone::TEXT));
+    tree.append(text, words);
+    tree.append(tree.root(), text);
+    let after = block(&mut tree, 10.0);
+    tree.append(tree.root(), after);
+    frame(&mut tree);
+    let line = tree.node(after).rect.top;
+    assert!(line > 10.0, "a line has a height");
+    tree.set_text(words, &"many words ".repeat(20));
+    frame(&mut tree);
+    assert!(tree.node(after).rect.top > 2.0 * line);
+    tree.set_text(words, "Two words");
+    tree.set(text, Attr::Style(Type::HERO));
+    frame(&mut tree);
+    assert!(tree.node(after).rect.top > 1.5 * line, "a larger style");
+}
+
+#[test]
+#[should_panic(expected = "words outside a text")]
+#[cfg(debug_assertions)]
+fn words_stand_in_a_text() {
+    let mut tree = Tree::default();
+    let words = tree.create(Kind::Str("Loose".into(), Type::BODY, Tone::TEXT));
+    tree.append(tree.root(), words);
+}

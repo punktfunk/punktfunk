@@ -1,0 +1,102 @@
+//! The tree a screen is drawn from. It lives between frames: whoever owns it edits its nodes
+//! ([`Tree::create`], [`Tree::set`], [`Tree::remove`]), and every frame draws what stands
+//! ([`Tree::frame`]). A frame lays out only when an edit or a new size asks for it.
+//!
+//! The tree also keeps what moves by itself: the focus and its plate, each scroll's offset,
+//! how far each node has gone to its focused look. An input goes in through [`Tree::menu`] or
+//! [`Tree::pointer`]. The tree names the node that takes it and the [`Event`], and answers with
+//! the pulse of a move it made on its own.
+//!
+//! What it draws comes from [`Painter`]s, which hold data and no state. Sizes and places in an
+//! [`Attr`] are design units; the tree turns them into pixels.
+
+mod input;
+mod paint;
+#[cfg(test)]
+mod tests;
+mod tree;
+
+#[cfg(test)]
+pub(crate) use tree::Work;
+pub(crate) use tree::{Attr, Kind, Tree};
+
+use crate::anim::EntranceAt;
+use crate::theme::{Fonts, Frame};
+use pf_client_core::menu_nav::MenuDir;
+use skia_safe::{Canvas, Rect};
+use std::any::Any;
+use std::rc::Rc;
+
+/// What a person did to a node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Event {
+    /// OK or a tap on it.
+    Activate,
+    /// A direction, before focus looks for a node that way.
+    Move(MenuDir),
+    /// Focus arrived on it.
+    Focus,
+    Back,
+}
+
+impl Event {
+    /// The name a node listens for it by ([`Tree::listen`]).
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Event::Activate => "activate",
+            Event::Move(_) => "move",
+            Event::Focus => "focus",
+            Event::Back => "back",
+        }
+    }
+}
+
+/// Hands an event to the listener of the node with this [`Tree::name`]. `true` when the
+/// listener acted on it.
+pub(crate) type Fire<'a> = &'a mut dyn FnMut(usize, Event) -> bool;
+
+/// How a node stands this frame: what its painter draws it by, beside its own data.
+#[derive(Clone, Copy)]
+pub(crate) struct Look {
+    /// How far it has gone to its focused look, 0–1.
+    pub(crate) focus: f64,
+    pub(crate) arrived: EntranceAt,
+    /// How far down the recoil of a refused move has it, design units.
+    pub(crate) recoil: f64,
+}
+
+/// Measures and draws one node from data it owns. It holds no state between frames, and
+/// `paint` allocates nothing.
+pub(crate) trait Painter {
+    /// The size it wants, design units. `width` is the width it is given, where that is known.
+    fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32);
+
+    /// Draws it in `rect`, device pixels.
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look);
+}
+
+/// A [`Painter`] of any type, equal to another when both are of one type and equal in it.
+#[derive(Clone)]
+pub(crate) struct Painted {
+    painter: Rc<dyn Painter>,
+    /// The same value as `painter`, which cannot be downcast.
+    data: Rc<dyn Any>,
+    same: fn(&dyn Any, &dyn Any) -> bool,
+}
+
+impl Painted {
+    pub(crate) fn new<P: Painter + PartialEq + 'static>(painter: P) -> Painted {
+        let painter = Rc::new(painter);
+        Painted {
+            painter: painter.clone(),
+            data: painter,
+            same: |a, b| a.downcast_ref::<P>() == b.downcast_ref::<P>(),
+        }
+    }
+}
+
+impl PartialEq for Painted {
+    fn eq(&self, other: &Painted) -> bool {
+        (self.same)(&*self.data, &*other.data)
+    }
+}

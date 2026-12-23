@@ -1,0 +1,312 @@
+//! One frame: the motion steps, the nodes are laid out if they have to be, and the tree is
+//! walked once from its root, drawing.
+//!
+//! A scroll keeps the focused node where [`rest`] says and draws its children through soft
+//! edges. The focus plate goes under everything in the focused node's scroll, so it covers no
+//! neighbour. What lies wholly outside its scroll is not drawn.
+
+use super::tree::{id, Kind, Node, Scrolled, Tree};
+use super::Look;
+use crate::anim::{approach, entrances, Entrance, EntranceAt, Spring, BUMP_C, BUMP_K};
+use crate::el::layout::{hand_off, take_over};
+use crate::el::places::Placed;
+use crate::el::{Axis, Plate};
+use crate::theme::{fade, Fonts, Frame};
+use crate::widgets::{rest, soft_scroll_by, whip, PLATE_AIR};
+use skia_safe::{Canvas, Rect};
+use taffy::{NodeId, TaffyTree, TraversePartialTree};
+
+impl Tree {
+    /// Draws the tree in `rect`, `dt` seconds after the last frame.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn frame(
+        &mut self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        rect: Rect,
+        k: f64,
+        dt: f64,
+    ) {
+        self.origin = (rect.left, rect.top);
+        self.layout(ui, fonts, (rect.width(), rect.height()), k);
+        for i in 0..self.listed().scrolls.len() {
+            let scroll = self.listed().scrolls[i];
+            if let Some(s) = self.scrolled(scroll) {
+                s.scroll.tick(dt as f32);
+                s.scroll.clamp();
+            }
+        }
+        self.reseat();
+        self.follow(ui, k);
+        let at = self.step(ui, dt);
+        self.paint(canvas, ui, fonts, k, dt, at);
+        self.fresh = false;
+        self.done = std::mem::take(&mut self.work);
+    }
+
+    /// Takes the scroll around the focused node to where that node rests.
+    fn follow(&mut self, ui: &Frame, k: f64) {
+        let Some((focus, scroll)) = self.focus.and_then(|f| Some((f, self.node(f).scroll?))) else {
+            return;
+        };
+        let view = self.node(scroll).rect;
+        let rows = || (self.targets().iter()).filter(|t| self.node(**t).scroll == Some(scroll));
+        let row = |i: usize| rows().nth(i).map(|t| self.node(*t).rect);
+        let on = rows().position(|t| *t == focus).unwrap_or(0);
+        let (centre, soft) = rest(row, on, rows().count(), view, k);
+        let snap = self.fresh || ui.reduce_motion;
+        let s = self.scrolled(scroll).expect("a scroll");
+        s.soft = soft;
+        if s.follow {
+            let to = centre.map_or(0.0, |y| y - view.center_y());
+            s.scroll.follow(to.clamp(0.0, s.scroll.max), snap);
+        }
+    }
+
+    /// Steps the arrival, each target's look and the recoil. Answers where the focused node
+    /// stands among the targets.
+    fn step(&mut self, ui: &Frame, dt: f64) -> Option<usize> {
+        let focus = self.focus;
+        let at = (self.targets().iter()).position(|t| Some(*t) == focus);
+        self.age += dt;
+        if self.fresh {
+            let from = at.unwrap_or(0);
+            self.entrance = Some(Entrance::new(
+                entrances::ROWS,
+                from,
+                self.age,
+                ui.reduce_motion,
+            ));
+        }
+        self.entrance = self.entrance.filter(|e| !e.done(self.age));
+        for i in 0..self.targets().len() {
+            let target = self.targets()[i];
+            let to = f64::from(u8::from(Some(target) == focus));
+            let fresh = self.fresh;
+            let n = self.node_mut(target);
+            n.lit = approach(n.lit, to, dt, fade::STATE);
+            // An ease never arrives; land once the rest of it can't be seen.
+            if fresh || (n.lit - to).abs() < 0.002 {
+                n.lit = to;
+            }
+        }
+        self.bump.step(0.0, BUMP_K, BUMP_C, dt);
+        self.bump.settle(0.0, 0.3, 4.0);
+        if ui.reduce_motion {
+            self.bump = Spring::rest(0.0);
+        }
+        at
+    }
+
+    fn paint(
+        &mut self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        k: f64,
+        dt: f64,
+        at: Option<usize>,
+    ) {
+        self.places.k = k as f32;
+        self.places.placed.clear();
+        let root = self.root();
+        let mut walk = Walk {
+            nodes: &self.nodes,
+            placed: &mut self.places.placed,
+            plate: &mut self.plate,
+            focus: self.focus.zip(at),
+            entrance: self.entrance,
+            age: self.age,
+            recoil: self.bump.pos,
+            targets: 0,
+            canvas,
+            ui,
+            fonts,
+            k,
+            dt,
+        };
+        let view = View {
+            at: self.origin,
+            shift: (0.0, 0.0),
+            clip: None,
+            scroll: None,
+        };
+        match walk.focus {
+            Some(_) => walk.plate(&view),
+            None => {
+                let was = walk.plate.live();
+                walk.plate.lose(dt, None, ui);
+                hand_off(walk.plate, canvas, was, ui);
+                walk.plate.draw(canvas, None, k as f32, ui.reduced_ui, ui);
+            }
+        }
+        let still = Look {
+            focus: 0.0,
+            arrived: EntranceAt::SETTLED,
+            recoil: 0.0,
+        };
+        walk.node(root, &view, still);
+        ui.el.claim(walk.targets);
+    }
+}
+
+/// What the walk draws in: the whole tree, or one scroll's content.
+struct View {
+    /// Added to a node's rectangle, where it is on screen.
+    at: (f32, f32),
+    /// How far the scrolls around it have taken it.
+    shift: (f32, f32),
+    clip: Option<Rect>,
+    scroll: Option<NodeId>,
+}
+
+struct Walk<'a> {
+    nodes: &'a TaffyTree<Node>,
+    placed: &'a mut Vec<Placed>,
+    plate: &'a mut Plate,
+    /// The focused node, and its place among the targets.
+    focus: Option<(NodeId, usize)>,
+    entrance: Option<Entrance>,
+    age: f64,
+    recoil: f64,
+    /// Targets walked so far.
+    targets: usize,
+    canvas: &'a Canvas,
+    ui: &'a Frame,
+    fonts: &'a Fonts,
+    k: f64,
+    dt: f64,
+}
+
+impl<'a> Walk<'a> {
+    fn get(&self, node: NodeId) -> &'a Node {
+        self.nodes.get_node_context(node).expect("a live node")
+    }
+
+    fn node(&mut self, node: NodeId, view: &View, mut look: Look) {
+        let n = self.get(node);
+        let rect = n.rect.with_offset(view.at);
+        let mut visible = rect;
+        let shown = view.clip.is_none_or(|c| visible.intersect(c));
+        if let Some(corner) = n.focusable {
+            look = self.look(n);
+            // A target out of view still answers a direction; it only stops taking a pointer.
+            self.placed.push(Placed {
+                id: id(node),
+                rect,
+                visible: if shown { visible } else { Rect::new_empty() },
+                clip: view.clip,
+                axis: None,
+                focus: Some(corner * self.k as f32),
+                group: None,
+            });
+        }
+        // A press dips the focused node with its plate.
+        let dip = match self.focus {
+            Some((on, _)) if on == node => self.plate.press_scale(),
+            _ => 1.0,
+        };
+        if dip < 1.0 {
+            self.canvas.save();
+            let mid = (rect.center_x(), rect.center_y());
+            self.canvas.translate(mid);
+            self.canvas.scale((dip, dip));
+            self.canvas.translate((-mid.0, -mid.1));
+        }
+        match &n.kind {
+            Kind::Paint(Some(p)) if shown => {
+                (p.painter).paint(self.canvas, self.ui, self.fonts, rect, self.k, &look);
+            }
+            Kind::Str(words, style, tone) if shown => {
+                let (font, ink) = (self.fonts.at(*style, self.k), self.ui.ink(*tone));
+                let (x, y) = (f64::from(rect.left), f64::from(rect.top));
+                font.leading(self.canvas, words, ink, x, y, f64::from(rect.width()));
+            }
+            Kind::Scroll(s) => self.scroll(node, s, rect, view, look),
+            _ => self.children(node, view, look),
+        }
+        if dip < 1.0 {
+            self.canvas.restore();
+        }
+    }
+
+    fn children(&mut self, node: NodeId, view: &View, look: Look) {
+        for i in 0..self.nodes.child_count(node) {
+            let child = self.nodes.child_at_index(node, i).expect("a child");
+            self.node(child, view, look);
+        }
+    }
+
+    /// Draws what scrolls in `rect`. The viewport holds the plate's outset around the focused
+    /// node; past an end it does only while the scroll rests on that end.
+    fn scroll(&mut self, node: NodeId, s: &Scrolled, rect: Rect, view: &View, look: Look) {
+        let (offset, max) = (s.scroll.offset, s.scroll.max);
+        let air = (PLATE_AIR * self.k) as f32;
+        let past = |hidden: f32| if hidden > 0.5 { 0.0 } else { air };
+        let mut clip = Rect::from_ltrb(
+            rect.left - air,
+            rect.top - past(offset),
+            rect.right + air,
+            rect.bottom + past(max - offset),
+        );
+        if view.clip.is_some_and(|c| !clip.intersect(c)) {
+            clip = Rect::new_empty();
+        }
+        self.placed.push(Placed {
+            id: id(node),
+            rect: clip,
+            visible: clip,
+            clip: view.clip,
+            axis: Some(Axis::Vertical),
+            focus: None,
+            group: None,
+        });
+        let inner = View {
+            at: (view.at.0, view.at.1 - offset),
+            shift: (view.shift.0, view.shift.1 + offset),
+            clip: Some(clip),
+            scroll: Some(node),
+        };
+        let (canvas, ui, k) = (self.canvas, self.ui, self.k);
+        soft_scroll_by(canvas, ui, clip, rect, (offset, max), s.soft, k, || {
+            self.plate(&inner);
+            canvas.save();
+            canvas.clip_rect(clip, None, true);
+            self.children(node, &inner, look);
+            canvas.restore();
+        });
+    }
+
+    /// Steps and draws the focus plate, if the focused node stands in `view`.
+    fn plate(&mut self, view: &View) {
+        let Some((on, n)) = self.focus.map(|(on, _)| (on, self.get(on))) else {
+            return;
+        };
+        if n.scroll != view.scroll {
+            return;
+        }
+        let (canvas, ui, k) = (self.canvas, self.ui, self.k as f32);
+        let was = self.plate.live();
+        let space = view.scroll.map(id);
+        let content = (view.at.0 + view.shift.0, view.at.1 + view.shift.1);
+        let (to, corner) = (n.rect.with_offset(content), n.focusable.unwrap_or(0.0) * k);
+        take_over(self.plate, canvas, space, view.shift, ui);
+        (self.plate).step(id(on), to, corner, self.dt, space, view.shift, ui);
+        hand_off(self.plate, canvas, was, ui);
+        // A plate still coming in from outside its viewport would be cut at its edge.
+        let clip = view.clip.filter(|_| !self.plate.arriving());
+        self.plate.draw(canvas, clip, k, ui.reduced_ui, ui);
+    }
+
+    /// The next target's look.
+    fn look(&mut self, n: &Node) -> Look {
+        let i = self.targets;
+        self.targets += 1;
+        Look {
+            focus: n.lit,
+            arrived: (self.entrance).map_or(EntranceAt::SETTLED, |e| e.at(i, self.age)),
+            recoil: (self.focus).map_or(0.0, |(_, on)| self.recoil * whip(i.abs_diff(on))),
+        }
+    }
+}

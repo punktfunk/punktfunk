@@ -275,3 +275,12 @@ toast and the controller chip are pills.
 on as a button.
 
 **Card state**: how a card stands: live, held for someone who is away, resting, or offered.
+
+**Tree**: what the renderer keeps of a screen between frames: its nodes and where they stand, the
+focus, how far each list is scrolled, and what is moving.
+
+**Painter**: data, with the two functions that measure and draw it on a canvas. It keeps nothing
+from one frame to the next.
+
+**Look**: how one node of the tree stands in this frame: how far it has gone to its focused look,
+how far it has arrived, and how far a refused move pushes it. A painter reads it.
