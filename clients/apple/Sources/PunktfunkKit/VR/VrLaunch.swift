@@ -232,6 +232,10 @@ public enum VrDial {
     /// Blocks on the handshake: never on the main thread. The connection's settings name the
     /// preset to the host and carry the PyroWave quality; of the host's own screens none is asked for.
     /// The rate goes out whole and to the millihertz, as a window session's does.
+    ///
+    /// It plays as the profile the card shows. A window session's connect may first ask the player for a
+    /// profile or its password, or wake its seat; this one doesn't. The host then refuses a profile that is
+    /// gone, locked or without a running seat, and the stream's end says why.
     public static func connect(
         host: StoredHost, settings: EffectiveSettings, headset: VrHeadset,
         width: UInt32, height: UInt32, refreshMilliHz: UInt32, identity: ClientIdentity?, pq: PQTrust?
@@ -249,7 +253,7 @@ public enum VrDial {
             audioChannels: ask.audioChannels,
             audioRateHz: ask.audioRateHz, audioBits: ask.audioBits,
             videoCodecs: ask.videoCodecs, preferredCodec: ask.preferredCodec,
-            clientCaps: ask.clientCaps, settings: settings,
+            clientCaps: ask.clientCaps, profileID: host.pickedProfile?.id, settings: settings,
             screens: screens(beside: (ask.width, ask.height, ask.hz)), vrHeadset: headset)
     }
 }

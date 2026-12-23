@@ -1244,6 +1244,8 @@ final class VrRig: @unchecked Sendable {
     var session: VrStreamSession!
     var presenterFails = false
     var presenterDrawsPanelCodes = true
+    /// Runs in each dial, and fails it when it throws.
+    var onDial: ((VrHeadset) throws -> Void)?
     /// Holds each dial until signalled.
     var dialGate: DispatchSemaphore?
     private(set) weak var presenter: FakeVrPresenter?
@@ -1288,6 +1290,7 @@ final class VrRig: @unchecked Sendable {
             asks.append(ask)
             return pending.isEmpty ? nil : pending.removeFirst()
         }
+        try onDial?(ask)
         guard let next else { throw PunktfunkClientError.connectFailed }
         let link = try next.get()
         link.events = events

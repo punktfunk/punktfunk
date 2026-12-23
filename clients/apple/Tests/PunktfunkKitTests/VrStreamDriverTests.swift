@@ -5,7 +5,9 @@
 #if os(macOS)
 import AppKit
 import Combine
+import PunktfunkCore
 import XCTest
+import os
 
 @testable import PunktfunkKit
 
@@ -1351,6 +1353,35 @@ final class VrStreamDriverTests: XCTestCase {
         desk.presetID = pyro.id
         XCTAssertEqual(dial(.inherit).preferredCodec, PunktfunkConnection.codecPyroWave)
         XCTAssertEqual(dial(.defaults).preferredCodec, PunktfunkConnection.codecHEVC)
+    }
+
+    /// The first dial and a redial name the profile the card shows, and none without a pick. The demo
+    /// host resolves whichever profile a connect asks for.
+    func testEveryDialPlaysAsTheProfileOnTheCard() throws {
+        let demo = try XCTUnwrap(punktfunk_demo_host_start(UInt8(PUNKTFUNK_CODEC_HEVC)))
+        defer { punktfunk_demo_host_stop(demo) }
+        var pin = [UInt8](repeating: 0, count: 32)
+        XCTAssertEqual(punktfunk_demo_host_fingerprint(demo, &pin), 0)
+        for pick in [nil, ProfilePick(id: "9a3f1c2b7e40", remember: true), ProfilePick(id: "9a3f1c2b7e40")] {
+            var desk = StoredHost(name: "Desk", address: "127.0.0.1", port: punktfunk_demo_host_port(demo))
+            (desk.pinnedSHA256, desk.pickedProfile) = (Data(pin), pick)
+            let played = OSAllocatedUnfairLock(initialState: [String?]())
+            let rig = VrRig([.success(FakeVrLink()), .success(FakeVrLink())], waits: [.zero])
+            rig.onDial = { [desk] headset in
+                let connection = try VrDial.connect(
+                    host: desk, settings: EffectiveSettings(), headset: headset, width: 2000, height: 1020,
+                    refreshMilliHz: 90_000, identity: nil, pq: nil)
+                played.withLock { $0.append(connection.resolvedProfileID) }
+                connection.close()
+            }
+            rig.session.start()
+            try rig.waitFor { rig.states.last == .streaming }
+            rig.link(0).onEnd?(.connectionLost)
+            try rig.waitFor { played.withLock { $0.count } == 2 && rig.states.last == .streaming }
+            XCTAssertEqual(played.withLock { $0 }, [pick?.id, pick?.id])
+            rig.session.stop()
+            try rig.waitForEnd()
+        }
     }
 
     /// The rate, the sound and 4:4:4 go out as a window session's would; the mode stays the

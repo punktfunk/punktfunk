@@ -3225,6 +3225,15 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
+    /// The profile the host resolved this session to; nil from a host without profiles.
+    var resolvedProfileID: String? {
+        withLiveHandle(or: nil) { h in
+            var buf = [CChar](repeating: 0, count: Int(PUNKTFUNK_PROFILE_ID_MAX) + 1)
+            guard punktfunk_connection_profile(h, &buf, UInt(buf.count)) == statusOK, buf[0] != 0 else { return nil }
+            return String(cString: buf)
+        }
+    }
+
     /// What the host waits on before the stream's first picture.
     public enum StartStage: Equatable, Sendable {
         case closingSteam
