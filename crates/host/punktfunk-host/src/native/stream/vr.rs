@@ -250,7 +250,7 @@ mod imp {
         with_steamvr, Fake as FakeSteamvr, Setup as SteamvrSetup,
     };
     #[cfg(test)]
-    pub(in crate::native) use steamvr::Real as SteamvrFiles;
+    pub(in crate::native) use steamvr::{Real as SteamvrFiles, Steamvr};
     #[cfg(test)]
     pub(in crate::native) use tests::{
         driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, Fails,
@@ -321,7 +321,7 @@ mod imp {
         refresh_mhz: 0,
     };
 
-    /// The host's end of the VR driver socket, for as long as the host runs with the gate on.
+    /// The host's VR, for as long as the host runs with the gate on.
     pub(crate) struct VrHost {
         server: VrServer,
         /// The session that holds the driver's one slot, until that session drops or a reconnect
@@ -498,37 +498,51 @@ mod imp {
             }
         }
 
-        /// Listen for the VR driver when `gate` is on. A socket that does not bind is logged, and
-        /// the host serves without VR.
+        /// The host's VR when `gate` is on. The driver's socket is in the home, so the start
+        /// listens only where SteamVR is installed and lists the driver: elsewhere no driver
+        /// dials before the first VR ask, which then listens ([`Self::refusal`]). A socket that
+        /// does not bind here is logged, and the host serves without VR.
         pub(in crate::native) fn start(gate: bool) -> Option<Arc<VrHost>> {
             if !gate {
                 return None;
             }
             #[cfg(not(test))]
             let Some(real) = steamvr::Real::new(std::env::var_os("HOME")) else {
-                tracing::warn!("no absolute HOME: the host serves no VR");
+                tracing::debug!("no absolute HOME: the host serves no VR");
                 return None;
             };
             #[cfg(not(test))]
             let steamvr: Arc<dyn steamvr::Steamvr> = Arc::new(real);
             #[cfg(test)]
             let steamvr = tests::steamvr();
-            let bound = VrServer::default_path().and_then(|path| VrServer::bind(&path));
-            match bound {
-                Ok(server) => {
-                    tracing::info!("vr driver socket listening");
-                    steamvr.renew_driver();
-                    let host = Arc::new(VrHost::new(server, steamvr));
-                    *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
-                    #[cfg(test)]
-                    tests::started(&host);
-                    Some(host)
+            let server = VrServer::new()
+                .inspect_err(|e| tracing::warn!(error = %format!("{e:#}"), "vr not started"))
+                .ok()?;
+            let host = Arc::new(VrHost::new(server, steamvr));
+            if host.steamvr.installed() {
+                if host.steamvr.driver_registered() && !host.listen() {
+                    return None;
                 }
+                host.steamvr.renew_driver();
+            }
+            *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
+            #[cfg(test)]
+            tests::started(&host);
+            Some(host)
+        }
+
+        /// Listen for the VR driver unless the host does already. `false`, and logged, when the
+        /// socket does not bind.
+        fn listen(&self) -> bool {
+            match VrServer::default_path().and_then(|path| self.server.listen(&path)) {
+                Ok(true) => tracing::info!("vr driver socket listening"),
+                Ok(false) => {}
                 Err(e) => {
                     tracing::warn!(error = %format!("{e:#}"), "vr driver socket not bound");
-                    None
+                    return false;
                 }
             }
+            true
         }
 
         /// Whether the host offers VR: SteamVR is installed. Read per connect and per advert.
@@ -540,7 +554,8 @@ mod imp {
         /// SteamVR that can't serve ([`Self::unfit`]). A SteamVR without the driver gets it here,
         /// before any start. One that runs has read its drivers already: it refuses every ask
         /// until it is restarted, which the host never does. Steam itself is started with SteamVR
-        /// when it is down. It writes files, and may wait for the run's lock.
+        /// when it is down. It writes files, may wait for the run's lock, and listens for the
+        /// driver from here on; without a socket [`Self::open`] gives a plain session.
         pub(in crate::native) fn refusal(&self) -> Option<VrRefusal> {
             if !self.steamvr.installed() {
                 return Some(VrRefusal::NotInstalled);
@@ -549,6 +564,7 @@ mod imp {
                 Ok(added) => added,
                 Err(refusal) => return Some(refusal),
             };
+            self.listen();
             let unread = !self.server.driver_connected() && {
                 let mut unread = self.unread.lock().unwrap_or_else(|e| e.into_inner());
                 if added {
@@ -592,9 +608,9 @@ mod imp {
 
         /// The VR session for `headset` at `mode`, both eyes side by side: answered, opened on
         /// the driver socket and held by `holder`. Its source starts once a driver connects.
-        /// `None` is a plain session: an eye size the wire cannot carry. A slot another session
-        /// holds is [`VrHeld`]. Haptics the driver sent before the session opened are dropped,
-        /// and the driver finds no pose of an earlier session.
+        /// `None` is a plain session: an eye size the wire cannot carry, or no driver socket. A
+        /// slot another session holds is [`VrHeld`]. Haptics the driver sent before the session
+        /// opened are dropped, and the driver finds no pose of an earlier session.
         /// The session's claim on SteamVR counts before it takes the slot: a session evicted
         /// for it that drops meanwhile still finds a claim, so its release stops no SteamVR
         /// under this one. An open that fails gives its claim back.
@@ -606,7 +622,8 @@ mod imp {
             holder: VrHolder,
         ) -> Result<Option<(VrAnswer, VrSession)>> {
             let eye = (mode.width / 2, mode.height);
-            let Some(answer) = VrAnswer::new(eye.0, eye.1) else {
+            let answer = VrAnswer::new(eye.0, eye.1).filter(|_| self.server.listening());
+            let Some(answer) = answer else {
                 return Ok(None);
             };
             let spec = SessionSpec {
@@ -2147,11 +2164,13 @@ mod imp {
         }
 
         /// The SteamVR [`fake_steamvr`] set, else the owner's, running, whose driver is the
-        /// test's own.
+        /// test's own. Only a VR test's child has the latter installed: any other test's host
+        /// runs in the home of whoever runs the tests.
         pub(super) fn steamvr() -> Arc<dyn steamvr::Steamvr> {
             let set = STEAMVR.lock().unwrap_or_else(|e| e.into_inner()).clone();
             set.unwrap_or_else(|| {
                 steamvr::fake::Fake::new(steamvr::fake::Setup {
+                    installed: std::env::var_os(crate::native::tests::VR_CHILD).is_some(),
                     owners: true,
                     ..Default::default()
                 })
@@ -2170,7 +2189,7 @@ mod imp {
 
         /// Whether the VR host this test process started listens on its socket.
         pub(in crate::native) fn listening() -> bool {
-            started_host().is_some()
+            started_host().is_some_and(|h| h.server.listening())
         }
 
         /// Sessions this test process opened on its driver socket.

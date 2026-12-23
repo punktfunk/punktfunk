@@ -1,4 +1,4 @@
-//! VR sessions on the real session path: a host started with `PUNKTFUNK_VR=1` or without, the
+//! VR sessions on the real session path: a host started with `PUNKTFUNK_VR` on or off, the
 //! stand-in VR driver (`tools/vr-fake-driver`) on its socket, and the core client or a raw
 //! `ClientHello`. Each test runs its body in a child of this test binary, with a home, runtime
 //! and config dir of its own: the host reads its switches once a process. The encoder is the
@@ -8,9 +8,9 @@
 use super::*;
 use crate::native::stream::vr::{
     driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, with_steamvr,
-    Fails, SteamvrFiles, SteamvrSetup, AGAIN_WITHIN, AIM_WITHIN, AU_LEN, END_WITHIN, HANDED_OVER,
-    HDR_OPENS, KEEP_FOR, KILL_WITHIN, LEFT_WITHIN, QUIT_WITHIN, RETURN_WITHIN, SETUP_WITHIN,
-    START_WITHIN, TERM_WITHIN,
+    Fails, Steamvr, SteamvrFiles, SteamvrSetup, AGAIN_WITHIN, AIM_WITHIN, AU_LEN, END_WITHIN,
+    HANDED_OVER, HDR_OPENS, KEEP_FOR, KILL_WITHIN, LEFT_WITHIN, QUIT_WITHIN, RETURN_WITHIN,
+    SETUP_WITHIN, START_WITHIN, TERM_WITHIN,
 };
 use pf_vr::proto::VERSION;
 use punktfunk_core::client::{ConnectParams, NativeClient};
@@ -23,7 +23,7 @@ use punktfunk_core::quic::v2::vr::{
 use std::time::{Duration, Instant};
 
 /// Set on a child only.
-const CHILD: &str = "PF_VR_TEST_CHILD";
+pub(in crate::native) const CHILD: &str = "PF_VR_TEST_CHILD";
 
 /// Both eyes side by side, at a rate a headset runs.
 const MODE: punktfunk_core::Mode = punktfunk_core::Mode {
@@ -72,9 +72,7 @@ fn child_with<T>(
         .env("XDG_CONFIG_DIRS", runtime.path().join("system"))
         .env_remove("XR_RUNTIME_JSON")
         .env("PUNKTFUNK_CONFIG_DIR", runtime.path().join("config"));
-    if on {
-        child.env("PUNKTFUNK_VR", "1");
-    }
+    child.env("PUNKTFUNK_VR", if on { "1" } else { "0" });
     let _held = set_up(&mut child, runtime.path());
     let out = bounded(child, test);
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -1366,6 +1364,70 @@ fn a_host_without_steamvr_refuses_vr() {
     assert_eq!(seen(&fake).0, 0);
 }
 
+/// With `PUNKTFUNK_VR` unset, a host whose SteamVR was removed leaves the same home behind as one
+/// with VR turned off, runs no VR thread and logs nothing of VR, though a client connected and
+/// the driver is still listed.
+#[test]
+fn a_host_without_steamvr_does_nothing_for_vr() {
+    const NAME: &str = "a_host_without_steamvr_does_nothing_for_vr";
+    if std::env::var_os(CHILD).is_none() {
+        let home = |on| {
+            let out = child_with(NAME, on, |child, _| {
+                // On is the variable unset here.
+                if on {
+                    child.env_remove("PUNKTFUNK_VR");
+                }
+            });
+            let out = out.expect("the parent");
+            let (_, log) = out.split_once("THE HOST STARTS").expect("the child's log");
+            assert!(!log.contains("stream::vr"), "{log}");
+            let line = out.lines().find_map(|l| l.strip_prefix("HOME "));
+            line.expect("the child listed its home").to_owned()
+        };
+        assert_eq!(home(true), home(false));
+        return;
+    }
+    let files = steamvr_files();
+    assert!(files.register_driver().is_ok() && files.driver_registered());
+    std::fs::write(in_home("package").join(LIBRARY), "newer").unwrap();
+    std::fs::remove_dir_all(in_home(".local/share/Steam")).unwrap();
+    let fake = fake_steamvr(SteamvrSetup {
+        installed: files.installed(),
+        files: Some(files),
+        ..Default::default()
+    });
+    eprintln!("THE HOST STARTS");
+    let _host = host(19987, 0);
+    let offer = punktfunk_core::quic::v2::features::FeatureSet::default().with(FEATURE_VR_OFFER);
+    let sh = server_hello(19987, plain_hello(None, offer));
+    assert!(!sh.features.has(FEATURE_VR_OFFER));
+    assert!(!listening() && seen(&fake).0 == 0);
+    for task in std::fs::read_dir("/proc/self/task").unwrap() {
+        let name = std::fs::read_to_string(task.unwrap().path().join("comm")).unwrap_or_default();
+        assert!(!name.starts_with("pf-vr"), "a thread {name}");
+    }
+    let copy = in_home(".local/share/punktfunk/steamvr/punktfunk").join(LIBRARY);
+    assert_eq!(std::fs::read(copy).unwrap(), b"library", "renewed");
+    println!("HOME {:?}", home_files());
+}
+
+/// Every path in the child's home, sorted.
+fn home_files() -> Vec<std::path::PathBuf> {
+    let home = in_home("");
+    let (mut found, mut folders) = (Vec::new(), vec![home.clone()]);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            found.push(path.strip_prefix(&home).unwrap().to_owned());
+            if path.is_dir() {
+                folders.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 /// In a child: its home with SteamVR, which has no driver yet, and a package with one.
 fn steamvr_files() -> SteamvrFiles {
     with_steamvr(SteamvrFiles::new(std::env::var_os("HOME")).expect("a home"))
@@ -1464,7 +1526,7 @@ fn a_steamvr_without_the_driver_refuses_vr() {
 }
 
 /// The first VR ask gives SteamVR the driver before the host starts it, so that ask streams.
-/// The host's start before it wrote nothing.
+/// Until then the host offers VR, and has no socket and wrote nothing but its own config.
 #[test]
 fn the_first_ask_registers_the_driver_and_streams() {
     if child("the_first_ask_registers_the_driver_and_streams", true).is_some() {
@@ -1474,9 +1536,15 @@ fn the_first_ask_registers_the_driver_and_streams() {
         files: Some(steamvr_files()),
         ..Default::default()
     });
-    let host = host(19994, 1);
-    assert!(wait_for(listening), "the host never listened for a driver");
-    assert!(!paths_file().exists(), "registered before any ask");
+    let before = home_files();
+    let host = host(19994, 2);
+    assert!(wait_for(|| started_host().is_some()), "no vr host");
+    let offer = punktfunk_core::quic::v2::features::FeatureSet::default().with(FEATURE_VR_OFFER);
+    let sh = server_hello(19994, plain_hello(None, offer));
+    assert!(sh.features.has(FEATURE_VR_OFFER));
+    assert!(!listening() && seen(&fake).0 == 0);
+    let wrote = |path: &std::path::PathBuf| !path.starts_with("config") && !before.contains(path);
+    assert_eq!(home_files().into_iter().find(wrote), None);
     let client = dial(19994, Some(headset()));
     trailed(&client, |n| n >= 10);
     let listed = std::fs::read_to_string(paths_file()).expect("a paths file");

@@ -67,6 +67,8 @@ pub(crate) trait Steamvr: Send + Sync {
     fn installed(&self) -> bool;
     /// Bring the copy up to the package's driver, where SteamVR lists the copy.
     fn renew_driver(&self);
+    /// Whether the native SteamVR lists a Punktfunk driver that it can load.
+    fn driver_registered(&self) -> bool;
     /// Give SteamVR the Punktfunk driver unless it has one, and say whether this call did.
     fn register_driver(&self) -> std::result::Result<bool, VrRefusal>;
     /// Whether SteamVR's settings keep it from loading the driver.
@@ -200,16 +202,6 @@ impl Real {
         named
             .chain(self.native_steam().map(|(_, dir)| dir))
             .collect()
-    }
-
-    /// Whether the native SteamVR lists a Punktfunk driver that it can load.
-    fn driver_registered(&self) -> bool {
-        let paths = read_json(&self.paths_file()).unwrap_or_default();
-        let loads = |dir: &Path| {
-            let real = std::fs::canonicalize(dir).unwrap_or_default();
-            !dir.starts_with(&self.usr) && !real.starts_with(&self.usr) && holds_driver(dir)
-        };
-        listed(&paths, DRIVERS).any(|dir| loads(Path::new(dir)))
     }
 
     fn copy(&self) -> PathBuf {
@@ -506,6 +498,15 @@ impl Steamvr for Real {
             Ok(false) => {}
             Err(e) => tracing::warn!(error = %format!("{e:#}"), "steamvr driver copy not renewed"),
         }
+    }
+
+    fn driver_registered(&self) -> bool {
+        let paths = read_json(&self.paths_file()).unwrap_or_default();
+        let loads = |dir: &Path| {
+            let real = std::fs::canonicalize(dir).unwrap_or_default();
+            !dir.starts_with(&self.usr) && !real.starts_with(&self.usr) && holds_driver(dir)
+        };
+        listed(&paths, DRIVERS).any(|dir| loads(Path::new(dir)))
     }
 
     /// Two asks at once write the same files, the copy's one ask after the other. Nothing is
@@ -2222,6 +2223,11 @@ pub(crate) mod fake {
             if let Some(files) = &self.setup.files {
                 files.renew_driver();
             }
+        }
+
+        fn driver_registered(&self) -> bool {
+            let files = self.setup.files.as_ref();
+            files.is_none_or(|files| files.driver_registered())
         }
 
         fn register_driver(&self) -> std::result::Result<bool, VrRefusal> {
