@@ -2,8 +2,8 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use pf_amcodec::{Config, Decoder, Rect};
@@ -25,7 +25,6 @@ pub fn realtime_ns() -> u64 {
 pub struct Plane {
     output: (u32, u32),
     state: Mutex<State>,
-    arrived: Condvar,
 }
 
 #[derive(Default)]
@@ -51,7 +50,6 @@ impl Plane {
         Self {
             output,
             state: Mutex::default(),
-            arrived: Condvar::new(),
         }
     }
 
@@ -67,16 +65,6 @@ impl Plane {
                 tracing::warn!(error = %e, "video plane not placed");
             }
         }
-    }
-
-    /// Whether the plane was given a picture the display has not taken, after at most `timeout`.
-    pub fn wait(&self, timeout: Duration) -> bool {
-        let state = self.state();
-        let (state, _) = self
-            .arrived
-            .wait_timeout_while(state, timeout, |s| s.given.is_empty())
-            .unwrap_or_else(PoisonError::into_inner);
-        !state.given.is_empty()
     }
 
     /// The pictures given since the last call, oldest first. The plane shows the newest at the
@@ -102,7 +90,6 @@ impl Plane {
 
     fn give(&self, picture: Picture) {
         self.state().given.push(picture);
-        self.arrived.notify_one();
     }
 }
 
@@ -313,21 +300,5 @@ mod tests {
         assert_eq!(sent.take(us[0]), None, "passed over");
         assert_eq!(sent.queue().len(), 1);
         assert_eq!(sent.take(us[2]), Some(3_000_003));
-    }
-
-    #[test]
-    fn the_display_waits_for_a_picture() {
-        let plane = Plane::new((1920, 1080));
-        assert!(!plane.wait(Duration::ZERO));
-        for host_pts_ns in [1, 2] {
-            plane.give(Picture {
-                host_pts_ns,
-                decoded_ns: 0,
-            });
-        }
-        assert!(plane.wait(Duration::from_secs(5)));
-        let taken: Vec<u64> = plane.take().iter().map(|p| p.host_pts_ns).collect();
-        assert_eq!(taken, [1, 2]);
-        assert!(!plane.wait(Duration::ZERO));
     }
 }

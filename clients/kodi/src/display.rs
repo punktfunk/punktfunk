@@ -306,7 +306,7 @@ impl Display for FbDisplay {
         let period = Duration::from_nanos(self.output.refresh.period_ns());
         let missed = self.last.elapsed() > period * 3 / 2;
         self.last = Instant::now();
-        // Taken after the wait: a picture given meanwhile is on screen from this refresh too.
+        // Taken after the flip: a picture given meanwhile is on screen from this refresh too.
         let given = self.plane.take();
         let seen = first_seen(&given, realtime_ns(), self.output.refresh.period_ns());
         let Some((newest, at_ns)) = seen.last().filter(|_| self.stream) else {
@@ -325,10 +325,6 @@ impl Display for FbDisplay {
             replaced: (given.len() - seen.len()) as u32,
             ..FrameReport::default()
         })
-    }
-
-    fn wait_picture(&self, timeout: Duration) -> bool {
-        self.plane.wait(timeout)
     }
 
     fn set_stream(&mut self, on: bool, fit: Fit) {
