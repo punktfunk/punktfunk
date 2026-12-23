@@ -108,8 +108,8 @@ pub use routing::{
     held_managed_session, home_steam_pid, launch_into_gamescope_session, launch_is_nested,
     launch_is_steam, log_silent_gamescope, pin_tablet_to_streamed_head,
     point_injector_at_game_mode, point_injector_at_managed_session, release_managed_session,
-    steam_appid_from_launch, steam_in_managed_session, steam_owns_desk, watch_steam_game_exit,
-    GamescopeHdrContent, TabletIdentity, WorkspaceClaim,
+    steam_appid_from_launch, steam_in_managed_session, steam_in_spawned_gamescope, steam_owns_desk,
+    watch_steam_game_exit, GamescopeHdrContent, TabletIdentity, WorkspaceClaim,
 };
 
 /// Each compositor's facts and how the host picks the one it drives.

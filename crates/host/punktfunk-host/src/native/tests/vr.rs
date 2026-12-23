@@ -3808,13 +3808,15 @@ fn a_vr_connect_aims_input_at_the_kept_game_mode_steam_runs_in() {
     }
 }
 
-/// On a seat's own host a VR connect takes the input backend of the seat's mode, its KWin desktop
-/// here, and reads nothing of the box: no hand-back is cancelled, no session stored, no socket
-/// named.
+/// On a seat's own host a VR connect takes the seat's KWin desktop, in Game Mode too: a VR
+/// session starts no gamescope. Only one a stream left kept takes the input, once the seat's
+/// Steam runs in it; a flag says so here. The connect reads nothing of the box: no hand-back is
+/// cancelled, no session stored, no socket named.
 #[test]
-fn a_vr_connect_on_a_seat_aims_input_at_the_seats_mode() {
+fn a_vr_connect_on_a_seat_aims_input_where_its_steam_runs() {
     use crate::inject::{default_backend, set_backend_id, Backend};
-    const NAME: &str = "a_vr_connect_on_a_seat_aims_input_at_the_seats_mode";
+    use crate::seats::session_switch::{in_game_mode, tests as seat_mode};
+    const NAME: &str = "a_vr_connect_on_a_seat_aims_input_where_its_steam_runs";
     let seat = |c: &mut std::process::Command, home: &std::path::Path| {
         c.env("PUNKTFUNK_SEAT_SESSION", "1")
             .env("PUNKTFUNK_SEAT_ID", "0".repeat(32));
@@ -3826,11 +3828,25 @@ fn a_vr_connect_on_a_seat_aims_input_at_the_seats_mode() {
     goes_live(crate::vdisplay::ActiveKind::Gaming);
     let _host = host(20016, 0);
     let _driver = driver(0, 0);
-    set_backend_id("libei");
-    let client = dial(20016, Some(headset()));
-    assert!(client.vr().is_some());
-    assert_eq!(default_backend(), Backend::KwinFakeInput);
-    assert_eq!(hand_back_planned(), Some(true), "the box's");
+    for (game, kept, want) in [
+        (false, false, Backend::KwinFakeInput),
+        (true, false, Backend::KwinFakeInput),
+        (true, true, Backend::GamescopeEi),
+    ] {
+        if game {
+            seat_mode::play_game_mode();
+        }
+        assert_eq!(in_game_mode(), game);
+        seat_mode::STEAM_IN_KEPT.store(kept, Ordering::Relaxed);
+        set_backend_id("libei");
+        let client = dial(20016, Some(headset()));
+        assert!(client.vr().is_some());
+        assert_eq!(default_backend(), want, "game mode: {game}, kept: {kept}");
+        if !game {
+            assert_eq!(hand_back_planned(), Some(true), "the box's");
+        }
+        leaves(client);
+    }
     assert!(pf_host_config::session::get().is_none(), "session stored");
     assert_eq!(ei_relay(), None);
 }

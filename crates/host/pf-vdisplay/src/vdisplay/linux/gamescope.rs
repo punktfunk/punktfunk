@@ -1313,6 +1313,12 @@ pub(crate) fn game_mode_takes_input() -> bool {
     find_gamescope_eis_socket(Scope::Box).is_some()
 }
 
+/// Whether the account's Steam runs in a gamescope this host spawned. One the host started on a
+/// desktop is below the host too, outside every gamescope.
+pub(crate) fn steam_in_spawned_gamescope() -> bool {
+    spawned_steam_pid().is_some_and(runs_in_live_spawn)
+}
+
 /// [`point_injector_at_eis`] for the gamescope Game Mode runs in.
 pub(crate) fn point_injector_at_game_mode() {
     point_injector_at_eis(Scope::Box);

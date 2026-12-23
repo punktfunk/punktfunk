@@ -207,7 +207,7 @@ fn session_takes_vr() -> bool {
 pub(crate) fn aim_vr_input(stop: &std::sync::atomic::AtomicBool) {
     let stopped = || stop.load(Ordering::SeqCst);
     if crate::native::plays_seat_mode() {
-        let (live, _) = crate::seats::session_switch::connect_route();
+        let live = crate::seats::session_switch::aim_vr_input();
         tracing::info!(
             compositor = live.id(),
             "vr: input goes to the seat's session"

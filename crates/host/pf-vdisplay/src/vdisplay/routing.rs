@@ -671,6 +671,13 @@ pub fn game_mode_takes_input() -> bool {
     gamescope::game_mode_takes_input()
 }
 
+/// Whether the account's Steam runs in a gamescope this host spawned, as a seat's Game Mode does.
+/// A spawn without planes of its own named its socket to the shared injector as it started.
+#[cfg(target_os = "linux")]
+pub fn steam_in_spawned_gamescope() -> bool {
+    gamescope::steam_in_spawned_gamescope()
+}
+
 /// Whether a seat's gamescope shows HDR content now.
 #[cfg(target_os = "linux")]
 pub use gamescope::HdrContent as GamescopeHdrContent;
