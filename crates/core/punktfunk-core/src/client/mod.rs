@@ -1476,6 +1476,7 @@ impl NativeClient {
             rtt_us: self.rtt_us(),
             target_kbps: self.current_bitrate_kbps(),
             rate_cut: self.shared.rate_cut.load(Ordering::Relaxed),
+            rate_line: *self.shared.rate_line.lock().unwrap(),
             rfis_last_min: self
                 .shared
                 .recent_rfis
@@ -1531,9 +1532,13 @@ impl NativeClient {
         s
     }
 
-    /// The link line, and the quality floor while Automatic holds PyroWave at it.
+    /// The link line, and the quality floor while Automatic holds PyroWave at it. Neither when
+    /// the host decides the rate: this client then measures no link and knows no floor.
     #[cfg(any(test, feature = "l10n"))]
     fn push_link_extras(&self, s: &mut crate::hud::StatsSnapshot) {
+        if self.shared.host_decides() {
+            return;
+        }
         s.extras.push(crate::hud::Extra {
             role: crate::hud::Role::Muted,
             ..crate::hud::Extra::detail(self.link_line())
@@ -1600,6 +1605,16 @@ impl NativeClient {
         }));
     }
 
+    /// [`report_picture_out`](Self::report_picture_out) for a decoder that gives back only the
+    /// picture's capture time. A time no recent [`next_frame`](Self::next_frame) frame had, or
+    /// one already reported, reports nothing.
+    pub fn report_picture_out_by_pts(&self, pts_ns: u64, decoded_ns: u64) {
+        let index = self.shared.pts_index.lock().unwrap().take(pts_ns);
+        if let Some(index) = index {
+            self.report_picture_out(index, decoded_ns);
+        }
+    }
+
     /// Whether the decoder declares at least half again the pixel rate it is being fed: its
     /// own capability figures over the stream's size and rate. Automatic ABR then reads a
     /// decode latency near the frame period as the decoder's pipeline, not its load. Say it
@@ -1644,7 +1659,21 @@ impl NativeClient {
             .clone()
     }
 
-    /// Live encoder target (kbps), follows `BitrateChanged`.
+    /// The user chose another bitrate during the session: a fixed rate in kbps, or `0` for
+    /// Automatic. Only a host that decides the rate takes one now; toward any other this is
+    /// `Unsupported`, and the choice applies from the next connect.
+    pub fn set_bitrate(&self, kbps: u32) -> Result<()> {
+        if !self.shared.host_decides() {
+            return Err(PunktfunkError::Unsupported(
+                "a bitrate change during the session",
+            ));
+        }
+        self.ctrl_tx
+            .try_send(CtrlRequest::UserBitrate(kbps))
+            .map_err(|_| PunktfunkError::Closed)
+    }
+
+    /// Live encoder target (kbps), follows `BitrateChanged`, or the host's rate line.
     /// [`resolved_bitrate_kbps`](Self::resolved_bitrate_kbps) is the frozen session-start
     /// value. `0` = old host that never reported one.
     pub fn current_bitrate_kbps(&self) -> u32 {
@@ -1809,6 +1838,11 @@ impl NativeClient {
                 self.shared
                     .decoder_took(f.frame_index, f.flags, completes_au && f.complete);
                 if completes_au {
+                    self.shared
+                        .pts_index
+                        .lock()
+                        .unwrap()
+                        .insert(f.pts_ns, f.frame_index);
                     self.shared.report(Entry::HandedToDecoder(FrameTime {
                         index: f.frame_index,
                         at_us: Some(crate::stats::now_monotonic_ns() / 1_000),

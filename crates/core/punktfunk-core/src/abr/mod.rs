@@ -57,6 +57,8 @@ pub use probe::{ProbeReport, RampStep, RampStepEnd, RampSummary};
 pub use sample::{DelayTrend, WindowActivity, WindowSample, WINDOW};
 pub use shape::Shape;
 pub use verdict::{shows_head_loss, shows_loss_shape, Reason};
+#[cfg(feature = "quic")]
+pub(crate) use window::WindowAccumulator;
 
 use std::time::Instant;
 

@@ -207,9 +207,6 @@ pub(crate) struct AscSink {
     stamps: VecDeque<(u64, OutputStamps)>,
     /// Acquired frames, oldest first, until [`Self::poll_decoding`] reports their decode.
     decoding: VecDeque<Decoding>,
-    /// The overlay or automatic bitrate reads the decode stage this pass: only then does an
-    /// acquired frame queue in `decoding`.
-    measuring: bool,
 
     // -- 1 Hz pf.present window --
     counters: Counters,
@@ -364,7 +361,6 @@ impl AscSink {
             next_seq: 0,
             stamps: VecDeque::new(),
             decoding: VecDeque::new(),
-            measuring: false,
             counters: Counters::default(),
             outputs: 0,
             skipped: 0,
@@ -412,6 +408,9 @@ impl AscSink {
         if !rendered {
             let received_ns = o.received_ns.filter(|_| !self.fence_keys);
             ctx.note_decode_done(o.pts_us, received_ns, o.handed_back_ns);
+            if !self.fence_keys {
+                ctx.report_picture_out(o.pts_us, o.handed_back_ns);
+            }
             return;
         }
         let stamps = OutputStamps {
@@ -607,9 +606,9 @@ impl AscSink {
 
     /// Acquire the next image and pair its decode stamps: the image and its monotonic hand-back
     /// instant. A fence still pending here is an early output (the pixels are not written yet),
-    /// counted as `fenced`. While `measuring`, the stamps queue in `decoding` with the image's
-    /// duplicate of the acquire fence. `None` when the reader is empty or a transient acquire
-    /// error occurs.
+    /// counted as `fenced`. The stamps queue in `decoding` with the image's
+    /// duplicate of the acquire fence. `None` when the reader is empty or a transient
+    /// acquire error occurs.
     fn acquire(&mut self) -> Option<(Acquired, i64)> {
         // SAFETY: we never touch the image's pixels. Its acquire fence goes to SurfaceFlinger when
         // presented or back to AImageReader as the release fence when discarded.
@@ -651,10 +650,10 @@ impl AscSink {
             .as_ref()
             .and_then(|f| f.try_clone().ok())
             .map(Arc::new);
-        if self.measuring {
-            let fence = probe.clone();
-            self.decoding.push_back(Decoding { stamps, fence });
-        }
+        self.decoding.push_back(Decoding {
+            stamps,
+            fence: probe.clone(),
+        });
         let acquired = Acquired {
             image: Some(image),
             buffer,
@@ -681,6 +680,7 @@ impl AscSink {
                 // The same instant on the realtime clock the receipt stamp is on.
                 let done_real = s.handed_back_real + i128::from(done_mono - s.handed_back_mono);
                 ctx.note_decode_done(s.pts_us, s.received_ns, done_real);
+                ctx.report_picture_out(s.pts_us, done_real);
             }
         }
     }
@@ -847,8 +847,7 @@ impl Sink for AscSink {
 
     /// The pump composites the rendered images onto the layer, and the display stage is measured
     /// there from the real transaction latches. `skipped` here is the gate-withheld frames only;
-    /// the store's drops ride [`Sink::flush`]. Whether the pass's acquires queue for decode
-    /// timing (`measuring`) follows the overlay and automatic bitrate.
+    /// the store's drops ride [`Sink::flush`].
     fn on_outputs(
         &mut self,
         ctx: &Ctx,
@@ -857,7 +856,6 @@ impl Sink for AscSink {
     ) -> Routed {
         let mut r = Routed::default();
         self.outputs += ready.len() as u64;
-        self.measuring = ctx.measures_decode();
         for o in ready.drain(..) {
             let present = shows(o.pts_us);
             r.skipped += u64::from(!present);

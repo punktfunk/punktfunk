@@ -1,6 +1,7 @@
 //! The client's side of the frame report: what goes in each datagram, and when it leaves.
 
 use crate::quic::v2::report::{encode, Entry, REPEATS};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// Longest an entry waits for the next frame's datagram to carry it: past one frame interval at
@@ -10,18 +11,46 @@ const RIDE: Duration = Duration::from_millis(20);
 /// Sends one report datagram.
 pub(crate) type FrameReportTx = Box<dyn Fn(Vec<u8>) + Send + Sync>;
 
-/// The newest [`REPEATS`] entries of each kind, all of which every datagram carries.
+/// Frames [`PtsIndex`] remembers: what a decoder and the queue in front of it hold at once.
+const PTS_KEPT: usize = 64;
+
+/// The indices of the last frames handed to the decoder, by capture time, for a decoder that
+/// gives back only the capture time with a picture. Times match to the microsecond, which is
+/// what the wire and a hardware codec's timestamp carry.
+#[derive(Default)]
+pub(crate) struct PtsIndex(VecDeque<(u64, u32)>);
+
+impl PtsIndex {
+    pub(crate) fn insert(&mut self, pts_ns: u64, index: u32) {
+        if self.0.len() == PTS_KEPT {
+            self.0.pop_front();
+        }
+        self.0.push_back((pts_ns / 1_000, index));
+    }
+
+    /// The newest frame with this capture time, once.
+    pub(crate) fn take(&mut self, pts_ns: u64) -> Option<u32> {
+        let at = self.0.iter().rposition(|&(us, _)| us == pts_ns / 1_000)?;
+        self.0.remove(at).map(|(_, index)| index)
+    }
+}
+
+/// The newest [`REPEATS`] entries of each kind, all of which every datagram carries. The train's
+/// goes in [`REPEATS`] datagrams: nothing newer replaces it, so it would ride for the session.
 #[derive(Default)]
 pub(crate) struct FrameReport {
     newest: Vec<Entry>,
     /// Entries no datagram carried yet, and when the oldest of them came.
     unsent: usize,
     since: Option<Instant>,
+    /// Datagrams that still carry the train's entry.
+    train_left: usize,
 }
 
 impl FrameReport {
-    /// Take `entry`; the datagram to send now, if one is due. A frame's arrival sends at once.
-    /// Other entries ride the next arrival, unless one more would push one out unsent.
+    /// Take `entry`; the datagram to send now, if one is due. A frame's arrival sends at once,
+    /// and so does the train's: the host holds the first frame for it. Other entries ride the
+    /// next arrival, unless one more would push one out unsent.
     pub(crate) fn note(&mut self, entry: Entry, now: Instant) -> Option<Vec<u8>> {
         let kind = std::mem::discriminant(&entry);
         let same = |e: &Entry| std::mem::discriminant(e) == kind;
@@ -30,21 +59,31 @@ impl FrameReport {
             self.newest.remove(oldest);
         }
         self.newest.push(entry);
+        if matches!(entry, Entry::Train(_)) {
+            self.train_left = REPEATS;
+        }
         self.unsent += 1;
         self.since.get_or_insert(now);
-        let due = matches!(entry, Entry::Frame(_)) || self.unsent == REPEATS;
-        due.then(|| self.datagram())
+        let due = matches!(entry, Entry::Frame(_) | Entry::Train(_)) || self.unsent == REPEATS;
+        due.then(|| self.datagram(now))
     }
 
-    /// The datagram for entries no frame came to carry.
+    /// The datagram for entries no frame came to carry, the train's repeats included.
     pub(crate) fn overdue(&mut self, now: Instant) -> Option<Vec<u8>> {
         let due = self.since.is_some_and(|t| now.duration_since(t) >= RIDE);
-        due.then(|| self.datagram())
+        due.then(|| self.datagram(now))
     }
 
-    fn datagram(&mut self) -> Vec<u8> {
-        (self.unsent, self.since) = (0, None);
-        encode(&self.newest)
+    /// Everything held, as one datagram. While the train's entry has repeats left, the next
+    /// datagram is due [`RIDE`] from `now` at the latest.
+    fn datagram(&mut self, now: Instant) -> Vec<u8> {
+        let datagram = encode(&self.newest);
+        self.train_left = self.train_left.saturating_sub(1);
+        if self.train_left == 0 {
+            self.newest.retain(|e| !matches!(e, Entry::Train(_)));
+        }
+        (self.unsent, self.since) = (0, (self.train_left > 0).then_some(now));
+        datagram
     }
 }
 
@@ -60,6 +99,24 @@ mod tests {
             Some(Dgram::FrameReport(p)) => decode(p).unwrap(),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_capture_time_finds_its_newest_frame_once() {
+        let mut t = PtsIndex::default();
+        t.insert(5_000, 1);
+        t.insert(5_000, 2);
+        assert_eq!(t.take(5_999), Some(2), "matched to the microsecond");
+        assert_eq!(t.take(5_000), Some(1));
+        assert_eq!(t.take(5_000), None);
+        assert_eq!(t.take(7_000), None, "never handed out");
+
+        for i in 0..=PTS_KEPT as u32 {
+            t.insert(u64::from(i) * 1_000, i);
+        }
+        assert_eq!(t.0.len(), PTS_KEPT);
+        assert_eq!(t.take(0), None, "the oldest left");
+        assert_eq!(t.take(1_000), Some(1));
     }
 
     #[test]
@@ -98,5 +155,29 @@ mod tests {
         assert_eq!(r.note(handed(7), now), None);
         let burst = entries(r.note(handed(8), now));
         assert!((6..9).map(handed).all(|e| burst.contains(&e)), "{burst:?}");
+    }
+
+    /// The train's entry goes at once, then twice more: with the next datagrams, or on its own
+    /// when none comes in time.
+    #[test]
+    fn the_train_goes_out_three_times() {
+        let now = Instant::now();
+        let train = Entry::Train(Arrival::default());
+        let frame = Entry::Frame(Arrival::default());
+
+        let mut r = FrameReport::default();
+        assert_eq!(entries(r.note(train, now)), [train]);
+        assert_eq!(entries(r.note(frame, now)), [train, frame]);
+        assert_eq!(entries(r.note(frame, now)), [train, frame, frame]);
+        assert_eq!(entries(r.note(frame, now)), [frame; 3]);
+        assert_eq!(r.overdue(now + RIDE), None, "nothing waits");
+
+        let mut r = FrameReport::default();
+        assert_eq!(entries(r.note(train, now)), [train]);
+        assert_eq!(r.overdue(now + RIDE / 2), None);
+        assert_eq!(entries(r.overdue(now + RIDE)), [train]);
+        assert_eq!(r.overdue(now + RIDE * 3 / 2), None);
+        assert_eq!(entries(r.overdue(now + RIDE * 2)), [train]);
+        assert_eq!(r.overdue(now + RIDE * 9), None, "never again");
     }
 }

@@ -18,7 +18,9 @@ use std::{fs, io};
 use super::display::{
     install_render_callback, layer_dataspace, release_render_callback, DisplayTracker,
 };
-use super::latency::{note_decode_done, note_handed_back, note_received_frame, now_realtime_ns};
+use super::latency::{
+    note_decode_done, note_handed_back, note_received_frame, now_realtime_ns, report_picture_out,
+};
 use super::realtek;
 use super::setup::{
     boost_hot_threads, boost_thread_priority, create_codec, hdr_static, keyless_box,
@@ -1082,6 +1084,11 @@ impl Ctx {
         self.stats.enabled() || self.measure_decode
     }
 
+    /// [`report_picture_out`] with this session's client.
+    pub(super) fn report_picture_out(&self, pts_us: u64, done_ns: i128) {
+        report_picture_out(&self.client, pts_us, done_ns);
+    }
+
     /// [`note_decode_done`] with this session's client, ABR switch and overlay.
     pub(super) fn note_decode_done(&self, pts_us: u64, received_ns: Option<i128>, done_ns: i128) {
         note_decode_done(
@@ -1786,7 +1793,8 @@ impl State {
     /// the receipt map; the split's queued → hand-back half needs only the queued stamp, so it
     /// records even with both off (that keeps the 1 Hz pf.present line HUD-off readable). Every
     /// sink's line drains the split from `ctx.meter`. The ASC sink ends the decode stage itself,
-    /// at the acquire fence; the SurfaceView sink's ends here, at the hand-back.
+    /// at the acquire fence; the SurfaceView sink's ends here, at the hand-back, and so does its
+    /// picture-out report, which waits on neither switch.
     fn note_decode_stage(&mut self, ctx: &Ctx) {
         let want_stage = ctx.measures_decode();
         let done_here = !self.sink.is_asc();
@@ -1802,8 +1810,11 @@ impl State {
                 None
             };
             o.received_ns = received_ns;
-            if want_stage && done_here {
-                ctx.note_decode_done(o.pts_us, received_ns, o.handed_back_ns);
+            if done_here {
+                ctx.report_picture_out(o.pts_us, o.handed_back_ns);
+                if want_stage {
+                    ctx.note_decode_done(o.pts_us, received_ns, o.handed_back_ns);
+                }
             }
             let queued = take_by_pts(&mut self.queued_stamps, o.pts_us);
             // Held: the AU after this picture's was already in the codec when it came out.

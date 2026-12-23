@@ -4,6 +4,8 @@
 //! when a packet of a later frame arrives first: the host sends frames one after the other, so
 //! what is still missing then was lost or overtaken. The open frame's packets are told apart by
 //! packet number, which counts them in the order they were sent.
+//!
+//! The session's opening train is measured the same way, by an [`Arrivals`] of its own.
 
 use crate::packet_log::ReadStamp;
 use crate::quic::v2::report::Arrival;
@@ -13,6 +15,9 @@ const SPAN: u32 = 1 << 16;
 /// Closed frames held between drains. The pump drains after every frame, so this bounds only a
 /// consumer that stopped reading.
 const KEPT: usize = 64;
+/// How long after its first packet the opening train is reported with what has arrived. The host
+/// waits 250 ms for the report.
+const TRAIN_WAIT_US: u64 = 100_000;
 
 /// How one datagram came in, set before its packet is pushed.
 #[derive(Clone, Copy, Default)]
@@ -169,6 +174,19 @@ impl Arrivals {
         }
         o.packets += 1;
         if o.total() == Some(o.packets) {
+            self.close(None);
+        }
+    }
+
+    /// Whether a packet has come in.
+    pub(super) fn begun(&self) -> bool {
+        self.open.is_some() || !self.done.is_empty()
+    }
+
+    /// Report the open train once [`TRAIN_WAIT_US`] is over: no later frame comes to close it.
+    pub(super) fn close_overdue(&mut self, now_us: u64) {
+        let due = |o: &Open| now_us.saturating_sub(o.first.us()) >= TRAIN_WAIT_US;
+        if self.open.as_ref().is_some_and(due) {
             self.close(None);
         }
     }

@@ -267,7 +267,13 @@ impl VideoPump {
                 }
                 // Once per picture: a slice-progressive piece is not a frame.
                 if frame.part.is_none_or(|part| part.last) {
-                    self.hud.note_decoded(frame.pts_ns, realtime_ns());
+                    let decoded_ns = realtime_ns();
+                    self.hud.note_decoded(frame.pts_ns, decoded_ns);
+                    // A sink that only queues in `feed` has no picture out to report.
+                    if self.stage.times_decode() {
+                        self.client
+                            .report_picture_out(frame.frame_index, decoded_ns);
+                    }
                     self.client
                         .recovery_on_decoded(self.stage.decoded(frame.flags));
                 }
