@@ -32,16 +32,32 @@ pub(crate) fn observe(active: &crate::vdisplay::ActiveSession) -> Option<u64> {
     dev
 }
 
-/// Whether a session on `compositor` and `route` captures a gamescope the host starts. A
-/// nested compositor with no route is a bare spawn, as `GamescopeDisplay::create` makes it.
+/// Whether a session on `compositor` and `route` captures a gamescope the host starts: a spawn,
+/// or the Game Mode session of a takeover. A nested compositor with no route is a bare spawn, as
+/// `GamescopeDisplay::create` makes it.
 fn starts_gamescope(
     compositor: Option<crate::vdisplay::Compositor>,
     route: Option<&crate::vdisplay::GamescopeRoute>,
 ) -> bool {
     match route {
-        Some(route) => matches!(route, crate::vdisplay::GamescopeRoute::Spawn),
+        Some(route) => !matches!(route, crate::vdisplay::GamescopeRoute::Attach { .. }),
         None => compositor.is_some_and(|c| c.session().is_nested()),
     }
+}
+
+/// Whether a connect that launches nothing most likely takes over the box's Game Mode, which the
+/// host then starts itself. A box with one GPU answers no: the answer only places an encoder.
+pub(crate) fn takes_over_game_mode() -> bool {
+    if pf_gpu::enumerate().len() < 2 {
+        return false;
+    }
+    let active = crate::vdisplay::detect_active_session();
+    crate::vdisplay::compositor_for_kind(active.kind)
+        .filter(|c| c.session().is_nested())
+        .is_some_and(|c| {
+            let route = crate::vdisplay::resolve_gamescope_route(c, false);
+            starts_gamescope(Some(c), route.as_ref())
+        })
 }
 
 /// The resolution a session encodes with before its route is known: on the GPU a gamescope the
@@ -158,11 +174,16 @@ mod tests {
         assert_eq!(copy_verdict(true, Some(a), a), Some(CpuCopy::OtherGpu));
     }
 
-    /// The named GPU places only a gamescope the host starts; a route-less gamescope is one.
+    /// The named GPU places only a gamescope the host starts: a spawn, a Game Mode takeover, or
+    /// a gamescope with no route.
     #[test]
-    fn only_a_spawn_starts_a_gamescope() {
+    fn a_spawn_and_a_takeover_start_a_gamescope() {
         let gs = Some(Compositor::Gamescope);
         assert!(starts_gamescope(gs, Some(&GamescopeRoute::Spawn)));
+        let managed = GamescopeRoute::Managed {
+            client: "steam".into(),
+        };
+        assert!(starts_gamescope(gs, Some(&managed)));
         assert!(starts_gamescope(gs, None));
         let attach = GamescopeRoute::Attach {
             node: "auto".into(),

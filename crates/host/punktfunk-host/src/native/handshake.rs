@@ -687,16 +687,16 @@ pub(super) async fn negotiate(
     recv: &mut super::link::CtlReader,
 ) -> Result<Negotiated> {
     let mut hello = n.first.hello.clone();
-    // Linux: the GPU this connect most likely lands on, a dedicated launch's or the desktop's.
-    // The route settles it below.
+    // Linux: the GPU this connect most likely lands on: a dedicated launch's, a Game Mode
+    // takeover's or the desktop's. The route settles it below.
     #[cfg(target_os = "linux")]
     let mut encoder = {
-        let spawns = matches!(n.source, Punktfunk1Source::Virtual)
-            && !super::plays_seat_mode()
-            && dedicated_launch(&n, &hello);
+        let routed = matches!(n.source, Punktfunk1Source::Virtual) && !super::plays_seat_mode();
+        let spawns = routed && dedicated_launch(&n, &hello);
         tokio::task::spawn_blocking(move || {
-            crate::session_gpu::observe_live();
-            crate::session_gpu::encoder_on(spawns)
+            use crate::session_gpu::{encoder_on, observe_live, takes_over_game_mode};
+            observe_live();
+            encoder_on(spawns || (routed && takes_over_game_mode()))
         })
         .await
         .context("session GPU task")?
