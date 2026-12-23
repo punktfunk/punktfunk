@@ -127,7 +127,8 @@ fn art() -> HashMap<String, Image> {
         s.canvas()
             .clear(skia_safe::Color::from_rgb(hue(37), hue(59), hue(83)));
         let band = Rect::from_xywh(10.0, 20.0 + i as f32, 60.0, 30.5);
-        s.canvas().draw_rect(band, &skia_safe::Paint::default());
+        s.canvas()
+            .draw_rect(band, &crate::theme::fill(skia_safe::colors::BLACK));
         s.image_snapshot()
     };
     let some = (0..71).filter(|i| i % 3 != 1);
