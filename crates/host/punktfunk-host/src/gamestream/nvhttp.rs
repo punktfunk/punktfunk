@@ -684,7 +684,7 @@ mod rikey_tests {
 }
 
 /// The session `/launch` asks for, at the mode the cap of its `device`, then its game's overrides,
-/// leave of the asked one.
+/// leave of the asked one, and with the controller those overrides name.
 fn launch(q: &HashMap<String, String>, device: Option<[u8; 32]>) -> Result<LaunchSession> {
     let (gcm_key, rikeyid) = parse_rikey(q)?;
     let asked = q
@@ -726,6 +726,7 @@ fn launch(q: &HashMap<String, String>, device: Option<[u8; 32]>) -> Result<Launc
         host_audio: host_audio(q).unwrap_or(false),
         peer_ip: None, // `h_launch` fills from the verified HTTPS peer
         owner_fp: device,
+        gamepad: app.game_pad(&overrides),
     })
 }
 
@@ -1307,6 +1308,7 @@ mod tests {
             host_audio: false,
             peer_ip: None,
             owner_fp: Some(owner_fp),
+            gamepad: Default::default(),
         };
         *st.launch.lock().unwrap() = Some(session);
 
@@ -1407,6 +1409,7 @@ mod tests {
                 host_audio: false,
                 peer_ip: None,
                 owner_fp,
+                gamepad: Default::default(),
             })
         };
         assert_eq!(owner_current_game(&session(Some(owner)), Some(owner)), 4242);
@@ -1435,6 +1438,7 @@ mod tests {
             host_audio: false,
             peer_ip: None,
             owner_fp: Some(owner_fp),
+            gamepad: punktfunk_core::config::GamepadPref::DualSense,
         });
 
         let mut q = HashMap::new();
@@ -1454,6 +1458,8 @@ mod tests {
             assert_eq!(s.gcm_key, [0x22; 16]);
             assert_eq!(s.rikeyid, -5);
             assert!(s.host_audio, "resume carries the host-audio choice");
+            let game = punktfunk_core::config::GamepadPref::DualSense;
+            assert_eq!(s.gamepad, game, "resume keeps the game's controller");
         }
 
         let mut bad = HashMap::new();
@@ -1491,6 +1497,7 @@ mod tests {
             host_audio: false,
             peer_ip: None,
             owner_fp: Some(punktfunk_core::quic::endpoint::cert_fingerprint(der)),
+            gamepad: Default::default(),
         }
     }
 
@@ -1675,6 +1682,42 @@ mod tests {
             ]);
             let s = launch(&q, None).unwrap();
             assert_eq!((s.width, s.height, s.fps), granted, "{asked}");
+        }
+    }
+
+    /// A launch carries the controller its game's override names, one of a shared override too,
+    /// and none for a game or an app that names none.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_launch_carries_its_games_controller() {
+        use crate::session_launch::launch_rows;
+        use punktfunk_core::config::GamepadPref;
+        if !launch_rows::in_scratch_child(module_path!(), "a_launch_carries_its_games_controller") {
+            return;
+        }
+        let games = ["Couch", "Plain"].map(|t| launch_rows::add_title(t, false, "true", &[]));
+        for (game, set) in games.iter().zip([
+            serde_json::json!({"gamepad": "steamdeck"}),
+            serde_json::json!({"hz": 60}),
+        ]) {
+            let set = serde_json::from_value(set).unwrap();
+            crate::library::set_game_overrides(&crate::library::View::here(), game, set).unwrap();
+        }
+        let catalog = crate::gamestream::apps::catalog();
+        let app = |game: &String| {
+            let entry = catalog.iter().find(|a| a.library_id.as_ref() == Some(game));
+            entry.expect("the title is listed").id
+        };
+        for (app, want) in [
+            (app(&games[0]), GamepadPref::SteamDeck),
+            (app(&games[1]), GamepadPref::Auto),
+            (1, GamepadPref::Auto),
+        ] {
+            let q = HashMap::from([
+                ("rikey".to_string(), "11".repeat(16)),
+                ("appid".to_string(), app.to_string()),
+            ]);
+            assert_eq!(launch(&q, None).unwrap().gamepad, want, "app {app}");
         }
     }
 

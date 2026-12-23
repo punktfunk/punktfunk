@@ -503,6 +503,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
     private let screenLocks = [NSLock(), NSLock(), NSLock()]
     /// Same role for the puller of what VR controllers play (`nextVrOutput`, its own core plane).
     private let vrOutputLock = NSLock()
+    #if os(macOS)
+    /// Same role for the pad-audio thread (`withNextPadPcm`, its own core plane).
+    private let padAudioLock = NSLock()
+    #endif
     /// Held by `renderPose` alone, so the presenter never waits on `abiLock`, which a send
     /// holds across a clipboard copy or a datagram. close() takes it before clearing `handle`.
     private let renderPoseLock = NSLock()
@@ -1010,6 +1014,15 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// mDNS, so it is what makes a moved mgmt port work for a host reached over a VPN or added by
     /// address on a network where discovery never functions.
     public private(set) var hostMgmtPort: UInt16 = 0
+
+    #if os(macOS)
+    /// The host can send a game's DualSense haptics and speaker sound (`HOST_CAP_PAD_AUDIO`),
+    /// settled at connect.
+    var hostSendsPadAudio: Bool {
+        hostCaps & UInt8(PUNKTFUNK_HOST_CAP_PAD_AUDIO) != 0
+    }
+    #endif
+
     /// Whether this host advertises the shared clipboard (`HOST_CAP_CLIPBOARD`) — the gate for
     /// offering the clipboard toggle. Absent on an older host, or one whose operator policy
     /// (`PUNKTFUNK_CLIPBOARD=off`) keeps the feature dark.
@@ -2302,6 +2315,36 @@ public final class PunktfunkConnection: @unchecked Sendable {
         } ?? false
     }
 
+    #if os(macOS)
+    /// Pull the next sound a game sent to DualSense `pad`, decoded in-core to 48 kHz f32 in the
+    /// pad's own channel order (speaker, speaker, left coil, right coil), and lend it to `play`
+    /// with the pad-audio plane locked. `kinds` is `PUNKTFUNK_PAD_AUDIO_CAP_*` bits.
+    ///
+    /// Returns whether haptics are live. While they are, no motor level may reach the pad: a
+    /// rumble report mutes the coils. Throws `.closed` once the session ended. From the one
+    /// pad-audio thread; `play` must not keep `samples`.
+    func withNextPadPcm(
+        pad: UInt8, kinds: UInt8, timeoutMs: UInt32, _ play: (AudioPCM) -> Void
+    ) throws -> Bool {
+        var out = PunktfunkAudioPcm()
+        var hapticsLive = false
+        _ = try poll(padAudioLock) { h in
+            punktfunk_connection_next_pad_pcm(h, pad, kinds, &out, &hapticsLive, timeoutMs)
+        } decode: {
+            Self.lend(out, to: play)
+        }
+        return hapticsLive
+    }
+
+    /// Tell the host which sound this client plays on wire pad `pad`: `PUNKTFUNK_PAD_AUDIO_CAP_*`
+    /// bits, 0 for none. Any thread, latest wins; core repeats the pad's arrival on a change.
+    func setPadAudioCaps(pad: UInt8, caps: UInt8) {
+        withLiveHandle(or: ()) { h in
+            _ = punktfunk_connection_set_pad_audio_caps(h, pad, caps)
+        }
+    }
+    #endif
+
     /// Pull the next raw rumble envelope `(pad, low, high, ttlMs)`, reorder gate already applied.
     /// `ttlMs` is `UInt32.max` from a host that sends no lease. Tests only: it is the rumble
     /// plane `nextRumbleCommand` reads, so a session uses one or the other.
@@ -2369,6 +2412,11 @@ public final class PunktfunkConnection: @unchecked Sendable {
         case hidRaw(pad: UInt8, kind: UInt8, data: [UInt8])
         /// DualSense mic-mute LED: `mode` 0 off, 1 on, 2 pulse.
         case micLED(pad: UInt8, mode: UInt8)
+        #if os(macOS)
+        /// Where a DualSense plays its sound and how loud: `raw` is bytes 5 to 10 of its USB
+        /// output report, `flags` says which of them the game set.
+        case audioControl(pad: UInt8, flags: UInt8, raw: [UInt8])
+        #endif
     }
 
     /// Pull the next HID-output feedback event (lightbar / player LEDs / adaptive triggers —
@@ -2398,6 +2446,11 @@ public final class PunktfunkConnection: @unchecked Sendable {
                 return .hidRaw(pad: out.pad, kind: out.hid_kind, data: data)
             case PUNKTFUNK_HIDOUT_MIC_LED:
                 return .micLED(pad: out.pad, mode: out.which)
+            #if os(macOS)
+            case PUNKTFUNK_HIDOUT_AUDIO_CTL:
+                let raw = withUnsafeBytes(of: out.effect) { Array($0.prefix(6)) }
+                return .audioControl(pad: out.pad, flags: out.which, raw: raw)
+            #endif
             default:
                 return nil // unknown kind from a newer host — skip (forward-compatible)
             }
@@ -2444,6 +2497,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// the same audio. REQUEST-only, no host-cap echo: an older host ignores it and goes quiet
     /// exactly as it always did, so it is safe to set unconditionally from the user's setting.
     public static let clientCapKeepHostAudio: UInt8 = UInt8(PUNKTFUNK_CLIENT_CAP_KEEP_HOST_AUDIO)
+    /// `clientCaps` bit: this client can play a game's DualSense haptics and speaker sound on the
+    /// pad itself. Which pads do is declared per pad (`setPadAudioCaps`); a host with none
+    /// declared sends no such sound and plain rumble.
+    static let clientCapPadAudio = UInt8(PUNKTFUNK_CLIENT_CAP_PAD_AUDIO)
     /// `clientCaps` bit: this client draws the host cursor locally.
     public static let clientCapCursor = UInt8(PUNKTFUNK_CLIENT_CAP_CURSOR)
 
@@ -2682,12 +2739,18 @@ public final class PunktfunkConnection: @unchecked Sendable {
         checkLock.lock()
         screenLocks.forEach { $0.lock() }
         vrOutputLock.lock()
+        #if os(macOS)
+        padAudioLock.lock()
+        #endif
         renderPoseLock.lock()
         abiLock.lock()
         let h = handle
         handle = nil
         abiLock.unlock()
         renderPoseLock.unlock()
+        #if os(macOS)
+        padAudioLock.unlock()
+        #endif
         vrOutputLock.unlock()
         screenLocks.reversed().forEach { $0.unlock() }
         checkLock.unlock()

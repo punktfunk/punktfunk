@@ -362,7 +362,7 @@ impl DataPump {
         }
         // The decoder's RFI for this gap reads what the skipped frame lacks now.
         if let Some(first) =
-            super::super::recovery::first_skipped(&mut lp.last_index, frame.frame_index)
+            super::super::rfi_log::first_skipped(&mut lp.last_index, frame.frame_index)
         {
             if let Some((missing, recovery)) = self.session.missing_beyond_parity(first) {
                 self.shared

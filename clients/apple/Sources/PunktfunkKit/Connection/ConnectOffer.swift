@@ -42,7 +42,8 @@ public struct ConnectOffer: Equatable, Sendable {
     /// The offer for `effective` at `mode`. The decoder probes are lazy: PyroWave's runs only for
     /// the PyroWave codec, the 10-bit 4:4:4 one only for a 10-bit offer. The caller keeps them off
     /// the main actor. `mac` picks the client caps: the Mac draws the host cursor itself in the
-    /// desktop mouse model.
+    /// desktop mouse model, and plays pad audio, offered whether or not a DualSense is attached
+    /// yet: one may be plugged in mid-stream.
     public static func resolve(
         _ effective: EffectiveSettings,
         mode: (width: UInt32, height: UInt32, hz: UInt32),
@@ -85,6 +86,7 @@ public struct ConnectOffer: Equatable, Sendable {
                 tenBit: tenBit, hdr: hdr, chroma444: effective.enable444 && decode444),
             videoCodecs: videoCodecs, preferredCodec: preferredCodec,
             clientCaps: presentCaps
+                | (mac ? PunktfunkConnection.clientCapPadAudio : 0)
                 | (output.hostPlays ? PunktfunkConnection.clientCapKeepHostAudio : 0),
             videoFit: VideoFit(name: effective.videoFit).wire)
     }

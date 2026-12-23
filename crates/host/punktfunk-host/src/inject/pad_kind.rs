@@ -1,4 +1,4 @@
-//! Virtual-gamepad backend selection for the native host session.
+//! Which virtual pad this host builds, for both planes.
 //!
 //! [`pick_gamepad`] maps client [`GamepadPref`] plus `PUNKTFUNK_GAMEPAD` onto a backend this
 //! host can build (compile-time OS flags). [`resolve_gamepad`] is the session shell: env, logs,
@@ -11,14 +11,14 @@
 //! windows/other. One OS's clippy does not see the other's copies; re-verify there when those
 //! arms change.
 
-use super::*;
+use punktfunk_core::config::GamepadPref;
 
 /// Pin a pad to one manager for its lifetime.
 ///
 /// A live device stays in `owner` even if `declared` later changes — never a second device
 /// in another manager. `declared` is used only on create. Removal routes to `owner` so the
 /// right device is torn down, then clears ownership.
-pub(super) fn route_decision(
+pub(crate) fn route_decision(
     owner: Option<GamepadPref>,
     declared: GamepadPref,
     present: bool,
@@ -31,9 +31,15 @@ pub(super) fn route_decision(
     }
 }
 
+/// `PUNKTFUNK_STEAM_FORCE=1` keeps a virtual Deck beside the host's own Deck controller. The
+/// planes hand it to the resolvers here.
+pub(crate) fn steam_forced() -> bool {
+    pf_host_config::env_on("PUNKTFUNK_STEAM_FORCE") == Some(true)
+}
+
 /// Same platform + UHID/Steam degrades as [`resolve_gamepad`], without Auto/env.
 /// A per-pad declaration is always a concrete kind.
-pub(super) fn resolve_pad_kind(kind: GamepadPref, steam_force: bool) -> GamepadPref {
+pub(crate) fn resolve_pad_kind(kind: GamepadPref, steam_force: bool) -> GamepadPref {
     let chosen = pick_gamepad(
         kind,
         None,
@@ -59,7 +65,7 @@ pub(super) fn resolve_pad_kind(kind: GamepadPref, steam_force: bool) -> GamepadP
 ///
 /// Compile-time OS flags only. The Windows XUSB backend un-varies Xbox identity at runtime;
 /// that fold is [`degrade_xbox_identity`], not this function.
-pub(super) fn pick_gamepad(
+pub(crate) fn pick_gamepad(
     pref: GamepadPref,
     env: Option<&str>,
     linux: bool,
@@ -402,7 +408,7 @@ fn degrade_missing_driver_identity(chosen: GamepadPref) -> GamepadPref {
 
 /// Settings/logging shell around [`pick_gamepad`]. Always concrete: `Welcome` reports what we drive.
 /// `steam_force` is the session's `PUNKTFUNK_STEAM_FORCE`.
-pub(super) fn resolve_gamepad(pref: GamepadPref, steam_force: bool) -> GamepadPref {
+pub(crate) fn resolve_gamepad(pref: GamepadPref, steam_force: bool) -> GamepadPref {
     let env = pf_host_config::config().gamepad.clone();
     let chosen = pick_gamepad(
         pref,
