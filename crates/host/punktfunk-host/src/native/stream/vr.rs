@@ -312,6 +312,9 @@ mod imp {
     /// and 3 s for its scans and the kept display's teardown.
     const STOP_WITHIN: Duration =
         Duration::from_secs(QUIT_WITHIN.as_secs() + END_WITHIN.as_secs() + 3);
+    /// How long the host's start waits for the first [`VrHost::refresh`]: far longer than a disk
+    /// that is awake needs. For one that spins up first the advert catches up ([`VrHost::offer`]).
+    const FIRST_REFRESH_WITHIN: Duration = Duration::from_secs(2);
     /// The display kept for SteamVR on a desktop with no screen of its own.
     const KEPT_MODE: punktfunk_core::Mode = punktfunk_core::Mode {
         width: 1920,
@@ -332,6 +335,10 @@ mod imp {
         /// changes nothing.
         test_effects: Arc<Mutex<u32>>,
         steamvr: Arc<dyn steamvr::Steamvr>,
+        /// Whether the host offers VR, as the disk was last read ([`Self::read_offer`]).
+        offer: Arc<AtomicBool>,
+        /// The thread of the newest [`Self::refresh`].
+        refreshing: Mutex<Option<std::thread::JoinHandle<()>>>,
         /// SteamVR's server, if one ran when an ask added the driver: it read its drivers before
         /// that. A SteamVR started since has another, whatever process of the old one hangs on.
         unread: Mutex<Vec<steamvr::ProcRef>>,
@@ -492,6 +499,8 @@ mod imp {
                 effects,
                 test_effects: Arc::default(),
                 steamvr,
+                offer: Arc::default(),
+                refreshing: Mutex::default(),
                 unread: Mutex::default(),
                 renewed: std::sync::Once::new(),
                 run: Mutex::default(),
@@ -500,10 +509,9 @@ mod imp {
             }
         }
 
-        /// The host's VR when `gate` is on. The driver's socket is in the home, so the start
-        /// listens only where SteamVR is installed and lists a driver it can load. Elsewhere the
-        /// first VR ask listens ([`Self::refusal`]): a driver dials again until then. A socket
-        /// that does not bind here is logged, and the host serves without VR.
+        /// The host's VR when `gate` is on, once the disk was read ([`Self::first_refresh`]) or
+        /// [`FIRST_REFRESH_WITHIN`] is over. A driver socket that does not bind in that time leaves
+        /// the host without VR.
         pub(in crate::native) fn start(gate: bool) -> Option<Arc<VrHost>> {
             if !gate {
                 return None;
@@ -521,16 +529,52 @@ mod imp {
                 .inspect_err(|e| tracing::warn!(error = %format!("{e:#}"), "vr not started"))
                 .ok()?;
             let host = Arc::new(VrHost::new(server, steamvr));
-            if host.steamvr.installed() {
-                if host.steamvr.driver_registered() && !host.listen() {
-                    return None;
-                }
-                host.renew_driver();
+            let (done, first) = std::sync::mpsc::channel();
+            host.refresh(move |host| {
+                let _ = done.send(host.first_refresh());
+            });
+            if first.recv_timeout(FIRST_REFRESH_WITHIN) == Ok(false) {
+                return None;
             }
             *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
             #[cfg(test)]
             tests::started(&host);
             Some(host)
+        }
+
+        /// Run `read` on a thread of its own, unless the last one still runs. SteamVR may be on a
+        /// mount that hangs: that costs the host one stuck thread, and nobody waits for it.
+        fn refresh(self: &Arc<Self>, read: impl FnOnce(&VrHost) + Send + 'static) {
+            let mut last = self.refreshing.lock().unwrap_or_else(|e| e.into_inner());
+            if last.as_ref().is_some_and(|last| !last.is_finished()) {
+                return;
+            }
+            let host = self.clone();
+            let thread = std::thread::Builder::new().name("pf-vr-refresh".into());
+            *last = thread.spawn(move || read(&host)).ok();
+        }
+
+        /// The start's [`Self::refresh`]. The driver's socket is in the home, so the host listens
+        /// here only where SteamVR is installed and lists a driver it can load, and elsewhere from
+        /// the first VR ask ([`Self::refusal`]): a driver dials again until then. `false`, and
+        /// logged, when the socket does not bind.
+        fn first_refresh(&self) -> bool {
+            if self.read_offer() {
+                if self.steamvr.driver_registered() && !self.listen() {
+                    return false;
+                }
+                self.renew_driver();
+            }
+            true
+        }
+
+        /// Read from the disk whether SteamVR is installed, and whether the host offers VR: a
+        /// SteamVR that has the driver or can get it. A mount that hangs holds the caller.
+        fn read_offer(&self) -> bool {
+            let installed = self.steamvr.installed();
+            let offer = installed && self.steamvr.driver_available();
+            self.offer.store(offer, Ordering::Relaxed);
+            installed
         }
 
         /// Bring SteamVR's copy of the driver up to the package's, once a host run: at its start,
@@ -554,20 +598,28 @@ mod imp {
             true
         }
 
-        /// Whether the host offers VR: SteamVR is installed, and has the driver or can get it.
-        /// Read per connect and per advert.
-        pub(in crate::native) fn offered(&self) -> bool {
-            self.steamvr.installed() && self.steamvr.driver_available()
+        /// Whether the host offers VR to a connect: as the disk was last read, `false` before that.
+        /// The connect waits for no disk. It has the disk read again for the next one.
+        pub(in crate::native) fn offered(self: &Arc<Self>) -> bool {
+            self.refresh(|host| {
+                host.read_offer();
+            });
+            self.offer.load(Ordering::Relaxed)
+        }
+
+        /// Whether the host offers VR, as the disk was last read, for the advert to follow.
+        pub(in crate::native) fn offer(&self) -> Arc<AtomicBool> {
+            self.offer.clone()
         }
 
         /// Why a VR ask cannot start now, from what can be read at once: SteamVR missing, or a
         /// SteamVR that can't serve ([`Self::unfit`]). A SteamVR without the driver gets it here,
         /// before any start. One that runs has read its drivers already: it refuses every ask
         /// until it is restarted, which the host never does. Steam itself is started with SteamVR
-        /// when it is down. It writes files, may wait for the run's lock, and listens for the
-        /// driver from here on; without a socket [`Self::open`] gives a plain session.
+        /// when it is down. It reads and writes files, may wait for the run's lock, and listens for
+        /// the driver from here on; without a socket [`Self::open`] gives a plain session.
         pub(in crate::native) fn refusal(&self) -> Option<VrRefusal> {
-            if !self.steamvr.installed() {
+            if !self.read_offer() {
                 return Some(VrRefusal::NotInstalled);
             }
             self.renew_driver();
@@ -3099,6 +3151,49 @@ mod imp {
             (VrHost::new(server, fake.clone()), fake)
         }
 
+        /// SteamVR is on a mount that hangs. No connect waits for it, and each hears what the last
+        /// read that ended found. One thread hangs with the mount, however many connect.
+        #[test]
+        fn a_disk_that_hangs_holds_no_connect() {
+            let fake = steamvr::fake::Fake::new(Default::default());
+            let server = VrServer::new().expect("a server");
+            let host = Arc::new(VrHost::new(server, fake.clone()));
+            let reads = || fake.disk_reads.load(Ordering::SeqCst);
+            // Whether each connect is offered `offer` until `done`.
+            let hear = |offer: bool, done: &dyn Fn() -> bool| {
+                let by = Instant::now() + Duration::from_secs(60);
+                while !done() && Instant::now() < by {
+                    assert_eq!(host.offered(), offer, "read {}", reads());
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                done()
+            };
+            for (read, before) in [(1, false), (2, true)] {
+                fake.disk_hangs.store(true, Ordering::SeqCst);
+                assert!(hear(before, &|| reads() == read), "read {read} never began");
+                for _ in 0..3 {
+                    assert_eq!(host.offered(), before);
+                }
+                assert_eq!(reads(), read);
+                // No connect while the read ends: the next one would begin another.
+                fake.disk_hangs.store(false, Ordering::SeqCst);
+                let last = host.refreshing.lock().unwrap().take();
+                last.expect("a thread reads").join().unwrap();
+                assert_eq!(reads(), read);
+                assert!(host.offer().load(Ordering::Relaxed));
+            }
+        }
+
+        /// An ask reads the disk itself, and the advert and the next connect hear what it found.
+        #[test]
+        fn an_ask_keeps_what_it_read_as_the_offer() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let (host, _fake) = no_server(dir.path());
+            assert!(!host.offer().load(Ordering::Relaxed));
+            assert_eq!(host.refusal(), None);
+            assert!(host.offer().load(Ordering::Relaxed));
+        }
+
         /// The host's run has been in its setup for all of [`SETUP_WITHIN`].
         fn setup_time_over(host: &VrHost) {
             setup_runs_on(host, SETUP_WITHIN);
@@ -4087,6 +4182,10 @@ mod none {
         }
 
         pub(in crate::native) fn offered(&self) -> bool {
+            match *self {}
+        }
+
+        pub(in crate::native) fn offer(&self) -> Arc<AtomicBool> {
             match *self {}
         }
 

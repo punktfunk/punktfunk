@@ -1976,6 +1976,10 @@ pub(crate) mod fake {
         pub(crate) home_looks: AtomicU32,
         /// The number of the look for SteamVR Home that waits until this is another; 0 is none.
         pub(crate) home_held: AtomicU32,
+        /// Reads of whether SteamVR is installed that have begun.
+        pub(crate) disk_reads: AtomicU32,
+        /// SteamVR's disk hangs: each of those reads waits until this is cleared.
+        pub(crate) disk_hangs: AtomicBool,
     }
 
     impl Fake {
@@ -1999,6 +2003,8 @@ pub(crate) mod fake {
                 window: Mutex::new(None),
                 home_looks: AtomicU32::new(0),
                 home_held: AtomicU32::new(0),
+                disk_reads: AtomicU32::new(0),
+                disk_hangs: AtomicBool::new(false),
             });
             if fake.setup.owners {
                 fake.owner_starts();
@@ -2225,6 +2231,12 @@ pub(crate) mod fake {
 
     impl Steamvr for Fake {
         fn installed(&self) -> bool {
+            self.disk_reads.fetch_add(1, Ordering::SeqCst);
+            let by = Instant::now() + Duration::from_secs(60);
+            while self.disk_hangs.load(Ordering::SeqCst) {
+                assert!(Instant::now() < by, "a caller waits for a disk that hangs");
+                std::thread::sleep(Duration::from_millis(10));
+            }
             let files = self.setup.files.as_ref();
             self.setup.installed && files.is_none_or(|files| files.installed())
         }

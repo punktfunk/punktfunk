@@ -1370,7 +1370,7 @@ fn a_host_without_steamvr_refuses_vr() {
 }
 
 /// With `PUNKTFUNK_VR` unset, a host whose SteamVR was removed leaves the same home behind as one
-/// with VR turned off, runs no VR thread and logs nothing of VR, though a client connected and
+/// with VR turned off, keeps no VR thread and logs nothing of VR, though a client connected and
 /// the driver is still listed.
 #[test]
 fn a_host_without_steamvr_does_nothing_for_vr() {
@@ -1404,10 +1404,12 @@ fn a_host_without_steamvr_does_nothing_for_vr() {
     let _host = host(19987, 0);
     assert!(!offers_vr(19987));
     assert!(!listening() && seen(&fake).0 == 0);
-    for task in std::fs::read_dir("/proc/self/task").unwrap() {
-        let name = std::fs::read_to_string(task.unwrap().path().join("comm")).unwrap_or_default();
-        assert!(!name.starts_with("pf-vr"), "a thread {name}");
-    }
+    let vr_thread = |task: std::io::Result<std::fs::DirEntry>| {
+        let name = std::fs::read_to_string(task.unwrap().path().join("comm"));
+        name.is_ok_and(|name| name.starts_with("pf-vr"))
+    };
+    let vr_runs = || std::fs::read_dir("/proc/self/task").unwrap().any(vr_thread);
+    assert!(wait_for(|| !vr_runs()), "a vr thread stays");
     let copy = in_home(".local/share/punktfunk/steamvr/punktfunk").join(LIBRARY);
     assert_eq!(std::fs::read(copy).unwrap(), b"library", "renewed");
     println!("HOME {:?}", home_files());
@@ -1524,7 +1526,8 @@ fn a_steamvr_without_the_driver_refuses_vr() {
     assert_eq!(refused(19905).1, "close_vr_driver_not_added");
     assert_eq!(std::fs::read(paths_file()).unwrap(), b"{");
     std::fs::remove_file(in_home("package").join(LIBRARY)).unwrap();
-    assert!(!offers_vr(19905), "offered with no driver to give");
+    let offered = || offers_vr(19905);
+    assert!(wait_for(|| !offered()), "offered with no driver to give");
     assert_eq!(refused(19905).1, "close_vr_driver_missing");
     assert_eq!(seen(&fake).0, 0);
 }
@@ -1557,7 +1560,7 @@ fn a_steamvr_that_appears_after_the_start_gets_the_packages_driver() {
     let _host = host(19937, 0);
     assert!(!offers_vr(19937));
     std::fs::rename(&away, &steam).unwrap();
-    assert!(offers_vr(19937));
+    assert!(wait_for(|| offers_vr(19937)));
     let copy = in_home(".local/share/punktfunk/steamvr/punktfunk").join(LIBRARY);
     assert_eq!(std::fs::read(&copy).unwrap(), b"library");
     let client = dial(19937, Some(headset()));
@@ -1568,6 +1571,57 @@ fn a_steamvr_that_appears_after_the_start_gets_the_packages_driver() {
     let client = dial(19937, Some(headset()));
     trailed(&client, |n| n >= 10);
     assert_eq!(std::fs::read(&copy).unwrap(), b"newer");
+}
+
+/// SteamVR is on a mount that hangs as the host starts. The host serves without waiting for it and
+/// offers no VR, and every connect finds the start's read under way. Once the mount answers, the
+/// host listens for the driver, renews SteamVR's copy of it once, and offers VR.
+#[test]
+fn a_disk_that_hangs_holds_no_start() {
+    if child("a_disk_that_hangs_holds_no_start", true).is_some() {
+        return;
+    }
+    let files = steamvr_files();
+    assert_eq!(files.register_driver(), Ok(true));
+    let library = in_home("package").join(LIBRARY);
+    std::fs::write(&library, "newer").unwrap();
+    let fake = fake_steamvr(SteamvrSetup {
+        files: Some(files),
+        ..Default::default()
+    });
+    fake.disk_hangs.store(true, Ordering::SeqCst);
+    let _host = host(20028, 0);
+    assert!(!offers_vr(20028) && !offers_vr(20028));
+    assert_eq!(fake.disk_reads.load(Ordering::SeqCst), 1);
+    let copy = in_home(".local/share/punktfunk/steamvr/punktfunk").join(LIBRARY);
+    let copied = || std::fs::read_to_string(&copy).unwrap();
+    assert!(!listening() && copied() == "library");
+    fake.disk_hangs.store(false, Ordering::SeqCst);
+    assert!(wait_for(|| listening() && copied() == "newer"));
+    std::fs::write(&library, "newest").unwrap();
+    // The second yes is what the read behind an earlier connect found.
+    assert!(wait_for(|| offers_vr(20028)) && offers_vr(20028));
+    assert_eq!(copied(), "newer");
+}
+
+/// The host's start waits for a disk that answers: the advert and the first connect hear it.
+#[test]
+fn the_start_waits_for_a_disk_that_answers() {
+    if child("the_start_waits_for_a_disk_that_answers", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup::default());
+    fake.disk_hangs.store(true, Ordering::SeqCst);
+    let disk = std::thread::spawn({
+        let fake = fake.clone();
+        move || {
+            assert!(wait_for(|| fake.disk_reads.load(Ordering::SeqCst) == 1));
+            fake.disk_hangs.store(false, Ordering::SeqCst);
+        }
+    });
+    let vr = crate::native::stream::vr::VrHost::start(true).expect("a vr host");
+    assert!(vr.offer().load(Ordering::Relaxed));
+    disk.join().unwrap();
 }
 
 /// A driver socket that does not bind costs its ask VR, not the session. The next ask tries again.
