@@ -44,10 +44,12 @@ fn interval_us(config: &Config) -> f64 {
     1e9 / f64::from(config.refresh_mhz.clamp(1_000, 1_000_000))
 }
 
-/// Bytes per frame the mode can use. The rule bounds it by the encoder's largest rate.
-fn upper(config: &Config) -> f64 {
+/// The least and the most bytes per frame the mode can use. The rule bounds both by the rates an
+/// encoder is asked for.
+fn bounds(config: &Config) -> (f64, f64) {
+    let least = config.lower_kbps.map_or(0.0, speed);
     let most = config.upper_kbps.map_or(f64::INFINITY, speed);
-    most * interval_us(config)
+    (least * interval_us(config), most * interval_us(config))
 }
 
 /// What the rule is told of a session of `config` that joins.
@@ -55,10 +57,12 @@ fn rule_config(config: &Config) -> frame_rule::Config {
     let interval_us = interval_us(config);
     let opening = speed(config.opening_kbps.unwrap_or(OPENING_KBPS)) * interval_us;
     let ports = [port(config.host_link), port(config.client_link)];
+    let (least, upper) = bounds(config);
     frame_rule::Config {
         address: config.path.unwrap_or(0).into(),
         interval_us,
-        upper: upper(config),
+        least,
+        upper,
         opening,
         // A clock that names no error proves no stretched arrival.
         stamp_error_us: config.stamp_error_us.map_or(f64::INFINITY, f64::from),
@@ -180,8 +184,9 @@ impl RuleFeed {
         let Some(before) = before else {
             return host.join(self.id, rule_config(config), now_us);
         };
-        if (before.refresh_mhz, before.upper_kbps) != (config.refresh_mhz, config.upper_kbps) {
-            host = host.refresh(self.id, interval_us, upper(config));
+        if before.refresh_mhz != config.refresh_mhz || bounds(&before) != bounds(config) {
+            let (least, upper) = bounds(config);
+            host = host.refresh(self.id, interval_us, least, upper);
         }
         let new_codec = before.codec != config.codec;
         if new_codec || (before.width, before.height) != (config.width, config.height) {
@@ -481,6 +486,7 @@ mod tests {
             let config = Config {
                 refresh_mhz: (1e9 / cfg.interval_us).round() as u32,
                 stamp_error_us: Some(cfg.stamp_error_us as u32),
+                lower_kbps: kbps(cfg.least),
                 upper_kbps: kbps(cfg.upper),
                 opening_kbps: kbps(cfg.opening),
                 ..config()
@@ -735,6 +741,7 @@ mod tests {
                         } else {
                             Control::ClientAsks
                         },
+                        lower_kbps: Some(number(rng, 9e4)),
                         upper_kbps: Some(number(rng, 9e5)),
                         opening_kbps: Some(number(rng, 9e4)),
                         ..config()

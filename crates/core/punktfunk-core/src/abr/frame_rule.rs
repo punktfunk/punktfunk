@@ -92,7 +92,8 @@ pub struct Config {
     /// Sessions with one address share a path.
     pub address: u32,
     pub interval_us: f64,
-    /// The mode's upper bound, bytes per frame.
+    /// The least and the most the mode can use, bytes per frame.
+    pub least: f64,
     pub upper: f64,
     /// Bytes per frame of the opening rate, for a path the train cannot read.
     pub opening: f64,
@@ -109,6 +110,10 @@ impl Config {
         let [least, most] = INTERVALS_US;
         self.interval_us = self.interval_us.max(least).min(most);
         self.upper = self.in_range(self.upper);
+        self.least = self
+            .least
+            .max(LEAST_BUDGET)
+            .min(self.upper.max(LEAST_BUDGET));
         self.opening = self.in_range(self.opening);
         self.fixed = self.fixed.map(|fixed| self.in_range(fixed));
         self.stamp_error_us = self.stamp_error_us.max(0.0);
@@ -715,7 +720,7 @@ impl Session {
 
     /// The cost at which the smallest frame fills the link share. No path is judged worse.
     fn most_cost(&self) -> f64 {
-        LINK_SHARE * self.cfg.interval_us / LEAST_BUDGET
+        LINK_SHARE * self.cfg.interval_us / self.cfg.least
     }
 
     /// `cost` between the largest rate's and [`Self::most_cost`].
@@ -1052,9 +1057,9 @@ impl Host {
         host
     }
 
-    /// The refresh or the mode's upper bound changed. The rate stays, so every size in bytes per
+    /// The refresh or the mode's bounds changed. The rate stays, so every size in bytes per
     /// frame follows the interval; the cost of a byte is the path's and stays too.
-    pub fn refresh(mut self, id: u32, interval_us: f64, upper: f64) -> Self {
+    pub fn refresh(mut self, id: u32, interval_us: f64, least: f64, upper: f64) -> Self {
         let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
             return self;
         };
@@ -1064,6 +1069,7 @@ impl Host {
         let part = cfg.bounded().interval_us / before_us;
         s.cfg = Config {
             interval_us: part * before_us,
+            least,
             upper,
             opening: part * s.cfg.opening,
             fixed: s.cfg.fixed.map(|fixed| part * fixed),
@@ -1216,7 +1222,7 @@ impl Host {
                 (stage, budget) = (other, bytes);
             }
         }
-        budget = s.cfg.in_range(budget.max(LEAST_BUDGET));
+        budget = s.cfg.in_range(budget.max(s.cfg.least));
         if let Some(fixed) = s.cfg.fixed {
             if budget >= fixed {
                 stage = Stage::Fixed;
@@ -1321,6 +1327,7 @@ mod tests {
         Config {
             address: 1,
             interval_us: T,
+            least: 0.0,
             upper: 40.0 * T,
             opening: 2.5 * T,
             stamp_error_us: 50.0,
@@ -1400,7 +1407,7 @@ mod tests {
     fn a_refresh_change_keeps_the_rate() {
         for cost in [0.08, 0.004] {
             let (host, before) = settled(cost);
-            let (host, after) = now(host.refresh(ID, T / 2.0, 20.0 * T));
+            let (host, after) = now(host.refresh(ID, T / 2.0, 0.0, 20.0 * T));
             assert!(
                 near(after.rate_bps, before.rate_bps),
                 "{before:?} {after:?}"
@@ -1409,7 +1416,7 @@ mod tests {
             assert!(near(after.target, before.target / 2.0));
             assert_eq!(after.cost, before.cost);
             // Its own bound holds a rate the new mode cannot use.
-            let (_, bound) = now(host.refresh(ID, T, 1.0 * T));
+            let (_, bound) = now(host.refresh(ID, T, 0.0, 1.0 * T));
             assert_eq!((bound.stage, bound.budget), (Stage::Mode, 1.0 * T));
         }
     }
@@ -1581,6 +1588,7 @@ mod tests {
                         let cfg = Config {
                             address: count(rng, 3),
                             interval_us: number(rng, T),
+                            least: number(rng, 5.0 * T),
                             upper: number(rng, 40.0 * T),
                             opening: number(rng, 2.5 * T),
                             stamp_error_us: number(rng, 100.0),
@@ -1596,7 +1604,10 @@ mod tests {
                             1 | 2 => host.reformat(id, rng.unit() < 0.5),
                             3 | 4 => host.fix(id, maybe(rng, 5.0 * T)),
                             5 => host.fix(id, Some(number(rng, 5.0 * T))),
-                            _ => host.refresh(id, number(rng, T), number(rng, 40.0 * T)),
+                            _ => {
+                                let (least, upper) = (number(rng, 5.0 * T), number(rng, 40.0 * T));
+                                host.refresh(id, number(rng, T), least, upper)
+                            }
                         };
                         continue;
                     }

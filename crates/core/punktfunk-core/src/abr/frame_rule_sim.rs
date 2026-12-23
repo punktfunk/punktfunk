@@ -84,6 +84,8 @@ pub(super) struct Scenario {
     id: &'static str,
     fps: f64,
     upper_mbps: f64,
+    /// The least the codec needs of this mode, Mbit/s.
+    lower_mbps: f64,
     secs: f64,
     /// Rate over time of each path, Mbit/s.
     paths: Vec<Spans>,
@@ -136,6 +138,7 @@ pub(super) fn scenario(id: &'static str, fps: f64, upper_mbps: f64, mbps: f64) -
         id,
         fps,
         upper_mbps,
+        lower_mbps: 0.0,
         secs: 30.0,
         paths: vec![vec![(0.0, FOREVER, mbps)]],
         depth_us: 100e3,
@@ -541,6 +544,7 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
             let cfg = Config {
                 address: v.seat.address,
                 interval_us: t,
+                least: sc.lower_mbps * MBIT * t,
                 upper: sc.upper_mbps * MBIT * t,
                 opening: 20.0f64.min(sc.upper_mbps) * MBIT * t,
                 stamp_error_us: sc.stamp_error_us,
@@ -1513,6 +1517,27 @@ fn h1_an_encoder_too_slow_for_the_refresh_says_so() {
 #[test]
 fn h1_an_encoder_that_never_catches_up_says_so() {
     h1_slow("H1-slower-encoder", true, 1.2);
+}
+
+/// A codec that needs 62 Mbit/s of this mode, on a link that dips under it.
+#[test]
+fn h3_the_rate_stays_over_the_codecs_floor() {
+    let mut sc = scenario("H3", 60.0, 200.0, 245.0);
+    sc.lower_mbps = 62.0;
+    sc.paths[0].push((10.0, 20.0, 50.0));
+    sc.phases = vec![10.0, 20.0];
+    let rows = &run(&sc)[0];
+    let dip = between(rows, 12.0, 20.0);
+    let named = share_of(dip, |d| d.why == Why::LinkTooSlow);
+    let least = rows
+        .iter()
+        .map(|r| r.decision.rate_bps / 1e6)
+        .fold(f64::MAX, f64::min);
+    let after = rates(rows, 25.0, 30.0);
+    println!("H3: {least:.1} at the least, named {named:.2}, {after:.0} after");
+    assert!(least >= 61.9, "{least}");
+    assert!(named > 0.9, "{named}");
+    assert!(near(after, 0.7 * 245.0, 0.15), "{after}");
 }
 
 #[test]

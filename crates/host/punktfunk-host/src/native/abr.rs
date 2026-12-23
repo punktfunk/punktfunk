@@ -178,14 +178,14 @@ impl Recorder {
         };
     }
 
-    /// The session now streams `mode` in `format` out of `encoder`, a PyroWave stream at no more
-    /// than its `pin`.
+    /// The session now streams `mode` in `format` out of `encoder`, a PyroWave stream inside
+    /// its `bounds_kbps`.
     pub(crate) fn streams(
         &self,
         mode: Mode,
         format: VideoFormat,
         encoder: &str,
-        pin_kbps: Option<u32>,
+        bounds_kbps: Option<(u32, u32)>,
     ) {
         self.push(
             Instant::now(),
@@ -195,7 +195,8 @@ impl Recorder {
                 refresh_mhz: mode.millihz(),
                 codec: format.codec.as_str().to_owned(),
                 encoder: encoder.to_owned(),
-                upper_kbps: pin_kbps.or_else(|| upper_kbps(mode, format)),
+                upper_kbps: bounds_kbps.map_or_else(|| upper_kbps(mode, format), |b| Some(b.1)),
+                lower_kbps: bounds_kbps.map(|b| b.0),
                 ..self.0.config.clone()
             }),
         );

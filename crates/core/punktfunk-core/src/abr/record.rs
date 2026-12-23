@@ -110,6 +110,8 @@ pub struct Config {
     pub upper_kbps: Option<u32>,
     /// The rate the session opened at. A fixed rate opens at itself.
     pub opening_kbps: Option<u32>,
+    /// The least the codec needs of this mode. `None` for one that takes any rate.
+    pub lower_kbps: Option<u32>,
 }
 
 /// Who controls a session's rate.
@@ -337,9 +339,10 @@ impl Config {
         put::<2>(out, self.path);
         put::<4>(out, self.upper_kbps);
         put::<4>(out, self.opening_kbps);
+        put::<4>(out, self.lower_kbps);
     }
 
-    /// A value that ends after the names comes from a host without the last three.
+    /// A value that ends after the names comes from a host without the last four.
     fn from_value(v: &mut &[u8]) -> Result<Config> {
         let link = |v: &mut &[u8]| -> Result<LinkFacts> {
             Ok(LinkFacts {
@@ -366,6 +369,7 @@ impl Config {
             path: if v.is_empty() { None } else { take::<2, _>(v)? },
             upper_kbps: if v.is_empty() { None } else { take::<4, _>(v)? },
             opening_kbps: if v.is_empty() { None } else { take::<4, _>(v)? },
+            lower_kbps: if v.is_empty() { None } else { take::<4, _>(v)? },
         })
     }
 }
@@ -667,6 +671,7 @@ mod tests {
             path: Some(2),
             upper_kbps: Some(290_000),
             opening_kbps: Some(20_000),
+            lower_kbps: Some(62_000),
         };
         let sent = Sent {
             index: u32::MAX,
@@ -777,21 +782,25 @@ mod tests {
         assert_eq!(record.entries[1], (5, Entry::End));
     }
 
-    /// A config entry that ends after its names, as version 1 files began with.
+    /// A config entry that ends after its names, as version 1 files began with, and one that ends
+    /// before the least rate.
     #[test]
     fn a_file_without_the_later_config_fields_reads() {
-        let mut f = file(&every_kind()[..1]);
-        let old = f.len() - HEADER_LEN - ENTRY_HEAD - 10;
-        f.truncate(f.len() - 10);
-        f[HEADER_LEN + 1..HEADER_LEN + 3].copy_from_slice(&(old as u16).to_le_bytes());
-        let record = read(&f).unwrap();
-        let Entry::Config(config) = &record.entries[0].1 else {
-            unreachable!()
-        };
-        assert_eq!((record.skipped, record.cut_at), (0, None));
-        assert_eq!(config.client_os, "android");
-        assert_eq!((config.path, config.upper_kbps), (None, None));
-        assert_eq!(config.opening_kbps, None);
+        for (missing, later) in [(14, [None; 3]), (4, [Some(2), Some(290_000), Some(20_000)])] {
+            let mut f = file(&every_kind()[..1]);
+            f.truncate(f.len() - missing);
+            let left = (f.len() - HEADER_LEN - ENTRY_HEAD) as u16;
+            f[HEADER_LEN + 1..HEADER_LEN + 3].copy_from_slice(&left.to_le_bytes());
+            let record = read(&f).unwrap();
+            let Entry::Config(config) = &record.entries[0].1 else {
+                unreachable!()
+            };
+            assert_eq!((record.skipped, record.cut_at), (0, None));
+            assert_eq!(config.client_os, "android");
+            let path = config.path.map(u32::from);
+            assert_eq!([path, config.upper_kbps, config.opening_kbps], later);
+            assert_eq!(config.lower_kbps, None);
+        }
     }
 
     /// The numbers in a file are the places of the rule's own names.
