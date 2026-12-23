@@ -21,8 +21,8 @@ use taffy::{NodeId, TaffyTree};
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) struct To(pub(crate) f64, pub(crate) (f64, f64));
 
-/// How a node arrives, once, and its place in the order. The nodes arrive outward from the place
-/// of the focused one.
+/// How a node arrives, once, and its place in the order. Rows and cards arrive outward from the
+/// place of the focused one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) enum Enter {
@@ -31,6 +31,9 @@ pub(crate) enum Enter {
     Row(usize),
     /// As a card ([`entrances::CARDS`]). The tree raises it to its size and place, and fades it in.
     Card(usize),
+    /// As a cell of a grid ([`entrances::GRID`]), so many steps after the first. Its painter draws
+    /// it coming, from [`super::Look::arrived`].
+    Cell(usize),
 }
 
 /// How a container takes a move along its axis that finds nothing: what it holds is pushed back
@@ -203,16 +206,26 @@ impl Tree {
     pub(super) fn arrive(&mut self, dt: f64, reduced: bool) {
         self.age += dt;
         let place = |n: &Node| match n.motion.as_ref()?.enter? {
-            Enter::Row(i) | Enter::Card(i) => Some(i),
+            Enter::Row(i) | Enter::Card(i) | Enter::Cell(i) => Some(i),
         };
         if !self.came && self.moving().iter().any(|n| place(self.node(*n)).is_some()) {
             self.came = true;
             let mut up = std::iter::successors(self.focus, |n| self.nodes.parent(*n));
             let from = up.find_map(|n| place(self.node(n))).unwrap_or(0);
-            let new = |spec| Entrance::new(spec, from, self.age, reduced);
-            self.entrance = Some([new(entrances::ROWS), new(entrances::CARDS)]);
+            let new = |spec, from| Entrance::new(spec, from, self.age, reduced);
+            self.entrance = Some([
+                new(entrances::ROWS, from),
+                new(entrances::CARDS, from),
+                new(entrances::GRID, 0),
+            ]);
         }
-        self.entrance = (self.entrance).filter(|both| both.iter().any(|e| !e.done(self.age)));
+        self.entrance = (self.entrance).filter(|all| all.iter().any(|e| !e.done(self.age)));
+    }
+
+    /// What the tree holds is new to the person: the next node with an [`Enter`] starts to arrive,
+    /// and all others with it.
+    pub(crate) fn arrive_again(&mut self) {
+        (self.came, self.entrance) = (false, None);
     }
 
     /// Whether the next frame moves something though nobody acts: an arrival, a value on its way
@@ -344,8 +357,9 @@ impl Tree {
                 }
             }
             let (mut row, mut card) = (None, EntranceAt::SETTLED);
-            if let (Some(enter), Some([rows, cards])) = (motion.enter, entrance) {
+            if let (Some(enter), Some([rows, cards, cells])) = (motion.enter, entrance) {
                 match enter {
+                    Enter::Cell(i) => row = Some(cells.at(i, age)),
                     Enter::Row(i) => row = Some(rows.at(i, age)),
                     Enter::Card(i) => card = cards.at(i, age),
                 }
