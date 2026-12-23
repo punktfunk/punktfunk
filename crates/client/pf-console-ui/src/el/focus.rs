@@ -228,7 +228,7 @@ pub struct Plate {
     t: f64,
     /// Unit direction of the last hop: which edges lead and which trail.
     axis: (f64, f64),
-    /// Travelling: set by a new target, cleared on landing.
+    /// Travelling: to a new target, or after one that moved under it. Cleared on landing.
     armed: bool,
     /// Opacity 0..1, easing toward `fade_to`.
     shown: f64,
@@ -471,10 +471,8 @@ impl Plate {
             .chain(self.size.iter().zip(size))
             .chain([(&self.flat, flat)])
             .all(|(s, g)| s.pos == g && s.vel == 0.0);
-        if landed {
-            self.arriving = false;
-            self.armed = false;
-        }
+        self.arriving &= !landed;
+        self.armed = !landed;
     }
 
     /// Still travelling, fading or pressed: the frame loop must keep drawing.
@@ -785,6 +783,30 @@ mod tests {
         }
         assert_eq!(p.rect().unwrap().0, r);
         assert!(p.press.is_none());
+    }
+
+    /// A target that moves under the plate keeps the frames coming until the plate is on it.
+    #[test]
+    fn a_plate_is_busy_until_it_has_caught_up_with_its_target() {
+        let ui = Frame::default();
+        let mut p = Plate::default();
+        let id = super::super::Id::new("t", 0);
+        let mut r = Rect::from_xywh(0.0, 0.0, 100.0, 50.0);
+        let frame = |p: &mut Plate, r| p.step(id, r, 8.0, 1.0 / 60.0, None, (0.0, 0.0), &ui);
+        for _ in 0..120 {
+            frame(&mut p, r);
+        }
+        assert!(!p.busy());
+        r.offset((30.0, 0.0));
+        frame(&mut p, r);
+        for n in 0.. {
+            if !p.busy() {
+                break;
+            }
+            assert!(n < 200, "it lands");
+            frame(&mut p, r);
+        }
+        assert_eq!(p.rect().unwrap().0, r);
     }
 
     /// Travelling right, as one motion: the front covers most of the hop while the back
