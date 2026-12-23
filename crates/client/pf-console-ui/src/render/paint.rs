@@ -6,7 +6,7 @@
 //! scroll, so it covers no neighbour. What lies wholly outside its scroll is not drawn.
 
 use super::motion::{stands, Recoil};
-use super::tree::{id, Follow, Kind, Node, Room, Scrolled, Tree};
+use super::tree::{id, Follow, Kind, Node, Scrolled, Tree};
 use super::{Fire, Look};
 use crate::anim::{approach, EntranceAt, Spring, BUMP_C, BUMP_K};
 use crate::el::layout::{hand_off, take_over};
@@ -25,10 +25,13 @@ impl Tree {
     /// Whether [`Self::frame`] may draw something else than its last one did. `false` is certain,
     /// and asking lays nothing out. Of `ui` only the margin counts: an owner that changes its
     /// colours draws a frame without asking.
-    // The console draws every frame. A surface that draws only on a change asks this.
-    #[cfg_attr(not(test), allow(dead_code))]
+    // The console draws every frame. The stream's chrome draws only on a change.
+    #[cfg(any(
+        test,
+        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+    ))]
     pub(crate) fn needs_frame(&self, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64) -> bool {
-        let room = Room::new(ui, fonts, (rect.width(), rect.height()), k);
+        let room = super::tree::Room::new(ui, fonts, (rect.width(), rect.height()), k);
         self.work.edits > 0
             || self.steered
             || self.due(&room)
@@ -40,7 +43,10 @@ impl Tree {
     /// each for a painter, a line of words and the focus plate with its shadow, and one for a
     /// list that can scroll, whose soft edges draw anywhere in it. A painter counts with its
     /// node's rectangle, whether it draws on less of it or past it.
-    #[cfg_attr(not(test), allow(dead_code))] // As above.
+    #[cfg(any(
+        test,
+        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+    ))]
     pub(crate) fn painted(&self) -> &[IRect] {
         &self.painted
     }
@@ -605,6 +611,6 @@ impl<'a> Walk<'a> {
 
 /// The pixels an anti-aliased fill of `r` can touch: `r` rounded out, plus 2 px. Skia's GPU
 /// analytic AA reaches half a pixel past the edge; the second pixel is slack.
-pub(crate) fn reach(r: Rect) -> IRect {
+fn reach(r: Rect) -> IRect {
     RoundOut::<IRect>::round_out(&r).with_outset((2, 2))
 }

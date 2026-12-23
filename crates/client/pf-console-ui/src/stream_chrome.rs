@@ -1,13 +1,14 @@
 //! The stream's chrome over the video: the stats panel, the corner pills, the bottom pill and the
-//! resize notice. Each HUD draw returns the pixels it can touch, so the presenter blends only
-//! those (`OverlayFrame::rects`); the resize notice covers the window. Platform-free so the Mac
-//! tests prove that reach on a raster and dump each piece.
+//! resize notice. The first three are the HUD, a tree of its own ([`HudView`]). It says when it
+//! has to be drawn again and which pixels it drew on, so the presenter blends only those
+//! (`OverlayFrame::rects`); the resize notice covers the window. Platform-free so the Mac tests
+//! prove that reach on a raster and dump each piece.
 //!
 //! On a side of a split window the chrome draws inside that side's part, and
 //! [`crate::roster::Roster`] says what it shows of the players on the side.
 
 use crate::glyphs::pad_icon;
-use crate::render::{self, reach, Painted, Painter};
+use crate::render::{self, Painted, Painter};
 use crate::theme::{fill, spinner, Fonts, Frame, ERROR, W};
 use crate::view::prelude::*;
 use crate::view::Host;
@@ -57,109 +58,20 @@ pub(crate) struct Hud<'a> {
     pub lost: bool,
 }
 
-/// Draw `hud` on a `width`×`height` canvas at display `scale`, its pills at `ui`'s opacity, over
-/// the loss card when there is one. Returns one rect per element drawn, each holding every
-/// pixel that element touched; the rest of the canvas is untouched.
-///
-/// The pills stand in the two top corners, never under the stats panel. The players' chip and
-/// their held places take the top left, the top right while the panel holds the top left. The
-/// mute and access pills take the top right, the top left while the panel holds the top right;
-/// in the chip's corner they stack under the held places. A corner whose column doesn't fit
-/// beside a top panel, a gap clear of it, starts its column below the panel's foot.
+/// Draws `hud` once, in a tree of its own. Answers what it drew on.
+#[cfg(test)]
 pub(crate) fn draw_hud(
     canvas: &Canvas,
     ui: &Frame,
     fonts: &Fonts,
     hud: &Hud,
-    (width, height): (u32, u32),
+    size: (u32, u32),
     scale: f32,
 ) -> Vec<IRect> {
-    let mut drawn = Vec::new();
-    if hud.lost {
-        draw_lost(canvas, ui, fonts, (width, height), scale);
-        drawn.push(IRect::from_wh(width as i32, height as i32));
-    }
-    let mut panel = None;
-    if let Some(stats) = hud.stats {
-        let osd_scale = scale * hud.stats_scale.clamp(0.5, 4.0);
-        let size = (width, height);
-        let corner = hud.stats_corner;
-        let at = draw_osd_panel(canvas, fonts, stats, size, osd_scale, corner);
-        drawn.push(reach(at));
-        panel = (!corner.bottom()).then_some(at);
-    }
-    let chip_left = hud
-        .stats
-        .is_none_or(|_| hud.stats_corner != HudCorner::TopLeft);
-    let left = hud.stats.is_some() && hud.stats_corner == HudCorner::TopRight;
-    // Each pill with its opacity and whether it sits top-left, in drawing order.
-    let mut column: Vec<(Pill<'_>, f32, bool)> = Vec::new();
-    let tags: Vec<Tag> = hud.tags.iter().map(|&n| Tag::player(n)).collect();
-    if !tags.is_empty() {
-        let chip = Pill::new(Size::Chip, Look::Video, "")
-            .lead(Lead::Mark(Mark::Pad(pad_icon(hud.pad))))
-            .trail(Trail::Tags(&tags));
-        column.push((chip, hud.tags_alpha, chip_left));
-    }
-    // Each held place: the player's tag, dimmed, and the time it still waits.
-    let waits: Vec<String> = (hud.held.iter())
-        .map(|&(_, waits)| pf_client_core::players::held_line(waits))
-        .collect();
-    for (&(number, _), line) in hud.held.iter().zip(&waits) {
-        let tag = Tag {
-            held: true,
-            ..Tag::player(number)
-        };
-        let held = Pill::new(Size::Chip, Look::Video, line).lead(Lead::Tag(tag));
-        column.push((held, 1.0, chip_left));
-    }
-    // A host mute stands; the player's own switches say so for a moment and go.
-    fn said(text: &str, dot: bool) -> Pill<'_> {
-        let p = Pill::new(Size::Chip, Look::Video, text);
-        match dot {
-            true => p.lead(Lead::Mark(Mark::Dot(ERROR))),
-            false => p,
-        }
-    }
-    if let Some(muted) = hud.mic_notice {
-        let text = punktfunk_core::audio::mic_mute_label(muted);
-        column.push((said(text, muted), 1.0, left));
-    }
-    if !hud.audio_mute.is_empty() {
-        column.push((said(hud.audio_mute, true), 1.0, left));
-    }
-    // The access chip (preset label + countdown) stacks under them. A full-control
-    // permanent session has none.
-    if let Some(access) = hud.access {
-        column.push((said(access, false), 1.0, left));
-    }
-    let (margin, gap) = (base::OSD_MARGIN * scale, base::PILL_GAP * scale);
-    // Each corner's column, top right and top left, starts under a top panel once any of its
-    // pills would come within a gap of it, so one gap runs through the column.
-    let mut tops = [margin; 2];
-    for (corner, top) in tops.iter_mut().enumerate() {
-        let mut y = margin;
-        let meets = (column.iter().filter(|c| usize::from(c.2) == corner)).any(|(p, _, left)| {
-            let r = pill_rect(fonts, p, (width, y, *left), scale);
-            y = r.bottom + gap;
-            panel.is_some_and(|at| at.intersects(r.with_outset((gap, gap))))
-        });
-        if let Some(at) = panel.filter(|_| meets) {
-            *top = at.bottom + gap;
-        }
-    }
-    for (p, alpha, left) in &column {
-        let top = &mut tops[usize::from(*left)];
-        let r = pill_rect(fonts, p, (width, *top, *left), scale);
-        p.paint(canvas, &ui.dim(*alpha), fonts, r, f64::from(scale));
-        drawn.push(reach(r));
-        *top = r.bottom + gap;
-    }
-    if let Some(text) = hud.pill {
-        let at = draw_hint_pill(canvas, ui, fonts, text, (width, height), scale);
-        drawn.push(at);
-    }
-    drawn
+    let mut view = HudView::new();
+    view.show(ui, fonts, hud, size, scale);
+    view.draw(canvas, ui, fonts);
+    view.painted().to_vec()
 }
 
 /// What one side's HUD shows, and the tree it stands in, kept from one frame to the next.
@@ -170,7 +82,6 @@ pub(crate) struct HudView {
     part: Rect,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl HudView {
     pub(crate) fn new() -> HudView {
         HudView {
@@ -598,64 +509,6 @@ fn fit_scale(scale: f32, width_at_scale: f32, budget: f32) -> f32 {
     }
 }
 
-/// Stats OSD: translucent rounded panel in `corner`, one line each, painted by role. Returns
-/// the panel's rectangle; the lines sit inside its padding.
-fn draw_osd_panel(
-    canvas: &Canvas,
-    fonts: &Fonts,
-    lines: &[HudLine],
-    (width, height): (u32, u32),
-    scale: f32,
-    corner: HudCorner,
-) -> Rect {
-    // Width is linear in scale; measure once, then fit so Detailed-tier lines stay in-window.
-    let widest_at = |s: f32| {
-        (lines.iter())
-            .map(|l| chrome_w(fonts, &l.text, s))
-            .fold(0.0f32, f32::max)
-    };
-    let width_at = |s: f32| widest_at(s) + 2.0 * (base::OSD_PAD_X + base::OSD_MARGIN) * s;
-    let scale = fit_scale(scale, width_at(scale), width as f32);
-
-    let (_, metrics) = fonts.font(W::Medium, chrome_px(scale)).metrics();
-    let line_h = metrics.descent - metrics.ascent + metrics.leading;
-    let widest = widest_at(scale);
-    let (pad_x, pad_y) = (base::OSD_PAD_X * scale, base::OSD_PAD_Y * scale);
-    let (w, h) = (
-        widest + 2.0 * pad_x,
-        line_h * lines.len() as f32 + 2.0 * pad_y,
-    );
-    let margin = base::OSD_MARGIN * scale;
-    let x = if corner.right() {
-        width as f32 - w - margin
-    } else {
-        margin
-    };
-    let y = if corner.bottom() {
-        height as f32 - h - margin
-    } else {
-        margin
-    };
-    let panel = Rect::from_xywh(x, y, w, h);
-    let radius = base::OSD_RADIUS * scale;
-    canvas.draw_rrect(
-        RRect::new_rect_xy(panel, radius, radius),
-        &fill(Color4f::new(0.0, 0.0, 0.0, 0.62)),
-    );
-    for (i, line) in lines.iter().enumerate() {
-        fonts.draw(
-            canvas,
-            &line.text,
-            f64::from(x + pad_x),
-            f64::from(y + pad_y - metrics.ascent + line_h * i as f32),
-            W::Medium,
-            chrome_px(scale),
-            role_color(line.role),
-        );
-    }
-    panel
-}
-
 /// Headline bright, breakdowns softer, asides dimmer, warnings in status red.
 fn role_color(role: Role) -> Color4f {
     match role {
@@ -666,24 +519,8 @@ fn role_color(role: Role) -> Color4f {
     }
 }
 
-/// Where a standing chip-sized `pill` stands in a top corner: `at` is the window width, the
-/// pill's top and whether it sits top-left. Drawn from state, not from the stats text, so it
-/// survives stats Off. Words, not a mute glyph Geist lacks.
-fn pill_rect(fonts: &Fonts, pill: &Pill, (width, top, left): (u32, f32, bool), scale: f32) -> Rect {
-    // Short; it fits any stream window, so take the display scale as-is.
-    let k = f64::from(scale);
-    let (w, h) = (pill.measure(fonts, k) as f32, pill.height(k) as f32);
-    let margin = base::OSD_MARGIN * scale;
-    let x = if left {
-        margin
-    } else {
-        width as f32 - w - margin
-    };
-    Rect::from_xywh(x, top, w, h)
-}
-
-/// Capture hint, access toast or exit hint: a pill centred near the bottom, at `ui`'s
-/// opacity. `scale` is the display UI scale. Returns the pill's [`reach`].
+/// The exit hint: a pill centred near the bottom, at `ui`'s opacity. `scale` is the display UI
+/// scale.
 pub(crate) fn draw_hint_pill(
     canvas: &Canvas,
     ui: &Frame,
@@ -691,9 +528,8 @@ pub(crate) fn draw_hint_pill(
     text: &str,
     (width, height): (u32, u32),
     scale: f32,
-) -> IRect {
-    // Capture hint already fills most of a 1280 px window at 100 %; fit to the
-    // window (4 % gutter) so 2× scale does not overrun both edges.
+) {
+    // Fit to the window (4 % gutter), as the capture hint in its place is.
     let pill = Pill::new(Size::Chip, Look::Video, text);
     let pill_w = |s: f32| pill.measure(fonts, f64::from(s)) as f32;
     let scale = fit_scale(scale, pill_w(scale), width as f32 * 0.96);
@@ -703,21 +539,6 @@ pub(crate) fn draw_hint_pill(
     let y = height as f32 - h - base::PILL_BOTTOM * scale;
     let r = Rect::from_xywh(x, y, w, h);
     pill.paint(canvas, ui, fonts, r, k);
-    reach(r)
-}
-
-/// A side's last controller left: the part dims under a card that says so, and how another
-/// player comes.
-fn draw_lost(canvas: &Canvas, ui: &Frame, fonts: &Fonts, (width, height): (u32, u32), scale: f32) {
-    use pf_l10n::console as c;
-    let n = Notice {
-        lead: notice::Lead::None,
-        title: c::console_side_no_controller_title(),
-        line: c::console_side_no_controller_body(),
-        buttons: &[],
-    };
-    let area = Rect::from_wh(width as f32, height as f32);
-    notice::draw_card(canvas, ui, fonts, &n, area, f64::from(scale));
 }
 
 /// Mid-stream resize cover: full-screen scrim + spinner + "Resizing…". The overlay
@@ -959,181 +780,75 @@ pub(crate) mod tests {
         });
     }
 
-    /// Both ways of drawing the HUD, over one sequence of frames.
-    pub(crate) struct Both {
-        pub(crate) view: HudView,
-        pub(crate) frames: usize,
-        pub(crate) rects: usize,
-        /// Rectangles that differ, and the most a channel does, of 1.
-        pub(crate) moved: Vec<String>,
-        pub(crate) off: Vec<(f32, usize, String)>,
-        /// The rasters that differ with every size a whole multiple of its design units: at
-        /// 50, 100 or 200 % with nothing shrunk to fit.
-        pub(crate) plain: usize,
-    }
-
-    impl Both {
-        pub(crate) fn new() -> Both {
-            Both {
-                view: HudView::new(),
-                frames: 0,
-                rects: 0,
-                moved: Vec::new(),
-                off: Vec::new(),
-                plain: 0,
-            }
-        }
-
-        /// Draws `hud` over `part` of a `window`, on an F16 surface each.
-        pub(crate) fn compare(
-            &mut self,
-            fonts: &Fonts,
-            hud: &Hud,
-            window: (u32, u32),
-            part: IRect,
-            scale: f32,
-            what: &str,
-        ) {
-            let ui = Frame::default();
-            let size = (part.width() as u32, part.height() as u32);
-            let wh = (window.0 as i32, window.1 as i32);
-            let info = |t| ImageInfo::new(wh, t, AlphaType::Premul, None);
-            let row = window.0 as usize * 16;
-            let draw = |paint: &mut dyn FnMut(&Canvas)| {
-                let f16 = info(ColorType::RGBAF16);
-                let mut surface = skia_safe::surfaces::raster(&f16, None, None).unwrap();
-                let canvas = surface.canvas();
-                canvas.clip_rect(Rect::from_irect(part), None, false);
-                canvas.translate((part.left as f32, part.top as f32));
-                paint(canvas);
-                let mut px = vec![0u8; row * window.1 as usize];
-                let f32s = info(ColorType::RGBAF32);
-                assert!(surface.read_pixels(&f32s, &mut px, row, (0, 0)));
-                px
-            };
-            let mut before = Vec::new();
-            let old = draw(&mut |canvas| before = draw_hud(canvas, &ui, fonts, hud, size, scale));
-            let new = draw(&mut |canvas| {
-                self.view.show(&ui, fonts, hud, size, scale);
-                self.view.draw(canvas, &ui, fonts);
-            });
-            for r in &mut before {
-                r.offset((part.left, part.top));
-            }
-            // The loss card fills the part and is cut there. The tree names 2 px more, as for
-            // every node.
-            if hud.lost {
-                before[0] = before[0].with_outset((2, 2));
-            }
-            self.frames += 1;
-            self.rects += before.len();
-            assert_eq!(before.len(), self.view.painted().len(), "{what}");
-            for (a, b) in before.iter().zip(self.view.painted()) {
-                if a != b {
-                    let edges = [
-                        (a.left, b.left),
-                        (a.top, b.top),
-                        (a.right, b.right),
-                        (a.bottom, b.bottom),
-                    ];
-                    let near = edges.iter().all(|(a, b)| (a - b).abs() <= 1);
-                    assert!(near, "{what}: {a:?} {b:?}");
-                    self.moved.push(format!("{what}: {a:?} {b:?}"));
-                }
-            }
-            let mut off = (0.0f32, 0);
-            for (a, b) in old.chunks_exact(4).zip(new.chunks_exact(4)) {
-                if a != b {
-                    let [a, b] = [a, b].map(|v| f32::from_ne_bytes(v.try_into().unwrap()));
-                    off = (off.0.max((a - b).abs()), off.1 + 1);
-                }
-            }
-            // A glyph a subpixel step over changes a channel by up to 0.36, a whole pixel by 0.92.
-            assert!(off.0 < 0.4, "{what}: off by {}", off.0);
-            if off.1 > 0 {
-                self.off.push((off.0, off.1, what.to_owned()));
-                let shown = self.view.shown.as_ref().expect("shown");
-                let fits = |p: &Panel| p.size == shown.stats_scale;
-                let whole = shown.pill_size == 1.0 && shown.panel.as_ref().is_none_or(fits);
-                self.plain += usize::from(whole && [0.5, 1.0, 2.0].contains(&scale));
-            }
-        }
-
-        pub(crate) fn report(&self, name: &str) {
-            println!(
-                "{name}: {} frames, {} rectangles; {} rectangles moved, {} rasters differ, {} plain",
-                self.frames,
-                self.rects,
-                self.moved.len(),
-                self.off.len(),
-                self.plain
-            );
-            for m in self.moved.iter().take(12) {
-                println!("  moved {m}");
-            }
-            let mut off = self.off.clone();
-            off.sort_by(|a, b| b.0.total_cmp(&a.0));
-            for (most, n, what) in off.iter().take(12) {
-                println!("  off by {most:.6} in {n} channels: {what}");
-            }
-        }
-    }
-
-    /// Every stats tier, corner, size and scale, bare and with every pill.
+    /// A HUD that shows what it last drew asks for no frame, so nothing is laid out or painted,
+    /// and what it drew on stands. A change asks for one, and only one that can move or resize a
+    /// node lays out: other words in the panel don't, as long as its widest line stays.
     #[test]
-    fn both_ways_draw_the_same_hud() {
-        let fonts = test_fonts(&[TEST_FALLBACK]);
-        let mut both = Both::new();
-        for language in ["en", "en-XA"] {
-            pf_l10n::with_language(language, || {
-                use pf_l10n::client as c;
-                let leave = c::notice_exit_keys("Ctrl+Alt+Shift+Q");
-                let hint = format!("{} · {leave}", c::notice_capture_click());
-                let tiers = [
-                    (StatsVerbosity::Compact, false),
-                    (StatsVerbosity::Normal, false),
-                    (StatsVerbosity::Detailed, true),
-                ];
-                let panels =
-                    tiers.map(|(tier, advanced)| Some(format(&snapshot(), tier, advanced)));
-                let sizes = [SIZES[0], SIZES[1], (534, 450), (640, 400), (1920, 1080)];
-                for lines in panels.iter().chain([&None]) {
-                    for corner in HudCorner::ALL {
-                        for (w, h) in sizes {
-                            for (scale, stats_scale) in SCALES.into_iter().chain([(1.35, 0.8)]) {
-                                for pills in [0, 1, 2] {
-                                    let hud = Hud {
-                                        stats: lines.as_deref(),
-                                        stats_corner: corner,
-                                        stats_scale,
-                                        mic_notice: [None, Some(true), Some(false)][pills],
-                                        audio_mute: [
-                                            "",
-                                            c::notice_audio_muted_host_and_device(),
-                                            "",
-                                        ][pills],
-                                        access: [None, Some(c::grant_ends_soon()), None][pills],
-                                        pill: [None, Some(hint.as_str()), Some("Toast")][pills],
-                                        held: [&[][..], &[(2, 272), (3, 9)], &[(4, 61)]][pills],
-                                        tags: [&[][..], &[1, 3], &[1]][pills],
-                                        tags_alpha: [1.0, 1.0, 0.5][pills],
-                                        pad: GamepadPref::Auto,
-                                        lost: false,
-                                    };
-                                    let n = lines.as_ref().map_or(0, Vec::len);
-                                    let what = format!(
-                                        "{language} {n} lines {corner:?} {w}x{h} x{scale} x{stats_scale} pills {pills}"
-                                    );
-                                    let part = IRect::from_wh(w as i32, h as i32);
-                                    both.compare(&fonts, &hud, (w, h), part, scale, &what);
-                                }
-                            }
-                        }
-                    }
-                }
-            });
+    fn an_unchanged_hud_asks_for_nothing() {
+        let (ui, fonts) = (Frame::default(), test_fonts(&[]));
+        let stats = |last: &str| {
+            let mut lines = format(&snapshot(), StatsVerbosity::Normal, false);
+            lines.last_mut().expect("a line").text = last.to_owned();
+            lines
+        };
+        let (a, b) = (stats("lost 2.4%"), stats("lost 0.1%"));
+        let c =
+            stats("a line that is far wider than every other one of the panel, by its many words");
+        let first = Hud {
+            stats: Some(&a),
+            stats_corner: HudCorner::TopRight,
+            stats_scale: 1.0,
+            mic_notice: None,
+            audio_mute: "Muted",
+            access: Some("Guest"),
+            pill: Some("Click to capture"),
+            held: &[(2, 272)],
+            tags: &[1],
+            tags_alpha: 1.0,
+            pad: GamepadPref::Auto,
+            lost: false,
+        };
+        let (size, mut view) = ((1280, 720), HudView::new());
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 720)).unwrap();
+        let mut frame = |hud: &Hud, scale: f32| {
+            let asks = view.show(&ui, &fonts, hud, size, scale);
+            if asks {
+                view.draw(surface.canvas(), &ui, &fonts);
+            }
+            let done = view.host.tree().last();
+            (asks, done.edits, done.layouts, view.painted().to_vec())
+        };
+        let (asks, _, layouts, drew) = frame(&first, 1.0);
+        assert_eq!((asks, layouts, drew.len()), (true, 1, 6));
+        // A change, and the layouts of its frame.
+        type Step<'a> = (&'a str, &'a dyn Fn(&mut Hud<'a>), usize);
+        let steps: [Step; 6] = [
+            ("another line", &|h| h.stats = Some(&b), 0),
+            ("the widest line", &|h| h.stats = Some(&c), 1),
+            ("a pill comes", &|h| h.mic_notice = Some(true), 1),
+            ("a corner", &|h| h.stats_corner = HudCorner::BottomLeft, 1),
+            ("a held second", &|h| h.held = &[(2, 271)], 1),
+            ("a step of the fade", &|h| h.tags_alpha = 0.9, 1),
+        ];
+        for (what, change, layouts) in steps {
+            let mut hud = first;
+            change(&mut hud);
+            let (asks, edits, laid, drew) = frame(&hud, 1.0);
+            println!("{what}: {edits} edits, {laid} layouts");
+            assert!(asks, "{what}");
+            assert_eq!(laid, layouts, "{what}");
+            let again = frame(&hud, 1.0);
+            assert!(!again.0, "{what}, again");
+            assert_eq!(again.3, drew, "{what}, again");
+            // Float noise in the scale and a sliver of a fade are no change.
+            let near = Hud {
+                tags_alpha: hud.tags_alpha - 0.004,
+                ..hud
+            };
+            assert!(!frame(&near, 1.001).0, "{what}, nearly");
+            assert!(frame(&first, 1.0).0, "{what}, back");
         }
-        both.report("sweep");
+        assert!(frame(&first, 1.25).0, "another display");
     }
 
     /// No pill lies over the stats panel: in every top corner, at every stats tier, size and

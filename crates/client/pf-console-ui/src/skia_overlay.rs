@@ -8,16 +8,15 @@
 
 use crate::console::{Console, ConsoleEntry, ConsoleHandles, FrameCost};
 use crate::shell::{ConsoleOptions, Shell};
-use crate::stream_chrome::{draw_hint_pill, draw_hud, draw_resize_scrim, Hud};
+use crate::stream_chrome::{draw_hint_pill, draw_resize_scrim, Hud, HudView};
 use crate::theme::Fonts;
 use anyhow::{anyhow, Context as _, Result};
 use ash::vk as avk;
 use ash::vk::Handle as _;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::sides::{MapAction, Rect, SideId, Sides, Who};
-use pf_client_core::trust::HudCorner;
 use pf_presenter::overlay::{
-    FrameCtx, HudLine, Overlay, OverlayAction, OverlayFrame, PointerInput, RingCommand, RingInput,
+    FrameCtx, Overlay, OverlayAction, OverlayFrame, PointerInput, RingCommand, RingInput,
     SessionPhase, SharedDevice,
 };
 use skia_safe::gpu::vk as skvk;
@@ -59,16 +58,12 @@ impl Slot {
     }
 }
 
-/// Damage key for the current ring slot, without its texts ([`Drawn`]).
+/// Damage key for the current ring slot, for what stands around the HUD. The HUD itself says when
+/// it changed ([`Side::show_hud`]).
 #[derive(PartialEq, Clone, Copy, Default)]
 struct DrawnKey {
     width: u32,
     height: u32,
-    /// The stats panel's corner (`HudCorner::ALL` index) and size in percent.
-    stats_corner: u8,
-    stats_pct: u16,
-    /// The microphone's notice: muted, live, or none showing.
-    mic_notice: Option<bool>,
     /// UI scale in percent. Text is identical across monitors, so scale must live in the key.
     scale_pct: u16,
     /// Banner alpha, quantized: a fade step redraws, a steady alpha does not.
@@ -77,11 +72,6 @@ struct DrawnKey {
     resize_step: u16,
     /// Ring draw state (`0` = closed). Opening animates every frame; settled is free.
     ring: u64,
-    /// The players' tags shown, one bit per number, and bit 0 while the side lost its last
-    /// controller.
-    players: u32,
-    /// The tags' alpha, quantized as the banner's.
-    tags_step: u8,
     /// The side's map is over the chrome. An open map redraws every frame, and the frame after
     /// it closes has to redraw too.
     map: bool,
@@ -96,68 +86,33 @@ impl DrawnKey {
         DrawnKey {
             width,
             height,
-            stats_corner: HudCorner::ALL
-                .iter()
-                .position(|c| *c == ctx.stats_corner)
-                .unwrap_or(0) as u8,
-            stats_pct: (ctx.stats_scale * 100.0).round() as u16,
-            mic_notice: ctx.mic_notice,
             scale_pct: (scale * 100.0).round() as u16,
             banner_step: c.banner_step,
             resize_step: c.resize_step,
             ring: c.ring_key,
-            players: c
-                .tags
-                .iter()
-                .fold(u32::from(c.lost), |m, &n| m | 1 << n.min(31)),
-            tags_step: (c.tags_alpha * 32.0).round() as u8,
             map: c.map,
         }
     }
 }
 
-/// What the current ring slot shows — re-render only when this changes. The texts are
-/// compared with the next frame's before any of them is copied.
+/// What the current ring slot shows around the HUD: re-render when this changes, or the HUD.
 #[derive(Default)]
 struct Drawn {
     key: DrawnKey,
-    stats: Option<Vec<HudLine>>,
-    hint: Option<String>,
-    /// Chip text. Countdown ticks once a minute, so a still chip is free per frame.
-    access: Option<String>,
-    /// Access toast; occupies the hint pill's slot while up.
-    notice: Option<String>,
-    /// The speakers' mute badge: the sentence, or empty while none shows.
-    audio_mute: String,
     /// The exit hint's words, which change when a pad comes or goes.
     banner: Option<String>,
-    /// The held places and their seconds left.
-    held: Vec<(u8, u32)>,
 }
 
 impl Drawn {
-    /// The slot already shows `key` with `ctx`'s texts and the exit hint's `banner`.
-    fn shows(&self, key: DrawnKey, ctx: &FrameCtx, banner: Option<&str>) -> bool {
-        self.key == key
-            && self.stats.as_deref() == ctx.stats
-            && self.hint.as_deref() == ctx.hint
-            && self.access.as_deref() == ctx.access
-            && self.notice.as_deref() == ctx.notice
-            && self.audio_mute == ctx.audio_mute.unwrap_or_default()
-            && self.banner.as_deref() == banner
-            && self.held == ctx.held
+    /// The slot already shows `key` with the exit hint's `banner`.
+    fn shows(&self, key: DrawnKey, banner: Option<&str>) -> bool {
+        self.key == key && self.banner.as_deref() == banner
     }
 
-    fn of(key: DrawnKey, ctx: &FrameCtx, banner: Option<&str>) -> Drawn {
+    fn of(key: DrawnKey, banner: Option<&str>) -> Drawn {
         Drawn {
             key,
-            stats: ctx.stats.map(<[HudLine]>::to_vec),
-            hint: ctx.hint.map(str::to_owned),
-            access: ctx.access.map(str::to_owned),
-            notice: ctx.notice.map(str::to_owned),
-            audio_mute: ctx.audio_mute.unwrap_or_default().to_owned(),
             banner: banner.map(str::to_owned),
-            held: ctx.held.to_vec(),
         }
     }
 }
@@ -181,6 +136,7 @@ struct Side {
     ring_k: f64,
     /// The players on this side, as its stream's chrome shows them while the window is split.
     roster: crate::roster::Roster,
+    hud: HudView,
     /// What this side's part of the split slot on glass shows, and where. `None` while that
     /// slot holds no part of this side.
     split_drawn: Option<(Rect, PartDrawn)>,
@@ -190,7 +146,7 @@ struct Side {
 enum PartDrawn {
     /// The console, rendered at this instant.
     Console(Instant),
-    /// The stream chrome, with its key and texts.
+    /// The stream chrome, with what stood around its HUD.
     Chrome(Drawn),
 }
 
@@ -198,11 +154,11 @@ enum PartDrawn {
 enum PartWants<'a> {
     /// The console; `idle` when no input moved it lately.
     Console { idle: bool },
-    /// The stream chrome under `key`, with `ctx`'s texts and the exit hint's `banner`.
+    /// The stream chrome under `key`, with the exit hint's `banner`; `hud` when its HUD changed.
     Chrome {
         key: DrawnKey,
-        ctx: &'a FrameCtx<'a>,
         banner: Option<&'a str>,
+        hud: bool,
     },
 }
 
@@ -218,8 +174,8 @@ fn part_shows(
         (Some((at, PartDrawn::Console(drew))), PartWants::Console { idle }) => {
             *at == part && *idle && now.duration_since(*drew) < IDLE_FRAME
         }
-        (Some((at, PartDrawn::Chrome(d))), PartWants::Chrome { key, ctx, banner }) => {
-            *at == part && d.shows(*key, ctx, *banner)
+        (Some((at, PartDrawn::Chrome(d))), PartWants::Chrome { key, banner, hud }) => {
+            *at == part && !hud && d.shows(*key, *banner)
         }
         _ => false,
     }
@@ -394,6 +350,8 @@ struct Chrome {
     lost: bool,
     /// The person's interface size: the console's live setting, else the stream's.
     ui: f32,
+    /// The HUD changed since it last drew ([`Side::show_hud`]).
+    hud: bool,
 }
 
 /// The chrome's scale over a part `height` px tall: the frame's, the console's size for that
@@ -437,6 +395,7 @@ impl Side {
             ring_touch: crate::pointer::Touch::default(),
             ring_k: 1.0,
             roster: Default::default(),
+            hud: HudView::new(),
             split_drawn: None,
         }
     }
@@ -609,13 +568,31 @@ impl Side {
             tags_alpha: 0.0,
             lost: false,
             ui: self.shell.as_ref().map_or(ctx.ui_scale, Shell::person_ui),
+            hud: false,
         }
+    }
+
+    /// Brings the HUD to `c` over `size` pixels at `scale`. `true` when it has to be drawn again.
+    ///
+    /// The HUD does not see a new colour. The console takes one only in a frame of its own, and
+    /// chrome that follows a console on the slot, or on its part of it, always redraws.
+    fn show_hud(
+        &mut self,
+        fonts: &Fonts,
+        ctx: &FrameCtx,
+        size: (u32, u32),
+        scale: f32,
+        c: &Chrome,
+    ) -> bool {
+        let fallback = crate::theme::Frame::default();
+        let ui = self.shell.as_ref().map_or(&fallback, |s| &s.ui);
+        self.hud.show(ui, fonts, &hud_of(ctx, c), size, scale)
     }
 
     /// The chrome on `canvas` over `size` pixels: the scrim under the HUD, which holds the
     /// players' chip and the loss card of a split window, the exit hint where no other pill
-    /// stands, the ring on top. Answers the HUD's rects, and whether the HUD alone drew; the
-    /// scrim, the banner and the ring blend over the whole part.
+    /// stands, the ring on top. The HUD is as [`Self::show_hud`] left it. Answers the HUD's
+    /// rects where it alone drew; the scrim, the banner and the ring blend over the whole part.
     fn draw_chrome(
         &mut self,
         canvas: &skia_safe::Canvas,
@@ -624,7 +601,7 @@ impl Side {
         size: (u32, u32),
         scale: f32,
         c: &Chrome,
-    ) -> (Vec<skia_safe::IRect>, bool) {
+    ) -> Option<&[skia_safe::IRect]> {
         // The stream's chrome draws in the look the console last drew; a plain connect in
         // the default one.
         let fallback = crate::theme::Frame::default();
@@ -632,9 +609,8 @@ impl Side {
         if let Some(phase) = c.resize_phase {
             draw_resize_scrim(canvas, fonts, size.0, size.1, phase, scale);
         }
-        let hud = hud_of(ctx, c);
-        let hud_rects = draw_hud(canvas, ui, fonts, &hud, size, scale);
-        let banner = hud.pill.is_none() && c.banner_step > 0;
+        self.hud.draw(canvas, ui, fonts);
+        let banner = hud_of(ctx, c).pill.is_none() && c.banner_step > 0;
         if let Some(text) = self.banner_text.as_ref().filter(|_| banner) {
             let faded = ui.dim(c.banner_alpha as f32);
             draw_hint_pill(canvas, &faded, fonts, text, size, scale);
@@ -648,7 +624,7 @@ impl Side {
         let map = (self.shell.as_mut())
             .is_some_and(|s| s.draw_own_map(canvas, size, ctx.height, fonts, ctx.pads));
         let hud_only = c.resize_phase.is_none() && !banner && c.ring_key == 0 && !map;
-        (hud_rects, hud_only)
+        hud_only.then(|| self.hud.painted())
     }
 }
 
@@ -1059,7 +1035,8 @@ impl SkiaOverlay {
         let base = self.base_cache_bytes();
         set_cache_limit(&mut self.gpu.as_mut().expect("init ran").context, base);
 
-        let c = self.sides[at].chrome(ctx);
+        let side = &mut self.sides[at];
+        let mut c = side.chrome(ctx);
         if ctx.stats.is_none()
             && ctx.hint.is_none()
             && ctx.access.is_none()
@@ -1077,7 +1054,10 @@ impl SkiaOverlay {
         }
         let scale = chrome_scale(ctx, &c, ctx.height);
         let key = DrawnKey::of(ctx, &c, ctx.width, ctx.height);
-        if !c.map && (self.drawn).shows(key, ctx, self.sides[at].banner_text.as_deref()) {
+        let size = (ctx.width, ctx.height);
+        let fonts = self.fonts.as_ref().expect("init ran");
+        c.hud = side.show_hud(fonts, ctx, size, scale, &c);
+        if !c.map && !c.hud && self.drawn.shows(key, side.banner_text.as_deref()) {
             return Ok(self.slots[self.current].as_ref().map(Slot::frame));
         }
 
@@ -1093,13 +1073,12 @@ impl SkiaOverlay {
         // requested size. A magnified 14 px bitmap is mush.
         let fonts = self.fonts.as_ref().expect("init ran");
         let side = &mut self.sides[at];
-        let size = (ctx.width, ctx.height);
-        let (hud_rects, hud_only) = side.draw_chrome(canvas, fonts, ctx, size, scale, &c);
-        slot.rects = hud_only.then(|| hud_rects.iter().map(vk_rect).collect());
+        let hud_rects = side.draw_chrome(canvas, fonts, ctx, size, scale, &c);
+        slot.rects = hud_rects.map(|rects| rects.iter().map(vk_rect).collect());
         flush(gpu, slot);
 
         self.current = next;
-        self.drawn = Drawn::of(key, ctx, self.sides[at].banner_text.as_deref());
+        self.drawn = Drawn::of(key, self.sides[at].banner_text.as_deref());
         Ok(Some(
             self.slots[next].as_ref().expect("just rendered").frame(),
         ))
@@ -1115,6 +1094,7 @@ impl SkiaOverlay {
         let base = self.base_cache_bytes();
         // Each chrome reads its clocks once per frame, before the gate.
         let mut chromes = Vec::with_capacity(ctxs.len());
+        let fonts = self.fonts.as_ref().expect("init ran");
         for ctx in ctxs {
             let side = self.sides.iter_mut().find(|s| s.side == ctx.side);
             let chrome = side.and_then(|side| {
@@ -1126,6 +1106,8 @@ impl SkiaOverlay {
                     let mut c = side.chrome(ctx);
                     let (tags, alpha, lost) = side.roster.shown(Instant::now());
                     (c.tags, c.tags_alpha, c.lost) = (tags.to_vec(), alpha, lost);
+                    let scale = chrome_scale(ctx, &c, ctx.part.h);
+                    c.hud = side.show_hud(fonts, ctx, (ctx.part.w, ctx.part.h), scale, &c);
                     c
                 })
             });
@@ -1150,8 +1132,8 @@ impl SkiaOverlay {
                     },
                     Some(c) => PartWants::Chrome {
                         key: DrawnKey::of(ctx, c, ctx.part.w, ctx.part.h),
-                        ctx,
                         banner: side.banner_text.as_deref(),
+                        hud: c.hud,
                     },
                 };
                 part_shows(side.split_drawn.as_ref(), ctx.part, &wants, now)
@@ -1198,7 +1180,7 @@ impl SkiaOverlay {
             side.draw_chrome(canvas, fonts, ctx, (r.w, r.h), scale, c);
             canvas.restore();
             let key = DrawnKey::of(ctx, c, r.w, r.h);
-            let drawn = Drawn::of(key, ctx, side.banner_text.as_deref());
+            let drawn = Drawn::of(key, side.banner_text.as_deref());
             side.split_drawn = Some((r, PartDrawn::Chrome(drawn)));
         }
         // The compact map across every side, drawn by any console in the window's look.
@@ -1430,6 +1412,18 @@ pub(crate) fn exit_hint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::test_fonts;
+    use punktfunk_core::hud::HudCorner;
+
+    /// A side whose HUD last drew `ctx` over its part.
+    fn drew(ctx: &FrameCtx, fonts: &Fonts) -> Side {
+        let mut side = Side::new(ctx.side, None);
+        let (c, size) = (side.chrome(ctx), (ctx.part.w, ctx.part.h));
+        side.show_hud(fonts, ctx, size, 1.0, &c);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((8, 8)).unwrap();
+        side.draw_chrome(surface.canvas(), fonts, ctx, size, 1.0, &c);
+        side
+    }
 
     /// A frame over `part` of a 1280×800 window with nothing to show but the exit hint.
     fn hint_only(shortcuts: &pf_client_core::shortcuts::Shortcuts, part: Rect) -> FrameCtx<'_> {
@@ -1496,13 +1490,14 @@ mod tests {
         h: 800,
     };
 
-    /// One side draws as it did before sides had players: whatever the run loop says of who is
-    /// on it, its chrome shows no tags and no loss, and its damage key stays the same.
+    /// Whatever the run loop says of who is on a lone side, its chrome shows no tags and no loss,
+    /// its damage key stays the same and its HUD asks for no frame.
     #[test]
     fn one_side_shows_no_players() {
         let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
         let ctx = hint_only(&shortcuts, WHOLE);
-        let mut side = Side::new(SideId::FIRST, None);
+        let fonts = test_fonts(&[]);
+        let mut side = drew(&ctx, &fonts);
         let before = side.chrome(&ctx);
         side.roster.set(&[1, 2], Instant::now());
         let tags = side.chrome(&ctx);
@@ -1511,6 +1506,7 @@ mod tests {
         for c in [&tags, &lost] {
             assert!(c.tags.is_empty() && !c.lost);
             assert!(DrawnKey::of(&ctx, c, 1280, 800) == DrawnKey::of(&ctx, &before, 1280, 800));
+            assert!(!side.show_hud(&fonts, &ctx, (1280, 800), 1.0, c));
         }
     }
 
@@ -1523,23 +1519,21 @@ mod tests {
         let closed = DrawnKey::of(&ctx, &c, 1280, 800);
         c.map = true;
         let open = DrawnKey::of(&ctx, &c, 1280, 800);
-        assert!(!Drawn::of(open, &ctx, None).shows(closed, &ctx, None));
+        assert!(!Drawn::of(open, None).shows(closed, None));
     }
 
     /// The exit hint's words are part of what the slot shows: a pad plugged in while the hint
     /// is up swaps them, though nothing else moved.
     #[test]
     fn new_exit_hint_words_redraw_the_slot() {
-        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
-        let ctx = hint_only(&shortcuts, WHOLE);
         let key = DrawnKey::default();
-        let drawn = Drawn::of(key, &ctx, Some("keyboard words"));
-        assert!(drawn.shows(key, &ctx, Some("keyboard words")));
-        assert!(!drawn.shows(key, &ctx, Some("pad words")));
+        let drawn = Drawn::of(key, Some("keyboard words"));
+        assert!(drawn.shows(key, Some("keyboard words")));
+        assert!(!drawn.shows(key, Some("pad words")));
     }
 
     /// A split slot is handed back while each part shows what it drew: an idle console
-    /// within its frame interval, or chrome with the same key and texts. Anything else in
+    /// within its frame interval, or chrome with the same key and HUD. Anything else in
     /// any part redraws the slot.
     #[test]
     fn a_split_part_redraws_only_when_it_changed() {
@@ -1554,11 +1548,14 @@ mod tests {
         let key = DrawnKey::default();
         let now = Instant::now();
         let console = |drew| Some((left, PartDrawn::Console(drew)));
-        let chrome = || Some((left, PartDrawn::Chrome(Drawn::of(key, &ctx, None))));
-        let chrome_of = |ctx| PartWants::Chrome {
-            key,
-            ctx,
-            banner: None,
+        let chrome = || Some((left, PartDrawn::Chrome(Drawn::of(key, None))));
+        let fonts = test_fonts(&[]);
+        let chrome_of = |next: &FrameCtx| {
+            let mut side = drew(&ctx, &fonts);
+            let c = side.chrome(next);
+            let hud = side.show_hud(&fonts, next, (left.w, left.h), 1.0, &c);
+            let banner = None;
+            PartWants::Chrome { key, banner, hud }
         };
         let (idle, busy) = (
             PartWants::Console { idle: true },
@@ -1635,204 +1632,5 @@ mod tests {
         assert_eq!(*heard.borrow(), [(b, true), (b, false)]);
         assert!(!overlay.ring_open(b), "B is gone");
         assert!(overlay.console_visible(a));
-    }
-
-    fn stats(first: &str) -> Vec<HudLine> {
-        use punktfunk_core::hud::Role;
-        [
-            (Role::Primary, first),
-            (
-                Role::Detail,
-                "received 120 fps · decoded 120 · presented 119",
-            ),
-            (
-                Role::Muted,
-                "host 0.9 ms · decode 0.6 ms · display 1.5 ms (avg)",
-            ),
-            (Role::Warn, "lost 2.4% · rtt 2.4 ms"),
-        ]
-        .map(|(role, text)| HudLine::new(role, text.to_owned()))
-        .to_vec()
-    }
-
-    /// One stream's HUD through a sequence of frames, drawn both ways: over a whole window,
-    /// then over each half of a split one, which also shows players and the loss of the last.
-    #[test]
-    fn both_ways_draw_the_same_overlay() {
-        use crate::stream_chrome::tests::Both;
-        use crate::theme::{test_fonts, TEST_FALLBACK};
-        let fonts = test_fonts(&[TEST_FALLBACK]);
-        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
-        let (a, b) = (stats("120 fps · 72.3 Mb/s"), stats("118 fps · 71.1 Mb/s"));
-        let at = |x: u32, w, h| Rect { x, y: 0, w, h };
-        type Step<'a> = (&'a str, &'a dyn Fn(&mut FrameCtx<'a>, &mut Chrome));
-        let steps: [Step; 22] = [
-            ("the hint alone", &|c, _| {
-                c.hint = Some("Click to capture · Ctrl+Alt+Shift+Q leaves")
-            }),
-            ("stats", &|c, _| c.stats = Some(&a)),
-            ("new numbers", &|c, _| c.stats = Some(&b)),
-            ("top right", &|c, _| c.stats_corner = HudCorner::TopRight),
-            ("the microphone", &|c, _| c.mic_notice = Some(true)),
-            ("access", &|c, _| c.access = Some("Guest access 12 min")),
-            ("the host's mute", &|c, _| {
-                c.audio_mute = Some("Audio muted on the host")
-            }),
-            ("bottom left", &|c, _| {
-                c.stats_corner = HudCorner::BottomLeft
-            }),
-            ("a held place", &|c, _| c.held = &[(2, 272)]),
-            ("its next second", &|c, _| c.held = &[(2, 271), (3, 9)]),
-            ("bottom right", &|c, _| {
-                c.stats_corner = HudCorner::BottomRight
-            }),
-            ("the microphone again", &|c, _| c.mic_notice = Some(false)),
-            ("the notice goes", &|c, _| c.mic_notice = None),
-            ("a toast", &|c, _| {
-                c.notice = Some("Access changed to View only")
-            }),
-            ("top left", &|c, _| c.stats_corner = HudCorner::TopLeft),
-            ("larger stats", &|c, _| c.stats_scale = 1.5),
-            ("another display", &|c, _| c.scale = 1.5),
-            ("a 200 % display", &|c, _| c.scale = 2.0),
-            ("the toast goes", &|c, _| c.notice = None),
-            ("stats off", &|c, _| c.stats = None),
-            ("nobody held", &|c, _| c.held = &[]),
-            ("back to 100 %", &|c, _| c.scale = 1.0),
-        ];
-        let parts = |split, w: u32, h: u32| match split {
-            0 => vec![at(0, w, h)],
-            _ => vec![at(0, w / 2, h), at(w / 2, w / 2, h)],
-        };
-        for (split, name) in [(0, "whole"), (1, "split")] {
-            let sides = 1 + split;
-            let mut both: Vec<Both> = (0..sides).map(|_| Both::new()).collect();
-            let mut side = Side::new(SideId::FIRST, None);
-            let mut ctxs: Vec<_> = (0..sides)
-                .map(|_| {
-                    let mut ctx = hint_only(&shortcuts, WHOLE);
-                    ctx.exit_hint = false;
-                    ctx
-                })
-                .collect();
-            for (i, (what, step)) in steps.iter().enumerate() {
-                for (w, h) in [(1280, 800), (1920, 1080)] {
-                    let places = parts(split, w, h);
-                    for (n, part) in places.into_iter().enumerate() {
-                        let ctx = &mut ctxs[n];
-                        (ctx.width, ctx.height, ctx.part) = (w, h, part);
-                        let mut c = side.chrome(ctx);
-                        if split == 1 {
-                            c.tags = [vec![], vec![1], vec![1, 3]][i % 3].clone();
-                            c.tags_alpha = [1.0, 0.5][i % 2];
-                            c.lost = n == 1 && i % 5 == 4;
-                        }
-                        // The second side runs behind the first.
-                        if n <= i {
-                            step(ctx, &mut c);
-                        }
-                        let scale = chrome_scale(ctx, &c, part.h);
-                        let hud = hud_of(ctx, &c);
-                        let (x, y) = (part.x as i32, part.y as i32);
-                        let at = skia_safe::IRect::from_xywh(x, y, part.w as i32, part.h as i32);
-                        let what = format!("{name} {n} {w}x{h} {what}");
-                        both[n].compare(&fonts, &hud, (w, h), at, scale, &what);
-                    }
-                }
-            }
-            for (n, both) in both.iter().enumerate() {
-                both.report(&format!("{name}, side {n}"));
-            }
-        }
-    }
-
-    /// Prints what a frame of the HUD costs both ways.
-    #[test]
-    fn what_a_hud_frame_costs() {
-        use crate::stream_chrome::HudView;
-        use crate::theme::{test_fonts, Frame, TEST_FALLBACK};
-        let fonts = test_fonts(&[TEST_FALLBACK]);
-        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
-        let (a, d) = (
-            stats("120 fps · 72.3 Mb/s"),
-            stats("3840×2160@120 · HEVC 10-bit · native-vulkan · HDR · 118 fps"),
-        );
-        let mut ctx = hint_only(&shortcuts, WHOLE);
-        ctx.exit_hint = false;
-        ctx.stats = Some(&a);
-        ctx.stats_corner = HudCorner::TopRight;
-        ctx.access = Some("Guest access 12 min");
-        ctx.audio_mute = Some("Audio muted on the host");
-        ctx.hint = Some("Click to capture");
-        let ui = Frame::default();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-        let mut side = Side::new(SideId::FIRST, None);
-        let c = side.chrome(&ctx);
-        const N: u32 = 20_000;
-        const M: u32 = 400;
-        let us = |t: Instant, n: u32| t.elapsed().as_nanos() as f64 / f64::from(n) / 1000.0;
-
-        let drawn = Drawn::of(DrawnKey::of(&ctx, &c, 1280, 800), &ctx, None);
-        let t = Instant::now();
-        for _ in 0..N {
-            let key = DrawnKey::of(&ctx, &c, 1280, 800);
-            assert!(std::hint::black_box(&drawn).shows(key, &ctx, None));
-        }
-        println!("unchanged: the key {:.3} us", us(t, N));
-        let mut view = HudView::new();
-        let size = (1280, 800);
-        view.show(&ui, &fonts, &hud_of(&ctx, &c), size, 1.0);
-        view.draw(surface.canvas(), &ui, &fonts);
-        let t = Instant::now();
-        for _ in 0..N {
-            let hud = hud_of(std::hint::black_box(&ctx), &c);
-            assert!(!view.show(&ui, &fonts, &hud, size, 1.0));
-        }
-        println!("unchanged: the tree {:.3} us", us(t, N));
-
-        fn cost<'a>(
-            name: &str,
-            ctx: &mut FrameCtx<'a>,
-            c: &Chrome,
-            (view, fonts): (&mut HudView, &Fonts),
-            mut change: impl FnMut(&mut FrameCtx<'a>, usize),
-        ) {
-            let (ui, size) = (Frame::default(), (1280, 800));
-            let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-            let (mut old, mut new, mut before) = (0.0, 0.0, 0.0);
-            let us = |t: Instant| t.elapsed().as_nanos() as f64 / f64::from(M) / 1000.0;
-            for i in 0..M as usize {
-                change(ctx, i);
-                let hud = hud_of(ctx, c);
-                surface.canvas().clear(skia_safe::Color::TRANSPARENT);
-                let t = Instant::now();
-                crate::stream_chrome::draw_hud(surface.canvas(), &ui, fonts, &hud, size, 1.0);
-                old += us(t);
-                surface.canvas().clear(skia_safe::Color::TRANSPARENT);
-                let t = Instant::now();
-                assert!(view.show(&ui, fonts, &hud, size, 1.0), "{name} {i}");
-                before += us(t);
-                view.draw(surface.canvas(), &ui, fonts);
-                new += us(t);
-            }
-            println!(
-                "{name}: {old:.1} us alone, {new:.1} us by the tree, {before:.1} before it draws"
-            );
-        }
-        let mut e = a.clone();
-        e[3].text = "lost 0.0% · rtt 1.1 ms".into();
-        let (ctx, on) = (&mut ctx, (&mut view, &fonts));
-        cost("a new widest line", ctx, &c, (on.0, on.1), |ctx, i| {
-            ctx.stats = Some([&d, &a][i % 2]);
-        });
-        cost("a new other line", ctx, &c, (on.0, on.1), |ctx, i| {
-            ctx.stats = Some([&e, &a][i % 2]);
-        });
-        cost("a pill comes or goes", ctx, &c, (on.0, on.1), |ctx, i| {
-            ctx.mic_notice = (i % 2 == 0).then_some(true);
-        });
-        cost("a corner change", ctx, &c, (on.0, on.1), |ctx, i| {
-            ctx.stats_corner = HudCorner::ALL[i % 4];
-        });
     }
 }
