@@ -1,5 +1,7 @@
 //! Sound through SDL's ALSA driver, on the device Kodi plays on.
 
+use std::cell::Cell;
+use std::ffi::{c_int, c_void};
 use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Result};
@@ -30,12 +32,12 @@ impl AudioOut for SdlAudio {
             channels: channels.into(),
             freq: rate as i32,
         };
-        // SAFETY: `spec` outlives the call, and no callback is given.
+        // SAFETY: `spec` outlives the call, and the callback uses none of its arguments.
         let stream = unsafe {
             SDL_OpenAudioDeviceStream(
                 SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
                 &spec,
-                None,
+                Some(on_sound_thread),
                 std::ptr::null_mut(),
             )
         };
@@ -64,6 +66,23 @@ impl AudioOut for SdlAudio {
             "sound device"
         );
         Ok(Box::new(port))
+    }
+}
+
+/// Runs on SDL's sound thread each time the device wants more. The device holds two helpings,
+/// 10.7 ms, so a wake-up later than that is a click. Real time lets the thread run before every
+/// ordinary one. It only copies one helping each time, so it starves nobody.
+unsafe extern "C" fn on_sound_thread(_: *mut c_void, _: *mut SDL_AudioStream, _: c_int, _: c_int) {
+    thread_local!(static RAISED: Cell<bool> = const { Cell::new(false) });
+    if RAISED.replace(true) {
+        return;
+    }
+    let param = libc::sched_param { sched_priority: 10 };
+    let policy = libc::SCHED_RR | libc::SCHED_RESET_ON_FORK;
+    // SAFETY: `param` is live for the call, and 0 names this thread.
+    if unsafe { libc::sched_setscheduler(0, policy, &param) } != 0 {
+        let error = std::io::Error::last_os_error();
+        tracing::warn!(%error, "sound thread priority not raised");
     }
 }
 
