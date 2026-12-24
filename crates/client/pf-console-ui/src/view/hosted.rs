@@ -34,6 +34,12 @@ pub(crate) trait Drawn: ScreenState {
     fn on_change(&self, _was: &Self::Props, _now: &Self::Props) -> Option<Self::Msg> {
         None
     }
+
+    /// A frame at scale `k` is about to be drawn, and `tree` is as the last one left it: the message
+    /// for a state in which something goes on by itself, as covers that decode.
+    fn on_frame(&self, _k: f64, _tree: &Tree) -> Option<Self::Msg> {
+        None
+    }
 }
 
 pub(crate) struct Hosted<S: Drawn> {
@@ -169,6 +175,9 @@ impl<S: Drawn> ScreenView for Hosted<S> {
     ) {
         let (ui, fx) = (ctx.ui, &mut Outbox::default());
         self.tree().clock(ctx.t);
+        if let Some(msg) = self.state.on_frame(k, self.host.tree()) {
+            self.tell(msg, ctx, fx);
+        }
         let props = self.now(ctx, fx);
         let step = |s: &mut Self, msg| {
             s.tell(msg, ctx, fx);

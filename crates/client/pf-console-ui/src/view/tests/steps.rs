@@ -1,16 +1,22 @@
-//! A screen whose state takes the steps itself: between lines, and against an end.
+//! A screen whose state takes the steps itself: between lines, against an end, and as time goes by.
 
 use crate::glyphs::Hint;
+use crate::render::Tree;
 use crate::screens::{Ctx, Focus, Outbox, ScreenState};
 use crate::testbed::Testbed;
 use crate::view::{prelude::*, Drawn, Hosted};
 use pf_client_core::menu_nav::{MenuDir, MenuPulse};
 
 /// Two lines of cells, 100 wide each. The lower one starts under the second cell of the upper one.
-struct Lines;
+#[derive(Default)]
+struct Lines {
+    /// The cell that a frame saw last at the start of the lower line.
+    seen: Option<f64>,
+}
 
 enum Msg {
     Go(MenuDir),
+    Seen(f64),
 }
 
 impl ScreenState for Lines {
@@ -28,6 +34,10 @@ impl ScreenState for Lines {
                 fx.focus = Some(Focus::Refused(dir));
                 Some(MenuPulse::Boundary)
             }
+            Msg::Seen(at) => {
+                self.seen = Some(at);
+                None
+            }
         }
     }
 
@@ -41,7 +51,7 @@ impl ScreenState for Lines {
 }
 
 #[component]
-fn View(name: &'static str) -> Element {
+fn View(seen: bool) -> Element {
     let go = |e: Event<MenuDir>| {
         if matches!(e.data().as_ref(), MenuDir::Up | MenuDir::Down) {
             send(Msg::Go(*e.data()));
@@ -49,7 +59,7 @@ fn View(name: &'static str) -> Element {
     };
     rsx! {
         column {
-            label: name,
+            label: "{seen}",
             recoil: Recoil::Whole(Axis::Vertical),
             onmove: go,
             row {
@@ -72,7 +82,14 @@ impl Drawn for Lines {
     const COMPONENT: fn(ViewProps) -> Element = View;
 
     fn props(&self, _: &Ctx) -> ViewProps {
-        ViewProps { name: "Lines" }
+        ViewProps {
+            seen: self.seen.is_some(),
+        }
+    }
+
+    fn on_frame(&self, k: f64, tree: &Tree) -> Option<Msg> {
+        let shows = tree.shows().any(|id| id == "low 0");
+        (self.seen.is_none() && shows).then_some(Msg::Seen(k))
     }
 }
 
@@ -81,7 +98,7 @@ impl Drawn for Lines {
 #[test]
 fn a_step_to_a_line_lands_nearest_across() {
     for (drawn, right, lands) in [(true, 2, "low 1"), (true, 0, "low 0"), (false, 2, "low 2")] {
-        let mut bed = Testbed::new(Hosted::of(Lines), &[]);
+        let mut bed = Testbed::new(Hosted::of(Lines::default()), &[]);
         bed.frames(usize::from(drawn));
         for _ in 0..right {
             bed.go(MenuDir::Right);
@@ -94,7 +111,7 @@ fn a_step_to_a_line_lands_nearest_across() {
 /// Focus stays, and what holds it is pushed away and comes home.
 #[test]
 fn a_refused_step_recoils() {
-    let mut bed = Testbed::new(Hosted::of(Lines), &[]);
+    let mut bed = Testbed::new(Hosted::of(Lines::default()), &[]);
     bed.settle();
     let home = bed.place("high 0");
     assert!(matches!(bed.go(MenuDir::Up), Some(MenuPulse::Boundary)));
@@ -103,4 +120,15 @@ fn a_refused_step_recoils() {
     bed.settle();
     assert_eq!(bed.place("high 0"), home);
     assert_eq!(bed.focus().as_deref(), Some("high 0"));
+}
+
+/// The state hears of a frame before it is drawn, with what the one before it showed.
+#[test]
+fn a_state_hears_of_a_frame() {
+    let mut bed = Testbed::new(Hosted::of(Lines::default()), &[]);
+    bed.k = 1.25;
+    bed.frames(1);
+    assert_eq!(bed.screen.seen, None, "nothing had been drawn");
+    bed.frames(1);
+    assert_eq!(bed.screen.seen, Some(1.25));
 }

@@ -397,6 +397,19 @@ impl Tree {
         near.map(|(_, name)| name.clone())
     }
 
+    /// What the targets are called of which the last frame showed any part.
+    #[cfg_attr(not(test), allow(dead_code))] // No screen goes by it yet.
+    pub(crate) fn shows(&self) -> impl Iterator<Item = &str> {
+        let shown = self.places.placed.iter().filter(|p| p.focus.is_some());
+        let shown = shown.filter(|p| !p.visible.is_empty());
+        shown.filter_map(|p| {
+            self.nodes
+                .get_node_context(NodeId::from(p.id.0))?
+                .id
+                .as_deref()
+        })
+    }
+
     /// What has focus recoils from a move `dir` that its owner refused.
     pub(crate) fn refuse(&mut self, dir: MenuDir) {
         if let Some(on) = self.focus {
