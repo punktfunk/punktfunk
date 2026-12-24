@@ -24,7 +24,7 @@ pub struct Toplevel {
     pub fullscreen: bool,
     /// Workspace name as the compositor spells it, not its id.
     pub workspace: String,
-    /// The head this window is on.
+    /// The head this window is on. Empty where the list names none.
     pub output: String,
 }
 
@@ -98,13 +98,18 @@ pub fn list_toplevels(compositor: Compositor, output: &str) -> Vec<Toplevel> {
 ///
 /// Never a client's answer: it names the operator's other monitors, which is
 /// what [`list_toplevels`] exists to keep out. KWin reads it over
-/// `org_kde_plasma_window_management` and GNOME from punktfunk's shell
-/// extension; neither names a window's head.
-pub fn list_all_toplevels(compositor: Compositor) -> Option<Vec<Toplevel>> {
+/// `org_kde_plasma_window_management`, which says where a window stands and
+/// not on which head: that is looked up in `heads`, and empty `heads` leave
+/// it out. GNOME reads it from punktfunk's shell extension, which names no
+/// window's head. Every other list names it by itself.
+pub fn list_all_toplevels(
+    compositor: Compositor,
+    heads: &[monitors::PhysicalMonitor],
+) -> Option<Vec<Toplevel>> {
     match compositor {
         Compositor::Hyprland => Some(hyprland::toplevels(None)),
         Compositor::Wlroots => Some(wlroots::toplevels(None)),
-        Compositor::Kwin => kwin_windows::toplevels(),
+        Compositor::Kwin => kwin_windows::toplevels(heads),
         Compositor::Mutter => gnome_windows::toplevels(),
         Compositor::Niri => Some(niri::desktop::toplevels(None)),
         Compositor::Umbriel => Some(umbriel::desktop::toplevels(None)),

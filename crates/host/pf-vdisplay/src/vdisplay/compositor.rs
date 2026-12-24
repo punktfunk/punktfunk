@@ -208,8 +208,9 @@ impl Reload {
 /// Where a game lease finds the game's window.
 #[derive(Clone, Copy)]
 pub enum WindowList {
-    /// The compositor's own list of toplevel windows.
-    Toplevels,
+    /// The compositor's own list of toplevel windows. `names_head`: it says which head each
+    /// window is on.
+    Toplevels { names_head: bool },
     /// The focused-app atom, which names a Steam title's app id.
     FocusAtom,
     /// Nowhere the host reads on this compositor.
@@ -296,7 +297,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
-                windows: WindowList::Toplevels,
+                windows: WindowList::Toplevels { names_head: true },
                 hdr: Hdr::Capturer { sdr10: false },
                 settles_env: true,
                 keep_monitors: true,
@@ -370,7 +371,7 @@ impl Compositor {
                 pointer: Pointer::Metadata,
                 pen: true,
                 own_clipboard: false,
-                windows: WindowList::Toplevels,
+                windows: WindowList::Toplevels { names_head: false },
                 hdr: Hdr::Capturer { sdr10: false },
                 settles_env: true,
                 // Mutter's sole-monitor config never reads the list.
@@ -404,7 +405,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
-                windows: WindowList::Toplevels,
+                windows: WindowList::Toplevels { names_head: true },
                 hdr: Hdr::Direct {
                     headless_pq: false,
                     plugin: false,
@@ -444,7 +445,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
-                windows: WindowList::Toplevels,
+                windows: WindowList::Toplevels { names_head: true },
                 hdr: Hdr::Direct {
                     headless_pq: true,
                     plugin: true,
@@ -481,7 +482,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
-                windows: WindowList::Toplevels,
+                windows: WindowList::Toplevels { names_head: true },
                 hdr: Hdr::Capturer { sdr10: false },
                 settles_env: false,
                 keep_monitors: true,
@@ -513,7 +514,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
-                windows: WindowList::Toplevels,
+                windows: WindowList::Toplevels { names_head: true },
                 // It captures directly but answers as the capturer does.
                 hdr: Hdr::Capturer { sdr10: false },
                 settles_env: false,
@@ -548,7 +549,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
-                windows: WindowList::Toplevels,
+                windows: WindowList::Toplevels { names_head: true },
                 // It captures directly but answers as the capturer does.
                 hdr: Hdr::Capturer { sdr10: false },
                 settles_env: false,
@@ -734,6 +735,11 @@ impl Compositor {
     /// Where a game lease finds the game's window on it.
     pub fn windows(self) -> WindowList {
         self.facts().windows
+    }
+
+    /// Its window list says which head each window is on.
+    pub fn names_window_heads(self) -> bool {
+        matches!(self.windows(), WindowList::Toplevels { names_head: true })
     }
 
     /// Where its HDR answer comes from, before a display exists.
@@ -1702,11 +1708,14 @@ mod tests {
                 "{c:?} clipboard"
             );
             let windows = match c.windows() {
-                WindowList::Toplevels => Win::Toplevels,
+                WindowList::Toplevels { .. } => Win::Toplevels,
                 WindowList::FocusAtom => Win::FocusAtom,
                 WindowList::None => Win::None,
             };
             assert_eq!(windows, r.windows, "{c:?} windows");
+            // wanted: GNOME's extension tells no head
+            let names_heads = r.windows == Win::Toplevels && !matches!(c, Mutter);
+            assert_eq!(c.names_window_heads(), names_heads, "{c:?} window heads");
             // gamescope's own build; direct capture; a headless head made in PQ; 10-bit SDR
             // from the capturer; HDR follows the content; HDR needs our capture plugin
             let hdr = [
