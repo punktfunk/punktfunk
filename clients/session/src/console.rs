@@ -2076,7 +2076,8 @@ fn build_rows(
             };
             let row = HostRow {
                 paired: h.paired,
-                can_wake: !e.online && !h.mac.is_empty() && !e.local,
+                invite_ended: h.invite.as_ref().map(|i| i.ended),
+                can_wake: h.invite.is_none() && !e.online && !h.mac.is_empty() && !e.local,
                 auto_wake_off: !auto_wake,
                 clipboard_sync: h.clipboard_sync,
                 keep_addr: h.keep_addr,

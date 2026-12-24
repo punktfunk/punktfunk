@@ -72,6 +72,10 @@ pub struct HostRow {
     pub saved: bool,
     /// mDNS advert or last probe succeeded.
     pub online: bool,
+    /// Joined through an invite, and whether that invite ended. Such a host has no online state
+    /// and answers no request. `None`: no invite.
+    #[serde(default)]
+    pub invite_ended: Option<bool>,
     /// Management API port (mDNS TXT or store).
     pub mgmt_port: u16,
     /// Offline with a stored MAC: the menu's Wake is offered.
@@ -161,6 +165,12 @@ impl HostRow {
 }
 
 impl HostRow {
+    /// The host answers this device's requests: its games, profiles and screens
+    /// ([`pf_client_core::trust::KnownHost::answers`]).
+    pub fn answers(&self) -> bool {
+        self.paired && self.invite_ended.is_none()
+    }
+
     /// OK on this card wakes its host before it connects: the host sleeps, has a MAC, and
     /// Auto-wake is on.
     pub fn wakes_on_ok(&self) -> bool {

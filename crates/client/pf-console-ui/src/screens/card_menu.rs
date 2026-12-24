@@ -407,6 +407,14 @@ impl CardMenu {
             rows.retain(|a| Self::section(*a) == shown);
             return rows;
         }
+        // A host with an invite is only ever joined: no row here asks it anything.
+        if let Some(ended) = host.invite_ended {
+            return match (&host.pin, ended) {
+                (Some(_), _) => vec![Action::Unpin],
+                (None, true) => vec![Action::Details],
+                (None, false) => vec![Action::ConnectWith, Action::Details],
+            };
+        }
         // Leads the menu, on a pinned card too: there it streams with the card's preset.
         let resume = host.resume.as_ref().filter(|_| host.paired && host.online);
         let mut a: Vec<Action> = resume.map(|_| Action::Resume).into_iter().collect();
@@ -443,12 +451,19 @@ impl CardMenu {
     /// Host details, section by section; the tab strip takes the sections in this order.
     /// Power leads: sleep and shut down are the rows a player reaches for nightly, the
     /// rest is set once. An empty section drops out, as does a stream row on this device's
-    /// own host. A found host has none: every row writes to a record it does not have.
+    /// own host. A found host has none: every row writes to a record it does not have. A host
+    /// with an invite has only the rows that ask the host nothing.
     fn details(&self, host: &HostRow, store: &dyn SettingsStore) -> Vec<Action> {
         if !host.saved {
             return Vec::new();
         }
         let mut a = Vec::new();
+        if host.invite_ended.is_some() {
+            a.push(Action::BindPreset);
+            a.extend((0..store.presets().len()).map(Action::Pin));
+            a.extend([Action::Clipboard, Action::Forget]);
+            return a;
+        }
         if host.can_wake && !host.online {
             a.push(Action::Wake);
         }
@@ -1897,6 +1912,25 @@ mod tests {
         };
         assert_eq!(all_rows(&found), Vec::new());
         assert_eq!(rows(&details(&found)), Vec::new());
+    }
+
+    /// The details of a host joined through an invite, before and after the invite ended, hold
+    /// what this device keeps for it and its removal.
+    #[test]
+    fn an_invited_hosts_details_ask_it_nothing() {
+        for ended in [false, true] {
+            let h = HostRow {
+                invite_ended: Some(ended),
+                online: false,
+                ..host()
+            };
+            let mut rows = all_rows(&h);
+            rows.retain(|a| !matches!(a, Action::Pin(_)));
+            assert_eq!(
+                rows,
+                [Action::BindPreset, Action::Clipboard, Action::Forget]
+            );
+        }
     }
 
     /// Details holds the rest, one section per tab: the speed test, logs and wake need what
