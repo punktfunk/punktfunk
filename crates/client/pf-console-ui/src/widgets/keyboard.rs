@@ -1,14 +1,13 @@
-//! The controller keyboard, the tray of named keys, and the text-entry rules every open field
-//! shares. Both trays rise from the screen's foot and draw one plate and one key face: the
+//! The controller keyboard, the face of a named key, and the text-entry rules every open field
+//! shares. A tray rises from the screen's foot. Every tray has one plate and one key face: the
 //! keyboard's keys share a row's width, a named key is as wide as its name.
 
-use crate::anim::{approach, Spring, TRAY_C, TRAY_K};
+use crate::anim::{Spring, TRAY_C, TRAY_K};
 use crate::el::{El, Id, Tree};
 use crate::pointer::Pointer;
-use crate::theme::{corner, fade, fill, stroke, Fonts, Frame, PanelStroke, Tone, Type, W};
+use crate::theme::{corner, fill, stroke, Fonts, Frame, PanelStroke, Tone, Type, W};
 use crate::theme::{ACCENT, TRAY_FILL};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
-use pf_client_core::overlay_actions::{key_legend, KEY_GRID};
 use skia_safe::{Canvas, Color4f, Paint, PathBuilder, RRect, Rect};
 
 /// A key's height, the gap between keys and the tray's padding round them, dp.
@@ -365,6 +364,7 @@ impl Keyboard {
 
     /// A pad or remote event for the open field over `text`. Typing lands through `admits`.
     /// Where the device's own keyboard types (`system`), the pad only confirms or closes.
+    #[cfg(test)]
     pub(crate) fn edit_menu(
         &mut self,
         ev: MenuEvent,
@@ -399,6 +399,7 @@ impl Keyboard {
     /// A pointer while the tray is up over `text`. The tray is modal: a press outside it
     /// closes the field rather than reaching the row underneath. `None` for a hover
     /// outside, which nothing takes.
+    #[cfg(test)]
     pub(crate) fn edit_pointer(
         &mut self,
         p: Pointer,
@@ -674,180 +675,6 @@ fn draw_check(canvas: &Canvas, cx: f64, cy: f64, k: f64, ink: skia_safe::Color4f
     canvas.draw_path(&path.detach(), &p);
 }
 
-/// What a press on the tray of named keys asks of its screen.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum TrayMsg {
-    None,
-    Pick(&'static str),
-    Close,
-}
-
-/// A tray of named keys rising from the bottom: a keyboard's keys by name, or a pad's buttons.
-/// Each key is a stored name and the legend it shows. Focus is the key's face in the accent; a
-/// chosen key is washed in it.
-pub(crate) struct KeyTray {
-    grid: Vec<Vec<(&'static str, String)>>,
-    row: usize,
-    col: usize,
-    /// 0 hidden → 1 seated; the keyboard's spring.
-    tray: Spring,
-    flash: f64,
-    /// Last drawn key rects — hit-testing and the column walk follow the sliding tray.
-    keys: Vec<Vec<Rect>>,
-}
-
-impl KeyTray {
-    pub(crate) fn new(grid: &[&[&'static str]], legend: impl Fn(&str) -> String) -> KeyTray {
-        let grid: Vec<Vec<_>> = (grid.iter())
-            .map(|row| row.iter().map(|n| (*n, legend(n))).collect())
-            .collect();
-        KeyTray {
-            keys: grid
-                .iter()
-                .map(|r| vec![Rect::new_empty(); r.len()])
-                .collect(),
-            grid,
-            row: 0,
-            col: 0,
-            tray: Spring::rest(0.0),
-            flash: 0.0,
-        }
-    }
-
-    /// The keys of `KEY_GRID`: a keyboard's, modifiers apart.
-    pub(crate) fn keys() -> KeyTray {
-        KeyTray::new(&KEY_GRID, key_legend)
-    }
-
-    /// Focus `key` if it is on the grid; otherwise the first key.
-    pub(crate) fn seat_on(&mut self, key: Option<&str>) {
-        let at = key.and_then(|name| {
-            (self.grid.iter().enumerate())
-                .find_map(|(r, row)| row.iter().position(|(k, _)| *k == name).map(|c| (r, c)))
-        });
-        (self.row, self.col) = at.unwrap_or((0, 0));
-    }
-
-    /// The key with focus: its name, and where it was drawn.
-    #[cfg(test)]
-    pub(crate) fn on(&self) -> (&'static str, Rect) {
-        (
-            self.grid[self.row][self.col].0,
-            self.keys[self.row][self.col],
-        )
-    }
-
-    /// Design units, the padding included.
-    pub(crate) fn height(&self) -> f64 {
-        let rows = self.grid.len() as f64;
-        rows * NAME_KEY_H + (rows - 1.0) * NAME_GAP + 2.0 * TRAY_PAD
-    }
-
-    /// Steps the tray toward shown or hidden: [`rise`]. A press's flash fades on the way.
-    pub(crate) fn seat(&mut self, shown: bool, reduce: bool, dt: f64) -> f64 {
-        let seat = rise(&mut self.tray, shown, reduce, dt);
-        self.flash = approach(self.flash, 0.0, dt, fade::APPEAR);
-        seat
-    }
-
-    pub(crate) fn covers(&self, p: Pointer) -> bool {
-        self.keys.iter().flatten().any(|r| p.hits(*r))
-    }
-
-    /// A press on a key picks it. Misses are swallowed — the tray is modal.
-    pub(crate) fn pointer(&mut self, p: Pointer) -> (TrayMsg, Option<MenuPulse>) {
-        if !p.press() {
-            return (TrayMsg::None, None);
-        }
-        let hit = self
-            .keys
-            .iter()
-            .enumerate()
-            .find_map(|(r, row)| p.pick(row).map(|c| (r, c)));
-        let Some((r, c)) = hit else {
-            return (TrayMsg::None, None);
-        };
-        (self.row, self.col) = (r, c);
-        self.flash = 1.0;
-        (TrayMsg::Pick(self.grid[r][c].0), Some(MenuPulse::Confirm))
-    }
-
-    pub(crate) fn menu(&mut self, ev: MenuEvent) -> (TrayMsg, Option<MenuPulse>) {
-        match ev {
-            MenuEvent::Move(dir) => {
-                let (r, c) = (self.row, self.col);
-                let x = self.keys[r][c].center_x();
-                let next = match dir {
-                    MenuDir::Left if c > 0 => (r, c - 1),
-                    MenuDir::Right if c + 1 < self.grid[r].len() => (r, c + 1),
-                    MenuDir::Up if r > 0 => (r - 1, nearest_col(&self.keys[r - 1], x)),
-                    MenuDir::Down if r + 1 < self.grid.len() => {
-                        (r + 1, nearest_col(&self.keys[r + 1], x))
-                    }
-                    _ => return (TrayMsg::None, Some(MenuPulse::Boundary)),
-                };
-                (self.row, self.col) = next;
-                (TrayMsg::None, Some(MenuPulse::Move))
-            }
-            MenuEvent::Confirm => {
-                self.flash = 1.0;
-                (
-                    TrayMsg::Pick(self.grid[self.row][self.col].0),
-                    Some(MenuPulse::Confirm),
-                )
-            }
-            MenuEvent::Back | MenuEvent::Secondary => (TrayMsg::Close, Some(MenuPulse::Confirm)),
-            _ => (TrayMsg::None, None),
-        }
-    }
-
-    /// The tray with its bottom at `bottom`, centred in `w`, risen by `seat`; `chosen` keys are
-    /// lit.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render(
-        &mut self,
-        canvas: &Canvas,
-        ui: &Frame,
-        fonts: &Fonts,
-        w: f64,
-        bottom: f64,
-        seat: f64,
-        k: f64,
-        chosen: &[&str],
-    ) {
-        let tray_w = (NAMES_W * k).min(w - 2.0 * TRAY_SIDE * k);
-        let tray_h = self.height() * k;
-        let x0 = (w - tray_w) / 2.0;
-        let y0 = bottom - tray_h * seat;
-        let rect = Rect::from_xywh(x0 as f32, y0 as f32, tray_w as f32, tray_h as f32);
-        plate(canvas, ui, rect, k);
-        let (gap, key_h) = (NAME_GAP * k, NAME_KEY_H * k);
-        let width = |l: &str| name_w(fonts, l, k) * k;
-        let run = |row: &[(&str, String)]| {
-            row.iter().map(|(_, l)| width(l)).sum::<f64>() + gap * (row.len() as f64 - 1.0)
-        };
-        // A row wider than the tray narrows the whole tray: keys, gaps and names alike.
-        let widest = self.grid.iter().map(|row| run(row)).fold(0.0, f64::max);
-        let fit = ((tray_w - 2.0 * TRAY_PAD * k) / widest).min(1.0);
-        for (r, row) in self.grid.iter().enumerate() {
-            let widths: Vec<f64> = row.iter().map(|(_, l)| width(l) * fit).collect();
-            let total: f64 = widths.iter().sum::<f64>() + gap * fit * (row.len() as f64 - 1.0);
-            let y = y0 + TRAY_PAD * k + r as f64 * (key_h + gap);
-            let mut x = x0 + (tray_w - total) / 2.0;
-            for (c, ((key, legend), kw)) in row.iter().zip(&widths).enumerate() {
-                let kr = Rect::from_xywh(x as f32, y as f32, *kw as f32, key_h as f32);
-                self.keys[r][c] = kr;
-                let focused = r == self.row && c == self.col;
-                let is_chosen = chosen.contains(key);
-                let pressed = focused.then_some(self.flash);
-                let wide = f64::from(kr.width());
-                draw_name(canvas, ui, fonts, legend, pressed, is_chosen, kr, wide, k);
-                x += kw + gap * fit;
-            }
-        }
-    }
-}
-
 /// How wide the key named `legend` is, dp.
 pub(crate) fn name_w(fonts: &Fonts, legend: &str, k: f64) -> f64 {
     (f64::from(fonts.at(Type::NOTE, k).measure(legend)) / k + NAME_AIR).max(NAME_UNIT)
@@ -893,18 +720,6 @@ pub(crate) fn draw_name(
     let (cx, cy) = (f64::from(r.center_x()), f64::from(r.center_y()));
     let name = fonts.at(Type::NOTE, k * fit);
     name.mid_centered(canvas, legend, cx, cy, ink);
-}
-
-/// Nearest key centre to `x` — Up/Down keep a keyboard column on staggered rows.
-fn nearest_col(row: &[Rect], x: f32) -> usize {
-    row.iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            (a.center_x() - x)
-                .abs()
-                .total_cmp(&(b.center_x() - x).abs())
-        })
-        .map_or(0, |(i, _)| i)
 }
 
 #[cfg(test)]
@@ -1123,27 +938,6 @@ mod tests {
         assert_eq!(k.tray_rect.bottom, 600.0, "seated on its first frame");
         let gone = k.seat(false, true, 1.0 / 60.0);
         assert_eq!(gone, 0.0, "gone on the frame it closes");
-
-        let mut t = KeyTray::keys();
-        assert_eq!(t.seat(true, true, 1.0 / 60.0), 1.0);
-        assert_eq!(t.seat(false, true, 1.0 / 60.0), 0.0);
-    }
-
-    /// On a narrow screen the tray of named keys narrows its keys until every row fits.
-    #[test]
-    fn the_key_tray_fits_a_narrow_screen() {
-        let ui = &crate::theme::Frame::default();
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((780, 1688)).unwrap();
-        let mut t = KeyTray::keys();
-        t.render(surface.canvas(), ui, &fonts, 780.0, 1688.0, 1.0, 2.0, &[]);
-        let plate = (32.0 + 2.0 * TRAY_PAD) as f32;
-        for key in t.keys.iter().flatten() {
-            assert!(
-                key.left >= plate - 0.5 && key.right <= 780.0 - plate + 0.5,
-                "{key:?}"
-            );
-        }
     }
 
     /// The key that types `ch`: its layer, row and column, and whether Shift goes first.
@@ -1269,36 +1063,6 @@ mod tests {
         assert!(permits(Charset::Hostname, '-'));
         assert!(!permits(Charset::Hostname, ' '));
         assert!(permits(Charset::Free, ' '));
-    }
-
-    #[test]
-    fn the_key_tray_walks_like_a_keyboard() {
-        let mut t = KeyTray::keys();
-        t.seat_on(Some("a"));
-        assert_eq!((t.row, t.col), (3, 1));
-        assert_eq!(t.menu(MenuEvent::Move(MenuDir::Right)).0, TrayMsg::None);
-        assert_eq!(t.menu(MenuEvent::Confirm).0, TrayMsg::Pick("s"));
-        // Undrawn rects are empty, so Up lands on column 0.
-        assert_eq!(t.menu(MenuEvent::Move(MenuDir::Up)).0, TrayMsg::None);
-        assert_eq!((t.row, t.col), (2, 0));
-        t.seat_on(Some("not a key"));
-        assert_eq!((t.row, t.col), (0, 0), "unknown: Esc");
-        assert!(matches!(
-            t.menu(MenuEvent::Move(MenuDir::Left)),
-            (TrayMsg::None, Some(MenuPulse::Boundary))
-        ));
-        assert_eq!(t.menu(MenuEvent::Back).0, TrayMsg::Close);
-    }
-
-    #[test]
-    fn the_grid_cursor_keeps_its_column_across_staggered_rows() {
-        let row: Vec<Rect> = (0..5)
-            .map(|i| Rect::from_xywh(i as f32 * 40.0 + 20.0, 0.0, 34.0, 30.0))
-            .collect();
-        assert_eq!(nearest_col(&row, 0.0), 0);
-        assert_eq!(nearest_col(&row, 118.0), 2);
-        assert_eq!(nearest_col(&row, 999.0), 4);
-        assert_eq!(nearest_col(&[], 10.0), 0);
     }
 
     #[test]

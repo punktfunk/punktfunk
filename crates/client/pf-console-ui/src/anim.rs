@@ -127,7 +127,7 @@ pub const PRESS_SCALE: f64 = 0.97;
 
 /// `k`/`c` come from [`SPRING_K`]/[`SPRING_C`], [`BUMP_K`]/[`BUMP_C`], [`TRAY_K`]/[`TRAY_C`]
 /// or [`SpringSpec::kc`].
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Spring {
     pub pos: f64,
     pub vel: f64,

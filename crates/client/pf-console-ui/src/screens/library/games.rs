@@ -16,7 +16,7 @@ use crate::glyphs::{Hint, HintKey};
 use crate::grid::{grid_col_hint, grid_step, step_cursor, GridDir, GridShape, StepResult, JUMP};
 use crate::library::{LibraryGame, LibraryPhase, LibraryView, Section, DESKTOP_ID};
 use crate::model::HostRow;
-use crate::screens::card_menu::CardMenu;
+use crate::screens::card_menu::{CardMenu, Cover};
 use crate::screens::profiles::{paired_hosts, ProfileBook, ProfilesScreen};
 use crate::screens::search::Search;
 use crate::screens::{ConnectIntent, Ctx, Focus, Outbox, Screen};
@@ -559,9 +559,10 @@ impl Library {
         }
         let host = self.host_now(ctx.hosts);
         // The desktop tile is the host, so its menu is the host's.
+        let cover = self.covers.art.get(&game.id).cloned().map(Cover);
         fx.options(match game.id == DESKTOP_ID {
             true => CardMenu::for_host(&host),
-            false => CardMenu::for_game(&host, game, self.covers.art.get(&game.id).cloned()),
+            false => CardMenu::for_game(&host, game, cover),
         });
         Some(MenuPulse::Confirm)
     }

@@ -221,7 +221,9 @@ fn run_verb(verb: Verb, h: &HostRow, ctx: &mut Ctx, fx: &mut Outbox) {
         }
         Verb::AddHost => super::card_menu::save_host(h, fx),
         Verb::Games => fx.tab = Some(crate::shell::Tab::Games),
-        Verb::ConnectWith => fx.push(Screen::CardMenu(CardMenu::connect_with(h))),
+        Verb::ConnectWith => fx.push(Screen::CardMenu(crate::view::Hosted::of(
+            CardMenu::connect_with(h),
+        ))),
         Verb::Profile => {
             if let Some(s) = ProfilesScreen::switch(h, ctx.profiles) {
                 let screen = s.opened(h, fx);
@@ -233,7 +235,9 @@ fn run_verb(verb: Verb, h: &HostRow, ctx: &mut Ctx, fx: &mut Outbox) {
             fx.cmds.push(ConsoleCmd::wake(&h.key, false));
             fx.toast = Some(pf_l10n::client::dial_waking(&h.name));
         }
-        Verb::Details => fx.push(Screen::CardMenu(CardMenu::host_details(h))),
+        Verb::Details => fx.push(Screen::CardMenu(crate::view::Hosted::of(
+            CardMenu::host_details(h),
+        ))),
     }
 }
 

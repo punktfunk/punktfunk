@@ -784,10 +784,10 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "pad menu",
-            Screen::PadMenu(crate::screens::pad_menu::PadMenuScreen::new(
+            Screen::PadMenu(Hosted::of(crate::screens::pad_menu::PadMenuScreen::new(
                 &pad,
                 crate::screens::pad_menu::Row::ALL.to_vec(),
-            )),
+            ))),
         ),
         (
             "input test",
@@ -837,7 +837,11 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "card menu: game",
-            Screen::CardMenu(CardMenu::for_game(&host, &game(0, "Hades II"), None)),
+            Screen::CardMenu(Hosted::of(CardMenu::for_game(
+                &host,
+                &game(0, "Hades II"),
+                None,
+            ))),
         ),
         (
             "search",
@@ -847,7 +851,7 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "card menu: connect with",
-            Screen::CardMenu(CardMenu::connect_with(&host)),
+            Screen::CardMenu(Hosted::of(CardMenu::connect_with(&host))),
         ),
         (
             "ring editor",
@@ -857,7 +861,10 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "key combination editor",
-            Screen::KeyComboEditor(KeyComboEditorScreen::new(&ctx, None, Default::default())),
+            Screen::KeyComboEditor(Hosted::of(KeyComboEditorScreen::new(
+                None,
+                Default::default(),
+            ))),
         ),
         (
             "preset menu",
@@ -927,14 +934,14 @@ fn side_only(g: &mut Gate) {
     let details = CardMenu::title_details_for_test(&hosts()[0], &game, None);
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::CardMenu(details),
+        Screen::CardMenu(Hosted::of(details)),
     ]);
     g.look(&mut s, "title details", true);
 
     let mut settings = pf_client_core::trust::Settings::default();
     let library = LibraryShared::default();
     let ctx = crate::screens::Ctx::test(&mut settings, &library);
-    let editor = KeyComboEditorScreen::new(&ctx, None, Default::default());
+    let editor = Hosted::of(KeyComboEditorScreen::new(None, Default::default()));
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
         Screen::KeyComboEditor(editor),

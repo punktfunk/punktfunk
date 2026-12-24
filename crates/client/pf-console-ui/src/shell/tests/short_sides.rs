@@ -157,7 +157,10 @@ fn beside_a_title_the_chip_stays_whole() {
             .map(|n| player(&format!("Pro Controller {n}"), n))
             .collect();
         let screen = || match players {
-            6 => Screen::PadMenu(PadMenuScreen::new(&pads[2], vec![Row::Player, Row::Forget])),
+            6 => Screen::PadMenu(crate::view::Hosted::of(PadMenuScreen::new(
+                &pads[2],
+                vec![Row::Player, Row::Forget],
+            ))),
             _ => Screen::ChangeOrder(ChangeOrderScreen::new()),
         };
         for (narrow, wide) in &sizes {
@@ -428,10 +431,12 @@ fn a_short_side_keeps_each_explainer_whole() {
                 for step in 0..8 {
                     s.handle_menu(MenuEvent::Move(MenuDir::Down));
                     let runs = frames(&mut s, &side(w, h), &[], 30);
-                    let Some(Screen::Settings(st)) = s.stack.last() else {
+                    let (ctx, top) = s.ctx_and_top();
+                    let Screen::Settings(st) = top else {
                         panic!("Settings is on top");
                     };
-                    let detail = st.detail_for_test().to_owned();
+                    let on = st.row(&ctx).expect("a row has focus");
+                    let detail = crate::screens::settings::rows::detail(on, &ctx).into_owned();
                     let lines = said(&runs, &detail);
                     let wrong = match lines.is_empty() {
                         true if !detail.is_empty() => format!("{detail:?} is not drawn"),

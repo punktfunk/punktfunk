@@ -18,8 +18,9 @@ use skia_safe::{Canvas, Rect};
 
 /// The strip, with the text of its first label on the margin. The current label is always in view.
 #[component]
-#[allow(dead_code)] // No screen with sections is drawn from a component yet.
 pub(crate) fn Tabs(
+    /// What a step finds the current tab by ([`Focus::On`](crate::screens::Focus)).
+    id: Option<String>,
     labels: Vec<String>,
     /// The current one.
     at: usize,
@@ -45,16 +46,18 @@ pub(crate) fn Tabs(
             carousel: true,
             tight: Tight { least: TAB_LEAST, hang: PILL_PAD_X },
             for (i, label) in labels.into_iter().enumerate() {
-                // A press takes the whole height of the strip: the words are small for a finger.
+                // A press takes the whole height of the strip: the words are small for a finger. A
+                // label is pressed and needs no focus for it, so a hover moves none.
                 column {
                     key: "{i}",
-                    onpointer: move |e: Event<Touched>| {
-                        if e.data().kind == PointerKind::Press {
-                            ontab.call(i);
-                        }
+                    onpointer: move |e: Event<Touched>| match e.data().kind {
+                        PointerKind::Press => ontab.call(i),
+                        PointerKind::Move => e.prevent_default(),
+                        _ => {}
                     },
                     column { height: TAB_PILL_TOP }
                     column {
+                        id: id.clone().filter(|_| i == at),
                         height: TAB_PILL_H,
                         padding: PILL_PAD_X,
                         focusable: (i == at).then_some(PILL_CORNER),
@@ -83,8 +86,9 @@ impl Painter for Tab {
         (fonts.at(TAB, k).measure(&self.label) / k as f32, 0.0)
     }
 
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
+    /// The words stand in the unrounded place: a node on whole pixels is up to half a pixel off it.
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, _: Rect, k: f64, look: &Look) {
         let ink = ui.ink(if self.on { Tone::FULL } else { Tone::SECOND });
-        text_tab(canvas, fonts, &self.label, rect, TAB.size * k, ink);
+        text_tab(canvas, fonts, &self.label, look.room, TAB.size * k, ink);
     }
 }

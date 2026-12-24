@@ -6,7 +6,7 @@ use crate::input::Key;
 use crate::model::HostRow;
 use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
-use crate::screens::{Ctx, Outbox, Screen, ScreenState, ScreenView};
+use crate::screens::{Ctx, Focus, Outbox, Screen, ScreenState, ScreenView};
 use crate::theme::{Fonts, Frame};
 use crate::view::{prelude::*, Drawn, Hosted};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
@@ -216,6 +216,125 @@ fn every_screen_shows_the_consoles_time() {
         assert_eq!(SHOWS.get(), bed.t);
         assert!(bed.screen.moves(), "a spinner asks for frames");
     }
+}
+
+/// Rows one under the other, and a hint that names the one with focus. OK takes a row away, puts
+/// "new" in the place of "old", and on "ask" lays a question over them all. "c" has focus after that.
+struct Rows {
+    all: Vec<&'static str>,
+    on: &'static str,
+    asks: bool,
+}
+
+enum Did {
+    On(&'static str),
+    Ok(&'static str),
+    No,
+}
+
+impl ScreenState for Rows {
+    type Msg = Did;
+
+    fn step(&mut self, msg: Did, _: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        match msg {
+            Did::On(row) => self.on = row,
+            Did::Ok("ask") => {
+                self.asks = true;
+                fx.focus = Some(Focus::On("c".into()));
+            }
+            Did::Ok("old") => self.all.iter_mut().for_each(|r| {
+                if *r == "old" {
+                    *r = "new";
+                }
+            }),
+            Did::Ok(row) => self.all.retain(|r| *r != row),
+            Did::No => self.asks = false,
+        }
+        Some(MenuPulse::Confirm)
+    }
+
+    fn title(&self) -> String {
+        "Rows".into()
+    }
+
+    fn hints(&self, _: &Ctx) -> Vec<Hint> {
+        vec![Hint::new(HintKey::Confirm, self.on)]
+    }
+}
+
+#[component]
+fn Asking(all: Vec<&'static str>, asks: bool) -> Element {
+    rsx! {
+        for row in all {
+            column {
+                key: "{row}",
+                id: row,
+                label: row,
+                focusable: 8.0,
+                height: 40,
+                onfocus: move |_| send(Did::On(row)),
+                onactivate: move |_| send(Did::Ok(row)),
+            }
+        }
+        if asks {
+            column { modal: true, onback: |_| send(Did::No),
+                column { id: "yes", focusable: 8.0, height: 40 }
+            }
+        }
+    }
+}
+
+impl Drawn for Rows {
+    type Props = AskingProps;
+    const COMPONENT: fn(AskingProps) -> Element = Asking;
+
+    fn props(&self, _: &Ctx) -> AskingProps {
+        AskingProps {
+            all: self.all.clone(),
+            asks: self.asks,
+        }
+    }
+}
+
+/// Where a step leaves focus elsewhere, because it took away the row that had it or what lay over
+/// the rows, the hints and the voice go by the new row at the end of the input. A row that no frame
+/// has placed yet gets focus with the next frame, and no other row gets it for that long.
+#[test]
+fn the_hints_follow_focus_within_the_input_that_moves_it() {
+    let rows = Rows {
+        all: vec!["ask", "a", "old", "b", "c"],
+        on: "",
+        asks: false,
+    };
+    let mut bed = Testbed::new(Hosted::of(rows), &[]);
+    let hint = |bed: &mut Testbed<Hosted<Rows>>| {
+        let hint = bed.with(|s, ctx, _| s.hints(ctx)).remove(0);
+        hint.label.to_string()
+    };
+    bed.settle();
+    assert_eq!(hint(&mut bed), "ask");
+    bed.pad(MenuEvent::Confirm);
+    bed.settle();
+    assert_eq!(bed.focus().as_deref(), Some("yes"));
+    bed.pad(MenuEvent::Back);
+    assert_eq!(
+        hint(&mut bed),
+        "c",
+        "it has focus once the question is gone"
+    );
+    assert_eq!(bed.spoken().as_deref(), Some("c"));
+
+    bed.settle();
+    bed.pad(MenuEvent::Confirm);
+    assert_eq!(hint(&mut bed), "b", "c is gone");
+    bed.settle();
+    bed.go(MenuDir::Up);
+    bed.settle();
+    bed.pad(MenuEvent::Confirm);
+    assert_eq!(hint(&mut bed), "old");
+    bed.frames(1);
+    assert_eq!(hint(&mut bed), "new");
+    assert_eq!(bed.focus().as_deref(), Some("new"));
 }
 
 /// A console hands it the same, though it knows of the screen only by its line in the list of

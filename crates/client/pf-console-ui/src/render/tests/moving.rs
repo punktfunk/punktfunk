@@ -459,6 +459,8 @@ struct Walk {
     ms: usize,
     /// How wide the frame is, design units.
     wide: f64,
+    /// Whether what is drawn is cut anywhere: a plate presses against the edge of what it lies on.
+    edges: bool,
 }
 
 impl Walk {
@@ -474,17 +476,25 @@ impl Walk {
             drew: Vec::new(),
             ms: 0,
             wide: 400.0,
+            edges: true,
         }
     }
 
     fn run(&mut self, ms: usize) {
-        let canvas = skia_safe::utils::new_null_canvas();
         let rect = Rect::from_wh((self.wide * self.k) as f32, (300.0 * self.k) as f32);
+        let beside = (100.0 * self.k) as f32;
+        let all = rect.with_outset((beside, beside));
+        let endless = skia_safe::utils::new_null_canvas();
+        let mut picture = skia_safe::PictureRecorder::new();
         for _ in 0..ms {
             self.ms += 1;
             crate::el::frame_begins();
             let (tree, ui, k) = (&mut self.tree, &self.ui, self.k);
-            FONTS.with(|fonts| tree.frame(&canvas, ui, fonts, rect, k, DT, &mut |_, _| false));
+            let canvas = match self.edges {
+                true => picture.begin_recording(all, false),
+                false => &*endless,
+            };
+            FONTS.with(|fonts| tree.frame(canvas, ui, fonts, rect, k, DT, &mut |_, _| false));
             self.ui = self.ui.next(self.ui.ink, self.reduced, false, 0.0);
             let drew = tree.stand().into_iter();
             let drew: Vec<Drew> = drew
@@ -724,7 +734,8 @@ fn a_finger_keeps_the_rules() {
 }
 
 /// A plate that comes in fast from far off narrows on its way and bulges as it lands. It goes from
-/// one to the other without a jolt, after a held key and after a jump by a page.
+/// one to the other without a jolt, after a held key and after a jump by a page. Here no edge holds
+/// the bulge.
 #[test]
 fn a_plate_lands_softly() {
     for (rows, ms) in [
@@ -733,7 +744,7 @@ fn a_plate_lands_softly() {
     ] {
         let (tree, _, blocks) = list(30);
         let mut w = Walk::new(tree, 1.35, false, 0.8);
-        w.wide = 1280.0;
+        (w.wide, w.edges) = (1280.0, false);
         w.settle();
         let to: usize = rows.iter().sum();
         let mut lefts = Vec::new();
@@ -978,6 +989,38 @@ fn a_list_that_comes_stands_where_its_row_rests() {
     assert_eq!(row.center_y(), 150.0, "in the middle");
 }
 
+/// A list that comes while focus is elsewhere stands at the row that is to be its current one from its
+/// first frame on, and leaves focus where it is. It stays there as its place changes.
+#[test]
+fn a_list_stands_at_its_current_row_without_focus() {
+    let (mut tree, scroll, _) = list(20);
+    let tab = block(&mut tree, 40.0);
+    tree.insert(scroll, tab, false);
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(tab));
+    tree.remove(scroll);
+    let scroll = tree.create(Kind::Scroll(Default::default()));
+    tree.set(scroll, Attr::Grow(true));
+    tree.append(tree.root(), scroll);
+    let rows: Vec<_> = (0..20).map(|_| block(&mut tree, 50.0)).collect();
+    for row in &rows {
+        tree.append(scroll, *row);
+    }
+    tree.set(rows[9], Attr::Current(true));
+    let middle = |tree: &Tree| tree.on_screen(rows[9]).center_y();
+    frame(&mut tree);
+    assert_eq!((tree.focus, middle(&tree)), (Some(tab), 170.0));
+    assert!(!tree.scrolled(scroll).unwrap().scroll.following());
+    tree.set(tab, Attr::Painter(Some(Painted::new(Block(60.0)))));
+    rest_after(&mut tree, &[]);
+    assert_eq!(middle(&tree), 180.0);
+    tree.pointer(
+        at(200.0, 200.0, PointerKind::Scroll { up: false }),
+        &mut |_, _| false,
+    );
+    assert_eq!(tree.focus, Some(rows[10]));
+}
+
 /// Six labels 40 wide in a row that keeps a margin of the frame's edge, each with 10 of padding
 /// that hangs over the margin at both ends, 4 apart. The first can have focus, over a block that
 /// can too.
@@ -1012,20 +1055,25 @@ fn labels() -> (Tree, NodeId, Vec<NodeId>) {
     (tree, row, all)
 }
 
-/// The space beside the labels gives way evenly and only as far as it has to, and the words of the
-/// first one keep to the margin. What does not fit then scrolls, and fades at the end.
+/// The space beside the labels gives way evenly once the row with all of its padding is wider than
+/// the margins leave, and only as far as it has to. The words of the first one keep to the margin.
+/// What does not fit then scrolls, and fades at the end.
 #[test]
 fn a_row_of_words_gives_up_its_space_before_it_scrolls() {
     let edge = Frame::default().edge(1.0) as f32;
-    // With all of its space: six labels, five times 20 of padding and 4 of gap between them.
-    let full = 6.0 * 40.0 + 5.0 * 24.0 + 2.0 * edge;
-    for (width, pitch, scrolls) in [
-        (full + 50.0, 64.0, false),
-        (full, 64.0, false),
-        (full - 40.0, 56.0, false),
-        (full - 90.0, 46.0, false),
-        (full - 120.0, 46.0, true),
+    // Six labels, and beside them 6 times 20 of padding and 5 times 4 of gap.
+    let (words, space) = (6.0 * 40.0, 6.0 * 20.0 + 5.0 * 4.0);
+    let full = words + space + 2.0 * edge;
+    for (short, scrolls) in [
+        (-50.0, false),
+        (0.0, false),
+        (35.0, false),
+        (70.0, false),
+        (105.0, false),
+        (120.0, true),
     ] {
+        let width = full - short;
+        let pitch = 40.0 + 24.0 * (1.0 - short / space).clamp(0.25, 1.0);
         let (mut tree, row, all) = labels();
         let size = (width, 100.0);
         frame_at(&mut tree, size, 1.0);
@@ -1291,4 +1339,75 @@ fn a_list_let_go_past_its_end_springs_back_through_a_layout() {
     frame(&mut tree);
     let now = tree.scrolled(scroll).unwrap().scroll.offset;
     assert!(past < now && now < past / 2.0, "{past} {now}");
+}
+
+/// A plate that lands on a wide row bulges as far as the side of the list. A move to a key outside
+/// the list, and one back, take it from there without a jump, however soon they come.
+#[test]
+fn a_plate_leaves_the_side_of_its_list_softly() {
+    for k in [1.0, 1.35, 1.5] {
+        for ms in [50, 100, 200, 250, 300] {
+            let (tree, _, _) = panelled(None);
+            let mut walk = Walk::new(tree, k, false, 1.0);
+            walk.wide = 700.0;
+            walk.settle();
+            walk.go(MenuDir::Down);
+            walk.run(ms);
+            assert!(walk.act(|t| t.focus_on("key", &mut |_, _| false)));
+            walk.run(ms);
+            walk.go(MenuDir::Up);
+            walk.settle();
+        }
+    }
+}
+
+/// From a key outside the list back to a row while the list still scrolls to it: on screen the plate
+/// goes on as fast as it went, and not faster by what the list goes.
+#[test]
+fn a_plate_passes_into_a_list_that_scrolls_by_the_rules() {
+    for k in [1.0, 1.35, 1.5] {
+        for ms in [50, 100, 200] {
+            let (mut tree, _, _) = list(30);
+            let key = block(&mut tree, 60.0);
+            tree.name(key, 40);
+            tree.set(key, Attr::Id(Some("key".into())));
+            let foot = Pin {
+                x: Align::Start,
+                y: Align::End,
+                air: 0.0,
+            };
+            tree.set(key, Attr::Pin(Some(foot)));
+            tree.append(tree.root(), key);
+            let mut walk = Walk::new(tree, k, false, 1.0);
+            walk.settle();
+            (0..8).for_each(|_| walk.go(MenuDir::Down));
+            walk.run(ms);
+            assert!(walk.act(|t| t.focus_on("key", &mut |_, _| false)));
+            walk.run(ms);
+            walk.go(MenuDir::Up);
+            walk.settle();
+        }
+    }
+}
+
+/// From a wide row to a narrow key and back before the plate has settled there: its sides are then
+/// much closer than it is drawn. They part again without a jolt.
+#[test]
+fn a_plate_turns_back_from_a_key_by_the_rules() {
+    for k in [1.0, 1.35, 1.5] {
+        for ms in [50, 100, 200, 250, 300] {
+            let (mut tree, _, key) = panelled(None);
+            tree.set(key, Attr::Width(Some(48.0)));
+            let mut walk = Walk::new(tree, k, false, 1.0);
+            walk.wide = 640.0;
+            walk.settle();
+            for _ in 0..2 {
+                assert!(walk.act(|t| t.focus_on("key", &mut |_, _| false)));
+                walk.run(ms);
+                walk.go(MenuDir::Up);
+                walk.run(ms);
+            }
+            walk.settle();
+        }
+    }
 }

@@ -115,8 +115,8 @@ pub(crate) struct Library {
     /// comes.
     retried: Option<u64>,
     arrival: Arrival,
-    /// The covers this screen draws, decodes and evicts.
-    covers: Covers,
+    /// The covers this screen draws, decodes and evicts. Boxed for the same reason as `host`.
+    covers: Box<Covers>,
     /// The last list that was asked for, until what it is made of changes ([`Library::titles`]).
     list: RefCell<Option<Rc<Titles>>>,
 }
@@ -241,7 +241,7 @@ impl Library {
             column: None,
             retried: None,
             arrival: Arrival::Waits(None),
-            covers: Covers::default(),
+            covers: Box::default(),
             list: RefCell::default(),
         }
     }

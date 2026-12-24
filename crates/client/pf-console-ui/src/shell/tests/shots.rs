@@ -89,8 +89,10 @@ pub(super) fn dump_walk(
     s.handle_menu(MenuEvent::Secondary);
     dump(&mut s, 40, 8, "01b-host-options", true);
     press_until(&mut s, MenuEvent::Move(MenuDir::Down), "Details", |s| {
-        let (ctx, top) = s.ctx_and_top();
-        matches!(top, Screen::CardMenu(m) if m.on_details_for_test(&ctx))
+        let Some(Screen::CardMenu(menu)) = s.stack.last_mut() else {
+            return false;
+        };
+        menu.tree().focused().is_some_and(|on| on.0 == "Details")
     });
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "01f-host-details", true);
@@ -455,23 +457,21 @@ pub(super) fn focus_row(s: &mut Shell, section: Section, id: RowId) {
         next_section(s);
     }
     assert!(showing(s), "Settings never showed {section:?}");
-    let (ctx, top) = s.ctx_and_top();
-    let Screen::Settings(st) = top else {
-        unreachable!("Settings is on top")
+    // Where that row is in the section, and where the one with focus is.
+    let places = |s: &mut Shell| {
+        let (ctx, top) = s.ctx_and_top();
+        let Screen::Settings(st) = top else {
+            unreachable!("Settings is on top")
+        };
+        let (ids, on) = (st.row_ids(&ctx), st.row(&ctx));
+        [Some(id), on].map(|row| ids.iter().position(|r| Some(*r) == row))
     };
-    let row = (st.row_index_for_test(&ctx, id))
-        .unwrap_or_else(|| panic!("{section:?} shows no {id:?} row"));
-    let at = |s: &Shell| match s.stack.last() {
-        Some(Screen::Settings(st)) => st.list().map(|l| l.cursor),
-        _ => None,
-    };
-    let dir = if Some(row) > at(s) {
-        MenuDir::Down
-    } else {
-        MenuDir::Up
-    };
+    let [row, on] = places(s);
+    assert!(row.is_some(), "{section:?} shows no {id:?} row");
+    let dir = if row > on { MenuDir::Down } else { MenuDir::Up };
     press_until(s, MenuEvent::Move(dir), &format!("the {id:?} row"), |s| {
-        at(s) == Some(row)
+        let [row, on] = places(s);
+        row == on
     });
 }
 
@@ -851,7 +851,7 @@ fn dump_hide_for_me() {
 #[test]
 #[ignore]
 fn dump_title_details() {
-    use crate::screens::card_menu::CardMenu;
+    use crate::screens::card_menu::{CardMenu, Cover};
     let d = Dump::from_env((1280, 800));
     let fonts = crate::theme::build_fonts().unwrap();
     let game = crate::library::LibraryGame {
@@ -865,8 +865,11 @@ fn dump_title_details() {
         ..Default::default()
     };
     let cover = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(&poster_png(1)));
-    let details = CardMenu::title_details_for_test(&hosts()[0], &game, cover);
-    let stack = vec![Screen::Home(HomeScreen::new()), Screen::CardMenu(details)];
+    let details = CardMenu::title_details_for_test(&hosts()[0], &game, cover.map(Cover));
+    let stack = vec![
+        Screen::Home(HomeScreen::new()),
+        Screen::CardMenu(crate::view::Hosted::of(details)),
+    ];
     let (mut s, _console, _library) = shell(stack);
     s.fake_clock = Some((0.0, 1.0 / 60.0));
     let mut surface = d.surface();

@@ -252,7 +252,8 @@ const SAVE: &str = "save";
 pub(crate) struct PresetName {
     /// `None` makes a new preset.
     id: Option<String>,
-    overlay: SettingsOverlay,
+    /// Boxed: the screen is a variant of one enum.
+    overlay: Box<SettingsOverlay>,
     name: String,
     /// The name takes what is typed. It does so from the start.
     open: Option<Typing>,
@@ -271,7 +272,7 @@ impl PresetName {
     pub(crate) fn new(device: &Device) -> PresetName {
         PresetName {
             id: None,
-            overlay: SettingsOverlay::default(),
+            overlay: Box::default(),
             name: String::new(),
             open: Some(Typing::new(device)),
             error: None,
@@ -286,7 +287,7 @@ impl PresetName {
     ) -> PresetName {
         PresetName {
             id: Some(id),
-            overlay,
+            overlay: Box::new(overlay),
             name,
             ..PresetName::new(device)
         }
@@ -349,7 +350,7 @@ impl PresetName {
             None => {
                 let id = pf_client_core::presets::new_preset_id();
                 fx.cmds.push(save(&id, &name, &self.overlay));
-                let edit = PresetEdit::new(id, name, self.overlay.clone());
+                let edit = PresetEdit::new(id, name, (*self.overlay).clone());
                 fx.replace(Screen::PresetEdit(Hosted::of(edit)));
             }
         }

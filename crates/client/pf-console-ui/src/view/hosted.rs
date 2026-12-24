@@ -110,10 +110,28 @@ impl<S: Drawn> Hosted<S> {
         self.state.props(ctx)
     }
 
-    /// The state, for a screen that it holds and that is not drawn from a component: that one
-    /// takes its own input and frame. All else in a state changes by a message.
+    /// The state, for what comes from outside of the screen's own input: the shell sends focus into
+    /// it, or it holds a screen that takes its own input and frame. All else changes by a message.
     pub(crate) fn state_mut(&mut self) -> &mut S {
         &mut self.state
+    }
+
+    /// How far the shell's trays are to reach in over the screen, px ([`Tree::trays`]).
+    pub(crate) fn trays(&self) -> (f32, f32) {
+        self.host.trays()
+    }
+
+    /// Draws what stands over the shell's trays, once the shell has drawn those over
+    /// [`ScreenView::render`] ([`Tree::draw_over`]).
+    pub(crate) fn render_over(
+        &mut self,
+        canvas: &Canvas,
+        k: f64,
+        dt: f64,
+        fonts: &Fonts,
+        ctx: &Ctx,
+    ) {
+        self.tree().draw_over(canvas, ctx.ui, fonts, k, dt);
     }
 
     /// The tree, for where something in it stands.
@@ -160,11 +178,18 @@ impl<S: Drawn> ScreenView for Hosted<S> {
     }
 
     /// An input ends with it too: a second one can come before the next frame, and by then the
-    /// shell asks whether a field is open and what has focus.
+    /// shell asks whether a field is open, what has focus and what the hints are.
     fn catch_up(&mut self, ctx: &mut Ctx, fx: &mut Outbox) {
         self.follow(ctx, fx);
         let now = self.now(ctx, fx);
         self.host.show(now);
+        let state = &mut self.state;
+        let step = |msg, fx: &mut Outbox| state.step(msg, ctx, fx);
+        if self.host.land_early(fx, step) {
+            self.follow(ctx, fx);
+            let now = self.now(ctx, fx);
+            self.host.show(now);
+        }
     }
 
     /// The console's clock is that of every tree. A frame can move focus and asks the shell for

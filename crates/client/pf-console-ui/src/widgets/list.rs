@@ -983,11 +983,6 @@ impl MenuList {
         ))
     }
 
-    /// How far the rows are scrolled off the list's top, px, as the last frame drew them.
-    pub(crate) fn scrolled(&self) -> f32 {
-        self.tree.borrow().offset(Id::new(LIST, 0))
-    }
-
     /// Row `i`'s cell as laid out last frame, shown or scrolled out of view.
     #[cfg(test)]
     pub fn row_rect(&self, i: usize) -> Option<Rect> {

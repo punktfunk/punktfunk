@@ -27,6 +27,7 @@ fn the_os_field_compiles_for_both_modes() {
 use crate::model::WakeStatus;
 use crate::screens::home::HomeScreen;
 use crate::screens::library::LibraryScreen;
+use crate::screens::settings::rows::Section;
 use punktfunk_core::config::GamepadPref;
 
 /// The `#[ignore]` screenshot harnesses and their art.
@@ -1472,6 +1473,16 @@ fn every_settings_tab_rasters() {
     s.render(surface.canvas(), 640, 400, &fonts, None, None, &pads);
 }
 
+/// Where row `i` of the section that Settings shows stands.
+fn settings_row(s: &mut Shell, i: usize) -> skia_safe::Rect {
+    let (ctx, top) = s.ctx_and_top();
+    let Screen::Settings(st) = top else {
+        panic!("settings is not on top");
+    };
+    let id = format!("{:?}", st.row_ids(&ctx)[i]);
+    st.tree().rect(&id).expect("the list drew its rows")
+}
+
 /// One rendered frame so the rows have real rects to press.
 /// Settings open on Display, whose first rows are Aspect ratio, Resolution, Refresh rate and
 /// Bitrate.
@@ -1484,10 +1495,7 @@ fn rendered_settings() -> (Shell, skia_safe::Rect) {
     next_section(&mut s);
     finish_motion(&mut s);
     s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
-    let row = match s.stack.last() {
-        Some(Screen::Settings(scr)) => scr.row_rect_for_test(0).expect("the list drew its rows"),
-        _ => panic!("settings is not on top"),
-    };
+    let row = settings_row(&mut s, 0);
     (s, row)
 }
 
@@ -1574,19 +1582,12 @@ fn a_finger_pans_and_flings_the_settings_list() {
     frame(&mut s);
     frame(&mut s);
     // Row 3 stays on screen across the whole scroll range.
-    let top = |s: &Shell| match s.stack.last() {
-        Some(Screen::Settings(scr)) => scr.row_rect_for_test(3).map_or(f32::NAN, |r| r.top),
-        _ => panic!("settings is not on top"),
-    };
-    let before = (top(&s), s.settings.clone());
-    let (x, y) = match s.stack.last() {
-        Some(Screen::Settings(scr)) => {
-            assert_eq!(scr.tab_for_test(), 0, "General, the longest tab");
-            let r = scr.row_rect_for_test(2).expect("row 2 drew");
-            (r.center_x(), r.center_y())
-        }
-        _ => unreachable!(),
-    };
+    let top = |s: &mut Shell| settings_row(s, 3).top;
+    let before = (top(&mut s), s.settings.clone());
+    let general = |s: &Shell| matches!(s.stack.last(), Some(Screen::Settings(st)) if st.section_for_test() == Section::General);
+    assert!(general(&s), "the longest tab");
+    let r = settings_row(&mut s, 2);
+    let (x, y) = (r.center_x(), r.center_y());
     s.pointer_input(PointerInput::Down {
         x,
         y,
@@ -1601,7 +1602,7 @@ fn a_finger_pans_and_flings_the_settings_list() {
         });
         frame(&mut s);
     }
-    let panned = top(&s);
+    let panned = top(&mut s);
     assert!(
         (before.0 - 60.0 - panned).abs() < 0.01,
         "{} → {panned}",
@@ -1616,13 +1617,13 @@ fn a_finger_pans_and_flings_the_settings_list() {
     for _ in 0..180 {
         frame(&mut s);
     }
-    let flung = top(&s);
+    let flung = top(&mut s);
     assert!(
         flung < panned - 30.0,
         "the fling carried on: {panned} → {flung}"
     );
     frame(&mut s);
-    assert_eq!(top(&s), flung, "and came to rest");
+    assert_eq!(top(&mut s), flung, "and came to rest");
     assert_eq!(s.settings, before.1, "a drag's lift changes nothing");
 }
 
@@ -1632,10 +1633,7 @@ fn a_finger_pans_and_flings_the_settings_list() {
 fn a_long_press_is_secondary_on_the_row_under_the_finger() {
     use pf_client_core::console::{PointerButton, PointerInput};
     let (mut s, _) = rendered_settings();
-    let bitrate = match s.stack.last() {
-        Some(Screen::Settings(scr)) => scr.row_rect_for_test(5).expect("Bitrate drew"),
-        _ => panic!("settings is not on top"),
-    };
+    let bitrate = settings_row(&mut s, 5);
     let (x, y) = (bitrate.center_x(), bitrate.center_y());
     s.fake_clock = Some((10.0, 0.0));
     s.pointer_input(PointerInput::Down {
@@ -2780,7 +2778,7 @@ fn every_screen_speaks_its_focus() {
     let screens = vec![
         Screen::Home(HomeScreen::new()),
         Screen::Library(LibraryScreen::new(&host)),
-        Screen::Settings(sc::settings::SettingsScreen::new(ctx.store)),
+        Screen::Settings(Hosted::of(sc::settings::SettingsScreen::new(ctx.store))),
         Screen::AddHost(crate::view::Hosted::of(sc::add_host::AddHost::new())),
         Screen::Pair(crate::view::Hosted::of(sc::pair::Pair::new(
             &hosts()[2],
@@ -2801,19 +2799,18 @@ fn every_screen_speaks_its_focus() {
             &ctx,
             Default::default(),
         ))),
-        Screen::KeyComboEditor(sc::key_combo_editor::KeyComboEditorScreen::new(
-            &ctx,
+        Screen::KeyComboEditor(Hosted::of(sc::key_combo_editor::KeyComboEditorScreen::new(
             None,
             Default::default(),
-        )),
-        Screen::CardMenu(sc::card_menu::CardMenu::connect_with(&host)),
+        ))),
+        Screen::CardMenu(Hosted::of(sc::card_menu::CardMenu::connect_with(&host))),
         Screen::Customize(crate::view::Hosted::of(sc::library::Customize::default())),
         Screen::Palette(sc::palette::PaletteScreen::new("violet")),
         Screen::Grants(crate::view::Hosted::of(sc::grants::Grants::default())),
-        Screen::PadMenu(sc::pad_menu::PadMenuScreen::new(
+        Screen::PadMenu(Hosted::of(sc::pad_menu::PadMenuScreen::new(
             &pad,
             sc::pad_menu::Row::ALL.to_vec(),
-        )),
+        ))),
         Screen::Prompt(crate::view::Hosted::of(sc::prompt::Question::new(prompt))),
         Screen::Shortcuts(Hosted::of(sc::shortcuts::ShortcutsScreen::new(
             &ctx,

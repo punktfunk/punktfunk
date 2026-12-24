@@ -51,7 +51,7 @@ impl Tree {
                     return None;
                 }
                 self.stepped(self.focus, 0);
-                Some(self.travel(dir, fire))
+                Some(self.travel(dir, None, fire))
             }
             MenuEvent::Confirm => self.focus.map(|on| {
                 self.activate(on, false, fire);
@@ -87,14 +87,9 @@ impl Tree {
                 (self.modal()).is_some_and(|m| p.hits(self.on_screen(m)))
             }
             (PointerKind::Scroll { up }, _) => {
-                if self.offer(Event::Wheel(if up { -1 } else { 1 }), fire) {
-                    return true;
+                if !self.offer(Event::Wheel(if up { -1 } else { 1 }), fire) {
+                    self.wheel(p, up, fire);
                 }
-                match (self.sideways(), up) {
-                    (false, true) => self.travel(MenuDir::Up, fire),
-                    (false, false) => self.travel(MenuDir::Down, fire),
-                    (true, up) => self.skip(if up { -1 } else { 1 }, fire),
-                };
                 true
             }
             // A pointer at rest sends a move every frame; only a new node takes focus.
@@ -192,6 +187,33 @@ impl Tree {
             height: f64::from(size.height()) / k,
         };
         self.fire(node, Event::Pointer(touched), fire)
+    }
+
+    /// A wheel goes from node to node along the list that focus is in, and never out of it. With focus
+    /// in none it brings focus to the list under it first, to the one that had it last there, or else
+    /// goes along a sideways scroll.
+    fn wheel(&mut self, p: Pointer, up: bool, fire: Fire) {
+        let list = |tree: &Tree| tree.focus.and_then(|f| tree.list_around(f));
+        if list(self).is_none() {
+            let under = (self.places).scroll_at(p.x as f32, p.y as f32, Axis::Vertical);
+            let under = self.scrolls().iter().find(|s| Some(id(**s)) == under);
+            match under.and_then(|s| self.current(*s)) {
+                Some(had) => self.give(had, fire),
+                None if self.sideways() => {
+                    self.skip(if up { -1 } else { 1 }, fire);
+                    return;
+                }
+                None => {}
+            }
+        }
+        let dir = if up { MenuDir::Up } else { MenuDir::Down };
+        self.travel(dir, list(self), fire);
+    }
+
+    /// The list `node` stands in: the innermost scroll around it that runs down.
+    fn list_around(&self, node: NodeId) -> Option<NodeId> {
+        let mut around = std::iter::successors(self.around(node), |s| self.around(*s));
+        around.find(|s| self.axis(*s) == Axis::Vertical)
     }
 
     /// Focus stands in a sideways scroll, and nothing around it runs down: a wheel and a jump go
@@ -490,6 +512,20 @@ impl Tree {
     /// had focus before a modal node came, the one that took its place in its scroll, or else the
     /// nearest to where it was. A new one hears of it, and so does one that lost it and still stands.
     pub(crate) fn reseat(&mut self, fire: Fire) {
+        self.seat(true, fire);
+    }
+
+    /// As [`Self::reseat`], once an input is dealt with and before the frame that shows what came of
+    /// it. Where the nearest target gets focus and some target has no place yet, that frame chooses.
+    /// `true` when focus moved.
+    pub(crate) fn reseat_early(&mut self, fire: Fire) -> bool {
+        let was = self.focus;
+        self.seat(false, fire);
+        self.focus != was
+    }
+
+    /// With `now` it waits for no frame.
+    fn seat(&mut self, now: bool, fire: Fire) {
         if self.deaf() || self.away {
             return;
         }
@@ -521,6 +557,10 @@ impl Tree {
             self.follow_again(to);
             return;
         }
+        let placed = |t: &NodeId| self.node(*t).born.is_some();
+        if !now && self.heir.is_none() && !targets.iter().all(placed) {
+            return;
+        }
         let first = targets.first().copied();
         let near = self
             .vacated
@@ -537,10 +577,10 @@ impl Tree {
         }
     }
 
-    /// One step `dir` from the focused target, or a recoil when there is nothing that way. A step
-    /// brings the scrolls around the target with it, a refused one too: they follow focus again after
-    /// a drag.
-    fn travel(&mut self, dir: MenuDir, fire: Fire) -> MenuPulse {
+    /// One step `dir` from the focused target, or a recoil when there is nothing that way in `list`,
+    /// or anywhere. A step brings the scrolls around the target with it, a refused one too: they
+    /// follow focus again after a drag.
+    fn travel(&mut self, dir: MenuDir, list: Option<NodeId>, fire: Fire) -> MenuPulse {
         let Some(from) = self.focus else {
             return self.read_on(dir);
         };
@@ -550,6 +590,13 @@ impl Tree {
                 .filter(|to| self.keeps(from, *to, dir)),
             None => self.next(from, dir),
         };
+        let to = match self.list_around(from) {
+            Some(own) if along(dir).0 == Axis::Vertical && self.strays(from, own) => to
+                .filter(|to| self.list_around(*to) == Some(own))
+                .or_else(|| self.beyond(from, own, dir)),
+            _ => to,
+        };
+        let to = to.filter(|to| list.is_none() || self.list_around(*to) == list);
         self.follow_again(from);
         match to {
             Some(to) => {
@@ -561,6 +608,24 @@ impl Tree {
                 self.kick(from, dir);
                 MenuPulse::Boundary
             }
+        }
+    }
+
+    /// `node` stands outside of `list`, which has yet to follow focus there. Its place is good for a
+    /// step in the list, and says nothing of what is over and under that.
+    fn strays(&self, node: NodeId, list: NodeId) -> bool {
+        let (r, view) = (self.on_screen(node), self.on_screen(list));
+        !(view.top..=view.bottom).contains(&r.center_y())
+    }
+
+    /// The first target over `list`, or under it, in tree order from `from`, which is in it.
+    fn beyond(&self, from: NodeId, list: NodeId, dir: MenuDir) -> Option<NodeId> {
+        let targets = self.reach();
+        let i = targets.iter().position(|t| *t == from)?;
+        let out = |t: &NodeId| self.list_around(*t) != Some(list);
+        match along(dir).1 < 0 {
+            true => targets[..i].iter().rev().copied().find(out),
+            false => targets[i + 1..].iter().copied().find(out),
         }
     }
 
@@ -724,8 +789,8 @@ impl Tree {
         self.fire(to, Event::Focus, fire);
     }
 
-    /// `node` has focus now, so its scroll goes by it.
-    fn make_current(&mut self, node: NodeId) {
+    /// `node` has focus now, or comes as if it had had it last, so its scroll goes by it.
+    pub(super) fn make_current(&mut self, node: NodeId) {
         let Some(scroll) = self.around(node) else {
             return;
         };

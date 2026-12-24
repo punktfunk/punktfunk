@@ -17,10 +17,11 @@ use MenuDir::{Down, Left, Right, Up};
 
 mod against;
 mod blurb;
+mod foot;
 mod key_tray;
 mod over;
 mod pill;
-mod tabs;
+pub(crate) mod tabs;
 mod typing;
 
 /// What a list told its screen.

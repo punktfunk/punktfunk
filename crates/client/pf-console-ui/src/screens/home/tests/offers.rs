@@ -302,7 +302,7 @@ fn a_button_acts_apart_from_its_hold_row_where_kept() {
     assert!(!fx.browse);
 
     let mut hold = |at: usize| {
-        let mut menu = CardMenu::for_host(&asleep);
+        let mut menu = crate::view::Hosted::of(CardMenu::for_host(&asleep));
         let mut fx = Outbox::default();
         for _ in 0..at {
             menu.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
@@ -339,7 +339,7 @@ fn back_closes_the_card_menu() {
     let library = crate::library::LibraryShared::default();
     let mut ctx = Ctx::test(&mut settings, &library);
     let h = card(&[Flag::Paired, Flag::Saved, Flag::Online]);
-    for (mut menu, steps) in [
+    for (menu, steps) in [
         (CardMenu::for_host(&h), vec![MenuEvent::Move(MenuDir::Down)]),
         (CardMenu::host_details(&h), vec![MenuEvent::JumpForward]),
         (
@@ -347,6 +347,7 @@ fn back_closes_the_card_menu() {
             vec![MenuEvent::Move(MenuDir::Up)],
         ),
     ] {
+        let mut menu = crate::view::Hosted::of(menu);
         let mut fx = Outbox::default();
         for ev in steps {
             menu.menu(ev, &mut ctx, &mut fx);

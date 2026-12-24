@@ -89,6 +89,11 @@ impl Typing {
         }
     }
 
+    /// The console's own keyboard types, on a tray at the foot of the screen.
+    pub(crate) fn drawn(&self) -> bool {
+        !self.system
+    }
+
     /// Does what `typed` asks to `text`, which takes in a character where `admits` it. The answer is
     /// what the screen has left to do, and the pulse.
     pub(crate) fn step(

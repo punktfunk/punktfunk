@@ -235,6 +235,11 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         &self.to.tree
     }
 
+    /// [`Tree::trays`]
+    pub(crate) fn trays(&self) -> (f32, f32) {
+        self.to.tree.trays()
+    }
+
     /// Whether another frame would differ from the last though nobody acts ([`Tree::restless`]).
     pub(crate) fn restless(&self) -> bool {
         self.to.tree.restless()
@@ -506,6 +511,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "edge" => Attr::Edge(on()),
         "focusable" => Attr::Focusable(length()),
         "autofocus" => Attr::Autofocus(on()),
+        "current" => Attr::Current(on()),
         "group" => Attr::Group(own(name, value)),
         "input" => Attr::Input(own(name, value)),
         "label" => Attr::Label(words()),
@@ -544,6 +550,8 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "still" => Attr::Still(on()),
         "lines" => Attr::Lines(length()),
         "bleed" => Attr::Bleed(length()),
+        "under" => Attr::Under(length()),
+        "over" => Attr::Over(on()),
         "count" => Attr::Count(whole().unwrap_or(0)),
         "extent" => Attr::Extent(length()),
         "at" => Attr::At(whole()),
@@ -598,7 +606,7 @@ pub(crate) mod dioxus_elements {
     elements! {
         column {
             width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
-            autofocus group modal label id pin clear whole
+            autofocus group modal label id pin clear whole over
             shift_x shift_y scale opacity enter exit shown recoil slides glides
         }
         row {
@@ -608,11 +616,11 @@ pub(crate) mod dioxus_elements {
         }
         window { count extent gap }
         scroll {
-            width height grow gap center edge sideways follow page beyond tight hangs still lines bleed hides_focus
-            id shift_x shift_y scale opacity exit shown recoil carousel
+            width height grow least gap center edge sideways follow page beyond tight hangs still lines bleed under
+            hides_focus id shift_x shift_y scale opacity exit shown recoil carousel
         }
         paint {
-            painter value width max_width most height fill grow least focusable bare autofocus aims input
+            painter value width max_width most height fill grow least focusable bare autofocus current aims input
             label id at pin
             shift_x shift_y scale opacity number enter exit shown lifts glides
         }

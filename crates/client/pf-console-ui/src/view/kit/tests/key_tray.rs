@@ -3,8 +3,9 @@
 
 use super::*;
 use crate::view::kit::{named, KeyTray, Named};
-use crate::widgets;
+use crate::widgets::TRAY_PAD;
 use pf_client_core::overlay_actions::{key_legend, KEY_GRID};
+use skia_safe::Contains;
 
 /// A pad's buttons as a shortcut lists them.
 const PAD: [&[&str]; 5] = [
@@ -99,63 +100,53 @@ fn tray(keys: Named, at: Option<&str>, wide: i32, k: i32) -> Testbed<Hosted<Comb
     bed
 }
 
-/// From each key every direction goes where it does on the old tray, and is refused where it is
-/// there. Each key of the new tray is a whole number of pixels wide, so it may lie two away from its
-/// old place.
+/// Left and Right go to the key beside, Up and Down to the nearest one in the row above or below, and
+/// past an edge a step is refused. Every key is on the plate, also on a screen narrower than a row.
 #[test]
-fn it_walks_as_the_old_tray() {
+fn it_walks_as_a_keyboard() {
     let all = [
         (named(&KEY_GRID, key_legend), &KEY_GRID[..], 1280, 1),
         (named(&KEY_GRID, key_legend), &KEY_GRID, 390, 2),
         (named(&PAD, str::to_uppercase), &PAD, 1280, 1),
     ];
     for (keys, grid, wide, k) in all {
-        let mut old = match grid.len() {
-            5 => widgets::KeyTray::new(&PAD, str::to_uppercase),
-            _ => widgets::KeyTray::keys(),
+        let mut bed = tray(keys, None, wide, k);
+        let pad = (TRAY_PAD * f64::from(k)) as f32 - 1.0;
+        let plate = bed.screen.tree().modal_rect().unwrap();
+        let mut row = |row: &&[&str]| -> Vec<Rect> {
+            (row.iter().map(|key| bed.place(&format!("key {key}")))).collect()
         };
-        let mut new = tray(keys.clone(), None, wide, k);
-        let mut canvas = skia_safe::surfaces::raster_n32_premul((wide * k, 800 * k)).unwrap();
-        let fonts = crate::theme::test_fonts(&[]);
-        let mut draw = |old: &mut widgets::KeyTray| {
-            let (w, h) = (f64::from(wide * k), f64::from(800 * k));
-            canvas.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 0.0));
-            old.render(canvas.canvas(), &violet(), &fonts, w, h, 1.0, k.into(), &[]);
-        };
-        let (mut far, mut ties) = (0.0f32, 0);
-        for name in grid.iter().copied().flatten() {
-            for dir in [Up, Down, Left, Right] {
-                old.seat_on(Some(name));
-                draw(&mut old);
-                let id = format!("key {name}");
-                assert!(new.screen.tree().focus_on(&id, &mut |_, _| false));
-                let key = new.place(&id);
-                let was = old.menu(MenuEvent::Move(dir)).1;
-                assert_eq!(is_move(was), is_move(new.go(dir)), "{dir:?} from {name}");
-                let on = new.focus().unwrap();
-                let (now, place) = (new.place(&on), new.place(&format!("key {}", old.on().0)));
-                // Right between two keys it may go to either.
-                let [a, b] = [now, place].map(|r| (r.center_x() - key.center_x()).abs());
-                let tie = (a - b).abs() <= k as f32;
-                assert!(place == now || tie, "{dir:?} from {name}");
-                ties += usize::from(place != now);
-                let (a, b) = (place, old.on().1);
-                let sides = [
-                    a.left - b.left,
-                    a.top - b.top,
-                    a.right - b.right,
-                    a.bottom - b.bottom,
-                ];
-                far = sides.iter().fold(far, |far, by| far.max(by.abs()));
-            }
+        let places: Vec<_> = grid.iter().map(&mut row).collect();
+        let keys = (0..grid.len()).flat_map(|r| (0..grid[r].len()).map(move |c| (r, c)));
+        for ((r, c), dir) in keys.flat_map(|key| [Up, Down, Left, Right].map(|dir| (key, dir))) {
+            let (name, at) = (grid[r][c], places[r][c]);
+            assert!(plate.with_inset((pad, pad)).contains(at), "{name}: {at:?}");
+            let off = |key: &Rect| (key.center_x() - at.center_x()).abs();
+            let near = |r: usize| {
+                let row = places.get(r)?.iter();
+                row.min_by(|a, b| off(a).total_cmp(&off(b))).copied()
+            };
+            let to = match dir {
+                Up => r.checked_sub(1).and_then(near),
+                Down => near(r + 1),
+                Left => c.checked_sub(1).map(|c| places[r][c]),
+                Right => places[r].get(c + 1).copied(),
+            };
+            let id = format!("key {name}");
+            assert!(bed.screen.tree().focus_on(&id, &mut |_, _| false));
+            assert_eq!(is_move(bed.go(dir)), to.is_some(), "{dir:?} from {name}");
+            let on = bed.focus().unwrap();
+            let (on, to) = (bed.place(&on), to.unwrap_or(at));
+            // Right between two keys it may go to either.
+            let tie = matches!(dir, Up | Down) && (off(&on) - off(&to)).abs() <= k as f32;
+            assert!(on == to || on.top == to.top && tie, "{dir:?} from {name}");
         }
-        assert!(far <= 2.0 && ties <= 4, "{far} {ties}");
     }
 }
 
 /// It opens on the key that is in use, else on the first. OK, a click or a tap picks a key, which
 /// flashes, and a key in use is washed in the accent. Y, Back and a press outside of it close it, and
-/// focus goes back to the row. All of it looks as on the old tray.
+/// focus goes back to the row.
 #[test]
 fn a_key_is_picked_and_the_tray_closes() {
     let keys = || named(&KEY_GRID, key_legend);
@@ -183,26 +174,13 @@ fn a_key_is_picked_and_the_tray_closes() {
     bed.settle();
     assert_eq!(bed.screen.picked, ["a", "s", "d"]);
 
-    let mut old = widgets::KeyTray::keys();
-    old.seat_on(Some("d"));
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let fonts = crate::theme::test_fonts(&[]);
-    let chosen = &bed.screen.picked;
-    old.render(
-        surface.canvas(),
-        &violet(),
-        &fonts,
-        1280.0,
-        800.0,
-        1.0,
-        1.0,
-        chosen,
-    );
-    let (old, new) = (Shot::read(&mut surface), Shot::of(&mut bed));
+    let shot = Shot::of(&mut bed);
     let f = at(&mut bed, "f");
-    let four = [a, s, d, f].map(|(x, y)| (old.at(x, y), new.at(x, y)));
-    assert!(four.iter().all(|(old, new)| old == new), "{four:?}");
-    assert!(four[0] == four[1] && four[1] != four[2] && four[2] != four[3]);
+    let [a, s, d, f] = [a, s, d, f].map(|(x, y)| shot.at(x, y));
+    assert!(
+        a == s && s != d && d != f && f != s,
+        "{a:?} {s:?} {d:?} {f:?}"
+    );
 
     for closes in [Some(MenuEvent::Secondary), Some(MenuEvent::Back), None] {
         match closes {
@@ -220,7 +198,7 @@ fn a_key_is_picked_and_the_tray_closes() {
     assert_eq!(bed.focus().as_deref(), Some("key escape"));
 }
 
-/// A press on the tray that is on no key closes it, as on the old one. A hover and a wheel do nothing
+/// A press on the tray that is on no key closes it. A hover and a wheel do nothing
 /// there, on a key or beside it.
 #[test]
 fn a_press_between_two_keys_closes_the_tray() {

@@ -165,6 +165,37 @@ fn a_line_that_yields_goes_before_the_panel_is_lower() {
     assert_eq!(stands(100.0 + high, 90), (1.0, high, 100.0));
 }
 
+/// A line that gave way and is told to yield no more takes its room again at once, and fades in there
+/// from as much of it as there was, also while it still fades out.
+#[test]
+fn a_line_that_yields_no_more_comes_back() {
+    for gone in [5, 90] {
+        let mut tree = Tree::default();
+        let line = block(&mut tree, 40.0);
+        tree.set(line, Attr::Yields(true));
+        let panel = tree.create(Kind::Column);
+        tree.set(panel, Attr::Height(Some(100.0)));
+        tree.set(panel, Attr::Least(Some(40.0)));
+        tree.append(tree.root(), line);
+        tree.append(tree.root(), panel);
+        frame(&mut tree);
+        let seen = |tree: &mut Tree| {
+            frame_at(tree, (400.0, 100.0), 1.0);
+            tree.node(line).moved.opacity
+        };
+        let mut was = 1.0;
+        (0..gone).for_each(|_| was = seen(&mut tree));
+        assert!(was < 0.8 && (was == 0.0) == (gone == 90), "{was}");
+        tree.set(line, Attr::Yields(false));
+        let is = seen(&mut tree);
+        assert!((is - was).abs() < 0.2, "{was} then {is}");
+        assert_eq!(tree.node(line).rect.height(), 40.0);
+        (0..90).for_each(|_| was = seen(&mut tree));
+        assert_eq!(was, 1.0);
+        assert!(!tree.animating());
+    }
+}
+
 /// Left and right stop at the ends of a line, though another target lies that way, and up and down
 /// leave it. It is so before a frame has placed anything, too.
 #[test]
@@ -364,6 +395,59 @@ fn a_list_sets_out_from_under_the_line_that_gave_way() {
     let offset = tree.scrolled(scroll).unwrap().scroll.offset;
     assert_eq!((last, tree.node(scroll).rect.top), (-offset, 0.0));
     assert!(!tree.animating());
+}
+
+/// The line and the list end between two pixels here. A row that sets out is on the pixel it was on.
+#[test]
+fn a_row_sets_out_from_its_own_pixel() {
+    let (mut tree, scroll, blocks) = list(4);
+    tree.set(scroll, Attr::Least(Some(110.0)));
+    let line = block(&mut tree, 122.0);
+    tree.set(line, Attr::Yields(true));
+    tree.insert(scroll, line, false);
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 560)).unwrap();
+    let mut tops = |tree: &mut Tree| {
+        let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 560.0));
+        let mut fire = |_, _| false;
+        // No time goes by.
+        FONTS.with(|f| tree.frame(surface.canvas(), &ui, f, rect, 1.35, 0.0, &mut fire));
+        [0, 1, 2, 3].map(|i| top(tree, blocks[i]))
+    };
+    let was = tops(&mut tree);
+    let tray = tree.create(Kind::Column);
+    tree.set(tray, Attr::Height(Some(298.0)));
+    tree.append(tree.root(), tray);
+    let is = tops(&mut tree);
+    let off = was.iter().zip(is).map(|(was, is)| (was - is).abs());
+    assert!(off.fold(0.0, f32::max) <= 0.5, "{was:?} then {is:?}");
+}
+
+/// The plate that fades out on the row that had focus rises with it.
+#[test]
+fn a_fading_plate_rises_with_its_row() {
+    let (mut tree, scroll, blocks) = list(4);
+    let line = block(&mut tree, 40.0);
+    tree.set(line, Attr::Yields(true));
+    tree.set(line, Attr::Focusable(None));
+    tree.insert(scroll, line, false);
+    rest_after(&mut tree, &[]);
+    let tray = tree.create(Kind::Column);
+    tree.set(tray, Attr::Height(Some(300.0)));
+    tree.set(tray, Attr::Modal(true));
+    let key = block(&mut tree, 40.0);
+    tree.set(key, Attr::Bare(true));
+    tree.append(tray, key);
+    tree.append(tree.root(), tray);
+    let mut frames = 0;
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(key));
+    while let Some((plate, _)) = tree.plate_rect() {
+        let row = top(&tree, blocks[0]);
+        assert!((plate.top - row).abs() < 0.01, "{plate:?} on {row}");
+        frame(&mut tree);
+        frames += 1;
+    }
+    assert!(frames > 5, "the plate is gone after {frames} frames");
 }
 
 /// The bottom of the first thing drawn that is as wide as the tree: the list's own space.

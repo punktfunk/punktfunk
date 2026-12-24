@@ -223,8 +223,8 @@ impl RingEditorScreen {
         let n = self.cfg.shortcuts.len();
         if i <= n {
             let existing = self.cfg.shortcuts.get(i);
-            let editor = KeyComboEditorScreen::new(ctx, existing, self.scope.clone());
-            fx.push(Screen::KeyComboEditor(editor));
+            let editor = KeyComboEditorScreen::new(existing, self.scope.clone());
+            fx.push(Screen::KeyComboEditor(crate::view::Hosted::of(editor)));
             self.reset_armed = false;
             return Some(MenuPulse::Confirm);
         }

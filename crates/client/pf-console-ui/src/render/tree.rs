@@ -105,8 +105,9 @@ pub(crate) enum Page {
 }
 
 /// How a sideways scroll of words makes room for what it holds, before it scrolls. The space between
-/// what stands in it, a gap or a padding at a side, gives way evenly, until all of it fits or no more
-/// than `least` of that space is left, a share of it. What still does not fit fades at the ends.
+/// what stands in it, a gap or a padding at a side, gives way evenly, until all of it fits between
+/// the margins, what hangs over them too, or no more than `least` of that space is left, a share of
+/// it. What still does not fit fades at the ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Tight {
     pub(crate) least: f64,
@@ -187,6 +188,8 @@ pub(crate) struct Scrolled {
     pub(super) page: Option<Page>,
     /// [`Attr::Beyond`]
     pub(super) beyond: Option<f32>,
+    /// [`Attr::Under`]
+    pub(super) under: Option<f32>,
     /// Where its content starts, px from its left: under the node it hangs from.
     pub(super) lead: f32,
     /// How far its content reaches from there, px.
@@ -215,6 +218,7 @@ impl Default for Scrolled {
             lines: None,
             page: None,
             beyond: None,
+            under: None,
             lead: 0.0,
             reach: 0.0,
             rested: false,
@@ -277,7 +281,7 @@ pub(crate) enum Attr {
     /// At most this share of its parent's height.
     MaxHigh(Option<f32>),
     /// Where its parent has no room for all it holds, this node gives way before any other, and
-    /// fades out: it is there whole or not at all.
+    /// fades out: it is there whole or not at all. One that is told to yield no more fades back in.
     Yields(bool),
     /// As wide as its parent.
     Fill(bool),
@@ -312,6 +316,9 @@ pub(crate) enum Attr {
     /// several that come together the first gets it. With focus outside the tree ([`Tree::leave`])
     /// none does.
     Autofocus(bool),
+    /// As it comes it is the current target of its scroll ([`Tree::current`]), which stands there
+    /// though focus is elsewhere.
+    Current(bool),
     /// A direction it holds looks among its own focus targets first. A step into it from outside
     /// goes to the one that had focus last. A sideways scroll is a [`Group::Row`] without this.
     Group(Option<Group>),
@@ -385,6 +392,13 @@ pub(crate) enum Attr {
     Lines(Option<f32>),
     /// Reaches this far past its parent's left side, for what hangs over that side to show.
     Bleed(Option<f32>),
+    /// A list that runs on under the shell's trays, out to the top and the bottom of the canvas. They
+    /// blur what is there, so its own edges are not soft. A tray starts this far before what stands
+    /// over it ([`Tree::trays`]). While a modal node stands the list keeps to its place.
+    Under(Option<f32>),
+    /// It is drawn over the shell's trays: [`Tree::draw`] leaves it out, and [`Tree::draw_over`]
+    /// draws it. It stands in no scroll and in nothing that moves by itself.
+    Over(bool),
     /// How many items a window stands for.
     Count(usize),
     /// How long each item of a window is.
@@ -412,6 +426,8 @@ pub(super) struct Node {
     /// [`Attr::Autofocus`], and whether it has been listed as a target.
     pub(super) autofocus: bool,
     met: bool,
+    /// [`Attr::Current`]
+    current: bool,
     /// [`Attr::Group`]
     pub(super) group: Option<Group>,
     /// [`Attr::Line`]
@@ -422,6 +438,8 @@ pub(super) struct Node {
     pub(super) dark: bool,
     /// [`Attr::Carousel`]
     pub(super) carousel: bool,
+    /// [`Attr::Over`]
+    over: bool,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
     /// [`Attr::Whole`]
@@ -647,6 +665,9 @@ pub(crate) struct Tree {
     /// Where focus was as each modal node came, the last one last.
     pub(super) behind: Vec<NodeId>,
     pub(super) plate: Plate,
+    /// How far down the list under the plate stood in the last layout from where it is now laid out,
+    /// where it glides from there ([`Self::set_out`]), px.
+    pub(super) plate_off: f32,
     /// Where the content of the plate's scroll started on screen as it was last drawn, px, and how
     /// fast that went, px a second.
     pub(super) carried: ((f32, f32), (f32, f32)),
@@ -703,6 +724,8 @@ pub(super) struct Order {
     pub(super) rooms: Vec<NodeId>,
     /// Those that move by themselves.
     pub(super) moving: Vec<NodeId>,
+    /// Those with [`Attr::Over`], each with which of the targets are in it.
+    pub(super) over: Vec<(NodeId, Range<usize>)>,
     /// The platform's keyboard types into the open field ([`Input::system`]).
     pub(super) typed: bool,
 }
@@ -739,6 +762,7 @@ impl Default for Tree {
             plate: Plate::soft(),
             carried: ((0.0, 0.0), (0.0, 0.0)),
             canvas: None,
+            plate_off: 0.0,
             leaving: Vec::new(),
             surfaces: Vec::new(),
             pressed: None,
@@ -773,11 +797,13 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         hides_focus: false,
         autofocus: false,
         met: false,
+        current: false,
         group: None,
         line: false,
         cut: false,
         dark: false,
         carousel: false,
+        over: false,
         aims: false,
         whole: None,
         modal: false,
@@ -1019,7 +1045,11 @@ impl Tree {
             Attr::Height(v) => self.measured(node, |l| l.height = v),
             Attr::MaxHigh(v) => self.measured(node, |l| l.max_high = v),
             Attr::Yields(on) => {
-                self.motion(node);
+                let stays = self.node(node).lengths.yields && !on;
+                let motion = self.motion(node);
+                if stays {
+                    motion.send(Moves::Opacity, Some(To(1.0, (TRAY_K, TRAY_C))));
+                }
                 self.measured(node, |l| l.yields = on);
             }
             Attr::Fill(on) => self.measured(node, |l| l.fill = on),
@@ -1049,6 +1079,7 @@ impl Tree {
             Attr::Page(page) => self.scrolling(node, |s| s.page = page),
             Attr::Beyond(more) => self.scrolling(node, |s| s.beyond = more),
             Attr::Whole(more) => self.node_mut(node).whole = more,
+            Attr::Under(v) => self.scrolling(node, |s| s.under = v),
             Attr::Tight(tight) => {
                 self.scrolling(node, |s| s.tight = tight);
                 self.tight.retain(|n| *n != node);
@@ -1083,11 +1114,16 @@ impl Tree {
             Attr::Bare(on) => self.node_mut(node).bare = on,
             Attr::HidesFocus(on) => self.node_mut(node).hides_focus = on,
             Attr::Autofocus(on) => self.node_mut(node).autofocus = on,
+            Attr::Current(on) => self.node_mut(node).current = on,
             Attr::Group(group) => self.node_mut(node).group = group,
             Attr::Line(on) => self.node_mut(node).line = on,
             Attr::Cut(on) => self.node_mut(node).cut = on,
             Attr::Dark(on) => self.node_mut(node).dark = on,
             Attr::Carousel(on) => self.node_mut(node).carousel = on,
+            Attr::Over(on) => {
+                self.node_mut(node).over = on;
+                self.order = None;
+            }
             Attr::Aims(on) => self.node_mut(node).aims = on,
             Attr::Modal(on) => {
                 self.node_mut(node).modal = on;
@@ -1334,37 +1370,42 @@ impl Tree {
         self.work.layouts += 1;
     }
 
-    /// The scrolls that make room for what they hold, each with the least share of its space.
-    fn tight(&self) -> Vec<(NodeId, f32)> {
-        let least = |n: &NodeId| match &self.node(*n).kind {
-            Kind::Scroll(s) => s.tight.map(|t| (*n, t.least as f32)),
+    /// The scrolls that make room for what they hold, and how each does.
+    fn tight(&self) -> Vec<(NodeId, Tight)> {
+        let how = |n: &NodeId| match &self.node(*n).kind {
+            Kind::Scroll(s) => s.tight.map(|t| (*n, t)),
             _ => None,
         };
-        self.tight.iter().filter_map(least).collect()
+        self.tight.iter().filter_map(how).collect()
     }
 
     fn share(&mut self, scroll: NodeId, share: f32) {
         self.scrolling(scroll, |s| s.share = share);
     }
 
-    /// Takes from each of the scrolls `tight` that runs over its room as much of its space as that
-    /// needs. How wide it is goes evenly with its space, so two layouts say how much that is.
-    fn tighten(&mut self, ui: &Frame, fonts: &Fonts, room: &Room, tight: Vec<(NodeId, f32)>) {
-        let over = |tree: &Tree, n: NodeId| {
+    /// Takes from each of the scrolls `tight` that is wider than its margins leave as much of its
+    /// space as that needs. How wide it is goes evenly with its space, so two layouts say how much
+    /// that is.
+    fn tighten(&mut self, ui: &Frame, fonts: &Fonts, room: &Room, tight: Vec<(NodeId, Tight)>) {
+        // With `share` of its space left. What hangs over the margins is over them.
+        let over = |tree: &Tree, n: NodeId, how: Tight, share: f64| {
             let l = tree.nodes.layout(n).expect("a laid-out node");
-            l.scrollable_overflow_rect.right() - l.size.width
+            let hangs = 2.0 * how.hang * room.k * share;
+            l.scrollable_overflow_rect.right() - l.size.width + hangs as f32
         };
         let wide = tight
             .into_iter()
-            .map(|(n, least)| (n, least, over(self, n)));
+            .map(|(n, how)| (n, how, over(self, n, how, 1.0)));
         let wide: Vec<_> = wide.filter(|(.., over)| *over > 0.0).collect();
         if wide.is_empty() {
             return;
         }
-        wide.iter().for_each(|(n, least, _)| self.share(*n, *least));
+        wide.iter()
+            .for_each(|(n, how, _)| self.share(*n, how.least as f32));
         self.arrange(ui, fonts, room, false);
-        for (n, least, all) in wide {
-            let left = -over(self, n).min(0.0);
+        for (n, how, all) in wide {
+            let left = -over(self, n, how, how.least).min(0.0);
+            let least = how.least as f32;
             self.share(n, least + (1.0 - least) * left / (all + left));
         }
         self.arrange(ui, fonts, room, false);
@@ -1553,13 +1594,12 @@ impl Tree {
                 self.shift(child, by);
                 continue;
             }
-            let (was, stood) = (
-                self.node(child).rect,
-                moves.then(|| self.glider(child)).flatten(),
-            );
+            let n = self.node(child);
+            let (was, exact) = (n.rect, n.exact(n.rect));
+            let stood = moves.then(|| self.glider(child)).flatten();
             self.settle(child, rect, inner, k, glides);
             if gave_way && moves {
-                self.set_out(child, was);
+                self.set_out(child, exact);
             }
             if let Some(from) = stood {
                 self.glide_on(child, from, by, inner);
@@ -1575,14 +1615,20 @@ impl Tree {
         }
     }
 
-    /// Has the list `node`, which stood at `was`, go from there to where the line over it left it.
+    /// Has the list `node`, which stood at `was` unrounded, go from there to where the line over it
+    /// left it.
     fn set_out(&mut self, node: NodeId, was: Rect) {
         let n = self.node_mut(node);
-        let by = (was.top - n.rect.top, was.bottom - n.rect.bottom);
+        // Unrounded: its rows were rounded each from its own place, and are again.
+        let is = n.exact(n.rect);
+        let by = (was.top - is.top, was.bottom - is.bottom);
         if let Kind::Scroll(s) = &mut n.kind {
             if s.axis == Axis::Vertical && by.0 != 0.0 {
                 s.start.pos += f64::from(by.0);
                 s.end.pos += f64::from(by.1);
+                if self.plate.space() == Some(id(node)) {
+                    self.plate_off += by.0;
+                }
             }
         }
     }
@@ -1744,14 +1790,21 @@ impl Tree {
         self.order.as_ref().expect("just listed")
     }
 
-    /// Notes the first of the new targets that asks for focus.
+    /// Notes the first of the new targets that asks for focus, and each that is its scroll's current
+    /// one.
     fn meet(&mut self) {
         let mut first = None;
         for i in 0..self.targets().len() {
             let target = self.targets()[i];
             let n = self.node_mut(target);
-            if !std::mem::replace(&mut n.met, true) && n.autofocus {
+            if std::mem::replace(&mut n.met, true) {
+                continue;
+            }
+            if n.autofocus {
                 first = first.or(Some(target));
+            }
+            if n.current {
+                self.make_current(target);
             }
         }
         self.comes = first.filter(|_| !self.away).or(self.comes);
@@ -1830,6 +1883,41 @@ impl Tree {
         self.order.as_ref().map_or(&[], |o| &o.moving)
     }
 
+    /// How much of the room at the foot of the tree a modal node has, 0–1: less on its way in or out.
+    pub(super) fn covered(&self) -> f64 {
+        let there = |n: &NodeId| self.node(*n).motion.as_ref().map_or(1.0, |m| m.there());
+        let modal = |n: &&NodeId| self.node(**n).modal;
+        let moving = self.moving().iter().filter(modal).map(there);
+        let on = self.modal().as_ref().map(there);
+        moving.chain(on).fold(0.0, f64::max)
+    }
+
+    /// How far the shell's trays are to reach in over the tree from its top and from its bottom, px:
+    /// as deep as what stands there over them ([`Attr::Over`]), and a run-up more over a list that
+    /// runs on under them ([`Attr::Under`]). At the top that grows with what is scrolled under the
+    /// tray, so that a list at its start is sharp. A modal node has the bottom to itself.
+    pub(crate) fn trays(&self) -> (f32, f32) {
+        let list = self
+            .scrolls()
+            .iter()
+            .find_map(|n| match &self.node(*n).kind {
+                Kind::Scroll(s) => Some((n, s.under?, s.scroll.offset)),
+                _ => None,
+            });
+        let (Some((list, under, offset)), Some(order)) = (list, &self.order) else {
+            return (0.0, 0.0);
+        };
+        let free = 1.0 - self.covered() as f32;
+        let run_up = under * self.places.k * free;
+        let top = self.node(*list).rect.top;
+        let deep = |above: bool| -> f32 {
+            let over = order.over.iter().map(|(n, _)| self.node(*n).rect);
+            let there = over.filter(|r| (r.top < top) == above);
+            there.map(|r| r.height()).sum()
+        };
+        (deep(true) + run_up.min(offset), deep(false) * free + run_up)
+    }
+
     /// `leaves`: `node` stands in something on its way out. What has left is not listed. A tree that
     /// leaves as a whole keeps its focus and its look, and takes no input ([`super::input`]).
     fn list(&self, node: NodeId, leaves: bool, order: &mut Order) {
@@ -1859,8 +1947,11 @@ impl Tree {
                 self.list(child, leaves || n.leaves(), order);
             }
         }
+        let held = first..order.targets.len();
+        if self.node(node).over {
+            order.over.push((node, held.clone()));
+        }
         if order.modal.is_none() {
-            let held = first..order.targets.len();
             let own = (self.node(node).modal && !leaves).then_some((node, held));
             order.modal = own.or(before);
         }

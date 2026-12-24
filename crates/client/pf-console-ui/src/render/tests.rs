@@ -13,6 +13,7 @@ mod modal;
 mod moving;
 mod page;
 mod sheet;
+mod trays;
 
 impl Tree {
     /// The nodes as text, `column(row(text(One)))`, without the places held for others.
@@ -1973,6 +1974,36 @@ fn a_wheel_and_a_finger_run_along_a_sideways_scroll() {
     rest_after(&mut tree, &[]);
     rest_after(&mut tree, &[MenuDir::Right]);
     assert_eq!(offset(&mut tree), 360.0);
+}
+
+/// A wheel goes along a list and never out of it, though a step does. Over a list that focus has left
+/// for a row over it, it goes on from the one that had it, and focus is back in the list.
+#[test]
+fn a_wheel_stays_in_the_list() {
+    let (mut tree, scroll, blocks) = list(8);
+    let row = tree.create(Kind::Scroll(Default::default()));
+    tree.set(row, Attr::Sideways(true));
+    let tab = block(&mut tree, 40.0);
+    tree.append(row, tab);
+    tree.insert(scroll, row, false);
+    tree.set(blocks[0], Attr::Autofocus(true));
+    let wheel = |tree: &mut Tree, y: f64, up: bool| {
+        frame(tree);
+        let turn = at(200.0, y, PointerKind::Scroll { up });
+        assert!(tree.pointer(turn, &mut |_, _| false), "{y}");
+        tree.focus
+    };
+    assert_eq!(wheel(&mut tree, 200.0, true), Some(blocks[0]));
+    assert!(tree.bump.vel != 0.0, "it recoils there");
+    assert_eq!(wheel(&mut tree, 20.0, false), Some(blocks[1]));
+    rest_after(&mut tree, &[MenuDir::Up, MenuDir::Up]);
+    assert_eq!(tree.focus, Some(tab));
+    assert_eq!(
+        wheel(&mut tree, 20.0, false),
+        Some(tab),
+        "not over the list"
+    );
+    assert_eq!(wheel(&mut tree, 200.0, false), Some(blocks[1]));
 }
 
 /// A carousel that a finger lets go of lands with a card at its start, which has focus from the lift

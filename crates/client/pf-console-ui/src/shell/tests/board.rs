@@ -8,6 +8,7 @@ use crate::screens::home::HomeScreen;
 use crate::screens::Screen;
 use crate::shell::{Shell, Tab};
 use crate::textprobe::Run;
+use crate::view::Hosted;
 use pf_client_core::menu_nav::{MenuEvent, PadBattery, PadInfo, PadLink};
 use punktfunk_core::config::GamepadPref;
 
@@ -321,7 +322,7 @@ fn a_controllers_menu_leads_its_title_with_the_tag() {
         ..pads[1].clone()
     };
     for (pad, tagged) in [(&pads[1], true), (&resting, false)] {
-        let menu = PadMenuScreen::new(pad, vec![Row::Identify]);
+        let menu = Hosted::of(PadMenuScreen::new(pad, vec![Row::Identify]));
         let (mut s, _console, _library) =
             shell(vec![Screen::Home(HomeScreen::new()), Screen::PadMenu(menu)]);
         s.fake_clock = Some((100.0, 0.5));
@@ -594,7 +595,7 @@ fn the_row_of_tags_never_cuts_a_name() {
                     let rows = vec![Row::Player, Row::Identify, Row::Forget];
                     let (mut s, _c, _l) = shell(vec![
                         Screen::Home(HomeScreen::new()),
-                        Screen::PadMenu(PadMenuScreen::new(focused, rows)),
+                        Screen::PadMenu(Hosted::of(PadMenuScreen::new(focused, rows))),
                     ]);
                     let runs = runs_at(&mut s, size, pads);
                     let at = format!("{lang} {size:?} {} players", pads.len());
