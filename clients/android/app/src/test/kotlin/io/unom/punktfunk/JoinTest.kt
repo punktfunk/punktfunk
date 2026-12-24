@@ -139,8 +139,6 @@ class JoinTest {
         join(second.invite!!)
         assertEquals(first, store.byId(kh.id))
         assertEquals(CODE, store.inviteOf(first)!!.code)
-        // The token of the saved invite goes along: the pin proves it is the same host.
-        assertEquals(REJOIN, native.specs.last().invite!!.rejoin)
 
         native.land("Desk")
         join(second.invite!!)
@@ -150,12 +148,16 @@ class JoinTest {
     }
 
     @Test
-    fun the_token_goes_to_no_host_with_another_pin() = runBlocking<Unit> {
+    fun the_token_goes_only_with_the_invite_that_gave_it_out() = runBlocking<Unit> {
         native.land("Desk")
         join(link().invite!!)
         native.fail("denied")
-        join(link(pq = OTHER_PQ).invite!!)
-        assertEquals("", native.specs.last().invite!!.rejoin)
+        for (other in listOf(link(server = "other.example"), link(code = OTHER_CODE), link(pq = OTHER_PQ))) {
+            join(other.invite!!)
+            assertEquals("", native.specs.last().invite!!.rejoin)
+        }
+        join(link().invite!!)
+        assertEquals(REJOIN, native.specs.last().invite!!.rejoin)
     }
 
     @Test

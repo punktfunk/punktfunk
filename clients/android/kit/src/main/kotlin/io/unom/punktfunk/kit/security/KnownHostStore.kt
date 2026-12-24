@@ -556,9 +556,13 @@ class KnownHostStore(context: Context, secrets: SecretText = IdentityStore(conte
         return inviteSecrets.all()[host.id]?.let { HostInvite(saved.server, it.code, saved.pq, it.rejoin) }
     }
 
-    /** [invite] with the rejoin token of the saved host it leads to, if that has one. */
+    /**
+     * [invite] with the rejoin token it gave out, if a saved host holds this very invite. A link
+     * with another server or code gets none, though it names the same host's pin: the host takes
+     * a token only inside its own invite, and that link's server must not see a proof made of it.
+     */
     fun withRejoin(invite: HostInvite): HostInvite =
-        invite.copy(rejoin = invited(invite)?.let(::secretOf)?.rejoin.orEmpty())
+        invite.copy(rejoin = invited(invite)?.takeIf { isSame(it, invite) }?.let(::secretOf)?.rejoin.orEmpty())
 
     /**
      * A join through [invite] got in, which proved its ML-DSA-87 pin: the saved host that holds
