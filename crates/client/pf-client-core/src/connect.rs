@@ -420,6 +420,7 @@ pub fn exit_route(
         ConnectOutcome::TrustRejected(_) => {
             ExitRoute::Repair(pf_l10n::client::dial_fingerprint_changed().into())
         }
+        ConnectOutcome::JoinFailed(msg) => ExitRoute::Banner(msg.clone()),
         ConnectOutcome::ConnectFailed(msg) => {
             ExitRoute::Banner(pf_l10n::client::dial_connect_failed(msg))
         }
@@ -885,6 +886,8 @@ pub enum ConnectOutcome {
         msg: String,
         reason: punktfunk_core::reject::RejectReason,
     },
+    /// The invite led to no host. The sentence says what to do, so it stands alone.
+    JoinFailed(String),
     /// No pin, or the pin no longer matches. Never retried silently.
     TrustRejected(String),
     /// The session died without a contract line. `-1` = no exit code (a Unix signal).
@@ -906,6 +909,7 @@ impl ConnectOutcome {
         cancelled: bool,
     ) -> ConnectOutcome {
         match (code, error) {
+            (_, Some(e)) if e.invite.is_some() => ConnectOutcome::JoinFailed(e.msg),
             (_, Some(e)) if e.trust_rejected => ConnectOutcome::TrustRejected(e.msg),
             (
                 _,
@@ -941,6 +945,7 @@ impl ConnectOutcome {
             ConnectOutcome::Ended(None) | ConnectOutcome::Cancelled => None,
             ConnectOutcome::TrustRejected(msg)
             | ConnectOutcome::ConnectFailed(msg)
+            | ConnectOutcome::JoinFailed(msg)
             | ConnectOutcome::Refused { msg, .. }
             | ConnectOutcome::Ended(Some(msg)) => Some(msg.clone()),
             ConnectOutcome::RendererFailed { code: -1 } => {
@@ -1000,6 +1005,8 @@ pub struct SessionError {
     /// The host's typed refusal (`"refused": "<token>"`). A token this build doesn't know
     /// reads as `None`, an untyped failure.
     pub refused: Option<punktfunk_core::reject::RejectReason>,
+    /// Why the invite led to no host (`"invite": "<token>"`), read as `refused` is.
+    pub invite: Option<punktfunk_core::error::InviteError>,
 }
 
 #[cfg(test)]
@@ -1756,12 +1763,20 @@ pub(crate) mod tests {
             msg: msg.into(),
             trust_rejected,
             refused,
+            invite: None,
         };
         let trust = O::from_exit(3, Some(err("pin", true, None)), None, false);
         assert_eq!(trust, O::TrustRejected("pin".into()));
         assert!(!trust.warrants_wake(), "the host answered");
         let failed = O::from_exit(2, Some(err("no route", false, None)), None, false);
         assert_eq!(failed, O::ConnectFailed("no route".into()));
+        let ended = SessionError {
+            invite: Some(punktfunk_core::error::InviteError::Ended),
+            ..err("Ask for a new one.", false, None)
+        };
+        let joined = O::from_exit(2, Some(ended), None, false);
+        assert_eq!(joined, O::JoinFailed("Ask for a new one.".into()));
+        assert!(!joined.warrants_wake(), "a join has no address to wake");
         assert!(failed.warrants_wake());
         let busy = O::from_exit(2, Some(err("busy", false, Some(R::Busy))), None, false);
         assert_eq!(

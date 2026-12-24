@@ -23,6 +23,7 @@ use pf_client_core::connect::{CardKey, HostTarget};
 use pf_client_core::gamepad::{is_steam_deck, GamepadService, PadReading};
 use pf_client_core::library::ShelfStep;
 use pf_client_core::orchestrate::{self, emit, exit, SessionLine, WakeOutcome};
+use pf_client_core::session::Join;
 use pf_client_core::sides::SideId;
 use pf_client_core::{discovery, hide, host_list, library, presets, profiles, start, trust};
 use pf_console_ui::{
@@ -209,6 +210,11 @@ impl Launcher {
                 // host refuses it: the presenter reports that refusal to it.
                 params.prompts_unlock = true;
                 params.unlock = Arc::new(Mutex::new(unlock));
+                let known = trust::KnownHosts::load();
+                let saved = known.find_by_fp(&fp_hex).map(HostTarget::from);
+                if let Some(join) = saved.and_then(Join::saved) {
+                    params.join_through(join);
+                }
                 ActionOutcome::Start(Box::new(params))
             }
             OverlayAction::CancelConnect => ActionOutcome::Handled, // run-loop-side

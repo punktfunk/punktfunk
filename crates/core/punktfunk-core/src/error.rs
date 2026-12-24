@@ -65,6 +65,28 @@ pub enum InviteError {
     NoPath,
 }
 
+impl InviteError {
+    /// Every variant with the word it crosses a process boundary or a program's output by.
+    pub const ALL: &[(InviteError, &str)] = &[
+        (InviteError::ServerUnreachable, "invite-server-unreachable"),
+        (InviteError::Gone, "invite-gone"),
+        (InviteError::Ended, "invite-ended"),
+        (InviteError::TooManyWaiting, "invite-too-many-waiting"),
+        (InviteError::AppOutdated, "invite-app-outdated"),
+        (InviteError::ServerOutdated, "invite-server-outdated"),
+        (InviteError::NoPath, "invite-no-path"),
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        let listed = Self::ALL.iter().find(|(e, _)| *e == self);
+        listed.map_or("invite", |(_, word)| word)
+    }
+
+    pub fn from_token(word: &str) -> Option<InviteError> {
+        Self::ALL.iter().find(|(_, w)| *w == word).map(|(e, _)| *e)
+    }
+}
+
 pub type Result<T> = core::result::Result<T, PunktfunkError>;
 
 /// Stable C ABI status codes. `Ok` is 0; errors are negative so callers can

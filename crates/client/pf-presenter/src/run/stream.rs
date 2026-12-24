@@ -693,6 +693,18 @@ impl Shell {
                     trust_rejected,
                     refused,
                 } => return self.on_failed(side, others, msg, trust_rejected, refused),
+                SessionEvent::JoinFailed { msg, why } => {
+                    if aim::on_end(self.browse, others) == aim::End::Exit {
+                        return ControlFlow::Break(Outcome::JoinFailed { msg, why });
+                    }
+                    let end = match st.canceled {
+                        true => ConnectOutcome::Cancelled,
+                        false => ConnectOutcome::JoinFailed(msg),
+                    };
+                    self.capture_off_for(id);
+                    self.end_stream(side, SessionPhase::Ended(end));
+                    break;
+                }
                 SessionEvent::Ended(reason) | SessionEvent::Lost(reason) => {
                     let scans = (st.connector.as_ref()).map_or(0, |c| c.wifi_scan_stalled());
                     if let (true, Some(o)) = (scans > 0, self.overlay.as_mut()) {
@@ -920,8 +932,11 @@ impl Shell {
         // Pre-fetch the ring's host-action slots here, never when it opens.
         let host_addr = st.params.host.clone();
         let ports = (c.mgmt_port(), st.params.port);
-        pf_client_core::host_actions::refresh(&host_addr, ports.0, ports.1, &st.fp_hex);
-        pf_client_core::library::refresh_running(&host_addr, ports.0, ports.1, &st.fp_hex);
+        // A joined host has no address: its management API is out of reach.
+        if !host_addr.is_empty() {
+            pf_client_core::host_actions::refresh(&host_addr, ports.0, ports.1, &st.fp_hex);
+            pf_client_core::library::refresh_running(&host_addr, ports.0, ports.1, &st.fp_hex);
+        }
         // The resolved rate — a `0 = native` request becomes a real number
         // here, last moment before frames start arriving.
         st.source_interval_ns = frame_interval_ns(m.millihz(), self.native.millihz());

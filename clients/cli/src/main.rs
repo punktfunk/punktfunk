@@ -1877,7 +1877,7 @@ from the config directory for a true factory reset."
                 SessionEvent::Error(e) => failure = Some(e),
                 SessionEvent::Ended(reason) => eprintln!("{}", shown(&reason)),
                 // The window size is persisted by the brain on the way past.
-                SessionEvent::Window { .. } | SessionEvent::Stats(_) => {}
+                SessionEvent::Window { .. } | SessionEvent::Joined(_) | SessionEvent::Stats(_) => {}
                 // `ended` is printed as it arrives; its absence changes no exit code.
                 SessionEvent::Exited(code) => {
                     return match ConnectOutcome::from_exit(code, failure.take(), None, false) {
@@ -1886,6 +1886,7 @@ from the config directory for a true factory reset."
                             TRUST_REJECTED
                         }
                         ConnectOutcome::ConnectFailed(msg)
+                        | ConnectOutcome::JoinFailed(msg)
                         | ConnectOutcome::Refused { msg, .. } => {
                             eprintln!("{}", shown(&msg));
                             CONNECT_FAILED

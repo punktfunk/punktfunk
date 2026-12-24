@@ -189,6 +189,11 @@ pub enum Outcome {
         /// The host's typed refusal, when it answered with one.
         refused: Option<punktfunk_core::reject::RejectReason>,
     },
+    /// The invite led to no host.
+    JoinFailed {
+        msg: String,
+        why: punktfunk_core::error::InviteError,
+    },
 }
 
 /// Browse-mode overlay action result.
