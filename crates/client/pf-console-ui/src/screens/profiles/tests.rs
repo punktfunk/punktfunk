@@ -352,23 +352,23 @@ fn left_and_right_never_change_between_hosts_and_circles() {
     }
 }
 
-/// A host that goes while its tab has focus keeps the tab and its circles until focus leaves it.
+/// Focus goes to the tab that takes its place, and that host's profiles show: it is asked for them,
+/// once.
 #[test]
-fn a_host_that_goes_keeps_its_tab() {
+fn a_host_that_goes_leaves_its_place_to_the_next() {
     let hosts = desk_and_attic();
     let book = ProfileBook::with("aa", listed());
     let mut bed = bed(ProfilesScreen::games(&hosts[0], &hosts, &book), &hosts);
     bed.hosts.remove(0);
-    bed.frames(3);
-    assert_eq!(bed.focus().as_deref(), Some("host aa"));
-    assert_eq!(bed.spoken().as_deref(), Some("Desk"));
-    let fx = press(&mut bed, MenuEvent::Confirm);
-    assert!(fx.shelf.is_none() && fx.nav.is_none(), "it has no games");
-    let fx = press(&mut bed, MenuEvent::Move(MenuDir::Right));
-    assert_eq!(fx.cmds, vec![ProfilesScreen::fetch(&hosts[1])]);
-    bed.frames(3);
-    let tabs = bed.screen.tree().stand();
-    assert!(tabs.iter().all(|t| t.1 != "host aa"), "it goes");
+    bed.frames(60);
+    assert_eq!(bed.focus().as_deref(), Some("host bb"));
+    assert_eq!(bed.spoken().as_deref(), Some("Attic"));
+    assert_eq!(bed.fx.cmds, [ProfilesScreen::fetch(&hosts[1])]);
+    answer(&mut bed, ProfilesAnswer::Listed(listed()));
+    let fx = press(&mut bed, MenuEvent::Move(MenuDir::Down));
+    assert_eq!(fx.cmds.len(), 1, "and no other");
+    let on = bed.focus();
+    assert!(on.is_some_and(|on| on.starts_with("face")), "they show");
 }
 
 /// Nine circles on each of two hosts, in a room that shows two rows of them.

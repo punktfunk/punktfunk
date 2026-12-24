@@ -277,11 +277,7 @@ impl Drawn for ProfilesScreen {
 
     fn props(&self, ctx: &Ctx) -> ViewProps {
         let hosts = paired_hosts(ctx.hosts).filter(|_| self.mode == Mode::Games);
-        let mut hosts: Vec<_> = hosts.map(|h| (h.key.clone(), h.name.clone())).collect();
-        // A host that is gone keeps its tab while that has focus, so nothing moves by itself.
-        if self.on == On::Host && hosts.iter().all(|h| h.0 != self.ask.key) {
-            hosts.insert(0, (self.ask.key.clone(), self.ask.name.clone()));
-        }
+        let hosts = hosts.map(|h| (h.key.clone(), h.name.clone())).collect();
         let faces = self.faces();
         let ask = self.ask_tile().then_some(None);
         let cells = faces.iter().map(Some).chain(ask).enumerate();
