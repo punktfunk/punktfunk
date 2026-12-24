@@ -942,6 +942,7 @@ fn it_moves_by_the_rules() {
         let mut b = Testbed::new(Hosted::of(PlayersScreen::default()), &[]);
         b.device.pairs = Pairs::Here;
         b.pads = four_sides().0[..2].to_vec();
+        b.jumps = true;
         b
     };
     // A person comes with a controller, and a side opens for that one. No other side changes its

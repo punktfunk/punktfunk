@@ -85,7 +85,7 @@ pub(crate) enum Follow {
     Current,
     /// Where it rests, while the focused node stands whole there between the scroll's paddings, and
     /// with it as much of what holds it as fits between them: a card, with the cards of its group,
-    /// with their heading. Else in the middle. It glides under Reduce Motion too.
+    /// with their heading. Else in the middle.
     AsNeeded,
 }
 
@@ -1529,9 +1529,7 @@ impl Tree {
             (rect.top + reach.bottom()).round() - whole.top,
         );
         let age = self.age;
-        let own = matches!(self.node(node).kind, Kind::Scroll(_)).then_some(node);
-        let still = self.reduced && !own.or(scroll).is_some_and(|s| self.runs_on(s));
-        let moves = glides && !still && self.node(node).born.is_some();
+        let moves = glides && !self.reduced && self.node(node).born.is_some();
         let n = self.node_mut(node);
         let by = (whole.left - n.rect.left, whole.top - n.rect.top);
         let shorter = n.rect.bottom - whole.bottom;
@@ -1610,16 +1608,6 @@ impl Tree {
                 }
             }
         }
-    }
-
-    /// Whether what `scroll` holds glides along it under Reduce Motion too: a row of cards would jump
-    /// across the whole screen there.
-    fn runs_on(&self, scroll: NodeId) -> bool {
-        let to = match &self.node(scroll).kind {
-            Kind::Scroll(s) => s.to,
-            _ => None,
-        };
-        matches!(to, Some(Follow::Start | Follow::AsNeeded))
     }
 
     /// Where the last layout put a node that glides.

@@ -53,6 +53,9 @@ pub(crate) struct Testbed<S> {
     pub(crate) rect: Rect,
     pub(crate) k: f64,
     pub(crate) surface: skia_safe::Surface,
+    /// Under Reduce Motion a row of this screen is at once where it goes, so [`Self::walk`] lets it
+    /// jump there.
+    pub(crate) jumps: bool,
     /// What the shell has the screen draw over its trays, after each frame.
     pub(crate) over: Option<Over<S>>,
     fonts: Rc<Fonts>,
@@ -83,6 +86,7 @@ impl<S: ScreenView> Testbed<S> {
             rect: Rect::from_wh(1280.0, 800.0),
             k: 1.0,
             surface: skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap(),
+            jumps: false,
             over: None,
             fonts: Rc::new(crate::theme::test_fonts(&[])),
         }
@@ -218,7 +222,8 @@ impl<S: Drawn> Testbed<Hosted<S>> {
             let mut bed = make();
             (bed.k, bed.dt) = (k, DT);
             bed.ui = Frame::new(bed.ui.ink, reduced, false, 0.0);
-            let mut rules = Rules::new(k, reduced, 0.5);
+            let jolt = if reduced && bed.jumps { f32::MAX } else { 0.5 };
+            let mut rules = Rules::new(k, reduced, jolt);
             // The soft edges blur on the CPU here, and move nothing.
             crate::textprobe::set_bare(true);
             for act in std::iter::once::<fn(&mut Self)>(|_| ()).chain(acts.iter().copied()) {

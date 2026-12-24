@@ -870,7 +870,8 @@ fn a_row_goes_with_its_end_by_the_rules() {
             tree.set(*card, Attr::Glides(true));
             tree.set(*card, Attr::Exit(Some(Absent::FADED)));
         }
-        let mut w = Walk::new(tree, 1.0, reduced, 0.5);
+        // Under Reduce Motion the row jumps, and its cards and the plate still keep together.
+        let mut w = Walk::new(tree, 1.0, reduced, if reduced { f32::MAX } else { 0.5 });
         w.settle();
         (0..6).for_each(|_| w.go(MenuDir::Right));
         for gone in [0, 1, 5, 2] {

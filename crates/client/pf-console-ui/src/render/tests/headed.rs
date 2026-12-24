@@ -133,21 +133,31 @@ fn a_finger_up_or_down_on_a_sideways_row_moves_nothing() {
     assert!(!tree.pan(at(200.0, 250.0, under), &mut |_, _| false));
 }
 
-/// A jump would throw the whole row across the screen.
+/// A step glides the row to where it shows the card. Under Reduce Motion it is there at once, also
+/// where a card is gone and the row's end comes nearer.
 #[test]
-fn a_row_that_goes_as_needed_glides_under_reduce_motion_too() {
-    let (mut tree, row, _) = groups(100.0);
-    frame_reduced(&mut tree);
-    for _ in 0..4 {
-        tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
+fn a_row_that_goes_as_needed_jumps_under_reduce_motion() {
+    for reduced in [false, true] {
+        let frame = if reduced { frame_reduced } else { frame };
+        let (mut tree, row, cards) = groups(100.0);
+        frame(&mut tree);
+        for act in 0..2 {
+            match act {
+                0 => (0..5).for_each(|_| {
+                    tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
+                }),
+                _ => tree.remove(cards[1]),
+            }
+            let had = tree.scrolled(row).unwrap().scroll.offset;
+            // The row follows focus from the frame on after the one that lays it out.
+            (0..2).for_each(|_| frame(&mut tree));
+            let first = tree.scrolled(row).unwrap().scroll.offset;
+            (0..200).for_each(|_| frame(&mut tree));
+            let last = tree.scrolled(row).unwrap().scroll.offset;
+            assert_ne!(had, last, "{act}: the row goes");
+            assert_eq!(first == last, reduced, "{act}: {first} of {last}");
+        }
     }
-    (0..3).for_each(|_| frame_reduced(&mut tree));
-    let first = tree.scrolled(row).unwrap().scroll.offset;
-    for _ in 0..120 {
-        frame_reduced(&mut tree);
-    }
-    let last = tree.scrolled(row).unwrap().scroll.offset;
-    assert!(first > 0.0 && first < last / 2.0, "{first} of {last}");
 }
 
 /// The room is the row's own wherever the row is scrolled to, and in a node that is moved it is as
