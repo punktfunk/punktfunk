@@ -394,6 +394,11 @@ impl Motion {
         self.off = Spring::rest(1.0);
     }
 
+    /// Has it be there, at once.
+    pub(super) fn appear(&mut self) {
+        self.off = Spring::rest(0.0);
+    }
+
     /// Puts every value on its goal.
     pub(super) fn land(&mut self) {
         for t in self.tracks.iter_mut().flatten() {

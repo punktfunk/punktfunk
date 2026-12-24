@@ -1686,3 +1686,34 @@ fn the_first_plate_lands_in_place_where_the_tree_says_so() {
         assert_eq!(firsts, [in_place; 2]);
     }
 }
+
+/// A hidden part that comes back together with what holds it is whole in it from the first frame. One
+/// that comes back later fades in.
+#[test]
+fn a_part_comes_back_with_what_holds_it() {
+    for inner_first in [false, true] {
+        let (mut tree, panel, key) = panelled(Some(Enter::From(BELOW)));
+        tree.set(key, Attr::Exit(Some(Absent::FADED)));
+        settle(&mut tree);
+        let show = |tree: &mut Tree, on| {
+            let mut both = [panel, key];
+            if inner_first {
+                both.reverse();
+            }
+            both.into_iter().for_each(|n| tree.set(n, Attr::Shown(on)));
+        };
+        show(&mut tree, false);
+        settle(&mut tree);
+        show(&mut tree, true);
+        frame(&mut tree);
+        let (of_panel, of_key) = (stand(&tree, panel).1, stand(&tree, key).1);
+        assert!(of_panel < 0.5 && of_key == 1.0, "{of_panel}, {of_key}");
+        settle(&mut tree);
+
+        tree.set(key, Attr::Shown(false));
+        settle(&mut tree);
+        tree.set(key, Attr::Shown(true));
+        frame(&mut tree);
+        assert!(stand(&tree, key).1 < 0.5, "alone it fades in");
+    }
+}

@@ -1023,14 +1023,21 @@ impl Tree {
         }
     }
 
-    /// [`Attr::Shown`]. The root is a whole screen: it keeps its focus for when it comes back.
+    /// [`Attr::Shown`]. The root is a whole screen: it keeps its focus for when it comes back. A part
+    /// without an [`Enter`] that comes back together with what holds it comes with that, and not a
+    /// second time in it.
     fn show(&mut self, node: NodeId, on: bool) {
         let (age, n) = (self.age, self.node(node));
         let (new, gone) = (n.born.is_none(), n.gone());
+        let away = |n| (self.node(n).motion.as_ref()).is_some_and(|m| m.there() == 0.0);
+        let along = gone && self.up(node).skip(1).any(away);
         let motion = self.motion(node);
         motion.turn(!on, age);
         if new && !on {
             motion.vanish();
+        }
+        if along && on && motion.enter.is_none() {
+            motion.appear();
         }
         if on && gone {
             self.stand_up(node);
