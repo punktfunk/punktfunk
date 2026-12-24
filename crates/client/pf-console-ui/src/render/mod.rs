@@ -49,6 +49,9 @@ use std::rc::Rc;
 pub(crate) enum Event {
     /// OK or a tap on it.
     Activate,
+    /// A click or a tap on it, where that does something else than OK. It is an [`Event::Activate`]
+    /// where the node has no listener that acts on this.
+    Press,
     /// A direction, before focus looks for a node that way.
     Move(MenuDir),
     /// A shoulder button or a page key, before focus goes along a row: −1 back, 1 forward.
@@ -87,6 +90,7 @@ impl Event {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Event::Activate => "activate",
+            Event::Press => "press",
             Event::Move(_) => "move",
             Event::Jump(_) => "jump",
             Event::Focus => "focus",

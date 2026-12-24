@@ -54,7 +54,7 @@ impl Tree {
                 Some(self.travel(dir, fire))
             }
             MenuEvent::Confirm => self.focus.map(|on| {
-                self.activate(on, fire);
+                self.activate(on, false, fire);
                 MenuPulse::Confirm
             }),
             MenuEvent::JumpBack => self.jump(-1, fire),
@@ -106,7 +106,7 @@ impl Tree {
                     |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.scroll.thrown());
                 let caught = self.around(on).is_some_and(flies);
                 if current && !caught || !self.node(on).aims {
-                    self.activate(on, fire);
+                    self.activate(on, true, fire);
                 }
                 true
             }
@@ -649,10 +649,13 @@ impl Tree {
         }
     }
 
-    fn activate(&mut self, on: NodeId, fire: Fire) {
+    /// OK on a node, or a pointer's press, which a node may tell from it ([`Event::Press`]).
+    fn activate(&mut self, on: NodeId, pressed: bool, fire: Fire) {
         self.press();
         self.stepped(Some(on), 1);
-        self.fire(on, Event::Activate, fire);
+        if !(pressed && self.fire(on, Event::Press, fire)) {
+            self.fire(on, Event::Activate, fire);
+        }
     }
 
     /// `on` takes a step this `way`: a change of its setting before the next frame comes of it

@@ -37,6 +37,8 @@ pub(crate) fn List(
     ontyped: Option<EventHandler<Typed>>,
     /// OK, a click or a tap on a row, also on one that is not enabled.
     onpick: EventHandler<usize>,
+    /// A click or a tap on a row, where that is something else than OK.
+    onpress: Option<EventHandler<usize>>,
     /// Left (−1) or right (1) on a row. Without it such a step is refused.
     onadjust: Option<EventHandler<(usize, i32)>>,
     /// A press on a slider's track, and how far along it, 0–1.
@@ -66,7 +68,7 @@ pub(crate) fn List(
                 key: "{id}",
                 id, i, row, dots, card, input,
                 at: at == Some(i),
-                onpick, onadjust, onseek, ontertiary, onfocus, ontyped,
+                onpick, onpress, onadjust, onseek, ontertiary, onfocus, ontyped,
             }
         };
         heading.into_iter().chain([row])
@@ -96,6 +98,7 @@ fn Line(
     at: bool,
     input: Option<Input>,
     onpick: EventHandler<usize>,
+    onpress: Option<EventHandler<usize>>,
     onadjust: Option<EventHandler<(usize, i32)>>,
     onseek: Option<EventHandler<(usize, f32)>>,
     ontertiary: Option<EventHandler<usize>>,
@@ -136,6 +139,7 @@ fn Line(
             onback: tell(system, || Typed::Close),
             ontertiary: move |_| ontertiary.iter().for_each(|f| f.call(i)),
             onactivate: move |_| onpick.call(i),
+            onpress: move |_| onpress.iter().for_each(|f| f.call(i)),
             onfocus: move |_| onfocus.iter().for_each(|f| f.call(i)),
             onmove: move |e: Event<MenuDir>| {
                 let by = match *e.data() {

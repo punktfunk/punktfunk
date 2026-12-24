@@ -145,6 +145,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 Did::Text(words) => Rc::new(words),
                 Did::Preedit(words) => Rc::new(words),
                 Did::Activate
+                | Did::Press
                 | Did::Focus
                 | Did::Blur
                 | Did::Rest
@@ -628,6 +629,7 @@ pub(crate) mod dioxus_elements {
 
     events! {
         onactivate: ()
+        onpress: ()
         onmove: MenuDir
         onjump: isize
         onfocus: ()

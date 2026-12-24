@@ -4,11 +4,12 @@ use super::List;
 use crate::glyphs::{Hint, HintKey};
 use crate::motionprobe::{Rules, DT};
 use crate::pointer::PointerKind;
+use crate::render::Event as Did;
 use crate::screens::{Ctx, Outbox, ScreenState, ScreenView};
 use crate::testbed::Testbed;
 use crate::textprobe::Run;
 use crate::theme::{space, Frame};
-use crate::view::{prelude::*, Drawn, Hosted};
+use crate::view::{prelude::*, Drawn, Host, Hosted};
 use crate::widgets::{Control, RowSpec, HEADER_H, PLATE_AIR, ROW_H, ROW_MAX_W, SOFT_EDGE};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Color4f, Point, Rect};
@@ -255,6 +256,35 @@ fn a_pad_steps_picks_and_is_refused_past_an_end() {
     assert_eq!(bed.focus().as_deref(), Some("row 2"));
     bed.pad(MenuEvent::Tertiary);
     assert_eq!(bed.screen.heard[3..], [Msg::Clear(2)]);
+}
+
+/// A list that a click does something else to than OK, and one that takes both alike.
+#[component]
+fn Clicked(apart: bool) -> Element {
+    let onpress = EventHandler::new(|i: usize| send(format!("press {i}")));
+    rsx! {
+        List {
+            rows: values(&["Native", "AV1"]),
+            onpick: |i| send(format!("pick {i}")),
+            onpress: apart.then_some(onpress),
+        }
+    }
+}
+
+#[test]
+fn a_list_tells_a_click_from_ok_where_a_screen_asks() {
+    for apart in [true, false] {
+        let mut host = Host::new(Clicked);
+        host.show(ClickedProps { apart });
+        let name = host.tree().name_of("row 1").unwrap();
+        let mut heard = |ev| host.input::<_, String>(|_, fire| fire(name, ev));
+        assert_eq!(heard(Did::Activate).1, ["pick 1"]);
+        let press = if apart { vec!["press 1"] } else { Vec::new() };
+        assert_eq!(
+            heard(Did::Press),
+            (apart, press.into_iter().map(String::from).collect())
+        );
+    }
 }
 
 /// A heading stands over its row, clear of the row before, and neither a step nor a pointer finds

@@ -792,6 +792,31 @@ fn a_pointer_focuses_what_it_is_over_and_a_press_acts() {
     assert!(!past, "below the last block");
 }
 
+/// A node tells a click from OK where its listener acts on one. The plate dips for both.
+#[test]
+fn a_press_is_an_activation_where_nobody_takes_it() {
+    for takes in [true, false] {
+        let (mut tree, _, blocks) = list(2);
+        for b in &blocks {
+            tree.listen(*b, "press", true);
+        }
+        frame(&mut tree);
+        let mut heard = Vec::new();
+        let mut fire = |_: usize, ev: Event| {
+            heard.push(ev.clone());
+            ev != Event::Press || takes
+        };
+        assert!(tree.pointer(at(100.0, 25.0, PointerKind::Press), &mut fire));
+        assert!(tree.flash == 1.0, "it dips");
+        tree.menu(MenuEvent::Confirm, &mut fire);
+        let click = match takes {
+            true => vec![Event::Press],
+            false => vec![Event::Press, Event::Activate],
+        };
+        assert_eq!(heard, [click, vec![Event::Activate]].concat());
+    }
+}
+
 /// A finger moves what it is on by `dy` and lifts at rest.
 fn drag(tree: &mut Tree, dy: f64) {
     for kind in [
