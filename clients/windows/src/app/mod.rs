@@ -81,6 +81,11 @@ pub(crate) enum Screen {
     Waking,
     /// The wake ran out of budget: Retry replays it for the same target, Cancel goes home.
     WakeParked,
+    /// A join did not get in, and `msg` says why. `again` offers the same join once more.
+    NotJoined {
+        msg: String,
+        again: bool,
+    },
     Stream,
     Settings,
     /// Open-source / third-party license notices (reached from Settings).
@@ -752,7 +757,9 @@ impl Component for Shell {
                     let prev = std::mem::replace(&mut self.pads, n);
                     let busy = rules::console_waits(
                         &self.screen,
-                        self.picker.is_some() || self.unlock.is_some(),
+                        self.picker.is_some()
+                            || self.unlock.is_some()
+                            || self.link_confirm.is_some(),
                         self.seat.is_some(),
                     );
                     open_console_on_pad(&self.svc(), busy, prev, n);
@@ -824,12 +831,15 @@ impl Component for Shell {
         let sheet = self.sheet_enter.eased();
         let body: View = match &self.screen {
             Screen::Home => home::home(self, cx),
-            Screen::Connecting => connect::connecting_page(pal, &self.ctx, &self.status),
+            Screen::Connecting => {
+                connect::connecting_page(pal, &self.ctx, &svc.set_screen, &self.status)
+            }
             Screen::RequestAccess => connect::request_access_page(pal, &self.ctx, &svc.set_screen),
             Screen::Waking => connect::waking_page(pal, &self.ctx, &svc.set_screen),
             Screen::WakeParked => {
                 connect::wake_parked_page(pal, &self.ctx, &svc.set_screen, &svc.set_status)
             }
+            Screen::NotJoined { msg, again } => connect::not_joined_page(pal, &svc, msg, *again),
             Screen::Settings => settings::settings_page(self),
             Screen::Licenses => licenses::licenses_page(pal),
             Screen::Help => {
@@ -1056,16 +1066,38 @@ impl Shell {
         self.width - pane
     }
 
-    /// The "Open this link?" confirmation for a link that named its host by something guessable:
-    /// Connect starts the connect a record id's link would have, Cancel (and Escape) does nothing.
+    /// The question a link asks before anything is sent: "Open this link?" for one that named
+    /// its host by something guessable, and the join screen for an invite, where Enter joins.
+    /// The first button starts the connect, and Cancel (and Escape) does nothing.
     fn link_confirmation(&self) -> ContentDialog {
         let pending = self.link_confirm.clone();
-        let content = match pending.as_deref() {
+        let (title, content, go): (_, View, _) = match pending.as_deref() {
+            Some(LinkStep::Join(ConnectRequest {
+                host:
+                    HostTarget {
+                        name,
+                        invite: Some(invite),
+                        ..
+                    },
+                ..
+            })) => {
+                let words = invite.join_words(name);
+                let content = connect::join_body(&words);
+                (words.title, content, words.join)
+            }
             Some(LinkStep::Connect {
                 confirm: Some(body),
                 ..
-            }) => body.clone(),
-            _ => String::new(),
+            }) => (
+                client::link_confirm_title().into(),
+                body.clone().into(),
+                common::common_connect(),
+            ),
+            _ => (
+                String::new(),
+                String::new().into(),
+                common::common_connect(),
+            ),
         };
         let (svc, sc, reload) = (
             self.svc(),
@@ -1073,17 +1105,29 @@ impl Shell {
             self.set(|()| Msg::Reload),
         );
         ContentDialog::new()
-            .title(client::link_confirm_title())
+            .title(title)
             .content(content)
-            .primary_button_text(common::common_connect())
+            .primary_button_text(go)
+            .default_button(match pending.as_deref() {
+                Some(LinkStep::Join(_)) => ContentDialogButton::Primary,
+                _ => ContentDialogButton::None,
+            })
             .close_button_text(common::common_cancel())
             .is_open(pending.is_some())
             .on_closed(move |r: ContentDialogResult| {
                 sc.call(None);
-                if r == ContentDialogResult::Primary
-                    && let Some(LinkStep::Connect { req, wake, .. }) = pending.as_deref()
-                {
-                    dial_link(&svc, req.clone(), *wake, &reload);
+                if r != ContentDialogResult::Primary {
+                    return;
+                }
+                match pending.as_deref() {
+                    Some(LinkStep::Connect { req, wake, .. }) => {
+                        dial_link(&svc, req.clone(), *wake, &reload)
+                    }
+                    Some(LinkStep::Join(req)) => {
+                        let (ss, st) = (&svc.set_screen, &svc.set_status);
+                        connect::initiate(&svc.ctx, req.clone(), false, ss, st)
+                    }
+                    _ => {}
                 }
             })
     }
@@ -1276,20 +1320,20 @@ fn route_link(
         Ok(LinkStep::Connect { req, wake, confirm }) if confirm.is_none() => {
             dial_link(svc, req, wake, reload)
         }
-        Ok(step @ LinkStep::Connect { .. }) => set_link_confirm.call(Some(Box::new(step))),
+        Ok(step @ (LinkStep::Connect { .. } | LinkStep::Join(_))) => {
+            set_link_confirm.call(Some(Box::new(step)))
+        }
         Ok(LinkStep::Pair(req)) => {
             set_status.call(client::link_unpaired_host(&req.host.name));
             let request = pair::route_offers(&req);
             let connect = Connect::start(req.clone(), false, false);
             pair::open(ctx, req, Some(connect), request, set_screen);
         }
-        // Only a paired host has a shelf.
+        // Only a host that lists its games has a shelf.
         Ok(LinkStep::Browse(host)) => match known.resolve(host.asked(), &host.addr, host.port) {
-            Some(h) if h.paired => svc.open_shelf.call(library::shelf_key(&host, None)),
+            Some(h) if h.answers() => svc.open_shelf.call(library::shelf_key(&host, None)),
             _ => hold(desktop::desktop_lib_pair_to_browse(&host.name)),
         },
-        // This shell has no join screen.
-        Ok(LinkStep::Join(_)) => refuse(client::link_route_unsupported(link.route.as_str())),
         Ok(LinkStep::Unsupported(route)) => refuse(client::link_route_unsupported(route.as_str())),
         Err(e) => refuse(e.message()),
     }

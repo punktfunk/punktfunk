@@ -371,10 +371,16 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
         body.extend(presets_group(svc, k, &props.who, &presets));
         body.extend(screen_groups(svc, k, &target, &presets, online));
     }
-    body.extend(addresses_group(page, props, k, &msgs));
+    // A host with an invite has no address in use, so nothing here can reach it.
+    let direct = k.invite.is_none();
+    if direct {
+        body.extend(addresses_group(page, props, k, &msgs));
+    }
     body.extend(connection_group(page, props, k, &target, &msgs));
-    body.extend(pairing_group(svc, k, &settings, &target, &msgs));
-    body.extend(power_group(svc, k, &target, online, &msgs));
+    if direct {
+        body.extend(pairing_group(svc, k, &settings, &target, &msgs));
+        body.extend(power_group(svc, k, &target, online, &msgs));
+    }
     let logs = action_row(
         pal,
         client::hostcard_send_logs(),
@@ -389,12 +395,14 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
             move || send_logs(&svc, &target)
         },
     );
-    body.extend(group(
-        pal,
-        client::hostcard_section_logs(),
-        vec![logs],
-        None,
-    ));
+    if direct {
+        body.extend(group(
+            pal,
+            client::hostcard_section_logs(),
+            vec![logs],
+            None,
+        ));
+    }
     let remove = action_row(
         pal,
         client::hostcard_remove(),
@@ -417,7 +425,8 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
 }
 
 /// The page's head: the host's tile, lit as its card's is, its name and state, then what a
-/// card's click does. This device's own host has no Connect: its library is the way in.
+/// card's click does. This device's own host has no Connect: its library is the way in. Nor has
+/// a host whose invite ended.
 fn header(
     svc: &Svc,
     k: &KnownHost,
@@ -426,18 +435,22 @@ fn header(
     online: bool,
 ) -> View {
     let pal = &svc.pal;
-    let connect = icon_button("play", common::common_connect())
+    let word = match k.invite {
+        Some(_) => client::join_action(),
+        None => common::common_connect(),
+    };
+    let connect = icon_button("play", word)
         .style(ButtonStyle::Accent)
         .on_click({
             let (svc, target) = (svc.clone(), target.clone());
             move || hosts::connect_saved(&svc, target.clone(), online)
         });
     let mut acts: Vec<View> = Vec::new();
-    if !hosts::is_here(&target.host) {
+    if !hosts::is_here(&target.host) && k.joins() {
         acts.push(connect.into());
     }
     // The library needs the paired identity.
-    if k.paired {
+    if k.answers() {
         acts.push(
             icon_button("gamepad-2", client::hostcard_browse_library())
                 .on_click({
@@ -554,7 +567,7 @@ fn screen_groups(
     online: bool,
 ) -> Vec<View> {
     let pal = &svc.pal;
-    let Some(targets) = display_targets::cached(&k.fp_hex).filter(|_| k.paired) else {
+    let Some(targets) = display_targets::cached(&k.fp_hex).filter(|_| k.answers()) else {
         return Vec::new();
     };
     let bound = hosts::bound_screen_preset(k, presets);
@@ -691,7 +704,8 @@ fn addresses_group(
 }
 
 /// The host's name, its Wake-on-LAN address and what the connection offers, edited in place.
-/// This device's own host shares no clipboard and has no speed test: nothing streams it.
+/// This device's own host shares no clipboard and has no speed test: nothing streams it. A host
+/// with an invite has the name and the clipboard alone: the rest needs its address.
 fn connection_group(
     page: &HostPage,
     props: &HostPageProps,
@@ -720,16 +734,27 @@ fn connection_group(
             svc.bump_hosts.call(());
         }
     });
+    let name = row(
+        pal,
+        Field::Name.label(),
+        None,
+        field(Field::Name, &f.name, client::hosts_field_name_placeholder()),
+    );
+    let clipboard = row(
+        pal,
+        client::hostcard_share_clipboard(),
+        Some(desktop::desktop_hostcard_share_clipboard_hint()),
+        clipboard,
+    );
+    let heading = client::hostcard_section_connection();
+    if k.invite.is_some() {
+        return group(pal, heading, vec![name, clipboard], None);
+    }
     let has_pin = !k.fp_hex.is_empty();
     let streams = !hosts::is_here(&target.host);
     let link = pf_client_core::deeplink::DeepLink::for_host(k, None, None).to_url();
     let mut rows = vec![
-        row(
-            pal,
-            Field::Name.label(),
-            None,
-            field(Field::Name, &f.name, client::hosts_field_name_placeholder()),
-        ),
+        name,
         row(
             pal,
             Field::Mac.label(),
@@ -744,12 +769,7 @@ fn connection_group(
         ),
     ];
     let streamed = [
-        row(
-            pal,
-            client::hostcard_share_clipboard(),
-            Some(desktop::desktop_hostcard_share_clipboard_hint()),
-            clipboard,
-        ),
+        clipboard,
         action_row(
             pal,
             client::hostcard_speed_test(),
@@ -810,7 +830,7 @@ fn connection_group(
             },
         ),
     ]);
-    group(pal, client::hostcard_section_connection(), rows, None)
+    group(pal, heading, rows, None)
 }
 
 /// Whether this device is paired with the host, and what follows from it: the default host as
@@ -992,7 +1012,10 @@ fn confirm_dialog(
     let (title, body, yes) = match &pending {
         Some(Confirm::Remove) => (
             client::hostcard_remove_title(&k.name),
-            client::hostcard_remove_body().to_string(),
+            match k.invite {
+                Some(_) => client::join_remove_body().to_string(),
+                None => client::hostcard_remove_body().to_string(),
+            },
             common::common_remove().to_string(),
         ),
         Some(Confirm::Unpair) => (

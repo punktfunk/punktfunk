@@ -296,6 +296,7 @@ fn exited(
             st.call(msg);
             ss.call(Screen::Home);
         }
+        ExitRoute::NotJoined { msg, again } => ss.call(Screen::NotJoined { msg, again }),
         // A refused fingerprint pairs by PIN alone: a request proves only this device.
         ExitRoute::Repair(msg) => {
             st.call(msg);
@@ -475,9 +476,16 @@ fn wake_and_connect(
     });
 }
 
-/// The plain "Connecting…" screen shown while the session worker handshakes.
-pub(crate) fn connecting_page(pal: &Palette, ctx: &Arc<AppCtx>, status: &str) -> View {
-    let target_name = ctx.shared.target.lock().unwrap().host.name.clone();
+/// The "Connecting…" screen shown while the session worker handshakes. A join has a Cancel: it
+/// can take as long as the invite server and the host's network let it.
+pub(crate) fn connecting_page(
+    pal: &Palette,
+    ctx: &Arc<AppCtx>,
+    set_screen: &AsyncSetState<Screen>,
+    status: &str,
+) -> View {
+    let host = ctx.shared.target.lock().unwrap().host.clone();
+    let target_name = host.name;
     let headline = if target_name.is_empty() {
         client::dial_connecting().to_string()
     } else {
@@ -488,7 +496,79 @@ pub(crate) fn connecting_page(pal: &Palette, ctx: &Arc<AppCtx>, status: &str) ->
     } else {
         status
     };
-    busy_page(pal, &headline, detail, Vec::new())
+    let cancel = (host.invite.is_some()).then(|| cancel_wait(ctx, set_screen));
+    busy_page(pal, &headline, detail, cancel.into_iter().collect())
+}
+
+/// The join screen's words under its title: who approves, who learns this device's address, and
+/// the privacy policy's link. The first line can be selected, which takes the focus a dialog
+/// gives its content: Enter there is the dialog's Join, and on the link it would open the link.
+pub(crate) fn join_body(words: &trust::JoinWords) -> View {
+    let mut lines: Vec<View> = vec![
+        text(words.approval)
+            .is_text_selection_enabled(true)
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
+        text(&words.address)
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
+    ];
+    if let Some(label) = words.privacy_policy {
+        let link = HyperlinkButton::new().navigate_uri(trust::PRIVACY_POLICY_URL);
+        let link = link.unwrap_or_else(|_| HyperlinkButton::new());
+        lines.push(link.content(label).into());
+    }
+    vstack(lines).spacing(12.0).into()
+}
+
+/// A join that did not get in: `msg` says why, and Retry joins once more through the same
+/// invite where that can help.
+pub(crate) fn not_joined_page(pal: &Palette, svc: &Svc, msg: &str, again: bool) -> View {
+    let target = svc.ctx.shared.target.lock().unwrap().clone();
+    let title = client::join_failed_title(&target.host.name);
+    let mut actions: Vec<View> = Vec::new();
+    if again {
+        let svc = svc.clone();
+        actions.push(
+            icon_button("rotate-cw", common::common_retry())
+                .style(ButtonStyle::Accent)
+                .on_click(move || {
+                    let (ss, st) = (&svc.set_screen, &svc.set_status);
+                    initiate(&svc.ctx, target.clone(), false, ss, st)
+                })
+                .into(),
+        );
+    }
+    let ss = svc.set_screen.clone();
+    actions.push(
+        icon_button("x", common::common_close())
+            .on_click(move || ss.call(Screen::Home))
+            .into(),
+    );
+    let actions = hstack(actions)
+        .spacing(8.0)
+        .horizontal_alignment(HorizontalAlignment::Center);
+    notice_page(pal, None, &title, msg, vec![actions.into()])
+}
+
+/// The Cancel under a wait the operator or a session child ends: back to the host list, with the
+/// request withdrawn and the child ended.
+fn cancel_wait(ctx: &Arc<AppCtx>, set_screen: &AsyncSetState<Screen>) -> View {
+    let (ctx, ss) = (ctx.clone(), set_screen.clone());
+    icon_button("x", common::common_cancel())
+        .on_click(move || {
+            if let Some(c) = ctx.shared.cancel.lock().unwrap().as_ref() {
+                c.store(true, Ordering::SeqCst);
+            }
+            // A plain connect the host parked waits here too; its child ends with it.
+            let session = ctx.shared.session.lock().unwrap();
+            if session.is_running() {
+                session.kill();
+            }
+            ss.call(Screen::Home);
+        })
+        .horizontal_alignment(HorizontalAlignment::Center)
+        .into()
 }
 
 /// First connect to a host that takes new devices: its advertised fingerprint, to compare with
@@ -546,50 +626,45 @@ pub(crate) fn trust_page(
     )
 }
 
-/// The cancelable "waiting for approval" screen (request-access flow): a spinner + guidance while
-/// the request sits parked on the host, plus a Cancel that returns to the host list and trips the
-/// shared cancel flag, which withdraws the request.
+/// The cancelable "waiting for approval" screen: a spinner and guidance while the host's operator
+/// decides, and the code that operator sees beside this device. It is a small check for an
+/// operator at hand, and large for one who sent an invite, who has to be sent it.
 pub(crate) fn request_access_page(
     pal: &Palette,
     ctx: &Arc<AppCtx>,
     set_screen: &AsyncSetState<Screen>,
 ) -> View {
-    let target_name = ctx.shared.target.lock().unwrap().host.name.clone();
-    let headline = if target_name.is_empty() {
-        client::pair_waiting_for_approval().to_string()
-    } else {
-        desktop::desktop_pair_waiting_for_host(&target_name)
-    };
-    let cancel_btn = {
-        let (ctx, ss) = (ctx.clone(), set_screen.clone());
-        icon_button("x", common::common_cancel())
-            .on_click(move || {
-                if let Some(c) = ctx.shared.cancel.lock().unwrap().as_ref() {
-                    c.store(true, Ordering::SeqCst);
-                }
-                // A plain connect the host parked waits here too; its child ends with it.
-                let session = ctx.shared.session.lock().unwrap();
-                if session.is_running() {
-                    session.kill();
-                }
-                ss.call(Screen::Home);
-            })
-            .horizontal_alignment(HorizontalAlignment::Center)
-    };
-    // The host's console shows the same code beside this request.
-    let code = trust::device_code(&ctx.identity).map(|code| {
-        text(client::pair_device_code(&code))
-            .font_size(16.0)
+    let host = ctx.shared.target.lock().unwrap().host.clone();
+    let code = trust::approval_code(&host, &ctx.identity);
+    let shown = |s: &str, size: f64| {
+        text(s)
+            .font_size(size)
             .font_weight(FontWeight::SEMI_BOLD)
             .horizontal_alignment(HorizontalAlignment::Center)
-            .into()
-    });
-    busy_page(
-        pal,
-        &headline,
-        &client::dial_approve_no_pin(&target_name),
-        code.into_iter().chain([cancel_btn.into()]).collect(),
-    )
+    };
+    let (headline, detail, code): (_, _, Option<View>) = match &host.invite {
+        Some(invite) => (
+            client::pair_waiting_for_approval().to_string(),
+            invite.join_words(&host.name).send_code.to_string(),
+            code.map(|code| {
+                shown(&code, 40.0)
+                    .is_text_selection_enabled(true)
+                    .automation_name(client::pair_device_code(&code))
+                    .into()
+            }),
+        ),
+        None => (
+            match host.name.is_empty() {
+                true => client::pair_waiting_for_approval().to_string(),
+                false => desktop::desktop_pair_waiting_for_host(&host.name),
+            },
+            client::dial_approve_no_pin(&host.name),
+            code.map(|code| shown(&client::pair_device_code(&code), 16.0).into()),
+        ),
+    };
+    let cancel = cancel_wait(ctx, set_screen);
+    let extra = code.into_iter().chain([cancel]).collect();
+    busy_page(pal, &headline, &detail, extra)
 }
 
 /// The cancelable "Waking…" screen (Wake-on-LAN wait-until-up flow): a spinner + guidance while the
