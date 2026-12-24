@@ -75,6 +75,9 @@ pub(crate) enum Event {
     /// before or none. What it then shows is in the same frame: a component that lays out by the
     /// room it has hears of that here.
     Room((f64, f64)),
+    /// So much of its height, from its top down, stands above the lower end of its scroll, design
+    /// units, and it was more or less before. What it then shows is in the same frame.
+    Shows(f64),
     /// The pad's second verb, on what has focus.
     Secondary,
     /// The pad's third verb, on what has focus.
@@ -106,6 +109,7 @@ impl Event {
             Event::Wheel(_) => "wheel",
             Event::Range(_) => "range",
             Event::Room(_) => "room",
+            Event::Shows(_) => "shows",
             Event::Secondary => "secondary",
             Event::Tertiary => "tertiary",
             Event::Menu => "menu",

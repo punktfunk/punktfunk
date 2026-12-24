@@ -64,6 +64,32 @@ fn a_page_goes_only_as_far_as_it_takes_to_show_a_line_whole() {
     assert_eq!(offset(&tree, scroll), 0.0, "focus is elsewhere");
 }
 
+/// A node hears how much of it stands above the end of its page, once and whenever that changes.
+#[test]
+fn a_node_hears_how_much_of_it_shows() {
+    let (mut tree, scroll) = page(Page::Whole);
+    // The second line, 100 high from 160 down, in a view of 200.
+    let line = tree.nodes.child_at_index(scroll, 3).unwrap();
+    tree.name(line, 7);
+    tree.listen(line, "shows", true);
+    let ui = Frame::default().next(Frame::default().ink, true, false, 0.0);
+    let hear = |tree: &mut Tree| {
+        let mut heard = Vec::new();
+        for _ in 0..2 {
+            frame_with(tree, (400.0, 300.0), 1.0, &ui, &mut |name, ev| {
+                heard.push((name, ev));
+                false
+            });
+        }
+        heard
+    };
+    assert_eq!(hear(&mut tree), [(7, Event::Shows(40.0))]);
+    tree.menu(MenuEvent::Move(Down), &mut |_, _| false);
+    assert_eq!(hear(&mut tree), []);
+    tree.menu(MenuEvent::Move(Down), &mut |_, _| false);
+    assert_eq!(hear(&mut tree), [(7, Event::Shows(100.0))]);
+}
+
 /// Of a line that has no room the top shows.
 #[test]
 fn a_page_shows_the_top_of_a_line_longer_than_it_is() {

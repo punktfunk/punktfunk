@@ -144,6 +144,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 Did::Jump(by) | Did::Wheel(by) => Rc::new(by),
                 Did::Range(span) => Rc::new(span),
                 Did::Room(size) => Rc::new(size),
+                Did::Shows(high) => Rc::new(high),
                 Did::Key(key) => Rc::new(key),
                 Did::Pointer(at) => Rc::new(at),
                 Did::Text(words) => Rc::new(words),
@@ -653,6 +654,7 @@ pub(crate) mod dioxus_elements {
         onrest: ()
         onrange: Span
         onroom: (f64, f64)
+        onshows: f64
         onsecondary: ()
         ontertiary: ()
         onmenu: ()

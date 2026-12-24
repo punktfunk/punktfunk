@@ -69,7 +69,8 @@ impl Tree {
         }
     }
 
-    /// Tells each node that listens for it how large the layout made it, once that changed.
+    /// Tells each node that listens for it how large the layout made it and how much of it shows, once
+    /// that changed.
     fn tell_rooms(&mut self, fire: Fire) {
         for i in 0..self.listed().rooms.len() {
             let node = self.listed().rooms[i];
@@ -84,7 +85,19 @@ impl Tree {
             if self.node_mut(node).heard.replace(room) != Some(room) {
                 self.fire(node, Event::Room(room), fire);
             }
+            let shows = self.above_end(node);
+            if self.node_mut(node).shows.replace(shows) != Some(shows) {
+                self.fire(node, Event::Shows(shows), fire);
+            }
         }
+    }
+
+    /// How much of `node` stands above the lower end of the scroll it is in, design units.
+    fn above_end(&self, node: NodeId) -> f64 {
+        let at = stands(&self.nodes, node, None).0;
+        let around = self.node(node).scroll;
+        let end = around.map_or(at.bottom, |s| stands(&self.nodes, s, None).0.bottom);
+        f64::from((end - at.top).clamp(0.0, at.height())) / self.scale()
     }
 
     fn is_page(&self, scroll: NodeId) -> bool {

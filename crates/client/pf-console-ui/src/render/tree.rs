@@ -447,8 +447,10 @@ pub(super) struct Node {
     pub(super) born: Option<f64>,
     /// Its owner has removed it. It takes no room, and stays until nothing in it leaves any more.
     pub(super) removed: bool,
-    /// What it last heard of its size ([`super::Event::Room`]).
+    /// What it last heard of its size ([`super::Event::Room`]), and of how much of it shows
+    /// ([`super::Event::Shows`]).
     pub(super) heard: Option<(f64, f64)>,
+    pub(super) shows: Option<f64>,
 }
 
 impl Node {
@@ -693,7 +695,7 @@ pub(super) struct Order {
     /// The scrolls in what leaves. They go on to where they were going and follow nothing.
     pub(super) coasting: Vec<NodeId>,
     pub(super) windows: Vec<NodeId>,
-    /// Those that listen for their size.
+    /// Those that listen for their size, or for how much of them shows.
     pub(super) rooms: Vec<NodeId>,
     /// Those that move by themselves.
     pub(super) moving: Vec<NodeId>,
@@ -788,6 +790,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         born: None,
         removed: false,
         heard: None,
+        shows: None,
     };
     nodes
         .new_leaf_with_context(style, node)
@@ -1839,7 +1842,7 @@ impl Tree {
         if n.motion.is_some() {
             order.moving.push(node);
         }
-        if n.listens.contains(&"room") && !leaves {
+        if !leaves && (n.listens.iter()).any(|l| matches!(*l, "room" | "shows")) {
             order.rooms.push(node);
         }
         order.typed |= !leaves && n.input.as_ref().is_some_and(|i| i.system);
