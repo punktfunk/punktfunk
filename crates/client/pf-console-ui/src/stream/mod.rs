@@ -5,10 +5,11 @@
 //! again. A frame answers with where it drew ([`Painted`]). The host keeps nothing of the picture:
 //! what comes and goes, for how long, and what moves on the way is here.
 //!
-//! Three things lie over each other: the chrome ([`chrome::HudView`]) and the ring, each a tree of
-//! components, and the console's map.
+//! Four things lie over each other: the chrome ([`chrome::HudView`]), the ring and the console's
+//! keyboard ([`keys::Keys`]), each a tree of components, and the console's map.
 
 pub(crate) mod chrome;
+mod keys;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -17,9 +18,11 @@ use crate::ring::Ring;
 use crate::roster::{Roster, Shows};
 use crate::screens::map::Map;
 use crate::theme::{fade, Fonts, Frame};
+use crate::widgets::KeyMsg;
 use chrome::{Hud, HudView};
+use keys::Keys;
 use pf_client_core::console::PointerInput;
-use pf_client_core::menu_nav::PadInfo;
+use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
 use pf_client_core::ring::{RingFacts, RingInput};
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::hud::{HudCorner, HudLine};
@@ -51,6 +54,9 @@ pub struct StreamFacts<'a> {
     pub hint: Option<&'a str>,
     /// What just happened. It takes the place of `hint`. The host ends it.
     pub notice: Option<&'a str>,
+    /// The air under the pill that has `exit`, `hint` or `notice`, in design units. A television cuts
+    /// off some of the picture's foot, so a host for one gives it more.
+    pub pill_air: f32,
     /// What this device may do here and for how long. `None` for all of it, for good.
     pub access: Option<&'a str>,
     /// The microphone was just muted, or opened again.
@@ -82,6 +88,7 @@ impl StreamFacts<'_> {
             exit: None,
             hint: None,
             notice: None,
+            pill_air: chrome::base::PILL_BOTTOM,
             access: None,
             mic: None,
             mute: None,
@@ -148,6 +155,7 @@ impl Pace {
 pub struct StreamUi {
     /// The host hands the ring its input and takes what it asks for. [`Self::frame`] draws it.
     pub ring: Ring,
+    keys: Keys,
     touch: Touch,
     chrome: HudView,
     players: Roster,
@@ -168,6 +176,7 @@ impl Default for StreamUi {
     fn default() -> StreamUi {
         StreamUi {
             ring: Ring::new(),
+            keys: Keys::new(),
             touch: Touch::default(),
             chrome: HudView::new(),
             players: Roster::default(),
@@ -196,11 +205,12 @@ impl StreamUi {
         self.exit_until = None;
     }
 
-    /// The stream is over, and nothing of it is for the next one: an open ring closes, which would
-    /// take the next stream's controller, and so do the players' tags.
+    /// The stream is over, and nothing of it is for the next one: an open ring and the keyboard close,
+    /// which would take the next stream's controller, and so do the players' tags.
     pub fn end(&mut self) {
         self.pause();
         self.ring.input(RingInput::Cancel);
+        self.keys.end();
         self.players.shows = Shows::Nothing;
     }
 
@@ -215,20 +225,50 @@ impl StreamUi {
         self.exit_until.is_some()
     }
 
-    /// A mouse or a finger, in the pixels of the stream's room. The ring takes it while it is open,
-    /// and `false` leaves it to the stream.
+    /// Has the console's keyboard come up, for a device with none of its own to show, or go. It has all
+    /// input while it is up, also over an open ring. [`Self::take_key`] says what is typed on it.
+    pub fn keyboard(&mut self, up: bool) {
+        self.keys.show(up);
+    }
+
+    /// The console's keyboard is up.
+    pub fn typing(&self) -> bool {
+        self.keys.up()
+    }
+
+    /// The next key that was typed on the console's keyboard, for the stream's host: a character,
+    /// Backspace, or `Done` for a Return, with which the keyboard went.
+    pub fn take_key(&mut self) -> Option<KeyMsg> {
+        self.keys.take()
+    }
+
+    /// A press on a controller, a remote or the arrows of a keyboard: the console's keyboard takes it
+    /// while that is up, else the ring while it is open.
+    pub fn menu(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
+        match self.typing() {
+            true => self.keys.menu(ev),
+            false => self.ring.menu(ev),
+        }
+    }
+
+    /// A mouse or a finger, in the pixels of the stream's room. The console's keyboard or the ring
+    /// takes it while one is up, and `false` leaves it to the stream.
     pub fn pointer(&mut self, input: PointerInput) -> bool {
-        if !self.ring.open() {
+        let typing = self.typing();
+        if !typing && !self.ring.open() {
             self.let_go();
             return false;
         }
-        // The ring takes no pans or long presses, so its finger needs no clock.
-        let (ring, k) = (&mut self.ring, f64::from(self.scale));
-        self.touch.feed(input, k, 0.0, |p| ring.pointer(p))
+        // Neither takes pans or long presses, so the finger needs no clock.
+        let (ring, keys, k) = (&mut self.ring, &mut self.keys, f64::from(self.scale));
+        self.touch.feed(input, k, 0.0, |p| match typing {
+            true => keys.pointer(p),
+            false => ring.pointer(p),
+        })
     }
 
-    /// Drops the finger on the ring. Something else takes the pointer now, and no gesture goes on
-    /// after that.
+    /// Drops the finger on the ring or the keyboard. Something else takes the pointer now, and no
+    /// gesture goes on after that.
     pub(crate) fn let_go(&mut self) {
         self.touch.reset();
     }
@@ -272,6 +312,7 @@ impl StreamUi {
             access: facts.access,
             pill,
             pill_stays,
+            pill_air: facts.pill_air,
             held: facts.held,
             tags,
             tags_stay,
@@ -282,12 +323,14 @@ impl StreamUi {
         (self.size, self.scale) = (facts.size, facts.scale);
         // A part that fades out is there as long as the last frame has it.
         let leaves = !self.chrome.painted().is_empty();
-        self.shows = hud.shows() || leaves || self.ring.visible() || map.is_some();
+        let over = self.ring.visible() || self.keys.visible() || map.is_some();
+        self.shows = hud.shows() || leaves || over;
         // A map that went is still in the last frame.
         let moved = map.map_or(self.had_map, |mut map| map.needs_frame(fonts));
         let chrome = self.chrome.show(ui, fonts, &hud, facts.size, facts.scale);
         let ring = (self.ring).needs_frame(ui, fonts, facts.size, facts.scale);
-        let draws = chrome || moved || ring;
+        let keys = (self.keys).needs_frame(ui, fonts, facts.size, f64::from(facts.scale));
+        let draws = chrome || moved || ring || keys;
         self.dt = self.pace.step(now, draws);
         draws
     }
@@ -310,6 +353,8 @@ impl StreamUi {
         self.chrome.draw(canvas, ui, fonts, self.dt);
         let (w, h) = self.size;
         (self.ring).render(canvas, ui, w, h, self.scale, fonts, self.dt);
+        let k = f64::from(self.scale);
+        (self.keys).draw(canvas, ui, fonts, self.size, k, self.dt);
         self.had_map = map.is_some();
         if let Some(map) = map {
             map.draw(canvas, fonts, self.dt);
@@ -318,6 +363,7 @@ impl StreamUi {
         self.painted.clear();
         self.painted.extend_from_slice(self.chrome.painted());
         self.painted.extend_from_slice(self.ring.painted());
+        self.painted.extend_from_slice(self.keys.painted());
         Painted::Rects(&self.painted)
     }
 }

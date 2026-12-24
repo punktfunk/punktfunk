@@ -27,6 +27,7 @@ pub(crate) mod base {
     pub const OSD_RADIUS: f32 = 8.0;
     /// Between two corner pills.
     pub const PILL_GAP: f32 = 8.0;
+    /// Under the pill at the foot, where the host names no other air ([`Hud::pill_air`]).
     pub const PILL_BOTTOM: f32 = 24.0;
 }
 
@@ -44,6 +45,8 @@ pub(crate) struct Hud<'a> {
     /// The pill at the foot, and whether it stays. One that does not fades out.
     pub pill: Option<&'a str>,
     pub pill_stays: bool,
+    /// The air under it, design units.
+    pub pill_air: f32,
     /// Each held number with the seconds its place still waits.
     pub held: &'a [(u8, u32)],
     /// The side's players, as tags on a chip beside `pad`'s silhouette, and whether they stay; empty
@@ -68,6 +71,7 @@ impl Hud<'_> {
         access: None,
         pill: None,
         pill_stays: true,
+        pill_air: base::PILL_BOTTOM,
         held: &[],
         tags: &[],
         tags_stay: true,
@@ -216,6 +220,7 @@ struct Shown {
     access: Option<String>,
     pill: Option<String>,
     pill_stays: bool,
+    pill_air: f32,
     /// The bottom pill's size over the display scale.
     pill_size: f32,
     held: Vec<(u8, u32)>,
@@ -263,6 +268,7 @@ impl Shown {
             access: hud.access.map(str::to_owned),
             pill: hud.pill.map(str::to_owned),
             pill_stays: hud.pill_stays,
+            pill_air: hud.pill_air,
             pill_size,
             held: hud.held.to_vec(),
             tags: hud.tags.to_vec(),
@@ -284,6 +290,7 @@ impl Shown {
             access: self.access.as_deref(),
             pill: self.pill.as_deref(),
             pill_stays: self.pill_stays,
+            pill_air: self.pill_air,
             held: &self.held,
             tags: &self.tags,
             tags_stay: self.tags_stay,
@@ -437,7 +444,7 @@ fn View(hud: Rc<Shown>) -> Element {
                 pin: Pin {
                     x: Align::Middle,
                     y: Align::End,
-                    air: base::PILL_BOTTOM * hud.pill_size,
+                    air: hud.pill_air * hud.pill_size,
                 },
                 exit: goes(hud.pill_stays),
                 shown: hud.pill_stays,

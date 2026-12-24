@@ -299,3 +299,201 @@ fn an_idle_ring_closes_by_the_time_of_the_frames() {
     assert!(open(0.0) && open(7.9));
     assert!(!open(8.1));
 }
+
+/// Where the key at this place of the keyboard was last drawn, px.
+fn key(stream: &StreamUi, row: usize, col: usize) -> skia_safe::Rect {
+    let id = format!("key {row} {col}");
+    let all = stream.keys.tree().stand();
+    all.iter().find(|n| n.1 == id).expect("a key").2
+}
+
+fn typed(stream: &mut StreamUi) -> Vec<KeyMsg> {
+    std::iter::from_fn(|| stream.take_key()).collect()
+}
+
+/// The keyboard takes a controller's presses from the ring's place on, and hands the host what they
+/// type. The Done key is a Return, and Y, Back and the host put the keyboard away without one. It comes
+/// back on its last key, on the layer it had and with Shift as it was.
+#[test]
+fn a_controller_types_on_the_keyboard() {
+    use KeyMsg::{Backspace, Done, Type};
+    use MenuDir::{Down, Left, Right, Up};
+    use MenuEvent::{Back, Confirm, Move, Secondary, Tertiary};
+    let mut rig = Rig::new();
+    let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
+    let mut says = |acts: &[MenuEvent], what: &[KeyMsg], up: bool| {
+        for ev in acts {
+            assert!(rig.stream.menu(*ev).is_some(), "{ev:?}");
+        }
+        assert_eq!(typed(&mut rig.stream), what, "{acts:?}");
+        assert_eq!(rig.stream.typing(), up, "{acts:?}");
+        while rig.step(&quiet).is_some() {}
+        assert_eq!(rig.stream.shows(), up);
+        rig.stream.keyboard(true);
+    };
+    assert!(!StreamUi::default().typing());
+    says(&[], &[], false);
+    says(
+        &[Confirm, Move(Right), Confirm, Tertiary],
+        &[Type('q'), Type('w'), Backspace],
+        true,
+    );
+    says(
+        &[Move(Down), Move(Down), Move(Down), Confirm, Back],
+        &[],
+        false,
+    );
+    says(&[Move(Up), Confirm], &[Type('|')], true);
+    let shift = [Move(Down), Confirm, Move(Right), Confirm, Secondary];
+    says(&shift, &[], false);
+    says(&[Move(Up), Confirm], &[Type('C')], true);
+    let done = [Move(Down), Move(Right), Move(Right), Move(Right), Confirm];
+    says(&done, &[Done], false);
+    says(&[Confirm], &[Done], false);
+
+    rig.stream.keyboard(false);
+    let pulse = rig.stream.menu(Confirm);
+    assert!(pulse.is_none(), "neither it nor the ring is up");
+    rig.stream.keyboard(true);
+    rig.stream.menu(Move(Left));
+    rig.stream.menu(Confirm);
+    rig.stream.end();
+    assert!(!rig.stream.typing() && typed(&mut rig.stream).is_empty());
+}
+
+/// A press of the mouse types the key under it, a finger types as it lifts, one between two keys does
+/// nothing, and one beside the keyboard puts it away. All of it is the keyboard's, even over an open
+/// ring.
+#[test]
+fn a_pointer_types_on_the_keyboard() {
+    use pf_client_core::console::PointerButton::{Primary, Secondary};
+    let mut rig = Rig::new();
+    let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
+    let toggle = RingInput::Toggle { x: 640.0, y: 360.0 };
+    rig.stream.ring.input(toggle);
+    rig.stream.keyboard(true);
+    while rig.step(&quiet).is_some() {}
+    let press = |stream: &mut StreamUi, x: f32, y: f32, button, touch| {
+        stream.pointer(PointerInput::Down {
+            x,
+            y,
+            button,
+            touch,
+        })
+    };
+    let at = key(&rig.stream, 1, 2);
+    let (x, y) = (at.center_x(), at.center_y());
+    assert!(press(&mut rig.stream, x, y, Primary, false));
+    assert_eq!(typed(&mut rig.stream), [KeyMsg::Type('e')]);
+    assert!(press(&mut rig.stream, x, y, Primary, true));
+    assert!(typed(&mut rig.stream).is_empty(), "the finger is down");
+    let button = Primary;
+    rig.stream.pointer(PointerInput::Up { x, y, button });
+    assert_eq!(typed(&mut rig.stream), [KeyMsg::Type('e')]);
+    assert!(press(&mut rig.stream, at.right + 3.5, y, Primary, false));
+    assert!(typed(&mut rig.stream).is_empty() && rig.stream.typing());
+
+    assert!(press(&mut rig.stream, x, 40.0, Primary, false));
+    assert!(typed(&mut rig.stream).is_empty() && !rig.stream.typing());
+    assert!(rig.stream.ring.open(), "the press was not the ring's");
+    rig.stream.keyboard(true);
+    assert!(press(&mut rig.stream, x, y, Secondary, false));
+    assert!(!rig.stream.typing() && rig.stream.ring.open());
+}
+
+/// The keyboard asks for frames while it moves and for none at rest, names what it draws on, and its
+/// last frame clears it.
+#[test]
+fn the_keyboard_asks_for_frames_only_while_it_moves() {
+    let mut rig = Rig::new();
+    let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
+    rig.step(&quiet);
+    assert!(rig.step(&quiet).is_none() && !rig.stream.shows());
+    rig.stream.keyboard(true);
+    let rising = (0..600).take_while(|_| rig.step(&quiet).is_some()).count();
+    assert!((20..200).contains(&rising), "{rising} frames");
+    assert!(rig.stream.shows() && rig.strength() > 0);
+    rig.stream.menu(MenuEvent::Move(MenuDir::Right));
+    let on = rig.step(&quiet).expect("another key has the plate");
+    let tray = IRect::new(360, 454, 920, 720);
+    assert!(on.iter().any(|r| r.contains(tray)), "{on:?}");
+    rig.stream.keyboard(false);
+    let mut last = None;
+    while let Some(on) = rig.step(&quiet) {
+        last = Some(on);
+    }
+    assert_eq!(last, Some(Vec::new()), "the last frame clears it");
+    assert!(!rig.stream.shows() && rig.strength() == 0);
+}
+
+/// The tray comes from under the picture and goes back there, the plate goes from key to key, and each
+/// turns round on its way, by the rules of motion and under Reduce Motion too.
+#[test]
+fn the_keyboard_moves_by_the_rules() {
+    use crate::motionprobe::{Rules, DT};
+    use MenuDir::{Down, Left, Right, Up};
+    crate::textprobe::set_bare(true);
+    let step = |rig: &mut Rig, rules: &mut Rules, k: f32| {
+        crate::el::frame_begins();
+        rig.now += Duration::from_secs_f64(DT);
+        let facts = StreamFacts::new(SIZE, k, rig.now);
+        if !rig.stream.set(&facts, None, &rig.ui, &rig.fonts) {
+            return false;
+        }
+        let mut off = skia_safe::surfaces::raster_n32_premul((8, 8)).unwrap();
+        rig.stream.frame(off.canvas(), None, &rig.ui, &rig.fonts);
+        let tree = rig.stream.keys.tree();
+        let stands = tree.stand().into_iter();
+        let mut broken = rules.frame(stands.map(|(n, id, rect, o)| (format!("{id} {n}"), rect, o)));
+        let on = tree.focused().filter(|_| tree.has_plate());
+        broken.extend(rules.plate(on, tree.plate_busy()));
+        assert!(broken.is_empty(), "{broken:?}");
+        true
+    };
+    for (k, reduced) in [(1.35, false), (0.9, false), (1.0, true)] {
+        for ms in [50, 100, 200, 300] {
+            let mut rig = Rig::new();
+            rig.ui.reduce_motion = reduced;
+            let mut rules = Rules::new(f64::from(k), reduced, 0.5);
+            let act = |rig: &mut Rig, rules: &mut Rules, up: bool, ev: Option<MenuDir>| {
+                rules.acted();
+                match ev {
+                    Some(dir) => _ = rig.stream.menu(MenuEvent::Move(dir)),
+                    None => rig.stream.keyboard(up),
+                }
+                (0..ms).for_each(|_| _ = step(rig, rules, k));
+            };
+            act(&mut rig, &mut rules, true, None);
+            for dir in [Right, Down, Down, Left, Down, Right, Up] {
+                act(&mut rig, &mut rules, true, Some(dir));
+            }
+            for up in [false, true, false, true] {
+                act(&mut rig, &mut rules, up, None);
+            }
+            while step(&mut rig, &mut rules, k) {}
+            let broken = rules.rest(|n| !n.starts_with("plate"));
+            assert!(broken.is_empty(), "{broken:?}");
+        }
+    }
+    crate::textprobe::set_bare(false);
+}
+
+/// The pill at the foot of the picture has the air under it that the host asks for, on whole pixels.
+/// The rectangle it names reaches 2 px further.
+#[test]
+fn the_host_says_how_much_air_is_under_a_notice() {
+    let mut rig = Rig::new();
+    let mut under = |air: Option<f32>, scale: f32| {
+        let facts = StreamFacts::new(SIZE, scale, rig.now);
+        let facts = StreamFacts {
+            notice: Some("This device can only watch."),
+            pill_air: air.unwrap_or(facts.pill_air),
+            ..facts
+        };
+        let on = rig.step(&facts).expect("a notice");
+        SIZE.1 as i32 - (on[0].bottom - 2)
+    };
+    assert_eq!(under(None, 1.0), 24);
+    assert_eq!(under(Some(48.0), 1.0), 48);
+    assert_eq!(under(Some(48.0), 1.35), 65);
+}

@@ -323,9 +323,9 @@ toast and the controller chip are pills.
 **Notice**: what a screen says where its content would be: loading, empty or failed, with the way
 on as a button.
 
-**Chrome**: what a client draws over a stream's picture besides the ring and the map: the stats panel,
-the pills in the corners and at the foot, the card of a side that lost its last controller, and the
-dark layer with a spinner while the stream takes another size.
+**Chrome**: what a client draws over a stream's picture besides the ring, the console's keyboard and
+the map: the stats panel, the pills in the corners and at the foot, the card of a side that lost its
+last controller, and the dark layer with a spinner while the stream takes another size.
 
 **Exit hint**: the pill at the foot of a stream that says how to leave it. It shows for the stream's
 first six seconds, where nothing else has that place.

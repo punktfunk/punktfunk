@@ -446,6 +446,7 @@ impl Side {
             exit: exit.as_deref(),
             hint: ctx.hint,
             notice: ctx.notice,
+            pill_air: crate::stream::chrome::base::PILL_BOTTOM,
             access: ctx.access,
             mic: ctx.mic_notice,
             mute: ctx.audio_mute,
