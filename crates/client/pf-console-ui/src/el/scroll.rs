@@ -148,6 +148,15 @@ impl Scroll {
     pub(crate) fn release(&mut self, vel: f32) {
         self.held = false;
         self.vel = vel;
+        if vel.abs() < FLING_STOP && self.excess() == 0.0 {
+            self.stop();
+        }
+    }
+
+    /// What a finger moved stands still, on a whole pixel: words between two are blurred.
+    fn stop(&mut self) {
+        self.vel = 0.0;
+        self.offset = self.offset.round().min(self.max);
     }
 
     /// How fast the finger that let go had it, px/s, until something else moves it.
@@ -199,7 +208,7 @@ impl Scroll {
             self.offset += self.vel * dt;
             self.vel *= (-dt / FLING_TAU).exp();
             if self.vel.abs() < FLING_STOP {
-                self.vel = 0.0;
+                self.stop();
             }
         } else if let Some((goal, v)) = self.goal {
             let goal = goal.clamp(0.0, self.max);

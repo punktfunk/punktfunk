@@ -221,6 +221,20 @@ fn a_fling_decays_to_a_stop_and_bounces_off_an_end() {
     assert!(!tree.moving(list));
 }
 
+/// What a finger left stands on a whole pixel, thrown or not.
+#[test]
+fn a_scroll_that_a_finger_left_rests_on_a_whole_pixel() {
+    for speed in [0.0, 12.0, 700.0] {
+        let mut s = scroll::Scroll::default();
+        s.lay_out(Axis::Vertical, 100.0, 1_000.0);
+        s.pan(100.4);
+        s.release(speed);
+        (0..200).for_each(|_| s.tick(1.0 / 60.0));
+        assert!(!s.moving() && s.offset >= 100.0, "{speed}");
+        assert_eq!(s.offset.fract(), 0.0, "{speed}");
+    }
+}
+
 #[test]
 fn ids_are_stable_and_distinct() {
     assert_eq!(Id::new("row", 3), Id::new("row", 3));
