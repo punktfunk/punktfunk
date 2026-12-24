@@ -44,6 +44,18 @@ pub struct Frame {
     pub(crate) part: Option<skia_safe::IRect>,
 }
 
+/// What of a [`Frame`] shows in a picture at rest: its colours, how much of its own strength each
+/// keeps, the legend, and whether motion and the interface are reduced. Something that does not
+/// change looks the same in two frames that agree in this.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Finish {
+    ink: Ink,
+    opacity: f32,
+    glyphs: crate::glyphs::GlyphStyle,
+    reduce_motion: bool,
+    reduced_ui: bool,
+}
+
 impl Default for Frame {
     /// The dark look, at full motion, with no inset.
     fn default() -> Frame {
@@ -65,6 +77,16 @@ impl Frame {
             preedit: String::new(),
             caret: Cell::new(None),
             part: None,
+        }
+    }
+
+    pub(crate) fn finish(&self) -> Finish {
+        Finish {
+            ink: self.ink,
+            opacity: self.opacity,
+            glyphs: self.glyphs,
+            reduce_motion: self.reduce_motion,
+            reduced_ui: self.reduced_ui,
         }
     }
 

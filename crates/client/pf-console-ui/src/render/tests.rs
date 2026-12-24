@@ -2841,6 +2841,32 @@ fn a_tree_asks_for_a_frame_only_when_one_would_differ() {
         assert_eq!(tree.done, tree::Work::default());
         assert!(!on.needs(&tree));
     }
+    let pale = crate::theme::Ink::of(crate::palette::palette("paper"));
+    let looks: [(&str, Frame); 4] = [
+        ("another palette", Frame::new(pale, false, false, 0.0)),
+        ("less of each colour", Frame::default().dim(0.5)),
+        (
+            "still motion",
+            Frame::new(Frame::default().ink, true, false, 0.0),
+        ),
+        (
+            "another legend",
+            Frame {
+                glyphs: crate::glyphs::GlyphStyle::Shapes,
+                ..Frame::default()
+            },
+        ),
+    ];
+    for (what, ui) in looks {
+        let asks = |tree: &Tree| tree.needs_frame(&ui, &on.fonts, on.rect, on.k);
+        assert!(asks(&tree), "{what} asks for a frame");
+        let mut off = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+        let (canvas, dt) = (off.canvas(), 1.0 / 60.0);
+        tree.frame(canvas, &ui, &on.fonts, on.rect, on.k, dt, &mut |_, _| false);
+        assert!(!asks(&tree), "{what} asks once");
+        on.draw(&mut tree);
+        assert!(!on.needs(&tree));
+    }
     let faces = [crate::theme::TEST_FALLBACK];
     on.fonts.add_fallback(&faces).unwrap();
     assert!(on.needs(&tree), "a face added");

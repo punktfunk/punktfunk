@@ -575,9 +575,6 @@ impl Side {
     }
 
     /// Brings the HUD to `c` over `size` pixels at `scale`. `true` when it has to be drawn again.
-    ///
-    /// The HUD does not see a new colour. The console takes one only in a frame of its own, and
-    /// chrome that follows a console on the slot, or on its part of it, always redraws.
     fn show_hud(
         &mut self,
         fonts: &Fonts,

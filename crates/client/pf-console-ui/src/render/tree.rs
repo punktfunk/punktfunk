@@ -17,7 +17,7 @@ use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
 use crate::el::places::Places;
 use crate::el::scroll::Scroll;
 use crate::el::{Axis, Group, Id, Plate};
-use crate::theme::{Fonts, Frame, Tone, Type};
+use crate::theme::{Finish, Fonts, Frame, Tone, Type};
 use crate::widgets::{PLATE_AIR, SOFT_EDGE};
 use skia_safe::{IRect, Rect};
 use std::ops::Range;
@@ -679,6 +679,8 @@ pub(crate) struct Tree {
     pub(super) typing: Option<(Rect, Option<f32>)>,
     /// The root's corner in the last frame, px.
     pub(super) origin: (f32, f32),
+    /// What the last frame drew with. `None` before the first.
+    pub(super) finish: Option<Finish>,
     pub(super) focus: Option<NodeId>,
     /// Where the focused node stood when it went: the next focus is the nearest to it.
     pub(super) vacated: Option<Rect>,
@@ -785,6 +787,7 @@ impl Default for Tree {
             painted: Vec::new(),
             typing: None,
             origin: (0.0, 0.0),
+            finish: None,
             focus: None,
             vacated: None,
             heir: None,

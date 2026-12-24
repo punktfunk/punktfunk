@@ -30,8 +30,8 @@ const BESIDE: f32 = 0.1;
 
 impl Tree {
     /// Whether [`Self::frame`] may draw something else than its last one did. `false` is certain,
-    /// and asking lays nothing out. Of `ui` only the margin counts: an owner that changes its
-    /// colours draws a frame without asking.
+    /// and asking lays nothing out. Of `ui` its margin and its [`Frame::finish`] count, and not the
+    /// text that an input method composes.
     // The console draws every frame. The stream's chrome draws only on a change.
     #[cfg(any(
         test,
@@ -39,7 +39,8 @@ impl Tree {
     ))]
     pub(crate) fn needs_frame(&self, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64) -> bool {
         let room = super::tree::Room::new(ui, fonts, (rect.width(), rect.height()), k);
-        self.restless() || self.due(&room) || self.origin != self.corner(rect)
+        let moved = self.origin != self.corner(rect);
+        self.restless() || self.due(&room) || moved || self.finish != Some(ui.finish())
     }
 
     /// [`Self::needs_frame`] for an owner that always draws in one place: an edit or an input waits
@@ -172,6 +173,7 @@ impl Tree {
         self.lift();
         self.paint(canvas, ui, fonts, k, dt, false);
         self.rest_current(fire);
+        self.finish = Some(ui.finish());
         (self.fresh, self.steered) = (false, false);
         self.done = std::mem::take(&mut self.work);
     }
