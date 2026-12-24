@@ -168,100 +168,103 @@ impl Seen {
     }
 }
 
-/// `w` px wide and as high as the strip at `k`.
-fn strip_surface(w: f32, k: f64) -> skia_safe::Surface {
-    let size = (w as i32, (TAB_STRIP_H * k) as i32);
-    skia_safe::surfaces::raster_n32_premul(size).unwrap()
-}
-
-/// What a [`TabStrip`] shows at rest, `w` px wide at `k`, with `at` current.
-fn strip(labels: &[&str], at: usize, focused: bool, w: f32, k: f64) -> (TabStrip, Seen) {
+/// What a [`TabStrip`] shows at rest in `band` at `k`, with `at` current.
+fn strip(labels: &[&str], at: usize, focused: bool, band: Rect, k: f64) -> (TabStrip, Seen) {
     let fonts = crate::theme::test_fonts(&[]);
     let ui = Frame::new(Frame::default().ink, false, true, 0.0);
-    let rect = Rect::from_wh(w, (TAB_STRIP_H * k) as f32);
     let mut strip = TabStrip::new();
-    let mut surface = strip_surface(w, k);
+    let mut surface = above(band.right, band.bottom);
     let mut frame = |s: &mut skia_safe::Surface| {
         let canvas = s.canvas();
-        strip.render(canvas, &ui, rect, labels, at, focused, &fonts, k, 1.0);
+        strip.render(canvas, &ui, band, labels, at, focused, &fonts, k, 1.0);
     };
     (0..3).for_each(|_| frame(&mut surface));
     let seen = Seen::of(&mut surface, frame);
     (strip, seen)
 }
 
-/// What [`Tabs`] show there.
-fn tabs(labels: [&'static str; 7], at: usize, focused: bool, w: f32, k: f64) -> Seen {
-    let mut bed = sections(labels);
-    (bed.k, bed.rect) = (k, Rect::from_wh(w, (300.0 * k) as f32));
-    // The shadow of a plate in the rows would fall on the strip.
-    bed.ui = Frame::new(bed.ui.ink, false, true, 0.0);
-    (bed.screen.state_mut().tab, bed.screen.state_mut().in_rows) = (at, !focused);
-    bed.surface = strip_surface(w, k);
-    bed.settle();
-    let mut surface = bed.surface.clone();
-    Seen::of(&mut surface, |_| bed.frames(1))
+/// The top left of a screen, as far as `w` and `h`, px.
+fn above(w: f32, h: f32) -> skia_safe::Surface {
+    skia_safe::surfaces::raster_n32_premul((w as i32, h.ceil() as i32)).unwrap()
 }
 
-/// At rest the strip is the one that [`TabStrip`] draws, in every room the console is judged in,
-/// where its space gives way and where it scrolls (`scrolls`). Its words stand where they stood, so
-/// that without a plate the picture is the same; its plate and its scroll go to whole pixels.
+/// Whether the strip of a screen at rest, with its `at`th tab current, is the one that a
+/// [`TabStrip`] draws from `top` on. The words stand where they stood, so that without a plate the
+/// picture is the same. The plate goes to whole pixels, and so does a strip that `scrolls`.
+pub(crate) fn stands_as_a_tab_strip<S: Drawn>(
+    mut bed: Testbed<Hosted<S>>,
+    top: f32,
+    labels: &[&str],
+    (at, focused, scrolls): (usize, bool, bool),
+) {
+    let (k, all) = (bed.k, bed.rect);
+    let high = (TAB_STRIP_H * k) as f32;
+    let band = Rect::from_xywh(all.left, top, all.width(), high);
+    let on = format!("{at} of {labels:?} in {band:?}, focus {focused}");
+    // The shadow of a plate in the rows would fall on the strip.
+    bed.ui = Frame::new(bed.ui.ink, false, true, 0.0);
+    bed.surface = above(band.right, band.bottom);
+    bed.draw_over();
+    bed.settle();
+    let mut surface = bed.surface.clone();
+    let is = Seen::of(&mut surface, |_| bed.frames(1));
+    let was = strip(labels, at, focused, band, k).1;
+
+    let by = if scrolls { 0.501 } else { 0.01 };
+    for word in &was.1 {
+        let now = is.1.iter().find(|r| r.text == word.text);
+        let now = now.unwrap_or_else(|| panic!("no {} with {on}", word.text));
+        let [x, y] = [now.x0 - word.x0, now.y0 - word.y0].map(f32::abs);
+        assert!(x < by && y < 0.5, "{now:?} for {word:?} with {on}");
+    }
+    if let Some(plate) = was.2 {
+        let now = is.2.expect("a plate");
+        let sides = |r: Rect| [r.left, r.top, r.right, r.bottom];
+        let off = sides(now).into_iter().zip(sides(plate));
+        let most = off.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(most < 0.501 + by, "{now:?} for {plate:?} with {on}");
+    }
+    // The plate of the first row reaches into the strip from under it.
+    let tall = if focused { TAB_STRIP_H - 2.0 } else { 30.0 };
+    let seen = Rect::from_xywh(band.left, band.top, band.width(), (tall * k) as f32);
+    assert!(was.0.brightest(seen) > 200, "it is drawn");
+    if !focused && !scrolls && k.fract() == 0.0 {
+        let off = is.0.off(&was.0, seen);
+        assert!(off <= 1, "another picture with {on}: {off}");
+    }
+    let ink = |s: &Shot| s.lines(seen).flatten().map(|b| f64::from(*b)).sum::<f64>();
+    let off = (ink(&is.0) / ink(&was.0) - 1.0).abs();
+    assert!(off < 0.02, "{off} brighter or darker with {on}");
+}
+
+/// The rooms the console is judged in: scale, width and height, px.
+pub(crate) const ROOMS: [(f64, f32, f32); 5] = [
+    (1.0, 1280.0, 800.0),
+    (1.0, 710.0, 800.0),
+    (0.9, 960.0, 540.0),
+    (2.0, 780.0, 1688.0),
+    (3.0, 2130.0, 2400.0),
+];
+
+/// The strip stands as [`TabStrip`] draws it where it has room, where its space gives way and where
+/// it scrolls.
 #[test]
 fn a_strip_stands_as_a_tab_strip_does() {
-    use crate::screens::settings::rows::Section::*;
-    let settings = [General, Display, Audio, Input, Controllers, Presets, About].map(|s| s.name());
     for (labels, w, k, scrolls) in [
-        (settings, 1280.0, 1.0, false),
-        (settings, 710.0, 1.0, false),
-        (settings, 960.0, 0.9, false),
-        (settings, 780.0, 2.0, true),
-        (settings, 2130.0, 3.0, false),
         (TABS, 640.0, 1.0, false),
         (TABS, 600.0, 1.0, false),
         (TABS, 420.0, 1.0, true),
         (GERMAN, 640.0, 0.9, false),
         (GERMAN, 480.0, 0.9, true),
     ] {
-        let by = if scrolls { 0.501 } else { 0.01 };
         for (at, focused) in [0, 2, 4, 6]
             .into_iter()
             .flat_map(|i| [(i, true), (i, false)])
         {
-            let on = format!("{at} at {w}, focus {focused}");
-            let (was, is) = (
-                strip(&labels, at, focused, w, k).1,
-                tabs(labels, at, focused, w, k),
-            );
-            for word in &was.1 {
-                let now = is.1.iter().find(|r| r.text == word.text);
-                let now = now.unwrap_or_else(|| panic!("no {} with {on}", word.text));
-                let [x, y] = [now.x0 - word.x0, now.y0 - word.y0].map(f32::abs);
-                // A strip that starts between two pixels starts on one.
-                assert!(x < by && y < 0.5, "{now:?} for {word:?} with {on}");
-            }
-            if let (Some(now), Some(plate)) = (is.2, was.2) {
-                let off = [
-                    now.left - plate.left,
-                    now.right - plate.right,
-                    now.top - plate.top,
-                ];
-                let most = off.map(f32::abs).into_iter().fold(0.0, f32::max);
-                assert!(
-                    most <= 0.5 + if scrolls { 0.5 } else { 0.0 },
-                    "{now:?} for {plate:?} with {on}"
-                );
-            }
-            // The first row's edge reaches into the strip from under it, and its plate further.
-            let tall = if focused { TAB_STRIP_H - 2.0 } else { 30.0 };
-            let band = Rect::from_wh(w, (tall * k) as f32);
-            assert!(was.0.brightest(band) > 200, "it is drawn");
-            if !focused && !scrolls && k.fract() == 0.0 {
-                let off = is.0.off(&was.0, band);
-                assert!(off <= 1, "another picture with {on}: {off}");
-            }
-            let ink = |s: &Shot| s.lines(band).flatten().map(|b| f64::from(*b)).sum::<f64>();
-            let off = (ink(&is.0) / ink(&was.0) - 1.0).abs();
-            assert!(off < 0.02, "{off} brighter or darker with {on}");
+            let mut bed = sections(labels);
+            (bed.k, bed.rect) = (k, Rect::from_wh(w, (300.0 * k) as f32));
+            (bed.screen.state_mut().tab, bed.screen.state_mut().in_rows) = (at, !focused);
+            stands_as_a_tab_strip(bed, 0.0, &labels, (at, focused, scrolls));
         }
     }
 }
@@ -301,11 +304,17 @@ fn a_press_on_a_label_opens_its_section() {
     bed.settle();
     bed.go(Down);
     bed.settle();
-    let x = strip(&TABS, 0, true, 1280.0, 1.0)
-        .0
-        .pill(2)
-        .unwrap()
-        .center_x();
+    let x = strip(
+        &TABS,
+        0,
+        true,
+        Rect::from_wh(1280.0, TAB_STRIP_H as f32),
+        1.0,
+    )
+    .0
+    .pill(2)
+    .unwrap()
+    .center_x();
     assert!(bed.point(Point::new(x, TAB_STRIP_H as f32 - 1.0), PointerKind::Press));
     assert_eq!(bed.screen.tab, 2);
     bed.frames(1);

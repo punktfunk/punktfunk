@@ -125,7 +125,7 @@ impl CardMenu {
         }
     }
 
-    fn blurb(&self) -> String {
+    pub(super) fn blurb(&self) -> String {
         match (&self.subject, self.mode) {
             (_, Mode::ConnectWith) => pf_l10n::console::console_card_connect_with_body().into(),
             (Subject::Host(h), _) if h.pin.is_some() => {

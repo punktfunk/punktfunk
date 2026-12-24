@@ -20,7 +20,7 @@ mod blurb;
 mod foot;
 mod key_tray;
 mod over;
-mod tabs;
+pub(crate) mod tabs;
 mod typing;
 
 /// What a list told its screen.

@@ -18,7 +18,7 @@ mod sheet;
 mod status;
 mod tabs;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod typing;
 
 pub(crate) use blurb::Blurb;

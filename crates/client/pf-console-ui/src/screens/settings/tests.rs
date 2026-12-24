@@ -2643,6 +2643,30 @@ fn a_presets_hdr_yes_leaves_the_device_off() {
     ));
 }
 
+/// The sections stand as a [`TabStrip`](crate::widgets::TabStrip) draws them, in every room.
+#[test]
+fn the_sections_stand_as_a_tab_strip_does() {
+    use crate::view::kit::tests::tabs::{stands_as_a_tab_strip, ROOMS};
+    let names = TABS.map(|t| t.0.name());
+    for (k, w, h) in ROOMS {
+        for (tab, strip) in (0..names.len()).flat_map(|t| [(t, true), (t, false)]) {
+            // A section with no rows has focus on its name.
+            if !strip && TABS[tab].1.is_empty() {
+                continue;
+            }
+            let screen = SettingsScreen {
+                tab,
+                strip,
+                ..SettingsScreen::with_presets(Vec::new())
+            };
+            let mut bed = Testbed::new(Hosted::of(screen), &[]);
+            (bed.k, bed.rect) = (k, Rect::from_ltrb(0.0, (88.0 * k as f32).round(), w, h));
+            let top = bed.rect.top;
+            stands_as_a_tab_strip(bed, top, &names, (tab, strip, k == 2.0));
+        }
+    }
+}
+
 mod platforms;
 
 /// Rows run on under the section strip and the explainer, on the shell's trays. Each tray

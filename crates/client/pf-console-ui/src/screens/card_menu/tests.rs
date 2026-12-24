@@ -1661,6 +1661,34 @@ impl CardMenu {
     }
 }
 
+/// A host's sections stand as a [`TabStrip`](crate::widgets::TabStrip) draws them, under the line that
+/// says what the host is.
+#[test]
+fn the_sections_stand_as_a_tab_strip_does() {
+    use crate::view::kit::tests::tabs::{stands_as_a_tab_strip, ROOMS};
+    let fonts = crate::theme::test_fonts(&[]);
+    let saved = |h| HostRow { saved: true, ..h };
+    for host in [powered(), saved(powered()), saved(screened(false))] {
+        let sections = details(&host).sections(crate::store::file_store());
+        let names: Vec<&str> = sections.iter().map(|s| s.name()).collect();
+        let words = details(&host).blurb();
+        for (k, w, h) in ROOMS {
+            for (tab, on_tabs) in (0..names.len()).flat_map(|t| [(t, true), (t, false)]) {
+                let menu = CardMenu {
+                    tab,
+                    on_tabs,
+                    ..details(&host)
+                };
+                let mut bed = Testbed::new(Hosted::of(menu), &[]);
+                (bed.k, bed.rect) = (k, Rect::from_ltrb(0.0, (88.0 * k as f32).round(), w, h));
+                let null = skia_safe::utils::new_null_canvas();
+                let under = crate::widgets::blurb(&null, &bed.ui, &fonts, &words, bed.rect, k);
+                stands_as_a_tab_strip(bed, under.top, &names, (tab, on_tabs, k == 2.0));
+            }
+        }
+    }
+}
+
 /// Host details by touch and by pad: the tabs, their rows and a row that arms, at each scale.
 #[test]
 fn the_details_move_by_the_rules() {
