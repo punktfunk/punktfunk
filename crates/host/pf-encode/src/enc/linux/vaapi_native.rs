@@ -36,6 +36,52 @@ use crate::unspent::Unspent;
 /// 80 ms at 100 fps, past a Wi-Fi report. The level's DPB may allow fewer.
 const SLOTS: u8 = 8;
 
+/// Shared completion inbox populated by the `DoneWaiter` thread so the encode thread never
+/// calls `vaSyncBuffer` concurrently with the waiter (avoids `context->mutex` stalls on
+/// Mesa 25.0-26.2).
+type DoneInbox = std::sync::Arc<(
+    std::sync::Mutex<Vec<(pf_libva::VaBufferId, pf_libva::VaStatus)>>,
+    std::sync::Condvar,
+)>;
+
+/// One slice of the coded-buffer waiter's `vaSyncBuffer` wait so settle and drop return promptly.
+const WAITER_SLICE_NS: u64 = 50_000_000;
+
+/// How long a blocking collect waits for the waiter's answer. A device that left answers every
+/// slice as timed out, so the buffer never completes; past this the caller resets the encoder.
+const ARMED_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Take `coded`'s finished status out of `inbox`. With `wait`, blocks until the waiter posts
+/// it, for at most `limit`; without, `None` while it is still out.
+fn take_done(
+    inbox: &DoneInbox,
+    coded: pf_libva::VaBufferId,
+    wait: bool,
+    limit: std::time::Duration,
+) -> Result<Option<pf_libva::VaStatus>> {
+    let deadline = std::time::Instant::now() + limit;
+    let mut list = inbox.0.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if let Some(i) = list.iter().position(|&(b, _)| b == coded) {
+            return Ok(Some(list.swap_remove(i).1));
+        }
+        if !wait {
+            return Ok(None);
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        ensure!(
+            !left.is_zero(),
+            "vaapi: coded buffer {coded} did not finish within {} ms",
+            limit.as_millis()
+        );
+        list = inbox
+            .1
+            .wait_timeout(list, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+}
+
 /// The wave knobs, read once when the encoder opens so a frame does not scan the environment.
 #[derive(Clone, Copy)]
 struct WaveKnobs {
@@ -48,6 +94,15 @@ struct WaveKnobs {
 pub struct NativeVaapiEncoder {
     /// The session GPU's render node; every reopen opens on it.
     node: std::path::PathBuf,
+    /// Waits each pipelined coded buffer (`vaSyncBuffer`) and rings `au_wake`. Declared
+    /// before `session` and dropped first in `drop_session` and `Drop`.
+    done_waiter: Option<crate::DoneWaiter<pf_libva::VaBufferId>>,
+    /// Coded buffers whose `vaSyncBuffer` already finished on `done_waiter`.
+    done_bufs: DoneInbox,
+    /// Attempted to spawn `done_waiter` for the current session; reset on `drop_session`.
+    waiter_tried: bool,
+    /// The loop's AU wake (`Encoder::set_au_wake`), kept across reopens and resets.
+    au_wake: crate::AuWake,
     /// `None` between a [`Encoder::reset`] and the submit that reopens.
     session: Option<Session>,
     params: SessionParams,
@@ -152,6 +207,13 @@ impl NativeVaapiEncoder {
         });
         let mut this = Self {
             node: node.to_path_buf(),
+            done_waiter: None,
+            done_bufs: std::sync::Arc::new((
+                std::sync::Mutex::new(Vec::new()),
+                std::sync::Condvar::new(),
+            )),
+            waiter_tried: false,
+            au_wake: Default::default(),
             session: None,
             params,
             waves: WaveKnobs {
@@ -191,6 +253,10 @@ impl NativeVaapiEncoder {
             slices = this.session.as_ref().map(Session::slice_count),
             reopens_on_a_count = this.rate_unspent.is_some(),
             reopen_due_bits = this.rate_unspent.map(|u| u.due_bits()),
+            au_wake_capable = this
+                .session
+                .as_ref()
+                .is_some_and(|s| s.coded_sync().is_some()),
             "native VAAPI encode session open"
         );
         Ok(this)
@@ -216,11 +282,66 @@ impl NativeVaapiEncoder {
 
     /// Drop the session; the next submit reopens it with an IDR.
     fn drop_session(&mut self) {
+        // Joined first: the waiter holds a non-owning `VaDisplay` + `vaSyncBuffer` pointer
+        // into `self.session`.
+        drop(self.done_waiter.take());
+        self.done_bufs
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.waiter_tried = false;
         self.session = None;
         self.meta.clear();
         self.anchor = None;
         self.recovery = Recovery::default();
         self.force_kf = true;
+    }
+
+    /// Arm the background `vaSyncBuffer` waiter for a newly submitted pipelined picture.
+    /// Returns `true` when the waiter now owns `vaSyncBuffer` for `coded`.
+    fn arm_coded(&mut self, coded: pf_libva::VaBufferId) -> bool {
+        if !self.waiter_tried {
+            self.waiter_tried = true;
+            if let Some(sync) = self.session.as_ref().and_then(Session::coded_sync) {
+                let done = std::sync::Arc::clone(&self.done_bufs);
+                let wait = move |buf: pf_libva::VaBufferId| {
+                    // SAFETY: `self.done_waiter` joins before `self.session` drops in
+                    // `drop_session` and `Drop`; every coded buffer is settled in `collect`
+                    // or `submit`'s full-pool drain before `vaMapBuffer` or reuse.
+                    let Some(status) = (unsafe { sync.wait_slice(buf, WAITER_SLICE_NS) }) else {
+                        return false;
+                    };
+                    let mut list = done.0.lock().unwrap_or_else(|e| e.into_inner());
+                    list.push((buf, status));
+                    done.1.notify_all();
+                    true
+                };
+                self.done_waiter =
+                    crate::DoneWaiter::spawn("pf-va-enc-done", wait, self.au_wake.clone());
+            }
+        }
+        if let Some(waiter) = &self.done_waiter {
+            waiter.arm(coded);
+            return true;
+        }
+        false
+    }
+
+    /// Take a waiter-completed `coded` buffer and settle it on `done_waiter` before the caller
+    /// maps or reuses it. With `wait`, blocks for at most [`ARMED_WAIT`].
+    fn take_armed_done(
+        &self,
+        coded: pf_libva::VaBufferId,
+        wait: bool,
+    ) -> Result<Option<pf_libva::VaStatus>> {
+        let Some(status) = take_done(&self.done_bufs, coded, wait, ARMED_WAIT)? else {
+            return Ok(None);
+        };
+        if let Some(waiter) = &self.done_waiter {
+            waiter.settle(coded);
+        }
+        Ok(Some(status))
     }
 
     /// Reopen before the firmware's unspent budget overflows: only a new context initializes
@@ -244,13 +365,54 @@ impl NativeVaapiEncoder {
         Ok(())
     }
 
+    /// Wait or poll for the oldest pending picture and settle its coded buffer with
+    /// `done_waiter` before the caller maps or reuses it.
+    fn settle_oldest_pending(&mut self, wait: bool) -> Result<bool> {
+        let Some(coded) = self
+            .session
+            .as_ref()
+            .and_then(Session::oldest_pending_coded)
+        else {
+            return Ok(false);
+        };
+        let meta_idx = self.session.as_ref().map_or(0, Session::ready_len);
+        if self.meta.get(meta_idx).is_some_and(|m| m.armed) {
+            let Some(status) = self.take_armed_done(coded, wait)? else {
+                return Ok(false);
+            };
+            if let Some(m) = self.meta.get_mut(meta_idx) {
+                m.armed = false;
+            }
+            self.session
+                .as_mut()
+                .expect("checked above")
+                .check_sync_status(status)?;
+        } else {
+            let session = self.session.as_mut().expect("checked above");
+            let Some(coded) = session.poll_pending_coded(wait)? else {
+                return Ok(false);
+            };
+            if let Some(waiter) = &self.done_waiter {
+                waiter.settle(coded);
+            }
+        }
+        Ok(true)
+    }
+
     /// Collect the oldest finished picture. `wait` waits the driver's surface out; without
     /// it an encode still running yields `None`.
     fn collect(&mut self, wait: bool) -> Result<Option<EncodedFrame>> {
-        let Some(session) = &mut self.session else {
+        if self.session.is_none() {
             return Ok(None);
-        };
-        let Some(pic) = session.collect(wait)? else {
+        }
+        let pic = if let Some(pic) = self.session.as_mut().and_then(Session::take_ready) {
+            pic
+        } else if self.settle_oldest_pending(wait)? {
+            self.session
+                .as_mut()
+                .expect("checked above")
+                .finish_pending()?
+        } else {
             return Ok(None);
         };
         // The hold rides `meta` through `collect`: the producer stays locked out of
@@ -259,6 +421,7 @@ impl NativeVaapiEncoder {
             pts_ns,
             mark,
             source_hold: _hold,
+            armed: _,
         } = self
             .meta
             .pop_front()
@@ -853,6 +1016,8 @@ struct PendingMeta {
     pts_ns: u64,
     mark: WaveMark,
     source_hold: Option<pf_frame::FrameHold>,
+    /// `true` when `done_waiter` owns `vaSyncBuffer` for this picture's coded buffer.
+    armed: bool,
 }
 
 /// Describe one captured dmabuf for libva and route tiled rejection back to capture.
@@ -931,6 +1096,16 @@ impl Encoder for NativeVaapiEncoder {
         self.reopen_if_due()?;
         if self.session.is_none() {
             self.open_session()?;
+        }
+        // Drain and settle the oldest coded buffer before `encode*` when the pool is full so
+        // `acquire_coded` never maps or reuses a buffer the waiter thread still watches.
+        if self.session.as_ref().is_some_and(Session::coded_pool_full)
+            && self.settle_oldest_pending(true)?
+        {
+            self.session
+                .as_mut()
+                .expect("opened above")
+                .finish_pending_to_ready()?;
         }
         let session = self.session.as_mut().expect("opened above");
         if let Some(wire_index) = self.wire_index.take() {
@@ -1026,7 +1201,18 @@ impl Encoder for NativeVaapiEncoder {
             pts_ns: frame.pts_ns,
             mark: plan.mark,
             source_hold,
+            armed: false,
         });
+        if self.pipelined
+            && let Some(coded) = self
+                .session
+                .as_ref()
+                .and_then(Session::newest_pending_coded)
+            && self.arm_coded(coded)
+            && let Some(m) = self.meta.back_mut()
+        {
+            m.armed = true;
+        }
         Ok(())
     }
 
@@ -1166,6 +1352,11 @@ impl Encoder for NativeVaapiEncoder {
         self.pipelined
     }
 
+    /// The coded-buffer waiter rings it once a pipelined picture's `vaSyncBuffer` completes.
+    fn set_au_wake(&mut self, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
+        self.au_wake.set(wake);
+    }
+
     /// Drop the session and what it owed; the next submit reopens it with an IDR.
     fn reset(&mut self) -> bool {
         self.drained.clear();
@@ -1202,6 +1393,14 @@ impl Encoder for NativeVaapiEncoder {
 
     fn flush(&mut self) -> Result<()> {
         Ok(())
+    }
+}
+
+impl Drop for NativeVaapiEncoder {
+    fn drop(&mut self) {
+        // Joined first: the waiter holds a non-owning `VaDisplay` + `vaSyncBuffer` pointer
+        // into `self.session`.
+        drop(self.done_waiter.take());
     }
 }
 
@@ -1247,6 +1446,26 @@ mod tests {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(8)
+    }
+
+    /// A blocking take returns what the waiter posts, and errors once its limit passes with
+    /// nothing posted.
+    #[test]
+    fn a_blocking_take_gives_up_at_its_limit() {
+        use std::time::Duration;
+        let inbox = DoneInbox::default();
+        assert_eq!(take_done(&inbox, 7, false, Duration::ZERO).unwrap(), None);
+        assert!(take_done(&inbox, 7, true, Duration::from_millis(20)).is_err());
+        let poster = std::sync::Arc::clone(&inbox);
+        let post = std::thread::spawn(move || {
+            poster.0.lock().unwrap().push((7, 0));
+            poster.1.notify_all();
+        });
+        assert_eq!(
+            take_done(&inbox, 7, true, Duration::from_secs(5)).unwrap(),
+            Some(0)
+        );
+        post.join().unwrap();
     }
 
     /// A probe read back as painted passes; one cell off its level by more than the slack
@@ -1500,6 +1719,125 @@ mod tests {
         assert_eq!(keys, [true, false, true]);
     }
 
+    /// Pipelined coded buffers ring the AU wake on real silicon, rings alone drain every AU
+    /// still in flight, sync submits never ring, full-pool back-to-back submits settle safely,
+    /// and dropping with armed buffers joins the waiter first.
+    ///
+    /// `cargo test -p pf-encode native_vaapi_pipelined_rings_the_au_wake -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a real VAAPI device"]
+    fn native_vaapi_pipelined_rings_the_au_wake() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        const FRAMES: u32 = 240;
+        const W: u32 = 1920;
+        const H: u32 = 1080;
+        fn drain(enc: &mut NativeVaapiEncoder) -> u32 {
+            let mut aus = 0;
+            while enc.poll().expect("poll").is_some() {
+                aus += 1;
+            }
+            aus
+        }
+
+        let period = Duration::from_secs(1) / 120;
+        let frame = |i: u32| scroll_frame(W, H, i);
+        let mut enc = NativeVaapiEncoder::open(
+            &box_node(),
+            Codec::H265,
+            W,
+            H,
+            120,
+            20_000_000,
+            8,
+            ChromaFormat::Yuv420,
+            false,
+            true,
+            test_slices(),
+            &Knobs::from_env(),
+        )
+        .expect("open");
+        let (ring, rung) = mpsc::channel();
+        enc.set_au_wake(Some(std::sync::Arc::new(move || {
+            let _ = ring.send(());
+        })));
+
+        for i in 0..3 {
+            enc.submit_indexed(&frame(i), i).expect("sync submit");
+            assert_eq!(drain(&mut enc), 1, "sync: the AU follows its submit");
+        }
+        assert!(rung.try_recv().is_err(), "a sync submit rang the wake");
+
+        assert!(enc.set_pipelined(true), "pipelined retrieve refused");
+        let (mut aus, mut rings, mut by_ring) = (0u32, 0u32, 0u32);
+        for i in 3..3 + FRAMES {
+            let next = frame(i);
+            let tick = Instant::now();
+            enc.submit_indexed(&next, i).expect("pipelined submit");
+            aus += drain(&mut enc);
+            while rung
+                .recv_timeout(period.saturating_sub(tick.elapsed()))
+                .is_ok()
+            {
+                rings += 1;
+                let got = drain(&mut enc);
+                by_ring += got;
+                aus += got;
+            }
+        }
+        while aus < FRAMES {
+            rung.recv_timeout(Duration::from_secs(2))
+                .expect("a ring for an AU still on the GPU");
+            rings += 1;
+            let got = drain(&mut enc);
+            by_ring += got;
+            aus += got;
+        }
+        println!(
+            "vaapi pipelined wake: {FRAMES} AUs, {rings} rings, {by_ring} AUs taken on a ring"
+        );
+        assert_eq!(aus, FRAMES, "one AU per pipelined frame");
+        assert!(rings <= FRAMES, "{rings} rings for {FRAMES} submits");
+        assert!(
+            enc.done_waiter.is_some(),
+            "expected audited driver to spawn coded-buffer waiter"
+        );
+
+        // Five back-to-back submits exceed CODED_BUFS=4 and exercise full-pool pre-eviction settle.
+        for i in 3 + FRAMES..8 + FRAMES {
+            enc.submit_indexed(&frame(i), i).expect("full-pool submit");
+        }
+        let mut burst = 0;
+        while burst < 5 {
+            burst += drain(&mut enc);
+            if burst < 5 {
+                rung.recv_timeout(Duration::from_secs(2))
+                    .expect("a ring for a burst AU still on the GPU");
+            }
+        }
+        assert_eq!(burst, 5, "all five back-to-back submits returned");
+
+        // Back to sync: nothing arms a buffer, so nothing rings.
+        assert!(!enc.set_pipelined(false));
+        std::thread::sleep(Duration::from_millis(100));
+        while rung.try_recv().is_ok() {}
+        for i in 8 + FRAMES..11 + FRAMES {
+            enc.submit_indexed(&frame(i), i).expect("sync submit");
+            assert_eq!(drain(&mut enc), 1, "sync: the AU follows its submit");
+        }
+        assert!(
+            rung.recv_timeout(Duration::from_millis(100)).is_err(),
+            "a sync submit rang the wake"
+        );
+
+        assert!(enc.set_pipelined(true));
+        for i in 11 + FRAMES..13 + FRAMES {
+            enc.submit_indexed(&frame(i), i).expect("pipelined submit");
+        }
+        drop(enc);
+    }
+
     /// BGRX frame `i` of `smoke_pattern::scroll_pattern`: rows band by luma and move `i`
     /// frames' worth (down by default), so the encoder must reach for rows above to predict it.
     fn scroll_frame(w: u32, h: u32, i: u32) -> CapturedFrame {
@@ -1706,6 +2044,7 @@ mod tests {
             pts_ns: 0,
             mark: WaveMark::None,
             source_hold: Some(probe),
+            armed: false,
         };
         assert!(
             !dropped.load(Ordering::SeqCst),

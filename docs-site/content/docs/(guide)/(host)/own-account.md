@@ -25,14 +25,16 @@ On Windows Server, an existing account works differently: see
 ## Connect
 
 When someone picks the profile, the Apple, Android, Linux and Windows apps ask for the
-account's password, on a TV or with a controller too. The prompt has one switch, off by default:
+account's password, on a TV or with a controller too. So does the
+[browser client](/docs/browser-client), where the browser
+[connects straight to the host](#who-can-open-it). The prompt has one switch, off by default:
 
 | The device has | The switch | What it does |
 |---|---|---|
 | Face ID, Touch ID or Optic ID | **Unlock with Face ID on this device**, named after the device's own | From then on a face or finger match opens the desktop instead of the password. |
 | A strong fingerprint or face unlock on Android | **Unlock with fingerprint on this device** | The same. |
 | Windows Hello | **Unlock with Windows Hello on this device** | The same, with Hello's face, finger or PIN. |
-| None of these | **Stay signed in on this device** | The device rejoins the running desktop without the password. |
+| None of these, or a browser | **Stay signed in on this device** | The device rejoins the running desktop without the password. |
 
 With the switch off, the device stays signed in while it plays and for 10 minutes after it leaves,
 at most a day. A match that fails, or a face or finger newly added to the device, brings the
@@ -46,10 +48,16 @@ account, so guesses from a device can't get the account locked at the machine it
 
 ## Who can open it
 
-- **Opens it:** the account's password, typed in the app on a paired device, and the devices on
-  its [signed-in list](#signed-in-devices). At the machine itself, the person logs in as always.
-- **Can't:** the console password, the card's **Start**, a browser, a paired device without the
-  password, and any other profile.
+- **Opens it:** the account's password, typed on a paired device in the app or in a browser that
+  connects straight to the host, and the devices on its [signed-in list](#signed-in-devices). At
+  the machine itself, the person logs in as always.
+- **Can't:** the console password, the card's **Start**, a paired device without the password, any
+  other profile, and a browser that reaches the host
+  [through the page's machine](/docs/browser-client#networks-that-block-udp). The host refuses that
+  browser before the page sends the password.
+
+For a browser to connect straight to these profiles, it needs the host's UDP 9778 and the seats' own
+browser ports, UDP 9783–9786 and 9791–9794 ([Ports](/docs/ports)).
 
 ## Signed-in devices
 
@@ -89,7 +97,13 @@ The profile's card under **Profiles** lists each device signed in to it, as **Si
 ### The app says `This profile needs its account password, and this version of Punktfunk can't send it. Update Punktfunk on this device.`
 
 That app can't ask for a password. Update it, or connect from the Apple, Android, Linux or Windows
-app.
+app, or from a browser.
+
+### `This profile opens only over a direct connection to the host, or in the Punktfunk app.`
+
+The browser reached the host through the page's machine, because it is outside your network or
+something blocks UDP. Use the app, or a network where the browser reaches the host's
+[browser ports](#who-can-open-it).
 
 ### `Too many wrong passwords. Try again in 12 minutes.`
 

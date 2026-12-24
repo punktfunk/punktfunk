@@ -227,6 +227,17 @@ public final class ConsoleBridge {
             guard case .pad = self, let press, let index else { return false }
             return press == index
         }
+
+        /// Whether a map open for this turns away the controller on wire pad `press`: it is the
+        /// keyboard's, or another controller's still on `board`. One whose controller left hears
+        /// any, so that a press can close it.
+        public func ignores(press: UInt32, on board: PlayerBoard) -> Bool {
+            switch self {
+            case .none: false
+            case .keyboard: true
+            case .pad(let pad): board.card(pad) != nil && !hears(press: press, index: board.index(pad))
+            }
+        }
     }
 
     /// The window's sides changed, or this console first hears them; `side` is the one it draws.

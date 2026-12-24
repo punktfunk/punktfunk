@@ -17,15 +17,15 @@ final class PadSidesTests: XCTestCase {
 
     /// What each side does with one press: a capture whose window is in front takes the
     /// controllers on its side (`GamepadCapture.mine`, `parked`), waking a resting one and
-    /// handing a numbered one to the host or its open ring; a console reads what `menuReads`
-    /// gives it (`GamepadMenuInput.livePads`).
+    /// handing a numbered one to the host, or to its open ring or launch hold; a console reads
+    /// what `menuReads` gives it (`GamepadMenuInput.livePads`).
     private static func press(
         _ pad: Int32, resting: Bool, _ s: PadSides, _ shows: [UUID: Shows]
     ) -> [UUID: Heard] {
         var heard: [UUID: Heard] = [:]
         for (side, show) in shows {
             if show != .console, s.on(pad, side), !s.parked(side) {
-                heard[side] = resting ? .wakes : show == .ring ? .ring : .forwarded
+                heard[side] = resting ? .wakes : show == .stream ? .forwarded : .ring
             }
             if show == .console || show == .launch, s.menuReads(pad, side: side) {
                 heard[side] = .menu
@@ -56,8 +56,8 @@ final class PadSidesTests: XCTestCase {
         Row(name: "an open ring takes the press", a: .ring, heard: [.a: .ring]),
         Row(name: "a resting controller wakes under an open ring", a: .ring, resting: true,
             heard: [.a: .wakes]),
-        Row(name: "a launch hold's console stays quiet over its stream", a: .launch,
-            heard: [.a: .forwarded]),
+        Row(name: "a launch hold hears its stream's controller as a ring does", a: .launch,
+            heard: [.a: .ring]),
         Row(name: "a parked window's stream hears nothing", a: .stream, b: .console, bFront: true,
             heard: [.b: .menu]),
         Row(name: "a parked window's stream wakes nothing", a: .stream, b: .console, bFront: true,
