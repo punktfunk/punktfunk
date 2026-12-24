@@ -799,6 +799,21 @@ mod tests {
         assert_eq!(titled(&mut bed, 0.5), console::console_preset_title("Sofa"));
     }
 
+    /// Back leaves the keyboard for the name, and OK there opens it on the key that had focus.
+    #[test]
+    fn the_name_opens_again_on_its_last_key() {
+        let mut bed = naming();
+        bed.go(MenuDir::Right);
+        let key = bed.focus();
+        assert_eq!(key.as_deref(), Some("key 1 1"));
+        bed.pad(MenuEvent::Back);
+        bed.settle();
+        assert_eq!(bed.focus().as_deref(), Some(NAME));
+        bed.pad(MenuEvent::Confirm);
+        bed.settle();
+        assert_eq!(bed.focus(), key);
+    }
+
     fn down<S: Drawn>(bed: &mut Testbed<Hosted<S>>) {
         bed.go(MenuDir::Down);
     }
