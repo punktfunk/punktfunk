@@ -1,39 +1,93 @@
 ---
 title: Friends over the internet
-description: Let a friend stream from your host without joining your home network — Porthole for PC friends, Tailscale sharing for everyone else.
+description: Send a friend an invite link, approve their device and play together, with no router setup and no VPN.
 ---
 
-Let a friend outside your home stream from your host, and reach nothing else on your network.
-[Pairing](/docs/pairing) and [access levels](/docs/access-levels) already decide what their device
-may do; this page only gets them to the host. To share your screen with them once they're in, see
-[Play together](/docs/play-together). Your own devices don't need any of this: put them and the
-host on [a VPN](/docs/security#keep-it-on-a-trusted-network).
+Send a friend a link, approve their device, and they stream from your host. Nobody opens a port,
+installs a VPN or types an address, and your friend reaches nothing else on your network. For your
+own devices away from home, use [a VPN](/docs/security#keep-it-on-a-trusted-network) instead.
 
-## Pick a path
+## Invite a friend
+
+1. In the [web console](/docs/web-console), open **Devices** and click **Invite a friend**.
+2. The first time, the console asks **How should invites connect?** Pick **Use Punktfunk's invite
+   server**, or **Set up your own server** and enter the address of
+   [the one you run](/docs/run-an-invite-server). Then click **Next**. Your host contacts no
+   invite server until you have picked one.
+3. Choose what the invite gives. It starts at **Controller only**, **When the invite ends** and
+   **Open for** **24 hours**; you can also keep it open for **1 hour** or **7 days**. What each
+   level allows: [Access levels](/docs/access-levels#the-three-presets).
+4. Enter your console password and click **Create invite**.
+5. Click **Copy link** and send the link to your friend in any chat.
+6. When your friend opens it, their device shows up in **Devices** under **Open invites**, with a
+   code. Compare it with the code your friend sends you. If the two match, click **Approve**. If
+   they differ, or you don't expect the device, click **Deny**.
+
+The stream then starts on your friend's device. By default it gets a screen of its own. To share
+yours, click the [Play together](/docs/play-together) preset before your friend connects.
+
+The invite server only tells the host and your friend's device where to find each other. They then
+connect directly, and the stream never passes through the server:
+[How a friend's device finds your host](/docs/how-it-works#a-friend-outside-your-network) and
+[what the server learns](/docs/security#what-the-invite-server-learns).
+
+### Which link you send
+
+With Punktfunk's invite server, **Copy link** copies a web link, because chat apps only make
+`https` links clickable. With a server of your own it copies a link that opens the app directly.
+The **Web link** below it is for a friend without the app: it opens a page on the Punktfunk
+website, which never receives the invite itself.
+
+## What your friend does
+
+1. They open the link. A web link shows a page: **Open in Punktfunk** starts the app, and
+   **Install Punktfunk** is for a friend without it. After installing, they open the link again.
+2. The app names your host, and the invite server that learns their device's internet address. They
+   choose **Join**.
+3. The app shows a code. They send it to you. The app waits ten minutes for your answer.
+4. You approve, and the stream starts.
+
+Invites work in the Windows, Linux, Mac, iPhone, iPad and Android apps, version 1.0.0 or newer. The
+friend's side in detail: [Join a friend's host](/docs/pairing#join-a-friends-host).
+
+## While the invite is open
+
+- **More friends, one link.** Any number of devices can join through it, and you approve each one.
+- **Coming back.** The app saves your host. Your friend selects its card to join again, without a
+  new approval while their access lasts.
+- **Denied devices.** A device you denied can't ask again through the same invite.
+- **When the time is up.** Nobody new can join. A friend who is playing keeps playing, and gets
+  back in if the connection drops.
+- **Ending it early.** **Close** on the invite's row stops the link at once. Friends who are
+  playing stay connected and can't rejoin. To end a session too, use **End stream** on **Home**.
+- **Next time.** Make a new invite and send its link. A device whose access outlasts the old
+  invite joins through the new one without asking.
+
+An approval holds for ten minutes. If the device hasn't connected by then, it asks again.
+Changing **Invite server** in **Host** → **Network** closes every open invite.
+
+## When an invite doesn't work
+
+| What stands in the way | What to do |
+|---|---|
+| Your friend's app says **Couldn't connect directly from this network** | They try another network, such as Wi-Fi instead of mobile data. The direct path uses IPv4 and works through ordinary home routers. Some mobile carriers, hotels and campuses block it, and Punktfunk has no relay to go around them. If no other network is at hand, use [another way](#other-ways-in). |
+| Your friend has a TV, a console, a Vision Pro or only a browser | Use [another way](#other-ways-in). |
+| Your host has [seats](/docs/profiles) turned on | A host with seats can't invite yet. Use [another way](#other-ways-in). |
+| Your host runs with `--open` | Turn pairing [back on](/docs/security#pairing-policy-open-hosts-and-trust-on-first-use). An open host makes no invites. |
+| The invite's row says **Couldn't reach the invite server** or **Couldn't reach your invite server** | Check the host's internet connection, or the address of your own server in **Host** → **Network**. |
+
+## Other ways in
 
 | Your friend streams from | Use |
 |---|---|
-| A PC, Mac or Steam Deck with Steam | [Porthole](#porthole): nothing to set up on your router |
-| A phone, tablet or Apple TV, or a computer without Steam | [Tailscale machine sharing](#tailscale): they install Tailscale |
-| Anything, and you run your own router | [Port forwarding](#port-forwarding): not recommended, the only path that exposes the host to the internet |
+| A phone, tablet, Apple TV or computer | [Tailscale](#tailscale): they install Tailscale |
 | A browser, with nothing to install | [The browser client](/docs/browser-client#from-outside-your-network) at a domain you own |
+| Anything, and you run your own router | [Port forwarding](#port-forwarding): not recommended, it exposes the host to the internet |
 
-The paths on this page open one port: UDP `9777` carries the stream, video and audio included. With
-[seats](/docs/profiles#what-a-seat-can-do) on, also open UDP `9779`–`9782`, and `9787`–`9790`
-with more than four seats. When the host puts your friend on a seat, it sends them to that seat's
-port.
-
-## Porthole
-
-[Porthole](https://porthole.sestudio.org/) is a free Steam app that shares the ports you pick with
-Steam friends, behind any router.
-
-1. You both install Porthole from Steam.
-2. You create a lobby and share UDP `9777`, without remapping. Add TCP `47990` if the
-   friend should browse your game library.
-3. The friend joins with your share code or from the friends list, accepts the ports, and adds
-   `127.0.0.1:9777` as a host in their Punktfunk client.
-4. [Admit them as a guest](#admit-them-as-a-guest).
+Tailscale and port forwarding open one port: UDP `9777` carries the stream, video and audio
+included. With [seats](/docs/profiles#what-a-seat-can-do) on, also open UDP `9779`–`9782`, and
+`9787`–`9790` with more than four seats. When the host puts your friend on a seat, it sends them
+to that seat's port.
 
 ## Tailscale
 
@@ -61,9 +115,9 @@ them reach every port on it, so step 2 matters.
 
 ## Admit them as a guest
 
-Pair the friend with a PIN that you read out over voice chat. Through Porthole or Tailscale, their
-device reaches the host like a device on your network, so its row under **Waiting for approval**
-offers only **Approve**.
+Pair a friend on Tailscale with a PIN that you read out over voice chat. Their device reaches the
+host like a device on your network, so its row under **Waiting for approval** offers only
+**Approve**.
 
 1. In the console, open **Devices** and click **Pair a device**. Pick **Controller only** and
    **Until they disconnect**, so nothing is left to clean up after the evening
@@ -75,8 +129,8 @@ offers only **Approve**.
 
 ## Port forwarding
 
-Prefer [Porthole](#porthole) or [Tailscale](#tailscale): both keep the host unreachable from the
-internet, and this doesn't.
+Prefer an [invite](#invite-a-friend) or [Tailscale](#tailscale). A forwarded port stays open to the
+whole internet, all the time.
 
 Forward UDP `9777` to the host, and the seats' ports above with seats on. **Never forward `47990`, `47992`
 or `9778`**: the management API, the web console and browser streaming.
