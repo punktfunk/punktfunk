@@ -1326,3 +1326,34 @@ fn a_plate_lies_on_the_edge_of_a_node_that_asks_for_it() {
         "{plate:?} around {node:?}"
     );
 }
+
+/// A plate leaves one tree as another one comes. In that one the first plate goes on from where the
+/// other was, unless the tree lands its own in place: then it is on its node from the first frame on.
+#[test]
+fn the_first_plate_lands_in_place_where_the_tree_says_so() {
+    let ui = Frame::default();
+    let shown = |tree: &mut Tree| frame_with(tree, (400.0, 300.0), 1.0, &ui, &mut |_, _| false);
+    for in_place in [false, true] {
+        let (mut old, _, _) = list(3);
+        for _ in 0..30 {
+            crate::el::frame_begins();
+            shown(&mut old);
+        }
+        let mut new = Tree::default();
+        let (above, node) = (block(&mut new, 200.0), block(&mut new, 40.0));
+        new.set(above, Attr::Focusable(None));
+        new.append(new.root(), above);
+        new.append(new.root(), node);
+        if in_place {
+            new.land_in_place();
+        }
+        old.leave(&mut |_, _| false);
+        let firsts = [0; 2].map(|_| {
+            crate::el::frame_begins();
+            shown(&mut old);
+            shown(&mut new);
+            new.plate_rect().map(|p| p.0) == Some(new.on_screen(node))
+        });
+        assert_eq!(firsts, [in_place; 2]);
+    }
+}

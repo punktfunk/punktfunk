@@ -799,6 +799,13 @@ impl Tree {
         self.time = Some(t);
     }
 
+    /// The tree comes over another one that stays: its first plate is on its focus from the first frame
+    /// on, and does not wait for one that leaves the other tree, to go on from there.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn land_in_place(&mut self) {
+        self.plate.set_in_place(true);
+    }
+
     /// The node everything stands in: a column as large as the frame.
     pub(crate) fn root(&self) -> NodeId {
         self.root
