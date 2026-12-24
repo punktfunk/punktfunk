@@ -193,11 +193,12 @@ impl Tree {
                     self.beside(on.or(self.current(scroll)), scroll, Follow::Start, axis)
                 }
                 (on, Some(Follow::Current), axis) => {
-                    let first = || {
-                        let mut targets = self.targets().iter().copied();
-                        targets.find(|t| self.stop(*t, scroll).is_some())
+                    let only = || {
+                        let targets = self.targets().iter().copied();
+                        let mut held = targets.filter(|t| self.stop(*t, scroll).is_some());
+                        held.next().filter(|_| held.next().is_none())
                     };
-                    let on = on.or_else(|| self.current(scroll)).or_else(first);
+                    let on = on.or_else(|| self.current(scroll)).or_else(only);
                     self.beside(on, scroll, Follow::Centre, axis)
                 }
                 (Some(on), None, Axis::Vertical) => self.rest(on, scroll, k),

@@ -80,8 +80,9 @@ pub(crate) enum Follow {
     Start,
     /// In the middle. It goes back to its start once focus is elsewhere.
     Centre,
-    /// In the middle, and wherever focus is: the scroll goes by its current target, or by its first
-    /// one until it had focus. It glides under Reduce Motion too, as [`Self::Start`] does.
+    /// In the middle, and wherever focus is: the scroll goes by its current target, or by the only
+    /// one it has. One with more stands at its start until it had focus. It glides under Reduce
+    /// Motion too, as [`Self::Start`] does.
     Current,
     /// In view, with this much air above and below it, design units: a scroll that runs down goes
     /// only as far as that takes, from where it is headed. Around focus it shows all of what says so

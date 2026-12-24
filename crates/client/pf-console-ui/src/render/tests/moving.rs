@@ -1108,3 +1108,32 @@ fn a_plate_passes_to_what_moves_by_the_rules() {
         walk.settle();
     }
 }
+
+/// A row with something in it that is wider than its middle leaves room for shows the start of it
+/// until it has focus, and the middle of it from then on.
+#[test]
+fn a_row_that_never_had_focus_stands_at_its_start() {
+    let mut tree = Tree::default();
+    let row = tree.create(Kind::Scroll(Default::default()));
+    tree.set(row, Attr::Sideways(true));
+    tree.set(row, Attr::Edge(true));
+    tree.set(row, Attr::Follow(Some(Follow::Current)));
+    let above = block(&mut tree, 20.0);
+    let wide = [0, 1].map(|_| {
+        let b = block(&mut tree, 20.0);
+        tree.set(b, Attr::Width(Some(390.0)));
+        tree.append(row, b);
+        b
+    });
+    tree.append(tree.root(), above);
+    tree.append(tree.root(), row);
+    let left = |tree: &mut Tree| {
+        frame_reduced(tree);
+        settle(tree);
+        tree.on_screen(wide[0]).left
+    };
+    let edge = Frame::default().edge(1.0) as f32;
+    assert_eq!(left(&mut tree), edge);
+    tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+    assert_eq!(left(&mut tree), 5.0, "390 in the middle of 400");
+}
