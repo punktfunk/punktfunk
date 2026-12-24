@@ -247,6 +247,59 @@ fn a_wheel_keeps_focus_from_what_comes_under_the_pointer() {
     assert_eq!(tree.focus, Some(cards[2]), "the drag's place");
 }
 
+/// Focus is where a finger leaves a page that it leads in: once that rests, it is on the first target
+/// that shows whole, unless what had it is still in view. Nothing scrolls for it. A row counts by the
+/// card it stands on, and a drag across no row moves nothing.
+#[test]
+fn focus_goes_to_what_a_finger_brought_into_view() {
+    let (mut tree, scroll, cards) = page_under_cards();
+    tree.set(scroll, Attr::Led(true));
+    tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
+    rest_after(&mut tree, &[]);
+    let drag = |tree: &mut Tree, horizontal: bool, kind: PointerKind| {
+        for kind in [
+            PointerKind::PanStart { horizontal },
+            kind,
+            PointerKind::Fling { vx: 0.0, vy: 0.0 },
+        ] {
+            assert!(tree.pan(at(100.0, 200.0, kind), &mut |_, _| false));
+        }
+        let first = tree.focus;
+        rest_after(tree, &[]);
+        let offset = tree.scrolled(scroll).unwrap().scroll.offset;
+        (first, offset, tree.focus.unwrap())
+    };
+    let up = |dy| PointerKind::Pan { dx: 0.0, dy };
+    let line = |tree: &Tree, i, b| tree.child(tree.child(scroll, i), b);
+    // The cards are 50 high. The first line starts at 80 and its blocks are 50 high each.
+    let (held, first) = (Some(cards[1]), line(&tree, 2, 0));
+    let second = line(&tree, 2, 1);
+    assert_eq!(drag(&mut tree, false, up(-20.0)), (held, 20.0, cards[1]));
+    assert_eq!(drag(&mut tree, false, up(-20.0)), (held, 40.0, first));
+    let held = Some(first);
+    assert_eq!(drag(&mut tree, false, up(-60.0)), (held, 100.0, first));
+    assert_eq!(drag(&mut tree, false, up(-10.0)), (held, 110.0, second));
+    let held = Some(second);
+    let side = PointerKind::Pan { dx: 90.0, dy: 0.0 };
+    assert_eq!(drag(&mut tree, true, side), (held, 110.0, second));
+    tree.menu(MenuEvent::Move(Down), &mut |_, _| false);
+    rest_after(&mut tree, &[]);
+    let far = drag(&mut tree, false, up(400.0));
+    assert_eq!((far.1, far.2), (0.0, cards[1]));
+    // A step while the page flies on has the last word.
+    let fling = PointerKind::Fling {
+        vx: 0.0,
+        vy: -3000.0,
+    };
+    for kind in [PointerKind::PanStart { horizontal: false }, fling] {
+        tree.pan(at(100.0, 200.0, kind), &mut |_, _| false);
+    }
+    (0..6).for_each(|_| frame(&mut tree));
+    tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
+    rest_after(&mut tree, &[]);
+    assert_eq!(tree.focus, Some(cards[2]));
+}
+
 /// A finger parks a page where it lets go. The next step shows focus again, one that finds nothing
 /// that way too, and so does focus that goes elsewhere.
 #[test]

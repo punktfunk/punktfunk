@@ -373,6 +373,10 @@ they come near.
 **Page**: a scroll that runs down and is drawn on past its own ends, to the ends of the canvas, under
 what the shell draws over it there. It goes only as far as it takes to show what has focus.
 
+**Led**: a page is led when focus follows a finger on it. The finger takes the page anywhere, and once
+that rests, focus that is out of view goes to something that shows, as on Home from the hosts to their
+games.
+
 **Carousel**: a row whose current item keeps its place while the row goes along under it, as the hosts
 do on Home and the covers on a shelf. It glides under Reduce Motion too: a jump would not say which
 way it went.

@@ -569,6 +569,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "hangs" => Attr::Hangs(on()),
         "still" => Attr::Still(on()),
         "lines" => Attr::Lines(length()),
+        "led" => Attr::Led(on()),
         "bleed" => Attr::Bleed(length()),
         "under" => Attr::Under(length()),
         "over" => Attr::Over(on()),
@@ -636,7 +637,7 @@ pub(crate) mod dioxus_elements {
         }
         window { count extent gap }
         scroll {
-            width height grow least gap center edge sideways follow page beyond tight hangs still lines bleed under
+            width height grow least gap center edge sideways follow page beyond tight hangs still lines led bleed under
             hides_focus id shift_x shift_y scale opacity exit shown recoil
         }
         paint {

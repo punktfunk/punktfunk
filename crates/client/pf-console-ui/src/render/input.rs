@@ -305,16 +305,22 @@ impl Tree {
 
     /// What a drag that starts at `p` takes along: nothing where that scroll holds still. A scroll
     /// with nothing to scroll leaves it to the row it hangs from, or else to the next one around it
-    /// that goes that way.
+    /// that goes that way. A drag across no row is for the page that a finger leads in
+    /// ([`super::Attr::Led`]).
     fn draggable(&mut self, p: Pointer, horizontal: bool) -> Option<NodeId> {
         let axis = match horizontal {
             true => Axis::Horizontal,
             false => Axis::Vertical,
         };
-        let under = (self.places).scroll_at(p.x as f32, p.y as f32, axis);
-        let on = (self.listed().scrolls.iter().copied()).find(|s| Some(id(*s)) == under);
+        self.listed();
+        let under = |axis| {
+            let under = (self.places).scroll_at(p.x as f32, p.y as f32, axis);
+            (self.scrolls().iter().copied()).find(|s| Some(id(*s)) == under)
+        };
+        let on = under(axis);
         let whole =
             |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.scroll.max == 0.0);
+        let led = |s: &NodeId| matches!(&self.node(*s).kind, Kind::Scroll(s) if s.led);
         match on {
             Some(s) if self.still(s) => None,
             Some(s) => {
@@ -326,7 +332,8 @@ impl Tree {
                         .unwrap_or(s),
                 )
             }
-            None => self.sliding().filter(|_| !horizontal),
+            None if horizontal => under(Axis::Vertical).filter(led),
+            None => self.sliding(),
         }
     }
 
@@ -336,7 +343,7 @@ impl Tree {
         for i in 0..self.listed().scrolls.len() {
             let scroll = self.listed().scrolls[i];
             let s = self.scrolled(scroll).expect("a scroll");
-            if !std::mem::take(&mut s.let_go) || s.to != Some(Follow::Start) {
+            if s.led || !std::mem::take(&mut s.let_go) || s.to != Some(Follow::Start) {
                 continue;
             }
             let to = self.landing(scroll);
@@ -348,6 +355,47 @@ impl Tree {
                 self.give(to, fire);
             }
             self.follow_again(to);
+        }
+    }
+
+    /// Has focus catch up with each page that a finger led and that rests now ([`super::Attr::Led`]).
+    pub(super) fn catch_up(&mut self, fire: Fire) {
+        for i in 0..self.listed().scrolls.len() {
+            let scroll = self.listed().scrolls[i];
+            let s = self.scrolled(scroll).expect("a scroll");
+            if s.led && s.let_go && !s.scroll.moving() {
+                s.let_go = false;
+                // A step since then has the page follow focus again.
+                if !s.follow {
+                    self.catch(scroll, fire);
+                }
+            }
+        }
+    }
+
+    /// Focus goes to what `scroll` shows, if it stands in there out of view: to the first target that
+    /// shows whole, or else to the first whose middle does. A row counts by its current one.
+    fn catch(&mut self, scroll: NodeId, fire: Fire) {
+        let view = self.on_screen(scroll);
+        let shows = |t: NodeId| {
+            let r = self.on_screen(t);
+            let whole = view.top <= r.top && r.bottom <= view.bottom;
+            let middle = (view.top..=view.bottom).contains(&r.center_y());
+            (middle, whole)
+        };
+        let inside = |t: &NodeId| self.stop(*t, scroll).is_some();
+        if !self.focus.is_some_and(|f| inside(&f) && !shows(f).0) {
+            return;
+        }
+        let own = |t: NodeId| {
+            let row = self.around(t).filter(|s| *s != scroll);
+            row.and_then(|row| self.current(row)).unwrap_or(t)
+        };
+        let all = self.reach().iter().copied().filter(inside).map(own);
+        let mut shown = all.filter(|t| shows(*t).0);
+        let to = shown.clone().find(|t| shows(*t).1).or_else(|| shown.next());
+        if let Some(to) = to {
+            self.give(to, fire);
         }
     }
 

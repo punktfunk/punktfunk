@@ -133,6 +133,7 @@ impl Tree {
         for i in 0..self.coasting().len() {
             self.glide(self.coasting()[i], dt);
         }
+        self.catch_up(fire);
         self.follow(k, false);
         self.ask(fire);
     }
@@ -268,7 +269,7 @@ impl Tree {
 
     /// What `scroll` stops at for the target `node` in it: that itself, or the scroll in `scroll`
     /// that the target stands in.
-    fn stop(&self, node: NodeId, scroll: NodeId) -> Option<NodeId> {
+    pub(super) fn stop(&self, node: NodeId, scroll: NodeId) -> Option<NodeId> {
         let mut up = std::iter::successors(Some(node), |n| self.node(*n).scroll);
         up.find(|n| self.node(*n).scroll == Some(scroll))
     }

@@ -184,6 +184,8 @@ pub(crate) struct Scrolled {
     pub(super) still: bool,
     /// [`Attr::Lines`]
     pub(super) lines: Option<f32>,
+    /// [`Attr::Led`]
+    pub(super) led: bool,
     /// [`Attr::Page`]
     pub(super) page: Option<Page>,
     /// [`Attr::Beyond`]
@@ -216,6 +218,7 @@ impl Default for Scrolled {
             hangs: false,
             still: false,
             lines: None,
+            led: false,
             page: None,
             beyond: None,
             under: None,
@@ -390,6 +393,10 @@ pub(crate) enum Attr {
     /// It holds text to read, in lines this high, and nothing that takes focus: a step up or down
     /// scrolls three of them, and left or right as many as show but one.
     Lines(Option<f32>),
+    /// A finger leads in it, and focus follows: once the finger has let go and the scroll rests with
+    /// what has focus out of view, focus goes to what shows, and the scroll stays. A drag across it
+    /// is for it too and moves nothing, where another list takes that for a wheel.
+    Led(bool),
     /// Reaches this far past its parent's left side, for what hangs over that side to show.
     Bleed(Option<f32>),
     /// A list that runs on under the shell's trays, out to the top and the bottom of the canvas. They
@@ -1080,6 +1087,7 @@ impl Tree {
             Attr::Hangs(on) => self.scrolling(node, |s| s.hangs = on),
             Attr::Still(on) => self.scrolling(node, |s| s.still = on),
             Attr::Lines(v) => self.scrolling(node, |s| s.lines = v),
+            Attr::Led(on) => self.scrolling(node, |s| s.led = on),
             Attr::Page(page) => self.scrolling(node, |s| s.page = page),
             Attr::Beyond(more) => self.scrolling(node, |s| s.beyond = more),
             Attr::Whole(more) => self.node_mut(node).whole = more,
