@@ -914,7 +914,7 @@ public final class GamepadCapture {
     /// `GCDualShockGamepad` (DualShock 4), which don't share a common touchpad type, so we
     /// downcast either and project the identical `touchpad*` properties. `nil` for any other
     /// controller (Xbox, MFi).
-    private static func touchpad(
+    static func touchpad(
         _ g: GCExtendedGamepad
     ) -> (primary: GCControllerDirectionPad, secondary: GCControllerDirectionPad,
           button: GCControllerButtonInput)? {

@@ -28,6 +28,7 @@ import io.unom.punktfunk.HostServices
 import io.unom.punktfunk.JniHostNative
 import io.unom.punktfunk.ProfilesAnswer
 import io.unom.punktfunk.PENDING_POLL_MS
+import io.unom.punktfunk.PadFinger
 import io.unom.punktfunk.PROFILE_LOCKED
 import io.unom.punktfunk.PresetStore
 import io.unom.punktfunk.Settings
@@ -38,8 +39,13 @@ import io.unom.punktfunk.UNLOCK_PASSWORD
 import io.unom.punktfunk.Unlock
 import io.unom.punktfunk.deviceName
 import io.unom.punktfunk.effectiveFor
+import io.unom.punktfunk.isForwarded
+import io.unom.punktfunk.isPadTouch
 import io.unom.punktfunk.launcherFiles
 import io.unom.punktfunk.matches
+import io.unom.punktfunk.padAxes
+import io.unom.punktfunk.padClick
+import io.unom.punktfunk.padFingers
 import io.unom.punktfunk.pinTitleShortcut
 import io.unom.punktfunk.runSpeedTest
 import io.unom.punktfunk.shortcutId
@@ -427,6 +433,7 @@ object SkiaConsole {
         onSettingsChange: (Settings) -> Unit,
         onQuit: () -> Unit,
         onPadAction: (JSONObject) -> Unit,
+        onPadTest: (Boolean) -> Unit,
         onPulse: (String) -> Unit,
         onAnnounce: (String) -> Unit,
         onSaveLauncherFile: (String, String) -> Unit,
@@ -437,6 +444,7 @@ object SkiaConsole {
             this.onSettingsChange = onSettingsChange
             this.onQuit = onQuit
             this.onPadAction = onPadAction
+            this.onPadTest = onPadTest
             this.onPulse = onPulse
             this.onAnnounce = onAnnounce
             this.onSaveLauncherFile = onSaveLauncherFile
@@ -461,6 +469,7 @@ object SkiaConsole {
             onSettingsChange = null
             onQuit = null
             onPadAction = null
+            onPadTest = null
             onPulse = null
             onAnnounce = null
             onSaveLauncherFile = null
@@ -636,30 +645,40 @@ object SkiaConsole {
     internal fun padTesting(): Boolean = state.now { padTest != null }
 
     /** A pad key for the input test; false when no test is on and the menu takes it. */
-    internal fun padTestKey(code: Int, down: Boolean): Boolean = state.now {
-        val test = padTest ?: return@now false
-        test.key(code, down)
-        pushPadTest(test)
-        true
+    internal fun padTestKey(ev: KeyEvent): Boolean = padTestRead {
+        it.key("${ev.deviceId}", Gamepad.padKeyCode(ev), ev.flags, ev.action == KeyEvent.ACTION_DOWN)
     }
 
-    /** A pad's axes for the input test; false when no test is on and the menu takes them. */
-    internal fun padTestMotion(ev: MotionEvent): Boolean = state.now {
-        val test = padTest ?: return@now false
-        test.motion(ev)
-        pushPadTest(test)
-        true
+    /** A pad's axes or touchpad for the input test; false when no test is on and the menu takes
+     *  them. */
+    internal fun padTestMotion(ev: MotionEvent): Boolean = padTestRead {
+        val pad = "${ev.deviceId}"
+        if (isPadTouch(ev)) {
+            it.touch(pad, padFingers(ev), padClick(ev))
+        } else if (ev.isFromSource(InputDevice.SOURCE_JOYSTICK) && ev.device?.let(::isForwarded) == true) {
+            it.motion(pad, padAxes(ev))
+        }
     }
 
     /** A captured Steam Controller's whole reading for the input test; false when none is on. */
-    internal fun padTestSc2(test: ConsoleJson.PadTest): Boolean = state.now {
-        if (padTest == null) return@now false
-        if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.PAD_TEST, test.json())
+    internal fun padTestSc2(reading: ConsoleJson.PadTest): Boolean = padTestRead { it.captured(reading) }
+
+    /** Feeds the running input test and shows what it reads now; false when none is on. */
+    private fun padTestRead(feed: (PadTestReading) -> Unit): Boolean = state.now {
+        val test = padTest ?: return@now false
+        feed(test)
+        if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.PAD_TEST, test.reading().json())
         true
     }
 
-    private fun pushPadTest(test: PadTestReading) {
-        if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.PAD_TEST, test.json())
+    private fun setPadTest(c: JSONObject) {
+        val on = c.optBoolean("on")
+        state.now {
+            // No name, or the empty one of a pad with no card, tests every controller.
+            val pad = if (c.isNull("pad")) null else c.getString("pad").ifEmpty { null }
+            padTest = if (on) PadTestReading(pad) else null
+            onPadTest
+        }?.invoke(on)
     }
 
     // ---- model pushers -----------------------------------------------------------------------
@@ -1076,7 +1095,7 @@ object SkiaConsole {
         "BindPreset" to ::bindPreset,
         "SetClipboard" to ::setClipboard,
         "SetKeepAddress" to ::setKeepAddress,
-        "PadTest" to { c -> state.now { padTest = if (c.optBoolean("on")) PadTestReading() else null } },
+        "PadTest" to ::setPadTest,
         "PadAction" to { c -> state.now { onPadAction }?.invoke(c) },
     )
 
@@ -1500,60 +1519,96 @@ internal fun dialEnd(token: String, said: String, res: Resources): String {
     return JSONObject().put("msg", msg).put("refused", token).put("trust_rejected", token == "crypto").toString()
 }
 
-/** One pad's held buttons and axes, by the names the console's `PadTestState` reads. */
-internal class PadTestReading {
-    private val keys = linkedSetOf<String>()
-    /** The d-pad as a HAT, which many pads report instead of keys. */
-    private val hat = linkedSetOf<String>()
+/**
+ * What the console's input test reads, by the names its `PadTestState` uses. [pad] is the
+ * controller under test as `PadInfo::id` names it, or null for every controller. Another controller
+ * shows as nothing, and its B ends the test as the tested one's does.
+ */
+internal class PadTestReading(private val pad: String?) {
+    /** Wire bits held as keys, and those of the D-pad's HAT, which many pads report instead. */
+    private var keys = 0
+    private var hat = 0
+    private var clicked = false
+    private val triggers = linkedSetOf<String>()
     private var axes: Map<String, Float> = emptyMap()
+    private val fingers = sortedMapOf<Int, Pair<Int, Int>>()
 
-    /** A key by its CORRECTED code ([Gamepad.padKeyCode]), as the stream reads it. */
-    fun key(code: Int, down: Boolean) {
-        val name = TEST_NAMES[code] ?: return
-        if (down) keys += name else keys -= name
-    }
+    /** A captured Steam Controller's reading, while it was the last to speak. */
+    private var captured: ConsoleJson.PadTest? = null
 
-    fun motion(ev: MotionEvent) {
-        axes = io.unom.punktfunk.padAxes(ev)
-        val (hx, hy) = (axes["HX"] ?: 0f) to (axes["HY"] ?: 0f)
-        hat.clear()
-        if (hx < -0.5f) hat += "Left"
-        if (hx > 0.5f) hat += "Right"
-        if (hy < -0.5f) hat += "Up"
-        if (hy > 0.5f) hat += "Down"
-    }
+    /** The controllers beside the tested one that hold B. */
+    private val leaving = mutableSetOf<String>()
 
-    fun json(): String {
-        val held = JSONArray()
-        (keys + hat).forEach { held.put(it) }
-        val ax = JSONArray()
-        for (n in listOf("LX", "LY", "RX", "RY", "LT", "RT")) {
-            ax.put(JSONArray().put(n).put((axes[n] ?: 0f).toDouble()))
+    /** A key by its CORRECTED code ([Gamepad.padKeyCode]), named after the wire bit a stream sends
+     *  for it. A trigger's key has no bit: a stream reads the axis. */
+    fun key(from: String, code: Int, flags: Int, down: Boolean) {
+        val bit = Gamepad.padButtonBit(code, flags)
+        if (!reads(from)) {
+            if (bit == Gamepad.BTN_B) leave(from, down)
+            return
         }
-        return JSONObject().put("held", held).put("axes", ax).toString()
+        keys = if (down) keys or bit else keys and bit.inv()
+        val trigger = TRIGGERS[code] ?: return
+        if (down) triggers += trigger else triggers -= trigger
+    }
+
+    fun motion(from: String, read: Map<String, Float>) {
+        if (!reads(from)) return
+        axes = read
+        val (hx, hy) = (read["HX"] ?: 0f) to (read["HY"] ?: 0f)
+        hat = 0
+        if (hx < -0.5f) hat = hat or Gamepad.BTN_DPAD_LEFT
+        if (hx > 0.5f) hat = hat or Gamepad.BTN_DPAD_RIGHT
+        if (hy < -0.5f) hat = hat or Gamepad.BTN_DPAD_UP
+        if (hy > 0.5f) hat = hat or Gamepad.BTN_DPAD_DOWN
+    }
+
+    fun touch(from: String, moved: List<PadFinger>, click: Boolean) {
+        if (!reads(from)) return
+        clicked = click
+        for ((id, at) in moved) if (at != null) fingers[id] = at else fingers -= id
+    }
+
+    /** A captured Steam Controller's whole reading. */
+    fun captured(reading: ConsoleJson.PadTest) {
+        if (pad == null || pad.startsWith(SC2_PAD_KEY)) captured = reading else leave(SC2_PAD_KEY, "B" in reading.held)
+    }
+
+    fun reading(): ConsoleJson.PadTest {
+        val leave = leaving.isNotEmpty()
+        captured?.let { return ConsoleJson.PadTest(it.held, it.axes, it.pref, leave) }
+        val bits = keys or hat or if (clicked) Gamepad.BTN_TOUCHPAD else 0
+        val held = NAMES.filter { (bit, _) -> bits and bit != 0 }.map { it.second } + triggers
+        val read = listOf("LX", "LY", "RX", "RY", "LT", "RT").map { it to (axes[it] ?: 0f) }
+        // The drawing shows one finger: the first down.
+        val finger = fingers.values.firstOrNull()?.let { (x, y) ->
+            listOf("TouchpadX" to x / 32767.5f - 1f, "TouchpadY" to y / 32767.5f - 1f)
+        }
+        return ConsoleJson.PadTest(held, read + finger.orEmpty(), pref = null, leave)
+    }
+
+    private fun reads(from: String): Boolean {
+        if (pad != null && pad != from) return false
+        captured = null
+        return true
+    }
+
+    private fun leave(from: String, down: Boolean) {
+        if (down) leaving += from else leaving -= from
     }
 
     private companion object {
-        val TEST_NAMES = mapOf(
-            KeyEvent.KEYCODE_BUTTON_A to "A",
-            KeyEvent.KEYCODE_BUTTON_B to "B",
-            KeyEvent.KEYCODE_BUTTON_X to "X",
-            KeyEvent.KEYCODE_BUTTON_Y to "Y",
-            KeyEvent.KEYCODE_BUTTON_L1 to "LB",
-            KeyEvent.KEYCODE_BUTTON_R1 to "RB",
-            KeyEvent.KEYCODE_BUTTON_L2 to "LT",
-            KeyEvent.KEYCODE_BUTTON_R2 to "RT",
-            KeyEvent.KEYCODE_BUTTON_SELECT to "Back",
-            KeyEvent.KEYCODE_BUTTON_START to "Start",
-            KeyEvent.KEYCODE_BUTTON_MODE to "Guide",
-            KeyEvent.KEYCODE_BUTTON_THUMBL to "LS",
-            KeyEvent.KEYCODE_BUTTON_THUMBR to "RS",
-            KeyEvent.KEYCODE_BUTTON_C to "L4",
-            KeyEvent.KEYCODE_BUTTON_Z to "R4",
-            KeyEvent.KEYCODE_DPAD_UP to "Up",
-            KeyEvent.KEYCODE_DPAD_DOWN to "Down",
-            KeyEvent.KEYCODE_DPAD_LEFT to "Left",
-            KeyEvent.KEYCODE_DPAD_RIGHT to "Right",
+        val TRIGGERS = mapOf(KeyEvent.KEYCODE_BUTTON_L2 to "LT", KeyEvent.KEYCODE_BUTTON_R2 to "RT")
+
+        /** Wire bit → the input test's name, for each bit an Android key or touchpad gives. */
+        val NAMES = listOf(
+            Gamepad.BTN_A to "A", Gamepad.BTN_B to "B", Gamepad.BTN_X to "X", Gamepad.BTN_Y to "Y",
+            Gamepad.BTN_LB to "LB", Gamepad.BTN_RB to "RB", Gamepad.BTN_BACK to "Back",
+            Gamepad.BTN_START to "Start", Gamepad.BTN_GUIDE to "Guide", Gamepad.BTN_LS_CLICK to "LS",
+            Gamepad.BTN_RS_CLICK to "RS", Gamepad.BTN_DPAD_UP to "Up", Gamepad.BTN_DPAD_DOWN to "Down",
+            Gamepad.BTN_DPAD_LEFT to "Left", Gamepad.BTN_DPAD_RIGHT to "Right",
+            Gamepad.BTN_TOUCHPAD to "Touchpad", Gamepad.BTN_MISC1 to "Misc",
+            Gamepad.BTN_PADDLE2 to "L4", Gamepad.BTN_PADDLE1 to "R4",
         )
     }
 }
