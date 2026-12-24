@@ -967,6 +967,7 @@ impl<'a> Walk<'a> {
                     strength *= moved.opacity;
                     speed = (speed.0 + moved.glides.0, speed.1 + moved.glides.1);
                 }
+                self.plate.set_flush(self.get(on).flush);
                 self.plate.ride(id(on), to, corner, speed);
                 take_over(self.plate, canvas, space, view.shift, ui);
                 // Where the content of its scroll starts on screen.

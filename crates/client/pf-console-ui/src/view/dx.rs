@@ -514,6 +514,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "dark" => Attr::Dark(on()),
         "aims" => Attr::Aims(on()),
         "bare" => Attr::Bare(on()),
+        "flush" => Attr::Flush(on()),
         "hides_focus" => Attr::HidesFocus(on()),
         "modal" => Attr::Modal(on()),
         "line" => Attr::Line(on()),
@@ -610,7 +611,7 @@ pub(crate) mod dioxus_elements {
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {
-            painter value width max_width most height fill grow least focusable bare autofocus current aims input
+            painter value width max_width most height fill grow least focusable bare flush autofocus current aims input
             label id at pin
             shift_x shift_y scale opacity number enter exit shown lifts glides
         }

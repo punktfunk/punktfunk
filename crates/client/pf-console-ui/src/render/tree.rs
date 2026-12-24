@@ -288,6 +288,9 @@ pub(crate) enum Attr {
     Focusable(Option<f32>),
     /// Its painter alone shows that it has focus ([`super::Look::focus`]): no plate comes to it.
     Bare(bool),
+    /// The focus plate lies on its edge, a bright rim with nothing outside it and no wash: for what
+    /// stands nearer to its neighbour than a plate reaches.
+    Flush(bool),
     /// Nothing shows or says that something in it has focus, as while a screen waits for an answer.
     /// What has focus still takes every input.
     HidesFocus(bool),
@@ -390,6 +393,8 @@ pub(super) struct Node {
     pub(super) focusable: Option<f32>,
     /// [`Attr::Bare`]
     pub(super) bare: bool,
+    /// [`Attr::Flush`]
+    pub(super) flush: bool,
     /// [`Attr::HidesFocus`]
     hides_focus: bool,
     /// [`Attr::Autofocus`], and whether it has been listed as a target.
@@ -754,6 +759,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         listens: Vec::new(),
         focusable: None,
         bare: false,
+        flush: false,
         hides_focus: false,
         autofocus: false,
         met: false,
@@ -1066,6 +1072,7 @@ impl Tree {
                 self.order = None;
             }
             Attr::Bare(on) => self.node_mut(node).bare = on,
+            Attr::Flush(on) => self.node_mut(node).flush = on,
             Attr::HidesFocus(on) => self.node_mut(node).hides_focus = on,
             Attr::Autofocus(on) => self.node_mut(node).autofocus = on,
             Attr::Current(on) => self.node_mut(node).current = on,

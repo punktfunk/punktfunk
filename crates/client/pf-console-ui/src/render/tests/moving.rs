@@ -1285,3 +1285,44 @@ fn a_plate_turns_back_from_a_key_by_the_rules() {
         }
     }
 }
+
+/// Two tiles stand nearer to each other than a plate reaches. The plate lies on the edge of the one
+/// with focus and never over the other. It goes from one to the other, and out to where it lies
+/// around a node that asks for nothing.
+#[test]
+fn a_plate_lies_on_the_edge_of_a_node_that_asks_for_it() {
+    let mut tree = Tree::default();
+    let tiles = tree.create(Kind::Row);
+    tree.set(tiles, Attr::Gap(Some(5.0)));
+    let [first, second, plain] = ["first", "second", "plain"].map(|name| {
+        let node = block(&mut tree, 60.0);
+        tree.set(node, Attr::Id(Some(name.into())));
+        node
+    });
+    for tile in [first, second] {
+        tree.set(tile, Attr::Width(Some(100.0)));
+        tree.set(tile, Attr::Flush(true));
+        tree.append(tiles, tile);
+    }
+    tree.append(tree.root(), tiles);
+    tree.append(tree.root(), plain);
+    // The plate at rest on the node called `name`, and that node.
+    let mut on = |name: &str| {
+        frame(&mut tree);
+        assert!(tree.focus_on(name, &mut |_, _| false));
+        for _ in 0..60 {
+            crate::el::frame_begins();
+            frame(&mut tree);
+        }
+        (crate::el::drawn()[0].plate, tree.rect(name).unwrap())
+    };
+    for tile in ["first", "second"] {
+        let (plate, tile) = on(tile);
+        assert_eq!(plate, tile);
+    }
+    let (plate, node) = on("plain");
+    assert!(
+        plate.left < node.left && plate.bottom > node.bottom,
+        "{plate:?} around {node:?}"
+    );
+}
