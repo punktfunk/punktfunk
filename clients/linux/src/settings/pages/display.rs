@@ -170,7 +170,7 @@ pub fn display(b: &mut Build) {
 fn host_screen_row(b: &Build) -> Field {
     let known = b.store.hosts().hosts.clone();
     let mut answers = Vec::new();
-    for k in known.iter().filter(|k| k.paired && !k.fp_hex.is_empty()) {
+    for k in known.iter().filter(|k| k.answers() && !k.fp_hex.is_empty()) {
         let mgmt = k
             .mgmt_port
             .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT);

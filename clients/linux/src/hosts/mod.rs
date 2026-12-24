@@ -647,7 +647,7 @@ impl HostsPage {
             } else {
                 pf_client_core::host_actions::cached(&k.fp_hex)
             },
-            screens: if k.paired && !k.fp_hex.is_empty() && !local {
+            screens: if k.answers() && !k.fp_hex.is_empty() && !local {
                 display_targets::cached(&k.fp_hex)
             } else {
                 None
