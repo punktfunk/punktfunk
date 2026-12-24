@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::invites::knock_tests::Friend;
-use crate::invites::tests::{eventually, FakeHost, FakeServer};
+use crate::invites::tests::{displays, eventually, FakeHost, FakeServer};
 use crate::invites::{InviteState, Invites, LinkHost};
 use crate::mgmt::shared::Code;
 use crate::native_pairing::NativePairing;
@@ -20,7 +20,8 @@ fn state_with(server: &'static str, refused: Option<Code>) -> Arc<AppState> {
     let path = crate::test_support::scratch().join("invites.json");
     let np = NativePairing::load_with(Some(path.with_file_name("paired.json")), None, false);
     let np = Arc::new(np.unwrap());
-    let invites = Invites::open(path, move || server.into(), move || refused, host, np);
+    let server = move || server.into();
+    let invites = Invites::open(path, server, move || refused, host, np, displays());
     assert!(state.invites.set(Arc::new(invites)).is_ok());
     state
 }
@@ -40,6 +41,7 @@ async fn an_invite_is_made_listed_and_closed() {
     assert_eq!(made["access_level"], "controller");
     assert_eq!(made["until_invite_ends"], true);
     assert!(made["access_secs"].is_null());
+    assert_eq!(made["shares_screen"], true);
     assert_eq!(made["state"], "connecting");
     let link = made["link"].as_str().unwrap();
     assert!(link.starts_with("punktfunk://invite/"), "{link}");
@@ -72,6 +74,7 @@ async fn an_invite_gives_the_access_that_was_picked() {
     let app = test_app(state_with("invite.example.org", None), None);
     let body = serde_json::json!({
         "lifetime_secs": 604800, "grants": 0, "expires_in_secs": 7200, "until_disconnect": true,
+        "shares_screen": false,
     });
     let (s, made) = make(&app, body).await;
     assert_eq!(s, StatusCode::CREATED, "{made}");
@@ -79,6 +82,7 @@ async fn an_invite_gives_the_access_that_was_picked() {
     assert_eq!(made["access_secs"], 7200);
     assert_eq!(made["until_invite_ends"], false);
     assert_eq!(made["until_disconnect"], true);
+    assert_eq!(made["shares_screen"], false);
 
     // Without a time the access lasts as long as the invite. Access without an end is asked for.
     for (body, until_invite_ends, level) in [

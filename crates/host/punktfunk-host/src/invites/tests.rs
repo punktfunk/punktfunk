@@ -13,6 +13,7 @@ pub(super) const GRANT: Grant = Grant {
     secs: Some(3600),
     until_disconnect: false,
     with_invite: false,
+    shares_screen: false,
 };
 
 fn named_host(name: &str) -> LinkHost<'_> {
@@ -32,7 +33,13 @@ pub(super) fn open_with(
     server: impl Fn() -> String + Send + Sync + 'static,
     np: Arc<NativePairing>,
 ) -> Invites {
-    Invites::open(path, server, || None, named_host("PC"), np)
+    Invites::open(path, server, || None, named_host("PC"), np, displays())
+}
+
+/// Display settings of a host whose operator saved none.
+pub(crate) fn displays() -> &'static DisplayPolicyStore {
+    let path = crate::test_support::scratch().join("display-settings.json");
+    Box::leak(Box::new(DisplayPolicyStore::load_from(path)))
 }
 
 /// An empty pairing store that saves nothing a test reads.
@@ -114,6 +121,7 @@ fn the_link_names_the_server_the_host_and_its_pins() {
         || None,
         named_host("Anna's PC"),
         no_devices(),
+        displays(),
     );
     let mut invite = invites.create(in_an_hour(), GRANT).unwrap();
     invite.secret = *b"0123456789";
@@ -312,6 +320,7 @@ impl FakeHost {
             move || *why.lock().unwrap(),
             named_host("PC"),
             no_devices(),
+            displays(),
         ));
         let addr = socket.local_addr().unwrap();
         tokio::spawn(run(invites.clone(), Arc::new(socket), packets, every));

@@ -7,6 +7,7 @@
 //! These devices never enter the queue of devices that knock over QUIC.
 
 use super::{Invite, Invites, Reply, State};
+use crate::vdisplay::policy::{ClientOverlay, DisplayPolicyStore, ModeConflict, Topology};
 use pf_invite::seal::{Answer, Denial, Keys};
 use pf_invite::Addrs;
 use punktfunk_core::provenance::{is_cgnat, is_public_v4};
@@ -345,7 +346,8 @@ impl Invites {
 
     /// Whether the device of a completed QUIC handshake may in: `authorized` by its pairing
     /// record, or by a live approval of `proven`, the fingerprint of the certificate it proved.
-    /// An approval writes the record `record` names, once, with the access of its invite.
+    /// An approval writes the record `record` names, once, with the access of its invite, and
+    /// the display settings that go with it.
     pub(crate) fn admit(&self, proven: &[u8; 32], record: &[u8; 32], authorized: bool) -> bool {
         if self.unavailable().is_some() {
             return authorized;
@@ -375,9 +377,14 @@ impl Invites {
             let access = invite.grant.access(unix, invite.expires_unix);
             let ends_with = invite.grant.with_invite.then_some(invite.id.as_str());
             let name = &invite.knocks[k].name;
-            let written = self
-                .np
-                .admit_invited(name, &hex::encode(record), access, ends_with);
+            let record = hex::encode(record);
+            // First, so no device plays without them.
+            let shown = match invite.grant.shares_screen {
+                true => share_screen(self.displays, &record),
+                false => Ok(()),
+            };
+            let written =
+                shown.and_then(|()| self.np.admit_invited(name, &record, access, ends_with));
             if let Err(e) = written {
                 tracing::error!(error = %format!("{e:#}"), "invited device not saved");
                 return false;
@@ -446,6 +453,23 @@ impl State {
     fn owe(&mut self, at: Instant, knock: ([u8; 16], [u8; 16]), answer: Answer) {
         self.replies.push(Reply { at, knock, answer });
     }
+}
+
+/// Lets the device `record` join the stream that is live, and keeps the host's monitors on when it
+/// connects while none is. A device that has display settings of its own keeps them.
+pub(super) fn share_screen(displays: &DisplayPolicyStore, record: &str) -> anyhow::Result<()> {
+    displays.update(|policy| {
+        if policy.clients.contains_key(record) {
+            return false;
+        }
+        let mut row = ClientOverlay::default();
+        row.mode_conflict = Some(ModeConflict::Join);
+        row.topology = Some(Topology::Extend);
+        let row = row.console_write(None);
+        policy.clients.insert(record.to_string(), row);
+        true
+    })?;
+    Ok(())
 }
 
 /// Compares two rejoin tokens in the same time whatever the first difference is.

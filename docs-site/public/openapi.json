@@ -14062,7 +14062,7 @@
       },
       "CreateInvite": {
         "type": "object",
-        "description": "How long the invite is open and what it gives. An empty body gives a controller only, for as\nlong as the invite.",
+        "description": "How long the invite is open and what it gives. An empty body gives a controller only, for as\nlong as the invite, and shares the operator's stream.",
         "properties": {
           "expires_in_secs": {
             "type": [
@@ -14092,6 +14092,13 @@
             "example": 86400,
             "maximum": 604800,
             "minimum": 1
+          },
+          "shares_screen": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "A device let in joins the stream that is live. While none is, it gets a screen of its own,\nand the host's monitors stay on. Default: true. Saved as the device's display settings when\nit is let in, unless it has some. `false` saves none: the host's own settings apply."
           },
           "until_disconnect": {
             "type": [
@@ -17639,6 +17646,7 @@
           "access_level",
           "until_disconnect",
           "until_invite_ends",
+          "shares_screen",
           "knocks",
           "devices"
         ],
@@ -17692,6 +17700,10 @@
           "link": {
             "type": "string",
             "description": "Opens the Punktfunk app."
+          },
+          "shares_screen": {
+            "type": "boolean",
+            "description": "The device joins the stream that is live. While none is, it gets a screen of its own, and\nthe host's monitors stay on."
           },
           "state": {
             "$ref": "#/components/schemas/InviteState",

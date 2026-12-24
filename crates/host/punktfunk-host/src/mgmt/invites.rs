@@ -48,6 +48,9 @@ pub(crate) struct InviteInfo {
     until_disconnect: bool,
     /// The device's access lasts as long as the invite.
     until_invite_ends: bool,
+    /// The device joins the stream that is live. While none is, it gets a screen of its own, and
+    /// the host's monitors stay on.
+    shares_screen: bool,
     /// The devices that ask to be let in, oldest first.
     knocks: Vec<InviteKnock>,
     /// The devices that came through this invite and still have access.
@@ -92,7 +95,7 @@ pub(crate) struct InviteDevice {
 }
 
 /// How long the invite is open and what it gives. An empty body gives a controller only, for as
-/// long as the invite.
+/// long as the invite, and shares the operator's stream.
 #[derive(Deserialize, ToSchema)]
 pub(crate) struct CreateInvite {
     /// Seconds until the invite ends. Default 86400, a day; 604800, seven days, at most.
@@ -109,6 +112,10 @@ pub(crate) struct CreateInvite {
     /// `until_disconnect` ends it, and refused (400) beside those. `false` with neither is access
     /// without an end.
     until_invite_ends: Option<bool>,
+    /// A device let in joins the stream that is live. While none is, it gets a screen of its own,
+    /// and the host's monitors stay on. Default: true. Saved as the device's display settings when
+    /// it is let in, unless it has some. `false` saves none: the host's own settings apply.
+    shares_screen: Option<bool>,
 }
 
 fn info(invites: &Invites, invite: &Invite) -> InviteInfo {
@@ -143,6 +150,7 @@ fn info(invites: &Invites, invite: &Invite) -> InviteInfo {
         access_secs: invite.grant.secs,
         until_disconnect: invite.grant.until_disconnect,
         until_invite_ends: invite.grant.with_invite,
+        shares_screen: invite.grant.shares_screen,
         knocks: invite.asking().map(knock).collect(),
         devices: devices.map(device).collect(),
     }
@@ -238,6 +246,7 @@ pub(crate) async fn create_invite(
         secs: req.expires_in_secs,
         until_disconnect,
         with_invite: req.until_invite_ends.unwrap_or(!ends_itself),
+        shares_screen: req.shares_screen.unwrap_or(true),
     };
     match invites.create(expires_unix, grant) {
         Ok(invite) => {
