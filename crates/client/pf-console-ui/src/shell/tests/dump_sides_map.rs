@@ -801,7 +801,7 @@ fn streams(rig: &Rig) {
         });
     };
     hud_on("sd-stream-tags", &[1, 3], &[], 1.0);
-    hud_on("sd-stream-tags-fade", &[1, 3], &[], 3.45);
+    hud_on("sd-stream-tags-fade", &[1, 3], &[], 3.7);
     hud_on("sd-stream-tags-four", &[1, 2, 3, 4], &[], 1.0);
     hud_on("sd-stream-lost", &[], &[(1, 272)], 1.0);
 

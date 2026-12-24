@@ -80,6 +80,26 @@ impl Rig {
         (last, most)
     }
 
+    /// Checks each frame up to `secs` after `since`: the canvas's strongest pixel is `full` times what
+    /// `share` says for that time.
+    fn follow(
+        &mut self,
+        facts: &StreamFacts,
+        (since, secs): (Instant, f64),
+        full: u8,
+        share: fn(f64) -> f64,
+    ) {
+        loop {
+            self.step(facts);
+            let t = (self.now - since).as_secs_f64();
+            let (is, want) = (f64::from(self.strength()), share(t) * f64::from(full));
+            assert!((is - want).abs() < 2.0, "{t:.3} s: {is} and not {want:.1}");
+            if t >= secs {
+                return;
+            }
+        }
+    }
+
     fn strength(&mut self) -> u8 {
         let pixels = self.surface.peek_pixels().expect("a raster");
         let bytes = pixels.bytes().expect("its bytes");
@@ -131,8 +151,8 @@ fn an_unchanged_stream_asks_for_nothing() {
     assert!(rig.step(&facts).is_none(), "the same one");
 }
 
-/// The line that says how to leave shows for six seconds and fades out over the last of them. What
-/// the host has to say takes its place, and its time runs on under that.
+/// The line that says how to leave is there at once and whole for 5.4 seconds, and fades out evenly
+/// over the 0.6 after that. What the host has to say takes its place, and its time runs on under that.
 #[test]
 fn the_exit_hint_shows_for_six_seconds() {
     let mut rig = Rig::new();
@@ -145,25 +165,33 @@ fn the_exit_hint_shows_for_six_seconds() {
         ..quiet
     };
     assert_eq!(rig.after(&quiet, 0.5).0, 0, "no stream yet");
-    rig.stream.begin(rig.now);
+    let since = rig.now;
+    rig.stream.begin(since);
     let line = rig.step(&quiet).expect("the line")[0];
     let (full, _) = rig.after(&quiet, 1.0);
     let wide = rig.step(&notice).expect("the notice")[0];
     assert!(wide.width() > line.width());
     rig.after(&notice, 1.0);
     assert_eq!(rig.step(&quiet).expect("the line again")[0], line);
-    // Up to the last of its time: 1 + 1 s and three frames are gone.
-    assert_eq!(rig.after(&quiet, 5.35 - 2.05).0, full);
-    let (left, jump) = rig.after(&quiet, 0.15);
-    assert!(left > 0 && left < full, "{left} of {full}");
-    assert!(jump < full / 3, "it fades: {jump} of {full} in one frame");
-    assert_eq!(rig.after(&quiet, 1.0).0, 0, "gone");
+    let share = |t: f64| ((6.0 - t) / 0.6).clamp(0.0, 1.0);
+    rig.follow(&quiet, (since, 6.0), full, share);
+    rig.step(&quiet);
     assert!(!rig.stream.shows() && !rig.stream.says_exit());
     assert!(rig.step(&quiet).is_none(), "and at rest");
+
+    // A notice that finds it fading stands whole at once, and goes at once. The line is over then.
+    let since = rig.now;
+    rig.stream.begin(since);
+    rig.follow(&quiet, (since, 5.7), full, share);
+    rig.step(&notice);
+    assert!(rig.strength() >= full, "{} of {full}", rig.strength());
+    assert_eq!(rig.step(&quiet), Some(Vec::new()));
+    assert!(rig.step(&quiet).is_none() && !rig.stream.says_exit());
 }
 
-/// The players' tags fade in on a change, fade out after a while, and turn round where another
-/// change finds them on the way out. The next stream has nothing of them.
+/// The players' tags come in on a change, fast and then slower, fade out evenly over the last 0.6 of
+/// their four seconds, and turn round where another change finds them on the way out. The loss card
+/// takes their place at once, and the next stream has nothing of them.
 #[test]
 fn the_players_tags_come_and_go() {
     let mut rig = Rig::new();
@@ -171,12 +199,17 @@ fn the_players_tags_come_and_go() {
         split: true,
         ..StreamFacts::new(SIZE, 1.0, rig.now)
     };
+    let share = |t: f64| (1.0 - (-t / 0.08).exp()).min((4.0 - t) / 0.6).max(0.0);
     rig.stream.players(&[1], rig.now);
-    let (_, jump) = rig.after(&facts, 1.0);
-    let full = rig.strength();
-    assert!(full > 0 && jump < full, "they fade in: {jump} of {full}");
-    // 3.4 s of their 4 s, then a few frames of the fade.
-    rig.after(&facts, 2.4 + 0.1);
+    let (full, _) = rig.after(&facts, 3.0);
+    assert!(full > 0);
+    assert_eq!(rig.after(&facts, 2.0).0, 0);
+    let since = rig.now;
+    rig.stream.players(&[1, 2], since);
+    rig.follow(&facts, (since, 4.1), full, share);
+    let since = rig.now;
+    rig.stream.players(&[1], since);
+    rig.follow(&facts, (since, 3.7), full, share);
     let left = rig.strength();
     assert!(left > 0 && left < full, "{left} of {full}");
     rig.stream.players(&[1, 2], rig.now);
@@ -184,6 +217,11 @@ fn the_players_tags_come_and_go() {
     assert_eq!(again, full);
     assert!(jump < full / 2, "no jump back: {jump} of {full}");
     assert_eq!(rig.after(&facts, 4.0).0, 0, "gone");
+
+    rig.stream.players(&[1], rig.now);
+    rig.after(&facts, 1.0);
+    rig.stream.players(&[], rig.now);
+    assert_eq!(rig.step(&facts).expect("the card").len(), 1);
 
     rig.stream.players(&[1], rig.now);
     rig.after(&facts, 1.0);

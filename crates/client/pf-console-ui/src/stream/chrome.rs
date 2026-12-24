@@ -5,8 +5,8 @@
 //! On a side of a split window the chrome draws inside that side's part.
 
 use crate::glyphs::pad_icon;
-use crate::render::{self, Absent, Enter, Painted, Painter};
-use crate::theme::{fill, spinner, Fonts, Frame, ERROR, W};
+use crate::render::{self, Painted, Painter};
+use crate::theme::{fade, fill, spinner, Fonts, Frame, ERROR, W};
 use crate::view::prelude::*;
 use crate::view::Host;
 use crate::widgets::notice::{self, Notice};
@@ -354,6 +354,15 @@ impl Shown {
     }
 }
 
+/// How a part with a time of its own goes: it fades over the last of that ([`fade::NOTICE_TAIL`]).
+/// While it `stays`, what comes in its place takes it away at once.
+fn goes(stays: bool) -> Absent {
+    Absent {
+        speed: Speed::Over(if stays { 0.0 } else { fade::NOTICE_TAIL }),
+        ..Absent::FADED
+    }
+}
+
 /// The chrome over one part: the scrim and the loss card under all, the stats panel in its corner,
 /// the pills in the two top corners, and one at the foot.
 ///
@@ -375,6 +384,10 @@ fn View(hud: Rc<Shown>) -> Element {
         air: base::OSD_MARGIN,
     };
     let columns = [(Align::Start, left), (Align::End, right)];
+    let comes = Enter::From(Absent {
+        speed: Speed::Eased(fade::APPEAR),
+        ..Absent::FADED
+    });
     rsx! {
         if hud.resizing || hud.lost {
             // In a box of their own: what stands in a corner keeps clear of what is pinned beside it.
@@ -411,7 +424,8 @@ fn View(hud: Rc<Shown>) -> Element {
                 for Row { key, chip, fades } in pills {
                     paint {
                         key: "{key}",
-                        enter: fades.map(|_| Enter::From(Absent::FADED)),
+                        enter: fades.map(|_| comes),
+                        exit: fades.map(goes),
                         shown: fades.unwrap_or(true),
                         painter: Painted::new(chip),
                     }
@@ -425,6 +439,7 @@ fn View(hud: Rc<Shown>) -> Element {
                     y: Align::End,
                     air: base::PILL_BOTTOM * hud.pill_size,
                 },
+                exit: goes(hud.pill_stays),
                 shown: hud.pill_stays,
                 painter: Painted::new(Chip { size: hud.pill_size, ..Chip::of(text) }),
             }
@@ -1275,7 +1290,7 @@ pub(crate) mod tests {
         type Facts<'a> = &'a dyn Fn(Instant) -> StreamFacts<'a>;
         let over: [(&str, Facts, f64); 3] = [
             ("stream-exit-hint", &exit, 1.0),
-            ("stream-exit-hint-fading", &exit, 5.45),
+            ("stream-exit-hint-fading", &exit, 5.7),
             ("stream-resize", &resize, 0.4),
         ];
         for (name, facts, secs) in over {

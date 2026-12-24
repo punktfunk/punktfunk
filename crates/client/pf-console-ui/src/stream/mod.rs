@@ -27,8 +27,9 @@ use skia_safe::{Canvas, IRect, Rect};
 use std::time::{Duration, Instant};
 
 /// How long the line that says how to leave a stream stays once it starts, its fade included.
+/// `StreamEffects.kt` of the Android app has the same time and the same fade.
 const EXIT_HINT: Duration = Duration::from_secs(6);
-/// A notice fades out over the last of its time.
+/// The exit hint and the players' tags fade out over the last of their time.
 const TAIL: Duration = Duration::from_millis((fade::NOTICE_TAIL * 1000.0) as u64);
 
 /// What a stream is doing at one time, as its host knows it.
@@ -241,9 +242,12 @@ impl StreamUi {
     ) -> bool {
         let now = facts.now;
         let stays = |until: Instant| until.saturating_duration_since(now) > TAIL;
-        self.exit_until = self.exit_until.filter(|until| now < *until);
+        let said = facts.notice.or(facts.hint);
+        // What has its place while it would fade ends it: it does not come back half faded.
+        let ends = |until: &Instant| now < *until && (said.is_none() || stays(*until));
+        self.exit_until = self.exit_until.filter(ends);
         let exit = facts.exit.zip(self.exit_until);
-        let (pill, pill_stays) = match (facts.notice.or(facts.hint), exit) {
+        let (pill, pill_stays) = match (said, exit) {
             (None, Some((text, until))) => (Some(text), stays(until)),
             (text, _) => (text, true),
         };

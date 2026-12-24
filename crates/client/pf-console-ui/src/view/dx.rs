@@ -702,7 +702,8 @@ pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send, use_messages};
     pub(crate) use crate::el::{Axis, Group};
     pub(crate) use crate::render::{
-        Absent, Align, Enter, Follow, Input, Most, Page, Pin, Recoil, Span, Tight, To, Touched,
+        Absent, Align, Enter, Follow, Input, Most, Page, Pin, Recoil, Span, Speed, Tight, To,
+        Touched,
     };
     pub(crate) use dioxus_core::{use_hook, Element, Event, EventHandler};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};
