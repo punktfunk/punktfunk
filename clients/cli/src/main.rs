@@ -2039,7 +2039,7 @@ from the config directory for a true factory reset."
                             TRUST_REJECTED
                         }
                         ConnectOutcome::ConnectFailed(msg)
-                        | ConnectOutcome::JoinFailed(msg)
+                        | ConnectOutcome::JoinFailed { msg, .. }
                         | ConnectOutcome::Refused { msg, .. } => {
                             eprintln!("{}", shown(&msg));
                             CONNECT_FAILED

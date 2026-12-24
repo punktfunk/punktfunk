@@ -97,6 +97,7 @@
 	"join_no_path": "Couldn't connect directly from this network. Try another one, such as Wi-Fi instead of mobile data.",
 	"join_app_outdated": "This invite needs a newer Punktfunk. Update the app, then open the link again.",
 	"join_server_outdated": "The server this invite uses is too old for this app. Ask the person who invited you to update it.",
+	"join_identity_changed": "The host's identity changed. Ask for a new invite.",
 	"link_ambiguous_host": "More than one saved host is called “{name}”. Open Punktfunk and pick one.",
 	"link_ambiguous_preset": "More than one preset is called “{preset}”. Rename one, or use its id in the link.",
 	"link_confirm_asks": "A link asks to connect to {host} ({address}).",

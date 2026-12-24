@@ -91,6 +91,7 @@
 	"join_no_path": "Connexion directe impossible depuis ce réseau. Essayez-en un autre, par exemple le Wi-Fi au lieu des données mobiles.",
 	"join_app_outdated": "Cette invitation nécessite une version plus récente de Punktfunk. Mettez l’app à jour, puis rouvrez le lien.",
 	"join_server_outdated": "Le serveur de cette invitation est trop ancien pour cette app. Demandez à la personne qui vous a invité de le mettre à jour.",
+	"join_identity_changed": "L’identité de l’hôte a changé. Demandez une nouvelle invitation.",
 	"link_ambiguous_host": "Plusieurs hôtes enregistrés s’appellent « {name} ». Ouvrez Punktfunk et choisissez-en un.",
 	"link_ambiguous_preset": "Plusieurs préréglages s’appellent « {preset} ». Renommez-en un, ou utilisez son ID dans le lien.",
 	"link_confirm_asks": "Un lien demande de se connecter à {host} ({address}).",

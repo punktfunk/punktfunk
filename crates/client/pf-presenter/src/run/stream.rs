@@ -699,7 +699,7 @@ impl Shell {
                     }
                     let end = match st.canceled {
                         true => ConnectOutcome::Cancelled,
-                        false => ConnectOutcome::JoinFailed(msg),
+                        false => ConnectOutcome::JoinFailed { msg, why },
                     };
                     self.capture_off_for(id);
                     self.end_stream(side, SessionPhase::Ended(end));

@@ -225,6 +225,17 @@ impl KnownHost {
         self.mgmt_port.unwrap_or(crate::library::DEFAULT_MGMT_PORT)
     }
 
+    /// Whether the host answers this device's requests: its games, profiles, screens and power.
+    /// It answers a paired device alone, and a host with an invite has no address to ask at.
+    pub fn answers(&self) -> bool {
+        self.paired && self.invite.is_none()
+    }
+
+    /// Whether a click connects: `false` once the host's invite ended.
+    pub fn joins(&self) -> bool {
+        !self.invite.as_ref().is_some_and(|i| i.ended)
+    }
+
     /// Re-point at `addr:port`, remembering the address it leaves. `false`, and nothing
     /// changed, when already there. An address the player gave stays in `added_addrs` with
     /// its own port, so it is not kept a second time.

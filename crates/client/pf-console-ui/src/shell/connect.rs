@@ -402,7 +402,7 @@ impl Shell {
         }
         let line = match &outcome {
             // It says what to do on its own.
-            ConnectOutcome::JoinFailed(msg) => msg.clone(),
+            ConnectOutcome::JoinFailed { msg, .. } => msg.clone(),
             _ => pf_l10n::client::dial_connect_failed(said.unwrap_or_default()),
         };
         match (route, intent) {
