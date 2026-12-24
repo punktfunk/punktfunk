@@ -50,11 +50,13 @@ impl Span {
 }
 
 impl Tree {
-    /// Has each window ask for the items it needs, where the scrolls stand now.
+    /// Has each window ask for the items it needs, where the scrolls stand now, once each node knows
+    /// the room it has.
     pub(super) fn ask(&mut self, fire: Fire) {
         if self.deaf() {
             return;
         }
+        self.tell_rooms(fire);
         for i in 0..self.listed().windows.len() {
             let window = self.listed().windows[i];
             let Some(span) = self.wanted(window) else {
@@ -64,6 +66,24 @@ impl Tree {
                 w.asked = Some(span);
             }
             self.fire(window, Event::Range(span), fire);
+        }
+    }
+
+    /// Tells each node that listens for it how large the layout made it, once that changed.
+    fn tell_rooms(&mut self, fire: Fire) {
+        for i in 0..self.listed().rooms.len() {
+            let node = self.listed().rooms[i];
+            let l = self.nodes.layout(node).expect("a laid-out node");
+            let k = self.scale();
+            let inside = |all: f32, a: f32, b: f32| f64::from(all - a - b) / k;
+            let (size, air) = (l.size, l.padding);
+            let room = (
+                inside(size.width, air.left, air.right),
+                inside(size.height, air.top, air.bottom),
+            );
+            if self.node_mut(node).heard.replace(room) != Some(room) {
+                self.fire(node, Event::Room(room), fire);
+            }
         }
     }
 

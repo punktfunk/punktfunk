@@ -658,6 +658,40 @@ fn a_window_is_complete_in_the_frame_it_jumps_in() {
     }
 }
 
+/// As many columns as fit in the room it hears of, with the height it has in a label.
+#[component]
+fn Columns(air: f64) -> Element {
+    let mut room = use_signal(|| (0.0, 0.0));
+    let (wide, high): (f64, f64) = room();
+    rsx! {
+        column { grow: true, least: 0, padding: air, onroom: move |e: Event<(f64, f64)>| room.set(*e.data()),
+            row { gap: 10,
+                for i in 0..(wide / 60.0) as usize {
+                    column { key: "{i}", id: "{i}", focusable: 4.0, width: 50, height: high }
+                }
+            }
+        }
+        column { height: 100 }
+    }
+}
+
+/// What lays out by its room has it in the frame it is first drawn in and in the one that changes it.
+/// Nothing comes of a frame in which it stays.
+#[test]
+fn a_node_hears_what_room_it_has() {
+    let mut host = Host::new(Columns);
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+    let mut last = |host: &mut Host<ColumnsProps>, air, i: usize| {
+        draw(host, ColumnsProps { air }, surface.canvas());
+        host.tree().rect(&i.to_string())
+    };
+    assert_eq!(last(&mut host, 0.0, 5).unwrap().height(), 200.0);
+    assert_eq!(last(&mut host, 0.0, 6), None);
+    assert_eq!(host.tree().last(), Work::default());
+    assert_eq!(last(&mut host, 50.0, 4).unwrap().height(), 100.0);
+    assert_eq!(last(&mut host, 50.0, 5), None);
+}
+
 /// Asks for something else whenever it is heard.
 #[component]
 fn Restless(first: usize) -> Element {

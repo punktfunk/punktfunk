@@ -412,6 +412,8 @@ pub(super) struct Node {
     pub(super) born: Option<f64>,
     /// Its owner has removed it. It takes no room, and stays until nothing in it leaves any more.
     pub(super) removed: bool,
+    /// What it last heard of its size ([`super::Event::Room`]).
+    pub(super) heard: Option<(f64, f64)>,
 }
 
 impl Node {
@@ -582,8 +584,9 @@ pub(crate) struct Tree {
     filled: Vec<NodeId>,
     /// The scrolls with an [`Attr::Tight`].
     tight: Vec<NodeId>,
-    /// The nodes a frame visits, in tree order; `None` once an edit moved one.
-    pub(super) order: Option<Order>,
+    /// The nodes a frame visits, in tree order; `None` once an edit moved one. Boxed: a screen
+    /// moves by value, and its tree with it.
+    pub(super) order: Option<Box<Order>>,
     pub(super) places: Places,
     /// [`Tree::painted`]
     pub(super) painted: Vec<IRect>,
@@ -653,6 +656,8 @@ pub(super) struct Order {
     /// The scrolls in what leaves. They go on to where they were going and follow nothing.
     pub(super) coasting: Vec<NodeId>,
     pub(super) windows: Vec<NodeId>,
+    /// Those that listen for their size.
+    pub(super) rooms: Vec<NodeId>,
     /// Those that move by themselves.
     pub(super) moving: Vec<NodeId>,
     /// The platform's keyboard types into the open field ([`Input::system`]).
@@ -743,6 +748,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         moved: Moved::STILL,
         born: None,
         removed: false,
+        heard: None,
     };
     nodes
         .new_leaf_with_context(style, node)
@@ -1155,6 +1161,11 @@ impl Tree {
         let (width, height) = self.room?.size;
         let (right, bottom) = (self.origin.0 + width, self.origin.1 + height);
         Some(Rect::from_ltrb(at.left, at.top, right, bottom))
+    }
+
+    /// The scale of the last layout.
+    pub(super) fn scale(&self) -> f64 {
+        self.room.map_or(1.0, |r| r.k)
     }
 
     /// The size of the last layout, px.
@@ -1672,7 +1683,7 @@ impl Tree {
         if self.order.is_none() {
             let mut order = Order::default();
             self.list(self.root, false, &mut order);
-            self.order = Some(order);
+            self.order = Some(Box::new(order));
             self.keep_current();
             self.meet();
         }
@@ -1782,6 +1793,9 @@ impl Tree {
         }
         if n.motion.is_some() {
             order.moving.push(node);
+        }
+        if n.listens.contains(&"room") && !leaves {
+            order.rooms.push(node);
         }
         order.typed |= !leaves && n.input.as_ref().is_some_and(|i| i.system);
         for i in 0..self.nodes.child_count(node) {
