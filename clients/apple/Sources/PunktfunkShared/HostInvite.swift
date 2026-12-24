@@ -70,10 +70,12 @@ public struct HostInvite: Codable, Hashable, Sendable {
         server == other.server && code == other.code
     }
 
-    /// This link's invite with the rejoin token `held` has: the token outlives the invite it
-    /// came with.
+    /// This link's invite as a join dials it: `held`, with its rejoin token, when that is the very
+    /// same invite. The host takes a token only inside the invite that gave it out, so any other
+    /// link joins as a first one, and its server sees no proof made from the token.
     public func following(_ held: HostInvite?) -> HostInvite {
-        HostInvite(server: server, code: code, rejoin: held?.rejoin ?? rejoin)
+        guard let held, held.sameLink(as: self) else { return self }
+        return held
     }
 }
 
@@ -117,8 +119,8 @@ public extension StoredHost {
 
     /// The host of an invite link as a join dials it, nil for any other link. The link is text
     /// from whoever sent it, so the host goes by the link's own name, never by a saved one's. A
-    /// saved host that holds the link's ML-DSA-87 pin lends its record, and with the record's id
-    /// its rejoin token. Without one this is a new host, saved once it lets this device in.
+    /// saved host that holds the link's ML-DSA-87 pin lends its record. Without one this is a new
+    /// host, saved once it lets this device in.
     static func invited(by link: DeepLink, in hosts: [StoredHost]) -> StoredHost? {
         guard link.invite != nil, let pq = link.pq.flatMap(Data.init(hexString:)) else { return nil }
         var host = hosts.holder(ofPQPin: pq).map { hosts[$0] } ?? StoredHost(name: "", address: "")
