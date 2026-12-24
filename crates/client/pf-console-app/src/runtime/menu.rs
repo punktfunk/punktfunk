@@ -14,7 +14,7 @@ use punktfunk_core::config::{GamepadPref, Mode};
 
 use super::connect::{self, ConnectOutcome, Launch, Started};
 use super::keys::MenuKeys;
-use super::pads::{resolve_kind, MenuPads};
+use super::pads::{pad_id, resolve_kind, MenuPads};
 use super::{testrun, App, UiOutcome, SUSPENDED};
 use crate::core::model::GamepadType;
 use crate::core::perf::{ArtSnapshot, Perf};
@@ -186,9 +186,13 @@ pub(super) fn run(
             batch.insert(0, scripted);
         }
         menu_out.clear();
-        if let Some(state) =
-            menu_pads.poll(&batch, service.pad_test(), Instant::now(), &mut menu_out)
-        {
+        if let Some(state) = menu_pads.poll(
+            &batch,
+            service.pad_test(),
+            service.tested_pad(),
+            Instant::now(),
+            &mut menu_out,
+        ) {
             handles.console.set_pad_test(state);
         }
         for ev in menu_out.drain(..) {
@@ -358,7 +362,7 @@ fn pad_infos(batch: &[PadSample], stored: GamepadType) -> impl Iterator<Item = P
         name: pad_label(std::slice::from_ref(s))
             .unwrap_or_else(pf_l10n::console::console_pad_fallback_name)
             .into(),
-        key: format!("slot{}", s.slot),
+        key: pad_id(s),
         pref: shown_kind(stored, std::slice::from_ref(s)).to_core(),
         steam_virtual: false,
         battery: None,
@@ -367,7 +371,7 @@ fn pad_infos(batch: &[PadSample], stored: GamepadType) -> impl Iterator<Item = P
         rumble: true,
         // No pad audio lane here.
         audio: false,
-        id: format!("slot{}", s.slot),
+        id: pad_id(s),
         // The system numbers its players by slot.
         number: Some(s.slot + 1),
         ..Default::default()

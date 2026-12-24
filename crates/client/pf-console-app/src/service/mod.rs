@@ -144,6 +144,8 @@ pub struct Service {
     woke: Option<WakeStatus>,
     /// The console's input test is up: the menu loop feeds it the pads instead of menu moves.
     pad_test: bool,
+    /// The controller it tests, as its `PadInfo::id`; `None` tests whichever drives the console.
+    tested_pad: Option<String>,
 }
 
 impl Service {
@@ -193,12 +195,18 @@ impl Service {
             woken,
             woke: None,
             pad_test: false,
+            tested_pad: None,
         }
     }
 
     /// Whether the console's input test is on; see [`ConsoleCmd::PadTest`].
     pub fn pad_test(&self) -> bool {
         self.pad_test
+    }
+
+    /// The controller the input test names, as its `PadInfo::id`.
+    pub fn tested_pad(&self) -> Option<&str> {
+        self.tested_pad.as_deref()
     }
 
     /// One menu tick: fold in whatever the background answered, start a sweep if one is due,
@@ -465,7 +473,7 @@ impl Service {
                 id,
             } => self.wake_profile(addr, mgmt, fp_hex, id),
             ConsoleCmd::SetProfile { key, profile } => self.set_profile(&key, profile),
-            ConsoleCmd::PadTest { on, .. } => self.pad_test = on,
+            ConsoleCmd::PadTest { on, pad } => (self.pad_test, self.tested_pad) = (on, pad),
             ConsoleCmd::SetScreen {
                 addr,
                 mgmt,

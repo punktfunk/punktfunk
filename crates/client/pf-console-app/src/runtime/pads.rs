@@ -472,43 +472,21 @@ pub fn menu_sample(batch: &[PadSample], face: [u32; 4]) -> MenuSample {
     out
 }
 
-/// The input test's name for each wire bit; the console's legend draws them per pad.
-const TEST_NAMES: [(u32, &str); 21] = [
-    (gamepad::BTN_A, "A"),
-    (gamepad::BTN_B, "B"),
-    (gamepad::BTN_X, "X"),
-    (gamepad::BTN_Y, "Y"),
-    (gamepad::BTN_LB, "LB"),
-    (gamepad::BTN_RB, "RB"),
-    (gamepad::BTN_BACK, "Back"),
-    (gamepad::BTN_START, "Start"),
-    (gamepad::BTN_GUIDE, "Guide"),
-    (gamepad::BTN_LS_CLICK, "LS"),
-    (gamepad::BTN_RS_CLICK, "RS"),
-    (gamepad::BTN_DPAD_UP, "Up"),
-    (gamepad::BTN_DPAD_DOWN, "Down"),
-    (gamepad::BTN_DPAD_LEFT, "Left"),
-    (gamepad::BTN_DPAD_RIGHT, "Right"),
-    (gamepad::BTN_TOUCHPAD, "Touchpad"),
-    (gamepad::BTN_MISC1, "Misc"),
-    (gamepad::BTN_PADDLE1, "R4"),
-    (gamepad::BTN_PADDLE2, "L4"),
-    (gamepad::BTN_PADDLE3, "R5"),
-    (gamepad::BTN_PADDLE4, "L5"),
-];
+/// A pad's `PadInfo::id`, by which the console names the one it tests.
+pub fn pad_id(s: &PadSample) -> String {
+    format!("slot{}", s.slot)
+}
 
-/// The pads as the console's input test reads them: buttons held on any pad except `hide`, a
-/// trigger past half travel as held, and the axes of the pad pushed furthest, sticks -1..1 with
-/// +y down and triggers 0..1.
-pub fn pad_test_state(batch: &[PadSample], hide: u32) -> PadTestState {
-    let buttons = batch.iter().fold(0, |b, s| b | s.buttons) & !hide;
-    let mut held: Vec<String> = (TEST_NAMES.iter())
-        .filter(|(bit, _)| buttons & bit != 0)
-        .map(|(_, name)| (*name).to_string())
-        .collect();
+/// What the console's input test shows of pad `pad`, or of every pad for `None`: buttons held
+/// except `hide`, a trigger past half travel as held, the axes of the pad pushed furthest
+/// (sticks -1..1 with +y down, triggers 0..1) and one finger on a touchpad. B held on any pad
+/// ends the test.
+pub fn pad_test_state(batch: &[PadSample], pad: Option<&str>, hide: u32) -> PadTestState {
+    let tested = || (batch.iter()).filter(|s| pad.is_none_or(|p| pad_id(s) == p));
+    let mut held = PadTestState::held_names(tested().fold(0, |b, s| b | s.buttons) & !hide);
     for (name, down) in [
-        ("LT", batch.iter().any(|s| s.lt > 127)),
-        ("RT", batch.iter().any(|s| s.rt > 127)),
+        ("LT", tested().any(|s| s.lt > 127)),
+        ("RT", tested().any(|s| s.rt > 127)),
     ] {
         if down {
             held.push(name.to_string());
@@ -517,7 +495,7 @@ pub fn pad_test_state(batch: &[PadSample], hide: u32) -> PadTestState {
     let stick = |v: i16| (f32::from(v) / 32767.0).clamp(-1.0, 1.0);
     let trigger = |v: u8| f32::from(v) / 255.0;
     let reach = |a: &[f32; 6]| a.iter().map(|v| v * v).sum::<f32>();
-    let axes = (batch.iter())
+    let axes = tested()
         .map(|s| {
             [
                 stick(s.lx),
@@ -530,13 +508,19 @@ pub fn pad_test_state(batch: &[PadSample], hide: u32) -> PadTestState {
         })
         .max_by(|a, b| reach(a).total_cmp(&reach(b)))
         .unwrap_or_default();
-    let axes = (["LX", "LY", "RX", "RY", "LT", "RT"].iter())
+    let mut axes: Vec<(String, f32)> = (["LX", "LY", "RX", "RY", "LT", "RT"].iter())
         .zip(axes)
         .map(|(name, v)| ((*name).to_string(), v))
         .collect();
+    if let Some(finger) = tested().find_map(|s| s.touch.into_iter().flatten().next()) {
+        let across = |v: u16| f32::from(v) / 32767.5 - 1.0;
+        axes.push(("TouchpadX".to_string(), across(finger.x)));
+        axes.push(("TouchpadY".to_string(), across(finger.y)));
+    }
     PadTestState {
         held,
         axes,
+        leave: (batch.iter()).any(|s| s.buttons & !hide & gamepad::BTN_B != 0),
         ..PadTestState::default()
     }
 }
@@ -563,12 +547,14 @@ impl MenuPads {
         }
     }
 
-    /// One poll. While `testing` nothing moves the menu and a changed reading comes back; what is
-    /// still held as the test ends counts as down, not pressed.
+    /// One poll. While `testing` nothing moves the menu and a changed reading of `pad`, or of
+    /// every pad for `None`, comes back; what is still held as the test ends counts as down, not
+    /// pressed.
     pub fn poll(
         &mut self,
         batch: &[PadSample],
         testing: bool,
+        pad: Option<&str>,
         now: Instant,
         out: &mut Vec<MenuEvent>,
     ) -> Option<PadTestState> {
@@ -583,7 +569,7 @@ impl MenuPads {
             self.test_hide = held;
         }
         self.test_hide &= held;
-        let state = pad_test_state(batch, self.test_hide);
+        let state = pad_test_state(batch, pad, self.test_hide);
         if self.test_last.as_ref() == Some(&state) {
             return None;
         }
@@ -629,6 +615,7 @@ mod tests {
     use punktfunk_core::input::key_vk;
 
     use super::*;
+    use crate::platform::PadTouch;
 
     /// One key's edge on the wire, by its name.
     fn key(kind: InputKind, name: &str) -> InputEvent {
@@ -1258,14 +1245,14 @@ mod tests {
             lt: 100,
             ..pad(gamepad::BTN_DPAD_UP)
         };
-        let s = pad_test_state(&[a, b], 0);
+        let s = pad_test_state(&[a, b], None, 0);
         assert_eq!(s.held, ["B", "Up", "R4", "RT"]);
         let axis = |n: &str| s.axes.iter().find(|(k, _)| k == n).map(|(_, v)| *v);
         assert_eq!(axis("LY"), Some(-1.0), "the wire's up is the test's -y");
         assert_eq!(axis("RT"), Some(1.0));
         assert_eq!(axis("LX"), Some(0.0), "from the pad pushed furthest");
         assert_eq!(
-            pad_test_state(&[a], gamepad::BTN_B).held,
+            pad_test_state(&[a], None, gamepad::BTN_B).held,
             ["R4", "RT"],
             "hidden"
         );
@@ -1284,12 +1271,38 @@ mod tests {
             rx: 100,
             ..dualsense(gamepad::BTN_PADDLE4)
         };
-        let r = pad_test_state(&[a, b], 0);
+        let r = pad_test_state(&[a, b], None, 0);
         assert_eq!(r.held, ["B", "Touchpad", "L5", "LT"]);
         let axis = |name: &str| r.axes.iter().find(|(n, _)| n == name).unwrap().1;
         assert_eq!(axis("LY"), -1.0, "the wire's up is the console's -y");
         assert_eq!(axis("RX"), 0.0, "axes come from the pad pushed furthest");
         assert!((axis("LT") - 128.0 / 255.0).abs() < 1e-6);
+    }
+
+    /// The test shows the pad it names, finger included; another pad's B only ends it.
+    #[test]
+    fn the_input_test_reads_the_pad_it_names() {
+        let finger = PadTouch {
+            x: u16::MAX,
+            ..PadTouch::default()
+        };
+        let named = PadSample {
+            slot: 1,
+            touch: [None, Some(finger)],
+            ..dualsense(TOUCHPAD)
+        };
+        let other = pad(gamepad::BTN_B);
+        let r = pad_test_state(&[other, named], Some("slot1"), 0);
+        assert_eq!(r.held, ["Touchpad"]);
+        assert!(r.leave);
+        assert_eq!(
+            r.axes[6..],
+            [
+                ("TouchpadX".to_string(), 1.0),
+                ("TouchpadY".to_string(), -1.0)
+            ]
+        );
+        assert!(!pad_test_state(&[named], Some("slot1"), 0).leave);
     }
 
     #[test]
@@ -1298,32 +1311,32 @@ mod tests {
         let t = Instant::now();
         let mut out = Vec::new();
         let [a, b, ..] = NX_FACE;
-        pads.poll(&[pad(0)], false, t, &mut out);
-        pads.poll(&[pad(a)], false, t, &mut out);
+        pads.poll(&[pad(0)], false, None, t, &mut out);
+        pads.poll(&[pad(a)], false, None, t, &mut out);
         assert_eq!(out, [MenuEvent::Confirm]);
         out.clear();
         let first = pads
-            .poll(&[pad(a)], true, t, &mut out)
+            .poll(&[pad(a)], true, None, t, &mut out)
             .expect("a first reading");
         assert!(
             first.held.is_empty(),
             "the A that opened the test stays out of it"
         );
         assert!(
-            pads.poll(&[pad(a)], true, t, &mut out).is_none(),
+            pads.poll(&[pad(a)], true, None, t, &mut out).is_none(),
             "an unchanged reading"
         );
-        pads.poll(&[pad(0)], true, t, &mut out);
-        let lit = pads.poll(&[pad(b | gamepad::BTN_DPAD_DOWN)], true, t, &mut out);
+        pads.poll(&[pad(0)], true, None, t, &mut out);
+        let lit = pads.poll(&[pad(b | gamepad::BTN_DPAD_DOWN)], true, None, t, &mut out);
         assert_eq!(lit.expect("B lights").held, ["A", "Down"]);
         assert!(out.is_empty(), "no menu moves while the test runs");
-        pads.poll(&[pad(b)], false, t, &mut out);
-        pads.poll(&[pad(0)], false, t, &mut out);
+        pads.poll(&[pad(b)], false, None, t, &mut out);
+        pads.poll(&[pad(0)], false, None, t, &mut out);
         assert!(
             out.is_empty(),
             "the B that left the test does not back out too"
         );
-        pads.poll(&[pad(a)], false, t, &mut out);
+        pads.poll(&[pad(a)], false, None, t, &mut out);
         assert_eq!(out, [MenuEvent::Confirm], "the menu has the pads back");
     }
 
