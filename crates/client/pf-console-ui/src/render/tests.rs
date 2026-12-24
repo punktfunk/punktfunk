@@ -2017,6 +2017,25 @@ fn a_list_can_have_shallow_edges() {
     assert!(shallow[1] < shallow[0], "over it: {shallow:?}");
 }
 
+/// An edge of its own depth only fades: the air between two rows stays clear there, which the blur of
+/// every list's edge fills.
+#[test]
+fn an_edge_of_its_own_depth_does_not_blur() {
+    let ink = |deep: Option<f32>| {
+        let (mut tree, scroll, _) = list(9);
+        tree.set(scroll, Attr::Gap(Some(10.0)));
+        tree.set(scroll, Attr::Soft(deep));
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+        let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
+        let canvas = surface.canvas();
+        FONTS.with(|f| tree.frame(canvas, &ui, f, rect, 1.0, 1.0 / 60.0, &mut |_, _| false));
+        // The fifth row ends at 290.
+        surface.peek_pixels().unwrap().get_color((200, 291)).a()
+    };
+    assert!(ink(None) > 0);
+    assert_eq!(ink(Some(40.0)), 0);
+}
+
 #[test]
 fn a_wheel_and_a_finger_run_along_a_sideways_scroll() {
     let (mut tree, [row, _], cards) = page(12, Follow::Start);

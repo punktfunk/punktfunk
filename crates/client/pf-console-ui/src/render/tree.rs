@@ -366,8 +366,8 @@ pub(crate) enum Attr {
     /// blur what is there, so its own edges are not soft. A tray starts this far before what stands
     /// over it ([`Tree::trays`]). While a modal node stands the list keeps to its place.
     Under(Option<f32>),
-    /// How deep the edges of a list fade where it goes on past them, at most. Without it as deep as
-    /// every list's ([`SOFT_EDGE`]).
+    /// How deep the edges of a list fade where it goes on past them, at most, and nothing blurs there.
+    /// Without it they are as deep as every list's ([`SOFT_EDGE`]), and blur what they fade.
     Soft(Option<f32>),
     /// It is drawn over the shell's trays: [`Tree::draw`] leaves it out, and [`Tree::draw_over`]
     /// draws it. It stands in no scroll and in nothing that moves by itself.

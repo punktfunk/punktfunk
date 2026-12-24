@@ -17,7 +17,7 @@ use crate::el::layout::{hand_off, take_over};
 use crate::el::places::{GroupBox, Placed};
 use crate::el::{Axis, Group, Id, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
 use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
-use crate::widgets::{rest, soft_across, soft_scroll_by, whip, PLATE_AIR};
+use crate::widgets::{rest, soft_across, soft_inside, soft_scroll_by, whip, PLATE_AIR};
 use skia_safe::{Canvas, IRect, Matrix, Rect, RoundOut};
 use std::ops::Range;
 use taffy::{NodeId, TaffyTree, TraversePartialTree};
@@ -896,6 +896,9 @@ impl<'a> Walk<'a> {
         };
         match s.axis {
             Axis::Vertical if runs_on => inside(),
+            Axis::Vertical if s.deep.is_some() => {
+                soft_inside(canvas, rect, (offset, max), s.soft.max(1.0), inside);
+            }
             Axis::Vertical => {
                 soft_scroll_by(canvas, ui, clip, rect, (offset, max), s.soft, k, inside);
             }
