@@ -118,7 +118,21 @@ pub(super) fn seen_at(
 
 /// The lights of the hands in `seen` that face each camera, each up to 0.15 px off its place.
 fn pictures(rig: &Rig, seen: [bool; 2], t: i64) -> [Vec<sys::Light>; 4] {
-    let mut off = noise(t, 0.15);
+    let hands = (0..2).filter(|&side| seen[side]);
+    let hands: Vec<_> = hands.map(|side| (side, truth(side, t))).collect();
+    pictures_of(rig, &hands, t, 0.15, |_, _| true)
+}
+
+/// The same of `hands`, each a side and its place, up to `most` px off. `shows`: whether a
+/// camera has the light with that number.
+fn pictures_of(
+    rig: &Rig,
+    hands: &[(usize, Rigid)],
+    t: i64,
+    most: f64,
+    shows: impl Fn(usize, usize) -> bool,
+) -> [Vec<sys::Light>; 4] {
+    let mut off = noise(t, most);
     std::array::from_fn(|c| {
         let cam = &rig.calibration.cameras[c];
         let from_world = Rigid {
@@ -127,9 +141,11 @@ fn pictures(rig: &Rig, seen: [bool; 2], t: i64) -> [Vec<sys::Light>; 4] {
         }
         .inverse();
         let mut out = Vec::new();
-        for side in (0..2).filter(|&side| seen[side]) {
-            let held = from_world.compose(truth(side, t));
-            for light in rig.calibration.controllers[side].lights {
+        for &(side, at) in hands {
+            let held = from_world.compose(at);
+            let lights = rig.calibration.controllers[side].lights;
+            let lights = (0..).zip(lights).filter(|(k, _)| shows(c, *k));
+            for (_, light) in lights {
                 let inside = |v: f64| (0.0..508.0).contains(&v);
                 match seen_at(&cam.lens, held, light) {
                     Some([u, v]) if inside(u) && inside(v) => out.push(sys::Light {
@@ -199,6 +215,20 @@ impl World {
         }
         self.expose(self.exposed, lights);
         self.exposed += EXPOSURE_NS;
+    }
+
+    /// What the library did for each hand since the last call.
+    fn counts(&mut self) -> [sys::Counts; 2] {
+        [0, 1].map(|side| self.tracker.take_counts(side))
+    }
+
+    /// The next exposure, with the head `x` metres to the side of where it is: what the cameras see
+    /// is that much further there.
+    fn step_beside(&mut self, x: f64, seen: [bool; 2]) {
+        let (camera0, lights) = (self.rig.camera0, pictures(&self.rig, seen, self.exposed));
+        self.rig.camera0.p[0] += x;
+        self.step(&lights);
+        self.rig.camera0 = camera0;
     }
 
     /// Runs `count` exposures on with both hands in view. For each exposure and hand: whether
@@ -431,6 +461,15 @@ fn same_answers(what: &str, w: &World, twin: &World) {
     }
 }
 
+/// As many lights of the room as a camera can have.
+fn lamps() -> [Vec<sys::Light>; 4] {
+    let lamp = |c: usize, k: usize| sys::Light {
+        x: (k * 97 % 508) as f32 + c as f32,
+        y: (k * 61 % 508) as f32,
+    };
+    std::array::from_fn(|c| (0..250).map(|k| lamp(c, k)).collect())
+}
+
 /// No fault of one call stays: both hands are tracked, and where they are, within a second.
 #[test]
 fn a_fault_does_not_stay() {
@@ -480,14 +519,7 @@ fn a_fault_does_not_stay() {
                 &std::array::from_fn(|_| Vec::new()),
             );
         }),
-        ("a picture full of lamps", |w| {
-            let lamp = |c: usize, k: usize| sys::Light {
-                x: (k * 97 % 508) as f32 + c as f32,
-                y: (k * 61 % 508) as f32,
-            };
-            let lamps = std::array::from_fn(|c| (0..250).map(|k| lamp(c, k)).collect());
-            w.expose(w.exposed, &lamps);
-        }),
+        ("a picture full of lamps", |w| w.expose(w.exposed, &lamps())),
     ];
     for (what, fault) in faults {
         let mut w = World::new();
@@ -510,6 +542,179 @@ fn a_silent_controller_is_not_tracked() {
     let off = w.run(900, [true; 2]);
     let after = ((silent + 300 * MS - w.exposed + 900 * MS) / EXPOSURE_NS) as usize;
     assert!(off[after..].iter().all(|hands| *hands == [None; 2]));
+}
+
+/// Hands that are followed are not searched for, and nearly all of their lights are matched. Hands
+/// that are gone are searched for in each exposure, and once more when the reports reach it. A hand
+/// that starts over keeps its counts.
+#[test]
+fn the_searches_and_the_matched_lights_are_counted() {
+    let mut w = World::new();
+    w.run(1_000, [true; 2]);
+    let start = w.counts();
+    assert!(
+        start.iter().all(|n| n.found > 0 && n.poses > 40),
+        "{start:?}"
+    );
+    let mut own = [0; 2];
+    for _ in 0..60 {
+        for (side, own) in own.iter_mut().enumerate() {
+            let lights = pictures(&w.rig, [side == 0, side == 1], w.exposed);
+            *own += lights.iter().map(Vec::len).sum::<usize>() as u32;
+        }
+        w.run(1, [true; 2]);
+    }
+    for (n, own) in w.counts().into_iter().zip(own) {
+        assert_eq!((n.poses, n.searches, n.found), (60, 0, 0));
+        assert!((own * 9 / 10..=own).contains(&n.matched), "{n:?}, {own}");
+    }
+    w.run(1, [false; 2]);
+    w.counts();
+    for _ in 0..10 {
+        w.run(1, [false; 2]);
+    }
+    w.report(0, w.reported + 600 * MS);
+    let gone = sys::Counts {
+        searches: 20,
+        no_candidate: 20,
+        ..Default::default()
+    };
+    assert_eq!(w.counts(), [gone; 2]);
+    assert_eq!(w.counts(), [sys::Counts::default(); 2]);
+}
+
+/// The left hand's search spends the work of an exposure full of lamps, and the right one's has none.
+/// That exposure is not solved again.
+#[test]
+fn a_search_that_spends_the_work_is_counted() {
+    let mut w = World::new();
+    w.step(&lamps());
+    w.step(&Default::default());
+    for n in w.counts() {
+        assert_eq!((n.searches, n.out_of_budget, n.found), (2, 1, 0));
+        assert_eq!(n.no_candidate, 1, "{n:?}");
+    }
+}
+
+/// A new hand with a third of its lights hidden fits what is left, and one whose lights lie up to
+/// 1.5 px off does not. With two of five hidden there is nothing to try. No hand is found, and each
+/// candidate is refused by its own rule.
+#[test]
+fn a_refused_candidate_counts_by_its_rule() {
+    for (most, hidden, of) in [(0.15, 1, 3), (1.5, 0, 1), (0.15, 2, 5)] {
+        let mut w = World::new();
+        w.run(300, [false; 2]);
+        w.counts();
+        for _ in 0..20 {
+            let t = w.exposed;
+            let hands = [0, 1].map(|side| (side, truth(side, t)));
+            let shows = |_, k| k % of >= hidden;
+            w.step(&pictures_of(&w.rig, &hands, t, most, shows));
+        }
+        for n in w.counts() {
+            let refused = [n.low_coverage, n.bad_fit, n.rival].map(|n| n > 0);
+            assert_eq!(refused, [of == 3, hidden == 0, false], "{n:?}");
+            assert_eq!((n.searches, n.found), (40, 0));
+            assert_eq!(n.no_candidate == 40, of == 5, "{n:?}");
+            assert!((20..=40).contains(&n.no_candidate), "{n:?}");
+        }
+    }
+}
+
+/// Two controllers with the same lights, turned alike, the right one in view. The left one comes back
+/// in three of the four cameras, enough for the search that knows how it is turned. Its sensor is by
+/// then 6 degrees off, so the right one fits those lights better, and they stay unused. In one camera
+/// alone, too many of its lights are missing.
+#[test]
+fn a_candidate_that_the_other_hand_explains_is_counted() {
+    let [left, right] = back_in(3, 0.15);
+    assert!(left.rival > 0 && left.found == 0, "{left:?}");
+    assert_eq!((right.searches, right.poses), (0, 30));
+    let [left, _] = back_in(1, 0.15);
+    assert!(left.low_coverage > 0 && left.found == 0, "{left:?}");
+    assert_eq!((left.rival, left.bad_fit), (0, 0), "{left:?}");
+    // Lights up to 1.5 px off: the search of the one camera refuses its candidate for the fit.
+    let [left, _] = back_in(1, 1.5);
+    assert!(left.bad_fit > 0 && left.found == 0, "{left:?}");
+}
+
+/// The counts of the 30 exposures in which the left one is back in the first `cameras`, its lights
+/// up to `most` px off.
+fn back_in(cameras: usize, most: f64) -> [sys::Counts; 2] {
+    let mut rig = rig();
+    rig.controllers[1] = rig.controllers[0];
+    rig.calibration.controllers[1] = rig.calibration.controllers[0].clone();
+    let mut w = World::with(rig);
+    let at = |side: usize, t: i64| {
+        let Rigid { p: [x, y, z], q } = truth(0, t);
+        Rigid {
+            p: [x + 0.3 * side as f64, y, z],
+            q,
+        }
+    };
+    let told = |side: usize, t: i64| {
+        let late = (t - START_NS - 1_000 * MS) as f64 / (100 * MS) as f64;
+        let off = [6f64.to_radians(), 0.0][side] * late.clamp(0.0, 1.0);
+        let Rigid { p, q } = at(side, t);
+        let q = qmul(q, from_rotvec([0.0, 0.0, off]));
+        Rigid { p, q }
+    };
+    for k in 0..110 {
+        while w.reported <= w.exposed {
+            for side in 0..2 {
+                let (gyro, accel, turn) = reading_of(&w.rig, side, w.reported, |t| told(side, t));
+                w.tracker.motion(side, w.reported, &gyro, &accel, &turn);
+            }
+            w.reported += REPORT_NS;
+        }
+        if k == 80 {
+            assert!(w.counts().iter().all(|n| n.poses > 40 && n.rival == 0));
+        }
+        let t = w.exposed;
+        let cameras = [4, 0, cameras][usize::from(k >= 60) + usize::from(k >= 80)];
+        let off = if k < 80 { 0.15 } else { most };
+        let left = pictures_of(&w.rig, &[(0, at(0, t))], t, off, |c, _| c < cameras);
+        let mut lights = pictures_of(&w.rig, &[(1, at(1, t))], t, 0.15, |_, _| true);
+        for (all, left) in lights.iter_mut().zip(left) {
+            all.extend(left);
+        }
+        w.expose(t, &lights);
+        w.exposed += EXPOSURE_NS;
+    }
+    w.counts()
+}
+
+/// A hand that shows in one exposure alone is found and never confirmed. So is one that is found
+/// 50 cm away each time.
+#[test]
+fn a_find_that_does_not_last_is_counted() {
+    let mut w = World::new();
+    w.run(300, [false; 2]);
+    w.counts();
+    w.step_beside(0.0, [true; 2]);
+    w.run(100, [false; 2]);
+    for n in w.counts() {
+        assert_eq!((n.found, n.unconfirmed, n.poses), (1, 1, 0), "{n:?}");
+    }
+    for k in 0..6 {
+        w.step_beside(0.5 * f64::from(k % 2), [true; 2]);
+    }
+    for n in w.counts() {
+        assert_eq!((n.found, n.unconfirmed, n.poses), (6, 5, 0), "{n:?}");
+    }
+}
+
+/// One exposure has both hands 5 cm away from where they are before and after it.
+#[test]
+fn a_pose_that_the_filter_refuses_is_counted() {
+    let mut w = World::new();
+    w.run(1_000, [true; 2]);
+    w.counts();
+    w.step_beside(0.05, [true; 2]);
+    (0..4).for_each(|_| w.step_beside(0.0, [true; 2]));
+    for n in w.counts() {
+        assert_eq!((n.poses, n.filter_refused), (5, 1), "{n:?}");
+    }
 }
 
 #[test]

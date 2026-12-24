@@ -1,10 +1,12 @@
 //! The picture of the desktop session a flat game runs in, while a VR session streams beside it.
 //!
-//! Three sources, and nothing is created or changed for any: the running gamescope that Steam
-//! starts its games in, the display the host keeps for SteamVR on a desktop without a monitor, and
-//! a monitor of a desktop that has one. The gamescope keeps its mode and its input. The VR host
-//! owns the kept display: once it lets go, the display goes with the last picture taken from it
-//! here, with no linger. A monitor is only read: one that is powered off stays off.
+//! Three sources, and nothing is created for any: the running gamescope that Steam starts its
+//! games in, the display the host keeps for SteamVR on a desktop without a monitor, and a monitor
+//! of a desktop that has one. The gamescope keeps its mode and its input. The VR host owns the kept
+//! display: once it lets go, the display goes with the last picture taken from it here, with no
+//! linger. A monitor that is powered off is woken, as for a mirror session, and is never powered
+//! off again here. Nothing else about it changes, and one that is turned off in the desktop's
+//! settings stays off.
 
 use crate::backend::{DisplayOwnership, VirtualDisplay, VirtualOutput};
 use crate::monitors::{self, PhysicalMonitor};
@@ -13,11 +15,15 @@ use crate::{gamescope, mirror, registry, Compositor, DisplayKind, PortalCursorMo
 use anyhow::{Context, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often the host looks whether the game's window is on another monitor. A game opens its
 /// window seconds after its launch, or its launcher's window on another monitor first.
 const FOLLOW_EVERY: Duration = Duration::from_secs(2);
+
+/// Wakes of one monitor closer together than this are retries of one wake, for the log. A build
+/// that got no picture is tried again within seconds, and a desktop's idle time is minutes.
+const SAME_WAKE: Duration = Duration::from_secs(60);
 
 /// How a session finds the monitor its flat game is on, the same for each of its [`open_desk`]s.
 pub struct DeskGames {
@@ -27,6 +33,8 @@ pub struct DeskGames {
     steamvr: u32,
     /// The monitor the log named last.
     logged: Mutex<Option<String>>,
+    /// The monitor woken last, and when.
+    woken: Mutex<Option<(String, Instant)>>,
 }
 
 impl DeskGames {
@@ -35,7 +43,16 @@ impl DeskGames {
             pids,
             steamvr,
             logged: Mutex::default(),
+            woken: Mutex::default(),
         })
+    }
+
+    /// Whether the wake of `connector` at `now` is a new one to log, and no retry of the last
+    /// ([`SAME_WAKE`]).
+    fn new_wake(&self, connector: &str, now: Instant) -> bool {
+        let mut woken = self.woken.lock().unwrap_or_else(|e| e.into_inner());
+        let last = woken.replace((connector.to_string(), now));
+        last.is_none_or(|(name, at)| name != connector || now.duration_since(at) >= SAME_WAKE)
     }
 
     /// Log that the room screen opens `head`, unless the last line said so: a monitor that sends
@@ -165,8 +182,9 @@ impl Monitors {
 
 /// The monitor of `heads` whose picture the room screen shows: the one that a window of the game is
 /// on, else the one it shows already (`shown`), else the primary, else the first. Never a display of
-/// the host's own, or one that is off. `game` is the game's processes. A window's process may be
-/// one the host can't name, as with Steam in a sandbox; its class then says that Steam started it.
+/// the host's own, or one that is turned off. One that is only powered off counts: every compositor
+/// lists it as enabled. `game` is the game's processes. A window's process may be one the host
+/// can't name, as with Steam in a sandbox; its class then says that Steam started it.
 /// Steam starts SteamVR too, the app `steamvr`, which is no game.
 /// Of several windows a full-screen one counts first, then one on `shown`, then the focused one.
 fn choose<'a>(
@@ -242,6 +260,15 @@ impl VirtualDisplay for DeskDisplay {
                 let head = monitors
                     .pick(self.shown.as_deref())
                     .context("pick the monitor to show: the desktop has none")?;
+                // Sends nothing to a monitor that is on.
+                let woken = crate::panel_dpms::wake_head(monitors.compositor, &head.connector)
+                    .with_context(|| format!("wake monitor {}", head.connector))?;
+                if woken && monitors.games.new_wake(&head.connector, Instant::now()) {
+                    tracing::info!(
+                        connector = %head.connector,
+                        "powered-off monitor woken for the room screen"
+                    );
+                }
                 let (mut out, cursor_mode) = mirror::attach(monitors.compositor, &head, false)?;
                 // Hyprland's and sway's portal is pointed at an output by its config and a
                 // restart, which cuts other casts. Direct capture is the only way here.
@@ -293,8 +320,8 @@ mod tests {
     }
 
     /// The game's window says which monitor is shown. Without one the monitor shown already stays,
-    /// and before the first it is the primary. A display of the host's own, a monitor that is off
-    /// and one with no picture are never shown.
+    /// and before the first it is the primary. A display of the host's own, a monitor that is
+    /// turned off and one with no mode are never shown. One that is powered off is.
     #[test]
     fn the_room_screen_shows_the_monitor_the_game_is_on() {
         let primary = PhysicalMonitor {
@@ -303,6 +330,11 @@ mod tests {
         };
         let off = PhysicalMonitor {
             enabled: false,
+            ..primary.clone()
+        };
+        // As mango lists a powered-off monitor: enabled, at an unknown rate.
+        let asleep = PhysicalMonitor {
+            refresh_mhz: 0,
             ..primary.clone()
         };
         let dark = PhysicalMonitor {
@@ -315,6 +347,7 @@ mod tests {
         };
         let desk = [ours.clone(), head("DP-1"), primary, head("DP-3")];
         let (off, dark, ours) = ([off, head("DP-3")], [dark, head("DP-3")], [ours]);
+        let asleep = [asleep, head("DP-3")];
         let (desk, two, none) = (&desk[..], &desk[..2], &desk[..0]);
         let (on, game) = (window, [41, 42]);
         let full = |output| Toplevel {
@@ -353,6 +386,9 @@ mod tests {
             // No primary, a primary that is off, one with no signal, no monitor.
             (two, vec![], "", "DP-1"),
             (&off[..], vec![], "", "DP-3"),
+            (&off[..], vec![on(42, "DP-2")], "DP-2", "DP-3"),
+            (&asleep[..], vec![], "", "DP-2"),
+            (&asleep[..], vec![on(42, "DP-2")], "DP-3", "DP-2"),
             (&dark[..], vec![], "", "DP-3"),
             (&ours[..], vec![on(42, "PF-1")], "PF-1", ""),
             (none, vec![], "", ""),
@@ -362,6 +398,23 @@ mod tests {
             let got = got.map_or("", |m| m.connector.as_str());
             assert_eq!(got, want, "{shown:?} {windows:?}");
         }
+    }
+
+    /// A monitor that does not wake is woken again by each retry, and the log says so once. One
+    /// that went back to sleep later, and another monitor, are wakes of their own.
+    #[test]
+    fn retries_of_one_wake_are_logged_once() {
+        let games = DeskGames::new(Vec::new, 0);
+        let start = Instant::now();
+        let mut now = start;
+        assert!(games.new_wake("DP-1", now));
+        while now < start + 2 * SAME_WAKE {
+            now += Duration::from_secs(20);
+            assert!(!games.new_wake("DP-1", now));
+        }
+        assert!(games.new_wake("DP-2", now));
+        assert!(games.new_wake("DP-1", now));
+        assert!(games.new_wake("DP-1", now + SAME_WAKE));
     }
 
     /// Whatever the source, the output is no display of the host's own, and its capture gives way.
