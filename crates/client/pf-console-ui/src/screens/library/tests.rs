@@ -9,7 +9,7 @@ use crate::art::{
     art_cache_size, art_to_evict, decode_poster, decode_poster_off_thread, ART_CACHE_H,
     ART_CACHE_W, DECODE_QUEUE,
 };
-use crate::coverflow::POSTER_W;
+use crate::coverflow::{POSTER_W, RECEDE_SCALE};
 use crate::glyphs::GlyphStyle;
 use crate::grid::{GRID_GAP, GRID_H, GRID_W};
 use crate::library::LibraryShared;
@@ -2222,4 +2222,19 @@ fn a_notice_stays_in_the_middle_of_what_shows() {
     });
     let by = went[1];
     assert!((by - 10.0).abs() <= 1.0, "the notice went {by} px");
+}
+
+/// A press on the shelf goes to the cover as it is drawn: one that is turned away stands taller than
+/// it would if it faced the screen.
+#[test]
+fn a_press_hits_a_turned_cover_where_it_is_drawn() {
+    let mut bed = plain_shelf();
+    bed.settle();
+    let [faces, turned] = [0, 1].map(|i| bed.card(i).expect("on screen"));
+    let unturned = faces.height() * (1.0 - RECEDE_SCALE as f32);
+    assert!(turned.height() > 1.1 * unturned, "{turned:?}");
+    for (y, on) in [(turned.top - 4.0, 0), (turned.top + 4.0, 1)] {
+        bed.point(Point::new(turned.center_x(), y), PointerKind::Press);
+        assert_eq!(bed.screen.cursor, on, "a press at {y}");
+    }
 }

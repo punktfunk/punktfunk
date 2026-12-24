@@ -10,7 +10,7 @@ use super::card::{self, Card, DESK_H, DESK_W};
 use super::games::{title_id, Band, Item, Line, Stack, Zone};
 use super::shelf::{self, Shelf};
 use super::{Arrival, Library, LibraryScreen, Msg, StateAction, Titles, Was};
-use crate::anim::{Entrance, EntranceAt, ENTER_RISE, ENTER_SCALE, SPRING_C, SPRING_K};
+use crate::anim::{Entrance, EntranceAt, ENTER_RISE, ENTER_SCALE};
 use crate::art::Decoded;
 use crate::collate::SortKey;
 use crate::glyphs::GlyphStyle;
@@ -661,7 +661,6 @@ pub(super) fn Target(
     on: bool,
     size: (f64, f64),
     corner: f64,
-    scale: Option<f64>,
     painter: Painted,
     leaves: Option<usize>,
 ) -> Element {
@@ -673,7 +672,6 @@ pub(super) fn Target(
             focusable: corner,
             autofocus: on,
             aims: true,
-            scale: scale.map(|s| To(s, (SPRING_K, SPRING_C))),
             painter,
             onfocus: move |_| send(Msg::Reached(zone, i)),
             onblur: move |_| leaves.into_iter().for_each(|cols| send(Msg::Left(cols))),
