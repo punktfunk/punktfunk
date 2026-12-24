@@ -1112,7 +1112,7 @@ impl Hands {
         let wanted = solves && head.is_some() || learning.is_some();
         let lights = wanted.then(|| rig.lights(&report));
         let given = (lights.as_ref()).map(|l| rig.for_tracker(l).map(|l| l.len() as u32));
-        let (solved, placed, places, seen, of) = {
+        let (solved, placed, mut places, seen, of) = {
             let mut guard = lock(&self.state);
             let exposures = guard.status.exposures;
             self.drain(&mut guard);
@@ -1150,8 +1150,11 @@ impl Hands {
                 stored,
             });
         }
-        if let Some((placed, moves, _)) = placed {
-            lock(&self.timing).timing.solved(placed, moves, arrival_ns);
+        if let (Some((placed, moves, _)), Some(lights)) = (placed, given) {
+            let timing = &mut lock(&self.timing).timing;
+            timing.solved(placed, moves, arrival_ns);
+            let at_look = [Side::Left, Side::Right].map(|side| timing.at_look(side, arrival_ns));
+            tracking_log::count(&mut places, lights, moves, at_look);
         }
         for line in self.light_lines(arrival_ns, seen, of) {
             tracing::info!("vr hand light {line}");
@@ -1908,6 +1911,30 @@ pub(crate) mod tests {
         assert!(due[0].starts_with("hand=right reports=0 "), "{}", due[0]);
         h.finish();
         assert_eq!(lines(40_000), Vec::<String>::new());
+    }
+
+    /// Six lamps gave a hand a delay, and one of them is inside the picture. No hand's place explains
+    /// that one. A controller that lies still does not move, and one that shakes does.
+    #[test]
+    fn the_log_counts_what_moves_and_what_no_hand_explains() {
+        // 3 counts are 0.006 rad/s, 10 are 0.021.
+        for (gyro, moves) in [(3, false), (10, true)] {
+            let h = hands();
+            let mut t = T0;
+            in_play(&h, &mut t, 4_000, 0, gyro, true);
+            in_play(&h, &mut t, 21_000, 6, gyro, true);
+            let found = [Side::Left, Side::Right].map(|s| lock(&h.timing).timing.found(s));
+            assert!(found.contains(&true));
+            let due = h.tracking_lines(t + 10_000 * MS, 0, None, Default::default());
+            for (line, found) in due.iter().map(|line| line.to_string()).zip(found) {
+                let told = |key| tracking_log::tests::number(&line, key).to_string();
+                let moving = if moves { told("of") } else { "0".into() };
+                assert!(told("of") != "0" && told("moving") == moving, "{line}");
+                let left = if found { "1.0/none" } else { "none/none" };
+                assert_eq!(told("left_over"), left, "{line}");
+            }
+            assert_eq!(due.len(), 2);
+        }
     }
 
     /// Each search that sees nothing leaves a note. A session of them keeps none.
