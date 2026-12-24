@@ -75,7 +75,7 @@ impl Page {
                 let menu = super::preset::PresetMenu::new(p.id.clone(), p.name.clone());
                 Screen::PresetMenu(Hosted::of(menu))
             }
-            Page::PresetStarter => Screen::PresetStarter(super::preset::PresetStarter::new()),
+            Page::PresetStarter => Screen::PresetStarter(Hosted::of(super::preset::PresetStarter)),
             Page::Customize => Screen::Customize(super::library::CustomizeScreen::new()),
             Page::Palette => {
                 Screen::Palette(super::palette::PaletteScreen::new(&ctx.settings.ui_palette))

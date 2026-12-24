@@ -1,6 +1,6 @@
 //! What a preset's screens look like.
 
-use super::{Item, MenuMsg, PresetMenu, ITEMS};
+use super::{Item, MenuMsg, PresetMenu, PresetStarter, Starter, ITEMS};
 use crate::screens::Ctx;
 use crate::view::kit::List;
 use crate::view::{prelude::*, Drawn};
@@ -55,4 +55,29 @@ impl Drawn for PresetMenu {
     fn on_change(&self, was: &MenuShows, now: &MenuShows) -> Option<MenuMsg> {
         (was.half != now.half).then_some(MenuMsg::Look)
     }
+}
+
+// --- the starter -----------------------------------------------------------------------------
+
+const STARTERS: [Starter; 2] = [Starter::Empty, Starter::SecondScreen];
+
+fn starters(_: ()) -> Element {
+    let row = |starter| match starter {
+        Starter::Empty => RowSpec::action(client::preset_starter_empty(), true),
+        Starter::SecondScreen => RowSpec::action(client::screen_role_second(), true)
+            .with_note(client::screen_role_second_hint()),
+    };
+    rsx! {
+        List {
+            rows: STARTERS.map(row).to_vec(),
+            onpick: |i: usize| send(STARTERS[i]),
+        }
+    }
+}
+
+impl Drawn for PresetStarter {
+    type Props = ();
+    const COMPONENT: fn(()) -> Element = starters;
+
+    fn props(&self, _: &Ctx) {}
 }

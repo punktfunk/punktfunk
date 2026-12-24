@@ -717,7 +717,7 @@ screens! {
     /// A preset's menu: edit, rename, pin, delete. Raised by its Presets row.
     PresetMenu(Hosted<preset::PresetMenu>),
     /// Where a new preset starts: empty, or a starter. Raised by New preset.
-    PresetStarter(preset::PresetStarter),
+    PresetStarter(Hosted<preset::PresetStarter>),
     /// A preset's name, new or renamed.
     PresetName(preset::PresetName),
     /// A preset's settings over the global ones.

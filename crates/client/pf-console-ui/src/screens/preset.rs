@@ -202,64 +202,36 @@ impl ScreenState for PresetMenu {
 
 /// Where a new preset starts: Empty names it first; Second screen saves the starter under a
 /// free name and opens its settings, two presses from the Presets tab.
-pub(crate) struct PresetStarter {
-    list: MenuList,
+pub(crate) struct PresetStarter;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Starter {
+    Empty,
+    SecondScreen,
 }
 
-/// Empty, then Second screen.
-const STARTERS: usize = 2;
+impl ScreenState for PresetStarter {
+    /// The starter that was picked.
+    type Msg = Starter;
 
-impl PresetStarter {
-    pub(crate) fn new() -> PresetStarter {
-        PresetStarter {
-            list: MenuList::new(),
-        }
-    }
-
-    fn run(&self, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        if self.list.cursor == 0 {
-            fx.replace(Screen::PresetName(PresetName::new()));
-            return Some(MenuPulse::Confirm);
-        }
-        let presets = ctx.store.presets();
-        let p = StreamPreset::second_screen(|n| {
-            (presets.iter()).any(|other| other.name.eq_ignore_ascii_case(n))
-        });
-        fx.cmds.push(save(&p.id, &p.name, &p.overrides));
-        fx.replace(Screen::PresetEdit(PresetEdit::new(
-            p.id,
-            p.name,
-            p.overrides,
-        )));
+    fn step(&mut self, from: Starter, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let next = match from {
+            Starter::Empty => Screen::PresetName(PresetName::new()),
+            Starter::SecondScreen => {
+                let presets = ctx.store.presets();
+                let p = StreamPreset::second_screen(|n| {
+                    (presets.iter()).any(|other| other.name.eq_ignore_ascii_case(n))
+                });
+                fx.cmds.push(save(&p.id, &p.name, &p.overrides));
+                Screen::PresetEdit(PresetEdit::new(p.id, p.name, p.overrides))
+            }
+        };
+        fx.replace(next);
         Some(MenuPulse::Confirm)
     }
-}
 
-impl ScreenView for PresetStarter {
     fn title(&self) -> String {
         client::preset_new_title().into()
-    }
-
-    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        if ev == MenuEvent::Back {
-            fx.pop();
-            return None;
-        }
-        match self.list.menu(ev, STARTERS) {
-            (ListMsg::Activate, _) => self.run(ctx, fx),
-            (ListMsg::Adjust(_), _) => Some(MenuPulse::Boundary),
-            (ListMsg::None, pulse) => pulse,
-        }
-    }
-
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let Some((msg, _)) = self.list.taken(p, STARTERS) else {
-            return false;
-        };
-        if matches!(msg, ListMsg::Activate) {
-            self.run(ctx, fx);
-        }
-        true
     }
 
     fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
@@ -267,28 +239,6 @@ impl ScreenView for PresetStarter {
             Hint::new(HintKey::Confirm, common::common_select()),
             Hint::new(HintKey::Back, common::common_back()),
         ]
-    }
-
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        let rows = [
-            RowSpec::action(client::preset_starter_empty(), true),
-            RowSpec::action(client::screen_role_second(), true)
-                .with_note(client::screen_role_second_hint()),
-        ];
-        self.list
-            .render(canvas, ctx.ui, rect, &rows, fonts, k, dt, true);
-    }
-
-    fn list(&self) -> Option<&MenuList> {
-        Some(&self.list)
     }
 }
 
@@ -831,19 +781,16 @@ mod tests {
     /// Second screen saves the starter and opens its settings in one press; Empty names first.
     #[test]
     fn the_second_screen_starter_saves_and_opens_its_settings() {
-        let mut s = PresetStarter::new();
-        let mut fx = Outbox::default();
-        with_ctx(|ctx| s.menu(MenuEvent::Confirm, ctx, &mut fx));
-        assert!(fx.cmds.is_empty());
+        let mut bed = Testbed::new(Hosted::of(PresetStarter), &[]);
+        bed.pad(MenuEvent::Confirm);
+        assert!(bed.fx.cmds.is_empty());
         assert!(
-            matches!(fx.nav, Some(Nav::Replace(ref b)) if matches!(**b, Screen::PresetName(_)))
+            matches!(bed.fx.nav.take(), Some(Nav::Replace(b)) if matches!(*b, Screen::PresetName(_)))
         );
 
-        let mut fx = Outbox::default();
-        with_ctx(|ctx| {
-            s.menu(MenuEvent::Move(MenuDir::Down), ctx, &mut fx);
-            s.menu(MenuEvent::Confirm, ctx, &mut fx)
-        });
+        bed.go(MenuDir::Down);
+        bed.pad(MenuEvent::Confirm);
+        let fx = &bed.fx;
         let Some(ConsoleCmd::SavePreset { name, .. }) = fx.cmds.last() else {
             panic!("no save: {:?}", fx.cmds);
         };
@@ -852,7 +799,7 @@ mod tests {
             host_screen: Some("second".into()),
             ..Default::default()
         };
-        assert_eq!(saved(&fx), only_the_screen);
+        assert_eq!(saved(fx), only_the_screen);
         assert!(
             matches!(fx.nav, Some(Nav::Replace(ref b)) if matches!(**b, Screen::PresetEdit(_)))
         );
@@ -1007,5 +954,10 @@ mod tests {
             bed.go(MenuDir::Up);
         };
         by_the_rules(open, &[down, down, down, down, arm, up]);
+    }
+
+    #[test]
+    fn the_starter_moves_by_the_rules() {
+        by_the_rules(|| PresetStarter, &[down, down]);
     }
 }

@@ -2807,7 +2807,7 @@ fn every_screen_speaks_its_focus() {
             "p1".into(),
             "Couch".into(),
         ))),
-        Screen::PresetStarter(sc::preset::PresetStarter::new()),
+        Screen::PresetStarter(Hosted::of(sc::preset::PresetStarter)),
         Screen::PresetName(sc::preset::PresetName::new()),
         Screen::PresetEdit(sc::preset::PresetEdit::new(
             "p1".into(),
