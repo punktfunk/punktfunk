@@ -468,6 +468,14 @@ impl Unit {
     }
 }
 
+/// "Host service — <state>" as systemd reports the host unit now. No summary is read, so a
+/// running unit reads as running.
+#[cfg(target_os = "linux")]
+pub fn host_unit_label() -> &'static str {
+    let (host, ..) = probe_services();
+    Unit::Host.label(&map_status(&host, None, true))
+}
+
 /// Systemd user units the Linux packages install (`scripts/punktfunk-*.service`): the host,
 /// then its companions.
 #[cfg(target_os = "linux")]
