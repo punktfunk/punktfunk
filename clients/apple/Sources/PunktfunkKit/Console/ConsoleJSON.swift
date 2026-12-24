@@ -309,9 +309,12 @@ public enum ConsoleJSON {
     /// The pads push: the legend's pad and its glyph family, then every pad, then the inputs
     /// that are not pads (`kind` is `keyboard`, `mouse` or `remote`), and whether this app's
     /// Bluetooth access is refused. `waitsOn` is the number Change order waits on, which every
-    /// pad carries.
+    /// pad carries. `captured` is the Steam Controller the stream under the launch hold took. A
+    /// captured pad is normally held back from `active`, and it closes the hold, so the legend
+    /// names it first.
     public static func pads(
-        _ pads: [Pad], active: Pad?, others: [(name: String, kind: String)] = [],
+        _ pads: [Pad], active: Pad?, captured: PunktfunkConnection.GamepadType? = nil,
+        others: [(name: String, kind: String)] = [],
         waitsOn: UInt8? = nil, bluetoothOff: Bool = false
     ) -> String {
         var doc: [String: Any] = [
@@ -337,7 +340,10 @@ public enum ConsoleJSON {
         ]
         doc["others"] = others.map { ["name": $0.name, "kind": $0.kind] }
         if bluetoothOff { doc["bluetooth_off"] = true }
-        if let active {
+        if let captured {
+            doc["label"] = captured.padName
+            doc["pref"] = captured.rawValue
+        } else if let active {
             doc["label"] = active.name
             doc["pref"] = active.pref
         }

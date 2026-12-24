@@ -138,7 +138,8 @@ struct Admitted {
 /// per-device decisions — mode cap, game re-adopt, its own stale session — see a browser as they
 /// see a native client. A device the host does not admit, never paired or expired, comes back as
 /// a knock. `None` once a `PairRequest` has run: pairing is its own connection, as on the native
-/// plane, so a browser reconnects to stream.
+/// plane, so a browser reconnects to stream. A relayed hello that could bring an account password
+/// is refused before the challenge.
 async fn admit_session(
     conn: &Connection,
     serving: &Serving,
@@ -170,6 +171,9 @@ async fn admit_session(
     }
     let first = decode::<ClientHello>(ty, &body)
         .map_err(|e| anyhow::anyhow!("ClientHello decode: {e:?}"))?;
+    let link = |fp| SessionLink::Web(conn.clone(), fp, session.clone(), via.clone());
+    crate::native::unlock::refuse_relayed_hello(&link(None), &first, &serving.host.profiles)
+        .await?;
 
     // Nothing is offered until the device answers. The nonce is fresh per connection, so a
     // captured response does not open a second one. Off (`serve --open`), the browser is as
@@ -229,7 +233,7 @@ async fn admit_session(
         (None, None)
     };
     Ok(Some(Admitted {
-        link: SessionLink::Web(conn.clone(), device_fp, session, via.clone()),
+        link: link(device_fp),
         tx,
         rx,
         first,
@@ -365,10 +369,11 @@ async fn pair(
 mod tests {
     use super::*;
     use crate::native_pairing::Relay;
+    use pf_seats::ipc::{ApiError, Command, CommandResult};
     use punktfunk_core::quic::auth_signed_message;
     use punktfunk_core::quic::v2::hello::ClientHello;
     use punktfunk_core::quic::v2::msg::V2Message;
-    use punktfunk_core::quic::Hello;
+    use punktfunk_core::quic::{Hello, Refused};
     use rcgen::{KeyPair, PublicKeyData as _, SigningKey as _, PKCS_ECDSA_P256_SHA256};
 
     fn store(tag: &str) -> Arc<crate::native_pairing::NativePairing> {
@@ -500,9 +505,25 @@ mod tests {
         }
     }
 
-    /// A host endpoint on loopback, and a browser that dials it and opens the control stream
-    /// with `first`, its first frame.
+    /// [`loopback_from`] for a browser no page server relays.
     fn loopback() -> (
+        wtransport::Endpoint<wtransport::endpoint::endpoint_side::Server>,
+        impl std::future::Future<
+            Output = (
+                wtransport::Connection,
+                wtransport::SendStream,
+                punktfunk_core::quic::v2::io::FrameReader<wtransport::RecvStream>,
+            ),
+        >,
+    ) {
+        loopback_from(None)
+    }
+
+    /// A host endpoint on loopback, and a browser that dials its `/pf2` and opens the control
+    /// stream. `relayed` is what a page server between them says of the browser's address.
+    fn loopback_from(
+        relayed: Option<&str>,
+    ) -> (
         wtransport::Endpoint<wtransport::endpoint::endpoint_side::Server>,
         impl std::future::Future<
             Output = (
@@ -522,7 +543,12 @@ mod tests {
                 .build(),
         )
         .unwrap();
-        let url = format!("https://127.0.0.1:{}/", server.local_addr().unwrap().port());
+        let port = server.local_addr().unwrap().port();
+        let mut to =
+            wtransport::endpoint::ConnectOptions::builder(format!("https://127.0.0.1:{port}/pf2"));
+        if let Some(addr) = relayed {
+            to = to.add_header(punktfunk_core::provenance::CLIENT_ADDR_HEADER, addr);
+        }
         let browser = async move {
             let conn = wtransport::Endpoint::client(
                 wtransport::ClientConfig::builder()
@@ -531,7 +557,7 @@ mod tests {
                     .build(),
             )
             .unwrap()
-            .connect(url)
+            .connect(to.build())
             .await
             .unwrap();
             let (mut tx, rx) = conn.open_bi().await.unwrap().await.unwrap();
@@ -1125,67 +1151,456 @@ mod tests {
         assert!(record.last_seen_unix.is_some());
     }
 
-    /// A browser never opens a profile on a person's own Linux account, and the supervisor is
-    /// never asked to unlock it for one: the browser is sent to the app.
-    #[tokio::test]
-    async fn a_browser_never_opens_a_person_s_own_account() {
+    /// A host whose supervisor lists one running seat, a person's own Linux account or a made
+    /// one, with a paired browser and Jane's profile on that seat, the host's default.
+    struct OneSeat {
+        serving: Arc<Serving>,
+        key: KeyPair,
+        sup: Arc<crate::native::unlock::fake::Fake>,
+        /// The supervisor answers for the browser, for Jane's profile and for its seat's plane.
+        _armed: Vec<Box<dyn std::any::Any>>,
+    }
+
+    type Answer = fn(&Command) -> Result<CommandResult, ApiError>;
+
+    /// `profile` is the id Jane's profile has here, unique to the test: the fake supervisor is
+    /// armed under it. `listed` is whether the supervisor lists the seat. The seat's browser
+    /// plane answers from the second time it is asked on.
+    fn one_seat(profile: &str, own_account: bool, listed: bool, answer: Answer) -> OneSeat {
         use crate::native::unlock::fake::{self, Fake};
-        use punktfunk_core::quic::Refused;
-        let np = store("person");
+        let np = store(profile);
         let mut s = serving(np.clone());
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         np.add("Jane's browser", &fp_hex).unwrap();
-        let seat = "b0b0".repeat(8);
-        let file = crate::test_support::scratch().join("pf-wt-person-profiles.json");
-        let profiles = serde_json::json!({"version": 1, "profiles": [
-            {"id": "7a11ce00b001", "display_name": "Jane",
-             "os_account": {"kind": "seat", "seat": seat}}]});
+        let seat_id = hex::encode(&sha256(profile.as_bytes())[..16]);
+        let dir = crate::test_support::scratch().join(format!("pf-wt-seat-{profile}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("profiles.json");
+        let profiles = serde_json::json!({"version": 1, "default_profile_id": profile,
+            "profiles": [
+                {"id": OWNER, "display_name": "Enrico", "os_account": {"kind": "operator"}},
+                {"id": profile, "display_name": "Jane",
+                 "os_account": {"kind": "seat", "seat": seat_id}}]});
         std::fs::write(&file, profiles.to_string()).unwrap();
         s.host.profiles = Arc::new(crate::profiles::Profiles::load_with(Some(file), None));
-        let sup = Arc::new(Fake::new(vec![fake::person(&seat, 9780)], |_| {
-            Ok(pf_seats::ipc::CommandResult::Left)
-        }));
-        let _armed = fake::arm(&fp_hex, sup.clone());
-        let mut first = client_hello("Safari on Mac", None);
-        first.profile = Some("7a11ce00b001".into());
-        let (browser, _rx, admitted) =
-            admit_over_loopback(&s, &key, &first.encode_v2(), Via::DIRECT).await;
-        let Admitted {
-            link,
-            tx,
-            rx,
-            first,
-            ..
-        } = admitted;
-        let SessionLink::Web(host, ..) = &link else {
-            unreachable!("a browser's link")
+        // `native_port` 9780 makes the browser port 9784.
+        let mut seat = fake::person(&seat_id, 9780);
+        if !own_account {
+            seat.kind = pf_seats::model::RowKind::made();
+        }
+        let seats = if listed { vec![seat] } else { Vec::new() };
+        let sup = Arc::new(Fake::new(seats, answer));
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let plane = crate::seats::placement::plane_fake::arm(&seat_id, move |_| {
+            let nth = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (nth > 0).then(|| serde_json::json!({"port": 9784, "cert_hash_sha256": PLANE}))
+        });
+        OneSeat {
+            serving: Arc::new(s),
+            key,
+            _armed: vec![
+                Box::new(fake::arm(&fp_hex, sup.clone())),
+                Box::new(fake::arm(profile, sup.clone())),
+                Box::new(plane),
+            ],
+            sup,
+        }
+    }
+
+    /// The owner's profile in [`one_seat`], which plays on the host itself.
+    const OWNER: &str = "4f1c3a9b0e27";
+    /// The certificate hash the seat's browser plane answers in [`one_seat`].
+    const PLANE: &str = "abababababababababababababababababababababababababababababababab";
+
+    impl OneSeat {
+        /// Puts the PIN 2468 on `profile`.
+        fn lock(&self, profile: &str) {
+            let locks = self.serving.host.profiles.locks();
+            let locked = locks.edit(profile, |lock, _| {
+                lock.locked = true;
+                lock.pin = pf_seats::profile_locks::PinHash::new("2468");
+            });
+            locked.unwrap();
+        }
+
+        /// One browser session through the plane's own [`super::super::session`], as a page
+        /// dials it: for `profile`, with the page server's mark when `relayed` has one, and
+        /// with `secret` announced in the hello and sent behind `AuthResponse`. Whether the
+        /// host sent its `AuthChallenge`, and how it answered the hello.
+        async fn dial(
+            &self,
+            relayed: Option<&str>,
+            profile: Option<&str>,
+            secret: Option<&str>,
+        ) -> (
+            bool,
+            Result<punktfunk_core::quic::v2::msg::Redirect, Refused>,
+        ) {
+            use punktfunk_core::quic::v2::msg::{
+                ProfileUnlock, Redirect, Zeroizing, UNLOCK_PASSWORD,
+            };
+            use punktfunk_core::quic::v2::{io, registry};
+            let unlock = secret.map(|secret| {
+                let secret = Zeroizing::new(secret.as_bytes().to_vec());
+                ProfileUnlock::new(UNLOCK_PASSWORD, secret, false, 0, Vec::new()).unwrap()
+            });
+            let mut first = client_hello("Safari on Mac", None);
+            first.profile = profile.map(str::to_owned);
+            first.features = first
+                .features
+                .with(registry::FEATURE_PROFILES)
+                .with(registry::FEATURE_PROFILE_UNLOCK);
+            if unlock.is_some() {
+                first.features = first.features.with(registry::FEATURE_UNLOCK_FOLLOWS);
+            }
+            let first = first.encode_v2();
+            let (server, dial) = loopback_from(relayed);
+            let browser = async {
+                let (conn, mut tx, mut rx) = dial.await;
+                tx.write_all(&first).await.unwrap();
+                let mut challenged = false;
+                loop {
+                    tokio::select! {
+                        frame = rx.read_frame() => {
+                            let (ty, body) = frame.expect("an answer before the close");
+                            if ty == Redirect::TYPE {
+                                return (challenged, Ok(Redirect::from_body(&body).unwrap()));
+                            }
+                            if ty != AuthChallenge::TYPE {
+                                continue;
+                            }
+                            challenged = true;
+                            let nonce = decode::<AuthChallenge>(ty, &body).unwrap().nonce;
+                            let auth = respond(&self.key, &self.serving.cert_hash, &nonce);
+                            io::send(&mut tx, &auth).await.unwrap();
+                            if let Some(unlock) = &unlock {
+                                io::write_frame(&mut tx, &unlock.encode()).await.unwrap();
+                            }
+                        }
+                        uni = conn.accept_uni() => {
+                            let (ty, body) = io::read_one_frame(&mut uni.unwrap()).await.unwrap();
+                            assert_eq!(ty, Refused::TYPE);
+                            // A challenge sent before the refusal may still be unread.
+                            while let Ok((ty, _)) = rx.read_frame().await {
+                                challenged |= ty == AuthChallenge::TYPE;
+                            }
+                            return (challenged, Err(Refused::from_body(&body).unwrap()));
+                        }
+                    }
+                }
+            };
+            let pool = Arc::new(super::super::Unadmitted::default());
+            let host = async {
+                let incoming = server.accept().await;
+                let (slot, _evicted) = pool.take(incoming.remote_address().ip()).unwrap();
+                let accept = pool.turns.off_workers(incoming);
+                let sem = Arc::new(tokio::sync::Semaphore::new(1));
+                super::super::session(accept, &self.serving, sem, slot).await
+            };
+            let (heard, served) = tokio::join!(browser, host);
+            served.unwrap();
+            heard
+        }
+    }
+
+    /// The page server's mark on what it relays: the browser's address, or that it has none.
+    const RELAYED: [Option<&str>; 2] = [Some("192.0.2.7"), Some("unknown")];
+
+    const NEEDS_DIRECT: &str = "close_unlock_needs_direct";
+
+    fn nothing_asked(_: &Command) -> Result<CommandResult, ApiError> {
+        panic!("the supervisor is asked nothing")
+    }
+
+    /// A page sends its password only in answer to `AuthChallenge`, so a relayed browser that
+    /// asks for a person's own Linux account hears the refusal and never a challenge, whether
+    /// or not its hello announces an unlock.
+    #[tokio::test]
+    async fn a_relayed_browser_is_refused_a_person_s_own_account_before_the_challenge() {
+        let host = one_seat("7a11ce00b001", true, true, nothing_asked);
+        for relayed in RELAYED {
+            for secret in [Some("correct horse"), None] {
+                let (challenged, end) = host.dial(relayed, Some("7a11ce00b001"), secret).await;
+                let said = end.expect_err("refused");
+                assert_eq!(said.code, RejectReason::SeatUnavailable.close_code());
+                assert_eq!(said.reason_id, NEEDS_DIRECT);
+                assert_eq!(
+                    said.reason,
+                    "This profile opens only over a direct connection to the host, or in the \
+                     Punktfunk app."
+                );
+                assert!(!challenged, "{relayed:?}, unlock {}", secret.is_some());
+            }
+        }
+    }
+
+    /// A relayed hello that announces an unlock is refused before the challenge too while the
+    /// host can't tell that it brings no account password: it names no profile, or one the host
+    /// doesn't know, or the supervisor doesn't list the profile's seat.
+    #[tokio::test]
+    async fn a_relayed_unlock_the_host_can_t_place_is_refused_before_the_challenge() {
+        let host = one_seat("7a11ce00b002", false, true, nothing_asked);
+        for profile in [None, Some("0123456789ab")] {
+            let (challenged, end) = host.dial(RELAYED[0], profile, Some("correct horse")).await;
+            assert_eq!(end.expect_err("refused").reason_id, NEEDS_DIRECT);
+            assert!(!challenged, "{profile:?}");
+        }
+        // Windows has no Linux account, so nothing is unsure there.
+        if cfg!(not(windows)) {
+            let host = one_seat("7a11ce00b003", true, false, nothing_asked);
+            let dialled = host.dial(RELAYED[0], Some("7a11ce00b003"), Some("correct horse"));
+            let (challenged, end) = dialled.await;
+            assert_eq!(end.expect_err("refused").reason_id, "close_unlock_silent");
+            assert!(!challenged);
+        }
+    }
+
+    /// A relayed browser opens every other profile: one on a made seat with its PIN or with no
+    /// lock, and one that plays on the host itself, whose wrong PIN the host reads and refuses.
+    #[tokio::test]
+    async fn a_relayed_browser_opens_a_profile_with_a_pin_and_one_with_none() {
+        let host = one_seat("7a11ce00b004", false, true, nothing_asked);
+        let jane = Some("7a11ce00b004");
+        let (challenged, end) = host.dial(RELAYED[0], jane, None).await;
+        assert!(challenged);
+        assert_eq!(end.expect("no lock").port, 9784);
+
+        host.lock("7a11ce00b004");
+        let (challenged, end) = host.dial(RELAYED[0], jane, Some("2468")).await;
+        assert!(challenged);
+        assert_eq!(end.expect("its PIN opens it").port, 9784);
+
+        host.lock(OWNER);
+        let (challenged, end) = host.dial(RELAYED[0], Some(OWNER), Some("1357")).await;
+        assert!(challenged);
+        assert_eq!(end.expect_err("refused").reason_id, "close_lock_pin_wrong");
+    }
+
+    /// A relayed hello that names no profile and announces no unlock can't be told apart before
+    /// the challenge. Where it lands on a person's own account, it is refused with the
+    /// supervisor never asked.
+    #[tokio::test]
+    async fn a_relayed_browser_that_names_no_profile_never_lands_on_a_person_s_own_account() {
+        let host = one_seat("7a11ce00b005", true, true, nothing_asked);
+        for relayed in RELAYED {
+            let (challenged, end) = host.dial(relayed, None, None).await;
+            assert!(challenged);
+            assert_eq!(end.expect_err("refused").reason_id, NEEDS_DIRECT);
+        }
+        assert!(host.sup.asked().is_empty());
+    }
+
+    /// A browser on a direct connection asks the supervisor as an app does, and a password
+    /// `ProfileUnlock` sent after `AuthResponse` reaches the supervisor intact.
+    #[tokio::test]
+    async fn a_direct_browser_asks_for_a_person_s_own_account() {
+        use pf_seats::ipc::Proof;
+        let host = one_seat("7a11ce00b006", true, true, |command| {
+            Err(crate::native::unlock::fake::refused(
+                match command {
+                    Command::Unlock {
+                        proof: Proof::None, ..
+                    } => "unlock_required",
+                    _ => "credential_wrong",
+                },
+                "Type this account's password.",
+            ))
+        });
+        for secret in [None, Some("correct horse")] {
+            let (challenged, end) = host.dial(None, Some("7a11ce00b006"), secret).await;
+            assert!(challenged);
+            let said = end.expect_err("refused");
+            assert_eq!(said.code, RejectReason::ProfileLocked.close_code());
+        }
+        let asked = host.sup.asked();
+        let [Command::Unlock { proof: none, .. }, Command::Unlock { proof: typed, .. }] =
+            asked.as_slice()
+        else {
+            panic!("{asked:?}")
         };
-        let plane = DataPlane::Web(WebTransportPlane::new(
-            host.clone(),
-            link.v2_session().clone(),
-        ));
-        let sem = Arc::new(tokio::sync::Semaphore::new(1));
-        let permit = sem.try_acquire_owned().unwrap();
-        let session =
-            crate::native::run_admitted(link.clone(), tx, rx, first, &s.host, plane, permit);
-        let read = async {
+        assert_eq!(none, &Proof::None);
+        let Proof::Password { password, .. } = typed else {
+            panic!("a password")
+        };
+        assert_eq!(password.expose(), "correct horse");
+    }
+
+    /// A direct browser waits out a seat whose browser plane doesn't answer yet, whether its own
+    /// unlock started the seat or the seat ran already, and is sent to the seat's browser port
+    /// with that plane's hash.
+    #[tokio::test]
+    async fn a_direct_browser_waits_for_the_browser_plane_of_a_person_s_seat() {
+        fn unlocked(command: &Command, started: bool) -> Result<CommandResult, ApiError> {
+            match command {
+                Command::Unlock { id, .. } => Ok(CommandResult::Unlocked {
+                    seat: crate::native::unlock::fake::person(id.as_str(), 9780),
+                    started,
+                }),
+                _ => Ok(CommandResult::Left),
+            }
+        }
+        let hosts: [(&str, Answer); 2] = [
+            ("7a11ce00b007", |command| unlocked(command, true)),
+            ("7a11ce00b008", |command| unlocked(command, false)),
+        ];
+        for (profile, answer) in hosts {
+            let host = one_seat(profile, true, true, answer);
+            let (_, end) = host.dial(None, Some(profile), Some("correct horse")).await;
+            let to = end.unwrap_or_else(|said| panic!("redirected: {said:?}"));
+            assert_eq!(to.port, 9784, "the seat's browser port");
+            assert_eq!(to.cert_hash, PLANE);
+            assert_eq!(to.profile, profile);
+        }
+    }
+
+    /// `await_browser_plane_with` returns immediately when ready on `browser_port`, retries past
+    /// initial 404s, ignores the wrong (`native_port`) port until budget expiry, and errors on
+    /// client disconnect.
+    #[tokio::test]
+    async fn await_browser_plane_handles_ready_retry_wrong_port_and_close() {
+        use crate::native::await_browser_plane_with;
+        use crate::native::unlock::fake;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let seat = fake::person(&"d0d0".repeat(8), 9780); // browser_port = 9784
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let s = serving(store("await-plane"));
+        let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
+        s.plane.pairing.add("Browser", &fp_hex).unwrap();
+        let first = hello("Browser", None);
+
+        // 1. Immediate hit on browser_port (9784) -> 1 poll, 0 Pending frames.
+        let (_b1, _brx1, mut adm1) = admit_over_loopback(&s, &key, &first, Via::DIRECT).await;
+        let polls = Arc::new(AtomicUsize::new(0));
+        let p1 = Arc::clone(&polls);
+        let got = await_browser_plane_with(
+            &adm1.link,
+            &mut adm1.tx,
+            seat.clone(),
+            Duration::from_secs(2),
+            Duration::from_millis(20),
+            Duration::from_secs(60),
+            move |_| {
+                p1.fetch_add(1, Ordering::SeqCst);
+                Some(serde_json::json!({"port": 9784, "cert_hash_sha256": "aa"}))
+            },
+        )
+        .await
+        .unwrap();
+        assert!(got.is_some());
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
+
+        // 2. Wrong port (native_port = 9780) never matches -> Ok(None) after budget.
+        let (_b2, _brx2, mut adm2) = admit_over_loopback(&s, &key, &first, Via::DIRECT).await;
+        let got = await_browser_plane_with(
+            &adm2.link,
+            &mut adm2.tx,
+            seat.clone(),
+            Duration::from_millis(60),
+            Duration::from_millis(15),
+            Duration::from_secs(60),
+            |_| Some(serde_json::json!({"port": 9780, "cert_hash_sha256": "aa"})),
+        )
+        .await
+        .unwrap();
+        assert!(got.is_none(), "native_port must not match browser_port");
+
+        // 3. Browser closes mid-wait -> Err.
+        let (b3, _brx3, mut adm3) = admit_over_loopback(&s, &key, &first, Via::DIRECT).await;
+        let closer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            b3.close(wtransport::VarInt::from_u32(0), b"bye");
+        });
+        let res = await_browser_plane_with(
+            &adm3.link,
+            &mut adm3.tx,
+            seat,
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            Duration::from_secs(60),
+            |_| None,
+        )
+        .await;
+        closer.await.unwrap();
+        assert!(res.is_err(), "closing browser must abort wait");
+    }
+
+    /// Set on the child only.
+    const SEAT_HOST_CHILD: &str = "PF_WT_SEAT_HOST_TEST_CHILD";
+
+    /// The host of a person's own Linux account refuses a relayed browser past admission too, by
+    /// the check `place_profile` makes. The same marker on Windows names an existing Windows
+    /// account, which no password from the device opens, and lets the browser through. The
+    /// marker is process environment, so the body runs in a child of this test binary.
+    #[tokio::test]
+    async fn an_own_account_seat_host_refuses_a_relayed_browser_on_linux_alone() {
+        if std::env::var_os(SEAT_HOST_CHILD).is_none() {
+            let module = module_path!().split_once("::").expect("crate::module").1;
+            let test = format!(
+                "{module}::an_own_account_seat_host_refuses_a_relayed_browser_on_linux_alone"
+            );
+            let config = crate::test_support::tempdir().unwrap();
+            let mut child =
+                std::process::Command::new(std::env::current_exe().expect("this test binary"));
+            child.args(["--exact", &test, "--nocapture"]);
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("PUNKTFUNK_") {
+                    child.env_remove(key);
+                }
+            }
+            let out = child
+                .env(SEAT_HOST_CHILD, "1")
+                .env("PUNKTFUNK_CONFIG_DIR", config.path())
+                .env("PUNKTFUNK_SEAT_SESSION", "1")
+                .env("PUNKTFUNK_SEAT_ID", "0123456789abcdef0123456789abcdef")
+                .env("PUNKTFUNK_SEAT_OWN_ACCOUNT", "1")
+                .output()
+                .expect("run the child");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{stdout}{stderr}");
+            assert!(stdout.contains("1 passed"), "no test ran: {stdout}");
+            return;
+        }
+        let host = one_seat("7a11ce00b009", true, true, nothing_asked);
+        let s = &host.serving;
+        let profile = s.host.profiles.pick(None, Some("7a11ce00b009")).unwrap();
+        for relay in [
+            Relay::Direct,
+            Relay::For([192, 0, 2, 7].into()),
+            Relay::Unnamed,
+        ] {
+            let first = hello("Safari on Mac", None);
+            let admitted = admit_over_loopback(s, &host.key, &first, Via::DIRECT).await;
+            let (browser, _rx, mut admitted) = admitted;
+            let SessionLink::Web(conn, fp, session, _) = admitted.link else {
+                unreachable!("a browser's link")
+            };
+            let via = Via {
+                relay,
+                ..Via::DIRECT
+            };
+            let link = SessionLink::Web(conn, fp, session, Arc::new(via));
+            let placed = crate::native::place_profile(
+                &link,
+                (&mut admitted.tx, &mut admitted.rx),
+                fp.map(hex::encode),
+                (&admitted.first, None),
+                (&profile, false),
+                &s.host,
+            )
+            .await;
+            if !relay.is_relayed() || cfg!(not(target_os = "linux")) {
+                assert!(matches!(placed, Ok(None)), "{relay:?} plays here");
+                continue;
+            }
+            assert!(placed.is_err(), "{relay:?}");
             let mut uni = browser.accept_uni().await.unwrap();
-            let (ty, body) = punktfunk_core::quic::v2::io::read_one_frame(&mut uni)
-                .await
-                .unwrap();
-            assert_eq!(ty, Refused::TYPE);
-            Refused::from_body(&body).unwrap()
-        };
-        let (ended, said) = tokio::join!(session, read);
-        assert!(ended.is_err(), "the session is refused");
-        assert_eq!(said.code, RejectReason::SeatUnavailable.close_code());
-        assert_eq!(
-            said.reason,
-            "This profile can't be opened in a browser. Open it in the Punktfunk app."
-        );
-        assert_eq!(said.reason_id, "close_unlock_from_browser");
-        assert!(sup.asked().is_empty(), "nothing asked of the supervisor");
+            let (_, body) = v2io::read_one_frame(&mut uni).await.unwrap();
+            assert_eq!(Refused::from_body(&body).unwrap().reason_id, NEEDS_DIRECT);
+        }
     }
 
     /// A `Redirect` reaches the browser before any `ServerHello`, and the host then closes.

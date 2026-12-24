@@ -188,7 +188,8 @@ fn mangoapp_config(
     (mangoapp && !steam_mode && box_config.is_none_or(str::is_empty)).then_some(MANGOAPP_HIDDEN)
 }
 
-/// What a Steam spawn's mangoapp reads first. Steam's performance overlay slider rewrites it.
+/// What a Steam spawn's mangoapp reads first. Steam's performance overlay slider, which Steam
+/// shows only with `-steamos3`, rewrites it.
 const MANGOAPP_FILE_HIDDEN: &str = "no_display\n";
 
 /// Whether a Steam spawn gets [`MANGOAPP_FILE_HIDDEN`] as its `MANGOHUD_CONFIGFILE`. Gamescope's
@@ -315,8 +316,10 @@ pub(super) fn resolved_spawn_app(cmd: Option<&str>) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
-/// `None` app is `sleep infinity`. The wrapper relays `LIBEI_SOCKET`, applies the
-/// nested environment, and runs the launch value as the shell command its source promises.
+/// `None` app is `sleep infinity`. A Steam app gets [`shape_dedicated_command`]'s Game Mode form on
+/// a box with a Game Mode session and on a seat in Game Mode. The wrapper relays `LIBEI_SOCKET`,
+/// applies the nested environment, and runs the launch value as the shell command its source
+/// promises.
 /// The WSI layer stays out of gamescope's own Vulkan process. Every launch gets [`GDK_X11`]. Only
 /// a direct flatpak launch sees gamescope's Wayland socket ([`shape_flatpak_command`]); a nested
 /// Steam sees no Wayland at all ([`steam_runtime_dir_script`]). An installed mangoapp
@@ -338,7 +341,8 @@ pub(super) fn spawn(
     // Real app vs `sleep infinity` keep-alive: scopes the game-only cursor-grab flag below.
     let game_launch = app.is_some();
     let app = app.unwrap_or_else(|| "sleep infinity".to_string());
-    let app = shape_dedicated_command(&app);
+    let game_mode = managed_session_available() || crate::registry::seat_game_mode();
+    let app = shape_dedicated_command(&app, game_mode);
     // A shortcut's launch never rides Steam's command line ([`deferred_shortcut_uri`]).
     let deferred = deferred_shortcut_uri(&app);
     let app = match deferred.as_deref() {

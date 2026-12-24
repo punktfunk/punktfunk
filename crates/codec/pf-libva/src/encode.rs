@@ -138,6 +138,51 @@ struct Pending {
     wire: i64,
 }
 
+/// Non-owning handle for waiting on a coded output buffer (`vaSyncBuffer`) from a
+/// background waiter thread while the owning [`Encoder`] submits on the encode thread.
+#[derive(Clone, Copy)]
+pub struct CodedSync {
+    display: crate::VaDisplay,
+    sync_buffer: unsafe extern "C" fn(crate::VaDisplay, VaBufferId, u64) -> crate::VaStatus,
+}
+
+// SAFETY: `CodedSync` exists only for the drivers `vendor_supports_concurrent_sync_buffer`
+// admits. Their `vaSyncBuffer` finds the buffer under the driver's own mutex and takes calls
+// from any thread, so one waiter thread may call it while the encode thread submits. The
+// caller keeps the buffer and the display alive: [`CodedSync::wait_slice`].
+unsafe impl Send for CodedSync {}
+
+impl CodedSync {
+    /// Block up to `slice_ns` waiting for `coded` to finish on the GPU. Returns `None` when
+    /// `slice_ns` elapsed (`VA_STATUS_ERROR_TIMEDOUT`), or `Some(status)` on completion/error.
+    ///
+    /// # Safety
+    /// - The owning [`Encoder`] (its `VaDisplay`, render-node fd, and loaded `libva.so.2`)
+    ///   must remain alive for the entire call.
+    /// - `coded` must be a live coded buffer on that encoder and must not be mapped
+    ///   (`vaMapBuffer`), reused (`vaRenderPicture`/`vaEndPicture`), or destroyed concurrently.
+    pub unsafe fn wait_slice(&self, coded: VaBufferId, slice_ns: u64) -> Option<crate::VaStatus> {
+        // SAFETY: caller guarantees `display` and `coded` outlive the call and no concurrent
+        // map, reuse (`vaRenderPicture`/`vaEndPicture`) or destroy runs on `coded`.
+        let status = unsafe { (self.sync_buffer)(self.display, coded, slice_ns) };
+        (status != VA_STATUS_ERROR_TIMEDOUT).then_some(status)
+    }
+}
+
+/// Drivers whose `vaSyncBuffer` waits without holding a display mutex against concurrent
+/// encode submits (`vaBeginPicture`..`vaEndPicture` / `vaMapBuffer`): Intel `iHD` and
+/// Mesa Gallium VA 25.0+.
+pub fn vendor_supports_concurrent_sync_buffer(vendor: &str) -> bool {
+    if vendor.starts_with("Intel iHD driver") {
+        return true;
+    }
+    let Some(rest) = vendor.strip_prefix("Mesa Gallium driver ") else {
+        return false;
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && rest[..digits].parse::<u32>().is_ok_and(|major| major >= 25)
+}
+
 /// A live encode session. Owns its config, context, surfaces and coded buffers,
 /// and releases them in the order libva requires.
 pub struct Encoder {
@@ -205,6 +250,8 @@ pub struct Encoder {
     idr_pic_id: u16,
     /// Rolling index for the picture being queued.
     next_surface: usize,
+    /// `vaSyncBuffer` probed supported at open and the driver is audited lock-free across waits.
+    concurrent_sync_buffer: bool,
 }
 
 impl Encoder {
@@ -448,6 +495,16 @@ impl Encoder {
             coded.push(buf);
         }
         let coded_free = coded.clone();
+        let vendor_allows_sync = display
+            .vendor_string()
+            .is_some_and(|v| vendor_supports_concurrent_sync_buffer(&v));
+        let concurrent_sync_buffer = vendor_allows_sync
+            && display.va.sync_buffer.is_some_and(|sync| {
+                // SAFETY: `coded[0]` is a live idle coded buffer on `display`; timeout 0
+                // probes `vaSyncBuffer` without blocking.
+                let status = unsafe { sync(display.display, coded[0], 0) };
+                matches!(status, crate::VA_STATUS_SUCCESS | VA_STATUS_ERROR_TIMEDOUT)
+            });
 
         let vpp = Vpp::new(&display, params.width, params.height, params.full_range)?;
 
@@ -483,6 +540,7 @@ impl Encoder {
             frame_num: 0,
             idr_pic_id: 0,
             next_surface: 0,
+            concurrent_sync_buffer,
         })
     }
 
@@ -917,6 +975,88 @@ impl Encoder {
         Ok(())
     }
 
+    /// Handle for a background waiter thread when this driver supports lock-free
+    /// `vaSyncBuffer`. Drop and join the waiter before dropping `self`, and settle each
+    /// buffer before mapping or reusing it.
+    pub fn coded_sync(&self) -> Option<CodedSync> {
+        if !self.concurrent_sync_buffer {
+            return None;
+        }
+        Some(CodedSync {
+            display: self.display.display,
+            sync_buffer: self.display.va.sync_buffer?,
+        })
+    }
+
+    /// Coded buffer of the oldest pending picture.
+    pub fn oldest_pending_coded(&self) -> Option<VaBufferId> {
+        self.pending.front().map(|p| p.coded)
+    }
+
+    /// Coded buffer of the most recently queued pending picture.
+    pub fn newest_pending_coded(&self) -> Option<VaBufferId> {
+        self.pending.back().map(|p| p.coded)
+    }
+
+    /// Number of pictures parked in `ready` ahead of `pending`.
+    pub fn ready_len(&self) -> usize {
+        self.ready.len()
+    }
+
+    /// Turn a `vaSyncBuffer` status captured on the waiter thread into a libva `Result`.
+    pub fn check_sync_status(&self, status: crate::VaStatus) -> Result<()> {
+        self.display.va.check("vaSyncBuffer", status)
+    }
+
+    /// `true` when every coded buffer is pending, so the next submit would evict the oldest.
+    pub fn coded_pool_full(&self) -> bool {
+        self.coded_free.is_empty()
+    }
+
+    /// Pop a picture already collected and settled into `ready`.
+    pub fn take_ready(&mut self) -> Option<EncodedPicture> {
+        self.ready.pop_front()
+    }
+
+    /// Check or wait for the oldest pending picture without mapping or releasing its coded
+    /// buffer, returning that buffer so a waiter thread can settle it before [`Self::finish_pending`].
+    pub fn poll_pending_coded(&self, block: bool) -> Result<Option<VaBufferId>> {
+        let Some(pending) = self.pending.front() else {
+            return Ok(None);
+        };
+        if !self.pending_complete(pending, block)? {
+            return Ok(None);
+        }
+        Ok(Some(pending.coded))
+    }
+
+    /// Map, read, and release the oldest pending picture after [`Self::poll_pending_coded`]
+    /// observed completion and any background waiter settled its coded buffer.
+    pub fn finish_pending(&mut self) -> Result<EncodedPicture> {
+        let pending = self
+            .pending
+            .pop_front()
+            .ok_or_else(|| anyhow!("finish_pending with no pending picture"))?;
+        let bytes = self.read_coded(pending.coded);
+        self.coded_free.push(pending.coded);
+        if let Some(direct) = pending.direct {
+            self.display.destroy_surface(direct);
+        }
+        Ok(EncodedPicture {
+            bytes: bytes?,
+            is_idr: pending.is_idr,
+            recovery_anchor: pending.anchor,
+            wire: pending.wire,
+        })
+    }
+
+    /// Finish the oldest pending picture into `ready`, freeing its coded buffer ahead of a submit.
+    pub fn finish_pending_to_ready(&mut self) -> Result<()> {
+        let pic = self.finish_pending()?;
+        self.ready.push_back(pic);
+        Ok(())
+    }
+
     /// The next finished picture, in encode order — first anything collected
     /// early, then the pending queue. `block` waits out the driver's surface;
     /// without it a `vaQuerySurfaceStatus` probe decides and `None` means the
@@ -969,24 +1109,10 @@ impl Encoder {
     /// The pending queue half of [`Self::collect`], with `ready` untouched: the only shape
     /// that guarantees a coded buffer comes back, so [`Self::acquire_coded`] calls it directly.
     fn collect_pending(&mut self, block: bool) -> Result<Option<EncodedPicture>> {
-        let Some(pending) = self.pending.front() else {
-            return Ok(None);
-        };
-        if !self.pending_complete(pending, block)? {
+        if self.poll_pending_coded(block)?.is_none() {
             return Ok(None);
         }
-        let pending = self.pending.pop_front().expect("front checked above");
-        let bytes = self.read_coded(pending.coded);
-        self.coded_free.push(pending.coded);
-        if let Some(direct) = pending.direct {
-            self.display.destroy_surface(direct);
-        }
-        Ok(Some(EncodedPicture {
-            bytes: bytes?,
-            is_idr: pending.is_idr,
-            recovery_anchor: pending.anchor,
-            wire: pending.wire,
-        }))
+        self.finish_pending().map(Some)
     }
 
     /// Build and hand over every buffer this picture needs, in the order the
@@ -1737,6 +1863,37 @@ mod pick_slot_tests {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod sync_gate_tests {
+    use super::vendor_supports_concurrent_sync_buffer;
+
+    #[test]
+    fn concurrent_sync_buffer_gate_allows_mesa_25_and_ihd_only() {
+        for (vendor, want) in [
+            (
+                "Mesa Gallium driver 26.3.2 for AMD Radeon RX 580 Series (radeonsi)",
+                true,
+            ),
+            ("Mesa Gallium driver 25.0.0-devel for AMD Radeon", true),
+            ("Mesa Gallium driver 24.3.4 for AMD Radeon", false),
+            ("Mesa Gallium driver 24.2.0 for AMD Radeon", false),
+            ("Mesa Gallium driver unknown", false),
+            (
+                "Intel iHD driver for Intel(R) Gen Graphics - 24.3.4 ()",
+                true,
+            ),
+            ("Intel i965 driver for Intel(R) Gen Graphics", false),
+            ("", false),
+        ] {
+            assert_eq!(
+                vendor_supports_concurrent_sync_buffer(vendor),
+                want,
+                "{vendor:?}"
+            );
         }
     }
 }

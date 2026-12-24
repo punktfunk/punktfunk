@@ -132,8 +132,8 @@ fn command_for(spec: &LaunchSpec) -> Option<String> {
                 super::exec::sh_quote(&uri)
             ))
         }
-        // Steam client UI (design D4). `-gamepadui` boots a fresh Steam into Big Picture (SteamOS
-        // game-mode when nested); an already-running Steam ignores it and obeys only the URI.
+        // Steam client UI (design D4). `-gamepadui` boots a fresh Steam into Big Picture; an
+        // already-running Steam ignores it and obeys only the URI.
         #[cfg(not(target_os = "macos"))]
         "steam_ui" => match spec.value.as_str() {
             "bigpicture" => Some("steam -gamepadui steam://open/bigpicture".into()),

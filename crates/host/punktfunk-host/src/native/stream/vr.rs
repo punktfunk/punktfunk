@@ -2056,7 +2056,7 @@ mod imp {
     }
 
     /// The trailer of a frame the driver reported, its target time on the session clock. A range
-    /// or a pose the wire cannot carry is no pose.
+    /// or a pose the wire cannot carry is no pose. It asks for no gaze: the VR driver reads none.
     fn trailer(m: &VrFrameMeta, clock: &SessionClock) -> Option<FrameTrailer> {
         let range = match m.range {
             range::SDR => DynamicRange::Sdr,
@@ -2068,6 +2068,7 @@ mod imp {
             orientation: m.pose.orientation,
             predicted_ns: mono_to_wire(clock, m.target_ns),
             range,
+            gaze_wanted: false,
         })
     }
 
@@ -2265,7 +2266,7 @@ mod imp {
         };
         let eyes = |e: wire::Eyes| {
             let mut out = plane::Eyes::default();
-            for (i, eye) in e.0.iter().enumerate() {
+            for (i, eye) in e.eyes.iter().enumerate() {
                 out.eyes[i] = plane::Eye {
                     gaze: eye.gaze.unwrap_or_default(),
                     openness: eye.openness.unwrap_or_default(),
@@ -2681,16 +2682,19 @@ mod imp {
                     Some(reported(hand(2.0, Some(40)), 200)),
                     Some(reported(hand(3.0, None), 400)),
                 ],
-                gaze: Some(Eyes([
-                    Eye {
-                        gaze: Some([0.1, 0.2, -0.9]),
-                        openness: None,
-                    },
-                    Eye {
-                        gaze: None,
-                        openness: Some(0.7),
-                    },
-                ])),
+                gaze: Some(Eyes {
+                    eyes: [
+                        Eye {
+                            gaze: Some([0.1, 0.2, -0.9]),
+                            openness: None,
+                        },
+                        Eye {
+                            gaze: None,
+                            openness: Some(0.7),
+                        },
+                    ],
+                    measured_ns: now,
+                }),
                 ..head_at(1.0)
             };
             let s = sample(&state, &clock);
@@ -2744,7 +2748,10 @@ mod imp {
                 openness: Some(1.0),
             };
             let state = State {
-                gaze: Some(Eyes([eye; 2])),
+                gaze: Some(Eyes {
+                    eyes: [eye; 2],
+                    measured_ns: 0,
+                }),
                 ..head_at(1.0)
             };
             let s = sample(&state, &SessionClock::new());
@@ -2818,6 +2825,7 @@ mod imp {
                 orientation: [1.0, 0.0, 0.0, 0.0],
                 predicted_ns: 7,
                 range: DynamicRange::Sdr,
+                gaze_wanted: false,
             }
         }
 

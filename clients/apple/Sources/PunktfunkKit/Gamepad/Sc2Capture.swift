@@ -209,6 +209,12 @@ public final class Sc2Capture {
         #endif
     }
 
+    /// The type `source` is declared as to the host. Never call with `lock` held.
+    private func wireKind(_ source: UInt64) -> PunktfunkConnection.GamepadType {
+        if isClassicSource(source) { return .steamController }
+        return isDongleSource(source) ? .steamController2Puck : .steamController2
+    }
+
     /// Whether `source` is a 2015 Steam Controller. Safe from any thread; never call with `lock` held.
     private func isClassicSource(_ source: UInt64) -> Bool {
         if source == Self.bleSource { return link.isClassic }
@@ -252,7 +258,7 @@ public final class Sc2Capture {
         suspended = false
         lock.unlock()
         // Take the hardware off the menu-nav reader (iOS): one peripheral, one central.
-        manager.holdSc2Hardware(true)
+        manager.holdSc2Hardware(for: side)
         movedSub = manager.sidesMoved.sink { [weak self] move in
             MainActor.assumeIsolated { self?.sidesMoved(move) }
         }
@@ -348,7 +354,7 @@ public final class Sc2Capture {
         if Self.running === self { Self.running = nil }
         movedSub = nil
         manager.steamController2Claims = 0
-        manager.holdSc2Hardware(false)
+        manager.holdSc2Hardware(for: nil)
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers.removeAll()
         releaseAll(reason: "stop")
@@ -613,8 +619,7 @@ public final class Sc2Capture {
                 // four controller slots; a Windows host folds it onto the wired identity), so
                 // it declares its own kind — a wired or BLE pad stays `.steamController2`.
                 let dongle = self.isDongleSource(source)
-                let kind: PunktfunkConnection.GamepadType = self.isClassicSource(source)
-                    ? .steamController : dongle ? .steamController2Puck : .steamController2
+                let kind = self.wireKind(source)
                 // A pad waits for a side while its window places new controllers elsewhere:
                 // `claimPending` holds its reports back until the sides move.
                 guard self.manager.sides.newcomersLand(on: self.side) else {
@@ -699,19 +704,22 @@ public final class Sc2Capture {
         log.info("SC2: wire pad \(index) released (\(reason))")
     }
 
-    /// Drop the GameController shadow exactly while this capture holds a claimed wire slot.
+    /// Tell the manager how many pads this capture has claimed and the type of one: it drops
+    /// that many GameController shadows, and the console names that type.
     ///
-    /// Not for the capture's lifetime: the capture is built for every stream the toggle is on
-    /// for, whether or not an SC2 is reachable, and suppressing on that would leave a pad the
-    /// capture cannot open (Input Monitoring refused, nothing paired) forwarded on NEITHER
-    /// plane — worse than the double feed this exists to stop. Never called holding `lock`:
-    /// the setter rebuilds the manager's published pad list.
+    /// The shadows are not dropped for the capture's lifetime: the capture is built for every
+    /// stream the toggle is on for, whether or not an SC2 is reachable, and suppressing on that
+    /// would leave a pad the capture cannot open (Input Monitoring refused, nothing paired)
+    /// forwarded on NEITHER plane — worse than the double feed this exists to stop. Never called
+    /// holding `lock`: the setter rebuilds the manager's published pad list.
     @MainActor
     private func syncShadowSuppression() {
         lock.lock()
-        let owned = sources.values.filter { $0.padIndex != nil }.count
+        let owned = sources.filter { $0.value.padIndex != nil }.keys
         lock.unlock()
-        manager.steamController2Claims = owned
+        manager.claimSc2(
+            owned.count,
+            kind: owned.first.map(wireKind))
     }
 
     /// Release every source — the stop/suspend teardown, with the pads still attached.

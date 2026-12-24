@@ -300,10 +300,10 @@ final class SessionModel: ObservableObject {
     /// The map of the sides over this stream: while set, the pads are its, as they are an open
     /// ring's, and their presses go to it with their wire pad.
     @Published var mapNav: ((RingNav, UInt32?) -> Void)?
-    /// Set while the console's launch hold covers this stream: a captured Steam Controller is the
-    /// console's then, as it is an open ring's.
-    var consoleNav: ((RingNav) -> Void)? {
-        didSet { sc2Capture?.ringOpen = consoleNav != nil }
+    /// Set while the console's launch hold covers this stream: the stream's controllers are the
+    /// console's then, as they are an open ring's, and their presses go to it with their wire pad.
+    var consoleNav: ((RingNav, UInt32) -> Void)? {
+        didSet { withholdPads(consoleNav != nil) }
     }
     /// Opens the map of the sides from the ring, for the controller on this wire pad or (nil)
     /// the keyboard. Nil where the ring offers no map.
@@ -325,13 +325,23 @@ final class SessionModel: ObservableObject {
     /// The ring is up: the pad belongs to it (flushed on the host, edges become navigation).
     func setRingOpen(_ open: Bool) {
         if open { refreshStreamedGame() }
-        gamepadCapture?.ringOpen = open
-        virtualPad?.masked = open
-        // A captured SC2 never enters GamepadCapture, so it hands the ring its pad itself.
-        sc2Capture?.ringOpen = open || consoleNav != nil
+        withholdPads(open || consoleNav != nil)
         #if os(tvOS)
         remotePointer?.ringOpen = open
         #endif
+    }
+
+    /// The ring or the console's launch hold owns this stream's pads (`true`), or the game does.
+    private func withholdPads(_ on: Bool) {
+        gamepadCapture?.ringOpen = on
+        virtualPad?.masked = on
+        // A captured SC2 never enters GamepadCapture, so it hands over its pad itself.
+        sc2Capture?.ringOpen = on
+    }
+
+    /// A press on a controller the stream holds, while the ring or the launch hold owns it.
+    private func padNav(_ nav: RingNav, _ pad: UInt32) {
+        if let consoleNav { consoleNav(nav, pad) } else { onRingNav?(nav, pad) }
     }
 
     /// One synthetic system-button tap on the host's pad (a `GamepadWire` bit) — the ring's
@@ -1388,9 +1398,7 @@ final class SessionModel: ObservableObject {
             sc2.onDisconnectRequest = { [weak self] in self?.disconnect() }
             // The shortcuts and the ring's pad path, the same hooks GamepadCapture gets below.
             sc2.onShortcut = { [weak self] action, phase in self?.onShortcut?(action, phase, nil) }
-            sc2.onRingNav = { [weak self] nav, pad in
-                if let console = self?.consoleNav { console(nav) } else { self?.onRingNav?(nav, pad) }
-            }
+            sc2.onRingNav = { [weak self] nav, pad in self?.padNav(nav, pad) }
             sc2.ringOpen = consoleNav != nil
             // Claim/release → the bottom-stack badge (the capture's only UI surface).
             sc2.onPhaseChange = { [weak self] phase in self?.noteSc2Phase(phase) }
@@ -1412,7 +1420,8 @@ final class SessionModel: ObservableObject {
         // setting that fixes it. Already main-actor (GamepadCapture fires it there).
         capture.onMotionUnreachable = { [weak self] kind in self?.flash(\.motionUnreachable, kind) }
         capture.onShortcut = { [weak self] action, phase, pad in self?.onShortcut?(action, phase, pad) }
-        capture.onRingNav = { [weak self] nav, pad in self?.onRingNav?(nav, pad) }
+        capture.onRingNav = { [weak self] nav, pad in self?.padNav(nav, pad) }
+        capture.ringOpen = consoleNav != nil
         capture.start()
         capture.onOwnershipChange = { [weak feedback] owned in feedback?.setSilenced(!owned) }
         resources.add(capture, stop: capture.stop)

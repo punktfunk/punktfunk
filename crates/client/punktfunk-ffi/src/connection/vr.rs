@@ -17,7 +17,8 @@ pub const PUNKTFUNK_VR_STATE_HEAD: u8 = 1;
 pub const PUNKTFUNK_VR_STATE_LEFT_HAND: u8 = 2;
 /// [`PunktfunkVrState::present`]: `right_hand` holds a pose.
 pub const PUNKTFUNK_VR_STATE_RIGHT_HAND: u8 = 4;
-/// [`PunktfunkVrState::present`]: `eyes` holds a reading.
+/// [`PunktfunkVrState::present`]: `eyes` holds a reading. The library sends it only while the
+/// newest frame's [`PunktfunkVrRenderPose::gaze_wanted`] is set.
 pub const PUNKTFUNK_VR_STATE_EYES: u8 = 8;
 /// [`PunktfunkVrState::present`]: `left` holds a controller.
 pub const PUNKTFUNK_VR_STATE_LEFT: u8 = 16;
@@ -153,7 +154,7 @@ pub struct PunktfunkVrController {
 /// open. A value whose `valid` bit is clear is not read.
 #[cfg(feature = "quic")]
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct PunktfunkVrEyes {
     pub gaze: [[f32; 3]; 2],
     pub openness: [f32; 2],
@@ -161,6 +162,16 @@ pub struct PunktfunkVrEyes {
     pub valid: u8,
     /// Zero.
     pub reserved: [u8; 3],
+}
+
+/// Which values are there. A gaze is personal, so no value reaches a log.
+#[cfg(feature = "quic")]
+impl std::fmt::Debug for PunktfunkVrEyes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PunktfunkVrEyes")
+            .field("valid", &self.valid)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What this client knows at one instant, for [`punktfunk_connection_send_vr_state`]. A body
@@ -196,6 +207,10 @@ pub struct PunktfunkVrState {
     pub reserved2: [u8; 4],
     pub left: PunktfunkVrController,
     pub right: PunktfunkVrController,
+    /// When the report `eyes` comes from reached this client, on the clock of `pose_ns`. 0 is no
+    /// time, and a gaze without a time is no gaze. A caller whose struct ends before this field
+    /// sends 0.
+    pub eyes_ns: u64,
 }
 
 /// The pose the host rendered one frame at: where the head was predicted to be, and for when.
@@ -211,8 +226,10 @@ pub struct PunktfunkVrRenderPose {
     pub orientation: [f32; 4],
     /// `PUNKTFUNK_VR_RANGE_*`: what the frame's picture holds.
     pub range: u8,
+    /// Non-zero while the host asks for the player's gaze.
+    pub gaze_wanted: u8,
     /// Zero.
-    pub reserved: [u8; 3],
+    pub reserved: [u8; 2],
 }
 
 /// Everything one hand's controller shall play. [`punktfunk_connection_next_vr_output`] writes it
@@ -254,13 +271,17 @@ const _: () = {
     );
     assert!(size_of::<PunktfunkVrEyes>() == 36);
     assert!(
-        size_of::<PunktfunkVrState>() == 328
+        size_of::<PunktfunkVrState>() == 336
             && offset_of!(PunktfunkVrState, pose_ns) == 8
             && offset_of!(PunktfunkVrState, head) == 24
             && offset_of!(PunktfunkVrState, eyes) == 192
             && offset_of!(PunktfunkVrState, left) == 232
+            && offset_of!(PunktfunkVrState, eyes_ns) == VR_STATE_MIN_SIZE
     );
-    assert!(size_of::<PunktfunkVrRenderPose>() == 40);
+    assert!(
+        size_of::<PunktfunkVrRenderPose>() == 40
+            && offset_of!(PunktfunkVrRenderPose, gaze_wanted) == 37
+    );
     assert!(
         size_of::<PunktfunkVrOutput>() == 32
             && offset_of!(PunktfunkVrOutput, frequency_hz) == 8
@@ -320,14 +341,17 @@ impl From<&PunktfunkVrController> for vr::Controller {
     }
 }
 
+/// The wire form of `s`'s eyes and their time.
 #[cfg(feature = "quic")]
-impl From<&PunktfunkVrEyes> for vr::Eyes {
-    fn from(e: &PunktfunkVrEyes) -> Self {
-        let eye = |i: usize| vr::Eye {
-            gaze: (e.valid & (1 << i) != 0).then_some(e.gaze[i]),
-            openness: (e.valid & (1 << (i + 2)) != 0).then_some(e.openness[i]),
-        };
-        vr::Eyes([eye(0), eye(1)])
+fn wire_eyes(s: &PunktfunkVrState) -> vr::Eyes {
+    let e = &s.eyes;
+    let eye = |i: usize| vr::Eye {
+        gaze: (e.valid & (1 << i) != 0).then_some(e.gaze[i]),
+        openness: (e.valid & (1 << (i + 2)) != 0).then_some(e.openness[i]),
+    };
+    vr::Eyes {
+        eyes: [eye(0), eye(1)],
+        measured_ns: s.eyes_ns,
     }
 }
 
@@ -349,7 +373,7 @@ fn wire_state(s: &PunktfunkVrState) -> vr::State {
             (all && has(PUNKTFUNK_VR_STATE_LEFT_HAND)).then(|| (&s.left_hand).into()),
             (all && has(PUNKTFUNK_VR_STATE_RIGHT_HAND)).then(|| (&s.right_hand).into()),
         ],
-        gaze: (all && has(PUNKTFUNK_VR_STATE_EYES)).then(|| (&s.eyes).into()),
+        gaze: (all && has(PUNKTFUNK_VR_STATE_EYES)).then(|| wire_eyes(s)),
         controllers: [
             has(PUNKTFUNK_VR_STATE_LEFT).then(|| (&s.left).into()),
             has(PUNKTFUNK_VR_STATE_RIGHT).then(|| (&s.right).into()),
@@ -414,7 +438,8 @@ fn c_render_pose(t: &vr::FrameTrailer) -> PunktfunkVrRenderPose {
         position: t.position,
         orientation: t.orientation,
         range: t.range as u8,
-        reserved: [0; 3],
+        gaze_wanted: u8::from(t.gaze_wanted),
+        reserved: [0; 2],
     }
 }
 
@@ -583,6 +608,7 @@ mod tests {
             },
             left: controller(40, 55),
             right: controller(80, 230),
+            eyes_ns: 2_000_000_000_007,
             ..Default::default()
         }
     }
@@ -624,7 +650,11 @@ mod tests {
         let [l, r] = w.controllers.map(Option::unwrap);
         assert_controller(&l, &c.left, Some(55));
         assert_controller(&r, &c.right, Some(100));
-        let vr::Eyes([le, re]) = w.gaze.unwrap();
+        let vr::Eyes {
+            eyes: [le, re],
+            measured_ns,
+        } = w.gaze.unwrap();
+        assert_eq!(measured_ns, c.eyes_ns);
         assert_eq!((le.gaze, le.openness), (Some(c.eyes.gaze[0]), None));
         assert_eq!((re.gaze, re.openness), (None, Some(c.eyes.openness[1])));
     }
@@ -644,7 +674,28 @@ mod tests {
         assert!(w.controllers[0].is_none() && w.controllers[1].is_some());
     }
 
-    /// Each render-pose field lands in the C field of its name; the range is PQ, not a default.
+    /// `Debug` of the C eyes, alone or in a state, says which values are there and prints none.
+    #[test]
+    fn the_debug_of_c_eyes_holds_no_gaze() {
+        let mut c = full();
+        // `full()` has digits here that the search below looks for.
+        c.pose_ns = 1;
+        c.eyes.gaze = [
+            [0.123456, -0.234567, 0.345678],
+            [0.567891, 0.678912, -0.789123],
+        ];
+        c.eyes.openness = [0.456789, 0.891234];
+        let said = format!("{:?} {c:?} {:#?} {c:#?}", c.eyes, c.eyes);
+        for digits in [
+            "123456", "234567", "345678", "456789", "567891", "678912", "789123", "891234",
+        ] {
+            assert!(!said.contains(digits), "{digits}");
+        }
+        assert!(said.contains(&format!("valid: {}", c.eyes.valid)));
+    }
+
+    /// Each render-pose field lands in the C field of its name; the range and the wish for a gaze
+    /// are no defaults.
     #[test]
     fn a_render_pose_crosses_field_by_field() {
         let t = vr::FrameTrailer {
@@ -652,17 +703,23 @@ mod tests {
             orientation: [0.4, 0.5, 0.6, 0.7],
             predicted_ns: 987_654_321,
             range: vr::DynamicRange::Pq,
+            gaze_wanted: true,
         };
         let c = c_render_pose(&t);
         assert_eq!(c.predicted_ns, 987_654_321);
         assert_eq!(c.position, [1.0, 2.0, 3.0]);
         assert_eq!(c.orientation, [0.4, 0.5, 0.6, 0.7]);
-        assert_eq!(c.range, PUNKTFUNK_VR_RANGE_PQ);
+        assert_eq!((c.range, c.gaze_wanted), (PUNKTFUNK_VR_RANGE_PQ, 1));
         let sdr = vr::FrameTrailer {
             range: vr::DynamicRange::Sdr,
             ..t
         };
         assert_eq!(c_render_pose(&sdr).range, PUNKTFUNK_VR_RANGE_SDR);
+        let unwanted = vr::FrameTrailer {
+            gaze_wanted: false,
+            ..t
+        };
+        assert_eq!(c_render_pose(&unwanted).gaze_wanted, 0);
     }
 
     /// Each field lands in the C field of its name, every value distinct.
@@ -759,6 +816,7 @@ mod tests {
     }
 
     /// A short `struct_size` and a null state are statuses; a longer one reads its own prefix.
+    /// A caller whose struct ends before `eyes_ns` is read whole, its gaze with time 0.
     #[test]
     fn a_state_is_read_by_its_own_size() {
         let mut c = full();
@@ -766,6 +824,10 @@ mod tests {
         unsafe {
             let state = |c: *const PunktfunkVrState| sized(c, VR_STATE_MIN_SIZE);
             assert_eq!(state(&c), Ok(c));
+            c.struct_size = VR_STATE_MIN_SIZE as u32;
+            let first = PunktfunkVrState { eyes_ns: 0, ..c };
+            assert_eq!(state(&c), Ok(first));
+            assert_eq!(wire_state(&first).gaze.map(|g| g.measured_ns), Some(0));
             c.struct_size = VR_STATE_MIN_SIZE as u32 - 1;
             assert_eq!(state(&c), Err(PunktfunkStatus::InvalidArg));
             assert_eq!(state(std::ptr::null()), Err(PunktfunkStatus::NullPointer));

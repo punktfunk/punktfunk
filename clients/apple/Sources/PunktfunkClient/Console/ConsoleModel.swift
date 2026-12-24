@@ -43,6 +43,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     let screens = HostScreenStore.shared
     let nowPlaying: NowPlayingStore
     let waker: HostWaker
+    /// The side this console draws.
+    let side: UUID
     let actions: Actions
     /// The pairing ceremony the console's PIN screen drives.
     let ceremony = PairCeremony()
@@ -100,7 +102,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
 
     init?(entry: StoredHost?, stream: Bool, pin: StreamPreset?, store: HostStore,
           discovery: HostDiscovery, presets: PresetStore, power: HostPowerStore,
-          nowPlaying: NowPlayingStore, waker: HostWaker, actions: Actions) {
+          nowPlaying: NowPlayingStore, waker: HostWaker, side: UUID, actions: Actions) {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
             let bridge = ConsoleBridge(
                 options: Self.options(
@@ -117,6 +119,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         self.power = power
         self.nowPlaying = nowPlaying
         self.waker = waker
+        self.side = side
         self.actions = actions
         self.shelf = entry
         wirePads()
@@ -223,9 +226,9 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         followMap()
     }
 
-    /// This console draws `side` of a window with `sides`: it reads only that side's
-    /// controllers, and ☰ opens the map.
-    func join(_ sides: WindowSides, side: UUID) {
+    /// This console's window has `sides`: it reads only its own side's controllers, and ☰ opens
+    /// the map.
+    func join(_ sides: WindowSides) {
         guard sides.bridge != nil else { return }
         self.sides = sides
         pads.side = side
@@ -429,8 +432,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         bridge.push(
             .pads,
             ConsoleJSON.pads(
-                pads, active: active, others: others, waitsOn: m.board.waitsOn,
-                bluetoothOff: m.bluetoothRefused))
+                pads, active: active, captured: m.capturedSc2Kind(on: side), others: others,
+                waitsOn: m.board.waitsOn, bluetoothOff: m.bluetoothRefused))
     }
 
     private static func number(_ pad: inout ConsoleJSON.Pad, _ card: PlayerBoard.Card) {
@@ -511,14 +514,15 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         }
     }
 
-    /// A press on a Steam Controller the covered stream has captured, which `pads` cannot read.
-    /// The launch hold answers A and B alone.
-    func nav(_ press: RingNav) {
-        switch press {
-        case .confirm: fromPad(.confirm)
-        case .back: fromPad(.back)
-        default: break
-        }
+    /// A press on a controller the covered stream holds, on wire pad `pad`, which `pads` does not
+    /// read. The launch hold answers A and B alone. A map open over it takes the D-pad, A, B and X
+    /// of the controller it is open for, and another's only once that one left (`MapWho.ignores`).
+    func nav(_ press: RingNav, pad: UInt32) {
+        let who = bridge.mapWho
+        guard !who.ignores(press: pad, on: GamepadManager.shared.board), let event = press.mapEvent,
+            who != .none || event == .confirm || event == .back
+        else { return }
+        fromPad(event)
     }
 
     @discardableResult
