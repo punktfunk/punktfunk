@@ -134,6 +134,7 @@ pub struct Libva {
     pub initialize: unsafe extern "C" fn(VaDisplay, *mut c_int, *mut c_int) -> VaStatus,
     pub terminate: unsafe extern "C" fn(VaDisplay) -> VaStatus,
     pub error_str: unsafe extern "C" fn(VaStatus) -> *const c_char,
+    pub query_vendor_string: unsafe extern "C" fn(VaDisplay) -> *const c_char,
     pub query_config_entrypoints:
         unsafe extern "C" fn(VaDisplay, c_int, *mut c_int, *mut c_int) -> VaStatus,
     pub max_entrypoints: unsafe extern "C" fn(VaDisplay) -> c_int,
@@ -235,6 +236,7 @@ impl Libva {
             let initialize = get!(va, "vaInitialize");
             let terminate = get!(va, "vaTerminate");
             let error_str = get!(va, "vaErrorStr");
+            let query_vendor_string = get!(va, "vaQueryVendorString");
             let query_config_entrypoints = get!(va, "vaQueryConfigEntrypoints");
             let max_entrypoints = get!(va, "vaMaxNumEntrypoints");
             let create_config = get!(va, "vaCreateConfig");
@@ -264,6 +266,7 @@ impl Libva {
                 initialize,
                 terminate,
                 error_str,
+                query_vendor_string,
                 query_config_entrypoints,
                 max_entrypoints,
                 create_config,
@@ -297,14 +300,7 @@ impl Libva {
         // SAFETY: `vaErrorStr` is documented total — it returns a pointer into libva's
         // static string table for any input, valid while the library is loaded, which
         // `&self` proves.
-        let text = unsafe {
-            let p = (self.error_str)(status);
-            if p.is_null() {
-                String::new()
-            } else {
-                std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
-            }
-        };
+        let text = unsafe { copy_va_cstr((self.error_str)(status)) }.unwrap_or_default();
         if text.is_empty() {
             anyhow!("{what} failed ({status})")
         } else {
@@ -321,6 +317,18 @@ impl Libva {
     }
 }
 
+/// Copy a libva-owned NUL-terminated string, or `None` when `p` is null.
+///
+/// # Safety
+/// If `p` is non-null, it must point to a valid NUL-terminated string for this call.
+unsafe fn copy_va_cstr(p: *const c_char) -> Option<String> {
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: caller guarantees `p` is non-null and NUL-terminated for this call.
+    Some(unsafe { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() })
+}
+
 /// Initialised `VADisplay` over a DRM render node.
 pub struct Display {
     pub va: Libva,
@@ -335,6 +343,7 @@ pub struct Display {
 // SAFETY: the display is created and used from ONE thread, and `Send` only permits
 // MOVING that ownership. libva is not safe for concurrent calls on one display, which
 // is why `Sync` is deliberately absent: its one owner's thread is the serialisation.
+// The one call made beside that thread is `encode::CodedSync`'s `vaSyncBuffer`.
 unsafe impl Send for Display {}
 
 /// PCI vendor of a render node in Vulkan `vendorID` units. A platform or
@@ -456,6 +465,13 @@ impl Display {
 }
 
 impl Display {
+    /// Driver identification string (`vaQueryVendorString`).
+    pub fn vendor_string(&self) -> Option<String> {
+        // SAFETY: `self.display` is live; libva owns the returned NUL-terminated string
+        // until `vaTerminate`.
+        unsafe { copy_va_cstr((self.va.query_vendor_string)(self.display)) }
+    }
+
     /// Asked before `vaCreateConfig` so an unsupported profile is a named refusal,
     /// not a driver status code.
     pub fn require_entrypoint(&self, profile: c_int) -> Result<()> {
