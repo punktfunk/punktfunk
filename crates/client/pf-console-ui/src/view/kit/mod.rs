@@ -5,12 +5,10 @@
 //! handler it was given, and the screen's handler [`send`](super::prelude::send)s.
 
 mod blurb;
-#[cfg_attr(not(test), allow(dead_code))]
-// No screen that needs it is drawn from a component yet.
+#[cfg_attr(not(test), allow(dead_code))] // No screen that needs it is drawn from a component yet.
 mod key_tray;
 mod keyboard;
 mod list;
-#[cfg_attr(not(test), allow(dead_code))] // As above.
 mod notice;
 #[cfg_attr(not(test), allow(dead_code))] // As above.
 mod pill;

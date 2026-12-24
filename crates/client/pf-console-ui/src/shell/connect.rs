@@ -449,8 +449,9 @@ impl Shell {
         if playing.is_empty() {
             return false;
         }
-        let ask = crate::screens::prompt::PromptScreen::second_stream(&playing);
-        self.apply_nav(Nav::Push(Box::new(Screen::Prompt(ask))));
+        let ask = crate::screens::prompt::Question::second_stream(&playing);
+        let ask = Screen::Prompt(crate::view::Hosted::of(ask));
+        self.apply_nav(Nav::Push(Box::new(ask)));
         true
     }
 
@@ -927,7 +928,7 @@ impl Shell {
         }
         let stalled = std::mem::take(&mut self.scan_stalled);
         if stalled && crate::screens::settings::rows::wifi_lock_asks(&self.device, &self.settings) {
-            let ask = crate::screens::prompt::PromptScreen::wifi_lock();
+            let ask = crate::view::Hosted::of(crate::screens::prompt::Question::wifi_lock());
             self.apply_nav(Nav::Push(Box::new(Screen::Prompt(ask))));
         }
     }
@@ -1312,8 +1313,9 @@ impl Shell {
             .filter(|n| !n.is_empty())
             .unwrap_or(id);
         let host = self.host_name(&intent);
-        let screen = crate::screens::unlock::UnlockScreen::new(intent, (name, host), pin, error);
-        self.apply_nav(Nav::Push(Box::new(Screen::Unlock(screen))));
+        let ask = crate::screens::unlock::Unlock::new(intent, (name, host), pin, error);
+        let ask = Screen::Unlock(crate::view::Hosted::of(ask));
+        self.apply_nav(Nav::Push(Box::new(ask)));
     }
 
     /// The profile `intent` names, as its box last listed it.

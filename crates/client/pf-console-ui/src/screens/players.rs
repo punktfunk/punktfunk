@@ -378,7 +378,9 @@ impl PlayersScreen {
             Target::Add => self.activate_add(ctx, fx),
             Target::NoPads | Target::Others => Some(MenuPulse::Boundary),
             Target::Grants => {
-                fx.push(Screen::Grants(super::grants::GrantsScreen::new()));
+                fx.push(Screen::Grants(crate::view::Hosted::of(
+                    super::grants::Grants::default(),
+                )));
                 Some(MenuPulse::Confirm)
             }
         }

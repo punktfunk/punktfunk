@@ -24,7 +24,7 @@ pub(crate) fn View(
 ) -> Element {
     rsx! {
         column { fill: true, grow: true, least: 0.0, onback: |_| send(Msg::Back),
-            Blurb { words: intro }
+            Blurb { words: intro, yields: true }
             List {
                 rows: rows.clone(),
                 typing,

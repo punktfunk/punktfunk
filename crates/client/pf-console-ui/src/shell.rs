@@ -712,6 +712,7 @@ impl Shell {
             store: &*self.store,
             pads: &self.pads,
             streaming: self.console.streaming(),
+            bluetooth_off: self.console.bluetooth_off(),
             device: &self.device,
             t,
             profiles: &self.profiles,
@@ -971,9 +972,6 @@ impl Shell {
         if let Some(Screen::Players(p)) = self.stack.last_mut() {
             p.others = self.console.other_devices();
             p.bluetooth = self.console.bluetooth();
-        }
-        if let Some(Screen::Grants(g)) = self.stack.last_mut() {
-            g.bluetooth_off = self.console.bluetooth_off();
         }
         if testing && matches!(self.stack.last(), Some(Screen::ShortcutRow(_))) {
             if let Some(state) = self.console.take_pad_test() {
@@ -2128,7 +2126,7 @@ impl Shell {
         if !self.device.can_quit() {
             return Some(MenuPulse::Boundary);
         }
-        let exit = crate::screens::prompt::PromptScreen::exit();
+        let exit = crate::view::Hosted::of(crate::screens::prompt::Question::exit());
         self.apply_nav(Nav::Push(Box::new(Screen::Prompt(exit))));
         Some(MenuPulse::Confirm)
     }

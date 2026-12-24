@@ -268,6 +268,7 @@ impl Keyboard {
     }
 
     /// The number pad of a PIN field, its plate on 1.
+    #[cfg(test)]
     pub(crate) fn pad() -> Keyboard {
         Keyboard {
             row: 0,
@@ -430,6 +431,7 @@ impl Keyboard {
 
     /// Lowers the tray to stand in `room` dp where its full height does not: the keys shrink,
     /// never under [`FIT_FLOOR`] of their height, and the gaps and the padding hold.
+    #[cfg(test)]
     pub(crate) fn fit(&mut self, room: f64) {
         self.fit = 1.0;
         let rest = self.tray_height() - self.keys_height();
@@ -437,11 +439,13 @@ impl Keyboard {
     }
 
     /// Whether the keys stand at their full height.
+    #[cfg(test)]
     pub(crate) fn is_full(&self) -> bool {
         self.fit >= 1.0
     }
 
     /// The keys' own height at full size, without the gaps and the padding, dp.
+    #[cfg(test)]
     fn keys_height(&self) -> f64 {
         key_rows(self.layer).len() as f64 * KEY_H
     }

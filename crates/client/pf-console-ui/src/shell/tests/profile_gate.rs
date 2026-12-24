@@ -95,12 +95,6 @@ fn a_connect_asks_for_the_list_before_it_dials() {
     assert!(s.connect.asking().is_none() && s.take_action().is_none());
 }
 
-fn draw(s: &mut Shell) {
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
-}
-
 /// Two profiles and no saved pick: the picker, whose pick dials as it and is not saved.
 /// The next connect asks again, led by that pick.
 #[test]

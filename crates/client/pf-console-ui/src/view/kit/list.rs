@@ -6,7 +6,8 @@
 //! follows it, a finger drags and flings the rows, and a step past an end pushes them.
 //!
 //! A row's node is called by [`RowSpec::id`], so a step can take focus to it by that name. A row
-//! keeps its focus and its motion for as long as it keeps its id, wherever it goes in the list.
+//! keeps its focus and its motion for as long as it keeps its id, wherever it goes in the list. One
+//! with a handle is carried there; any other is at its new place at once.
 
 use super::row::{Heading, Row};
 use super::typing::{Typed, Typing};
@@ -43,10 +44,14 @@ pub(crate) fn List(
     ontyped: Option<EventHandler<Typed>>,
     /// OK, a click or a tap on a row, also on one that is not enabled.
     onpick: EventHandler<usize>,
+    /// A click or a tap on a row, where that is something else than OK.
+    onpress: Option<EventHandler<usize>>,
     /// Left (−1) or right (1) on a row. Without it such a step is refused.
     onadjust: Option<EventHandler<(usize, i32)>>,
     /// A press on a slider's track, and how far along it, 0–1.
     onseek: Option<EventHandler<(usize, f32)>>,
+    /// X on a row. Without it the event goes on up.
+    ontertiary: Option<EventHandler<usize>>,
     /// Focus came to a row, also in a move whose pulse the screen's step then answers with. A row
     /// that focus stays on says nothing when its place changes: keep which one it is.
     onfocus: Option<EventHandler<usize>>,
@@ -74,7 +79,7 @@ pub(crate) fn List(
                 key: "{id}",
                 id, i, row, dots, card, input, enter,
                 at: at == Some(i),
-                onpick, onadjust, onseek, onfocus, ontyped,
+                onpick, onpress, onadjust, onseek, ontertiary, onfocus, ontyped,
             }
         };
         heading.into_iter().chain([row])
@@ -105,8 +110,10 @@ fn Line(
     input: Option<Input>,
     enter: Enter,
     onpick: EventHandler<usize>,
+    onpress: Option<EventHandler<usize>>,
     onadjust: Option<EventHandler<(usize, i32)>>,
     onseek: Option<EventHandler<(usize, f32)>>,
+    ontertiary: Option<EventHandler<usize>>,
     onfocus: Option<EventHandler<usize>>,
     ontyped: Option<EventHandler<Typed>>,
 ) -> Element {
@@ -120,7 +127,7 @@ fn Line(
         Control::Toggle(on) => Some(To(f64::from(u8::from(on)), springs::FOCUS.kc())),
         _ => None,
     };
-    let track = row.clone();
+    let (track, carried) = (row.clone(), row.handle);
     rsx! {
         paint {
             id,
@@ -131,6 +138,7 @@ fn Line(
             number: knob,
             painter: Painted::new(Row { spec: row, dots, card }),
             enter,
+            glides: carried,
             input,
             ontext: move |e: Event<Zeroizing<String>>| {
                 typed.iter().for_each(|f| f.call(Typed::Text((*e.data()).clone())));
@@ -142,7 +150,9 @@ fn Line(
             },
             onsecondary: tell(system, || Typed::Done),
             onback: tell(system, || Typed::Close),
+            ontertiary: move |_| ontertiary.iter().for_each(|f| f.call(i)),
             onactivate: move |_| onpick.call(i),
+            onpress: move |_| onpress.iter().for_each(|f| f.call(i)),
             onfocus: move |_| onfocus.iter().for_each(|f| f.call(i)),
             onmove: move |e: Event<MenuDir>| {
                 let by = match *e.data() {

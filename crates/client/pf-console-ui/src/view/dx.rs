@@ -145,6 +145,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 Did::Text(words) => Rc::new(words),
                 Did::Preedit(words) => Rc::new(words),
                 Did::Activate
+                | Did::Press
                 | Did::Focus
                 | Did::Blur
                 | Did::Rest
@@ -516,10 +517,10 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "opacity" => Attr::Send(Moves::Opacity, own(name, value)),
         "enter" => Attr::Enter(own(name, value)),
         "exit" => Attr::Exit(own(name, value)),
+        "glides" => Attr::Glides(on()),
         "shown" => Attr::Shown(matches!(value, AttributeValue::None) || on()),
         "lifts" => Attr::Lifts(words()),
         "recoil" => Attr::Recoil(own(name, value)),
-        "glides" => Attr::Glides(on()),
         "slides" => Attr::Slide(own(name, value)),
         "sideways" => Attr::Sideways(on()),
         "follow" => Attr::Follow(own(name, value)),
@@ -583,7 +584,7 @@ pub(crate) mod dioxus_elements {
         column {
             width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
             autofocus group modal label id pin clear
-            shift_x shift_y scale opacity enter exit shown recoil slides
+            shift_x shift_y scale opacity enter exit shown recoil slides glides
         }
         row {
             width max_width height max_high fill grow least gap padding center edge focusable
@@ -630,6 +631,7 @@ pub(crate) mod dioxus_elements {
 
     events! {
         onactivate: ()
+        onpress: ()
         onmove: MenuDir
         onjump: isize
         onfocus: ()

@@ -23,7 +23,7 @@ pub(crate) fn View(
         };
     }
     rsx! {
-        Blurb { words: pf_l10n::client::hosts_add_hint() }
+        Blurb { words: pf_l10n::client::hosts_add_hint(), yields: true }
         List {
             rows: rows.clone(),
             typing,

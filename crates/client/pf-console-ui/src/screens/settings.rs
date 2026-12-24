@@ -74,7 +74,9 @@ impl Page {
                 Screen::PresetMenu(super::preset::PresetMenu::new(p.id.clone(), p.name.clone()))
             }
             Page::PresetStarter => Screen::PresetStarter(super::preset::PresetStarter::new()),
-            Page::Customize => Screen::Customize(super::library::CustomizeScreen::new()),
+            Page::Customize => {
+                Screen::Customize(crate::view::Hosted::of(super::library::Customize::default()))
+            }
             Page::Palette => {
                 Screen::Palette(super::palette::PaletteScreen::new(&ctx.settings.ui_palette))
             }
@@ -84,7 +86,9 @@ impl Page {
             Page::Shortcuts => {
                 Screen::Shortcuts(super::shortcuts::ShortcutsScreen::new(ctx, scope))
             }
-            Page::ResetPrompt => Screen::Prompt(super::prompt::PromptScreen::reset_settings()),
+            Page::ResetPrompt => Screen::Prompt(crate::view::Hosted::of(
+                super::prompt::Question::reset_settings(),
+            )),
             Page::Licenses => Screen::Licenses(super::licenses::LicensesScreen::new(fx)),
         }
     }
@@ -438,9 +442,9 @@ impl SettingsScreen {
             RowId::Hdr if hdr_asks_first(ctx) => {
                 return match msg {
                     ListMsg::Activate | ListMsg::Adjust(1..) => {
-                        fx.push(Screen::Prompt(
-                            super::prompt::PromptScreen::hdr_without_headroom(Default::default()),
-                        ));
+                        fx.push(Screen::Prompt(crate::view::Hosted::of(
+                            super::prompt::Question::hdr_without_headroom(Default::default()),
+                        )));
                         pulse
                     }
                     ListMsg::Adjust(_) => Some(MenuPulse::Boundary),

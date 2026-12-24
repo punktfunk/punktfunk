@@ -159,7 +159,7 @@ pub enum RowId {
     Controllers,
     /// Action row: opens `LicensesScreen`, which asks the host for its sections.
     Licenses,
-    /// Action row: the Games tab's sections, in `CustomizeScreen`.
+    /// Action row: the Games tab's sections, in `library::Customize`.
     LibrarySections,
     /// This build's version. Nothing to change.
     Version,
@@ -1492,6 +1492,7 @@ pub fn changed(ids: &[RowId], ctx: &Ctx) -> Vec<RowId> {
         store: ctx.store,
         pads: ctx.pads,
         streaming: ctx.streaming,
+        bluetooth_off: ctx.bluetooth_off,
         device: ctx.device,
         t: ctx.t,
         profiles: ctx.profiles,
@@ -1576,6 +1577,7 @@ pub fn row_spec(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
             store: ctx.store,
             pads: ctx.pads,
             streaming: ctx.streaming,
+            bluetooth_off: ctx.bluetooth_off,
             device: ctx.device,
             t: ctx.t,
             profiles: ctx.profiles,

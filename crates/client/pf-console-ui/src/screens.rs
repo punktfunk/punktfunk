@@ -219,6 +219,8 @@ pub struct Ctx<'a> {
     pub pads: &'a [PadInfo],
     /// A session streams from this process. Player numbers hold still until it ends.
     pub streaming: bool,
+    /// This app's Bluetooth access is refused, as its host last said.
+    pub(crate) bluetooth_off: bool,
     pub device: &'a Device,
     /// Shell clock in seconds (spinners, pulses).
     pub t: f64,
@@ -276,6 +278,7 @@ impl<'a> Ctx<'a> {
             store: crate::store::file_store(),
             pads: &[],
             streaming: false,
+            bluetooth_off: false,
             device: &DESKTOP,
             t: 0.0,
             profiles: &profiles::NO_PROFILES,
@@ -321,14 +324,6 @@ impl EditField {
             secure: false,
         })
     }
-
-    /// A password field. What it holds stays with the screen.
-    fn secret(label: &str) -> Option<EditField> {
-        Some(EditField {
-            secure: true,
-            ..EditField::new(label, "", false)?
-        })
-    }
 }
 
 /// Whether a text field takes a character after the text it holds.
@@ -356,7 +351,8 @@ impl TextEntry {
         }
     }
 
-    /// [`Self::secret`] for a PIN: the tray is a number pad.
+    /// [`Self::secret`] for a PIN: the tray is a number pad. The kit's keyboard is tested beside it.
+    #[cfg(test)]
     pub(crate) fn secret_digits() -> TextEntry {
         TextEntry {
             keyboard: Keyboard::pad(),
@@ -414,7 +410,8 @@ impl TextEntry {
     /// Seats the tray and the open field's slot over it in `rect`, with the screen's line
     /// over them ending at `line`, px. Where the whole tray misses the room under the line,
     /// the line gives way first and the keys shrink only by what is still missing. Returns how
-    /// much of the line shows, 0–1: it fades as the tray rises.
+    /// much of the line shows, 0–1: it fades as the tray rises. The kit's keyboard is tested beside it.
+    #[cfg(test)]
     pub(crate) fn fit_under(&mut self, line: f32, rect: Rect, k: f64) -> f64 {
         let slot = 12.0 + ROW_H + 12.0;
         let room = |top: f32| f64::from(rect.bottom - top) / k - slot;
@@ -685,7 +682,7 @@ screens! {
     Settings(settings::SettingsScreen),
     AddHost(Hosted<add_host::AddHost>),
     Pair(Hosted<pair::Pair>),
-    PinHosts(pin_hosts::PinHostsScreen),
+    PinHosts(Hosted<pin_hosts::PinHosts>),
     /// Which preset the host's primary tile connects with.
     BindPreset(Hosted<bind_preset::BindPreset>),
     /// The Controllers tab: attached pads, and the platform's grants and tests.
@@ -695,15 +692,15 @@ screens! {
     KeyComboEditor(key_combo_editor::KeyComboEditorScreen),
     CardMenu(card_menu::CardMenu),
     /// The Games tab's sections: order and switches.
-    Customize(library::CustomizeScreen),
+    Customize(Hosted<library::Customize>),
     /// The Background row's cards. Raised by the Interface section.
     Palette(palette::PaletteScreen),
     /// Controller grants and tests. Raised by the Controllers tab's last card.
-    Grants(grants::GrantsScreen),
+    Grants(Hosted<grants::Grants>),
     /// A pad's test and rumble rows. Raised by OK or a hold on its Controllers card.
     PadMenu(pad_menu::PadMenuScreen),
     /// A question the app asks through the console ([`prompt::Prompt`]).
-    Prompt(prompt::PromptScreen),
+    Prompt(Hosted<prompt::Question>),
     /// The in-stream shortcuts. Raised by the Shortcuts settings row.
     Shortcuts(shortcuts::ShortcutsScreen),
     /// One shortcut: its action, buttons or keys, press or hold. Raised by a Shortcuts row.
@@ -713,7 +710,7 @@ screens! {
     /// This app's update on offer. Raised by the About section's Update row and the home tile.
     Update(update::UpdateScreen),
     /// A title search over one host's shelf. Raised by the shelf's Search pill.
-    Search(search::SearchScreen),
+    Search(Hosted<search::Search>),
     /// A preset's menu: edit, rename, pin, delete. Raised by its Presets row.
     PresetMenu(preset::PresetMenu),
     /// Where a new preset starts: empty, or a starter. Raised by New preset.
@@ -729,7 +726,7 @@ screens! {
     /// Who plays on a host. Raised by Switch profile, and by a connect that needs a pick.
     Profiles(profiles::ProfilesScreen),
     /// A locked profile's password. Raised by a connect to one, and by the host's refusal.
-    Unlock(unlock::UnlockScreen),
+    Unlock(Hosted<unlock::Unlock>),
     /// The list screen that [`crate::testbed`] tries a console with.
     #[cfg(test)]
     Names(Hosted<crate::testbed::Names>),

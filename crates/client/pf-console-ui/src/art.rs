@@ -254,12 +254,15 @@ fn decode_near_cache_size(data: &Data, k: f64) -> Option<Image> {
 /// shelf's worth landing together stalls the GPU for a frame.
 const ADOPT_PER_FRAME: usize = 4;
 
+/// Covers at the size they are drawn at, by their title's id.
+pub(crate) type Decoded = HashMap<String, Image>;
+
 /// One screen's covers: the images it draws, what its decoder is working on, and when it
 /// last drew each title, so eviction drops the cover longest off screen. The screen hands
 /// in its titles and their display order; the bytes stay in [`LibraryShared`].
 pub(crate) struct Covers {
     /// Decoded rasters at draw size, mips baked ([`decode_poster`]). Not deferred encoded.
-    pub(crate) art: HashMap<String, Image>,
+    pub(crate) art: Decoded,
     /// Posters Skia could not decode; asked once, not every frame.
     art_failed: HashSet<String>,
     /// Covers this screen has only the bytes of, decoding off the render thread.

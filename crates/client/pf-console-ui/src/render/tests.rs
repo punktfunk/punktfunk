@@ -797,6 +797,31 @@ fn a_pointer_focuses_what_it_is_over_and_a_press_acts() {
     assert!(!past, "below the last block");
 }
 
+/// A node tells a click from OK where its listener acts on one. The plate dips for both.
+#[test]
+fn a_press_is_an_activation_where_nobody_takes_it() {
+    for takes in [true, false] {
+        let (mut tree, _, blocks) = list(2);
+        for b in &blocks {
+            tree.listen(*b, "press", true);
+        }
+        frame(&mut tree);
+        let mut heard = Vec::new();
+        let mut fire = |_: usize, ev: Event| {
+            heard.push(ev.clone());
+            ev != Event::Press || takes
+        };
+        assert!(tree.pointer(at(100.0, 25.0, PointerKind::Press), &mut fire));
+        assert!(tree.flash == 1.0, "it dips");
+        tree.menu(MenuEvent::Confirm, &mut fire);
+        let click = match takes {
+            true => vec![Event::Press],
+            false => vec![Event::Press, Event::Activate],
+        };
+        assert_eq!(heard, [click, vec![Event::Activate]].concat());
+    }
+}
+
 /// A finger moves what it is on by `dy` and lifts at rest.
 fn drag(tree: &mut Tree, dy: f64) {
     for kind in [
@@ -1485,6 +1510,32 @@ fn a_carousel_keeps_the_focused_card_at_its_start_until_its_end_shows() {
     rest_after(&mut tree, &[Left; 7]);
     assert_eq!(lefts(&tree, 0..1), [edge]);
     assert_eq!(tree.done, tree::Work::default());
+}
+
+/// Two rows that change places pass each other. One that does not glide is at its new place at
+/// once, and so are both under Reduce Motion.
+#[test]
+fn a_row_glides_to_another_place() {
+    for (glides, reduced) in [(true, false), (false, false), (true, true)] {
+        let (mut tree, _, rows) = list(3);
+        rows.iter().for_each(|r| tree.set(*r, Attr::Glides(glides)));
+        let draw = if reduced { frame_reduced } else { frame };
+        rest_after(&mut tree, &[]);
+        let top = |tree: &Tree, i: usize| tree.on_screen(rows[i]).top;
+        let was = [0, 1, 2].map(|i| top(&tree, i));
+        tree.insert(rows[0], rows[1], false);
+        draw(&mut tree);
+        let gone = [0, 1].map(|i| (top(&tree, i) - was[i]).abs());
+        match glides && !reduced {
+            true => assert!(gone.iter().all(|by| (0.1..20.0).contains(by)), "{gone:?}"),
+            false => assert_eq!(gone, [50.0; 2]),
+        }
+        assert_eq!(top(&tree, 2), was[2]);
+        for _ in 0..90 {
+            draw(&mut tree);
+        }
+        assert_eq!([1, 0, 2].map(|i| top(&tree, i)), was);
+    }
 }
 
 /// The cards glide on the spring the carousel's cursor chases on, under Reduce Motion too.

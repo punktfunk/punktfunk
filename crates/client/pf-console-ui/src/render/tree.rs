@@ -320,6 +320,10 @@ pub(crate) enum Attr {
     /// How it leaves once it is removed or not [`Attr::Shown`], where that is not back to where it
     /// came from ([`Enter`]).
     Exit(Option<Absent>),
+    /// Where a layout gives it another place in what holds it, it sets out from the one it had, along
+    /// its scroll on the cursor's spring. In no scroll it goes up or down with the tray that made it.
+    /// Under Reduce Motion it is there at once, as every other node is.
+    Glides(bool),
     /// Without this it leaves, and with it it comes back. It keeps its room either way. While it
     /// leaves and once it has, neither focus nor a pointer finds it or what it holds, and nothing in
     /// it hears an event. One that is shown from its first frame on is there at once.
@@ -329,9 +333,6 @@ pub(crate) enum Attr {
     /// gone that one is not drawn. How it comes and leaves ([`Enter::From`]) says on which spring.
     Lifts(Option<String>),
     Recoil(Option<Recoil>),
-    /// Where what stands before it in its column gets shorter or longer, it goes to its new place
-    /// from the one it had, as fast as a tray comes.
-    Glides(bool),
     Slide(Option<Slide>),
     /// A scroll runs to the right.
     Sideways(bool),
@@ -1057,10 +1058,10 @@ impl Tree {
             Attr::Send(moves, to) => self.motion(node).send(moves, to),
             Attr::Enter(enter) => self.motion(node).enter = enter,
             Attr::Exit(exit) => self.motion(node).exit = exit,
+            Attr::Glides(on) => self.motion(node).glides = on,
             Attr::Shown(on) => self.show(node, on),
             Attr::Lifts(id) => self.motion(node).lifts = id,
             Attr::Recoil(recoil) => self.motion(node).recoil = recoil,
-            Attr::Glides(on) => self.motion(node).glides = on,
             Attr::Slide(slide) => self.motion(node).slide(slide),
             Attr::Sideways(on) => {
                 let axis = if on { Axis::Horizontal } else { Axis::Vertical };
@@ -1462,9 +1463,6 @@ impl Tree {
             let whole = f64::from(u8::from(reach.1 <= whole.height()));
             motion.send(Moves::Opacity, Some(To(whole, (TRAY_K, TRAY_C))));
         }
-        if let Some(motion) = n.motion.as_mut().filter(|m| moves && m.glides) {
-            motion.behind.pos -= f64::from(by.1);
-        }
         let mut inner = scroll;
         if let Kind::Scroll(s) = &mut n.kind {
             let (view, reach) = match s.axis {
@@ -1489,10 +1487,16 @@ impl Tree {
                 self.shift(child, by);
                 continue;
             }
-            let was = self.node(child).rect;
+            let (was, stood) = (
+                self.node(child).rect,
+                moves.then(|| self.glider(child)).flatten(),
+            );
             self.settle(child, rect, inner, k, glides);
             if gave_way && moves {
                 self.set_out(child, was);
+            }
+            if let Some(from) = stood {
+                self.glide_on(child, from, by, inner);
             }
             let n = self.node(child);
             gave_way |= n.lengths.yields && n.rect.height() != was.height();
@@ -1515,6 +1519,24 @@ impl Tree {
                 s.end.pos += f64::from(by.1);
             }
         }
+    }
+
+    /// Where the last layout put a node that glides.
+    fn glider(&self, node: NodeId) -> Option<Rect> {
+        let n = self.node(node);
+        let glides = n.motion.as_ref().is_some_and(|m| m.glides);
+        (glides && n.born.is_some()).then_some(n.rect)
+    }
+
+    /// Has `node`, laid out anew in a parent that went `by`, set out for its place along `scroll` from
+    /// the one it had.
+    fn glide_on(&mut self, node: NodeId, from: Rect, by: (f32, f32), scroll: Option<NodeId>) {
+        let to = self.node(node).rect;
+        let off = match scroll.map(|s| self.axis(s)) {
+            Some(Axis::Horizontal) => to.left - from.left - by.0,
+            _ => to.top - from.top - by.1,
+        };
+        self.motion(node).behind.pos -= f64::from(off);
     }
 
     /// How far `node` stands from the start of `scroll` along it, px.
