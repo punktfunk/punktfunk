@@ -145,6 +145,9 @@ export const InviteRow: FC<{
 						<Badge variant="secondary" className="whitespace-nowrap">
 							{levelLabel(levelOfMask(invite.grants))}
 						</Badge>
+						<Badge variant="secondary" className="whitespace-nowrap">
+							{invite.shares_screen ? m.invite_row_mine() : m.invite_row_own()}
+						</Badge>
 					</div>
 					<Detail warn={status.warn}>{status.text}</Detail>
 					{invite.devices.length > 0 && (

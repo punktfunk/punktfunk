@@ -11,7 +11,7 @@ import type { InviteKnock } from "@/api/gen/model/inviteKnock";
 import type { InviteList } from "@/api/gen/model/inviteList";
 import { DialogsProvider } from "@/components/dialogs";
 import { baseLocale, overwriteGetLocale } from "@/paraglide/runtime";
-import { GRANT_ALL, PRESET_CONTROLLER, PRESET_VIEW } from "./access";
+import { type AccessDraft, PRESET_CONTROLLER, PRESET_VIEW } from "./access";
 import { InviteForm, InviteReady, ServerChoice } from "./InviteSheet";
 import {
 	answerKnock,
@@ -19,6 +19,7 @@ import {
 	chosenServer,
 	closeInviteAsk,
 	DAY,
+	HOUR,
 	hasOpenInvites,
 	INVITE_ACCESS,
 	inviteBody,
@@ -28,7 +29,6 @@ import {
 	makeInvite,
 	refusalText,
 	saveInviteServer,
-	settleAccess,
 } from "./invites";
 import { InviteRow, KnockRow, useInvites } from "./OpenInvites";
 
@@ -49,6 +49,7 @@ const invite = (more: Partial<InviteInfo> = {}): InviteInfo => ({
 	access_level: "controller",
 	until_disconnect: false,
 	until_invite_ends: true,
+	shares_screen: true,
 	knocks: [],
 	devices: [],
 	...more,
@@ -116,9 +117,9 @@ test("the choice preselects nothing, explains itself and calls no server", () =>
 	expect(isOff(html, "Next")).toBe(true);
 	expect(html).toContain("No stream passes through it.");
 	expect(html).toMatch(
-		/href="https:\/\/punktfunk\.unom\.io\/en\/legal\/privacy" target="_blank"/,
+		/href="https:\/\/punktfunk\.unom\.io\/legal\/privacy" target="_blank"/,
 	);
-	expect(html).toContain("/docs/friends-over-the-internet");
+	expect(html).toContain("/docs/run-an-invite-server");
 	expect(calls).toEqual([]);
 });
 
@@ -139,7 +140,7 @@ test("each choice writes the setting on this host and nowhere else", async () =>
 	}
 });
 
-test("the sheet starts at a day, Controller only, until the invite ends", () => {
+test("the sheet starts at a day, Controller only, on the operator's screen", () => {
 	const html = renderToStaticMarkup(
 		<InviteForm
 			onCreate={() => {}}
@@ -156,33 +157,55 @@ test("the sheet starts at a day, Controller only, until the invite ends", () => 
 		true,
 		false,
 	]);
+	expect(["My screen", "A screen of their own"].map(pressed)).toEqual([
+		true,
+		false,
+	]);
+	expect(html).toContain(
+		"/docs/friends-over-the-internet#what-your-friend-sees",
+	);
 	expect(isOff(html, "Create invite")).toBe(true);
-	expect(inviteBody(INVITE_ACCESS, DAY)).toEqual({ lifetime_secs: DAY });
 });
 
-test("another access is always sent whole, full control included", () => {
-	const view = settleAccess({ ...INVITE_ACCESS, grants: PRESET_VIEW });
-	expect(view.expiry).toBe("session");
-	expect(inviteBody(view, DAY)).toEqual({
+test("every access is sent whole, with one end or none", () => {
+	const draft = { ...INVITE_ACCESS, grants: PRESET_VIEW };
+	const sent = (expiry: AccessDraft["expiry"], shares = true) =>
+		inviteBody({ ...draft, expiry }, shares, DAY);
+	const whole = {
 		lifetime_secs: DAY,
+		shares_screen: true,
 		grants: PRESET_VIEW,
-		until_disconnect: true,
-	});
-	expect(
-		inviteBody({ ...INVITE_ACCESS, grants: GRANT_ALL, expiry: "forever" }, DAY),
-	).toEqual({ lifetime_secs: DAY, grants: GRANT_ALL, until_disconnect: false });
+		until_disconnect: false,
+		until_invite_ends: false,
+	};
+	expect(sent("invite")).toEqual({ ...whole, until_invite_ends: true });
+	expect(sent("session")).toEqual({ ...whole, until_disconnect: true });
+	expect(sent("4h")).toEqual({ ...whole, expires_in_secs: 4 * HOUR });
+	// The host ends access with the invite when it hears nothing, so "Never" is said.
+	expect(sent("forever")).toEqual(whole);
+	expect(sent("forever", false).shares_screen).toBe(false);
 });
 
 test("making an invite carries the console password", async () => {
 	const calls = answer(201, invite());
 	const made = await makeInvite(
 		new QueryClient(),
-		inviteBody(INVITE_ACCESS, DAY),
+		inviteBody(INVITE_ACCESS, true, DAY),
 		"pw",
 	);
 	expect(made.id).toBe("5f0c9a1e");
 	expect(calls).toEqual([
-		["POST /api/v1/invites", { lifetime_secs: DAY, password: "pw" }],
+		[
+			"POST /api/v1/invites",
+			{
+				lifetime_secs: DAY,
+				shares_screen: true,
+				grants: PRESET_CONTROLLER,
+				until_disconnect: false,
+				until_invite_ends: true,
+				password: "pw",
+			},
+		],
 	]);
 });
 
@@ -264,6 +287,10 @@ test("a row says how long, who joined, and whose server is silent", () => {
 	);
 	expect(joined).toContain("24 h left");
 	expect(joined).toContain("Joined: Deck, Pixel");
+	expect(joined).toContain("Sees your screen");
+	expect(row(invite({ shares_screen: false }))).toContain(
+		"Gets a separate screen",
+	);
 	const ended = row(invite({ expires_unix: NOW }));
 	expect(ended).toContain("Ended");
 	expect(ended).not.toContain("Copy link");
