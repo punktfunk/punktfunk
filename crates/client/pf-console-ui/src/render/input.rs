@@ -54,7 +54,7 @@ impl Tree {
                 Some(self.travel(dir, fire))
             }
             MenuEvent::Confirm => self.focus.map(|on| {
-                self.activate(on, fire);
+                self.activate(on, false, fire);
                 MenuPulse::Confirm
             }),
             MenuEvent::JumpBack => self.jump(-1, fire),
@@ -79,7 +79,13 @@ impl Tree {
         }
         let hit = self.places.hit(p.x as f32, p.y as f32);
         let on = (self.targets().iter().copied()).find(|t| Some(id(*t)) == hit);
+        // A small target takes a press beside it too. A key does not: the next one is as near.
+        let within = |t: &NodeId| self.places.rect(id(*t)).is_some_and(|r| p.hits(r));
+        let on = on.filter(|t| !self.on_keys() || within(t));
         match (p.kind, on) {
+            (PointerKind::Scroll { .. } | PointerKind::Move, _) if self.on_keys() => {
+                (self.modal()).is_some_and(|m| p.hits(self.on_screen(m)))
+            }
             (PointerKind::Scroll { up }, _) => {
                 match (self.sideways(), up) {
                     (false, true) => self.travel(MenuDir::Up, fire),
@@ -106,7 +112,7 @@ impl Tree {
                     |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.scroll.thrown());
                 let caught = self.around(on).is_some_and(flies);
                 if current && !caught || !self.node(on).aims {
-                    self.activate(on, fire);
+                    self.activate(on, true, fire);
                 }
                 true
             }
@@ -194,6 +200,16 @@ impl Tree {
             && scrolls.all(|s| self.axis(s) == Axis::Horizontal)
     }
 
+    /// Focus is on a key: it stands in a scroll that holds still ([`super::Attr::Still`]).
+    fn on_keys(&self) -> bool {
+        let around = self.focus.and_then(|f| self.around(f));
+        around.is_some_and(|s| self.still(s))
+    }
+
+    fn still(&self, scroll: NodeId) -> bool {
+        matches!(&self.node(scroll).kind, Kind::Scroll(s) if s.still)
+    }
+
     pub(super) fn axis(&self, scroll: NodeId) -> Axis {
         match &self.node(scroll).kind {
             Kind::Scroll(s) => s.axis,
@@ -251,9 +267,8 @@ impl Tree {
         let on = (self.listed().scrolls.iter().copied()).find(|s| Some(id(*s)) == under);
         let whole =
             |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.scroll.max == 0.0);
-        let still = |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.still);
         match on {
-            Some(s) if still(s) => None,
+            Some(s) if self.still(s) => None,
             Some(s) => {
                 let s = self.hangs_from(s).filter(|_| whole(s)).unwrap_or(s);
                 let mut around = std::iter::successors(Some(s), |s| self.node(*s).scroll);
@@ -341,17 +356,24 @@ impl Tree {
         taken
     }
 
-    /// Takes focus to the target called `id`, from wherever it is. `false` when there is none.
+    /// Takes focus to the target called `id`, from wherever it is. One that a modal node lies over
+    /// gets it once that is gone, and its scroll goes there now. `false` when there is none.
     pub(crate) fn focus_on(&mut self, id: &str, fire: Fire) -> bool {
         if self.deaf() {
             return false;
         }
         self.listed();
         let called = |t: &NodeId| self.node(*t).id.as_deref() == Some(id);
-        let Some(to) = self.reach().iter().copied().find(called) else {
+        let Some(to) = self.targets().iter().copied().find(called) else {
             return false;
         };
-        self.give(to, fire);
+        if self.reach().contains(&to) {
+            self.give(to, fire);
+        } else {
+            // A modal node that just came first notes where focus was.
+            self.reseat(fire);
+            self.behind.push(to);
+        }
         self.follow_again(to, None);
         true
     }
@@ -652,10 +674,13 @@ impl Tree {
         }
     }
 
-    fn activate(&mut self, on: NodeId, fire: Fire) {
+    /// OK on a node, or a pointer's press, which a node may tell from it ([`Event::Press`]).
+    fn activate(&mut self, on: NodeId, pressed: bool, fire: Fire) {
         self.press();
         self.stepped(Some(on), 1);
-        self.fire(on, Event::Activate, fire);
+        if !(pressed && self.fire(on, Event::Press, fire)) {
+            self.fire(on, Event::Activate, fire);
+        }
     }
 
     /// `on` takes a step this `way`: a change of its setting before the next frame comes of it

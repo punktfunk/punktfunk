@@ -339,16 +339,12 @@ pub(super) fn dump_walk(
         on_shelf(&mut s6, right, "Customize", |p| *p == Spot::Customize);
         s6.handle_menu(MenuEvent::Confirm);
         finish_motion(&mut s6);
-        // Customize lists the sections in the stored order.
-        let at = (crate::library::sections(&s6.settings.library_sections).iter())
-            .position(|(section, _)| *section == LibrarySection::Recent)
-            .expect("Customize lists Recently played");
-        let cursor = |s: &Shell| match s.stack.last() {
-            Some(Screen::Customize(c)) => c.list().map(|l| l.cursor),
-            _ => None,
-        };
+        let row = LibrarySection::Recent.id();
         press_until(&mut s6, down, "Recently played in Customize", |s| {
-            cursor(s) == Some(at)
+            let Some(Screen::Customize(c)) = s.stack.last_mut() else {
+                return false;
+            };
+            c.tree().focused().is_some_and(|(id, _)| id == row)
         });
         s6.handle_menu(MenuEvent::Confirm); // pick it up
         dump(&mut s6, 40, 8, "07h-customize", true);
@@ -1137,7 +1133,9 @@ fn store_shots_in_language() {
     let mut s = rig.shell(
         vec![
             Screen::Home(HomeScreen::new()),
-            Screen::AddHost(crate::screens::add_host::AddHostScreen::new()),
+            Screen::AddHost(crate::view::Hosted::of(
+                crate::screens::add_host::AddHost::new(),
+            )),
         ],
         LibraryShared::default(),
     );
@@ -1155,11 +1153,11 @@ fn store_shots_in_language() {
     let mut s = rig.shell(
         vec![
             Screen::Home(HomeScreen::new()),
-            Screen::Pair(crate::screens::pair::PairScreen::new(
+            Screen::Pair(crate::view::Hosted::of(crate::screens::pair::Pair::new(
                 &studio,
                 "Living Room TV",
                 crate::screens::pair::Offer::Any,
-            )),
+            ))),
         ],
         LibraryShared::default(),
     );

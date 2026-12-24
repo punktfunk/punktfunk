@@ -127,8 +127,9 @@ fn it_walks_as_the_old_tray() {
             for dir in [Up, Down, Left, Right] {
                 old.seat_on(Some(name));
                 draw(&mut old);
-                let key = new.place(&format!("key {name}"));
-                new.point(key.center(), PointerKind::Move);
+                let id = format!("key {name}");
+                assert!(new.screen.tree().focus_on(&id, &mut |_, _| false));
+                let key = new.place(&id);
                 let was = old.menu(MenuEvent::Move(dir)).1;
                 assert_eq!(is_move(was), is_move(new.go(dir)), "{dir:?} from {name}");
                 let on = new.focus().unwrap();

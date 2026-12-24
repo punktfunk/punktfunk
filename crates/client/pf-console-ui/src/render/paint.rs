@@ -133,8 +133,10 @@ impl Tree {
         let s = self.scrolled(scroll).expect("a scroll");
         s.scroll.tick(dt as f32);
         s.scroll.clamp();
-        s.end.step(0.0, TRAY_K, TRAY_C, dt);
-        s.end.settle(0.0, 0.25, 4.0);
+        for side in [&mut s.start, &mut s.end] {
+            side.step(0.0, TRAY_K, TRAY_C, dt);
+            side.settle(0.0, 0.25, 4.0);
+        }
         if !s.scroll.moving() && !s.scroll.following() {
             // A fling stops anywhere, and a finger lets go anywhere.
             s.scroll.offset = s.scroll.offset.round();
@@ -747,6 +749,7 @@ impl<'a> Walk<'a> {
     /// tree's own side a sideways one is not cut in view, and it cuts nothing above or below it: a
     /// plate's shadow falls there.
     fn scroll(&mut self, node: NodeId, s: &Scrolled, mut rect: Rect, view: &View, look: Look<'a>) {
+        rect.top += s.start.pos as f32;
         rect.bottom += s.end.pos as f32;
         let (offset, max) = (s.scroll.offset, s.scroll.max);
         let air = (PLATE_AIR * self.k) as f32;

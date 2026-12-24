@@ -432,6 +432,7 @@ fn Hears(id: &'static str) -> Element {
         row {
             id,
             onactivate: say("activate"),
+            onpress: say("press"),
             onsecondary: say("secondary"),
             ontertiary: say("tertiary"),
             onmenu: say("menu"),
@@ -468,6 +469,7 @@ fn each_event_reaches_its_listener_with_its_data() {
     );
     let all = [
         (Did::Activate, "activate ()".to_owned()),
+        (Did::Press, "press ()".to_owned()),
         (Did::Secondary, "secondary ()".to_owned()),
         (Did::Tertiary, "tertiary ()".to_owned()),
         (Did::Menu, "menu ()".to_owned()),

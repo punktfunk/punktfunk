@@ -693,8 +693,8 @@ fn a_push_keeps_the_title_and_the_chip_in_shape() {
     named_frames(&mut s, &vp, &[], 30);
     let host = super::hosts()[2].clone();
     let offer = crate::screens::pair::Offer::Any;
-    let pair = crate::screens::pair::PairScreen::new(&host, "deck", offer);
-    s.push_screen(Screen::Pair(pair));
+    let pair = crate::screens::pair::Pair::new(&host, "deck", offer);
+    s.push_screen(Screen::Pair(crate::view::Hosted::of(pair)));
     let title = s.stack.last().unwrap().view().title();
     let x = s.ui.edge(1.125) as f32;
     let mut shapes = Vec::new();

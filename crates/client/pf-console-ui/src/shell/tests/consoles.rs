@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::console::ConsoleHandles;
-use crate::screens::pair::{Offer, PairScreen};
+use crate::screens::pair::{Offer, Pair};
 use pf_client_core::sides::Rect as Part;
 
 fn console(handles: &ConsoleHandles, stack: Vec<Screen>) -> Shell {
@@ -38,7 +38,8 @@ fn two_consoles_pair_one_host_wake_another_and_keep_their_answers() {
         addr: "10.0.0.22".into(),
         ..rows[1].clone()
     };
-    let pair = Screen::Pair(PairScreen::new(&attic, "deck", Offer::Any));
+    let pair = crate::view::Hosted::of(Pair::new(&attic, "deck", Offer::Any));
+    let pair = Screen::Pair(pair);
     let mut a = console(&ha, vec![Screen::Home(HomeScreen::new()), pair]);
     let mut b = console(&hb, vec![Screen::Home(HomeScreen::new())]);
     a.sync();
@@ -391,7 +392,7 @@ fn a_sides_keyboard_and_toast_stay_inside_its_part() {
     ];
     let toast = "Dota 2 is hidden for Kid";
     for ((ww, wh), part, k) in rows {
-        let add = crate::screens::add_host::AddHostScreen::new();
+        let add = crate::view::Hosted::of(crate::screens::add_host::AddHost::new());
         let mut s = console(&ConsoleHandles::new(), vec![Screen::AddHost(add)]);
         let mut surface = marked(ww, wh);
         let mut frame = |s: &mut Shell| {

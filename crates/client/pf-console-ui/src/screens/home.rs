@@ -25,9 +25,11 @@ use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::card_menu::{Action, CardMenu};
 use crate::screens::library::LibraryScreen;
+use crate::screens::pair::{Offer, Pair};
 use crate::screens::profiles::ProfilesScreen;
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
 use crate::theme::{space, Fonts};
+use crate::view::Hosted;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Rect};
 
@@ -213,11 +215,10 @@ fn verbs(slot: &Slot<'_>, ctx: &Ctx) -> Vec<Verb> {
 
 fn run_verb(verb: Verb, h: &HostRow, ctx: &mut Ctx, fx: &mut Outbox) {
     match verb {
-        Verb::Pair => fx.push(Screen::Pair(super::pair::PairScreen::new(
-            h,
-            &ctx.device.name,
-            super::pair::Offer::Any,
-        ))),
+        Verb::Pair => {
+            let pair = Pair::new(h, &ctx.device.name, Offer::Any);
+            fx.push(Screen::Pair(Hosted::of(pair)));
+        }
         Verb::AddHost => super::card_menu::save_host(h, fx),
         Verb::Games => fx.tab = Some(crate::shell::Tab::Games),
         Verb::ConnectWith => fx.push(Screen::CardMenu(CardMenu::connect_with(h))),

@@ -528,6 +528,21 @@ fn finish_motion(s: &mut Shell) {
     s.finish_nav();
 }
 
+/// The search on the first host, its field open.
+fn searching() -> Screen {
+    use crate::screens::search::Search;
+    let device = crate::screens::Device::test();
+    let search = Search::new(&hosts()[0], &Default::default(), &device);
+    Screen::Search(crate::view::Hosted::of(search))
+}
+
+/// One frame. A component knows its open field, its rows and its keys from its first one on.
+fn draw(s: &mut Shell) {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
+}
+
 /// Step at a fixed `dt` until settle. Bound so a spring that never settles fails
 /// instead of hanging.
 fn run_motion(s: &mut Shell) -> Vec<f64> {
@@ -665,18 +680,19 @@ fn a_woken_host_connects_once() {
 }
 
 /// A pairing result belongs to the Pair screen that sent its request: another host's Pair
-/// screen on top neither shows it nor closes on it.
+/// screen on top neither shows it nor closes on it. A failure leaves its own screen up, and the
+/// screen can ask again.
 #[test]
 fn a_pairing_result_stays_with_its_own_host() {
     let rows = hosts();
     let (a, b) = (rows[0].clone(), rows[1].clone());
     let (mut s, console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::Pair(crate::screens::pair::PairScreen::new(
+        Screen::Pair(crate::view::Hosted::of(crate::screens::pair::Pair::new(
             &b,
             "deck",
             crate::screens::pair::Offer::Any,
-        )),
+        ))),
     ]);
     let paired = |req, key: &str| PairStatus {
         req,
@@ -689,14 +705,22 @@ fn a_pairing_result_stays_with_its_own_host() {
         matches!(s.stack.last(), Some(Screen::Pair(_))),
         "B's screen stays"
     );
-    // Request access is B's first row.
-    s.handle_menu(MenuEvent::Confirm);
-    let asked = (s.bus.drain().into_iter())
-        .find_map(|c| match c {
+    // Request access is B's first row. It sends nothing while it waits for an answer.
+    let ask = |s: &mut Shell| {
+        s.handle_menu(MenuEvent::Confirm);
+        let sent = s.bus.drain().into_iter().find_map(|c| match c {
             ConsoleCmd::RequestAccess { req, .. } => Some(req),
             _ => None,
-        })
-        .expect("B's screen sent its request");
+        });
+        sent.expect("B's screen sent its request")
+    };
+    let failed = PairStatus {
+        req: ask(&mut s),
+        phase: PairPhase::Failed("No.".into()),
+    };
+    console.set_pair(failed);
+    s.sync();
+    let asked = ask(&mut s);
     console.set_pair(paired(asked, &b.key));
     s.sync();
     assert!(
@@ -1336,12 +1360,7 @@ fn a_grouped_host_row_rasters_in_its_new_order() {
 fn a_search_and_its_empty_result_raster() {
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let host = hosts().remove(0);
-    let search = crate::screens::search::SearchScreen::new(&host, &Default::default());
-    let (mut s, _console, library) = shell(vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::Search(search),
-    ]);
+    let (mut s, _console, library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
     library.set_games(&library.req(), Vec::new());
     library.set_phase(&library.req(), crate::library::LibraryPhase::Ready);
     let mut frame = |s: &mut Shell| s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
@@ -1364,12 +1383,8 @@ fn a_search_and_its_empty_result_raster() {
 /// keyboard's focused key.
 #[test]
 fn a_hardware_space_types_one_space() {
-    let host = hosts().remove(0);
-    let search = crate::screens::search::SearchScreen::new(&host, &Default::default());
-    let (mut s, _console, _library) = shell(vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::Search(search),
-    ]);
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
+    draw(&mut s);
     s.text_input("hollow");
     s.key(crate::input::Key::Space, false, false);
     s.text_input(" ");
@@ -1385,13 +1400,9 @@ fn text_in_progress_stays_out_of_the_value() {
     use crate::input::Key;
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let host = hosts().remove(0);
-    let search = crate::screens::search::SearchScreen::new(&host, &Default::default());
-    let (mut s, _console, _library) = shell(vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::Search(search),
-    ]);
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
     let typed = |s: &Shell| s.edit_field().map(|f| f.text).unwrap_or_default();
+    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
     s.text_input("ff");
     s.preedit("にほん");
     assert_eq!(typed(&s), "ff");
@@ -2648,9 +2659,9 @@ fn the_announcement_carries_a_settings_value() {
 /// say nothing. Drawn, Add host names its focused field and the value in it.
 #[test]
 fn the_announcement_stays_quiet_where_it_cannot_name_the_focus() {
-    let (mut s, _console, _library) = shell(vec![Screen::AddHost(
-        crate::screens::add_host::AddHostScreen::new(),
-    )]);
+    let (mut s, _console, _library) = shell(vec![Screen::AddHost(crate::view::Hosted::of(
+        crate::screens::add_host::AddHost::new(),
+    ))]);
     s.sync();
     assert!(s.focus_announcement().is_none());
     let fonts = crate::theme::build_fonts().unwrap();
@@ -2756,16 +2767,16 @@ fn every_screen_speaks_its_focus() {
         Screen::Home(HomeScreen::new()),
         Screen::Library(LibraryScreen::new(&host)),
         Screen::Settings(sc::settings::SettingsScreen::new(ctx.store)),
-        Screen::AddHost(sc::add_host::AddHostScreen::new()),
-        Screen::Pair(sc::pair::PairScreen::new(
+        Screen::AddHost(crate::view::Hosted::of(sc::add_host::AddHost::new())),
+        Screen::Pair(crate::view::Hosted::of(sc::pair::Pair::new(
             &hosts()[2],
             "deck",
             sc::pair::Offer::Any,
-        )),
-        Screen::PinHosts(sc::pin_hosts::PinHostsScreen::new(
+        ))),
+        Screen::PinHosts(crate::view::Hosted::of(sc::pin_hosts::PinHosts::new(
             "p1".into(),
             "Couch".into(),
-        )),
+        ))),
         Screen::BindPreset(crate::view::Hosted::of(sc::bind_preset::BindPreset::new(
             host.key.clone(),
             host.name.clone(),
@@ -2782,14 +2793,14 @@ fn every_screen_speaks_its_focus() {
             Default::default(),
         )),
         Screen::CardMenu(sc::card_menu::CardMenu::connect_with(&host)),
-        Screen::Customize(sc::library::CustomizeScreen::new()),
+        Screen::Customize(crate::view::Hosted::of(sc::library::Customize::default())),
         Screen::Palette(sc::palette::PaletteScreen::new("violet")),
-        Screen::Grants(sc::grants::GrantsScreen::new()),
+        Screen::Grants(crate::view::Hosted::of(sc::grants::Grants::default())),
         Screen::PadMenu(sc::pad_menu::PadMenuScreen::new(
             &pad,
             sc::pad_menu::Row::ALL.to_vec(),
         )),
-        Screen::Prompt(sc::prompt::PromptScreen::new(prompt)),
+        Screen::Prompt(crate::view::Hosted::of(sc::prompt::Question::new(prompt))),
         Screen::Shortcuts(Hosted::of(sc::shortcuts::ShortcutsScreen::new(
             &ctx,
             Default::default(),
@@ -2802,7 +2813,11 @@ fn every_screen_speaks_its_focus() {
         ))),
         Screen::Licenses(sc::licenses::LicensesScreen::new(&mut fx)),
         Screen::Update(sc::update::UpdateScreen::new("1.2.0")),
-        Screen::Search(sc::search::SearchScreen::new(&host, &Default::default())),
+        Screen::Search(crate::view::Hosted::of(sc::search::Search::new(
+            &host,
+            &Default::default(),
+            ctx.device,
+        ))),
         Screen::PresetMenu(Hosted::of(sc::preset::PresetMenu::new(
             "p1".into(),
             "Couch".into(),
@@ -2821,12 +2836,12 @@ fn every_screen_speaks_its_focus() {
             &hosts(),
             &sc::profiles::NO_PROFILES,
         )),
-        Screen::Unlock(sc::unlock::UnlockScreen::new(
+        Screen::Unlock(crate::view::Hosted::of(sc::unlock::Unlock::new(
             unlock,
             ("Ben".into(), host.name.clone()),
             false,
             None,
-        )),
+        ))),
     ];
     let names: std::collections::BTreeSet<_> = screens.iter().map(variant).collect();
     assert_eq!(names.len(), 29, "one of each variant");
@@ -3252,13 +3267,14 @@ fn an_explainer_reaches_the_shells_tray_in() {
         ..crate::screens::Ctx::test(&mut settings, &library)
     };
     let band = (0.0, crate::widgets::FOOT_DETAIL_H as f32);
-    let grants = Screen::Grants(crate::screens::grants::GrantsScreen::new());
+    let grants = Screen::Grants(crate::view::Hosted::of(
+        crate::screens::grants::Grants::default(),
+    ));
     assert!(grants.view().foot(&ctx).is_some());
     assert_eq!(grants.pinned(1.0, &ctx), band);
     // No saved host to pin to: the screen says so mid-list and explains nothing below.
-    let pin = Screen::PinHosts(crate::screens::pin_hosts::PinHostsScreen::new(
-        "p1".into(),
-        "Work".into(),
+    let pin = Screen::PinHosts(crate::view::Hosted::of(
+        crate::screens::pin_hosts::PinHosts::new("p1".into(), "Work".into()),
     ));
     assert_eq!(pin.view().foot(&ctx), None);
     assert_eq!(pin.pinned(1.0, &ctx), (0.0, 0.0));

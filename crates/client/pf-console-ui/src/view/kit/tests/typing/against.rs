@@ -3,6 +3,7 @@
 
 use super::super::against::timed;
 use super::*;
+use crate::pointer::Pointer;
 use crate::screens::TextEntry;
 use crate::theme::Fonts;
 use crate::widgets::MenuList;
@@ -10,6 +11,8 @@ use crate::widgets::MenuList;
 /// A [`Form`] drawn from the widgets, as a screen of the shell feeds them.
 struct Old {
     form: Form,
+    /// What OK opens again once the field is closed.
+    field: (usize, Typing),
     list: MenuList,
     entry: TextEntry,
 }
@@ -24,13 +27,28 @@ fn admits(field: usize) -> fn(&str, char) -> bool {
 
 impl ScreenView for Old {
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, _: &mut Outbox) -> Option<MenuPulse> {
-        let (field, _) = self.form.open?;
+        let Some((field, _)) = self.form.open else {
+            assert_eq!(ev, MenuEvent::Confirm, "it only opens again");
+            self.form.open = Some(self.field);
+            return Some(MenuPulse::Confirm);
+        };
         let text = &mut self.form.texts[field];
-        self.entry.menu(ev, ctx.device, text, admits(field)).1
+        let (entry, pulse) = self.entry.menu(ev, ctx.device, text, admits(field));
+        if entry != Entry::Stay {
+            self.form.open = None;
+        }
+        pulse
     }
 
-    fn pointer(&mut self, _: crate::pointer::Pointer, _: &mut Ctx, _: &mut Outbox) -> bool {
-        false
+    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, _: &mut Outbox) -> bool {
+        let (field, _) = self.form.open.expect("a pointer comes while it is open");
+        let text = &mut self.form.texts[field];
+        let entry = self.entry.pointer(p, ctx.device, text, admits(field));
+        let entry = entry.flatten();
+        if entry.is_some_and(|e| e != Entry::Stay) {
+            self.form.open = None;
+        }
+        entry.is_some()
     }
 
     fn hints(&self, _: &Ctx) -> Vec<Hint> {
@@ -76,6 +94,7 @@ fn both(field: usize) -> (Testbed<Old>, Fields_) {
                 open: new.screen.open,
                 ..Form::default()
             },
+            field: new.screen.open.expect("open"),
             list: MenuList::new(),
             entry,
         },
@@ -88,30 +107,43 @@ fn both(field: usize) -> (Testbed<Old>, Fields_) {
     (old, new)
 }
 
-/// The same picture at rest, in what a field holds, on every key that a step reaches and with Shift
-/// armed. On these screens each key is a whole number of pixels wide: elsewhere the old ones stand
+/// The same picture at rest, in what a field holds, on every key that a step reaches, with Shift
+/// armed, and with the field closed and open again: on its last key, among the symbols, and with Shift
+/// still armed. On these screens each key is a whole number of pixels wide: elsewhere the old ones stand
 /// between two.
 #[test]
 fn at_rest_it_draws_what_the_old_keyboard_does() {
     let go = MenuEvent::Move;
     let (ok, delete) = (MenuEvent::Confirm, MenuEvent::Tertiary);
+    let again = [MenuEvent::Back, ok];
     let letters = [
         vec![],
         vec![ok, go(Right), ok, ok, delete],
         vec![go(Down), go(Down), go(Down), go(Right), ok],
         vec![go(Up), ok, go(Down), go(Right)],
         vec![go(Right), ok, go(Right), go(Up)],
+        [&[go(Left)][..], &again].concat(),
+        [&[go(Down), go(Left), go(Left), go(Left), ok][..], &again].concat(),
+        vec![go(Up), ok],
+    ];
+    let symbols = [
+        vec![],
+        [&[go(Down); 3][..], &[ok], &again].concat(),
+        [&[go(Up), go(Right)][..], &again].concat(),
+        vec![ok],
     ];
     let digits = [
         vec![],
         vec![ok, go(Right), ok],
         vec![go(Down), go(Down), go(Down), ok, go(Left)],
+        [&[go(Up)][..], &again].concat(),
     ];
     // The keys of a low screen are lower, down to half their height.
     for (field, (width, high), script) in [
         (NAME, (393, 844), &letters[..]),
         (NAME, (393, 330), &letters),
         (NAME, (393, 235), &letters),
+        (NAME, (493, 844), &symbols),
         (PASSWORD, (393, 844), &letters),
         (PIN, (374, 844), &digits),
     ] {
@@ -139,11 +171,68 @@ fn at_rest_it_draws_what_the_old_keyboard_does() {
                     "{off} off with field {field} on {size:?} after {i}"
                 );
                 if let Some(was) = was.replace(b) {
-                    assert!(was.off(&a, all) > 50, "a step shows");
+                    assert!(was.off(&a, all) > 50, "step {i} shows");
                 }
             }
         }
     }
+}
+
+/// The mouse or a finger at each of these points, on a key, on the tray beside one and outside of it:
+/// what is taken, what the field holds, whether it is still open and the picture at rest are the same.
+#[test]
+fn a_pointer_does_what_it_does_on_the_old_keyboard() {
+    use PointerKind::{Move, Press, Scroll};
+    let all = Rect::from_wh(393.0, 844.0);
+    let (mut old, mut new) = both(NAME);
+    for bed in [&mut old.rect, &mut new.rect] {
+        *bed = all;
+    }
+    let same = |old: &mut Testbed<Old>, new: &mut Fields_, what: &str| {
+        old.frames(120);
+        new.settle();
+        assert_eq!(
+            old.screen.form.texts[NAME], new.screen.texts[NAME],
+            "{what}"
+        );
+        let open = (old.screen.form.open.is_some(), new.screen.open.is_some());
+        assert_eq!(open.0, open.1, "{what}");
+        let off = Shot::of(old).off(&Shot::of(new), all);
+        assert!(off == 0, "{off} off after {what}");
+    };
+    same(&mut old, &mut new, "it opened");
+    let [key, right, low] = ["key 2 4", "key 2 5", "key 3 4"].map(|id| new.place(id));
+    let points = [
+        ("a key", key.center()),
+        (
+            "the gap beside it",
+            Point::new((key.right + right.left) / 2.0, key.center_y()),
+        ),
+        (
+            "the gap under it",
+            Point::new(key.center_x(), (key.bottom + low.top) / 2.0),
+        ),
+        ("its corner", Point::new(key.right - 0.5, key.bottom - 0.5)),
+        ("the edge of the tray", Point::new(24.0, key.center_y())),
+        (
+            "the row over the tray",
+            Point::new(200.0, new.place("key 0 0").top - 40.0),
+        ),
+        ("a row of the list", Point::new(200.0, 75.0)),
+    ];
+    for (place, at) in points {
+        for kind in [Scroll { up: true }, Scroll { up: false }, Move, Press] {
+            let what = format!("{kind:?} on {place}");
+            assert_eq!(old.point(at, kind), new.point(at, kind), "{what}");
+            same(&mut old, &mut new, &what);
+        }
+        if new.screen.open.is_none() {
+            old.pad(MenuEvent::Confirm);
+            new.pad(MenuEvent::Confirm);
+            same(&mut old, &mut new, "it opened again");
+        }
+    }
+    assert_eq!(new.holds(NAME).len(), 2, "two of the points are on a key");
 }
 
 /// A step from key to key edits nothing and lays nothing out, and a typed character edits the few

@@ -128,6 +128,9 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
     /// Hands the tree an input through `act` and answers with what the tree did and the
     /// messages that came of it. A message of another type than `M` is another screen's
     /// component used here, and is dropped.
+    ///
+    /// A handler took an event when it sent a message, or when it prevented the default: that is what
+    /// the tree does on its own, so then nothing comes of the event at all.
     pub(super) fn input<T, M: 'static>(
         &mut self,
         act: impl FnOnce(&mut Tree, Fire) -> T,
@@ -145,6 +148,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 Did::Text(words) => Rc::new(words),
                 Did::Preedit(words) => Rc::new(words),
                 Did::Activate
+                | Did::Press
                 | Did::Focus
                 | Did::Blur
                 | Did::Rest
@@ -154,8 +158,9 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 | Did::Back => Rc::new(()),
             };
             // The tree has chosen the node; the virtual DOM asks no other.
-            runtime.handle_event(event, Event::new(data, false), ElementId(name));
-            queue.borrow().len() > before
+            let did = Event::new(data, false);
+            runtime.handle_event(event, did.clone(), ElementId(name));
+            queue.borrow().len() > before || !did.default_action_enabled()
         });
         let sent = queue.take().into_iter().filter_map(|m| {
             let m = m.downcast::<M>().ok();
@@ -502,6 +507,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "dark" => Attr::Dark(on()),
         "aims" => Attr::Aims(on()),
         "bare" => Attr::Bare(on()),
+        "hides_focus" => Attr::HidesFocus(on()),
         "modal" => Attr::Modal(on()),
         "line" => Attr::Line(on()),
         "id" => Attr::Id(words()),
@@ -515,6 +521,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "opacity" => Attr::Send(Moves::Opacity, own(name, value)),
         "enter" => Attr::Enter(own(name, value)),
         "exit" => Attr::Exit(own(name, value)),
+        "glides" => Attr::Glides(on()),
         "shown" => Attr::Shown(matches!(value, AttributeValue::None) || on()),
         "lifts" => Attr::Lifts(words()),
         "recoil" => Attr::Recoil(own(name, value)),
@@ -581,7 +588,7 @@ pub(crate) mod dioxus_elements {
         column {
             width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
             autofocus group modal label id pin clear
-            shift_x shift_y scale opacity enter exit shown recoil slides
+            shift_x shift_y scale opacity enter exit shown recoil slides glides
         }
         row {
             width max_width height max_high fill grow least gap padding center edge focusable
@@ -590,13 +597,13 @@ pub(crate) mod dioxus_elements {
         }
         window { count extent gap }
         scroll {
-            width height grow gap center edge sideways follow tight hangs still lines bleed
+            width height grow gap center edge sideways follow tight hangs still lines bleed hides_focus
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {
             painter value width max_width most height fill grow least focusable bare autofocus aims input
             label id at pin
-            shift_x shift_y scale opacity number enter exit shown lifts
+            shift_x shift_y scale opacity number enter exit shown lifts glides
         }
         text { style tone width max_width grow yields shift_x shift_y scale opacity exit shown }
     }
@@ -628,6 +635,7 @@ pub(crate) mod dioxus_elements {
 
     events! {
         onactivate: ()
+        onpress: ()
         onmove: MenuDir
         onjump: isize
         onfocus: ()

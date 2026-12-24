@@ -5,102 +5,54 @@
 //! A grant row asks the host through [`ConsoleCmd::PadAction`]. The Steam Controller switch is
 //! the settings row of the same stored value, edited in place. With it on and Bluetooth access
 //! refused, its line says so, and a handheld gains a row into the Settings app.
+//!
+//! [`Grants`] is the screen's state, and [`Grants::step`] the one place it acts. [`view`] is what
+//! it looks like.
 
 use crate::glyphs::{Hint, HintKey};
 use crate::model::ConsoleCmd;
-use crate::pointer::Pointer;
 use crate::screens::players::{PadAction, PadRow, Text, PASSTHROUGH};
 use crate::screens::settings::rows::{self, RowId};
-use crate::screens::{Ctx, Outbox, ScreenView};
-use crate::theme::Fonts;
-use crate::widgets::{ListMsg, MenuList, RowSpec};
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
-use skia_safe::{Canvas, Rect};
+use crate::screens::{Ctx, Outbox, ScreenState};
+use pf_client_core::menu_nav::MenuPulse;
 use std::borrow::Cow;
 
-pub(crate) struct GrantsScreen {
-    list: MenuList,
-    /// Set by the shell each frame: the host reports Bluetooth access refused.
-    pub(crate) bluetooth_off: bool,
+mod view;
+
+#[derive(Default)]
+pub(crate) struct Grants {
+    /// The row that has focus, once the list has said which.
+    on: Option<PadRow>,
 }
 
-impl GrantsScreen {
-    pub(crate) fn new() -> GrantsScreen {
-        GrantsScreen {
-            list: MenuList::new(),
-            bluetooth_off: false,
-        }
-    }
+pub(crate) enum Msg {
+    /// Focus came to a row.
+    On(usize),
+    /// OK on a row: a grant runs, the switch flips.
+    Pick(usize),
+    /// Left (−1) or right (1) on a row. Only the switch steps.
+    Step(usize, i32),
+}
 
-    /// The switch is on and Bluetooth access is refused, so it reveals nothing.
-    fn refused(&self, ctx: &Ctx) -> bool {
-        self.bluetooth_off && rows::sc2_on(ctx.settings)
-    }
+/// The switch is on and Bluetooth access is refused, so it reveals nothing.
+fn refused(ctx: &Ctx) -> bool {
+    ctx.bluetooth_off && rows::sc2_on(ctx.settings)
+}
 
-    /// The device's rows; the Settings app's only where [`PadRow::AppSettings`] says.
-    fn rows(&self, ctx: &Ctx) -> Vec<PadRow> {
-        let into_settings = self.refused(ctx) && ctx.device.screen.is_some();
-        (ctx.device.pad_rows().iter().copied())
-            .filter(|r| *r != PadRow::AppSettings || into_settings)
-            .collect()
-    }
+/// The device's rows. The Settings app's only where [`PadRow::AppSettings`] says.
+fn pad_rows(ctx: &Ctx) -> Vec<PadRow> {
+    let into_settings = refused(ctx) && ctx.device.screen.is_some();
+    (ctx.device.pad_rows().iter().copied())
+        .filter(|r| *r != PadRow::AppSettings || into_settings)
+        .collect()
+}
 
+impl Grants {
+    /// The row that has focus: the first one until the list has said, and where it is gone.
     fn focused(&self, ctx: &Ctx) -> Option<PadRow> {
-        self.rows(ctx).get(self.list.cursor).copied()
-    }
-
-    /// Shared by pad and pointer. A grant runs or it does not; the switch steps.
-    fn run(
-        &mut self,
-        msg: ListMsg,
-        pulse: Option<MenuPulse>,
-        ctx: &mut Ctx,
-        fx: &mut Outbox,
-    ) -> Option<MenuPulse> {
-        let row = self.focused(ctx)?;
-        let ask = |action: PadAction, fx: &mut Outbox| {
-            // Empty key: the device is not an input device yet (SC2 keyboard/mouse mode).
-            fx.cmds.push(ConsoleCmd::PadAction {
-                action: action.id().to_string(),
-                pad_key: String::new(),
-                pad: String::new(),
-                to: None,
-            });
-            Some(MenuPulse::Confirm)
-        };
-        match (row, msg) {
-            (_, ListMsg::None) => pulse,
-            (PadRow::Sc2Switch, ListMsg::Activate) => {
-                ctx.write(|c| rows::adjust(RowId::Sc2Passthrough, 1, true, c));
-                pulse
-            }
-            (PadRow::Sc2Switch, ListMsg::Adjust(delta)) => {
-                match ctx.write(|c| rows::adjust(RowId::Sc2Passthrough, delta, false, c)) {
-                    true => Some(MenuPulse::Move),
-                    false => Some(MenuPulse::Boundary),
-                }
-            }
-            (_, ListMsg::Adjust(_)) => Some(MenuPulse::Boundary),
-            (PadRow::Grant(action), ListMsg::Activate) => ask(action, fx),
-            (PadRow::AppSettings, ListMsg::Activate) => ask(PadAction::AppSettings, fx),
-        }
-    }
-
-    fn spec(&self, row: PadRow, ctx: &Ctx) -> RowSpec {
-        match row {
-            PadRow::Grant(action) => {
-                let (label, verb) = grant_text(action);
-                RowSpec {
-                    label: label().into(),
-                    value: Some(verb().into()),
-                    ..RowSpec::default()
-                }
-            }
-            PadRow::Sc2Switch => rows::row_spec(RowId::Sc2Passthrough, ctx, &[]),
-            PadRow::AppSettings => {
-                RowSpec::action(pf_l10n::client::pad_bluetooth_open_settings(), true)
-            }
-        }
+        let all = pad_rows(ctx);
+        let on = self.on.filter(|on| all.contains(on));
+        on.or(all.first().copied())
     }
 }
 
@@ -111,30 +63,45 @@ fn grant_text(action: PadAction) -> (Text, Text) {
         .map_or((|| "", || ""), |(_, label, verb)| (*label, *verb))
 }
 
-impl ScreenView for GrantsScreen {
-    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        if ev == MenuEvent::Back {
-            fx.pop();
-            return None;
-        }
-        let (msg, pulse) = self.list.menu(ev, self.rows(ctx).len());
-        self.run(msg, pulse, ctx, fx)
-    }
+impl ScreenState for Grants {
+    type Msg = Msg;
 
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let Some((msg, pulse)) = self.list.taken(p, self.rows(ctx).len()) else {
-            return false;
+    fn step(&mut self, msg: Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let all = pad_rows(ctx);
+        let action = match msg {
+            Msg::On(i) => {
+                self.on = all.get(i).copied();
+                return Some(MenuPulse::Move);
+            }
+            Msg::Step(i, by) => {
+                let stepped = *all.get(i)? == PadRow::Sc2Switch
+                    && ctx.write(|c| rows::adjust(RowId::Sc2Passthrough, by, false, c));
+                return Some(match stepped {
+                    true => MenuPulse::Move,
+                    false => MenuPulse::Boundary,
+                });
+            }
+            Msg::Pick(i) => match *all.get(i)? {
+                PadRow::Sc2Switch => {
+                    ctx.write(|c| rows::adjust(RowId::Sc2Passthrough, 1, true, c));
+                    return Some(MenuPulse::Confirm);
+                }
+                PadRow::Grant(action) => action,
+                PadRow::AppSettings => PadAction::AppSettings,
+            },
         };
-        self.run(msg, pulse, ctx, fx);
-        true
+        // Empty key: the device is not an input device yet (SC2 keyboard/mouse mode).
+        fx.cmds.push(ConsoleCmd::PadAction {
+            action: action.id().to_string(),
+            pad_key: String::new(),
+            pad: String::new(),
+            to: None,
+        });
+        Some(MenuPulse::Confirm)
     }
 
-    fn announcement(&self, ctx: &Ctx) -> Option<String> {
-        let row = self.spec(self.focused(ctx)?, ctx);
-        Some(match row.value {
-            Some(value) => format!("{}, {}", row.label, value),
-            None => row.label,
-        })
+    fn title(&self) -> String {
+        pf_l10n::console::console_pad_access_title().into()
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
@@ -150,41 +117,15 @@ impl ScreenView for GrantsScreen {
         vec![first, done]
     }
 
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        let ui = ctx.ui;
-        let all = self.rows(ctx);
-        // The Settings app's row goes when access comes back: keep the cursor on a row.
-        self.list.cursor = self.list.cursor.min(all.len().saturating_sub(1));
-        let specs: Vec<RowSpec> = all.iter().map(|r| self.spec(*r, ctx)).collect();
-        self.list
-            .render(canvas, ui, rect, &specs, fonts, k, dt, true);
-    }
-
-    /// Why the focused row exists; the switch's line says when access is refused.
+    /// Why the focused row exists. The switch's line says when access is refused.
     fn foot(&self, ctx: &Ctx) -> Option<Cow<'static, str>> {
         Some(match self.focused(ctx)? {
             PadRow::Grant(action) => detail(action).into(),
-            PadRow::Sc2Switch | PadRow::AppSettings if self.refused(ctx) => {
+            PadRow::Sc2Switch | PadRow::AppSettings if refused(ctx) => {
                 pf_l10n::client::pad_bluetooth_access_off().into()
             }
             PadRow::Sc2Switch | PadRow::AppSettings => rows::detail(RowId::Sc2Passthrough, ctx),
         })
-    }
-
-    fn title(&self) -> String {
-        pf_l10n::console::console_pad_access_title().into()
-    }
-
-    fn list(&self) -> Option<&MenuList> {
-        Some(&self.list)
     }
 }
 
@@ -217,131 +158,130 @@ fn detail(action: PadAction) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pf_client_core::menu_nav::MenuDir;
-    use pf_client_core::trust::Settings;
+    use crate::model::ConsoleCmd;
+    use crate::platform::Platform;
+    use crate::screens::{Device, Nav, ScreenView};
+    use crate::store::SettingsStore;
+    use crate::testbed::Testbed;
+    use crate::view::Hosted;
+    use pf_client_core::menu_nav::{MenuDir, MenuEvent};
+
+    fn bed(device: Device) -> Testbed<Hosted<Grants>> {
+        let mut bed = Testbed::new(Hosted::of(Grants::default()), &[]);
+        bed.device = device;
+        bed
+    }
+
+    fn android() -> Device {
+        Device {
+            platform: Platform::Android,
+            ..Device::test()
+        }
+    }
+
+    /// The host is asked for `action`, of no pad.
+    fn asks(action: &str) -> Vec<ConsoleCmd> {
+        vec![ConsoleCmd::PadAction {
+            action: action.into(),
+            pad_key: String::new(),
+            pad: String::new(),
+            to: None,
+        }]
+    }
 
     #[test]
     fn ok_on_a_row_asks_the_host_for_that_grant() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let device = crate::screens::Device {
-            platform: crate::platform::Platform::Android,
-            ..crate::screens::Device::test()
-        };
-        let mut ctx = Ctx {
-            device: &device,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = GrantsScreen::new();
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert_eq!(
-            fx.cmds,
-            vec![ConsoleCmd::PadAction {
-                action: "sc2_usb".into(),
-                pad_key: String::new(),
-                pad: String::new(),
-                to: None,
-            }]
-        );
-        assert_eq!(
-            s.announcement(&ctx).as_deref(),
-            Some("Steam Controller 2 over USB, Grant")
-        );
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Back, &mut ctx, &mut fx);
-        assert!(matches!(fx.nav, Some(crate::screens::Nav::Pop)));
+        let mut bed = bed(android());
+        bed.go(MenuDir::Down);
+        bed.pad(MenuEvent::Confirm);
+        assert_eq!(bed.fx.cmds, asks("sc2_usb"));
+        let said = bed.spoken();
+        assert_eq!(said.as_deref(), Some("Steam Controller 2 over USB, Grant"));
+        bed.fx = Outbox::default();
+        bed.pad(MenuEvent::Back);
+        assert!(matches!(bed.fx.nav, Some(Nav::Pop)));
     }
 
     /// An iPad, as its console hands it: Apple, with a handheld screen.
-    fn ipad() -> crate::screens::Device {
-        crate::screens::Device {
-            platform: crate::platform::Platform::Apple,
+    fn ipad() -> Device {
+        Device {
+            platform: Platform::Apple,
             screen: Some(crate::shell::DeviceScreen {
                 full: (2732, 2048),
                 safe: (2732, 2048),
             }),
-            ..crate::screens::Device::test()
+            ..Device::test()
         }
     }
 
-    /// Both forms lay out at 1280 × 800: Android's four grants, Apple's one switch. OK on the
-    /// switch writes the stored value; with access refused its line says so and a row into the
-    /// Settings app joins it.
+    /// How many rows are drawn.
+    fn drawn(bed: &mut Testbed<Hosted<Grants>>) -> usize {
+        bed.frames(1);
+        let tree = bed.screen.tree();
+        (0..).take_while(|i| tree.target_rect(*i).is_some()).count()
+    }
+
+    fn rows_of(bed: &mut Testbed<Hosted<Grants>>) -> Vec<PadRow> {
+        let rows = bed.with(|_, ctx, _| pad_rows(ctx));
+        assert_eq!(drawn(bed), rows.len());
+        rows
+    }
+
+    fn foot(bed: &mut Testbed<Hosted<Grants>>) -> Option<Cow<'static, str>> {
+        bed.with(|s, ctx, _| s.foot(ctx))
+    }
+
+    /// Android shows its four grants, Apple its one switch. OK on the switch writes the stored
+    /// value. With access refused its line says so and a row into the Settings app joins it.
     #[test]
     fn the_screen_holds_the_devices_rows() {
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-        let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
-        let library = crate::library::LibraryShared::default();
-        let android = crate::screens::Device {
-            platform: crate::platform::Platform::Android,
-            ..crate::screens::Device::test()
-        };
-        let mut settings = Settings::default();
-        let mut ctx = Ctx {
-            device: &android,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = GrantsScreen::new();
-        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
-        assert_eq!(s.rows(&ctx).len(), 4);
-        assert!(s.rows(&ctx).iter().all(|r| matches!(r, PadRow::Grant(_))));
+        let rows = rows_of(&mut bed(android()));
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|r| matches!(r, PadRow::Grant(_))));
 
-        let tablet = ipad();
-        let mut settings = Settings::default();
-        rows::set_extra_bool(&mut settings, rows::device_keys::SC2, false);
-        let store = crate::store::SnapshotStore::new(settings.clone(), Vec::new());
-        let mut ctx = Ctx {
-            device: &tablet,
-            store: &store,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = GrantsScreen::new();
-        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
-        assert_eq!(s.rows(&ctx), vec![PadRow::Sc2Switch]);
-        assert_eq!(
-            s.announcement(&ctx).as_deref(),
-            Some("Steam Controller 2 passthrough, Off")
-        );
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert!(fx.cmds.is_empty(), "a switch asks the host nothing");
-        use crate::store::SettingsStore;
-        assert!(rows::sc2_on(&store.load()), "OK turns it on, saved");
-        assert_eq!(
-            s.foot(&ctx).as_deref(),
-            Some(pf_l10n::client::player_sc2_capture_hint())
-        );
+        let mut bed = bed(ipad());
+        rows::set_extra_bool(&mut bed.settings, rows::device_keys::SC2, false);
+        bed.store.set(bed.settings.clone());
+        assert_eq!(rows_of(&mut bed), vec![PadRow::Sc2Switch]);
+        let said = bed.spoken();
+        assert_eq!(said.as_deref(), Some("Steam Controller 2 passthrough, Off"));
+        bed.pad(MenuEvent::Confirm);
+        assert!(bed.fx.cmds.is_empty(), "a switch asks the host nothing");
+        assert!(rows::sc2_on(&bed.store.load()), "OK turns it on, saved");
+        let hint = pf_l10n::client::player_sc2_capture_hint();
+        assert_eq!(foot(&mut bed).as_deref(), Some(hint));
 
-        s.bluetooth_off = true;
-        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
-        assert_eq!(s.rows(&ctx), vec![PadRow::Sc2Switch, PadRow::AppSettings]);
-        assert_eq!(
-            s.foot(&ctx).as_deref(),
-            Some(pf_l10n::client::pad_bluetooth_access_off())
-        );
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert_eq!(
-            fx.cmds,
-            vec![ConsoleCmd::PadAction {
-                action: "app_settings".into(),
-                pad_key: String::new(),
-                pad: String::new(),
-                to: None,
-            }]
-        );
+        bed.bluetooth_off = true;
+        let both = vec![PadRow::Sc2Switch, PadRow::AppSettings];
+        assert_eq!(rows_of(&mut bed), both);
+        let off = pf_l10n::client::pad_bluetooth_access_off();
+        assert_eq!(foot(&mut bed).as_deref(), Some(off));
+        bed.go(MenuDir::Down);
+        bed.pad(MenuEvent::Confirm);
+        assert_eq!(bed.fx.cmds, asks("app_settings"));
+
+        // Access is back, and the row that had focus is gone.
+        bed.bluetooth_off = false;
+        assert_eq!(rows_of(&mut bed), vec![PadRow::Sc2Switch]);
+        assert_eq!(bed.hints(), [HintKey::Adjust, HintKey::Back]);
+        assert_eq!(foot(&mut bed).as_deref(), Some(hint));
 
         // An Apple TV says the same and has no Settings app to open.
-        let tv = crate::screens::Device {
-            screen: None,
-            tv: true,
-            ..ipad()
-        };
-        let ctx = Ctx { device: &tv, ..ctx };
-        assert_eq!(s.rows(&ctx), vec![PadRow::Sc2Switch]);
+        bed.bluetooth_off = true;
+        (bed.device.screen, bed.device.tv) = (None, true);
+        assert_eq!(rows_of(&mut bed), vec![PadRow::Sc2Switch]);
+    }
+    /// Rows arrive, focus steps, the switch swaps its value, and a row comes and goes.
+    #[test]
+    fn it_moves_by_the_rules() {
+        let steps: &[fn(&mut Testbed<Hosted<Grants>>)] = &[
+            |bed| _ = bed.go(MenuDir::Down),
+            |bed| _ = bed.go(MenuDir::Right),
+            |bed| bed.bluetooth_off = true,
+            |bed| _ = bed.go(MenuDir::Down),
+            |bed| bed.bluetooth_off = false,
+        ];
+        Testbed::walk(|| bed(ipad()), 250, steps);
+        Testbed::walk(|| bed(android()), 60, &steps[..2]);
     }
 }

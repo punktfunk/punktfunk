@@ -76,7 +76,7 @@ fn locked(said: &str) -> SessionPhase<'static> {
     })
 }
 
-fn prompt(s: &Shell) -> Option<&crate::screens::unlock::UnlockScreen> {
+fn prompt(s: &Shell) -> Option<&crate::view::Hosted<crate::screens::unlock::Unlock>> {
     match s.stack.last() {
         Some(Screen::Unlock(u)) => Some(u),
         _ => None,

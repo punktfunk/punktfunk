@@ -148,8 +148,8 @@ impl PresetMenu {
                 fx.push(Screen::PresetName(Hosted::of(name)));
             }
             Item::Pin => {
-                let pin = super::pin_hosts::PinHostsScreen::new(self.id.clone(), self.name.clone());
-                fx.push(Screen::PinHosts(pin));
+                let pin = super::pin_hosts::PinHosts::new(self.id.clone(), self.name.clone());
+                fx.push(Screen::PinHosts(Hosted::of(pin)));
             }
             Item::Delete if !self.armed => {
                 self.armed = true;
@@ -312,7 +312,7 @@ impl PresetName {
             _ => NAME,
         };
         let before = self.name.len();
-        let typing = self.open.as_mut()?;
+        let typing = self.open?;
         let (entry, pulse) = typing.step(typed, &mut self.name, Self::admits, fx);
         if self.name.len() > before {
             self.error = None;
@@ -457,9 +457,9 @@ impl PresetEdit {
         let field = preset_field(id)?;
         if id == RowId::Hdr && delta > 0 && hdr_asks_first(ctx) {
             let scope = Scope::Preset(self.draft.clone());
-            fx.push(Screen::Prompt(
-                super::prompt::PromptScreen::hdr_without_headroom(scope),
-            ));
+            fx.push(Screen::Prompt(Hosted::of(
+                super::prompt::Question::hdr_without_headroom(scope),
+            )));
             return Some(MenuPulse::Confirm);
         }
         let held = |s: &Settings| {

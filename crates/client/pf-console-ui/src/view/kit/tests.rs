@@ -4,11 +4,12 @@ use super::List;
 use crate::glyphs::{Hint, HintKey};
 use crate::motionprobe::{Rules, DT};
 use crate::pointer::PointerKind;
+use crate::render::Event as Did;
 use crate::screens::{Ctx, Outbox, ScreenState, ScreenView};
 use crate::testbed::Testbed;
 use crate::textprobe::Run;
 use crate::theme::{space, Frame};
-use crate::view::{prelude::*, Drawn, Hosted};
+use crate::view::{prelude::*, Drawn, Host, Hosted};
 use crate::widgets::{Control, RowSpec, HEADER_H, PLATE_AIR, ROW_H, ROW_MAX_W, SOFT_EDGE};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Color4f, Point, Rect};
@@ -38,6 +39,7 @@ struct Rows {
     rows: Vec<RowSpec>,
     at: Option<usize>,
     card: bool,
+    anew: bool,
     heard: Vec<Msg>,
     /// The row that has focus.
     on: Option<usize>,
@@ -94,10 +96,10 @@ impl ScreenState for Rows {
 }
 
 #[component]
-fn View(rows: Vec<RowSpec>, at: Option<usize>, card: bool) -> Element {
+fn View(rows: Vec<RowSpec>, at: Option<usize>, card: bool, anew: bool) -> Element {
     rsx! {
         List {
-            rows, at, card,
+            rows, at, card, anew,
             onpick: |i| send(Msg::Pick(i)),
             onadjust: |(i, by)| send(Msg::Adjust(i, by)),
             onseek: |(i, to)| send(Msg::Seek(i, to)),
@@ -116,6 +118,7 @@ impl Drawn for Rows {
             rows: self.rows.clone(),
             at: self.at,
             card: self.card,
+            anew: self.anew,
         }
     }
 }
@@ -128,6 +131,7 @@ fn bed_at(rows: Vec<RowSpec>, at: Option<usize>, card: bool) -> Bed {
         rows,
         at,
         card,
+        anew: false,
         heard: Vec::new(),
         on: None,
     };
@@ -255,6 +259,35 @@ fn a_pad_steps_picks_and_is_refused_past_an_end() {
     assert_eq!(bed.focus().as_deref(), Some("row 2"));
     bed.pad(MenuEvent::Tertiary);
     assert_eq!(bed.screen.heard[3..], [Msg::Clear(2)]);
+}
+
+/// A list that a click does something else to than OK, and one that takes both alike.
+#[component]
+fn Clicked(apart: bool) -> Element {
+    let onpress = EventHandler::new(|i: usize| send(format!("press {i}")));
+    rsx! {
+        List {
+            rows: values(&["Native", "AV1"]),
+            onpick: |i| send(format!("pick {i}")),
+            onpress: apart.then_some(onpress),
+        }
+    }
+}
+
+#[test]
+fn a_list_tells_a_click_from_ok_where_a_screen_asks() {
+    for apart in [true, false] {
+        let mut host = Host::new(Clicked);
+        host.show(ClickedProps { apart });
+        let name = host.tree().name_of("row 1").unwrap();
+        let mut heard = |ev| host.input::<_, String>(|_, fire| fire(name, ev));
+        assert_eq!(heard(Did::Activate).1, ["pick 1"]);
+        let press = if apart { vec!["press 1"] } else { Vec::new() };
+        assert_eq!(
+            heard(Did::Press),
+            (apart, press.into_iter().map(String::from).collect())
+        );
+    }
 }
 
 /// A heading stands over its row, clear of the row before, and neither a step nor a pointer finds
@@ -673,6 +706,31 @@ fn the_rows_arrive_once() {
     bed.screen.state_mut().rows = other;
     let now = Shot::of(&mut bed);
     assert!(now.same(&there, last), "it does not arrive again");
+}
+
+/// A list that takes the place of another one arrives as that one did, and the one before it stands
+/// at once as it is back.
+#[test]
+fn a_list_in_the_place_of_another_arrives() {
+    let mut bed = bed(values(&["Native"; 6]));
+    bed.settle();
+    let there = Shot::of(&mut bed);
+    let last = bed.place("row 5");
+    let rows = bed.screen.rows.clone();
+    let mut menu = rows.clone();
+    for (i, row) in menu.iter_mut().enumerate() {
+        row.id = Some(format!("other {i}"));
+    }
+    let state = bed.screen.state_mut();
+    (state.rows, state.anew) = (menu, true);
+    bed.frames(2);
+    let coming = Shot::of(&mut bed);
+    assert!(coming.brightest(last) < there.brightest(last) / 2);
+    bed.settle();
+    assert!(Shot::of(&mut bed).same(&there, bed.rect));
+    let state = bed.screen.state_mut();
+    (state.rows, state.anew) = (rows, false);
+    assert!(Shot::of(&mut bed).same(&there, last));
 }
 
 /// The rows, their plate and the scroll go by the rules of motion on a pad's steps, past an end,

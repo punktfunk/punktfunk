@@ -6,7 +6,7 @@ use crate::el::PLATE_OUTSET;
 use crate::icons;
 use crate::theme::Type;
 use crate::view::kit::{pill, Notice, Picker, Pill, Sheet};
-use crate::widgets::notice::Lead;
+use crate::widgets::notice::{self, Lead, Stand};
 use crate::widgets::sheet::{Shape, TITLE};
 use crate::widgets::{Look, Size, Tag};
 use pf_client_core::overlay_actions::{catalogue, CatalogueGroup, OverlayConfig, RingPlatform};
@@ -29,6 +29,8 @@ enum Show {
     Notice(Lead, &'static str, &'static str, Vec<&'static str>),
     /// A sheet with nothing on it that has focus, and that a press outside leaves open.
     Stays,
+    /// A notice alone on a screen.
+    Alone(Lead, &'static str, &'static str),
     Switch(bool),
 }
 
@@ -73,7 +75,7 @@ fn Show_(show: Show, groups: Vec<CatalogueGroup>, current: String) -> Element {
     let none = |_| ();
     let pick = |i: usize| send(Did::Picked(i.to_string()));
     let close = |()| send(Did::Close);
-    let on = matches!(show, Show::Notice(..) | Show::Switch(_));
+    let on = matches!(show, Show::Notice(..) | Show::Alone(..) | Show::Switch(_));
     let over = match show {
         Show::Rows => None,
         Show::Picker => Some(rsx! {
@@ -106,6 +108,9 @@ fn Show_(show: Show, groups: Vec<CatalogueGroup>, current: String) -> Element {
         }),
         Show::Stays => Some(rsx! {
             Sheet { width: 200.0, height: 80.0, shape: Shape::Card, stays: true, onclose: close }
+        }),
+        Show::Alone(lead, title, line) => Some(rsx! {
+            Notice { lead, title, line, stand: Stand::Screen }
         }),
         Show::Switch(on) => Some(rsx! {
             row { center: true,
@@ -420,6 +425,43 @@ fn a_spinner_short_of_room_stands_alone() {
         crate::textprobe::end().len()
     };
     assert_eq!((words(64), words(120)), (0, 1));
+}
+
+/// Alone on a screen a notice stands as the shell's takeover does.
+#[test]
+fn a_notice_alone_on_a_screen_stands_as_a_takeover() {
+    let line = "Waiting for the host to answer.";
+    for (lead, title) in [
+        (Lead::None, ""),
+        (Lead::None, "Waking Desk"),
+        (Lead::Spinner, "Waking Desk"),
+    ] {
+        let mut bed = stage((900, 600), 1.25);
+        bed.screen.state_mut().show = Show::Alone(lead, title, line);
+        bed.frames(60);
+        let new = Shot::of(&mut bed);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((900, 600)).unwrap();
+        let n = notice::Notice {
+            lead,
+            title,
+            line,
+            buttons: &[],
+        };
+        let (fonts, area) = (crate::theme::test_fonts(&[]), Rect::from_wh(900.0, 600.0));
+        let canvas = surface.canvas();
+        notice::draw(
+            canvas,
+            &bed.ui,
+            &fonts,
+            &n,
+            Stand::Screen,
+            area,
+            bed.k,
+            bed.t,
+        );
+        assert_eq!(new.off(&Shot::read(&mut surface), area), 0, "{title:?}");
+        assert!(new.brightest(area) > 100);
+    }
 }
 
 /// A notice fades in and out by the rules, and a pill's switch glides with its plate standing.

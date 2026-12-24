@@ -42,7 +42,7 @@ pub struct Notice<'a> {
 }
 
 /// Where a notice stands.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Stand {
     /// Alone on a screen, a takeover: its title's top on the screen's centre line.
     Screen,

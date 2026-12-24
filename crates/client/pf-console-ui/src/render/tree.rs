@@ -150,6 +150,9 @@ pub(crate) struct Scrolled {
     /// How far under its place the end of a list is still drawn, px, once that place is another: what
     /// it shows is cut off where the end is, so that goes there and does not jump.
     pub(super) end: Spring,
+    /// How far under its place a list still stands, px, once a line over it gave way or came back:
+    /// its start and what it shows go there and do not jump.
+    pub(super) start: Spring,
     /// The target in it that has focus, or had it last, and its place among the scroll's targets.
     pub(super) current: Option<(NodeId, usize)>,
     /// [`Attr::Tight`], and the share of its space that is left.
@@ -180,6 +183,7 @@ impl Default for Scrolled {
             axis: Axis::Vertical,
             soft: 0.0,
             end: Spring::rest(0.0),
+            start: Spring::rest(0.0),
             current: None,
             tight: None,
             share: 1.0,
@@ -216,7 +220,7 @@ impl Scrolled {
     /// Which way and how far its content is scrolled, px.
     pub(super) fn offset(&self) -> (f32, f32) {
         match self.axis {
-            Axis::Vertical => (0.0, self.scroll.offset),
+            Axis::Vertical => (0.0, self.scroll.offset - self.start.pos as f32),
             Axis::Horizontal => (self.scroll.offset - self.lead, 0.0),
         }
     }
@@ -276,6 +280,9 @@ pub(crate) enum Attr {
     Focusable(Option<f32>),
     /// Its painter alone shows that it has focus ([`super::Look::focus`]): no plate comes to it.
     Bare(bool),
+    /// Nothing shows or says that something in it has focus, as while a screen waits for an answer.
+    /// What has focus still takes every input.
+    HidesFocus(bool),
     /// Focus goes to it once, when it comes, as to the current choice of a list that opens. Of
     /// several that come together the first gets it. With focus outside the tree ([`Tree::leave`])
     /// none does.
@@ -313,6 +320,10 @@ pub(crate) enum Attr {
     /// How it leaves once it is removed or not [`Attr::Shown`], where that is not back to where it
     /// came from ([`Enter`]).
     Exit(Option<Absent>),
+    /// Where a layout gives it another place in what holds it, it sets out from the one it had, along
+    /// its scroll on the cursor's spring. In no scroll it goes up or down with the tray that made it.
+    /// Under Reduce Motion it is there at once, as every other node is.
+    Glides(bool),
     /// Without this it leaves, and with it it comes back. It keeps its room either way. While it
     /// leaves and once it has, neither focus nor a pointer finds it or what it holds, and nothing in
     /// it hears an event. One that is shown from its first frame on is there at once.
@@ -330,8 +341,9 @@ pub(crate) enum Attr {
     /// A sideways scroll belongs to the current node of the one before it: it starts under that
     /// node and goes where that one goes. A wheel and a jump in it go along the row before it.
     Hangs(bool),
-    /// A finger does not drag this scroll. It is there to show the focus plate over what lies behind
-    /// it, and holds what fits.
+    /// It holds the keys of a tray, which all fit, and shows the focus plate over what lies behind it.
+    /// A finger does not drag it. While focus is on a key, a press between two of them is for neither,
+    /// and a wheel and a hover move nothing. Over the tray all of these are taken.
     Still(bool),
     /// It holds text to read, in lines this high, and nothing that takes focus: a step up or down
     /// scrolls three of them, and left or right as many as show but one.
@@ -360,6 +372,8 @@ pub(super) struct Node {
     pub(super) focusable: Option<f32>,
     /// [`Attr::Bare`]
     pub(super) bare: bool,
+    /// [`Attr::HidesFocus`]
+    hides_focus: bool,
     /// [`Attr::Autofocus`], and whether it has been listed as a target.
     pub(super) autofocus: bool,
     met: bool,
@@ -707,6 +721,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         listens: Vec::new(),
         focusable: None,
         bare: false,
+        hides_focus: false,
         autofocus: false,
         met: false,
         group: None,
@@ -1010,6 +1025,7 @@ impl Tree {
                 self.order = None;
             }
             Attr::Bare(on) => self.node_mut(node).bare = on,
+            Attr::HidesFocus(on) => self.node_mut(node).hides_focus = on,
             Attr::Autofocus(on) => self.node_mut(node).autofocus = on,
             Attr::Group(group) => self.node_mut(node).group = group,
             Attr::Line(on) => self.node_mut(node).line = on,
@@ -1043,6 +1059,7 @@ impl Tree {
             Attr::Send(moves, to) => self.motion(node).send(moves, to),
             Attr::Enter(enter) => self.motion(node).enter = enter,
             Attr::Exit(exit) => self.motion(node).exit = exit,
+            Attr::Glides(on) => self.motion(node).glides = on,
             Attr::Shown(on) => self.show(node, on),
             Attr::Lifts(id) => self.motion(node).lifts = id,
             Attr::Recoil(recoil) => self.motion(node).recoil = recoil,
@@ -1464,13 +1481,26 @@ impl Tree {
             s.soft = (SOFT_EDGE * k) as f32;
             inner = Some(node);
         }
+        let mut gave_way = false;
         for i in 0..self.nodes.child_count(node) {
             let child = self.child(node, i);
             if self.node(child).removed {
                 self.shift(child, by);
                 continue;
             }
+            let (was, stood) = (
+                self.node(child).rect,
+                moves.then(|| self.glider(child)).flatten(),
+            );
             self.settle(child, rect, inner, k, glides);
+            if gave_way && moves {
+                self.set_out(child, was);
+            }
+            if let Some(from) = stood {
+                self.glide_on(child, from, by, inner);
+            }
+            let n = self.node(child);
+            gave_way |= n.lengths.yields && n.rect.height() != was.height();
             if let Some(gap) = self.node(child).lengths.clear {
                 self.clear(child, node, i, ((f64::from(gap) * k) as f32).round());
             }
@@ -1478,6 +1508,36 @@ impl Tree {
         if let Some(held) = held {
             self.hold(node, held);
         }
+    }
+
+    /// Has the list `node`, which stood at `was`, go from there to where the line over it left it.
+    fn set_out(&mut self, node: NodeId, was: Rect) {
+        let n = self.node_mut(node);
+        let by = (was.top - n.rect.top, was.bottom - n.rect.bottom);
+        if let Kind::Scroll(s) = &mut n.kind {
+            if s.axis == Axis::Vertical && by.0 != 0.0 {
+                s.start.pos += f64::from(by.0);
+                s.end.pos += f64::from(by.1);
+            }
+        }
+    }
+
+    /// Where the last layout put a node that glides.
+    fn glider(&self, node: NodeId) -> Option<Rect> {
+        let n = self.node(node);
+        let glides = n.motion.as_ref().is_some_and(|m| m.glides);
+        (glides && n.born.is_some()).then_some(n.rect)
+    }
+
+    /// Has `node`, laid out anew in a parent that went `by`, set out for its place along `scroll` from
+    /// the one it had.
+    fn glide_on(&mut self, node: NodeId, from: Rect, by: (f32, f32), scroll: Option<NodeId>) {
+        let to = self.node(node).rect;
+        let off = match scroll.map(|s| self.axis(s)) {
+            Some(Axis::Horizontal) => to.left - from.left - by.0,
+            _ => to.top - from.top - by.1,
+        };
+        self.motion(node).behind.pos -= f64::from(off);
     }
 
     /// How far `node` stands from the start of `scroll` along it, px.
@@ -1681,10 +1741,13 @@ impl Tree {
         }
     }
 
-    /// The node that shows it has focus: none while the platform's keyboard types into the open field.
+    /// The node that shows it has focus: none while the platform's keyboard types into the open field,
+    /// and none in a node with [`Attr::HidesFocus`].
     pub(super) fn shows_focus(&self) -> Option<NodeId> {
-        self.focus
-            .filter(|_| !self.order.as_ref().is_some_and(|o| o.typed))
+        let typed = self.order.as_ref().is_some_and(|o| o.typed);
+        let stands = |n: &NodeId| self.nodes.get_node_context(*n).is_some();
+        let hides = |n: NodeId| self.up(n).any(|n| self.node(n).hides_focus);
+        self.focus.filter(|n| !typed && stands(n) && !hides(*n))
     }
 
     /// The scrolls, as last [`Self::listed`].

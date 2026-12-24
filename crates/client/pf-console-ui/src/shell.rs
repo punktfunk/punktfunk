@@ -19,6 +19,7 @@ use crate::platform::Platform;
 use crate::pointer::DRAG_TICK_DP;
 use crate::pointer::{Pointer, PointerKind, Touch};
 use crate::screens::home::HomeScreen;
+use crate::screens::pair;
 use crate::screens::players::PadAction;
 use crate::screens::{Bg, ConnectIntent, Ctx, Device, Nav, Outbox, Raw, Screen};
 use crate::store::SettingsStore;
@@ -711,6 +712,7 @@ impl Shell {
             store: &*self.store,
             pads: &self.pads,
             streaming: self.console.streaming(),
+            bluetooth_off: self.console.bluetooth_off(),
             device: &self.device,
             t,
             profiles: &self.profiles,
@@ -971,9 +973,6 @@ impl Shell {
             p.others = self.console.other_devices();
             p.bluetooth = self.console.bluetooth();
         }
-        if let Some(Screen::Grants(g)) = self.stack.last_mut() {
-            g.bluetooth_off = self.console.bluetooth_off();
-        }
         if testing && matches!(self.stack.last(), Some(Screen::ShortcutRow(_))) {
             if let Some(state) = self.console.take_pad_test() {
                 let mut fx = crate::screens::Outbox::default();
@@ -1045,7 +1044,7 @@ impl Shell {
         let PairStatus { req, phase } = self.console.pair();
         let top_is_ours = matches!(self.stack.last(), Some(Screen::Pair(p)) if p.sent(&req));
         match &phase {
-            PairPhase::Idle => {}
+            PairPhase::Idle | PairPhase::Busy => {}
             PairPhase::Paired { key } => {
                 let toast = self.hosts.iter().find(|h| &h.key == key).map_or_else(
                     || pf_l10n::console::console_pair_paired_unnamed().into(),
@@ -1063,13 +1062,12 @@ impl Shell {
                     self.first_pair = Some(key.clone());
                 }
             }
-            phase => {
-                if let (true, Some(Screen::Pair(p))) = (top_is_ours, self.stack.last_mut()) {
-                    p.apply_phase(phase);
+            PairPhase::Failed(why) => {
+                if let (true, (mut ctx, Screen::Pair(p))) = (top_is_ours, self.ctx_and_top()) {
+                    let failed = pair::Msg::Failed(why.clone());
+                    p.tell(failed, &mut ctx, &mut Outbox::default());
                 }
-                if matches!(phase, PairPhase::Failed(_)) {
-                    self.console.settle_pair(&req);
-                }
+                self.console.settle_pair(&req);
             }
         }
     }
@@ -2128,7 +2126,7 @@ impl Shell {
         if !self.device.can_quit() {
             return Some(MenuPulse::Boundary);
         }
-        let exit = crate::screens::prompt::PromptScreen::exit();
+        let exit = crate::view::Hosted::of(crate::screens::prompt::Question::exit());
         self.apply_nav(Nav::Push(Box::new(Screen::Prompt(exit))));
         Some(MenuPulse::Confirm)
     }

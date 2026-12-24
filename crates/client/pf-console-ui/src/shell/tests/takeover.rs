@@ -717,16 +717,12 @@ fn every_takeover_draws_its_card_and_takes_its_keys() {
 /// owns the input, and a host stops the text input it keeps up for an open field.
 #[test]
 fn a_field_under_a_takeover_takes_nothing_typed() {
-    let host = hosts().remove(0);
-    let search = crate::screens::search::SearchScreen::new(&host, &Default::default());
-    let (mut s, _console, _library) = shell(vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::Search(search),
-    ]);
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
     let typed = |s: &Shell| {
         let field = s.stack.last().and_then(|top| top.view().edit_field());
         field.map(|f| f.text).unwrap_or_default()
     };
+    super::draw(&mut s);
     s.text_input("ab");
     parked(&mut s);
     s.text_input("c");

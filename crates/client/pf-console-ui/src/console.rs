@@ -6,9 +6,11 @@
 //! knows a `VkImage`, an SDL event, or a JNI env.
 
 use crate::model::{ConsoleBus, ConsoleCmd, ConsoleShared, HostRow};
+use crate::screens::pair::{Offer, Pair};
 use crate::screens::Screen;
 use crate::shell::{ConsoleOptions, Shell};
 use crate::theme::Fonts;
+use crate::view::Hosted;
 use anyhow::Result;
 use pf_client_core::console::{OverlayAction, PointerInput, SessionPhase};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
@@ -442,8 +444,9 @@ impl Console {
     /// Ask the player something a system alert would put out of a pad's reach. The answer
     /// arrives as [`ConsoleCmd::PromptAnswer`].
     pub fn prompt(&mut self, prompt: crate::screens::prompt::Prompt) {
-        let screen = crate::screens::prompt::PromptScreen::new(prompt);
-        self.shell.push_screen(Screen::Prompt(screen));
+        let question = crate::screens::prompt::Question::new(prompt);
+        let screen = Screen::Prompt(crate::view::Hosted::of(question));
+        self.shell.push_screen(screen);
     }
 
     /// Skia resource-cache budget for the host `DirectContext`. The shell only carries it.
@@ -489,11 +492,7 @@ fn entry_stack(entry: ConsoleEntry, device_name: &str) -> Vec<Screen> {
         ConsoleEntry::Home => vec![Screen::Home(crate::screens::home::HomeScreen::new())],
         ConsoleEntry::Pair(host) => vec![
             Screen::Home(crate::screens::home::HomeScreen::new()),
-            Screen::Pair(crate::screens::pair::PairScreen::new(
-                &host,
-                device_name,
-                crate::screens::pair::Offer::Any,
-            )),
+            Screen::Pair(Hosted::of(Pair::new(&host, device_name, Offer::Any))),
         ],
         // The Games tab's root.
         ConsoleEntry::Library(host)

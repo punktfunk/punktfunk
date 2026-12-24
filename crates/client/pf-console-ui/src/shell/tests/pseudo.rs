@@ -591,7 +591,9 @@ fn settings(g: &mut Gate) {
 fn forms(g: &mut Gate) {
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::AddHost(crate::screens::add_host::AddHostScreen::new()),
+        Screen::AddHost(crate::view::Hosted::of(
+            crate::screens::add_host::AddHost::new(),
+        )),
     ]);
     g.look(&mut s, "add host", false);
     press(&mut s, &[MenuEvent::Confirm]);
@@ -603,11 +605,11 @@ fn forms(g: &mut Gate) {
     let steambox = hosts()[2].clone();
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::Pair(crate::screens::pair::PairScreen::new(
+        Screen::Pair(crate::view::Hosted::of(crate::screens::pair::Pair::new(
             &steambox,
             "deck",
             crate::screens::pair::Offer::Any,
-        )),
+        ))),
     ]);
     g.look(&mut s, "pair", true);
     press(&mut s, &[MenuEvent::Confirm]);
@@ -776,7 +778,9 @@ fn pushed(g: &mut Gate) {
     let screens: Vec<(&str, Screen)> = vec![
         (
             "grants",
-            Screen::Grants(crate::screens::grants::GrantsScreen::new()),
+            Screen::Grants(crate::view::Hosted::of(
+                crate::screens::grants::Grants::default(),
+            )),
         ),
         (
             "pad menu",
@@ -817,9 +821,8 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "pin hosts",
-            Screen::PinHosts(crate::screens::pin_hosts::PinHostsScreen::new(
-                "p1".into(),
-                "Gaming rig".into(),
+            Screen::PinHosts(crate::view::Hosted::of(
+                crate::screens::pin_hosts::PinHosts::new("p1".into(), "Gaming rig".into()),
             )),
         ),
         (
@@ -838,9 +841,8 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "search",
-            Screen::Search(crate::screens::search::SearchScreen::new(
-                &host,
-                &Default::default(),
+            Screen::Search(crate::view::Hosted::of(
+                crate::screens::search::Search::new(&host, &Default::default(), ctx.device),
             )),
         ),
         (
@@ -882,21 +884,25 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "unlock",
-            Screen::Unlock(crate::screens::unlock::UnlockScreen::new(
-                crate::screens::ConnectIntent::to_host(&host, None),
-                ("Ben".into(), host.name.clone()),
-                false,
-                None,
+            Screen::Unlock(crate::view::Hosted::of(
+                crate::screens::unlock::Unlock::new(
+                    crate::screens::ConnectIntent::to_host(&host, None),
+                    ("Ben".into(), host.name.clone()),
+                    false,
+                    None,
+                ),
             )),
         ),
         (
             "prompt",
-            Screen::Prompt(crate::screens::prompt::PromptScreen::new(crate::Prompt {
-                id: "q".into(),
-                title: "Delete preset".into(),
-                message: "This cannot be undone.".into(),
-                choices: vec!["Remove it".into(), "Keep".into()],
-            })),
+            Screen::Prompt(crate::view::Hosted::of(
+                crate::screens::prompt::Question::new(crate::Prompt {
+                    id: "q".into(),
+                    title: "Delete preset".into(),
+                    message: "This cannot be undone.".into(),
+                    choices: vec!["Remove it".into(), "Keep".into()],
+                }),
+            )),
         ),
     ];
     for (name, screen) in screens {

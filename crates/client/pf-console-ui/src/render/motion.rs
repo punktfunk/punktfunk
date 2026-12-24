@@ -24,7 +24,7 @@ use taffy::{NodeId, TaffyTree};
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) struct To(pub(crate) f64, pub(crate) (f64, f64));
 
-/// How a node arrives, once, and for the first three its place in the order at that time. Rows and
+/// How a node arrives, once, and for all but the last its place in the order at that time. Rows and
 /// cards arrive outward from the place of the focused one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(dead_code)] // A component names what it needs.
@@ -33,6 +33,9 @@ pub(crate) enum Enter {
     /// [`super::Look::arrived`], and going where [`super::Attr::Shown`] hides it. Removed, it goes at
     /// once: the next row has its place.
     Row(usize),
+    /// As a row of a list that takes the place of another one on its screen: it arrives though the
+    /// rows of that one have, from the first row on.
+    Anew(usize),
     /// As a card ([`entrances::CARDS`]). The tree raises it to its size and place, and fades it in.
     /// One that comes later than the first arrives on its own. It leaves as [`Absent::CARD`].
     Card(usize),
@@ -295,8 +298,11 @@ pub(super) struct Motion {
     absent: Option<Absent>,
     /// The tree's clock when it has left at the latest.
     until: f64,
-    /// How far it still is from where the last layout put it, px along the carousel it stands in.
+    /// How far it still is from where the last layout put it, px along the scroll it stands in, or down
+    /// where it stands in none.
     pub(super) behind: Spring,
+    /// [`super::Attr::Glides`]
+    pub(super) glides: bool,
     pub(super) recoil: Option<Recoil>,
     /// [`super::Attr::Lifts`]
     pub(super) lifts: Option<String>,
@@ -346,7 +352,7 @@ impl Motion {
         match self.enter? {
             Enter::From(absent) => Some(absent),
             Enter::Card(_) => Some(Absent::CARD),
-            Enter::Row(_) | Enter::Cell(_) => None,
+            Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_) => None,
         }
     }
 
@@ -497,7 +503,7 @@ impl Tree {
         let reduced = self.reduced;
         let place = |n: &Node| match n.motion.as_ref()?.enter? {
             Enter::Row(i) | Enter::Card(i) | Enter::Cell(i) => Some(i),
-            Enter::From(_) => None,
+            Enter::Anew(_) | Enter::From(_) => None,
         };
         let first = !self.came && self.moving().iter().any(|n| place(self.node(*n)).is_some());
         if first {
@@ -522,6 +528,7 @@ impl Tree {
                 motion.begun = true;
                 motion.coming = match enter {
                     Enter::Row(i) => all.map(|e| (e[0], i)),
+                    Enter::Anew(i) => Some((Entrance::new(entrances::ROWS, 0, age, reduced), i)),
                     Enter::Card(i) => Some(match all.filter(|_| first) {
                         Some(e) => (e[1], i),
                         None => (Entrance::new(entrances::CARDS, i, age, reduced), i),
@@ -543,7 +550,10 @@ impl Tree {
     /// reads the clock. As of the last frame.
     pub(crate) fn animating(&self) -> bool {
         let gliding = |n: &NodeId| match &self.node(*n).kind {
-            Kind::Scroll(s) => s.scroll.moving() || s.scroll.following() || s.end.pos != 0.0,
+            Kind::Scroll(s) => {
+                let sides = s.start.pos != 0.0 || s.end.pos != 0.0;
+                s.scroll.moving() || s.scroll.following() || sides
+            }
             _ => false,
         };
         let focus = self.shows_focus();
@@ -651,7 +661,10 @@ impl Tree {
                 |s| matches!(&self.node(s).kind, Kind::Scroll(s) if s.to == Some(Follow::Start));
             let around = self.around(node);
             let snap = fresh || (self.reduced && !around.is_some_and(glides));
-            let axis = around.map_or(Axis::Horizontal, |s| self.axis(s));
+            let (axis, spring) = match around {
+                Some(s) => (self.axis(s), (SPRING_K, SPRING_C)),
+                None => (Axis::Vertical, (TRAY_K, TRAY_C)),
+            };
             let bump = match self.recoiling == Some(node) {
                 true => self.bump.pos,
                 false => 0.0,
@@ -674,7 +687,7 @@ impl Tree {
             if let Some(setting) = &mut motion.setting {
                 setting.step(dt, fresh || reduced);
             }
-            motion.behind.step(0.0, SPRING_K, SPRING_C, dt);
+            motion.behind.step(0.0, spring.0, spring.1, dt);
             motion.behind.settle(0.0, 0.25, 4.0);
             let behind = match axis {
                 Axis::Horizontal => (motion.behind.pos as f32, 0.0),
@@ -700,7 +713,10 @@ impl Tree {
             let off = motion.go(age, dt);
             gone |= !was && motion.gone();
             let mut absent = (motion.absent.filter(|_| !reduced)).unwrap_or(Absent::FADED);
-            let painter = matches!(motion.enter, Some(Enter::Row(_) | Enter::Cell(_)));
+            let painter = matches!(
+                motion.enter,
+                Some(Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_))
+            );
             if painter && motion.absent.is_none() && !reduced && off != 0.0 {
                 let at = row.unwrap_or(EntranceAt::SETTLED);
                 row = Some(EntranceAt {

@@ -152,3 +152,24 @@ fn a_screen_that_opens_under_a_modal_node_starts_at_its_first_target() {
     frame(&mut tree);
     assert_eq!(tree.focus, Some(blocks[0]));
 }
+
+/// Focus is sent to a row that a modal node lies over, as to a field that opens from another row. The
+/// list goes to that row, focus stays in the modal node, and goes to the row once that is gone.
+#[test]
+fn focus_sent_under_a_modal_node_waits_until_it_is_gone() {
+    let (mut tree, scroll, blocks) = list(20);
+    tree.set(blocks[9], Attr::Id(Some("tenth".into())));
+    frame(&mut tree);
+    let (modal, held) = over(&mut tree, 2);
+    assert!(tree.focus_on("tenth", &mut |_, _| false));
+    assert_eq!(tree.focus, Some(held[0]));
+    for _ in 0..120 {
+        frame(&mut tree);
+    }
+    assert_eq!(tree.focus, Some(held[0]));
+    assert!(tree.scrolled(scroll).unwrap().scroll.offset > 0.0);
+    assert_eq!(tree.on_screen(blocks[9]).center_y(), 150.0, "in the middle");
+    tree.remove(modal);
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(blocks[9]));
+}

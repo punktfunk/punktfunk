@@ -34,6 +34,8 @@ pub(crate) struct Testbed<S> {
     pub(crate) device: Device,
     /// The connected controllers.
     pub(crate) pads: Vec<PadInfo>,
+    /// This app's Bluetooth access is refused.
+    pub(crate) bluetooth_off: bool,
     pub(crate) ui: Frame,
     /// What the screen asked for since a test last took it.
     pub(crate) fx: Outbox,
@@ -58,6 +60,7 @@ impl<S: ScreenView> Testbed<S> {
             store: SnapshotStore::new(Settings::default(), Vec::new()),
             device: Device::test(),
             pads: Vec::new(),
+            bluetooth_off: false,
             ui: Frame::default(),
             fx: Outbox::default(),
             t: 0.0,
@@ -75,6 +78,7 @@ impl<S: ScreenView> Testbed<S> {
             hosts: &self.hosts,
             device: &self.device,
             pads: &self.pads,
+            bluetooth_off: self.bluetooth_off,
             t: self.t,
             ui: &self.ui,
             store: &self.store,
@@ -171,7 +175,7 @@ impl<S: Drawn> Testbed<Hosted<S>> {
         // Two things that are drawn in one node of the screen's share its id.
         let named = |(node, id, rect, opacity)| (format!("{id} {node}"), rect, opacity);
         let mut broken = rules.frame(stands.map(named));
-        let on = tree.focused().filter(|_| tree.plated());
+        let on = tree.focused().filter(|_| tree.has_plate());
         broken.extend(rules.plate(on, tree.plate_busy()));
         assert!(broken.is_empty(), "{broken:?} at {:.3} s", self.t);
     }

@@ -5,7 +5,7 @@ use super::*;
 use crate::input::Key as Hard;
 use crate::platform::Platform;
 use crate::screens::Focus;
-use crate::view::kit::{Keyboard, Typed, Typing};
+use crate::view::kit::{Blurb, Keyboard, Typed, Typing};
 use crate::widgets::{key_rows, permits, Charset, Entry, Key, Layer};
 
 mod against;
@@ -106,7 +106,7 @@ impl ScreenState for Form {
 fn Fields(rows: Vec<RowSpec>, typing: Option<Typing>, line: bool) -> Element {
     rsx! {
         if line {
-            text { yields: true, "What this device is called" }
+            Blurb { words: "What this device is called", yields: true }
         }
         List {
             rows: rows.clone(),
@@ -144,15 +144,18 @@ fn form(before: usize) -> Fields_ {
 }
 
 /// On a screen too low for the whole keyboard under the screen's line, the line goes first and the
-/// keys shrink only by what is still missing: the open field stands at the top. Where all of it
-/// fits, the line stays and the keys keep their height. Once the field closes, the line is back.
+/// keys shrink only by what is still missing: the open field stands at the top. Where the air under
+/// the line is all that has no room, the line stays, and so it does where all of it fits, and the
+/// keys keep their height. Once the field closes, the line is back.
 #[test]
 fn the_line_gives_way_before_the_keys_shrink() {
     // The Deck's quartered side: 270 high under the title.
     let low = (Rect::from_ltrb(0.0, 79.0, 711.0, 322.0), 0.9);
     let high = (Rect::from_ltrb(0.0, 88.0, 1280.0, 714.0), 1.0);
-    for (field, key) in [(NAME, "key 1 0"), (PIN, "key 0 0")] {
-        let [(gone, air, small), (stays, _, whole)] = [low, high].map(|(rect, k)| {
+    // The keyboard with its field, and 25 more.
+    let tight = |tall: f32| (Rect::from_ltrb(0.0, 88.0, 1280.0, 88.0 + tall + 25.0), 1.0);
+    for (field, key, tall) in [(NAME, "key 1 0", 340.0), (PIN, "key 0 0", 294.0)] {
+        let rooms = [low, tight(tall), high].map(|(rect, k)| {
             let mut bed = form(0);
             bed.screen.state_mut().line = true;
             (bed.rect, bed.k) = (rect, k);
@@ -175,13 +178,48 @@ fn the_line_gives_way_before_the_keys_shrink() {
             assert_eq!(line(&mut bed), 1.0);
             (shows, f64::from(slot - rect.top) / k, key)
         });
-        assert_eq!((gone, stays), (0.0, 1.0));
+        let [(gone, air, small), (tight, above, still), (stays, _, whole)] = rooms;
+        assert_eq!((gone, tight, stays), (0.0, 1.0, 1.0));
+        assert!(above > 30.0 && above < 45.0 && still == whole, "{above}");
         assert!(
             (air - 12.0).abs() < 1.0,
             "the field takes all the room: {air}"
         );
         assert!(small < whole && whole == 42.0, "{small} {whole}");
     }
+}
+
+/// A row can set the digits of its field apart. The platform's keyboard gets what the field holds.
+#[test]
+fn a_field_of_digits_holds_no_space() {
+    let typing = Typing::digits(&crate::screens::Device::test());
+    let held = |shown: &str| {
+        typing
+            .input(&RowSpec::field("PIN", shown.into(), "Empty"))
+            .text
+    };
+    assert_eq!(held("1 2 3 4").as_deref(), Some("1234"));
+    assert_eq!(held("").as_deref(), Some(""));
+}
+
+/// Left and right mean nothing on a row of a form. They give no pulse, and nothing moves.
+#[test]
+fn a_form_ignores_a_step_sideways() {
+    let mut bed = form(1);
+    for row in ["#0", "name", "password", "pin", "address", "save"] {
+        assert_eq!(bed.focus().as_deref(), Some(row));
+        let shot = Shot::of(&mut bed);
+        for dir in [Left, Right] {
+            assert!(bed.go(dir).is_none(), "{dir:?} on {row}");
+            for _ in 0..4 {
+                assert!(Shot::of(&mut bed).same(&shot, bed.rect), "{dir:?} on {row}");
+            }
+        }
+        assert_eq!(bed.focus().as_deref(), Some(row));
+        bed.go(Down);
+        bed.settle();
+    }
+    assert!(bed.screen.open.is_none() && bed.screen.saved == 0);
 }
 
 /// The form with this field open and its keyboard up.
@@ -440,6 +478,7 @@ fn under_reduce_motion_the_keyboard_is_there_at_once() {
 fn the_pad_types_every_printable_ascii_character() {
     let all: String = (0x20u8..=0x7e).map(char::from).collect();
     let mut bed = open(NAME);
+    let mut layer = Layer::Letters;
     for ch in all.chars() {
         let (key, shift) = match ch {
             ' ' => (Key::Space, false),
@@ -450,13 +489,16 @@ fn the_pad_types_every_printable_ascii_character() {
             let mut keys = rows.flat_map(|(r, row)| row.iter().enumerate().map(move |k| (r, k)));
             keys.find_map(|(r, (c, k))| (*k == key).then_some((r, c)))
         };
-        let layer = bed.screen.open.expect("open").1.layer;
         let there = place(layer).or_else(|| {
             bed.to(4, 0);
             assert!(is_move(bed.ok()));
             assert_eq!(bed.focus().as_deref(), Some("key 4 0"), "focus stays put");
             bed.frames(1);
-            place(bed.screen.open.expect("open").1.layer)
+            layer = match layer {
+                Layer::Letters => Layer::Symbols,
+                _ => Layer::Letters,
+            };
+            place(layer)
         });
         if shift {
             bed.to(4, 1);
@@ -565,9 +607,8 @@ fn a_press_outside_of_the_keyboard_closes_the_field() {
     let pad = Point::new(q.left - 8.0, bed.rect.bottom - 4.0);
     for at in [between, pad] {
         assert!(bed.point(at, PointerKind::Press), "it is on the keyboard");
-        assert!(bed.holds(NAME).len() <= 2 && bed.screen.open.is_some());
+        assert!(bed.holds(NAME) == "w" && bed.screen.open.is_some());
     }
-    let typed = bed.holds(NAME).to_owned();
     let save = Point::new(640.0, 265.0);
     assert!(
         !bed.point(save, PointerKind::Move),
@@ -575,7 +616,7 @@ fn a_press_outside_of_the_keyboard_closes_the_field() {
     );
     assert!(bed.point(save, PointerKind::Press));
     assert_eq!((bed.screen.open, bed.screen.saved), (None, 0));
-    assert_eq!(bed.holds(NAME), typed);
+    assert_eq!(bed.holds(NAME), "w");
     bed.frames(1);
     assert_eq!(bed.focus().as_deref(), Some("name"));
     assert!(bed.point(save, PointerKind::Press) && bed.screen.saved == 1);
@@ -586,10 +627,16 @@ fn a_press_outside_of_the_keyboard_closes_the_field() {
 /// back, all by the rules of motion.
 #[test]
 fn the_keyboard_comes_and_goes_by_the_rules() {
-    for (k, reduced) in [(1.35, false), (1.0, true)] {
+    // In the low room the line gives way, and the list goes to where it was.
+    for (k, reduced, high) in [
+        (1.35, false, 780.0),
+        (1.0, false, 330.0),
+        (1.0, true, 780.0),
+    ] {
         let mut bed = form(12);
+        bed.screen.state_mut().line = true;
         (bed.k, bed.dt) = (k, DT);
-        bed.rect = Rect::from_wh(1000.0, 780.0);
+        bed.rect = Rect::from_wh(1000.0, high);
         bed.ui = Frame::new(bed.ui.ink, reduced, false, 0.0);
         let mut rules = Rules::new(k, reduced, 0.5);
         crate::textprobe::set_bare(true);
