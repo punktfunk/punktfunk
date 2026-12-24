@@ -1849,6 +1849,12 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
 
     func stopRoomScreen() { events?.add("room.stop") }
 
+    /// Answers as a host does: its next layout names the eyes alone.
+    func askForEyesOnly() {
+        events?.add("room.eyesOnly")
+        tell(named: false)
+    }
+
     var sent: [PunktfunkVrState] { lock.withLock { states } }
     /// The host's outputs not yet pulled.
     var outputs: [PunktfunkVrOutput] {

@@ -94,6 +94,9 @@ protocol VrStreamLink: AnyObject, Sendable {
     func startRoomScreen(onPicture: @escaping @Sendable (ReadyImage) -> Void,
                          onEnd: @escaping @Sendable () -> Void) -> Bool
     func stopRoomScreen()
+    /// Asks the host to end the room screen's stream for the rest of the connection. Its next layout names
+    /// the eyes alone.
+    func askForEyesOnly()
     /// Stops decode and audio, then closes the connection; `quit` first tells the host the user
     /// quit, so it holds no session for a redial. Blocks for the joins, part of them on the main
     /// thread, so never call it there.
@@ -311,6 +314,13 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
         roomScreenPipeline = nil
         lock.unlock()
         if let pipeline { DispatchQueue.main.sync { MainActor.assumeIsolated { pipeline.stop() } } }
+    }
+
+    func askForEyesOnly() { connection.requestScreens(Self.eyesOnly(connection.screenLayout().screens)) }
+
+    /// The host's own records without the room screen's.
+    static func eyesOnly(_ layout: [PunktfunkScreen]) -> [PunktfunkScreen] {
+        layout.filter { $0.index != VrRoomScreenFeed.screen }
     }
 
     /// How a stream ended by itself, in the classes `SessionEndRoute` reads a session's end in,

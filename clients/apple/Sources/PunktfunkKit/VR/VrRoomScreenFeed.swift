@@ -17,7 +17,7 @@ final class VrRoomScreenFeed: @unchecked Sendable {
     /// screen.
     static let lookS = 0.1
     /// A decoder that ended by itself is made again after `retryS`, and `retries` times in one layout. Then
-    /// the screen goes until the next layout.
+    /// the host is asked for the eyes alone, and the screen stays off until the next connect.
     static let retryS = 2.0, retries = 3
     /// A decoder without a picture so long after its start counts as ended: one that can't decode its stream
     /// may ask for keyframes for good and never say that it ended. The host names the screen once it
@@ -101,6 +101,9 @@ final class VrRoomScreenFeed: @unchecked Sendable {
     /// Decoder `decoder` ended by itself, as it does when the host drops its stream. The screen keeps its
     /// last picture until the layout drops it or no retry is left. A decoder from an older layout ended
     /// with the stream it had there: the newer one's comes at once and has every retry.
+    ///
+    /// With no retry left the host drops the stream: the eyes give up part of their bitrate for it. A host
+    /// asked for the eyes alone no longer looks for flat games, so no later layout says when to ask again.
     private func ended(_ decoder: Int, of link: VrStreamLink) {
         guard gate.withLock({ open == decoder }) else { return }
         close()
@@ -108,6 +111,7 @@ final class VrRoomScreenFeed: @unchecked Sendable {
         if ends > Self.retries {
             feedLog.warning("vr room screen decoder not made again after \(Self.retries) retries")
             hide()
+            link.askForEyesOnly()
         }
         link.stopRoomScreen()
     }
