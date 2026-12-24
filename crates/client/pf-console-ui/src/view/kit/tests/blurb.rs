@@ -67,3 +67,82 @@ fn a_blurb_stands_as_the_other_one_does() {
         assert!(is.off(&was, said) <= 5, "{} off", is.off(&was, said));
     }
 }
+
+/// A form under a line that may go, and a tray that takes most of the screen from both. Whole
+/// pixels at a scale of 1.35, too, at which it is walked.
+struct Low(bool);
+
+const LINE: f64 = 100.0;
+const LEAST: f64 = 120.0;
+const TRAY: f64 = 440.0;
+
+impl ScreenState for Low {
+    type Msg = usize;
+
+    fn step(&mut self, _: usize, _: &mut Ctx, _: &mut Outbox) -> Option<MenuPulse> {
+        self.0 ^= true;
+        Some(MenuPulse::Confirm)
+    }
+
+    fn title(&self) -> String {
+        "Low".into()
+    }
+
+    fn hints(&self, _: &Ctx) -> Vec<Hint> {
+        Vec::new()
+    }
+}
+
+fn low(tray: bool) -> Element {
+    rsx! {
+        column { fill: true, grow: true, least: 0.0,
+            column { height: LINE, yields: true }
+            List { rows: values(&["Native"; 9]), least: LEAST, onpick: send::<usize> }
+        }
+        if tray {
+            column { height: TRAY }
+        }
+    }
+}
+
+impl Drawn for Low {
+    type Props = bool;
+    const COMPONENT: fn(bool) -> Element = low;
+
+    fn props(&self, _: &Ctx) -> bool {
+        self.0
+    }
+}
+
+/// Beside a tray the line goes before the list has less than its least, and it is back with the
+/// room. Nothing jumps on the way.
+#[test]
+fn a_list_keeps_its_least_and_the_line_over_it_goes() {
+    // 40 dp less than the line, the tray and the least of the list.
+    let make = || {
+        let mut bed = Testbed::new(Hosted::of(Low(false)), &[]);
+        bed.rect.bottom = (LINE + LEAST + TRAY - 40.0) as f32;
+        bed
+    };
+    let ok = |bed: &mut Testbed<Hosted<Low>>| {
+        bed.pad(MenuEvent::Confirm);
+        bed.settle();
+    };
+    let mut bed = make();
+    bed.settle();
+    assert_eq!(bed.place("row 0").top, LINE as f32);
+    ok(&mut bed);
+    assert_eq!(bed.place("row 0").top, LINE as f32 - 40.0);
+    ok(&mut bed);
+    assert_eq!(bed.place("row 0").top, LINE as f32);
+
+    let tray = |bed: &mut Testbed<Hosted<Low>>| {
+        bed.with(|s, ctx, fx| s.tell(0, ctx, fx));
+    };
+    let high = || {
+        let mut bed = make();
+        bed.rect.bottom = 800.0;
+        bed
+    };
+    Testbed::walk(high, 400, &[tray, tray]);
+}
