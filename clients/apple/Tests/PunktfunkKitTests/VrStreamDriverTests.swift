@@ -1020,6 +1020,84 @@ final class VrStreamDriverTests: XCTestCase {
         }
     }
 
+    /// The host answers with a rate that takes another panel rate, and so a new presenter: its mirror takes
+    /// the place of the first one's, which goes. The window keeps its size, and stays in full screen.
+    func testANewPresentersMirrorTakesTheOldOnesPlace() throws {
+        for fullScreen in [false, true] {
+            let events = VrEvents(), link = FakeVrLink(refreshMilliHz: 89_910), answer = DispatchSemaphore(value: 0)
+            let d = driver()
+            var presenters: [FakeVrPresenter] = []
+            d.start(hostID: host, hostName: "Desk", tier: .off, coreLines: { _ in [] }) {
+                VrStreamSession(
+                    refreshHz: 120, lowerHz: [90], headset: FakeVrHeadset(events: events),
+                    makePresenter: { _ in
+                        presenters.append(FakeVrPresenter(events: events, fails: false))
+                        return presenters.last
+                    },
+                    dial: { _ in
+                        _ = answer.wait(timeout: .now() + 60)
+                        return link
+                    }, redial: FakeVrRedial(waits: []), onState: $0)
+            }
+            let stream = VrStreamWindow(driver: d)
+            try spin(60) { d.status.state == .connecting && d.input.window != nil }
+            let window = try XCTUnwrap(d.input.window), content = try XCTUnwrap(window.contentView)
+            let high = try XCTUnwrap(window.screen ?? .main).visibleFrame.height * 0.75
+            try spin { presenters[0].mirror.window === window && abs(content.bounds.height - high) < 1 }
+            XCTAssertTrue(d.status.mirror === presenters[0].mirror)
+            if fullScreen { NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window) }
+            window.setContentSize(NSSize(width: 700, height: 600))
+            let frame = window.frame
+
+            answer.signal()
+            try spin(60) { d.status.state == .streaming }
+            XCTAssertEqual(presenters.map(\.refreshHz), [120, 90])
+            XCTAssertTrue(d.status.mirror === presenters[1].mirror)
+            try spin { presenters[1].mirror.window === window && presenters[0].mirror.window == nil }
+            RunLoop.main.run(until: Date() + 0.2)
+            XCTAssertEqual(window.frame, frame)
+            XCTAssertEqual(presenters[1].mirror.bounds.width, content.bounds.width)
+            XCTAssertEqual(d.status.fullScreen, fullScreen)
+            XCTAssertEqual(window.collectionBehavior, .fullScreenPrimary)
+            weak var old = presenters[0].mirror
+            presenters.removeFirst()
+            try spin { old == nil }
+            stream.close()
+            try spin(60) { d.live == nil }
+            XCTAssertNil(d.status.mirror)
+        }
+    }
+
+    /// A presenter that gave its mirror is not asked again. A new presenter is, and one that can't make a
+    /// mirror leaves the window without. An end asks for none. The next session's first presenter is new.
+    func testEachPresenterIsAskedForItsMirrorOnce() {
+        let d = driver(), fake = start(d), views = [NSView(), NSView(), NSView()]
+        let steps: [(state: VrStreamState, presenters: Int, gives: NSView?, shows: NSView?, asks: Int)] = [
+            (.openingHeadset, 0, nil, nil, 1),
+            (.connecting, 1, nil, nil, 2),
+            (.streaming, 2, nil, nil, 3), // changed before there was any mirror
+            (.reconnecting, 2, views[0], views[0], 4),
+            (.streaming, 2, views[1], views[0], 4),
+            (.reconnecting, 2, views[1], views[0], 4),
+            (.streaming, 3, views[1], views[1], 5),
+            (.reconnecting, 3, views[2], views[1], 5),
+            (.streaming, 4, nil, nil, 6),
+            (.reconnecting, 4, views[2], views[2], 7),
+            (.ending(.connectionLost), 4, views[0], views[2], 7),
+            (.ended(.connectionLost), 4, views[0], nil, 7),
+        ]
+        for (i, step) in steps.enumerated() {
+            (fake.statsValue.presenters, fake.mirror) = (step.presenters, step.gives)
+            fake.onState?(step.state)
+            XCTAssertTrue(d.status.mirror === step.shows, "step \(i)")
+            XCTAssertEqual(fake.mirrorsAsked, step.asks, "step \(i)")
+        }
+        let next = start(d)
+        (next.statsValue.presenters, next.mirror) = (4, views[1])
+        next.onState?(.connecting)
+        XCTAssertTrue(d.status.mirror === views[1])
+    }
+
     /// The player has moved the window before the mirror comes: it grows there, and only as much of a
     /// move as shows all of it, with the Disconnect button at its foot.
     func testTheMirrorLeavesAMovedWindowWhereItIs() throws {
@@ -1675,6 +1753,10 @@ final class FakeVrControl: VrStreamControl {
     func say(_ words: VrWords?) { said.append(words) }
     func stats() -> VrStreamStats { statsValue }
     var mirror: NSView?
-    func makeMirror() -> NSView? { mirror }
+    private(set) var mirrorsAsked = 0
+    func makeMirror() -> NSView? {
+        mirrorsAsked += 1
+        return mirror
+    }
 }
 #endif

@@ -967,6 +967,77 @@ fn a_vr_session_keeps_the_headsets_exact_rate() {
     host.join().unwrap().unwrap();
 }
 
+/// A cap stored for the client's device, large enough to leave the size alone: the driver and the
+/// client's own mode get the same rate, and it is one the panel shows evenly. A plain session of
+/// the same device gets the cap's own rate.
+#[test]
+fn a_capped_vr_session_runs_at_an_even_rate() {
+    const NAME: &str = "a_capped_vr_session_runs_at_an_even_rate";
+    if let Some(log) = child(NAME, true) {
+        for line in [
+            "vr rate under the cap cap_hz=90 granted_hz=89.910 even=true",
+            "vr rate under the cap cap_hz=60 granted_hz=59.940 even=true",
+            "vr rate under the cap cap_hz=20 granted_hz=20 even=false",
+        ] {
+            assert_eq!(log.matches(line).count(), 1, "{line}: {log}");
+        }
+        assert_eq!(log.matches("vr rate under the cap").count(), 3, "{log}");
+        return;
+    }
+    use crate::vdisplay::policy;
+    use pf_vr::proto::driver::{DriverLink, Event};
+    use pf_vr::proto::{msg::FormatModifier, XB24};
+    use punktfunk_core::quic::endpoint;
+    use punktfunk_core::Mode;
+    let (cert, key) = endpoint::generate_identity().unwrap();
+    let device = hex::encode(endpoint::fingerprint_of_pem(&cert).unwrap());
+    let host = host(19959, 5);
+    assert!(wait_for(listening), "the host never listened for a driver");
+    let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
+    let mut link = DriverLink::connect(&path, &[FormatModifier::new(XB24, 0)]).expect("connect");
+    let asked = Mode::exact(MODE.width, MODE.height, 119_880);
+    let dial = |cap: u32, vr: bool| {
+        let mut overlay = policy::ClientOverlay::default();
+        overlay.max_mode = Some(format!("5120x2160@{cap}"));
+        let displays = policy::DisplayPolicy {
+            clients: [(device.clone(), overlay)].into(),
+            ..Default::default()
+        };
+        policy::prefs().set(displays).expect("the cap is stored");
+        let client = NativeClient::connect(ConnectParams {
+            vr: vr.then(|| VrHeadset {
+                refresh_mhz: vec![119_880, 89_910],
+                ..headset()
+            }),
+            identity: Some((cert.clone(), key.clone())),
+            ..ConnectParams::new("127.0.0.1", 19959, asked, HANG)
+        })
+        .expect("the client connects");
+        assert_eq!(client.vr().is_some(), vr);
+        client
+    };
+    for (cap, mhz) in [(120, 119_880), (90, 89_910), (60, 59_940), (20, 20_000)] {
+        let client = dial(cap, true);
+        assert_eq!(client.mode(), asked.at_millihz(mhz), "a cap of {cap}");
+        let mut told = None;
+        let deadline = Instant::now() + HANG;
+        while told.is_none() && Instant::now() < deadline {
+            for event in link.poll().expect("the driver's link") {
+                if let Event::SessionStart(s) = event {
+                    told = Some(s.refresh_mhz);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(told, Some(mhz), "what the driver is told under {cap}");
+        leaves(client);
+    }
+    let plain = dial(90, false);
+    assert_eq!(plain.mode(), asked.at_millihz(90_000), "a plain session");
+    leaves(plain);
+    host.join().unwrap().unwrap();
+}
+
 /// A driver that connects and never draws leaves bring-up waiting for the first frame no
 /// longer than the return window, and the session ends. The limit tells that window's 3 s from
 /// the [`AIM_WITHIN`] of a start whose aim still runs.
