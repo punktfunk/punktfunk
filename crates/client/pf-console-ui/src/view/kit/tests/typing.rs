@@ -5,7 +5,7 @@ use super::*;
 use crate::input::Key as Hard;
 use crate::platform::Platform;
 use crate::screens::Focus;
-use crate::view::kit::{Keyboard, Typed, Typing};
+use crate::view::kit::{Blurb, Keyboard, Typed, Typing};
 use crate::widgets::{key_rows, permits, Charset, Entry, Key, Layer};
 
 mod against;
@@ -105,7 +105,7 @@ impl ScreenState for Form {
 fn Fields(rows: Vec<RowSpec>, typing: Option<Typing>, line: bool) -> Element {
     rsx! {
         if line {
-            text { yields: true, "What this device is called" }
+            Blurb { words: "What this device is called" }
         }
         List {
             rows: rows.clone(),
@@ -143,15 +143,18 @@ fn form(before: usize) -> Fields_ {
 }
 
 /// On a screen too low for the whole keyboard under the screen's line, the line goes first and the
-/// keys shrink only by what is still missing: the open field stands at the top. Where all of it
-/// fits, the line stays and the keys keep their height. Once the field closes, the line is back.
+/// keys shrink only by what is still missing: the open field stands at the top. Where the air under
+/// the line is all that has no room, the line stays, and so it does where all of it fits, and the
+/// keys keep their height. Once the field closes, the line is back.
 #[test]
 fn the_line_gives_way_before_the_keys_shrink() {
     // The Deck's quartered side: 270 high under the title.
     let low = (Rect::from_ltrb(0.0, 79.0, 711.0, 322.0), 0.9);
     let high = (Rect::from_ltrb(0.0, 88.0, 1280.0, 714.0), 1.0);
-    for (field, key) in [(NAME, "key 1 0"), (PIN, "key 0 0")] {
-        let [(gone, air, small), (stays, _, whole)] = [low, high].map(|(rect, k)| {
+    // The keyboard with its field, and 25 more.
+    let tight = |tall: f32| (Rect::from_ltrb(0.0, 88.0, 1280.0, 88.0 + tall + 25.0), 1.0);
+    for (field, key, tall) in [(NAME, "key 1 0", 340.0), (PIN, "key 0 0", 294.0)] {
+        let rooms = [low, tight(tall), high].map(|(rect, k)| {
             let mut bed = form(0);
             bed.screen.state_mut().line = true;
             (bed.rect, bed.k) = (rect, k);
@@ -174,7 +177,9 @@ fn the_line_gives_way_before_the_keys_shrink() {
             assert_eq!(line(&mut bed), 1.0);
             (shows, f64::from(slot - rect.top) / k, key)
         });
-        assert_eq!((gone, stays), (0.0, 1.0));
+        let [(gone, air, small), (tight, above, still), (stays, _, whole)] = rooms;
+        assert_eq!((gone, tight, stays), (0.0, 1.0, 1.0));
+        assert!(above > 30.0 && above < 45.0 && still == whole, "{above}");
         assert!(
             (air - 12.0).abs() < 1.0,
             "the field takes all the room: {air}"
@@ -583,10 +588,16 @@ fn a_press_outside_of_the_keyboard_closes_the_field() {
 /// back, all by the rules of motion.
 #[test]
 fn the_keyboard_comes_and_goes_by_the_rules() {
-    for (k, reduced) in [(1.35, false), (1.0, true)] {
+    // In the low room the line gives way, and the list goes to where it was.
+    for (k, reduced, high) in [
+        (1.35, false, 780.0),
+        (1.0, false, 330.0),
+        (1.0, true, 780.0),
+    ] {
         let mut bed = form(12);
+        bed.screen.state_mut().line = true;
         (bed.k, bed.dt) = (k, DT);
-        bed.rect = Rect::from_wh(1000.0, 780.0);
+        bed.rect = Rect::from_wh(1000.0, high);
         bed.ui = Frame::new(bed.ui.ink, reduced, false, 0.0);
         let mut rules = Rules::new(k, reduced, 0.5);
         crate::textprobe::set_bare(true);

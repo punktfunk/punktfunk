@@ -343,6 +343,8 @@ plate is drawn over the ground and under what stands on it.
 **Yield**: a line yields when it gives way before anything else on a screen that is too low for all of
 it, and fades out: what a person types into is worth more than the line over it.
 
+**Blurb**: the line in small print over a form's rows that says what the form is for. It yields.
+
 **Open field**: the text field that what a person types goes to, wherever focus is, until it is closed.
 
 **Current**: the node a list or a row goes by: the one in it that has focus, or had it last.

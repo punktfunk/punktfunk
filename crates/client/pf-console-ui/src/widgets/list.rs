@@ -412,8 +412,9 @@ pub const ROW_MAX_W: f64 = 620.0;
 /// The least height a list keeps when a tray takes the screen's foot, dp: two rows and the
 /// gap between them.
 pub const LIST_FLOOR: f64 = 2.0 * ROW_H + space::ROW_GAP;
-/// Air between a form's blurb and its first row: the plate's outset and then some.
-const BLURB_GAP: f64 = 20.0;
+/// Air over a form's blurb, and between it and the first row: the plate's outset and then some.
+pub(crate) const BLURB_TOP: f64 = 2.0;
+pub(crate) const BLURB_GAP: f64 = 20.0;
 
 /// The form column in `rect`: at most [`ROW_MAX_W`] wide, centred, never nearer the
 /// screen's edge than the shared margin.
@@ -464,7 +465,7 @@ fn blurb_in(
     let col = column(ui, rect, k);
     let (x, y, w) = (
         f64::from(col.left),
-        f64::from(rect.top) + 2.0 * k,
+        f64::from(rect.top) + BLURB_TOP * k,
         f64::from(col.width()),
     );
     let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
