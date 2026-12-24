@@ -1819,7 +1819,6 @@ impl Tree {
     /// as deep as what stands there over them ([`Attr::Over`]), and a run-up more over a list that
     /// runs on under them ([`Attr::Under`]). At the top that grows with what is scrolled under the
     /// tray, so that a list at its start is sharp. A modal node has the bottom to itself.
-    #[cfg_attr(not(test), allow(dead_code))] // No screen has a list that does so yet.
     pub(crate) fn trays(&self) -> (f32, f32) {
         let list = self
             .scrolls()

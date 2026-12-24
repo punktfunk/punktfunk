@@ -103,6 +103,26 @@ impl<S: Drawn> Hosted<S> {
         &mut self.state
     }
 
+    /// How far the shell's trays are to reach in over the screen, px ([`Tree::trays`]).
+    #[cfg_attr(not(test), allow(dead_code))] // No screen has rows under them yet.
+    pub(crate) fn trays(&self) -> (f32, f32) {
+        self.host.trays()
+    }
+
+    /// Draws what stands over the shell's trays, once the shell has drawn those over
+    /// [`ScreenView::render`] ([`Tree::draw_over`]).
+    #[cfg_attr(not(test), allow(dead_code))] // As above.
+    pub(crate) fn render_over(
+        &mut self,
+        canvas: &Canvas,
+        k: f64,
+        dt: f64,
+        fonts: &Fonts,
+        ctx: &Ctx,
+    ) {
+        self.tree().draw_over(canvas, ctx.ui, fonts, k, dt);
+    }
+
     /// The tree, for where something in it stands.
     pub(crate) fn tree(&mut self) -> &mut Tree {
         self.host.tree()

@@ -17,7 +17,7 @@ use crate::pointer::PointerKind;
 use crate::render::Painted;
 use crate::theme::{corner, space};
 use crate::view::prelude::*;
-use crate::widgets::{dot_gutter, row_key, track_at, Control, RowSpec, FOOT_DETAIL_H, ROW_MAX_W};
+use crate::widgets::{dot_gutter, row_key, track_at, Control, RowSpec, ROW_MAX_W, TRAY_LEAD};
 use pf_client_core::menu_nav::MenuDir;
 
 /// The rows, in the form column. The list takes the height that is left on its screen.
@@ -27,6 +27,13 @@ pub(crate) fn List(
     /// The row that has focus when the list comes. Without it that is the first one.
     #[props(default)]
     at: Option<usize>,
+    /// Focus is outside of the list as it comes, and stays there. The list stands at row `at` all the
+    /// same.
+    #[props(default)]
+    waits: bool,
+    /// The rows run on under the shell's trays, at the top and at the bottom of the screen.
+    #[props(default)]
+    under: bool,
     /// The list stands in a card that somebody else draws: its rows are as wide as that, and
     /// have no outline of their own.
     #[props(default)]
@@ -41,6 +48,10 @@ pub(crate) fn List(
     /// the platform goes to `ontyped`.
     #[props(default)]
     typing: Option<Typing>,
+    /// What the platform's keyboard is told that the open field is called and holds. Without it that is
+    /// the row's label and value.
+    #[props(default)]
+    told: Option<(String, String)>,
     ontyped: Option<EventHandler<Typed>>,
     /// OK, a click or a tap on a row, also on one that is not enabled.
     onpick: EventHandler<usize>,
@@ -74,19 +85,35 @@ pub(crate) fn List(
                 }
             }
         });
-        let input = typing.filter(|_| row.caret).map(|t| t.input(&row));
+        let input = typing.filter(|_| row.caret).map(|t| {
+            let shown = t.input(&row);
+            match told.clone() {
+                Some((label, text)) => Input {
+                    label,
+                    text: Some(text),
+                    ..shown
+                },
+                None => shown,
+            }
+        });
         let row = rsx! {
             Line {
                 key: "{id}",
                 id, i, row, dots, card, input, enter,
-                at: at == Some(i),
+                at: at == Some(i) && !waits,
+                current: at == Some(i) && waits,
                 onpick, onpress, onadjust, onseek, ontertiary, onfocus, ontyped,
             }
         };
         heading.into_iter().chain([row])
     });
     rsx! {
-        scroll { grow: true, center: true, edge: !card, hides_focus,
+        scroll {
+            grow: true,
+            center: true,
+            edge: !card,
+            under: under.then_some(TRAY_LEAD),
+            hides_focus,
             column {
                 fill: true,
                 max_width: (!card).then_some(ROW_MAX_W),
@@ -108,6 +135,7 @@ fn Line(
     dots: f64,
     card: bool,
     at: bool,
+    current: bool,
     input: Option<Input>,
     enter: Enter,
     onpick: EventHandler<usize>,
@@ -134,6 +162,7 @@ fn Line(
             id,
             focusable: corner::BLOCK,
             autofocus: at,
+            current,
             label: row.spoken(),
             value: row.value.clone().filter(|_| row.adjustable),
             number: knob,
@@ -184,11 +213,4 @@ fn key(rows: &[RowSpec], i: usize) -> String {
         (Some(id), 0) => id,
         (id, n) => format!("{}#{n}", id.unwrap_or_default()),
     }
-}
-
-/// The room of the line under a list, whose words the shell draws from
-/// [`ScreenState::foot`](crate::screens::ScreenState::foot).
-#[component]
-pub(crate) fn Foot() -> Element {
-    rsx! { column { height: FOOT_DETAIL_H } }
 }

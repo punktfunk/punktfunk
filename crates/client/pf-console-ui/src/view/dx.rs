@@ -228,6 +228,11 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         &mut self.to.tree
     }
 
+    /// [`Tree::trays`]
+    pub(crate) fn trays(&self) -> (f32, f32) {
+        self.to.tree.trays()
+    }
+
     /// Whether another frame would differ from the last though nobody acts ([`Tree::restless`]).
     pub(crate) fn restless(&self) -> bool {
         self.to.tree.restless()

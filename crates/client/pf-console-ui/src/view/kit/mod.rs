@@ -5,6 +5,7 @@
 //! handler it was given, and the screen's handler [`send`](super::prelude::send)s.
 
 mod blurb;
+mod foot;
 mod key_tray;
 mod keyboard;
 mod list;
@@ -21,9 +22,10 @@ mod tests;
 mod typing;
 
 pub(crate) use blurb::Blurb;
+pub(crate) use foot::Foot;
 pub(crate) use key_tray::{named, KeyTray, Named};
 pub(crate) use keyboard::Keyboard;
-pub(crate) use list::{Foot, List};
+pub(crate) use list::List;
 #[allow(unused_imports)] // No screen names the props.
 pub(crate) use notice::{Notice, NoticeProps};
 #[allow(unused_imports)] // No screen that needs it is drawn from a component yet.

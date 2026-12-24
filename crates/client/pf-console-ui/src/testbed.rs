@@ -48,8 +48,13 @@ pub(crate) struct Testbed<S> {
     pub(crate) rect: Rect,
     pub(crate) k: f64,
     pub(crate) surface: skia_safe::Surface,
+    /// What the shell has the screen draw over its trays, after each frame.
+    pub(crate) over: Option<Over<S>>,
     fonts: Rc<Fonts>,
 }
+
+/// Draws the part of a screen that stands over the shell's trays.
+pub(crate) type Over<S> = fn(&mut S, &skia_safe::Canvas, Rect, f64, f64, &Fonts, &Ctx);
 
 impl<S: ScreenView> Testbed<S> {
     /// `screen` over `hosts`, all of a surface of 1280 by 800 px at a scale of 1.
@@ -71,6 +76,7 @@ impl<S: ScreenView> Testbed<S> {
             rect: Rect::from_wh(1280.0, 800.0),
             k: 1.0,
             surface: skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap(),
+            over: None,
             fonts: Rc::new(crate::theme::test_fonts(&[])),
         }
     }
@@ -124,8 +130,13 @@ impl<S: ScreenView> Testbed<S> {
         for _ in 0..n {
             self.t += self.dt;
             let (mut surface, fonts) = (self.surface.clone(), self.fonts.clone());
-            let (rect, k, dt) = (self.rect, self.k, self.dt);
-            self.with(|s, ctx, _| s.render(surface.canvas(), rect, k, dt, &fonts, ctx));
+            let (rect, k, dt, over) = (self.rect, self.k, self.dt, self.over);
+            let canvas = surface.canvas();
+            self.with(|s, ctx, _| {
+                s.render(canvas, rect, k, dt, &fonts, ctx);
+                over.iter()
+                    .for_each(|over| over(s, canvas, rect, k, dt, &fonts, ctx));
+            });
         }
     }
 
@@ -152,6 +163,12 @@ impl<S: ScreenView> Testbed<S> {
 }
 
 impl<S: Drawn> Testbed<Hosted<S>> {
+    /// Has every frame draw what stands over the shell's trays too.
+    pub(crate) fn draw_over(&mut self) {
+        self.over =
+            Some(|s, canvas, _, k, dt, fonts, ctx| s.render_over(canvas, k, dt, fonts, ctx));
+    }
+
     /// Where the node with this id stands, px.
     pub(crate) fn place(&mut self, id: &str) -> Rect {
         let at = self.screen.tree().rect(id);

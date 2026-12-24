@@ -17,6 +17,7 @@ use MenuDir::{Down, Left, Right, Up};
 
 mod against;
 mod blurb;
+mod foot;
 mod key_tray;
 mod over;
 mod tabs;
