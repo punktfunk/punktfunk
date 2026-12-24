@@ -119,6 +119,32 @@ the PC itself closes a seat's Steam, so start the PC's Steam first. And a Steam 
 open on a seat ignores shortcuts, links and library launches: open it from its tray icon and start
 the game there.
 
+## Games from other launchers
+
+A seat's library is the PC's library, without the games that only the owner's account can start:
+
+| Source | On a seat |
+|---|---|
+| Steam, and non-Steam games in the PC's Steam | Yes, see [Steam on a seat](#steam-on-a-seat). |
+| GOG | Yes. |
+| Epic, Xbox, Ubisoft Connect, EA app, Battle.net, Rockstar | Yes, through the launcher: it has to run on the seat, with the player signed in. |
+| Playnite, Heroic, Amazon Games, itch, Hydra, Windows games | No. These launchers keep their games and sign-in in the owner's account. |
+
+To play one of the last group on a seat, add the game itself:
+
+- Press [**Add game for Kid**](/docs/profiles#each-profiles-own-library) in the console and enter
+  the path of the game's `.exe` as its command.
+- Or add the `.exe` to the PC's own Steam as a non-Steam game, then stop and start the seat.
+- Or install the launcher's plugin from the seat's own console, if the player uses that launcher
+  on the seat.
+
+The seat's account must be able to open the game's folder. A folder on a second drive usually
+works; one inside another person's user folder doesn't.
+
+Seats use standard accounts. A game that needs administrator rights makes Windows ask for an
+administrator's password on the seat each time, so such a game isn't one for a seat. Don't add a
+seat's account to **Administrators**: the seat then refuses to start until you take it out again.
+
 ## Windows 11
 
 Windows 11 runs one desktop at a time, so two people can't play on it at once. It can still give
