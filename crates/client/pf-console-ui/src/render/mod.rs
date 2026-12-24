@@ -47,7 +47,7 @@ use std::rc::Rc;
 /// What happened to a node.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
-    /// OK or a tap on it.
+    /// OK or a tap on it. In a view with nothing to focus, OK, for the first that listens.
     Activate,
     /// A click or a tap on it, where that does something else than OK. It is an [`Event::Activate`]
     /// where the node has no listener that acts on this.

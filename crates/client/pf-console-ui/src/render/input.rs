@@ -53,10 +53,13 @@ impl Tree {
                 self.stepped(self.focus, 0);
                 Some(self.travel(dir, None, fire))
             }
-            MenuEvent::Confirm => self.focus.map(|on| {
-                self.activate(on, false, fire);
-                MenuPulse::Confirm
-            }),
+            MenuEvent::Confirm => match self.focus {
+                Some(on) => {
+                    self.activate(on, false, fire);
+                    Some(MenuPulse::Confirm)
+                }
+                None => self.told(Event::Activate, fire),
+            },
             MenuEvent::JumpBack => self.jump(-1, fire),
             MenuEvent::JumpForward => self.jump(1, fire),
             MenuEvent::Secondary => self.told(Event::Secondary, fire),
