@@ -14,9 +14,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long after a VR game's last frame the room screen shows a flat game again. A VR game that
-/// loads draws nothing for seconds, while another Steam app may run beside it. One that no look
-/// found under a launch reaper may still be a game Steam runs: the host has seen the end of one up
-/// to 8 s after its last frame.
+/// loads draws nothing for seconds, and another Steam app beside it counts as a flat game then. A
+/// VR game whose launch reaper no look found counts as one too, until it ends: up to 8 s after its
+/// last frame.
 const VR_GAME_GONE: Duration = Duration::from_secs(10);
 /// How often the host looks for a game Steam runs.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
