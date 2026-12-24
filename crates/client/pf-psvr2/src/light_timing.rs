@@ -552,8 +552,8 @@ pub struct HandLight {
     /// clocks, and a look. `None` before its delay is proven, and while the other hand is searched
     /// for.
     pub moved_ns: Option<i64>,
-    /// Where its delay alone would put the flash, less that same place: how far the Bluetooth link
-    /// is from where it was at the find.
+    /// Where its delay alone would put the flash, less that same place: what the clocks and the
+    /// Bluetooth link did since the find. Less [`Self::moved_ns`] it is the link alone.
     pub link_ns: Option<i64>,
     /// How fast its clock runs away from the headset's, in a millionth, as far as that is known.
     pub clock_ppm: f64,
@@ -1801,7 +1801,46 @@ mod tests {
             let light: Vec<f64> = (0..15).map(|_| (w.run(60_000), w.light[0]).1).collect();
             println!("link {us} us: light per minute {light:.2?}");
             assert!(light.iter().all(|&l| l > 0.95), "{light:?}");
+            // The log tells how far the link is from the flash's place.
+            let light = w.timing.light(Side::Left).unwrap();
+            let off = light.link_ns.unwrap() - light.moved_ns.unwrap();
+            assert!((off + us * 1_000).abs() < 500_000, "{us}: {off}");
         }
+    }
+
+    /// The same on top of what a real link does. That bends the clocks' line towards the step, so a
+    /// part of the step stays for good.
+    #[test]
+    fn a_link_that_changes_for_good_costs_little_light_on_a_real_link() {
+        let light = std::thread::scope(|scope| {
+            let one = |line: usize| {
+                let mut w = World::with(CYCLE_NS, KNOWN, 2 * 7919 + 9);
+                w.slower = [-10.0, -10.0, 0.0];
+                let mut lit = 0.0;
+                for second in 0..1_800 {
+                    let (s, step) = (second + 314, second / 600 * MS);
+                    let at = |m: i64| link_at(line, m, 2);
+                    let way = at(s / 60) + (at(s / 60 + 1) - at(s / 60)) * (s % 60) / 60;
+                    w.longer[0] = 2_000_000 + way + step.min(MS);
+                    if second == 0 {
+                        w.held(8_000);
+                    }
+                    w.run(1_000);
+                    lit += if second < 600 {
+                        0.0
+                    } else {
+                        w.light[0] / 1_200.0
+                    };
+                }
+                println!("line {line}: light {lit:.2} in the 20 minutes after the step");
+                lit
+            };
+            let all: Vec<_> = (0..4).map(|line| scope.spawn(move || one(line))).collect();
+            all.into_iter()
+                .map(|l| l.join().unwrap() / 4.0)
+                .sum::<f64>()
+        });
+        assert!(light > 0.8, "{light}");
     }
 
     /// A controller connects anew after ten minutes, and its hand comes and goes from the first
@@ -1811,7 +1850,7 @@ mod tests {
         let mut light = 0.0;
         for seed in 16..24 {
             let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919 + 3);
-            let (line, start) = (LINKS[seed as usize % 2 * 2], i64::from(seed / 2));
+            let (line, start) = (seed as usize % 2 * 2, i64::from(seed / 2));
             let ppm = [10.0, -10.0][seed as usize / 2 % 2];
             w.slower = [ppm, ppm, 0.0];
             w.longer[0] = 2_000_000;
@@ -1822,11 +1861,11 @@ mod tests {
             w.quiet[0] = false;
             w.run(10_000);
             assert!(w.timing.found(Side::Left));
-            let rate = &w.timing.hands[0].line;
-            assert!((rate.rate() + ppm).abs() < 0.5 && rate.at.len() < 2);
+            let rate = w.timing.light(Side::Left).unwrap().clock_ppm;
+            assert!((rate + ppm).abs() < 0.5 && w.timing.hands[0].line.at.len() < 2);
             let mut one = 0.0;
             for n in 0..30 {
-                w.longer[0] = 2_000_000 + link_at(line, start + n / 7);
+                w.longer[0] = 2_000_000 + link_at(line, start + n / 7, seed);
                 w.view[0] = 0.0;
                 w.run(4_000);
                 w.view[0] = 1.0;
@@ -2865,11 +2904,18 @@ mod tests {
         ],
     ];
 
-    /// One of [`LINKS`] in that minute, in ns. It goes forward, then backward: the slope of a
-    /// series that starts again would be exact.
-    fn link_at(line: &[i64], minute: i64) -> i64 {
-        let turn = line.len() as i64 - 1;
-        line[(turn - (minute % (2 * turn) - turn).abs()) as usize] * 1_000
+    /// One of [`LINKS`] in that minute, in ns. Past its end it goes on with five minutes at a time
+    /// from both sessions of that hand, in an order that `seed` draws. A series that starts again,
+    /// or goes back, would tell the clocks' rate nearly exactly.
+    fn link_at(line: usize, minute: i64, seed: u32) -> i64 {
+        let own = LINKS[line];
+        let more = match minute - own.len() as i64 {
+            n if n < 0 => return own[minute as usize] * 1_000,
+            n => n as usize,
+        };
+        let drawn = (more / 5 * 31 + seed as usize * 17 + line * 7 + 1) * 2_654_435_761 >> 7;
+        let from = LINKS[(line + drawn % 2 * 2) % 4];
+        from[drawn / 2 % (from.len() - 4) + more % 5] * 1_000
     }
 
     /// A session: both hands are in view for `age` seconds, then the left one goes and comes back.
@@ -2880,9 +2926,9 @@ mod tests {
         age: i64,
         /// Seconds away, seconds in view after it, and how often.
         gone: (i64, i64, i64),
-        /// What the links do: `still`, a `shift` by 1 ms for good, a `jump` of 2.4 ms or `slow`
-        /// steps while the hand is away, or one of [`LINKS`], in a line or in steps from minute to
-        /// minute.
+        /// What the links do: `still`, a `jump` of 2.4 ms or `slow` steps while the hand is away,
+        /// or what [`link_at`] says, in a line or in `steps` from minute to minute, or with a
+        /// `shift` by 1 ms for good on top.
         link: &'static str,
         ppm: f64,
         /// How long the solver takes the other hand's lights for this one's, 1 to 6 s apart. From
@@ -2914,21 +2960,26 @@ mod tests {
             let (now, ms) = (w.longer[h], (w.now - from) / MS);
             match self.link {
                 "still" => 1_500_000,
-                "shift" if ms > self.age * 500 => {
-                    1_500_000 + [1, -1][(self.seed as usize + h) % 2] * 1_000_000
-                }
-                "shift" => 1_500_000,
                 "jump" if gone_ms >= self.gone.0 * 500 => to,
                 "slow" if gone_ms > 0 && ms % 10_000 == 0 => {
                     now + (to - now).clamp(-200_000, 200_000)
                 }
                 "jump" | "slow" => now,
                 _ => {
-                    let line = LINKS[usize::from(self.link != "real1") * 2 + h];
+                    let second = match self.link {
+                        "real1" => false,
+                        "shift" => self.seed / 2 % 2 == 1,
+                        _ => true,
+                    };
                     let s = ms / 1_000 + i64::from(self.seed) * 157;
-                    let at = |m: i64| link_at(line, m);
+                    let at = |m: i64| link_at(usize::from(second) * 2 + h, m, self.seed);
                     let part = if self.link == "steps" { 0 } else { s % 60 };
-                    2_000_000 + at(s / 60) + (at(s / 60 + 1) - at(s / 60)) * part / 60
+                    let shift = match self.link {
+                        "shift" if ms > self.age * 500 => [1, -1][(self.seed as usize + h) % 2],
+                        _ => 0,
+                    };
+                    let way = at(s / 60) + (at(s / 60 + 1) - at(s / 60)) * part / 60;
+                    2_000_000 + way + shift * MS
                 }
             }
         }
@@ -3228,11 +3279,12 @@ mod tests {
     /// The link of two sessions, on clocks that run apart by a rate that is known here.
     #[test]
     fn the_rate_of_two_clocks_is_found_through_the_links_changes() {
-        for (line, ppm) in LINKS.iter().flat_map(|l| [-10.0, 0.0, 7.0].map(|p| (l, p))) {
-            for start in 0..line.len() as i64 {
+        for (line, ppm) in (0..4).flat_map(|l| [-10.0, 0.0, 7.0].map(|p| (l, p))) {
+            for start in 0..LINKS[line].len() as i64 {
                 let mut clocks = Line::default();
                 for s in 0..3_600 {
-                    let apart = (ppm * 1_000.0 * s as f64) as i64 + link_at(line, start + s / 60);
+                    let link = link_at(line, start + s / 60, start as u32);
+                    let apart = (ppm * 1_000.0 * s as f64) as i64 + link;
                     clocks.take(s * 1_000 * MS, apart);
                     let most = match s {
                         900.. => 1.5,
@@ -3243,10 +3295,10 @@ mod tests {
                     let rate = clocks.rate();
                     assert!((rate - ppm).abs() < most, "{ppm} {start} {s}: {rate}");
                 }
-                assert!((clocks.rate() - ppm).abs() < 0.8 && clocks.at.len() == LINE_VALUES);
+                assert!((clocks.rate() - ppm).abs() < 1.0 && clocks.at.len() == LINE_VALUES);
                 // The same controller, with a new connection.
                 let again = clocks.again();
-                assert!((again.rate() - ppm).abs() < 0.8 && again.at.is_empty());
+                assert!((again.rate() - ppm).abs() < 1.0 && again.at.is_empty());
                 assert_eq!(again.again().before, again.before);
             }
         }
@@ -3307,6 +3359,9 @@ mod tests {
                 w.run(10_000);
                 println!("{us} us away, dim {dim}: {:.2} of the light", w.light[0]);
                 assert!(w.light[0] > 0.8, "{us} {dim}: {:?}", w.light);
+                // The next connection starts from there.
+                let left = w.timing.hands[0].delay.unwrap() - (delay - us * 1_000);
+                assert!(left.abs() < MS, "{us} {dim}: {left}");
             }
         }
     }
@@ -3439,7 +3494,7 @@ mod tests {
             .timing
             .hands
             .iter()
-            .all(|h| h.held.is_none() && h.solved == 0));
+            .all(|h| h.held.is_none() && h.solved == 0 && h.line.at.is_empty()));
     }
 
     /// Where a lost hand is looked for: at its last place each other time, near it first, and in
