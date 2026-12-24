@@ -12,7 +12,7 @@ use crate::quic::v2::msg::{Screen, StreamConfig, SCREENS_MAX};
 use crate::quic::VideoFormat;
 use crate::session::Frame;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -182,9 +182,9 @@ fn is_key(frame: &Frame) -> bool {
 pub(crate) struct Screens {
     on: AtomicBool,
     lanes: Mutex<Vec<(u8, Arc<Lane>)>>,
-    layout: Mutex<Vec<Screen>>,
-    /// Moves with each layout, so an embedder polls a number instead of comparing lists.
-    layout_gen: AtomicU32,
+    /// The host's list and its generation, which moves with each layout. An embedder polls the
+    /// number and follows the list once for each, so one lock holds both.
+    layout: Mutex<(u32, Vec<Screen>)>,
 }
 
 impl Screens {
@@ -229,11 +229,11 @@ impl Screens {
         if lanes.len() + 1 >= SCREENS_MAX {
             return None;
         }
-        let named = || {
+        let left_out = || {
             let layout = self.layout.lock().unwrap_or_else(|e| e.into_inner());
-            layout.iter().any(|s| s.stream == stream)
+            layout.0 > 0 && !layout.1.iter().any(|s| s.stream == stream)
         };
-        if !config && self.layout_gen.load(Ordering::Relaxed) > 0 && !named() {
+        if !config && left_out() {
             return None;
         }
         let lane = Arc::new(Lane {
@@ -258,11 +258,10 @@ impl Screens {
     /// before the lane closes, so an embedder whose pull ends reads the layout that ended it.
     pub(crate) fn set_layout(&self, screens: Vec<Screen>) {
         let mut lanes = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
-        let named: Vec<u8> = screens.iter().map(|s| s.stream).collect();
-        *self.layout.lock().unwrap_or_else(|e| e.into_inner()) = screens;
-        self.layout_gen.fetch_add(1, Ordering::Relaxed);
+        let mut layout = self.layout.lock().unwrap_or_else(|e| e.into_inner());
+        *layout = (layout.0.wrapping_add(1), screens);
         lanes.retain(|(stream, lane)| {
-            let kept = named.contains(stream);
+            let kept = layout.1.iter().any(|s| s.stream == *stream);
             if !kept {
                 lane.frames.close();
             }
@@ -272,12 +271,10 @@ impl Screens {
 
     /// The layout and its generation; generation `0` before the host sent one.
     pub(crate) fn layout(&self) -> (u32, Vec<Screen>) {
-        let layout = self
-            .layout
+        self.layout
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        (self.layout_gen.load(Ordering::Relaxed), layout)
+            .clone()
     }
 
     /// A frame of a further screen's stream. The keyframe ask its lane now owes, if any; none
@@ -518,6 +515,40 @@ mod tests {
             super::super::frame_channel::FramePop::Closed
         ));
         assert_eq!(s.layout().0, 1);
+    }
+
+    /// A list never comes with another layout's generation: an embedder that acts once per
+    /// generation would keep the wrong list until the next layout.
+    #[test]
+    fn a_layout_comes_with_its_own_generation() {
+        // The writer slips into about one read in 100,000 where the lock does not hold both.
+        const READS: u32 = 2_000_000;
+        let s = Screens::default();
+        let done = AtomicBool::new(false);
+        let torn = std::thread::scope(|t| {
+            t.spawn(|| {
+                // Layout n names one screen, at x = n.
+                for x in 1.. {
+                    if done.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    s.set_layout(vec![Screen {
+                        x,
+                        ..Default::default()
+                    }]);
+                }
+            });
+            while s.layout().0 == 0 {
+                std::thread::yield_now();
+            }
+            let torn = (1..=READS).find_map(|read| {
+                let (generation, list) = s.layout();
+                (list[0].x as u32 != generation).then_some((read, generation, list[0].x))
+            });
+            done.store(true, Ordering::Relaxed);
+            torn
+        });
+        assert_eq!(torn, None, "read, its generation, its list's");
     }
 
     /// Once a layout is in, a frame of a stream it does not name opens no lane and asks for
