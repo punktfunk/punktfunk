@@ -375,7 +375,7 @@ fn what_is_out_of_sight_goes_at_once() {
 #[test]
 fn what_leaves_has_a_deadline() {
     let slow = Absent {
-        spring: (1.0, 2.0),
+        speed: Speed::Spring(1.0, 2.0),
         ..BELOW
     };
     let (mut tree, panel, key) = panelled(None);
@@ -390,6 +390,55 @@ fn what_leaves_has_a_deadline() {
         frames += 1;
     }
     assert_eq!(frames, GONE - 1);
+    assert!(tree.leaving.is_empty() && !tree.animating());
+}
+
+/// What has a speed of its own comes and leaves by that: slower the nearer it is, evenly in a time
+/// longer than a spring gets, or at once. Turned round, it goes on from where it is at the speed of
+/// its new way.
+#[test]
+fn a_part_comes_and_leaves_in_its_own_time() {
+    let dt = 1.0 / 60.0;
+    let faded = |speed| Absent {
+        speed,
+        ..Absent::FADED
+    };
+    let (mut tree, panel, _) = panelled(Some(Enter::From(faded(Speed::Eased(0.1)))));
+    tree.set(panel, Attr::Exit(Some(faded(Speed::Over(1.0)))));
+    let near = |tree: &Tree, want: f64, n: u32| {
+        let is = f64::from(stand(tree, panel).1);
+        assert!((is - want).abs() < 0.002, "frame {n}: {is} and not {want}");
+    };
+    for n in 1..=30 {
+        frame(&mut tree);
+        near(&tree, 1.0 - (-f64::from(n) * dt / 0.1).exp(), n);
+    }
+    settle(&mut tree);
+
+    tree.set(panel, Attr::Shown(false));
+    for n in 1..=30 {
+        frame(&mut tree);
+        near(&tree, 1.0 - f64::from(n) * dt, n);
+    }
+    tree.set(panel, Attr::Shown(true));
+    frame(&mut tree);
+    near(&tree, 1.0 - 0.5 * (-dt / 0.1).exp(), 1);
+    settle(&mut tree);
+
+    tree.set(panel, Attr::Shown(false));
+    for n in 1..60 {
+        frame(&mut tree);
+        near(&tree, 1.0 - f64::from(n) * dt, n);
+        assert!(tree.animating() && !tree.node(panel).gone());
+    }
+    frame(&mut tree);
+    assert!(tree.node(panel).gone() && !tree.animating());
+
+    tree.set(panel, Attr::Exit(Some(faded(Speed::Over(0.0)))));
+    tree.set(panel, Attr::Shown(true));
+    settle(&mut tree);
+    tree.remove(panel);
+    frame(&mut tree);
     assert!(tree.leaving.is_empty() && !tree.animating());
 }
 

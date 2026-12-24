@@ -9,7 +9,7 @@
 
 use super::tree::{Follow, Kind, Node, Tree};
 use super::{Event, Fire, Swap};
-use crate::anim::{entrances, Entrance, EntranceAt, Spring};
+use crate::anim::{approach, entrances, Entrance, EntranceAt, Spring};
 use crate::anim::{springs, BUMP_V, ENTER_RISE, ENTER_SCALE, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
 use crate::el::Axis;
 use pf_client_core::menu_nav::MenuDir;
@@ -44,8 +44,20 @@ pub(crate) enum Enter {
     From(Absent),
 }
 
+/// How fast a node comes or leaves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)] // A component names what it needs.
+pub(crate) enum Speed {
+    /// On a spring: its stiffness and damping, as in [`To`].
+    Spring(f64, f64),
+    /// Evenly, the whole way in so many seconds. 0 is at once.
+    Over(f64),
+    /// Slower the nearer it is ([`approach`]): in so many seconds it goes 63 % of what is left.
+    Eased(f64),
+}
+
 /// How a node stands while it is not there: where it comes from or goes to, from its own place, in
-/// design units. Between the two it goes on `spring` and stays in the layout as if it were there.
+/// design units. Between the two it goes at `speed` and stays in the layout as if it were there.
 /// Under Reduce Motion it only fades.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Absent {
@@ -54,8 +66,7 @@ pub(crate) struct Absent {
     /// Times its size, about its middle.
     pub(crate) scale: f64,
     pub(crate) opacity: f64,
-    /// Stiffness and damping, as in [`To`].
-    pub(crate) spring: (f64, f64),
+    pub(crate) speed: Speed,
 }
 
 impl Absent {
@@ -65,7 +76,7 @@ impl Absent {
         y: 0.0,
         scale: 1.0,
         opacity: 0.0,
-        spring: (TRAY_K, TRAY_C),
+        speed: Speed::Spring(TRAY_K, TRAY_C),
     };
     /// As a card is before it arrives.
     pub(crate) const CARD: Absent = Absent {
@@ -75,8 +86,8 @@ impl Absent {
     };
 }
 
-/// What leaves is gone after this many seconds, however far it has got. It is long enough for every
-/// spring of [`crate::anim`] to get there.
+/// What leaves on a spring is gone after this many seconds, however far it has got. It is long
+/// enough for every spring of [`crate::anim`] to get there.
 const LEAVES_WITHIN: f64 = 0.6;
 
 /// How a container takes a move along its axis that finds nothing: what it holds is pushed back
@@ -241,7 +252,7 @@ pub(super) struct Motion {
     off: Spring,
     /// How it stands at 1. `None`: as its painter draws a row before it comes, or faded.
     absent: Option<Absent>,
-    /// The tree's clock when it has left at the latest.
+    /// The tree's clock when it has left at the latest, on a spring.
     until: f64,
     /// How far it still is from where the last layout put it, px along the scroll it stands in, or down
     /// where it stands in none.
@@ -291,9 +302,17 @@ impl Motion {
         }
     }
 
+    /// How it leaves, or comes. What is given for one of the two stands for the other as well.
+    fn way(&self, leaves: bool) -> Option<Absent> {
+        match leaves {
+            true => self.exit.or(self.comes_from()),
+            false => self.comes_from().or(self.exit),
+        }
+    }
+
     /// Whether a node that is removed leaves, and does not go at once.
     pub(super) fn has_exit(&self) -> bool {
-        self.exit.or(self.comes_from()).is_some()
+        self.way(true).is_some()
     }
 
     /// It has left, and nothing of it is drawn.
@@ -307,15 +326,13 @@ impl Motion {
     }
 
     /// Sends it out, or back in, from `age` on. One that is on its way turns round where it is, and
-    /// goes back the way it came.
+    /// goes back the way it came, at the speed of the way it goes now.
     pub(super) fn turn(&mut self, leaves: bool, age: f64) {
         if self.leaves == leaves {
             return;
         }
-        if leaves && self.off.pos == 0.0 {
-            self.absent = self.exit.or(self.comes_from());
-        } else if self.gone() {
-            self.absent = self.comes_from().or(self.exit);
+        if self.gone() || (leaves && self.off.pos == 0.0) {
+            self.absent = self.way(leaves);
         }
         (self.leaves, self.until) = (leaves, age + LEAVES_WITHIN);
     }
@@ -348,10 +365,21 @@ impl Motion {
     /// there: nobody sees it swing.
     fn go(&mut self, age: f64, dt: f64) -> f64 {
         let to = f64::from(u8::from(self.leaves));
-        let (k, c) = self.absent.unwrap_or(Absent::FADED).spring;
-        self.off.step(to, k, c, dt);
+        let mut late = false;
+        match self.way(self.leaves).unwrap_or(Absent::FADED).speed {
+            Speed::Spring(k, c) => {
+                self.off.step(to, k, c, dt);
+                late = age >= self.until;
+            }
+            Speed::Over(secs) => {
+                let most = if secs > 0.0 { dt / secs } else { 1.0 };
+                let step = (to - self.off.pos).clamp(-most, most);
+                self.off = Spring::rest(self.off.pos + step);
+            }
+            Speed::Eased(tau) => self.off = Spring::rest(approach(self.off.pos, to, dt, tau)),
+        }
         self.off.settle(to, 0.001, 0.01);
-        if self.leaves && (self.off.pos > 0.999 || age >= self.until) {
+        if self.leaves && (self.off.pos > 0.999 || late) {
             self.vanish();
         }
         self.off.pos

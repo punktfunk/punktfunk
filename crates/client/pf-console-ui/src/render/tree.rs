@@ -380,7 +380,7 @@ pub(crate) enum Attr {
     Shown(bool),
     /// It is the node with this [`Attr::Id`], lifted out of its place, and as large as that one. As it
     /// comes it sets out from where that one stands, as it leaves it goes back there, and until it is
-    /// gone that one is not drawn. How it comes and leaves ([`Enter::From`]) says on which spring.
+    /// gone that one is not drawn. How it comes and leaves ([`Enter::From`]) says how fast.
     Lifts(Option<String>),
     Recoil(Option<Recoil>),
     /// What it holds goes along as one row. A value given to it or to what it holds is on its way

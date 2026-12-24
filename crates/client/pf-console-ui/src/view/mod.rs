@@ -75,7 +75,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
     }
 
     /// Has the whole view leave: it goes to where `exit` has it, takes no input on the way, and is
-    /// [`Self::gone`] within 0.6 seconds of its frames. Whoever holds it draws it until then.
+    /// [`Self::gone`] once it is there. Whoever holds it draws it until then.
     #[cfg_attr(not(test), allow(dead_code))] // The shell takes a screen out itself.
     pub(crate) fn leave(&mut self, exit: Absent) {
         let root = self.tree().root();

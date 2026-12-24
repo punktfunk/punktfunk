@@ -418,8 +418,8 @@ then.
 from there.
 
 **Leave**: a node leaves when its component hides it or no longer holds it: it goes out by itself, to
-where it is absent, and is gone after 0.6 seconds at most. On the way it takes no focus and no input.
-One that comes back before that turns round where it is.
+where it is absent, and is gone after 0.6 seconds at most, or the time its component gives it. On the
+way it takes no focus and no input. One that comes back before that turns round where it is.
 
 **Component**: a function that says what a screen, or a part of one, holds, from the screen's
 state. It draws nothing.

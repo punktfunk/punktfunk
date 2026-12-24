@@ -27,7 +27,7 @@ mod window;
 #[allow(unused_imports)] // A component names what it needs.
 pub(crate) use field::{Field, Input};
 #[allow(unused_imports)] // As above.
-pub(crate) use motion::{Absent, Enter, Moves, Recoil, To};
+pub(crate) use motion::{Absent, Enter, Moves, Recoil, Speed, To};
 #[cfg(test)]
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.
