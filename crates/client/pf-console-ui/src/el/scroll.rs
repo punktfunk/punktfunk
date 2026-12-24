@@ -150,6 +150,23 @@ impl Scroll {
         self.vel = vel;
     }
 
+    /// Glides `by` px on from where it is headed, as far as it goes, and parks it there as a finger
+    /// does. It sets out as fast as it goes already. `false` where it is at that end.
+    pub(crate) fn turn(&mut self, by: f32, snap: bool) -> bool {
+        if self.vel != 0.0 {
+            self.land();
+        }
+        let from = self.destination();
+        let to = (from + by).clamp(0.0, self.max);
+        if to == from {
+            return false;
+        }
+        let asked = self.asked.take();
+        self.follow(to, snap);
+        (self.asked, self.parked) = (asked, true);
+        true
+    }
+
     /// How fast the finger that let go had it, px/s, until something else moves it.
     pub(crate) fn speed(&self) -> f32 {
         self.vel

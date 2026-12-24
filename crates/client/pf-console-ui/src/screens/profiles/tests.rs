@@ -401,6 +401,52 @@ fn the_circles_stay_where_they_are_under_the_hosts() {
     assert_eq!(bed.place("face 0").top, there);
 }
 
+/// A wheel scrolls the circles by 80 dp a notch, as far as they go, wherever the pointer is. Focus
+/// stays, also where no circles are.
+#[test]
+fn a_wheel_scrolls_the_circles_and_leaves_focus() {
+    let mut bed = two_long_grids();
+    bed.k = 1.25;
+    bed.settle();
+    let tab = bed.place("host bb").center();
+    let turn = |bed: &mut Bed, up| {
+        assert!(bed.point(tab, PointerKind::Scroll { up }));
+        bed.frames(1);
+        let soon = bed.place("face 0").top;
+        bed.settle();
+        assert_eq!(bed.focus().as_deref(), Some("host aa"));
+        (soon, bed.place("face 0").top)
+    };
+    let first = bed.place("face 0").top;
+    let (soon, there) = turn(&mut bed, false);
+    assert_eq!(first - there, 100.0);
+    assert!(soon > there && soon < first, "it goes there: {soon}");
+    turn(&mut bed, true);
+    assert_eq!(turn(&mut bed, true).1, first, "it is at its start");
+    for _ in 0..20 {
+        turn(&mut bed, false);
+    }
+    let end = turn(&mut bed, false).1;
+    assert_eq!(turn(&mut bed, true).1 - end, 100.0);
+    go_to(&mut bed, MenuDir::Down, "face 8");
+    bed.settle();
+    assert_eq!(bed.place("face 0").top, end, "it follows focus again");
+
+    let (failed, hosts) = (ProfilesAnswer::Failed("down".into()), desk_and_attic());
+    let screen = ProfilesScreen::games(&hosts[0], &hosts, &NO_PROFILES);
+    let mut bed = Testbed::new(Hosted::of(screen), &hosts);
+    for ask in [false, true] {
+        if ask {
+            answer(&mut bed, failed.clone());
+        }
+        bed.frames(60);
+        for up in [false, true] {
+            assert!(bed.point(tab, PointerKind::Scroll { up }));
+            assert_eq!(bed.focus().as_deref(), Some("host aa"));
+        }
+    }
+}
+
 /// Down on another host goes to the circle that had focus last, also where that host has yet to list
 /// its profiles.
 #[test]
@@ -502,13 +548,19 @@ fn it_moves_by_the_rules() {
         bed.rect = Rect::from_wh(700.0, 420.0);
         bed
     };
-    let over: [fn(&mut Bed); 7] = [
+    let turn = |bed: &mut Bed| {
+        let up = PointerKind::Scroll { up: false };
+        _ = bed.point(Point::new(350.0, 100.0), up);
+    };
+    let over: [fn(&mut Bed); 9] = [
+        turn,
         |bed| _ = bed.go(MenuDir::Down),
         |bed| _ = bed.go(MenuDir::Right),
         |bed| _ = bed.go(MenuDir::Down),
         |bed| _ = bed.go(MenuDir::Down),
         |bed| tell(bed, Msg::Remember),
         |bed| _ = bed.go(MenuDir::Up),
+        turn,
         |bed| _ = bed.go(MenuDir::Left),
     ];
     let hosts = || {

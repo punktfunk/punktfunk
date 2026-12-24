@@ -35,6 +35,8 @@ pub(super) const AIR: f64 = 24.0;
 /// What stands under a circle: its name and one line, dp.
 pub(super) const CAPTION_AIR: f64 = 14.0;
 pub(super) const CAPTION: f64 = 52.0;
+/// How far a notch of a wheel scrolls the circles, dp.
+const NOTCH: f64 = 80.0;
 /// The ring round the current pick: the foreground at this strength.
 const CHOSEN_RING: f32 = 0.9;
 /// Remember's pill, and the air over and under it.
@@ -83,7 +85,7 @@ pub(crate) fn View(
         None => rsx! { Circles { faces, waits, remember, at } },
     };
     rsx! {
-        column { fill: true, grow: true, least: 0.0,
+        column { fill: true, grow: true, least: 0.0, wheel: NOTCH,
             if !hosts.is_empty() {
                 // In the middle while all of it fits.
                 scroll { sideways: true, edge: true, height: HOST_H, follow: Follow::Current,

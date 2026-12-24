@@ -307,6 +307,9 @@ pub(crate) enum Attr {
     /// A step left or right that finds nothing more in it is refused, though something else lies that
     /// way.
     Line(bool),
+    /// A notch of a wheel, wherever the pointer is, scrolls the list in this node by so much, and focus
+    /// stays. Without a list in it the wheel does nothing. Where no node has this, a wheel moves focus.
+    Wheel(Option<f32>),
     /// A press on it acts only while it is current in its scroll ([`Tree::current`]), or has focus
     /// where nothing scrolls it. Another press only brings focus to it.
     Aims(bool),
@@ -407,6 +410,8 @@ pub(super) struct Node {
     pub(super) group: Option<Group>,
     /// [`Attr::Line`]
     pub(super) line: bool,
+    /// [`Attr::Wheel`]
+    pub(super) wheel: Option<f32>,
     /// [`Attr::Cut`]
     pub(super) cut: bool,
     /// [`Attr::Dark`]
@@ -766,6 +771,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         current: false,
         group: None,
         line: false,
+        wheel: None,
         cut: false,
         dark: false,
         over: false,
@@ -1081,6 +1087,7 @@ impl Tree {
             Attr::Current(on) => self.node_mut(node).current = on,
             Attr::Group(group) => self.node_mut(node).group = group,
             Attr::Line(on) => self.node_mut(node).line = on,
+            Attr::Wheel(notch) => self.node_mut(node).wheel = notch,
             Attr::Cut(on) => self.node_mut(node).cut = on,
             Attr::Dark(on) => self.node_mut(node).dark = on,
             Attr::Over(on) => {

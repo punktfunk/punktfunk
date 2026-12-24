@@ -517,6 +517,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "hides_focus" => Attr::HidesFocus(on()),
         "modal" => Attr::Modal(on()),
         "line" => Attr::Line(on()),
+        "wheel" => Attr::Wheel(length()),
         "id" => Attr::Id(words()),
         "painter" => Attr::Painter(own::<Painted>(name, value)),
         "value" => Attr::Value(words()),
@@ -597,7 +598,7 @@ pub(crate) mod dioxus_elements {
     elements! {
         column {
             width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
-            autofocus group line modal label id pin clear over
+            autofocus group line wheel modal label id pin clear over
             shift_x shift_y scale opacity enter exit shown recoil slides glides
         }
         row {

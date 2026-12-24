@@ -192,8 +192,19 @@ impl Tree {
 
     /// A wheel goes from node to node along the list that focus is in, and never out of it. With focus
     /// in none it brings focus to the list under it first, to the one that had it last there, or else
-    /// goes along a sideways scroll.
+    /// goes along a sideways scroll. On a screen that says so ([`super::Attr::Wheel`]) it scrolls.
     fn wheel(&mut self, p: Pointer, up: bool, fire: Fire) {
+        if let Some(on) = self.find(self.root(), &|n| n.wheel.is_some()) {
+            let notch = (self.node(on).wheel.unwrap_or(0.0) * self.places.k).round();
+            let turned =
+                |s: &NodeId| self.axis(*s) == Axis::Vertical && self.up(*s).any(|n| n == on);
+            let turned = self.scrolls().iter().copied().find(turned);
+            let reduced = self.reduced;
+            if let Some(s) = turned.and_then(|s| self.scrolled(s)) {
+                self.steered |= s.scroll.turn(if up { -notch } else { notch }, reduced);
+            }
+            return;
+        }
         let list = |tree: &Tree| tree.focus.and_then(|f| tree.list_around(f));
         if list(self).is_none() {
             let under = (self.places).scroll_at(p.x as f32, p.y as f32, Axis::Vertical);
@@ -583,17 +594,10 @@ impl Tree {
             Axis::Vertical => STEP_LINES * line,
             Axis::Horizontal => (s.scroll.view - line).max(line),
         };
-        if s.scroll.speed() != 0.0 {
-            s.scroll.land();
+        match s.scroll.turn(way as f32 * by, reduced) {
+            true => MenuPulse::Move,
+            false => MenuPulse::Boundary,
         }
-        let from = s.scroll.destination();
-        let to = (from + way as f32 * by).clamp(0.0, s.scroll.max);
-        if to == from {
-            return MenuPulse::Boundary;
-        }
-        s.scroll.resume();
-        s.scroll.follow(to, reduced);
-        MenuPulse::Move
     }
 
     /// A jump forward, or back with a negative `by`: a listener takes it, or else focus passes
