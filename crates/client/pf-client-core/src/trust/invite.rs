@@ -123,15 +123,15 @@ impl KnownHosts {
 
     /// `host`'s join ended. One that got in saves the host as paired, with the name the host
     /// gave, no address, its invite and the new rejoin token. An ended invite leaves a host
-    /// that has an address, whose card dials it again, and marks any other as ended. `true`
-    /// when a record changed.
+    /// that has an address, whose card dials it again, and marks any other as ended. A host the
+    /// server does not know may only be off, so its record stays. `true` when one changed.
     fn end_join(&mut self, host: &HostTarget, end: Result<&Joined, InviteError>) -> bool {
         let (Some(invite), fp_hex) = (&host.invite, host.pin_or_empty()) else {
             return false;
         };
         let joined = match end {
             Ok(joined) => joined,
-            Err(InviteError::Gone | InviteError::Ended) => {
+            Err(InviteError::Ended) => {
                 let Some(h) = self.pinned_mut(fp_hex).filter(|h| h.invite.is_some()) else {
                     return false;
                 };
@@ -257,7 +257,9 @@ mod tests {
         let mut known = KnownHosts::default();
         let host = target(CODE, &known);
         known.end_join(&host, Ok(&joined(1, "Desk")));
-        assert!(!known.end_join(&host, Err(InviteError::NoPath)));
+        for kept in [InviteError::NoPath, InviteError::Gone] {
+            assert!(!known.end_join(&host, Err(kept)));
+        }
         assert!(known.end_join(&host, Err(InviteError::Ended)));
         assert!(reloaded(&known).hosts[0].invite.as_ref().unwrap().ended);
 
@@ -269,7 +271,7 @@ mod tests {
         known.end_join(&host, Ok(&joined(2, "Desk")));
         assert_eq!(known.hosts[0].addr, "192.168.1.9");
         assert!(!known.hosts[0].invite.as_ref().unwrap().ended);
-        assert!(known.end_join(&host, Err(InviteError::Gone)));
+        assert!(known.end_join(&host, Err(InviteError::Ended)));
         assert_eq!(known.hosts[0].invite, None);
     }
 
