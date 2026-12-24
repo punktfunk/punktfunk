@@ -922,6 +922,31 @@ final class VrStreamSessionTests: XCTestCase {
         try rig.waitForEnd()
     }
 
+    /// Controller rumble off plays every output with no vibration and its own trigger effect, silence
+    /// too. Switched off in the middle of a pulse, it stops the motor with no output from the host.
+    func testControllerRumbleOffStopsTheMotorsAndKeepsTheTriggers() throws {
+        setControllerRumble(true)
+        let rig = VrRig([.success(FakeVrLink())])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let link = rig.link(0)
+        link.outputs = [output(.left, 0.25, trigger: 0x21)]
+        try rig.waitFor { rig.controllers.played.count == 1 }
+        setControllerRumble(false)
+        try rig.waitFor { rig.controllers.played.count == 2 }
+        link.outputs = [output(.right, 1, trigger: 0x26), output(.right, 0)]
+        try rig.waitFor { rig.controllers.played.count == 4 }
+        setControllerRumble(true)
+        link.outputs = [output(.right, 0.5)]
+        try rig.waitFor { rig.controllers.played.count == 5 }
+        let played = rig.controllers.played
+        XCTAssertEqual(played.map(\.hand), [0, 0, 1, 1, 1])
+        XCTAssertEqual(played.map(\.amplitude), [0.25, 0, 0, 0, 0.5])
+        XCTAssertEqual(played.map(\.trigger_effect.0), [0x21, 0x21, 0x26, 0, 0])
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
     /// The controllers stay taken through a redial, and go back before the last link closes.
     func testTheControllersAreHeldFromTheFirstLinkToTheEnd() throws {
         let rig = VrRig([.success(FakeVrLink()), .success(FakeVrLink())], waits: [.zero])
@@ -1002,9 +1027,10 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertTrue(rig.events.all.contains("controllers.close"))
     }
 
-    private func output(_ hand: SenseHand, _ amplitude: Float) -> PunktfunkVrOutput {
+    private func output(_ hand: SenseHand, _ amplitude: Float, trigger mode: UInt8 = 0) -> PunktfunkVrOutput {
         var o = PunktfunkVrOutput.silence(hand)
         o.amplitude = amplitude
+        o.trigger_effect.0 = mode
         return o
     }
 
@@ -1395,6 +1421,15 @@ final class VrStreamSessionTests: XCTestCase {
 // MARK: - Fakes
 
 /// What the fakes did, in order.
+extension XCTestCase {
+    /// Sets the player's switch for controller rumble. The test's end puts the old value back.
+    func setControllerRumble(_ on: Bool) {
+        let saved = UserDefaults.standard.object(forKey: DefaultsKey.padRumble)
+        addTeardownBlock { UserDefaults.standard.set(saved, forKey: DefaultsKey.padRumble) }
+        UserDefaults.standard.set(on, forKey: DefaultsKey.padRumble)
+    }
+}
+
 final class VrEvents: @unchecked Sendable {
     private let lock = NSLock()
     private var list: [String] = []

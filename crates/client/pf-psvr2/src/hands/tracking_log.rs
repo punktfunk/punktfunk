@@ -25,6 +25,39 @@ pub(super) struct Places {
     pub(super) returns: u32,
     pub(super) jump_m: f32,
     pub(super) solver: Counts,
+    /// Solved exposures in which its controller turned faster than one that lies still.
+    pub(super) moving: u32,
+    /// The lights that no hand's place explains, while its flash was at its own place and while it
+    /// looked beside it. They are the room's, and those of a hand that is seen and not placed.
+    pub(super) left_over: [LeftOver; 2],
+}
+
+/// Lights of some exposures.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct LeftOver {
+    lights: i64,
+    of: u32,
+}
+
+/// Counts one solved exposure. `lights`: of each camera in it. `moves`: which controllers turned.
+/// `at_look`: whether each one's flash looked beside its place, `None` when it was at neither.
+pub(super) fn count(
+    places: &mut [Places; 2],
+    lights: [u32; CAMERAS],
+    moves: [bool; 2],
+    at_look: [Option<bool>; 2],
+) {
+    // The last exposure's second solve is in these counts too, so one difference can be below zero.
+    let explained: u32 = places.iter().map(|p| p.solver.matched).sum();
+    let left = i64::from(lights.iter().sum::<u32>()) - i64::from(explained);
+    for (i, place) in places.iter_mut().enumerate() {
+        place.moving += u32::from(moves[i]);
+        if let Some(look) = at_look[i] {
+            let sum = &mut place.left_over[usize::from(look)];
+            sum.lights += left;
+            sum.of += 1;
+        }
+    }
 }
 
 impl std::ops::AddAssign for Places {
@@ -34,6 +67,11 @@ impl std::ops::AddAssign for Places {
         self.returns += more.returns;
         self.jump_m = self.jump_m.max(more.jump_m);
         self.solver += more.solver;
+        self.moving += more.moving;
+        for (sum, more) in self.left_over.iter_mut().zip(more.left_over) {
+            sum.lights += more.lights;
+            sum.of += more.of;
+        }
     }
 }
 
@@ -213,13 +251,20 @@ impl fmt::Display for Line {
             returns,
             jump_m,
             solver: n,
+            moving,
+            left_over,
         } = self.places;
+        let left_over = left_over.map(|sum| match sum.of {
+            0 => "none".into(),
+            of => format!("{:.1}", sum.lights.max(0) as f64 / f64::from(of)),
+        });
         write!(
             f,
             "hand={} reports={} longest_gap_ms={} gaps={} seen={seen} of={} far={far} missed={} \
              solve_ms={solves} lights={} matched={} unseen_ms={unseen} longest_unseen_ms={} \
              returns={returns} jump_mm={:.0} searches={} found={} out_of_budget={} no_candidate={} \
-             bad_fit={} low_coverage={} rival={} unconfirmed={} filter_refused={} secs={:.1}",
+             bad_fit={} low_coverage={} rival={} unconfirmed={} filter_refused={} \
+             moving={moving} left_over={} secs={:.1}",
             name(self.side),
             self.reports,
             self.longest_gap_ns / 1_000_000,
@@ -239,6 +284,7 @@ impl fmt::Display for Line {
             n.rival,
             n.unconfirmed,
             n.filter_refused,
+            left_over.join("/"),
             self.window_ns as f64 / 1e9,
         )
     }
@@ -311,9 +357,17 @@ pub(super) mod tests {
                     unconfirmed: u32::from(n < 9),
                     filter_refused: u32::from(n < 10),
                 },
+                ..Places::default()
             };
+            let mut places = [Places::default(), hand];
+            let at_look = match n {
+                ..100 => None,
+                100..500 => Some(false),
+                _ => Some(true),
+            };
+            count(&mut places, [9, 7, 1, 0], [true, n < 20], [None, at_look]);
             let at_ms = 100 + i64::from(n) * 16;
-            assert!(texts(&mut log, at_ms, [Places::default(), hand]).is_empty());
+            assert!(texts(&mut log, at_ms, places).is_empty());
         }
         assert!(texts(&mut log, 9_792, none()).is_empty());
         log.report(Side::Right, 9_990 * MS);
@@ -323,7 +377,8 @@ pub(super) mod tests {
                 "hand=right reports=653 longest_gap_ms=225 gaps=1 seen=571 of=598 far=1 missed=2 \
               solve_ms=2.1/6.4 lights=9.0/7.0/1.0/0.0 matched=11.5 unseen_ms=348 \
               longest_unseen_ms=548 returns=3 jump_mm=184 searches=1198 found=40 out_of_budget=5 \
-              no_candidate=50 bad_fit=6 low_coverage=7 rival=8 unconfirmed=9 filter_refused=10 secs=10.0"
+              no_candidate=50 bad_fit=6 low_coverage=7 rival=8 unconfirmed=9 filter_refused=10 \
+              moving=20 left_over=5.5/5.5 secs=10.0"
             ]
         );
         log.report(Side::Right, 10_005 * MS);
@@ -335,9 +390,38 @@ pub(super) mod tests {
                 "hand=right reports=2 longest_gap_ms=9994 gaps=1 seen=0 of=0 far=0 missed=0 \
               solve_ms=none lights=none/none/none/none matched=none unseen_ms=10348 \
               longest_unseen_ms=10348 returns=0 jump_mm=0 searches=0 found=0 out_of_budget=0 \
-              no_candidate=0 bad_fit=0 low_coverage=0 rival=0 unconfirmed=0 filter_refused=0 secs=10.0"
+              no_candidate=0 bad_fit=0 low_coverage=0 rival=0 unconfirmed=0 filter_refused=0 \
+              moving=0 left_over=none/none secs=10.0"
             ]
         );
+    }
+
+    /// Lights of a hand that is placed are explained, whichever hand it is. Those of one that is
+    /// not are left over, at its flash's place or at a look.
+    #[test]
+    fn lights_that_no_place_explains_are_left_over() {
+        let mut log = TrackingLog::new();
+        texts(&mut log, 0, none());
+        log.report(Side::Left, 0);
+        log.report(Side::Right, 0);
+        for n in 0..600 {
+            let look = n % 4 == 1;
+            let mut places = none();
+            places[1].solver.matched = 20;
+            // The left hand is lit at a look only, and nothing places it.
+            let lights = [12, 9, if look { 14 } else { 0 }, 1];
+            count(
+                &mut places,
+                lights,
+                [false, true],
+                [Some(look), Some(false)],
+            );
+            assert!(texts(&mut log, 1 + n * 16, places).is_empty());
+        }
+        let lines = texts(&mut log, 10_000, none());
+        let told = |line: &str| ["moving", "left_over"].map(|key| number(line, key).to_string());
+        assert_eq!(told(&lines[0]), ["0", "2.0/16.0"]);
+        assert_eq!(told(&lines[1]), ["600", "5.5/none"]);
     }
 
     /// A stretch without a place counts from the last one within reach, or from when the controller
