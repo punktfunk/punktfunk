@@ -73,8 +73,8 @@ pub struct HostRow {
     /// mDNS advert or last probe succeeded.
     pub online: bool,
     /// Joined through an invite, and whether that invite ended. Such a host has no online state
-    /// and answers no request. `None`: no invite.
-    #[serde(default)]
+    /// and answers no request. `None`, which a producer may leave out: no invite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite_ended: Option<bool>,
     /// Management API port (mDNS TXT or store).
     pub mgmt_port: u16,
