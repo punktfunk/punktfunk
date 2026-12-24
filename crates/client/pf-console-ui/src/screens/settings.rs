@@ -86,7 +86,9 @@ impl Page {
             Page::ResetPrompt => {
                 Screen::Prompt(Hosted::of(super::prompt::Question::reset_settings()))
             }
-            Page::Licenses => Screen::Licenses(super::licenses::LicensesScreen::new(fx)),
+            Page::Licenses => {
+                Screen::Licenses(Hosted::of(super::licenses::LicensesScreen::new(fx)))
+            }
         }
     }
 }

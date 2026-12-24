@@ -485,6 +485,7 @@ fn dump_people_states() {
     let test = crate::screens::input_test::InputTestScreen::new(None);
     shoot(desk(), Screen::InputTest(test), "17-input-test");
     let licenses = crate::screens::licenses::LicensesScreen::new(&mut Outbox::default());
+    let licenses = crate::view::Hosted::of(licenses);
     shoot(desk(), Screen::Licenses(licenses), "18-licenses");
 }
 

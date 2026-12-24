@@ -817,7 +817,9 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "licenses",
-            Screen::Licenses(crate::screens::licenses::LicensesScreen::new(&mut fx)),
+            Screen::Licenses(crate::view::Hosted::of(
+                crate::screens::licenses::LicensesScreen::new(&mut fx),
+            )),
         ),
         (
             "pin hosts",

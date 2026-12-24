@@ -1109,11 +1109,12 @@ fn the_licences_page_through_a_hosts_notices() {
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
     let mut fx = crate::screens::Outbox::default();
-    let licenses = crate::screens::licenses::LicensesScreen::new(&mut fx);
+    let licenses = Hosted::of(crate::screens::licenses::LicensesScreen::new(&mut fx));
     let (mut s, console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
         Screen::Licenses(licenses),
     ]);
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
     let notices: String = (0..12_000)
         .map(|i| format!("crate-{i} 1.0.0 — MIT OR Apache-2.0 — https://example.com/{i}\n"))
         .collect();
@@ -1130,11 +1131,12 @@ fn the_licences_page_through_a_hosts_notices() {
     for _ in 0..3 {
         s.handle_menu(MenuEvent::Move(MenuDir::Right));
     }
-    frame(&mut s);
-    let Some(Screen::Licenses(l)) = s.stack.last() else {
+    (0..60).for_each(|_| frame(&mut s));
+    let Some(Screen::Licenses(l)) = s.stack.last_mut() else {
         panic!("paging stays on the licences");
     };
-    assert!(l.scrolled() > 1000.0, "three pages down: {}", l.scrolled());
+    let top = l.tree().stand()[0].2.top;
+    assert!(top < -1000.0, "three pages down: {top}");
     s.handle_menu(MenuEvent::Back);
     finish_motion(&mut s);
     assert!(matches!(s.stack.last(), Some(Screen::Home(_))));
@@ -2822,7 +2824,7 @@ fn every_screen_speaks_its_focus() {
             sc::shortcuts::client(ctx.device.platform),
             0,
         ))),
-        Screen::Licenses(sc::licenses::LicensesScreen::new(&mut fx)),
+        Screen::Licenses(Hosted::of(sc::licenses::LicensesScreen::new(&mut fx))),
         Screen::Update(sc::update::UpdateScreen::new("1.2.0")),
         Screen::Search(crate::view::Hosted::of(sc::search::Search::new(
             &host,

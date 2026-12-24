@@ -703,7 +703,7 @@ screens! {
     /// One shortcut: its action, buttons or keys, press or hold. Raised by a Shortcuts row.
     ShortcutRow(Hosted<shortcuts::ShortcutRowScreen>),
     /// Open-source licences. Raised by the About section.
-    Licenses(licenses::LicensesScreen),
+    Licenses(Hosted<licenses::LicensesScreen>),
     /// This app's update on offer. Raised by the About section's Update row and the home tile.
     Update(update::UpdateScreen),
     /// A title search over one host's shelf. Raised by the shelf's Search pill.

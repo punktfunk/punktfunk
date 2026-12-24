@@ -983,12 +983,16 @@ impl Shell {
                 self.apply(fx);
             }
         }
-        if let Some(Screen::Licenses(l)) = self.stack.last_mut() {
-            if l.waiting() {
-                if let Some(sections) = self.console.licenses() {
-                    l.set_host(sections.as_ref().clone());
-                }
+        let notices = match self.stack.last() {
+            Some(Screen::Licenses(l)) if l.waiting() => self.console.licenses(),
+            _ => None,
+        };
+        if let Some(notices) = notices {
+            let mut fx = crate::screens::Outbox::default();
+            if let (mut ctx, Screen::Licenses(l)) = self.ctx_and_top() {
+                l.tell(crate::screens::licenses::Loaded(notices), &mut ctx, &mut fx);
             }
+            self.apply(fx);
         }
         if let Some(Screen::Profiles(p)) = self.stack.last_mut() {
             if p.waiting() {
