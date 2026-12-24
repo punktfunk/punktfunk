@@ -5,7 +5,8 @@ description: How settings presets override your client defaults per host, per ga
 
 A settings preset is a named set of stream settings that you use for a host, a game or a single
 connect. A `punktfunk://` link starts a stream with a host you have already set up, from a
-shortcut, a script or a browser. Both belong to the Punktfunk apps, not to the host's web console.
+shortcut, a script or a browser, or [joins a friend's host](#invite-links). Both belong to the
+Punktfunk apps, not to the host's web console.
 
 ## What a preset is
 
@@ -113,12 +114,41 @@ punktfunk://connect/Living%20Room%20PC?preset=Work
 These name the host by its label, so each one asks first. **Copy link** writes the record id
 instead, which opens in one click.
 
+## Invite links
+
+An invite link asks to join a host this device has never seen. The host's console makes it
+([Invite a friend](/docs/friends-over-the-internet#invite-a-friend)), in two forms:
+
+```text
+punktfunk://invite/<code>?server=<addr[:port]>&pq=<64-hex>&name=<label>
+https://punktfunk.unom.io/invite#<code>?server=<addr[:port]>&pq=<64-hex>&name=<label>
+```
+
+The first opens the app. The second opens a web page with a button that opens the app; a browser
+keeps the part after `#` to itself and sends it to no server.
+
+| Part | Means |
+|---|---|
+| `<code>` | The invite's secret, 16 letters and digits. Whoever has it can ask to join. |
+| `server` | The invite server that introduces the device to the host; the port defaults to `9770` |
+| `pq` | The host's post-quantum certificate fingerprint. The app connects to no other host. |
+| `name` | The host's name on the join screen. It is never trusted. |
+
+An `invite` link differs from the links above in what it may do:
+
+- It always opens the join screen first, and nothing is sent before you choose **Join**.
+- It never lets a device in by itself. The person who made the invite approves each new
+  device ([Join a friend's host](/docs/pairing#join-a-friends-host)).
+- A link that lost a part is refused: "That invite link is incomplete. Ask for it again."
+- It carries no game, no preset and no profile. The app ignores those parameters.
+
 ## What a link can and can't do
 
-A link can do what clicking a card you already have does, and no more.
+A `connect` or `browse` link can do what clicking a card you already have does, and no more. These
+rules are for those two; [an `invite` link](#invite-links) has its own.
 
 - It carries references, never values: no resolution, bitrate or codec parameters.
-- It can't pair. `punktfunk://pair/…` is refused; [pairing](/docs/pairing) stays manual.
+- It can't pair. `punktfunk://pair/…` is refused too; [pairing](/docs/pairing) stays manual.
 - Only the record id connects without asking. A name or an address, including `host=`, shows **Open
   this link?** first, naming the host and the game.
 - It never connects to a host you haven't paired. With an address, the app opens its pairing prompt,

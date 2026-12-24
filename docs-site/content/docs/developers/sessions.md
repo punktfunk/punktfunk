@@ -49,13 +49,18 @@ an async runtime.
 
 ```mermaid How the shared socket tells packets apart
 graph TD
-  SOCK[UDP socket] --> DEMUX[First byte: top two bits]
-  DEMUX -->|both clear| MEDIA[Media packet]
-  DEMUX -->|either set| QUIC[QUIC packet]
+  SOCK[UDP socket] --> DEMUX[First byte]
+  DEMUX -->|0x00 to 0x0F| MEDIA[Media packet]
+  DEMUX -->|0x10| INV[Invite packet]
+  DEMUX -->|0x40 to 0xFF| QUIC[QUIC packet]
   MEDIA --> SESSION[Session: open, repair, reassemble]
   QUIC --> CTRL[Streams]
   QUIC --> DG[Datagrams]
 ```
+
+Invite packets carry a [friend's join](/docs/how-it-works#a-friend-outside-your-network) before
+there is a connection: the exchange with the invite server, and the packets that open both routers.
+They use the session's own socket because a router's opening belongs to the socket that made it.
 
 A carrier with no raw UDP path, the browser's WebTransport, sends media as QUIC datagrams
 instead.
@@ -187,6 +192,7 @@ Paths are under `crates/core/punktfunk-core/src/`.
 | Sealing and replay protection | `crypto.rs`, `session/replay.rs` |
 | The two data-plane state machines | `session.rs` |
 | The shared socket | `transport/shared.rs` |
+| Invites | `crates/core/pf-invite`, `crates/host/punktfunk-host/src/invites/` |
 | Loss recovery | `client/recovery.rs`, `reanchor.rs` |
 | Adaptive bitrate | `abr/` |
 | The client worker | `client/pump.rs` |

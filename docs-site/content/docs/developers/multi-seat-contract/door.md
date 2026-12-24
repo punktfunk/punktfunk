@@ -49,7 +49,7 @@ answers 404. Asking for a cover never starts the owner's session.
 
 | Calls | Who answers |
 |---|---|
-| The open routes; pairing (`native/*`); `profiles/*`; power (`actions/*`); `update/*`; `client-logs/*`; `logs`, `events` and `events/relay`; the library copy's reads (`library`, `library/page`, `library/changes`, `library/art/*`) | The door itself |
+| The open routes; pairing (`native/*`); friend invites (`invites/*`), of which a box with seats makes none; `profiles/*`; power (`actions/*`); `update/*`; `client-logs/*`; `logs`, `events` and `events/relay`; the library copy's reads (`library`, `library/page`, `library/changes`, `library/art/*`) | The door itself |
 | `host` (with the owner's `gamestream`); `host/settings`; `status`; `diagnostics` and `diagnostics/refresh` | The door, merged with the owner's host's answer |
 | A device's `game/end`, `GET display/targets`, `PUT display/clients/*` and `GET compositors` | The seat the device plays on, as that device |
 | A device's `library/install/*` | The owner's host, whose plugins download into the shared game files, as that device |
