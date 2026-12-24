@@ -193,10 +193,10 @@ impl Tree {
     }
 
     /// Takes each scroll around the focused node to where that node rests in it. Once focus is
-    /// elsewhere a list stays by the one that had it last, and a scroll that is centred on focus goes
-    /// back to its start. One that comes stands there at once. In the outer one of two, what rests is the inner one ([`Self::stop`]). `carousels` are
-    /// the ones that keep their current target ([`Self::current`]) at their start, wherever focus
-    /// is, and else all others.
+    /// elsewhere a list stays by the one that had it last, and a scroll that is centred on focus as
+    /// [`Follow::Centre`] says. One that comes stands there at once. In the outer one of two, what
+    /// rests is the inner one ([`Self::stop`]). `carousels` are the ones that keep their current target
+    /// ([`Self::current`]) at their start, wherever focus is, and else all others.
     fn follow(&mut self, k: f64, carousels: bool) {
         for i in 0..self.listed().scrolls.len() {
             let scroll = self.listed().scrolls[i];
@@ -227,10 +227,10 @@ impl Tree {
                     self.beside(on, scroll, to.unwrap_or(Follow::Centre), axis)
                 }
                 (None, Some(Follow::Centre), Axis::Vertical) if self.under(scroll) => s.scroll.max,
-                (None, Some(Follow::Centre), _) | (None, None, Axis::Horizontal) => 0.0,
-                (None, None, Axis::Vertical) => match self.current(scroll) {
-                    Some(had) => self.rest(had, scroll, k),
-                    None => continue,
+                (None, _, Axis::Horizontal) => 0.0,
+                (None, to, Axis::Vertical) => match self.current(scroll) {
+                    Some(had) if to.is_none() => self.rest(had, scroll, k),
+                    _ => continue,
                 },
             };
             let fresh = self.fresh || self.node(scroll).born == Some(self.age);

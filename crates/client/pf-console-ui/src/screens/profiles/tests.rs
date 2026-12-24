@@ -371,6 +371,36 @@ fn a_host_that_goes_keeps_its_tab() {
     assert!(tabs.iter().all(|t| t.1 != "host aa"), "it goes");
 }
 
+/// Nine circles on each of two hosts, in a room that shows two rows of them.
+fn two_long_grids() -> Bed {
+    let hosts = desk_and_attic();
+    let nine = || (0..9).map(|i| profile(&i.to_string(), "Ben")).collect();
+    let mut book = ProfileBook::with("aa", nine());
+    book.learn("bb", &ProfilesAnswer::Listed(nine()));
+    let screen = ProfilesScreen::games(&hosts[0], &hosts, &book);
+    let mut bed = Testbed::new(Hosted::of(screen), &hosts);
+    (bed.profiles, bed.rect) = (book, Rect::from_wh(700.0, 480.0));
+    bed.settle();
+    bed
+}
+
+/// A pointer that takes focus up to the hosts moves no circle.
+#[test]
+fn the_circles_stay_where_they_are_under_the_hosts() {
+    let mut bed = two_long_grids();
+    let first = bed.place("face 0").top;
+    go_to(&mut bed, MenuDir::Down, "face 6");
+    bed.settle();
+    let there = bed.place("face 0").top;
+    assert!(there < first, "it scrolled");
+    let tab = bed.place("host aa");
+    let tab = Point::new(tab.center_x(), tab.center_y());
+    bed.point(tab, PointerKind::Move);
+    bed.settle();
+    assert_eq!(bed.focus().as_deref(), Some("host aa"));
+    assert_eq!(bed.place("face 0").top, there);
+}
+
 /// A shell that never asks: the Games chooser shows its hosts and waits on no list, and a
 /// remembered pick offers no switch.
 #[test]

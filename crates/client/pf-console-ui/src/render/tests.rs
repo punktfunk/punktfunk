@@ -1981,6 +1981,24 @@ fn a_centred_grid_stands_whole_beside_focus_under_it() {
     assert!(max > 0.0 && end == max, "{end} of {max}");
 }
 
+/// A centred grid stays where it is while focus is over it.
+#[test]
+fn a_centred_grid_stays_put_under_what_has_focus() {
+    let (mut tree, scroll, _) = grid(9);
+    let over = block(&mut tree, 40.0);
+    tree.set(over, Attr::Id(Some("over".into())));
+    tree.insert(scroll, over, false);
+    let mut rest = |on| {
+        assert!(tree.focus_on(on, &mut |_, _| false));
+        rest_after(&mut tree, &[]);
+        tree.scrolled(scroll).unwrap().scroll.offset
+    };
+    assert_eq!(rest("over"), 0.0);
+    let there = rest("8");
+    assert!(there > 0.0);
+    assert_eq!(rest("over"), there);
+}
+
 /// A list whose edges are told to be less deep hides less of the row at its foot.
 #[test]
 fn a_list_can_have_shallow_edges() {

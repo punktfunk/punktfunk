@@ -78,9 +78,9 @@ pub(crate) enum Follow {
     /// current target stays where it is on screen, and the others glide to their new places. A finger
     /// that lets go of it leaves it on a target, which gets focus.
     Start,
-    /// In the middle, and in a list the whole row that it stands in. Once focus is elsewhere the scroll
-    /// goes back to its start, or to its end where focus is under it, so the row next to focus is
-    /// whole.
+    /// In the middle, and in a list the whole row that it stands in. While focus is elsewhere a sideways
+    /// scroll goes to its start. A list goes to its end where focus is under it, so that its last row
+    /// is whole, and stays where it is where focus is over it.
     Centre,
     /// In the middle, and wherever focus is: the scroll goes by its current target, or by its first
     /// one until it had focus. It glides under Reduce Motion too, as [`Self::Start`] does.
