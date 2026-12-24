@@ -371,6 +371,16 @@ fn a_host_that_goes_leaves_its_place_to_the_next() {
     assert!(on.is_some_and(|on| on.starts_with("face")), "they show");
 }
 
+/// Where the room ends right under a circle's caption, the edge goes no further up than to it.
+#[test]
+fn an_edge_ends_under_the_circles() {
+    let row = FACE / 2.0 + CAPTION_AIR + CAPTION;
+    for left in [0.25, 0.0] {
+        let p = Places::of((1000.0, AIR + row + left), 40);
+        assert!((p.soft - left).abs() < 1e-9, "{}", p.soft);
+    }
+}
+
 /// Nine circles on each of two hosts, in a room that shows two rows of them.
 fn two_long_grids() -> Bed {
     let hosts = desk_and_attic();

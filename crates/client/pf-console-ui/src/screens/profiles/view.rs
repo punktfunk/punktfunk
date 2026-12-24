@@ -258,7 +258,7 @@ impl Places {
             let rest = high - AIR - whole * tall;
             gap = ((rest - SOFT_EDGE / 2.0) / whole).max(0.0);
             let below = rest - (whole - 1.0) * gap;
-            soft = soft.min(below).min((high - tall) / 2.0).max(1.0);
+            soft = soft.min(below).min((high - tall) / 2.0).max(0.0);
         }
         Places {
             cols,
