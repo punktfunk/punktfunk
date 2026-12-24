@@ -3,8 +3,7 @@
 // room shows from the first refresh and through every stall. A plain answer never reaches it.
 
 #if os(macOS)
-import CoreGraphics
-import Foundation
+import AppKit
 import os
 import PunktfunkCore
 import simd
@@ -321,6 +320,12 @@ public final class VrStreamSession: @unchecked Sendable {
             return s.presenter
         }
         presenter?.say(words)
+    }
+
+    /// The mirror of what the headset shows (CONTEXT.md, *Mirror*); nil before its presenter has started.
+    @MainActor
+    public func makeMirror() -> NSView? {
+        shared.withLockUnchecked { $0.presenter }?.makeMirror()
     }
 
     /// Shows the waiting room and connects.
