@@ -388,10 +388,20 @@ impl Map {
     }
 
     /// A click or a touch, px as last drawn: a cell or "New side" is picked, a hint is its
-    /// button, and outside the card is Back. The mouse takes focus along.
-    pub(crate) fn pointer(&mut self, p: Pointer) -> Option<MapAction> {
+    /// button, and outside the card is Back. The mouse takes focus along, and a wheel or a drag does
+    /// no more than that.
+    pub(crate) fn pointer(&mut self, mut p: Pointer) -> Option<MapAction> {
         if p.kind == PointerKind::Back {
             return self.input(Input::Back);
+        }
+        // What took a press hears of its end.
+        let presses = [
+            PointerKind::Press,
+            PointerKind::Release,
+            PointerKind::Cancel,
+        ];
+        if !presses.contains(&p.kind) {
+            p.kind = PointerKind::Move;
         }
         let shown = self.host.shown().clone()?;
         let Map { facts, state, host } = self;

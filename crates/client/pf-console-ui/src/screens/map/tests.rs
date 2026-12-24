@@ -544,7 +544,8 @@ fn a_press_picks_a_side_or_leaves() {
     assert_eq!(map.pointer(press(2.0, 2.0)), Some(MapAction::Cancel));
 }
 
-/// A press on a hint is its button. A mouse that rests on the side armed to close is no input.
+/// A press on a hint is its button. A mouse that rests on the side armed to close is no input, and
+/// its wheel takes no step.
 #[test]
 fn a_press_on_a_hint_is_its_button() {
     let w = world();
@@ -580,9 +581,10 @@ fn a_press_on_a_hint_is_its_button() {
     );
     assert_eq!(at(&mut map, Some(c::console_map_close_side()), press), None);
     assert_eq!(map.state, State::Armed(w.a));
-    for _ in 0..3 {
-        assert_eq!(at(&mut map, None, PointerKind::Move), None);
-        assert_eq!(map.state, State::Armed(w.a));
+    let wheel = [false, true].map(|up| PointerKind::Scroll { up });
+    for kind in [PointerKind::Move; 2].into_iter().chain(wheel) {
+        assert_eq!(at(&mut map, None, kind), None);
+        assert_eq!(map.state, State::Armed(w.a), "{kind:?}");
     }
     let end = c::console_map_end_armed("Aurora Drift");
     assert_eq!(at(&mut map, Some(&end), press), Some(MapAction::Close(w.a)));
