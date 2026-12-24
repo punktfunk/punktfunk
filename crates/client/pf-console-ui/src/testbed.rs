@@ -36,6 +36,8 @@ pub(crate) struct Testbed<S> {
     pub(crate) pads: Vec<PadInfo>,
     /// This app's Bluetooth access is refused.
     pub(crate) bluetooth_off: bool,
+    /// A keyboard is attached.
+    pub(crate) keyboard: bool,
     pub(crate) ui: Frame,
     /// What the screen asked for since a test last took it.
     pub(crate) fx: Outbox,
@@ -61,6 +63,7 @@ impl<S: ScreenView> Testbed<S> {
             device: Device::test(),
             pads: Vec::new(),
             bluetooth_off: false,
+            keyboard: false,
             ui: Frame::default(),
             fx: Outbox::default(),
             t: 0.0,
@@ -79,6 +82,7 @@ impl<S: ScreenView> Testbed<S> {
             device: &self.device,
             pads: &self.pads,
             bluetooth_off: self.bluetooth_off,
+            keyboard: self.keyboard,
             t: self.t,
             ui: &self.ui,
             store: &self.store,

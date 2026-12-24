@@ -713,6 +713,7 @@ impl Shell {
             pads: &self.pads,
             streaming: self.console.streaming(),
             bluetooth_off: self.console.bluetooth_off(),
+            keyboard: self.console.keyboard(),
             device: &self.device,
             t,
             profiles: &self.profiles,
@@ -981,10 +982,6 @@ impl Shell {
                 }
                 self.apply(fx);
             }
-        }
-        if let Some(Screen::Shortcuts(p)) = self.stack.last_mut() {
-            let devices = self.console.other_devices();
-            p.set_keyboard(devices.iter().any(|d| d.kind == "keyboard"));
         }
         if let Some(Screen::Licenses(l)) = self.stack.last_mut() {
             if l.waiting() {

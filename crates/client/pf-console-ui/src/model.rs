@@ -653,6 +653,12 @@ impl ConsoleShared {
         self.common.lock().unwrap().other_devices.clone()
     }
 
+    /// One of them is a keyboard.
+    pub(crate) fn keyboard(&self) -> bool {
+        let common = self.common.lock().unwrap();
+        common.other_devices.iter().any(|d| d.kind == "keyboard")
+    }
+
     pub fn set_bluetooth(&self, view: BluetoothView) {
         self.common.lock().unwrap().bluetooth = view;
     }

@@ -172,9 +172,6 @@ enum Line {
 pub(crate) struct ShortcutsScreen {
     scope: Scope,
     client: Client,
-    /// Whether a keyboard is attached. An iPhone's or iPad's keys wait for one, and it can arrive
-    /// while the page is up.
-    keyboard: bool,
     /// The row that has focus.
     on: Line,
     /// Reset fires on the second press, with no other row between.
@@ -192,7 +189,6 @@ impl ShortcutsScreen {
         let mut page = ShortcutsScreen {
             scope,
             client: client(ctx.device.platform),
-            keyboard: false,
             on: Line::Reset,
             reset_armed: false,
         };
@@ -207,7 +203,8 @@ impl ShortcutsScreen {
         let list = bindings(&s, self.client, platform);
         let cfg = ring_config(&s.overlay_actions, platform);
         let touchscreen = !ctx.device.tv;
-        let keys_shown = self.client != Client::Apple || self.keyboard;
+        // An iPhone's or iPad's keys wait for a keyboard.
+        let keys_shown = self.client != Client::Apple || ctx.keyboard;
         let add = |device| (Line::Add(device), RowSpec::action(c::shortcuts_add(), true));
         // A device with nothing bound has no group of its own; its Add keeps a heading.
         let mut keys_owed = keys_shown && has_keyboard(self.client, touchscreen);
@@ -310,13 +307,6 @@ impl ScreenState for ShortcutsScreen {
         (confirm.map(|l| Hint::new(HintKey::Confirm, l)).into_iter())
             .chain([Hint::new(HintKey::Back, common::common_back())])
             .collect()
-    }
-}
-
-impl Hosted<ShortcutsScreen> {
-    /// Whether a keyboard is attached, from the shell each frame.
-    pub(crate) fn set_keyboard(&mut self, attached: bool) {
-        self.state_mut().keyboard = attached;
     }
 }
 

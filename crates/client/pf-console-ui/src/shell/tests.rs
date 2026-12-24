@@ -194,6 +194,20 @@ fn shell(stack: Vec<Screen>) -> (Shell, ConsoleShared, LibraryShared) {
     (shell, console, library)
 }
 
+/// A screen that is up reads of a keyboard that comes, and a mouse is none.
+#[test]
+fn a_screen_reads_whether_a_keyboard_is_attached() {
+    let (mut shell, console, _) = shell(vec![Screen::Home(HomeScreen::new())]);
+    for (kind, keyboard) in [("mouse", false), ("keyboard", true)] {
+        console.set_other_devices(vec![crate::model::OtherDevice {
+            name: "Desk".into(),
+            kind: kind.into(),
+            detail: String::new(),
+        }]);
+        assert_eq!(shell.ctx_and_top().0.keyboard, keyboard, "{kind}");
+    }
+}
+
 /// A tab switch slides the content only: mid-flight the strip's pixels match the settled
 /// frame's. Hosts and Players share the aurora, so the backdrop does not change under it.
 #[test]

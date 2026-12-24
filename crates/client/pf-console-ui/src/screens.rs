@@ -221,6 +221,8 @@ pub struct Ctx<'a> {
     pub streaming: bool,
     /// This app's Bluetooth access is refused, as its host last said.
     pub(crate) bluetooth_off: bool,
+    /// A keyboard is attached, as its host last said. One can come while a screen is up.
+    pub(crate) keyboard: bool,
     pub device: &'a Device,
     /// Shell clock in seconds (spinners, pulses).
     pub t: f64,
@@ -279,6 +281,7 @@ impl<'a> Ctx<'a> {
             pads: &[],
             streaming: false,
             bluetooth_off: false,
+            keyboard: false,
             device: &DESKTOP,
             t: 0.0,
             profiles: &profiles::NO_PROFILES,

@@ -182,7 +182,7 @@ fn a_keyboard_brings_its_rows_and_moves_nothing_else() {
     let rows =
         |bed: &mut Testbed<Hosted<ShortcutsScreen>>| bed.with(|s, ctx, _| s.lines(ctx).len());
     let was = rows(&mut bed);
-    bed.screen.set_keyboard(true);
+    bed.keyboard = true;
     bed.settle();
     assert!(rows(&mut bed) > was);
     assert_eq!((bed.focus(), bed.hints()), (on, hints));
