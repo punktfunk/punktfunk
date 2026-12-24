@@ -132,7 +132,7 @@ struct ConsoleHomeView: View {
                     holding: { held in
                         self.model.consoleHold = held
                         self.model.consoleNav =
-                            held ? { [weak console = self.console] in console?.nav($0) } : nil
+                            held ? { [weak console = self.console] in console?.nav($0, pad: $1) } : nil
                     },
                     paired: onPaired, quit: onQuit))
         else {

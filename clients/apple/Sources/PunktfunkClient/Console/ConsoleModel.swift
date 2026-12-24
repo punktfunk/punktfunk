@@ -511,14 +511,15 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         }
     }
 
-    /// A press on a Steam Controller the covered stream has captured, which `pads` cannot read.
-    /// The launch hold answers A and B alone.
-    func nav(_ press: RingNav) {
-        switch press {
-        case .confirm: fromPad(.confirm)
-        case .back: fromPad(.back)
-        default: break
-        }
+    /// A press on a controller the covered stream holds, on wire pad `pad`, which `pads` does not
+    /// read. The launch hold answers A and B alone. A map open over it takes the D-pad, A, B and X
+    /// of the controller it is open for, and another's only once that one left (`MapWho.ignores`).
+    func nav(_ press: RingNav, pad: UInt32) {
+        let who = bridge.mapWho
+        guard !who.ignores(press: pad, on: GamepadManager.shared.board), let event = press.mapEvent,
+            who != .none || event == .confirm || event == .back
+        else { return }
+        fromPad(event)
     }
 
     @discardableResult
