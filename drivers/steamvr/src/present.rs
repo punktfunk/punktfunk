@@ -906,7 +906,12 @@ impl Frames {
                 index,
                 range: if pq { range::PQ } else { range::SDR },
                 hdr_game: hdr.into(),
-                vr_game: vr_game.into(),
+                dashboard: self.shared.dashboard(),
+                vr_pid: if vr_game {
+                    self.game_pid.load(Ordering::Relaxed)
+                } else {
+                    0
+                },
                 pose: frame.pose,
             },
             waits: waits.iter().map(|w| (w.0, w.1)).collect(),
@@ -2637,6 +2642,9 @@ mod tests {
                 ],
                 prediction_s: 0.01,
             };
+            if n > 0 {
+                shared.set_dashboard(n == 2);
+            }
             frames.submit_layer(&[eye, eye]);
             frames.present();
             frames.post_present();
@@ -2648,7 +2656,8 @@ mod tests {
             };
             let meta = cap.control().frame(frame.pts_ns).unwrap();
             let float = format == vk::Format::R16G16B16A16_SFLOAT;
-            assert_eq!((meta.hdr_game, meta.vr_game), (float, true), "case {n}");
+            assert_eq!((meta.hdr_game, meta.vr_pid), (float, 1), "case {n}");
+            assert_eq!(usize::from(meta.dashboard), n);
             // SAFETY: the device is live; the frame's hold keeps the buffer from the driver.
             let got = unsafe { read_back(&gpu, d, format_of(fourcc), frame.width, frame.height) };
             for (e, px) in got.into_iter().enumerate() {

@@ -144,9 +144,10 @@ pub struct Calls {
     activate_controller: extern "C" fn(u32, u32, u64),
     deactivate_controller: extern "C" fn(u32),
     haptic: extern "C" fn(u64, f32, f32, f32),
+    dashboard: extern "C" fn(bool),
 }
 
-const _: () = assert!(size_of::<Calls>() == 18 * size_of::<usize>());
+const _: () = assert!(size_of::<Calls>() == 19 * size_of::<usize>());
 
 static CALLS: Calls = Calls {
     init: pf_init,
@@ -167,6 +168,7 @@ static CALLS: Calls = Calls {
     activate_controller: pf_activate_controller,
     deactivate_controller: pf_deactivate_controller,
     haptic: pf_haptic,
+    dashboard: pf_dashboard,
 };
 
 /// A new shared image from vrserver, with the one reference its creation holds.
@@ -373,6 +375,12 @@ extern "C" fn pf_haptic(component: u64, seconds: f32, hertz: f32, amplitude: f32
     guard((), || driver::haptic(component, seconds, hertz, amplitude));
 }
 
+/// vrserver's `VREvent_DashboardActivated` and `VREvent_DashboardDeactivated`, which `RunFrame`
+/// polls.
+extern "C" fn pf_dashboard(open: bool) {
+    guard((), || driver::dashboard(open));
+}
+
 /// A vrserver of plain function tables, so a test runs the shim's own C++.
 #[cfg(test)]
 mod tests {
@@ -393,6 +401,10 @@ mod tests {
         poses: Vec<u32>,
         /// The properties by container and number.
         props: BTreeMap<(u64, u32), Vec<u8>>,
+        /// The events `PollNextEvent` still has, by number.
+        events: &'static [u32],
+        /// The table's entries that `RunFrame` called for them.
+        heard: Vec<&'static str>,
     }
 
     static SEEN: Mutex<Seen> = Mutex::new(Seen {
@@ -400,6 +412,8 @@ mod tests {
         offers: Vec::new(),
         poses: Vec::new(),
         props: BTreeMap::new(),
+        events: &[],
+        heard: Vec::new(),
     });
 
     /// No panic, since vrserver's functions call it: one that unwinds out of them ends the process.
@@ -414,6 +428,7 @@ mod tests {
             object(&[
                 (0, device_added as *const c_void),
                 (1, pose_told as *const c_void),
+                (5, next_event as *const c_void),
             ]),
             object(&[
                 (1, write_props as *const c_void),
@@ -480,6 +495,25 @@ mod tests {
         seen().poses.push(id);
     }
 
+    /// `PollNextEvent`. The event carries zeroes for its data.
+    ///
+    /// # Safety
+    /// `event` points to `len` writable bytes, a `VREvent_t`.
+    unsafe extern "C" fn next_event(_: usize, event: *mut u32, len: u32) -> bool {
+        let mut seen = seen();
+        let events = seen.events;
+        let Some((next, rest)) = events.split_first() else {
+            return false;
+        };
+        seen.events = rest;
+        // SAFETY: the caller's contract; the event's number is its first field.
+        unsafe {
+            event.cast::<u8>().write_bytes(0, len as usize);
+            event.write(*next);
+        }
+        true
+    }
+
     extern "C" fn container_of(_: usize, id: u32) -> u64 {
         1000 + u64::from(id)
     }
@@ -516,16 +550,50 @@ mod tests {
         0
     }
 
+    extern "C" fn heard_adapter(_: u32) {
+        seen().heard.push("wrong adapter");
+    }
+
+    extern "C" fn heard_haptic(_: u64, _: f32, _: f32, _: f32) {
+        seen().heard.push("haptic");
+    }
+
+    extern "C" fn heard_dashboard(open: bool) {
+        seen().heard.push(if open { "open" } else { "closed" });
+    }
+
+    /// `PfCalls` in `shim.cpp` and [`Calls`] name the same entries in the same order. A shift
+    /// calls the wrong function inside SteamVR, and neither compiler sees both tables.
+    #[test]
+    fn both_call_tables_name_the_same_entries() {
+        let body = |source: &'static str, start: &str, end: &str| {
+            let (_, body) = source.split_once(start).expect("the table");
+            body.split_once(end).expect("its end").0.lines()
+        };
+        let shim: Vec<&str> = body(include_str!("../shim.cpp"), "struct PfCalls {", "};")
+            .filter_map(|l| Some(l.split_once("(*")?.1.split_once(')')?.0))
+            .collect();
+        let ours: Vec<&str> = body(include_str!("ffi.rs"), "pub struct Calls {", "\n}")
+            .filter_map(|l| Some(l.trim().split_once(": ")?.0))
+            .collect();
+        assert_eq!(shim, ours);
+        assert_eq!(ours.len() * size_of::<usize>(), size_of::<Calls>());
+    }
+
     /// Through the shim, each hand's device of each kind is its own: the serial number it is added
     /// under leads to that kind's type and model, and to that hand's role and charge. A refused add is
     /// tried again after a while, and an added device never. A client whose controllers have no
     /// known model comes second here and gets a Touch. When both hands change their kind, vrserver
-    /// hears of the disconnected devices first.
+    /// hears of the disconnected devices first. `RunFrame` calls the entry of each event it takes
+    /// and passes over the others.
     #[test]
     fn vrserver_gets_each_device_as_itself() {
         let calls: &'static Calls = Box::leak(Box::new(Calls {
             init,
             activate_controller: activated,
+            wrong_adapter: heard_adapter,
+            haptic: heard_haptic,
+            dashboard: heard_dashboard,
             ..CALLS
         }));
         let name = c"IServerTrackedDeviceProvider_004".as_ptr();
@@ -536,6 +604,14 @@ mod tests {
         assert!(!provider.is_null());
         // SAFETY: the provider's first virtual function is `Init`, which takes the context.
         assert_eq!(unsafe { (**provider)(provider.cast(), context) }, 0);
+
+        seen().events = &[502, 501, 408, 503, 1700];
+        // SAFETY: `RunFrame` is the provider's fourth virtual function and takes nothing.
+        let run_frame =
+            unsafe { *(*provider.cast::<*const extern "C" fn(*const c_void)>()).add(3) };
+        run_frame(provider.cast());
+        let heard = ["open", "wrong adapter", "closed", "haptic"];
+        assert_eq!(seen().heard, heard);
 
         let waits = Times::default();
         let follow = |session, model, now_ns: u64| {

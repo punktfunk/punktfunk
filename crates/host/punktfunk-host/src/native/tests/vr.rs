@@ -5028,7 +5028,7 @@ fn a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws() {
     let fake = a_desk();
     let served = host(19956, 1);
     let (opts, _) = game(false);
-    let (vr_game, stop) = (opts.vr_game.clone(), opts.stop.clone());
+    let (vr_pid, stop) = (opts.vr_pid.clone(), opts.stop.clone());
     let driver = drive(opts);
     let client = dial_room(19956);
     assert!(client.screens_on());
@@ -5059,11 +5059,11 @@ fn a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws() {
         "one look missed"
     );
 
-    vr_game.store(true, Ordering::SeqCst);
+    vr_pid.store(883_031, Ordering::SeqCst);
     assert!(turns(&client, false) < Duration::from_secs(1), "at once");
     assert!(wait_for(|| fake_desk::CAPTURES.load(Ordering::SeqCst) == 0));
     stays(&client, false, Duration::from_secs(4));
-    vr_game.store(false, Ordering::SeqCst);
+    vr_pid.store(0, Ordering::SeqCst);
     stays(&client, false, Duration::from_millis(2_500));
     turns(&client, true);
     client.next_screen_frame(1, HANG).expect("the desk again");

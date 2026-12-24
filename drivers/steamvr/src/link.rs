@@ -9,13 +9,13 @@
 
 use crate::ffi::log;
 use pf_vr_proto::driver::{DriverLink, Event, Lent, LinkError};
-use pf_vr_proto::msg::{FormatModifier, Haptic, Health, Pool, SessionStart};
+use pf_vr_proto::msg::{dashboard, FormatModifier, Haptic, Health, Pool, SessionStart};
 use pf_vr_proto::shm::PoseReader;
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -63,6 +63,8 @@ pub struct Shared {
     quit: AtomicBool,
     /// Whether SteamVR has another driver's headset: 0 before the first look, 1 no, 2 yes.
     other_headset: AtomicU8,
+    /// SteamVR's dashboard, a [`dashboard`] code. `RunFrame` writes it, the frame path reads it.
+    dashboard: AtomicU16,
 }
 
 impl Shared {
@@ -98,6 +100,21 @@ impl Shared {
     pub fn set_other_headset(&self, active: bool) -> bool {
         let v = 1 + u8::from(active);
         self.other_headset.swap(v, Ordering::Relaxed) != v
+    }
+
+    /// SteamVR says its dashboard opened or closed; `true` when that is news.
+    pub fn set_dashboard(&self, open: bool) -> bool {
+        let v = if open {
+            dashboard::OPEN
+        } else {
+            dashboard::CLOSED
+        };
+        self.dashboard.swap(v, Ordering::Relaxed) != v
+    }
+
+    /// A [`dashboard`] code, `UNKNOWN` before the first event.
+    pub fn dashboard(&self) -> u16 {
+        self.dashboard.load(Ordering::Relaxed)
     }
 
     /// Sends a vibration to the host, which drops one it cannot take at once. With no link it
@@ -409,6 +426,28 @@ mod tests {
         shared.stop();
         thread.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The dashboard's state is unknown until SteamVR's first event, whichever it is, then follows
+    /// each one. An event that repeats the state is no news.
+    #[test]
+    fn the_dashboard_follows_its_events() {
+        use dashboard::{CLOSED, OPEN, UNKNOWN};
+        for (opens, want) in [
+            (
+                [true, true, false],
+                [(true, OPEN), (false, OPEN), (true, CLOSED)],
+            ),
+            (
+                [false, false, true],
+                [(true, CLOSED), (false, CLOSED), (true, OPEN)],
+            ),
+        ] {
+            let shared = Shared::default();
+            assert_eq!(shared.dashboard(), UNKNOWN);
+            let got = opens.map(|open| (shared.set_dashboard(open), shared.dashboard()));
+            assert_eq!(got, want);
+        }
     }
 
     /// The host's quit waits for `RunFrame` and leaves the link up; the host hears each change
