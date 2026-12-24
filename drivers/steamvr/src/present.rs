@@ -944,8 +944,8 @@ impl Frames {
     }
 
     /// The layers whose textures are known and whose bounds are sane, each with the region to
-    /// show; none without the scene. The scene is placed by its own field of view, in both eyes
-    /// or in neither. An overlay is not: no public text says what its matrix describes.
+    /// show; none without the scene. A game's scene is placed by its own field of view. SteamVR's
+    /// own scene and every overlay are not: no public text says what their matrices describe.
     fn layers(
         &self,
         submitted: &[[LayerEye; 2]],
@@ -966,22 +966,22 @@ impl Frames {
                 _ if n == 0 => return Vec::new(),
                 _ => continue,
             };
-            let own = [0, 1].map(|i| {
-                let e = &layer[i];
-                fov::place(&e.projection, headset[i], e.bounds)
-            });
-            let how = match own {
-                _ if n > 0 => "is not looked at",
-                [Some(l), Some(r)] if [l, r] == [pair[0].1, pair[1].1] => "is the headset's",
-                [Some(l), Some(r)] => {
-                    (pair[0].1, pair[1].1) = (l, r);
-                    "is its own"
-                }
-                _ => "makes no sense",
+            let steamvrs = pair.iter().any(|(t, _)| t.steamvrs);
+            let how = if n > 0 || steamvrs {
+                "is not used"
+            } else {
+                let own = [0, 1].map(|i| fov::place(&layer[i].projection, headset[i], pair[i].1));
+                let (regions, how) = fov::pair(own, [pair[0].1, pair[1].1]);
+                (pair[0].1, pair[1].1) = (regions[0], regions[1]);
+                how
             };
             let pid = pair[0].0.pid;
             if lock(&self.placed_logged).insert((pid, n == 0, how)) {
-                let what = if n == 0 { "scene" } else { "overlay" };
+                let what = match (n, steamvrs) {
+                    (0, true) => "steamvr's own scene",
+                    (0, false) => "scene",
+                    _ => "overlay",
+                };
                 let [l, r] = [0, 1].map(|i| sight(&layer[i]));
                 lines.push(format!(
                     "process {pid} {what}: its field of view {how}; left {l}; right {r}"

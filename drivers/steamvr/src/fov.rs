@@ -51,6 +51,17 @@ pub fn place(m: &[[f32; 4]; 4], headset: [f32; 4], b: [f32; 4]) -> Option<[f32; 
     Some([u(window[0]), v(window[1]), u(window[2]), v(window[3])])
 }
 
+/// The regions both eyes show, and what the log says of the field of view. `own` is what
+/// [`place`] gave each eye for its `bounds`; one eye without a region leaves both as they are, so
+/// the two never disagree.
+pub fn pair(own: [Option<[f32; 4]>; 2], bounds: [[f32; 4]; 2]) -> ([[f32; 4]; 2], &'static str) {
+    match own {
+        [Some(l), Some(r)] if [l, r] == bounds => (bounds, "is the headset's"),
+        [Some(l), Some(r)] => ([l, r], "is its own"),
+        _ => (bounds, "makes no sense"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +200,25 @@ mod tests {
             assert_eq!(place(&m, LEFT, WHOLE), None, "{m:?}");
         }
         assert_eq!(place(&good, [0.0; 4], WHOLE), None);
+    }
+
+    #[test]
+    fn both_eyes_are_placed_or_neither() {
+        let (l, r) = ([0.1, 0.0, 0.7, 1.0], [0.3, 0.0, 0.9, 1.0]);
+        let bounds = [WHOLE, FLIPPED];
+        assert_eq!(pair([Some(l), Some(r)], bounds), ([l, r], "is its own"));
+        assert_eq!(
+            pair([Some(WHOLE), Some(r)], bounds),
+            ([WHOLE, r], "is its own")
+        );
+        assert_eq!(
+            pair([Some(l), Some(FLIPPED)], bounds),
+            ([l, FLIPPED], "is its own")
+        );
+        for own in [[None, Some(r)], [Some(l), None], [None, None]] {
+            assert_eq!(pair(own, bounds), (bounds, "makes no sense"));
+        }
+        assert_eq!(pair(bounds.map(Some), bounds), (bounds, "is the headset's"));
     }
 
     #[test]
