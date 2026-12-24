@@ -52,6 +52,8 @@ pub(crate) fn Pill(
     chosen: Option<bool>,
     id: Option<String>,
     #[props(default)] autofocus: bool,
+    /// Set, a press is OK only where this says that the pill has focus, and brings focus there else.
+    aims: Option<bool>,
     /// OK, a click or a tap. Without it the pill takes no focus.
     onpress: Option<EventHandler<()>>,
     onfocus: Option<EventHandler<()>>,
@@ -78,6 +80,12 @@ pub(crate) fn Pill(
             label,
             number: knob,
             painter: Painted::new(pill),
+            aims: aims.is_some(),
+            onpress: move |e: Event<()>| {
+                if aims == Some(false) {
+                    e.prevent_default();
+                }
+            },
             onactivate: move |_| onpress.iter().for_each(|f| f.call(())),
             onfocus: move |_| onfocus.iter().for_each(|f| f.call(())),
         }

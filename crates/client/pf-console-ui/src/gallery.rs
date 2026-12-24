@@ -444,6 +444,7 @@ fn as_component(pill: &Pill) -> Option<PillProps> {
         autofocus: false,
         onpress: None,
         chosen: None,
+        aims: None,
         onfocus: None,
     })
 }

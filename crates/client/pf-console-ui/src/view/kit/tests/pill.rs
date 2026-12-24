@@ -10,6 +10,8 @@ const WORDS: [&str; 3] = ["Recent", "A-Z", "Size"];
 /// The chosen one of [`WORDS`], and what focus reached.
 struct Choices {
     chosen: usize,
+    /// A press on one is OK only where focus is on it.
+    aims: bool,
     reached: Vec<&'static str>,
 }
 
@@ -33,7 +35,7 @@ impl ScreenState for Choices {
 }
 
 #[component]
-fn Row_(chosen: usize) -> Element {
+fn Row_(chosen: usize, aims: Option<Option<&'static str>>) -> Element {
     rsx! {
         row { gap: 6,
             for (i, word) in WORDS.into_iter().enumerate() {
@@ -43,7 +45,8 @@ fn Row_(chosen: usize) -> Element {
                     size: Size::Filter,
                     label: word,
                     chosen: i == chosen,
-                    onpress: |()| {},
+                    aims: aims.map(|on| on == Some(word)),
+                    onpress: |()| send(On("OK")),
                     onfocus: move |()| send(On(word)),
                 }
             }
@@ -64,6 +67,7 @@ impl Drawn for Choices {
     fn props(&self, _: &Ctx) -> Row_Props {
         Row_Props {
             chosen: self.chosen,
+            aims: self.aims.then(|| self.reached.last().copied()),
         }
     }
 }
@@ -74,6 +78,7 @@ impl Drawn for Choices {
 fn a_choice_is_its_words_in_the_ink_of_its_state() {
     let choices = Choices {
         chosen: 1,
+        aims: false,
         reached: Vec::new(),
     };
     let mut bed = Testbed::new(Hosted::of(choices), &[]);
@@ -107,4 +112,28 @@ fn a_choice_is_its_words_in_the_ink_of_its_state() {
     assert!(!Shot::of(&mut bed).same(&shot, at), "focus shows on {on}");
     crate::textprobe::set_bare(false);
     assert_eq!(bed.screen.reached, ["Recent", "Retry", &*on]);
+}
+
+/// A press on a choice that aims brings focus there, and is OK where focus is.
+#[test]
+fn a_press_on_a_choice_that_aims_is_ok_once_it_has_focus() {
+    for (aims, heard) in [(false, ["Size", "OK"]), (true, ["Recent", "Size"])] {
+        let choices = Choices {
+            chosen: 1,
+            aims,
+            reached: Vec::new(),
+        };
+        let mut bed = Testbed::new(Hosted::of(choices), &[]);
+        bed.frames(1);
+        let at = bed.place("Size").center();
+        assert!(bed.point(at, crate::pointer::PointerKind::Press));
+        assert!(
+            bed.screen.reached.ends_with(&heard),
+            "{:?}",
+            bed.screen.reached
+        );
+        bed.frames(1);
+        bed.point(at, crate::pointer::PointerKind::Press);
+        assert!(bed.screen.reached.ends_with(&["OK"]), "{aims}");
+    }
 }
