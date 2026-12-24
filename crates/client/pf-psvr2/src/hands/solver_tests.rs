@@ -1081,6 +1081,39 @@ fn a_turn_missed_in_motion_is_believed_soon() {
     }
 }
 
+/// A hand seen for one exposure has a turn to go by and no pose yet. Out of view it tilts and its
+/// sensor misses that. Its lights are believed 0.25 s after they last placed it, at rest and in
+/// motion, though each exposure is solved a second time.
+#[test]
+fn a_tilt_missed_before_the_first_pose_is_believed_soon() {
+    for (rate, degrees) in [(0.0f64, 40.0f64), (0.0, 90.0), (1.0, 40.0), (1.0, 90.0)] {
+        let hand = move |side: usize, t: i64, tilt: f64| {
+            let round = from_rotvec([0.0, rate * (t - START_NS) as f64 * 1e-9, 0.0]);
+            let hand = slipped(side, [0.3, 0.0, 0.0], tilt);
+            Rigid {
+                q: qmul(round, hand.q),
+                ..hand
+            }
+        };
+        let one = |w: &mut World, tilt: f64| {
+            let t = w.exposed;
+            w.turned(1, |side, _| Some(hand(side, t, tilt)));
+            (0..2).all(|side| w.tracker.pose(side, t).is_some_and(|h| h.seen_ns == t))
+        };
+        let mut w = World::with(rig());
+        w.at = Box::new(move |side, t| hand(side, t, 0.0));
+        w.turned(22, |_, _| None);
+        assert!(!one(&mut w, 0.0), "placed by one exposure");
+        w.turned(6, |_, _| None);
+        let waited = (0..60).position(|_| one(&mut w, degrees));
+        let case = (rate, degrees);
+        assert!(
+            waited.is_some_and(|n| n <= 12),
+            "{case:?}: waited {waited:?}"
+        );
+    }
+}
+
 /// The reports of a hand never placed lag its exposures by 0.15 s, so none is within 0.1 s when an
 /// exposure is searched. The hand is found all the same: 9 exposures of lag, and three solves.
 #[test]

@@ -478,11 +478,11 @@ joint_predict(void *owner, size_t device, int64_t when_ns, xrt_space_relation *o
 	if (t_imu_optical_filter_get_relation(h.shown, when_ns, out)) {
 		return;
 	}
-	// The first kept turn at or after when_ns.
+	// The first kept turn at or after when_ns. The second solve of an exposure asks 1 us after it and gets its turn.
 	const OwnTurn *found = nullptr;
 	for (int i = 0; i < h.turn_count; i++) {
 		const OwnTurn &x = h.turns[(h.turn_next - h.turn_count + i + kTurns) % kTurns];
-		if (x.t >= when_ns && (found == nullptr || x.t < found->t)) {
+		if (x.t >= when_ns - 2000 && (found == nullptr || x.t < found->t)) {
 			found = &x;
 		}
 	}
