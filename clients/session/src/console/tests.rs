@@ -1,6 +1,7 @@
 use super::*;
 use pf_client_core::presets::{PresetsFile, StreamPreset};
 use pf_console_ui::model::pinned_key;
+use punktfunk_core::input::gamepad as wire;
 use std::net::TcpListener;
 
 #[cfg(unix)]

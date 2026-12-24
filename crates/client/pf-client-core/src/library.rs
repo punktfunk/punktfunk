@@ -1406,8 +1406,9 @@ impl GameEnd {
 }
 
 /// `POST /api/v1/game/end` for one title, live session included. The host ends
-/// it only if this device launched it. `profile` names the side's profile on a split screen
-/// ([`crate::sides::seat_profile`]), so a box's door ends it on that profile's seat. Blocking.
+/// it only if this device launched it. `profile` names the profile this device streams as, so a
+/// box's door ends it on that profile's seat; on a split screen, [`crate::sides::seat_profile`]
+/// picks it. Blocking.
 #[cfg(fetch)]
 pub fn end_game(
     addr: &str,

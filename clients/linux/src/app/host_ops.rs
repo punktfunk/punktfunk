@@ -129,13 +129,17 @@ mod tests {
     #[test]
     fn a_speed_test_says_why_it_waits_for_a_stream() {
         let mut flights = connect::Flights::default();
-        let key = CardKey::parse("10.0.0.2:9777");
-        flights.of(&key).slot = connect::Slot::Session(CancelHandle::default(), None);
+        let at = connect::SessionKey {
+            card: CardKey::parse("10.0.0.2:9777"),
+            profile: None,
+        };
+        flights.sessions.entry(at).or_default().slot =
+            connect::Slot::Session(CancelHandle::default(), None);
         assert_eq!(
             speed_test_refused(&mut flights),
             Some(desktop::desktop_speedtest_stream_running())
         );
-        flights.hosts.clear();
+        flights.sessions.clear();
         assert_eq!(speed_test_refused(&mut flights), None);
         assert!(flights.any(), "the test holds the shell");
     }

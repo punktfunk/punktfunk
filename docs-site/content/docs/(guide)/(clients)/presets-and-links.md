@@ -127,7 +127,8 @@ A link can do what clicking a card you already have does, and no more.
 - A `preset` that matches no preset, or two, is refused before anything connects. Without
   `preset`, the host's own preset applies.
 - A link never ends a running session; the app asks you to end it first. On Apple and Android, a
-  link to the host you're already streaming brings the app to the front.
+  link to the host you're already streaming brings the app to the front. On Linux, a link whose `as=`
+  names a [free profile](/docs/profiles#two-profiles-of-one-host-at-once) streams beside it.
 
 ## Getting a link, and making a shortcut
 

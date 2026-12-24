@@ -735,6 +735,8 @@ pub mod exit {
 pub const UNLOCK_STDIN_ARG: &str = "--unlock-stdin";
 /// Session flag: the spawning shell asks for a profile's password, so the dial offers it.
 pub const PROMPTS_UNLOCK_ARG: &str = "--prompts-unlock";
+/// Session flag: the display name of the profile `--as` names, for the window title.
+pub const PROFILE_NAME_ARG: &str = "--as-name";
 /// Longest unlock frame on the session's stdin.
 pub const UNLOCK_STDIN_MAX: usize = 4096;
 

@@ -960,10 +960,10 @@ pub(crate) async fn park_knock(
     np: &NativePairing,
     label: &str,
     fp_hex: &str,
-    profile: Option<&str>,
+    first: &ClientHello,
     sem: &Arc<tokio::sync::Semaphore>,
 ) -> Result<Result<tokio::sync::OwnedSemaphorePermit, punktfunk_core::reject::RejectReason>> {
-    if let Err(reason) = wait_for_approval(conn, send, np, label, fp_hex, profile).await? {
+    if let Err(reason) = wait_for_approval(conn, send, np, label, fp_hex, first).await? {
         return Ok(Err(reason));
     }
     Ok(Ok(slot_while_connected(conn, sem).await?))
@@ -999,7 +999,7 @@ pub(crate) async fn wait_for_approval(
     np: &NativePairing,
     label: &str,
     fp_hex: &str,
-    profile: Option<&str>,
+    first: &ClientHello,
 ) -> Result<Result<(), punktfunk_core::reject::RejectReason>> {
     use punktfunk_core::reject::RejectReason;
     if np.pairing_refused() {
@@ -1022,8 +1022,11 @@ pub(crate) async fn wait_for_approval(
         fp_hex,
         Some(conn.remote_address().ip()),
         conn.via(),
-        profile,
+        first.profile.as_deref(),
     );
+    if let Some((_, pin)) = proven_offer(conn, first) {
+        np.note_offer(fp_hex, knock_seq, pin);
+    }
     let wait = np.wait_for_decision(fp_hex, knock_seq, PENDING_APPROVAL_WAIT);
     tokio::pin!(wait);
     let mut pending = tokio::time::interval(PENDING_EVERY);
@@ -1343,11 +1346,11 @@ async fn serve_session(
                 );
             }
             let decision = if access_only {
-                wait_for_approval(&conn, Some(&mut send), np, &label, &fp_hex, asked)
+                wait_for_approval(&conn, Some(&mut send), np, &label, &fp_hex, &first)
                     .await?
                     .map(|()| None)
             } else {
-                park_knock(&conn, Some(&mut send), np, &label, &fp_hex, asked, &sem)
+                park_knock(&conn, Some(&mut send), np, &label, &fp_hex, &first, &sem)
                     .await?
                     .map(Some)
             };
@@ -1681,24 +1684,31 @@ struct Admitted {
     rollover: Option<[u8; 32]>,
 }
 
-/// The host's ML-DSA-87 fingerprint when it now holds the pin `first` offers for this device:
-/// the answer `ServerHello`, `Redirect` or `Rollover` carries. Only a paired device that
-/// presented its record's name as a certificate is heard, and only with the offered key's
-/// signature naming it. A browser's key moves by its token.
+/// The device's name and the pin `first` offers for it. Only a device that presented its name
+/// as a certificate is heard, and only with the offered key's signature naming it. A browser's
+/// key moves by its token.
+fn proven_offer(conn: &link::SessionLink, first: &ClientHello) -> Option<([u8; 32], [u8; 32])> {
+    let offer = first.rollover.as_ref().filter(|_| !conn.is_web())?;
+    let name = conn.peer_fingerprint()?;
+    let proven = punktfunk_core::tls::verify_device_rollover(&offer.cert, &offer.sig, &name)
+        .is_ok_and(|pin| pin == offer.pin);
+    (proven && conn.presented_fingerprint() == Some(name)).then_some((name, offer.pin))
+}
+
+/// The host's ML-DSA-87 fingerprint when it now holds the pin `first` offers for this device
+/// ([`proven_offer`]): the answer `ServerHello`, `Redirect` or `Rollover` carries. Only a paired
+/// device's offer is held.
 fn hold_offered_pin(
     np: &NativePairing,
     host_pq: &[u8; 32],
     conn: &link::SessionLink,
     first: &ClientHello,
 ) -> Option<[u8; 32]> {
-    let offer = first.rollover.as_ref().filter(|_| !conn.is_web())?;
-    let name = conn.peer_fingerprint()?;
-    let proven = punktfunk_core::tls::verify_device_rollover(&offer.cert, &offer.sig, &name)
-        .is_ok_and(|pin| pin == offer.pin);
-    let heard =
-        proven && conn.presented_fingerprint() == Some(name) && np.hold_pin(&name, &offer.pin);
+    first.rollover.as_ref()?;
+    let heard = proven_offer(conn, first).is_some_and(|(name, pin)| np.hold_pin(&name, &pin));
     if !heard {
-        tracing::debug!(device = %hex::encode(name), "offered ML-DSA-87 pin not held");
+        let device = conn.peer_fingerprint().map(hex::encode).unwrap_or_default();
+        tracing::debug!(%device, "offered ML-DSA-87 pin not held");
     }
     heard.then_some(*host_pq)
 }

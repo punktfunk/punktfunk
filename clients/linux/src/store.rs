@@ -7,6 +7,7 @@
 use crate::trust::{self, KnownHosts, Settings};
 use gtk::gio;
 use gtk::prelude::*;
+use pf_client_core::connect::{CardKey, HostTarget};
 use pf_client_core::presets::PresetsFile;
 use std::cell::{Ref, RefCell};
 use std::rc::Rc;
@@ -38,6 +39,8 @@ pub struct Store {
     hosts: RefCell<KnownHosts>,
     settings: RefCell<Settings>,
     presets: RefCell<PresetsFile>,
+    /// The running streams: each one's card, and the profile it plays as. Not on disk.
+    streams: RefCell<Vec<(CardKey, Option<String>)>>,
     listeners: RefCell<Vec<Listener>>,
     monitor: RefCell<Option<gio::FileMonitor>>,
 }
@@ -50,6 +53,7 @@ impl Store {
             hosts: RefCell::new(KnownHosts::load()),
             settings: RefCell::new(Settings::load()),
             presets: RefCell::new(PresetsFile::load()),
+            streams: RefCell::default(),
             listeners: RefCell::default(),
             monitor: RefCell::default(),
         });
@@ -67,6 +71,24 @@ impl Store {
 
     pub fn presets(&self) -> Ref<'_, PresetsFile> {
         self.presets.borrow()
+    }
+
+    /// Replaces the running streams, which [`Store::seat_profile`] reads.
+    pub fn set_streams(&self, streams: Vec<(CardKey, Option<String>)>) {
+        *self.streams.borrow_mut() = streams;
+    }
+
+    /// The profile a call about this device's own seat on `host` names (`as`): the one stream's
+    /// there, or of several the saved pick's. `None` leaves it to the host, which then takes
+    /// the seat this device was sent to last.
+    pub fn seat_profile(&self, host: &HostTarget) -> Option<String> {
+        let (key, known) = (CardKey::of_target(host), self.hosts());
+        let saved = known.resolve(host.asked(), &host.addr, host.port);
+        let saved = saved.and_then(|h| h.profile.as_ref()).map(|p| &*p.id);
+        let streams = self.streams.borrow();
+        let here = streams.iter().filter(|(card, _)| *card == key);
+        let here: Vec<_> = here.map(|(_, profile)| profile.as_deref()).collect();
+        seat_named(saved, &here).map(str::to_string)
     }
 
     /// [`KnownHosts::update`], then tell the listeners.
@@ -156,6 +178,15 @@ impl Store {
     }
 }
 
+/// The profile a seat call names while this device streams from the host as `here`, one entry
+/// per stream (`None`: it named none).
+fn seat_named<'a>(saved: Option<&'a str>, here: &[Option<&'a str>]) -> Option<&'a str> {
+    match here {
+        [one] => *one,
+        several => saved.filter(|s| several.contains(&Some(s))),
+    }
+}
+
 /// Equal as stored: none of the three types compares directly, and the file is what counts.
 fn same<T: serde::Serialize>(a: &T, b: &T) -> bool {
     matches!(
@@ -184,6 +215,24 @@ mod tests {
         );
         assert_eq!(Changed::of_file("client-profiles.json"), None);
         assert_eq!(Changed::of_file(".client-known-hosts.json.tmp"), None);
+    }
+
+    /// A seat call names a profile this device streams as, never one it doesn't.
+    #[test]
+    fn a_seat_call_names_a_running_streams_profile() {
+        type Row<'a> = (Option<&'a str>, &'a [Option<&'a str>], Option<&'a str>);
+        let rows: &[Row] = &[
+            (Some("anna"), &[], None),
+            (Some("anna"), &[Some("anna")], Some("anna")),
+            (Some("anna"), &[Some("ben")], Some("ben")),
+            (Some("anna"), &[None], None),
+            (Some("anna"), &[Some("anna"), Some("ben")], Some("anna")),
+            (Some("anna"), &[Some("ben"), Some("kid")], None),
+            (None, &[Some("ben"), Some("kid")], None),
+        ];
+        for &(saved, here, want) in rows {
+            assert_eq!(seat_named(saved, here), want, "{saved:?} over {here:?}");
+        }
     }
 
     #[test]

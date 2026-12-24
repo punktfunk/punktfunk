@@ -43,7 +43,6 @@ Nothing to set. Each session's own display is HDR when the client asks for HDR. 
 HDR on when you connect.
 
 - Only HEVC carries HDR from a Mac host. It encodes neither AV1 nor PyroWave.
-- An HDR stream from a Mac host is 4:2:0, even with [Full chroma](/docs/client-settings#video) on.
 
 ### Linux + gamescope
 
@@ -168,9 +167,8 @@ With [full chroma](/docs/client-settings#video) on a Linux host, gamescope's 10-
 
 ## HDR and 4:4:4
 
-[Full chroma](/docs/client-settings#video) and HDR work together on Windows and Linux hosts,
-with HEVC on an NVIDIA GPU or with PyroWave. A Mac host streams HDR in 4:2:0, and AV1 is always
-4:2:0.
+[Full chroma](/docs/client-settings#video) and HDR work together with HEVC on an NVIDIA GPU or
+a Mac host, and with PyroWave on any GPU. AV1 is always 4:2:0.
 
 ## HDR on a shared screen
 

@@ -712,7 +712,7 @@ pub(crate) trait ColourProbes {
 }
 
 /// This host with the session's encode resolution.
-struct Live<'a>(&'a crate::encode::Resolved);
+pub(crate) struct Live<'a>(pub(crate) &'a crate::encode::Resolved);
 
 impl ColourProbes for Live<'_> {
     fn ten_bit(&self) -> bool {

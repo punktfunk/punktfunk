@@ -55,9 +55,10 @@ One app for macOS, iOS, iPadOS, tvOS and visionOS. It adds:
 - **Hosts** and **Library** tabs, which move to the bottom when the window is narrow. The Library
   has a chip for each paired host and pinned preset, and sections you arrange with **Customize**.
 - Streams from several hosts at once, each in its own window: connect to the next host from the
-  same app. A controller follows the window you're in.
+  same app. One host can stream [several profiles](/docs/profiles#two-profiles-of-one-host-at-once)
+  too. A controller follows the window you're in.
 - A banner while you stream, with **Disconnect**. With several streams it offers **Disconnect
-  all**, and a host card's menu ends that host's stream.
+  all**. **Disconnect** in a host card's menu ends every stream of that host.
 - A list of the app's keys under **Keyboard shortcuts** in the menu.
 
 For the couch, open **Punktfunk Console** from your app menu, click the gamepad button in the

@@ -44,7 +44,7 @@ pub struct Hello {
     /// the virtual-display EDID so the host tone-maps to this panel, and echoed as `0xCE`.
     /// Omitted / no HDR display → `None`.
     pub display_hdr: Option<HdrMeta>,
-    /// Non-video bits ([`CLIENT_CAP_CURSOR`]). Omitted → `0`.
+    /// Additional client bits ([`CLIENT_CAP_CURSOR`]). Omitted → `0`.
     pub client_caps: u8,
     /// Largest sealed video-shard payload this client accepts. Non-zero ⇒ mid-session
     /// `shard_payload` changes are safe, and the value is the jumbo ceiling. `0`: the host

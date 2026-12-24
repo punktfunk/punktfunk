@@ -1984,6 +1984,7 @@ fn mirrored(screen: Option<&ScreenEcho>) -> Option<&str> {
 #[derive(Clone)]
 pub(super) struct FormatFacts {
     pub(super) video_caps: u8,
+    pub(super) client_caps: u8,
     pub(super) compositor: Option<crate::vdisplay::Compositor>,
     pub(super) gamescope_route: Option<crate::vdisplay::GamescopeRoute>,
     /// The session's `PUNKTFUNK_10BIT_SDR_WIDEN` row.
@@ -2038,6 +2039,7 @@ impl FormatFacts {
         let owner_format = owner.and_then(|d| d.format);
         FormatFacts {
             video_caps: hello.video_caps,
+            client_caps: hello.client_caps,
             compositor,
             gamescope_route: gamescope_route.cloned(),
             sdr10_widen: knobs.sdr10_widen,
@@ -2100,39 +2102,38 @@ impl FormatFacts {
         Some(joined.map(|_| ()))
     }
 
-    /// Bit depth, HDR verdict, and chroma for `codec` at `mode`, each gated by host, client,
-    /// codec, source, and `encoder`, the session's resolution. [`crate::session_plan::colour`]
-    /// decides all three. A joiner asks HDR only of an HDR display, streams the range of a
-    /// capture it shares, and lights nothing: its display is lit as its owner lit it. So does a
-    /// session back on a kept display a game runs on, whose capture takes either range off a
-    /// display lit in HDR. A source showing SDR content streams SDR and keeps its display lit in
-    /// HDR. `mode` is the one the pipeline opens at: the Hello's at the handshake, the live one
-    /// later. Blocks on its probes.
-    pub(super) fn resolve(
+    /// The colour of this session from the client's Hello and the host's probe answers.
+    fn colour_for(
         &self,
         codec: crate::encode::Codec,
-        encoder: &crate::encode::Resolved,
         mode: punktfunk_core::Mode,
-    ) -> Verdict {
-        use crate::session_plan::No444;
-        use punktfunk_core::quic::{VIDEO_CAP_10BIT, VIDEO_CAP_444, VIDEO_CAP_HDR};
-        // Resolved before the Welcome, so its colour matches the stream.
-        let route = self.gamescope_route.as_ref();
-        let shared = self.owner_format;
+        probes: &impl crate::session_plan::ColourProbes,
+    ) -> (
+        crate::session_plan::ColourFacts,
+        crate::session_plan::Colour,
+    ) {
+        use punktfunk_core::quic::{
+            CLIENT_CAP_PYROWAVE_ONLY_444, VIDEO_CAP_10BIT, VIDEO_CAP_444, VIDEO_CAP_HDR,
+        };
+        let asks_444 = self.video_caps & VIDEO_CAP_444 != 0;
+        let hevc_420 = asks_444
+            && codec == crate::encode::Codec::H265
+            && self.client_caps & CLIENT_CAP_PYROWAVE_ONLY_444 != 0;
+        if hevc_420 {
+            tracing::info!("client decodes 4:4:4 only with PyroWave — HEVC negotiates 4:2:0");
+        }
         let facts = crate::session_plan::ColourFacts {
             hdr_asked: self.video_caps & VIDEO_CAP_HDR != 0,
             ten_bit_client: self.video_caps & VIDEO_CAP_10BIT != 0,
-            // The handshake takes HDR off the caps of a game with HDR off.
             game_hdr_off: false,
             sdr10_widen: Some(self.sdr10_widen),
             lit: self.owner_hdr.or(self.kept_hdr),
             joins: self.owner_hdr.is_some(),
-            shared,
+            shared: self.owner_format,
             content_hdr: self.content_hdr,
-            // The Welcome names HDR and the codec together, on the session's own GPU.
             advertised: false,
             gpu_picked: true,
-            asks_444: self.video_caps & VIDEO_CAP_444 != 0,
+            asks_444: asks_444 && !hevc_420,
             size: Some((mode.width, mode.height)),
         };
         let source = || crate::session_plan::ColourSource {
@@ -2143,12 +2144,26 @@ impl FormatFacts {
             },
             compositor: self.compositor,
             gamescope_route: crate::vdisplay::GamescopeRoute::captured(
-                route,
+                self.gamescope_route.as_ref(),
                 self.mirrored.is_some(),
             ),
             mirrored: self.mirrored.clone(),
         };
-        let colour = crate::session_plan::colour(&facts, source, Some(codec), encoder);
+        let colour = crate::session_plan::colour_with(&facts, source, Some(codec), probes);
+        (facts, colour)
+    }
+
+    /// The stream's depth, HDR and chroma, at the mode it opens or rebuilds at.
+    /// A shared or kept display keeps its range. A source followed for content can stream
+    /// SDR from a display lit in HDR. Runs before Welcome and upon a format change.
+    pub(super) fn resolve(
+        &self,
+        codec: crate::encode::Codec,
+        encoder: &crate::encode::Resolved,
+        mode: punktfunk_core::Mode,
+    ) -> Verdict {
+        use crate::session_plan::No444;
+        let (facts, colour) = self.colour_for(codec, mode, &crate::session_plan::Live(encoder));
         let (bit_depth, session_hdr) = (colour.bit_depth(), colour.hdr);
         tracing::info!(
             bit_depth,
@@ -3081,6 +3096,78 @@ pub(crate) mod tests {
                 (8, false, lit),
                 "H.264, {name}"
             );
+        }
+    }
+
+    #[test]
+    fn a_pyrowave_only_444_hello_negotiates_safe_chroma() {
+        use crate::encode::Codec::{PyroWave, H265};
+        use crate::session_plan::{tests::FakeHost, Sdr10};
+        use punktfunk_core::quic::{
+            CLIENT_CAP_PYROWAVE_ONLY_444, CODEC_HEVC, CODEC_PYROWAVE, VIDEO_CAP_10BIT,
+            VIDEO_CAP_444, VIDEO_CAP_HDR,
+        };
+        let host = FakeHost {
+            ten_bit: true,
+            display_hdr: true,
+            sdr10: Sdr10 {
+                source: false,
+                chain_ok: false,
+            },
+            backs_advert: true,
+            encodes_10bit: (true, true),
+            monitor: None,
+            chroma_444: true,
+            ingests_444: true,
+            encodes_444: (true, true),
+            pyrowave_fits_444: true,
+        };
+        let knobs = SessionKnobs::read();
+        for hdr in [false, true] {
+            for (client_caps, asks_444) in [
+                (0, true),
+                (0x42, true),
+                (CLIENT_CAP_PYROWAVE_ONLY_444, true),
+                (CLIENT_CAP_PYROWAVE_ONLY_444, false),
+            ] {
+                let hello = Hello {
+                    video_codecs: CODEC_HEVC | CODEC_PYROWAVE,
+                    preferred_codec: CodecPreference::Known(PyroWave),
+                    video_caps: (if hdr {
+                        VIDEO_CAP_10BIT | VIDEO_CAP_HDR
+                    } else {
+                        0
+                    }) | if asks_444 { VIDEO_CAP_444 } else { 0 },
+                    client_caps,
+                    ..hello_at(mode(1920, 1080, 60))
+                };
+                let facts = FormatFacts::of(
+                    &hello,
+                    Default::default(),
+                    None,
+                    None,
+                    &knobs,
+                    None,
+                    false,
+                    None,
+                );
+                for (host_codecs, expected_codec) in
+                    [(CODEC_HEVC | CODEC_PYROWAVE, PyroWave), (CODEC_HEVC, H265)]
+                {
+                    let codec = pick_codec(&hello, host_codecs, 0).unwrap();
+                    assert_eq!(codec, expected_codec);
+                    let (_, colour) = facts.colour_for(codec, hello.mode, &host);
+                    let want_444 = asks_444
+                        && (codec == PyroWave || client_caps & CLIENT_CAP_PYROWAVE_ONLY_444 == 0);
+                    assert_eq!(
+                        colour.chroma.is_444(),
+                        want_444,
+                        "{hdr} {client_caps:#x} {codec:?}"
+                    );
+                    assert_eq!(colour.hdr, hdr);
+                    assert_eq!(colour.bit_depth(), if hdr { 10 } else { 8 });
+                }
+            }
         }
     }
 

@@ -3126,6 +3126,54 @@ fn an_approved_knock_leaves_the_device_on_ml_dsa_87() {
     host.join().unwrap().unwrap();
 }
 
+/// An approval that comes after the device left still holds the pin its knock offered, so the
+/// host knows the device by its ML-DSA-87 certificate before any stream. An offer its key did not
+/// sign is not held.
+#[test]
+fn an_approval_after_the_device_left_holds_the_offered_pin() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    use punktfunk_core::quic::endpoint;
+    use punktfunk_core::quic::v2::hello::RolloverOffer;
+    use punktfunk_core::quic::v2::{io as v2io, registry::MSG_PENDING};
+
+    let store = access_store_path("late-approval");
+    let _ = std::fs::remove_file(&store);
+    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
+    let host = up(19878, spawn_access_host(19878, 2, np.clone()));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for signed in [true, false] {
+        let p256 = endpoint::generate_identity().unwrap();
+        let pq = endpoint::generate_identity_mldsa87().unwrap();
+        let name = endpoint::fingerprint_of_pem(&p256.0).unwrap();
+        let pin = endpoint::fingerprint_of_pem(&pq.0).unwrap();
+        let (cert, sig) = punktfunk_core::tls::sign_device_rollover((&pq.0, &pq.1), &name).unwrap();
+        let sig = if signed { sig } else { Vec::new() };
+        rt.block_on(async {
+            let (conn, mut send, mut recv, _media) =
+                raw_dial(19878, (p256.0.as_str(), p256.1.as_str())).await;
+            let mut hello = plain_hello(None, Default::default());
+            hello.rollover = Some(RolloverOffer { pin, cert, sig });
+            v2io::send(&mut send, &hello).await.expect("ClientHello");
+            let heard = tokio::time::timeout(HANG, recv.read_frame()).await;
+            assert_eq!(heard.unwrap().unwrap().0, MSG_PENDING);
+            conn.close(0u32.into(), b"gave up");
+        });
+        let (name, pin) = (hex::encode(name), hex::encode(pin));
+        let knock = np.pending().into_iter().find(|p| p.fingerprint == name);
+        let approved = np.approve_pending(knock.expect("the knock stays listed").id, None, None);
+        let record = approved.unwrap().paired().expect("the knock approves");
+        assert_eq!(record.next_pin, signed.then(|| pin.clone()));
+        let known_as = np.device_hex(&pin, None).unwrap();
+        assert_eq!(known_as, if signed { name } else { pin });
+    }
+    host.join().unwrap().unwrap();
+    let _ = std::fs::remove_file(&store);
+}
+
 /// A PIN pairing leaves the device on its ML-DSA-87 certificate: the ceremony offers the
 /// pin, the host answers with its own, and the same call shows the host the certificate.
 /// Pairing a device again that already moved ends the same way.

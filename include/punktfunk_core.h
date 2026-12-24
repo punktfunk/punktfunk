@@ -648,7 +648,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 104
+#define PUNKTFUNK_ABI_VERSION 105
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1010,10 +1010,9 @@
 // [`VIDEO_CAP_10BIT`].
 #define PUNKTFUNK_VIDEO_CAP_HDR 2
 
-// [`Hello::video_caps`]: client can decode HEVC 4:4:4 and asked for it. The host emits
-// 4:4:4 only when this bit is set, HEVC or PyroWave won, the operator allows it, and the GPU can
-// encode 4:4:4; otherwise the session stays 4:2:0 and [`Welcome::chroma_format`] is the
-// real value. Independent of 10-bit / HDR.
+// [`Hello::video_caps`]: client asks for 4:4:4. With [`CLIENT_CAP_PYROWAVE_ONLY_444`],
+// only PyroWave can meet the ask; otherwise HEVC can too. The host and GPU must allow
+// it. [`Welcome::chroma_format`] names what it sends.
 #define PUNKTFUNK_VIDEO_CAP_444 4
 
 // [`Hello::video_caps`]: client consumes per-AU host-timing datagrams (`HOST_TIMING_MAGIC`,
@@ -1120,6 +1119,10 @@
 // `HOST_CAP` echo; an older host ignores it and still re-routes. Concurrent sessions share
 // host-global wiring, so any live session that asked wins until it ends.
 #define PUNKTFUNK_CLIENT_CAP_KEEP_HOST_AUDIO 32
+
+// [`Hello::client_caps`]: the client's [`VIDEO_CAP_444`] ask is backed only by PyroWave.
+// If HEVC wins, stream 4:2:0. Without this bit, the ask can apply to either codec.
+#define PUNKTFUNK_CLIENT_CAP_PYROWAVE_ONLY_444 128
 
 // [`Welcome::host_caps`]: the session is on the lossless audio plane
 // ([`AUDIO_PCM_MAGIC`](super::datagram::AUDIO_PCM_MAGIC), `0xD3`). A wire statement, not

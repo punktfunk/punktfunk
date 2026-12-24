@@ -687,6 +687,7 @@ struct ConnectPlan {
     advertised_codecs: u8,
     bitrate_kbps: u32,
     video_caps: u8,
+    client_caps: u8,
 }
 
 fn connect_plan(params: &SessionParams) -> ConnectPlan {
@@ -723,13 +724,11 @@ fn connect_plan(params: &SessionParams) -> ConnectPlan {
     let pyrowave = preferred
         == punktfunk_core::quic::CodecPreference::Known(punktfunk_core::quic::Codec::PyroWave)
         && advertised_codecs & punktfunk_core::quic::CODEC_PYROWAVE != 0;
-    // PyroWave decodes 4:4:4 on any GPU, so it asks on the switch alone. The host pins
-    // its rate from the chroma it grants.
-    let video_caps = if pyrowave && params.want_444 {
-        params.video_caps | punktfunk_core::quic::VIDEO_CAP_444
-    } else {
-        params.video_caps
-    };
+    let (video_caps, client_caps) = chroma_offer(
+        params.video_caps,
+        client_caps(params, pad_audio_on),
+        pyrowave && params.want_444,
+    );
     let video_caps = match params.sdr {
         true => video_caps & !punktfunk_core::quic::VIDEO_CAP_HDR,
         false => video_caps,
@@ -750,6 +749,20 @@ fn connect_plan(params: &SessionParams) -> ConnectPlan {
         // and pins the player's quality; if it lands on another codec, core runs Automatic.
         bitrate_kbps: params.bitrate_kbps,
         video_caps,
+        client_caps,
+    }
+}
+
+/// A PyroWave 4:4:4 ask without hardware HEVC 4:4:4 is limited to PyroWave.
+fn chroma_offer(video_caps: u8, client_caps: u8, pyro_444: bool) -> (u8, u8) {
+    use punktfunk_core::quic::{CLIENT_CAP_PYROWAVE_ONLY_444, VIDEO_CAP_444};
+    if pyro_444 && video_caps & VIDEO_CAP_444 == 0 {
+        (
+            video_caps | VIDEO_CAP_444,
+            client_caps | CLIENT_CAP_PYROWAVE_ONLY_444,
+        )
+    } else {
+        (video_caps, client_caps)
     }
 }
 
@@ -808,7 +821,7 @@ fn dial(
             preferred_codec: plan.preferred,
             // Env hatch wins so an A/B run can pin an exact peak (`PUNKTFUNK_CLIENT_PEAK_NITS`).
             display_hdr: punktfunk_core::client::display_hdr_env_override().or(params.display_hdr),
-            client_caps: client_caps(params, plan.pad_audio_on),
+            client_caps: plan.client_caps,
             // Slice-progressive delivery: off — every rung here is fed whole AUs.
             frame_parts: false,
             // `Pump::on_frame` rebuilds the decoder on a frame in a new format.
@@ -2556,6 +2569,28 @@ fn parse_debug_reconfigure(s: &str) -> Option<(Mode, Duration)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_chroma_offer_names_pyrowave_only_when_needed() {
+        use punktfunk_core::quic::{
+            CLIENT_CAP_CURSOR, CLIENT_CAP_PYROWAVE_ONLY_444, VIDEO_CAP_444, VIDEO_CAP_HDR,
+        };
+        for (hevc, pyro, expected_video, expected_client) in [
+            (false, false, 0, 0),
+            (true, false, VIDEO_CAP_444, 0),
+            (true, true, VIDEO_CAP_444, 0),
+            (false, true, VIDEO_CAP_444, CLIENT_CAP_PYROWAVE_ONLY_444),
+        ] {
+            let video = VIDEO_CAP_HDR | if hevc { VIDEO_CAP_444 } else { 0 };
+            assert_eq!(
+                chroma_offer(video, CLIENT_CAP_CURSOR, pyro),
+                (
+                    VIDEO_CAP_HDR | expected_video,
+                    CLIENT_CAP_CURSOR | expected_client,
+                )
+            );
+        }
+    }
 
     fn hdr_facts(wish: bool, asks: bool, answer: Option<bool>, now: Instant) -> HdrFacts {
         HdrFacts {
