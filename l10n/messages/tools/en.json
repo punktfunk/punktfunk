@@ -442,6 +442,7 @@
 	"tray_toast_streaming_mode": "Streaming {width}×{height} @ {fps} fps",
 	"tray_toast_streaming": "A device is streaming from this host",
 	"tray_toast_knock": "{name} asks to join. Device code: {code}",
+	"tray_toast_device_asks": "A device asks to join this host.",
 	"tray_console_unverified": "Punktfunk didn't open — this computer couldn't confirm the page was its own. Try again in a moment, or restart this computer if it keeps happening.",
 	"tray_console_not_running": "Punktfunk didn't open — the web console isn't running. Start the host, then try again.",
 	"tray_icon_unavailable": "Punktfunk's status icon isn't shown — this desktop has no tray. On GNOME, the AppIndicator extension adds one.",

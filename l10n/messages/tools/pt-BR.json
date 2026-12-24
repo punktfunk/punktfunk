@@ -400,6 +400,7 @@
 	"tray_toast_streaming_mode": "Transmitindo {width}×{height} @ {fps} fps",
 	"tray_toast_streaming": "Um dispositivo está recebendo a transmissão deste host",
 	"tray_toast_knock": "{name} quer entrar. Código do dispositivo: {code}",
+	"tray_toast_device_asks": "Um dispositivo quer entrar neste host.",
 	"tray_console_unverified": "O Punktfunk não abriu — este computador não conseguiu confirmar que a página era dele. Tente de novo daqui a pouco ou reinicie o computador se isso continuar acontecendo.",
 	"tray_console_not_running": "O Punktfunk não abriu — o console web não está em execução. Inicie o host e tente de novo.",
 	"tray_icon_unavailable": "O ícone de status do Punktfunk não aparece — esta área de trabalho não tem bandeja do sistema. No GNOME, a extensão AppIndicator adiciona uma.",

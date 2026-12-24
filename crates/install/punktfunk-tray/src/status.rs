@@ -41,6 +41,10 @@ pub struct Summary {
     pub native_paired_clients: u32,
     pub pin_pending: bool,
     pub pending_approvals: u32,
+    /// Devices that ask to join through an invite; 0 from an older host. The Windows tray's
+    /// only word of them.
+    #[serde(default)]
+    pub invite_knocks: u32,
     /// Lingering/pinned virtual displays; 0 when omitted.
     #[serde(default)]
     pub kept_displays: u32,
@@ -216,7 +220,6 @@ impl TrayStatus {
 pub const UPDATE_PAGE: &str = "host";
 
 /// The console page that lists the devices that ask to join.
-#[cfg_attr(windows, allow(dead_code))]
 pub const DEVICES_PAGE: &str = "devices";
 
 /// Always shown: a dead console changes the label, never hides the row.
@@ -687,6 +690,7 @@ mod tests {
             native_paired_clients: 2,
             pin_pending: false,
             pending_approvals: 0,
+            invite_knocks: 0,
             kept_displays: 0,
             update_version: None,
         }

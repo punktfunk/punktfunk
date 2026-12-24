@@ -12,6 +12,7 @@ use pf_invite::seal::{Answer, Denial, Keys};
 use pf_invite::Addrs;
 use punktfunk_core::provenance::{is_cgnat, is_public_v4};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -148,6 +149,15 @@ impl State {
 }
 
 impl Invites {
+    /// How many devices ask to join and are not in yet, for the tray, which learns no more.
+    pub(crate) fn asking_count(&self) -> u32 {
+        let open = self.list().into_iter().filter(Invite::is_open);
+        let asking = open.flat_map(|i| i.knocks).filter(Knocker::asks);
+        // One device can ask at two invites.
+        let devices: HashSet<_> = asking.map(|k| k.fingerprint).collect();
+        devices.len() as u32
+    }
+
     /// Takes a knock the invite server forwarded, and owes the device an answer.
     pub(super) fn knocked(
         &self,

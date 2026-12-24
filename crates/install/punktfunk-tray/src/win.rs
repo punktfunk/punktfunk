@@ -13,7 +13,7 @@
 //! supervises this process in `punktfunk-host`'s `windows/tray.rs`.
 
 use std::os::windows::ffi::OsStrExt;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use pf_l10n::tools;
@@ -32,8 +32,8 @@ use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::Shell::{
     SetCurrentProcessExplicitAppUserModelID, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO,
     NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_LARGE_ICON, NIIF_RESPECT_QUIET_TIME, NIIF_USER,
-    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW,
-    NOTIFYICON_VERSION_4, NOTIFY_ICON_INFOTIP_FLAGS,
+    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT,
+    NOTIFYICONDATAW, NOTIFYICON_VERSION_4, NOTIFY_ICON_INFOTIP_FLAGS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_NULL, WM_SETTINGCHANGE, WNDCLASSW, WS_OVERLAPPED,
 };
 
-use crate::status::{Poller, TrayStatus};
+use crate::status::{Poller, TrayStatus, DEVICES_PAGE};
 use crate::win_theme;
 
 /// Enter/Space on the icon: `NIN_SELECT | NINF_KEY`. windows 0.62 has no `NIN_KEYSELECT`.
@@ -99,6 +99,10 @@ struct App {
     web_port: u16,
     /// Connect-toast edge: 0 = no status yet, 1 = idle, 2 = streaming. 0 skips a mid-session toast.
     streaming_seen: AtomicU8,
+    /// The devices that asked to join at the last summary.
+    knocks_seen: AtomicU32,
+    /// The last toast was [`notify_on_knock`]'s: a click does not say which toast it was on.
+    knock_toast: AtomicBool,
     /// `--start-host`, spent on the first status reading.
     start_host: AtomicBool,
 }
@@ -216,6 +220,8 @@ pub fn run(args: crate::Args) -> anyhow::Result<()> {
         web_console: AtomicBool::new(false),
         web_port: args.web_port,
         streaming_seen: AtomicU8::new(0),
+        knocks_seen: AtomicU32::new(0),
+        knock_toast: AtomicBool::new(false),
         start_host: AtomicBool::new(args.start_host),
     })
     .ok()
@@ -397,9 +403,25 @@ fn notify_on_connect(hwnd: HWND) {
     );
 }
 
+/// Toast when more devices ask to join than before. The summary names none of them, so the
+/// toast can't either; a click opens the console's Devices page. UI thread, on `WMAPP_STATUS`.
+fn notify_on_knock(hwnd: HWND) {
+    let now = match &*app().status() {
+        TrayStatus::Running(s) => s.invite_knocks,
+        _ => return,
+    };
+    if now <= app().knocks_seen.swap(now, Ordering::SeqCst) {
+        return;
+    }
+    let flags = NIIF_USER | NIIF_LARGE_ICON | NIIF_RESPECT_QUIET_TIME;
+    toast(hwnd, "Punktfunk", tools::tray_toast_device_asks(), flags);
+    app().knock_toast.store(true, Ordering::SeqCst);
+}
+
 /// A toast from the tray icon with the brand logo. Windows 11 shows `NIF_INFO` as a banner
 /// notification; a plain exe needs no WinRT. UI thread.
 fn toast(hwnd: HWND, title: &str, body: &str, flags: NOTIFY_ICON_INFOTIP_FLAGS) {
+    app().knock_toast.store(false, Ordering::SeqCst);
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -686,6 +708,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WMAPP_STATUS => {
             update_icon(hwnd, false);
             notify_on_connect(hwnd);
+            notify_on_knock(hwnd);
             if app.start_host.swap(false, Ordering::SeqCst) {
                 start_host_if_down(hwnd);
             }
@@ -713,6 +736,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // NOTIFYICON_VERSION_4: LOWORD(lParam) is the event.
             match (lparam.0 as u32) & 0xffff {
                 WM_CONTEXTMENU => show_menu(hwnd),
+                NIN_BALLOONUSERCLICK if app.knock_toast.load(Ordering::SeqCst) => {
+                    open_web_console(hwnd, DEVICES_PAGE)
+                }
                 x if x == NIN_SELECT || x == NIN_KEYSELECT => {
                     if app.web_console.load(Ordering::SeqCst) {
                         open_console(hwnd);

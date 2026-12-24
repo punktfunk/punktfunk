@@ -198,6 +198,12 @@ async fn a_device_that_knocks_is_let_in_through_the_route() {
     assert_eq!(knocks[0]["state"], "waiting");
     assert_eq!(b["invites"][0]["devices"], serde_json::json!([]));
 
+    // The tray's token is any local account's: it learns that two ask, and not who.
+    let (s, summary) = send(&app, summary_req()).await;
+    assert_eq!((s, &summary["invite_knocks"]), (StatusCode::OK, &2.into()));
+    let raw = summary.to_string();
+    assert!(!raw.contains("Anna") && !raw.contains("0101"), "{raw}");
+
     let decide = |n: &str, what: &str| {
         let path = format!(
             "/api/v1/invites/{}/knocks/{}/{what}",

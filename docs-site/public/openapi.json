@@ -18379,6 +18379,7 @@
           "native_paired_clients",
           "pin_pending",
           "pending_approvals",
+          "invite_knocks",
           "kept_displays"
         ],
         "properties": {
@@ -18406,6 +18407,12 @@
               "type": "string"
             },
             "description": "Compact labels (`Hades`, `Hades (closing in 4:12)`). Countdown means the client is gone and the host will end the game when the window closes."
+          },
+          "invite_knocks": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Devices that ask to join through an invite and are not in yet (count only).",
+            "minimum": 0
           },
           "kept_displays": {
             "type": "integer",
