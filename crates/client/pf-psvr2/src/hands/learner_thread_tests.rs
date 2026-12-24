@@ -1910,7 +1910,10 @@ fn the_log_tells_how_the_hands_were_tracked() {
         assert!(line.starts_with(&start), "{line}");
         assert!(line.contains(" longest_gap_ms=15 gaps=0 seen="), "{line}");
         let of = format!(" of={of} far=0 missed=2 solve_ms=");
-        assert!(line.contains(&of) && !line.contains("none"), "{line}");
+        assert!(line.contains(&of), "{line}");
+        // No light timing runs here, so no flash is at a place or at a look.
+        assert_eq!(line.matches("none").count(), 2, "{line}");
+        assert_eq!(number(line, "left_over"), "none/none");
         assert!(line.contains(" returns=4 "), "{line}");
         let n = |key| -> f32 { number(line, key).parse().unwrap() };
         // Hidden for 500 ms, then found and confirmed.

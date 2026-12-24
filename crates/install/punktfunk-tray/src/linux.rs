@@ -4,7 +4,8 @@
 //! (`status::UNITS`). Each gets a submenu with its state and start/stop/restart via
 //! `systemctl --user` — no polkit. "Start host" and `--start-host` (the launcher)
 //! start all three. KDE renders SNI natively; GNOME needs the AppIndicator extension
-//! or the icon is missing. `--autostart` then exits silently instead of failing every login.
+//! or the icon is missing. `--autostart` then exits silently instead of failing every login,
+//! and a launch by hand says so in a desktop notification.
 //!
 //! "Start at sign-in" enables or disables the host unit, without starting or stopping it. The
 //! tray's own autostart entry follows the host's `tray_autostart` setting, set in the console.
@@ -257,6 +258,33 @@ fn acquire_instance_lock() -> Option<std::fs::File> {
     Some(file)
 }
 
+/// A desktop notification that the status icon isn't shown, titled with the host service's
+/// state: `--start-host` from the app menu has nothing else to show for itself.
+fn notify_no_tray() {
+    use std::collections::HashMap;
+    let notify = || {
+        zbus::blocking::Connection::session()?.call_method(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            Some("org.freedesktop.Notifications"),
+            "Notify",
+            &(
+                "Punktfunk",
+                0u32,
+                "punktfunk-tray",
+                status::host_unit_label(),
+                tools::tray_icon_unavailable(),
+                Vec::<&str>::new(),
+                HashMap::<&str, zbus::zvariant::Value>::new(),
+                -1i32,
+            ),
+        )
+    };
+    if let Err(e) = notify() {
+        eprintln!("punktfunk-tray: desktop notification did not show: {e}");
+    }
+}
+
 pub fn run(args: crate::Args) -> anyhow::Result<()> {
     if args.quit {
         // Windows-only convenience for the uninstaller; nothing to do here.
@@ -283,8 +311,8 @@ pub fn run(args: crate::Args) -> anyhow::Result<()> {
         web_console: false, // live-probed on the first poll
         poller: poller_slot.clone(),
     };
-    // Autostart races the desktop watcher: wait. A manual launch fails loudly so a
-    // missing AppIndicator extension is visible.
+    // Autostart races the desktop watcher: wait. A manual launch says at once that the
+    // desktop has no tray: the app menu shows no stderr.
     use ksni::blocking::TrayMethods;
     let handle = match tray.assume_sni_available(args.autostart).spawn() {
         Ok(h) => h,
@@ -292,9 +320,12 @@ pub fn run(args: crate::Args) -> anyhow::Result<()> {
             eprintln!("punktfunk-tray: no StatusNotifier host ({e}); exiting");
             return Ok(());
         }
-        Err(e) => anyhow::bail!(
-            "no StatusNotifier tray available ({e}) — on GNOME, install the AppIndicator extension"
-        ),
+        Err(e) => {
+            notify_no_tray();
+            anyhow::bail!(
+                "no StatusNotifier tray available ({e}) — on GNOME, install the AppIndicator extension"
+            )
+        }
     };
 
     let dead = Arc::new(AtomicBool::new(false));

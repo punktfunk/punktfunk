@@ -440,10 +440,11 @@ struct Hand {
     /// A look placed it: the place before the look, and the one of the look. The next commands tell
     /// in which one it has its light. Whether the look's one placed it twice.
     found: Option<(i64, i64, bool)>,
-    /// For the log, never set back: the lights at its delay, [`HandLight::steps_back`] and
-    /// [`HandLight::searches`].
+    /// For the log, never set back: the lights at its delay, [`HandLight::steps_back`],
+    /// [`HandLight::looks`] and [`HandLight::searches`].
     all: Count,
     steps_back: u32,
+    looks: [u32; 2],
     ended: u32,
     /// The delay it had last, by a clock that is not late. This and all below outlive a connection.
     known: Option<i64>,
@@ -548,6 +549,9 @@ pub struct HandLight {
     /// How often the flash went back to where it was last seen, or was put where a lost hand was
     /// found.
     pub steps_back: u32,
+    /// Commands that looked for the hand beside its place, and those of them that placed it in one
+    /// exposure or more.
+    pub looks: [u32; 2],
     /// The flash's place now less the one where the hand was found: how far it ran on with the two
     /// clocks, and a look. `None` before its delay is proven, and while the other hand is searched
     /// for.
@@ -897,12 +901,21 @@ impl Timing {
             lights: hand.all.lights,
             exposures: hand.all.exposures,
             steps_back: hand.steps_back,
+            looks: hand.looks,
             moved_ns: held.map(|held| hand.place - held),
             clock_ppm: hand.line.rate(),
             link_ns: held.and_then(|held| Some(hand.linked? - held)),
             searches: hand.ended,
             way_ns: known.then(|| clocks[0].least() - clocks[1].least()),
         })
+    }
+
+    /// Whether the lights that arrive now were taken while the hand's flash looked beside its place.
+    /// `None` while a search runs, before a delay is found, and until the last command shows.
+    pub fn at_look(&self, side: Side, arrival_ns: i64) -> Option<bool> {
+        let hand = &self.hands[side as usize];
+        let flashes = self.search.is_none() && hand.delay.is_some() && !hand.aside;
+        (flashes && hand.settled(arrival_ns)).then_some(hand.look != 0)
     }
 
     /// From now on [`Self::due`] gives only each controller's last command, "off".
@@ -1202,6 +1215,10 @@ impl Timing {
         let placed = hand.placed >= ENOUGH && (hand.look == 0 || share > LOOK_PLACES);
         let missed = !placed && hand.solved >= ENOUGH;
         let look = (hand.look, hand.found);
+        if hand.look != 0 && hand.solved > 0 {
+            hand.looks[0] += 1;
+            hand.looks[1] += u32::from(hand.placed > 0);
+        }
         match hand.found {
             None if placed && hand.look != 0 => {
                 hand.found = Some((hand.place - hand.look, hand.place, false));
@@ -3431,14 +3448,66 @@ mod tests {
         w.held(32_000);
         w.view[0] = 0.0;
         let lit = |w: &World| w.timing.hands.each_ref().map(|h| h.all.exposures);
+        let looks = |w: &World| [Side::Left, Side::Right].map(|s| w.timing.light(s).unwrap().looks);
         let before = lit(&w);
         w.run(60_000);
         let lit = [0, 1].map(|h| lit(&w)[h] - before[h]);
-        println!("out of view for a minute: lit {lit:?}");
+        println!(
+            "out of view for a minute: lit {lit:?}, looks {:?}",
+            looks(&w)
+        );
         assert!(
             (1_500..2_200).contains(&lit[0]) && lit[1] > 3_300,
             "{lit:?}"
         );
+        // Every other command is a look, once three did not place it. None finds anything.
+        let [[ran, 0], [0, 0]] = looks(&w) else {
+            panic!("{:?}", looks(&w));
+        };
+        assert!((25..30).contains(&ran), "{ran}");
+        // The hand is back, half a step from its flash's place: the looks to one side have it.
+        let hand = &mut w.timing.hands[0];
+        hand.held = hand.held.map(|held| held + TRY_NS);
+        w.view[0] = 1.0;
+        w.run(12_000);
+        let [_, found] = looks(&w)[0];
+        assert!((2..=3).contains(&found), "{:?}", looks(&w));
+    }
+
+    /// Lights count for the place a flash has or for a look, never for both, and for neither while
+    /// a hand's delay is searched for or a new command is not yet seen.
+    #[test]
+    fn the_log_knows_whether_a_flash_is_at_a_look() {
+        let mut w = World::new(KNOWN);
+        let at = |w: &World| [Side::Left, Side::Right].map(|s| w.timing.at_look(s, w.now));
+        assert_eq!(at(&w), [None; 2]);
+        w.held(32_000);
+        w.view[0] = 0.0;
+        let mut count = [[0; 3]; 2];
+        for _ in 0..3_000 {
+            w.run(20);
+            for (count, at) in count.iter_mut().zip(at(&w)) {
+                count[at.map_or(2, usize::from)] += 1;
+            }
+        }
+        println!("at its place, at a look, neither: {count:?}");
+        let [[place, look, unsure], [own, 0, _]] = count else {
+            panic!("{count:?}");
+        };
+        assert!(place > 1_400 && look > 1_200 && own > 2_700, "{count:?}");
+        // About 70 ms of each second: the command's way and the lights'.
+        assert!((150..300).contains(&unsure), "{count:?}");
+        // The other hand is searched for, and this one's flash is beside the exposures.
+        w.timing.hands[1].delay = None;
+        w.run(500);
+        assert_eq!(at(&w), [None; 2]);
+        // It stays there after the search, until its next command.
+        while w.timing.search.is_some() {
+            w.run(1);
+        }
+        let hand = &w.timing.hands[0];
+        assert!(hand.aside && hand.settled(w.now));
+        assert_eq!(at(&w)[0], None);
     }
 
     /// What a report after a pause tells of the controller's clock: its time less the one it had if
