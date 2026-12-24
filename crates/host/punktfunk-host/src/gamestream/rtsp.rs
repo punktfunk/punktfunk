@@ -1385,7 +1385,7 @@ mod tests {
             icon: None,
             prep: Vec::new(),
         };
-        #[cfg_attr(windows, allow(unused_mut))]
+        #[cfg_attr(windows, allow(unused_mut, clippy::useless_vec))]
         let mut launches = vec![
             (None, None),
             (Some(app(None, None)), None),
