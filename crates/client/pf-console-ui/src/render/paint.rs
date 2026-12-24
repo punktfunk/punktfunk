@@ -226,6 +226,7 @@ impl Tree {
                 (on @ Some(_), to, axis) => {
                     self.beside(on, scroll, to.unwrap_or(Follow::Centre), axis)
                 }
+                (None, Some(Follow::Centre), Axis::Vertical) if self.under(scroll) => s.scroll.max,
                 (None, Some(Follow::Centre), _) | (None, None, Axis::Horizontal) => 0.0,
                 (None, None, Axis::Vertical) => match self.current(scroll) {
                     Some(had) => self.rest(had, scroll, k),
@@ -248,6 +249,20 @@ impl Tree {
     fn stop(&self, node: NodeId, scroll: NodeId) -> Option<NodeId> {
         let mut up = std::iter::successors(Some(node), |n| self.node(*n).scroll);
         up.find(|n| self.node(*n).scroll == Some(scroll))
+    }
+
+    /// What has focus stands under `scroll`.
+    fn under(&self, scroll: NodeId) -> bool {
+        let foot = self.on_screen(scroll).bottom;
+        self.focus.is_some_and(|f| self.on_screen(f).top >= foot)
+    }
+
+    /// The row of `scroll` that `node` stands in, or else `node`.
+    fn whole_row(&self, node: NodeId, scroll: NodeId) -> NodeId {
+        let up = std::iter::successors(Some(node), |n| self.nodes.parent(*n));
+        let inside = up.take_while(|n| *n != scroll);
+        let rows = inside.filter(|n| matches!(self.node(*n).kind, Kind::Row));
+        rows.last().unwrap_or(node)
     }
 
     /// Where `node` is laid out, each side in its unrounded place.
@@ -293,6 +308,10 @@ impl Tree {
             Follow::Centre | Follow::Current => {
                 let Kind::Scroll(s) = &self.node(scroll).kind else {
                     return 0.0;
+                };
+                let on = match axis {
+                    Axis::Vertical => self.whole_row(on, scroll),
+                    Axis::Horizontal => on,
                 };
                 let by = self.exact(on).center() - self.exact(scroll).center();
                 (by.x + s.lead, by.y)

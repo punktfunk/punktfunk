@@ -1923,6 +1923,64 @@ fn a_centred_row_goes_back_to_its_start_without_focus() {
     assert_eq!(offset(&mut tree), 0.0);
 }
 
+/// A grid of `rows` rows of two cells that is centred on focus, and a button under it. A cell is a
+/// target 40 high over a caption 20 high. The cells are called by their number, and the other one
+/// `button`.
+fn grid(rows: usize) -> (Tree, NodeId, Vec<NodeId>) {
+    let mut tree = Tree::default();
+    let scroll = tree.create(Kind::Scroll(Default::default()));
+    tree.set(scroll, Attr::Grow(true));
+    tree.set(scroll, Attr::Follow(Some(Follow::Centre)));
+    tree.append(tree.root(), scroll);
+    let mut cells = Vec::new();
+    for _ in 0..rows {
+        let row = tree.create(Kind::Row);
+        tree.append(scroll, row);
+        for _ in 0..2 {
+            let cell = tree.create(Kind::Column);
+            let on = block(&mut tree, 40.0);
+            let caption = block(&mut tree, 20.0);
+            tree.set(caption, Attr::Focusable(None));
+            tree.set(on, Attr::Width(Some(100.0)));
+            tree.set(on, Attr::Id(Some(cells.len().to_string())));
+            tree.append(row, cell);
+            tree.append(cell, on);
+            tree.append(cell, caption);
+            cells.push(on);
+        }
+    }
+    let button = block(&mut tree, 60.0);
+    tree.set(button, Attr::Id(Some("button".into())));
+    tree.append(tree.root(), button);
+    (tree, scroll, cells)
+}
+
+/// A grid that is centred on focus has the whole row there, with what stands under its targets.
+#[test]
+fn a_centred_grid_shows_the_caption_of_its_row() {
+    let (mut tree, scroll, cells) = grid(9);
+    assert!(tree.focus_on("8", &mut |_, _| false));
+    rest_after(&mut tree, &[]);
+    let on = tree.places.rect(tree::id(cells[8])).unwrap();
+    let view = tree.places.rect(tree::id(scroll)).unwrap();
+    assert_eq!((on.top + on.bottom + 20.0) / 2.0, view.center_y());
+}
+
+/// A centred grid rests on its end while focus is under it.
+#[test]
+fn a_centred_grid_stands_whole_beside_focus_under_it() {
+    let (mut tree, scroll, _) = grid(9);
+    let rest = |t: &mut Tree, on| {
+        assert!(t.focus_on(on, &mut |_, _| false));
+        rest_after(t, &[]);
+        let s = &t.scrolled(scroll).unwrap().scroll;
+        (s.offset, s.max)
+    };
+    assert_eq!(rest(&mut tree, "0").0, 0.0);
+    let (end, max) = rest(&mut tree, "button");
+    assert!(max > 0.0 && end == max, "{end} of {max}");
+}
+
 #[test]
 fn a_wheel_and_a_finger_run_along_a_sideways_scroll() {
     let (mut tree, [row, _], cards) = page(12, Follow::Start);
