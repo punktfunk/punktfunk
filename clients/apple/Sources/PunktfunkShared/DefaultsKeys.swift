@@ -326,8 +326,8 @@ public enum DefaultsKey {
     public static let uiPalette = "punktfunk.uiPalette"
     /// The cross-client `pad_rumble` key. Off, the host's rumble never reaches a controller or
     /// this device's own motor, and the console plays no menu pulses. On by default;
-    /// `GamepadFeedback` reads it per command, so a change lands mid-stream. A device
-    /// preference, never part of a stream preset.
+    /// `GamepadFeedback` and `VrStreamSession` read it per command, so a change lands mid-stream.
+    /// A device preference, never part of a stream preset.
     public static let padRumble = "punktfunk.padRumble"
     /// The cross-client `keep_awake` key. On (default), a stream holds the screen awake for as
     /// long as it runs. Off, only while the player's input is recent

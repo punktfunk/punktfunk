@@ -585,6 +585,36 @@ final class VrHandsTests: XCTestCase {
         XCTAssertTrue(sent.contains { $0.bytes[1] == HandLibrary.offMark })
     }
 
+    /// Controller rumble off, in the middle of a pulse: the controller gets one report that stops the
+    /// motor and keeps the trigger's effect, and from there every light command and no vibration.
+    func testControllerRumbleOffKeepsTheLightCommands() throws {
+        setControllerRumble(true)
+        let rig = try rig()
+        let (left, _) = try streaming(rig)
+        var o = PunktfunkVrOutput.silence(.left)
+        (o.frequency_hz, o.amplitude, o.remaining_us, o.trigger_effect.0) = (160, 1, 10_000_000, 0x21)
+        func play(_ pulse: UInt8) {
+            o.pulse = pulse
+            rig.link(0).outputs = [o]
+        }
+        play(1)
+        try rig.waitFor { left.amplitudes.last == 255 }
+        let before = left.sent.count
+        setControllerRumble(false)
+        try rig.waitFor { left.sent.count == before + 1 }
+        XCTAssertEqual(left.amplitudes.last, 0)
+        XCTAssertEqual(left.effects.last?.first, 0x21)
+        for n in 1...3 {
+            play(UInt8(n + 1))
+            library.set { $0.waiting = [.left] }
+            try rig.waitFor { left.sent.count == before + 1 + n }
+        }
+        // The library's light command, whole: the fake makes it of zeros.
+        XCTAssertEqual(left.sent.suffix(3).map(\.bytes), Array(repeating: [UInt8](repeating: 0, count: 78), count: 3))
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
     /// Sleep waits on the main thread, for the lights and the cameras too, past `releaseWaitS`.
     func testTheWaitForTheControllersCoversTheCameras() throws {
         let rig = try rig(releaseWaitS: 0.01)
