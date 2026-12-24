@@ -109,9 +109,9 @@ Each session gets its own display at the client's resolution and refresh rate â€
     off the primary monitor, use `SendInput` too.
 12. The host doesn't carry niri's, Umbriel's or mango's pointer separately, so it is always part
     of the video.
-13. A virtual display runs in 10-bit HDR when the client asks, and a monitor in HDR mode streams
-    HDR. Needs Hyprland's colour management, on by default â€” see
-    [HDR](/docs/hdr#linux--hyprland).
+13. With Punktfunk's capture plugin for Hyprland loaded, a virtual display runs in 10-bit HDR
+    when the client asks, and a monitor in HDR mode streams HDR. Without it both are SDR. See
+    [HDR on Hyprland](/docs/hyprland#hdr-on-hyprland).
 14. Virtual displays are 8-bit. A real monitor in HDR mode streams HDR where the compositor
     reports the output's colour.
 15. Keyboard, mouse, stylus and touch are posted as system events. A stylus arrives as a

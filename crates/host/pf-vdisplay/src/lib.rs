@@ -657,6 +657,13 @@ pub fn gamescope_hdr_available(route: Option<&GamescopeRoute>) -> bool {
     )
 }
 
+/// Does our Hyprland capture plugin answer, and now hand this host each head in the head's
+/// own colour? Without it a Hyprland capture is an sRGB copy, whatever the head is lit in.
+#[cfg(target_os = "linux")]
+pub fn hyprland_capture_keeps_head_colour() -> bool {
+    hyprland::capture_keeps_head_colour()
+}
+
 /// Will gamescope paint the pointer into its PipeWire node (no XFixes blend)?
 ///
 /// The blend forces encode onto the compute colour-conversion arm — the
