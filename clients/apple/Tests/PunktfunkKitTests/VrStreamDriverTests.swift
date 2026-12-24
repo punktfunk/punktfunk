@@ -1684,6 +1684,26 @@ final class VrStreamDriverTests: XCTestCase {
         }
     }
 
+    /// The host hears the controller type the player set, and automatic without one. The demo host
+    /// answers with the type a connect asks for.
+    func testTheDialNamesThePlayersControllerType() throws {
+        let demo = try XCTUnwrap(punktfunk_demo_host_start(UInt8(PUNKTFUNK_CODEC_HEVC)))
+        defer { punktfunk_demo_host_stop(demo) }
+        var pin = [UInt8](repeating: 0, count: 32)
+        XCTAssertEqual(punktfunk_demo_host_fingerprint(demo, &pin), 0)
+        var desk = StoredHost(name: "Desk", address: "127.0.0.1", port: punktfunk_demo_host_port(demo))
+        desk.pinnedSHA256 = Data(pin)
+        for (set, heard) in [(nil, .auto), (4, .dualShock4), (1, .xbox360)] as [(Int?, PunktfunkConnection.GamepadType)] {
+            var settings = EffectiveSettings()
+            if let set { settings.gamepadType = set }
+            let connection = try VrDial.connect(
+                host: desk, settings: settings, headset: VrPresenterTests.optics.headset(refreshMilliHz: [90_000]),
+                width: 2000, height: 1020, refreshMilliHz: 90_000, identity: nil, pq: nil)
+            XCTAssertEqual(connection.resolvedGamepad, heard)
+            connection.close()
+        }
+    }
+
     /// The rate, the sound and 4:4:4 go out as a window session's would; the mode stays the
     /// headset's.
     func testTheDialCarriesWhatAVrStreamTakes() {
