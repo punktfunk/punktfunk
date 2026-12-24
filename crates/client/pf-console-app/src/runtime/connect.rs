@@ -120,6 +120,7 @@ pub(super) fn spawn(
     let worker_attempt = attempt.clone();
     let media = app.media.clone();
     let identity = app.identity.clone();
+    let device_name = app.title.name.to_string();
     let (abr_max_mbps, abr_probe_kbps) = (app.title.abr_max_mbps, app.title.abr_probe_kbps);
     std::thread::Builder::new()
         .name("pf-connect".into())
@@ -144,6 +145,7 @@ pub(super) fn spawn(
                     ten_bit_sdr: settings.ten_bit_sdr,
                     audio_channels: settings.audio_channels,
                     identity,
+                    device_name,
                     pin: Some(target.fingerprint),
                     pq: target.pq,
                     offer_pq: target.saved,

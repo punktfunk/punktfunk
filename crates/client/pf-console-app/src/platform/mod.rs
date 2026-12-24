@@ -49,7 +49,7 @@ pub struct Title {
     pub shell: pf_console_ui::Platform,
     /// The shortcut set this client's pads run.
     pub shortcuts: pf_client_core::shortcuts::Client,
-    /// The console's name in About.
+    /// The console's name in About and in a host's list of requests.
     pub name: &'static str,
     /// What the host's device list calls this console, before its firmware. Empty sends none.
     pub label: &'static str,

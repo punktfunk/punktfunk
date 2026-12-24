@@ -60,6 +60,7 @@ pub(super) fn run(
     let store = Arc::new(ConsoleStore::new(state, writer));
     let handles = ConsoleHandles::new();
     let client = Client {
+        device_name: app.title.name.into(),
         build: format!("{} {}", app.title.app, app.title.build),
         notices: app.title.notices,
         // The speed test's dial offers no video caps.

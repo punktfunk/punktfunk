@@ -55,6 +55,8 @@ const SERVICE_EVERY: Duration = Duration::from_millis(100);
 
 /// What the client the service runs in hands it at start.
 pub struct Client {
+    /// What a host that does not know this device lists its speed test as.
+    pub device_name: String,
     /// The first line of a log bundle a host receives: the app and its build.
     pub build: String,
     /// The third-party notices the client ships, deflated, for the Licences screen.

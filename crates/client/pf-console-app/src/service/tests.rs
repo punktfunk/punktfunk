@@ -78,6 +78,7 @@ impl Run {
         let store = Arc::new(ConsoleStore::new(state, writer));
         let air = Rc::new(RefCell::new(Air::default()));
         let client = Client {
+            device_name: "PlayStation 5".into(),
             build: "punktfunk-test".into(),
             notices: &[],
             video_caps: 0,

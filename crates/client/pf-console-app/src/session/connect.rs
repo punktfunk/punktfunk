@@ -126,6 +126,8 @@ pub struct ConnectParams {
     pub audio_channels: u8,
     /// This client's TLS identity, `(cert_pem, key_pem)`.
     pub identity: (String, String),
+    /// What a host that does not know this console lists it as. Pairing sends the same name.
+    pub device_name: String,
     /// Trusted host fingerprint from a prior pairing; `None` = trust-on-first-use.
     pub pin: Option<[u8; 32]>,
     /// What this console holds of the host's ML-DSA-87 pin.
@@ -314,6 +316,7 @@ fn core_params(
         launch: params.launch.clone(),
         pin: params.pin,
         identity: Some(params.identity.clone()),
+        name: Some(params.device_name.clone()),
         pq,
         profile: params.profile.clone(),
         screen_wish: params.screen_wish.clone(),
@@ -552,6 +555,7 @@ mod tests {
             ten_bit_sdr: false,
             audio_channels: 2,
             identity: (String::new(), String::new()),
+            device_name: "PlayStation 5".into(),
             pin: None,
             pq: None,
             offer_pq: false,
@@ -598,7 +602,7 @@ mod tests {
     }
 
     /// A launch hears the host's `Pending` once. A redial, which nobody can cancel, never waits
-    /// for an operator. Both dials end when the attempt is cancelled.
+    /// for an operator. Both dials name the console, and both end when the attempt is cancelled.
     #[test]
     fn only_a_launch_waits_for_the_operator() {
         for waits_for_approval in [true, false] {
@@ -609,6 +613,7 @@ mod tests {
             let attempt = ConnectAttempt::default();
             let core = core_params(&asked, &Negotiated::clamp(&asked, &Sliced), None, &attempt);
             assert_eq!(core.on_pending.is_some(), waits_for_approval);
+            assert_eq!(core.name.as_deref(), Some("PlayStation 5"));
             assert!(!attempt.take_pending());
             if let Some(hook) = &core.on_pending {
                 hook();
