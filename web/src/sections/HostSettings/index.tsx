@@ -10,11 +10,13 @@ import {
 	useGetHostSettings,
 	useGetPlayingApps,
 } from "@/api/gen/host/host";
+import { useDialogs } from "@/components/dialogs";
 import { PasswordConfirmDialog } from "@/components/password-confirm";
 import { apiErrorMessage } from "@/lib/errors";
 import { useLocale } from "@/lib/i18n";
 import { touchesPlane } from "@/lib/password-gates";
 import { m } from "@/paraglide/messages";
+import { changeServerAsk, hasOpenInvites } from "../Devices/invites";
 import { GpuRow } from "../Host/GpuRow";
 import { ConfirmDialog } from "../Host/PowerCard";
 import { labelOf } from "./controls";
@@ -28,6 +30,7 @@ const RESTART_PATIENCE_MS = 90_000;
 export const HostSettings: FC<{ top?: ReactNode }> = ({ top }) => {
 	useLocale();
 	const qc = useQueryClient();
+	const { confirm } = useDialogs();
 	// Set when a restart is accepted; the page polls until the new process answers.
 	const [restartingSince, setRestartingSince] = useState<number | null>(null);
 	const restarting = restartingSince != null;
@@ -94,6 +97,12 @@ export const HostSettings: FC<{ top?: ReactNode }> = ({ top }) => {
 			setAsking({ id, value });
 			return;
 		}
+		if (
+			id === "invite_server" &&
+			(await hasOpenInvites(qc)) &&
+			!(await confirm(changeServerAsk()))
+		)
+			return false;
 		settle(id, true);
 		try {
 			await save(id, value);

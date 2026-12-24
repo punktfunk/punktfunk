@@ -96,12 +96,14 @@ const INVALIDATES = {
 		getGetPairingStatusQueryKey(),
 		getListPendingDevicesQueryKey(),
 	],
-	// A completed pairing also adds a device to whichever plane's list is on screen.
+	// A completed pairing also adds a device to whichever plane's list is on screen, and to the
+	// friend invite it came through.
 	"pairing.completed": [
 		...STATUS,
 		getGetPairingStatusQueryKey(),
 		getListPairedClientsQueryKey(),
 		getListNativeClientsQueryKey(),
+		getListInvitesQueryKey(),
 	],
 	"access.granted": [getListNativeClientsQueryKey()],
 	"access.changed": [getListNativeClientsQueryKey()],
@@ -134,10 +136,12 @@ const INVALIDATES = {
 		getListLibraryScannersQueryKey(),
 	],
 	"store.changed": PACKAGES,
-	// A restart-class change also moves the restart-pending check on Home.
+	// A restart-class change also moves the restart-pending check on Home. A new invite server
+	// ends the open invites.
 	"settings.changed": [
 		getGetHostSettingsQueryKey(),
 		getGetDiagnosticsQueryKey(),
+		getListInvitesQueryKey(),
 	],
 	"action.invoked": [],
 	"host.started": [],
@@ -354,10 +358,11 @@ function attach(): void {
 			}
 			// Record it first: the feed should show an event even for a kind we invalidate nothing for.
 			if (entry) commitActivity([entry]);
-			// A knock needs someone to act on it, and it can land on any page — so it is the one
-			// event that interrupts rather than waiting to be noticed on the Pairing page. Replayed
-			// knocks never reach here: they are history the pending list already shows.
-			if (kind === "pairing.pending") announceKnock(entry);
+			// A device that waits needs someone to act on it, whatever page they are on. Replayed
+			// knocks never reach here: they are history the Devices page already shows.
+			if (kind === "pairing.pending")
+				announceKnock(m.pairing_knock_title(), entry);
+			if (kind === "invite.knock") announceKnock(m.invite_ask_title(), entry);
 			if (!client) return;
 			// The installed set changed — but the runner is probably still restarting, so keep
 			// checking for a while rather than trusting this one refetch (see boostPluginPolling).
@@ -406,10 +411,10 @@ function parseEntry(kind: string, ev: Event): ActivityEntry | null {
  * The action is a plain navigation rather than a router push: this module is not a component and
  * has no router to reach. It costs a page load, on a button someone pressed on purpose.
  */
-function announceKnock(entry: ActivityEntry | null): void {
+function announceKnock(title: string, entry: ActivityEntry | null): void {
 	const device = entry?.data.device as { name?: unknown } | undefined;
 	const name = typeof device?.name === "string" ? device.name : null;
-	toast.info(m.pairing_knock_title(), {
+	toast.info(title, {
 		description: name ? m.pairing_knock_desc({ name }) : undefined,
 		action: {
 			label: m.pairing_knock_action(),

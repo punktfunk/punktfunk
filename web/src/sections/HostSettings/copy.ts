@@ -275,6 +275,10 @@ export const SETTING_COPY: Record<string, Copy> = {
 		label: m.setting_ipv6,
 		hint: m.setting_ipv6_hint,
 	},
+	invite_server: {
+		label: m.setting_invite_server,
+		hint: m.setting_invite_server_hint,
+	},
 	idle_timeout_ms: {
 		label: m.setting_idle_timeout_ms,
 		hint: m.setting_idle_timeout_ms_hint,

@@ -102,7 +102,7 @@ const Status: FC<{ row: SettingState }> = ({ row }) => {
 const SettingRow: FC<{
 	row: SettingState;
 	busy: boolean;
-	onSet: (id: string, value: unknown) => void;
+	onSet: (id: string, value: unknown) => unknown;
 	playingApps?: string[];
 }> = ({ row, busy, onSet, playingApps }) => {
 	const locked = row.source === "env" || row.source === "flag";
@@ -157,7 +157,7 @@ export const HostSettingsView: FC<{
 	state: Loadable<HostSettingsState>;
 	/** Setting ids with a write in flight. */
 	pending: ReadonlySet<string>;
-	onSet: (id: string, value: unknown) => void;
+	onSet: (id: string, value: unknown) => unknown;
 	playingApps?: string[];
 	/** Above the groups: what waits for a restart. */
 	banner?: ReactNode;

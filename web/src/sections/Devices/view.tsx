@@ -14,17 +14,21 @@ import { m } from "@/paraglide/messages";
 import type { PairedListView } from "./pairedRows";
 
 /**
- * The Devices LAYOUT — one list: what is waiting first, then what is paired. Pairing opens a
- * sheet from the header. The live page (`index.tsx`) and the stories fill the same slots.
+ * The Devices LAYOUT — one list: what is waiting first, then the open invites, then what is
+ * paired. Pairing and inviting open a sheet from the header. The live page (`index.tsx`) and the stories fill the same slots.
  */
 export const DevicesView: FC<{
-	/** Pair a device, and the ⋯ that unpairs everything. */
+	/** Pair a device, Invite a friend, and the ⋯ that unpairs everything. */
 	actions: ReactNode;
+	/** Under the actions: why one of them is off. */
+	actionsNote?: ReactNode;
 	/** Knocks, an armed PIN, a Moonlight client waiting for its PIN. */
 	waiting: ReactNode[];
+	/** The open friend invites, each with the devices that ask to join through it. */
+	invites?: ReactNode[];
 	paired: ReactNode[];
 	pairedState: Omit<PairedListView, "rows"> & { refetch?: () => void };
-}> = ({ actions, waiting, paired, pairedState }) => (
+}> = ({ actions, actionsNote, waiting, invites = [], paired, pairedState }) => (
 	<Section maxWidth={false}>
 		<div className="flex flex-col gap-card">
 			<motion.div
@@ -32,7 +36,12 @@ export const DevicesView: FC<{
 				className="flex flex-wrap items-center justify-between gap-3"
 			>
 				<h1 className="text-2xl font-semibold">{m.pairing_title()}</h1>
-				<div className="flex items-center gap-1">{actions}</div>
+				<div className="flex flex-wrap items-center gap-1">{actions}</div>
+				{actionsNote && (
+					<p className="basis-full text-sm text-muted-foreground sm:text-right">
+						{actionsNote}
+					</p>
+				)}
 			</motion.div>
 			<Card>
 				<CardContent className="space-y-5">
@@ -42,6 +51,17 @@ export const DevicesView: FC<{
 								<Group label={m.pairing_pending_title()}>
 									<motion.ul {...staggerProps(ROW_GAP)} className="divide-y">
 										<AnimatePresence>{waiting}</AnimatePresence>
+									</motion.ul>
+								</Group>
+							</motion.div>
+						)}
+					</AnimatePresence>
+					<AnimatePresence>
+						{invites.length > 0 && (
+							<motion.div key="invites" variants={ROW} exit={ROW_EXIT}>
+								<Group label={m.invite_open_title()}>
+									<motion.ul {...staggerProps(ROW_GAP)} className="divide-y">
+										<AnimatePresence>{invites}</AnimatePresence>
 									</motion.ul>
 								</Group>
 							</motion.div>
