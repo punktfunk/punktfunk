@@ -181,6 +181,47 @@ final class Psvr2DeviceTests: XCTestCase {
         }
     }
 
+    /// A session that reads gaze, with the gaze reads that wait for their end. No time passes for its
+    /// repeat, which would need a headset.
+    private func gazeSession(_ lost: @escaping (Psvr2Device.Stream) -> Void, _ onEnd: @escaping () -> Void)
+        throws -> (Psvr2Device.Session, failGaze: () -> Void) {
+        let session = Psvr2Device.Session(
+            queue: DispatchQueue(label: "psvr2"), streams: [.motion, .gaze], onReport: { _, _, _ in },
+            onLost: { stream, _ in lost(stream) }, onEnd: { _ in onEnd() })
+        var motion: [(IOReturn, Int) -> Void] = [], gaze = motion
+        let buffer = { (n: Int) in NSMutableData(length: n)! }
+        session.reads = [
+            .init(buffer: buffer) { _, done in motion.append(done) },
+            .init(buffer: buffer) { _, done in gaze.append(done) },
+        ]
+        try session.start(.motion)
+        motion[0](kIOReturnSuccess, 4)
+        session.wantGaze(at: .max)
+        XCTAssertNotNil(session.timer)
+        return (session, { gaze[0](kIOReturnOverrun, 0) })
+    }
+
+    func testGazeOffStopsTheRepeat() throws {
+        let (session, _) = try gazeSession({ _ in }, {})
+        session.stopGazeRearm()
+        XCTAssertNil(session.timer)
+        XCTAssertFalse(session.rearm.wanted)
+        session.end(nil)
+    }
+
+    /// Nobody reads the reports of a stream that failed, so the headset is not kept measuring eyes.
+    func testAFailedGazeStreamIsNotAskedForAgain() throws {
+        var lost: [Psvr2Device.Stream] = [], ended = 0
+        let (session, failGaze) = try gazeSession({ lost.append($0) }, { ended += 1 })
+        failGaze()
+        XCTAssertEqual(lost, [.gaze])
+        XCTAssertEqual(ended, 0)
+        XCTAssertNil(session.timer)
+        session.wantGaze(at: .max)
+        XCTAssertNil(session.timer)
+        session.end(nil)
+    }
+
     func testClosedDeviceRefusesRequests() {
         let device = Psvr2Device { _ in }
         device.close()
@@ -259,7 +300,7 @@ final class Psvr2DeviceTests: XCTestCase {
         try device.send(.gazeOn)
         XCTAssertTrue(device.gazeRearmArmed, "gaze on arms the re-arm")
         Thread.sleep(forTimeInterval: max(seconds - 2, 1))
-        device.stopGazeRearm()
+        device.gazeOff()
         XCTAssertFalse(device.gazeRearmArmed, "gaze off stops the re-arm")
         Thread.sleep(forTimeInterval: 1)
         device.close()

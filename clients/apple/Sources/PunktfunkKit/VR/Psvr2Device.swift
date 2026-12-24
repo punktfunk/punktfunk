@@ -21,8 +21,8 @@ import IOUSBHost
 /// `onPresence`, `onReport` and `onEnd` run on one private serial queue, one call at a time.
 /// `onReport` must not block: each stream has four reads queued, 8 ms of motion reports. Its
 /// bytes are valid only during the call. Its time is `CLOCK_UPTIME_RAW` in nanoseconds, taken
-/// first thing in the read's completion. A callback may call `open`, `close`, `stopGazeRearm`
-/// and release the device; `send` blocks and is refused there.
+/// first thing in the read's completion. A callback may call `open`, `close`, `gazeOff` and
+/// release the device; `send` blocks and is refused there.
 ///
 /// An unplug, a read that finds the device gone, or a failed read of the motion stream ends the
 /// session: every stream stops, `onEnd` fires once, and `open` works again. A failed read of
@@ -196,9 +196,10 @@ final class Psvr2Device {
         return []
     }
 
-    /// Stops sending `.gazeOn` again. The headset has no documented gaze-off request, so the
-    /// stream runs on until a display change or the session ends.
-    func stopGazeRearm() {
+    /// Ends what `.gazeOn` began: it goes out no more. No source this file names shows a request that
+    /// stops the stream, so none is sent, and the headset reports on until its display changes or the
+    /// session ends.
+    func gazeOff() {
         onQueue { session?.stopGazeRearm() }
     }
 
@@ -384,15 +385,17 @@ final class Psvr2Device {
             }
         }
 
-        /// `stream` gives no more reports: the session ends, or that stream alone.
+        /// `stream` gives no more reports: the session ends, or that stream alone. Nobody reads a
+        /// gaze stream that failed, so it is not asked for again.
         private func failed(_ stream: Stream, _ error: Psvr2Error) {
             guard let onLost, Psvr2ReadGate.failsAlone(stream, error), !gate.ended else { return end(error) }
             lost.insert(stream)
+            if stream == .gaze { stopGazeRearm() }
             onLost(stream, error)
         }
 
         func wantGaze(at now: UInt64) {
-            guard !gate.ended else { return }
+            guard !gate.ended, !lost.contains(.gaze) else { return }
             rearm.want(at: now)
             guard timer == nil else { return }
             let t = DispatchSource.makeTimerSource(queue: queue)
