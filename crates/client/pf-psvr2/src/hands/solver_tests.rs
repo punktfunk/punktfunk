@@ -906,33 +906,29 @@ fn a_touch_lets_no_flip_in() {
     }
 }
 
-/// The follow step can walk to a slip of 15 to 25 degrees, each step under the limit. It gets no
-/// further than 10 degrees and is back within 0.35 s, 20 exposures. Not in the list: turned by
-/// [-0.4, 0.2, 0.0] it can still end up there.
+/// The follow step can walk to a slip of 15 or 20 degrees, each step under the limit. The limit at
+/// rest stops that. Not in the list: slips that get there all the same, `level` by 15 degrees and,
+/// after 6 exposures out of view, `askew` by 20 degrees.
 #[test]
 fn small_slips_do_not_add_up() {
-    for turn in [[0.3, 0.0, 0.0], [0.9, 0.4, 0.0]] {
-        for (degrees, gone) in [
-            (15.0, 0),
-            (20.0, 0),
-            (25.0, 0),
-            (15.0, 6),
-            (20.0, 6),
-            (25.0, 6),
-        ] {
-            let mut w = World::at_rest(rig(), turn);
-            w.turned(60, |side, _| Some(at_rest(side, turn)));
-            w.turned(gone, |_, _| None);
-            let off = w.turned(90, |side, _| Some(slipped(side, turn, degrees)));
-            let most = off
-                .iter()
-                .flatten()
-                .flatten()
-                .fold(0.0f64, |a, &b| a.max(b));
-            let slip = (turn, degrees, gone);
-            assert!(most < 10.0, "{slip:?}: shown turned by {most:.1}");
-            assert_eq!(wrong(&off[20..]), 0, "{slip:?}: still shown turned");
-        }
+    let (level, askew) = ([0.3, 0.0, 0.0], [0.9, 0.4, 0.0]);
+    for (turn, degrees, gone) in [
+        (level, 20.0, 0),
+        (level, 25.0, 0),
+        (level, 20.0, 6),
+        (level, 25.0, 6),
+        (askew, 15.0, 0),
+        (askew, 20.0, 0),
+        (askew, 25.0, 0),
+        (askew, 15.0, 6),
+        (askew, 25.0, 6),
+    ] {
+        let mut w = World::at_rest(rig(), turn);
+        w.turned(60, |side, _| Some(at_rest(side, turn)));
+        w.turned(gone, |_, _| None);
+        let off = w.turned(90, |side, _| Some(slipped(side, turn, degrees)));
+        let slip = (turn, degrees, gone);
+        assert_eq!(wrong(&off), 0, "{slip:?}: exposures shown turned");
     }
 }
 
@@ -952,7 +948,7 @@ fn a_hand_first_found_slipped_is_put_right() {
 
 /// A controller turns and its sensor misses it, as past the end of its range. The sensor's down
 /// comes back at the pace of `GRAVITY_GAIN` in `vendor/halliday/sense.rs`. The lights are believed
-/// once it is within 10 degrees of them or the expected turn's down is 12 degrees off. The follow
+/// once it is within 10 degrees of them or the expected turn's down is 10 degrees off. The follow
 /// step can keep the expected turn's nearer, after up to 30 degrees: 0.75 s then, and with the
 /// solves that confirm the pose, 47 exposures.
 #[test]

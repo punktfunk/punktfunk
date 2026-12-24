@@ -46,15 +46,11 @@ constexpr float kOrientedMinCoverage = 0.5f;
 constexpr float kTippedDeg = 7.0f;
 constexpr float kTippedDegPerRadS = 2.0f;
 /*!
- * The most a fit's down may be off at rest, wherever the expected turn's is, or small slips would add up. At rest
- * 999 of 1,000 right turns are within it.
- */
-constexpr float kMostTippedDeg = 10.0f;
-/*!
  * With the expected turn's down further than this from the sensor's, one of the two is wrong and no fit is refused.
- * Wider than kMostTippedDeg, so that a slip let through up to there doesn't switch the check off.
+ * Nor may a fit at rest be further off, or small slips would add up. At rest 999 of 1,000 right turns are within it.
+ * A wider one refuses right fits: 20 of a recorded sitting at 12 deg, none at 10 deg.
  */
-constexpr float kLevelDeg = 12.0f;
+constexpr float kLevelDeg = 10.0f;
 /*!
  * A device that has turned faster than this, rad/s, for kTrackingTimeoutNs without a solve is no longer held to its
  * down. The motion sensor and the expected turn share one gyro and miss a turn alike; up to here the sensor's down
@@ -229,7 +225,7 @@ joint_process(int64_t timestamp_ns,
 		}
 		const float off = off_down_deg(expected, down);
 		return off < kLevelDeg && off_down_deg(result.Tcv_world_device.orientation, down) >
-		                              std::min(off + kTippedDeg, kMostTippedDeg) + kTippedDegPerRadS * rate;
+		                              std::min(off + kTippedDeg, kLevelDeg) + kTippedDegPerRadS * rate;
 	};
 
 	// Phase 1: devices being tracked refine from their predicted pose and claim their blobs first.
