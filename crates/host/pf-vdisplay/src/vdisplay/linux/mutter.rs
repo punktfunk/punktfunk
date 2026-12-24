@@ -1368,9 +1368,11 @@ async fn make_virtual_primary(
 }
 
 /// Apply `build`'s config, given the new virtual monitor `vconn`'s mode id, its size and its
-/// scale. The scale is `remembered_scale` snapped to whole pixels, else the one Mutter derived
-/// from RecordVirtual's preferred scale; older Mutter stays at 1.0. A remembered scale Mutter
-/// refuses is retried at the derived one.
+/// scale. The scale is the one Mutter lists for that mode nearest `remembered_scale`, else
+/// nearest the one Mutter derived from RecordVirtual's preferred scale: ApplyMonitorsConfig
+/// refuses a scale the mode does not list, and Mutter derives the preferred one unchecked.
+/// A mode that lists none takes [`snap_integral_scale`]. A scale Mutter still refuses is
+/// retried at the derived one.
 async fn apply_virtual(
     dc: &zbus::Proxy<'_>,
     mode: Mode,
@@ -1386,12 +1388,14 @@ async fn apply_virtual(
     let derived = logical_scale(state, vconn)
         .filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or(1.0);
-    let mut scale = match remembered_scale {
-        Some(want) if (want - derived).abs() > 1e-3 => {
-            snap_integral_scale(want, mode.width, mode.height)
-        }
-        _ => derived,
-    };
+    let want = remembered_scale.unwrap_or(derived);
+    let listed = (state.1.iter().find(|m| m.0 .0 == vconn))
+        .and_then(|m| m.1.iter().find(|md| md.0 == vmode))
+        .and_then(|md| nearest_scale(&md.5, want));
+    let mut scale = listed.unwrap_or_else(|| snap_integral_scale(want, mode.width, mode.height));
+    if (scale - want).abs() > 1e-3 {
+        tracing::info!(asked = want, scale, "mutter: nearest scale the mode takes");
+    }
     loop {
         let config = build(&vmode, (w, h), scale);
         let res: zbus::Result<()> = dc
@@ -1578,11 +1582,17 @@ fn on_own_runtime<T: Send>(work: impl std::future::Future<Output = Result<T>> + 
     })
 }
 
-/// Snap `want` to a scale that gives the mode an integral logical size.
-/// Mutter rejects fractional scales where `width/scale` or `height/scale`
-/// is not an integer, and virtual monitors report no `supported-scales`.
-/// Searches nearby logical widths that keep the aspect; falls back to
-/// `want` (caller retries at derived). Pure, unit-tested.
+/// The scale of `listed` nearest `want`, the smaller of two equally near: more room on the
+/// desktop. `listed` is a mode's supported scales as Mutter reports them, ascending.
+fn nearest_scale(listed: &[f64], want: f64) -> Option<f64> {
+    (listed.iter().copied())
+        .filter(|scale| scale.is_finite() && *scale > 0.0)
+        .min_by(|a, b| (a - want).abs().total_cmp(&(b - want).abs()))
+}
+
+/// The scale nearest `want` that gives the mode an integral logical size, for a mode whose
+/// scales Mutter does not list. Searches nearby logical widths that keep the aspect; `want`
+/// itself when none is near.
 pub(crate) fn snap_integral_scale(want: f64, width: u32, height: u32) -> f64 {
     if !want.is_finite() || want <= 0.0 {
         return 1.0;
@@ -2000,9 +2010,9 @@ mod tests {
     }
 
     use super::{
-        keep_head_layout, output_value, pick_keep_mode, pick_virtual, scale_baseline,
-        shell_pins_modes, snap_integral_scale, tablet_settings, HashMap, LogicalMonitor, Mode,
-        MonitorInfo, OwnedValue, Value,
+        keep_head_layout, nearest_scale, output_value, pick_keep_mode, pick_virtual,
+        scale_baseline, shell_pins_modes, snap_integral_scale, tablet_settings, HashMap,
+        LogicalMonitor, Mode, MonitorInfo, OwnedValue, Value,
     };
 
     // (id, w, h, refresh, is_current, is_preferred)
@@ -2087,6 +2097,17 @@ mod tests {
             pick_keep_mode(pre, &state),
             Some(("s-100".to_string(), 3440, 1440))
         );
+    }
+
+    /// Mutter 51's lists: 1.5 divides neither 2560 nor 1440, 2.75 no side of 2622x1206.
+    #[test]
+    fn the_scale_applied_is_one_the_mode_lists() {
+        let qhd = [1.0, 1.25, 4.0 / 3.0, 5.0 / 3.0, 2.0, 2.5];
+        assert_eq!(nearest_scale(&qhd, 1.5), Some(4.0 / 3.0));
+        assert_eq!(nearest_scale(&qhd, 1.25), Some(1.25));
+        assert_eq!(nearest_scale(&[1.0, 1.5, 2.0], 2.75), Some(2.0));
+        assert_eq!(nearest_scale(&[], 1.5), None);
+        assert_eq!(nearest_scale(&[f64::NAN, 0.0], 1.5), None);
     }
 
     #[test]
