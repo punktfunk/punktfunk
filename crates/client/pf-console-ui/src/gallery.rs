@@ -442,8 +442,9 @@ fn as_component(pill: &Pill) -> Option<PillProps> {
         ink: pill.ink,
         id: None,
         autofocus: false,
-        aims: false,
         onpress: None,
+        chosen: None,
+        aims: None,
         onfocus: None,
     })
 }
@@ -797,8 +798,9 @@ fn on_notice(
         stand: notice::Stand::Region,
         buttons: n.buttons.iter().map(|b| String::from(*b)).collect(),
         autofocus: false,
-        aims: false,
+        aims: None,
         onpick: None,
+        id: None,
         onfocus: None,
     };
     let old = |area| {

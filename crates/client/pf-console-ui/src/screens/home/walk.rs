@@ -5,10 +5,9 @@
 use super::state::verb_id;
 use super::view::GAMES;
 use super::*;
-use crate::el::Id;
 use crate::motionprobe::{Drew, Rules, DT};
 use crate::pointer::Touch;
-use crate::screens::library::GRID;
+use crate::screens::library::PAGE;
 use crate::screens::Raw;
 use crate::theme::Frame;
 use crate::LibraryGame;
@@ -345,7 +344,7 @@ fn walk(s: &mut HomeScreen, room: Room, acts: &[(Act, f64)]) -> Broken {
             let mut say = |what: String, by: f32| broken.push((i, what, f as f64 * DT, by));
             let mut now = s.drew();
             if let (Some(room), Some(games)) = (s.place("games"), s.titles()) {
-                let by = games.grid.borrow().offset(Id::new(GRID, 0));
+                let by = games.peek().offset(PAGE).unwrap_or(0.0);
                 let top = Rect::from_xywh(room.left, room.top - by, room.width(), 1.0);
                 now.push((GAMES_TOP.into(), top, 1.0));
                 if let Some((_, on)) = games.plate_vs_focus() {
@@ -374,7 +373,7 @@ fn walk(s: &mut HomeScreen, room: Room, acts: &[(Act, f64)]) -> Broken {
             }
 
             // The plate stays on what it came to rest on for as long as that has focus.
-            let busy = |s: &LibraryScreen| s.grid.borrow().plate_busy();
+            let busy = |s: &LibraryScreen| s.peek().plate_busy();
             let on = s.on().or_else(|| {
                 let (_, on) = s.titles()?.plate_vs_focus()?;
                 Some(("game".to_owned(), on))

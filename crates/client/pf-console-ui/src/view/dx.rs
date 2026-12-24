@@ -17,8 +17,8 @@
 
 use crate::el::Group;
 use crate::render::{
-    Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Most, Moves, Painted, Pin,
-    Recoil, Slide, Span, Tight, To, Touched, Tree,
+    Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Most, Moves, Page,
+    Painted, Pin, Recoil, Slide, Span, Tight, To, Touched, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -141,9 +141,10 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
             let event = ev.name();
             let data: Rc<dyn Any> = match ev {
                 Did::Move(dir) => Rc::new(dir),
-                Did::Jump(by) => Rc::new(by),
+                Did::Jump(by) | Did::Wheel(by) => Rc::new(by),
                 Did::Range(span) => Rc::new(span),
                 Did::Room(size) => Rc::new(size),
+                Did::Shows(high) => Rc::new(high),
                 Did::Key(key) => Rc::new(key),
                 Did::Pointer(at) => Rc::new(at),
                 Did::Text(words) => Rc::new(words),
@@ -227,6 +228,11 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
     /// The tree, for what no component hears of: a press that dips, and where a node stands.
     pub(crate) fn tree(&mut self) -> &mut Tree {
         &mut self.to.tree
+    }
+
+    /// The tree as the last frame left it.
+    pub(crate) fn peek(&self) -> &Tree {
+        &self.to.tree
     }
 
     /// [`Tree::trays`]
@@ -533,10 +539,14 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "shown" => Attr::Shown(matches!(value, AttributeValue::None) || on()),
         "lifts" => Attr::Lifts(words()),
         "recoil" => Attr::Recoil(own(name, value)),
+        "carousel" => Attr::Carousel(on()),
         "slides" => Attr::Slide(own(name, value)),
         "sideways" => Attr::Sideways(on()),
         "follow" => Attr::Follow(own(name, value)),
         "tight" => Attr::Tight(own(name, value)),
+        "page" => Attr::Page(own(name, value)),
+        "beyond" => Attr::Beyond(length()),
+        "whole" => Attr::Whole(length()),
         "hangs" => Attr::Hangs(on()),
         "still" => Attr::Still(on()),
         "lines" => Attr::Lines(length()),
@@ -564,7 +574,7 @@ macro_rules! values {
     };
 }
 
-values! { Painted Type Tone To Enter Absent Recoil Slide Follow Tight Pin Most Group Input }
+values! { Painted Type Tone To Enter Absent Recoil Slide Follow Tight Page Pin Most Group Input }
 
 /// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
@@ -598,18 +608,18 @@ pub(crate) mod dioxus_elements {
     elements! {
         column {
             width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
-            autofocus group line wheel modal label id pin clear over
+            autofocus group line wheel modal label id pin clear whole over
             shift_x shift_y scale opacity enter exit shown recoil slides glides
         }
         row {
             width max_width height max_high fill grow least gap padding center edge focusable
-            autofocus group line input label id at
-            shift_x shift_y scale opacity enter exit shown recoil
+            autofocus group line input label id at whole
+            shift_x shift_y scale opacity number enter exit shown recoil carousel
         }
         window { count extent gap }
         scroll {
-            width height grow least gap center edge sideways follow tight hangs still lines bleed under soft hides_focus
-            shift_x shift_y scale opacity exit shown recoil
+            width height grow least gap center edge sideways follow page beyond tight hangs still lines bleed under
+            soft hides_focus id shift_x shift_y scale opacity exit shown recoil carousel
         }
         paint {
             painter value width max_width most height fill grow least focusable bare autofocus current aims input
@@ -649,11 +659,13 @@ pub(crate) mod dioxus_elements {
         onpress: ()
         onmove: MenuDir
         onjump: isize
+        onwheel: isize
         onfocus: ()
         onblur: ()
         onrest: ()
         onrange: Span
         onroom: (f64, f64)
+        onshows: f64
         onsecondary: ()
         ontertiary: ()
         onmenu: ()
@@ -671,7 +683,8 @@ pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send};
     pub(crate) use crate::el::{Axis, Group};
     pub(crate) use crate::render::{
-        Absent, Align, Enter, Follow, Input, Most, Pin, Recoil, Slide, Span, Tight, To, Touched,
+        Absent, Align, Enter, Follow, Input, Most, Page, Pin, Recoil, Slide, Span, Tight, To,
+        Touched,
     };
     pub(crate) use dioxus_core::{use_hook, Element, Event, EventHandler};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};

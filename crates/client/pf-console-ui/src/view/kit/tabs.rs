@@ -43,6 +43,7 @@ pub(crate) fn Tabs(
             height: TAB_STRIP_H,
             gap: PILL_GAP,
             follow: Follow::Current,
+            carousel: true,
             tight: Tight { least: TAB_LEAST, hang: PILL_PAD_X },
             for (i, label) in labels.into_iter().enumerate() {
                 // A press takes the whole height of the strip: the words are small for a finger. A

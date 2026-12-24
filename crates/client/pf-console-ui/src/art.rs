@@ -7,6 +7,7 @@ use crate::theme::art_sampling;
 use skia_safe::{Data, Image};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Covers a screen keeps decoded, and how many places past the first drawn one it decodes.
@@ -262,7 +263,8 @@ pub(crate) type Decoded = HashMap<String, Image>;
 /// in its titles and their display order; the bytes stay in [`LibraryShared`].
 pub(crate) struct Covers {
     /// Decoded rasters at draw size, mips baked ([`decode_poster`]). Not deferred encoded.
-    pub(crate) art: Decoded,
+    /// Shared with what a screen is drawn from, which is another one only once a cover changed.
+    pub(crate) art: Rc<Decoded>,
     /// Posters Skia could not decode; asked once, not every frame.
     art_failed: HashSet<String>,
     /// Covers this screen has only the bytes of, decoding off the render thread.
@@ -291,7 +293,7 @@ pub(crate) struct Covers {
 impl Default for Covers {
     fn default() -> Self {
         Covers {
-            art: HashMap::new(),
+            art: Rc::default(),
             art_failed: HashSet::new(),
             decoder: ArtDecoder::default(),
             arriving: VecDeque::new(),
@@ -310,7 +312,7 @@ impl Default for Covers {
 impl Covers {
     /// A list from another host: drop every cover, its stamp and its failed decode.
     pub(crate) fn clear(&mut self) {
-        self.art.clear();
+        self.art = Rc::default();
         self.art_seen.clear();
         self.art_failed.clear();
     }
@@ -348,7 +350,7 @@ impl Covers {
         let mut wanted = self.art_wanted(games, view);
         wanted.retain(|id| match shared_cover(fp, id, k) {
             Some(img) => {
-                self.art.insert(id.clone(), img);
+                Rc::make_mut(&mut self.art).insert(id.clone(), img);
                 false
             }
             None => true,
@@ -378,7 +380,9 @@ impl Covers {
                 break;
             };
             share_cover(fp, &id, self.art_k, &img, self.art_budget.held);
-            self.art.entry(id).or_insert(img);
+            if !self.art.contains_key(&id) {
+                Rc::make_mut(&mut self.art).insert(id, img);
+            }
         }
     }
 
@@ -482,7 +486,7 @@ impl Covers {
         }
         let live: Vec<String> = self.art.keys().cloned().collect();
         for id in art_to_evict(&live, &self.art_seen, self.art_budget.held) {
-            self.art.remove(&id);
+            Rc::make_mut(&mut self.art).remove(&id);
             self.art_seen.remove(&id);
         }
     }

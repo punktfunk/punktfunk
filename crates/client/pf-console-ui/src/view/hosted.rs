@@ -34,12 +34,18 @@ pub(crate) trait Drawn: ScreenState {
     fn on_change(&self, _was: &Self::Props, _now: &Self::Props) -> Option<Self::Msg> {
         None
     }
+
+    /// A frame at scale `k` is about to be drawn, and `tree` is as the last one left it: the message
+    /// for a state in which something goes on by itself, as covers that decode.
+    fn on_frame(&self, _k: f64, _tree: &Tree) -> Option<Self::Msg> {
+        None
+    }
 }
 
 pub(crate) struct Hosted<S: Drawn> {
     state: S,
     host: Host<S::Props>,
-    /// What frames asked of the shell since it last took that.
+    /// What frames asked of the shell since it last took that ([`ScreenView::asked`]).
     asked: Outbox,
 }
 
@@ -77,9 +83,16 @@ impl<S: Drawn> Hosted<S> {
     pub(crate) fn follow(&mut self, ctx: &mut Ctx, fx: &mut Outbox) {
         while let Some(to) = fx.focus.take() {
             let Hosted { state, host, .. } = self;
+            // Before the tree changes: it goes by where the last frame drew them.
+            let near = match &to {
+                Focus::Nearest { of, .. } => host.tree().across(of),
+                _ => None,
+            };
             host.show(state.props(ctx));
             let step = |msg, fx: &mut Outbox| state.step(msg, ctx, fx);
             match to {
+                Focus::Nearest { or, .. } => drop(host.focus(&near.unwrap_or(or), fx, step)),
+                Focus::Refused(dir) => host.tree().refuse(dir),
                 Focus::On(id) => drop(host.focus(&id, fx, step)),
                 Focus::Away => host.blur(fx, step),
             }
@@ -106,6 +119,11 @@ impl<S: Drawn> Hosted<S> {
         &mut self.state
     }
 
+    /// What its frames asked for, for a screen that it stands in.
+    pub(crate) fn outbox(&mut self) -> &mut Outbox {
+        &mut self.asked
+    }
+
     /// How far the shell's trays are to reach in over the screen, px ([`Tree::trays`]).
     pub(crate) fn trays(&self) -> (f32, f32) {
         self.host.trays()
@@ -127,6 +145,11 @@ impl<S: Drawn> Hosted<S> {
     /// The tree, for where something in it stands.
     pub(crate) fn tree(&mut self) -> &mut Tree {
         self.host.tree()
+    }
+
+    /// [`Self::tree`], for one who changes nothing.
+    pub(crate) fn peek(&self) -> &Tree {
+        self.host.peek()
     }
 }
 
@@ -191,6 +214,9 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         let (ui, mut asked) = (ctx.ui, std::mem::take(&mut self.asked));
         let fx = &mut asked;
         self.tree().clock(ctx.t);
+        if let Some(msg) = self.state.on_frame(k, self.host.peek()) {
+            self.tell(msg, ctx, fx);
+        }
         let props = self.now(ctx, fx);
         let step = |s: &mut Self, msg| {
             s.tell(msg, ctx, fx);
@@ -212,7 +238,7 @@ impl<S: Drawn> ScreenView for Hosted<S> {
     }
 
     fn asked(&mut self) -> Option<&mut Outbox> {
-        Some(&mut self.asked)
+        Some(self.outbox())
     }
 
     fn moves(&self) -> bool {

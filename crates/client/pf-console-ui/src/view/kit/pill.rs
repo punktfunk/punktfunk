@@ -2,12 +2,13 @@
 //! it.
 //!
 //! One that takes a press has focus on a plate of its own shape. A switch in it glides when the
-//! screen has set it over.
+//! screen has set it over. One of a row of choices draws no capsule: what marks the chosen one
+//! lies under the whole row, and goes from one to the next.
 
 use crate::anim::springs;
 use crate::icons::Icon;
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{Fonts, Frame};
+use crate::theme::{Fonts, Frame, Tone};
 use crate::view::prelude::*;
 use crate::widgets::avatar::draw_pick;
 use crate::widgets::{self, Mark, Size, Tag};
@@ -47,11 +48,12 @@ pub(crate) fn Pill(
     trail: Option<Trail>,
     /// The words' ink, where the look's own is not it.
     ink: Option<Color4f>,
+    /// It is one of a row of choices, and whether it is the chosen one: the ink says that then.
+    chosen: Option<bool>,
     id: Option<String>,
     #[props(default)] autofocus: bool,
-    /// A click or a tap acts only while it has focus. Another one only brings focus to it.
-    #[props(default)]
-    aims: bool,
+    /// Set, a press is OK only where this says that the pill has focus, and brings focus there else.
+    aims: Option<bool>,
     /// OK, a click or a tap. Without it the pill takes no focus.
     onpress: Option<EventHandler<()>>,
     onfocus: Option<EventHandler<()>>,
@@ -68,16 +70,22 @@ pub(crate) fn Pill(
         lead,
         trail,
         ink,
+        chosen,
     };
     rsx! {
         paint {
             id,
             autofocus,
-            aims,
             focusable: onpress.map(|_| pill.now(&|_, _, _, _| {}, (0.0, 0.0), corner)),
             label,
             number: knob,
             painter: Painted::new(pill),
+            aims: aims.is_some(),
+            onpress: move |e: Event<()>| {
+                if aims == Some(false) {
+                    e.prevent_default();
+                }
+            },
             onactivate: move |_| onpress.iter().for_each(|f| f.call(())),
             onfocus: move |_| onfocus.iter().for_each(|f| f.call(())),
         }
@@ -93,6 +101,7 @@ struct Capsule {
     lead: Option<Lead>,
     trail: Option<Trail>,
     ink: Option<Color4f>,
+    chosen: Option<bool>,
 }
 
 impl Capsule {
@@ -146,8 +155,13 @@ impl Painter for Capsule {
             }
         };
         let now = (look.number.unwrap_or(0.0), look.t);
-        self.now(&face, now, |pill| {
-            pill.capsule(canvas, ui, rect, k);
+        self.now(&face, now, |mut pill| {
+            match (self.chosen, look.on) {
+                (None, _) => pill.capsule(canvas, ui, rect, k),
+                (Some(true), _) => pill.ink = Some(ui.on_accent()),
+                (_, true) => pill.ink = Some(ui.ink(Tone::FULL)),
+                _ => pill.ink = Some(ui.ink(Tone::SECOND)),
+            }
             pill.content(canvas, ui, fonts, look.room, k);
         });
     }

@@ -24,12 +24,13 @@ pub(crate) fn Notice(
     /// The first button takes focus as the notice comes.
     #[props(default)]
     autofocus: bool,
-    /// A click or a tap on a button acts only while that has focus ([`Pill`]).
-    #[props(default)]
-    aims: bool,
+    /// What the first button's node is called.
+    id: Option<String>,
+    /// Set, a press on a button is OK only where it has focus ([`Pill`]).
+    aims: Option<bool>,
     /// OK, a click or a tap on a button.
     onpick: Option<EventHandler<usize>>,
-    /// A button has focus.
+    /// Focus arrived on a button.
     onfocus: Option<EventHandler<usize>>,
 ) -> Element {
     let lone = buttons.is_empty();
@@ -59,6 +60,7 @@ pub(crate) fn Notice(
                         Pill {
                             key: "{i}",
                             label,
+                            id: id.clone().filter(|_| i == 0),
                             autofocus: autofocus && i == 0,
                             aims,
                             onpress: move |()| onpick.iter().for_each(|f| f.call(i)),

@@ -1157,6 +1157,190 @@ fn a_plate_passes_to_what_moves_by_the_rules() {
     }
 }
 
+/// A row that is told how far past its sides it shows is cut there at its start, on its way and at
+/// its end.
+#[test]
+fn a_row_is_cut_as_far_past_its_sides_as_it_is_told() {
+    let mut tree = Tree::default();
+    let [column, row] = [Kind::Column, Kind::Scroll(Default::default())].map(|k| tree.create(k));
+    tree.set(column, Attr::Edge(true));
+    tree.set(row, Attr::Sideways(true));
+    tree.set(row, Attr::Beyond(Some(10.0)));
+    for _ in 0..5 {
+        let b = block(&mut tree, 20.0);
+        tree.set(b, Attr::Width(Some(150.0)));
+        tree.append(row, b);
+    }
+    tree.append(column, row);
+    tree.append(tree.root(), column);
+    let edge = Frame::default().edge(1.0) as f32;
+    for _ in 0..5 {
+        frame_reduced(&mut tree);
+        let row = tree.places.placed.iter().find(|p| p.axis.is_some());
+        let shown = row.expect("the row was drawn").visible;
+        assert_eq!((shown.left, shown.right), (edge - 10.0, 410.0 - edge));
+        tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
+    }
+}
+
+/// Draws nothing, for something that is drawn as far to the right of it as its number says.
+#[derive(PartialEq)]
+struct Beside;
+
+impl Painter for Beside {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (50.0, 50.0)
+    }
+
+    fn lies(&self, rect: Rect, k: f64, look: &Look) -> Rect {
+        rect.with_offset(((look.number.unwrap() * k) as f32, 0.0))
+    }
+
+    fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, _: &Look) {}
+}
+
+/// A target that says it lies elsewhere is found there, also by the plate. It goes by the number of
+/// the row around it.
+#[test]
+fn a_target_is_found_where_it_says_it_lies() {
+    let mut tree = Tree::default();
+    let row = tree.create(Kind::Row);
+    tree.set(
+        row,
+        Attr::Send(Moves::Number, Some(To(100.0, (400.0, 40.0)))),
+    );
+    for i in 0..2 {
+        let b = tree.create(Kind::Paint(None));
+        tree.set(b, Attr::Painter(Some(Painted::new(Beside))));
+        tree.set(b, Attr::Focusable(Some(4.0)));
+        tree.set(b, Attr::Id(Some(i.to_string())));
+        tree.append(row, b);
+    }
+    tree.append(tree.root(), row);
+    frame(&mut tree);
+    assert_eq!(
+        tree.drawn("1"),
+        Some(Rect::from_xywh(150.0, 0.0, 50.0, 50.0))
+    );
+    assert!(!tree.pointer(at(75.0, 25.0, PointerKind::Move), &mut |_, _| false));
+    assert!(tree.pointer(at(175.0, 25.0, PointerKind::Move), &mut |_, _| false));
+    tree.set(
+        row,
+        Attr::Send(Moves::Number, Some(To(200.0, (400.0, 40.0)))),
+    );
+    settle(&mut tree);
+    let on = Rect::from_xywh(250.0, 0.0, 50.0, 50.0);
+    assert_eq!(
+        (tree.drawn("1"), tree.plate_rect().unwrap().0),
+        (Some(on), on)
+    );
+}
+
+/// Under Reduce Motion what is in a carousel goes to its goal, and what is not is there.
+#[test]
+fn a_carousel_goes_its_way_under_reduce_motion() {
+    for carousel in [false, true] {
+        let mut tree = Tree::default();
+        let row = tree.create(Kind::Row);
+        tree.set(row, Attr::Carousel(carousel));
+        let b = block(&mut tree, 50.0);
+        tree.set(b, Attr::Id(Some("b".into())));
+        tree.append(row, b);
+        tree.append(tree.root(), row);
+        for goal in [0.0, 100.0] {
+            tree.set(b, Attr::Send(Moves::X, Some(To(goal, (400.0, 40.0)))));
+            frame_reduced(&mut tree);
+        }
+        let at = tree.drawn("b").unwrap().left;
+        assert_eq!(at < 50.0, carousel, "{at}");
+        settle(&mut tree);
+        assert_eq!(tree.drawn("b").unwrap().left, 100.0);
+    }
+}
+
+/// A row with something in it that is wider than its middle leaves room for shows the start of it
+/// until it has focus, and the middle of it from then on.
+#[test]
+fn a_row_that_never_had_focus_stands_at_its_start() {
+    let mut tree = Tree::default();
+    let row = tree.create(Kind::Scroll(Default::default()));
+    tree.set(row, Attr::Sideways(true));
+    tree.set(row, Attr::Edge(true));
+    tree.set(row, Attr::Follow(Some(Follow::Current)));
+    let above = block(&mut tree, 20.0);
+    let wide = [0, 1].map(|_| {
+        let b = block(&mut tree, 20.0);
+        tree.set(b, Attr::Width(Some(390.0)));
+        tree.append(row, b);
+        b
+    });
+    tree.append(tree.root(), above);
+    tree.append(tree.root(), row);
+    let left = |tree: &mut Tree| {
+        frame_reduced(tree);
+        settle(tree);
+        tree.on_screen(wide[0]).left
+    };
+    let edge = Frame::default().edge(1.0) as f32;
+    assert_eq!(left(&mut tree), edge);
+    tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+    assert_eq!(left(&mut tree), 5.0, "390 in the middle of 400");
+}
+
+/// A step along a row that keeps its current item in the middle glides. Under Reduce Motion the row
+/// is there at once, unless it is a carousel.
+#[test]
+fn a_row_jumps_to_its_current_item_under_reduce_motion() {
+    for (reduced, carousel) in [(false, false), (true, false), (true, true)] {
+        let mut tree = Tree::default();
+        let row = tree.create(Kind::Scroll(Default::default()));
+        tree.set(row, Attr::Sideways(true));
+        tree.set(row, Attr::Follow(Some(Follow::Current)));
+        tree.set(row, Attr::Carousel(carousel));
+        for _ in 0..4 {
+            let b = block(&mut tree, 20.0);
+            tree.set(b, Attr::Width(Some(200.0)));
+            tree.append(row, b);
+        }
+        tree.append(tree.root(), row);
+        let frame = if reduced { frame_reduced } else { super::frame };
+        frame(&mut tree);
+        for _ in 0..2 {
+            tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
+        }
+        (0..2).for_each(|_| frame(&mut tree));
+        let s = tree.scrolled(row).unwrap().scroll;
+        assert_eq!(s.destination(), 300.0);
+        assert_eq!(s.offset == 300.0, reduced && !carousel, "{}", s.offset);
+    }
+}
+
+/// A list let go of past its end springs back, also where something is laid out in the same frame.
+#[test]
+fn a_list_let_go_past_its_end_springs_back_through_a_layout() {
+    let (mut tree, scroll, _) = list(20);
+    settle(&mut tree);
+    let finger = |kind| at(200.0, 100.0, kind);
+    for kind in [
+        PointerKind::PanStart { horizontal: false },
+        PointerKind::Pan { dx: 0.0, dy: 60.0 },
+    ] {
+        tree.pan(finger(kind), &mut |_, _| false);
+    }
+    frame(&mut tree);
+    let past = tree.scrolled(scroll).unwrap().scroll.offset;
+    assert!(past < -20.0, "{past}");
+    tree.pan(
+        finger(PointerKind::Fling { vx: 0.0, vy: 0.0 }),
+        &mut |_, _| false,
+    );
+    let more = block(&mut tree, 50.0);
+    tree.append(scroll, more);
+    frame(&mut tree);
+    let now = tree.scrolled(scroll).unwrap().scroll.offset;
+    assert!(past < now && now < past / 2.0, "{past} {now}");
+}
+
 /// A plate that lands on a wide row bulges as far as the side of the list. A move to a key outside
 /// the list, and one back, take it from there without a jump, however soon they come.
 #[test]

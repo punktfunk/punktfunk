@@ -69,7 +69,7 @@ impl Kind {
 
 /// Where a scroll keeps the focused node, as far as its ends let it. A scroll that names none
 /// keeps it as a list does ([`crate::widgets::rest`]), and a sideways one in the middle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) enum Follow {
     /// Where its first focus target rests, so that the others pass through that place. It glides
@@ -82,9 +82,28 @@ pub(crate) enum Follow {
     /// scroll goes to its start. A list goes to its end where focus is under it, so that its last row
     /// is whole, and stays where it is where focus is over it.
     Centre,
-    /// In the middle, and wherever focus is: the scroll goes by its current target, or by its first
-    /// one until it had focus. It glides under Reduce Motion too, as [`Self::Start`] does.
+    /// In the middle, and wherever focus is: the scroll goes by its current target, or by the only
+    /// one it has. One with more stands at its start until it had focus.
     Current,
+    /// In view, with this much air above and below it, design units: a scroll that runs down goes
+    /// only as far as that takes, from where it is headed. Around focus it shows all of what says so
+    /// ([`Attr::Whole`]), and of something longer than the view its top. It goes back to its start
+    /// once focus is elsewhere.
+    Shown(f32),
+}
+
+/// How far a scroll that runs down is drawn past its own ends. A page is drawn to the foot of the
+/// canvas, under what a screen's owner draws over it there. While that blurs what lies under it
+/// ([`crate::blur::active`]) the page is drawn to the top of the canvas too, and its ends do not fade.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)] // A component names what it needs.
+pub(crate) enum Page {
+    /// To both ends of the canvas.
+    Whole,
+    /// Above its own top it fades out over this length, design units.
+    Fades(f32),
+    /// Its own top cuts it: something else is drawn above.
+    Below,
 }
 
 /// How a sideways scroll of words makes room for what it holds, before it scrolls. The space between
@@ -170,6 +189,10 @@ pub(crate) struct Scrolled {
     pub(super) still: bool,
     /// [`Attr::Lines`]
     pub(super) lines: Option<f32>,
+    /// [`Attr::Page`]
+    pub(super) page: Option<Page>,
+    /// [`Attr::Beyond`]
+    pub(super) beyond: Option<f32>,
     /// [`Attr::Under`]
     pub(super) under: Option<f32>,
     /// Where its content starts, px from its left: under the node it hangs from.
@@ -199,6 +222,8 @@ impl Default for Scrolled {
             hangs: false,
             still: false,
             lines: None,
+            page: None,
+            beyond: None,
             under: None,
             lead: 0.0,
             reach: 0.0,
@@ -350,11 +375,21 @@ pub(crate) enum Attr {
     /// gone that one is not drawn. How it comes and leaves ([`Enter::From`]) says on which spring.
     Lifts(Option<String>),
     Recoil(Option<Recoil>),
+    /// What it holds goes along as one row. A value given to it or to what it holds is on its way
+    /// under Reduce Motion too, and so is a scroll, as one that follows [`Follow::Start`].
+    Carousel(bool),
     Slide(Option<Slide>),
     /// A scroll runs to the right.
     Sideways(bool),
     Follow(Option<Follow>),
+    Page(Option<Page>),
+    /// A scroll that keeps focus [`Follow::Shown`] shows all of this node while focus is in it, and
+    /// this much of what stands above it, design units.
+    Whole(Option<f32>),
     Tight(Option<Tight>),
+    /// A sideways scroll shows what it holds this far past its own sides, design units, and cuts it
+    /// there, however far it is scrolled.
+    Beyond(Option<f32>),
     /// A sideways scroll belongs to the current node of the one before it: it starts under that
     /// node and goes where that one goes. A wheel and a jump in it go along the row before it.
     Hangs(bool),
@@ -416,10 +451,14 @@ pub(super) struct Node {
     pub(super) cut: bool,
     /// [`Attr::Dark`]
     pub(super) dark: bool,
+    /// [`Attr::Carousel`]
+    pub(super) carousel: bool,
     /// [`Attr::Over`]
     over: bool,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
+    /// [`Attr::Whole`]
+    pub(super) whole: Option<f32>,
     /// [`Attr::Modal`]
     pub(super) modal: bool,
     /// [`Attr::Input`]
@@ -445,8 +484,10 @@ pub(super) struct Node {
     pub(super) born: Option<f64>,
     /// Its owner has removed it. It takes no room, and stays until nothing in it leaves any more.
     pub(super) removed: bool,
-    /// What it last heard of its size ([`super::Event::Room`]).
+    /// What it last heard of its size ([`super::Event::Room`]), and of how much of it shows
+    /// ([`super::Event::Shows`]).
     pub(super) heard: Option<(f64, f64)>,
+    pub(super) shows: Option<f64>,
 }
 
 impl Node {
@@ -645,6 +686,8 @@ pub(crate) struct Tree {
     /// Where the content of the plate's scroll started on screen as it was last drawn, px, and how
     /// fast that went, px a second.
     pub(super) carried: ((f32, f32), (f32, f32)),
+    /// What of the canvas the last frame could draw on, px, from the root's corner.
+    pub(super) canvas: Option<Rect>,
     /// The removed nodes that still leave ([`Node::removed`]).
     pub(super) leaving: Vec<NodeId>,
     /// The nodes that listen for a pointer, in paint order, as last drawn.
@@ -692,7 +735,7 @@ pub(super) struct Order {
     /// The scrolls in what leaves. They go on to where they were going and follow nothing.
     pub(super) coasting: Vec<NodeId>,
     pub(super) windows: Vec<NodeId>,
-    /// Those that listen for their size.
+    /// Those that listen for their size, or for how much of them shows.
     pub(super) rooms: Vec<NodeId>,
     /// Those that move by themselves.
     pub(super) moving: Vec<NodeId>,
@@ -733,6 +776,7 @@ impl Default for Tree {
             behind: Vec::new(),
             plate: Plate::soft(),
             carried: ((0.0, 0.0), (0.0, 0.0)),
+            canvas: None,
             plate_off: 0.0,
             leaving: Vec::new(),
             surfaces: Vec::new(),
@@ -774,8 +818,10 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         wheel: None,
         cut: false,
         dark: false,
+        carousel: false,
         over: false,
         aims: false,
+        whole: None,
         modal: false,
         input: None,
         label: None,
@@ -791,6 +837,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         born: None,
         removed: false,
         heard: None,
+        shows: None,
     };
     nodes
         .new_leaf_with_context(style, node)
@@ -1045,6 +1092,9 @@ impl Tree {
             Attr::Hangs(on) => self.scrolling(node, |s| s.hangs = on),
             Attr::Still(on) => self.scrolling(node, |s| s.still = on),
             Attr::Lines(v) => self.scrolling(node, |s| s.lines = v),
+            Attr::Page(page) => self.scrolling(node, |s| s.page = page),
+            Attr::Beyond(more) => self.scrolling(node, |s| s.beyond = more),
+            Attr::Whole(more) => self.node_mut(node).whole = more,
             Attr::Under(v) => self.scrolling(node, |s| s.under = v),
             Attr::Soft(v) => {
                 self.scrolling(node, |s| s.deep = v);
@@ -1090,6 +1140,7 @@ impl Tree {
             Attr::Wheel(notch) => self.node_mut(node).wheel = notch,
             Attr::Cut(on) => self.node_mut(node).cut = on,
             Attr::Dark(on) => self.node_mut(node).dark = on,
+            Attr::Carousel(on) => self.node_mut(node).carousel = on,
             Attr::Over(on) => {
                 self.node_mut(node).over = on;
                 self.order = None;
@@ -1544,11 +1595,14 @@ impl Tree {
                 Axis::Horizontal => (whole.width(), reach.0),
             };
             s.reach = reach;
-            let offset = s.scroll.offset;
+            let (offset, had) = (s.scroll.offset, s.scroll.view);
             s.scroll.lay_out(s.axis, view, s.furthest(view));
             if moves && s.axis == Axis::Vertical {
-                // Past its end now, it springs back to it.
-                s.scroll.offset = offset;
+                // Past its end now, it springs back to it, unless less than half of its view would
+                // show anything.
+                if reach - offset >= view.min(had).min(reach) / 2.0 {
+                    s.scroll.offset = offset;
+                }
                 s.end.pos += f64::from(if by.1 == 0.0 { shorter } else { 0.0 });
             }
             s.soft = (s.deep.map_or(SOFT_EDGE, f64::from) * k) as f32;
@@ -1903,7 +1957,7 @@ impl Tree {
         if n.motion.is_some() {
             order.moving.push(node);
         }
-        if n.listens.contains(&"room") && !leaves {
+        if !leaves && (n.listens.iter()).any(|l| matches!(*l, "room" | "shows")) {
             order.rooms.push(node);
         }
         order.typed |= !leaves && n.input.as_ref().is_some_and(|i| i.system);

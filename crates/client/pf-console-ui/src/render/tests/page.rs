@@ -1,0 +1,253 @@
+//! A page: a scroll that is drawn past its own ends and goes only as far as it takes.
+
+use super::*;
+use crate::blur::{set_style_override, Style};
+use MenuDir::{Down, Up};
+
+/// Twenty blocks 50 high, two of them to a line that says it is shown whole, in a page with 40 px
+/// over it and 60 under it. A line has a heading 30 high over it, and the first line shows it.
+fn page(page: Page) -> (Tree, NodeId) {
+    let mut tree = Tree::default();
+    let [head, foot] = [40.0, 60.0].map(|h| {
+        let n = tree.create(Kind::Column);
+        tree.set(n, Attr::Height(Some(h)));
+        n
+    });
+    let scroll = tree.create(Kind::Scroll(Default::default()));
+    tree.set(scroll, Attr::Grow(true));
+    tree.set(scroll, Attr::Follow(Some(Follow::Shown(10.0))));
+    tree.set(scroll, Attr::Page(Some(page)));
+    for i in 0..10 {
+        let heading = tree.create(Kind::Column);
+        tree.set(heading, Attr::Height(Some(30.0)));
+        let line = tree.create(Kind::Column);
+        tree.set(line, Attr::Whole(Some(if i == 0 { 30.0 } else { 0.0 })));
+        for _ in 0..2 {
+            let b = block(&mut tree, 50.0);
+            tree.append(line, b);
+        }
+        tree.append(scroll, heading);
+        tree.append(scroll, line);
+    }
+    for n in [head, scroll, foot] {
+        tree.append(tree.root(), n);
+    }
+    (tree, scroll)
+}
+
+fn offset(tree: &Tree, scroll: NodeId) -> f32 {
+    let Kind::Scroll(s) = &tree.node(scroll).kind else {
+        unreachable!()
+    };
+    s.scroll.destination()
+}
+
+/// The view is 200 high: a line and its air stand in it, and the scroll moves only for one that does
+/// not. The first line counts with its heading.
+#[test]
+fn a_page_goes_only_as_far_as_it_takes_to_show_a_line_whole() {
+    let (mut tree, scroll) = page(Page::Whole);
+    frame_reduced(&mut tree);
+    assert_eq!(offset(&tree, scroll), 0.0);
+    let mut step = |dir| {
+        tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+        frame_reduced(&mut tree);
+        offset(&tree, scroll)
+    };
+    // Lines start at 30, 160 and 290 and are 100 high.
+    assert_eq!([(); 4].map(|_| step(Down)), [0.0, 70.0, 70.0, 200.0]);
+    assert_eq!([(); 4].map(|_| step(Up)), [150.0, 150.0, 0.0, 0.0]);
+    step(Down);
+    step(Down);
+    tree.leave(&mut |_, _| false);
+    frame_reduced(&mut tree);
+    assert_eq!(offset(&tree, scroll), 0.0, "focus is elsewhere");
+}
+
+/// A node hears how much of it stands above the end of its page, once and whenever that changes.
+#[test]
+fn a_node_hears_how_much_of_it_shows() {
+    let (mut tree, scroll) = page(Page::Whole);
+    // The second line, 100 high from 160 down, in a view of 200.
+    let line = tree.nodes.child_at_index(scroll, 3).unwrap();
+    tree.name(line, 7);
+    tree.listen(line, "shows", true);
+    let ui = Frame::default().next(Frame::default().ink, true, false, 0.0);
+    let hear = |tree: &mut Tree| {
+        let mut heard = Vec::new();
+        for _ in 0..2 {
+            frame_with(tree, (400.0, 300.0), 1.0, &ui, &mut |name, ev| {
+                heard.push((name, ev));
+                false
+            });
+        }
+        heard
+    };
+    assert_eq!(hear(&mut tree), [(7, Event::Shows(40.0))]);
+    tree.menu(MenuEvent::Move(Down), &mut |_, _| false);
+    assert_eq!(hear(&mut tree), []);
+    tree.menu(MenuEvent::Move(Down), &mut |_, _| false);
+    assert_eq!(hear(&mut tree), [(7, Event::Shows(100.0))]);
+}
+
+/// Of a line that has no room the top shows.
+#[test]
+fn a_page_shows_the_top_of_a_line_longer_than_it_is() {
+    let (mut tree, scroll) = page(Page::Whole);
+    frame_with(
+        &mut tree,
+        (400.0, 190.0),
+        1.0,
+        &Frame::default(),
+        &mut |_, _| false,
+    );
+    for _ in 0..2 {
+        tree.menu(MenuEvent::Move(Down), &mut |_, _| false);
+    }
+    frame(&mut tree);
+    frame_at(&mut tree, (400.0, 190.0), 1.0);
+    assert_eq!(offset(&tree, scroll), 150.0);
+}
+
+/// The rows of `page` that are drawn on, a canvas of 400 by 300 px whole, once it is scrolled to the
+/// middle, as the first and the last of them. The page is 50 px in from the canvas's ends.
+fn drawn(kind: Page) -> (i32, i32) {
+    let (mut tree, scroll) = page(kind);
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+    let rect = Rect::from_ltrb(0.0, 50.0, 400.0, 250.0);
+    let ui = Frame::default().next(Frame::default().ink, true, false, 0.0);
+    for i in 0..2 {
+        FONTS.with(|f| tree.frame(surface.canvas(), &ui, f, rect, 1.0, 0.1, &mut |_, _| false));
+        if i == 0 {
+            tree.scrolled(scroll).unwrap().scroll.pan(430.0);
+        }
+    }
+    let on = |y: i32| {
+        tree.painted()
+            .iter()
+            .skip(1)
+            .any(|r| r.top <= y && y < r.bottom)
+    };
+    let rows = || (0..300).filter(|y| on(*y));
+    (rows().next().unwrap(), rows().next_back().unwrap())
+}
+
+/// Its own ends are at 90 and 190. What is drawn under a tray that blurs runs on to both ends of the
+/// canvas, but for a page that something is drawn above. Where nothing blurs it starts at its top.
+#[test]
+fn a_page_is_drawn_to_the_ends_of_the_canvas() {
+    assert_eq!(drawn(Page::Whole), (0, 299));
+    assert_eq!(drawn(Page::Fades(16.0)), (0, 299));
+    assert_eq!(drawn(Page::Below), (88, 299));
+    set_style_override(Some(Style::Off));
+    assert_eq!(drawn(Page::Whole), (88, 299));
+    set_style_override(None);
+}
+
+/// What a sideways scroll holds shows wherever in the page that scroll stands.
+#[test]
+fn a_sideways_scroll_shows_far_down_a_page() {
+    let (mut tree, scroll) = page(Page::Whole);
+    let row = tree.create(Kind::Scroll(Default::default()));
+    tree.set(row, Attr::Sideways(true));
+    let b = block(&mut tree, 50.0);
+    tree.set(b, Attr::Width(Some(50.0)));
+    tree.set(b, Attr::Id(Some("last".into())));
+    tree.append(row, b);
+    tree.append(scroll, row);
+    tree.focus_on("last", &mut |_, _| false);
+    frame_reduced(&mut tree);
+    assert!(offset(&tree, scroll) > 900.0, "three screens down");
+    assert!(tree.shows().any(|id| id == "last"));
+}
+
+/// A finger parks a page where it lets go. The next step shows focus again, one that finds nothing
+/// that way too, and so does focus that goes elsewhere.
+#[test]
+fn a_refused_step_brings_a_parked_page_back_to_focus() {
+    let (mut tree, scroll) = page(Page::Whole);
+    frame_reduced(&mut tree);
+    let park = |tree: &mut Tree| {
+        tree.scrolled(scroll).unwrap().follow = false;
+        tree.scrolled(scroll).unwrap().scroll.jump(600.0);
+        frame_reduced(tree);
+        assert_eq!(offset(tree, scroll), 600.0);
+    };
+    for steer in [
+        |tree: &mut Tree| {
+            tree.menu(MenuEvent::Move(MenuDir::Left), &mut |_, _| false);
+        },
+        |tree: &mut Tree| tree.refuse(MenuDir::Up),
+        |tree: &mut Tree| tree.leave(&mut |_, _| false),
+    ] {
+        park(&mut tree);
+        steer(&mut tree);
+        frame_reduced(&mut tree);
+        assert_eq!(offset(&tree, scroll), 0.0);
+    }
+}
+
+/// A page that loses most of what it holds never shows nothing: it stands at its new end at once. One
+/// that loses little springs back there, and rests at that end.
+#[test]
+fn a_page_that_gets_much_shorter_still_shows_something() {
+    for (keeps, max, springs) in [(4, 60.0, false), (19, 1_000.0, true)] {
+        let (mut tree, scroll) = page(Page::Whole);
+        frame_reduced(&mut tree);
+        rest_after(&mut tree, &[Down; 19]);
+        assert_eq!(offset(&tree, scroll), 1_100.0);
+        let past = |i| tree.child(scroll, i);
+        let gone: Vec<_> = (keeps..20).map(past).collect();
+        gone.into_iter().for_each(|n| tree.remove(n));
+        frame(&mut tree);
+        let s = tree.scrolled(scroll).unwrap().scroll;
+        assert_eq!(s.offset > max, springs, "{}", s.offset);
+        rest_after(&mut tree, &[]);
+        assert_eq!(offset(&tree, scroll), max);
+    }
+}
+
+/// Focus that comes from elsewhere, once a finger lifts, leaves the page where that put it. A step
+/// into the page has it show what gets focus.
+#[test]
+fn focus_from_elsewhere_leaves_a_page_where_a_finger_parked_it() {
+    for (parked, stands) in [(true, 60.0), (false, 0.0)] {
+        let (mut tree, scroll) = page(Page::Whole);
+        let block = tree.child(tree.child(scroll, 1), 0);
+        tree.set(block, Attr::Id(Some("first".into())));
+        frame_reduced(&mut tree);
+        tree.leave(&mut |_, _| false);
+        let s = tree.scrolled(scroll).unwrap();
+        (s.follow, s.scroll.offset) = (!parked, 60.0);
+        tree.focus_on("first", &mut |_, _| false);
+        frame_reduced(&mut tree);
+        assert_eq!(offset(&tree, scroll), stands);
+    }
+}
+
+/// A target is drawn where it stands on screen, all of it where a part shows. What the page has
+/// scrolled away is drawn nowhere.
+#[test]
+fn a_target_is_drawn_where_any_of_it_shows() {
+    let (mut tree, scroll) = page(Page::Below);
+    tree.set(scroll, Attr::Id(Some("page".into())));
+    for (i, name) in ["first", "second"].into_iter().enumerate() {
+        let line = tree.child(scroll, 1);
+        let block = tree.child(line, i);
+        tree.set(block, Attr::Id(Some(name.into())));
+    }
+    frame_reduced(&mut tree);
+    let first = Rect::from_xywh(0.0, 70.0, 400.0, 50.0);
+    assert_eq!(tree.drawn("first"), Some(first));
+    assert_eq!(tree.offset("page"), Some(0.0));
+    let s = tree.scrolled(scroll).unwrap();
+    s.follow = false;
+    s.scroll.jump(100.0);
+    frame_reduced(&mut tree);
+    assert_eq!(tree.offset("page"), Some(100.0));
+    let second = Rect::from_xywh(0.0, 20.0, 400.0, 50.0);
+    assert_eq!(
+        (tree.drawn("first"), tree.drawn("second")),
+        (None, Some(second))
+    );
+}
