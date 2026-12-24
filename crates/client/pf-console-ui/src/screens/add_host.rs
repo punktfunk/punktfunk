@@ -599,6 +599,26 @@ mod tests {
         );
     }
 
+    /// The keyboard is the screen's, and an address's menu takes its place for a while only: it comes
+    /// back on the key that had focus last.
+    #[test]
+    fn the_keyboard_keeps_its_key_behind_an_address_menu() {
+        let mut bed = bed(&[listed(true)]);
+        bed.ok();
+        bed.go(Right);
+        bed.pad(MenuEvent::Back);
+        bed.down(2);
+        bed.ok();
+        bed.frames(1);
+        assert_eq!(bed.focus().as_deref(), Some("Use"));
+        bed.pad(MenuEvent::Back);
+        bed.frames(1);
+        bed.down(2);
+        bed.ok();
+        assert_eq!(bed.open(), Some(Field::Add));
+        assert_eq!(bed.focus().as_deref(), Some("key 1 1"));
+    }
+
     /// The rows say what the list holds, and the listed form and an address's menu both draw. The
     /// menu closes by itself once its address is in use, and focus is on that one's row.
     #[test]

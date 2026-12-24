@@ -15,21 +15,21 @@ pub(crate) fn View(
     /// What the address's menu offers, while it is up.
     menu: Option<Vec<RowSpec>>,
 ) -> Element {
-    if let Some(rows) = menu {
-        return rsx! {
+    rsx! {
+        if let Some(rows) = menu {
             column { fill: true, grow: true, onback: |_| send(Msg::Shut),
                 List { rows, at: 0, anew: true, onpick: |i| send(Msg::Act(i)), onadjust: |_| () }
             }
-        };
-    }
-    rsx! {
-        Blurb { words: pf_l10n::client::hosts_add_hint(), yields: true }
-        List {
-            rows: rows.clone(),
-            typing,
-            onpick: |i| send(Msg::Pick(i)),
-            ontyped: |typed| send(Msg::Typed(typed)),
+        } else {
+            Blurb { words: pf_l10n::client::hosts_add_hint(), yields: true }
+            List {
+                rows: rows.clone(),
+                typing,
+                onpick: |i| send(Msg::Pick(i)),
+                ontyped: |typed| send(Msg::Typed(typed)),
+            }
         }
+        // Beside the menu too: it keeps its last key for the next field.
         Keyboard { rows, typing, ontyped: |typed| send(Msg::Typed(typed)) }
     }
 }
