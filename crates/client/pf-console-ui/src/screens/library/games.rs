@@ -380,8 +380,12 @@ impl Library {
             false => at.checked_sub(1).map(|i| &s.stops[i]),
         };
         let Some(&line) = next else {
-            // Up from the first line goes to the tabs over the page.
-            fx.focus = (down && s.zone == Zone::Grid).then_some(Focus::Refused(dir));
+            // The grid alone, under the hosts, recoils. Elsewhere the step only brings focus back into
+            // view: Up goes on to the tabs.
+            fx.focus = Some(match self.embedded {
+                true => Focus::Refused(dir),
+                false => Focus::On(s.id(s.zone, self.cursor)),
+            });
             return Some(MenuPulse::Boundary);
         };
         let from = match s.zone {

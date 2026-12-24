@@ -2258,3 +2258,41 @@ fn a_shelf_glides_under_reduce_motion() {
     let to = at(&bed);
     assert!(to < way && way < from, "{from} {way} {to}");
 }
+
+/// Down on the last row is refused. Only under the hosts does the grid recoil from it. In the tab
+/// and in a drilled shelf it holds still, and a page that a finger had scrolled shows focus again.
+#[test]
+fn the_last_row_refuses_down() {
+    let pixels = |bed: &mut Bed| {
+        bed.surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 1.0));
+        bed.frames(1);
+        let shot = bed.surface.image_snapshot();
+        let shot = shot.peek_pixels().expect("a raster");
+        shot.bytes().expect("its pixels").to_vec()
+    };
+    let hosted = || LibraryScreen::embedded(&host());
+    let drilled = || LibraryScreen::new(&host()).plain();
+    for (page, recoils) in [(hosted(), true), (drilled(), false)] {
+        let mut bed = Bed::of(page, LibraryView::Grid).list(many(60));
+        bed.screen.set_quiet(false);
+        let last = bed.list_now().view.len() - 1;
+        bed.go_to(last);
+        bed.settle();
+        let (rests, drew) = (bed.card(last), pixels(&mut bed));
+        let (pulse, _) = bed.press(go(Down));
+        assert!(matches!(pulse, Some(MenuPulse::Boundary)));
+        bed.frames(2);
+        assert_eq!(pixels(&mut bed) != drew, recoils);
+        bed.settle();
+
+        let at = bed.rect.center();
+        bed.point(at, PointerKind::PanStart { horizontal: false });
+        bed.point(at, PointerKind::Pan { dx: 0.0, dy: 900.0 });
+        bed.point(at, PointerKind::Fling { vx: 0.0, vy: 0.0 });
+        bed.settle();
+        assert_eq!(bed.card(last), None, "out of view");
+        bed.press(go(Down));
+        bed.settle();
+        assert_eq!(bed.card(last), rests, "and back");
+    }
+}
