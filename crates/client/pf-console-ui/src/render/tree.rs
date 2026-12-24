@@ -280,6 +280,9 @@ pub(crate) enum Attr {
     Focusable(Option<f32>),
     /// Its painter alone shows that it has focus ([`super::Look::focus`]): no plate comes to it.
     Bare(bool),
+    /// Nothing shows or says that something in it has focus, as while a screen waits for an answer.
+    /// What has focus still takes every input.
+    HidesFocus(bool),
     /// Focus goes to it once, when it comes, as to the current choice of a list that opens. Of
     /// several that come together the first gets it. With focus outside the tree ([`Tree::leave`])
     /// none does.
@@ -326,6 +329,9 @@ pub(crate) enum Attr {
     /// gone that one is not drawn. How it comes and leaves ([`Enter::From`]) says on which spring.
     Lifts(Option<String>),
     Recoil(Option<Recoil>),
+    /// Where what stands before it in its column gets shorter or longer, it goes to its new place
+    /// from the one it had, as fast as a tray comes.
+    Glides(bool),
     Slide(Option<Slide>),
     /// A scroll runs to the right.
     Sideways(bool),
@@ -364,6 +370,8 @@ pub(super) struct Node {
     pub(super) focusable: Option<f32>,
     /// [`Attr::Bare`]
     pub(super) bare: bool,
+    /// [`Attr::HidesFocus`]
+    hides_focus: bool,
     /// [`Attr::Autofocus`], and whether it has been listed as a target.
     pub(super) autofocus: bool,
     met: bool,
@@ -711,6 +719,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         listens: Vec::new(),
         focusable: None,
         bare: false,
+        hides_focus: false,
         autofocus: false,
         met: false,
         group: None,
@@ -1014,6 +1023,7 @@ impl Tree {
                 self.order = None;
             }
             Attr::Bare(on) => self.node_mut(node).bare = on,
+            Attr::HidesFocus(on) => self.node_mut(node).hides_focus = on,
             Attr::Autofocus(on) => self.node_mut(node).autofocus = on,
             Attr::Group(group) => self.node_mut(node).group = group,
             Attr::Line(on) => self.node_mut(node).line = on,
@@ -1050,6 +1060,7 @@ impl Tree {
             Attr::Shown(on) => self.show(node, on),
             Attr::Lifts(id) => self.motion(node).lifts = id,
             Attr::Recoil(recoil) => self.motion(node).recoil = recoil,
+            Attr::Glides(on) => self.motion(node).glides = on,
             Attr::Slide(slide) => self.motion(node).slide(slide),
             Attr::Sideways(on) => {
                 let axis = if on { Axis::Horizontal } else { Axis::Vertical };
@@ -1451,6 +1462,9 @@ impl Tree {
             let whole = f64::from(u8::from(reach.1 <= whole.height()));
             motion.send(Moves::Opacity, Some(To(whole, (TRAY_K, TRAY_C))));
         }
+        if let Some(motion) = n.motion.as_mut().filter(|m| moves && m.glides) {
+            motion.behind.pos -= f64::from(by.1);
+        }
         let mut inner = scroll;
         if let Kind::Scroll(s) = &mut n.kind {
             let (view, reach) = match s.axis {
@@ -1704,10 +1718,13 @@ impl Tree {
         }
     }
 
-    /// The node that shows it has focus: none while the platform's keyboard types into the open field.
+    /// The node that shows it has focus: none while the platform's keyboard types into the open field,
+    /// and none in a node with [`Attr::HidesFocus`].
     pub(super) fn shows_focus(&self) -> Option<NodeId> {
-        self.focus
-            .filter(|_| !self.order.as_ref().is_some_and(|o| o.typed))
+        let typed = self.order.as_ref().is_some_and(|o| o.typed);
+        let stands = |n: &NodeId| self.nodes.get_node_context(*n).is_some();
+        let hides = |n: NodeId| self.up(n).any(|n| self.node(n).hides_focus);
+        self.focus.filter(|n| !typed && stands(n) && !hides(*n))
     }
 
     /// The scrolls, as last [`Self::listed`].

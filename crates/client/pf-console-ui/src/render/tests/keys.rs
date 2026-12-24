@@ -261,6 +261,56 @@ fn the_end_of_a_list_goes_where_it_has_to() {
     assert_eq!(list_end(&tree), whole);
 }
 
+/// What stands under a list and glides goes with the list's end as a tray comes, and back as it goes.
+/// Under Reduce Motion it is there at once.
+#[test]
+fn what_glides_goes_with_the_end_of_the_list() {
+    let (mut tree, _, _) = rows();
+    let line = block(&mut tree, 20.0);
+    tree.set(line, Attr::Glides(true));
+    tree.append(tree.root(), line);
+    frame(&mut tree);
+    assert_eq!(top(&tree, line), 280.0, "a new one stands at once");
+    let (slot, _, tray, _) = keyboard(&mut tree, "2");
+    let mut last = 280.0;
+    for _ in 0..60 {
+        frame(&mut tree);
+        let now = top(&tree, line);
+        assert!((now - last).abs() < 40.0 && now >= 129.0, "{last} {now}");
+        last = now;
+    }
+    assert_eq!(last, 130.0);
+    tree.remove(slot);
+    tree.remove(tray);
+    frame(&mut tree);
+    let now = top(&tree, line);
+    assert!(now > 130.0 && now < 200.0, "{now}");
+    (0..60).for_each(|_| frame(&mut tree));
+    keyboard(&mut tree, "2");
+    frame_reduced(&mut tree);
+    assert_eq!(top(&tree, line), 130.0);
+}
+
+/// While a node hides focus, no row in it looks as if it had any, no plate shows and nothing is said.
+/// A step still goes to the next row, and that one shows it as soon as the node hides it no more.
+#[test]
+fn a_node_can_hide_which_row_has_focus() {
+    let (mut tree, blocks, looks) = rows();
+    let list = tree.nodes.parent(blocks[0]).unwrap();
+    tree.set(blocks[1], Attr::Label(Some("Two".into())));
+    rest_after(&mut tree, &[]);
+    assert!(looks[0].take().unwrap().on && tree.plate_rect().is_some());
+    tree.set(list, Attr::HidesFocus(true));
+    rest_after(&mut tree, &[MenuDir::Down]);
+    assert!(looks.iter().all(|l| l.take().is_none_or(|l| !l.on)));
+    assert!(tree.plate_rect().is_none() && tree.spoken().is_none());
+    assert_eq!(tree.focus, Some(blocks[1]));
+    tree.set(list, Attr::HidesFocus(false));
+    rest_after(&mut tree, &[]);
+    assert!(looks[1].take().unwrap().on && tree.plate_rect().is_some());
+    assert_eq!(tree.spoken(), Some("Two"));
+}
+
 /// Where a line that yields goes from over a list, the list's rows and its start set out from where
 /// they were, though they are laid out higher at once.
 #[test]

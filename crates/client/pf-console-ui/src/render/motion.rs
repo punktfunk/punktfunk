@@ -298,8 +298,11 @@ pub(super) struct Motion {
     absent: Option<Absent>,
     /// The tree's clock when it has left at the latest.
     until: f64,
-    /// How far it still is from where the last layout put it, px along the carousel it stands in.
+    /// How far it still is from where the last layout put it, px along the carousel it stands in, or
+    /// down its column where it `glides`.
     pub(super) behind: Spring,
+    /// [`super::Attr::Glides`]
+    pub(super) glides: bool,
     pub(super) recoil: Option<Recoil>,
     /// [`super::Attr::Lifts`]
     pub(super) lifts: Option<String>,
@@ -681,11 +684,15 @@ impl Tree {
             if let Some(setting) = &mut motion.setting {
                 setting.step(dt, fresh || reduced);
             }
-            motion.behind.step(0.0, SPRING_K, SPRING_C, dt);
+            let (stiff, damp) = match motion.glides {
+                true => (TRAY_K, TRAY_C),
+                false => (SPRING_K, SPRING_C),
+            };
+            motion.behind.step(0.0, stiff, damp, dt);
             motion.behind.settle(0.0, 0.25, 4.0);
             let behind = match axis {
-                Axis::Horizontal => (motion.behind.pos as f32, 0.0),
-                Axis::Vertical => (0.0, motion.behind.pos as f32),
+                Axis::Horizontal if !motion.glides => (motion.behind.pos as f32, 0.0),
+                _ => (0.0, motion.behind.pos as f32),
             };
             let slid = motion.slide.as_mut().map_or(0.0, |s| {
                 let up = s.step(view as f32, dt, snap) * k;

@@ -33,6 +33,9 @@ pub(crate) fn List(
     /// The list takes the place of another one on its screen, and its rows arrive as those did.
     #[props(default)]
     anew: bool,
+    /// Nothing shows or says which row has focus, as while the screen waits for an answer.
+    #[props(default)]
+    hides_focus: bool,
     /// The open text field. Its row is the one with the caret, and what is typed on a keyboard of
     /// the platform goes to `ontyped`.
     #[props(default)]
@@ -77,7 +80,7 @@ pub(crate) fn List(
         heading.into_iter().chain([row])
     });
     rsx! {
-        scroll { grow: true, center: true, edge: !card,
+        scroll { grow: true, center: true, edge: !card, hides_focus,
             column {
                 fill: true,
                 max_width: (!card).then_some(ROW_MAX_W),

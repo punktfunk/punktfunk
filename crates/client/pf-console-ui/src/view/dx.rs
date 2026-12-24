@@ -502,6 +502,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "dark" => Attr::Dark(on()),
         "aims" => Attr::Aims(on()),
         "bare" => Attr::Bare(on()),
+        "hides_focus" => Attr::HidesFocus(on()),
         "modal" => Attr::Modal(on()),
         "line" => Attr::Line(on()),
         "id" => Attr::Id(words()),
@@ -518,6 +519,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "shown" => Attr::Shown(matches!(value, AttributeValue::None) || on()),
         "lifts" => Attr::Lifts(words()),
         "recoil" => Attr::Recoil(own(name, value)),
+        "glides" => Attr::Glides(on()),
         "slides" => Attr::Slide(own(name, value)),
         "sideways" => Attr::Sideways(on()),
         "follow" => Attr::Follow(own(name, value)),
@@ -590,13 +592,13 @@ pub(crate) mod dioxus_elements {
         }
         window { count extent gap }
         scroll {
-            width height grow gap center edge sideways follow tight hangs still lines bleed
+            width height grow gap center edge sideways follow tight hangs still lines bleed hides_focus
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {
             painter value width max_width most height fill grow least focusable bare autofocus aims input
             label id at pin
-            shift_x shift_y scale opacity number enter exit shown lifts
+            shift_x shift_y scale opacity number enter exit shown lifts glides
         }
         text { style tone width max_width grow yields shift_x shift_y scale opacity exit shown }
     }
