@@ -5,6 +5,9 @@
 //! children through soft edges. The focus plate goes under everything in the focused node's
 //! scroll, so it covers no neighbour. It travels from node to node; the node it is on or on its way
 //! to takes it along. What lies wholly outside its scroll is not drawn.
+//!
+//! What stands over the shell's trays ([`super::Attr::Over`]) is walked apart, once the shell has
+//! drawn those over the rest.
 
 use super::motion::{stands, Recoil};
 use super::tree::{id, Follow, Kind, Node, Scrolled, Surface, Tree};
@@ -16,6 +19,7 @@ use crate::el::{Axis, Group, Id, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
 use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
 use crate::widgets::{rest, soft_across, soft_scroll_by, whip, PLATE_AIR};
 use skia_safe::{Canvas, IRect, Matrix, Rect, RoundOut};
+use std::ops::Range;
 use taffy::{NodeId, TaffyTree, TraversePartialTree};
 
 /// How much of the tree's width a sideways scroll draws past the tree's own side. A push shows a
@@ -155,14 +159,28 @@ impl Tree {
         fire: Fire,
     ) {
         self.arrive();
-        let at = self.step(dt);
+        self.step(dt);
         self.run(k, dt, self.fresh);
         self.hang();
         self.lift();
-        self.paint(canvas, ui, fonts, k, dt, at);
+        self.paint(canvas, ui, fonts, k, dt, false);
         self.rest_current(fire);
         (self.fresh, self.steered) = (false, false);
         self.done = std::mem::take(&mut self.work);
+    }
+
+    /// Draws what stands over the shell's trays ([`super::Attr::Over`]), which [`Self::draw`] left
+    /// out of the same frame. It lies over the rest for a pointer too, except for a modal node.
+    #[cfg_attr(not(test), allow(dead_code))] // No screen has something there yet.
+    pub(crate) fn draw_over(
+        &mut self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        k: f64,
+        dt: f64,
+    ) {
+        self.paint(canvas, ui, fonts, k, dt, true);
     }
 
     /// Where a frame in `rect` puts the root's corner.
@@ -279,11 +297,9 @@ impl Tree {
         }
     }
 
-    /// Steps each target's look and the recoil. Answers where the focused node
-    /// stands among the targets.
-    fn step(&mut self, dt: f64) -> Option<usize> {
+    /// Steps each target's look and the recoil.
+    fn step(&mut self, dt: f64) {
         let focus = self.shows_focus();
-        let at = (self.targets().iter()).position(|t| Some(*t) == focus);
         for i in 0..self.targets().len() {
             let target = self.targets()[i];
             let to = f64::from(u8::from(Some(target) == focus));
@@ -304,25 +320,19 @@ impl Tree {
         if self.reduced {
             self.bump = Spring::rest(0.0);
         }
-        at
     }
 
-    fn paint(
-        &mut self,
-        canvas: &Canvas,
-        ui: &Frame,
-        fonts: &Fonts,
-        k: f64,
-        dt: f64,
-        at: Option<usize>,
-    ) {
-        self.places.k = k as f32;
-        self.places.placed.clear();
-        self.places.groups.clear();
-        self.surfaces.clear();
-        self.painted.clear();
-        self.typing = None;
-        self.clock_shows = false;
+    /// Walks the tree without what stands `over` the shell's trays, or that alone.
+    fn paint(&mut self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, k: f64, dt: f64, over: bool) {
+        if !over {
+            self.places.k = k as f32;
+            self.places.placed.clear();
+            self.places.groups.clear();
+            self.surfaces.clear();
+            self.painted.clear();
+            self.typing = None;
+            self.clock_shows = false;
+        }
         let root = self.root();
         let dark = |n: &Node| n.dark && !n.leaves();
         let rides = |s: &Id| {
@@ -330,7 +340,11 @@ impl Tree {
             self.scrolls().contains(&on) || self.nodes.get_node_context(on).is_some_and(dark)
         };
         let lost = self.plate.space().filter(rides);
-        let focus = self.shows_focus().zip(at);
+        let place = |f: &NodeId| self.targets().iter().position(|t| t == f);
+        let focus = self.shows_focus();
+        let focus = focus.zip(focus.as_ref().and_then(place));
+        let (covered, under_modal) = (self.covered() > 0.0, self.modal().is_some());
+        let apart = self.order.as_ref().map_or(&[][..], |o| &o.over);
         let (all, gone) = (self.node(root).rect.with_offset(self.origin), self.gone());
         let light = ui.on_dark();
         let mut walk = Walk {
@@ -351,6 +365,8 @@ impl Tree {
             pressed: self.flash,
             focus,
             lifted: &self.lifted,
+            apart,
+            covered,
             lost,
             recoil: self.bump.pos,
             recoiling: self.recoiling,
@@ -378,11 +394,25 @@ impl Tree {
             moved: Matrix::new_identity(),
             strength: 1.0,
         };
-        if !gone {
-            walk.plate(&view);
-            walk.node(root, &view, Look::STILL);
+        match over {
+            _ if gone => {}
+            false => {
+                walk.plate(&view);
+                walk.node(root, &view, Look::STILL);
+            }
+            true => {
+                for (node, held) in apart {
+                    let n = walk.get(*node);
+                    if !n.gone() {
+                        (walk.targets, walk.leaves) = (held.start, under_modal || n.leaves());
+                        walk.node(*node, &view, Look::STILL);
+                    }
+                }
+            }
         }
-        ui.el.claim(walk.targets);
+        if !over {
+            ui.el.claim(walk.targets);
+        }
         if let Some(caret) = light.and_then(|l| l.caret.get()) {
             ui.caret.set(Some(caret));
         }
@@ -468,6 +498,11 @@ struct Walk<'a> {
     focus: Option<(NodeId, usize)>,
     /// [`Tree::lifted`]
     lifted: &'a [(NodeId, NodeId)],
+    /// What stands over the shell's trays, each with which of the targets are in it. The walk of the
+    /// tree passes it by.
+    apart: &'a [(NodeId, Range<usize>)],
+    /// A modal node has some of the room ([`Tree::covered`]).
+    covered: bool,
     /// The scroll in whose content a plate without a target fades out, or the tree's own.
     lost: Option<Id>,
     recoil: f64,
@@ -479,7 +514,8 @@ struct Walk<'a> {
     push: (f32, f32),
     /// Targets walked so far.
     targets: usize,
-    /// The walk is in something that leaves: it is drawn, and stands in the way of nothing.
+    /// The walk is in something that leaves, or that a modal node lies over: it is drawn, and stands
+    /// in the way of nothing.
     leaves: bool,
     canvas: &'a Canvas,
     /// What the walk draws with here.
@@ -734,6 +770,10 @@ impl<'a> Walk<'a> {
     fn children(&mut self, node: NodeId, view: &View, look: Look<'a>) {
         for i in 0..self.nodes.child_count(node) {
             let child = self.nodes.child_at_index(node, i).expect("a child");
+            if let Some((_, held)) = self.apart.iter().find(|a| a.0 == child) {
+                self.targets = held.end;
+                continue;
+            }
             let (n, was) = (self.get(child), self.leaves);
             if !n.gone() {
                 self.leaves |= n.leaves();
@@ -745,7 +785,8 @@ impl<'a> Walk<'a> {
 
     /// Draws what scrolls in `rect`. The viewport holds the plate's outset around the focused
     /// node; past an end it does only while the scroll rests on that end. A sideways scroll is
-    /// cut there, a list fades, and so does a sideways one of words ([`super::Tight`]). At the
+    /// cut there, a list fades, and so does a sideways one of words ([`super::Tight`]). A list that
+    /// runs on under the shell's trays ([`super::Attr::Under`]) is cut where the canvas ends. At the
     /// tree's own side a sideways one is not cut in view, and it cuts nothing above or below it: a
     /// plate's shadow falls there.
     fn scroll(&mut self, node: NodeId, s: &Scrolled, mut rect: Rect, view: &View, look: Look<'a>) {
@@ -754,7 +795,17 @@ impl<'a> Walk<'a> {
         let (offset, max) = (s.scroll.offset, s.scroll.max);
         let air = (PLATE_AIR * self.k) as f32;
         let past = |hidden: f32| if hidden > 0.5 { 0.0 } else { air };
+        let runs_on = s.under.is_some() && !self.covered;
         let mut clip = match s.axis {
+            Axis::Vertical if runs_on => {
+                let all = self.canvas.local_clip_bounds().unwrap_or(rect);
+                Rect::from_ltrb(
+                    rect.left - air,
+                    all.top.min(rect.top - air),
+                    rect.right + air,
+                    all.bottom.max(rect.bottom + air),
+                )
+            }
             Axis::Vertical => Rect::from_ltrb(
                 rect.left - air,
                 rect.top - past(offset),
@@ -815,6 +866,7 @@ impl<'a> Walk<'a> {
             canvas.restore();
         };
         match s.axis {
+            Axis::Vertical if runs_on => inside(),
             Axis::Vertical => {
                 soft_scroll_by(canvas, ui, clip, rect, (offset, max), s.soft, k, inside);
             }

@@ -165,6 +165,8 @@ pub(crate) struct Scrolled {
     pub(super) still: bool,
     /// [`Attr::Lines`]
     pub(super) lines: Option<f32>,
+    /// [`Attr::Under`]
+    pub(super) under: Option<f32>,
     /// Where its content starts, px from its left: under the node it hangs from.
     pub(super) lead: f32,
     /// How far its content reaches from there, px.
@@ -191,6 +193,7 @@ impl Default for Scrolled {
             hangs: false,
             still: false,
             lines: None,
+            under: None,
             lead: 0.0,
             reach: 0.0,
             rested: false,
@@ -351,6 +354,13 @@ pub(crate) enum Attr {
     Lines(Option<f32>),
     /// Reaches this far past its parent's left side, for what hangs over that side to show.
     Bleed(Option<f32>),
+    /// A list that runs on under the shell's trays, out to the top and the bottom of the canvas. They
+    /// blur what is there, so its own edges are not soft. A tray starts this far before what stands
+    /// over it ([`Tree::trays`]). While a modal node stands the list keeps to its place.
+    Under(Option<f32>),
+    /// It is drawn over the shell's trays: [`Tree::draw`] leaves it out, and [`Tree::draw_over`]
+    /// draws it. It stands in no scroll and in nothing that moves by itself.
+    Over(bool),
     /// How many items a window stands for.
     Count(usize),
     /// How long each item of a window is.
@@ -386,6 +396,8 @@ pub(super) struct Node {
     pub(super) cut: bool,
     /// [`Attr::Dark`]
     pub(super) dark: bool,
+    /// [`Attr::Over`]
+    over: bool,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
     /// [`Attr::Modal`]
@@ -583,8 +595,9 @@ pub(crate) struct Tree {
     filled: Vec<NodeId>,
     /// The scrolls with an [`Attr::Tight`].
     tight: Vec<NodeId>,
-    /// The nodes a frame visits, in tree order; `None` once an edit moved one.
-    pub(super) order: Option<Order>,
+    /// The nodes a frame visits, in tree order; `None` once an edit moved one. Boxed: a screen
+    /// stands beside others in one enum.
+    pub(super) order: Option<Box<Order>>,
     pub(super) places: Places,
     /// [`Tree::painted`]
     pub(super) painted: Vec<IRect>,
@@ -656,6 +669,8 @@ pub(super) struct Order {
     pub(super) windows: Vec<NodeId>,
     /// Those that move by themselves.
     pub(super) moving: Vec<NodeId>,
+    /// Those with [`Attr::Over`], each with which of the targets are in it.
+    pub(super) over: Vec<(NodeId, Range<usize>)>,
     /// The platform's keyboard types into the open field ([`Input::system`]).
     pub(super) typed: bool,
 }
@@ -729,6 +744,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         line: false,
         cut: false,
         dark: false,
+        over: false,
         aims: false,
         modal: false,
         input: None,
@@ -994,6 +1010,7 @@ impl Tree {
             Attr::Hangs(on) => self.scrolling(node, |s| s.hangs = on),
             Attr::Still(on) => self.scrolling(node, |s| s.still = on),
             Attr::Lines(v) => self.scrolling(node, |s| s.lines = v),
+            Attr::Under(v) => self.scrolling(node, |s| s.under = v),
             Attr::Tight(tight) => {
                 self.scrolling(node, |s| s.tight = tight);
                 self.tight.retain(|n| *n != node);
@@ -1032,6 +1049,10 @@ impl Tree {
             Attr::Line(on) => self.node_mut(node).line = on,
             Attr::Cut(on) => self.node_mut(node).cut = on,
             Attr::Dark(on) => self.node_mut(node).dark = on,
+            Attr::Over(on) => {
+                self.node_mut(node).over = on;
+                self.order = None;
+            }
             Attr::Aims(on) => self.node_mut(node).aims = on,
             Attr::Modal(on) => {
                 self.node_mut(node).modal = on;
@@ -1678,7 +1699,7 @@ impl Tree {
         if self.order.is_none() {
             let mut order = Order::default();
             self.list(self.root, false, &mut order);
-            self.order = Some(order);
+            self.order = Some(Box::new(order));
             self.keep_current();
             self.meet();
         }
@@ -1771,6 +1792,42 @@ impl Tree {
         self.order.as_ref().map_or(&[], |o| &o.moving)
     }
 
+    /// How much of the room at the foot of the tree a modal node has, 0–1: less on its way in or out.
+    pub(super) fn covered(&self) -> f64 {
+        let there = |n: &NodeId| self.node(*n).motion.as_ref().map_or(1.0, |m| m.there());
+        let modal = |n: &&NodeId| self.node(**n).modal;
+        let moving = self.moving().iter().filter(modal).map(there);
+        let on = self.modal().as_ref().map(there);
+        moving.chain(on).fold(0.0, f64::max)
+    }
+
+    /// How far the shell's trays are to reach in over the tree from its top and from its bottom, px:
+    /// as deep as what stands there over them ([`Attr::Over`]), and a run-up more over a list that
+    /// runs on under them ([`Attr::Under`]). At the top that grows with what is scrolled under the
+    /// tray, so that a list at its start is sharp. A modal node has the bottom to itself.
+    #[cfg_attr(not(test), allow(dead_code))] // No screen has a list that does so yet.
+    pub(crate) fn trays(&self) -> (f32, f32) {
+        let list = self
+            .scrolls()
+            .iter()
+            .find_map(|n| match &self.node(*n).kind {
+                Kind::Scroll(s) => Some((n, s.under?, s.scroll.offset)),
+                _ => None,
+            });
+        let (Some((list, under, offset)), Some(order)) = (list, &self.order) else {
+            return (0.0, 0.0);
+        };
+        let free = 1.0 - self.covered() as f32;
+        let run_up = under * self.places.k * free;
+        let top = self.node(*list).rect.top;
+        let deep = |above: bool| -> f32 {
+            let over = order.over.iter().map(|(n, _)| self.node(*n).rect);
+            let there = over.filter(|r| (r.top < top) == above);
+            there.map(|r| r.height()).sum()
+        };
+        (deep(true) + run_up.min(offset), deep(false) * free + run_up)
+    }
+
     /// `leaves`: `node` stands in something on its way out. What has left is not listed. A tree that
     /// leaves as a whole keeps its focus and its look, and takes no input ([`super::input`]).
     fn list(&self, node: NodeId, leaves: bool, order: &mut Order) {
@@ -1797,8 +1854,11 @@ impl Tree {
                 self.list(child, leaves || n.leaves(), order);
             }
         }
+        let held = first..order.targets.len();
+        if self.node(node).over {
+            order.over.push((node, held.clone()));
+        }
         if order.modal.is_none() {
-            let held = first..order.targets.len();
             let own = (self.node(node).modal && !leaves).then_some((node, held));
             order.modal = own.or(before);
         }

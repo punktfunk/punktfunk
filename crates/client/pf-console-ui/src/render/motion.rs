@@ -366,6 +366,11 @@ impl Motion {
         self.leaves && self.off.pos == 1.0
     }
 
+    /// How much of it is there, 0–1. Its spring runs past both.
+    pub(super) fn there(&self) -> f64 {
+        1.0 - self.off.pos.clamp(0.0, 1.0)
+    }
+
     /// Sends it out, or back in, from `age` on. One that is on its way turns round where it is, and
     /// goes back the way it came.
     pub(super) fn turn(&mut self, leaves: bool, age: f64) {

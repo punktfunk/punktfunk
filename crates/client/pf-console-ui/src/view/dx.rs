@@ -533,6 +533,8 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "still" => Attr::Still(on()),
         "lines" => Attr::Lines(length()),
         "bleed" => Attr::Bleed(length()),
+        "under" => Attr::Under(length()),
+        "over" => Attr::Over(on()),
         "count" => Attr::Count(whole().unwrap_or(0)),
         "extent" => Attr::Extent(length()),
         "at" => Attr::At(whole()),
@@ -587,7 +589,7 @@ pub(crate) mod dioxus_elements {
     elements! {
         column {
             width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
-            autofocus group modal label id pin clear
+            autofocus group modal label id pin clear over
             shift_x shift_y scale opacity enter exit shown recoil slides glides
         }
         row {
@@ -597,7 +599,7 @@ pub(crate) mod dioxus_elements {
         }
         window { count extent gap }
         scroll {
-            width height grow gap center edge sideways follow tight hangs still lines bleed hides_focus
+            width height grow gap center edge sideways follow tight hangs still lines bleed under over hides_focus
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {
