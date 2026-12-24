@@ -1,7 +1,7 @@
 //! A screen on its own, for a test. [`Testbed`] keeps what the shell would hand it, on a clock that
 //! goes on only when a frame is drawn, and hands it an input as the shell does.
 //!
-//! What a test wants to be another way it sets: the hosts, the store, the device. What the
+//! What a test wants to be another way it sets: the hosts, the store, the pads, the device. What the
 //! screen asks the shell for gathers in [`Testbed::fx`], and a test takes it from there. Of a
 //! screen that is drawn from a component it can also read where things stand, what has focus and
 //! what was drawn on, and hold each frame against the rules of motion ([`crate::motionprobe`]).
@@ -16,7 +16,7 @@ use crate::screens::{Ctx, Device, Outbox, Raw, ScreenView};
 use crate::store::SnapshotStore;
 use crate::theme::{Fonts, Frame};
 use crate::view::{Drawn, Hosted};
-use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
+use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
 use pf_client_core::trust::Settings;
 use skia_safe::{IRect, Point, Rect};
 use std::rc::Rc;
@@ -32,6 +32,8 @@ pub(crate) struct Testbed<S> {
     /// Its own, in memory: the presets, the saved hosts, what the screen saves.
     pub(crate) store: SnapshotStore,
     pub(crate) device: Device,
+    /// The connected controllers.
+    pub(crate) pads: Vec<PadInfo>,
     pub(crate) ui: Frame,
     /// What the screen asked for since a test last took it.
     pub(crate) fx: Outbox,
@@ -55,6 +57,7 @@ impl<S: ScreenView> Testbed<S> {
             library: LibraryShared::default(),
             store: SnapshotStore::new(Settings::default(), Vec::new()),
             device: Device::test(),
+            pads: Vec::new(),
             ui: Frame::default(),
             fx: Outbox::default(),
             t: 0.0,
@@ -71,6 +74,7 @@ impl<S: ScreenView> Testbed<S> {
         let mut ctx = Ctx {
             hosts: &self.hosts,
             device: &self.device,
+            pads: &self.pads,
             t: self.t,
             ui: &self.ui,
             store: &self.store,
@@ -167,7 +171,8 @@ impl<S: Drawn> Testbed<Hosted<S>> {
         // Two things that are drawn in one node of the screen's share its id.
         let named = |(node, id, rect, opacity)| (format!("{id} {node}"), rect, opacity);
         let mut broken = rules.frame(stands.map(named));
-        broken.extend(rules.plate(tree.focused(), tree.plate_busy()));
+        let on = tree.focused().filter(|_| tree.plated());
+        broken.extend(rules.plate(on, tree.plate_busy()));
         assert!(broken.is_empty(), "{broken:?} at {:.3} s", self.t);
     }
 

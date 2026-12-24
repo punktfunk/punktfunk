@@ -136,6 +136,11 @@ impl Tree {
         self.plate.busy()
     }
 
+    /// What has focus has the plate on it. A key says it has focus by itself.
+    pub(crate) fn plated(&self) -> bool {
+        self.focus.is_some_and(|on| !self.node(on).bare)
+    }
+
     /// Where the plate is, before its outset, and its corner. `None` once it has faded out.
     pub(crate) fn plate_rect(&self) -> Option<(Rect, f32)> {
         self.plate.rect().filter(|_| self.plate.visible())
