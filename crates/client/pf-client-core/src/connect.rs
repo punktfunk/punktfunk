@@ -11,7 +11,8 @@
 //! Portable, so these tables run on every target, the Mac included. `orchestrate` builds the
 //! plans, spawns the session and re-exports every item here.
 
-use crate::trust::{same_pin, KnownHost, KnownHosts};
+use crate::deeplink::DeepLink;
+use crate::trust::{same_pin, HostInvite, KnownHost, KnownHosts};
 use punktfunk_core::discovery::DiscoveredHost;
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
 use std::time::Duration;
@@ -92,6 +93,8 @@ pub struct HostTarget {
     /// a plan-holder has no [`KnownHost`]. `None` = unknown, fall back to
     /// [`crate::library::DEFAULT_MGMT_PORT`].
     pub mgmt_port: Option<u16>,
+    /// The connect joins the host through this and dials no address.
+    pub invite: Option<Box<HostInvite>>,
 }
 
 /// What a target asks of the trust gate, by where it came from.
@@ -137,7 +140,25 @@ impl HostTarget {
             mac: d.mac.clone(),
             id: None,
             mgmt_port: d.mgmt_port,
+            invite: None,
         }
+    }
+
+    /// The host an invite link names, `None` for any other link. A saved host keeps its name
+    /// and its rejoin token. One the link didn't name goes by the start of its pin.
+    pub fn invited(link: &DeepLink, known: &KnownHosts) -> Option<HostTarget> {
+        let (invite, fp) = (link.invite.as_ref()?, link.fp.as_deref()?);
+        let saved = known.find_by_fp(fp);
+        let mut host = saved.map_or_else(
+            || {
+                let name = link.name.clone().unwrap_or_else(|| fp[..8].to_string());
+                let port = crate::deeplink::DEFAULT_PORT;
+                HostTarget::typed(name, String::new(), port).dialing(fp)
+            },
+            HostTarget::from,
+        );
+        host.invite = Some(Box::new(invite.for_host(saved)));
+        Some(host)
     }
 
     /// The host a link claims: its name as claimed, else its address, and the pin the link
@@ -219,6 +240,7 @@ impl From<&KnownHost> for HostTarget {
             mac: h.mac.clone(),
             id: h.id.clone(),
             mgmt_port: h.mgmt_port,
+            invite: h.invite.clone(),
         }
     }
 }
@@ -526,10 +548,11 @@ pub struct Connect {
 impl Connect {
     /// A click. `asleep`: the caller reads the host as asleep. `auto_wake` is the setting, read
     /// now. Asleep with a MAC and auto-wake on, the packet goes first and a failed dial wakes
-    /// the host. A host with no MAC has no packet to send, so its failed dial ends as one.
+    /// the host. A host with no MAC has no packet to send, so its failed dial ends as one, and
+    /// so does the join of a host with an invite.
     pub fn start(req: ConnectRequest, asleep: bool, auto_wake: bool) -> Connect {
         let mut attempt = ConnectAttempt::default();
-        if asleep && auto_wake && !req.host.mac.is_empty() {
+        if asleep && auto_wake && !req.host.mac.is_empty() && req.host.invite.is_none() {
             attempt.arm_wake(&req.host);
         }
         let dialed = req.host.clone();
@@ -550,9 +573,13 @@ impl Connect {
         &self.req
     }
 
-    /// The trust gate: [`trust_route`], and what its pairing surface may offer.
+    /// The trust gate: [`trust_route`], and what its pairing surface may offer. An invite brings
+    /// the host's pin, and the host's operator decides, so its host needs no pairing here.
     pub fn gate(&self, known: &KnownHosts) -> Gate {
         let (host, optional) = (&self.req.host, self.req.pair_optional);
+        if let (Some(_), Some(fp)) = (&host.invite, host.pin()) {
+            return Gate::Dial { fp_hex: fp.into() };
+        }
         match trust_route(known, host.asked(), &host.addr, host.port, optional) {
             TrustRoute::Pinned(fp_hex) => Gate::Dial { fp_hex },
             TrustRoute::OfferTofu(fp_hex) => Gate::Tofu { fp_hex },

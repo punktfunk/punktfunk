@@ -1288,6 +1288,8 @@ fn route_link(
             Some(h) if h.paired => svc.open_shelf.call(library::shelf_key(&host, None)),
             _ => hold(desktop::desktop_lib_pair_to_browse(&host.name)),
         },
+        // This shell has no join screen.
+        Ok(LinkStep::Join(_)) => refuse(client::link_route_unsupported(link.route.as_str())),
         Ok(LinkStep::Unsupported(route)) => refuse(client::link_route_unsupported(route.as_str())),
         Err(e) => refuse(e.message()),
     }

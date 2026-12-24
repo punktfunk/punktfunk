@@ -94,9 +94,10 @@ impl Source {
     }
 }
 
-/// A record a launch can land on: paired, with a pin to dial it by.
+/// A record a launch can land on: paired, with a pin to dial it by. A host joined through an
+/// invite has no library to land on.
 fn usable(h: &KnownHost) -> bool {
-    h.paired && !h.fp_hex.is_empty()
+    h.paired && !h.fp_hex.is_empty() && h.invite.is_none()
 }
 
 /// The default host's index and where it came from. The explicit id wins when it names a

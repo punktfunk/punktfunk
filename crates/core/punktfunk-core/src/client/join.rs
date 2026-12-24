@@ -58,12 +58,21 @@ pub struct Invite {
 }
 
 /// What the host told the device when it let it in ([`super::NativeClient::joined`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Joined {
     /// Lets this device join again without the operator. It replaces the one before.
     pub rejoin: [u8; 16],
     /// The host's own name, for the saved host. May be empty.
     pub host_name: String,
+}
+
+/// Without the token, which lets its holder in.
+impl std::fmt::Debug for Joined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Joined")
+            .field("host_name", &self.host_name)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The path a join opened: the socket it belongs to, and the host as that socket reaches it.

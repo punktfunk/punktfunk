@@ -280,15 +280,18 @@ fn parse_invite(code: &str, query: &str) -> Result<DeepLink, ParseError> {
         return Err(ParseError::ParamTooLong("name"));
     }
     let whole = || {
+        let pq = pin(&pq?)?;
         Some(DeepLink {
             route: Route::Invite,
             fp: Some(pin(&fp?)?),
-            pq: Some(pin(&pq?)?),
+            pq: Some(pq.clone()),
             name,
             invite: Some(HostInvite {
                 server: server.filter(|s| is_invite_server(s))?,
                 secret: pf_invite::parse_link_code(code)?,
+                pq: crate::trust::parse_hex32(&pq)?,
                 rejoin: None,
+                ended: false,
             }),
             ..Default::default()
         })
@@ -383,7 +386,7 @@ impl DeepLink {
             }),
             fp: (!host.fp_hex.is_empty()).then(|| host.fp_hex.clone()),
             pq: (!host.pq_pin.is_empty()).then(|| host.pq_pin.clone()),
-            host: Some((host.addr.clone(), host.port)),
+            host: (!host.addr.is_empty()).then(|| (host.addr.clone(), host.port)),
             launch: launch
                 .filter(|id| *id != crate::library::DESKTOP_ID)
                 .map(str::to_string),

@@ -467,6 +467,10 @@ impl AppModel {
                 host,
                 ..ConnectRequest::default()
             })),
+            // This shell has no join screen.
+            Ok(LinkStep::Join(_)) => {
+                self.toast(&client::link_route_unsupported(link.route.as_str()))
+            }
             Ok(LinkStep::Unsupported(route)) => {
                 self.toast(&client::link_route_unsupported(route.as_str()))
             }

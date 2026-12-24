@@ -93,6 +93,10 @@ pub struct KnownHost {
     /// host's renames; a name the player typed differs and stays. Empty until learned.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub advert_name: String,
+    /// The invite this host is joined through. A host that has one is never dialed at `addr`,
+    /// which stays for the day the invite has ended and is empty for a host only ever joined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<Box<super::HostInvite>>,
 }
 
 /// Pre-rename binding keys (`design/preset-rename.md`): read when the new key is absent,
@@ -204,6 +208,7 @@ impl Default for KnownHost {
             added_addrs: Vec::new(),
             profile: None,
             advert_name: String::new(),
+            invite: None,
         }
     }
 }
@@ -230,7 +235,7 @@ impl KnownHost {
         let left_added = self.is_added(&self.addr, self.port);
         let old = std::mem::replace(&mut self.addr, addr.to_string());
         self.prev_addrs.retain(|a| a != addr && *a != old);
-        if old != addr && !left_added {
+        if old != addr && !old.is_empty() && !left_added {
             self.prev_addrs.insert(0, old);
         }
         self.prev_addrs.truncate(PREV_ADDRS_MAX);
@@ -284,7 +289,8 @@ impl KnownHost {
     }
 
     /// The host's addresses as its page lists them: the one in use, then the ones the player
-    /// gave, then the ones the host left, which share its port.
+    /// gave, then the ones the host left, which share its port. A host only ever joined through
+    /// an invite has none in use.
     pub fn addr_rows(&self) -> Vec<AddrRow> {
         let row = |addr: &str, port: u16, in_use: bool| AddrRow {
             addr: addr.to_string(),
@@ -293,7 +299,8 @@ impl KnownHost {
             added: self.is_added(addr, port),
         };
         let here = |addr: &str, port: u16| addr == self.addr && port == self.port;
-        let mut rows = vec![row(&self.addr, self.port, true)];
+        let in_use = (!self.addr.is_empty()).then(|| row(&self.addr, self.port, true));
+        let mut rows = Vec::from_iter(in_use);
         let added = self.added_addrs.iter();
         rows.extend(
             added
@@ -365,11 +372,12 @@ impl KnownHost {
         true
     }
 
-    /// Drop both pins and keep the record: the next connect pairs again. Returns the
-    /// fingerprint it leaves, which the host's caches are keyed on.
+    /// Drop both pins, and the invite that joins by them, and keep the record: the next connect
+    /// pairs again. Returns the fingerprint it leaves, which the host's caches are keyed on.
     pub fn unpair(&mut self) -> String {
         self.paired = false;
         (self.pq_pin, self.pq_confirmed) = (String::new(), false);
+        self.invite = None;
         std::mem::take(&mut self.fp_hex)
     }
 
@@ -1346,12 +1354,15 @@ pub fn rekey_addr(fp_hex: &str, addr: &str, port: u16) {
 /// an empty one would stamp a placeholder, and `last_used` drives the "most recent" accent.
 pub fn touch_last_used(fp_hex: &str) {
     KnownHosts::update_by_fp(fp_hex, |h| {
-        h.last_used = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .ok();
+        h.last_used = now_secs();
         true
     });
+}
+
+/// Now, as [`KnownHost::last_used`] counts it.
+pub(super) fn now_secs() -> Option<u64> {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.ok().map(|d| d.as_secs())
 }
 
 /// Persist mgmt port from the session `Welcome`, keyed by fingerprint.
@@ -1710,6 +1721,7 @@ pub(crate) mod tests {
                     ..Default::default()
                 }),
                 advert_name: String::new(),
+                invite: None,
             }],
         };
         // What `persist_host` builds: a trust decision, nothing else.
@@ -1885,6 +1897,7 @@ pub(crate) mod tests {
                     ..Default::default()
                 }),
                 advert_name: String::new(),
+                invite: None,
             }],
         };
         // The other OS on that box: same address, a certificate the client has never seen.
