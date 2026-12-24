@@ -5,17 +5,15 @@
 //! handler it was given, and the screen's handler [`send`](super::prelude::send)s.
 
 mod blurb;
-#[cfg_attr(not(test), allow(dead_code))]
-// No screen that needs it is drawn from a component yet.
 mod key_tray;
 mod keyboard;
 mod list;
-#[cfg_attr(not(test), allow(dead_code))] // As above.
+#[cfg_attr(not(test), allow(dead_code))]
+// No screen that needs it is drawn from a component yet.
 mod notice;
 #[cfg_attr(not(test), allow(dead_code))] // As above.
 mod pill;
 mod row;
-#[cfg_attr(not(test), allow(dead_code))] // As above.
 mod sheet;
 mod tabs;
 #[cfg(test)]
@@ -24,7 +22,6 @@ mod tests;
 mod typing;
 
 pub(crate) use blurb::Blurb;
-#[allow(unused_imports)] // As above.
 pub(crate) use key_tray::{named, KeyTray, Named};
 pub(crate) use keyboard::Keyboard;
 pub(crate) use list::{Foot, List};
@@ -32,7 +29,6 @@ pub(crate) use list::{Foot, List};
 pub(crate) use notice::{Notice, NoticeProps};
 #[allow(unused_imports)] // As above.
 pub(crate) use pill::{Lead, Pill, PillProps, Trail};
-#[allow(unused_imports)] // As above.
 pub(crate) use sheet::{Picker, Sheet};
 #[allow(unused_imports)] // No screen with sections is drawn from a component yet.
 pub(crate) use tabs::Tabs;

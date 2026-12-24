@@ -707,7 +707,7 @@ screens! {
     /// The in-stream shortcuts. Raised by the Shortcuts settings row.
     Shortcuts(Hosted<shortcuts::ShortcutsScreen>),
     /// One shortcut: its action, buttons or keys, press or hold. Raised by a Shortcuts row.
-    ShortcutRow(Box<shortcuts::ShortcutRowScreen>),
+    ShortcutRow(Hosted<shortcuts::ShortcutRowScreen>),
     /// Open-source licences. Raised by the About section.
     Licenses(licenses::LicensesScreen),
     /// This app's update on offer. Raised by the About section's Update row and the home tile.

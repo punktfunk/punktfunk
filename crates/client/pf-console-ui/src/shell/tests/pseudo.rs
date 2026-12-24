@@ -802,7 +802,7 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "shortcut",
-            Screen::ShortcutRow(Box::new(
+            Screen::ShortcutRow(Hosted::of(
                 crate::screens::shortcuts::ShortcutRowScreen::edit(
                     &ctx,
                     Default::default(),
@@ -952,7 +952,7 @@ fn side_only(g: &mut Gate) {
         let row = ShortcutRowScreen::edit(&ctx, Default::default(), client, at.unwrap());
         let (mut s, _console, _library) = g.shell(vec![
             Screen::Home(HomeScreen::new()),
-            Screen::ShortcutRow(Box::new(row)),
+            Screen::ShortcutRow(Hosted::of(row)),
         ]);
         press(&mut s, &[DOWN, MenuEvent::Confirm]);
         g.look(&mut s, scene, true);

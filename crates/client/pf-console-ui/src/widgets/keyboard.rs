@@ -716,13 +716,6 @@ impl KeyTray {
         }
     }
 
-    /// Rewrites every key's legend; the focus stays where it is.
-    pub(crate) fn relabel(&mut self, legend: impl Fn(&str) -> String) {
-        for (name, shown) in self.grid.iter_mut().flatten() {
-            *shown = legend(name);
-        }
-    }
-
     /// The keys of `KEY_GRID`: a keyboard's, modifiers apart.
     pub(crate) fn keys() -> KeyTray {
         KeyTray::new(&KEY_GRID, key_legend)

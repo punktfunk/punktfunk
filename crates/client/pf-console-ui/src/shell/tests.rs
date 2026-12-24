@@ -1141,7 +1141,7 @@ fn a_recording_shortcut_takes_the_pad_and_saves_its_chord() {
     row.start_recording();
     let (mut s, console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::ShortcutRow(Box::new(row)),
+        Screen::ShortcutRow(Hosted::of(row)),
     ]);
     let mut frame = |s: &mut Shell| s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
     frame(&mut s);
@@ -2794,7 +2794,7 @@ fn every_screen_speaks_its_focus() {
             &ctx,
             Default::default(),
         ))),
-        Screen::ShortcutRow(Box::new(sc::shortcuts::ShortcutRowScreen::edit(
+        Screen::ShortcutRow(Hosted::of(sc::shortcuts::ShortcutRowScreen::edit(
             &ctx,
             Default::default(),
             sc::shortcuts::client(ctx.device.platform),
