@@ -879,10 +879,11 @@ pub struct PunktfunkConnectOpts {
     pub reserved10: [u8; 2],
     /// The invite server of an invite link (`server=`), NUL-terminated `host[:port]`: the
     /// connect joins the invite's host through it. Null, which a shorter prefix defaults to,
-    /// dials `host`. A join needs `invite_code`, `pin_sha256`, `pq_pin_sha256` and the
+    /// dials `host`. A join needs `invite_code`, `pq_pin_sha256` (the link's `pq=`) and the
     /// `pq_cert_pem` pair, else `INVALID_ARG`, and runs on that ML-DSA-87 pair alone: a device
-    /// code shown meanwhile is its certificate's. `on_pending` reports that the operator
-    /// decides, which may take ten minutes.
+    /// code shown meanwhile is its certificate's. The connect reports `pq_pin_sha256` as the
+    /// host's fingerprint, the only one a join proves, and does not read `pin_sha256`.
+    /// `on_pending` reports that the operator decides, which may take ten minutes.
     pub invite_server: *const std::os::raw::c_char,
     /// The invite's secret: the 16 characters of its link, NUL-terminated. Never log it.
     pub invite_code: *const std::os::raw::c_char,
@@ -1557,8 +1558,8 @@ unsafe fn connect_params(
     let pq = unsafe { pq_trust_of(o) }?;
     // SAFETY: as above; `invite_rejoin` is null or readable for 16 bytes.
     let invite = unsafe { invite_of(o) }?;
-    // An invite's link names both of the host's certificates, so a join always pins both.
-    let pinned = pin.is_some() && pq.as_ref().is_some_and(|t| t.host_pin.is_some());
+    // An invite's link names the host by its ML-DSA-87 certificate alone.
+    let pinned = pq.as_ref().is_some_and(|t| t.host_pin.is_some());
     if invite.is_some() && !pinned {
         return Err(PunktfunkStatus::InvalidArg);
     }
@@ -2727,13 +2728,12 @@ mod tests {
         assert_eq!(write(c"kid desk").0, PunktfunkStatus::InvalidArg);
     }
 
-    /// An invite reaches the dial with its pins and names no address. Half of one, or one
-    /// without a pin, is refused, and an older caller's prefix joins nothing.
+    /// An invite reaches the dial with the host's ML-DSA-87 pin, no P-256 one and no address.
+    /// Half of one, or one without that pin, is refused, and an older caller's prefix joins nothing.
     #[test]
     fn connect_opts_carry_the_invite() {
-        let (pin, pq_pin, rejoin) = ([7u8; 32], [8u8; 32], [9u8; 16]);
+        let (pq_pin, rejoin) = ([8u8; 32], [9u8; 16]);
         let whole = || PunktfunkConnectOpts {
-            pin_sha256: pin.as_ptr(),
             pq_cert_pem: c"cert".as_ptr(),
             pq_key_pem: c"key".as_ptr(),
             pq_pin_sha256: pq_pin.as_ptr(),
@@ -2746,7 +2746,7 @@ mod tests {
         let read = |o: &PunktfunkConnectOpts| unsafe { connect_params(o) };
         let p = read(&whole()).unwrap();
         let invite = p.invite.expect("the invite is carried");
-        assert_eq!((p.host.as_str(), p.pin), ("", Some(pin)));
+        assert_eq!((p.host.as_str(), p.pin), ("", None));
         assert_eq!(invite.server, "invite.example:9770");
         assert_eq!(invite.rejoin, Some(rejoin));
         let held = p.pq.unwrap().host_pin.unwrap();
@@ -2760,7 +2760,6 @@ mod tests {
         refused(|o| o.invite_code = std::ptr::null());
         refused(|o| o.invite_code = c"abcdefghjkmnpqru".as_ptr());
         refused(|o| o.invite_server = c"".as_ptr());
-        refused(|o| o.pin_sha256 = std::ptr::null());
         refused(|o| o.pq_pin_sha256 = std::ptr::null());
 
         let old = PunktfunkConnectOpts {

@@ -76,7 +76,6 @@
       "name": "an invite, not written by ConnectRequest.kt yet",
       "json": {
         "host": "", "port": 0, "width": 1920, "height": 1080, "refresh_hz": 60, "timeout_ms": 15000,
-        "pin_hex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "pq_cert_pem": "pq cert", "pq_key_pem": "pq key", "pq_pin_confirmed": true,
         "pq_pin_hex": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
         "invite_server": "invite.example.net", "invite_code": "abcdefghjkmnpqrs",

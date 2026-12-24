@@ -64,8 +64,8 @@ struct Carried {
     named: Option<[u8; 32]>,
 }
 
-/// The host's name a connect reports: the pin it was given, else the first P-256 certificate
-/// it saw, else the one it landed on. The first is the box's; after a redirect the connect
+/// The host's name a connect reports: `pin`, the certificate the caller named the host by, else
+/// the first P-256 certificate it saw, else the one it landed on. The first is the box's; after a redirect the connect
 /// lands on a seat's, which is no name to save for the box.
 fn host_name(pin: Option<[u8; 32]>, first: Option<[u8; 32]>, landed: [u8; 32]) -> [u8; 32] {
     pin.or(first).unwrap_or(landed)
@@ -177,19 +177,20 @@ async fn dial_through(
     let held =
         p.pq.as_ref()
             .and_then(|t| t.host_pin)
-            .filter(|_| p.pin.is_some());
-    // An invite's host has no address to keep a lost session under: its pin names it.
-    let (mut host, mut port) = match (&p.invite, p.pin.filter(|_| held.is_some())) {
-        (None, _) => (p.host.clone(), p.port),
-        (Some(_), Some(pin)) => (crate::fp::hex(&pin), 0),
+            .filter(|_| p.pin.is_some() || p.invite.is_some());
+    let pq_pin = held.map(PqPin::fingerprint);
+    // A join proves the host's ML-DSA-87 key alone, so that pin names the host: here, where
+    // there is no address, and in what the connect reports. `p.pin` is not read.
+    let (mut host, mut port, name) = match (&p.invite, pq_pin) {
+        (None, _) => (p.host.clone(), p.port, p.pin),
+        (Some(_), Some(pin)) => (crate::fp::hex(&pin), 0, Some(pin)),
         (Some(_), None) => {
-            let why = "an invite needs the host's P-256 and ML-DSA-87 pins";
+            let why = "an invite needs the host's ML-DSA-87 pin";
             return Err(PunktfunkError::InvalidArg(why));
         }
     };
-    let pq_pin = held.map(PqPin::fingerprint);
     let mut certs = Certs {
-        pin: pq_pin.or(p.pin),
+        pin: pq_pin.or(name),
         pq: pq_pin.is_some(),
     };
     let mut redirected = false;
@@ -232,7 +233,7 @@ async fn dial_through(
         match dialed {
             Dialed::Session(mut out) => {
                 let n = &mut out.negotiated;
-                n.host_fingerprint = host_name(p.pin, carried.named, n.host_fingerprint);
+                n.host_fingerprint = host_name(name, carried.named, n.host_fingerprint);
                 n.welcome.mgmt_port = mgmt_port(redirected, n.welcome.mgmt_port);
                 n.pq_pin = news.or(n.pq_pin);
                 // A redirect's answer is shown only now: a seat reads the box's records, and
@@ -1694,7 +1695,7 @@ mod tests {
         use pf_invite::seal::Answer;
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in_rt = rt.enter();
-        let (door, media, pin, pq_pin) = media_box_pins();
+        let (door, media, _, pq_pin) = media_box_pins();
         let mut run = fake::Running::default();
         let server = fake::server(&mut run);
         let quic = Some(door.local_addr().unwrap());
@@ -1716,7 +1717,6 @@ mod tests {
             server,
             Some(PqPin::Confirmed(pq_pin)),
             ConnectParams {
-                pin: Some(pin),
                 on_pending: Some(Arc::new(move || {
                     count.fetch_add(1, Ordering::Relaxed);
                 })),
@@ -1742,12 +1742,13 @@ mod tests {
     }
 
     /// The connection runs on the certificate whose fingerprint the knock names, so an approval
-    /// of the knock admits no other. A pending host pin is confirmed by it.
+    /// of the knock admits no other. A pending host pin is confirmed by it and names the host,
+    /// whatever P-256 pin the caller gave: nothing in a join proves that one.
     #[test]
     fn an_invite_connect_presents_the_certificate_it_knocked_with() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in_rt = rt.enter();
-        let (door, _media, pin, pq_pin) = media_box_pins();
+        let (door, _media, _, pq_pin) = media_box_pins();
         let mut run = fake::Running::default();
         let server = fake::server(&mut run);
         let quic = Some(door.local_addr().unwrap());
@@ -1766,10 +1767,10 @@ mod tests {
         });
         let five = Duration::from_secs(5);
         let mut p = ConnectParams::new("", 0, mode(), five);
-        p.pin = Some(pin);
+        p.pin = Some([0xaa; 32]);
         let p = by_invite(server, Some(PqPin::Pending(pq_pin)), p);
         let client = crate::client::NativeClient::connect(p).unwrap();
-        assert_eq!(client.host_fingerprint, pin, "the saved host's name");
+        assert_eq!(client.host_fingerprint, pq_pin, "the proven pin");
         assert_eq!(client.pq_pin, Some(PqPin::Confirmed(pq_pin)));
         drop(client);
         let proven = rt.block_on(tokio::time::timeout(five, host));
@@ -1810,18 +1811,16 @@ mod tests {
         host.abort();
     }
 
-    /// An invite without both of the host's pins is refused before a packet leaves.
+    /// An invite without the host's ML-DSA-87 pin is refused before a packet leaves, with a
+    /// P-256 pin beside it or not.
     #[test]
-    fn an_invite_needs_both_of_the_hosts_pins() {
+    fn an_invite_needs_the_hosts_mldsa87_pin() {
         let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let at = server.local_addr().unwrap();
-        for (pin, pq_pin) in [
-            (Some([1; 32]), None),
-            (None, Some(PqPin::Confirmed([2; 32]))),
-        ] {
+        for pin in [Some([1; 32]), None] {
             let mut p = ConnectParams::new("", 0, mode(), Duration::from_secs(5));
             p.pin = pin;
-            let p = by_invite(at, pq_pin, p);
+            let p = by_invite(at, None, p);
             let got = crate::client::NativeClient::connect(p).map(|_| ());
             assert!(matches!(got, Err(PunktfunkError::InvalidArg(_))), "{got:?}");
         }
