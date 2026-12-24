@@ -5,8 +5,8 @@
 /// How far an edge may lie from the headset's and still count as the same: about a pixel of a
 /// 4000-pixel eye, and more than a matrix loses to rounding.
 const NEAR: f32 = 1e-3;
-/// The same for a part of the picture that a game names in its bounds, which it may round to whole
-/// texels: a wide window spreads 4.0 over a texture, so a texel of 400 pixels is this.
+/// The same for a part that a game names in its bounds, which it may round to whole texels. On a
+/// texture 400 pixels wide, one texel of a window 4.0 wide is this much; real ones are larger.
 const TEXELS: f32 = 1e-2;
 
 /// Whether each edge of `a` lies within `by` of the same edge of `b`.
@@ -280,10 +280,16 @@ mod tests {
                     for r in [nearest, outward] {
                         let b = [r[0] / w, r[1] / t, r[2] / w, r[3] / t];
                         assert_eq!(place(&wide, h, b), Some(b), "{size} {eyes}");
+                        let b = [b[0], b[3], b[2], b[1]];
+                        assert_eq!(place(&wide, h, b), Some(b), "{size} {eyes} flipped");
                     }
                 }
             }
         }
+        // A part 0.03 beside the headset's window is another one.
+        let own = place(&wide, LEFT, WHOLE).unwrap();
+        let beside = [own[0] + 0.03 / 4.0, own[1], own[2] + 0.03 / 4.0, own[3]];
+        assert_ne!(place(&wide, LEFT, beside), Some(beside));
         // Bounds that name no part leave a small difference to the mapping.
         let off = valve(LEFT[0] - 0.005, LEFT[1], -LEFT[2], LEFT[3]);
         for b in [WHOLE, FLIPPED, [0.0, 0.0, 0.5, 1.0]] {
