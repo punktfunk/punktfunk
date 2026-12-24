@@ -715,9 +715,9 @@ fn back_in(cameras: usize, most: f64) -> [sys::Counts; 2] {
     w.counts()
 }
 
-/// The fourth step towards a slip is refused, and so is what the two searches then find: three poses.
-/// A hand that is only searched for has two refused each time an exposure is solved. Such a search
-/// had its candidates.
+/// After four steps towards a slip the fifth is refused, and so is what the two searches then find:
+/// three poses. A hand that is only searched for has two refused each time an exposure is solved.
+/// Such a search had its candidates.
 #[test]
 fn a_refused_slip_is_counted() {
     let turn = [0.3, 0.0, 0.0];
@@ -737,8 +737,8 @@ fn a_refused_slip_is_counted() {
     }
 }
 
-/// The left hand comes back with the lights of a flipped one 25 cm above it. The flip is refused and
-/// counted, and the same search finds the hand.
+/// Both hands come back, each with the lights of a flipped one 25 cm above it. The left one's flip is
+/// refused and counted, and the same search finds the hand.
 #[test]
 fn a_slip_refused_before_a_find_is_counted() {
     let turn = [0.3, 0.0, 0.0];
@@ -931,6 +931,34 @@ fn a_slip_the_sensor_did_not_feel_is_refused() {
         assert_eq!(wrong(&off), 0, "{slip:?}: exposures shown turned");
         let waited = until_right(&w.turned(30, |side, _| Some(at_rest(side, turn))));
         assert!(waited < 2, "{slip:?}: waited {waited}");
+    }
+}
+
+/// A hand is followed while it turns at a steady 1 rad/s, so no exposure counts as calm. Then its
+/// lights fit a slip or a flip for 0.23 s. The last solve is newer than 0.25 s, so it is refused.
+/// A slip of 20 degrees gets in by steps at that rate.
+#[test]
+fn a_slip_of_a_turning_hand_is_refused() {
+    let hand = |side: usize, t: i64, slip: f64| {
+        let round = from_rotvec([0.0, (t - START_NS) as f64 * 1e-9 - 0.8, 0.0]);
+        let hand = slipped(side, [0.3, 0.0, 0.0], slip);
+        Rigid {
+            q: qmul(round, hand.q),
+            ..hand
+        }
+    };
+    for degrees in [28.0, 90.0, 180.0] {
+        let mut w = World::with(rig());
+        w.at = Box::new(move |side, t| hand(side, t, 0.0));
+        let mut run = |count: usize, slip: f64| -> Vec<_> {
+            let one = |w: &mut World| {
+                let t = w.exposed;
+                w.turned(1, |side, _| Some(hand(side, t, slip)))[0]
+            };
+            (0..count).map(|_| one(&mut w)).collect()
+        };
+        assert_eq!(until_right(&run(60, 0.0)[30..]), 0, "not followed");
+        assert_eq!(wrong(&run(14, degrees)), 0, "{degrees}: shown turned");
     }
 }
 
