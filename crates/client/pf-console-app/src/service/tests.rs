@@ -575,9 +575,10 @@ fn the_pad_test_turns_on_and_off_from_the_shell() {
     let mut run = Run::new(Persisted::default());
     run.send(ConsoleCmd::PadTest {
         on: true,
-        pad: None,
+        pad: Some("slot1".into()),
     });
     assert!(run.service.pad_test());
+    assert_eq!(run.service.tested_pad(), Some("slot1"));
     run.send(ConsoleCmd::PadTest {
         on: false,
         pad: None,

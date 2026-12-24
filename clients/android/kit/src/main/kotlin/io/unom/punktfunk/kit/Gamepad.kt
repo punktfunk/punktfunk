@@ -286,6 +286,19 @@ object Gamepad {
             s and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
     }
 
+    /** Whether [dev] is a controller with a touchpad of its own. */
+    fun hasTouchpad(dev: InputDevice): Boolean = hasTouchpad(dev.sources, dev.vendorId)
+
+    /**
+     * [hasTouchpad] over plain facts. Android 13 and older, and Android 14 for a DualShock 4, report
+     * a pad's touchpad as a mouse until a window grabs the pointer. No Sony pad is a mouse otherwise.
+     */
+    fun hasTouchpad(sources: Int, vid: Int): Boolean {
+        fun has(source: Int) = sources and source == source
+        val pad = has(InputDevice.SOURCE_GAMEPAD) || has(InputDevice.SOURCE_JOYSTICK)
+        return pad && (has(InputDevice.SOURCE_TOUCHPAD) || (vid == VID_SONY && has(InputDevice.SOURCE_MOUSE)))
+    }
+
     /**
      * True when [dev] is a controller someone can actually hold: a pad source ([isPad]) that is a
      * REAL device with a stick or a HAT on the joystick source.
@@ -446,10 +459,10 @@ object Gamepad {
      * grips, L4 and R4. A six-button pad's own C and Z land there too. Only a host pad with
      * grips shows them (Steam Deck and DualSense Edge, for example).
      *
-     * [BTN_TOUCHPAD] and [BTN_MISC1] have no Android keycode, so [PadButtons.GENERIC_SONY]
-     * borrows `BUTTON_15`/`BUTTON_16` for them. This table is global: any device that presses
-     * one of those two emits the bit as well. They sit at the top of the joystick block because
-     * `BUTTON_1`/`BUTTON_2` are a flight stick's trigger and thumb button.
+     * [BTN_TOUCHPAD] and [BTN_MISC1] have no Android keycode, so [PadButtons.GENERIC_SONY] and
+     * [sonyTouchpadKey] borrow `BUTTON_15`/`BUTTON_16` for them. This table is global: any device
+     * that presses one of those two emits the bit as well. They sit at the top of the joystick
+     * block because `BUTTON_1`/`BUTTON_2` are a flight stick's trigger and thumb button.
      */
     fun buttonBit(keyCode: Int): Int = when (keyCode) {
         KeyEvent.KEYCODE_BUTTON_A -> BTN_A
@@ -862,8 +875,17 @@ object Gamepad {
         if (event.scanCode == 0 || !isPad(dev)) return event.keyCode
         nintendoFace(dev.vendorId, dev.productId, event.scanCode)?.let { return it }
         aynThorFace(Build.MODEL, dev.vendorId, dev.productId, event.scanCode)?.let { return it }
+        sonyTouchpadKey(dev.vendorId, event.scanCode, event.keyCode)?.let { return it }
         return padMap(dev).buttons.correct(event.scanCode, event.keyCode)
     }
+
+    /**
+     * The touchpad click's keycode on a Sony pad with no kernel driver, or null for any other key or
+     * pad. Android's own key layouts for these pads name that click `BUTTON_1`; with a driver it is
+     * the touchpad's mouse button and no key ([hasTouchpad]).
+     */
+    fun sonyTouchpadKey(vid: Int, scan: Int, keyCode: Int): Int? =
+        KeyEvent.KEYCODE_BUTTON_15.takeIf { vid == VID_SONY && scan == 0x13d && keyCode == KeyEvent.KEYCODE_BUTTON_1 }
 
     /**
      * The positional keycode for a face scancode on an AYN Thor's built-in pad in its Nintendo

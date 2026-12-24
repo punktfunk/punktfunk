@@ -266,7 +266,7 @@ public final class GamepadManager: ObservableObject {
     /// Whether a GameController device is the SC2 family's shadow. Keyed on the measured
     /// vendorName; GameController surfaced no Valve device before the SC2 family, so the prefix
     /// only matches hardware `Sc2Capture` captures.
-    private static func isSteamController2(_ c: GCController) -> Bool {
+    static func isSteamController2(_ c: GCController) -> Bool {
         (c.vendorName ?? "").hasPrefix("Steam Controller")
     }
 
@@ -362,12 +362,6 @@ public final class GamepadManager: ObservableObject {
     /// The live SC2 state for `GamepadMenuInput`'s poll and the input test — nil whenever no
     /// pad is delivering. Polled rather than published: see `sc2MenuAttached`.
     var sc2MenuState: Sc2Device.State? { sc2Menu?.snapshot }
-
-    /// Whether the active controller is GameController's twin of an SC2, which carries no grips
-    /// or trackpads. The input test then prefers `sc2MenuState`. Never true on iOS.
-    public var activeIsSteamController2: Bool {
-        active.map { Self.isSteamController2($0.controller) } ?? false
-    }
 
     /// The console's input test is up (`true`) or gone. On macOS that is the reader's whole life,
     /// and only with the SC2 passthrough switch on, the opt-in that pays for its prompts. iOS,

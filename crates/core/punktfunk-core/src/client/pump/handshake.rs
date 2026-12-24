@@ -141,9 +141,31 @@ async fn after_p256_turned_away(
 /// on. The box is dialed on the other certificates at most once each way: on P-256 when the
 /// ML-DSA-87 dial [`falls_back`], on ML-DSA-87 when the host says it holds the offered pin.
 /// A redirected session reports management port 0: its record is the box's, not the seat's.
+/// A pin learned before the connect failed goes to [`ConnectParams::on_pq_pin`].
 pub(super) async fn connect_and_handshake(
     args: &WorkerArgs,
     unlock: Option<ProfileUnlock>,
+) -> Result<HandshakeOut> {
+    let mut news = None;
+    let out = dial_through(args, unlock, &mut news).await;
+    keep_lost_pin(&out, news, args.params.on_pq_pin.as_ref());
+    out
+}
+
+/// Hands the pin a failed connect learned to the embedder. A connect that landed carries its
+/// pin in the session.
+fn keep_lost_pin<T>(out: &Result<T>, news: Option<PqPin>, keep: Option<&crate::client::PqKeep>) {
+    if let (Err(_), Some(pin), Some(keep)) = (out, news, keep) {
+        keep(pin);
+    }
+}
+
+/// [`connect_and_handshake`]'s dials. `news` is what they learned of the host's ML-DSA-87
+/// pin, set as soon as it is known.
+async fn dial_through(
+    args: &WorkerArgs,
+    unlock: Option<ProfileUnlock>,
+    news: &mut Option<PqPin>,
 ) -> Result<HandshakeOut> {
     let p = &args.params;
     // One connect budget covers a redirect's second dial, unless an operator's answer spent it.
@@ -158,7 +180,7 @@ pub(super) async fn connect_and_handshake(
         pin: pq_pin.or(p.pin),
         pq: pq_pin.is_some(),
     };
-    let (mut redirected, mut news) = (false, None);
+    let mut redirected = false;
     let (mut fell_back, mut moved) = (false, false);
     let mut carried = Carried {
         unlock,
@@ -192,7 +214,7 @@ pub(super) async fn connect_and_handshake(
             r => r?,
         };
         if on_box_pq && unconfirmed {
-            news = certs.pin.map(PqPin::Confirmed);
+            *news = certs.pin.map(PqPin::Confirmed);
         }
         if args.shared.pending.load(Ordering::Relaxed) {
             deadline = deadline.max(tokio::time::Instant::now() + p.timeout);
@@ -219,7 +241,7 @@ pub(super) async fn connect_and_handshake(
             // A redirect refused at once ends the connect before any await: wait out the
             // drain, or the runtime's drop takes the close with it.
             Dialed::Redirected(to, drain) => {
-                news = news.or(crate::fp::parse_hex32(&to.rollover).map(PqPin::Pending));
+                *news = news.or(crate::fp::parse_hex32(&to.rollover).map(PqPin::Pending));
                 let at = (&mut host, &mut port, &mut certs.pin);
                 if let Err(e) = follow(&mut redirected, at, &to) {
                     let _ = drain.await;
@@ -819,6 +841,22 @@ fn drained(ep: quinn::Endpoint) -> tokio::task::JoinHandle<()> {
 mod tests {
     use super::*;
     use crate::quic::v2::{field::Fields, hello::ServerHello};
+
+    /// A failed connect hands over the pin it learned; one that landed keeps it in the session.
+    #[test]
+    fn only_a_failed_connect_hands_its_pin_to_the_keep_hook() {
+        use std::sync::{Arc, Mutex};
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let sink = kept.clone();
+        let keep: crate::client::PqKeep = Arc::new(move |pin| sink.lock().unwrap().push(pin));
+        let pin = PqPin::Confirmed([7; 32]);
+        keep_lost_pin(&Ok(()), Some(pin), Some(&keep));
+        keep_lost_pin::<()>(&Err(PunktfunkError::Timeout), None, Some(&keep));
+        keep_lost_pin::<()>(&Err(PunktfunkError::Timeout), Some(pin), None);
+        assert!(kept.lock().unwrap().is_empty());
+        keep_lost_pin::<()>(&Err(PunktfunkError::Timeout), Some(pin), Some(&keep));
+        assert_eq!(*kept.lock().unwrap(), [pin]);
+    }
 
     /// Only the host's "not armed" sends a confirmed pin's dial back to P-256; a pin that
     /// never finished a handshake goes back on a transport or certificate failure too.

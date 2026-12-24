@@ -1,6 +1,8 @@
 package io.unom.punktfunk
 
+import android.view.KeyEvent
 import io.unom.punktfunk.console.ConsoleJson
+import io.unom.punktfunk.console.PadTestReading
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.PlayerNumbers
 import io.unom.punktfunk.kit.Sc2Device
@@ -102,6 +104,26 @@ class ConsolePadsTest {
         assertTrue(j.isNull("label"))
         assertTrue(j.isNull("pref"))
         assertEquals(0, j.getJSONArray("pads").length())
+    }
+
+    /** The test shows what a stream would send for the pad it names: Select as BACK, the touchpad's
+     *  click and finger. Another pad's B only ends it. */
+    @Test
+    fun theInputTestReadsTheNamedPad() {
+        val test = PadTestReading("7")
+        test.key("7", KeyEvent.KEYCODE_BACK, 0, down = true)
+        test.key("7", KeyEvent.KEYCODE_BUTTON_L2, 0, down = true)
+        test.touch("7", listOf(PadFinger(0, 65535 to 0)), click = true)
+        test.key("9", KeyEvent.KEYCODE_BUTTON_A, 0, down = true)
+        assertEquals(listOf("Back", "Touchpad", "LT"), test.reading().held)
+        assertEquals(1f, test.reading().axes.toMap()["TouchpadX"]!!, 1e-4f)
+        assertEquals(-1f, test.reading().axes.toMap()["TouchpadY"]!!, 1e-4f)
+        assertFalse(test.reading().leave)
+        test.key("9", KeyEvent.KEYCODE_BUTTON_B, 0, down = true)
+        assertTrue(test.reading().leave)
+        test.touch("7", listOf(PadFinger(0, null)), click = false)
+        assertEquals(listOf("Back", "LT"), test.reading().held)
+        assertFalse("TouchpadX" in test.reading().axes.toMap())
     }
 
     /** The input test reads a captured SC2 whole: grips, ⋯, both pads, a finger only where one

@@ -21,7 +21,7 @@ use crate::session::StreamStats;
 
 #[derive(Default)]
 pub struct ConnectAttempt {
-    state: std::sync::Mutex<AttemptState>,
+    state: Arc<std::sync::Mutex<AttemptState>>,
     /// Ends the dial in core, which a wait for the host's operator needs.
     cancelled: Arc<AtomicBool>,
     /// The host said its operator is deciding, and nobody read it yet.
@@ -31,7 +31,8 @@ pub struct ConnectAttempt {
 #[derive(Default)]
 struct AttemptState {
     media_started: bool,
-    /// What the dial changed of the host's ML-DSA-87 pin, set before media setup.
+    /// What the dial changed of the host's ML-DSA-87 pin: set before media setup, and by
+    /// [`ConnectAttempt::keeps_pin`] when the dial fails.
     pq_pin: Option<PqPin>,
 }
 
@@ -53,6 +54,12 @@ impl ConnectAttempt {
     /// the host may hold it already.
     pub fn pq_pin(&self) -> Option<PqPin> {
         self.state.lock().expect("connect attempt poisoned").pq_pin
+    }
+
+    /// The hook that leaves a pin here when the dial that learned it failed.
+    fn keeps_pin(&self) -> punktfunk_core::client::PqKeep {
+        let state = self.state.clone();
+        Arc::new(move |pin| state.lock().expect("connect attempt poisoned").pq_pin = Some(pin))
     }
 
     fn enter_media(&self) -> Result<()> {
@@ -260,7 +267,8 @@ impl Negotiated {
 /// Runs the handshake. Everything wire-facing has already been clamped by [`Negotiated::clamp`].
 /// A dial to a saved host offers this console's ML-DSA-87 identity and dials the host's
 /// ML-DSA-87 pin once one is held. An identity that can't be read under a confirmed pin is
-/// `PairAgain` ([`pf_client_core::trust::pq_trust_of`]).
+/// `PairAgain` ([`pf_client_core::trust::pq_trust_of`]). A pin the dial learned before it
+/// failed is left on `attempt`.
 fn dial(
     params: &ConnectParams,
     negotiated: &Negotiated,
@@ -321,6 +329,7 @@ fn core_params(
         profile: params.profile.clone(),
         screen_wish: params.screen_wish.clone(),
         cancel: Some(attempt.cancelled.clone()),
+        on_pq_pin: Some(attempt.keeps_pin()),
         on_pending: params.waits_for_approval.then(|| {
             let pending = attempt.pending.clone();
             let hook: Arc<dyn Fn() + Send + Sync> =

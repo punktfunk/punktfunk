@@ -276,7 +276,12 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
     // event converted once at the outbound seam instead.
     let normalized_scroll = welcome.host_caps2 & crate::quic::HOST_CAP2_SCROLL != 0;
     let scroll_axis_units = negotiated.scroll_axis_units;
-    let _ = ready_tx.send(Ok(negotiated));
+    // Nobody takes the session: the caller gave up, so its pin goes to the keep hook.
+    if let Err(std::sync::mpsc::SendError(Ok(lost))) = ready_tx.send(Ok(negotiated)) {
+        if let (Some(pin), Some(keep)) = (lost.pq_pin, &params.on_pq_pin) {
+            keep(pin);
+        }
+    }
 
     // Snapshots only toward GAMEPAD_STATE. Flags 8/9 only toward PAD_AUDIO — an
     // older host reads the whole flags word as the pad index.

@@ -132,6 +132,23 @@ fn pictures_of(
     most: f64,
     shows: impl Fn(usize, usize) -> bool,
 ) -> [Vec<sys::Light>; 4] {
+    let of = |side| hands.iter().find(|hand| hand.0 == side).map(|hand| hand.1);
+    lit(rig, t, most, |c, side, k| of(side).filter(|_| shows(c, k)))
+}
+
+/// The same with the hands anywhere: `at` says for a side and one of its lights where the hand
+/// is, or `None` to hide that light.
+fn drawn(rig: &Rig, t: i64, at: impl Fn(usize, usize) -> Option<Rigid>) -> [Vec<sys::Light>; 4] {
+    lit(rig, t, 0.15, |_, side, k| at(side, k))
+}
+
+/// What both draw with: `at` says for a camera, a side and a light where the hand is, if at all.
+fn lit(
+    rig: &Rig,
+    t: i64,
+    most: f64,
+    at: impl Fn(usize, usize, usize) -> Option<Rigid>,
+) -> [Vec<sys::Light>; 4] {
     let mut off = noise(t, most);
     std::array::from_fn(|c| {
         let cam = &rig.calibration.cameras[c];
@@ -141,13 +158,12 @@ fn pictures_of(
         }
         .inverse();
         let mut out = Vec::new();
-        for &(side, at) in hands {
-            let held = from_world.compose(at);
+        for side in 0..2 {
             let lights = rig.calibration.controllers[side].lights;
-            let lights = (0..).zip(lights).filter(|(k, _)| shows(c, *k));
-            for (_, light) in lights {
+            for (k, light) in lights.into_iter().enumerate() {
+                let Some(hand) = at(c, side, k) else { continue };
                 let inside = |v: f64| (0.0..508.0).contains(&v);
-                match seen_at(&cam.lens, held, light) {
+                match seen_at(&cam.lens, from_world.compose(hand), light) {
                     Some([u, v]) if inside(u) && inside(v) => out.push(sys::Light {
                         x: (u + off()) as f32,
                         y: (v + off()) as f32,
@@ -162,6 +178,8 @@ fn pictures_of(
 
 /// The solver under test, fed in time order.
 struct World {
+    /// Where each hand is, as its sensor feels it.
+    at: Box<dyn Fn(usize, i64) -> Rigid>,
     rig: Rig,
     tracker: sys::Tracker,
     reported: i64,
@@ -176,6 +194,7 @@ impl World {
     fn with(rig: Rig) -> World {
         let tracker = rig.tracker().expect("the library takes the rig");
         World {
+            at: Box::new(truth),
             rig,
             tracker,
             reported: START_NS,
@@ -184,7 +203,7 @@ impl World {
     }
 
     fn report(&mut self, side: usize, t: i64) {
-        let (gyro, accel, turn) = reading(&self.rig, side, t);
+        let (gyro, accel, turn) = reading_of(&self.rig, side, t, |t| (self.at)(side, t));
         self.tracker.motion(side, t, &gyro, &accel, &turn);
     }
 
@@ -258,7 +277,7 @@ impl World {
         let h = self.tracker.pose(side, t)?;
         let numbers = [&h.position[..], &h.orientation, &h.velocity];
         assert!(numbers.concat().iter().all(|v| v.is_finite()));
-        let want = truth(side, t);
+        let want = (self.at)(side, t);
         let apart = (0..3).map(|k| (f64::from(h.position[k]) - want.p[k]).powi(2));
         let turned = rotvec(qmul(conj(want.q), h.orientation.map(f64::from)));
         let turned = turned.iter().map(|v| v * v).sum::<f64>().sqrt();
@@ -583,6 +602,18 @@ fn the_searches_and_the_matched_lights_are_counted() {
     assert_eq!(w.counts(), [sys::Counts::default(); 2]);
 }
 
+/// A lost hand waits while its sensor is silent. No search is made for it, and none is counted.
+#[test]
+fn a_hand_that_waits_for_its_sensor_counts_no_search() {
+    let mut w = World::new();
+    w.run(1_000, [true; 2]);
+    w.reported += 20 * REPORT_NS;
+    w.run(120, [false; 2]);
+    assert!(w.counts().iter().all(|n| n.searches > 0));
+    w.run(150, [false; 2]);
+    assert_eq!(w.counts(), [sys::Counts::default(); 2]);
+}
+
 /// The left hand's search spends the work of an exposure full of lamps, and the right one's has none.
 /// That exposure is not solved again.
 #[test]
@@ -684,6 +715,53 @@ fn back_in(cameras: usize, most: f64) -> [sys::Counts; 2] {
     w.counts()
 }
 
+/// After four steps towards a slip the fifth is refused, and so is what the two searches then find:
+/// three poses. A hand that is only searched for has two refused each time an exposure is solved.
+/// Such a search had its candidates.
+#[test]
+fn a_refused_slip_is_counted() {
+    let turn = [0.3, 0.0, 0.0];
+    for (degrees, gone, before, searches, slip) in [(15.0, 0, 4, 1, 3), (20.0, 20, 1, 2, 4)] {
+        let mut w = World::at_rest(rig(), turn);
+        w.turned(60, |side, _| Some(at_rest(side, turn)));
+        w.turned(gone, |_, _| None);
+        w.turned(before, |side, _| Some(slipped(side, turn, degrees)));
+        w.counts();
+        w.turned(1, |side, _| Some(slipped(side, turn, degrees)));
+        let refused = sys::Counts {
+            searches,
+            slip,
+            ..Default::default()
+        };
+        assert_eq!(w.counts(), [refused; 2]);
+    }
+}
+
+/// Both hands come back, each with the lights of a flipped one 25 cm above it. The left one's flip is
+/// refused and counted, and the same search finds the hand.
+#[test]
+fn a_slip_refused_before_a_find_is_counted() {
+    let turn = [0.3, 0.0, 0.0];
+    let mut w = World::at_rest(rig(), turn);
+    w.turned(60, |side, _| Some(at_rest(side, turn)));
+    w.turned(6, |_, _| None);
+    w.counts();
+    let mut lights = drawn(&w.rig, w.exposed, |side, _| Some(at_rest(side, turn)));
+    let flipped = drawn(&w.rig, w.exposed, |side, _| {
+        let mut hand = slipped(side, turn, 90.0);
+        hand.p[1] += 0.25;
+        Some(hand)
+    });
+    for (all, more) in lights.iter_mut().zip(flipped) {
+        all.extend(more);
+    }
+    w.step(&lights);
+    let [left, _] = w.counts();
+    assert_eq!((left.found, left.slip), (1, 1), "{left:?}");
+    let after = w.turned(10, |side, _| Some(at_rest(side, turn)));
+    assert_eq!(wrong(&after), 0);
+}
+
 /// A hand that shows in one exposure alone is found and never confirmed. So is one that is found
 /// 50 cm away each time.
 #[test]
@@ -735,6 +813,338 @@ fn a_rig_with_a_bad_number_is_refused() {
         let mut rig = rig();
         edit(&mut rig);
         assert!(rig.tracker().is_none(), "edit {k}");
+    }
+}
+
+/// A controller at rest 0.9 m from the headset, turned by `turn` (a rotation vector).
+fn at_rest(side: usize, turn: [f64; 3]) -> Rigid {
+    Rigid {
+        p: [[-0.2, 0.2][side], -0.35, -0.8],
+        q: from_rotvec(turn),
+    }
+}
+
+/// The same turned by `degrees` more about its own x: what its lights show when each is taken
+/// for another one.
+fn slipped(side: usize, turn: [f64; 3], degrees: f64) -> Rigid {
+    let more = from_rotvec([degrees.to_radians(), 0.0, 0.0]);
+    let hand = at_rest(side, turn);
+    Rigid {
+        q: qmul(hand.q, more),
+        ..hand
+    }
+}
+
+impl World {
+    /// Both controllers at rest, turned by `turn`.
+    fn at_rest(rig: Rig, turn: [f64; 3]) -> World {
+        World {
+            at: Box::new(move |side, _| at_rest(side, turn)),
+            ..World::with(rig)
+        }
+    }
+
+    /// `count` exposures with the hands drawn where `drawn_at` says (see [`drawn`]). For each and
+    /// each hand, how far it is shown turned from the truth, degrees; `None` while not tracked.
+    fn turned(
+        &mut self,
+        count: usize,
+        drawn_at: impl Fn(usize, usize) -> Option<Rigid>,
+    ) -> Vec<[Option<f64>; 2]> {
+        let one = |w: &mut World| {
+            let t = w.exposed;
+            w.step(&drawn(&rig(), t, &drawn_at));
+            [0, 1].map(|side| Some(w.off(side, t)?.1))
+        };
+        (0..count).map(|_| one(self)).collect()
+    }
+}
+
+/// Exposures that show a hand turned by more than 5 degrees.
+fn wrong(off: &[[Option<f64>; 2]]) -> usize {
+    let shown = off.iter().flatten().flatten();
+    shown.filter(|&&degrees| degrees > 5.0).count()
+}
+
+/// How many exposures pass before both hands are shown within 5 degrees.
+fn until_right(off: &[[Option<f64>; 2]]) -> usize {
+    let right = |hand: &Option<f64>| hand.is_some_and(|degrees| degrees < 5.0);
+    let first = off.iter().position(|hands| hands.iter().all(right));
+    first.unwrap_or(usize::MAX)
+}
+
+/// Two controllers lie 0.9 m away. The solver has one camera 0.1 degrees off, and after a second
+/// some lights are hidden. What is left fits a turn of 127 to 167 degrees better than the right
+/// one. The hand is lost then, never shown turned.
+#[test]
+fn a_controller_at_rest_is_never_shown_turned_round() {
+    let scenes: [([f64; 3], usize, u32); 4] = [
+        ([1.3, -0.2, 1.0], 1, 0x1b652),
+        ([1.4, 0.3, 0.7], 0, 0x3470),
+        ([1.5, 0.3, -0.4], 0, 0x18875),
+        ([1.1, 1.0, 0.4], 2, 0x1ad0f),
+    ];
+    for (turn, camera, hidden) in scenes {
+        let mut own = rig().calibration;
+        let q = &mut own.cameras[camera].in_head.orientation;
+        *q = qmul(*q, from_rotvec([0.1f64.to_radians(), 0.0, 0.0]));
+        let mut w = World::at_rest(Rig::new(own), turn);
+        let all = w.turned(60, |side, _| Some(at_rest(side, turn)));
+        assert_eq!(until_right(&all[30..]), 0, "{turn:?}");
+        let some = w.turned(180, |side, k| {
+            (hidden >> k & 1 == 0).then(|| at_rest(side, turn))
+        });
+        assert_eq!(wrong(&some), 0, "{turn:?}: exposures shown turned");
+    }
+}
+
+/// For half a second the lights fit a slipped pose without fault, and the sensor feels no turn.
+/// The controller is not shown turned: not while it is followed, not when it was out of view for
+/// 0.1 s before, and not while reports are lost: three, for which the solver goes by the last one,
+/// or eight and more, for which it does not, also where it was followed into that gap. The second
+/// right exposure places it again.
+#[test]
+fn a_slip_the_sensor_did_not_feel_is_refused() {
+    let (level, askew) = ([0.3, 0.0, 0.0], [0.9, 0.4, 0.0]);
+    let slips = [
+        (askew, 28.0, 0, 0, 0),
+        (level, 90.0, 0, 0, 0),
+        (level, 20.0, 6, 0, 0),
+        (level, 180.0, 6, 0, 0),
+        (level, 20.0, 6, 3, 0),
+        (level, 180.0, 6, 3, 0),
+        (askew, 28.0, 0, 8, 0),
+        (level, 180.0, 0, 8, 0),
+        (level, 20.0, 6, 8, 0),
+        (level, 180.0, 6, 12, 0),
+        (level, 180.0, 0, 8, 3),
+        (askew, 90.0, 0, 20, 8),
+    ];
+    for slip in slips {
+        let (turn, degrees, gone, lost, followed) = slip;
+        let mut w = World::at_rest(rig(), turn);
+        w.turned(60, |side, _| Some(at_rest(side, turn)));
+        w.turned(gone, |_, _| None);
+        w.reported += lost * REPORT_NS;
+        w.turned(followed, |side, _| Some(at_rest(side, turn)));
+        let off = w.turned(30, |side, _| Some(slipped(side, turn, degrees)));
+        assert_eq!(wrong(&off), 0, "{slip:?}: exposures shown turned");
+        let waited = until_right(&w.turned(30, |side, _| Some(at_rest(side, turn))));
+        assert!(waited < 2, "{slip:?}: waited {waited}");
+    }
+}
+
+/// A hand is followed while it turns at a steady 1 rad/s, so no exposure counts as calm. Then its
+/// lights fit a slip or a flip for 0.23 s. The last solve is newer than 0.25 s, so it is refused.
+/// A slip of 20 degrees gets in by steps at that rate.
+#[test]
+fn a_slip_of_a_turning_hand_is_refused() {
+    let hand = |side: usize, t: i64, slip: f64| {
+        let round = from_rotvec([0.0, (t - START_NS) as f64 * 1e-9 - 0.8, 0.0]);
+        let hand = slipped(side, [0.3, 0.0, 0.0], slip);
+        Rigid {
+            q: qmul(round, hand.q),
+            ..hand
+        }
+    };
+    for degrees in [28.0, 90.0, 180.0] {
+        let mut w = World::with(rig());
+        w.at = Box::new(move |side, t| hand(side, t, 0.0));
+        let mut run = |count: usize, slip: f64| -> Vec<_> {
+            let one = |w: &mut World| {
+                let t = w.exposed;
+                w.turned(1, |side, _| Some(hand(side, t, slip)))[0]
+            };
+            (0..count).map(|_| one(&mut w)).collect()
+        };
+        assert_eq!(until_right(&run(60, 0.0)[30..]), 0, "not followed");
+        assert_eq!(wrong(&run(14, degrees)), 0, "{degrees}: shown turned");
+    }
+}
+
+/// The lights fit a flipped pose without fault for a second. Half way the controller is touched: its
+/// sensor reads 1 rad/s for two reports. That lets no flip in.
+#[test]
+fn a_touch_lets_no_flip_in() {
+    let turn = [0.3, 0.0, 0.0];
+    for degrees in [90.0, 180.0] {
+        let mut w = World::at_rest(rig(), turn);
+        w.turned(60, |side, _| Some(at_rest(side, turn)));
+        let touched = w.exposed + 500 * MS;
+        let more = move |t: i64| ((t - touched) as f64 * 1e-9).clamp(0.0, 0.03).to_degrees();
+        w.at = Box::new(move |side, t| slipped(side, turn, more(t)));
+        for k in 0..60 {
+            let t = w.exposed;
+            let off = w.turned(1, |side, _| Some(slipped(side, turn, degrees + more(t))));
+            assert_eq!(wrong(&off), 0, "{degrees}: shown turned at exposure {k}");
+        }
+    }
+}
+
+/// The follow step can walk to a slip of 15 or 20 degrees, each step under the limit. The limit at
+/// rest stops that. Not in the list: slips that get there all the same, `level` by 15 degrees and,
+/// after 6 exposures out of view, `askew` by 20 degrees.
+#[test]
+fn small_slips_do_not_add_up() {
+    let (level, askew) = ([0.3, 0.0, 0.0], [0.9, 0.4, 0.0]);
+    for (turn, degrees, gone) in [
+        (level, 20.0, 0),
+        (level, 25.0, 0),
+        (level, 20.0, 6),
+        (level, 25.0, 6),
+        (askew, 15.0, 0),
+        (askew, 20.0, 0),
+        (askew, 25.0, 0),
+        (askew, 15.0, 6),
+        (askew, 25.0, 6),
+    ] {
+        let mut w = World::at_rest(rig(), turn);
+        w.turned(60, |side, _| Some(at_rest(side, turn)));
+        w.turned(gone, |_, _| None);
+        let off = w.turned(90, |side, _| Some(slipped(side, turn, degrees)));
+        let slip = (turn, degrees, gone);
+        assert_eq!(wrong(&off), 0, "{slip:?}: exposures shown turned");
+    }
+}
+
+/// A hand first found slipped, and shown so for two seconds, is put right within 0.12 s of the
+/// first right exposure: the turn it had has no hold on it.
+#[test]
+fn a_hand_first_found_slipped_is_put_right() {
+    let turn = [0.3, 0.0, 0.0];
+    for degrees in [15.0, 20.0, 90.0, 180.0] {
+        let mut w = World::at_rest(rig(), turn);
+        let first = w.turned(120, |side, _| Some(slipped(side, turn, degrees)));
+        assert!(wrong(&first[20..]) == 200, "{degrees}: not found slipped");
+        let waited = until_right(&w.turned(60, |side, _| Some(at_rest(side, turn))));
+        assert!(waited <= 7, "{degrees}: waited {waited}");
+    }
+}
+
+/// A controller turns and its sensor misses it, as past the end of its range. The sensor's down
+/// comes back at the pace of `GRAVITY_GAIN` in `vendor/halliday/sense.rs`. The lights are believed
+/// once it is within 10 degrees of them or the expected turn's down is 10 degrees off. The follow
+/// step can keep the expected turn's nearer, after up to 30 degrees: 0.75 s then, and with the
+/// solves that confirm the pose, 47 exposures.
+#[test]
+fn a_turn_the_sensor_missed_is_believed_soon() {
+    let turn = [0.3, 0.0, 0.0];
+    for degrees in [20.0f64, 27.0, 30.0, 60.0, 90.0, 120.0] {
+        let mut w = World::at_rest(rig(), turn);
+        w.turned(60, |side, _| Some(at_rest(side, turn)));
+        w.at = Box::new(move |side, _| slipped(side, turn, degrees));
+        let mut missed = degrees.to_radians();
+        let mut off = Vec::new();
+        for _ in 0..60 {
+            while w.reported <= w.exposed {
+                for side in 0..2 {
+                    let read = |hand: Rigid| reading_of(&w.rig, side, w.reported, |_| hand);
+                    let (gyro, accel, _) = read((w.at)(side, 0));
+                    let (_, _, own) = read(slipped(side, turn, degrees - missed.to_degrees()));
+                    w.tracker.motion(side, w.reported, &gyro, &accel, &own);
+                }
+                missed -= 1.5 * missed.sin() * REPORT_NS as f64 * 1e-9;
+                w.reported += REPORT_NS;
+            }
+            off.extend(w.turned(1, |side, _| Some(slipped(side, turn, degrees))));
+        }
+        let waited = until_right(&off);
+        assert!(waited <= 47, "{degrees}: waited {waited}");
+    }
+}
+
+/// The same with the hand moving on, at up to 3 rad/s: too fast for the sensor's down to come back.
+/// Its lights are back 0.1 s after they last placed it. Once it has turned faster than 0.5 rad/s for
+/// 0.25 s every fit is taken, and three solves confirm one: 12 exposures.
+#[test]
+fn a_turn_missed_in_motion_is_believed_soon() {
+    for degrees in [15.0f64, 25.0, 40.0] {
+        let turn = |t: i64| 0.3 + 0.75 * (4.0 * (t - START_NS) as f64 * 1e-9).sin();
+        let missed = move |t: i64| turn(t) + degrees.to_radians();
+        let mut w = World::with(rig());
+        w.at = Box::new(move |side, t| at_rest(side, [turn(t), 0.0, 0.0]));
+        let mut run = |count: usize, at: &dyn Fn(i64) -> Option<f64>| {
+            let one = |w: &mut World| {
+                let t = w.exposed;
+                w.turned(1, |side, _| Some(at_rest(side, [at(t)?, 0.0, 0.0])));
+                (0..2).all(|side| w.tracker.pose(side, t).is_some_and(|h| h.seen_ns == t))
+            };
+            (0..count).position(|_| one(&mut w))
+        };
+        assert!(run(60, &|t| Some(turn(t))).is_some());
+        run(6, &|_| None);
+        let waited = run(60, &|t| Some(missed(t)));
+        assert!(
+            waited.is_some_and(|n| n <= 12),
+            "{degrees}: waited {waited:?}"
+        );
+    }
+}
+
+/// The reports of a hand never placed lag its exposures by 0.15 s, so none is within 0.1 s when an
+/// exposure is searched. The hand is found all the same: 9 exposures of lag, and three solves.
+#[test]
+fn a_hand_never_placed_does_not_wait_for_its_sensor() {
+    let turn = [0.3, 0.0, 0.0];
+    let mut w = World::at_rest(rig(), turn);
+    let shown = (0..60).position(|_| {
+        let t = w.exposed;
+        while w.reported <= t - 150 * MS {
+            for side in 0..2 {
+                w.report(side, w.reported);
+            }
+            w.reported += REPORT_NS;
+        }
+        w.expose(t, &drawn(&rig(), t, |side, _| Some(at_rest(side, turn))));
+        w.exposed += EXPOSURE_NS;
+        (0..2).all(|side| w.tracker.pose(side, t).is_some())
+    });
+    assert!(shown.is_some_and(|n| n <= 12), "shown after {shown:?}");
+}
+
+/// A hand first found in a swing of up to 18 rad/s, two reports missing at its third exposure: its
+/// own turn, carried on from the last one, is off by more than the limit at rest. It is placed all
+/// the same, wherever in the swing it was found.
+#[test]
+fn a_hand_first_found_in_a_fast_swing_is_not_refused() {
+    for phase in (0..24).map(|k| 0.26 * f64::from(k)) {
+        let swing = move |t: i64| 0.3 + 0.6 * (30.0 * (t - START_NS) as f64 * 1e-9 + phase).sin();
+        let hand = move |side: usize, t: i64| at_rest(side, [swing(t), 0.0, 0.0]);
+        let mut w = World::with(rig());
+        w.at = Box::new(hand);
+        w.turned(20, |_, _| None);
+        let waited = (0..20).position(|k| {
+            let t = w.exposed;
+            if k == 1 || k == 2 {
+                w.reported += REPORT_NS;
+            }
+            w.turned(1, |side, _| Some(hand(side, t)));
+            (0..2).all(|side| w.tracker.pose(side, t).is_some_and(|h| h.seen_ns == t))
+        });
+        assert!(waited.is_some_and(|n| n <= 3), "{phase}: waited {waited:?}");
+    }
+}
+
+/// A swing at 12 rad/s of which the sensor tells a fifth too little while the lights are out of
+/// view for 0.07 s: the first exposure with lights places the hand.
+#[test]
+fn a_swing_told_short_is_not_refused() {
+    let gone = START_NS + 1_772 * MS;
+    let swing = |t: i64| 1.2 * (10.0 * (t - START_NS) as f64 * 1e-9).sin();
+    let told = move |t: i64| swing(t.min(gone)) + 0.8 * (swing(t.max(gone)) - swing(gone));
+    let mut w = World::with(rig());
+    w.at = Box::new(move |side, t| at_rest(side, [told(t), 0.0, 0.0]));
+    loop {
+        let t = w.exposed;
+        let hidden = (gone..gone + 70 * MS).contains(&t);
+        w.step(&drawn(&rig(), t, |side, _| {
+            (!hidden).then(|| at_rest(side, [swing(t), 0.0, 0.0]))
+        }));
+        if t >= gone + 70 * MS {
+            let placed = |side| w.tracker.pose(side, t).is_some_and(|h| h.seen_ns == t);
+            assert!(placed(0) && placed(1));
+            return;
+        }
     }
 }
 

@@ -283,15 +283,7 @@ impl Service {
         let (name, mgmt_port, mac, os) = self.advert_facts(addr, port);
         let identity = (self.identity.0.as_str(), self.identity.1.as_str());
         let pq = store::pq_offer();
-        let paired = NativeClient::pair(
-            addr,
-            port,
-            identity,
-            pq,
-            pin,
-            device_name,
-            budget::HOST_WAIT,
-        )?;
+        let paired = NativeClient::pair(addr, port, identity, pq, pin, device_name, budget::PAIR)?;
         tracing::info!("console: paired with {addr}:{port}");
         let outcome = PairOutcome {
             req: RequestKey::default(),

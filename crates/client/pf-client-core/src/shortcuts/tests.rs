@@ -517,6 +517,9 @@ fn every_button_name_round_trips() {
         assert_eq!(button_name(bit), Some(name));
     }
     assert_eq!(button_bit("BACK"), button_bit("select"));
+    // What the recorder reads off the input test.
+    assert_eq!(button_bit("Misc"), button_bit("misc1"));
+    assert_eq!(button_bit("C"), button_bit("misc2"));
 }
 
 #[test]
