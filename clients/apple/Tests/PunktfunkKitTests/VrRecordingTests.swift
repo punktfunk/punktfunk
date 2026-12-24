@@ -344,6 +344,53 @@ final class VrRecordingTests: XCTestCase {
         }
     }
 
+    /// The core beside the head, whatever the framework was built with.
+    private final class PlainCore: SenseCore, @unchecked Sendable {
+        override var hasHands: Bool { false }
+    }
+
+    /// The file says neither where the player looks nor that a state had a gaze, for a state on its
+    /// own and for those of a session. The numbers are made up.
+    func testNoEyesAreInTheFile() throws {
+        let r = recording(realClock: true)
+        let directions: [SIMD3<Float>] = [SIMD3(0.123456, 0.234567, -0.964226), SIMD3(-0.345678, 0.012345, -0.938274)]
+        let gaze = Psvr2Gaze.made(left: directions[0], right: directions[1])
+        let now = Int64(Psvr2Device.now())
+        var state = VrState(poseNs: 1).c
+        (state.eyes, state.eyes_ns) = (VrGazeFrom.both.eyes(gaze, measuredNs: 9).c, 9)
+        state.present |= UInt8(PUNKTFUNK_VR_STATE_EYES)
+        r.shown(state, for: now)
+
+        let defaults = try VrGazeTests.emptyDefaults()
+        VrGazeConsent.answer(true, defaults)
+        var tracker: Psvr2Tracker? = try stillTracker(r) // its last reference ends the recording
+        let core = try XCTUnwrap(PlainCore(tracker: tracker!)), link = FakeVrLink()
+        let rig = VrRig(
+            [.success(link)], real: SenseControllers(core: core, handsFile: nil, makeBus: { FakeSenseBus() }),
+            gazeDefaults: defaults)
+        rig.headset.gazeReport = { VrGazeReading(gaze: gaze, ns: Int64(Psvr2Device.now())) }
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let presenter = try XCTUnwrap(rig.presenter), eyes = UInt8(PUNKTFUNK_VR_STATE_EYES)
+        try rig.waitFor {
+            link.frame(renderPose: .predicted(forUptimeNs: 0, gazeWanted: true))
+            presenter.refresh(generation: 1, at: Int64(Psvr2Device.now()) + 10 * ms)
+            return link.sent.contains { $0.present & eyes != 0 }
+        }
+        rig.session.stop()
+        try rig.waitForEnd()
+        tracker = nil
+
+        let data = try file()
+        let shown = of(.shown, VrWrapperTests.records(data))
+        XCTAssertEqual(shown.count, 1 + link.sent.count)
+        XCTAssertEqual(shown.filter { $0[8] & eyes != 0 }.count, 0)
+        XCTAssertTrue(shown.allSatisfy { $0[8] & UInt8(PUNKTFUNK_VR_STATE_COMPLETE) != 0 }, "the byte is there")
+        for number in directions.flatMap({ [$0.x, $0.y, $0.z] }) {
+            XCTAssertNil(data.range(of: withUnsafeBytes(of: number) { Data($0) }))
+        }
+    }
+
     /// Everything a session does with the tracker, the cameras and the controllers, and what of it is
     /// in the file. The last reference to the tracker ends the recording.
     func testASessionIsInTheFile() throws {

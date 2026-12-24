@@ -374,14 +374,30 @@ final class VrHandsTests: XCTestCase {
         XCTAssertEqual(library.now.fed.map(\.ns), [2, 3])
         XCTAssertFalse(steps.contains("hands end"))
         XCTAssertEqual(logged("read psvr2 pictures stream: overrun"), 1)
-        for needed in Psvr2Device.Stream.session {
+        for needed in [Psvr2Device.Stream.motion, .pose] {
             XCTAssertFalse(Psvr2Headset.goesOn(without: needed, error, cameras))
+            XCTAssertFalse(Psvr2Headset.goesOn(without: needed, error, nil))
         }
         XCTAssertTrue(Psvr2Headset.goesOn(without: .lights, .io("read psvr2 lights stream: overrun"), cameras))
         try rig.waitFor { self.events.all.contains("cameras 0") }
         rig.session.stop()
         try rig.waitForEnd()
         XCTAssertEqual(logged("vr hands go back beside the head: read psvr2 lights stream: overrun"), 1)
+    }
+
+    /// The stream and the hands go on without the gaze reports, also where no camera places a hand.
+    func testALostGazeStreamEndsNothingElse() throws {
+        let rig = try rig()
+        _ = try streaming(rig)
+        let error = Psvr2Error.io("read psvr2 gaze stream: overrun")
+        XCTAssertTrue(Psvr2Headset.goesOn(without: .gaze, error, try XCTUnwrap(rig.headset.cameras)))
+        XCTAssertTrue(Psvr2Headset.goesOn(without: .gaze, error, nil))
+        XCTAssertEqual(logged("vr gaze ended, the stream goes on: read psvr2 gaze stream: overrun"), 2)
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertFalse(steps.contains("hands end"))
+        XCTAssertEqual(rig.states.last, .streaming)
+        rig.session.stop()
+        try rig.waitForEnd()
     }
 
     func testAnotherHeadsetThanTheFilesEndsThePlacing() throws {

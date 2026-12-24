@@ -18,6 +18,11 @@ protocol VrHeadsetPort: AnyObject, Sendable {
     /// Sets the panel's brightness level, 0 to 31. Blocks up to a second; throws when the headset
     /// does not take it.
     func setBrightness(_ level: Int) throws
+    /// Asks the headset for gaze reports and reads them, or ends both. Blocks up to a second; throws
+    /// when the headset does not take the request.
+    func setGaze(_ on: Bool) throws
+    /// The newest gaze report since `setGaze(true)`; nil before one came and after `setGaze(false)`.
+    var gaze: VrGazeReading? { get }
     /// Safe when not open.
     func close()
     /// The IPD dial's newest reading, mm; 0 before the first motion report.
@@ -115,12 +120,21 @@ extension RedialBudget: VrRedialPolicy {}
 private let partsLog = ClientLog(category: "vr")
 
 /// The PS VR2 on USB: `Psvr2Device` feeding a `Psvr2Tracker`. It sends the GET of the lens
-/// calibration the presenter's lens mesh needs, and the brightness levels and camera modes it is
-/// told. The head pose needs no request.
+/// calibration the presenter's lens mesh needs, and the brightness levels, camera modes and gaze
+/// request it is told. The head pose needs no request.
 final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
     let tracker: Psvr2Tracker
     private let device = Psvr2Device { _ in }
-    private let newest = OSAllocatedUnfairLock<(ipdMM: UInt8, worn: VrWorn)>(initialState: (0, VrWorn()))
+    private struct Newest {
+        var ipdMM: UInt8 = 0
+        var worn = VrWorn()
+        /// Whether a gaze report is read at all, and the last one that was.
+        var readsGaze = false
+        var gaze: VrGazeReading?
+        /// The gaze stream failed: the headset is not asked for it again before the next open.
+        var gazeLost = false
+    }
+    private let newest = OSAllocatedUnfairLock(initialState: Newest())
     /// A motion report this long after the open is overdue: the device sends 500 a second.
     static let firstMotionS = 1.0
 
@@ -131,6 +145,7 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
 
     var ipdMM: UInt8 { newest.withLock { $0.ipdMM } }
     var worn: Bool { newest.withLock { $0.worn.isWorn(at: Int64(Psvr2Device.now())) } }
+    var gaze: VrGazeReading? { newest.withLock { $0.gaze } }
 
     func open(cameras: SenseCameras?, onGone: @escaping @Sendable () -> Void) throws -> Psvr2Optics {
         let first = DispatchSemaphore(value: 0)
@@ -140,6 +155,7 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
             partsLog.warning("read vr headset: \(error)")
             onGone()
         }
+        newest.withLock { $0.gazeLost = false }
         try device.open(
             Psvr2Device.Stream.session + (cameras == nil ? [] : Psvr2Device.Stream.hands),
             onReport: { stream, bytes, arrival in
@@ -160,15 +176,15 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
                 case .lights, .calibration, .pictures:
                     if let cameras { Self.pass(stream, bytes, at: ns, to: cameras) }
                 case .gaze:
-                    break // the session sends no eye poses
+                    guard newest.withLock({ $0.readsGaze }), let gaze = Psvr2Reports.parseGaze(bytes) else { return }
+                    newest.withLock { if $0.readsGaze { $0.gaze = VrGazeReading(gaze: gaze, ns: ns) } }
                 }
             },
-            onLost: cameras.map { cameras in
-                { [weak device] stream, error in
-                    if Self.goesOn(without: stream, error, cameras) { return }
-                    device?.close()
-                    gone(error)
-                }
+            onLost: { [weak device] stream, error in
+                if stream == .gaze { newest.withLock { ($0.gazeLost, $0.gaze) = (true, nil) } }
+                if Self.goesOn(without: stream, error, cameras) { return }
+                device?.close()
+                gone(error)
             },
             onEnd: gone)
         do {
@@ -197,18 +213,29 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
     }
 
     /// False when the session needs the stream that failed. Without the light reports or the
-    /// calibration the placing ends; the pictures are missed by nobody.
-    static func goesOn(without stream: Psvr2Device.Stream, _ error: Psvr2Error, _ cameras: SenseCameras) -> Bool {
+    /// calibration the placing ends, without the gaze reports the gaze; the pictures are missed by
+    /// nobody.
+    static func goesOn(without stream: Psvr2Device.Stream, _ error: Psvr2Error, _ cameras: SenseCameras?) -> Bool {
         switch stream {
-        case .lights, .calibration: cameras.lost(error)
+        case .lights, .calibration: cameras?.lost(error)
         case .pictures: partsLog.warning("vr camera pictures ended, the hands go on: \(error)")
-        case .motion, .pose, .gaze: return false
+        case .gaze: partsLog.warning("vr gaze ended, the stream goes on: \(error)")
+        case .motion, .pose: return false
         }
         return true
     }
 
     func setBrightness(_ level: Int) throws {
         try device.send(.brightness(packet: [UInt8](Psvr2Reports.brightnessRequest(level: level))))
+    }
+
+    /// Reports are read before the request goes out, so the first one is not missed.
+    func setGaze(_ on: Bool) throws {
+        let lost = newest.withLock { n in
+            (n.readsGaze, n.gaze) = (on, nil)
+            return n.gazeLost
+        }
+        if !on { device.gazeOff() } else if !lost { try device.send(.gazeOn) }
     }
 
     /// The USB session can end on a read error with the headset still there and its cameras on.

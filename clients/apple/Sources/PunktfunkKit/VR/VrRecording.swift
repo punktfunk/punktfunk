@@ -3,10 +3,11 @@
 // hands, and the log's lines about them. Made only when the environment has `PUNKTFUNK_VR_RECORD=1`.
 //
 // The file stays on this Mac until the player deletes it: nothing sends it. It holds how the player
-// moves and how tall they are, but no button, stick, trigger or touch of a controller, no picture,
-// no sound and no host's name. It has no vibration either, since SteamVR's pointer vibrates on the
-// keys of its keyboard. So it shows how long macOS took for the light commands alone. The headset's
-// motion report goes in whole, and with it the headset's own function button.
+// moves and how tall they are, but nothing of their eyes, no button, stick, trigger or touch of a
+// controller, no picture, no sound and no host's name. It has no vibration either, since SteamVR's
+// pointer vibrates on the keys of its keyboard. So it shows how long macOS took for the light
+// commands alone. The headset's motion report goes in whole, and with it the headset's own function
+// button.
 //
 // `write` copies a record into memory and returns. One queue alone touches the file, so a disk that
 // stalls holds up nobody: past `mostWaiting` records are dropped and counted. The format is
@@ -168,9 +169,10 @@ final class VrRecording: @unchecked Sendable {
         kept.withUnsafeBytes { write(hand == .left ? .leftOut : .rightOut, $0, at: now()) }
     }
 
-    /// Where the app says the hands are at `ns`.
+    /// Where the app says the hands are at `ns`, and not whether the state has a gaze.
     func shown(_ state: PunktfunkVrState, for ns: Int64) {
-        let answer = (sinceStart(ns), UInt64(state.present), state.left_hand, state.right_hand)
+        let present = state.present & ~UInt8(PUNKTFUNK_VR_STATE_EYES)
+        let answer = (sinceStart(ns), UInt64(present), state.left_hand, state.right_hand)
         withUnsafeBytes(of: answer) { write(.shown, $0, at: now()) }
     }
 
