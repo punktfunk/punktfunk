@@ -648,7 +648,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 104
+#define PUNKTFUNK_ABI_VERSION 105
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1687,6 +1687,13 @@ enum PunktfunkStatus
     PUNKTFUNK_STATUS_REJECTED_PROFILE_LOCKED = -37,
     PUNKTFUNK_STATUS_REJECTED_PAIR_AGAIN = -38,
     PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE = -39,
+    PUNKTFUNK_STATUS_INVITE_SERVER_UNREACHABLE = -60,
+    PUNKTFUNK_STATUS_INVITE_GONE = -61,
+    PUNKTFUNK_STATUS_INVITE_ENDED = -62,
+    PUNKTFUNK_STATUS_INVITE_TOO_MANY_WAITING = -63,
+    PUNKTFUNK_STATUS_INVITE_APP_OUTDATED = -64,
+    PUNKTFUNK_STATUS_INVITE_SERVER_OUTDATED = -65,
+    PUNKTFUNK_STATUS_INVITE_NO_PATH = -66,
     PUNKTFUNK_STATUS_PANIC = -99,
 };
 #ifndef __cplusplus
@@ -2119,7 +2126,8 @@ typedef struct {
     // `sizeof(PunktfunkConnectOpts)` as this caller was compiled. Smaller than
     // the frozen minimum is rejected; a shorter prefix defaults the tail.
     uint32_t struct_size;
-    // Required: NUL-terminated UTF-8 IP or hostname (the one non-nullable pointer here).
+    // NUL-terminated UTF-8 IP or hostname. Required, except beside `invite_server`, where it
+    // and `port` are not read.
     const char *host;
     // Library id to auto-launch, or null ([`punktfunk_connect_ex4`]).
     const char *launch_id;
@@ -2298,6 +2306,18 @@ typedef struct {
     uint8_t vr_devices;
     // Zero.
     uint8_t reserved10[2];
+    // The invite server of an invite link (`server=`), NUL-terminated `host[:port]`: the
+    // connect joins the invite's host through it. Null, which a shorter prefix defaults to,
+    // dials `host`. A join needs `invite_code`, `pin_sha256`, `pq_pin_sha256` and the
+    // `pq_cert_pem` pair, else `INVALID_ARG`, and runs on that ML-DSA-87 pair alone: a device
+    // code shown meanwhile is its certificate's. `on_pending` reports that the operator
+    // decides, which may take ten minutes.
+    const char *invite_server;
+    // The invite's secret: the 16 characters of its link, NUL-terminated. Never log it.
+    const char *invite_code;
+    // The 16-byte token [`punktfunk_connection_joined`] gave at the last connect to this host,
+    // or null. The host lets a device that has it in without asking its operator.
+    const uint8_t *invite_rejoin;
 } PunktfunkConnectOpts;
 #endif
 
@@ -4618,6 +4638,23 @@ PunktfunkStatus punktfunk_connection_gamepad(const PunktfunkConnection *c, uint3
 PunktfunkStatus punktfunk_connection_pq_pin(const PunktfunkConnection *c,
                                             uint8_t *state,
                                             uint8_t *pin);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// What a connect through `PunktfunkConnectOpts::invite_server` leaves to save beside the host:
+// the 16-byte token for the next join (`invite_rejoin`) into `rejoin`, and the host's own name
+// into `host_name`, at most 64 bytes and a NUL, empty when it has none. `joined` is false, and
+// nothing else is written, for a connect without an invite. The token lets its holder in:
+// store it as the invite's code is stored. `INVALID_ARG` when `cap` is too small for the name.
+//
+// # Safety
+// `c` is a valid connection handle; `joined` is null or writable; `rejoin` is null or writable
+// for 16 bytes; `host_name` is null or writable for `cap` bytes.
+PunktfunkStatus punktfunk_connection_joined(const PunktfunkConnection *c,
+                                            bool *joined,
+                                            uint8_t *rejoin,
+                                            char *host_name,
+                                            uintptr_t cap);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

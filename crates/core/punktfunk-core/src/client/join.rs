@@ -57,6 +57,18 @@ pub struct Invite {
     pub rejoin: Option<[u8; 16]>,
 }
 
+impl Invite {
+    /// The invite of a link that names `server` and carries `code`, its secret as 16
+    /// characters. `None` for a code no link holds, or no server.
+    pub fn from_link(server: &str, code: &str, rejoin: Option<[u8; 16]>) -> Option<Invite> {
+        Some(Invite {
+            server: Some(server).filter(|s| !s.is_empty())?.to_string(),
+            secret: pf_invite::parse_link_code(code)?,
+            rejoin,
+        })
+    }
+}
+
 /// What the host told the device when it let it in ([`super::NativeClient::joined`]).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Joined {

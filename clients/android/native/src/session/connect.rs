@@ -568,6 +568,36 @@ struct ConnectRequest {
     monitor_width_mm: u16,
     #[serde(default)]
     monitor_height_mm: u16,
+    /// The invite server of an invite link, `host[:port]`: join the host through it and read
+    /// `host` and `port` for nothing. Needs `invite_code`, `pin_hex`, `pq_pin_hex` and the
+    /// ML-DSA-87 identity. Empty dials `host`.
+    #[serde(default)]
+    invite_server: String,
+    /// The invite's secret as its link writes it, 16 characters. Never logged.
+    #[serde(default)]
+    invite_code: String,
+    /// The token `nativeJoined` gave at the last connect to this host, 32 hex, or empty.
+    #[serde(default)]
+    invite_rejoin_hex: String,
+}
+
+/// The invite a request joins its host through: `Some(None)` without a server. `None` for half
+/// an invite, a code no link holds, or a rejoin token that is not 32 hex.
+fn invite_of(
+    server: &str,
+    code: &str,
+    rejoin_hex: &str,
+) -> Option<Option<punktfunk_core::client::Invite>> {
+    if server.is_empty() {
+        return code.is_empty().then_some(None);
+    }
+    let whole = rejoin_hex.len() == 32 && rejoin_hex.bytes().all(|b| b.is_ascii_hexdigit());
+    let rejoin = match rejoin_hex {
+        "" => None,
+        _ if !whole => return None,
+        hex => Some(u128::from_str_radix(hex, 16).ok()?.to_be_bytes()),
+    };
+    punktfunk_core::client::Invite::from_link(server, code, rejoin).map(Some)
 }
 
 /// A `w`×`h` view, or `None` when either side is not positive.
@@ -789,6 +819,9 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
         display_height_mm,
         monitor_width_mm,
         monitor_height_mm,
+        invite_server,
+        invite_code,
+        invite_rejoin_hex,
     } = req;
     // Which shell asked, for the host's `handshake complete` line. Set before the dial: core reads
     // it once the host says it parses the block.
@@ -804,6 +837,11 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
         log::error!("nativeConnect: an ML-DSA-87 pin with no identity, or not 64 hex");
         // The saved pin can't be dialed, and a new pairing replaces it: say so, not "unreachable".
         note_error(&punktfunk_core::error::PunktfunkError::Crypto);
+        return 0;
+    };
+    let Some(invite) = invite_of(&invite_server, &invite_code, &invite_rejoin_hex) else {
+        log::error!("nativeConnect: an incomplete invite");
+        note_error(&punktfunk_core::error::PunktfunkError::InvalidArg("invite"));
         return 0;
     };
     // Slice-progressive parts, by decoder truth (Kotlin's FEATURE_PartialFrame probe), or forced
@@ -893,6 +931,7 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
         pin,    // Some → Crypto on host-fp mismatch
         identity, // owned (cert, key) PEM, or None (anonymous)
         pq,
+        invite,
         preset,
         profile,
         // An older Qualcomm display HAL (sm8150's `SelectCscType`) shows full-range BT.709 as
@@ -1073,6 +1112,29 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePqPin<'loca
         None => Ok(JByteArray::default()),
     })
     .resolve::<LogErrorAndDefault>()
+}
+
+/// What a join left to save beside the host, as Kotlin reads it: `{"rejoin": "<32 hex>",
+/// "host_name"}`.
+fn joined_json(joined: &punktfunk_core::client::Joined) -> String {
+    let rejoin = format!("{:032x}", u128::from_be_bytes(joined.rejoin));
+    serde_json::json!({ "rejoin": rejoin, "host_name": joined.host_name }).to_string()
+}
+
+/// `NativeBridge.nativeJoined(handle): String` — [`joined_json`] of a connect through an
+/// invite: the next connect's `invite_rejoin_hex`, and the host's own name, which may be empty.
+/// The token lets its holder in, so store it as the invite's code is stored. `""` for a connect
+/// without an invite.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeJoined<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+) -> JString<'local> {
+    let session = SESSIONS.get(handle);
+    let joined = session.and_then(|s| s.client.joined.as_ref().map(joined_json));
+    env.with_env(|env| env.new_string(joined.unwrap_or_default()))
+        .resolve::<LogErrorAndDefault>()
 }
 
 /// Report whether the keyed session started on a screen another device opened and sized.
@@ -1613,7 +1675,8 @@ mod request_vectors {
             "../../../../shared/connect-request-vectors.json"
         ))
         .unwrap();
-        file["cases"].as_array().expect("cases").clone()
+        let list = |name: &str| file[name].as_array().expect(name).clone();
+        [list("cases"), list("invite")].concat()
     }
 
     #[test]
@@ -1948,6 +2011,37 @@ mod decoder_tests {
         );
         assert_eq!(read("", &pin, false), None, "a pin with no identity");
         assert_eq!(read("pem", "abc", false), None, "not 64 hex");
+    }
+
+    /// The invite and the token cross in Kotlin's spelling, and the token comes back as it went.
+    #[test]
+    fn an_invite_is_whole_or_refused() {
+        let (code, token) = ("abcdefghjkmnpqrs", format!("0{}", "a5".repeat(15) + "b"));
+        assert!(matches!(invite_of("", "", ""), Some(None)), "none at all");
+        let whole = invite_of("a.example", code, &token).unwrap().unwrap();
+        let joined = punktfunk_core::client::Joined {
+            rejoin: whole.rejoin.unwrap(),
+            host_name: "Desk".into(),
+        };
+        let want = format!(r#"{{"host_name":"Desk","rejoin":"{token}"}}"#);
+        assert_eq!(joined_json(&joined), want);
+        assert!(invite_of("a.example", code, "")
+            .unwrap()
+            .unwrap()
+            .rejoin
+            .is_none());
+        let bad = [
+            ("", code, ""),
+            ("a.example", "", ""),
+            ("a.example", code, "a5"),
+        ];
+        let signed = format!("+{}", &token[1..]);
+        for (server, code, rejoin) in bad.into_iter().chain([("a.example", code, &*signed)]) {
+            assert!(
+                invite_of(server, code, rejoin).is_none(),
+                "{server} {rejoin}"
+            );
+        }
     }
 
     #[test]

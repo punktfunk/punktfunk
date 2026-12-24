@@ -130,6 +130,14 @@ pub enum PunktfunkStatus {
     RejectedProfileLocked = -37,
     RejectedPairAgain = -38,
     RejectedHostNeedsUpdate = -39,
+    // -40..-59 are for further rejections. The -60 block mirrors `InviteError` one-to-one.
+    InviteServerUnreachable = -60,
+    InviteGone = -61,
+    InviteEnded = -62,
+    InviteTooManyWaiting = -63,
+    InviteAppOutdated = -64,
+    InviteServerOutdated = -65,
+    InviteNoPath = -66,
     Panic = -99,
 }
 
@@ -170,15 +178,14 @@ impl PunktfunkError {
                     R::HostNeedsUpdate => PunktfunkStatus::RejectedHostNeedsUpdate,
                 }
             }
-            // The C ABI takes no invite, so these have no status of their own.
             PunktfunkError::Invite(e) => match e {
-                InviteError::ServerUnreachable | InviteError::NoPath => PunktfunkStatus::Timeout,
-                InviteError::Gone | InviteError::Ended | InviteError::TooManyWaiting => {
-                    PunktfunkStatus::Closed
-                }
-                InviteError::AppOutdated | InviteError::ServerOutdated => {
-                    PunktfunkStatus::Unsupported
-                }
+                InviteError::ServerUnreachable => PunktfunkStatus::InviteServerUnreachable,
+                InviteError::Gone => PunktfunkStatus::InviteGone,
+                InviteError::Ended => PunktfunkStatus::InviteEnded,
+                InviteError::TooManyWaiting => PunktfunkStatus::InviteTooManyWaiting,
+                InviteError::AppOutdated => PunktfunkStatus::InviteAppOutdated,
+                InviteError::ServerOutdated => PunktfunkStatus::InviteServerOutdated,
+                InviteError::NoPath => PunktfunkStatus::InviteNoPath,
             },
         }
     }
