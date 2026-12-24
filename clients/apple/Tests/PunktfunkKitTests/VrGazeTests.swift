@@ -105,13 +105,20 @@ final class VrGazeTests: XCTestCase {
             .appendingPathComponent("Sources/PunktfunkClient/Session")
         let read = { try String(contentsOf: folder.appendingPathComponent($0), encoding: .utf8) }
         let question = try read("VrGazeQuestion.swift"), launcher = try read("VrLauncher.swift")
-        XCTAssertFalse(question.contains("defaultAction"))
         XCTAssertNotNil(question.range(
             of: #"appleVrGazeDontShare\) \{ answer\(false\) \}\s+\.keyboardShortcut\(\.cancelAction\)"#,
             options: .regularExpression))
+        XCTAssertEqual(question.components(separatedBy: ".keyboardShortcut").count - 1, 1)
+        XCTAssertTrue(question.contains("appleVrGazeShare) { answer(true) }"))
         let asked = try XCTUnwrap(launcher.range(of: "guard VrGazeConsent.isAsked() else"))
         let started = try XCTUnwrap(launcher.range(of: "VrStreamDriver.shared.start("))
         XCTAssertLessThan(asked.lowerBound, started.lowerBound)
+        let app = folder.deletingLastPathComponent()
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: app, includingPropertiesForKeys: nil))
+        let starts = try files.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+            .map { try String(contentsOf: $0, encoding: .utf8).components(separatedBy: "VrStreamDriver.shared.start(").count - 1 }
+        XCTAssertGreaterThan(starts.count, 50, "the app's sources")
+        XCTAssertEqual(starts.reduce(0, +), 1, "nothing starts VR around the question")
     }
 
     // MARK: The frames that ask

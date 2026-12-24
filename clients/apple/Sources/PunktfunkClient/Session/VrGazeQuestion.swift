@@ -1,6 +1,6 @@
 // The question before a Mac's first VR stream: may games on the host know where the player looks.
 // `VrLauncher.start` raises it on the window that starts the stream, as a sheet like the app's other
-// questions before a connect. The answer is `VrGazeConsent`'s; the switch in settings changes it.
+// questions before a connect. `VrGazeConsent` keeps the answer; the switch in settings changes it.
 
 import PunktfunkKit
 import SwiftUI
