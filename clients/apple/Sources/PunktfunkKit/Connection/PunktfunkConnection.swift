@@ -241,6 +241,8 @@ public enum PunktfunkClientError: Error {
     /// can show the stated reason instead of blaming the network. `said` is the host's own
     /// sentence when it sent one, which outranks the typed reason's wording.
     case rejected(HostRejection, said: String? = nil)
+    /// A join through an invite led to no host.
+    case invite(InviteFailure)
 }
 
 /// Why a host turned a connect/pair attempt away — decoded from the
@@ -385,6 +387,21 @@ private func withPEMs<R>(
 private func withOptionalBytes<R>(_ data: Data?, _ body: (UnsafePointer<UInt8>?) -> R) -> R {
     guard let data else { return body(nil) }
     return data.withUnsafeBytes { body($0.bindMemory(to: UInt8.self).baseAddress) }
+}
+
+/// An invite's server, code and rejoin token; nil maps to three NULL pointers. A token that isn't
+/// 16 bytes long is left out, and the operator is asked again.
+private func withInvite<R>(
+    _ invite: HostInvite?,
+    _ body: (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<UInt8>?) -> R
+) -> R {
+    withOptionalCString(invite?.server) { server in
+        withOptionalCString(invite?.code) { code in
+            withOptionalBytes(invite?.rejoin.flatMap { $0.count == 16 ? $0 : nil }) { rejoin in
+                body(server, code, rejoin)
+            }
+        }
+    }
 }
 
 /// A connect's `onPending`, carried through the C callback's context pointer.
@@ -535,6 +552,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// one stands. Pending: the host holds this device's offer, and the next connect dials it.
     /// Confirmed: this connect ran on it. Keep it beside the saved host.
     public private(set) var pqPin: PQPin?
+
+    /// What a join leaves to save: the invite with the token for the next join, and the host's
+    /// own name, which may be empty. nil for a connect without an invite.
+    public private(set) var joined: (invite: HostInvite, hostName: String)?
 
     /// Compositor preference for the host's per-session virtual output (the
     /// `PUNKTFUNK_COMPOSITOR_*` ABI values). `.auto` lets the host auto-detect from its
@@ -1388,7 +1409,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
     ///
     /// `pq` is this device's ML-DSA-87 identity and the host's ML-DSA-87 pin, if saved: the
     /// connect dials that pin first and reads the one it learned back as `pqPin`. A host whose
-    /// pin is confirmed refuses a connect without it.
+    /// pin is confirmed refuses a connect without it. An `invite` is joined on `pq` alone, and
+    /// `host` isn't dialed.
     ///
     /// `compositor`, `gamepad` and `bitrateKbps` default to the host's choice; read the
     /// `resolved…` values after. `audioRateHz`/`audioBits` ask for a format: 48 000/16 is the
@@ -1397,7 +1419,6 @@ public final class PunktfunkConnection: @unchecked Sendable {
     ///
     /// `unlock` opens a profile on a person's own account and goes to a pinned host only
     /// (`invalidPin` without a pin). It is wiped when this returns, so it dials once.
-    ///
     /// `view` is the size the picture is shown at when smaller than the mode
     /// (`EffectiveSettings.streamView`): a host that reads it encodes that size instead.
     /// `displayMM` is the picture's size on the glass in mm and `monitorMM` its whole monitor's,
@@ -1412,6 +1433,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         pinSHA256: Data? = nil,
         identity: ClientIdentity? = nil,
         pq: PQTrust? = nil,
+        invite: HostInvite? = nil,
         compositor: Compositor = .auto,
         gamepad: GamepadType = .auto,
         bitrateKbps: UInt32 = 0,
@@ -1519,6 +1541,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
             opts.on_pending_ctx = Unmanaged.passUnretained(pending).toOpaque()
         }
         let dialed = withExtendedLifetime(pending) { host.withCString { cs in
+            withInvite(invite) { inviteServer, inviteCode, rejoin in
             withPEMs(identity) { cert, key in
                 withPEMs(pq?.identity) { pqCert, pqKey in
                     withOptionalCString(launchID) { launch in
@@ -1535,6 +1558,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
                                             opts.pq_cert_pem = pqCert
                                             opts.pq_key_pem = pqKey
                                             opts.pq_pin_confirmed = pq?.hostPin?.confirmed == true ? 1 : 0
+                                            opts.invite_server = inviteServer
+                                            opts.invite_code = inviteCode
+                                            opts.invite_rejoin = rejoin
                                             opts.launch_id = launch
                                             opts.device_name = name
                                             // This dial's preset; nil names none.
@@ -1585,8 +1611,12 @@ public final class PunktfunkConnection: @unchecked Sendable {
                     }
                 }
             }
+            }
         } }
         guard let opened = dialed else {
+            if let why = InviteFailure(status: connectStatus) {
+                throw PunktfunkClientError.invite(why)
+            }
             if let rejection = HostRejection(status: connectStatus) {
                 throw PunktfunkClientError.rejected(rejection, said: hostRefusalText())
             }
@@ -1601,10 +1631,12 @@ public final class PunktfunkConnection: @unchecked Sendable {
         var learned: UInt8 = UInt8(PUNKTFUNK_PQ_PIN_NONE)
         var learnedPin = [UInt8](repeating: 0, count: 32)
         _ = punktfunk_connection_pq_pin(opened, &learned, &learnedPin)
-        if learned != UInt8(PUNKTFUNK_PQ_PIN_NONE) {
+        // A join confirmed the pin it dialed, and takes no other from the host.
+        if invite == nil, learned != UInt8(PUNKTFUNK_PQ_PIN_NONE) {
             pqPin = PQPin(
                 sha256: Data(learnedPin), confirmed: learned == UInt8(PUNKTFUNK_PQ_PIN_CONFIRMED))
         }
+        joined = invite.flatMap { Self.readJoined(opened, through: $0) }
         var w: UInt32 = 0, h: UInt32 = 0, hz: UInt32 = 0
         _ = punktfunk_connection_mode(opened, &w, &h, &hz)
         self.width = w
@@ -1657,6 +1689,19 @@ public final class PunktfunkConnection: @unchecked Sendable {
             if path.status == .satisfied { self?.pathChanged() }
         }
         pathMonitor.start(queue: DispatchQueue(label: "punktfunk.path", qos: .userInitiated))
+    }
+
+    private static func readJoined(
+        _ handle: OpaquePointer, through invite: HostInvite
+    ) -> (invite: HostInvite, hostName: String)? {
+        var joined = false
+        var rejoin = [UInt8](repeating: 0, count: 16)
+        var name = [CChar](repeating: 0, count: 65)
+        let rc = punktfunk_connection_joined(
+            handle, &joined, &rejoin, &name, UInt(name.count))
+        guard rc == statusOK, joined else { return nil }
+        let next = HostInvite(server: invite.server, code: invite.code, rejoin: Data(rejoin))
+        return (next, String(cString: name))
     }
 
     /// The device's network path changed. The core re-picks the socket's source address and

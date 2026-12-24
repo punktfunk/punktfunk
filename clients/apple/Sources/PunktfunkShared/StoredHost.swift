@@ -91,6 +91,9 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
     /// The host offers VR, as its advert or a connect last said (`heardVrOffer`). nil = it never
     /// said so, or a connect said no; nil keeps the key out of the JSON.
     public var offersVr: Bool?
+    /// The host is joined through an invite, and `address` may be empty. The invite itself is in
+    /// the Keychain: this JSON is shared with the widgets. nil for a host dialed at its address.
+    public var invite: InviteMark?
 
     /// Keeps a connect's answer about VR, yes or no; nil (no answer) changes nothing. Returns
     /// whether the stored value changed.
@@ -154,6 +157,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         case pqPin
         case addedAddresses
         case offersVr
+        case invite
         /// Pre-rename keys (design/preset-rename.md): read when the new key is absent, and
         /// written beside it so an older build keeps the bindings.
         case profileID, pinnedProfileIDs
@@ -184,6 +188,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         pqPin = try c.decodeIfPresent(PQPin.self, forKey: .pqPin)
         addedAddresses = try c.decodeIfPresent([HostEndpoint].self, forKey: .addedAddresses)
         offersVr = try c.decodeIfPresent(Bool.self, forKey: .offersVr)
+        invite = try c.decodeIfPresent(InviteMark.self, forKey: .invite)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -211,6 +216,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         try c.encodeIfPresent(pqPin, forKey: .pqPin)
         try c.encodeIfPresent(addedAddresses, forKey: .addedAddresses)
         try c.encodeIfPresent(offersVr, forKey: .offersVr)
+        try c.encodeIfPresent(invite, forKey: .invite)
     }
 
     public var displayName: String { name.isEmpty ? address : name }

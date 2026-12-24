@@ -30,9 +30,17 @@ public enum ConsoleJSON {
 
     // MARK: - host rows
 
-    /// The pinned certificate's fingerprint, lowercase hex; empty until the host is paired.
+    /// The pinned certificate's fingerprint, lowercase hex; empty until the host is paired. A host
+    /// only a join proved has none: the desktop clients' `pq:` in front of its ML-DSA-87 pin makes
+    /// a key that is no fingerprint.
     private static func fingerprint(_ host: StoredHost) -> String {
-        host.pinnedSHA256.map(hex) ?? ""
+        if host.isOnlyJoined, let pq = host.pqPin { return "pq:" + hex(pq.sha256) }
+        return host.pinnedSHA256.map(hex) ?? ""
+    }
+
+    /// A host that let this device in, by pairing or through an invite.
+    private static func isPaired(_ host: StoredHost) -> Bool {
+        host.pinnedSHA256 != nil || host.invite != nil
     }
 
     private static func hex(_ data: Data) -> String {
@@ -50,7 +58,7 @@ public enum ConsoleJSON {
             return pinned
         }
         return hosts.first {
-            $0.address == addr && $0.port == port && (fp.isEmpty || $0.pinnedSHA256 == nil)
+            $0.isAt(addr, port) && (fp.isEmpty || $0.pinnedSHA256 == nil)
         }
     }
 
@@ -66,7 +74,7 @@ public enum ConsoleJSON {
               let port = UInt16(base[base.index(after: colon)...])
         else { return nil }
         let address = String(base[..<colon])
-        return hosts.first { $0.address == address && $0.port == port }
+        return hosts.first { $0.isAt(address, port) }
     }
 
     /// The preset a pinned card's row key carries behind its NUL; nil for a host's own row.
@@ -132,13 +140,8 @@ public enum ConsoleJSON {
         screens: [String: DisplayTargets] = [:]
     ) -> String {
         var out: [[String: Any]] = []
-        let same = { (d: DiscoveredHost, host: StoredHost) in
-            d.matches(
-                pin: fingerprint(host), pq: host.pqPin.map { hex($0.sha256) },
-                address: host.address, port: host.port)
-        }
         for host in saved {
-            let advert = discovered.first { same($0, host) }
+            let advert = discovered.first { host.matches($0) }
             var base = row(host, advert: advert, online: online.contains(host.id),
                            presets: presets, hostActions: hostActions, running: running)
             base["resume"] = resume[fingerprint(host)].flatMap { g in
@@ -159,7 +162,7 @@ public enum ConsoleJSON {
                 out.append(card)
             }
         }
-        let unsaved = discovered.filter { d in !saved.contains { same(d, $0) } }
+        let unsaved = discovered.filter { d in !saved.contains { $0.matches(d) } }
         for d in unsaved.sorted(by: { $0.name.lowercased() < $1.name.lowercased() }) {
             let fp = d.fingerprintHex ?? ""
             out.append([
@@ -182,20 +185,20 @@ public enum ConsoleJSON {
     ) -> [String: Any] {
         let fp = fingerprint(host)
         let bound = host.presetID.flatMap { id in presets.first { $0.id == id } }
-        return [
+        var row: [String: Any] = [
             "key": rowKey(fp, host.address, host.port),
             "id": host.id.uuidString,
             "name": host.displayName,
             "addr": host.address,
             "port": Int(host.port),
             "fp_hex": fp,
-            "paired": host.pinnedSHA256 != nil,
+            "paired": isPaired(host),
             "saved": true,
             // Presence is the probe alone. An advert only says where to look: a suspending host
             // sends no mDNS goodbye, so its record lingers long enough to keep the pip green.
             "online": online,
             "mgmt_port": Int(advert?.mgmtPort ?? host.effectiveMgmtPort),
-            "can_wake": !online && WakePolicy.canWake(host.wakeMacs),
+            "can_wake": !online && host.invite == nil && WakePolicy.canWake(host.wakeMacs),
             "clipboard_sync": host.clipboardSync ?? false,
             "keep_addr": host.keepAddress ?? false,
             // `HostRow::addrs`: the edit form's Addresses list.
@@ -215,6 +218,9 @@ public enum ConsoleJSON {
             "game_presets": host.gamePresets ?? [:],
             "profile": host.pickedProfile?.bridgeJSON ?? NSNull(),
         ]
+        // With this the console asks the host nothing: no library, no speed test.
+        if let invite = host.invite { row["invite_ended"] = invite == .ended }
+        return row
     }
 
     /// One row as a console entry (`{"library": <HostRow>}`) — the shelf to open. `stream` makes
@@ -254,7 +260,7 @@ public enum ConsoleJSON {
             "hosts": saved.map { host in
                 [
                     "name": host.name, "addr": host.address, "port": Int(host.port),
-                    "fp_hex": fingerprint(host), "paired": host.pinnedSHA256 != nil,
+                    "fp_hex": fingerprint(host), "paired": isPaired(host),
                     "id": host.id.uuidString, "mac": host.wakeMacs, "os": host.osChain ?? "",
                     "mgmt_port": host.mgmtPort.map(Int.init) ?? NSNull(),
                     "preset_id": host.presetID ?? NSNull(),
