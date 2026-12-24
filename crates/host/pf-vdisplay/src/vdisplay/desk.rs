@@ -12,15 +12,46 @@ use crate::toplevels::{list_all_toplevels, Toplevel};
 use crate::{gamescope, mirror, registry, Compositor, DisplayKind, PortalCursorMode, Screen};
 use anyhow::{Context, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How often the host looks whether the game's window is on another monitor. A game opens its
 /// window seconds after its launch, or its launcher's window on another monitor first.
 const FOLLOW_EVERY: Duration = Duration::from_secs(2);
 
-/// The processes of the games that Steam runs now.
-pub type GamePids = Arc<dyn Fn() -> Vec<u32> + Send + Sync>;
+/// How a session finds the monitor its flat game is on, the same for each of its [`open_desk`]s.
+pub struct DeskGames {
+    /// The processes of the games that Steam runs now.
+    pids: fn() -> Vec<u32>,
+    /// SteamVR's Steam app id. Its windows are no game's.
+    steamvr: u32,
+    /// The monitor the log named last.
+    logged: Mutex<Option<String>>,
+}
+
+impl DeskGames {
+    pub fn new(pids: fn() -> Vec<u32>, steamvr: u32) -> Arc<DeskGames> {
+        Arc::new(DeskGames {
+            pids,
+            steamvr,
+            logged: Mutex::default(),
+        })
+    }
+
+    /// Log that the room screen opens `head`, unless the last line said so: a monitor that sends
+    /// no picture is opened again every few seconds.
+    fn log(&self, head: &PhysicalMonitor) {
+        let mut logged = self.logged.lock().unwrap_or_else(|e| e.into_inner());
+        if logged.as_ref() != Some(&head.connector) {
+            tracing::info!(
+                connector = %head.connector,
+                mode = %head.mode_label(),
+                "room screen opens a monitor"
+            );
+            *logged = Some(head.connector.clone());
+        }
+    }
+}
 
 enum Source {
     Gamescope(gamescope::SteamSession),
@@ -34,21 +65,21 @@ struct DeskDisplay {
     last_cursor_mode: Option<PortalCursorMode>,
     /// The monitor the last create showed.
     shown: Option<String>,
-    /// The monitor to show is no longer `shown`. Each create starts a new one.
+    /// The monitor to show is no longer `shown`. Each create makes a new flag.
     moved: Arc<AtomicBool>,
 }
 
 /// The desk's picture as a display that a pipeline builds on, or `None` while there is none to
 /// take. `kept`: the compositor and the [`VirtualOutput::pool_gen`] of the display kept for SteamVR.
-/// `game` finds the game whose monitor is shown.
+/// `games` finds the game whose monitor is shown.
 pub fn open_desk(
     kept: Option<(Compositor, u64)>,
-    game: GamePids,
+    games: &Arc<DeskGames>,
 ) -> Option<Box<dyn VirtualDisplay>> {
     let running = gamescope::steam_session().map(Source::Gamescope);
     let source = running
         .or_else(|| kept.map(|(c, generation)| Source::Kept(c, generation)))
-        .or_else(|| Monitors::of_the_desk(game).map(Source::Monitor))?;
+        .or_else(|| Monitors::of_the_desk(games).map(Source::Monitor))?;
     Some(Box::new(DeskDisplay {
         source,
         last_cursor_mode: None,
@@ -61,25 +92,36 @@ pub fn open_desk(
 #[derive(Clone)]
 struct Monitors {
     compositor: Compositor,
-    game: GamePids,
+    games: Arc<DeskGames>,
 }
 
 impl Monitors {
     /// `None` with no desktop session, or none with a monitor to show.
-    fn of_the_desk(game: GamePids) -> Option<Monitors> {
+    fn of_the_desk(games: &Arc<DeskGames>) -> Option<Monitors> {
         let compositor = crate::compositor_for_kind(crate::detect_active_session().kind)?;
         if compositor.session().is_nested() {
             return None;
         }
-        let heads = monitors::list(compositor).ok()?;
-        choose(&heads, &[], &[], None)?;
-        Some(Monitors { compositor, game })
+        let games = games.clone();
+        let monitors = Monitors { compositor, games };
+        choose(&monitors.heads()?, &[], &[], monitors.games.steamvr, None)?;
+        Some(monitors)
     }
 
-    /// The monitor to show now ([`choose`]), while `shown` is. `None` when the compositor lists
-    /// none, or does not answer.
+    /// Every monitor the compositor lists, or `None` when it does not answer.
+    fn heads(&self) -> Option<Vec<PhysicalMonitor>> {
+        monitors::list(self.compositor)
+            .inspect_err(|e| {
+                let compositor = self.compositor.id();
+                tracing::debug!(compositor, error = %format!("{e:#}"), "no monitor list");
+            })
+            .ok()
+    }
+
+    /// The monitor to show now ([`choose`]). `shown` is the monitor on screen now. `None` when
+    /// the compositor lists none, or does not answer.
     fn pick(&self, shown: Option<&str>) -> Option<PhysicalMonitor> {
-        let heads = monitors::list(self.compositor).ok()?;
+        let heads = self.heads()?;
         // GNOME's list names no head, and the first ask installs its shell extension.
         let windows = self
             .compositor
@@ -87,18 +129,29 @@ impl Monitors {
             .then(|| list_all_toplevels(self.compositor, &heads))
             .flatten()
             .unwrap_or_default();
-        choose(&heads, &windows, &(self.game)(), shown).cloned()
+        // The look for the game reads all of `/proc`.
+        let game = if windows.is_empty() {
+            Vec::new()
+        } else {
+            (self.games.pids)()
+        };
+        choose(&heads, &windows, &game, self.games.steamvr, shown).cloned()
     }
 
     /// Set `moved` once the monitor to show is not `shown`. The thread ends then, and when the
-    /// display drops `moved`.
+    /// display drops `moved`. No thread starts where the compositor's window list names no monitor.
     fn follow(self, shown: String, moved: &Arc<AtomicBool>) {
+        if !self.compositor.names_window_heads() {
+            return;
+        }
         let moved = Arc::downgrade(moved);
         let look = move || loop {
             std::thread::sleep(FOLLOW_EVERY);
             let Some(moved) = moved.upgrade() else { return };
-            if let Some(now) = self.pick(Some(&shown)).filter(|m| m.connector != shown) {
-                tracing::info!(from = %shown, to = %now.connector, "room screen changes monitor");
+            if self
+                .pick(Some(&shown))
+                .is_some_and(|m| m.connector != shown)
+            {
                 moved.store(true, Ordering::Relaxed);
                 return;
             }
@@ -114,11 +167,13 @@ impl Monitors {
 /// on, else the one it shows already (`shown`), else the primary, else the first. Never a display of
 /// the host's own, or one that is off. `game` is the game's processes. A window's process may be
 /// one the host can't name, as with Steam in a sandbox; its class then says that Steam started it.
+/// Steam starts SteamVR too, the app `steamvr`, which is no game.
 /// Of several windows a full-screen one counts first, then one on `shown`, then the focused one.
 fn choose<'a>(
     heads: &'a [PhysicalMonitor],
     windows: &[Toplevel],
     game: &[u32],
+    steamvr: u32,
     shown: Option<&str>,
 ) -> Option<&'a PhysicalMonitor> {
     let lit = |m: &&PhysicalMonitor| m.enabled && !m.managed && m.width > 0 && m.height > 0;
@@ -130,8 +185,12 @@ fn choose<'a>(
             .max_by_key(|(w, m)| (w.fullscreen, shown == Some(m.connector.as_str()), w.focused))
             .map(|(_, m)| m)
     };
+    let steams = |w: &Toplevel| {
+        let app = w.app_id.strip_prefix("steam_app_");
+        app.is_some_and(|id| id.parse::<u32>() != Ok(steamvr))
+    };
     head_of(&|w| w.pid.is_some_and(|pid| game.contains(&pid)))
-        .or_else(|| head_of(&|w| w.app_id.starts_with("steam_app_")))
+        .or_else(|| head_of(&steams))
         .or_else(|| shown.and_then(named))
         .or_else(|| heads.iter().filter(lit).find(|m| m.primary))
         .or_else(|| heads.iter().find(lit))
@@ -188,6 +247,7 @@ impl VirtualDisplay for DeskDisplay {
                 // restart, which cuts other casts. Direct capture is the only way here.
                 out.deferred_cast = None;
                 self.last_cursor_mode = cursor_mode;
+                monitors.games.log(&head);
                 self.moved = Arc::default();
                 monitors.clone().follow(head.connector.clone(), &self.moved);
                 self.shown = Some(head.connector);
@@ -265,10 +325,11 @@ mod tests {
             focused: true,
             ..window(41, output)
         };
-        let steam = |w: Toplevel| Toplevel {
-            app_id: "steam_app_570".into(),
+        let class = |app_id: &str, w: Toplevel| Toplevel {
+            app_id: app_id.into(),
             ..w
         };
+        let steam = |w| class("steam_app_570", w);
         // The shown monitor and the wanted one, "" for none.
         for (heads, windows, shown, want) in [
             (desk, vec![on(42, "DP-3")], "", "DP-3"),
@@ -283,6 +344,8 @@ mod tests {
             // The class counts only without the process.
             (desk, vec![steam(on(7, "DP-3"))], "", "DP-3"),
             (desk, vec![steam(on(7, "DP-3")), on(41, "DP-1")], "", "DP-1"),
+            // SteamVR's own window is no game's.
+            (desk, vec![class("steam_app_9", on(7, "DP-3"))], "", "DP-2"),
             // A game and its launcher.
             (desk, vec![full("DP-3"), focused("DP-1")], "DP-1", "DP-3"),
             (desk, vec![on(42, "DP-3"), focused("DP-1")], "DP-3", "DP-3"),
@@ -295,7 +358,7 @@ mod tests {
             (none, vec![], "", ""),
         ] {
             let now = Some(shown).filter(|name| !name.is_empty());
-            let got = choose(heads, &windows, &game, now);
+            let got = choose(heads, &windows, &game, 9, now);
             let got = got.map_or("", |m| m.connector.as_str());
             assert_eq!(got, want, "{shown:?} {windows:?}");
         }
@@ -318,7 +381,7 @@ mod tests {
             (
                 Source::Monitor(Monitors {
                     compositor: Compositor::Hyprland,
-                    game: Arc::new(Vec::<u32>::new),
+                    games: DeskGames::new(Vec::new, 0),
                 }),
                 DisplayKind::Mirror(Compositor::Hyprland),
             ),

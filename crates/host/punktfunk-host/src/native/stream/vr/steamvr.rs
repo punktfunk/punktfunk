@@ -16,10 +16,10 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// SteamVR's Steam app id.
-const APP_ID: u32 = 250_820;
+pub(super) const APP_ID: u32 = 250_820;
 
-/// The processes of every game that Steam runs now, from Steam's launch reaper down. SteamVR is
-/// none. It reads all of `/proc`.
+/// The processes of every game that Steam runs now, from Steam's launch reaper down. SteamVR
+/// does not count as a game. It reads all of `/proc`.
 #[cfg_attr(test, allow(dead_code))]
 pub(super) fn game_processes() -> Vec<u32> {
     let games = crate::procscan::Scanner::system().steam_games(Some(APP_ID));

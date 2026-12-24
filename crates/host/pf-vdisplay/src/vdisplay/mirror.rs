@@ -233,6 +233,13 @@ impl MirrorDisplay {
         }
         let (mut out, cursor_mode) = attach(self.compositor, target, self.hw_cursor)?;
         self.last_cursor_mode = cursor_mode;
+        tracing::info!(
+            connector = %target.connector,
+            mode = %target.mode_label(),
+            at = %format!("+{}+{}", target.x, target.y),
+            node_id = out.node_id,
+            "mirroring an existing monitor (no virtual display created)"
+        );
 
         // Dropping the keepalive stops the cast and frees the head; we created nothing to restore.
         let claim = Streaming::claim(&target.connector, self.device.clone());
@@ -252,13 +259,6 @@ pub(crate) fn attach(
 ) -> Result<(VirtualOutput, Option<crate::portal_cursor::Mode>)> {
     let dims = (target.width, target.height, refresh_hz(target.refresh_mhz));
     let stream = cast_output(compositor, &target.connector, hw_cursor)?;
-    tracing::info!(
-        connector = %target.connector,
-        mode = %target.mode_label(),
-        at = %format!("+{}+{}", target.x, target.y),
-        node_id = stream.node_id,
-        "mirroring an existing monitor (no virtual display created)"
-    );
     let mut out = VirtualOutput::owned(stream.node_id, Some(dims), stream.keepalive);
     out.refresh_mhz = Some(target.refresh_mhz);
     out.remote_fd = stream.remote_fd;
