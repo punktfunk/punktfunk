@@ -302,7 +302,7 @@ impl Tree {
             if self.current(scroll) != Some(to) {
                 self.give(to, fire);
             }
-            self.follow_again(to, None);
+            self.follow_again(to);
         }
     }
 
@@ -377,7 +377,7 @@ impl Tree {
             self.reseat(fire);
             self.behind.push(to);
         }
-        self.follow_again(to, None);
+        self.follow_again(to);
         true
     }
 
@@ -410,18 +410,24 @@ impl Tree {
         })
     }
 
-    /// What has focus recoils from a move `dir` that its owner refused.
+    /// What has focus recoils from a move `dir` that its owner refused, and shows again if a finger
+    /// had scrolled it away.
     pub(crate) fn refuse(&mut self, dir: MenuDir) {
         if let Some(on) = self.focus {
+            self.follow_again(on);
             self.kick(on, dir);
         }
     }
 
     /// Focus goes to something that is no node here, and the node that had it hears so. Nothing in
-    /// the tree has it until [`Self::focus_on`] or a pointer brings it back.
+    /// the tree has it until [`Self::focus_on`] or a pointer brings it back. Each scroll that focus
+    /// was in goes to where it stands without.
     pub(crate) fn leave(&mut self, fire: Fire) {
         self.away = true;
         let left = self.focus.take();
+        if let Some(left) = left.filter(|n| self.nodes.get_node_context(*n).is_some()) {
+            self.follow_again(left);
+        }
         self.blur(left, fire);
     }
 
@@ -476,7 +482,7 @@ impl Tree {
         let comes = self.comes.take();
         if let Some(to) = comes.filter(|c| self.reach().contains(c)) {
             self.give(to, fire);
-            self.follow_again(to, None);
+            self.follow_again(to);
             return;
         }
         let targets = self.reach();
@@ -485,7 +491,7 @@ impl Tree {
         }
         if let Some(to) = back {
             self.give(to, fire);
-            self.follow_again(to, None);
+            self.follow_again(to);
             return;
         }
         let first = targets.first().copied();
@@ -505,7 +511,8 @@ impl Tree {
     }
 
     /// One step `dir` from the focused target, or a recoil when there is nothing that way. A step
-    /// takes the scrolls along its axis with it: they follow focus again after a drag.
+    /// brings the scrolls around the target with it, a refused one too: they follow focus again after
+    /// a drag.
     fn travel(&mut self, dir: MenuDir, fire: Fire) -> MenuPulse {
         let Some(from) = self.focus else {
             return self.read_on(dir);
@@ -516,11 +523,11 @@ impl Tree {
                 .filter(|to| self.keeps(from, *to, dir)),
             None => self.next(from, dir),
         };
-        self.follow_again(from, Some(along(dir).0));
+        self.follow_again(from);
         match to {
             Some(to) => {
                 self.give(to, fire);
-                self.follow_again(to, None);
+                self.follow_again(to);
                 MenuPulse::Move
             }
             None => {
@@ -585,11 +592,11 @@ impl Tree {
         let held = || (self.targets().iter().copied()).filter(|t| self.around(*t) == Some(row));
         let at = held().position(|t| t == from).unwrap_or(0);
         let to = held().take(at.saturating_add_signed(by) + 1).last();
-        self.follow_again(from, Some(Axis::Horizontal));
+        self.follow_again(from);
         match to.filter(|to| *to != from) {
             Some(to) => {
                 self.give(to, fire);
-                self.follow_again(to, None);
+                self.follow_again(to);
                 MenuPulse::Move
             }
             None => {
@@ -659,18 +666,15 @@ impl Tree {
         up.find(|n| matches!(self.node(*n).kind, Kind::Scroll(_)))
     }
 
-    /// Has the scrolls around `node` follow focus again, those on `axis` or all of them.
-    fn follow_again(&mut self, node: NodeId, axis: Option<Axis>) {
+    /// Has the scrolls around `node` follow focus again.
+    fn follow_again(&mut self, node: NodeId) {
         let mut around = self.node(node).scroll;
         while let Some(scroll) = around {
             around = self.node(scroll).scroll;
-            if axis.is_some_and(|a| a != self.axis(scroll)) {
-                continue;
-            }
             if let Some(s) = self.scrolled(scroll) {
-                s.follow = true;
+                let parked = !std::mem::replace(&mut s.follow, true);
                 s.scroll.resume();
-                self.steered = true;
+                self.steered |= parked;
             }
         }
     }

@@ -134,3 +134,29 @@ fn a_sideways_scroll_shows_far_down_a_page() {
     assert!(offset(&tree, scroll) > 900.0, "three screens down");
     assert!(tree.shows().any(|id| id == "last"));
 }
+
+/// A finger parks a page where it lets go. The next step shows focus again, one that finds nothing
+/// that way too, and so does focus that goes elsewhere.
+#[test]
+fn a_refused_step_brings_a_parked_page_back_to_focus() {
+    let (mut tree, scroll) = page(Page::Whole);
+    frame_reduced(&mut tree);
+    let park = |tree: &mut Tree| {
+        tree.scrolled(scroll).unwrap().follow = false;
+        tree.scrolled(scroll).unwrap().scroll.jump(600.0);
+        frame_reduced(tree);
+        assert_eq!(offset(tree, scroll), 600.0);
+    };
+    for steer in [
+        |tree: &mut Tree| {
+            tree.menu(MenuEvent::Move(MenuDir::Left), &mut |_, _| false);
+        },
+        |tree: &mut Tree| tree.refuse(MenuDir::Up),
+        |tree: &mut Tree| tree.leave(&mut |_, _| false),
+    ] {
+        park(&mut tree);
+        steer(&mut tree);
+        frame_reduced(&mut tree);
+        assert_eq!(offset(&tree, scroll), 0.0);
+    }
+}
