@@ -3,6 +3,7 @@
 // the poses and what a released session leaves behind. No hardware and no host.
 
 #if os(macOS)
+import AppKit
 import CoreVideo
 import os
 import PunktfunkCore
@@ -22,6 +23,19 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(rig.states.all, [.openingHeadset, .connecting, .streaming])
         rig.session.stop()
         try rig.waitForEnd()
+    }
+
+    /// The mirror is the presenter's, for as long as the session has one.
+    @MainActor
+    func testTheMirrorIsThePresenters() throws {
+        let rig = VrRig([.success(FakeVrLink())])
+        XCTAssertNil(rig.session.makeMirror())
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .connecting || rig.states.last == .streaming }
+        XCTAssertTrue(rig.session.makeMirror() === rig.presenter?.mirror)
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertNil(rig.session.makeMirror())
     }
 
     /// One rate reaches the presenter, the host and the poses: the mode's whole hertz picks the
@@ -1553,6 +1567,9 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
         stats.roomScreenWaitS = lock.withLock { roomSince }.map { CACurrentMediaTime() - $0 }
         return stats
     }
+
+    let mirror = NSView()
+    @MainActor func makeMirror() -> NSView? { mirror }
 
     var submitted: [Submit] { lock.withLock { submits } }
 
