@@ -180,7 +180,7 @@ impl Invites {
             return;
         }
         state.invites[at].tidy(now);
-        let standing = match self.stands(state, at, &knock_id, &knock) {
+        let standing = match self.stands(state, at, &knock) {
             Ok(standing) => standing,
             Err(denial) => {
                 state.owe(now, (invite_id, knock_id), Answer::Denied(denial));
@@ -253,7 +253,6 @@ impl Invites {
         &self,
         state: &State,
         at: usize,
-        knock_id: &[u8; 16],
         knock: &pf_invite::seal::Knock,
     ) -> Result<Standing, Denial> {
         let invite = &state.invites[at];
@@ -271,8 +270,10 @@ impl Invites {
             let (token, from) = (&device.rejoin, &knock.seen_at);
             let proof = keys.rejoin_proof(token, &knock.fingerprint, from);
             let shown = knock.rejoin_proof.is_some_and(|p| same(&p, &proof));
-            // The knock that led to the handshake repeats without a proof, from where it came.
-            let let_in = listed.is_some_and(|k| k.id == *knock_id && !k.asks() && k.addrs == *from);
+            // A device whose session was refused never got its token. It is let in without one
+            // from the network its last knock came from: a new join has a new port.
+            let ips = |a: &Addrs| (a.v4.map(|a| *a.ip()), a.v6.map(|a| *a.ip()));
+            let let_in = listed.is_some_and(|k| !k.asks() && ips(&k.addrs) == ips(from));
             if (shown || let_in) && (invite.is_open() || self.in_use(state, &invite.id)) {
                 let rejoin = device.rejoin;
                 return Ok(Standing::Paired { rejoin });

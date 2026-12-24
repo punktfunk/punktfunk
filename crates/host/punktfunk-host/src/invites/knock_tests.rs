@@ -310,6 +310,36 @@ fn a_device_comes_back_on_its_token_while_its_record_holds() {
     assert_eq!(back(&invite, 6, token), Answer::Waiting);
 }
 
+/// The host let the friend in and refused the session after, so the app never got its token.
+#[test]
+fn a_device_let_in_once_comes_back_from_its_network_without_a_token() {
+    let (invites, _, invite) = host(GRANT);
+    let start = Instant::now();
+    let knocks = |id, from: &str, now| {
+        let from = at(from);
+        hand_in(&invites, &invite, id, &knock(FRIEND, from, None), from, now);
+        invites.state().replies.pop().unwrap().answer
+    };
+    let token = let_in(&invites, &invite, FRIEND);
+    assert_eq!(go(knocks(2, "9.9.9.9:4001", start)), token);
+    assert!(asking(&invites, &invite).is_empty());
+
+    // From elsewhere the operator decides, and a no holds from everywhere.
+    assert_eq!(knocks(3, "8.8.8.8:4001", start), Answer::Waiting);
+    assert!(invites.deny(&invite.id, &hex::encode([3; 16])).unwrap());
+    let declined = Answer::Denied(Denial::Declined);
+    assert_eq!(knocks(4, "9.9.9.9:4001", start), declined);
+
+    // Once the row is gone, the operator decides again.
+    let_in(&invites, &invite, [0xcd; 32]);
+    let from = at("9.9.9.9:4002");
+    let late = knock([0xcd; 32], from, None);
+    let now = Instant::now() + KEPT;
+    hand_in(&invites, &invite, 5, &late, from, now);
+    let answer = invites.state().replies.pop().unwrap().answer;
+    assert_eq!(answer, Answer::Waiting);
+}
+
 /// What a connect of the friend reads: whether it joins a live stream, and what its own screen
 /// does to the monitors.
 fn shown(invites: &Invites) -> (ModeConflict, Topology) {
