@@ -171,15 +171,17 @@ fn strip(labels: &[&str], at: usize, focused: bool, w: f32, k: f64) -> (TabStrip
 }
 
 /// At rest the strip is the one [`TabStrip`] draws, but on whole pixels, which makes a label up to
-/// 1.5 px wider: at its first and at its last section, where it fits and where it scrolls, with focus
-/// and without. In between a [`TabStrip`] gives up more space than it has to, by the
-/// padding that hangs over its margins.
+/// 1.5 px wider: at its first and at its last section, where it fits, where its space gives way and
+/// where it scrolls, with focus and without.
 #[test]
 fn a_strip_stands_as_a_tab_strip_does() {
     let mut most = 0.0f64;
     for (labels, w, k) in [
         (TABS, 1280.0, 1.0),
+        (TABS, 640.0, 1.0),
+        (TABS, 600.0, 1.0),
         (TABS, 420.0, 1.0),
+        (GERMAN, 640.0, 0.9),
         (GERMAN, 480.0, 0.9),
     ] {
         for (at, focused) in [(0, true), (6, true), (6, false), (3, false)] {
@@ -206,7 +208,7 @@ fn a_strip_stands_as_a_tab_strip_does() {
                 let by = (tab.left - was.left).abs();
                 assert!(by < 1.0 + at as f32, "{tab:?} for {was:?}");
                 let wider = tab.width() - was.width();
-                assert!((-0.6..1.6).contains(&wider), "{tab:?} for {was:?}");
+                assert!((-1.0..1.6).contains(&wider), "{tab:?} for {was:?}");
             }
         }
     }

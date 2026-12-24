@@ -86,8 +86,9 @@ pub(crate) enum Follow {
 }
 
 /// How a sideways scroll of words makes room for what it holds, before it scrolls. The space between
-/// what stands in it, a gap or a padding at a side, gives way evenly, until all of it fits or no more
-/// than `least` of that space is left, a share of it. What still does not fit fades at the ends.
+/// what stands in it, a gap or a padding at a side, gives way evenly, until all of it fits between
+/// the margins, what hangs over them too, or no more than `least` of that space is left, a share of
+/// it. What still does not fit fades at the ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Tight {
     pub(crate) least: f64,
@@ -1272,37 +1273,42 @@ impl Tree {
         self.work.layouts += 1;
     }
 
-    /// The scrolls that make room for what they hold, each with the least share of its space.
-    fn tight(&self) -> Vec<(NodeId, f32)> {
-        let least = |n: &NodeId| match &self.node(*n).kind {
-            Kind::Scroll(s) => s.tight.map(|t| (*n, t.least as f32)),
+    /// The scrolls that make room for what they hold, and how each does.
+    fn tight(&self) -> Vec<(NodeId, Tight)> {
+        let how = |n: &NodeId| match &self.node(*n).kind {
+            Kind::Scroll(s) => s.tight.map(|t| (*n, t)),
             _ => None,
         };
-        self.tight.iter().filter_map(least).collect()
+        self.tight.iter().filter_map(how).collect()
     }
 
     fn share(&mut self, scroll: NodeId, share: f32) {
         self.scrolling(scroll, |s| s.share = share);
     }
 
-    /// Takes from each of the scrolls `tight` that runs over its room as much of its space as that
-    /// needs. How wide it is goes evenly with its space, so two layouts say how much that is.
-    fn tighten(&mut self, ui: &Frame, fonts: &Fonts, room: &Room, tight: Vec<(NodeId, f32)>) {
-        let over = |tree: &Tree, n: NodeId| {
+    /// Takes from each of the scrolls `tight` that is wider than its margins leave as much of its
+    /// space as that needs. How wide it is goes evenly with its space, so two layouts say how much
+    /// that is.
+    fn tighten(&mut self, ui: &Frame, fonts: &Fonts, room: &Room, tight: Vec<(NodeId, Tight)>) {
+        // With `share` of its space left. What hangs over the margins is over them.
+        let over = |tree: &Tree, n: NodeId, how: Tight, share: f64| {
             let l = tree.nodes.layout(n).expect("a laid-out node");
-            l.scrollable_overflow_rect.right() - l.size.width
+            let hangs = 2.0 * how.hang * room.k * share;
+            l.scrollable_overflow_rect.right() - l.size.width + hangs as f32
         };
         let wide = tight
             .into_iter()
-            .map(|(n, least)| (n, least, over(self, n)));
+            .map(|(n, how)| (n, how, over(self, n, how, 1.0)));
         let wide: Vec<_> = wide.filter(|(.., over)| *over > 0.0).collect();
         if wide.is_empty() {
             return;
         }
-        wide.iter().for_each(|(n, least, _)| self.share(*n, *least));
+        wide.iter()
+            .for_each(|(n, how, _)| self.share(*n, how.least as f32));
         self.arrange(ui, fonts, room, false);
-        for (n, least, all) in wide {
-            let left = -over(self, n).min(0.0);
+        for (n, how, all) in wide {
+            let left = -over(self, n, how, how.least).min(0.0);
+            let least = how.least as f32;
             self.share(n, least + (1.0 - least) * left / (all + left));
         }
         self.arrange(ui, fonts, room, false);

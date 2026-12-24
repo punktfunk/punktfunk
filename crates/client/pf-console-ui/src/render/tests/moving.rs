@@ -1012,20 +1012,25 @@ fn labels() -> (Tree, NodeId, Vec<NodeId>) {
     (tree, row, all)
 }
 
-/// The space beside the labels gives way evenly and only as far as it has to, and the words of the
-/// first one keep to the margin. What does not fit then scrolls, and fades at the end.
+/// The space beside the labels gives way evenly once the row with all of its padding is wider than
+/// the margins leave, and only as far as it has to. The words of the first one keep to the margin.
+/// What does not fit then scrolls, and fades at the end.
 #[test]
 fn a_row_of_words_gives_up_its_space_before_it_scrolls() {
     let edge = Frame::default().edge(1.0) as f32;
-    // With all of its space: six labels, five times 20 of padding and 4 of gap between them.
-    let full = 6.0 * 40.0 + 5.0 * 24.0 + 2.0 * edge;
-    for (width, pitch, scrolls) in [
-        (full + 50.0, 64.0, false),
-        (full, 64.0, false),
-        (full - 40.0, 56.0, false),
-        (full - 90.0, 46.0, false),
-        (full - 120.0, 46.0, true),
+    // Six labels, and beside them 6 times 20 of padding and 5 times 4 of gap.
+    let (words, space) = (6.0 * 40.0, 6.0 * 20.0 + 5.0 * 4.0);
+    let full = words + space + 2.0 * edge;
+    for (short, scrolls) in [
+        (-50.0, false),
+        (0.0, false),
+        (35.0, false),
+        (70.0, false),
+        (105.0, false),
+        (120.0, true),
     ] {
+        let width = full - short;
+        let pitch = 40.0 + 24.0 * (1.0 - short / space).clamp(0.25, 1.0);
         let (mut tree, row, all) = labels();
         let size = (width, 100.0);
         frame_at(&mut tree, size, 1.0);
