@@ -434,6 +434,7 @@ impl Shell {
             fonts,
             hosts: &self.hosts,
             library: &self.library,
+            console: &self.console,
             settings: &mut self.settings,
             store: &*self.store,
             pads: &self.pads,
@@ -963,6 +964,7 @@ struct LayerEnv<'a> {
     fonts: &'a Fonts,
     hosts: &'a [HostRow],
     library: &'a LibraryShared,
+    console: &'a crate::model::ConsoleShared,
     settings: &'a mut trust::Settings,
     store: &'a dyn crate::store::SettingsStore,
     pads: &'a [PadInfo],
@@ -1014,6 +1016,7 @@ impl LayerEnv<'_> {
         let ctx = Ctx {
             hosts: self.hosts,
             library: self.library,
+            console: self.console,
             settings: self.settings,
             store: self.store,
             pads: self.pads,
@@ -1045,6 +1048,7 @@ impl LayerEnv<'_> {
         let ctx = Ctx {
             hosts: self.hosts,
             library: self.library,
+            console: self.console,
             settings: self.settings,
             store: self.store,
             pads: self.pads,
@@ -1132,6 +1136,7 @@ impl LayerEnv<'_> {
         let mut ctx = Ctx {
             hosts: self.hosts,
             library: self.library,
+            console: self.console,
             settings: self.settings,
             store: self.store,
             pads: self.pads,

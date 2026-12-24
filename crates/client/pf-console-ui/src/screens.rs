@@ -216,6 +216,8 @@ pub struct Ctx<'a> {
     pub hosts: &'a [HostRow],
     /// Live library slot; the top screen owns it.
     pub library: &'a LibraryShared,
+    /// What the host last said of its other input devices and of the Bluetooth adapter.
+    pub(crate) console: &'a crate::model::ConsoleShared,
     pub settings: &'a mut trust::Settings,
     /// Persistence for `settings` and the preset catalog. A settings change goes through
     /// [`Ctx::write`].
@@ -280,6 +282,7 @@ impl<'a> Ctx<'a> {
         Ctx {
             hosts: &[],
             library,
+            console: Box::leak(Box::default()),
             settings,
             store: crate::store::file_store(),
             pads: &[],
@@ -683,7 +686,7 @@ screens! {
     /// Which preset the host's primary tile connects with.
     BindPreset(Hosted<bind_preset::BindPreset>),
     /// The Controllers tab: attached pads, and the platform's grants and tests.
-    Players(players::PlayersScreen),
+    Players(Hosted<players::PlayersScreen>),
     /// In-stream ring, editing mode. Raised by the Quick actions settings row.
     RingEditor(Box<ring_editor::RingEditorScreen>),
     KeyComboEditor(Hosted<key_combo_editor::KeyComboEditorScreen>),

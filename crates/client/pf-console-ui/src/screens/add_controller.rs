@@ -2,7 +2,7 @@
 //! it, and the card each controller the search finds gets. Where the console cannot pair, the
 //! card says where pairing is done instead. Design: `controllers-and-players.md` §3.5 and §6.
 //!
-//! Pure state and text: [`super::players`] draws it and sends its commands.
+//! Pure state and text: [`super::players`] shows it and sends its commands.
 
 use crate::model::{BtAdapter, BtStep};
 use crate::platform::Platform;
@@ -14,12 +14,12 @@ use pf_client_core::menu_nav::PadInfo;
 const FIRST_REPORT: f64 = 5.0;
 
 /// The Add card after OK opened it, until the tab is left.
-#[derive(Default)]
+#[derive(Clone, Copy)]
 pub(super) struct Adding {
     /// The adapter has been seen searching since the card opened.
     searched: bool,
-    /// Seconds the adapter has been on and quiet before its first search report.
-    waited: f64,
+    /// When the card opened, or the adapter last came to another state, on the console's clock.
+    since: f64,
 }
 
 /// What an open Add card says and does.
@@ -36,25 +36,28 @@ pub(super) enum Mode {
 }
 
 impl Adding {
-    /// One frame of `dt` seconds with the adapter in state `adapter`.
-    pub(super) fn tick(&mut self, adapter: BtAdapter, dt: f64) {
-        match adapter {
-            BtAdapter::Searching => {
-                self.searched = true;
-                self.waited = 0.0;
-            }
-            BtAdapter::On if !self.searched => self.waited += dt,
-            _ => self.waited = 0.0,
+    /// It opens at the time `t`, with the adapter in state `adapter`.
+    pub(super) fn open(adapter: BtAdapter, t: f64) -> Adding {
+        Adding {
+            searched: adapter == BtAdapter::Searching,
+            since: t,
         }
     }
 
-    pub(super) fn mode(&self, adapter: BtAdapter) -> Mode {
+    /// From the time `t` on the adapter is in another state, and is or was `searching`.
+    pub(super) fn reported(&mut self, searching: bool, t: f64) {
+        self.searched |= searching;
+        self.since = t;
+    }
+
+    /// `adapter` is the state the adapter is in at the time `t`.
+    pub(super) fn mode(&self, adapter: BtAdapter, t: f64) -> Mode {
         match adapter {
             BtAdapter::NoAdapter => Mode::NoAdapter,
             BtAdapter::Off => Mode::TurnOn,
             BtAdapter::Blocked => Mode::Blocked,
             BtAdapter::Searching => Mode::Searching,
-            BtAdapter::On if self.searched || self.waited >= FIRST_REPORT => Mode::Ended,
+            BtAdapter::On if self.searched || t - self.since >= FIRST_REPORT => Mode::Ended,
             BtAdapter::On => Mode::Searching,
         }
     }
@@ -62,7 +65,7 @@ impl Adding {
 
 /// The Add card's mark, title and line, whether it lists how to pair each family, and the
 /// warning it gives before OK.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct AddCard {
     pub icon: &'static str,
     pub title: &'static str,
@@ -179,30 +182,33 @@ mod tests {
     /// at once; the adapter's other states say themselves.
     #[test]
     fn the_mode_follows_the_adapter_and_whether_a_search_ran() {
-        let mut a = Adding::default();
-        assert_eq!(a.mode(BtAdapter::On), Mode::Searching, "just opened");
-        a.tick(BtAdapter::On, 4.0);
-        assert_eq!(a.mode(BtAdapter::On), Mode::Searching, "still waiting");
-        a.tick(BtAdapter::On, 1.0);
-        assert_eq!(a.mode(BtAdapter::On), Mode::Ended, "never reported");
+        let a = Adding::open(BtAdapter::On, 10.0);
+        assert_eq!(a.mode(BtAdapter::On, 10.0), Mode::Searching, "just opened");
+        let waits = a.mode(BtAdapter::On, 14.0);
+        assert_eq!(waits, Mode::Searching, "still waiting");
+        assert_eq!(a.mode(BtAdapter::On, 15.0), Mode::Ended, "never reported");
 
-        let mut a = Adding::default();
-        a.tick(BtAdapter::Searching, 0.5);
-        assert_eq!(a.mode(BtAdapter::Searching), Mode::Searching);
-        assert_eq!(a.mode(BtAdapter::On), Mode::Ended, "the search ran out");
+        let mut a = Adding::open(BtAdapter::On, 10.0);
+        a.reported(true, 10.5);
+        assert_eq!(a.mode(BtAdapter::Searching, 10.5), Mode::Searching);
+        a.reported(true, 40.0);
+        let ran_out = a.mode(BtAdapter::On, 40.0);
+        assert_eq!(ran_out, Mode::Ended, "the search ran out");
+        let a = Adding::open(BtAdapter::Searching, 10.0);
+        let ran_out = a.mode(BtAdapter::On, 10.5);
+        assert_eq!(ran_out, Mode::Ended, "it ran before the card opened");
 
-        let mut a = Adding::default();
-        a.tick(BtAdapter::On, 4.0);
-        a.tick(BtAdapter::Off, 4.0);
-        a.tick(BtAdapter::On, 2.0);
-        assert_eq!(a.mode(BtAdapter::Off), Mode::TurnOn);
+        let mut a = Adding::open(BtAdapter::On, 10.0);
+        a.reported(false, 14.0);
+        assert_eq!(a.mode(BtAdapter::Off, 18.0), Mode::TurnOn);
+        a.reported(false, 18.0);
         assert_eq!(
-            a.mode(BtAdapter::On),
+            a.mode(BtAdapter::On, 20.0),
             Mode::Searching,
             "switched on a moment ago"
         );
-        assert_eq!(a.mode(BtAdapter::NoAdapter), Mode::NoAdapter);
-        assert_eq!(a.mode(BtAdapter::Blocked), Mode::Blocked);
+        assert_eq!(a.mode(BtAdapter::NoAdapter, 20.0), Mode::NoAdapter);
+        assert_eq!(a.mode(BtAdapter::Blocked, 20.0), Mode::Blocked);
     }
 
     #[test]

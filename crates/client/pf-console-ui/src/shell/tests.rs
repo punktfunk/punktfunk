@@ -399,9 +399,9 @@ fn rumble_off_silences_menu_pulses() {
 /// Up that a root screen bumps reaches its tab.
 #[test]
 fn a_bumped_up_at_a_root_reaches_the_strip() {
-    let (mut s, _console, _library) = shell(vec![Screen::Players(
-        crate::screens::players::PlayersScreen::new(),
-    )]);
+    let (mut s, _console, _library) = shell(vec![Screen::Players(Hosted::of(
+        crate::screens::players::PlayersScreen::default(),
+    ))]);
     frame(&mut s);
     s.sync();
     assert!(!s.strip_focus);
@@ -647,7 +647,7 @@ fn a_fetch_clears_the_previous_hosts_list() {
 /// back lands, and nothing later in the press moves the model off that fetch.
 #[test]
 fn a_games_root_fetch_is_open_before_it_goes_out() {
-    let players = crate::screens::players::PlayersScreen::new();
+    let players = Hosted::of(crate::screens::players::PlayersScreen::default());
     let (mut s, _console, library) = shell(vec![Screen::Players(players)]);
     s.handle_menu(MenuEvent::JumpBack);
     let req = (s.bus.drain().into_iter())
@@ -2794,7 +2794,7 @@ fn every_screen_speaks_its_focus() {
             host.name.clone(),
             vec![crate::store::PresetEntry::named("p1", "Couch")],
         ))),
-        Screen::Players(sc::players::PlayersScreen::new()),
+        Screen::Players(Hosted::of(sc::players::PlayersScreen::default())),
         Screen::RingEditor(Box::new(sc::ring_editor::RingEditorScreen::new(
             &ctx,
             Default::default(),
@@ -3164,9 +3164,9 @@ fn dump_device_marks() {
         pad("Pro Controller", "057E:2009", GamepadPref::SwitchPro),
     ];
     for (i, chip) in pads.iter().enumerate() {
-        let (mut s, _console, _library) = shell(vec![Screen::Players(
-            crate::screens::players::PlayersScreen::new(),
-        )]);
+        let (mut s, _console, _library) = shell(vec![Screen::Players(Hosted::of(
+            crate::screens::players::PlayersScreen::default(),
+        ))]);
         s.fake_clock = Some((0.0, 1.0 / 60.0));
         let mut surface = d.surface();
         for _ in 0..60 {

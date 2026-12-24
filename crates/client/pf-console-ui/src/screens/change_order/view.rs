@@ -2,20 +2,18 @@
 //! controller in use, in as many rows as keep the places largest.
 
 use super::{copy, players, waits_on, ChangeOrderScreen, Done};
-use crate::model::PadTestState;
 use crate::pad_art::PadArt;
 use crate::render::{Look, Painted, Painter};
+use crate::screens::players::Drawings;
 use crate::screens::Ctx;
 use crate::theme::{card, corner, fill, space, CardState, Fonts, Frame, PanelStroke, Tone, Type};
 use crate::view::{prelude::*, Drawn};
-use crate::widgets::pad::{art_for, draw_pad, Drawing};
+use crate::widgets::pad::art_for;
 use crate::widgets::{tag, Tag, TAG_ON_CARD};
 use pf_client_core::menu_nav::PadInfo;
 use punktfunk_core::config::GamepadPref;
 use skia_safe::{Canvas, Rect};
-use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::rc::Rc;
 
 /// A player's place: its side at most, and the share of its width the drawing takes.
 const SLOT: f64 = 190.0;
@@ -49,13 +47,7 @@ struct Player {
 /// nothing dips.
 fn view(run: Run) -> Element {
     let drawings = use_hook(Drawings::default);
-    for player in &run.players {
-        let art = art_for(Some(player.pref));
-        let mut parsed = drawings.borrow_mut();
-        if !parsed.iter().any(|d| std::ptr::eq(d.art, art)) {
-            parsed.push(Drawing::new(art));
-        }
-    }
+    (run.players.iter()).for_each(|p| drawings.parse(p.pref));
     let all = Pin {
         x: Align::Fill,
         y: Align::Fill,
@@ -95,18 +87,10 @@ impl Drawn for ChangeOrderScreen {
     }
 }
 
-/// The drawings of the players' controllers, parsed once each.
-type Drawings = Rc<RefCell<Vec<Drawing>>>;
-
+#[derive(PartialEq)]
 struct Places {
     run: Run,
     drawings: Drawings,
-}
-
-impl PartialEq for Places {
-    fn eq(&self, other: &Places) -> bool {
-        self.run == other.run
-    }
 }
 
 /// Where a place stands in the turn.
@@ -264,14 +248,9 @@ impl Places {
             return;
         }
         let fit = (ART_SHARE * side / f64::from(art.w)).min(room / f64::from(art.h));
-        let drawings = self.drawings.borrow();
-        let Some(d) = drawings.iter().find(|d| std::ptr::eq(d.art, art)) else {
-            return;
-        };
         let (aw, ah) = (f64::from(art.w) * fit, f64::from(art.h) * fit);
-        let y = below_tag + (room - ah) / 2.0;
-        let rest = PadTestState::default();
-        draw_pad(canvas, ui, fonts, d, &rest, None, cx - aw / 2.0, y, fit, k);
+        let at = (cx - aw / 2.0, below_tag + (room - ah) / 2.0);
+        (self.drawings).draw(canvas, ui, fonts, pad.pref, at, fit, k);
     }
 }
 

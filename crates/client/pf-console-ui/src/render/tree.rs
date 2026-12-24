@@ -86,7 +86,6 @@ pub(crate) enum Follow {
     /// Where it rests, while the focused node stands whole there between the scroll's paddings, and
     /// with it as much of what holds it as fits between them: a card, with the cards of its group,
     /// with their heading. Else in the middle. It glides under Reduce Motion too.
-    #[cfg_attr(not(test), expect(dead_code))]
     AsNeeded,
 }
 

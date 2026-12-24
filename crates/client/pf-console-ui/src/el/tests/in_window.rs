@@ -150,7 +150,9 @@ fn controllers_keeps_focus_in_the_window() {
         |w| w.lines(),
         || Setup {
             pads: pads(),
-            ..Setup::over_home(Screen::Players(PlayersScreen::new()))
+            ..Setup::over_home(Screen::Players(crate::view::Hosted::of(
+                PlayersScreen::default(),
+            )))
         },
     );
 }

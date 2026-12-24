@@ -1488,6 +1488,7 @@ pub fn changed(ids: &[RowId], ctx: &Ctx) -> Vec<RowId> {
     let under = Ctx {
         hosts: ctx.hosts,
         library: ctx.library,
+        console: ctx.console,
         settings: &mut fresh,
         store: ctx.store,
         pads: ctx.pads,
@@ -1574,6 +1575,7 @@ pub fn row_spec(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
         let under = Ctx {
             hosts: ctx.hosts,
             library: ctx.library,
+            console: ctx.console,
             settings: &mut resolved,
             store: ctx.store,
             pads: ctx.pads,

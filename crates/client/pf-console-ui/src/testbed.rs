@@ -9,9 +9,10 @@
 use crate::glyphs::HintKey;
 use crate::input::Key;
 use crate::library::LibraryShared;
-use crate::model::HostRow;
+use crate::model::{ConsoleShared, HostRow};
 use crate::motionprobe::{Rules, DT};
 use crate::pointer::{Pointer, PointerKind};
+use crate::screens::map::Split;
 use crate::screens::{Ctx, Device, Outbox, Raw, ScreenView};
 use crate::store::SnapshotStore;
 use crate::theme::{Fonts, Frame};
@@ -29,11 +30,15 @@ pub(crate) struct Testbed<S> {
     pub(crate) hosts: Vec<HostRow>,
     pub(crate) settings: Settings,
     pub(crate) library: LibraryShared,
+    /// What the host reports of its devices.
+    pub(crate) console: ConsoleShared,
     /// Its own, in memory: the presets, the saved hosts, what the screen saves.
     pub(crate) store: SnapshotStore,
     pub(crate) device: Device,
     /// The connected controllers.
     pub(crate) pads: Vec<PadInfo>,
+    /// The sides of a split screen, if it is one.
+    pub(crate) split: Option<Split>,
     /// This app's Bluetooth access is refused.
     pub(crate) bluetooth_off: bool,
     /// A keyboard is attached.
@@ -64,9 +69,11 @@ impl<S: ScreenView> Testbed<S> {
             hosts: hosts.to_vec(),
             settings: Settings::default(),
             library: LibraryShared::default(),
+            console: ConsoleShared::default(),
             store: SnapshotStore::new(Settings::default(), Vec::new()),
             device: Device::test(),
             pads: Vec::new(),
+            split: None,
             bluetooth_off: false,
             keyboard: false,
             ui: Frame::default(),
@@ -85,8 +92,10 @@ impl<S: ScreenView> Testbed<S> {
     pub(crate) fn with<T>(&mut self, act: impl FnOnce(&mut S, &mut Ctx, &mut Outbox) -> T) -> T {
         let mut ctx = Ctx {
             hosts: &self.hosts,
+            console: &self.console,
             device: &self.device,
             pads: &self.pads,
+            split: self.split.as_ref(),
             bluetooth_off: self.bluetooth_off,
             keyboard: self.keyboard,
             t: self.t,

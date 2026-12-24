@@ -708,6 +708,7 @@ impl Shell {
         let ctx = Ctx {
             hosts: &self.hosts,
             library: &self.library,
+            console: &self.console,
             settings: &mut self.settings,
             store: &*self.store,
             pads: &self.pads,
@@ -919,8 +920,8 @@ impl Shell {
         }
     }
 
-    /// Feeds the top screen what the service reported: pad test, other devices, Bluetooth,
-    /// licences, profiles and hidden titles.
+    /// Feeds the top screen what the service reported: pad test, licences, profiles and hidden
+    /// titles.
     /// The host's test mode follows the test screen or a recording shortcut, whatever took
     /// it off the top. Change order runs while its screen is on top: a screen that leaves
     /// without OK keeps the old order.
@@ -966,14 +967,12 @@ impl Shell {
             }
         }
         let scanning = match self.stack.last() {
-            Some(Screen::Players(p)) => p.scan_wanted() && !self.in_stream,
+            Some(Screen::Players(p)) => {
+                p.scan_wanted(self.console.bluetooth().adapter, t) && !self.in_stream
+            }
             _ => false,
         };
         self.beat_scan(scanning);
-        if let Some(Screen::Players(p)) = self.stack.last_mut() {
-            p.others = self.console.other_devices();
-            p.bluetooth = self.console.bluetooth();
-        }
         if testing && matches!(self.stack.last(), Some(Screen::ShortcutRow(_))) {
             if let Some(state) = self.console.take_pad_test() {
                 let mut fx = crate::screens::Outbox::default();
@@ -1250,7 +1249,7 @@ impl Shell {
     fn mount(&mut self, to: Tab, root: Screen) {
         self.stack.truncate(1);
         if let Some(Screen::Players(p)) = self.stack.first_mut() {
-            p.close_add();
+            p.state_mut().close_add();
         }
         self.parked[self.tab.index()] = self.stack.pop();
         self.stack.push(root);
@@ -1268,11 +1267,10 @@ impl Shell {
         let parked = self.parked[tab.index()].take();
         match tab {
             Tab::Hosts => Some(parked.unwrap_or_else(|| Screen::Home(HomeScreen::new()))),
-            Tab::Players => {
-                Some(parked.unwrap_or_else(|| {
-                    Screen::Players(crate::screens::players::PlayersScreen::new())
-                }))
-            }
+            Tab::Players => Some(parked.unwrap_or_else(|| {
+                let board = crate::screens::players::PlayersScreen::default();
+                Screen::Players(crate::view::Hosted::of(board))
+            })),
             Tab::Settings => Some(parked.unwrap_or_else(|| {
                 let settings = crate::screens::settings::SettingsScreen::new(&*self.store);
                 Screen::Settings(crate::view::Hosted::of(settings))
