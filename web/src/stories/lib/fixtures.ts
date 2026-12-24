@@ -9,6 +9,8 @@ import type { DisplayPolicy } from "@/api/gen/model/displayPolicy";
 import type { EffectivePolicy } from "@/api/gen/model/effectivePolicy";
 import type { GameEntry } from "@/api/gen/model/gameEntry";
 import type { HostInfo } from "@/api/gen/model/hostInfo";
+import type { InviteInfo } from "@/api/gen/model/inviteInfo";
+import type { InviteList } from "@/api/gen/model/inviteList";
 import type { NativeClient } from "@/api/gen/model/nativeClient";
 import type { NativePairStatus } from "@/api/gen/model/nativePairStatus";
 import type { OverridesDoc } from "@/api/gen/model/overridesDoc";
@@ -426,6 +428,58 @@ export const nativePairArmed: NativePairStatus = {
 
 /** Fixed "now" for every access countdown in the stories — screenshots must not drift. */
 export const accessNowUnix = 1_755_200_000;
+
+const invite: InviteInfo = {
+	id: "5f0c9a1e",
+	link: "punktfunk://invite/7K2M9QXR4TB6WCNP?server=invite.punktfunk.unom.io",
+	web_link:
+		"https://punktfunk.unom.io/invite#7K2M9QXR4TB6WCNP?server=invite.punktfunk.unom.io",
+	created_unix: accessNowUnix - 3600,
+	expires_unix: accessNowUnix + 23 * 3600,
+	state: "registered",
+	grants: 0x01,
+	access_level: "controller",
+	until_disconnect: false,
+	until_invite_ends: true,
+	shares_screen: true,
+	knocks: [],
+	devices: [],
+};
+
+export const inviteList: InviteList = {
+	server: "invite.punktfunk.unom.io",
+	punktfunk_server: "invite.punktfunk.unom.io",
+	invites: [
+		{
+			...invite,
+			knocks: [
+				{
+					id: "9b2c4d5e",
+					name: "toms-deck",
+					platform: "linux",
+					code: "4F2A 91C3 07BE D512",
+					state: "waiting",
+					first_unix: accessNowUnix - 40,
+				},
+			],
+			devices: [
+				{
+					name: "annas-pixel",
+					fingerprint: "ab12",
+					code: "AB12 34CD 56EF 7890",
+					admitted_unix: accessNowUnix - 1800,
+				},
+			],
+		},
+		{
+			...invite,
+			id: "77aa01bc",
+			state: "no_answer",
+			grants: 0,
+			shares_screen: false,
+		},
+	],
+};
 
 export const pendingDevices: PendingDevice[] = [
 	{
