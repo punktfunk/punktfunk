@@ -146,6 +146,28 @@ struct JointSolveResult
 	std::vector<JointSolveMatch> correspondences;
 };
 
+//! Candidates that a first-pose search refused, each by one rule.
+struct Refused
+{
+	//! Too few lights matched, or the pose lies too far from them.
+	uint32_t fit{0};
+	//! It fits its lights, but too many of those that should show have no blob.
+	uint32_t coverage{0};
+	//! Another device explains the same blobs as well.
+	uint32_t rival{0};
+	//! It tips the device over, by its motion sensor. The searches don't know: @ref joint_process counts it.
+	uint32_t slip{0};
+
+	//! Counts @p r, which @ref joint_solve_refine refused by @p p.
+	void
+	count(const JointSolveResult &r, const JointSolveParams &p)
+	{
+		const bool fits = r.matches >= p.min_matches && r.rms_px <= p.max_rms_px &&
+		                  (float)r.outliers <= p.max_outlier_fraction * (float)r.matches;
+		(fits ? coverage : fit)++;
+	}
+};
+
 /*!
  * Refine @p prior (device pose in the OpenCV-convention world) against every camera's blobs.
  *

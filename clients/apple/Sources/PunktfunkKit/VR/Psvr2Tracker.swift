@@ -77,20 +77,28 @@ public struct Psvr2Pose: Sendable, Equatable {
 /// thread, the presenter's.
 public final class Psvr2Tracker: @unchecked Sendable {
     let handle: OpaquePointer
+    /// Nil unless a developer asked for one. It ends when the tracker goes, with the session.
+    let recording: VrRecording?
 
-    public init?() {
+    public convenience init?() { self.init(recording: .asked()) }
+
+    init?(recording: VrRecording?) {
         guard let h = punktfunk_psvr2_headset_new() else { return nil }
-        handle = h
+        (handle, self.recording) = (h, recording)
     }
 
-    deinit { punktfunk_psvr2_headset_free(handle) }
+    deinit {
+        recording?.end()
+        punktfunk_psvr2_headset_free(handle)
+    }
 
     /// Take one pose report (interface 3, bulk `0x83`) that arrived at `arrivalNs`. Open the
     /// motion stream first: a stale pose is then refused.
     public func feedPose(_ report: some ContiguousBytes, arrivalNs: Int64) throws {
         var refused: UInt8 = 0
         let rc = report.withUnsafeBytes { b in
-            punktfunk_psvr2_headset_feed_pose(
+            defer { recording?.write(.pose, b, at: arrivalNs) }
+            return punktfunk_psvr2_headset_feed_pose(
                 handle, b.baseAddress?.assumingMemoryBound(to: UInt8.self), UInt(b.count),
                 arrivalNs, &refused)
         }
@@ -106,7 +114,8 @@ public final class Psvr2Tracker: @unchecked Sendable {
         var refused: UInt8 = 0
         var s = PunktfunkPsvr2Status()
         let rc = report.withUnsafeBytes { b in
-            punktfunk_psvr2_headset_feed_motion(
+            defer { recording?.write(.motion, b, at: arrivalNs) }
+            return punktfunk_psvr2_headset_feed_motion(
                 handle, b.baseAddress?.assumingMemoryBound(to: UInt8.self), UInt(b.count),
                 arrivalNs, &s, &refused)
         }

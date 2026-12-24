@@ -414,6 +414,15 @@ pub fn deactivate_controller(n: usize) {
     }
 }
 
+/// SteamVR's dashboard opened or closed. The next frame tells the host.
+pub fn dashboard(open: bool) {
+    let Some(d) = driver() else { return };
+    if d.shared.set_dashboard(open) {
+        let state = if open { "open" } else { "closed" };
+        ffi::log(&format!("dashboard {state}"));
+    }
+}
+
 /// A vibration SteamVR asks of `component`, on its way to the host.
 pub fn haptic(component: u64, seconds: f32, hertz: f32, amplitude: f32) {
     let Some(d) = driver() else { return };

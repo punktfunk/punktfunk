@@ -423,6 +423,10 @@ pub(crate) struct FrameChannel {
     /// Set by the first [`Self::pop`]. Until then no decoder exists (a console
     /// launch hold keeps it away) and the pump only [`Self::preroll`]s.
     consumer_seen: AtomicBool,
+    /// A [`Self::pop`] began since the last [`Self::take_popped`]. Starts set.
+    popped: AtomicBool,
+    /// A [`Self::pop`] waits for a frame now.
+    waiting: AtomicBool,
 }
 
 struct FrameQueue {
@@ -475,6 +479,8 @@ impl FrameChannel {
             }),
             ready: Condvar::new(),
             consumer_seen: AtomicBool::new(false),
+            popped: AtomicBool::new(true),
+            waiting: AtomicBool::new(false),
         }
     }
 
@@ -489,6 +495,11 @@ impl FrameChannel {
     /// the opening GOP through [`Self::preroll`] instead of queueing.
     pub(crate) fn consumer_seen(&self) -> bool {
         self.consumer_seen.load(Ordering::Relaxed)
+    }
+
+    /// Whether a [`Self::pop`] began since the last call or waits now; true on the first.
+    pub(crate) fn take_popped(&self) -> bool {
+        self.popped.swap(false, Ordering::Relaxed) | self.waiting.load(Ordering::Relaxed)
     }
 
     /// Hold `frame` for a decoder that has not popped yet, while fewer than [`PREROLL_AUS`]
@@ -637,9 +648,12 @@ impl FrameChannel {
     /// arrive as one `Frame`.
     pub(crate) fn pop(&self, timeout: Duration) -> FramePop {
         self.consumer_seen.store(true, Ordering::Relaxed);
+        self.popped.store(true, Ordering::Relaxed);
         let mut st = self.inner.lock().unwrap();
         if st.q.is_empty() && !st.closed && !std::mem::take(&mut st.kicked) {
+            self.waiting.store(true, Ordering::Relaxed);
             st = self.ready.wait_timeout(st, timeout).unwrap().0;
+            self.waiting.store(false, Ordering::Relaxed);
             st.kicked = false;
         }
         if st.all_intra && st.q.len() > 1 {

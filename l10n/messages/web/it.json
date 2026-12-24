@@ -1617,7 +1617,7 @@
 	"profiles_seat_account_new": "Nuovo account",
 	"profiles_seat_account_new_hint": "Punktfunk ne crea uno: pf_seat1, pf_seat2 e così via.",
 	"profiles_seat_account_existing": "Account esistente",
-	"profiles_seat_account_existing_hint": "Un account standard già presente sull’host, con Steam e salvataggi propri.",
+	"profiles_seat_account_existing_hint": "Un account già presente sull’host, con Steam e salvataggi propri.",
 	"profiles_seat_account_none": "Sull’host non c’è nessun account Windows libero.",
 	"profiles_seat_password": "Password di Windows",
 	"profiles_seat_account_lock": "Finché una postazione usa questo account, nessuno può accedervi dal computer host. Rimuovi il profilo per consentirlo di nuovo.",

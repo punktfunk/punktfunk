@@ -108,6 +108,8 @@ struct Record {
     /// on the session: a reconnect focuses the game's workspace rather than
     /// claiming a second one. `None` until a placed launch reports it.
     workspace: Option<i64>,
+    /// Newest watcher of this launch's game ([`take_watch`]).
+    watch: u64,
     /// How [`detached`] names this launch once no session holds it. Set by
     /// [`Claim::describe`]; the game id stands in until then.
     about: Option<(crate::gamelease::GameRef, crate::events::Plane)>,
@@ -134,6 +136,7 @@ impl Record {
             claim,
             ending: false,
             workspace: None,
+            watch: 0,
             about: None,
             up: false,
             bindings: None,
@@ -189,6 +192,41 @@ pub fn can_start(procs: &LiveProcs) -> bool {
     };
     let later = |o: &Record| o.launched && o.claim > r.claim && o.key.game_id == r.key.game_id;
     r.launched && !r.ending && !compositor_gone(r) && !recs.iter().any(later)
+}
+
+/// The compositor the session spawned for this launch is gone, and the game with it.
+pub fn lost_compositor(procs: &LiveProcs) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    (recs.iter()).any(|r| Arc::ptr_eq(&r.procs, procs) && compositor_gone(r))
+}
+
+/// Make the caller this launch's watcher, in place of an earlier session's. `None` with no
+/// record: nobody can take that launch over.
+pub fn take_watch(procs: &LiveProcs) -> Option<u64> {
+    let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    let r = recs.iter_mut().find(|r| Arc::ptr_eq(&r.procs, procs))?;
+    r.watch += 1;
+    Some(r.watch)
+}
+
+/// Watcher `watch` still speaks for this launch: no later session watches it, the title was not
+/// started afresh, and the host is not ending the game, which reports that exit itself. A record
+/// [`sweep`] dropped after [`MAX_RECORD_AGE`] has no watcher either.
+pub fn keeps_watch(procs: &LiveProcs, watch: u64) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    recs.iter()
+        .any(|r| Arc::ptr_eq(&r.procs, procs) && r.watch == watch && !r.ending)
+}
+
+/// Id of the newest claim any device has on this title, 0 with none. A launch claims its title
+/// before `game.launching`, so a higher id than before means one has begun.
+pub fn newest_claim(game_id: Option<&str>) -> u64 {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    recs.iter()
+        .filter(|r| Some(r.key.game_id.as_str()) == game_id)
+        .map(|r| r.claim)
+        .max()
+        .unwrap_or(0)
 }
 
 /// Re-verify the processes this launch adopted. Never a fresh scan — see the module docs.
@@ -417,7 +455,7 @@ pub struct Detached {
     pub fingerprint: String,
     pub game: crate::gamelease::GameRef,
     pub plane: crate::events::Plane,
-    /// No session saw the game up. Nothing has watched it since the last one ended.
+    /// No session saw the game up.
     pub starting: bool,
     /// The record's slot, for [`ended`] once the game is gone.
     pub procs: LiveProcs,
@@ -770,6 +808,7 @@ mod tests {
             claim: 1,
             ending: false,
             workspace: None,
+            watch: 0,
             about: None,
             up: false,
             bindings: None,

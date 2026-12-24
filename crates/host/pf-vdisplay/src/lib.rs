@@ -455,7 +455,7 @@ mod mirror;
 #[path = "vdisplay/desk.rs"]
 mod desk;
 #[cfg(target_os = "linux")]
-pub use desk::open_desk;
+pub use desk::{open_desk, DeskGames};
 
 // The displays a macOS host lists, mirrors and makes.
 #[cfg(target_os = "macos")]
@@ -875,7 +875,7 @@ mod gnome_windows;
 // DPMS of the box's own panels: gamescope honors `Topology::Exclusive` with
 // no desktop output. GNOME cannot (Mutter has no client DPMS). Outputs cannot
 // be disabled (KWin refuses zero enabled); DPMS-off is the translation.
-// Refcounted; `gamescope` consumes it, best-effort. `mirror` wakes its head here.
+// Refcounted; `gamescope` consumes it, best-effort. `mirror` and `desk` wake a head here.
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/panel_dpms.rs"]
 mod panel_dpms;

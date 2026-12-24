@@ -260,6 +260,9 @@ public enum VrDial {
     /// preset to the host and carry the PyroWave quality; of the host's own screens none is asked for.
     /// The rate goes out whole and to the millihertz, as a window session's does.
     ///
+    /// The controller type goes out as the player set it. Automatic stays automatic, for the host to
+    /// choose; a window session names the kind of the gamepad at the Mac instead.
+    ///
     /// It plays as the profile the card shows. A window session's connect may first ask the player for a
     /// profile or its password, or wake its seat; this one doesn't. The host then refuses a profile that is
     /// gone, locked or without a running seat, and the stream's end says why.
@@ -276,6 +279,7 @@ public enum VrDial {
         return try PunktfunkConnection(
             host: host.address, port: host.port, width: ask.width, height: ask.height,
             refreshHz: ask.hz, refreshMilliHz: refreshMilliHz, pinSHA256: host.pinnedSHA256, identity: identity, pq: pq,
+            gamepad: .init(rawValue: UInt32(clamping: settings.gamepadType)) ?? .auto,
             bitrateKbps: ask.bitrateKbps, videoCaps: ask.videoCaps,
             audioChannels: ask.audioChannels,
             audioRateHz: ask.audioRateHz, audioBits: ask.audioBits,

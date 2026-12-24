@@ -4954,6 +4954,11 @@ fn an_aim_after_a_hand_back_waits_no_longer_than_that_allows() {
 
 /// A client that asks for a room screen, at a higher rate than the headset's.
 fn dial_room(port: u16) -> NativeClient {
+    dial_room_as(port, GamepadPref::Auto)
+}
+
+/// [`dial_room`] from a player who set their controller type to `gamepad`.
+fn dial_room_as(port: u16, gamepad: GamepadPref) -> NativeClient {
     use punktfunk_core::quic::v2::msg::Screen;
     let screen = |index, mode| Screen {
         index,
@@ -4968,6 +4973,7 @@ fn dial_room(port: u16) -> NativeClient {
     };
     NativeClient::connect(ConnectParams {
         vr: Some(headset()),
+        gamepad,
         shows_screens: true,
         screens: vec![screen(0, MODE), screen(1, room)],
         ..ConnectParams::new("127.0.0.1", port, MODE, HANG)
@@ -5018,7 +5024,7 @@ fn desk_words(client: &NativeClient) -> [u64; 5] {
 /// The desk of a flat game streams beside the VR stream, picture after picture, at the headset's
 /// rate and its share of the bitrate, from the game's start until it ends or a VR game draws. One
 /// look that misses the game changes nothing. The end of the VR game brings the desk back after
-/// three seconds. Before the flat game nothing looks for a desk.
+/// ten seconds. Before the flat game nothing looks for a desk.
 #[test]
 fn a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws() {
     let test = "a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws";
@@ -5028,7 +5034,7 @@ fn a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws() {
     let fake = a_desk();
     let served = host(19956, 1);
     let (opts, _) = game(false);
-    let (vr_game, stop) = (opts.vr_game.clone(), opts.stop.clone());
+    let (vr_pid, stop) = (opts.vr_pid.clone(), opts.stop.clone());
     let driver = drive(opts);
     let client = dial_room(19956);
     assert!(client.screens_on());
@@ -5059,12 +5065,12 @@ fn a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws() {
         "one look missed"
     );
 
-    vr_game.store(true, Ordering::SeqCst);
+    vr_pid.store(883_031, Ordering::SeqCst);
     assert!(turns(&client, false) < Duration::from_secs(1), "at once");
     assert!(wait_for(|| fake_desk::CAPTURES.load(Ordering::SeqCst) == 0));
     stays(&client, false, Duration::from_secs(4));
-    vr_game.store(false, Ordering::SeqCst);
-    stays(&client, false, Duration::from_millis(2_500));
+    vr_pid.store(0, Ordering::SeqCst);
+    stays(&client, false, Duration::from_secs(9));
     turns(&client, true);
     client.next_screen_frame(1, HANG).expect("the desk again");
 
@@ -5168,4 +5174,375 @@ fn the_room_screen_follows_its_desk_and_ends_with_the_session() {
     driver.join().expect("the driver");
     served.join().expect("the host").expect("it served");
     assert_eq!(fake_desk::CAPTURES.load(Ordering::SeqCst), 0);
+}
+
+/// A client with the room screen up whose player holds both controllers, and what SteamVR and the
+/// flat game get of them.
+struct Hands {
+    client: NativeClient,
+    session: crate::session_status::SessionControls,
+    /// Each controller's edges, as the client counts them.
+    edges: [punktfunk_core::quic::v2::vr::Edges; 2],
+    /// Both controllers as SteamVR's driver reads them.
+    steamvr: Arc<std::sync::Mutex<[pf_vr::proto::pose::Controller; 2]>>,
+    feed: tokio::sync::broadcast::Receiver<crate::pad_feed::PadFrame>,
+    /// The controllers' gamepad, once the host has one.
+    pad: Option<crate::pad_feed::PadFrame>,
+    /// What each controller plays.
+    plays: [HandOutput; 2],
+}
+
+impl Hands {
+    /// The controllers' wire pad.
+    const PAD: u8 = 15;
+
+    fn new(
+        client: NativeClient,
+        steamvr: Arc<std::sync::Mutex<[pf_vr::proto::pose::Controller; 2]>>,
+    ) -> Hands {
+        use crate::session_status::{controls, snapshot};
+        turns(&client, true);
+        let newest = snapshot().iter().map(|s| s.id).max();
+        let session = controls(newest.expect("a session")).expect("the live session");
+        let mut hands = Hands {
+            client,
+            edges: Default::default(),
+            steamvr,
+            feed: session.pads.subscribe(),
+            session,
+            pad: None,
+            plays: Default::default(),
+        };
+        hands.step();
+        hands
+    }
+
+    /// The client sends one state, a finger on each trigger. Then both sides are read.
+    fn step(&mut self) {
+        let now = punktfunk_core::quic::wall_clock_ns() as i64;
+        let now = (now + self.client.clock_offset_now_ns()) as u64;
+        let state = State {
+            moment: Some(Moment {
+                pose_ns: now,
+                photon_latency_us: 0,
+            }),
+            controllers: self.edges.map(|edges| {
+                Some(Controller {
+                    edges,
+                    touched: 1,
+                    reported_ns: now,
+                    ..Default::default()
+                })
+            }),
+            ..Default::default()
+        };
+        self.client.send_vr_state(&state).expect("a state leaves");
+        if let Ok((hand, out)) = self.client.next_vr_output(Duration::from_millis(10)) {
+            self.plays[hand as usize] = out;
+        }
+        while let Ok(frame) = self.feed.try_recv() {
+            if frame.pad == Self::PAD {
+                self.pad = Some(frame);
+            }
+        }
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&Hands) -> bool) {
+        let from = Instant::now();
+        while !done(self) {
+            assert!(from.elapsed() < HANG, "never: {what}");
+            self.step();
+        }
+    }
+
+    /// Presses the right hand's cross button, or lets it go.
+    fn edge(&mut self) {
+        let count = &mut self.edges[1].0[pf_vr::proto::pose::button::LOWER];
+        *count = count.wrapping_add(1);
+    }
+
+    /// Whether the cross button is down in the game, and in SteamVR.
+    fn cross(&self) -> (bool, bool) {
+        let a = punktfunk_core::input::gamepad::BTN_A;
+        let game = self.pad.as_ref().is_some_and(|p| p.buttons & a != 0);
+        let steamvr = self.steamvr.lock().unwrap()[1].edges;
+        (game, steamvr.held(pf_vr::proto::pose::button::LOWER))
+    }
+
+    /// The controllers become the flat game's (`game`) or SteamVR's, and a press shows there and
+    /// not on the other side.
+    fn taps(&mut self, game: bool) {
+        self.until("the route turns", |h| {
+            (h.steamvr.lock().unwrap()[1].touched == 0) == game
+        });
+        self.edge();
+        self.until("the press shows", |h| h.cross() == (game, !game));
+        for _ in 0..10 {
+            self.step();
+            assert_eq!(self.cross(), (game, !game));
+        }
+        self.edge();
+        self.until("the release shows", |h| h.cross() == (false, false));
+    }
+
+    /// The controller type the pair asked for.
+    fn declared(&self) -> Option<&str> {
+        self.pad.as_ref()?.declared.as_deref()
+    }
+
+    /// The player number the host gave wire pad `pad`.
+    fn slot(&self, pad: u8) -> Option<u8> {
+        let pads = self.session.pads.roster();
+        pads.iter().find(|p| p.pad == pad).and_then(|p| p.slot)
+    }
+}
+
+/// The controllers are the flat game's gamepad while the driver says that the dashboard is closed,
+/// and SteamVR's in every other case. The gamepad lets go with the gamepad grant, and what was
+/// held then does not come back with it. A VR game that draws takes the controllers, and the
+/// gamepad stays for a while.
+#[test]
+fn a_flat_game_gets_the_controllers_as_a_gamepad() {
+    let test = "a_flat_game_gets_the_controllers_as_a_gamepad";
+    if let Some(log) = child(test, true) {
+        for (told, times) in [
+            ("vr controllers for the flat game", 2),
+            ("vr controllers for steamvr", 2),
+            ("gamepad asked for by the vr controllers", 1),
+        ] {
+            assert_eq!(log.matches(told).count(), times, "{told}: {log}");
+        }
+        return;
+    }
+    use pf_vr::proto::msg::dashboard::{CLOSED, OPEN, UNKNOWN};
+    a_desk().game.store(true, Ordering::SeqCst);
+    let served = host(20040, 1);
+    let (opts, _) = game(false);
+    let (dashboard, vr_pid) = (opts.dashboard.clone(), opts.vr_pid.clone());
+    let (stop, steamvr) = (opts.stop.clone(), opts.controllers.clone());
+    let driver = drive(opts);
+    let mut hands = Hands::new(dial_room(20040), steamvr);
+    for (code, game) in [
+        (UNKNOWN, false),
+        (CLOSED, true),
+        (OPEN, false),
+        (CLOSED, true),
+    ] {
+        dashboard.store(code, Ordering::SeqCst);
+        hands.taps(game);
+        assert_eq!(hands.pad.is_some(), code != UNKNOWN);
+    }
+    assert_eq!(hands.declared(), Some("dualsense"));
+
+    hands.edge();
+    hands.until("a press", |h| h.cross() == (true, false));
+    let grants = hands.session.grants.load(Ordering::Relaxed);
+    hands.session.set_grants(0);
+    // The host's input thread rests the pad by itself, maybe before the reader took a state.
+    hands.until("the pad rests with no controller there", |h| {
+        h.cross() == (false, false) && h.steamvr.lock().unwrap()[1].reported_ns == 0
+    });
+    hands.session.set_grants(grants);
+    for _ in 0..20 {
+        hands.step();
+        assert_eq!(hands.cross(), (false, false), "still held");
+    }
+    hands.edge();
+    hands.step();
+    hands.taps(true);
+
+    vr_pid.store(883_031, Ordering::SeqCst);
+    hands.taps(false);
+    assert!(hands.pad.as_ref().is_some_and(|p| p.present), "it stays");
+    leaves(hands.client);
+    stop.store(true, Ordering::SeqCst);
+    driver.join().expect("the driver");
+    served.join().expect("the host").expect("it served");
+}
+
+/// What a flat game plays on the controllers' gamepad, both hands play as VR output, and no
+/// ordinary gamepad of the client hears it: on a device of its own, which is the controller type
+/// the player set, and on a player's slot it shares. SteamVR's dashboard silences it while it is
+/// open. A driver that leaves takes the controllers from the game.
+#[test]
+fn what_a_flat_game_plays_on_the_gamepad_reaches_both_hands() {
+    let test = "what_a_flat_game_plays_on_the_gamepad_reaches_both_hands";
+    if child(test, true).is_some() {
+        return;
+    }
+    use pf_vr::proto::msg::dashboard::{CLOSED, OPEN};
+    use punktfunk_core::quic::HidOutput;
+    a_desk().game.store(true, Ordering::SeqCst);
+    let served = host(20041, 1);
+    let (opts, _) = game(false);
+    let (dashboard, stop) = (opts.dashboard.clone(), opts.stop.clone());
+    let steamvr = opts.controllers.clone();
+    dashboard.store(CLOSED, Ordering::SeqCst);
+    let driver = drive(opts);
+    crate::inject::fake_pads::BUZZING.store(true, Ordering::SeqCst);
+    // An Xbox One pad needs no uhid on the host, so it is not built as another type.
+    let client = dial_room_as(20041, GamepadPref::XboxOne);
+    let mut hands = Hands::new(client, steamvr);
+    let levels = |h: &Hands| h.plays.map(|out| (out.frequency_hz, out.amplitude));
+    let level = |level: u16| f32::from(level) / f32::from(u16::MAX);
+
+    hands.edge();
+    let own = [(60.0, level(0x8000)), (90.0, level(0x4000))];
+    hands.until("both hands play the device", |h| levels(h) == own);
+    assert_eq!(hands.declared(), Some("xboxone"));
+
+    // The test holds the player's slot and shares it, so it can write what a game would.
+    let slot = crate::inject::pad_pool::global().claim(1);
+    let slot = slot.expect("a free slot");
+    hands.session.shared_pad_slot.store(slot, Ordering::Relaxed);
+    hands.until("the pads share the slot", |h| {
+        h.cross().0 && h.pad.as_ref().is_some_and(|p| p.slot == Some(slot))
+    });
+    let effect = [0x21, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    let hub = crate::inject::pad_buddy::global();
+    hub.set_rumble(slot, (u16::MAX, u16::MAX, 0, 0));
+    let resistance = HidOutput::Trigger {
+        pad: slot,
+        which: 1,
+        effect: effect.to_vec(),
+    };
+    hub.set_output(slot, &resistance);
+    let plays = move |h: &Hands| {
+        levels(h) == [(60.0, 1.0), (90.0, 1.0)]
+            && h.plays.map(|out| out.trigger_effect) == [[0; 11], effect]
+    };
+    let silent = |h: &Hands| {
+        (h.plays.iter()).all(|out| out.amplitude == 0.0 && out.trigger_effect == [0; 11])
+    };
+    hands.until("both hands play", plays);
+    dashboard.store(OPEN, Ordering::SeqCst);
+    hands.until("silence under the dashboard", silent);
+    dashboard.store(CLOSED, Ordering::SeqCst);
+    hands.until("both hands play again", plays);
+    let soon = Duration::from_millis(200);
+    assert!(hands.client.next_rumble(soon).is_err());
+    assert!(hands.client.next_hidout(soon).is_err());
+
+    hands.edge();
+    hands.step();
+    hands.edge();
+    hands.until("a press", |h| h.cross().0);
+    stop.store(true, Ordering::SeqCst);
+    driver.join().expect("the driver");
+    hands.until("the driver takes the press with it", |h| !h.cross().0);
+    leaves(hands.client);
+    served.join().expect("the host").expect("it served");
+}
+
+/// The first press gives the controllers' gamepad its player number, so the player has number 1
+/// with whichever gamepad they use first. A client with 16 gamepads of its own leaves no place for
+/// the controllers', and SteamVR keeps them.
+#[test]
+fn the_gamepad_used_first_is_player_one() {
+    let test = "the_gamepad_used_first_is_player_one";
+    if child(test, true).is_some() {
+        return;
+    }
+    use punktfunk_core::input::{gamepad::BTN_A, GamepadSnapshot};
+    a_desk().game.store(true, Ordering::SeqCst);
+    let served = host(20042, 2);
+    let (opts, _) = game(false);
+    let (stop, steamvr) = (opts.stop.clone(), opts.controllers.clone());
+    let closed = pf_vr::proto::msg::dashboard::CLOSED;
+    opts.dashboard.store(closed, Ordering::SeqCst);
+    let driver = drive(opts);
+    let arrival = InputEvent {
+        kind: InputKind::GamepadArrival,
+        _pad: [0; 3],
+        code: GamepadPref::DualSense.to_u8().into(),
+        x: 0,
+        y: 0,
+        flags: 0,
+    };
+    let press = GamepadSnapshot {
+        seq: 1,
+        buttons: BTN_A,
+        ..Default::default()
+    };
+    for ordinary_first in [true, false] {
+        let mut hands = Hands::new(dial_room(20042), steamvr.clone());
+        for ordinary in [ordinary_first, !ordinary_first] {
+            if ordinary {
+                for ev in [arrival, press.to_event()] {
+                    hands.client.send_input(&ev).expect("the pad's event");
+                }
+                hands.until("the ordinary pad", |h| h.slot(0).is_some());
+            } else {
+                hands.edge();
+                hands.until("the pair", |h| h.slot(Hands::PAD).is_some());
+            }
+        }
+        let first = hands.slot(0) < hands.slot(Hands::PAD);
+        assert_eq!(first, ordinary_first);
+        hands.edge();
+        hands.until("the release", |h| h.cross() == (false, false));
+        let sixteenth = InputEvent {
+            flags: Hands::PAD.into(),
+            ..arrival
+        };
+        hands.client.send_input(&sixteenth).expect("its arrival");
+        hands.taps(false);
+        leaves(hands.client);
+    }
+    stop.store(true, Ordering::SeqCst);
+    driver.join().expect("the driver");
+    served.join().expect("the host").expect("it served");
+}
+
+/// A game of Steam's that drew in VR shows no desk while its launch reaper lives, however long ago
+/// it drew, and shows it until its first frame. A flat game beside it brings the desk, ten
+/// seconds after the VR game's last frame. A game with the VR game's pids and another start is a
+/// new one.
+#[test]
+fn a_game_that_drew_in_vr_never_shows_on_the_room_screen() {
+    let test = "a_game_that_drew_in_vr_never_shows_on_the_room_screen";
+    if child(test, true).is_some() {
+        return;
+    }
+    let fake = a_desk();
+    let served = host(19936, 1);
+    let (opts, _) = game(false);
+    let (vr_pid, stop) = (opts.vr_pid.clone(), opts.stop.clone());
+    let driver = drive(opts);
+    let client = dial_room(19936);
+    let vr_game = |start| crate::procscan::ProcRef { pid: 50_000, start };
+    let runs = |games: &[crate::procscan::ProcRef]| *fake.games.lock().unwrap() = games.to_vec();
+
+    runs(&[vr_game(1)]);
+    turns(&client, true);
+    vr_pid.store(50_001, Ordering::SeqCst);
+    turns(&client, false);
+    // The second look from here on starts while the game draws.
+    let looks = || fake.game_looks.load(Ordering::SeqCst);
+    let seen = looks() + 2;
+    trailed(&client, |_| looks() >= seen);
+    vr_pid.store(0, Ordering::SeqCst);
+    // Past the ten seconds, in two reads: one read ends after 900 frames.
+    for _ in 0..2 {
+        stays(&client, false, Duration::from_secs(6));
+    }
+
+    fake.game.store(true, Ordering::SeqCst);
+    turns(&client, true);
+    vr_pid.store(50_001, Ordering::SeqCst);
+    turns(&client, false);
+    vr_pid.store(0, Ordering::SeqCst);
+    stays(&client, false, Duration::from_secs(8));
+    assert!(turns(&client, true) < Duration::from_secs(6));
+
+    fake.game.store(false, Ordering::SeqCst);
+    turns(&client, false);
+    runs(&[vr_game(2)]);
+    turns(&client, true);
+    runs(&[]);
+    turns(&client, false);
+    leaves(client);
+    stop.store(true, Ordering::SeqCst);
+    driver.join().expect("the driver");
+    served.join().expect("the host").expect("it served");
 }

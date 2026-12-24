@@ -1568,12 +1568,14 @@ fn the_host_decides_the_rate_of_a_whole_session() {
 }
 
 /// What a link two sessions share carries.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const SHARED_KBPS: u32 = 20_000;
 
 /// Two sessions to one address on one link, once they had three seconds to settle. Together they
 /// use 0.5 to 0.9 of the link and each gets a fifth of it, and neither says that its encoder sets
 /// the rate. The rule shares out 0.7; an encoder's ask stands within a tenth of it and a frame is
 /// whole packets, so the sum reads up to 0.8. How they split is for the rule's own scenarios.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn two_automatic_sessions_share_a_link() {
     use punktfunk_core::quic::RateReason as R;

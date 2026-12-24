@@ -24,7 +24,8 @@ pub(crate) fn is_profile_id(id: &str) -> bool {
 /// What a host that plays the box's library lists of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Reach {
-    /// It reads the box's library from a host of its own: one account's sources are the owner's.
+    /// It plays the box's library from a host of its own: one account's sources are the owner's.
+    /// The door reads that library too, but plays nothing and lists all of it.
     pub(crate) own_host: bool,
     /// That host follows the seat contract: one virtual screen, no Game Mode of its own.
     pub(crate) contract: bool,
@@ -40,7 +41,8 @@ pub(crate) struct Reach {
 impl Reach {
     /// This process's.
     pub(crate) fn here() -> Self {
-        let own_host = pf_paths::seat::box_library_dir().is_some();
+        let own_host =
+            pf_paths::seat::box_library_dir().is_some() && !pf_paths::seat::role().is_door();
         let seat = pf_paths::seat::seat_id().ok().flatten();
         Self {
             own_host,
@@ -451,6 +453,31 @@ mod tests {
         ] {
             assert!(!is_profile_id(bad), "{bad:?}");
         }
+    }
+
+    /// The door reads the box's library and plays nothing, so it leaves no source out. The first
+    /// [`pf_paths::seat::resolve`] of a process wins, so the door runs in a child of this test.
+    #[test]
+    fn the_door_lists_every_source_of_the_box() {
+        const CHILD: &str = "PF_DOOR_REACH_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            pf_paths::seat::resolve(true);
+            assert!(pf_paths::seat::box_library_dir().is_some());
+            assert!(!crate::library::left_out("itch", Reach::here()));
+            return;
+        }
+        let module = module_path!().split_once("::").expect("crate::module").1;
+        let test = format!("{module}::the_door_lists_every_source_of_the_box");
+        let library = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test])
+            .env(CHILD, "1")
+            .env("PUNKTFUNK_LIBRARY_DIR", library.path())
+            .env_remove("PUNKTFUNK_SEAT_SESSION")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(crate::library::left_out("itch", Reach::seat(false, "")));
     }
 
     /// The owner's layer is the box's, and an id that is no minted one never names a folder.

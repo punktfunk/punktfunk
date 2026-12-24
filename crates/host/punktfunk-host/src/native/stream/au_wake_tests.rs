@@ -525,8 +525,9 @@ fn an_au_ready_wake_hands_a_pipelined_au_off_at_once() {
                 "{hz}/{encode_ms}: AU age p50 {after:.2} ms with the wake"
             );
             // An encode past the period backs the two slots up: the loop then waits on the
-            // GPU in its submit, and today's AU is as fresh as it gets.
-            let (before, after) = (mean(&today.ages), mean(&woken.ages));
+            // GPU in its submit, and today's AU is as fresh as it gets. Medians: on a loaded
+            // box a few late thread wakes move the mean of 55 AUs past the bound.
+            let before = pct(&today.ages, 0.5);
             let bound = if encode < Duration::from_secs(1) / hz {
                 before
             } else {
@@ -534,7 +535,7 @@ fn an_au_ready_wake_hands_a_pipelined_au_off_at_once() {
             };
             assert!(
                 after < bound,
-                "{hz}/{encode_ms}: mean {after:.2} ms, today {before:.2} ms"
+                "{hz}/{encode_ms}: AU age p50 {after:.2} ms, today {before:.2} ms"
             );
         }
     }

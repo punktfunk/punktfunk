@@ -40,8 +40,8 @@ pub use hosts::{
 pub use identity::{
     answered_as, device_code, device_name, keep_pq_pin, listed_at, load_or_create_identity,
     load_or_create_identity_in, load_or_create_pq_identity, load_or_create_pq_identity_in,
-    mgmt_certs, mgmt_certs_of, pair_and_save, pq_trust, pq_trust_of, request_access_and_save,
-    REQUEST_ACCESS_TIMEOUT,
+    mgmt_certs, mgmt_certs_of, pair_and_save, pq_keep, pq_trust, pq_trust_of,
+    request_access_and_save, REQUEST_ACCESS_TIMEOUT,
 };
 pub use messages::{
     access_error_message, connect_reject_message, pair_error_message, reject_message,

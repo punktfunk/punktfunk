@@ -20,7 +20,9 @@
 #include <algorithm>
 #include <cmath>
 #include <new>
+#include <utility>
 
+using xrt::tracking::constellation::Refused;
 using xrt::tracking::constellation::WorkBudget;
 
 namespace {
@@ -47,6 +49,8 @@ constexpr double kAskFarS = 0.25;
 constexpr int64_t kPlaceValidNs = 300'000'000;
 //! The controller's own turn is carried at most this far from a report, ns.
 constexpr int64_t kOwnTurnNs = 40'000'000;
+//! The same where only its down is asked, ns: a controller at rest stays checked while a few reports are lost.
+constexpr int64_t kDownNs = 100'000'000;
 //! Poses waiting for a motion report. Only a hand whose reports stop while its lights are solved fills this.
 constexpr int kWaiting = 64;
 //! Controller turns kept by exposure, for the tracker's look back (at most 200 ms) at 60 exposures a second.
@@ -157,6 +161,8 @@ struct Hand
 	//! A restart could not allocate: the hand answers nothing until a later call restarts it.
 	bool broken{false};
 
+	//! Since pf_hands_take_counts. A restart keeps them.
+	pf_counts counts{};
 };
 
 } // namespace
@@ -191,13 +197,16 @@ fuse(t_imu_optical_filter *f, const t_constellation_tracker_sample &s)
 }
 
 
-//! Takes the waiting poses a motion reading now covers into the filter, and makes shown afresh.
+//! Takes the waiting poses a motion reading now covers into the filter, and makes shown afresh. A pose is counted as
+//! refused by the filter alone: shown is given the waiting ones again each time.
 void
 settle(Hand &h)
 {
 	while (h.waiting_count > 0 &&
 	       t_imu_optical_filter_covered(h.filter) >= h.waiting[h.waiting_first].timestamp_ns) {
-		fuse(h.filter, h.waiting[h.waiting_first]);
+		if (fuse(h.filter, h.waiting[h.waiting_first]) == T_IMU_OPTICAL_FILTER_REJECTED) {
+			h.counts.filter_refused++;
+		}
 		h.waiting_first = (h.waiting_first + 1) % kWaiting;
 		h.waiting_count--;
 	}
@@ -327,15 +336,16 @@ add_turn(Hand &h, int64_t t, const xrt_quat &q)
 	h.turn_count = std::min(h.turn_count + 1, kTurns);
 }
 
-//! The controller's own turn at exposure t from the reports there, as the light frame's (see pf_hands_motion).
-void
-own_turn(Hand &h, int64_t t)
+//! The controller's own turn at t from the reports less than near_ns away, as the light frame's (see
+//! pf_hands_motion); false without one.
+bool
+own_turn(const Hand &h, int64_t t, int64_t near_ns, xrt_quat &out)
 {
 	// The reports kept are the newest, in time order; the first at or after t, if it has arrived.
 	const int n = h.report_count;
 	auto at = [&](int i) -> const Report & { return h.reports[(h.report_next - n + i + kReports) % kReports]; };
 	if (n == 0 || at(0).t >= t) {
-		return;
+		return false;
 	}
 	int after = n;
 	for (int i = 0; i < n; i++) {
@@ -347,16 +357,16 @@ own_turn(Hand &h, int64_t t)
 	Quat q;
 	if (after < n) {
 		const Report &a = at(after - 1), &b = at(after);
-		if (!a.have_q || !b.have_q || std::min(t - a.t, b.t - t) >= kOwnTurnNs) {
-			return;
+		if (!a.have_q || !b.have_q || std::min(t - a.t, b.t - t) >= near_ns) {
+			return false;
 		}
 		const double part = (double)(t - a.t) / (double)(b.t - a.t);
 		const Eigen::AngleAxisd step(a.q.inverse() * b.q);
 		q = a.q * Quat(Eigen::AngleAxisd(step.angle() * part, step.axis()));
 	} else {
 		const Report &a = at(n - 1);
-		if (!a.have_q || t - a.t >= kOwnTurnNs) {
-			return;
+		if (!a.have_q || t - a.t >= near_ns) {
+			return false;
 		}
 		const Vec3 turn = a.gyro * ((double)(t - a.t) * 1e-9);
 		const double angle = turn.norm();
@@ -364,7 +374,8 @@ own_turn(Hand &h, int64_t t)
 	}
 	const Quat to_led((double)h.imu_turn.w, (double)h.imu_turn.x, (double)h.imu_turn.y, (double)h.imu_turn.z);
 	const Quat led = q * to_led.conjugate();
-	add_turn(h, t, {(float)led.x(), (float)led.y(), (float)led.z(), (float)led.w()});
+	out = {(float)led.x(), (float)led.y(), (float)led.z(), (float)led.w()};
+	return true;
 }
 
 bool
@@ -458,7 +469,7 @@ motion(pf_hands *p, int side, int64_t t_ns, const float gyro[3], const float acc
 } // namespace
 
 // The tracking source of the joint step: the filter while it has a pose; before that the controller's own turn at
-// the exposure (within 5 ms) and the newest confirmed position (within 100 ms).
+// the exposure (within 5 ms), the turn rate of its newest report and the newest confirmed position (within 100 ms).
 void
 joint_predict(void *owner, size_t device, int64_t when_ns, xrt_space_relation *out)
 {
@@ -477,8 +488,13 @@ joint_predict(void *owner, size_t device, int64_t when_ns, xrt_space_relation *o
 	}
 	if (found != nullptr && found->t - when_ns < 5'000'000) {
 		out->pose.orientation = found->q;
-		out->relation_flags =
-		    flags_of(XRT_SPACE_RELATION_ORIENTATION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT);
+		// A kept turn comes from a report, so there is one.
+		const Report &newest = h.reports[(h.report_next - 1 + kReports) % kReports];
+		const Vec3 w = newest.q * newest.gyro;
+		out->angular_velocity = {(float)w.x(), (float)w.y(), (float)w.z()};
+		out->relation_flags = flags_of(XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
+		                               XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |
+		                               XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT);
 	}
 	const int64_t since = when_ns - h.last.timestamp_ns;
 	if (h.have_last && since < 100'000'000 && since > -100'000'000) {
@@ -487,8 +503,32 @@ joint_predict(void *owner, size_t device, int64_t when_ns, xrt_space_relation *o
 	}
 }
 
+// Down by the controller's own turn: both its world and the head pose's have gravity along -y.
+bool
+joint_down(void *owner, size_t device, int64_t when_ns, xrt_vec3 *out)
+{
+	xrt_quat own, back;
+	if (!own_turn(static_cast<pf_hands *>(owner)->hand[device], when_ns, kDownNs, own)) {
+		return false;
+	}
+	const xrt_vec3 down{0.0f, -1.0f, 0.0f};
+	math_quat_invert(&own, &back);
+	math_quat_rotate_vec3(&back, &down, out);
+	return true;
+}
+
+// By the reports themselves: the filter's tracked flag also counts the readings held for waiting poses. A report
+// without a turn counts, or a caller that gives none would never find a lost hand again.
+bool
+joint_silent(void *owner, size_t device, int64_t when_ns)
+{
+	const Hand &h = static_cast<pf_hands *>(owner)->hand[device];
+	return std::none_of(h.reports, h.reports + h.report_count,
+	                    [&](const Report &r) { return std::abs(r.t - when_ns) < kDownNs; });
+}
+
 // A confirmed pose: it waits for the motion reading that covers its exposure. A second solve of an exposure already
-// solved for this hand (1 us later) is dropped.
+// solved for this hand (1 us later) is dropped, uncounted.
 void
 joint_push(void *owner, size_t device, const t_constellation_tracker_sample &sample)
 {
@@ -498,6 +538,8 @@ joint_push(void *owner, size_t device, const t_constellation_tracker_sample &sam
 	}
 	h.last = sample;
 	h.have_last = true;
+	h.counts.poses++;
+	h.counts.matched += sample.metrics.matched_blob_count;
 	if (h.waiting_count == kWaiting) {
 		h.waiting_first = (h.waiting_first + 1) % kWaiting;
 		h.waiting_count--;
@@ -505,6 +547,35 @@ joint_push(void *owner, size_t device, const t_constellation_tracker_sample &sam
 	h.waiting[(h.waiting_first + h.waiting_count) % kWaiting] = sample;
 	h.waiting_count++;
 	settle(h);
+}
+
+void
+joint_searched(void *owner, size_t device, bool found, bool out_of_budget, const Refused &refused)
+{
+	pf_counts &n = static_cast<pf_hands *>(owner)->hand[device].counts;
+	n.searches++;
+	n.slip += refused.slip;
+	if (found) {
+		n.found++;
+		return;
+	}
+	n.out_of_budget += out_of_budget;
+	n.no_candidate += !out_of_budget && refused.fit + refused.coverage + refused.rival + refused.slip == 0;
+	n.bad_fit += refused.fit;
+	n.low_coverage += refused.coverage;
+	n.rival += refused.rival;
+}
+
+void
+joint_unconfirmed(void *owner, size_t device)
+{
+	static_cast<pf_hands *>(owner)->hand[device].counts.unconfirmed++;
+}
+
+void
+joint_slipped(void *owner, size_t device)
+{
+	static_cast<pf_hands *>(owner)->hand[device].counts.slip++;
 }
 
 namespace {
@@ -689,7 +760,10 @@ pf_hands_lights(pf_hands *p, int64_t t_ns, pf_pose head, const pf_light *const l
 	try {
 		mend(p);
 		for (Hand &h : p->hand) {
-			own_turn(h, t_ns);
+			xrt_quat q;
+			if (own_turn(h, t_ns, kOwnTurnNs, q)) {
+				add_turn(h, t_ns, q);
+			}
 		}
 		p->have_exposure = true;
 		p->exposure_t = t_ns;
@@ -769,4 +843,13 @@ pf_hands_pose(const pf_hands *p, int side, int64_t at_ns, pf_hand *out)
 	}
 	*out = x;
 	return true;
+}
+
+extern "C" void
+pf_hands_take_counts(pf_hands *p, int side, pf_counts *out)
+{
+	if (p == nullptr || !valid_side(side) || out == nullptr) {
+		return;
+	}
+	*out = std::exchange(p->hand[side].counts, pf_counts{});
 }

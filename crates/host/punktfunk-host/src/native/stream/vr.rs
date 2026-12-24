@@ -24,6 +24,8 @@ use crate::vdisplay::{Compositor, DisplayKind, VirtualDisplay, VirtualOutput};
 
 #[cfg(target_os = "linux")]
 pub(crate) use imp::running;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use imp::tests::vr_host;
 #[cfg(target_os = "linux")]
 pub(in crate::native) use imp::*;
 #[cfg(not(target_os = "linux"))]
@@ -38,7 +40,12 @@ mod openxr;
 #[cfg(target_os = "linux")]
 mod output;
 #[cfg(target_os = "linux")]
+mod pad;
+#[cfg(target_os = "linux")]
 mod steamvr;
+
+#[cfg(target_os = "linux")]
+pub(in crate::native) use pad::VrPadFeel;
 
 /// Why a VR session did not start or ended, in the words a user reads ([`VrRefusal::words`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,13 +217,15 @@ mod imp {
     use crate::session_plan::open_session_encoder_with;
     use anyhow::{Context, Result};
     use pf_capture::{Capturer, FirstFrame};
-    use pf_vr::proto::msg::{range, Haptic, SessionStart};
+    use pf_vr::proto::msg::{dashboard, range, Haptic, SessionStart};
     use pf_vr::proto::pose as plane;
     use pf_vr::{PoolKind, SessionSpec, VrCapturer, VrControl, VrFrameMeta, VrServer};
+    use punktfunk_core::config::GamepadPref;
+    use punktfunk_core::input::InputEvent;
     use punktfunk_core::quic::v2::clock::SessionClock;
     use punktfunk_core::quic::v2::vr::{
-        append_trailer, DynamicRange, FrameTrailer, Hand, NewestState, Power, State, VrAnswer,
-        VrHeadset, TRAILER_LEN,
+        append_trailer, Controller, DynamicRange, FrameTrailer, Hand, NewestState, Power, State,
+        VrAnswer, VrHeadset, TRAILER_LEN,
     };
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -779,6 +788,7 @@ mod imp {
                 relaunched: false,
                 range: GameRange::default(),
                 flat: flat::FlatGame::default(),
+                room: Arc::default(),
                 kept_mode: KEPT_MODE,
                 au_at: None,
                 reopened: None,
@@ -822,6 +832,7 @@ mod imp {
             h.stop.store(true, Ordering::SeqCst);
             self.server.end_session();
             self.effects.end(TEST);
+            self.effects.end(pad::GAME);
             true
         }
 
@@ -874,15 +885,22 @@ mod imp {
             &self.effects
         }
 
+        /// Play `pulses` as if the driver had sent them, for the session whose stop flag is `stop`
+        /// while it holds the slot ([`Self::while_held`]).
+        pub(super) fn play(&self, stop: &Arc<AtomicBool>, pulses: Vec<Haptic>) {
+            self.while_held(stop, || {
+                pulses.into_iter().for_each(|h| self.server.vibrate(h));
+            });
+        }
+
         /// SteamVR Home's processes now ([`steamvr::Steamvr::homes`]). It reads all of `/proc`.
         pub(super) fn homes(&self) -> Vec<(steamvr::ProcRef, Duration)> {
             self.steamvr.homes()
         }
 
-        /// Whether Steam runs a game now ([`steamvr::Steamvr::game_runs`]). It reads all of
-        /// `/proc`.
-        pub(super) fn game_runs(&self) -> bool {
-            self.steamvr.game_runs()
+        /// The account's SteamVR and Steam, for the looks at running games ([`flat::watch`]).
+        pub(super) fn steamvr(&self) -> &dyn steamvr::Steamvr {
+            &*self.steamvr
         }
 
         /// The compositor and the pool generation of the display kept for SteamVR. Waits for a
@@ -1652,6 +1670,8 @@ mod imp {
         relaunched: bool,
         range: GameRange,
         flat: flat::FlatGame,
+        /// The room screen shows. Shared with this session's [`VrPoses`].
+        room: Arc<AtomicBool>,
         /// The size of a display this session keeps for SteamVR: the room screen shows it.
         kept_mode: punktfunk_core::Mode,
         /// When the last AU left.
@@ -1695,6 +1715,7 @@ mod imp {
                 {
                     *holder = None;
                     self.host.effects.end(TEST);
+                    self.host.effects.end(pad::GAME);
                 }
             }
             self.host.release(self.quit.load(Ordering::SeqCst));
@@ -1716,13 +1737,13 @@ mod imp {
         /// Start looking for a flat game, for a client that can show one ([`flat::watch`]).
         /// `told` ends the look with the session. Called once a session.
         pub(in crate::native) fn look_for_flat_games(&self, told: crate::gamelease::OutcomeTx) {
-            let (wanted, runs) = (self.flat.wanted.clone(), self.flat.runs.clone());
-            tokio::spawn(flat::watch(self.host.clone(), wanted, runs, told));
+            let shared = self.flat.shared.clone();
+            tokio::spawn(flat::watch(self.host.clone(), shared, told));
         }
 
         /// Whether the room screen shows now. `wanted`: the client asks for one.
         pub(in crate::native::stream) fn room_screen_shows(&self, wanted: bool) -> bool {
-            self.flat.wanted.store(wanted, Ordering::Relaxed);
+            self.flat.shared.wanted.store(wanted, Ordering::Relaxed);
             self.flat.shows
         }
 
@@ -1739,7 +1760,8 @@ mod imp {
             #[cfg(not(test))]
             {
                 let host = self.host.clone();
-                Arc::new(move || pf_vdisplay::open_desk(host.kept_display()))
+                let games = pf_vdisplay::DeskGames::new(steamvr::game_processes, steamvr::APP_ID);
+                Arc::new(move || pf_vdisplay::open_desk(host.kept_display(), &games))
             }
         }
 
@@ -1753,6 +1775,9 @@ mod imp {
                 shown: watch::Sender::default(),
                 faults: [false; 2],
                 reports: self.reports.clone(),
+                room: self.room.clone(),
+                pair: pad::Pair::new(),
+                feel: VrPadFeel::new(self.host.clone(), self.stop.clone()),
             }
         }
 
@@ -1910,8 +1935,9 @@ mod imp {
         ) {
             self.log_gone();
             let meta = self.control.frame(frame.pts_ns);
-            let vr_game = meta.is_some_and(|m| m.vr_game);
-            self.flat.on_frame(vr_game, Instant::now());
+            let vr_pid = meta.map_or(0, |m| m.vr_pid);
+            self.flat.on_frame(vr_pid, Instant::now());
+            self.room.store(self.flat.shows, Ordering::Relaxed);
             self.held = meta.and_then(|m| trailer(&m, &self.clock));
             if let Some(last) = last.filter(|last| last.format != frame.format) {
                 self.before = Some(CapturedFrame {
@@ -1936,8 +1962,10 @@ mod imp {
             let now = pf_vr::proto::monotonic_ns();
             let mut reports = self.reports.lock().unwrap_or_else(|e| e.into_inner());
             for hand in [Hand::Left, Hand::Right] {
-                if reports[hand as usize].stopped(now) {
-                    tracing::info!(?hand, "vr controller gone");
+                let reports = &mut reports[hand as usize];
+                if reports.stopped(now) {
+                    let (charge, power) = reports.battery;
+                    tracing::info!(?hand, charge, ?power, "vr controller gone");
                 }
             }
         }
@@ -2084,11 +2112,20 @@ mod imp {
         /// client can report the fault as often as it likes.
         faults: [bool; 2],
         reports: Arc<Mutex<[Reports; 2]>>,
+        /// The room screen shows ([`VrSession::room`]).
+        room: Arc<AtomicBool>,
+        /// Both controllers as the gamepad of a flat game.
+        pair: pad::Pair,
+        feel: VrPadFeel,
     }
 
-    /// Whether one hand's controller reports, for the log. The client's stamps only tell a new
-    /// report from an old one and the host's clock measures the silence, so a client gets no more
-    /// than two lines a hand in each half second.
+    /// A changed charge waits this long after the controller's last line in the log: a client can
+    /// report another one with each state.
+    const CHARGE_EVERY_NS: u64 = 10_000_000_000;
+
+    /// Whether one hand's controller reports, and its charge, for the log. The client's stamps only
+    /// tell a new report from an old one and the host's clock measures the times, so a client gets
+    /// no more than two lines a hand in each half second.
     #[derive(Default)]
     struct Reports {
         /// The newest report's stamp, the client's own.
@@ -2096,17 +2133,34 @@ mod imp {
         /// When that report arrived, on the host's clock.
         arrived_ns: u64,
         there: bool,
+        /// Its charge in percent and its power state, and those in the newest line that
+        /// [`Reports::arrived`] gave, with that line's time.
+        battery: (Option<u8>, Power),
+        told: (Option<u8>, Power),
+        told_ns: u64,
     }
 
     impl Reports {
-        /// A state whose report is stamped `stamp` arrived at `now_ns`. `true` when the controller
-        /// was not there before.
-        fn arrived(&mut self, stamp: u64, now_ns: u64) -> bool {
-            if !plane::newer(stamp, self.stamp) {
-                return false;
+        /// The state `c` of the controller arrived at `now_ns`. The line for the log when the
+        /// controller was not there before, or its charge or power state changed.
+        fn arrived(&mut self, c: &Controller, now_ns: u64) -> Option<&'static str> {
+            if !plane::newer(c.reported_ns, self.stamp) {
+                return None;
             }
-            (self.stamp, self.arrived_ns) = (stamp, now_ns);
-            !std::mem::replace(&mut self.there, true)
+            (self.stamp, self.arrived_ns) = (c.reported_ns, now_ns);
+            self.battery = (c.charge, c.power);
+            let back = !std::mem::replace(&mut self.there, true);
+            let changed =
+                self.battery != self.told && now_ns.saturating_sub(self.told_ns) >= CHARGE_EVERY_NS;
+            if !back && !changed {
+                return None;
+            }
+            (self.told, self.told_ns) = (self.battery, now_ns);
+            Some(if back {
+                "vr controller reports"
+            } else {
+                "vr controller charge"
+            })
         }
 
         /// `true` once the controller sent no new report for as long as has the driver hold
@@ -2128,33 +2182,57 @@ mod imp {
             tokio::spawn(output::run(host, stop, send, grants, shown));
         }
 
+        /// What a game writes to the controllers' gamepad goes there. `chosen` is the controller
+        /// type the player picked in the client.
+        pub(in crate::native) fn gamepad(&mut self, chosen: GamepadPref) -> VrPadFeel {
+            self.pair.choose(chosen);
+            self.feel.clone()
+        }
+
+        /// The client sent `ev` for one of its own gamepads ([`pad::Pair::heard`]).
+        pub(in crate::native) fn heard(&mut self, ev: &InputEvent) {
+            self.pair.heard(ev);
+        }
+
         /// Take state `seq`, and write the newest of each field to the plane when it counts, while
         /// the session holds the slot ([`VrHost::while_held`]). The caller took the hands out of
-        /// a session without the gamepad grant.
-        pub(in crate::native) fn take(&mut self, seq: u32, s: State) {
+        /// a session without the gamepad grant, and puts what comes back into the session's input
+        /// queue: the controllers' gamepad ([`pad::Pair::take`]).
+        pub(in crate::native) fn take(&mut self, seq: u32, s: State) -> Vec<InputEvent> {
             if !self.newest.take(seq, &s) {
-                return;
+                return Vec::new();
             }
             let state = self.newest.state();
             for hand in [Hand::Left, Hand::Right] {
-                let controller = state.controllers[hand as usize];
+                let Some(controller) = &state.controllers[hand as usize] else {
+                    continue;
+                };
                 let logged = &mut self.faults[hand as usize];
-                if !*logged && controller.is_some_and(|c| c.power == Power::Fault) {
+                if !*logged && controller.power == Power::Fault {
                     *logged = true;
                     tracing::warn!(?hand, "vr controller charging fault");
                 }
                 let mut reports = self.reports.lock().unwrap_or_else(|e| e.into_inner());
-                let stamp = controller.map_or(0, |c| c.reported_ns);
-                if reports[hand as usize].arrived(stamp, pf_vr::proto::monotonic_ns()) {
-                    tracing::info!(?hand, "vr controller reports");
+                let now = pf_vr::proto::monotonic_ns();
+                if let Some(line) = reports[hand as usize].arrived(controller, now) {
+                    let Controller { charge, power, .. } = *controller;
+                    tracing::info!(?hand, charge, ?power, "{line}");
                 }
             }
             let shown = state.controllers.map(|c| c.is_some());
             self.shown
                 .send_if_modified(|s| std::mem::replace(s, shown) != shown);
-            let sample = sample(state, &self.clock);
-            let host = &self.host;
-            host.while_held(&self.stop, || host.server.write_pose(&sample));
+            let mut sample = sample(state, &self.clock);
+            let (host, now) = (&self.host, pf_vr::proto::monotonic_ns());
+            let events = host.while_held(&self.stop, || {
+                let closed = host.server.dashboard() == dashboard::CLOSED;
+                let room = self.room.load(Ordering::Relaxed);
+                let events = self.pair.take(&mut sample, room, closed, now);
+                host.server.write_pose(&sample);
+                events
+            });
+            self.feel.follow(&self.pair, now);
+            events.unwrap_or_default()
         }
     }
 
@@ -2315,9 +2393,7 @@ mod imp {
     pub(super) mod tests {
         use super::*;
         use crate::encode::{EncodedFrame, Encoder, OpenParams, Resolved};
-        use punktfunk_core::quic::v2::vr::{
-            BodyPose, Controller, Edges, Eye, Eyes, Head, Moment, Tracking,
-        };
+        use punktfunk_core::quic::v2::vr::{BodyPose, Edges, Eye, Eyes, Head, Moment, Tracking};
 
         /// Bytes before the trailer in each of [`FrameNumbers`]' AUs.
         pub(in crate::native) const AU_LEN: usize = 32;
@@ -2337,6 +2413,16 @@ mod imp {
             let fake = steamvr::fake::Fake::new(setup);
             *STEAMVR.lock().unwrap_or_else(|e| e.into_inner()) = Some(fake.clone());
             fake
+        }
+
+        /// This process's VR host, for tests outside `native`. It offers VR when its SteamVR is
+        /// `installed`, and runs until the caller drops it.
+        pub(crate) fn vr_host(installed: bool) -> Arc<VrHost> {
+            fake_steamvr(steamvr::fake::Setup {
+                installed,
+                ..Default::default()
+            });
+            VrHost::start(true).expect("a vr host")
         }
 
         /// The SteamVR [`fake_steamvr`] set, else the owner's, running, whose driver is the
@@ -2850,6 +2936,47 @@ mod imp {
             assert_eq!((plane.left_hand, plane.right_hand), Default::default());
         }
 
+        /// A trigger effect ends with the gamepad it was written to, also while the flat game keeps
+        /// the route: the player lays both controllers down, and picks one up after the gamepad
+        /// has gone.
+        #[test]
+        fn a_trigger_effect_ends_with_the_gamepad() {
+            const STIFF: output::Effect = [1; 11];
+            const NONE: output::Effect = [0; 11];
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let mut poses = poses(VrServer::bind(&dir.path().join("vr.sock")).expect("bind"));
+            let feel = poses.gamepad(GamepadPref::Auto);
+            let mut at = |s: u64, reports: bool, presses: u8| {
+                let now = s * 1_000_000_000;
+                let mut edges = plane::Edges::default();
+                edges.0[plane::button::LOWER] = presses;
+                let mut sample = plane::PoseSample {
+                    present: plane::present::RIGHT_CONTROLLER,
+                    right: plane::Controller {
+                        edges,
+                        reported_ns: if reports { now } else { 0 },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                poses.pair.take(&mut sample, true, true, now);
+                poses.feel.follow(&poses.pair, now);
+                poses.host.effects.now()[1]
+            };
+            at(1, true, 0);
+            assert_eq!(at(2, true, 1), NONE);
+            assert!(feel.output(&punktfunk_core::quic::HidOutput::Trigger {
+                pad: pad::PAD,
+                which: 1,
+                effect: STIFF.to_vec(),
+            }));
+            assert_eq!(at(4, true, 2), STIFF);
+            assert_eq!(at(18, false, 2), STIFF, "the gamepad is still there");
+            assert_eq!(at(20, false, 2), NONE);
+            at(21, true, 2);
+            assert_eq!(at(22, true, 3), NONE, "a new gamepad has no effect");
+        }
+
         /// A charging fault is one line in the log per hand, however often the client reports it.
         #[test]
         fn a_charging_fault_is_logged_once_for_each_hand() {
@@ -2884,24 +3011,56 @@ mod imp {
         #[test]
         fn a_controller_is_gone_half_a_second_after_its_last_report() {
             const MS: u64 = 1_000_000;
+            let reported = |reported_ns| Controller {
+                reported_ns,
+                ..Default::default()
+            };
+            let back = Some("vr controller reports");
             let mut hand = Reports::default();
-            assert!(!hand.arrived(0, 1000 * MS), "no controller shown");
+            assert_eq!(hand.arrived(&reported(0), 1000 * MS), None, "no report yet");
             assert!(!hand.stopped(9000 * MS), "never there");
-            assert!(hand.arrived(7 * MS, 9000 * MS));
-            assert!(!hand.arrived(8 * MS, 9400 * MS));
-            assert!(
-                !hand.arrived(8 * MS + 60_000, 9800 * MS),
-                "the same report again"
-            );
+            assert_eq!(hand.arrived(&reported(7 * MS), 9000 * MS), back);
+            assert_eq!(hand.arrived(&reported(8 * MS), 9400 * MS), None);
+            let again = reported(8 * MS + 60_000);
+            assert_eq!(hand.arrived(&again, 9800 * MS), None, "the same report");
             assert!(!hand.stopped(9900 * MS), "a short silence");
             assert!(hand.stopped(9900 * MS + 1));
             assert!(!hand.stopped(9999 * MS), "once");
-            assert!(!hand.arrived(8 * MS, 9999 * MS), "an old report");
-            assert!(hand.arrived(9 * MS, 9999 * MS));
+            let old = reported(8 * MS);
+            assert_eq!(hand.arrived(&old, 9999 * MS), None, "an old report");
+            assert_eq!(hand.arrived(&reported(9 * MS), 9999 * MS), back);
+        }
+
+        /// The charge and the power state are in a line when they changed, up or down, ten seconds
+        /// after the line before at the earliest.
+        #[test]
+        fn a_changed_charge_is_logged_once_in_ten_seconds() {
+            const MS: u64 = 1_000_000;
+            let mut hand = Reports::default();
+            // A new report each time.
+            let mut line = |at_ms: u64, charge, power| {
+                let c = Controller {
+                    reported_ns: at_ms * MS,
+                    charge,
+                    power,
+                    ..Default::default()
+                };
+                hand.arrived(&c, at_ms * MS)
+            };
+            let changed = Some("vr controller charge");
+            let back = Some("vr controller reports");
+            assert_eq!(line(1_000, Some(25), Power::Battery), back);
+            assert_eq!(line(10_999, Some(15), Power::Battery), None, "too soon");
+            assert_eq!(line(11_000, Some(15), Power::Battery), changed);
+            assert_eq!(line(30_000, Some(15), Power::Battery), None, "the same");
+            assert_eq!(line(30_001, Some(15), Power::Charging), changed);
+            assert_eq!(line(50_000, Some(25), Power::Charging), changed);
+            assert_eq!(line(70_000, None, Power::Charging), changed);
+            assert_eq!(line(69_000, Some(5), Power::Battery), None, "an old report");
         }
 
         /// A client that falls silent while it shows a controller: the stream's next frame after
-        /// half a second logs the controller as gone.
+        /// half a second logs the controller as gone, with the charge of its newest report.
         #[test]
         fn a_silent_clients_controller_is_logged_as_gone() {
             let dir = tempfile::tempdir().expect("a runtime dir");
@@ -2921,15 +3080,19 @@ mod imp {
                 provenance: pf_frame::Provenance::source(1, 0),
             };
             tracing::subscriber::with_default(log.finish(), || {
-                let shown = Controller {
-                    reported_ns: 1_000_000,
-                    ..Default::default()
-                };
-                let state = State {
-                    controllers: [Some(shown), None],
-                    ..head_at(1.0)
-                };
-                poses.take(1, state);
+                for (seq, charge) in [(1u32, 15), (2, 5)] {
+                    let shown = Controller {
+                        reported_ns: u64::from(seq) * 1_000_000,
+                        charge: Some(charge),
+                        power: Power::Battery,
+                        ..Default::default()
+                    };
+                    let state = State {
+                        controllers: [Some(shown), None],
+                        ..head_at(1.0)
+                    };
+                    poses.take(seq, state);
+                }
                 std::thread::sleep(Duration::from_nanos(plane::STALE_NS + 1));
                 session.on_frame(&frame, None);
             });
@@ -2939,8 +3102,11 @@ mod imp {
                 .filter(|l| l.contains("vr controller"))
                 .collect();
             assert_eq!(lines.len(), 2, "{log}");
-            assert!(lines[0].contains("reports hand=Left"), "{log}");
-            assert!(lines[1].contains("gone hand=Left"), "{log}");
+            let [reports, gone] = ["reports", "gone"].map(|what| format!("vr controller {what}"));
+            let there = format!("{reports} hand=Left charge=15 power=Battery");
+            assert!(lines[0].contains(&there), "{log}");
+            let left = format!("{gone} hand=Left charge=5 power=Battery");
+            assert!(lines[1].contains(&left), "{log}");
         }
 
         fn host(server: VrServer) -> Arc<VrHost> {
@@ -2950,6 +3116,7 @@ mod imp {
         /// Poses into `server`'s plane from a session that holds the slot.
         fn poses(server: VrServer) -> VrPoses {
             let (host, stop) = (host(server), Arc::new(AtomicBool::new(false)));
+            let feel = VrPadFeel::new(host.clone(), stop.clone());
             *host.holder.lock().unwrap() = Some(VrHolder {
                 identity: None,
                 session: [0; 16],
@@ -2964,6 +3131,9 @@ mod imp {
                 shown: watch::Sender::default(),
                 faults: [false; 2],
                 reports: Arc::default(),
+                room: Arc::default(),
+                pair: pad::Pair::new(),
+                feel,
             }
         }
 
@@ -3002,6 +3172,7 @@ mod imp {
                 relaunched: false,
                 range: GameRange::default(),
                 flat: flat::FlatGame::default(),
+                room: Arc::default(),
                 kept_mode: KEPT_MODE,
                 au_at: None,
                 reopened: None,
@@ -4119,7 +4290,13 @@ mod imp {
             let (old_stop, new_stop) = (Arc::default(), Arc::default());
             let old = open(&old_stop);
             let mut old_poses = old.poses();
+            host.effects.set(pad::GAME, Hand::Right, [1; 11]);
             host.steal(&old_stop);
+            assert_eq!(
+                host.effects.now()[1],
+                [0; 11],
+                "gone with the evicted session"
+            );
             let new = open(&new_stop);
             new.poses().take(1, head_at(1.0));
             old_poses.take(2, head_at(2.0));
@@ -4137,8 +4314,9 @@ mod imp {
             );
             let plane = link.pose_reader().read().expect("the plane holds a pose");
             assert_eq!(plane.head.position[0], 1.0, "the evicted session's pose");
+            host.effects.set(pad::GAME, Hand::Right, [1; 11]);
             drop(new);
-            assert_eq!(host.effects.now()[0], [0; 11], "gone with its session");
+            assert_eq!(host.effects.now(), [[0; 11]; 2], "gone with its session");
         }
 
         /// What a session's output task sends: while the session holds the slot and the grant and
@@ -4357,12 +4535,14 @@ mod imp {
 #[cfg(not(target_os = "linux"))]
 mod none {
     use super::*;
+    use punktfunk_core::input::InputEvent;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
     pub(crate) enum VrHost {}
     pub(in crate::native) enum VrSession {}
     pub(in crate::native) enum VrPoses {}
+    pub(in crate::native) enum VrPadFeel {}
 
     #[cfg_attr(windows, allow(dead_code, reason = "the signal handler is Unix only"))]
     pub(crate) fn stop_on_exit() {}
@@ -4477,11 +4657,32 @@ mod none {
             match *self {}
         }
 
+        pub(in crate::native) fn gamepad(
+            &mut self,
+            _chosen: punktfunk_core::config::GamepadPref,
+        ) -> VrPadFeel {
+            match *self {}
+        }
+
+        pub(in crate::native) fn heard(&mut self, _ev: &InputEvent) {
+            match *self {}
+        }
+
         pub(in crate::native) fn take(
             &mut self,
             _seq: u32,
             _s: punktfunk_core::quic::v2::vr::State,
-        ) {
+        ) -> Vec<InputEvent> {
+            match *self {}
+        }
+    }
+
+    impl VrPadFeel {
+        pub(in crate::native) fn rumble(&self, _pad: u16, _low: u16, _high: u16) -> bool {
+            match *self {}
+        }
+
+        pub(in crate::native) fn output(&self, _h: &punktfunk_core::quic::HidOutput) -> bool {
             match *self {}
         }
     }

@@ -156,8 +156,8 @@ pub struct LeaseShared {
     pub profile: Option<crate::events::ProfileRef>,
     kind: LeaseKind,
     state: AtomicU8,
-    /// Set when the session drops its [`GameLease`]. The watcher stops, at the latest once its
-    /// search for a late start is over.
+    /// Set when the session drops its [`GameLease`]. The watcher goes on alone, to report the
+    /// game's exit ([`Watcher::watch_exit`]).
     cancel: Arc<AtomicBool>,
     /// Recognition. Empty for [`LeaseKind::Nested`] / [`LeaseKind::Untracked`].
     spec: DetectSpec,
@@ -291,8 +291,8 @@ impl LeaseShared {
 /// decision via [`crate::session_settings`] at teardown ([`on_session_end`]).
 pub struct GameLease {
     shared: Arc<LeaseShared>,
-    /// Dropped, not joined: after `cancel` the watcher ends by itself, within
-    /// [`crate::launchreg::IN_FLIGHT_WINDOW`].
+    /// Dropped, not joined: after `cancel` the watcher ends by itself, with the game or once
+    /// another session watches it.
     watcher: Option<std::thread::JoinHandle<()>>,
     /// Workspace this launch owns on the streamed head
     /// ([`crate::vdisplay::WorkspaceClaim`]). Released in `Drop`, so a game
@@ -313,12 +313,12 @@ impl GameLease {
     }
 }
 
-/// Ends the watch and gives the workspace back. Runs on every exit, panic
+/// Takes the session off the watch and gives the workspace back. Runs on every exit, panic
 /// included: the session guard owns this handle.
 impl Drop for GameLease {
     fn drop(&mut self) {
         self.shared.cancel.store(true, Ordering::SeqCst);
-        // Drop the JoinHandle; do not join. The watcher may still look for a late start.
+        // Drop the JoinHandle; do not join. The watcher may run as long as the game.
         drop(self.watcher.take());
         #[cfg(target_os = "linux")]
         if let Some(ws) = self.workspace.take() {
@@ -700,7 +700,7 @@ impl WindowWatch {
                 self.token = now;
                 self.roots.clone_from(&roots);
                 let pids = crate::procscan::with_descendants(&roots);
-                let Some(all) = crate::vdisplay::list_all_toplevels(*compositor) else {
+                let Some(all) = crate::vdisplay::list_all_toplevels(*compositor, &[]) else {
                     // KWin without the grant, GNOME before the extension loads: waiting would hold
                     // the cover up to the client's cap on a game that is already playing.
                     shared.awaiting_window.store(false, Ordering::Relaxed);
@@ -934,6 +934,8 @@ struct Watcher {
     /// library id, a test lease — keeps none ([`crate::launchreg::Claim`]).
     credit: Option<String>,
     procs: Option<crate::launchreg::LiveProcs>,
+    /// This watcher's turn on the record ([`crate::launchreg::take_watch`]).
+    turn: Option<u64>,
     on_exit: OnExit,
     scanner: crate::procscan::Scanner,
 }
@@ -956,6 +958,7 @@ fn watch(
         kind: shared.kind.clone(),
         spawned_at: started_at.unwrap_or_else(Instant::now),
         scanner: crate::procscan::Scanner::system(),
+        turn: procs.as_ref().and_then(crate::launchreg::take_watch),
         shared,
         child,
         procs,
@@ -974,6 +977,20 @@ fn watch(
 impl Watcher {
     fn cancelled(&self) -> bool {
         self.shared.cancel.load(Ordering::Relaxed)
+    }
+
+    /// With the session gone, this exit is still this watcher's to report
+    /// ([`crate::launchreg::keeps_watch`]). A game the host was asked to end is watched to its
+    /// end: the ladder reports only an exit that follows the session's.
+    fn keeps_watch(&self) -> bool {
+        let (Some(procs), Some(turn)) = (self.procs.as_ref(), self.turn) else {
+            return true;
+        };
+        self.shared.is_terminating() || crate::launchreg::keeps_watch(procs, turn)
+    }
+
+    fn newest_claim(&self) -> u64 {
+        crate::launchreg::newest_claim(self.shared.game.id.as_deref())
     }
 
     /// What the record remembers of this launch: the scan's hits, its own process
@@ -1132,8 +1149,7 @@ impl Watcher {
         loop {
             if self.cancelled() {
                 reap_later(self.child.take(), &self.shared);
-                self.record_late_start();
-                return None;
+                return self.record_late_start();
             }
             let child_kind = matches!(self.kind, LeaseKind::Child);
             // Spawned pid gone (no handle, no exit status). "Quick" alone means
@@ -1206,11 +1222,11 @@ impl Watcher {
     /// what it starts, so the game is listed as left running. The search runs its window out: the
     /// first process can be a starter that hands over, and a record naming only that one reads as
     /// gone, so a reconnect would start a second copy. It ends early once a game that comes up is
-    /// not this launch's. The first find sends `game.running`, once.
-    fn record_late_start(&self) {
-        let Some(procs) = (self.procs.as_ref()).filter(|_| !self.shared.spec.is_empty()) else {
-            return;
-        };
+    /// not this launch's. The first find sends `game.running`, once. Returns what it was last
+    /// seen as, for the exit watch.
+    fn record_late_start(&self) -> Option<Vec<crate::procscan::ProcRef>> {
+        let procs = (self.procs.as_ref()).filter(|_| !self.shared.spec.is_empty())?;
+        let mut known = None;
         let left = Instant::now();
         let mut seen_since: Option<Instant> = None;
         let mut settled = false;
@@ -1232,9 +1248,13 @@ impl Watcher {
                         game: game_event_ref(&self.shared),
                     });
                 }
+                if settled {
+                    known = Some(live);
+                }
             }
             std::thread::sleep(POLL);
         }
+        known
     }
 
     /// Reap what this launch started. `true` when it left this poll and no signal names
@@ -1264,6 +1284,11 @@ impl Watcher {
     /// exit-watched. `known` holds the last-seen pids: `alive` is one query each, and a full
     /// `find` runs only when they all vanish, which is also how a re-exec into a new pid is
     /// noticed.
+    ///
+    /// A game can outlive its session. The watch then goes on for `game.exited` alone, without
+    /// the session's hook, window stage or play clock. It says nothing once the title has been
+    /// launched again since the game was last seen: listeners key on the title, and would take
+    /// that exit for the new launch's.
     fn watch_exit(
         mut self,
         mut known: Vec<crate::procscan::ProcRef>,
@@ -1277,15 +1302,26 @@ impl Watcher {
         let mut run = self
             .credit
             .take()
+            .filter(|_| !self.cancelled())
             .map(|id| RunClock::since(id, self.shared.profile_id(), Instant::now()));
         let mut presence = Presence::Up;
         let shared = self.shared.clone();
+        // Once the session has left: the title's newest claim when the game was last seen.
+        let mut left: Option<u64> = None;
         loop {
-            if self.cancelled() {
-                // The session left; the game may live on unwatched.
-                if let Some(run) = run.as_mut() {
+            if left.is_none() && self.cancelled() {
+                left = Some(self.newest_claim());
+                if let Some(mut run) = run.take() {
                     run.flush();
                 }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    stage = None;
+                }
+                // The hook holds the session's connection.
+                self.on_exit = Box::new(|| {});
+            }
+            if left.is_some() && !self.keeps_watch() {
                 reap_later(self.child.take(), &self.shared);
                 return;
             }
@@ -1322,11 +1358,13 @@ impl Watcher {
                     self.publish(&live);
                     known = live;
                     self.mark_seen();
+                    left = left.map(|_| self.newest_claim());
                 }
                 Verdict::Held => {
                     // A provider may name the pid after its first report.
                     self.publish(&[]);
                     self.mark_seen();
+                    left = left.map(|_| self.newest_claim());
                 }
                 Verdict::Waiting => {}
                 Verdict::Vetoed => tracing::info!(
@@ -1345,6 +1383,15 @@ impl Watcher {
                              flag and ending the session",
                             VETO_LIMIT.as_secs()
                         );
+                    }
+                    if let Some(seen) = left {
+                        if self.newest_claim() > seen {
+                            return;
+                        }
+                        // The game went down with its screen, which the host closed.
+                        if (self.procs.as_ref()).is_some_and(crate::launchreg::lost_compositor) {
+                            shared.end_with_session();
+                        }
                     }
                     return finish(&shared, &self.on_exit, why, run);
                 }
@@ -1535,7 +1582,7 @@ fn reap_later(child: Option<std::process::Child>, shared: &Arc<LeaseShared>) {
 /// Reconnect window. Come back before the deadline: drop termination.
 /// Miss it: the game ends.
 ///
-/// The [`GameLease`] is already dropped (watcher cancelled, `on_exit` dead).
+/// The [`GameLease`] is already dropped (`on_exit` dead).
 /// The new session re-adopts the *game* via [`crate::launchreg`], which
 /// carries the original launch stamp.
 pub struct Pending {
@@ -1577,7 +1624,7 @@ pub fn arm_grace(shared: Arc<LeaseShared>, fingerprint: Option<String>, grace: D
 
 /// Drop pending termination for `fingerprint` + `app`.
 ///
-/// Returns the reprieved leases (**corpses**: watchers cancelled, see
+/// Returns the reprieved leases (**corpses**: no session holds them, see
 /// [`Pending`]). The new session's launch stamp comes from
 /// [`crate::launchreg`], not from here.
 pub fn readopt(fingerprint: Option<&str>, app: Option<&str>) -> Vec<Arc<LeaseShared>> {
@@ -1655,28 +1702,31 @@ pub fn launched_by(launcher: Option<&str>, owner: Option<&str>) -> bool {
 pub fn end_detached(d: crate::launchreg::Detached, why: &'static str) {
     let _ = std::thread::Builder::new()
         .name("pf1-gameterm".into())
-        .spawn(move || {
-            let procs: Vec<crate::procscan::ProcRef> =
-                d.procs.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            end_previous_launch(&d.game.title, &procs, why);
-            // Its own bindings go back here, unless a later launch has replaced them.
-            crate::emulators::revert_players(d.bindings);
-            crate::launchreg::ended(&d.procs);
-            crate::emulators::exchange::after_exit(d.game.id.as_deref());
-            crate::events::emit(crate::events::EventKind::GameExited {
-                game: crate::events::GameRefPayload {
-                    app: d.game.id.clone(),
-                    title: d.game.title.clone(),
-                    store: d.game.store.clone(),
-                    client: d.client().to_string(),
-                    fingerprint: Some(d.fingerprint.clone()),
-                    plane: d.plane,
-                    preset: None,
-                    profile: None,
-                },
-                reason: crate::events::GameEndReason::Terminated,
-            });
-        });
+        .spawn(move || end_detached_blocking(d, why));
+}
+
+/// [`end_detached`] on this thread, bounded by [`TERM_GRACE`].
+fn end_detached_blocking(d: crate::launchreg::Detached, why: &str) {
+    let procs: Vec<crate::procscan::ProcRef> =
+        d.procs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    end_previous_launch(&d.game.title, &procs, why);
+    // Its own bindings go back here, unless a later launch has replaced them.
+    crate::emulators::revert_players(d.bindings);
+    crate::launchreg::ended(&d.procs);
+    crate::emulators::exchange::after_exit(d.game.id.as_deref());
+    crate::events::emit(crate::events::EventKind::GameExited {
+        game: crate::events::GameRefPayload {
+            app: d.game.id.clone(),
+            title: d.game.title.clone(),
+            store: d.game.store.clone(),
+            client: d.client().to_string(),
+            fingerprint: Some(d.fingerprint.clone()),
+            plane: d.plane,
+            preset: None,
+            profile: None,
+        },
+        reason: crate::events::GameEndReason::Terminated,
+    });
 }
 
 /// One process-lifetime thread, started on demand. It sleeps until the earliest deadline, and
@@ -2226,6 +2276,79 @@ mod tests {
             }
         }
         assert_eq!(exited, 1);
+    }
+
+    /// A game left running still says when it is gone, once, whichever session's watcher is the
+    /// last. A launch of the title since then keeps the old exit quiet: a listener would take it
+    /// for the new game's.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_game_left_running_reports_its_exit() {
+        use tokio::sync::broadcast::error::TryRecvError;
+        for (id, reconnects, relaunched, want) in [
+            ("custom:left-running", false, false, 1),
+            ("custom:left-twice", true, false, 1),
+            ("custom:left-relaunched", false, true, 0),
+        ] {
+            let mut events = crate::events::bus().subscribe_live();
+            let mut game = std::process::Command::new("sleep")
+                .arg("60")
+                .spawn()
+                .expect("spawn the fake game");
+            let up = crate::procscan::resolve(game.id()).expect("the fake game is up");
+            let hooked = Arc::new(AtomicBool::new(false));
+            // One session of the launch: it sees the game up, then leaves it running.
+            let session = || {
+                let claim = crate::launchreg::claim(Some("fp-left"), Some(id), false, None);
+                claim.launched();
+                let procs = claim.procs().expect("a recordable launch");
+                *procs.lock().unwrap() = vec![up];
+                let mut r = req(id, DetectSpec::default(), false);
+                r.procs = Some(procs);
+                let hook = hooked.clone();
+                let lease = open(r, Box::new(move || hook.store(true, Ordering::SeqCst)));
+                let opened = Instant::now();
+                while lease.shared().state() != GameState::Running {
+                    assert!(opened.elapsed() < SLOW_DISK, "never seen running");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                drop(lease);
+                drop(claim);
+            };
+            session();
+            if reconnects {
+                session();
+            }
+            std::thread::sleep(POLL * 2);
+            game.kill().expect("end the fake game");
+            game.wait().expect("reap the fake game");
+            let later = relaunched
+                .then(|| crate::launchreg::claim(Some("fp-other"), Some(id), false, None));
+
+            // Past the confirmation and a few polls, so a second report would be heard too.
+            let (gone, mut heard) = (Instant::now(), 0);
+            while gone.elapsed() < EXIT_CONFIRM + POLL * 4 {
+                match events.try_recv() {
+                    Ok(ev) => {
+                        if let crate::events::EventKind::GameExited { game, reason } = ev.kind {
+                            if game.app.as_deref() == Some(id) {
+                                assert_eq!(reason, crate::events::GameEndReason::Exited);
+                                heard += 1;
+                            }
+                        }
+                    }
+                    Err(TryRecvError::Lagged(_)) => {}
+                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                }
+            }
+            assert_eq!(heard, want, "{id}");
+            assert!(!hooked.load(Ordering::SeqCst), "the session is gone");
+            // Process-global registry; leave it as we found it.
+            if let Some(later) = later {
+                later.abandon();
+            }
+            crate::launchreg::claim(Some("fp-left"), Some(id), false, None).abandon();
+        }
     }
 
     #[test]

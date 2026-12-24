@@ -231,33 +231,43 @@ impl MirrorDisplay {
                 "powered-off monitor woken for the mirror stream"
             );
         }
-        let origin = (target.x, target.y);
-        let dims = (target.width, target.height, refresh_hz(target.refresh_mhz));
-
-        let stream = cast_output(self.compositor, &target.connector, self.hw_cursor)?;
-        self.last_cursor_mode = stream.cursor_mode;
-
+        let (mut out, cursor_mode) = attach(self.compositor, target, self.hw_cursor)?;
+        self.last_cursor_mode = cursor_mode;
         tracing::info!(
             connector = %target.connector,
             mode = %target.mode_label(),
-            at = %format!("+{}+{}", origin.0, origin.1),
-            node_id = stream.node_id,
+            at = %format!("+{}+{}", target.x, target.y),
+            node_id = out.node_id,
             "mirroring an existing monitor (no virtual display created)"
         );
 
         // Dropping the keepalive stops the cast and frees the head; we created nothing to restore.
         let claim = Streaming::claim(&target.connector, self.device.clone());
-        let keepalive = Box::new((stream.keepalive, claim));
-        let mut out = VirtualOutput::owned(stream.node_id, Some(dims), keepalive);
-        out.refresh_mhz = Some(target.refresh_mhz);
-        out.remote_fd = stream.remote_fd;
-        out.deferred_cast = stream.deferred;
-        out.ownership = DisplayOwnership::External;
-        // Host aims input; this crate must not depend on pf-inject. Connector equals
-        // `wl_output.name` on wlroots/Hyprland; libei selects by region and cannot use it.
-        out.output_name = Some(target.connector.clone());
+        let cast = std::mem::replace(&mut out.keepalive, Box::new(()));
+        out.keepalive = Box::new((cast, claim));
         Ok(out)
     }
+}
+
+/// The head `target` as an output, and the cursor mode of its cast. Changes nothing on the
+/// desktop and makes no [`Streaming`] claim: the caller lights a powered-off head first.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub(crate) fn attach(
+    compositor: Compositor,
+    target: &monitors::PhysicalMonitor,
+    hw_cursor: bool,
+) -> Result<(VirtualOutput, Option<crate::portal_cursor::Mode>)> {
+    let dims = (target.width, target.height, refresh_hz(target.refresh_mhz));
+    let stream = cast_output(compositor, &target.connector, hw_cursor)?;
+    let mut out = VirtualOutput::owned(stream.node_id, Some(dims), stream.keepalive);
+    out.refresh_mhz = Some(target.refresh_mhz);
+    out.remote_fd = stream.remote_fd;
+    out.deferred_cast = stream.deferred;
+    out.ownership = DisplayOwnership::External;
+    // Host aims input; this crate must not depend on pf-inject. Connector equals
+    // `wl_output.name` on wlroots/Hyprland; libei selects by region and cannot use it.
+    out.output_name = Some(target.connector.clone());
+    Ok((out, stream.cursor_mode))
 }
 
 /// A cast of the output `connector` that `compositor` already has, a monitor or one of ours. With
