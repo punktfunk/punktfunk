@@ -1617,7 +1617,7 @@
 	"profiles_seat_account_new": "Nouveau compte",
 	"profiles_seat_account_new_hint": "Punktfunk en crée un : pf_seat1, pf_seat2, etc.",
 	"profiles_seat_account_existing": "Compte existant",
-	"profiles_seat_account_existing_hint": "Un compte standard déjà présent sur l’hôte, avec son propre Steam et ses sauvegardes.",
+	"profiles_seat_account_existing_hint": "Un compte déjà présent sur l’hôte, avec son propre Steam et ses sauvegardes.",
 	"profiles_seat_account_none": "Aucun compte Windows de l’hôte n’est libre.",
 	"profiles_seat_password": "Mot de passe Windows",
 	"profiles_seat_account_lock": "Tant qu’un poste utilise ce compte, personne ne peut y ouvrir de session sur l’ordinateur hôte. Supprimez le profil pour le permettre à nouveau.",

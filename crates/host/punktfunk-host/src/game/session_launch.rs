@@ -661,8 +661,8 @@ fn start_failure(win32: u32) -> Option<StartFailure> {
         // ERROR_ELEVATION_REQUIRED
         740 => (
             "launch_needs_administrator",
-            "Couldn't start {title} — it needs administrator rights, and Punktfunk starts games \
-             without them",
+            "Couldn't start {title} — it needs administrator rights, which this account doesn't \
+             have",
         ),
         _ => return None,
     })
@@ -677,9 +677,7 @@ fn failure_of(error: &anyhow::Error) -> Option<StartFailure> {
             "Couldn't start {title} — this desktop doesn't have its own copy of Steam yet",
         ));
     }
-    let code = error.downcast_ref::<windows::core::Error>()?.code().0 as u32;
-    // FACILITY_WIN32: the low word is the Win32 error.
-    (code >> 16 == 0x8007).then(|| start_failure(code & 0xffff))?
+    start_failure(crate::interactive::win32_error(error)?)
 }
 
 impl Spawned {

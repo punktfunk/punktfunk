@@ -144,7 +144,7 @@ pub fn launch_title(view: &View, id: &str) -> Result<WindowsLaunch> {
         workdir,
         owns_game,
     } = recipe;
-    let pid = crate::interactive::spawn_as_current_session_user(&cmdline, workdir.as_deref())
+    let pid = start(&cmdline, workdir.as_deref())
         .with_context(|| format!("launch '{id}' as the current WTS session user"))?;
     tracing::info!(
         launch_id = id,
@@ -154,6 +154,28 @@ pub fn launch_title(view: &View, id: &str) -> Result<WindowsLaunch> {
         "launched library title as the current WTS session user"
     );
     Ok(WindowsLaunch { pid, owns_game })
+}
+
+/// Starts `cmdline` as the session user. `CreateProcessAsUserW` refuses a program that needs
+/// administrator rights; `cmd.exe` asks through Windows' own prompt instead. An administrator
+/// gets that prompt. Anyone else would be asked for another person's password, so their start
+/// fails with Windows' error.
+fn start(cmdline: &str, workdir: Option<&Path>) -> Result<u32> {
+    use crate::interactive::{session_user_is_administrator, win32_error};
+    const ERROR_ELEVATION_REQUIRED: u32 = 740;
+    let started = crate::interactive::spawn_as_current_session_user(cmdline, workdir);
+    let refused = |e: &anyhow::Error| win32_error(e) == Some(ERROR_ELEVATION_REQUIRED);
+    if !started.as_ref().is_err_and(refused)
+        || !reads_the_same_in_cmd(cmdline)
+        || !session_user_is_administrator()
+    {
+        return started;
+    }
+    tracing::info!("the program needs administrator rights; Windows asks the player");
+    let dir = workdir
+        .map(Path::to_path_buf)
+        .or_else(|| command_dir(cmdline));
+    crate::interactive::spawn_as_current_session_user(&cmd_c(cmdline), dir.as_deref())
 }
 
 /// Map from [`LaunchSpec`] to a spawn recipe; it spawns nothing. `None` = no Windows recipe.
