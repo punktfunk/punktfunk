@@ -48,7 +48,8 @@ constexpr float kTippedDegPerRadS = 2.0f;
 /*!
  * With the expected turn's down further than this from the sensor's, one of the two is wrong and no fit is refused.
  * Nor may a fit at rest be further off, or small slips would add up. At rest 999 of 1,000 right turns are within it.
- * A wider one refuses right fits: 20 of a recorded sitting at 12 deg, none at 10 deg.
+ * The idle point and the limit are one number: with the idle point at 12 and the limit at 10, right fits between the
+ * two are refused, 20 in a recorded sitting.
  */
 constexpr float kLevelDeg = 10.0f;
 /*!

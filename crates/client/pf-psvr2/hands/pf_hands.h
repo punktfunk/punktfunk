@@ -98,7 +98,7 @@ typedef struct pf_counts
 	uint32_t searches;
 	uint32_t found;          /* searches that found the hand */
 	uint32_t out_of_budget;  /* searches that ended without it because an exposure's work was spent */
-	uint32_t no_candidate;   /* searches with too few lights to try a pose */
+	uint32_t no_candidate;   /* searches in which too few lights belonged together to try a pose */
 	uint32_t bad_fit;        /* candidates too far from the lights, or with fewer than five of them */
 	uint32_t low_coverage;   /* candidates that fit, but too many lights that should show are missing */
 	uint32_t rival;          /* candidates whose lights the other controller explains as well */
@@ -137,7 +137,8 @@ pf_hands_lever(pf_hands *hands, int side, const float lever[3]);
  * counts as NULL.
  * A report with a number that is not finite is dropped. Against the report before it: up to 500 ms older, or less
  * than 1 ms later, it is dropped; more than 500 ms away either way, the hand starts again as in a new object and is
- * found again from the lights.
+ * found again from the lights. A hand placed before and then lost is not searched for in an exposure with no report
+ * within 100 ms of it, and no search is counted.
  *
  * Between two reports the library draws straight lines, a point about every 4 ms. A pose waiting for this report
  * is taken now, and an exposure that missed a hand is solved once more when every side's motion covers it.

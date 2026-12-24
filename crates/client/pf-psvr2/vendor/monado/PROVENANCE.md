@@ -31,8 +31,8 @@ no Windows build compiles the solver.
   helper `interpret_as_rt8` are gone. The unused includes of `m_vec2.h` and `m_matrix_2x2.h` are
   replaced by `<assert.h>`.
 - `src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp`: cut to
-  `JointDeviceState`, without its `Loss` record. Added: `JointDevice`, `JointCameraView` and the
-  declarations of `joint_process`, `joint_predict`, `joint_down`, `joint_silent` and `joint_push`, so the joint step runs
+  `JointDeviceState`, without its `Loss` record. Added: its `last_calm_ns`, `JointDevice`, `JointCameraView`
+  and the declarations of `joint_process`, `joint_predict`, `joint_down`, `joint_silent` and `joint_push`, so the joint step runs
   without the tracker object, its threads and its cameras. Added too: `joint_searched`,
   `joint_unconfirmed` and `joint_slipped`, which tell the caller what became of a device and change nothing.
 - `t_constellation_tracker_joint.cpp` beside it: cut to the order of work of one exposure, as
@@ -40,7 +40,8 @@ no Windows build compiles the solver.
   the stereo and the oriented first-pose searches over the free blobs, and confirm over three
   solves. Gone: the worker thread, the exposure assembly, timing, counters, log, loss accounting,
   the data recorder and the `PRIOR_REACQUIRE` branch. The oriented search is always on, with a
-  coverage of 0.5. `K_CONFIRM`, `K_SIGMA`, `K_GATE`, `K_FIRST` and `K_RMS` keep upstream's values.
+  coverage of 0.5; the comment on `kOrientedMinCoverage` is ours. `K_CONFIRM`, `K_SIGMA`,
+  `K_GATE`, `K_FIRST` and `K_RMS` keep upstream's values.
   - B, `K_OWN`: a device found again within 0.1 s keeps its track if its turn is the motion
     sensor's within 10 degrees and it moved slower than 12 m/s.
   - D, `K_REALIGN`: the alignment of the motion sensor's turn is taken afresh at every exposure.
