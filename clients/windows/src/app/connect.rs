@@ -502,13 +502,15 @@ pub(crate) fn connecting_page(
 }
 
 /// The join screen's words under its title: who approves, who learns this device's address, and
-/// the privacy policy's link. The first line can be selected, which takes the focus a dialog
-/// gives its content: Enter there is the dialog's Join, and on the link it would open the link.
+/// the privacy policy's link. A dialog gives its focus to the first element in its content that can
+/// hold it, and to its default button only when there is none. The first line holds it here, so
+/// Enter is the dialog's Join; on the link, Enter would open the link.
 pub(crate) fn join_body(words: &trust::JoinWords) -> View {
     let mut lines: Vec<View> = vec![
-        text(words.approval)
-            .is_text_selection_enabled(true)
-            .text_wrapping(TextWrapping::Wrap)
+        Border::new()
+            .content(text(words.approval).text_wrapping(TextWrapping::Wrap))
+            .is_tab_stop(true)
+            .automation_name(words.approval)
             .into(),
         text(&words.address)
             .text_wrapping(TextWrapping::Wrap)
