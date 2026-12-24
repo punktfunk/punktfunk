@@ -195,7 +195,7 @@ public enum ConsoleJSON {
             // sends no mDNS goodbye, so its record lingers long enough to keep the pip green.
             "online": online,
             "mgmt_port": Int(advert?.mgmtPort ?? host.effectiveMgmtPort),
-            "can_wake": !online && WakePolicy.canWake(host.wakeMacs),
+            "can_wake": !online && host.invite == nil && WakePolicy.canWake(host.wakeMacs),
             "clipboard_sync": host.clipboardSync ?? false,
             "keep_addr": host.keepAddress ?? false,
             // `HostRow::addrs`: the edit form's Addresses list.

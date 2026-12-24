@@ -203,8 +203,9 @@ final class SharedFoundationTests: XCTestCase {
 
         struct Expect: Decodable {
             let route: String
+            /// Absent on an invite, which names no saved host.
             // swiftlint:disable:next identifier_name
-            let host_ref: String
+            let host_ref: String?
             let fp: String?
             let pq: String?
             let launch: String?
@@ -213,11 +214,15 @@ final class SharedFoundationTests: XCTestCase {
             let name: String?
             let host_addr: String?
             let host_port: Int?
+            let code: String?
+            let server: String?
         }
 
         let cases: [Case]
         /// Cases for `pq`, the host's ML-DSA-87 certificate fingerprint beside `fp`.
         let rollover: [Case]
+        /// Invite links.
+        let invite: [Case]
         // swiftlint:disable:next identifier_name
         let for_host: [ForHost]
 
@@ -262,7 +267,9 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertGreaterThan(file.cases.count, 20, "the vector file is the contract; keep it rich")
         XCTAssertGreaterThanOrEqual(file.rollover.count, 7, "the rollover cases are the contract")
 
-        for testCase in file.cases + file.rollover { try assertVector(testCase) }
+        XCTAssertGreaterThanOrEqual(file.invite.count, 33, "the invite cases are the contract")
+
+        for testCase in file.cases + file.rollover + file.invite { try assertVector(testCase) }
     }
 
     func testDeepLinkForHostVectors() throws {
@@ -295,7 +302,9 @@ final class SharedFoundationTests: XCTestCase {
         let want = try XCTUnwrap(testCase.expect, testCase.name)
         let link = try DeepLink.parse(testCase.url)
         XCTAssertEqual(link.route.rawValue, want.route, testCase.name)
-        XCTAssertEqual(link.hostRef, want.host_ref, testCase.name)
+        XCTAssertEqual(link.hostRef, want.host_ref ?? "", testCase.name)
+        XCTAssertEqual(link.invite?.code, want.code, testCase.name)
+        XCTAssertEqual(link.invite?.server, want.server, testCase.name)
         XCTAssertEqual(link.fp, want.fp, "\(testCase.name) fp")
         XCTAssertEqual(link.pq, want.pq, "\(testCase.name) pq")
         XCTAssertEqual(link.launch, want.launch, "\(testCase.name) launch")

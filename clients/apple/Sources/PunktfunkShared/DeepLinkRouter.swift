@@ -25,6 +25,9 @@ public enum DeepLinkRouter {
         /// The link points at the session already running. The open foregrounded the app, which
         /// is all "focus it" can mean mid-stream.
         case alreadyHere
+        /// An invite link: ask the person whether to join this host with it. The host is saved
+        /// only once it lets this device in.
+        case join(StoredHost, HostInvite)
     }
 
     /// The session state the guards need, so the router stays free of the model.
@@ -49,6 +52,9 @@ public enum DeepLinkRouter {
         session: SessionState,
         browse: Bool
     ) -> Outcome {
+        if let invite = link.invite {
+            return join(link, invite, hosts: hosts, session: session)
+        }
         // The preset FIRST: an unknown or ambiguous reference must refuse, never quietly degrade
         // to the host's own binding, which is a different preset wearing the same host's name.
         var selection = PresetSelection.inherit
@@ -69,6 +75,9 @@ public enum DeepLinkRouter {
         case .known(let host), .confirm(let host):
             guard !link.pinConflict(with: host) else {
                 return .notice(L10n.linkPinConflict(host: host.displayName))
+            }
+            if browse, host.invite != nil {
+                return .notice(L10n.linkRouteUnsupported(route: link.route.rawValue))
             }
             guard session.isIdle else {
                 guard session.activeHostID == host.id else {
@@ -104,5 +113,22 @@ public enum DeepLinkRouter {
         case .unresolvable:
             return .notice(String(localized: L10n.linkHostNotSaved))
         }
+    }
+
+    /// An invite link names its host by the certificate alone.
+    private static func join(
+        _ link: DeepLink, _ invite: HostInvite, hosts: [StoredHost], session: SessionState
+    ) -> Outcome {
+        let saved = hosts.first { $0.pinnedSHA256?.hexLower == link.fp }
+        if let saved, link.pinConflict(with: saved) {
+            return .notice(L10n.linkPinConflict(host: saved.displayName))
+        }
+        guard session.isIdle else {
+            return .notice(String(localized: L10n.linkSessionRunning))
+        }
+        guard let host = StoredHost.invited(by: link, saved: saved) else {
+            return .notice(DeepLinkError.incompleteInvite.message)
+        }
+        return .join(host, invite)
     }
 }

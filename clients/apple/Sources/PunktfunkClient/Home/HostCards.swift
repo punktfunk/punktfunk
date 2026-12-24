@@ -51,6 +51,8 @@ enum HostTileState {
         case .offline, .offlineWakes: self = .asleep
         case .notPaired: self = .outline
         case .connecting, .playing, .online: self = paired ? .lit : .outline
+        // Whether the host answers is known only once this device joins it.
+        case .invited(let mark): self = mark == .active ? .outline : .asleep
         }
     }
 }
@@ -258,7 +260,7 @@ extension HostActions {
             sendLogs: offers.contains(.sendLogs) ? surface.sendLogs : nil,
             wake: offers.contains(.wake) ? surface.wake : nil,
             switchProfile: offers.contains(.switchProfile) ? surface.switchProfile : nil,
-            copyLink: LinkClipboard.isAvailable
+            copyLink: LinkClipboard.isAvailable && host.invite == nil
                 ? {
                     LinkClipboard.copy(DeepLink.forHost(host, preset: pinned?.id).urlString)
                     surface.linkCopied()
@@ -277,7 +279,7 @@ extension HostActions {
                     let pinned = (host.pinnedPresetIDs ?? []).contains(id)
                     store.setPinned(host.id, presetID: id, pinned: !pinned)
                 }),
-            screens: screens,
+            screens: host.invite == nil ? screens : nil,
             screenPreset: preset.flatMap { p in
                 p.overrides.hostScreen.map { BoundPreset(name: p.name, hostScreen: $0) }
             },
@@ -301,12 +303,16 @@ enum HostStatus: Equatable {
     /// Offline, and a tap sends a Wake-on-LAN packet before it dials.
     case offlineWakes
     case offline
+    /// Joined through an invite, which has ended or not.
+    case invited(InviteMark)
 
     init(
         host: StoredHost, isOnline: Bool, isConnecting: Bool, nowPlaying: String?, autoWake: Bool
     ) {
         if isConnecting {
             self = .connecting
+        } else if let invite = host.invite {
+            self = .invited(invite)
         } else if isOnline {
             if host.pinnedSHA256 == nil {
                 self = .notPaired
@@ -330,6 +336,7 @@ enum HostStatus: Equatable {
         case .notPaired: return String(localized: L10n.hostcardStatusNotPaired)
         case .offlineWakes: return String(localized: L10n.hostcardStatusOfflineWakes)
         case .offline: return String(localized: L10n.hostcardStatusOffline)
+        case .invited(let mark): return mark.cardLine
         }
     }
 
@@ -351,7 +358,8 @@ struct HostStatusLine: View {
         Text(detail.map { "\(status.text) \u{b7} \($0)" } ?? status.text)
             .font(.geist(size, .medium, relativeTo: .footnote))
             .foregroundStyle(status.isPlaying ? AnyShapeStyle(Color.green) : AnyShapeStyle(.secondary))
-            .lineLimit(1)
+            // An ended invite says what to do next: a second line, rather than half a sentence.
+            .lineLimit(status == .invited(.ended) ? 2 : 1)
     }
 }
 
@@ -450,7 +458,7 @@ struct HostCardView: View {
             #else
             .buttonStyle(.plain)
             #endif
-            .disabled(isBusy)
+            .disabled(isBusy || !host.canConnect)
             #if !os(macOS)
             // The lifted preview is the card's rounded rect, not its square bounds.
             .contentShape(
@@ -486,7 +494,7 @@ struct HostCardView: View {
             #endif
         }
         #if os(macOS)
-        .help("\(host.address):\(String(host.port))")
+        .help(host.invite == nil ? "\(host.address):\(String(host.port))" : status.text)
         #endif
     }
 
@@ -531,7 +539,7 @@ struct HostCardView: View {
                 }
             }
         } else {
-            if let presets = actions.presets {
+            if let presets = actions.presets, host.canConnect {
                 connectWithMenu(presets)
             }
             if let screens = actions.screens {

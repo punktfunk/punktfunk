@@ -31,6 +31,9 @@ struct ConnectFlow {
     /// A delegated-approval connect is in flight (host parks it until the operator approves):
     /// drives the cancelable "Waiting for approval" prompt and the pin-as-paired on success.
     @Binding var awaitingApproval: ApprovalRequest?
+    /// The join through an invite that this side is at. `SideView` runs `dial(_:)` for each of
+    /// its attempts.
+    @Binding var join: InviteJoin?
     /// The profile picker a connect is waiting on.
     @Binding var profileAsk: ProfileAsk?
     /// The wait for the picked profile's seat to come up.
@@ -94,7 +97,8 @@ struct ConnectFlow {
     /// the host's binding. A one-off NEVER rebinds the host: rebinding is always an explicit act
     /// in the edit sheet (design §5.2). `fromLink`: a pairing on the way resumes this connect.
     /// `linkFingerprint`: the certificate the link names, for a host no advert speaks for.
-    /// `ConnectPlan.door` picks the way in.
+    /// `ConnectPlan.door` picks the way in. A host with an invite is joined through it: no wake,
+    /// no trust question and no profile list, which all need its address.
     func connect(
         _ host: StoredHost, launchID: String? = nil,
         preset: PresetSelection = .inherit, allowTofu: Bool? = nil,
@@ -102,6 +106,16 @@ struct ConnectFlow {
         linkFingerprint: String? = nil
     ) {
         guard life.isOpen, life.asking == nil else { return }
+        guard host.invite == nil else {
+            guard !model.isBusy else { return }
+            let profileID: String? = switch profile {
+            case .ask(let link): link
+            case .send(let id, _, _): id
+            }
+            join = InviteJoin(
+                host: host, launchID: launchID, preset: preset, profileID: profileID)
+            return
+        }
         let door = ConnectPlan.door(
             pinned: host.pinnedSHA256 != nil, allowTofu: allowTofu,
             advertsTofu: discovery.hosts.contains { host.matches($0) && $0.allowsTofu },
@@ -137,6 +151,23 @@ struct ConnectFlow {
             case .ask: dial(ProfileDial())
             }
         }
+    }
+
+    /// Dial the attempt a join is at, to the host's record as it is now. A link's invite first
+    /// takes the place of the one a saved host has.
+    func dial(_ join: InviteJoin) {
+        if let link = join.link { store.takeInvite(link, for: join.host.id) }
+        startSessionDirect(
+            join.link == nil ? store.hosts.first { $0.id == join.host.id } ?? join.host : join.host,
+            invite: join.link, launchID: join.launchID, preset: join.preset, allowTofu: false,
+            profile: ProfileDial(id: join.profileID))
+    }
+
+    /// Cancel on the join's sheet, or a swipe: ends its dial, and the wait with it.
+    func cancelJoin() {
+        let dialing = join?.isDialing == true
+        join = nil
+        if dialing { model.disconnect() }
     }
 
     /// Ask the host who is playing, then run `go` with the profile to dial as and what opens it.
@@ -391,7 +422,7 @@ struct ConnectFlow {
     /// failure back to the caller (the wake-wait fallback) instead of the error alert. A dial the
     /// console issued hands a `ProfileLocked` close and an unlock's wait back to the console.
     private func startSessionDirect(
-        _ host: StoredHost, launchID: String? = nil,
+        _ host: StoredHost, invite: HostInvite? = nil, launchID: String? = nil,
         preset: PresetSelection = .inherit,
         allowTofu: Bool, fromLibrary: Bool = false, profile: ProfileDial = ProfileDial(),
         redialed: Bool = false,
@@ -412,6 +443,7 @@ struct ConnectFlow {
             }
             model.connect(
                 to: host,
+                invite: invite,
                 effective: effective,
                 gamepad: GamepadManager.shared.resolveType(
                     setting: PunktfunkConnection.GamepadType(
@@ -423,10 +455,10 @@ struct ConnectFlow {
                 // host's own, or the pinned card whose preset it is using. nil for a connect that
                 // did NOT come off a shelf, which is what keeps a plain host-list connect ending on
                 // the host list.
-                shelf: launchID != nil || fromLibrary
+                shelf: host.invite == nil && (launchID != nil || fromLibrary)
                     ? LibraryTarget(host: host, preset: preset) : nil,
                 allowTofu: allowTofu,
-                autoWake: autoWake,
+                autoWake: autoWake && host.invite == nil,
                 onProfileUnknown: {
                     // One re-dial when the list still has the profile: a seat host refused a stale
                     // seat. Otherwise forget the pick, so the next connect asks.
@@ -580,8 +612,10 @@ struct ConnectFlow {
         model.disconnect()
     }
 
-    /// Cancel on the connect takeover: drops the profile ask it covers, else ends the dial.
+    /// Cancel on the connect takeover, this app's or the console's: drops a card's join and the
+    /// profile ask it covers, else ends the dial.
     func cancelConnect() {
+        join = nil
         if life.asking != nil { life.asking = nil } else { model.disconnect() }
     }
 

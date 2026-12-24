@@ -315,6 +315,10 @@ final class SessionModel: ObservableObject {
     var dialedProfile: String? { lastDial?.profileID }
     /// A connect the host parked for its operator: the view shows the approval wait.
     var onAwaitingApproval: ((StoredHost) -> Void)?
+
+    /// A join through an invite failed. True when the side's join shows why, or dials again: the
+    /// error is then not shown here.
+    var onJoinFailed: (@MainActor (Error) -> Bool)?
     /// Runs as `disconnect` ends a session. A backgrounded scene gets no view updates, so the
     /// Live Activity ends from here, not from a watched phase.
     var onEnded: (() -> Void)?
@@ -448,9 +452,12 @@ final class SessionModel: ObservableObject {
     /// `onUnreachable` replaces the "couldn't reach" alert for a plain failure: the caller takes
     /// over (the Wake-on-LAN wait). It never fires for `requestAccess`.
     ///
+    /// A host with an invite is joined through it: `invite` is the one a link just brought, nil
+    /// takes the saved one. Its failure goes to `onJoinFailed` first.
+    ///
     /// A host another window or the Mac's VR stream already streams is refused: the host would
     /// end that stream for this one. A VR stream that still waits for its headset gives way.
-    func connect(to host: StoredHost, effective: EffectiveSettings,
+    func connect(to host: StoredHost, invite: HostInvite? = nil, effective: EffectiveSettings,
                  gamepad: PunktfunkConnection.GamepadType = .auto,
                  /// The host's overrides for the launched game; `effective` already carries
                  /// their HDR and pad. Their lines and refresh are fitted to this display here.
@@ -578,7 +585,7 @@ final class SessionModel: ObservableObject {
             let identity = (try? ClientIdentityStore.shared.load())?.identity
             // The ML-DSA-87 identity is offered on every connect, and the host's saved pin, if
             // any, is dialed first.
-            let pq = ClientIdentityStore.pqTrust(for: host)
+            let pq = host.invite == nil ? ClientIdentityStore.pqTrust(for: host) : nil
             let pqState = pq?.hostPin.map { $0.confirmed ? "confirmed" : "pending" } ?? "-"
             // The decoder probes run here too: each is a one-off decode or shader compile.
             let offer = ConnectOffer.resolve(
@@ -596,16 +603,21 @@ final class SessionModel: ObservableObject {
                 + "hdr=\(offer.hdr) 10bit=\(offer.tenBit) 444=\(offer.want444) "
                 + "audio=\(offer.audioChannels)ch/\(offer.audioRateHz)Hz/\(offer.audioBits)bit "
                 + "pinned=\(pin != nil) pq=\(pqState) "
-                + "tofu=\(allowTofu) launch=\(launchID ?? "-") "
+                + "invite=\(host.invite != nil) tofu=\(allowTofu) launch=\(launchID ?? "-") "
                 + "overrides=\(overrides.map { !$0.isEmpty } ?? false) "
                 + "unlock=\(unlock.map { "\($0.kind)" } ?? "-")"
             sessionLog.info("\(connectLine, privacy: .public)")
-            let result = Result { try PunktfunkConnection(
+            let result = Result {
+                let joining = host.invite == nil
+                    ? nil : try InviteStore.forDial(host, link: invite)
+                let trust = joining == nil ? pq : try ClientIdentityStore.pqTrust(joining: host)
+                return try PunktfunkConnection(
                 host: host.address, port: host.port,
                 width: offer.width, height: offer.height, refreshHz: offer.hz,
                 refreshMilliHz: refreshMilliHz, view: view,
                 displayMM: (displayMM.width, displayMM.height), monitorMM: displayMM.monitor,
-                pinSHA256: pin, identity: identity, pq: pq, compositor: offer.compositor,
+                pinSHA256: pin, identity: identity, pq: trust, invite: joining,
+                compositor: offer.compositor,
                 gamepad: gamepad, bitrateKbps: offer.bitrateKbps, videoCaps: offer.videoCaps,
                 audioChannels: offer.audioChannels,
                 audioRateHz: offer.audioRateHz, audioBits: offer.audioBits,
@@ -634,8 +646,16 @@ final class SessionModel: ObservableObject {
                 // for a dead window, and especially don't start its mic uplink. Matched on the
                 // ATTEMPT, not just phase and host: cancel a slow dial and re-dial the same host
                 // and both attempts pass that pair, so the abandoned one could be adopted.
-                guard self.connectSeq == attempt, self.phase == .connecting,
-                      self.activeHost?.id == host.id else {
+                let wanted = self.connectSeq == attempt && self.phase == .connecting
+                    && self.activeHost?.id == host.id
+                // Every join replaces the token, so a saved host's is kept from a dropped one too.
+                if case .success(let conn) = result, let joined = conn.joined,
+                   wanted || self.currentRecord?(host.id)?.invite != nil {
+                    let kept = HostStore.shared.joined(
+                        host, through: joined.invite, name: joined.hostName)
+                    if wanted, let kept { self.activeHost = kept }
+                }
+                guard wanted else {
                     if case .success(let conn) = result {
                         Task.detached { conn.close() } // joins Rust threads — off-main
                     }
@@ -653,6 +673,14 @@ final class SessionModel: ObservableObject {
                         "connect \(host.displayName, privacy: .public) failed: \(String(describing: error), privacy: .public)")
                     self.phase = .idle
                     self.activeHost = nil
+                    if case PunktfunkClientError.invite(.ended) = error {
+                        HostStore.shared.inviteEnded(host.id)
+                    }
+                    if host.invite != nil, self.onJoinFailed?(error) == true {
+                        self.redial = nil
+                        self.revealStream()
+                        return
+                    }
                     let recovery = DialRecovery.decide(
                         error,
                         wakeDelay: self.lastDial.flatMap {

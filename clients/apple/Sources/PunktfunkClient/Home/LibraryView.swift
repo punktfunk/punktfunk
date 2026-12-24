@@ -59,7 +59,7 @@ extension LibraryTarget {
     /// Every shelf there is: each paired host, then each preset pinned to it. The Library's host
     /// filter lists these, on the touch UI and the Mac alike.
     @MainActor static func shelves(of hosts: [StoredHost], presets: PresetStore) -> [LibraryTarget] {
-        hosts.filter { $0.pinnedSHA256 != nil }.flatMap { host in
+        hosts.filter(\.hasLibrary).flatMap { host in
             [LibraryTarget(host: host)]
                 + presets.catalog.pinned(for: host).map {
                     LibraryTarget(host: host, preset: .preset($0.id))
@@ -569,7 +569,7 @@ struct LibraryView: View {
             favorites: [], search: query)
         guard !query.isEmpty else { return (rows.recent, [], []) }
         let hosts = store.hosts.filter {
-            $0.pinnedSHA256 != nil && $0.displayName.localizedStandardContains(query)
+            $0.hasLibrary && $0.displayName.localizedStandardContains(query)
         }
         return ([], hosts, rows.launchers + rows.games.flatMap(\.games))
     }
@@ -635,7 +635,7 @@ struct LibraryView: View {
     ) -> some View {
         switch section {
         case .desktops:
-            desktops(store.hosts.filter { $0.pinnedSHA256 != nil })
+            desktops(store.hosts.filter(\.hasLibrary))
         case .recent:
             if !rows.recent.isEmpty {
                 row(section.label) {
