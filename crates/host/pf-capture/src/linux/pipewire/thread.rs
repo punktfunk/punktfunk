@@ -39,6 +39,11 @@ use std::sync::Arc;
 /// pool slot until then, not a frame.
 const UNDELIVERED_SWEEP: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// The longest a quit waits for the stream's pause ([`pause_stream`]). The daemon answers within
+/// milliseconds. It stays well below [`super::share::MAKE_WAY`], which an open waits for this
+/// thread to end.
+const PAUSE_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// What the capturer sends its loop thread.
 pub(in crate::linux) enum PwCtl {
     /// Stop the loop; the thread unwinds.
@@ -64,8 +69,8 @@ impl Pausable {
             return;
         }
         tracing::debug!(active, "pipewire: stream follows the viewers' gate");
-        // SAFETY: the loop thread runs this, and `stream` is the live stream
-        // `pipewire_thread` made, which no dispatch outlives.
+        // SAFETY: the loop thread runs this, from a dispatch or from [`pause_stream`], and
+        // `stream` is the stream `pipewire_thread` made, which outlives both.
         unsafe { pw::sys::pw_stream_set_active(stream, active) };
         if let Some(sweep) = self.sweep.get() {
             let every = if active {
@@ -93,9 +98,9 @@ pub(super) struct LoopEnds {
 
 /// The PipeWire loop thread for one capture session: connect, probe the producer, resolve the
 /// [`Offer`], build the params, listen, and run `.process` until `quit_rx` or disconnect. A
-/// broken capture consumes no more frames. Teardown after `run()`: the importer guard, then
-/// the pacer sources, the undelivered timer, the requeue receiver, the listener and the
-/// stream. An early error drops the same locals in reverse, the guard after the stream.
+/// broken capture consumes no more frames. Teardown after `run()`: the pause, the importer
+/// guard, then the pacer sources, the undelivered timer, the requeue receiver, the listener
+/// and the stream. An early error drops the same locals in reverse, the guard after the stream.
 pub(super) fn pipewire_thread(
     cfg: StreamConfig,
     fd: Option<OwnedFd>,
@@ -216,8 +221,25 @@ pub(super) fn pipewire_thread(
 
     // Blocks until capturer `Drop` fires the quit channel.
     mainloop.run();
+    pause_stream(loop_, &stream, &pausable);
     drop(importer_exit);
     Ok(())
+}
+
+/// Pause a stream that still runs, and wait for the pause. A disconnect takes the producer's
+/// buffers away at once, and a gamescope without our patches that paints at that moment uses a
+/// freed one and aborts, which ends the desk's Game Mode. A paused gamescope starts no new paint.
+fn pause_stream(loop_: &pw::loop_::Loop, stream: &pw::stream::Stream, pausable: &Pausable) {
+    let until = std::time::Instant::now() + PAUSE_WAIT;
+    pausable.follow(false);
+    while matches!(stream.state(), pw::stream::StreamState::Streaming) {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            tracing::warn!("pipewire: the stream did not pause before its disconnect");
+            break;
+        }
+        loop_.iterate(pw::loop_::Timeout::Finite(left));
+    }
 }
 
 /// The capturer's control channel, on the loop thread. A gate flip reads the gate here, so
@@ -235,6 +257,8 @@ fn on_ctl(
             quit_seen.set(true);
             mainloop.quit();
         }
+        // A viewer that turns active after the quit must not undo [`pause_stream`]'s pause.
+        PwCtl::Active if quit_seen.get() => {}
         PwCtl::Active => pausable.follow(gate.load(Ordering::Relaxed)),
     }
 }
@@ -1282,7 +1306,7 @@ fn install_ledger<'l>(
     let stream_ptr = stream.as_raw_ptr() as usize;
     let requeue = requeue_rx.attach(loop_, move |()| {
         // SAFETY: the loop thread dispatches this. The stream outlives these sources (bound
-        // after it, dropped before it), and the loop stops dispatching once `run()` returns.
+        // after it, dropped before it), and nothing runs the loop once these sources are gone.
         unsafe { ledger_cb.drain(&(stream_ptr as *mut pw::sys::pw_stream)) };
     });
     // On a timer, not from `.process`: a producer whose whole pool went undelivered sends
@@ -1372,6 +1396,32 @@ mod tests {
         assert!(!quit_sent(main.loop_(), &seen));
         assert!(ctl.send(PwCtl::Quit).is_ok());
         assert!(quit_sent(main.loop_(), &seen));
+    }
+
+    /// A gamescope that repaints outlives captures that end while it paints. A dead one feeds the
+    /// next capture no frame. One without our patches is the one that can die.
+    #[test]
+    #[ignore = "needs a distribution's gamescope that repaints: its node in PF_GAMESCOPE_NODE"]
+    fn a_gamescope_outlives_the_captures_that_end() {
+        let node = std::env::var("PF_GAMESCOPE_NODE").unwrap().parse().unwrap();
+        for round in 0..200 {
+            let opts = crate::VirtualOutputOpts {
+                allow_zerocopy: true,
+                producer: crate::Producer::Gamescope,
+                ..Default::default()
+            };
+            let policy = || crate::ZeroCopyPolicy {
+                pyrowave_session: true,
+                ..Default::default()
+            };
+            let mut cap =
+                crate::open_virtual_output(None, node, None, Box::new(()), opts, policy).unwrap();
+            cap.feed().unwrap().set_active(true);
+            for _ in 0..round % 4 {
+                let frame = cap.next_frame(crate::FirstFrame::Default);
+                assert!(frame.is_ok(), "round {round}: {:?}", frame.err());
+            }
+        }
     }
 
     /// Each param's id (EnumFormat, Buffers, Meta), in connect order.
