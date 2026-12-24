@@ -1932,10 +1932,6 @@ fn a_wheel_and_a_finger_run_along_a_sideways_scroll() {
     tree.pointer(wheel, &mut |_, _| false);
     assert_eq!(tree.focus, Some(cards[1]));
     let (x, y) = (200.0, 25.0);
-    assert!(!tree.pan(
-        at(x, y, PointerKind::PanStart { horizontal: false }),
-        &mut |_, _| false
-    ));
     for kind in [
         PointerKind::PanStart { horizontal: true },
         PointerKind::Pan {

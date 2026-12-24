@@ -242,7 +242,8 @@ impl Tree {
 
     /// A finger's drag: the scroll it started on along its axis follows it, and flies on at its
     /// lift. A drag up or down that started on none goes to the node that slides
-    /// ([`super::Slide`]). `false` when nothing takes it.
+    /// ([`super::Slide`]). One that starts on a sideways row alone is taken and moves nothing: the
+    /// shell makes wheel steps of a drag that is `false`, and those would walk focus along the row.
     pub(crate) fn pan(&mut self, p: Pointer, fire: Fire) -> bool {
         if self.deaf() {
             return false;
@@ -250,6 +251,10 @@ impl Tree {
         self.reseat(fire);
         if let PointerKind::PanStart { horizontal } = p.kind {
             self.dragging = self.draggable(p, horizontal);
+            let row = (self.places).scroll_at(p.x as f32, p.y as f32, Axis::Horizontal);
+            if self.dragging.is_none() && !horizontal && row.is_some() {
+                return true;
+            }
         }
         self.dragging = (self.dragging)
             .filter(|d| self.nodes.get_node_context(*d).is_some() && !self.leaves(*d));

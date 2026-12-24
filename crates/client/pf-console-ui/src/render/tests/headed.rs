@@ -72,6 +72,28 @@ fn a_row_stays_while_the_focused_card_and_its_group_stand_whole() {
     }
 }
 
+/// The shell makes wheel steps of a drag nobody takes, and a wheel steps along a sideways row.
+#[test]
+fn a_finger_up_or_down_on_a_sideways_row_moves_nothing() {
+    let (mut tree, row, cards) = groups(100.0);
+    frame(&mut tree);
+    let took = [
+        PointerKind::PanStart { horizontal: false },
+        PointerKind::Pan { dx: 0.0, dy: -80.0 },
+        PointerKind::Fling {
+            vx: 0.0,
+            vy: -900.0,
+        },
+    ]
+    .map(|kind| tree.pan(at(200.0, 40.0, kind), &mut |_, _| false));
+    assert!(took[0], "taken, so that it makes no steps");
+    rest_after(&mut tree, &[]);
+    let offset = tree.scrolled(row).unwrap().scroll.offset;
+    assert_eq!((tree.focus, offset), (Some(cards[0]), 0.0));
+    let under = PointerKind::PanStart { horizontal: false };
+    assert!(!tree.pan(at(200.0, 250.0, under), &mut |_, _| false));
+}
+
 /// A jump would throw the whole row across the screen.
 #[test]
 fn a_row_that_goes_as_needed_glides_under_reduce_motion_too() {
