@@ -462,6 +462,15 @@ mod log_sink_tests {
         };
         assert!(lock_recover(&LINES).iter().any(floor));
 
+        // A controller's first report comes with its charge.
+        #[cfg(feature = "quic")]
+        {
+            psvr2::a_controller_crosses_field_by_field();
+            let charge = "vr controller charge hand=right percent=65 power=Charging";
+            let told = |l: &(u8, String, String, usize)| l.0 == 3 && l.2 == charge;
+            assert!(lock_recover(&LINES).iter().any(told));
+        }
+
         // SAFETY: NULL callback detaches; no pointer is retained.
         let detached = unsafe { punktfunk_set_log_callback(3, None, ptr::null_mut()) };
         assert_eq!(detached, PunktfunkStatus::Ok);
