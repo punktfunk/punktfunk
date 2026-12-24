@@ -1200,6 +1200,13 @@ pub(crate) fn setup_failed_sentence(e: &anyhow::Error) -> Option<Said> {
              can't use. Set the same video codec on both devices, then join again.",
         ));
     }
+    if e.downcast_ref::<pf_capture::NotShared>().is_some() {
+        return Some(Said::new(
+            "close_join_not_shared",
+            "Couldn't join the shared screen — the first device connected before the screen could \
+             be shared. After that device connects again, join again.",
+        ));
+    }
     #[cfg(target_os = "macos")]
     if let Some(n) = e.downcast_ref::<pf_capture::NoScreenRecording>() {
         return Some(Said::new("close_no_screen_recording", n.user_message()));

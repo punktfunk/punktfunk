@@ -361,6 +361,7 @@
 	"close_join_needs_444": "No se pudo unir este dispositivo a la pantalla compartida — se transmite con todo el detalle de color (4:4:4) y este dispositivo no puede. Conecta primero este dispositivo y deja que el otro se una.",
 	"close_join_needs_hdr": "No se pudo unir este dispositivo a la pantalla compartida — está en HDR y este dispositivo no transmite en HDR. Activa HDR en los ajustes de esta app o pide a quien se conectó primero que lo desactive.",
 	"close_join_other_codec": "No se pudo unir este dispositivo a la pantalla compartida — se transmite en un formato que el códec de vídeo de este dispositivo no admite. Configura el mismo códec de vídeo en ambos dispositivos y vuelve a unirte.",
+	"close_join_not_shared": "No se pudo unir este dispositivo a la pantalla compartida — el primer dispositivo se conectó antes de que la pantalla se pudiera compartir. Cuando ese dispositivo vuelva a conectarse, únete de nuevo.",
 	"close_join_range": "No se pudo unir este dispositivo a la pantalla compartida — se transmite con un rango de color que este dispositivo no puede mostrar. Conecta primero este dispositivo y deja que el otro se una.",
 	"close_lock_full": "Este perfil ya tiene todos los dispositivos que admite. Pide al propietario del host que cierre la sesión de uno.",
 	"close_lock_key_failed": "No se pudo confirmar que eres tú en este dispositivo. Escribe el PIN de este perfil.",

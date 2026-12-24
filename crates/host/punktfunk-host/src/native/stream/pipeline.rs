@@ -526,7 +526,7 @@ fn attach_pipeline(
         intent.framing(),
     );
     #[cfg(target_os = "linux")]
-    let request = request.giving_way(vd.gives_way());
+    let request = request.giving_way(vd.gives_way()).joining(vd.join_live());
     let mut capturer =
         crate::capture::capture_virtual_output(vout, request).context("capture virtual output")?;
     if let Some(t) = trace {

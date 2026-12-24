@@ -397,6 +397,7 @@
 	"close_join_needs_444": "Der Beitritt zum geteilten Bildschirm hat nicht geklappt – er wird mit voller Farbauflösung (4:4:4) gestreamt, und das kann dieses Gerät nicht. Verbinde dieses Gerät zuerst und lass dann das andere beitreten.",
 	"close_join_needs_hdr": "Der Beitritt zum geteilten Bildschirm hat nicht geklappt – er läuft in HDR, und dieses Gerät streamt nicht in HDR. Schalte HDR in den Einstellungen dieser App ein oder bitte die Person, die sich zuerst verbunden hat, es auszuschalten.",
 	"close_join_other_codec": "Der Beitritt zum geteilten Bildschirm hat nicht geklappt – er wird in einem Format gestreamt, das der Video-Codec dieses Geräts nicht nutzen kann. Stell auf beiden Geräten denselben Video-Codec ein und tritt dann erneut bei.",
+	"close_join_not_shared": "Der Beitritt zum geteilten Bildschirm hat nicht geklappt – das erste Gerät hat sich verbunden, bevor der Bildschirm geteilt werden konnte. Tritt erneut bei, sobald sich das erste Gerät neu verbunden hat.",
 	"close_join_range": "Der Beitritt zum geteilten Bildschirm hat nicht geklappt – er wird in einem Farbbereich gestreamt, den dieses Gerät nicht darstellen kann. Verbinde dieses Gerät zuerst und lass dann das andere beitreten.",
 	"close_lock_full": "Dieses Profil hat schon die Höchstzahl an Geräten. Bitte den Besitzer des Hosts, eines abzumelden.",
 	"close_lock_key_failed": "Auf diesem Gerät ließ sich nicht bestätigen, dass du es bist. Gib die PIN dieses Profils ein.",

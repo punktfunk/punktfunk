@@ -213,6 +213,8 @@ pub(crate) struct VirtualCaptureRequest {
     mirrored: bool,
     #[cfg(target_os = "linux")]
     gives_way: bool,
+    #[cfg(target_os = "linux")]
+    joins: bool,
     #[cfg(target_os = "macos")]
     framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
 }
@@ -226,6 +228,12 @@ impl VirtualCaptureRequest {
             gives_way: yes,
             ..self
         }
+    }
+
+    /// This request for a session admitted to join another's display when `yes`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn joining(self, yes: bool) -> Self {
+        VirtualCaptureRequest { joins: yes, ..self }
     }
 
     /// The request of a session's display of kind `shown`: the format, codec, capture, pointer
@@ -256,6 +264,8 @@ impl VirtualCaptureRequest {
             mirrored: plan.mirrored,
             #[cfg(target_os = "linux")]
             gives_way: false,
+            #[cfg(target_os = "linux")]
+            joins: false,
             #[cfg(target_os = "macos")]
             framing,
         }
@@ -288,6 +298,8 @@ impl VirtualCaptureRequest {
             mirrored,
             #[cfg(target_os = "linux")]
             gives_way: false,
+            #[cfg(target_os = "linux")]
+            joins: false,
             #[cfg(target_os = "macos")]
             framing: None,
         }
@@ -420,6 +432,7 @@ pub fn capture_virtual_output(
         // The portal path has no capture worker.
         mirrored: _mirrored,
         gives_way,
+        joins,
     } = request;
     // Frames stay on one GPU: a producer elsewhere, or one that did not say where, is copied.
     let cpu_copy = crate::session_gpu::cpu_copy_reason(vout.gpu.as_deref(), &encoder).is_some();
@@ -533,6 +546,7 @@ pub fn capture_virtual_output(
                 && (crate::vdisplay::policy::prefs().get().any_join()
                     || crate::invites::sharing_invite_open()),
             gives_way,
+            joins,
             ..Default::default()
         },
         // No route here. A wrong "foreign" only keeps the LINEAR offer.

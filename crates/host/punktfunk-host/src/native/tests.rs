@@ -419,6 +419,17 @@ fn a_shared_capture_in_another_format_reaches_the_client_in_words() {
     assert!(said.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
 }
 
+/// A joiner of a stream that was opened for one device alone is told what to wait for, at once.
+#[test]
+fn a_stream_that_is_not_shared_reaches_the_client_in_words() {
+    let buried = anyhow::Error::new(pf_capture::NotShared).context("capture virtual output");
+    let chain = format!("{buried:#}");
+    assert!(crate::encode_recovery::is_permanent_build_error(&chain));
+    let said = setup_failed_sentence(&buried).expect("it has words for the user");
+    assert_eq!(said.id, "close_join_not_shared");
+    assert!(said.text.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
+}
+
 /// A node-less output that direct capture refused reaches the client in words.
 #[cfg(target_os = "linux")]
 #[test]

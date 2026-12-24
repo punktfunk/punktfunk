@@ -361,6 +361,7 @@
 	"close_join_needs_444": "Impossible de rejoindre l’écran partagé — il est diffusé en chrominance complète (4:4:4), ce que cet appareil ne gère pas. Connectez d’abord cet appareil, puis laissez l’autre le rejoindre.",
 	"close_join_needs_hdr": "Impossible de rejoindre l’écran partagé — il est en HDR, et cet appareil ne diffuse pas en HDR. Activez le HDR dans les paramètres de cette application, ou demandez à la personne connectée en premier de le désactiver.",
 	"close_join_other_codec": "Impossible de rejoindre l’écran partagé — il est diffusé dans un format que le codec vidéo de cet appareil ne peut pas utiliser. Choisissez le même codec vidéo sur les deux appareils, puis rejoignez-le de nouveau.",
+	"close_join_not_shared": "Impossible de rejoindre l’écran partagé — le premier appareil s’est connecté avant que l’écran puisse être partagé. Quand cet appareil se sera reconnecté, rejoignez de nouveau l’écran.",
 	"close_join_range": "Impossible de rejoindre l’écran partagé — il est diffusé dans une plage de couleurs que cet appareil ne peut pas afficher. Connectez d’abord cet appareil, puis laissez l’autre le rejoindre.",
 	"close_lock_full": "Ce profil a atteint son nombre maximal d’appareils. Demandez au propriétaire de l’hôte d’en déconnecter un.",
 	"close_lock_key_failed": "Impossible de confirmer votre identité sur cet appareil. Saisissez le PIN de ce profil.",

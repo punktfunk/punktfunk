@@ -400,6 +400,7 @@
 	"close_join_needs_444": "Couldn't join the shared screen — it streams in full color detail (4:4:4), and this device can't. Connect this device first and let the other one join it.",
 	"close_join_needs_hdr": "Couldn't join the shared screen — it's in HDR, and this device isn't streaming in HDR. Turn on HDR in this app's settings, or ask whoever connected first to turn it off.",
 	"close_join_other_codec": "Couldn't join the shared screen — it streams in a format this device's video codec can't use. Set the same video codec on both devices, then join again.",
+	"close_join_not_shared": "Couldn't join the shared screen — the first device connected before the screen could be shared. After that device connects again, join again.",
 	"close_join_range": "Couldn't join the shared screen — it streams in a color range this device can't show. Connect this device first and let the other one join it.",
 	"close_lock_full": "This profile has all the devices it can take. Ask the host's owner to sign one out.",
 	"close_lock_key_failed": "Couldn't confirm it's you on this device. Type this profile's PIN.",
