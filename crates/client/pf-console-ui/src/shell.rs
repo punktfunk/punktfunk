@@ -1124,7 +1124,6 @@ impl Shell {
     }
 
     /// Fetch the games under the Hosts row once it rests on a host and no connect is up.
-    /// Lives here: a screen cannot send while it draws.
     fn home_shelf(&mut self) {
         if self.dialing() {
             return;

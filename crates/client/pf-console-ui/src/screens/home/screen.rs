@@ -296,6 +296,10 @@ impl ScreenView for HomeScreen {
         self.view.moves()
     }
 
+    fn asked(&mut self) -> Option<&mut Outbox> {
+        self.view.asked()
+    }
+
     fn announcement(&self, ctx: &Ctx) -> Option<String> {
         self.view.announcement(ctx)
     }

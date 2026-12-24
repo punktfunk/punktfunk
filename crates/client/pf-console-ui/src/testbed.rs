@@ -137,8 +137,16 @@ impl<S: ScreenView> Testbed<S> {
             let (mut surface, fonts) = (self.surface.clone(), self.fonts.clone());
             let (rect, k, dt, over) = (self.rect, self.k, self.dt, self.over);
             let canvas = surface.canvas();
-            self.with(|s, ctx, _| {
+            self.with(|s, ctx, fx| {
+                // The screen adds to what the bed holds, and the bed has it back.
+                let swap = |s: &mut S, fx: &mut Outbox| {
+                    if let Some(asked) = s.asked() {
+                        std::mem::swap(asked, fx);
+                    }
+                };
+                swap(s, fx);
                 s.render(canvas, rect, k, dt, &fonts, ctx);
+                swap(s, fx);
                 over.iter()
                     .for_each(|over| over(s, canvas, rect, k, dt, &fonts, ctx));
             });

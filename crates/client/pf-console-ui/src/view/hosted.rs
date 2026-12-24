@@ -39,6 +39,8 @@ pub(crate) trait Drawn: ScreenState {
 pub(crate) struct Hosted<S: Drawn> {
     state: S,
     host: Host<S::Props>,
+    /// What frames asked of the shell since it last took that.
+    asked: Outbox,
 }
 
 /// The state, to read. Only a message changes it.
@@ -55,6 +57,7 @@ impl<S: Drawn> Hosted<S> {
         Hosted {
             state,
             host: Host::new(S::COMPONENT),
+            asked: Outbox::default(),
         }
     }
 
@@ -73,7 +76,7 @@ impl<S: Drawn> Hosted<S> {
     /// Takes focus to where a step sent it ([`Outbox::focus`]).
     pub(crate) fn follow(&mut self, ctx: &mut Ctx, fx: &mut Outbox) {
         while let Some(to) = fx.focus.take() {
-            let Hosted { state, host } = self;
+            let Hosted { state, host, .. } = self;
             host.show(state.props(ctx));
             let step = |msg, fx: &mut Outbox| state.step(msg, ctx, fx);
             match to {
@@ -174,8 +177,8 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         }
     }
 
-    /// The console's clock is that of every tree. A frame can move focus and asks the shell for
-    /// nothing: that takes no effect while it draws.
+    /// The console's clock is that of every tree. A frame can move focus, and what a step asks the
+    /// shell for then is kept until the shell takes it ([`ScreenView::asked`]).
     fn render(
         &mut self,
         canvas: &Canvas,
@@ -185,7 +188,8 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         fonts: &Fonts,
         ctx: &mut Ctx,
     ) {
-        let (ui, fx) = (ctx.ui, &mut Outbox::default());
+        let (ui, mut asked) = (ctx.ui, std::mem::take(&mut self.asked));
+        let fx = &mut asked;
         self.tree().clock(ctx.t);
         let props = self.now(ctx, fx);
         let step = |s: &mut Self, msg| {
@@ -204,7 +208,11 @@ impl<S: Drawn> ScreenView for Hosted<S> {
             dt,
             step,
         );
-        debug_assert!(fx.nav.is_none() && fx.cmds.is_empty(), "asked in a frame");
+        self.asked = asked;
+    }
+
+    fn asked(&mut self) -> Option<&mut Outbox> {
+        Some(&mut self.asked)
     }
 
     fn moves(&self) -> bool {

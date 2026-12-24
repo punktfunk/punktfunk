@@ -850,6 +850,12 @@ pub(crate) trait ScreenView {
         false
     }
 
+    /// What this screen asked for while it drew, for the shell to take once the frame is drawn. Only
+    /// a [`Hosted`] screen asks then.
+    fn asked(&mut self) -> Option<&mut Outbox> {
+        None
+    }
+
     /// An input beside [`Self::menu`] and [`Self::pointer`]. `false` leaves it to the shell: a hold
     /// is the pad's Secondary then, a drag scrolls by ticks, a key steps the drawn keyboard.
     fn raw(&mut self, input: Raw, ctx: &mut Ctx, _fx: &mut Outbox) -> bool {

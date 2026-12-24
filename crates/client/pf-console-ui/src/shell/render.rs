@@ -601,6 +601,12 @@ impl Shell {
         if inset {
             canvas.restore();
         }
+        // A screen under the top one keeps what it asked for until it is the top one, and what a
+        // leaving screen asked for goes with it.
+        let top = self.stack.last_mut().map(Screen::view_mut);
+        if let Some(asked) = top.and_then(|s| s.asked()).map(std::mem::take) {
+            self.apply(asked);
+        }
     }
 
     /// This console's side of a split window has no controller and not the keyboard on it.
