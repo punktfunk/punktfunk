@@ -23,7 +23,7 @@ const FOLLOW_EVERY: Duration = Duration::from_secs(2);
 pub struct DeskGames {
     /// The processes of the games that Steam runs now.
     pids: fn() -> Vec<u32>,
-    /// SteamVR's Steam app id. Its windows are no game's.
+    /// SteamVR's Steam app id. SteamVR's windows do not count as a game's windows.
     steamvr: u32,
     /// The monitor the log named last.
     logged: Mutex<Option<String>>,
@@ -46,7 +46,7 @@ impl DeskGames {
             tracing::info!(
                 connector = %head.connector,
                 mode = %head.mode_label(),
-                "room screen opens a monitor"
+                "monitor for the room screen"
             );
             *logged = Some(head.connector.clone());
         }
@@ -344,7 +344,7 @@ mod tests {
             // The class counts only without the process.
             (desk, vec![steam(on(7, "DP-3"))], "", "DP-3"),
             (desk, vec![steam(on(7, "DP-3")), on(41, "DP-1")], "", "DP-1"),
-            // SteamVR's own window is no game's.
+            // SteamVR's own window does not count as a game's window.
             (desk, vec![class("steam_app_9", on(7, "DP-3"))], "", "DP-2"),
             // A game and its launcher.
             (desk, vec![full("DP-3"), focused("DP-1")], "DP-1", "DP-3"),
