@@ -679,8 +679,8 @@ impl Tree {
         self.fire(to, Event::Focus, fire);
     }
 
-    /// `node` has focus now, so its scroll goes by it.
-    fn make_current(&mut self, node: NodeId) {
+    /// `node` has focus now, or comes as if it had had it last, so its scroll goes by it.
+    pub(super) fn make_current(&mut self, node: NodeId) {
         let Some(scroll) = self.around(node) else {
             return;
         };

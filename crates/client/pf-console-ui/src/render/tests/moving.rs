@@ -978,6 +978,38 @@ fn a_list_that_comes_stands_where_its_row_rests() {
     assert_eq!(row.center_y(), 150.0, "in the middle");
 }
 
+/// A list that comes while focus is elsewhere stands at the row that is to be its current one from its
+/// first frame on, and leaves focus where it is. It stays there as its place changes.
+#[test]
+fn a_list_stands_at_its_current_row_without_focus() {
+    let (mut tree, scroll, _) = list(20);
+    let tab = block(&mut tree, 40.0);
+    tree.insert(scroll, tab, false);
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(tab));
+    tree.remove(scroll);
+    let scroll = tree.create(Kind::Scroll(Default::default()));
+    tree.set(scroll, Attr::Grow(true));
+    tree.append(tree.root(), scroll);
+    let rows: Vec<_> = (0..20).map(|_| block(&mut tree, 50.0)).collect();
+    for row in &rows {
+        tree.append(scroll, *row);
+    }
+    tree.set(rows[9], Attr::Current(true));
+    let middle = |tree: &Tree| tree.on_screen(rows[9]).center_y();
+    frame(&mut tree);
+    assert_eq!((tree.focus, middle(&tree)), (Some(tab), 170.0));
+    assert!(!tree.scrolled(scroll).unwrap().scroll.following());
+    tree.set(tab, Attr::Painter(Some(Painted::new(Block(60.0)))));
+    rest_after(&mut tree, &[]);
+    assert_eq!(middle(&tree), 180.0);
+    tree.pointer(
+        at(200.0, 200.0, PointerKind::Scroll { up: false }),
+        &mut |_, _| false,
+    );
+    assert_eq!(tree.focus, Some(rows[10]));
+}
+
 /// Six labels 40 wide in a row that keeps a margin of the frame's edge, each with 10 of padding
 /// that hangs over the margin at both ends, 4 apart. The first can have focus, over a block that
 /// can too.

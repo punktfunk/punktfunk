@@ -291,6 +291,9 @@ pub(crate) enum Attr {
     /// several that come together the first gets it. With focus outside the tree ([`Tree::leave`])
     /// none does.
     Autofocus(bool),
+    /// As it comes it is the current target of its scroll ([`Tree::current`]), which stands there
+    /// though focus is elsewhere.
+    Current(bool),
     /// A direction it holds looks among its own focus targets first. A step into it from outside
     /// goes to the one that had focus last. A sideways scroll is a [`Group::Row`] without this.
     Group(Option<Group>),
@@ -388,6 +391,8 @@ pub(super) struct Node {
     /// [`Attr::Autofocus`], and whether it has been listed as a target.
     pub(super) autofocus: bool,
     met: bool,
+    /// [`Attr::Current`]
+    current: bool,
     /// [`Attr::Group`]
     pub(super) group: Option<Group>,
     /// [`Attr::Line`]
@@ -740,6 +745,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         hides_focus: false,
         autofocus: false,
         met: false,
+        current: false,
         group: None,
         line: false,
         cut: false,
@@ -1045,6 +1051,7 @@ impl Tree {
             Attr::Bare(on) => self.node_mut(node).bare = on,
             Attr::HidesFocus(on) => self.node_mut(node).hides_focus = on,
             Attr::Autofocus(on) => self.node_mut(node).autofocus = on,
+            Attr::Current(on) => self.node_mut(node).current = on,
             Attr::Group(group) => self.node_mut(node).group = group,
             Attr::Line(on) => self.node_mut(node).line = on,
             Attr::Cut(on) => self.node_mut(node).cut = on,
@@ -1706,14 +1713,21 @@ impl Tree {
         self.order.as_ref().expect("just listed")
     }
 
-    /// Notes the first of the new targets that asks for focus.
+    /// Notes the first of the new targets that asks for focus, and each that is its scroll's current
+    /// one.
     fn meet(&mut self) {
         let mut first = None;
         for i in 0..self.targets().len() {
             let target = self.targets()[i];
             let n = self.node_mut(target);
-            if !std::mem::replace(&mut n.met, true) && n.autofocus {
+            if std::mem::replace(&mut n.met, true) {
+                continue;
+            }
+            if n.autofocus {
                 first = first.or(Some(target));
+            }
+            if n.current {
+                self.make_current(target);
             }
         }
         self.comes = first.filter(|_| !self.away).or(self.comes);

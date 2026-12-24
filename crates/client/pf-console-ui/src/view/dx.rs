@@ -499,6 +499,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "edge" => Attr::Edge(on()),
         "focusable" => Attr::Focusable(length()),
         "autofocus" => Attr::Autofocus(on()),
+        "current" => Attr::Current(on()),
         "group" => Attr::Group(own(name, value)),
         "input" => Attr::Input(own(name, value)),
         "label" => Attr::Label(words()),
@@ -603,7 +604,7 @@ pub(crate) mod dioxus_elements {
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {
-            painter value width max_width most height fill grow least focusable bare autofocus aims input
+            painter value width max_width most height fill grow least focusable bare autofocus current aims input
             label id at pin
             shift_x shift_y scale opacity number enter exit shown lifts glides
         }
