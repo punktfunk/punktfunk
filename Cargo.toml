@@ -9,6 +9,7 @@ members = [
     "crates/core/pf-installer-fetch",
     "crates/core/pf-fluent",
     "crates/core/pf-video-codec",
+    "crates/core/pf-invite",
     "crates/codec/pf-bitstream",
     "crates/codec/pf-bitstream/vendor/cros-codecs",
     "crates/codec/pf-vkdecode",
