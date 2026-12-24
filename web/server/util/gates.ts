@@ -156,6 +156,8 @@ export const GATES: readonly Route[] = [
 	open("PUT", "gpus/preference", SETTING),
 	ownLane(gated("PUT", "hooks", hooksPut)),
 	onlyWhen(touchesPlane, gated("PATCH", "host/settings", settingsPatch)),
+	gated("POST", "invites"),
+	open("DELETE", "invites/{id}", NARROWS),
 	ownLane(gated("POST", "library/custom", customPost)),
 	ownLane(gated("PUT", "library/custom/{id}", customPut)),
 	open("DELETE", "library/custom/{id}", NARROWS),

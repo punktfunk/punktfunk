@@ -28,6 +28,8 @@ pf-update-check = { path = "../../core/pf-update-check" }
 pf-paths = { path = "../pf-paths" }
 # The seat supervisor's ledger and pipe frames: the service runs it, placement reads it.
 pf-seats = { path = "../pf-seats" }
+# Friend invites: the packets for the invite server, and the keys an invite's secret derives.
+pf-invite = { path = "../../core/pf-invite", features = ["seal"] }
 # `host`: the English an API error carries beside its code is the message `apierr_<code>`.
 pf-l10n = { path = "../../../l10n", features = ["host"] }
 # Windows owner/DACL checks (planted secrets, admin-only staging dirs).
@@ -200,6 +202,8 @@ tempfile = "3"
 punktfunk-ffi = { path = "../../client/punktfunk-ffi", features = ["quic"] }
 # The scripted `FakeCapturer` the stream-loop tests drive.
 pf-capture = { path = "../pf-capture", features = ["test-support"] }
+# The invite server's logic, which the registration tests run against.
+pf-invite = { path = "../../core/pf-invite", features = ["relay"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # A bus-less connection pair for the seat's session switch test (`seats/session_switch.rs`).

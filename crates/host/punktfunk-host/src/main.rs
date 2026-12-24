@@ -152,6 +152,8 @@ mod person_token;
 // Loopback client of the surfaces above; same `forbid` (holds the operator token and cert pin).
 #[forbid(unsafe_code)]
 mod ctl;
+#[forbid(unsafe_code)]
+mod invites;
 #[cfg_attr(not(test), forbid(unsafe_code))]
 mod native;
 #[forbid(unsafe_code)]

@@ -18,7 +18,7 @@ fn absolute_expiry(expires_in_secs: u64) -> i64 {
 /// device's access with full and permanent, then end it at disconnect" — an escalation nobody
 /// asked for — so say so instead of guessing. Editing one field of a stored record is what
 /// `PATCH /native/clients/{fingerprint}` is for.
-fn reject_lone_until_disconnect(
+pub(super) fn reject_lone_until_disconnect(
     grants: Option<u32>,
     expires_in_secs: Option<u64>,
     until_disconnect: Option<bool>,
@@ -48,7 +48,7 @@ pub(crate) fn reject_reserved(grants: u32) -> Option<Response> {
 /// Merge optional `grants` + `expires_in_secs`. `None` when both omitted
 /// (pre-grants behavior). Else grants-only is permanent, expiry-only is full
 /// until then. Caller already ran [`reject_reserved`].
-fn chosen_access(
+pub(super) fn chosen_access(
     grants: Option<u32>,
     expires_in_secs: Option<u64>,
     until_disconnect: Option<bool>,

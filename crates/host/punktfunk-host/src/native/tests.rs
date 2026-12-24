@@ -1935,6 +1935,7 @@ fn delegated_approval_admits_after_knock() {
             ),
             crate::identity::ephemeral().unwrap(),
             None,
+            None,
         ))
     });
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -2083,6 +2084,7 @@ fn access_request_pairs_without_a_session() {
                 std::env::temp_dir().join(format!("pf-access-stats-{}", std::process::id())),
             ),
             identity,
+            None,
             None,
         ))
     });
@@ -2479,6 +2481,7 @@ fn spawn_logged_host(
                 std::env::temp_dir().join(format!("pf-access-stats-{port}-{}", std::process::id())),
             ),
             crate::identity::ephemeral().unwrap(),
+            None,
             None,
         ))
     })

@@ -107,7 +107,7 @@ pub fn stored_grants(c: &PairedClient) -> u32 {
 
 /// Operator access choice. `Option<Access>::None` means no choice: new records get
 /// full/permanent, existing records keep their grants and expiry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Access {
     /// `GRANT_*` bits. The store masks reserved bits on read; the management API
     /// must 400 them — never silently clear.

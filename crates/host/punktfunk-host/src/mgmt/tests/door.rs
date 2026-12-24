@@ -232,6 +232,11 @@ fn box_snapshot(device: Option<&str>) -> Snapshot {
     }
 }
 
+/// The seats of a box with two of them, for a test about the door alone.
+pub(super) fn a_box_with_seats() -> Arc<dyn Seats> {
+    FakeSeats::new(box_snapshot(None))
+}
+
 /// A pairing store with `fps` paired, full control each.
 fn paired(fps: &[&str]) -> Arc<crate::native_pairing::NativePairing> {
     let np = crate::native_pairing::NativePairing::load_with(

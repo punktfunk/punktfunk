@@ -4851,6 +4851,7 @@ dependencies = [
  "pf-host-config",
  "pf-inject",
  "pf-installer-fetch",
+ "pf-invite",
  "pf-l10n",
  "pf-paths",
  "pf-paths-win",

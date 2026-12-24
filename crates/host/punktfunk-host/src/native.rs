@@ -211,7 +211,9 @@ pub fn run(opts: Punktfunk1Options) -> Result<()> {
     let slots = crate::session_slots::pool(opts.max_concurrent);
     let profiles = Arc::new(profiles);
     // No management API → advertise no `mgmt` port (0).
-    rt.block_on(serve(opts, slots, 0, np, profiles, stats, ident, None))
+    rt.block_on(serve(
+        opts, slots, 0, np, profiles, stats, ident, None, None,
+    ))
 }
 
 /// [`run`] with an in-memory identity. Tests must not mint `native-cert.pem` in the real
@@ -232,7 +234,9 @@ fn run_ephemeral(opts: Punktfunk1Options) -> Result<()> {
     let ident = crate::identity::ephemeral()?;
     let slots = crate::session_slots::pool(opts.max_concurrent);
     let profiles = test_profiles();
-    rt.block_on(serve(opts, slots, 0, np, profiles, stats, ident, None))
+    rt.block_on(serve(
+        opts, slots, 0, np, profiles, stats, ident, None, None,
+    ))
 }
 
 /// A profile store in a scratch dir: tests never read or write the real `profiles.json`.
@@ -303,6 +307,8 @@ pub(crate) async fn serve(
     // The browser plane, when the operator asked for it. Spawned from here, not joined: a browser
     // runs this plane's session on this plane's capturer, injector and session pool.
     web: Option<crate::webtransport::Plane>,
+    // Kept registered at the invite server from the IPv4 socket. `None` drops invite packets.
+    invites: Option<Arc<crate::invites::Invites>>,
 ) -> Result<()> {
     let fingerprint = endpoint::fingerprint_of_pem(&identity.cert_pem)
         .map_err(|e| anyhow!("cert fingerprint: {e}"))?;
@@ -316,7 +322,7 @@ pub(crate) async fn serve(
         endpoint::QUIC_ALPN,
     ];
     let certs = identity.certs()?;
-    let (ep, media_socket) = endpoint::server_shared(
+    let (ep, media_socket, invite_packets) = endpoint::server_shared_with_invites(
         ([0, 0, 0, 0], opts.port).into(),
         certs.clone(),
         opts.idle_timeout.unwrap_or(endpoint::DEFAULT_IDLE_TIMEOUT),
@@ -324,6 +330,14 @@ pub(crate) async fn serve(
     )
     .map_err(|e| anyhow!("QUIC server endpoint: {e}"))?;
     let media_socket = Arc::new(media_socket);
+    if let Some(invites) = invites {
+        tokio::spawn(crate::invites::server::run(
+            invites,
+            media_socket.clone(),
+            invite_packets,
+            crate::invites::server::REGISTER_EVERY,
+        ));
+    }
     // IPv6 only when the operator turned it on, on a socket of its own: a box without IPv6
     // still serves IPv4.
     let ep6 = (opts.ipv6 != Ipv6::Off)
