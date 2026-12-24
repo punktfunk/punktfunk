@@ -216,8 +216,8 @@ pub(crate) trait Painter {
     }
 
     /// What a press on it tells apart, as the keys in a row of hints: a rectangle each, design units
-    /// from its corner, where it is `size` large. Where two lie over each other the first one counts.
-    /// Asked only of a node that listens for a pointer ([`Touched::part`]).
+    /// from its corner, where it is `size` large. Where two lie over each other the last one counts,
+    /// as on the canvas. Asked only of a node that listens for a pointer ([`Touched::part`]).
     fn parts(&self, _fonts: &Fonts, _k: f64, _size: (f64, f64)) -> Vec<Rect> {
         Vec::new()
     }

@@ -188,7 +188,7 @@ impl Tree {
             y,
             width: f64::from(size.width()) / k,
             height: f64::from(size.height()) / k,
-            part: s.parts.iter().position(under),
+            part: s.parts.iter().rposition(under),
         };
         self.fire(node, Event::Pointer(touched), fire)
     }

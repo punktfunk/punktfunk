@@ -405,6 +405,12 @@ fn a_press_on_a_hint_is_its_key() {
             bed.point(mid, PointerKind::Release);
         }
         assert!(lines[0] < lines[2], "two rows: {lines:?}");
+        // A target is higher than its row, so between two rows the lower one's lies over the other's.
+        let back = runs.iter().find(|r| r.text == "Back").expect("the hint");
+        let between = Point::new((back.x0 + back.x1) / 2.0, (lines[0] + lines[2]) / 2.0);
+        bed.point(between, PointerKind::Press);
+        assert_eq!(bed.screen.state_mut().pressed.pop(), Some(HintKey::Back));
+        bed.point(between, PointerKind::Release);
         let card = card(&mut bed);
         let beside = Point::new(card.right - 4.0, lines[2]);
         assert!(bed.point(beside, PointerKind::Press));
