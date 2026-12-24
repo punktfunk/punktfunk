@@ -134,6 +134,14 @@ pub fn keep_pq_pin(name: &[u8; 32], pin: PqPin) -> bool {
     .is_some()
 }
 
+/// [`keep_pq_pin`] under `name`, as the hook a connect hands a pin it can't return
+/// (`ConnectParams::on_pq_pin`).
+pub fn pq_keep(name: [u8; 32]) -> punktfunk_core::client::PqKeep {
+    std::sync::Arc::new(move |pin| {
+        keep_pq_pin(&name, pin);
+    })
+}
+
 /// The identity and pin a management call to the host named `name` goes out with: this
 /// client's ML-DSA-87 identity and the host's ML-DSA-87 pin once it holds one, else `identity`
 /// and `name`. A pin not yet confirmed counts: the host drops the P-256 certificate the
