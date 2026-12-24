@@ -1,21 +1,21 @@
-//! The virtual-pad managers behind [`Pads`](super::Pads), one body for every OS. Each OS lists
-//! its managers once, in [`os::MANAGERS`]: the kind each builds and its constructor. A manager is
-//! built on its kind's first event and owns only the indices routed to it. Xbox360 over
-//! uinput or XUSB is the common default and stays in `Pads`.
+//! A session's virtual-pad managers, one body for every OS. Each OS lists its managers once, in
+//! [`os::MANAGERS`]: the kind each builds and its constructor. A manager is built on its kind's
+//! first event and owns only the indices routed to it. Xbox360 over uinput or XUSB is the common
+//! default, and the caller builds it.
 
-use super::*;
 use crate::inject::uhid_manager::{PadProto, UhidManager};
+use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::GamepadEvent;
 use punktfunk_core::quic::{HidOutput, RichInput};
 
 #[cfg(target_os = "linux")]
-#[path = "linux.rs"]
+#[path = "pad_backends/linux.rs"]
 mod os;
 #[cfg(target_os = "windows")]
-#[path = "windows.rs"]
+#[path = "pad_backends/windows.rs"]
 mod os;
 #[cfg(target_os = "macos")]
-#[path = "macos.rs"]
+#[path = "pad_backends/macos.rs"]
 mod os;
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 mod os {
@@ -108,10 +108,10 @@ fn boxed<M: PadManager + 'static>(m: M) -> Option<Box<dyn PadManager>> {
 }
 
 /// The managers of [`os::MANAGERS`], in its order; `None` until the kind's first event.
-pub(super) struct PadBackends {
+pub(crate) struct PadBackends {
     built: Vec<Option<Box<dyn PadManager>>>,
     /// The session may not move the pointer: managers built now mark their pads.
-    gamepad_only: bool,
+    pub(crate) gamepad_only: bool,
 }
 
 impl Default for PadBackends {
@@ -129,7 +129,7 @@ impl PadBackends {
     /// its pads come back on their next frame: marked once the pointer goes, plain once it
     /// returns, so the touchpad moves the pointer again. No other OS marks a pad, and none
     /// loses one here.
-    pub(super) fn set_gamepad_only(&mut self, gamepad_only: bool) {
+    pub(crate) fn set_gamepad_only(&mut self, gamepad_only: bool) {
         if cfg!(target_os = "linux") && gamepad_only != self.gamepad_only {
             for (built, (kind, _)) in self.built.iter_mut().zip(os::MANAGERS) {
                 if POINTER_KINDS.contains(kind) {
@@ -150,14 +150,27 @@ impl PadBackends {
         Some((&mut self.built[i], os::MANAGERS[i].1))
     }
 
+    /// `pad` stands in for the device of `kind`, a kind this OS has a manager row for.
+    #[cfg(test)]
+    pub(crate) fn fake(&mut self, kind: GamepadPref, pad: impl PadProto + 'static) {
+        let (manager, _) = self.manager_for(kind).expect("a manager row");
+        *manager = boxed(UhidManager::with_backend(pad));
+    }
+
     /// Route a pad event to the manager for `kind`, building it on first use, marked when the
     /// session may not move the pointer. `false` = no backend of this kind here; the caller's
     /// Xbox360 default takes it.
-    pub(super) fn route_handle(&mut self, kind: GamepadPref, ev: &GamepadEvent) -> bool {
+    pub(crate) fn route_handle(&mut self, kind: GamepadPref, ev: &GamepadEvent) -> bool {
         let gamepad_only = self.gamepad_only;
         let Some((slot, build)) = self.manager_for(kind) else {
             return false;
         };
+        #[cfg(test)]
+        if slot.is_none() && super::fake_pads::BUZZING.load(std::sync::atomic::Ordering::Relaxed) {
+            *slot = boxed(UhidManager::with_backend(
+                super::fake_pads::Buzzing::default(),
+            ));
+        }
         if slot.is_none() {
             *slot = build(gamepad_only);
         }
@@ -169,7 +182,7 @@ impl PadBackends {
     }
 
     /// Touchpad / motion for the pad's manager. No device yet → no-op. Xbox has no rich plane.
-    pub(super) fn apply_rich(&mut self, kind: GamepadPref, rich: RichInput) {
+    pub(crate) fn apply_rich(&mut self, kind: GamepadPref, rich: RichInput) {
         if matches!(
             kind,
             GamepadPref::Xbox360 | GamepadPref::XboxOne | GamepadPref::XboxElite
@@ -183,20 +196,20 @@ impl PadBackends {
 
     /// An unchanged refresh of OS-slot pad `slot`, for the manager of `kind`. No device yet or
     /// no backend of this kind: nothing to keep alive.
-    pub(super) fn heard(&mut self, kind: GamepadPref, slot: u8) {
+    pub(crate) fn heard(&mut self, kind: GamepadPref, slot: u8) {
         if let Some((Some(m), _)) = self.manager_for(kind) {
             m.heard(usize::from(slot));
         }
     }
 
     /// Rests OS-slot pad `slot` of the manager of `kind`. No device: nothing to rest.
-    pub(super) fn rest(&mut self, kind: GamepadPref, slot: u8) {
+    pub(crate) fn rest(&mut self, kind: GamepadPref, slot: u8) {
         if let Some((Some(m), _)) = self.manager_for(kind) {
             m.rest(usize::from(slot));
         }
     }
 
-    pub(super) fn pump(
+    pub(crate) fn pump(
         &mut self,
         rumble: &mut impl FnMut(u16, u16, u16, u16, u16),
         hidout: &mut impl FnMut(HidOutput),
@@ -207,7 +220,7 @@ impl PadBackends {
     }
 
     /// Re-emit HID reports so kernel/SDL do not drop a held-steady UHID/UMDF pad.
-    pub(super) fn heartbeat(&mut self) {
+    pub(crate) fn heartbeat(&mut self) {
         let gap = std::time::Duration::from_millis(8);
         for m in self.built.iter_mut().flatten() {
             m.heartbeat(gap);
@@ -217,7 +230,7 @@ impl PadBackends {
 
 #[cfg(test)]
 mod tests {
-    use crate::native::gamepad::pick_gamepad;
+    use crate::inject::pad_kind::pick_gamepad;
     use punktfunk_core::config::GamepadPref;
 
     /// The kind of each row of a `MANAGERS` table, read from its source: a row opens with
@@ -239,8 +252,8 @@ mod tests {
             .collect()
     }
 
-    /// Every pad an OS builds has a manager row there. `Pads` builds Linux's Xbox 360 pad over
-    /// uinput, so that one has none.
+    /// Every pad an OS builds has a manager row there. The callers build Linux's Xbox 360 pad
+    /// over uinput, so that one has none.
     #[test]
     fn every_pad_an_os_builds_has_a_manager() {
         let compiled: Vec<String> = super::os::MANAGERS
@@ -248,9 +261,21 @@ mod tests {
             .map(|(kind, _)| format!("{kind:?}"))
             .collect();
         let systems = [
-            ("linux", include_str!("linux.rs"), (true, false, false)),
-            ("windows", include_str!("windows.rs"), (false, true, false)),
-            ("macos", include_str!("macos.rs"), (false, false, true)),
+            (
+                "linux",
+                include_str!("pad_backends/linux.rs"),
+                (true, false, false),
+            ),
+            (
+                "windows",
+                include_str!("pad_backends/windows.rs"),
+                (false, true, false),
+            ),
+            (
+                "macos",
+                include_str!("pad_backends/macos.rs"),
+                (false, false, true),
+            ),
         ];
         for (os, source, (linux, windows, macos)) in systems {
             let rows = manager_kinds(source);

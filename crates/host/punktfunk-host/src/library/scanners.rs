@@ -71,12 +71,20 @@ const STORE_LABELS: &[(&str, &str)] = &[
 ];
 
 /// Providers whose titles belong to one Windows account. A seat host reading the box's library
-/// leaves them out: they are the owner's. TODO: replace this list with the manifest's own mark,
-/// `PluginManifest::per_account` (`windows-seat-trust-model.md` L1.1).
-const PER_ACCOUNT_PROVIDERS: &[&str] = &["playnite", "windows-games", "amazon", "itch", "hydra"];
+/// leaves them out: they are the owner's. `PluginManifest::per_account` can't replace this list:
+/// it is also true for Steam, Epic and Ubisoft, which name a home path for another OS or for
+/// art, and whose games a seat does play.
+const PER_ACCOUNT_PROVIDERS: &[&str] = &[
+    "playnite",
+    "windows-games",
+    "amazon",
+    "itch",
+    "hydra",
+    "heroic",
+];
 
 /// Whether a host that plays as `reach` leaves `provider`'s titles out of every surface.
-fn left_out(provider: &str, reach: Reach) -> bool {
+pub(crate) fn left_out(provider: &str, reach: Reach) -> bool {
     PER_ACCOUNT_PROVIDERS.contains(&provider) && reach.own_host
 }
 

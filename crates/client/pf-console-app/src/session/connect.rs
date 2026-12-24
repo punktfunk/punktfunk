@@ -20,13 +20,14 @@ use crate::session::pipeline::{Media, MediaPipeline};
 use crate::session::StreamStats;
 
 #[derive(Default)]
-pub struct ConnectAttempt(std::sync::Mutex<AttemptState>);
+pub struct ConnectAttempt(Arc<std::sync::Mutex<AttemptState>>);
 
 #[derive(Default)]
 struct AttemptState {
     cancelled: bool,
     media_started: bool,
-    /// What the dial changed of the host's ML-DSA-87 pin, set before media setup.
+    /// What the dial changed of the host's ML-DSA-87 pin: set before media setup, and by
+    /// [`ConnectAttempt::keeps_pin`] when the dial fails.
     pq_pin: Option<PqPin>,
 }
 
@@ -43,6 +44,12 @@ impl ConnectAttempt {
     /// the host may hold it already.
     pub fn pq_pin(&self) -> Option<PqPin> {
         self.0.lock().expect("connect attempt poisoned").pq_pin
+    }
+
+    /// The hook that leaves a pin here when the dial that learned it failed.
+    fn keeps_pin(&self) -> punktfunk_core::client::PqKeep {
+        let state = self.0.clone();
+        Arc::new(move |pin| state.lock().expect("connect attempt poisoned").pq_pin = Some(pin))
     }
 
     fn enter_media(&self) -> Result<()> {
@@ -242,14 +249,23 @@ impl Negotiated {
 /// Runs the handshake. Everything wire-facing has already been clamped by [`Negotiated::clamp`].
 /// A dial to a saved host offers this console's ML-DSA-87 identity and dials the host's
 /// ML-DSA-87 pin once one is held. An identity that can't be read under a confirmed pin is
-/// `PairAgain` ([`pf_client_core::trust::pq_trust_of`]).
-fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient> {
+/// `PairAgain` ([`pf_client_core::trust::pq_trust_of`]). A pin the dial learned before it
+/// failed is left on `attempt`.
+fn dial(
+    params: &ConnectParams,
+    negotiated: &Negotiated,
+    attempt: &ConnectAttempt,
+) -> Result<NativeClient> {
     let identity = params
         .offer_pq
         .then(crate::services::store::pq_identity_or_log)
         .flatten();
     let pq = pf_client_core::trust::pq_trust_of(identity, params.pq).context("connect")?;
-    NativeClient::connect(core_params(params, negotiated, pq)).context("connect")
+    let core = punktfunk_core::client::ConnectParams {
+        on_pq_pin: Some(attempt.keeps_pin()),
+        ..core_params(params, negotiated, pq)
+    };
+    NativeClient::connect(core).context("connect")
 }
 
 /// What the handshake asks for: the console's request with its wire-facing half as `negotiated`
@@ -341,7 +357,7 @@ pub fn connect(
     attempt: &ConnectAttempt,
 ) -> Result<Connected> {
     let negotiated = Negotiated::clamp(params, media.video.as_ref());
-    let client = Arc::new(dial(params, &negotiated)?);
+    let client = Arc::new(dial(params, &negotiated, attempt)?);
     attempt.0.lock().expect("connect attempt poisoned").pq_pin = client.pq_pin;
     log_handshake(&client, &negotiated);
     // Before any pad arrives: core adds the renderer to each pad's arrival.

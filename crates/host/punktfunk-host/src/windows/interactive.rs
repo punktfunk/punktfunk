@@ -422,6 +422,18 @@ pub(super) fn session_user_token() -> Result<Owned<HANDLE>> {
     Ok(unsafe { Owned::new(primary) })
 }
 
+/// Whether this session's user is an administrator, so Windows' own prompt asks them yes or no.
+pub fn session_user_is_administrator() -> bool {
+    admin_session_user_token().is_ok()
+}
+
+/// The Win32 error behind `error`, if a Windows call with one caused it.
+pub fn win32_error(error: &anyhow::Error) -> Option<u32> {
+    let code = error.downcast_ref::<windows::core::Error>()?.code().0 as u32;
+    // FACILITY_WIN32: the low word is the Win32 error.
+    (code >> 16 == 0x8007).then_some(code & 0xffff)
+}
+
 /// The session user's full administrator token, with no UAC prompt: the session token when it
 /// is already elevated, else the token UAC links behind it. A standard user has neither.
 fn admin_session_user_token() -> Result<Owned<HANDLE>> {

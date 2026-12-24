@@ -3,13 +3,13 @@ use pf_vr_proto::msg::{
     decode, device, range, refuse, semaphore, FormatModifier, FrameReady, Haptic, Health, Hello,
     Msg, Sender, MAX_MSG,
 };
-use pf_vr_proto::pose::{BodyPose, Pose};
+use pf_vr_proto::pose::{BodyPose, Controller, Pose};
 use pf_vr_proto::{monotonic_ns, seqpacket, MAGIC, VERSION, XB24, XB30};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// How the fake driver behaves.
@@ -32,12 +32,19 @@ pub struct Options {
     pub stop: Arc<AtomicBool>,
     /// What the newest pose sample holds, its `present` bits, for a caller to read during the run.
     pub present: Arc<AtomicU32>,
+    /// The left and the right controller in that sample.
+    pub controllers: Arc<Mutex<[Controller; 2]>>,
     /// A haptic pulse every this many frames; 0 sends none.
     pub haptic_every: u64,
     /// Frames are numbered from one past this, so the frames of two runs tell apart.
     pub frame_base: u64,
     /// Whether an HDR game runs, for a caller to change during the run.
     pub hdr_game: Arc<AtomicBool>,
+    /// SteamVR's dashboard, a [`pf_vr_proto::msg::dashboard`] code, for a caller to change during
+    /// the run.
+    pub dashboard: Arc<AtomicU16>,
+    /// The process of the VR game that draws, 0 for none, for a caller to change during the run.
+    pub vr_pid: Arc<AtomicU32>,
     /// Report another driver's headset active, as SteamVR with the owner's headset would.
     pub other_headset: bool,
     /// Keep running on the host's quit, as a SteamVR that does not quit would.
@@ -57,9 +64,12 @@ impl Options {
             lingers: false,
             stop: Arc::default(),
             present: Arc::default(),
+            controllers: Arc::default(),
             haptic_every: 0,
             frame_base: 0,
             hdr_game: Arc::default(),
+            dashboard: Arc::default(),
+            vr_pid: Arc::default(),
             other_headset: false,
             ignore_quit: false,
         }
@@ -167,6 +177,8 @@ fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(
         if let Some(s) = poses.read() {
             report.head = Some(s.head);
             opts.present.store(s.present, Ordering::Relaxed);
+            let seen = opts.controllers.lock();
+            *seen.unwrap_or_else(PoisonError::into_inner) = [s.left, s.right];
         }
         if link.lent().is_some() {
             frame += 1;
@@ -224,7 +236,8 @@ fn hand_over(
         index,
         range,
         hdr_game: opts.hdr_game.load(Ordering::Relaxed).into(),
-        reserved: 0,
+        dashboard: opts.dashboard.load(Ordering::Relaxed),
+        vr_pid: opts.vr_pid.load(Ordering::Relaxed),
         pose: fake_pose(frame),
     };
     if link.ready(ready)? {

@@ -328,7 +328,7 @@ impl ClientShared {
         &self,
         ev: super::RecoveryEvent,
         report: bool,
-    ) -> super::recovery::RecoveryStep {
+    ) -> super::RecoveryStep {
         use crate::packet::{FLAG_SOF, USER_FLAG_RECOVERY_ANCHOR as ANCHOR};
         let restart = matches!(ev, super::RecoveryEvent::Decoded(d)
             if d.keyframe || d.flags & (u32::from(FLAG_SOF) | ANCHOR) != 0);

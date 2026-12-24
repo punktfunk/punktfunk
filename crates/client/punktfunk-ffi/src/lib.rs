@@ -353,8 +353,8 @@ mod abi_version_tests {
     #[test]
     fn abi_version_is_pinned() {
         // Current ABI. A bump must update this pin.
-        assert_eq!(punktfunk_core::ABI_VERSION, 103);
-        assert_eq!(super::punktfunk_abi_version(), 103);
+        assert_eq!(punktfunk_core::ABI_VERSION, 104);
+        assert_eq!(super::punktfunk_abi_version(), 104);
     }
 
     /// The C cap and the wire's are one number.
@@ -461,6 +461,15 @@ mod log_sink_tests {
             l.0 == 3 && l.2.starts_with("vr floor why=start eye_raw_m=")
         };
         assert!(lock_recover(&LINES).iter().any(floor));
+
+        // A controller's first report comes with its charge.
+        #[cfg(feature = "quic")]
+        {
+            psvr2::a_controller_crosses_field_by_field();
+            let charge = "vr controller charge hand=right percent=65 power=Charging";
+            let told = |l: &(u8, String, String, usize)| l.0 == 3 && l.2 == charge;
+            assert!(lock_recover(&LINES).iter().any(told));
+        }
 
         // SAFETY: NULL callback detaches; no pointer is retained.
         let detached = unsafe { punktfunk_set_log_callback(3, None, ptr::null_mut()) };

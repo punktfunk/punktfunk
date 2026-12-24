@@ -24,11 +24,15 @@ use crate::vdisplay::{Compositor, DisplayKind, VirtualDisplay, VirtualOutput};
 
 #[cfg(target_os = "linux")]
 pub(crate) use imp::running;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use imp::tests::vr_host;
 #[cfg(target_os = "linux")]
 pub(in crate::native) use imp::*;
 #[cfg(not(target_os = "linux"))]
 pub(in crate::native) use none::*;
 
+#[cfg(target_os = "linux")]
+mod flat;
 #[cfg(target_os = "linux")]
 mod home;
 #[cfg(target_os = "linux")]
@@ -36,7 +40,12 @@ mod openxr;
 #[cfg(target_os = "linux")]
 mod output;
 #[cfg(target_os = "linux")]
+mod pad;
+#[cfg(target_os = "linux")]
 mod steamvr;
+
+#[cfg(target_os = "linux")]
+pub(in crate::native) use pad::VrPadFeel;
 
 /// Why a VR session did not start or ended, in the words a user reads ([`VrRefusal::words`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,13 +217,15 @@ mod imp {
     use crate::session_plan::open_session_encoder_with;
     use anyhow::{Context, Result};
     use pf_capture::{Capturer, FirstFrame};
-    use pf_vr::proto::msg::{range, Haptic, SessionStart};
+    use pf_vr::proto::msg::{dashboard, range, Haptic, SessionStart};
     use pf_vr::proto::pose as plane;
     use pf_vr::{PoolKind, SessionSpec, VrCapturer, VrControl, VrFrameMeta, VrServer};
+    use punktfunk_core::config::GamepadPref;
+    use punktfunk_core::input::InputEvent;
     use punktfunk_core::quic::v2::clock::SessionClock;
     use punktfunk_core::quic::v2::vr::{
-        append_trailer, DynamicRange, FrameTrailer, Hand, NewestState, Power, State, VrAnswer,
-        VrHeadset, TRAILER_LEN,
+        append_trailer, Controller, DynamicRange, FrameTrailer, Hand, NewestState, Power, State,
+        VrAnswer, VrHeadset, TRAILER_LEN,
     };
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -312,7 +323,22 @@ mod imp {
     /// and 3 s for its scans and the kept display's teardown.
     const STOP_WITHIN: Duration =
         Duration::from_secs(QUIT_WITHIN.as_secs() + END_WITHIN.as_secs() + 3);
-    /// The display kept for SteamVR on a desktop with no screen of its own.
+    /// How long the host's start waits for the first [`VrHost::refresh`], which reads the disk and
+    /// may then renew SteamVR's copy of the driver. The advert catches up with a disk that needs
+    /// longer, as one that spins up first ([`VrHost::offer`]).
+    #[cfg(not(test))]
+    const FIRST_REFRESH_WITHIN: Duration = Duration::from_secs(2);
+    #[cfg(test)]
+    const FIRST_REFRESH_WITHIN: Duration = Duration::from_secs(10);
+    /// How long a connect waits for the read it began ([`VrHost::offered`]). A disk that is awake
+    /// answers within it, and it adds little to a connect. A disk that spins up first takes
+    /// seconds, and the next connect hears that answer.
+    #[cfg(not(test))]
+    const CONNECT_WAITS: Duration = Duration::from_millis(200);
+    #[cfg(test)]
+    const CONNECT_WAITS: Duration = Duration::from_secs(3);
+    /// The display kept for SteamVR on a desktop with no screen of its own, for a client that
+    /// asks for no room screen.
     const KEPT_MODE: punktfunk_core::Mode = punktfunk_core::Mode {
         width: 1920,
         height: 1080,
@@ -332,11 +358,15 @@ mod imp {
         /// changes nothing.
         test_effects: Arc<Mutex<u32>>,
         steamvr: Arc<dyn steamvr::Steamvr>,
+        /// Whether the host offers VR, as the disk was last read ([`Self::read_offer`]).
+        offer: Arc<AtomicBool>,
+        /// The thread of the newest [`Self::refresh`].
+        refreshing: Mutex<Option<std::thread::JoinHandle<()>>>,
         /// SteamVR's server, if one ran when an ask added the driver: it read its drivers before
         /// that. A SteamVR started since has another, whatever process of the old one hangs on.
         unread: Mutex<Vec<steamvr::ProcRef>>,
-        /// Done once [`Self::renew_driver`] ran.
-        renewed: std::sync::Once,
+        /// [`Self::renew_driver`] has nothing left to do.
+        renewed: Mutex<bool>,
         /// SteamVR as VR sessions hold it; `ran` wakes a wait for a stop to finish.
         run: Mutex<Run>,
         ran: Condvar,
@@ -426,7 +456,7 @@ mod imp {
     /// The display kept for SteamVR, torn down at once when SteamVR has gone.
     struct Kept {
         output: VirtualOutput,
-        _display: Box<dyn VirtualDisplay>,
+        display: Box<dyn VirtualDisplay>,
         /// The acquire's quit flag: set, the release skips the display's linger.
         quit: Arc<AtomicBool>,
     }
@@ -492,18 +522,19 @@ mod imp {
                 effects,
                 test_effects: Arc::default(),
                 steamvr,
+                offer: Arc::default(),
+                refreshing: Mutex::default(),
                 unread: Mutex::default(),
-                renewed: std::sync::Once::new(),
+                renewed: Mutex::default(),
                 run: Mutex::default(),
                 ran: Condvar::new(),
                 exiting: AtomicBool::new(false),
             }
         }
 
-        /// The host's VR when `gate` is on. The driver's socket is in the home, so the start
-        /// listens only where SteamVR is installed and lists a driver it can load. Elsewhere the
-        /// first VR ask listens ([`Self::refusal`]): a driver dials again until then. A socket
-        /// that does not bind here is logged, and the host serves without VR.
+        /// The host's VR when `gate` is on, once the disk was read ([`Self::first_refresh`]) or
+        /// [`FIRST_REFRESH_WITHIN`] is over. A driver socket that does not bind in that time leaves
+        /// the host without VR.
         pub(in crate::native) fn start(gate: bool) -> Option<Arc<VrHost>> {
             if !gate {
                 return None;
@@ -521,11 +552,17 @@ mod imp {
                 .inspect_err(|e| tracing::warn!(error = %format!("{e:#}"), "vr not started"))
                 .ok()?;
             let host = Arc::new(VrHost::new(server, steamvr));
-            if host.steamvr.installed() {
-                if host.steamvr.driver_registered() && !host.listen() {
-                    return None;
-                }
-                host.renew_driver();
+            let (done, first) = std::sync::mpsc::channel();
+            host.refresh(move |host| {
+                let _ = done.send(host.first_refresh());
+            });
+            match first.recv_timeout(FIRST_REFRESH_WITHIN) {
+                Ok(false) => return None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => tracing::warn!(
+                    offers_vr = host.offer.load(Ordering::Relaxed),
+                    "steamvr check still running, the host starts without it"
+                ),
+                _ => {}
             }
             *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
             #[cfg(test)]
@@ -533,11 +570,52 @@ mod imp {
             Some(host)
         }
 
+        /// Run `read` on a thread of its own, unless the last one still runs; then `read` is
+        /// dropped at once. SteamVR may be on a mount that hangs: however many clients connect,
+        /// one thread is stuck with it. A VR ask reads on its caller's thread ([`Self::refusal`]).
+        fn refresh(self: &Arc<Self>, read: impl FnOnce(&VrHost) + Send + 'static) {
+            let mut last = self.refreshing.lock().unwrap_or_else(|e| e.into_inner());
+            if last.as_ref().is_some_and(|last| !last.is_finished()) {
+                return;
+            }
+            let host = self.clone();
+            let thread = std::thread::Builder::new().name("pf-vr-refresh".into());
+            *last = thread
+                .spawn(move || read(&host))
+                .inspect_err(|e| tracing::warn!(error = %e, "steamvr check thread did not start"))
+                .ok();
+        }
+
+        /// The start's [`Self::refresh`]. The driver's socket is in the home, so the host listens
+        /// here only where SteamVR is installed and lists a driver it can load, and elsewhere from
+        /// the first VR ask ([`Self::refusal`]): a driver dials again until then. `false`, and
+        /// logged, when the socket does not bind.
+        fn first_refresh(&self) -> bool {
+            if self.read_offer() {
+                if self.steamvr.driver_registered() && !self.listen() {
+                    return false;
+                }
+                self.renew_driver();
+            }
+            true
+        }
+
+        /// Read from the disk whether SteamVR is installed, and whether the host offers VR: a
+        /// SteamVR that has the driver or can get it. A mount that hangs holds the caller.
+        fn read_offer(&self) -> bool {
+            let installed = self.steamvr.installed();
+            let offer = installed && self.steamvr.driver_available();
+            self.offer.store(offer, Ordering::Relaxed);
+            installed
+        }
+
         /// Bring SteamVR's copy of the driver up to the package's, once a host run: at its start,
-        /// or at the first ask that finds SteamVR. A package updated since then may hold a driver
-        /// that only the next host speaks to.
+        /// or at the first ask that finds SteamVR. A renewal that fails is tried again at the next
+        /// ask. After one that worked the copy stays: a package updated since then may hold a
+        /// driver that only the next host speaks to.
         fn renew_driver(&self) {
-            self.renewed.call_once(|| self.steamvr.renew_driver());
+            let mut renewed = self.renewed.lock().unwrap_or_else(|e| e.into_inner());
+            *renewed = *renewed || self.steamvr.renew_driver();
         }
 
         /// Listen for the VR driver unless the host does already. `false`, and logged, when the
@@ -554,20 +632,34 @@ mod imp {
             true
         }
 
-        /// Whether the host offers VR: SteamVR is installed, and has the driver or can get it.
-        /// Read per connect and per advert.
-        pub(in crate::native) fn offered(&self) -> bool {
-            self.steamvr.installed() && self.steamvr.driver_available()
+        /// Whether the host offers VR to a connect, which has the disk read for it and waits up to
+        /// [`CONNECT_WAITS`]. A disk that takes longer, or an earlier read that still runs, leaves
+        /// it the answer of the last read that ended, `false` before the first. No connect waits
+        /// for a read that another one began, so a mount that hangs costs one connect that time.
+        pub(in crate::native) fn offered(self: &Arc<Self>) -> bool {
+            let (done, read) = std::sync::mpsc::channel();
+            self.refresh(move |host| {
+                host.read_offer();
+                let _ = done.send(());
+            });
+            // At once where no read began: `done` was dropped.
+            let _ = read.recv_timeout(CONNECT_WAITS);
+            self.offer.load(Ordering::Relaxed)
+        }
+
+        /// Whether the host offers VR, as the disk was last read, for the advert to follow.
+        pub(in crate::native) fn offer(&self) -> Arc<AtomicBool> {
+            self.offer.clone()
         }
 
         /// Why a VR ask cannot start now, from what can be read at once: SteamVR missing, or a
         /// SteamVR that can't serve ([`Self::unfit`]). A SteamVR without the driver gets it here,
         /// before any start. One that runs has read its drivers already: it refuses every ask
         /// until it is restarted, which the host never does. Steam itself is started with SteamVR
-        /// when it is down. It writes files, may wait for the run's lock, and listens for the
-        /// driver from here on; without a socket [`Self::open`] gives a plain session.
+        /// when it is down. It reads and writes files, may wait for the run's lock, and listens for
+        /// the driver from here on; without a socket [`Self::open`] gives a plain session.
         pub(in crate::native) fn refusal(&self) -> Option<VrRefusal> {
-            if !self.steamvr.installed() {
+            if !self.read_offer() {
                 return Some(VrRefusal::NotInstalled);
             }
             self.renew_driver();
@@ -695,6 +787,9 @@ mod imp {
                 streamed: false,
                 relaunched: false,
                 range: GameRange::default(),
+                flat: flat::FlatGame::default(),
+                room: Arc::default(),
+                kept_mode: KEPT_MODE,
                 au_at: None,
                 reopened: None,
                 before: None,
@@ -737,6 +832,7 @@ mod imp {
             h.stop.store(true, Ordering::SeqCst);
             self.server.end_session();
             self.effects.end(TEST);
+            self.effects.end(pad::GAME);
             true
         }
 
@@ -789,9 +885,31 @@ mod imp {
             &self.effects
         }
 
+        /// Play `pulses` as if the driver had sent them, for the session whose stop flag is `stop`
+        /// while it holds the slot ([`Self::while_held`]).
+        pub(super) fn play(&self, stop: &Arc<AtomicBool>, pulses: Vec<Haptic>) {
+            self.while_held(stop, || {
+                pulses.into_iter().for_each(|h| self.server.vibrate(h));
+            });
+        }
+
         /// SteamVR Home's processes now ([`steamvr::Steamvr::homes`]). It reads all of `/proc`.
         pub(super) fn homes(&self) -> Vec<(steamvr::ProcRef, Duration)> {
             self.steamvr.homes()
+        }
+
+        /// The account's SteamVR and Steam, for the looks at running games ([`flat::watch`]).
+        pub(super) fn steamvr(&self) -> &dyn steamvr::Steamvr {
+            &*self.steamvr
+        }
+
+        /// The compositor and the pool generation of the display kept for SteamVR. Waits for a
+        /// start of SteamVR under way.
+        #[cfg_attr(test, allow(dead_code))]
+        fn kept_display(&self) -> Option<(Compositor, u64)> {
+            let run = self.run.lock().unwrap_or_else(|e| e.into_inner());
+            let kept = run.owned.as_ref()?.kept.as_ref()?;
+            Some((kept.display.kind().compositor(), kept.output.pool_gen?))
         }
 
         /// The driver's haptics since the last call and both hands' trigger effects, for the
@@ -832,17 +950,24 @@ mod imp {
         }
 
         /// Start SteamVR when none of its processes runs, after any stop in progress has ended,
-        /// with a kept display first on a desktop with no screen of its own. While a run of the
-        /// host's has time for its first frame, this call's or an earlier one's, the end of that
-        /// time ([`Owned::by`]), with whether this call launched; `None` when the run is past it,
+        /// with a kept display of `size` first on a desktop with no screen of its own. While a run
+        /// of the host's has time for its first frame, this call's or an earlier one's, the end of
+        /// that time ([`Owned::by`]), with whether this call launched; `None` when the run is past it,
         /// or SteamVR is the owner's. A launch after a stalled setup ([`Run::stalled`]) is that
         /// start's second. `stopping`, and whether the host is exiting, are read each second of
         /// the wait for a stop, before the display, and last after the scan that follows it, just
         /// before the launch. A run the host started whose SteamVR has ended while its reaper
         /// lingers is cleared first ([`Self::clear_left`]), which reads neither, then started
         /// again. A start that fails to reach Steam is [`VrRefusal::SteamNotRunning`].
-        fn ensure_running(&self, stopping: &dyn Fn() -> bool) -> Result<Option<(Instant, bool)>> {
+        fn ensure_running(
+            &self,
+            size: punktfunk_core::Mode,
+            stopping: &dyn Fn() -> bool,
+        ) -> Result<Option<(Instant, bool)>> {
             let called_off = || stopping() || self.exiting.load(Ordering::SeqCst);
+            // For the log alone, and before the lock: a disk that hangs here holds this session,
+            // not each later ask, release and exit that takes the lock.
+            let sys_nice = self.steamvr.sys_nice();
             let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
             let deadline = Instant::now() + STOP_WITHIN;
             while run.stopping && Instant::now() < deadline {
@@ -886,7 +1011,7 @@ mod imp {
             // Nothing runs: a run the host started has ended. Its display stays for the next.
             let kept = ended.and_then(|o| o.kept);
             let compositor = desktop_compositor();
-            let kept = kept.or_else(|| compositor.and_then(keep_display));
+            let kept = kept.or_else(|| compositor.and_then(|c| keep_display(c, size)));
             // Read again after the display, which takes seconds: a SteamVR the owner started
             // meanwhile is seen here, not claimed by the launch's window. The stop and the exit
             // are read last, so nothing slow sits between that read and the launch.
@@ -907,6 +1032,8 @@ mod imp {
             tracing::info!(
                 again = run.stalled.is_some(),
                 kept_display = kept.is_some(),
+                sys_nice,
+                compositor = compositor.map(Compositor::label),
                 "starting steamvr through steam"
             );
             let at = Instant::now();
@@ -1397,11 +1524,11 @@ mod imp {
         None
     }
 
-    /// A display for SteamVR on `compositor` when its desktop has no screen of its own. Game
-    /// Mode is its own screen. Extends the desktop: the owner's monitors stay as they are. A
+    /// A display of `size` for SteamVR on `compositor` when its desktop has no screen of its own.
+    /// Game Mode is its own screen. Extends the desktop: the owner's monitors stay as they are. A
     /// desktop whose screens can't be read keeps none.
     #[cfg_attr(test, allow(dead_code))]
-    fn keep_display(compositor: Compositor) -> Option<Kept> {
+    fn keep_display(compositor: Compositor, size: punktfunk_core::Mode) -> Option<Kept> {
         if compositor.session().is_nested() {
             return None;
         }
@@ -1417,22 +1544,40 @@ mod imp {
             .and_then(|mut vd| {
                 vd.set_topology(Some(crate::vdisplay::policy::Topology::Extend));
                 let quit = Arc::new(AtomicBool::new(false));
-                let output = crate::vdisplay::registry::acquire(
-                    &mut vd,
-                    KEPT_MODE,
-                    None,
-                    crate::vdisplay::Glass::default(),
-                    quit.clone(),
-                    None,
-                )?;
+                let output = at_size_or_kept_mode(size, |mode| {
+                    crate::vdisplay::registry::acquire(
+                        &mut vd,
+                        mode,
+                        None,
+                        crate::vdisplay::Glass::default(),
+                        quit.clone(),
+                        None,
+                    )
+                })?;
                 Ok(Kept {
                     output,
-                    _display: vd,
+                    display: vd,
                     quit,
                 })
             });
         kept.map_err(|e| tracing::warn!(error = %format!("{e:#}"), "no display kept for steamvr"))
             .ok()
+    }
+
+    /// What `make` makes at `size`, else at [`KEPT_MODE`]: SteamVR needs a display more than it
+    /// needs the client's size, which the compositor may refuse.
+    fn at_size_or_kept_mode<T>(
+        size: punktfunk_core::Mode,
+        mut make: impl FnMut(punktfunk_core::Mode) -> Result<T>,
+    ) -> Result<T> {
+        make(size).or_else(|e| {
+            if size == KEPT_MODE {
+                return Err(e);
+            }
+            let error = format!("{e:#}");
+            tracing::warn!(?size, %error, "display for steamvr refused at the room screen's size");
+            make(KEPT_MODE)
+        })
     }
 
     /// What the driver is told of the headset. Which range it draws in is the pool's to say.
@@ -1524,6 +1669,11 @@ mod imp {
         /// The session started SteamVR again after its first frame: it does once.
         relaunched: bool,
         range: GameRange,
+        flat: flat::FlatGame,
+        /// The room screen shows. Shared with this session's [`VrPoses`].
+        room: Arc<AtomicBool>,
+        /// The size of a display this session keeps for SteamVR: the room screen shows it.
+        kept_mode: punktfunk_core::Mode,
         /// When the last AU left.
         au_at: Option<Instant>,
         /// The range an encoder reopened for and how long that took, until its first AU leaves.
@@ -1565,6 +1715,7 @@ mod imp {
                 {
                     *holder = None;
                     self.host.effects.end(TEST);
+                    self.host.effects.end(pad::GAME);
                 }
             }
             self.host.release(self.quit.load(Ordering::SeqCst));
@@ -1583,6 +1734,37 @@ mod imp {
             tokio::spawn(home::watch(self.host.clone(), self.stop.clone(), told));
         }
 
+        /// Start looking for a flat game, for a client that can show one ([`flat::watch`]).
+        /// `told` ends the look with the session. Called once a session.
+        pub(in crate::native) fn look_for_flat_games(&self, told: crate::gamelease::OutcomeTx) {
+            let shared = self.flat.shared.clone();
+            tokio::spawn(flat::watch(self.host.clone(), shared, told));
+        }
+
+        /// Whether the room screen shows now. `wanted`: the client asks for one.
+        pub(in crate::native::stream) fn room_screen_shows(&self, wanted: bool) -> bool {
+            self.flat.shared.wanted.store(wanted, Ordering::Relaxed);
+            self.flat.shows
+        }
+
+        /// A display this session keeps for SteamVR gets the size of the room screen the client
+        /// asks for.
+        pub(in crate::native::stream) fn size_kept_display(&mut self, room: punktfunk_core::Mode) {
+            self.kept_mode = room;
+        }
+
+        /// What the room screen shows ([`pf_vdisplay::open_desk`]).
+        pub(in crate::native::stream) fn desk(&self) -> super::super::screens::Desk {
+            #[cfg(test)]
+            return Arc::new(super::super::fake_desk::open);
+            #[cfg(not(test))]
+            {
+                let host = self.host.clone();
+                let games = pf_vdisplay::DeskGames::new(steamvr::game_processes, steamvr::APP_ID);
+                Arc::new(move || pf_vdisplay::open_desk(host.kept_display(), &games))
+            }
+        }
+
         /// What the datagram reader writes this session's poses with.
         pub(in crate::native) fn poses(&self) -> VrPoses {
             VrPoses {
@@ -1593,6 +1775,9 @@ mod imp {
                 shown: watch::Sender::default(),
                 faults: [false; 2],
                 reports: self.reports.clone(),
+                room: self.room.clone(),
+                pair: pad::Pair::new(),
+                feel: VrPadFeel::new(self.host.clone(), self.stop.clone()),
             }
         }
 
@@ -1637,7 +1822,9 @@ mod imp {
                         anyhow::bail!("the session stopped while its vr source started");
                     }
                     if !launched && may && (self.aimed() || Instant::now() >= deadline) {
-                        if let Some((by, launch)) = self.host.ensure_running(&stopping)? {
+                        if let Some((by, launch)) =
+                            self.host.ensure_running(self.kept_mode, &stopping)?
+                        {
                             launched = true;
                             self.relaunched |= self.streamed && launch;
                             deadline = by;
@@ -1739,7 +1926,8 @@ mod imp {
         /// its AUs, and lend the driver buffers of the range the game now draws in
         /// ([`GameRange`]). Its next frames come in them ([`StreamState::follow_vr_range`]); this
         /// one is streamed as it is. Buffers that can't be lent leave the stream in its range for
-        /// good, unless the source died: the next one decides anew.
+        /// good, unless the source died: the next one decides anew. The frame also says whether
+        /// the room screen shows ([`flat::FlatGame`]).
         pub(in crate::native::stream) fn on_frame(
             &mut self,
             frame: &CapturedFrame,
@@ -1747,6 +1935,9 @@ mod imp {
         ) {
             self.log_gone();
             let meta = self.control.frame(frame.pts_ns);
+            let vr_pid = meta.map_or(0, |m| m.vr_pid);
+            self.flat.on_frame(vr_pid, Instant::now());
+            self.room.store(self.flat.shows, Ordering::Relaxed);
             self.held = meta.and_then(|m| trailer(&m, &self.clock));
             if let Some(last) = last.filter(|last| last.format != frame.format) {
                 self.before = Some(CapturedFrame {
@@ -1771,8 +1962,10 @@ mod imp {
             let now = pf_vr::proto::monotonic_ns();
             let mut reports = self.reports.lock().unwrap_or_else(|e| e.into_inner());
             for hand in [Hand::Left, Hand::Right] {
-                if reports[hand as usize].stopped(now) {
-                    tracing::info!(?hand, "vr controller gone");
+                let reports = &mut reports[hand as usize];
+                if reports.stopped(now) {
+                    let (charge, power) = reports.battery;
+                    tracing::info!(?hand, charge, ?power, "vr controller gone");
                 }
             }
         }
@@ -1919,11 +2112,20 @@ mod imp {
         /// client can report the fault as often as it likes.
         faults: [bool; 2],
         reports: Arc<Mutex<[Reports; 2]>>,
+        /// The room screen shows ([`VrSession::room`]).
+        room: Arc<AtomicBool>,
+        /// Both controllers as the gamepad of a flat game.
+        pair: pad::Pair,
+        feel: VrPadFeel,
     }
 
-    /// Whether one hand's controller reports, for the log. The client's stamps only tell a new
-    /// report from an old one and the host's clock measures the silence, so a client gets no more
-    /// than two lines a hand in each half second.
+    /// A changed charge waits this long after the controller's last line in the log: a client can
+    /// report another one with each state.
+    const CHARGE_EVERY_NS: u64 = 10_000_000_000;
+
+    /// Whether one hand's controller reports, and its charge, for the log. The client's stamps only
+    /// tell a new report from an old one and the host's clock measures the times, so a client gets
+    /// no more than two lines a hand in each half second.
     #[derive(Default)]
     struct Reports {
         /// The newest report's stamp, the client's own.
@@ -1931,17 +2133,34 @@ mod imp {
         /// When that report arrived, on the host's clock.
         arrived_ns: u64,
         there: bool,
+        /// Its charge in percent and its power state, and those in the newest line that
+        /// [`Reports::arrived`] gave, with that line's time.
+        battery: (Option<u8>, Power),
+        told: (Option<u8>, Power),
+        told_ns: u64,
     }
 
     impl Reports {
-        /// A state whose report is stamped `stamp` arrived at `now_ns`. `true` when the controller
-        /// was not there before.
-        fn arrived(&mut self, stamp: u64, now_ns: u64) -> bool {
-            if !plane::newer(stamp, self.stamp) {
-                return false;
+        /// The state `c` of the controller arrived at `now_ns`. The line for the log when the
+        /// controller was not there before, or its charge or power state changed.
+        fn arrived(&mut self, c: &Controller, now_ns: u64) -> Option<&'static str> {
+            if !plane::newer(c.reported_ns, self.stamp) {
+                return None;
             }
-            (self.stamp, self.arrived_ns) = (stamp, now_ns);
-            !std::mem::replace(&mut self.there, true)
+            (self.stamp, self.arrived_ns) = (c.reported_ns, now_ns);
+            self.battery = (c.charge, c.power);
+            let back = !std::mem::replace(&mut self.there, true);
+            let changed =
+                self.battery != self.told && now_ns.saturating_sub(self.told_ns) >= CHARGE_EVERY_NS;
+            if !back && !changed {
+                return None;
+            }
+            (self.told, self.told_ns) = (self.battery, now_ns);
+            Some(if back {
+                "vr controller reports"
+            } else {
+                "vr controller charge"
+            })
         }
 
         /// `true` once the controller sent no new report for as long as has the driver hold
@@ -1963,33 +2182,57 @@ mod imp {
             tokio::spawn(output::run(host, stop, send, grants, shown));
         }
 
+        /// What a game writes to the controllers' gamepad goes there. `chosen` is the controller
+        /// type the player picked in the client.
+        pub(in crate::native) fn gamepad(&mut self, chosen: GamepadPref) -> VrPadFeel {
+            self.pair.choose(chosen);
+            self.feel.clone()
+        }
+
+        /// The client sent `ev` for one of its own gamepads ([`pad::Pair::heard`]).
+        pub(in crate::native) fn heard(&mut self, ev: &InputEvent) {
+            self.pair.heard(ev);
+        }
+
         /// Take state `seq`, and write the newest of each field to the plane when it counts, while
         /// the session holds the slot ([`VrHost::while_held`]). The caller took the hands out of
-        /// a session without the gamepad grant.
-        pub(in crate::native) fn take(&mut self, seq: u32, s: State) {
+        /// a session without the gamepad grant, and puts what comes back into the session's input
+        /// queue: the controllers' gamepad ([`pad::Pair::take`]).
+        pub(in crate::native) fn take(&mut self, seq: u32, s: State) -> Vec<InputEvent> {
             if !self.newest.take(seq, &s) {
-                return;
+                return Vec::new();
             }
             let state = self.newest.state();
             for hand in [Hand::Left, Hand::Right] {
-                let controller = state.controllers[hand as usize];
+                let Some(controller) = &state.controllers[hand as usize] else {
+                    continue;
+                };
                 let logged = &mut self.faults[hand as usize];
-                if !*logged && controller.is_some_and(|c| c.power == Power::Fault) {
+                if !*logged && controller.power == Power::Fault {
                     *logged = true;
                     tracing::warn!(?hand, "vr controller charging fault");
                 }
                 let mut reports = self.reports.lock().unwrap_or_else(|e| e.into_inner());
-                let stamp = controller.map_or(0, |c| c.reported_ns);
-                if reports[hand as usize].arrived(stamp, pf_vr::proto::monotonic_ns()) {
-                    tracing::info!(?hand, "vr controller reports");
+                let now = pf_vr::proto::monotonic_ns();
+                if let Some(line) = reports[hand as usize].arrived(controller, now) {
+                    let Controller { charge, power, .. } = *controller;
+                    tracing::info!(?hand, charge, ?power, "{line}");
                 }
             }
             let shown = state.controllers.map(|c| c.is_some());
             self.shown
                 .send_if_modified(|s| std::mem::replace(s, shown) != shown);
-            let sample = sample(state, &self.clock);
-            let host = &self.host;
-            host.while_held(&self.stop, || host.server.write_pose(&sample));
+            let mut sample = sample(state, &self.clock);
+            let (host, now) = (&self.host, pf_vr::proto::monotonic_ns());
+            let events = host.while_held(&self.stop, || {
+                let closed = host.server.dashboard() == dashboard::CLOSED;
+                let room = self.room.load(Ordering::Relaxed);
+                let events = self.pair.take(&mut sample, room, closed, now);
+                host.server.write_pose(&sample);
+                events
+            });
+            self.feel.follow(&self.pair, now);
+            events.unwrap_or_default()
         }
     }
 
@@ -2150,9 +2393,7 @@ mod imp {
     pub(super) mod tests {
         use super::*;
         use crate::encode::{EncodedFrame, Encoder, OpenParams, Resolved};
-        use punktfunk_core::quic::v2::vr::{
-            BodyPose, Controller, Edges, Eye, Eyes, Head, Moment, Tracking,
-        };
+        use punktfunk_core::quic::v2::vr::{BodyPose, Edges, Eye, Eyes, Head, Moment, Tracking};
 
         /// Bytes before the trailer in each of [`FrameNumbers`]' AUs.
         pub(in crate::native) const AU_LEN: usize = 32;
@@ -2172,6 +2413,16 @@ mod imp {
             let fake = steamvr::fake::Fake::new(setup);
             *STEAMVR.lock().unwrap_or_else(|e| e.into_inner()) = Some(fake.clone());
             fake
+        }
+
+        /// This process's VR host, for tests outside `native`. It offers VR when its SteamVR is
+        /// `installed`, and runs until the caller drops it.
+        pub(crate) fn vr_host(installed: bool) -> Arc<VrHost> {
+            fake_steamvr(steamvr::fake::Setup {
+                installed,
+                ..Default::default()
+            });
+            VrHost::start(true).expect("a vr host")
         }
 
         /// The SteamVR [`fake_steamvr`] set, else the owner's, running, whose driver is the
@@ -2685,6 +2936,47 @@ mod imp {
             assert_eq!((plane.left_hand, plane.right_hand), Default::default());
         }
 
+        /// A trigger effect ends with the gamepad it was written to, also while the flat game keeps
+        /// the route: the player lays both controllers down, and picks one up after the gamepad
+        /// has gone.
+        #[test]
+        fn a_trigger_effect_ends_with_the_gamepad() {
+            const STIFF: output::Effect = [1; 11];
+            const NONE: output::Effect = [0; 11];
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let mut poses = poses(VrServer::bind(&dir.path().join("vr.sock")).expect("bind"));
+            let feel = poses.gamepad(GamepadPref::Auto);
+            let mut at = |s: u64, reports: bool, presses: u8| {
+                let now = s * 1_000_000_000;
+                let mut edges = plane::Edges::default();
+                edges.0[plane::button::LOWER] = presses;
+                let mut sample = plane::PoseSample {
+                    present: plane::present::RIGHT_CONTROLLER,
+                    right: plane::Controller {
+                        edges,
+                        reported_ns: if reports { now } else { 0 },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                poses.pair.take(&mut sample, true, true, now);
+                poses.feel.follow(&poses.pair, now);
+                poses.host.effects.now()[1]
+            };
+            at(1, true, 0);
+            assert_eq!(at(2, true, 1), NONE);
+            assert!(feel.output(&punktfunk_core::quic::HidOutput::Trigger {
+                pad: pad::PAD,
+                which: 1,
+                effect: STIFF.to_vec(),
+            }));
+            assert_eq!(at(4, true, 2), STIFF);
+            assert_eq!(at(18, false, 2), STIFF, "the gamepad is still there");
+            assert_eq!(at(20, false, 2), NONE);
+            at(21, true, 2);
+            assert_eq!(at(22, true, 3), NONE, "a new gamepad has no effect");
+        }
+
         /// A charging fault is one line in the log per hand, however often the client reports it.
         #[test]
         fn a_charging_fault_is_logged_once_for_each_hand() {
@@ -2719,24 +3011,56 @@ mod imp {
         #[test]
         fn a_controller_is_gone_half_a_second_after_its_last_report() {
             const MS: u64 = 1_000_000;
+            let reported = |reported_ns| Controller {
+                reported_ns,
+                ..Default::default()
+            };
+            let back = Some("vr controller reports");
             let mut hand = Reports::default();
-            assert!(!hand.arrived(0, 1000 * MS), "no controller shown");
+            assert_eq!(hand.arrived(&reported(0), 1000 * MS), None, "no report yet");
             assert!(!hand.stopped(9000 * MS), "never there");
-            assert!(hand.arrived(7 * MS, 9000 * MS));
-            assert!(!hand.arrived(8 * MS, 9400 * MS));
-            assert!(
-                !hand.arrived(8 * MS + 60_000, 9800 * MS),
-                "the same report again"
-            );
+            assert_eq!(hand.arrived(&reported(7 * MS), 9000 * MS), back);
+            assert_eq!(hand.arrived(&reported(8 * MS), 9400 * MS), None);
+            let again = reported(8 * MS + 60_000);
+            assert_eq!(hand.arrived(&again, 9800 * MS), None, "the same report");
             assert!(!hand.stopped(9900 * MS), "a short silence");
             assert!(hand.stopped(9900 * MS + 1));
             assert!(!hand.stopped(9999 * MS), "once");
-            assert!(!hand.arrived(8 * MS, 9999 * MS), "an old report");
-            assert!(hand.arrived(9 * MS, 9999 * MS));
+            let old = reported(8 * MS);
+            assert_eq!(hand.arrived(&old, 9999 * MS), None, "an old report");
+            assert_eq!(hand.arrived(&reported(9 * MS), 9999 * MS), back);
+        }
+
+        /// The charge and the power state are in a line when they changed, up or down, ten seconds
+        /// after the line before at the earliest.
+        #[test]
+        fn a_changed_charge_is_logged_once_in_ten_seconds() {
+            const MS: u64 = 1_000_000;
+            let mut hand = Reports::default();
+            // A new report each time.
+            let mut line = |at_ms: u64, charge, power| {
+                let c = Controller {
+                    reported_ns: at_ms * MS,
+                    charge,
+                    power,
+                    ..Default::default()
+                };
+                hand.arrived(&c, at_ms * MS)
+            };
+            let changed = Some("vr controller charge");
+            let back = Some("vr controller reports");
+            assert_eq!(line(1_000, Some(25), Power::Battery), back);
+            assert_eq!(line(10_999, Some(15), Power::Battery), None, "too soon");
+            assert_eq!(line(11_000, Some(15), Power::Battery), changed);
+            assert_eq!(line(30_000, Some(15), Power::Battery), None, "the same");
+            assert_eq!(line(30_001, Some(15), Power::Charging), changed);
+            assert_eq!(line(50_000, Some(25), Power::Charging), changed);
+            assert_eq!(line(70_000, None, Power::Charging), changed);
+            assert_eq!(line(69_000, Some(5), Power::Battery), None, "an old report");
         }
 
         /// A client that falls silent while it shows a controller: the stream's next frame after
-        /// half a second logs the controller as gone.
+        /// half a second logs the controller as gone, with the charge of its newest report.
         #[test]
         fn a_silent_clients_controller_is_logged_as_gone() {
             let dir = tempfile::tempdir().expect("a runtime dir");
@@ -2756,15 +3080,19 @@ mod imp {
                 provenance: pf_frame::Provenance::source(1, 0),
             };
             tracing::subscriber::with_default(log.finish(), || {
-                let shown = Controller {
-                    reported_ns: 1_000_000,
-                    ..Default::default()
-                };
-                let state = State {
-                    controllers: [Some(shown), None],
-                    ..head_at(1.0)
-                };
-                poses.take(1, state);
+                for (seq, charge) in [(1u32, 15), (2, 5)] {
+                    let shown = Controller {
+                        reported_ns: u64::from(seq) * 1_000_000,
+                        charge: Some(charge),
+                        power: Power::Battery,
+                        ..Default::default()
+                    };
+                    let state = State {
+                        controllers: [Some(shown), None],
+                        ..head_at(1.0)
+                    };
+                    poses.take(seq, state);
+                }
                 std::thread::sleep(Duration::from_nanos(plane::STALE_NS + 1));
                 session.on_frame(&frame, None);
             });
@@ -2774,8 +3102,11 @@ mod imp {
                 .filter(|l| l.contains("vr controller"))
                 .collect();
             assert_eq!(lines.len(), 2, "{log}");
-            assert!(lines[0].contains("reports hand=Left"), "{log}");
-            assert!(lines[1].contains("gone hand=Left"), "{log}");
+            let [reports, gone] = ["reports", "gone"].map(|what| format!("vr controller {what}"));
+            let there = format!("{reports} hand=Left charge=15 power=Battery");
+            assert!(lines[0].contains(&there), "{log}");
+            let left = format!("{gone} hand=Left charge=5 power=Battery");
+            assert!(lines[1].contains(&left), "{log}");
         }
 
         fn host(server: VrServer) -> Arc<VrHost> {
@@ -2785,6 +3116,7 @@ mod imp {
         /// Poses into `server`'s plane from a session that holds the slot.
         fn poses(server: VrServer) -> VrPoses {
             let (host, stop) = (host(server), Arc::new(AtomicBool::new(false)));
+            let feel = VrPadFeel::new(host.clone(), stop.clone());
             *host.holder.lock().unwrap() = Some(VrHolder {
                 identity: None,
                 session: [0; 16],
@@ -2799,6 +3131,9 @@ mod imp {
                 shown: watch::Sender::default(),
                 faults: [false; 2],
                 reports: Arc::default(),
+                room: Arc::default(),
+                pair: pad::Pair::new(),
+                feel,
             }
         }
 
@@ -2836,6 +3171,9 @@ mod imp {
                 streamed: false,
                 relaunched: false,
                 range: GameRange::default(),
+                flat: flat::FlatGame::default(),
+                room: Arc::default(),
+                kept_mode: KEPT_MODE,
                 au_at: None,
                 reopened: None,
                 before: None,
@@ -3099,6 +3437,66 @@ mod imp {
             (VrHost::new(server, fake.clone()), fake)
         }
 
+        /// SteamVR is on a mount that hangs. The connect that begins the read waits
+        /// [`CONNECT_WAITS`] for it, those behind it do not wait, and each hears what the last read
+        /// that ended found. One thread hangs with the mount, however many connect.
+        #[test]
+        fn a_disk_that_hangs_holds_no_connect() {
+            let fake = steamvr::fake::Fake::new(Default::default());
+            let server = VrServer::new().expect("a server");
+            let host = Arc::new(VrHost::new(server, fake.clone()));
+            let reads = || fake.disk_reads.load(Ordering::SeqCst);
+            for (read, before) in [(1, false), (2, true)] {
+                fake.disk_hangs.store(true, Ordering::SeqCst);
+                let asked = Instant::now();
+                for _ in 0..4 {
+                    assert_eq!(host.offered(), before);
+                }
+                let took = asked.elapsed();
+                assert!(took < 2 * CONNECT_WAITS, "two connects waited: {took:?}");
+                assert_eq!(reads(), read);
+                fake.disk_hangs.store(false, Ordering::SeqCst);
+                let last = host.refreshing.lock().unwrap().take();
+                last.expect("a thread reads").join().unwrap();
+                assert_eq!(reads(), read);
+                assert!(host.offer().load(Ordering::Relaxed));
+            }
+        }
+
+        /// An ask reads the disk itself, and the advert and the next connect hear what it found.
+        #[test]
+        fn an_ask_keeps_what_it_read_as_the_offer() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let (host, _fake) = no_server(dir.path());
+            assert!(!host.offer().load(Ordering::Relaxed));
+            assert_eq!(host.refusal(), None);
+            assert!(host.offer().load(Ordering::Relaxed));
+        }
+
+        /// SteamVR's disk hangs as a start reads from it. The run's lock stays free for the other
+        /// asks, a release and the exit, and the start goes on once the disk answers.
+        #[test]
+        fn a_start_on_a_disk_that_hangs_leaves_the_runs_lock_free() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let (host, fake) = no_server(dir.path());
+            fake.disk_hangs.store(true, Ordering::SeqCst);
+            std::thread::scope(|threads| {
+                let start = threads.spawn(|| host.ensure_running(KEPT_MODE, &|| false));
+                let by = Instant::now() + Duration::from_secs(60);
+                while fake.disk_reads.load(Ordering::SeqCst) == 0 && Instant::now() < by {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let free = host.run.try_lock().is_ok();
+                fake.disk_hangs.store(false, Ordering::SeqCst);
+                start.join().unwrap().unwrap().expect("a run");
+                assert_eq!(fake.disk_reads.load(Ordering::SeqCst), 1);
+                assert!(
+                    free,
+                    "the start holds the run's lock while it reads the disk"
+                );
+            });
+        }
+
         /// The host's run has been in its setup for all of [`SETUP_WITHIN`].
         fn setup_time_over(host: &VrHost) {
             setup_runs_on(host, SETUP_WITHIN);
@@ -3113,6 +3511,32 @@ mod imp {
             *seen = seen.checked_sub(more).expect("an earlier instant");
         }
 
+        /// A display the compositor refuses at the client's size is asked for once more at the
+        /// size every SteamVR takes, and no further.
+        #[test]
+        fn a_kept_display_falls_back_to_the_common_size() {
+            let room = punktfunk_core::Mode {
+                width: 2560,
+                height: 1440,
+                refresh_hz: 90,
+                refresh_mhz: 0,
+            };
+            let asked = |size, takes: &[punktfunk_core::Mode]| {
+                let mut asks = Vec::new();
+                let made = at_size_or_kept_mode(size, |mode| {
+                    asks.push(mode);
+                    anyhow::ensure!(takes.contains(&mode), "refused");
+                    Ok(mode)
+                });
+                (made.ok(), asks)
+            };
+            assert_eq!(asked(room, &[room]), (Some(room), vec![room]));
+            let both = vec![room, KEPT_MODE];
+            assert_eq!(asked(room, &[KEPT_MODE]), (Some(KEPT_MODE), both.clone()));
+            assert_eq!(asked(room, &[]), (None, both));
+            assert_eq!(asked(KEPT_MODE, &[]), (None, vec![KEPT_MODE]));
+        }
+
         /// While a question is open the setup's time stands still, and once it is answered the
         /// setup has all of it again: only then does the run stall. The next launch is the
         /// second, and gives its session until [`AGAIN_WITHIN`] after it.
@@ -3120,7 +3544,10 @@ mod imp {
         fn an_answered_question_gives_the_setup_its_time_again() {
             let dir = tempfile::tempdir().expect("a runtime dir");
             let (host, fake) = no_server(dir.path());
-            let (first_by, launch) = host.ensure_running(&|| false).unwrap().expect("a run");
+            let (first_by, launch) = host
+                .ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             assert!(launch);
             setup_time_over(&host);
             *fake.window.lock().unwrap() = Some("zenity --question");
@@ -3141,7 +3568,10 @@ mod imp {
             let at = Instant::now();
             assert!(host.setup_stalled(&|| false).unwrap(), "the setup stalled");
             assert!(!fake.running(), "the stalled run still runs");
-            let (by, launch) = host.ensure_running(&|| false).unwrap().expect("a run");
+            let (by, launch) = host
+                .ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             assert!(launch && by >= at + AGAIN_WITHIN && by >= first_by);
             setup_time_over(&host);
             let stuck = host.setup_stalled(&|| false).expect_err("no third launch");
@@ -3160,7 +3590,9 @@ mod imp {
             });
             let server = VrServer::bind(&dir.path().join("vr.sock")).expect("bind");
             let host = VrHost::new(server, fake.clone());
-            host.ensure_running(&|| false).unwrap().expect("a run");
+            host.ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             let past = Instant::now().checked_sub(SETUP_WITHIN);
             host.run.lock().unwrap().owned.as_mut().unwrap().seen = past;
             assert!(!host.setup_stalled(&|| false).unwrap(), "a server runs");
@@ -3179,7 +3611,9 @@ mod imp {
             });
             let server = VrServer::bind(&dir.path().join("vr.sock")).expect("bind");
             let host = VrHost::new(server, fake.clone());
-            host.ensure_running(&|| false).unwrap().expect("a run");
+            host.ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             setup_time_over(&host);
             let stuck = host.setup_stalled(&|| false).expect_err("no second launch");
             assert_eq!(stuck.downcast_ref(), Some(&VrRefusal::SetupStuck));
@@ -3217,7 +3651,9 @@ mod imp {
         fn the_owners_steamvr_takes_the_place_of_the_second_launch() {
             let dir = tempfile::tempdir().expect("a runtime dir");
             let (host, fake) = no_server(dir.path());
-            host.ensure_running(&|| false).unwrap().expect("a run");
+            host.ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             setup_time_over(&host);
             assert!(host.setup_stalled(&|| false).unwrap(), "the setup stalled");
             // Once before the start's first scan for SteamVR, once between that and its last.
@@ -3226,7 +3662,7 @@ mod imp {
                 if !late {
                     fake.owner_starts();
                 }
-                assert!(host.ensure_running(&|| false).unwrap().is_none());
+                assert!(host.ensure_running(KEPT_MODE, &|| false).unwrap().is_none());
                 assert!(
                     !host.setup_stalled(&|| false).unwrap(),
                     "a launch is still owed"
@@ -3246,18 +3682,28 @@ mod imp {
         fn an_ask_after_a_swallowed_second_launch_starts_steamvr() {
             let dir = tempfile::tempdir().expect("a runtime dir");
             let (host, fake) = no_server(dir.path());
-            host.ensure_running(&|| false).unwrap().expect("a run");
+            host.ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             setup_time_over(&host);
             assert!(host.setup_stalled(&|| false).unwrap(), "the setup stalled");
-            host.ensure_running(&|| false).unwrap().expect("a run");
+            host.ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             // Before any look at the second run.
             fake.crash();
-            let joined = host.ensure_running(&|| false).unwrap().expect("a run");
+            let joined = host
+                .ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             assert!(!joined.1, "a launch beside one that may still come up");
             second_waited(&host, AGAIN_WITHIN);
             let cause = host.cause();
             assert_eq!(cause.downcast_ref(), Some(&VrRefusal::SetupStuck));
-            let next = host.ensure_running(&|| false).unwrap().expect("a run");
+            let next = host
+                .ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             assert!(next.1, "the ask launched nothing");
             assert_eq!(fake.state.lock().unwrap().launches, 3);
         }
@@ -3268,7 +3714,9 @@ mod imp {
         fn a_question_at_the_end_of_the_wait_is_named() {
             let dir = tempfile::tempdir().expect("a runtime dir");
             let (host, fake) = no_server(dir.path());
-            host.ensure_running(&|| false).unwrap().expect("a run");
+            host.ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             *fake.window.lock().unwrap() = Some("zenity --question");
             let cause = host.cause();
             assert_eq!(cause.downcast_ref(), Some(&VrRefusal::SetupQuestion));
@@ -3286,7 +3734,9 @@ mod imp {
             let server = VrServer::bind(&dir.path().join("vr.sock")).expect("bind");
             let host = Arc::new(VrHost::new(server, fake.clone()));
             host.run.lock().unwrap().claims = 1;
-            host.ensure_running(&|| false).unwrap().expect("a run");
+            host.ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             host.run.lock().unwrap().owned.as_mut().unwrap().asked = true;
             host.release(false);
             std::thread::sleep(Duration::from_millis(500));
@@ -3313,7 +3763,9 @@ mod imp {
             let (host, fake) = no_server(dir.path());
             let host = Arc::new(host);
             host.run.lock().unwrap().claims = 1;
-            host.ensure_running(&|| false).unwrap().expect("a run");
+            host.ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             fake.crash();
             second_waited(&host, AGAIN_WITHIN - Duration::from_millis(200));
             let quit = Instant::now();
@@ -3336,7 +3788,9 @@ mod imp {
             use pf_vr::proto::{driver::DriverLink, msg::FormatModifier};
             let dir = tempfile::tempdir().expect("a runtime dir");
             let (host, fake) = no_server(dir.path());
-            host.ensure_running(&|| false).unwrap().expect("a run");
+            host.ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             setup_time_over(&host);
             let formats = [FormatModifier::new(pf_vr::proto::XB24, 0)];
             let link = DriverLink::connect(&dir.path().join("vr.sock"), &formats);
@@ -3366,7 +3820,9 @@ mod imp {
         fn the_owners_server_is_not_the_runs() {
             let dir = tempfile::tempdir().expect("a runtime dir");
             let (host, fake) = no_server(dir.path());
-            host.ensure_running(&|| false).unwrap().expect("a run");
+            host.ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             setup_time_over(&host);
             host.run.lock().unwrap().owned.as_mut().unwrap().stamp = None;
             fake.owner_starts();
@@ -3380,7 +3836,9 @@ mod imp {
         fn a_stopping_session_ends_no_stalled_run() {
             let dir = tempfile::tempdir().expect("a runtime dir");
             let (host, fake) = no_server(dir.path());
-            host.ensure_running(&|| false).unwrap().expect("a run");
+            host.ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             setup_time_over(&host);
             assert!(!host.setup_stalled(&|| true).unwrap());
             assert!(fake.running(), "the run was ended");
@@ -3394,7 +3852,9 @@ mod imp {
             let (host, fake) = no_server(dir.path());
             let host = Arc::new(host);
             host.run.lock().unwrap().claims = 2;
-            host.ensure_running(&|| false).unwrap().expect("a run");
+            host.ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
             setup_time_over(&host);
             assert!(host.setup_stalled(&|| false).unwrap(), "the setup stalled");
             host.release(false);
@@ -3830,7 +4290,13 @@ mod imp {
             let (old_stop, new_stop) = (Arc::default(), Arc::default());
             let old = open(&old_stop);
             let mut old_poses = old.poses();
+            host.effects.set(pad::GAME, Hand::Right, [1; 11]);
             host.steal(&old_stop);
+            assert_eq!(
+                host.effects.now()[1],
+                [0; 11],
+                "gone with the evicted session"
+            );
             let new = open(&new_stop);
             new.poses().take(1, head_at(1.0));
             old_poses.take(2, head_at(2.0));
@@ -3848,8 +4314,9 @@ mod imp {
             );
             let plane = link.pose_reader().read().expect("the plane holds a pose");
             assert_eq!(plane.head.position[0], 1.0, "the evicted session's pose");
+            host.effects.set(pad::GAME, Hand::Right, [1; 11]);
             drop(new);
-            assert_eq!(host.effects.now()[0], [0; 11], "gone with its session");
+            assert_eq!(host.effects.now(), [[0; 11]; 2], "gone with its session");
         }
 
         /// What a session's output task sends: while the session holds the slot and the grant and
@@ -4068,12 +4535,14 @@ mod imp {
 #[cfg(not(target_os = "linux"))]
 mod none {
     use super::*;
+    use punktfunk_core::input::InputEvent;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
     pub(crate) enum VrHost {}
     pub(in crate::native) enum VrSession {}
     pub(in crate::native) enum VrPoses {}
+    pub(in crate::native) enum VrPadFeel {}
 
     #[cfg_attr(windows, allow(dead_code, reason = "the signal handler is Unix only"))]
     pub(crate) fn stop_on_exit() {}
@@ -4087,6 +4556,10 @@ mod none {
         }
 
         pub(in crate::native) fn offered(&self) -> bool {
+            match *self {}
+        }
+
+        pub(in crate::native) fn offer(&self) -> Arc<AtomicBool> {
             match *self {}
         }
 
@@ -4123,6 +4596,22 @@ mod none {
 
     impl VrSession {
         pub(in crate::native) fn tell_of_games(&self, _told: crate::gamelease::OutcomeTx) {
+            match *self {}
+        }
+
+        pub(in crate::native) fn look_for_flat_games(&self, _told: crate::gamelease::OutcomeTx) {
+            match *self {}
+        }
+
+        pub(in crate::native::stream) fn room_screen_shows(&self, _wanted: bool) -> bool {
+            match *self {}
+        }
+
+        pub(in crate::native::stream) fn size_kept_display(&mut self, _room: punktfunk_core::Mode) {
+            match *self {}
+        }
+
+        pub(in crate::native::stream) fn desk(&self) -> super::super::screens::Desk {
             match *self {}
         }
 
@@ -4168,11 +4657,32 @@ mod none {
             match *self {}
         }
 
+        pub(in crate::native) fn gamepad(
+            &mut self,
+            _chosen: punktfunk_core::config::GamepadPref,
+        ) -> VrPadFeel {
+            match *self {}
+        }
+
+        pub(in crate::native) fn heard(&mut self, _ev: &InputEvent) {
+            match *self {}
+        }
+
         pub(in crate::native) fn take(
             &mut self,
             _seq: u32,
             _s: punktfunk_core::quic::v2::vr::State,
-        ) {
+        ) -> Vec<InputEvent> {
+            match *self {}
+        }
+    }
+
+    impl VrPadFeel {
+        pub(in crate::native) fn rumble(&self, _pad: u16, _low: u16, _high: u16) -> bool {
+            match *self {}
+        }
+
+        pub(in crate::native) fn output(&self, _h: &punktfunk_core::quic::HidOutput) -> bool {
             match *self {}
         }
     }

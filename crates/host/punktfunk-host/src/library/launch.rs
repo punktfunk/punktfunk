@@ -125,11 +125,23 @@ pub fn held_back(view: &View, id: &str) -> bool {
 
 /// The message id and sentence a launch of `id` that [`resolve_launch`] found nothing for in
 /// `view` is refused with. A host that reads the box's library tells a title held back in `view`
-/// from one this desktop can't start, and so does any host for a profile's own title, which
-/// starts on its seat alone; the box says its library lacks any other.
+/// from one this desktop can't start, and names one that belongs to the owner's own launcher. Any
+/// host does so for a profile's own title, which starts on its seat alone; the box says its
+/// library lacks any other.
 pub fn launch_refusal(view: &View, id: &str) -> (&'static str, &'static str) {
     let elsewhere = pf_paths::seat::box_library_dir().is_some() || is_own_id(id);
     if elsewhere && !held_back(view, id) {
+        let theirs = |e: &CustomEntry| {
+            let provider = e.provider.as_deref();
+            has_library_id(e, id) && provider.is_some_and(|p| left_out(p, view.reach))
+        };
+        if catalog().entries.iter().any(theirs) {
+            return (
+                "launch_title_other_account",
+                "Couldn't start that game — it comes from a launcher on another account of this \
+                 PC. Add the game to this profile's library to play it here.",
+            );
+        }
         (
             "launch_title_not_on_desktop",
             "Couldn't start that game — this desktop doesn't have its emulator, launcher or game \
@@ -151,6 +163,13 @@ pub fn launch_refusal(view: &View, id: &str) -> (&'static str, &'static str) {
 /// belonging to the plugin that published the entry.
 fn exec_recipe(entry: &GameEntry) -> Option<ExecRecipe> {
     exec::recipe(entry).or_else(|| emulator::recipe(entry))
+}
+
+/// Whether `cmd.exe` runs `cmdline` as `CreateProcess` would. A plugin's values may be in it, and
+/// `cmd.exe` gives these characters a meaning of its own, some of them inside quotes too.
+#[cfg(any(windows, test))]
+fn reads_the_same_in_cmd(cmdline: &str) -> bool {
+    !cmdline.contains("\\\"") && !cmdline.contains(['%', '&', '|', '<', '>', '^', '\r', '\n'])
 }
 
 // Per-kind launch values. Plugins supply the VALUE; the host builds the URI.
@@ -329,6 +348,22 @@ pub(crate) fn resolvable_launcher_ui(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a line `cmd.exe` can't read as more than one program goes through it.
+    #[test]
+    fn a_line_with_cmd_syntax_does_not_go_through_cmd() {
+        assert!(reads_the_same_in_cmd(
+            r#""D:\Games (x86)\Quail\Quail.exe" -windowed"#
+        ));
+        for line in [
+            r#""D:\Quail.exe" & calc.exe"#,
+            r#""D:\Quail.exe" "%ProgramData%\x""#,
+            r#""D:\Quail.exe" "a\" & calc.exe""#,
+            "\"D:\\Quail.exe\"\ncalc.exe",
+        ] {
+            assert!(!reads_the_same_in_cmd(line), "{line}");
+        }
+    }
 
     #[test]
     fn steam_ui_is_a_closed_two_value_enum() {

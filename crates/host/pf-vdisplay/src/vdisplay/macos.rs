@@ -566,15 +566,17 @@ fn serial(slot: Option<u32>, mode: Mode, hdr: bool, extend: bool, taken: &[u32])
     serial
 }
 
-/// Light a sleeping display before a session builds a display on it: a sleeping display lists
-/// disabled and paints nothing to capture. A display still asleep after [`SETTLE`] is logged
-/// once, and the build goes on to its own errors.
+/// Declare user activity before a session builds a display, and wait for a sleeping one to
+/// light: a sleeping display lists disabled and paints nothing to capture. An awake display
+/// needs the declaration too, for the lock screen ([`declare_user_activity`]). A display still
+/// asleep after [`SETTLE`] is logged once, and the build goes on to its own errors.
 pub(crate) fn wake_displays() {
     // Set while a display has not lit after a full wait, so builds after it skip the wait.
     static GAVE_UP: AtomicBool = AtomicBool::new(false);
     let start = Instant::now();
     let warned = GAVE_UP.load(Ordering::Relaxed);
-    match wake(SETTLE, &GAVE_UP, any_asleep, declare_user_activity) {
+    declare_user_activity();
+    match wake(SETTLE, &GAVE_UP, any_asleep, || {}) {
         Ok(true) => tracing::info!(
             wake_ms = start.elapsed().as_millis() as u64,
             "sleeping display woken for the session"
@@ -653,12 +655,13 @@ fn any_asleep() -> bool {
 }
 
 /// Report a user at this Mac, which lights a sleeping display until the display-sleep timer
-/// runs out. The process keeps one assertion id and passes it back, so a call renews that
-/// assertion instead of adding one.
-fn declare_user_activity() {
+/// runs out. The lock screen needs it as well: on a Mac that went idle while locked, macOS
+/// refuses the correct password until a user is active. The process keeps one assertion id and
+/// passes it back, so a call renews that assertion instead of adding one.
+pub fn declare_user_activity() {
     static ID: Mutex<IOPMAssertionID> = Mutex::new(0);
     let mut id = ID.lock().unwrap_or_else(|e| e.into_inner());
-    let name = CFString::from_static_str("Punktfunk display wake");
+    let name = CFString::from_static_str("Punktfunk user activity");
     // SAFETY: `name` is a live CFString for the call, which copies what it keeps, and `id`
     // points at the locked static, which the call reads and writes before it returns.
     let rc = unsafe {

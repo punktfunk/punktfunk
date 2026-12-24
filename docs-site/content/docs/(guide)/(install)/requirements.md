@@ -78,8 +78,8 @@ sessions run at once, which matters only when many devices stream together.
 A Windows host needs a GPU with a hardware encoder: [Windows](/docs/windows-host#what-you-need). A
 Mac uses its built-in encoder: [macOS](/docs/macos-host#what-you-need).
 
-HDR on Linux needs gamescope with `punktfunk-gamescope`, Hyprland, or GNOME 50 mirroring a real HDR
-monitor: [HDR](/docs/hdr).
+HDR on Linux needs gamescope with `punktfunk-gamescope`, Hyprland with Punktfunk's capture plugin,
+or GNOME 50 mirroring a real HDR monitor: [HDR](/docs/hdr).
 
 ## Network
 

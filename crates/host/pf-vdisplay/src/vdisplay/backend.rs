@@ -412,6 +412,16 @@ pub trait VirtualDisplay: Send {
     /// What this display is: its compositor's own virtual display, or a mirror of one of its
     /// heads. The capture's per-producer contracts key on the kind's compositor.
     fn kind(&self) -> DisplayKind;
+    /// Its picture is another's: the capture of it gives way to any other capture of the same
+    /// PipeWire node, and no absolute input is aimed at it. Default `false`.
+    fn gives_way(&self) -> bool {
+        false
+    }
+    /// The next [`create`](Self::create) would show another source than the last one did: a room
+    /// screen's game moved to another monitor. Default `false`.
+    fn source_moved(&self) -> bool {
+        false
+    }
     /// The name it goes by ([`DisplayKind::name`]): a registry key, a journal and a log field.
     fn name(&self) -> &'static str {
         self.kind().name()

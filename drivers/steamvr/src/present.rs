@@ -14,14 +14,16 @@
 //! its slot, for good.
 
 use crate::ffi::{self, LayerEye, SwapDesc, SwapSet};
+use crate::fov;
 use crate::gpu::{Gpu, FORMATS};
 use crate::link::{Events, Shared};
 use crate::sync::State;
 use ash::vk;
 use pf_vr_proto::msg::{range, semaphore, FormatModifier, FrameReady, Pool};
 use pf_vr_proto::pose::Pose;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -95,6 +97,8 @@ struct Texture {
     view: vk::ImageView,
     format: vk::Format,
     srgb_codes: bool,
+    /// Its process is SteamVR's own ([`steamvrs_own`]), and no VR game.
+    steamvrs: bool,
     wait: Mutex<Wait>,
 }
 
@@ -483,10 +487,19 @@ pub struct Frames {
     ahead_logged: AtomicBool,
     /// The scene layer's format in the last frame: a change is logged.
     scene_logged: AtomicI32,
-    /// The last process that drew the scene in float ([`hdr_game`]); 0 before the first.
+    /// The last process that drew the scene in float ([`float_scene`]); 0 before the first.
     float_pid: AtomicU32,
     /// Whether an HDR game ran in the last frame: a change is logged.
     hdr_logged: AtomicBool,
+    /// The last VR game that drew the scene ([`game_scene`]); 0 before the first.
+    game_pid: AtomicU32,
+    /// Whether a VR game drew in the last frame: a change is logged.
+    game_logged: AtomicBool,
+    /// Whether each process that asked for textures is SteamVR's own, as last logged.
+    judged: Mutex<HashMap<u32, bool>>,
+    /// Each process, the kind of its layer, and what its field of view was found to be, once
+    /// logged.
+    placed_logged: Mutex<HashSet<(u32, &'static str, &'static str)>>,
     /// Recorded copies, to the submit thread, which hands each on to the completion thread.
     jobs: Mutex<Option<SyncSender<Job>>>,
     asks: Mutex<Option<Sender<Arc<Texture>>>>,
@@ -541,6 +554,10 @@ impl Frames {
             scene_logged: AtomicI32::new(0),
             float_pid: AtomicU32::new(0),
             hdr_logged: AtomicBool::new(false),
+            game_pid: AtomicU32::new(0),
+            game_logged: AtomicBool::new(false),
+            judged: Mutex::default(),
+            placed_logged: Mutex::default(),
             jobs: Mutex::new(Some(tx)),
             asks: Mutex::new(Some(ask)),
             threads: Mutex::new(threads),
@@ -591,6 +608,19 @@ impl Frames {
             }
         }
         let set = [0, 1, 2].map(|i| made.get(i).map_or(0, |m| m.0));
+        let (program, steamvrs) = steamvrs_own(Path::new("/proc"), pid);
+        if lock(&self.judged).insert(pid, steamvrs) != Some(steamvrs) {
+            let whose = if steamvrs {
+                "steamvr's own"
+            } else {
+                "a game's"
+            };
+            let program = program.unwrap_or_else(|| "can't be read".into());
+            ffi::log(&format!(
+                "process {pid} is {whose}, program {}",
+                program.display()
+            ));
+        }
         let textures: Vec<_> = made
             .into_iter()
             .map(|(handle, image, memory, view)| {
@@ -604,6 +634,7 @@ impl Frames {
                     view,
                     format,
                     srgb_codes,
+                    steamvrs,
                     wait: Mutex::default(),
                 })
             })
@@ -778,13 +809,14 @@ impl Frames {
     /// `began`: when `Present` did. `marks`: when the buffer was taken, the waits found, the copy
     /// recorded.
     fn render(&self, frame: Submitted, began: Instant, marks: &mut [Instant; 3]) {
-        if frame.layers.is_empty() || self.shared.state().session.is_none() {
+        let headset = self.shared.state().session.as_ref().map(|s| s.projection);
+        let Some(headset) = headset.filter(|_| !frame.layers.is_empty()) else {
             return;
-        }
+        };
         let Some(targets) = lock(&self.targets).clone() else {
             return;
         };
-        let layers = self.layers(&frame.layers);
+        let layers = self.layers(&frame.layers, &headset);
         let Some(scene) = layers.first().map(|eyes| eyes[0].0.format) else {
             return;
         };
@@ -792,18 +824,25 @@ impl Frames {
             ffi::log(&format!("scene layer format {scene:?}"));
         }
         let drawn = float_scene(&layers, |(t, _)| (t.pid, t.format));
-        let hdr = {
+        let game = game_scene(&layers, |(t, _)| (t.pid, t.steamvrs));
+        let (hdr, vr_pid) = {
             let map = lock(&self.textures);
-            hdr_game(
-                &self.float_pid,
-                drawn,
-                map.values().map(|t| (t.pid, t.format)),
+            let float = map.values().filter(|t| t.format == FLOAT).map(|t| t.pid);
+            (
+                still_holds(&self.float_pid, drawn, float),
+                drawing_pid(&self.game_pid, game, map.values().map(|t| t.pid)),
             )
         };
+        let vr_game = vr_pid != 0;
         if self.hdr_logged.swap(hdr, Ordering::Relaxed) != hdr {
             let pid = self.float_pid.load(Ordering::Relaxed);
             let state = if hdr { "holds" } else { "let go of its" };
             ffi::log(&format!("process {pid} {state} float textures"));
+        }
+        if self.game_logged.swap(vr_game, Ordering::Relaxed) != vr_game {
+            let pid = self.game_pid.load(Ordering::Relaxed);
+            let state = if vr_game { "draws" } else { "stopped drawing" };
+            ffi::log(&format!("process {pid} {state} in vr"));
         }
         let textures = unique(&layers);
         // Every texture is looked at, so each one not looked up yet is asked for this frame.
@@ -874,7 +913,8 @@ impl Frames {
                 index,
                 range: if pq { range::PQ } else { range::SDR },
                 hdr_game: hdr.into(),
-                reserved: 0,
+                dashboard: self.shared.dashboard(),
+                vr_pid,
                 pose: frame.pose,
             },
             waits: waits.iter().map(|w| (w.0, w.1)).collect(),
@@ -904,10 +944,17 @@ impl Frames {
         free(&self.gpu, slot);
     }
 
-    /// The layers whose textures are known and whose bounds are sane; none without the scene.
-    fn layers(&self, submitted: &[[LayerEye; 2]]) -> Vec<[(Arc<Texture>, [f32; 4]); 2]> {
+    /// The layers whose textures are known and whose bounds are sane, each with the region to
+    /// show; none without the scene. A game's scene is placed by its own field of view. SteamVR's
+    /// own scene and every overlay are not: no public text says what their matrices describe.
+    fn layers(
+        &self,
+        submitted: &[[LayerEye; 2]],
+        headset: &[[f32; 4]; 2],
+    ) -> Vec<[(Arc<Texture>, [f32; 4]); 2]> {
         let map = lock(&self.textures);
         let mut out = Vec::new();
+        let mut lines = Vec::new();
         for (n, layer) in submitted.iter().enumerate() {
             let eye = |e: &LayerEye| {
                 let b = e.bounds;
@@ -915,12 +962,33 @@ impl Frames {
                     b.iter().all(|v| (0.0..=1.0).contains(v)) && b[0] != b[2] && b[1] != b[3];
                 Some((map.get(&e.texture)?.clone(), b)).filter(|_| sane)
             };
-            match (eye(&layer[0]), eye(&layer[1])) {
-                (Some(l), Some(r)) => out.push([l, r]),
+            let mut pair = match (eye(&layer[0]), eye(&layer[1])) {
+                (Some(l), Some(r)) => [l, r],
                 _ if n == 0 => return Vec::new(),
-                _ => {}
+                _ => continue,
+            };
+            let steamvrs = pair.iter().any(|(t, _)| t.steamvrs);
+            let own = [0, 1].map(|i| fov::place(&layer[i].projection, headset[i], pair[i].1));
+            let (regions, how) = fov::pair(own, [pair[0].1, pair[1].1]);
+            let what = match (n, steamvrs) {
+                (0, false) => {
+                    (pair[0].1, pair[1].1) = (regions[0], regions[1]);
+                    "scene"
+                }
+                (0, true) => "steamvr's own scene, left as it is",
+                _ => "overlay, left as it is",
+            };
+            let pid = pair[0].0.pid;
+            if lock(&self.placed_logged).insert((pid, what, how)) {
+                let [l, r] = [0, 1].map(|i| sight(&layer[i]));
+                lines.push(format!(
+                    "process {pid} {what}: its field of view {how}; left {l}; right {r}"
+                ));
             }
+            out.push(pair);
         }
+        drop(map);
+        lines.iter().for_each(|l| ffi::log(l));
         out
     }
 
@@ -1518,19 +1586,54 @@ fn float_scene<T>(layers: &[[T; 2]], of: impl Fn(&T) -> (u32, vk::Format)) -> Op
     Some(pid)
 }
 
-/// Whether an HDR game runs: the last process that drew the scene in float still holds a float
-/// texture. The layer drawn now can't tell: while the dashboard is open, SteamVR hands over one
-/// 8-bit layer of its own in place of the game's. `textures`: each one's process and format.
-fn hdr_game(
-    last: &AtomicU32,
-    drawn: Option<u32>,
-    mut textures: impl Iterator<Item = (u32, vk::Format)>,
-) -> bool {
+/// The VR game that drew the scene, the first layer. `of`: a texture's process, and whether that
+/// process is SteamVR's own.
+fn game_scene<T>(layers: &[[T; 2]], of: impl Fn(&T) -> (u32, bool)) -> Option<u32> {
+    let (pid, _) = layers.first()?.iter().map(of).find(|(_, own)| !own)?;
+    Some(pid)
+}
+
+/// Whether the last process that `drawn` named still holds a texture of the kind it was named
+/// for. The layer drawn now can't tell: while the dashboard is open, SteamVR hands over one 8-bit
+/// layer of its own in place of the game's. `held`: the process of each texture of that kind.
+fn still_holds(last: &AtomicU32, drawn: Option<u32>, mut held: impl Iterator<Item = u32>) -> bool {
     if let Some(pid) = drawn {
         last.store(pid, Ordering::Relaxed);
     }
     let game = last.load(Ordering::Relaxed);
-    textures.any(|t| t == (game, FLOAT))
+    held.any(|pid| pid == game)
+}
+
+/// The process of the VR game that draws, or 0 once the last one that `drawn` named holds no
+/// texture ([`still_holds`]). `last` keeps naming a game that left.
+fn drawing_pid(last: &AtomicU32, drawn: Option<u32>, held: impl Iterator<Item = u32>) -> u32 {
+    if still_holds(last, drawn, held) {
+        last.load(Ordering::Relaxed)
+    } else {
+        0
+    }
+}
+
+/// The program of process `pid`, and whether it is one in SteamVR's own folder, as its compositor
+/// and SteamVR Home are. The folder is three above this process's own program,
+/// `bin/linux64/vrserver`. The compositor holds a file capability, so its `exe` link reads for
+/// nobody and its command line answers. That names the path as it was typed, `/home/…` where the
+/// kernel says `/var/home/…`, so links are resolved on both sides. A process that can't be read is
+/// a game's.
+fn steamvrs_own(proc: &Path, pid: u32) -> (Option<PathBuf>, bool) {
+    let link = |pid: &str| std::fs::read_link(proc.join(pid).join("exe")).ok();
+    let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let folder = link("self").and_then(|exe| Some(resolved(exe.ancestors().nth(3)?)));
+    let pid = pid.to_string();
+    let first = || {
+        use std::os::unix::ffi::OsStrExt;
+        let argv = std::fs::read(proc.join(&pid).join("cmdline")).ok()?;
+        let arg = argv.split(|b| *b == 0).next()?;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(arg)))
+    };
+    let program = link(&pid).or_else(first).map(|exe| resolved(&exe));
+    let own = matches!((&program, &folder), (Some(p), Some(f)) if p.starts_with(f));
+    (program, own)
 }
 
 /// Each texture once, in layer order.
@@ -1850,6 +1953,16 @@ unsafe fn import_semaphore(gpu: &Gpu, handle: u64) -> Result<vk::Semaphore, Stri
             }
         }
     }
+}
+
+/// What a layer says of its field of view, for the log.
+fn sight(e: &LayerEye) -> String {
+    let [x, y, _, w] = &e.projection;
+    let depth = if e.depth == 0 { "no" } else { "yes" };
+    format!(
+        "rows {x:?} {y:?} last {w:?} bounds {:?} depth {depth}",
+        e.bounds
+    )
 }
 
 /// The blend's objects and the ring of copy slots. A failure leaves what it made: the driver
@@ -2263,7 +2376,10 @@ mod tests {
         const CODES: vk::Format = vk::Format::R8G8B8A8_SRGB;
         let (steamvr, game, other) = ((1, CODES), (7, FLOAT), (8, FLOAT));
         let last = AtomicU32::new(0);
-        let hdr = |drawn, held: &[_]| hdr_game(&last, drawn, held.iter().copied());
+        let hdr = |drawn, held: &[(u32, vk::Format)]| {
+            let float = held.iter().filter(|t| t.1 == FLOAT).map(|t| t.0);
+            still_holds(&last, drawn, float)
+        };
         assert!(!hdr(None, &[steamvr, game]), "nothing drawn in float yet");
         assert!(hdr(Some(7), &[steamvr, game]));
         assert!(hdr(None, &[steamvr, game]), "the dashboard is open");
@@ -2271,6 +2387,95 @@ mod tests {
         assert!(hdr(None, &[steamvr, (7, CODES), game]), "it made another");
         assert!(!hdr(None, &[steamvr, other]), "it left");
         assert!(hdr(Some(8), &[steamvr, other]), "the next game");
+    }
+
+    /// A VR game draws from its first scene until it holds no texture: not while only SteamVR
+    /// has drawn, and on under the dashboard, whose scene is SteamVR's.
+    #[test]
+    fn a_vr_game_draws_as_long_as_it_holds_textures() {
+        const STEAMVR: (u32, bool) = (1, true);
+        const GAME: (u32, bool) = (7, false);
+        let scene = |layers: &[[(u32, bool); 2]]| game_scene(layers, |t| *t);
+        assert_eq!(scene(&[]), None);
+        assert_eq!(scene(&[[STEAMVR; 2]]), None);
+        assert_eq!(scene(&[[GAME; 2], [STEAMVR; 2]]), Some(7));
+        assert_eq!(scene(&[[STEAMVR, GAME]]), Some(7), "one eye");
+        assert_eq!(scene(&[[STEAMVR; 2], [GAME; 2]]), None, "its overlay");
+        let last = AtomicU32::new(0);
+        let draws = |scene_of: (u32, bool), held: &[u32]| {
+            drawing_pid(&last, scene(&[[scene_of; 2]]), held.iter().copied())
+        };
+        assert_eq!(draws(STEAMVR, &[1, 7]), 0, "it has drawn nothing yet");
+        assert_eq!(draws(GAME, &[1, 7]), 7);
+        assert_eq!(draws(STEAMVR, &[1, 7]), 7, "the dashboard is open");
+        assert_eq!(draws(STEAMVR, &[1]), 0, "it left");
+        assert_eq!(draws((8, false), &[1, 8]), 8, "the next game");
+    }
+
+    /// A process of a made-up `/proc`: its number, where its `exe` link leads if it reads, and its
+    /// command line.
+    fn add_process(proc: &Path, pid: &str, exe: Option<String>, argv: &str) {
+        let dir = proc.join(pid);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cmdline"), argv).unwrap();
+        if let Some(exe) = exe {
+            std::os::unix::fs::symlink(exe, dir.join("exe")).unwrap();
+        }
+    }
+
+    /// Bazzite's `/home` leads to `/var/home`. The compositor is SteamVR's own whichever of the
+    /// two names it and this process, and a game beside SteamVR is a game's.
+    #[test]
+    fn steamvrs_own_programs_are_found_through_a_linked_home() {
+        let root = std::env::temp_dir().join(format!("pf-vr-home-{}", std::process::id()));
+        for program in ["SteamVR/bin/linux64/vrcompositor", "Game/bin/game"] {
+            let program = root.join("var/home").join(program);
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            std::fs::write(program, "").unwrap();
+        }
+        std::os::unix::fs::symlink("var/home", root.join("home")).unwrap();
+        let own = [("var/home", "home"), ("home", "var/home")].map(|(this, typed)| {
+            let at = |home: &str, program: &str| format!("{}/{home}/{program}", root.display());
+            let proc = root.join(format!("proc-{}", typed.len()));
+            let vrserver = at(this, "SteamVR/bin/linux64/vrserver");
+            add_process(&proc, "self", Some(vrserver), "");
+            let vrcompositor = at(typed, "SteamVR/bin/linux64/vrcompositor");
+            add_process(&proc, "2", None, &format!("{vrcompositor}\0--x"));
+            add_process(&proc, "3", None, &at(typed, "Game/bin/game"));
+            [2, 3].map(|pid| steamvrs_own(&proc, pid).1)
+        });
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(own, [[true, false]; 2]);
+    }
+
+    /// SteamVR's own are the programs in its folder: the compositor by its command line, as its
+    /// link can't be read, and Home by its link. A game beside that folder and a process that
+    /// can't be read are not.
+    #[test]
+    fn steamvrs_own_programs_are_the_ones_in_its_folder() {
+        let proc = std::env::temp_dir().join(format!("pf-vr-own-{}", std::process::id()));
+        let folder = "/lib/steamapps/common/SteamVR";
+        let add = |pid: &str, exe, argv: &str| add_process(&proc, pid, exe, argv);
+        add("self", Some(format!("{folder}/bin/linux64/vrserver")), "");
+        add(
+            "2",
+            None,
+            &format!("{folder}/bin/linux64/vrcompositor\0--x"),
+        );
+        add(
+            "3",
+            Some(format!("{folder}/tools/home/steamtours")),
+            "home\0",
+        );
+        add("4", Some(format!("{folder} Game/game")), "game\0");
+        add("5", None, "");
+        let own = [2, 3, 4, 5, 6].map(|pid| steamvrs_own(&proc, pid));
+        let _ = std::fs::remove_dir_all(&proc);
+        assert_eq!(
+            own.each_ref().map(|o| o.1),
+            [true, true, false, false, false]
+        );
+        assert_eq!(own[4].0, None, "no such process");
     }
 
     /// A copy is clean while no texture got a newer write; without a semaphore, while
@@ -2466,6 +2671,7 @@ mod tests {
                     gpu: gpu.clone(),
                     handle,
                     pid: 1,
+                    steamvrs: false,
                     set: [handle; 3],
                     image,
                     memory,
@@ -2487,6 +2693,9 @@ mod tests {
                 ],
                 prediction_s: 0.01,
             };
+            if n > 0 {
+                shared.set_dashboard(n == 2);
+            }
             frames.submit_layer(&[eye, eye]);
             frames.present();
             frames.post_present();
@@ -2498,7 +2707,8 @@ mod tests {
             };
             let meta = cap.control().frame(frame.pts_ns).unwrap();
             let float = format == vk::Format::R16G16B16A16_SFLOAT;
-            assert_eq!(meta.hdr_game, float, "case {n}");
+            assert_eq!((meta.hdr_game, meta.vr_pid), (float, 1), "case {n}");
+            assert_eq!(usize::from(meta.dashboard), n);
             // SAFETY: the device is live; the frame's hold keeps the buffer from the driver.
             let got = unsafe { read_back(&gpu, d, format_of(fourcc), frame.width, frame.height) };
             for (e, px) in got.into_iter().enumerate() {

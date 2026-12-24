@@ -16,8 +16,8 @@ use crate::pool::{BufHold, LentPool, PoolKind};
 use anyhow::{anyhow, bail, Context, Result};
 use pf_frame::{CapturedFrame, DmabufFrame, FramePayload, PixelFormat, Provenance};
 use pf_vr_proto::msg::{
-    decode, device, range, refuse, FormatModifier, FrameReady, Haptic, Health, Msg, Pool, Quit,
-    Refuse, Sender, SessionEnd, SessionStart, Welcome, HAPTIC_HZ, MAX_MSG,
+    dashboard, decode, device, range, refuse, FormatModifier, FrameReady, Haptic, Health, Msg,
+    Pool, Quit, Refuse, Sender, SessionEnd, SessionStart, Welcome, HAPTIC_HZ, MAX_MSG,
 };
 use pf_vr_proto::shm::PoseWriter;
 use pf_vr_proto::{monotonic_ns, seqpacket, MAX_POOL, VERSION, XB24, XB30};
@@ -28,7 +28,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -179,6 +179,8 @@ pub(crate) struct Hub {
     pub(crate) cond: Condvar,
     poses: Mutex<PoseWriter>,
     uid: u32,
+    /// [`VrServer::dashboard`]. Written with `state` locked.
+    dashboard: AtomicU16,
     /// [`VrServer::on_haptic`].
     heard: OnceLock<Box<dyn Fn(bool) + Send + Sync>>,
 }
@@ -243,6 +245,7 @@ impl VrServer {
             cond: Condvar::new(),
             poses: Mutex::new(PoseWriter::create().context("create the pose plane")?),
             uid,
+            dashboard: AtomicU16::new(dashboard::UNKNOWN),
             heard: OnceLock::new(),
         });
         Ok(VrServer {
@@ -354,6 +357,10 @@ impl VrServer {
             last_pts: 0,
             delivered: 0,
         });
+        // No frame says what the dashboard did between two sessions.
+        self.hub
+            .dashboard
+            .store(dashboard::UNKNOWN, Ordering::Relaxed);
         start(&mut st);
         drop(st);
         self.hub.cond.notify_all();
@@ -408,6 +415,12 @@ impl VrServer {
     /// The connected driver said SteamVR has a headset of another driver active.
     pub fn other_headset(&self) -> bool {
         self.hub.lock().other_headset
+    }
+
+    /// SteamVR's dashboard, a [`dashboard`] code, as the driver's newest frame said it. `UNKNOWN`
+    /// before a session's first frame and once the driver has left. It waits for no lock.
+    pub fn dashboard(&self) -> u16 {
+        self.hub.dashboard.load(Ordering::Relaxed)
     }
 
     /// The driver of another protocol version refused since a driver last connected, while its
@@ -666,7 +679,10 @@ fn on_message(hub: &Hub, conn: &Arc<Conn>, msg: Msg) -> Result<(), String> {
             driver.caps = Some(caps.list().to_vec());
             start(&mut st);
         }
-        Msg::FrameReady(ready) => on_ready(&mut st, conn, &ready)?,
+        Msg::FrameReady(ready) => {
+            on_ready(&mut st, conn, &ready)?;
+            hub.dashboard.store(ready.dashboard, Ordering::Relaxed);
+        }
         Msg::Haptic(h) => {
             hub.vibrate(st, &[h], true);
             return Ok(());
@@ -690,6 +706,7 @@ fn gone(hub: &Hub, conn: &Arc<Conn>) {
     if left {
         st.driver = None;
         st.other_headset = false;
+        hub.dashboard.store(dashboard::UNKNOWN, Ordering::Relaxed);
         tracing::info!("vr driver disconnected");
     }
     if let Some(s) = st.session.as_mut()
@@ -874,6 +891,8 @@ fn on_ready(st: &mut State, conn: &Arc<Conn>, ready: &FrameReady) -> Result<(), 
         target_ns: ready.target_ns,
         range: ready.range,
         hdr_game: ready.hdr_game == 1,
+        dashboard: ready.dashboard,
+        vr_pid: ready.vr_pid,
         generation: ready.generation,
     });
     let waiting = s.mailbox.replace(CapturedFrame {

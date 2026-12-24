@@ -1,5 +1,5 @@
 //! The Windows virtual-pad managers behind [`PadBackends`](super::PadBackends): UMDF HID, one
-//! per identity. Xbox360 over XUSB stays in `Pads`.
+//! per identity. Xbox360 over XUSB has no row here.
 
 use super::*;
 use crate::inject::eightbitdo_proto::Model as EightBitDo;
@@ -16,7 +16,7 @@ pub(super) const MANAGERS: &[ManagerRow] = &[
     }),
     // HID Xbox, one identity per manager, unless `windows_xbox_hid` picks XUSB: then
     // `degrade_xbox_identity` has folded One and Elite to Xbox360, which falls through to the
-    // XUSB pad in `Pads`. Never both: two devices for one wire pad are two controllers.
+    // caller's XUSB pad. Never both: two devices for one wire pad are two controllers.
     (GamepadPref::Xbox360, |_| {
         windows_xbox_hid()
             .then(XboxWindowsManager::new)

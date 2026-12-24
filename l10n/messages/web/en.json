@@ -1776,7 +1776,7 @@
 	"profiles_seat_account_new": "New account",
 	"profiles_seat_account_new_hint": "Punktfunk creates one, named pf_seat1, pf_seat2 and so on.",
 	"profiles_seat_account_existing": "Existing account",
-	"profiles_seat_account_existing_hint": "A standard account already on the host, with its own Steam and saves.",
+	"profiles_seat_account_existing_hint": "An account already on the host, with its own Steam and saves.",
 	"profiles_seat_account_none": "No Windows account on the host is free.",
 	"profiles_seat_password": "Windows password",
 	"profiles_seat_account_lock": "While a seat uses this account, nobody can sign in to it at the host computer. Remove the profile to allow that again.",

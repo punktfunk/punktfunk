@@ -1,7 +1,8 @@
 // One refresh of the PS VR2's panel, drawn on the GPU: each eye through its lens mesh, showing
 // the newest frame turned to the head's pose over the waiting room and its card of text, and the room
 // screen when there is one. It draws into any texture, so the presenter draws into the display link's
-// drawable and a test into an offscreen one.
+// drawable and a test into an offscreen one. The mirror (`VrMirror.swift`) is the same pass over the
+// left eye alone, without the lens.
 //
 // Axes are OpenVR's tracking axes end to end: metres, +x right, +y up, -z forward. An eye looks
 // down its own -z; a point of its picture at tangents (x, y-down) looks along (x, -y, -1).
@@ -67,7 +68,7 @@ final class VrRenderer {
     private let lens: MTLLibrary
     var hasRoomScreen: Bool { screen != nil }
     /// Reused each refresh; only the target changes.
-    private let pass = MTLRenderPassDescriptor()
+    let pass = MTLRenderPassDescriptor()
 
     /// What one stream's pictures are converted with. Three textures, used in turn: a refresh that
     /// took the newest one just before the next one arrived still reads the one it took, unless two
@@ -87,12 +88,33 @@ final class VrRenderer {
         }
     }
 
-    private struct Eye {
+    fileprivate struct Eye {
         let vertices: MTLBuffer
         let indices: MTLBuffer
         let count: Int
         let tangents: SIMD4<Float>
         let offset: SIMD3<Float>
+
+        init?(_ device: MTLDevice, _ mesh: Psvr2Lens.Mesh, tangents: SIMD4<Float>, offset: SIMD3<Float>) {
+            guard let v = device.makeBuffer(
+                    bytes: mesh.vertices, length: mesh.vertices.count * MemoryLayout<Psvr2Lens.Vertex>.stride),
+                  let i = device.makeBuffer(bytes: mesh.indices, length: mesh.indices.count * 4)
+            else { return nil }
+            (vertices, indices, count) = (v, i, mesh.indices.count)
+            (self.tangents, self.offset) = (tangents, offset)
+        }
+    }
+
+    /// What `encode` draws the mirror with: the left eye alone, flat and as large as its target. It
+    /// shares nothing that a refresh writes.
+    struct Mirror {
+        fileprivate let eyes: [Eye]
+        fileprivate let pass: MTLRenderPassDescriptor
+        /// Takes the room screen's place while there is none. The mirror always draws with one, as only
+        /// that pass scales a frame's codes.
+        let noScreen: VrRoomScreenPicture
+        /// The picture's width and height, in tangents.
+        let shape: CGSize
     }
 
     /// `meshes` overrides the lens meshes, left eye first: a test draws through a plain grid.
@@ -117,13 +139,10 @@ final class VrRenderer {
         else { return nil }
         var eyes: [Eye] = []
         for eye in Psvr2Lens.Eye.allCases {
-            let mesh = meshes?[eye.rawValue] ?? optics.mesh(eye)
-            guard let v = device.makeBuffer(
-                    bytes: mesh.vertices, length: mesh.vertices.count * MemoryLayout<Psvr2Lens.Vertex>.stride),
-                  let i = device.makeBuffer(bytes: mesh.indices, length: mesh.indices.count * 4)
+            guard let eye = Eye(device, meshes?[eye.rawValue] ?? optics.mesh(eye),
+                                tangents: optics.projection(eye), offset: optics.eyeOffset(eye))
             else { return nil }
-            eyes.append(Eye(vertices: v, indices: i, count: mesh.indices.count,
-                            tangents: optics.projection(eye), offset: optics.eyeOffset(eye)))
+            eyes.append(eye)
         }
         self.device = device
         self.queue = queue
@@ -137,9 +156,28 @@ final class VrRenderer {
         self.noFrame = noFrame
         self.cards = cards
         self.eyes = eyes
+        Self.clears(pass)
+    }
+
+    private static func clears(_ pass: MTLRenderPassDescriptor) {
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         pass.colorAttachments[0].storeAction = .store
+    }
+
+    func makeMirror() -> Mirror? {
+        let left = eyes[0], t = left.tangents
+        var flat = Psvr2Lens.grid(cols: 1, rows: 1) { u, v in
+            Psvr2Lens.Sample(r: SIMD2(u, v), g: SIMD2(u, v), b: SIMD2(u, v))
+        }
+        // `vr_lens_vs` gives an eye half of its target, and the mirror's has all of it.
+        for i in flat.vertices.indices { flat.vertices[i].position.x *= 2 }
+        guard let eye = Eye(device, flat, tangents: t, offset: left.offset),
+              let pipeline = Self.lensPipeline(lens, roomScreen: true) else { return nil }
+        let pass = MTLRenderPassDescriptor()
+        Self.clears(pass)
+        return Mirror(eyes: [eye], pass: pass, noScreen: VrRoomScreenPicture(texture: noFrame, pipeline: pipeline),
+                      shape: CGSize(width: CGFloat(t.y - t.x), height: CGFloat(t.w - t.z)))
     }
 
     private static func state(_ library: MTLLibrary, _ vertex: String, _ fragment: MTLFunction?) -> MTLRenderPipelineState? {
@@ -177,10 +215,12 @@ final class VrRenderer {
     /// panel is in; `screen`'s `frameScale` takes a frame converted for the other light there. The
     /// frame holds both eyes side by side, left first, each drawn with that eye's projection; it
     /// covers the room and a `card` that is not over the game. `screen` covers and dims all but a
-    /// card over the game. Allocates nothing of its own.
+    /// card over the game. Allocates nothing of its own. With a `mirror`, `target` has any size and gets
+    /// the mirror's one eye.
     func encode(_ cb: MTLCommandBuffer, into target: MTLTexture, view: VrView, room: SIMD3<Float>,
                 white: Float = 1, frame: VrFrameDraw? = nil, card: VrCardDraw? = nil,
-                screen: VrRoomScreenDraw? = nil) {
+                screen: VrRoomScreenDraw? = nil, mirror: Mirror? = nil) {
+        let pass = mirror?.pass ?? pass, eyes = mirror?.eyes ?? eyes
         pass.colorAttachments[0].texture = target
         guard let encoder = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
         encoder.setRenderPipelineState(screen?.picture.pipeline ?? pipeline)

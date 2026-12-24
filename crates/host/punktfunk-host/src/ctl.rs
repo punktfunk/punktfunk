@@ -144,7 +144,16 @@ fn run(args: &[&str], json: bool) -> Result<()> {
             let url = console_stub();
             #[cfg(target_os = "linux")]
             if url.as_ref().is_err_and(|f| f.code == client::EXIT_PIN) {
-                notify_unverified();
+                notify(pf_l10n::tools::tray_console_unverified);
+            }
+            #[cfg(target_os = "linux")]
+            if rest.contains(&"--open") {
+                let up = url.is_ok() || client::console_listens(CONSOLE);
+                match page_to_open(&url, up) {
+                    Some(page) => open_in_browser(page)?,
+                    None if !up => notify(pf_l10n::tools::tray_console_not_running),
+                    None => {}
+                }
             }
             let url = url?;
             #[cfg(target_os = "macos")]
@@ -899,13 +908,35 @@ fn door_pins(path: &std::path::Path, owner: u32) -> Vec<[u8; 32]> {
         .collect()
 }
 
-/// Tells the person at this desktop that the console button opened nothing: a desktop
-/// notification on the session bus, in their language. Every Linux wrapper of `console-url`
-/// opens nothing on exit 4, so this is the one place that says so.
+/// The page `console-url --open` opens on Linux: the stub, else the console's refused page
+/// when the console is up but no ticket came. `None` opens nothing: no console answers, or
+/// the one that does didn't prove it is this host's.
+#[cfg(any(target_os = "linux", test))]
+fn page_to_open(url: &Result<String>, console_up: bool) -> Option<&str> {
+    match url {
+        Ok(url) => Some(url),
+        Err(f) if f.code == client::EXIT_UNREACHABLE && console_up => Some(PERSON_REFUSED),
+        Err(_) => None,
+    }
+}
+
+/// Hands `page` to the desktop's browser.
 #[cfg(target_os = "linux")]
-fn notify_unverified() {
+fn open_in_browser(page: &str) -> Result<()> {
+    match std::process::Command::new("xdg-open").arg(page).status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(Failure::api(format!("open the browser: {s}"))),
+        Err(e) => Err(Failure::api(format!("open the browser: {e}"))),
+    }
+}
+
+/// Tells the person at this desktop why the console button opened nothing: `message` as a
+/// desktop notification on the session bus, in their language. A launch from the app menu
+/// has no terminal, so this is the one place that says so.
+#[cfg(target_os = "linux")]
+fn notify(message: fn() -> &'static str) {
     pf_l10n::set_languages(&pf_l10n::os_languages());
-    let body = pf_l10n::tools::tray_console_unverified();
+    let body = message();
     let shown = pf_portal::portal_runtime().and_then(|rt| {
         rt.block_on(async {
             let call = async {
@@ -942,7 +973,7 @@ fn notify_unverified() {
 }
 
 /// Where the browser lands when no ticket came: the console's sentence for a refused one.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", test))]
 const PERSON_REFUSED: &str = "https://127.0.0.1:47992/closed?why=refused";
 
 /// Inside a Windows seat: the person's own Punktfunk, with a ticket this session's seat host
@@ -1312,7 +1343,8 @@ CONSOLE
                                  where every local user can read it.
                                  Inside a seat it opens that person's own Punktfunk instead.
                                  Windows: inside a seat only; prints the URL.
-                                 --open also opens it (Windows, macOS).
+                                 --open also opens it. On Linux, with no console running it
+                                 opens nothing and shows a desktop notification.
                                  The console must first present this host's certificate and
                                  name this connection; when it doesn't, nothing is written or
                                  opened and the exit is 4 (Linux also shows a notification).
@@ -1416,6 +1448,18 @@ mod tests {
         let err = console_stub_in(tmp.path(), &runtime, at).unwrap_err();
         assert_eq!(err.code, client::EXIT_PIN, "{}", err.message);
         assert!(!runtime.join("console-open.html").exists());
+    }
+
+    /// `--open` on Linux opens the refused page only where a console is up to serve it.
+    #[test]
+    fn open_lands_on_a_page_only_a_running_console_can_serve() {
+        let stub = Ok("file:///run/user/1000/punktfunk/console-open.html".to_string());
+        assert_eq!(page_to_open(&stub, true), stub.as_deref().ok());
+        let no_ticket = Err(Failure::unreachable("no person token"));
+        assert_eq!(page_to_open(&no_ticket, true), Some(PERSON_REFUSED));
+        assert_eq!(page_to_open(&no_ticket, false), None);
+        let unverified = Err(Failure::new(client::EXIT_PIN, "not this host's"));
+        assert_eq!(page_to_open(&unverified, true), None);
     }
 
     /// The door's pins count only from a file its owner alone writes, in a folder likewise.

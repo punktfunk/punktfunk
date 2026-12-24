@@ -305,7 +305,6 @@ impl Service {
             } => {
                 let wording = trust::pair_error_message;
                 self.start_pair(addr, port, req, wording, move |addr, port, id| {
-                    // Gated on somebody walking to their PC, so the long host budget.
                     NativeClient::pair(
                         addr,
                         port,
@@ -313,7 +312,7 @@ impl Service {
                         store::pq_offer(),
                         &pin,
                         &device_name,
-                        budget::HOST_WAIT,
+                        budget::PAIR,
                     )
                 });
             }

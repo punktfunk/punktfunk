@@ -103,7 +103,7 @@ punktfunk-host ctl approve 3
 | `stats` | Mode, codec and bitrate of the live stream; frame timings and drops while a capture records. |
 | `stats record start\|stop` | Start or stop the performance capture; `stop` saves it to disk. The web console uses the same capture, so only one runs at a time. |
 | `watch` | Host events, one JSON object per line. `--kinds pairing.pending,stream.*` filters them; `--since <seq>` resumes after an event. |
-| `console-url` | Print a link that opens the console already signed in: a `file://` page on Linux and macOS. Inside a seat it opens that person's own console; on Windows it works only inside a seat. `--open` also opens it, on macOS and Windows. When the console can't prove it belongs to this host, nothing opens, and Linux shows a notification. |
+| `console-url` | Print a link that opens the console already signed in: a `file://` page on Linux and macOS. Inside a seat it opens that person's own console; on Windows it works only inside a seat. `--open` also opens it. When the console can't prove it belongs to this host, nothing opens, and Linux shows a notification. Linux does the same when no console is running. |
 
 In `stats`, `target` is the bitrate the encoder aims for and `sent` is what actually left the box;
 `sent` shows only while a capture records. A still screen sends little, so read the `new` fps
@@ -330,8 +330,8 @@ punktfunk-host probe-compositor
 ```
 
 `hdr-probe` answers "why isn't my stream HDR?": a monitor in HDR mode (GNOME), a
-`punktfunk-gamescope` with HDR on, 10-bit HEVC and AV1 encode, and a verdict for Punktfunk's own
-clients and one for Moonlight. Run it with the host service's environment:
+`punktfunk-gamescope` with HDR on, 10-bit HEVC and AV1 encode, the capture plugin on Hyprland,
+and a verdict for Punktfunk's own clients and one for Moonlight. Run it with the host service's environment:
 [HDR → Check it](/docs/hdr#check-it) has the command and reads the output.
 
 `probe-compositor` exits 0 once the compositor is ready, so a bring-up script can wait on it

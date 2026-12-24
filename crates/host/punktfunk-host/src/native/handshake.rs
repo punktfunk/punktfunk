@@ -1283,12 +1283,13 @@ fn server_hello(
         .union(t.caps.features());
     // Further screens only where this session builds displays of its own. gamescope has one
     // output: there the screen set holds them back until the session moves to a desktop, so a
-    // session that can never leave gamescope is not offered them.
-    if matches!(n.source, Punktfunk1Source::Virtual)
+    // session that can never leave gamescope is not offered them. A VR session's further screen
+    // is the room screen, which needs no display of its own.
+    let own_displays = matches!(n.source, Punktfunk1Source::Virtual)
         && t.compositor
             .is_some_and(|c| !c.output().is_the_game() || can_leave_gamescope())
-        && t.tenure.offers_screens()
-    {
+        && t.tenure.offers_screens();
+    if vr.is_some() || own_displays {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_SCREENS);
     }
     if t.host_decides {
@@ -1298,8 +1299,11 @@ fn server_hello(
     if !n.conn.is_web() {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_PCM_PARTS);
     }
-    // A client remembers it per host and offers its headset only where it was set.
-    if n.vr.is_some_and(|v| v.offered()) {
+    // A client remembers it per host and offers its headset only where it was set. It waits for
+    // the disk, for a bounded time: off the runtime's workers.
+    if n.vr
+        .is_some_and(|v| tokio::task::block_in_place(|| v.offered()))
+    {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_VR_OFFER);
     }
     // The bit and the answer go together: a client refuses the bit without one.
@@ -1554,6 +1558,31 @@ async fn preempt_own(n: &Negotiation<'_>) {
     }
 }
 
+/// The rate of a VR stream: `mode` as it is, unless a cap took it below the `asked_hz` of the
+/// client. Then the fastest rate that rounds to the cap or less and that the headset shows
+/// evenly: one of its `rates` (mHz), or one over 2 to 4, where each picture stays up for as many
+/// refreshes. With no such rate the stream runs at the cap itself and judders: the cap binds, and
+/// VR stays on.
+fn even_vr_rate(mode: punktfunk_core::Mode, asked_hz: u32, rates: &[u32]) -> punktfunk_core::Mode {
+    if mode.refresh_hz >= asked_hz {
+        return mode;
+    }
+    let cap = 1..=mode.refresh_hz;
+    let even = rates
+        .iter()
+        .flat_map(|mhz| (1..=4).map(move |n| mode.at_millihz(mhz / n)))
+        .filter(|m| cap.contains(&m.refresh_hz))
+        .max_by_key(|m| m.millihz());
+    let granted = even.unwrap_or(mode);
+    tracing::info!(
+        cap_hz = mode.refresh_hz,
+        granted_hz = %punktfunk_core::config::hz_decimal(granted.millihz()),
+        even = even.is_some(),
+        "vr rate under the cap"
+    );
+    granted
+}
+
 /// The VR session `n` asks for at `hello`'s mode, both eyes side by side, opened on the driver
 /// socket. Only for a client that sets the VR bit and describes its headset, on the native plane
 /// (a browser has no headset) and not for a probe. The mode is checked for `codec` before the
@@ -1561,8 +1590,9 @@ async fn preempt_own(n: &Negotiation<'_>) {
 /// cannot serve refuses the connect with the reason ([`VrRefusal`]). A VR session another client
 /// holds is stolen under `mode_conflict: steal`, else this connect is refused as busy: the
 /// driver has one slot. A slot still held when this connect opens is busy too. `hello` then
-/// holds no launch, and no HDR unless the client follows a format epoch to a panel that goes
-/// above SDR white. `None` is a plain session.
+/// holds the session's rate ([`even_vr_rate`]) and no launch, and no HDR unless the client
+/// follows a format epoch to a panel that goes above SDR white. `None` is a plain session, and
+/// `hello` is as it was.
 ///
 /// [`VrRefusal`]: super::stream::vr::VrRefusal
 async fn open_vr(
@@ -1586,7 +1616,8 @@ async fn open_vr(
     if n.conn.is_web() || n.first.probe_only {
         return Ok(None);
     }
-    let mode = hello.mode;
+    let asked_hz = n.first.hello.mode.refresh_hz;
+    let mode = even_vr_rate(hello.mode, asked_hz, &headset.refresh_mhz);
     crate::encode::validate_dimensions(codec, mode.width, mode.height)
         .context("client-requested vr mode")?;
     crate::encode::validate_refresh(mode.refresh_hz).context("client-requested vr mode")?;
@@ -1622,6 +1653,7 @@ async fn open_vr(
     if !follows || headset.peak_over_sdr_white <= 1.0 {
         hello.video_caps &= !punktfunk_core::quic::VIDEO_CAP_HDR;
     }
+    hello.mode = mode;
     hello.launch = None;
     Ok(Some(opened))
 }
@@ -2506,6 +2538,49 @@ pub(crate) mod tests {
         let joiner = Tenure::of(Some((VideoFit::Fit, (1280, 720))), false);
         assert_eq!(settle(ntsc, joiner, false), (whole, whole));
         assert_eq!(settle(ntsc, Tenure::of(None, true), false), (whole, whole));
+    }
+
+    /// A capped VR stream runs at a panel rate, or one over 2 to 4, that rounds to the cap or less.
+    /// A cap that took nothing away, or that no such rate fits, leaves the mode as it is.
+    #[test]
+    fn a_capped_vr_stream_runs_at_a_rate_the_panel_shows_evenly() {
+        use punktfunk_core::Mode;
+        let asked = Mode::exact(4000, 2040, 119_880);
+        let under = |cap: u32, rates: &[u32]| {
+            let mut mode = asked;
+            mode.refresh_hz = asked.refresh_hz.min(cap);
+            let granted = even_vr_rate(mode, asked.refresh_hz, rates);
+            assert!(granted.refresh_hz <= cap, "over the cap of {cap}");
+            assert_eq!((granted.width, granted.height), (4000, 2040));
+            granted.millihz()
+        };
+        let both = [119_880, 89_910];
+        for (cap, granted) in [
+            (144, 119_880),
+            (120, 119_880),
+            (119, 89_910),
+            (100, 89_910),
+            (90, 89_910),
+            (89, 59_940),
+            (72, 59_940),
+            (60, 59_940),
+            (59, 44_955),
+            (45, 44_955),
+            (44, 39_960),
+            (30, 29_970),
+            (22, 22_477),
+            // None fits.
+            (21, 21_000),
+        ] {
+            assert_eq!(under(cap, &both), granted, "a cap of {cap}");
+            assert_eq!(under(cap, &[89_910, 119_880]), granted, "in any order");
+        }
+        assert_eq!(under(90, &[]), 90_000, "a headset that lists no rate");
+        assert_eq!(under(90, &[119_880]), 59_940, "the panel stays at 120 Hz");
+        assert_eq!(under(60, &[119_880]), 59_940);
+        assert_eq!(under(29, &[119_880]), 29_000);
+        assert_eq!(under(90, &[400]), 90_000, "a rate of no hertz is none");
+        assert_eq!(under(120, &[120_000]), 119_880, "as asked, listed or not");
     }
 
     /// A Mac forwards the pointer to a client that asked, a mirror or a joiner too, and only

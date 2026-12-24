@@ -10,11 +10,13 @@ haptics and its built-in speaker. Nothing is sent while the pad is quiet.
 
 - **A DualSense or DualSense Edge** on the client, plugged in over USB or paired over
   [Bluetooth](#over-bluetooth). On Android, Bluetooth needs Android 12 to 14, Android 16 QPR2, or
-  Android 17 or newer.
-- **A Linux, Windows or Android client.** **Controller haptics** is on by default; **Controller
+  Android 17 or newer. On a Mac the pad has to be on USB.
+- **A Linux, Windows, Android or Mac client.** **Controller haptics** is on by default; **Controller
   speaker** is on by default on Linux and Windows, off on Android
   ([client settings](/docs/client-settings#input)). On Android a wired pad also needs **DualSense
-  over USB** on. The Apple clients play neither.
+  over USB** on. A Mac plays both without a setting of its own, on one DualSense at a time;
+  **Controller rumble** off stops the haptics too. The iPhone, iPad and Apple TV clients play
+  neither.
 - **A Linux or Windows host** with **Controller speaker** on, in the web console under
   **Host → Audio**. It is on by default and covers the haptics too. A Mac host sends neither.
 - **On a Linux host**, a game running under **GE-Proton 11-5 or newer**. Stock Proton doesn't

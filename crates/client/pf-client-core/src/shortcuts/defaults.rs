@@ -61,6 +61,11 @@ pub fn defaults(client: Client, game_mode: bool, legacy_guide_gesture: &str) -> 
             b.push(key(&[], "f11", slot(Fullscreen)));
             b.push(key(&["alt"], "enter", slot(Fullscreen)));
         }
+        Client::Kodi => {
+            b.push(chord("d", slot(EndStream)));
+            b.push(chord("s", slot(Stats)));
+            b.push(chord("o", ring()));
+        }
         Client::Android => {
             b.push(chord("q", slot(ReleaseInput)));
             b.push(chord("o", ring()));

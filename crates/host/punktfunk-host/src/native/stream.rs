@@ -17,6 +17,8 @@ use crate::send_pacing::{frame_driven_enabled, CaptureCredit};
 mod cursor;
 mod encode;
 mod facts;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod fake_desk;
 mod pipeline;
 mod ramp;
 mod rebuild;

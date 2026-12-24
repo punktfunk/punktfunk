@@ -17,6 +17,12 @@ unset CC_x86_64_unknown_linux_gnu CXX_x86_64_unknown_linux_gnu
 # Its own target directory: this build must not touch the release tree the jobs cache.
 CARGO_TARGET_DIR=${PF_STEAMVR_TARGET_DIR:-${TMPDIR:-/tmp}/pf-steamvr-target}
 export CARGO_TARGET_DIR
+# cargo-zigbuild asks `rustc` for its version through sccache. Given rustup's proxy, sccache runs
+# `rustc +stable`, and rustup downloads that whole toolchain. Arch has no rustup.
+if [ -z "${RUSTC:-}" ] && command -v rustup >/dev/null; then
+  RUSTC=$(rustup which rustc)
+  export RUSTC
+fi
 cargo zigbuild --locked --release -p punktfunk-vr-driver --target x86_64-unknown-linux-gnu.2.31
 
 rm -rf "$out"

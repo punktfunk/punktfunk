@@ -33,7 +33,8 @@ no Windows build compiles the solver.
 - `src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp`: cut to
   `JointDeviceState`, without its `Loss` record. Added: `JointDevice`, `JointCameraView` and the
   declarations of `joint_process`, `joint_predict`, `joint_down`, `joint_silent` and `joint_push`, so the joint step runs
-  without the tracker object, its threads and its cameras.
+  without the tracker object, its threads and its cameras. Added too: `joint_searched` and
+  `joint_unconfirmed`, which tell the caller how the searches went and change nothing.
 - `t_constellation_tracker_joint.cpp` beside it: cut to the order of work of one exposure, as
   `joint_process`: follow each device from its prediction, then search for the ones not found by
   the stereo and the oriented first-pose searches over the free blobs, and confirm over three
@@ -51,11 +52,13 @@ no Windows build compiles the solver.
   - `joint_silent`: a device without a motion report within 100 ms of the exposure is followed, unchecked,
     but not searched for.
 - `joint_pose_solver.hpp`: added `WorkBudget`, `budget_spend` and `budget_refine_steps`, the work
-  one exposure's first-pose searches may do, in steps of about 1 ns on an Apple M-series core.
+  one exposure's first-pose searches may do, in steps of about 1 ns on an Apple M-series core. And
+  `Refused`, the candidates a search refused, by rule.
 - `stereo_bootstrap.cpp`, `.hpp` and `oriented_bootstrap.cpp`, `.hpp`: a budget pointer in the
   parameters. A search charges its steps and ends without a pose when the budget runs out; with
-  budget left it does exactly what upstream's does. The comment on the oriented search's coverage of 0.5
-  is ours: upstream's says the orientation prior rules out a pose slipped round the ring.
+  budget left it does exactly what upstream's does. The results have a `Refused`, which is counted
+  and never read there. The comment on the oriented search's coverage of 0.5 is ours: upstream's says
+  the orientation prior rules out a pose slipped round the ring.
 - `t_imu_optical_filter.cpp`, `.h`:
   - F1, `K_START`: `initial_velocity_sigma_m_s` is 5 m/s, was 0.5.
   - F2, `K_LIMIT`: push noise of 10 m/s2 for a sample at the accelerometer's end.

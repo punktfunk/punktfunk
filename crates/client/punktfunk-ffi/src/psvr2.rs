@@ -1157,6 +1157,8 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_at(
     })
 }
 
+#[cfg(all(test, feature = "quic"))]
+pub(crate) use tests::a_controller_crosses_field_by_field;
 #[cfg(test)]
 pub(crate) use tests::the_tracker_answers_from_the_captured_headset;
 
@@ -1460,7 +1462,7 @@ mod tests {
     /// an output as its reports; the left hand, the camera and a detached hand have none.
     #[cfg(feature = "quic")]
     #[test]
-    fn a_controller_crosses_field_by_field() {
+    pub(crate) fn a_controller_crosses_field_by_field() {
         let h = punktfunk_psvr2_headset_new();
         // SAFETY: every handle is live until its free at the end of this block; every buffer is a
         // local or fixture of the length passed, or a documented null case.

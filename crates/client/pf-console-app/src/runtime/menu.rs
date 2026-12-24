@@ -13,12 +13,13 @@ use pf_console_ui::{
 use punktfunk_core::config::{GamepadPref, Mode};
 
 use super::connect::{self, ConnectOutcome, Launch, Started};
+use super::keys::MenuKeys;
 use super::pads::{resolve_kind, MenuPads};
 use super::{testrun, App, UiOutcome, SUSPENDED};
 use crate::core::model::GamepadType;
 use crate::core::perf::{ArtSnapshot, Perf};
 use crate::core::settings::ConsoleSettings;
-use crate::platform::{PadKind, PadSample};
+use crate::platform::{KeyMouse, PadKind, PadSample};
 use crate::service::{Browse, Client, Service};
 use crate::services::discovery::Discovery;
 use crate::services::store::console::ConsoleStore;
@@ -84,14 +85,15 @@ pub(super) fn run(
             // The console reports no headroom figure; the display's HDR bit gates the row.
             hdr_no_headroom: false,
             screen: None,
-            // Hide for me is a profile's own list, and the profile picker is off here.
+            // `Service` answers no `SetHidden` or `FetchHidden`, so no title offers Hide for me.
             hides: false,
             ..Device::default()
         },
         store: Some(store.clone()),
         gpu_cache_bytes: pf_console_ui::DEFAULT_GPU_CACHE_BYTES,
-        profiles: false,
-        // No profile picker, so a locked profile is dialled as it stands.
+        // The host's profile picker: `Service` answers its list, picture, wake and pick.
+        profiles: true,
+        // `Service` has no password prompt, so a locked profile is dialled as it stands.
         prompts_unlock: false,
         languages: app.device.languages.clone(),
     };
@@ -156,7 +158,9 @@ pub(super) fn run(
 
     let mut perf = Perf::new();
     let mut menu_pads = MenuPads::new(app.title.face);
+    let mut menu_keys = MenuKeys::default();
     let mut batch: Vec<PadSample> = Vec::new();
+    let mut keys: Vec<KeyMouse> = Vec::new();
     let mut infos: Vec<PadInfo> = Vec::new();
     let mut menu_out: Vec<MenuEvent> = Vec::new();
     let mut connect: Option<Started> = None;
@@ -176,6 +180,7 @@ pub(super) fn run(
         batch.clear();
         if let Some(pads) = app.pads.as_mut() {
             pads.poll(&mut batch);
+            pads.keys(&mut keys);
         }
         if let Some(scripted) = app.test_run.as_ref().and_then(testrun::TestRun::pad_sample) {
             batch.insert(0, scripted);
@@ -188,6 +193,9 @@ pub(super) fn run(
         }
         for ev in menu_out.drain(..) {
             console.menu(ev, InputSource::Pad);
+        }
+        for ev in keys.drain(..) {
+            menu_keys.step(ev, &mut console);
         }
 
         service.tick();

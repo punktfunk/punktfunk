@@ -9,6 +9,16 @@ use crate::*;
 #[cfg(feature = "quic")]
 use punktfunk_core::audio::plane::PlaneFormat as AudioFormat;
 
+#[cfg(feature = "quic")]
+use punktfunk_core::{
+    audio::pad_mix::{
+        is_haptics_evidence, HapticsLiveness, PadDecode, QuadMixer, MAX_FRAME_SAMPLES, PAD_CHANNELS,
+    },
+    quic::PadAudioFrame,
+};
+#[cfg(feature = "quic")]
+use std::time::Instant;
+
 /// In-core decode for either audio plane ([`punktfunk_core::audio::plane::PlaneDecoder`]), plus the
 /// fixed buffer and drought bookkeeping the C surface needs on top.
 #[cfg(feature = "quic")]
@@ -116,6 +126,80 @@ impl AudioPcmState {
             // Nothing to build from, or libopus declined: write nothing (same as a timeout).
             _ => Ok(0),
         }
+    }
+}
+
+/// One DualSense's decoded sound, behind [`punktfunk_connection_next_pad_pcm`]: core's decode
+/// stage and mixer for the pad and kinds the caller names.
+#[cfg(feature = "quic")]
+pub(super) struct PadPcmState {
+    pad: u8,
+    kinds: u8,
+    stage: PadDecode,
+    mixer: QuadMixer<f32>,
+    /// One decoded stereo frame.
+    stereo: Vec<f32>,
+    /// The four-channel samples handed out. The caller's pointer is good until the next call.
+    pcm: Vec<f32>,
+    haptics: HapticsLiveness,
+}
+
+/// 100 ms: what the mixer holds for a caller that stopped pulling.
+#[cfg(feature = "quic")]
+const PAD_PCM_BACKLOG_FRAMES: usize = 4_800;
+
+#[cfg(feature = "quic")]
+impl Default for PadPcmState {
+    fn default() -> PadPcmState {
+        PadPcmState {
+            pad: 0,
+            kinds: 0,
+            stage: PadDecode::new(false, false),
+            mixer: QuadMixer::new(PAD_PCM_BACKLOG_FRAMES),
+            stereo: Vec::new(),
+            pcm: Vec::new(),
+            haptics: HapticsLiveness::new(),
+        }
+    }
+}
+
+#[cfg(feature = "quic")]
+impl PadPcmState {
+    /// Another pad, or other kinds, starts afresh: no decoder, sample or haptics stamp carries over.
+    fn select(&mut self, pad: u8, kinds: u8) {
+        if (self.pad, self.kinds) == (pad, kinds) {
+            return;
+        }
+        *self = PadPcmState {
+            pad,
+            kinds,
+            stage: PadDecode::new(
+                kinds & PUNKTFUNK_PAD_AUDIO_CAP_HAPTICS != 0,
+                kinds & PUNKTFUNK_PAD_AUDIO_CAP_SPEAKER != 0,
+            ),
+            stereo: vec![0.0; MAX_FRAME_SAMPLES * 2],
+            ..PadPcmState::default()
+        };
+    }
+
+    /// Decode `frame` if it is this pad's and a kind asked for, then move what the mixer has ready
+    /// into `pcm`. Returns the frames there. A call without a frame hands out what was waiting
+    /// for a kind that has since stopped.
+    fn take(&mut self, frame: Option<&PadAudioFrame>, now: Instant) -> usize {
+        if let Some(f) = frame.filter(|f| f.pad == self.pad && self.stage.wants(f.kind)) {
+            if is_haptics_evidence(f, true) {
+                self.haptics.note(self.pad);
+            }
+            self.stage
+                .decode_frame(f, &mut self.stereo, &mut self.mixer, now);
+        }
+        self.pcm.clear();
+        self.mixer.pop(&mut self.pcm, now)
+    }
+
+    /// Haptics are playing on the coils right now, so rumble must leave them alone.
+    fn haptics_live(&self) -> bool {
+        self.haptics.live(self.pad)
     }
 }
 
@@ -634,6 +718,62 @@ pub unsafe extern "C" fn punktfunk_connection_next_pad_audio(
     r.unwrap_or(-1)
 }
 
+/// Next pad-audio sound of pad `pad`, decoded in-core to interleaved 48 kHz f32 in the pad's own
+/// USB audio channel order: speaker on 0/1, voice coils on 2/3 (`channels` = 4). `kinds` is
+/// `PUNKTFUNK_PAD_AUDIO_CAP_*` bits; a kind left out plays silence. Lost packets are concealed.
+/// Another pad's packets are dropped. `seq` and `pts_ns` are 0.
+///
+/// `haptics_live` is written on `Ok` and [`PunktfunkStatus::NoFrame`]: haptics arrived within the
+/// last half second, so motor levels must not reach the pad. A rumble report mutes its coils.
+///
+/// `*out` borrows until the next call. Drains the queue [`punktfunk_connection_next_pad_audio`]
+/// reads: a session uses one or the other.
+///
+/// # Safety
+/// `c` is a valid connection handle; `out` is writable, `haptics_live` null or writable. One
+/// pad-audio puller.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_next_pad_pcm(
+    c: *mut PunktfunkConnection,
+    pad: u8,
+    kinds: u8,
+    out: *mut PunktfunkAudioPcm,
+    haptics_live: *mut bool,
+    timeout_ms: u32,
+) -> PunktfunkStatus {
+    with_conn!(c => {
+        if out.is_null() {
+            return PunktfunkStatus::NullPointer;
+        }
+        let mut state = lock_recover(&c.pad_pcm);
+        state.select(pad, kinds);
+        let frame = c
+            .inner
+            .next_pad_audio(std::time::Duration::from_millis(timeout_ms as u64));
+        // `None` folds timeout and closed; the shutdown flag tells them apart.
+        if frame.is_none() && c.inner.is_session_ended() {
+            return PunktfunkStatus::Closed;
+        }
+        let frames = state.take(frame.as_ref(), Instant::now());
+        // SAFETY: null or writable, per the caller contract.
+        unsafe { put(haptics_live, state.haptics_live()) };
+        if frames == 0 {
+            return PunktfunkStatus::NoFrame;
+        }
+        let pcm = PunktfunkAudioPcm {
+            samples: state.pcm.as_ptr(),
+            frame_count: frames as u32,
+            channels: PAD_CHANNELS as u8,
+            seq: 0,
+            pts_ns: 0,
+        };
+        // SAFETY: writable, per the caller contract.
+        unsafe { put(out, pcm) };
+        PunktfunkStatus::Ok
+    })
+}
+
 /// Declare pad `pad`'s 0xD1 render caps. Call at attach, before arrival; bits
 /// fold into arrival flags 8/9. Latest-wins; unknown bits masked.
 ///
@@ -655,6 +795,91 @@ pub unsafe extern "C" fn punktfunk_connection_set_pad_audio_caps(
 #[cfg(all(test, feature = "quic"))]
 mod tests {
     use super::*;
+
+    /// One wire packet of a steady tone, `ms` long.
+    fn pad_packet(pad: u8, kind: u8, seq: u32, ms: usize) -> PadAudioFrame {
+        let mut enc = opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Audio)
+            .expect("opus encoder");
+        let tone: Vec<f32> = (0..ms * 48 * 2)
+            .map(|i| 0.5 * ((i / 2) as f32 * 0.1).sin())
+            .collect();
+        PadAudioFrame {
+            pad,
+            kind,
+            seq,
+            pts_ns: 0,
+            opus: enc.encode_vec_float(&tone, 4_000).expect("one frame"),
+        }
+    }
+
+    /// The loudest sample of each of the four channels.
+    fn pad_peaks(pcm: &[f32]) -> [f32; PAD_CHANNELS] {
+        let mut peaks = [0f32; PAD_CHANNELS];
+        for (i, s) in pcm.iter().enumerate() {
+            peaks[i % PAD_CHANNELS] = peaks[i % PAD_CHANNELS].max(s.abs());
+        }
+        peaks
+    }
+
+    const HAPTICS: u8 = PUNKTFUNK_PAD_AUDIO_CAP_HAPTICS;
+    const SPEAKER: u8 = PUNKTFUNK_PAD_AUDIO_CAP_SPEAKER;
+    const KIND_HAPTICS: u8 = punktfunk_core::quic::PAD_AUDIO_KIND_HAPTICS;
+    const KIND_SPEAKER: u8 = punktfunk_core::quic::PAD_AUDIO_KIND_SPEAKER;
+
+    /// The pad's USB audio device plays channels 0/1 on the speaker and 2/3 on the coils.
+    #[test]
+    fn pad_pcm_puts_the_speaker_first_and_haptics_on_the_coils() {
+        for (kind, loud, quiet) in [
+            (KIND_SPEAKER, [0, 1], [2, 3]),
+            (KIND_HAPTICS, [2, 3], [0, 1]),
+        ] {
+            let mut state = PadPcmState::default();
+            state.select(1, HAPTICS | SPEAKER);
+            let frames = state.take(Some(&pad_packet(1, kind, 0, 10)), Instant::now());
+            assert_eq!(frames, 480, "kind {kind}: 10 ms");
+            assert_eq!(state.pcm.len(), 480 * PAD_CHANNELS);
+            let peaks = pad_peaks(&state.pcm);
+            assert!(
+                loud.iter().all(|&c| peaks[c] > 0.1),
+                "kind {kind}: {peaks:?}"
+            );
+            assert!(
+                quiet.iter().all(|&c| peaks[c] == 0.0),
+                "kind {kind}: {peaks:?}"
+            );
+        }
+    }
+
+    /// The queue carries every pad's sound; one pad's device plays its own.
+    #[test]
+    fn pad_pcm_leaves_another_pads_sound_out() {
+        let mut state = PadPcmState::default();
+        state.select(1, HAPTICS | SPEAKER);
+        let other = pad_packet(2, KIND_HAPTICS, 0, 5);
+        assert_eq!(state.take(Some(&other), Instant::now()), 0);
+        assert!(!state.haptics_live());
+        let own = pad_packet(1, KIND_HAPTICS, 0, 5);
+        assert_eq!(state.take(Some(&own), Instant::now()), 240);
+    }
+
+    /// Rumble gives way only to haptics this caller plays: not to speaker sound, not to a kind
+    /// it did not ask for, not to an empty keep-alive, not to the pad it played before.
+    #[test]
+    fn pad_haptics_take_the_coils_from_rumble_only_while_played() {
+        let mut state = PadPcmState::default();
+        state.select(0, HAPTICS | SPEAKER);
+        state.take(Some(&pad_packet(0, KIND_SPEAKER, 0, 10)), Instant::now());
+        assert!(!state.haptics_live(), "speaker sound");
+        let mut empty = pad_packet(0, KIND_HAPTICS, 0, 5);
+        empty.opus.clear();
+        state.take(Some(&empty), Instant::now());
+        assert!(!state.haptics_live(), "empty keep-alive");
+        state.take(Some(&pad_packet(0, KIND_HAPTICS, 1, 5)), Instant::now());
+        assert!(state.haptics_live(), "played haptics");
+        state.select(0, SPEAKER);
+        state.take(Some(&pad_packet(0, KIND_HAPTICS, 2, 5)), Instant::now());
+        assert!(!state.haptics_live(), "haptics nobody asked for");
+    }
 
     /// Opus on `0xC9`, 48 kHz, 16-bit, stereo — what an embedder that does not call
     /// `punktfunk_connect_ex11` still gets.

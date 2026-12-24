@@ -776,7 +776,7 @@ pub enum GamepadEvent {
     /// Sunshine arrival metadata; precedes the first [`Self::State`] for that pad.
     Arrival {
         index: u8,
-        /// 0 unknown, 1 xbox, 2 ps, 3 nintendo.
+        /// 0 unknown, 1 xbox, 2 ps, 3 nintendo, 4 steam.
         kind: u8,
         /// LI_CCAP_* bits (0x02 = rumble).
         capabilities: u16,

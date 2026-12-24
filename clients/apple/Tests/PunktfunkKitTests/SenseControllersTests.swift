@@ -566,6 +566,7 @@ final class SenseControllersTests: XCTestCase {
         XCTAssertEqual(waiting.opens, 0)
         try wait(5) { waiting.opens == 2 }
         try wait { holder.closes == 1 }
+        bus.settle()
         waiting.report(trigger: 0, at: t)
         XCTAssertNotNil(at(t, of: controllers).left)
     }
@@ -577,8 +578,9 @@ final class SenseControllersTests: XCTestCase {
         let holder = bus.connect(.left)
         Thread.sleep(forTimeInterval: 0.25)
         let new = bus.connect(.left, refuses: 1)
-        XCTAssertEqual(holder.closes, 1)
+        XCTAssertNoThrow(try wait { holder.closes == 1 }, "the silent holder was not closed")
         try wait(5) { new.opens == 2 }
+        bus.settle()
         new.report(trigger: 0, at: t)
         XCTAssertNotNil(at(t, of: controllers).left)
     }
@@ -599,12 +601,96 @@ final class SenseControllersTests: XCTestCase {
         XCTAssertNotNil(at(t, of: controllers).left)
     }
 
+    /// The log lines since `begin` that hold `text`, without their time.
+    private func logged(_ text: String, since begin: String) -> [String] {
+        let all = ClientLogRing.render(header: "").components(separatedBy: begin)
+        return all.last!.split(separator: "\n").filter { $0.contains(text) }.map { line in
+            line.range(of: "sense controller").map { String(line[$0.lowerBound...]) } ?? String(line)
+        }
+    }
+
+    private func begin() -> String {
+        let begin = "begin \(UUID().uuidString)"
+        ClientLogRing.note(begin)
+        return begin
+    }
+
+    /// A silence that ends with the device still connected is logged with its length, and with how
+    /// late the report that ends it was read. A damaged report ends none.
+    func testTheLogHasEachSilenceThatEnds() throws {
+        let (controllers, bus) = try quick(silentS: 0.5)
+        defer { controllers.close() }
+        let begin = begin(), again = "sense controller reports again"
+        let left = bus.connect(.left), right = bus.connect(.right)
+        // The first report comes long after the opening, and no report was before it.
+        right.report(at: t + 5_000 * ms)
+        left.report(at: t)
+        left.report(at: t + 499 * ms, lateNs: 450 * ms)
+        left.brokenReport(at: t + 1_200 * ms)
+        XCTAssertEqual(logged(again, since: begin), [])
+        left.report(at: t + 2_369 * ms, lateNs: 3 * ms)
+        XCTAssertEqual(logged(again, since: begin), ["\(again) hand=left silent_ms=1870 late_ms=3"])
+        left.report(at: t + 2_384 * ms)
+        right.report(at: t + 5_500 * ms, lateNs: 498 * ms)
+        XCTAssertEqual(logged(again, since: begin).dropFirst(), ["\(again) hand=right silent_ms=500 late_ms=498"])
+        XCTAssertEqual([left.opens, left.closes], [1, 0])
+    }
+
+    /// A controller's end says how long it was there, how long it was silent before it went, its
+    /// longest gap before that, and the longest that a report waited to be read.
+    func testTheLogTellsHowAControllerWasBeforeItWent() throws {
+        let begin = begin(), released = "sense controller released"
+        let left = bus.connect(.left), right = bus.connect(.right)
+        let now = Int64(Psvr2Device.now())
+        for (at, lateNs) in [(-3_000, 2), (-2_985, 0), (-1_752, 41), (-1_700, 5)] as [(Int64, Int64)] {
+            left.report(at: now + at * ms, lateNs: lateNs * ms)
+        }
+        left.brokenReport(at: now)
+        for _ in 0..<2 { right.brokenReport(at: now) }
+        Thread.sleep(forTimeInterval: 0.3)
+        bus.disconnect(left)
+        bus.disconnect(right)
+        let line = { (text: String) in self.logged(released + text, since: begin).first }
+        let (ofLeft, ofRight) = (" hand=left reports=4 refused=1 ", " hand=right reports=0 refused=2 ")
+        try wait { line(ofLeft) != nil && line(ofRight) != nil }
+        func number(_ name: String, _ line: String) throws -> Double {
+            let word = try XCTUnwrap(line.split(separator: " ").first { $0.hasPrefix(name + "=") })
+            return try XCTUnwrap(Double(word.dropFirst(name.count + 1)))
+        }
+        let l = try XCTUnwrap(line(ofLeft))
+        XCTAssertTrue(l.hasSuffix(" longest_gap_ms=1233 late_ms=41"), l)
+        // 60: a slow machine.
+        XCTAssertTrue((0.3...60).contains(try number("lived_s", l)), l)
+        XCTAssertTrue((2_000...61_700).contains(try number("silent_ms", l)), l)
+        // One without a report that the core took was silent from its opening.
+        let r = try XCTUnwrap(line(ofRight))
+        XCTAssertTrue(r.hasSuffix(" longest_gap_ms=0 late_ms=0"), r)
+        XCTAssertTrue((300...60_000).contains(try number("silent_ms", r)), r)
+    }
+
+    /// A controller that macOS refuses at each try is named once after the last, and again after the
+    /// tries that a controller which comes or goes starts. One that waits for its hand is not named.
+    func testTheLogNamesAControllerThatStaysClosed() throws {
+        let begin = begin(), closed = "sense controller stays closed"
+        _ = bus.connect(.left)
+        _ = bus.connect(.left)
+        let refused = bus.connect(.right, refuses: .max)
+        try wait { logged(closed, since: begin).count == 1 }
+        XCTAssertEqual(refused.opens, 3)
+        XCTAssertEqual(logged(closed, since: begin), ["\(closed) hand=right tries=3: macOS refused each"])
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(logged(closed, since: begin).count, 1)
+        bus.disconnect(bus.connect(.left))
+        try wait { logged(closed, since: begin).count == 2 }
+        XCTAssertEqual(logged(closed, since: begin).last, "\(closed) hand=right tries=3: macOS refused each")
+    }
+
     /// A clear while a spare waits for its holder's silence: the look that was due opens nothing.
     func testAClearStopsTheWatchForSilence() {
         final class Heard { var ns = Int64(Psvr2Device.now()) }
         let queue = DispatchQueue(label: "hands"), heard = Heard()
         let hands = SenseHands(
-            queue: queue, silentS: 0.1, take: { $0.open(onReport: { _, _ in }) },
+            queue: queue, silentS: 0.1, take: { $0.open(onReport: { _, _, _ in }) },
             heardNs: { _ in heard.ns }, release: { _ in }, forget: { _ in })
         let holder = FakeSenseDevice(.left), waiting = FakeSenseDevice(.left)
         queue.sync {
@@ -726,7 +812,7 @@ final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
     private let stall: DispatchSemaphore?
     private let lock = NSLock()
     private var halves: [[UInt8]?]
-    private var onReport: ((UnsafeRawBufferPointer, Int64) -> Void)?
+    private var onReport: ((UnsafeRawBufferPointer, Int64, Int64) -> Void)?
     private var sequence: UInt32 = 0
     private var reports: [Sent] = []
     private var refusals: [[UInt8]] = []
@@ -755,7 +841,7 @@ final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
     var amplitudes: [UInt8] { sent.map { $0.bytes[5] } }
     var effects: [[UInt8]] { sent.map { [UInt8]($0.bytes[7..<18]) } }
 
-    func open(onReport: @escaping (UnsafeRawBufferPointer, Int64) -> Void) -> Bool {
+    func open(onReport: @escaping (UnsafeRawBufferPointer, Int64, Int64) -> Void) -> Bool {
         note("open")
         if opens <= refuses { return false }
         self.onReport = onReport
@@ -787,8 +873,8 @@ final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
 
     func close() { note("close") }
 
-    /// A Bluetooth report at rest.
-    func report(trigger: UInt8 = 0, buttons: [UInt8] = [0, 0, 0], at ns: Int64) {
+    /// A Bluetooth report at rest, which macOS had `lateNs` before.
+    func report(trigger: UInt8 = 0, buttons: [UInt8] = [0, 0, 0], at ns: Int64, lateNs: Int64 = 0) {
         sequence += 1
         var b = [UInt8](repeating: 0, count: 78)
         b[0] = 0x31
@@ -802,14 +888,14 @@ final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
         withUnsafeBytes(of: DualSenseHID.crc32(seed: 0xA1, b[..<74]).littleEndian) {
             b.replaceSubrange(74..<78, with: $0)
         }
-        b.withUnsafeBytes { onReport?($0, ns) }
+        b.withUnsafeBytes { onReport?($0, ns, lateNs) }
     }
 
     /// A Bluetooth report whose checksum does not fit.
     func brokenReport(at ns: Int64) {
         var b = [UInt8](repeating: 0, count: 78)
         b[0] = 0x31
-        b.withUnsafeBytes { onReport?($0, ns) }
+        b.withUnsafeBytes { onReport?($0, ns, 0) }
     }
 
     /// The same on a cable: 64 bytes, without a checksum.
@@ -818,7 +904,7 @@ final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
         var b = [UInt8](repeating: 0, count: 64)
         b[0] = 0x01
         withUnsafeBytes(of: sequence.littleEndian) { b.replaceSubrange(12..<16, with: $0) }
-        b.withUnsafeBytes { onReport?($0, ns) }
+        b.withUnsafeBytes { onReport?($0, ns, 0) }
     }
 }
 #endif

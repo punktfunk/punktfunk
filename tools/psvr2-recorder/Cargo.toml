@@ -16,6 +16,10 @@ publish = false
 anyhow = "1"
 pf-psvr2 = { path = "../../crates/client/pf-psvr2" }
 
+# What the learner of the cameras' places makes of a recording. Its C++ takes GCC's or Clang's flags.
+[target.'cfg(unix)'.dependencies]
+pf-psvr2 = { path = "../../crates/client/pf-psvr2", features = ["hands"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 

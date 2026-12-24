@@ -14,6 +14,7 @@ use super::of_headset::tests::{headset, record};
 use super::of_headset::CAMERA0;
 use super::solver_tests::{reading_of, rig};
 use super::tests::{moving_report, status_report, T0};
+use super::tracking_log::tests::number;
 use super::*;
 
 const EXPOSURE_NS: i64 = 16_683_000;
@@ -1299,7 +1300,7 @@ fn a_file_is_solved_without_a_controller_too() {
 }
 
 /// Packets of ten exposures a second, for a session that is closed at any moment.
-fn packets(made: &Made, n: usize) -> Vec<(i64, Vec<u8>)> {
+pub(crate) fn packets(made: &Made, n: usize) -> Vec<(i64, Vec<u8>)> {
     let lens = &made.play.rig.calibration.cameras[0].lens;
     let at = |k: usize| T0 + k as i64 * 100 * MS;
     let packet = |t: i64| light_packet((t / 1000) as u32, lens, &made.play.lights(t));
@@ -1858,6 +1859,71 @@ fn a_glide_goes_on_while_the_solver_is_busy() {
         }
     }
     assert_eq!(found, 2);
+}
+
+/// Both hands are lost and found again four times in 10 s, and by its number a light report comes
+/// after two that never came.
+#[test]
+fn the_log_tells_how_the_hands_were_tracked() {
+    let mut app = App::new();
+    let log = Log::default();
+    let _on = tracing::subscriber::set_default(log.clone());
+    // While a program has one log, `tracing` drops for good each line that a thread without it
+    // writes first. Other tests write this one.
+    let _second = tracing::Dispatch::new(Log::default());
+    let lines = |app: &mut App| -> Vec<String> {
+        for _ in 0..1_300 {
+            app.refresh(true);
+            let mut all = std::mem::take(&mut *lock(&log.0));
+            all.retain(|line| line.starts_with("vr hand tracking "));
+            if !all.is_empty() {
+                return all;
+            }
+        }
+        panic!("no line in 10 s");
+    };
+    assert_eq!(lines(&mut app).len(), 2);
+    let before = app.s.hands.status();
+    let mut jumps = [0f32; 2];
+    for _ in 0..4 {
+        (0..59).for_each(|_| _ = app.refresh(false));
+        let mut last = app.refresh(false);
+        for _ in 0..60 {
+            let now = app.refresh(true);
+            for (jump, (last, now)) in jumps.iter_mut().zip(last.into_iter().zip(now)) {
+                if now.place.tracked && !last.place.tracked {
+                    *jump = jump.max(apart(now.solved, last.place));
+                }
+            }
+            last = now;
+        }
+    }
+    let mut packet = app.s.packet();
+    // The newest exposure once more, which is not solved.
+    packet[8..12].copy_from_slice(&(((app.s.t - EXPOSURE_NS) / 1000) as u32).to_le_bytes());
+    packet[20] = 3;
+    let _ = app.s.hands.lights(&packet, app.now);
+    let told = lines(&mut app);
+    let of = app.s.hands.status().exposures - before.exposures;
+    for ((line, side), jump) in told.iter().zip(["left", "right"]).zip(jumps) {
+        let start = format!("vr hand tracking hand={side} reports=66");
+        assert!(line.starts_with(&start), "{line}");
+        assert!(line.contains(" longest_gap_ms=15 gaps=0 seen="), "{line}");
+        let of = format!(" of={of} far=0 missed=2 solve_ms=");
+        assert!(line.contains(&of), "{line}");
+        // No light timing runs here, so no flash is at a place or at a look.
+        assert_eq!(line.matches("none").count(), 2, "{line}");
+        assert_eq!(number(line, "left_over"), "none/none");
+        assert!(line.contains(" returns=4 "), "{line}");
+        let n = |key| -> f32 { number(line, key).parse().unwrap() };
+        // Hidden for 500 ms, then found and confirmed.
+        assert!((500.0..600.0).contains(&n("longest_unseen_ms")), "{line}");
+        assert!(n("unseen_ms") < 20.0 && n("matched") >= 5.0, "{line}");
+        assert!(n("found") >= 4.0 && n("searches") > 4.0 * 30.0, "{line}");
+        // The app asks up to 8 ms after the find, and the hand moves at up to 1.6 m/s.
+        assert!((n("jump_mm") - jump * 1e3).abs() < 15.0, "{jump} m: {line}");
+    }
+    assert_eq!(told.len(), 2);
 }
 
 /// The headset's clock starts over lower than a glide that is over, so each moment asked for lies far

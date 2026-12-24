@@ -5,7 +5,9 @@ use crate::collate::GroupKey;
 use crate::collections::Collection;
 use crate::library::{initials, store_label, LibraryGame};
 use crate::theme::{art_sampling, corner, fill, stroke, Fonts, Frame, PanelStroke, W};
-use skia_safe::{Canvas, Color4f, Image, Matrix, Point, RRect, Rect, TileMode};
+use skia_safe::{
+    Canvas, Color4f, IRect, Image, Matrix, Point, RRect, Rect, RoundOut as _, TileMode,
+};
 use std::collections::HashMap;
 
 // Same width as home.rs's host tile; the height and corner are this tile's own.
@@ -31,6 +33,8 @@ const PLATE_OUTSET: f64 = 3.0;
 const PLATE_DX: f64 = 1.5;
 const PLATE_DY: f64 = 2.0;
 const PLATE_ALPHA: f32 = 0.38;
+/// Full strength, for telling one ink from another.
+const WHOLE: f32 = 1.0;
 
 /// The centred part of `img` with `cell`'s aspect.
 pub(crate) fn crop(img: &Image, cell: Rect) -> Rect {
@@ -95,41 +99,56 @@ pub(crate) fn paint_tile(
     // Device-pixel floor, same as `theme::panel`: a sub-pixel hairline smears.
     let hair = fk.max(1.0) as f32;
     // Back to front so `fan[0]` (sort-first, the group's face) lands on top.
-    for n in (0..slots).rev() {
-        canvas.save();
-        canvas.concat(&fan_matrix(front, n, fk));
-        match have.get(n) {
-            Some(img) => {
-                plate(canvas, ui, rr, fk);
-                draw_cover(canvas, img, front, rr);
-                // Recede toward the ground (`shade` tracks the palette). A colour
-                // filter would cost a `save_layer` per cover — the deck must not.
-                if n > 0 {
-                    canvas.draw_rrect(rr, &fill(ui.shade(0.14 * n as f32)));
+    let deck = |canvas: &Canvas| {
+        for n in (0..slots).rev() {
+            canvas.save();
+            canvas.concat(&fan_matrix(front, n, fk));
+            match have.get(n) {
+                Some(img) => {
+                    plate(canvas, ui, rr, fk);
+                    draw_cover(canvas, img, front, rr);
+                    // Recede toward the ground (`shade` tracks the palette). A colour
+                    // filter would cost a `save_layer` per cover — the deck must not.
+                    if n > 0 {
+                        canvas.draw_rrect(rr, &fill(ui.shade(0.14 * n as f32)));
+                    }
+                    // Plate under, ink hairline on top: an edge on both palettes.
+                    // Stronger rim on back cards; they need the separation more.
+                    canvas.draw_rrect(
+                        rr.with_inset((hair / 2.0, hair / 2.0)),
+                        &stroke(ui.fg(if n == 0 { 0.18 } else { 0.28 }), hair),
+                    );
                 }
-                // Plate under, ink hairline on top: an edge on both palettes.
-                // Stronger rim on back cards; they need the separation more.
-                canvas.draw_rrect(
-                    rr.with_inset((hair / 2.0, hair / 2.0)),
-                    &stroke(ui.fg(if n == 0 { 0.18 } else { 0.28 }), hair),
-                );
+                // Front slot with no art: finished monogram, not a gap. Art-less ROMs stay this.
+                None if n == 0 => {
+                    plate(canvas, ui, rr, fk);
+                    draw_monogram(canvas, ui, fonts, &c.label, front, rr, hair);
+                }
+                // Empty silhouette, no plate (nothing to cast a shadow). Keeps deck depth
+                // so the tile does not change shape as posters arrive.
+                None => {
+                    canvas.draw_rrect(rr, &fill(ui.shade(0.10)));
+                    canvas.draw_rrect(
+                        rr.with_inset((hair / 2.0, hair / 2.0)),
+                        &stroke(ui.fg(0.12), hair),
+                    );
+                }
             }
-            // Front slot with no art: finished monogram, not a gap. Art-less ROMs stay this.
-            None if n == 0 => {
-                plate(canvas, ui, rr, fk);
-                draw_monogram(canvas, ui, fonts, &c.label, front, rr, hair);
-            }
-            // Empty silhouette, no plate (nothing to cast a shadow). Keeps deck depth
-            // so the tile does not change shape as posters arrive.
-            None => {
-                canvas.draw_rrect(rr, &fill(ui.shade(0.10)));
-                canvas.draw_rrect(
-                    rr.with_inset((hair / 2.0, hair / 2.0)),
-                    &stroke(ui.fg(0.12), hair),
-                );
-            }
+            canvas.restore();
         }
-        canvas.restore();
+    };
+    let ids: Vec<u32> = have.iter().map(|img| img.unique_id()).collect();
+    let ink = [ui.shade(WHOLE), ui.fg(WHOLE), ui.accent(WHOLE)].map(|c| c.to_bytes());
+    let key = (
+        ids,
+        slots,
+        &c.label,
+        fk.to_bits(),
+        ink,
+        ui.shadow(WHOLE).to_bits(),
+    );
+    if !crate::kept::draw(canvas, key, fan_area(front, slots, fk), 1.0, deck) {
+        deck(canvas);
     }
 
     // Bottom rail, full inner width — same place the host tile puts name and address.
@@ -194,6 +213,17 @@ fn fan_matrix(front: Rect, n: usize, k: f64) -> Matrix {
     m.pre_rotate((FAN_ROT_DEG * n) as f32, pivot);
     m.pre_scale((s, s), pivot);
     m
+}
+
+/// What `slots` cards and their plates cover, on whole pixels.
+fn fan_area(front: Rect, slots: usize, k: f64) -> Rect {
+    let mut area = front;
+    for n in 1..slots {
+        area.join(fan_matrix(front, n, k).map_rect(front).0);
+    }
+    let air = ((PLATE_OUTSET + PLATE_DY) * k) as f32;
+    let whole: IRect = area.with_outset((air, air)).round_out();
+    Rect::from_irect(whole)
 }
 
 /// Contact shadow under one card. Drawn, not sampled from the cover.

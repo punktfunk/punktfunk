@@ -1,0 +1,150 @@
+# Builds the Kodi add-on for CoreELEC boxes (script.punktfunk, packaging/kodi/bundle.sh) and
+# publishes it to Gitea's generic registry:
+#
+#   https://git.unom.io/api/packages/unom/generic/punktfunk-kodi/<version>/script.punktfunk-<version>.zip
+#   …/latest/addons.xml     the index our Kodi repository reads (packaging/kodi/repository.punktfunk)
+#   …/canary/addons.xml     the same for the newest build of main
+#   …/repository/repository.punktfunk-<its own version>.zip
+#
+# A tag also attaches the zip to the Gitea release. The repository itself is a small add-on that
+# only names those addresses. The website's /kodi page (unom/punktfunk-website) links to its zip by
+# version: raise both together.
+#
+# Cross-compiled like deb.yml's arm64 client: the fleet has no arm64 runner.
+name: kodi
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [main]
+    # The crates are checked by scripts/ci/check-workflow-paths.py.
+    paths:
+      - 'clients/kodi/**'
+      - 'crates/client/**'
+      - 'crates/codec/pf-amcodec/**'
+      - 'crates/codec/pf-bitstream/**'
+      - 'crates/codec/pf-libva/**'
+      - 'crates/codec/pf-v4l2/**'
+      - 'crates/codec/pf-v4l2dec/**'
+      - 'crates/codec/pf-vaapi/**'
+      - 'crates/codec/pf-vkdecode/**'
+      - 'crates/codec/pyrowave-sys/**'
+      - 'crates/core/**'
+      - 'l10n/**'
+      - 'clients/decky/assets/icon.png'
+      - 'clients/shared/**'
+      - 'packaging/kodi/**'
+      - 'ci/skia-binaries.sh'
+      - 'scripts/ci/ensure-sccache.sh'
+      - 'scripts/ci/gitea-release.sh'
+      - 'scripts/ci/pf-version.sh'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'LICENSE-MIT'
+      - 'LICENSE-APACHE'
+      - '.gitea/workflows/kodi.yml'
+    tags: ['v*']
+  workflow_dispatch:
+
+env:
+  REGISTRY: git.unom.io
+  OWNER: unom
+  PACKAGE: punktfunk-kodi
+
+jobs:
+  build-publish:
+    runs-on: ubuntu-24.04
+    container:
+      image: 192.168.1.58:5010/punktfunk-rust-ci-arm64cross:latest
+    timeout-minutes: 60
+    env:
+      SKIA_BINARIES_URL: file:///opt/skia-binaries/skia-binaries-{key}.tar.gz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Repository version
+        run: |
+          V=$(sed -n 's/^<addon .* version="\([^"]*\)".*/\1/p' packaging/kodi/repository.punktfunk/addon.xml)
+          test -n "$V"
+          echo "REPOSITORY=repository.punktfunk-$V.zip" >> "$GITHUB_ENV"
+
+      - name: sccache (no-op once the image bakes it)
+        run: sh scripts/ci/ensure-sccache.sh
+
+      - name: Version + channel
+        run: |
+          eval "$(bash scripts/ci/pf-version.sh)"
+          # Kodi compares versions as dotted numbers, so a canary is <major>.<minor>.<run>.
+          case "$GITHUB_REF" in
+            refs/tags/v*) V=$PF_BASE; ALIAS=latest ;;
+            *)            V=$PF_MAJOR.$PF_MINOR.$GITHUB_RUN_NUMBER; ALIAS=canary ;;
+          esac
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+          echo "ALIAS=$ALIAS" >> "$GITHUB_ENV"
+          echo "kodi add-on $V -> '$ALIAS'"
+
+      # SDL is built from source and finds what it may load at run time through these headers.
+      - name: arm64 ALSA and udev
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libasound2-dev:arm64 libudev-dev:arm64 python3
+
+      - name: Prebuilt Skia (no-op once the image bakes it)
+        run: sh ci/skia-binaries.sh aarch64-unknown-linux-gnu/cpu
+
+      - name: Restore cargo home
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+          key: cargo-home-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-home-
+
+      - name: Build the add-on
+        env:
+          PUNKTFUNK_BUILD_VERSION: ${{ env.VERSION }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          cargo build --release --locked --target aarch64-unknown-linux-gnu \
+            -p punktfunk-client-kodi --features bundled
+          STRIP=aarch64-linux-gnu-strip sh packaging/kodi/bundle.sh \
+            target/aarch64-unknown-linux-gnu/release/punktfunk-kodi "$VERSION" dist
+          # Fail here rather than shipping a build for the runner's own processor.
+          for file in dist/script.punktfunk/bin/* dist/script.punktfunk/lib/*; do
+            readelf -h "$file" | grep -q AArch64 || { echo "ERROR: $file is not AArch64"; exit 1; }
+          done
+
+      - name: sccache stats (visibility only)
+        if: always()
+        run: sccache --show-stats
+
+      - name: Publish to the Gitea generic registry
+        env:
+          TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          BASE="https://$REGISTRY/api/packages/$OWNER/generic/$PACKAGE"
+          # The registry refuses a second upload of a file, and a tag can run twice.
+          put() {  # <file> <folder>
+            curl -fsS -o /dev/null --user "enricobuehler:$TOKEN" -X DELETE "$BASE/$2/$1" || true
+            curl -fsS --user "enricobuehler:$TOKEN" --upload-file "dist/$1" "$BASE/$2/$1"
+          }
+          zip=script.punktfunk-$VERSION.zip
+          # The index goes last: it never names a zip that isn't there yet.
+          for file in "$zip" "$zip.sha256" icon.png; do put "$file" "$VERSION"; done
+          for file in addons.xml addons.xml.sha256; do put "$file" "$ALIAS"; done
+          # Published once: a changed repository gets a new version.
+          curl -fsSL -o /dev/null "$BASE/repository/$REPOSITORY" || put "$REPOSITORY" repository
+          echo "$BASE/$VERSION/$zip"
+
+      - name: Attach the zip to the Gitea release (stable tags only)
+        if: startsWith(gitea.ref, 'refs/tags/v')
+        env:
+          GITEA_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          . scripts/ci/gitea-release.sh
+          RID=$(ensure_release "$GITHUB_REF_NAME" "$GITHUB_REF_NAME" auto)
+          upsert_asset "$RID" "dist/script.punktfunk-$VERSION.zip"

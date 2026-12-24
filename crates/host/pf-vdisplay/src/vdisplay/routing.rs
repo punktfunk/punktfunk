@@ -973,7 +973,13 @@ pub fn mark_session() -> SessionMark {
 /// whose compositor is not up yet. What ran in that session went down with it.
 #[cfg(target_os = "linux")]
 pub fn session_left(mark: SessionMark) -> bool {
-    mark_session() != mark || gamescope::box_left_idled_session()
+    left(mark, mark_session(), gamescope::box_left_idled_session)
+}
+
+/// [`session_left`] on its inputs. `idled_ended` is asked only while the box still shows `mark`.
+#[cfg(target_os = "linux")]
+fn left(mark: SessionMark, now: SessionMark, idled_ended: impl FnOnce() -> bool) -> bool {
+    now != mark || idled_ended()
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -998,19 +1004,24 @@ mod tests {
     use super::*;
 
     /// A launch's session is left once the box shows another compositor, or another instance
-    /// of the same one: what ran in it went down with it.
+    /// of the same one: what ran in it went down with it. The table takes made-up marks, because
+    /// other tests of this binary run processes named `gamescope`.
     #[test]
     fn a_session_is_left_once_the_box_shows_another() {
-        let now = mark_session();
-        assert!(!session_left(now), "what the box shows now is not left");
-        let restarted = SessionMark {
-            pid: Some(now.pid.map_or(1, |p| p.wrapping_add(1))),
-            ..now
-        };
-        assert!(
-            session_left(restarted),
-            "another instance of the compositor"
-        );
+        use crate::ActiveKind::{DesktopKde, Gaming, None as Nothing};
+        let at = |kind, pid| SessionMark { kind, pid };
+        let mark = at(Gaming, Some(7));
+        for (now, idled_ended, want, why) in [
+            (mark, false, false, "what the box shows now"),
+            (mark, true, true, "the box ended the idled login"),
+            (at(Gaming, Some(8)), false, true, "another instance"),
+            (at(DesktopKde, Some(9)), false, true, "another compositor"),
+            (at(Nothing, None), false, true, "no session"),
+        ] {
+            assert_eq!(left(mark, now, || idled_ended), want, "{why}");
+        }
+        // No box shows this mark: a live Game Mode always has a pid.
+        assert!(session_left(at(Gaming, None)), "the live read");
     }
 
     #[test]

@@ -59,6 +59,9 @@ public final class VrPresenter: @unchecked Sendable {
     private let newest = OSAllocatedUnfairLock<(frame: Frame?, screen: RoomScreen?)>(uncheckedState: (nil, nil))
     /// The card to show, number 0 for none, swapped in by `say`.
     private let newestCard = OSAllocatedUnfairLock<(number: UInt64, overGame: Bool)>(initialState: (0, false))
+    /// The newest scene that showed in the headset, for the mirror; nil before the first. It stays while
+    /// the panel is black.
+    let lastScene = OSAllocatedUnfairLock<VrScene?>(uncheckedState: nil)
     private let hdr: VrHdr
     private let lights: OSAllocatedUnfairLock<VrLightSwitch>
     /// Has the headset set to a light and tells whether it took the level, without blocking.
@@ -436,6 +439,11 @@ public final class VrPresenter: @unchecked Sendable {
             }
             renderer.encode(cb, into: texture, view: view, room: room?.centre ?? .zero,
                             white: white, frame: draw.frame, card: card, screen: shown)
+            // Never waits: a refresh that finds the mirror reading is one the mirror goes without.
+            lastScene.withLockIfAvailableUnchecked {
+                $0 = VrScene(target: target, view: view, room: room, card: card,
+                             screen: screen.map { ($0.0.place, $0.0.weight) })
+            }
             return (draw.use, presented, newest, head)
         case .black(let ask):
             renderer.encodeBlack(cb, into: texture)
@@ -447,6 +455,29 @@ public final class VrPresenter: @unchecked Sendable {
             }
             return (.room, blackPresented, newest, head)
         }
+    }
+
+    /// Encodes `scene` as the left eye sees it, over all of `target`, with the newest pictures. SDR white
+    /// gets the top code whatever light each picture was made for, and the highlights above it are cut.
+    /// It takes `newest` as `stats` does, and nothing else that a refresh takes.
+    func encodeMirror(_ cb: MTLCommandBuffer, into target: MTLTexture, scene: VrScene, with mirror: VrRenderer.Mirror) {
+        let (frame, asked) = newest.withLockUnchecked { $0 }
+        let generation = scene.room?.generation
+        var view = scene.view
+        let use = Self.frameDraw(frame, seenAt: scene.target, head: view.orientation, generation: generation).use
+        // The frame stands still and all else turns to it. A frame turned to the head uncovers the room
+        // along its edges, in plain view on a flat screen.
+        if case .turned = use, let pose = frame?.renderPose {
+            view = VrView(position: pose.position, orientation: pose.orientation)
+        }
+        let draw = Self.frameDraw(frame, seenAt: scene.target, head: view.orientation, generation: generation)
+        var screen = VrRoomScreenDraw(picture: mirror.noScreen, place: VrRoomScreenPlace(for: .origin, last: nil), weight: 0)
+        if let at = scene.screen, let (drawn, light) = asked?.picture {
+            screen = VrRoomScreenDraw(picture: drawn, place: at.place, weight: at.weight, scale: 1 / hdr.white(light))
+        }
+        screen.frameScale = 1 / hdr.white(frame?.light ?? .sdr)
+        renderer.encode(cb, into: target, view: view, room: scene.room?.centre ?? .zero, frame: draw.frame,
+                        card: scene.card, screen: screen, mirror: mirror)
     }
 
     /// Frame `f` as a refresh seen at `time` draws it, turned to `head`, the head's orientation,
@@ -574,8 +605,8 @@ enum VrDisplay {
             ?? fits.first
     }
 
-    /// The mode a session runs in, by its whole hertz: 120 where the display offers it, else 90.
-    /// A session keeps it, as another mode turns the panel black for a moment. `asked` is
+    /// The mode a session starts in, by its whole hertz: 120 where the display offers it, else 90.
+    /// Only a host's lower rate moves it, as a change turns the panel black for a moment. `asked` is
     /// `PUNKTFUNK_VR_HZ`, a diagnostic switch to compare the two; it picks an offered mode only.
     static func rate(_ modes: [ModeFacts], asked: String? = nil) -> Int {
         let offered = { (hz: Int) in milliHz[hz] != nil && pick(modes, hz: hz) != nil }
@@ -642,46 +673,55 @@ enum VrDisplay {
         case unavailable
     }
 
-    /// Asks macOS to put the headset's display on the desktop, until this process exits. These
-    /// are the two orders Control Center sends for Extended Display. The first is private, so it
-    /// is looked up by name, and the App Store build leaves this code out.
-    static func askForDesktop() -> Asked {
+    /// Asks macOS to put the headset's display on the desktop, until `takeOffDesktop` or this
+    /// process exits.
+    static func askForDesktop() -> Asked { order(onto: true) }
+
+    /// Takes the display off the desktop again. Only for a display that `askForDesktop` put there.
+    static func takeOffDesktop() { _ = order(onto: false) }
+
+    /// Orders the headset's display onto the desktop or off it, for this process only. Control
+    /// Center sends the same: one order for Stop Extending, and for Extended Display a second one
+    /// that ends mirroring. The first is private, so it is looked up by name, and the App Store
+    /// build leaves this code out.
+    private static func order(onto: Bool) -> Asked {
         #if PUNKTFUNK_APP_STORE
         return .unavailable
         #else
         typealias List = @convention(c) (UInt32, UnsafeMutablePointer<UInt32>?, UnsafeMutablePointer<UInt32>) -> Int32
         typealias SetIndependent = @convention(c) (CGDisplayConfigRef, UInt32, Bool) -> Int32
+        let way = onto ? "onto" : "off"
         guard let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW),
               let list = dlsym(skyLight, "SLSGetDisplayList"),
               let setIndependent = dlsym(skyLight, "SLSConfigureDisplayIndependentOutput")
         else {
-            presenterLog.warning("vr display not asked onto the desktop: this macOS has no such call")
+            presenterLog.warning("vr display not asked \(way) the desktop: this macOS has no such call")
             return .unavailable
         }
         func refused(_ step: String, _ code: Int32) -> Asked {
-            presenterLog.warning("vr display not brought onto the desktop: \(step) refused (CGError \(code))")
+            presenterLog.warning("vr display not brought \(way) the desktop: \(step) refused (CGError \(code))")
             return .refused
         }
         // The public list leaves out a display that is off the desktop.
         var ids = [UInt32](repeating: 0, count: 32), n: UInt32 = 0
         let listed = unsafeBitCast(list, to: List.self)(UInt32(ids.count), &ids, &n)
         guard listed == 0 else { return refused("display list", listed) }
-        guard find() == nil, let id = headset(among: rows(ids.prefix(Int(n)))) else {
-            presenterLog.warning("vr display not asked onto the desktop: none is kept off it")
+        guard (find() == nil) == onto, let id = headset(among: rows(ids.prefix(Int(n)))) else {
+            presenterLog.warning("vr display not asked \(way) the desktop: none is \(onto ? "kept off" : "on") it")
             return .refused
         }
         var config: CGDisplayConfigRef?
         let begun = CGBeginDisplayConfiguration(&config)
         guard begun == .success, let config else { return refused("display change", begun.rawValue) }
-        var set = unsafeBitCast(setIndependent, to: SetIndependent.self)(config, id, false)
-        if set == 0 { set = CGConfigureDisplayMirrorOfDisplay(config, id, kCGNullDirectDisplay).rawValue }
+        var set = unsafeBitCast(setIndependent, to: SetIndependent.self)(config, id, !onto)
+        if set == 0, onto { set = CGConfigureDisplayMirrorOfDisplay(config, id, kCGNullDirectDisplay).rawValue }
         guard set == 0 else {
             CGCancelDisplayConfiguration(config)
             return refused("desktop order", set)
         }
         let done = CGCompleteDisplayConfiguration(config, .forAppOnly)
         guard done == .success else { return refused("display change", done.rawValue) }
-        presenterLog.info("vr display asked onto the desktop")
+        presenterLog.info("vr display asked \(way) the desktop")
         return .taken
         #endif
     }

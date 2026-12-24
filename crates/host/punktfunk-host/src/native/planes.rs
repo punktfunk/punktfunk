@@ -134,7 +134,8 @@ impl SessionPlanes {
 /// client's feedback, and that writes a VR session's `poses` to the pose plane. Grants, pad slots
 /// and the pad feed come from the session's `controls`; the pointer route, seat devices and mic
 /// from the scope's planes; the rumble lease and the Steam pad fold from its `knobs`. The
-/// touchpad and pen it builds are the ones in `sinks`. The scope joins the thread.
+/// touchpad and pen it builds are the ones in `sinks`. What a game plays on the VR controllers'
+/// gamepad goes to `vr_feel`. The scope joins the thread.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_input_plane(
     scope: &mut SessionScope,
@@ -154,6 +155,7 @@ pub(super) fn spawn_input_plane(
     knobs: SessionKnobs,
     record: Option<super::abr::Recorder>,
     poses: Option<super::stream::vr::VrPoses>,
+    vr_feel: Option<super::stream::vr::VrPadFeel>,
 ) -> Result<()> {
     let conn = scope.conn().clone();
     let mic_tx = scope.planes().mic_tx.clone();
@@ -190,6 +192,7 @@ pub(super) fn spawn_input_plane(
                     stop,
                     counters,
                     knobs,
+                    vr_feel,
                 )
             })
             .context("spawn input thread")?;
@@ -321,6 +324,11 @@ pub(super) fn spawn_planes(
         audio_epochs,
     } = ends;
     let (controls, counters) = (&wired.controls, &who.counters);
+    let mut poses = n.vr.as_ref().map(super::stream::vr::VrSession::poses);
+    if let Some(poses) = &poses {
+        poses.send_output(conn.clone(), controls.grants.clone());
+    }
+    let vr_feel = poses.as_mut().map(|poses| poses.gamepad(hello.gamepad));
     spawn_input_plane(
         scope,
         welcome,
@@ -335,12 +343,15 @@ pub(super) fn spawn_planes(
         feedback_tx,
         who.knobs,
         wired.shared.record.clone(),
-        n.vr.as_ref()
-            .map(super::stream::vr::VrSession::poses)
-            .inspect(|poses| poses.send_output(conn.clone(), controls.grants.clone())),
+        poses,
+        vr_feel,
     )?;
     if let Some(vr) = &n.vr {
         vr.tell_of_games(wired.launch_outcome_tx.clone());
+        let shows_one = punktfunk_core::quic::v2::registry::FEATURE_SCREENS;
+        if n.features.has(shows_one) {
+            vr.look_for_flat_games(wired.launch_outcome_tx.clone());
+        }
     }
     // Handshake complete: CONNECTED. A client rejected earlier never emits either.
     emit_connected(

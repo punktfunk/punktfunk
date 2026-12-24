@@ -56,7 +56,7 @@ Running both is fine for a trial. If something acts up, stop the other host firs
 | `apps.json` | The [game library](/docs/game-library), filled by launcher [plugins](/docs/plugins) and custom titles from the console |
 | Per-app prep/undo commands | [Per-app prep/undo](/docs/automation#per-app-prepundo), plus events and hooks |
 | `sunshine.conf` | `host.env` ([Configuration](/docs/configuration)) and the console |
-| HDR through the virtual display | [HDR](/docs/hdr): Windows, macOS, and Linux on gamescope or Hyprland |
+| HDR through the virtual display | [HDR](/docs/hdr): Windows, macOS, and Linux on gamescope, or on Hyprland with the capture plugin |
 | Clipboard, Wake-on-LAN | [Shared clipboard](/docs/clipboard), [Wake-on-LAN](/docs/wake-on-lan) |
 
 ## Migrating for good

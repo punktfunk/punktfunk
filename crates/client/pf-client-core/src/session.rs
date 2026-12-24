@@ -847,6 +847,7 @@ fn dial(
             view: params.view,
             display_mm: params.display_mm,
             monitor_mm: params.monitor_mm,
+            on_pq_pin: name.map(crate::trust::pq_keep),
             ..ConnectParams::new(
                 &params.host,
                 params.port,
