@@ -887,6 +887,7 @@ dependencies = [
 name = "pf-invite"
 version = "0.49.0"
 dependencies = [
+ "chacha20poly1305",
  "hmac 0.13.0",
  "sha2 0.11.3",
 ]
@@ -977,6 +978,7 @@ dependencies = [
  "if-addrs",
  "libc",
  "opus",
+ "pf-invite",
  "pf-video-codec",
  "quinn",
  "quinn-udp",

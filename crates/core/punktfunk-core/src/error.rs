@@ -33,6 +33,36 @@ pub enum PunktfunkError {
     /// [`Self::Timeout`]) and a failed PIN ([`Self::Crypto`]).
     #[error("rejected by host: {0}")]
     Rejected(crate::reject::RejectReason, crate::quic::Refused),
+    /// A connect through an invite ended before it could dial the host. An operator who
+    /// declines or never decides is [`Self::Rejected`], as on a connect over QUIC.
+    #[error("join by invite: {0}")]
+    Invite(#[from] InviteError),
+}
+
+/// Why an invite led to no host. Each asks something else of the person who opened the link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum InviteError {
+    /// Its name did not resolve, or it never answered.
+    #[error("no answer from the invite server")]
+    ServerUnreachable,
+    /// The server has not known it for 30 s: the invite is closed, or its host is off.
+    #[error("no host at the invite server for this invite")]
+    Gone,
+    /// The host says the invite has ended.
+    #[error("the invite has ended")]
+    Ended,
+    /// The host says so many devices wait for approval that it takes no more.
+    #[error("too many devices wait for approval")]
+    TooManyWaiting,
+    /// The invite server speaks only newer versions: update this app.
+    #[error("the invite server needs a newer client")]
+    AppOutdated,
+    /// The invite server speaks only older versions: whoever runs it updates it.
+    #[error("the invite server runs an older version")]
+    ServerOutdated,
+    /// The host let the device in, but no packet passed between them. The approval stands.
+    #[error("no direct path to the host")]
+    NoPath,
 }
 
 pub type Result<T> = core::result::Result<T, PunktfunkError>;
@@ -118,6 +148,16 @@ impl PunktfunkError {
                     R::HostNeedsUpdate => PunktfunkStatus::RejectedHostNeedsUpdate,
                 }
             }
+            // The C ABI takes no invite, so these have no status of their own.
+            PunktfunkError::Invite(e) => match e {
+                InviteError::ServerUnreachable | InviteError::NoPath => PunktfunkStatus::Timeout,
+                InviteError::Gone | InviteError::Ended | InviteError::TooManyWaiting => {
+                    PunktfunkStatus::Closed
+                }
+                InviteError::AppOutdated | InviteError::ServerOutdated => {
+                    PunktfunkStatus::Unsupported
+                }
+            },
         }
     }
 }

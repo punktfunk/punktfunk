@@ -106,6 +106,15 @@ fn local_ipv4s() -> Vec<Ipv4Addr> {
         .unwrap_or_default()
 }
 
+/// This machine's IPv4 addresses, the one its default route sends from first.
+#[cfg(feature = "quic")]
+pub(crate) fn local_ipv4s_routed_first() -> Vec<Ipv4Addr> {
+    let mut ips = local_ipv4s();
+    let routed = routed_local_ipv4();
+    ips.sort_by_key(|ip| Some(*ip) != routed);
+    ips
+}
+
 /// UDP `connect` toward 192.0.2.1 (RFC 5737, on no LAN) is a route lookup that sends nothing;
 /// `local_addr` is the source the OS chose. Same as the host's `primary_local_ip`.
 fn routed_local_ipv4() -> Option<Ipv4Addr> {
