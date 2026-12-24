@@ -819,14 +819,15 @@ impl Frames {
         }
         let drawn = float_scene(&layers, |(t, _)| (t.pid, t.format));
         let game = game_scene(&layers, |(t, _)| (t.pid, t.steamvrs));
-        let (hdr, vr_game) = {
+        let (hdr, vr_pid) = {
             let map = lock(&self.textures);
             let float = map.values().filter(|t| t.format == FLOAT).map(|t| t.pid);
             (
                 still_holds(&self.float_pid, drawn, float),
-                still_holds(&self.game_pid, game, map.values().map(|t| t.pid)),
+                drawing_pid(&self.game_pid, game, map.values().map(|t| t.pid)),
             )
         };
+        let vr_game = vr_pid != 0;
         if self.hdr_logged.swap(hdr, Ordering::Relaxed) != hdr {
             let pid = self.float_pid.load(Ordering::Relaxed);
             let state = if hdr { "holds" } else { "let go of its" };
@@ -906,7 +907,8 @@ impl Frames {
                 index,
                 range: if pq { range::PQ } else { range::SDR },
                 hdr_game: hdr.into(),
-                vr_game: vr_game.into(),
+                dashboard: self.shared.dashboard(),
+                vr_pid,
                 pose: frame.pose,
             },
             waits: waits.iter().map(|w| (w.0, w.1)).collect(),
@@ -1566,6 +1568,16 @@ fn still_holds(last: &AtomicU32, drawn: Option<u32>, mut held: impl Iterator<Ite
     }
     let game = last.load(Ordering::Relaxed);
     held.any(|pid| pid == game)
+}
+
+/// The process of the VR game that draws, or 0 once the last one that `drawn` named holds no
+/// texture ([`still_holds`]). `last` keeps naming a game that left.
+fn drawing_pid(last: &AtomicU32, drawn: Option<u32>, held: impl Iterator<Item = u32>) -> u32 {
+    if still_holds(last, drawn, held) {
+        last.load(Ordering::Relaxed)
+    } else {
+        0
+    }
 }
 
 /// The program of process `pid`, and whether it is one in SteamVR's own folder, as its compositor
@@ -2347,13 +2359,13 @@ mod tests {
         assert_eq!(scene(&[[STEAMVR; 2], [GAME; 2]]), None, "its overlay");
         let last = AtomicU32::new(0);
         let draws = |scene_of: (u32, bool), held: &[u32]| {
-            still_holds(&last, scene(&[[scene_of; 2]]), held.iter().copied())
+            drawing_pid(&last, scene(&[[scene_of; 2]]), held.iter().copied())
         };
-        assert!(!draws(STEAMVR, &[1, 7]), "it has drawn nothing yet");
-        assert!(draws(GAME, &[1, 7]));
-        assert!(draws(STEAMVR, &[1, 7]), "the dashboard is open");
-        assert!(!draws(STEAMVR, &[1]), "it left");
-        assert!(draws((8, false), &[1, 8]), "the next game");
+        assert_eq!(draws(STEAMVR, &[1, 7]), 0, "it has drawn nothing yet");
+        assert_eq!(draws(GAME, &[1, 7]), 7);
+        assert_eq!(draws(STEAMVR, &[1, 7]), 7, "the dashboard is open");
+        assert_eq!(draws(STEAMVR, &[1]), 0, "it left");
+        assert_eq!(draws((8, false), &[1, 8]), 8, "the next game");
     }
 
     /// A process of a made-up `/proc`: its number, where its `exe` link leads if it reads, and its
@@ -2637,6 +2649,9 @@ mod tests {
                 ],
                 prediction_s: 0.01,
             };
+            if n > 0 {
+                shared.set_dashboard(n == 2);
+            }
             frames.submit_layer(&[eye, eye]);
             frames.present();
             frames.post_present();
@@ -2648,7 +2663,8 @@ mod tests {
             };
             let meta = cap.control().frame(frame.pts_ns).unwrap();
             let float = format == vk::Format::R16G16B16A16_SFLOAT;
-            assert_eq!((meta.hdr_game, meta.vr_game), (float, true), "case {n}");
+            assert_eq!((meta.hdr_game, meta.vr_pid), (float, 1), "case {n}");
+            assert_eq!(usize::from(meta.dashboard), n);
             // SAFETY: the device is live; the frame's hold keeps the buffer from the driver.
             let got = unsafe { read_back(&gpu, d, format_of(fourcc), frame.width, frame.height) };
             for (e, px) in got.into_iter().enumerate() {

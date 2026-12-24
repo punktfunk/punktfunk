@@ -5,7 +5,7 @@
 use pf_capture::{Capturer, Feed, FirstFrame};
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use pf_vr::proto::msg::{
-    self, decode, refuse, Caps, FormatModifier, FrameReady, Haptic, Health, Hello, Msg,
+    self, dashboard, decode, refuse, Caps, FormatModifier, FrameReady, Haptic, Health, Hello, Msg,
     OtherHeadset, Sender, SessionStart, MAX_MSG,
 };
 use pf_vr::proto::pose::{tracking, BodyPose, PoseSample};
@@ -294,19 +294,28 @@ impl Raw {
     }
 
     fn ready(&self, generation: u32, index: u32, frame: u64, range: u32) {
-        self.ready_scene(generation, index, frame, range, [0, 0]);
+        self.ready_scene(generation, index, frame, range, (0, 0, 0));
     }
 
-    /// `games`: whether an HDR game runs, and whether a VR game draws.
-    fn ready_scene(&self, generation: u32, index: u32, frame: u64, range: u32, games: [u32; 2]) {
+    /// `scene`: whether an HDR game runs, the dashboard's state, and the VR game's process.
+    fn ready_scene(
+        &self,
+        generation: u32,
+        index: u32,
+        frame: u64,
+        range: u32,
+        scene: (u16, u16, u32),
+    ) {
+        let (hdr_game, dashboard, vr_pid) = scene;
         self.send(&Msg::FrameReady(FrameReady {
             frame,
             target_ns: monotonic_ns(),
             generation,
             index,
             range,
-            hdr_game: games[0],
-            vr_game: games[1],
+            hdr_game,
+            dashboard,
+            vr_pid,
             pose: fake_pose(frame),
         }));
     }
@@ -382,7 +391,7 @@ fn another_version_is_refused_with_its_reason() {
     let path = sock_path();
     let server = VrServer::bind(&path).unwrap();
     let r = dial_as(&path, 99);
-    assert_eq!((r.reason, r.host_version), (refuse::VERSION, 4));
+    assert_eq!((r.reason, r.host_version), (refuse::VERSION, 5));
     assert!(r.to_string().contains("install matching versions"), "{r}");
     still_serves(&server, &path);
 }
@@ -703,9 +712,9 @@ fn a_first_pool_that_cannot_be_lent_ends_the_session() {
     assert!(!cap.is_alive());
 }
 
-/// The host learns from each frame whether an HDR game runs, also while the driver writes
-/// SDR, and apart from it whether a VR game draws. A value the protocol does not name ends the
-/// link.
+/// The host learns from each frame whether an HDR game runs, also while the driver writes SDR,
+/// and apart from it the dashboard's state and which VR game draws. A value the protocol does not
+/// name ends the link.
 #[test]
 fn a_frame_says_which_games_run() {
     let path = sock_path();
@@ -714,15 +723,75 @@ fn a_frame_says_which_games_run() {
     let control = cap.control();
     let mut raw = Raw::welcomed(&path);
     let g = raw.session();
-    for (n, games) in [(1, [0, 0]), (2, [1, 0]), (1, [0, 1])] {
-        raw.ready_scene(g, n, n.into(), msg::range::SDR, games);
+    let scenes = [
+        (1, (0, dashboard::UNKNOWN, 0)),
+        (2, (1, dashboard::CLOSED, 0)),
+        (1, (0, dashboard::OPEN, 883_031)),
+    ];
+    for (n, scene) in scenes {
+        raw.ready_scene(g, n, n.into(), msg::range::SDR, scene);
         let frame = cap.next_frame(within(5000)).unwrap();
         let meta = control.frame(frame.pts_ns).unwrap();
-        assert_eq!([meta.hdr_game, meta.vr_game], games.map(|g| g == 1));
+        let got: (u16, u16, u32) = (meta.hdr_game.into(), meta.dashboard, meta.vr_pid);
+        assert_eq!(got, scene);
+        assert_eq!(server.dashboard(), scene.1);
     }
-    raw.ready_scene(g, 0, 3, msg::range::SDR, [0, 2]);
+    raw.ready_scene(g, 0, 3, msg::range::SDR, (0, 3, 0));
     while !matches!(raw.recv().unwrap().0, Msg::Refuse(r) if r.reason == refuse::PROTOCOL) {}
     assert!(cap.next_frame(within(1000)).is_err());
+}
+
+/// The server keeps the dashboard's state of the newest frame, and none once its driver has left.
+#[test]
+fn the_dashboards_state_ends_with_its_driver() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    assert_eq!(server.dashboard(), dashboard::UNKNOWN);
+    let mut cap = server.open(spec(3)).unwrap();
+    let control = cap.control();
+    let (opts, driver) = fake(&path, 10);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    for scene in [(dashboard::CLOSED, 0), (dashboard::OPEN, 883_031)] {
+        opts.dashboard.store(scene.0, Ordering::Relaxed);
+        opts.vr_pid.store(scene.1, Ordering::Relaxed);
+        loop {
+            let frame = cap.next_frame(within(5000)).unwrap();
+            let meta = control.frame(frame.pts_ns).unwrap();
+            if (meta.dashboard, meta.vr_pid) == scene {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{meta:?}");
+        }
+        assert_eq!(server.dashboard(), scene.0);
+    }
+    opts.stop.store(true, Ordering::Relaxed);
+    driver.join().unwrap().unwrap();
+    until(|| !server.driver_connected());
+    assert_eq!(server.dashboard(), dashboard::UNKNOWN);
+}
+
+/// A session does not begin with the dashboard's state of the last one: it may have changed while
+/// no frames came.
+#[test]
+fn a_session_begins_without_the_last_ones_dashboard() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut cap = server.open(spec(3)).unwrap();
+    let mut raw = Raw::welcomed(&path);
+    let g = raw.session();
+    raw.ready_scene(g, 0, 1, msg::range::SDR, (0, dashboard::OPEN, 0));
+    drop(cap.next_frame(within(5000)).unwrap());
+    assert!(matches!(raw.recv().unwrap().0, Msg::Free(_)));
+    assert_eq!(server.dashboard(), dashboard::OPEN);
+    drop(cap);
+    assert!(matches!(raw.recv().unwrap().0, Msg::SessionEnd(_)));
+
+    let mut cap = server.open(spec(3)).unwrap();
+    assert_eq!(server.dashboard(), dashboard::UNKNOWN);
+    let g = raw.session();
+    raw.ready_scene(g, 0, 2, msg::range::SDR, (0, dashboard::CLOSED, 0));
+    cap.next_frame(within(5000)).unwrap();
+    assert_eq!(server.dashboard(), dashboard::CLOSED);
 }
 
 /// The server's drop joins the thread that runs handshakes, so a connection mid-handshake is
