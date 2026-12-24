@@ -978,24 +978,9 @@ fn run_pipelines(
         let lost = match stream_screen(base, run, vd, &mut pipe, epoch, &mut au_seq, &mut rebuilds)
         {
             Ended::Stop => break,
-            Ended::Moved => {
-                epoch = epoch.wrapping_add(1);
-                // The old source's capture closes before the next one opens. The layout keeps the
-                // screen, so the client shows its last picture until then.
-                drop(pipe);
-                match display.build(base, run, au_seq, 1..=4) {
-                    Ok(p) => {
-                        pipe = p;
-                        continue;
-                    }
-                    Err(e) => {
-                        tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen is left out");
-                        break;
-                    }
-                }
-            }
+            Ended::Moved => None,
             Ended::Lost(e) if capture_taken(&e) => break,
-            Ended::Lost(e) => e,
+            Ended::Lost(e) => Some(e),
         };
         epoch = epoch.wrapping_add(1);
         if run.leaving(base) {
@@ -1005,22 +990,29 @@ fn run_pipelines(
             // The rebuild can take over a minute, and the eyes get the share back meanwhile.
             run.set_encodes(None);
         }
-        let budget = RebuildBudget::start();
-        let rebuilt = count_capture_loss(base.plane, &mut rebuilds, lost, &mut *pipe.capturer)
-            .and_then(|keepalive| {
-                let mut loss = ScreenLoss {
-                    base,
-                    run,
-                    display,
-                    au_seq,
-                    taken: false,
-                    #[cfg(target_os = "linux")]
-                    lease: pipe.lease.take(),
-                };
-                // The lost capture and its encoder close before the next ones open.
-                drop(pipe);
-                rebuild_after_capture_loss(&mut loss, keepalive, &budget)
-            });
+        // The old capture and its encoder close before the next ones open. The layout keeps the
+        // screen, so the client shows its last picture until then.
+        let rebuilt = if let Some(lost) = lost {
+            let budget = RebuildBudget::start();
+            count_capture_loss(base.plane, &mut rebuilds, lost, &mut *pipe.capturer).and_then(
+                |keepalive| {
+                    let mut loss = ScreenLoss {
+                        base,
+                        run,
+                        display,
+                        au_seq,
+                        taken: false,
+                        #[cfg(target_os = "linux")]
+                        lease: pipe.lease.take(),
+                    };
+                    drop(pipe);
+                    rebuild_after_capture_loss(&mut loss, keepalive, &budget)
+                },
+            )
+        } else {
+            drop(pipe);
+            display.build(base, run, au_seq, 1..=4)
+        };
         pipe = match rebuilt {
             Ok(p) => p,
             Err(e) if capture_taken(&e) => break,
@@ -1621,21 +1613,20 @@ mod tests {
             _ => None,
         };
         // A build is told under the lock `built` takes: every one so far is in the channel.
-        assert!(set.loops[0].built().is_some());
-        let before = std::iter::from_fn(|| told.try_recv().ok()).filter_map(config);
-        let before = before.last().expect("two builds were told");
-        fake_desk::MOVED.store(true, Ordering::SeqCst);
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let after = loop {
-            set.poll(eyes, Picture::of(eyes));
+        let mut newest = |set: &ScreenSet| {
             assert!(set.loops[0].built().is_some(), "the client keeps it");
-            if let Some(epoch) = told.try_recv().ok().and_then(config) {
-                break epoch;
-            }
-            assert!(std::time::Instant::now() < end, "no build on the other");
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            let told = std::iter::from_fn(|| told.try_recv().ok());
+            told.filter_map(config).last()
         };
-        assert_eq!(after, before.wrapping_add(1));
+        let before = newest(&set).expect("two builds were told");
+        // The other monitor sends no picture at first.
+        fake_desk::FAILS.store(true, Ordering::SeqCst);
+        fake_desk::MOVED.store(true, Ordering::SeqCst);
+        whole(&mut set, true);
+        assert_eq!(newest(&set), None, "nothing built on the other yet");
+        fake_desk::FAILS.store(false, Ordering::SeqCst);
+        whole(&mut set, false);
+        assert_eq!(newest(&set), Some(before.wrapping_add(1)));
         set.shutdown();
     }
 
