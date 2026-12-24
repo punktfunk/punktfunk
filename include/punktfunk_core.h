@@ -421,7 +421,8 @@
 // [`PunktfunkVrState::present`]: `right_hand` holds a pose.
 #define PUNKTFUNK_VR_STATE_RIGHT_HAND 4
 
-// [`PunktfunkVrState::present`]: `eyes` holds a reading.
+// [`PunktfunkVrState::present`]: `eyes` holds a reading. The library sends it only while the
+// newest frame's [`PunktfunkVrRenderPose::gaze_wanted`] is set.
 #define PUNKTFUNK_VR_STATE_EYES 8
 
 // [`PunktfunkVrState::present`]: `left` holds a controller.
@@ -2744,8 +2745,7 @@ typedef struct {
     float orientation[4];
     // `PUNKTFUNK_VR_RANGE_*`: what the frame's picture holds.
     uint8_t range;
-    // Non-zero while the host asks for the player's gaze. Send `eyes` only while the newest
-    // frame says so.
+    // Non-zero while the host asks for the player's gaze.
     uint8_t gaze_wanted;
     // Zero.
     uint8_t reserved[2];

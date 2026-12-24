@@ -17,7 +17,8 @@ pub const PUNKTFUNK_VR_STATE_HEAD: u8 = 1;
 pub const PUNKTFUNK_VR_STATE_LEFT_HAND: u8 = 2;
 /// [`PunktfunkVrState::present`]: `right_hand` holds a pose.
 pub const PUNKTFUNK_VR_STATE_RIGHT_HAND: u8 = 4;
-/// [`PunktfunkVrState::present`]: `eyes` holds a reading.
+/// [`PunktfunkVrState::present`]: `eyes` holds a reading. The library sends it only while the
+/// newest frame's [`PunktfunkVrRenderPose::gaze_wanted`] is set.
 pub const PUNKTFUNK_VR_STATE_EYES: u8 = 8;
 /// [`PunktfunkVrState::present`]: `left` holds a controller.
 pub const PUNKTFUNK_VR_STATE_LEFT: u8 = 16;
@@ -225,8 +226,7 @@ pub struct PunktfunkVrRenderPose {
     pub orientation: [f32; 4],
     /// `PUNKTFUNK_VR_RANGE_*`: what the frame's picture holds.
     pub range: u8,
-    /// Non-zero while the host asks for the player's gaze. Send `eyes` only while the newest
-    /// frame says so.
+    /// Non-zero while the host asks for the player's gaze.
     pub gaze_wanted: u8,
     /// Zero.
     pub reserved: [u8; 2],
