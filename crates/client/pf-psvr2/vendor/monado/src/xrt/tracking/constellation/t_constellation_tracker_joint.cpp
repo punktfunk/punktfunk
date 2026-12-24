@@ -56,8 +56,8 @@ constexpr float kLevelDeg = 10.0f;
  * A device that has turned faster than this, rad/s, for kTrackingTimeoutNs without a solve is no longer held to its
  * down. The motion sensor and the expected turn share one gyro and miss a turn alike; up to here the sensor's down
  * comes back at full pace (CALM_RATE in sense.rs) and lets go of a right fit, above it may never. Before its first
- * confirmed pose a device is let go at any rate: both turns are then the controller's own, so they never part and
- * would hold it to a wrong first fit.
+ * confirmed pose a device is let go at any rate: both turns are then the controller's own and never part, so a tilt
+ * that the sensor missed would be refused until the sensor is right again.
  */
 constexpr float kCalmRadS = 0.5f;
 
