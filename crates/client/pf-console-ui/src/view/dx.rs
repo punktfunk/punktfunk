@@ -38,14 +38,33 @@ use taffy::NodeId;
 pub(super) const SETTLES: usize = 3;
 
 /// The messages sent and not yet taken, oldest first.
-#[derive(Clone, Default)]
-struct Queue(Rc<RefCell<Vec<Box<dyn Any>>>>);
+type Queue = Rc<RefCell<Vec<Box<dyn Any>>>>;
+
+/// Where a component's messages go: into the queue, past each [`use_messages`] around it.
+#[derive(Clone)]
+struct Post(Rc<dyn Fn(Box<dyn Any>)>);
 
 /// Sends `msg` to the screen this component is part of. Its `step` gets it once the input that
 /// raised it is dealt with.
 pub(crate) fn send<M: 'static>(msg: M) {
-    let queue: Queue = dioxus_core::consume_context();
-    queue.0.borrow_mut().push(Box::new(msg));
+    let post: Post = dioxus_core::consume_context();
+    (post.0)(Box::new(msg));
+}
+
+/// Has a screen show the component of another state that it holds: the messages `M` of that state,
+/// which the components under this one send, reach the screen as `wrap` makes them its own. Every
+/// other message passes.
+#[cfg_attr(not(test), allow(dead_code))] // Home shows the games so.
+pub(crate) fn use_messages<M: 'static, N: 'static>(wrap: fn(M) -> N) {
+    use_hook(|| {
+        let around: Post = dioxus_core::consume_context();
+        provide_context(Post(Rc::new(move |msg| {
+            (around.0)(match msg.downcast::<M>() {
+                Ok(msg) => Box::new(wrap(*msg)),
+                Err(other) => other,
+            });
+        })))
+    });
 }
 
 /// One component and the tree it is drawn in. `P` is the component's props.
@@ -77,7 +96,8 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         };
         let dom = VirtualDom::new_with_props(root, ());
         let queue = Queue::default();
-        dom.provide_root_context(queue.clone());
+        let sent = queue.clone();
+        dom.provide_root_context(Post(Rc::new(move |msg| sent.borrow_mut().push(msg))));
         Host {
             dom,
             props,
@@ -135,7 +155,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         &mut self,
         act: impl FnOnce(&mut Tree, Fire) -> T,
     ) -> (T, Vec<M>) {
-        let (runtime, queue) = (self.dom.runtime(), &self.queue.0);
+        let (runtime, queue) = (self.dom.runtime(), &self.queue);
         let did = act(&mut self.to.tree, &mut |name, ev| {
             let before = queue.borrow().len();
             let event = ev.name();
@@ -678,7 +698,7 @@ pub(crate) mod dioxus_elements {
 /// What [`super::prelude`] hands on.
 #[allow(unused_imports)] // A component takes what it needs.
 pub(super) mod exports {
-    pub(crate) use super::{dioxus_elements, send};
+    pub(crate) use super::{dioxus_elements, send, use_messages};
     pub(crate) use crate::el::{Axis, Group};
     pub(crate) use crate::render::{
         Absent, Align, Enter, Follow, Input, Most, Page, Pin, Recoil, Slide, Span, Tight, To,
