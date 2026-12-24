@@ -107,6 +107,9 @@ const SQUASH_MAX: f64 = 0.12;
 /// Of a stretch, the share the cross axis gives up; of a squash, the share it bulges.
 const THIN: f64 = 0.2;
 const BULGE: f64 = 0.6;
+/// Seconds within which a soft plate's drawn length follows its edges ([`Soft::spans`]): one frame
+/// at 120 Hz. The stretch looks the same, and no side changes its speed at once.
+const SPAN: f64 = 0.008;
 
 /// A plate's name in a [`Handoff`]: unique across trees, never 0.
 static NEXT_PLATE: AtomicU64 = AtomicU64::new(1);
@@ -250,9 +253,8 @@ pub struct Plate {
     /// Its tree appears at once and takes no plate from another: the first plate lands on
     /// its target in the frame the tree first paints, with or without Reduce Motion.
     in_place: bool,
-    /// How far width and height give way to a stretch or a squash of the other ([`cross`]), on
-    /// [`LEAD`]: a plate that lands fast bulges without a jolt. `None` has them there at once.
-    gives: Option<[Spring; 2]>,
+    /// What a soft plate eases. `None` has it all there at once.
+    soft: Option<Soft>,
     /// What the last draw held back of a squash's bulge on each side ([`held`]), px.
     holds: [f32; 4],
     /// What it held back as the plate passed to another scroll, and how much of the hold is still
@@ -264,11 +266,30 @@ pub struct Plate {
     passed: bool,
 }
 
+/// What a soft plate eases of its shape.
+#[derive(Clone, Copy, PartialEq)]
+struct Soft {
+    /// How far width and height give way to a stretch or a squash of the other ([`cross`]), on
+    /// [`LEAD`]: a plate that lands fast bulges without a jolt.
+    gives: [Spring; 2],
+    /// The drawn length along each axis, of the width and the height ([`ratio`]), eased over
+    /// [`SPAN`]. The edges can be much closer than the shortest length that is drawn. On a turn they
+    /// part within 3 ms, and without this the drawn trailing edge would stop dead there.
+    spans: [f64; 2],
+}
+
+impl Soft {
+    const REST: Soft = Soft {
+        gives: [Spring { pos: 0.0, vel: 0.0 }; 2],
+        spans: [1.0; 2],
+    };
+}
+
 impl Plate {
-    /// A plate whose width and height give way to each other on a spring.
+    /// A plate that eases what its shape would do at once.
     pub(crate) fn soft() -> Plate {
         Plate {
-            gives: Some([Spring::rest(0.0); 2]),
+            soft: Some(Soft::REST),
             ..Plate::default()
         }
     }
@@ -421,9 +442,15 @@ impl Plate {
         };
         for (i, (was, now)) in [(was.0, axis.0), (was.1, axis.1)].into_iter().enumerate() {
             let (lo, hi, size) = (e[i], e[i + 2], self.size[i]);
+            let soft = self.soft.map(|s| s.spans[i]);
+            let to = ratio(lo.pos, hi.pos, size.pos);
             let off = |t: f64| {
                 let [lo, hi, size] = [lo, hi, size].map(|s| s.pos + s.vel * t);
-                shape(lo, hi, size, leader(was)).0 - shape(lo, hi, size, leader(now)).0
+                let long = match soft {
+                    Some(long) => long + (to - long) * t / SPAN,
+                    None => ratio(lo, hi, size),
+                };
+                span(lo, hi, size, long, leader(was)).0 - span(lo, hi, size, long, leader(now)).0
             };
             const SOON: f64 = 1e-4;
             let (by, vel) = (off(0.0), (off(SOON) - off(0.0)) / SOON);
@@ -439,7 +466,7 @@ impl Plate {
         self.edges = Some(at.map(Spring::rest));
         self.size = [Spring::rest(at[2] - at[0]), Spring::rest(at[3] - at[1])];
         self.flat = Spring::rest(f64::from(u8::from(self.flush)));
-        self.gives = self.gives.map(|_| [Spring::rest(0.0); 2]);
+        self.soft = self.soft.map(|_| Soft::REST);
         self.before = Spring::rest(0.0);
         self.passed = false;
     }
@@ -551,13 +578,19 @@ impl Plate {
             s.step_spec(g, TRAVEL, dt);
             s.settle(g, 0.25, 4.0);
         }
-        for (i, give) in self.gives.iter_mut().flatten().enumerate() {
-            let along = 1 - i;
-            let (lo, hi, size) = (edges[along], edges[along + 2], self.size[along]);
-            let to = cross(shape(lo.pos, hi.pos, size.pos, None).2);
-            give.step_spec(to, LEAD, dt);
-            if to == 0.0 {
-                give.settle(to, 0.0002, 0.004);
+        if let Some(soft) = self.soft.as_mut() {
+            for along in 0..2 {
+                let long = ratio(edges[along].pos, edges[along + 2].pos, self.size[along].pos);
+                let (give, to) = (&mut soft.gives[1 - along], cross(long));
+                give.step_spec(to, LEAD, dt);
+                if to == 0.0 {
+                    give.settle(to, 0.0002, 0.004);
+                }
+                let was = &mut soft.spans[along];
+                *was = crate::anim::approach(*was, long, dt, SPAN);
+                if long == 1.0 && (*was - long).abs() < 0.00002 {
+                    *was = long;
+                }
             }
         }
         let flat = f64::from(u8::from(self.flush));
@@ -580,8 +613,8 @@ impl Plate {
             .zip(self.goal)
             .chain(self.size.iter().zip(size))
             .chain([(&self.flat, flat), (&self.before, 0.0)])
-            .chain(self.gives.iter().flatten().zip([0.0; 2]))
-            .all(|(s, g)| s.pos == g && s.vel == 0.0);
+            .all(|(s, g)| s.pos == g && s.vel == 0.0)
+            && self.soft.is_none_or(|s| s == Soft::REST);
         self.arriving &= !landed;
         self.armed = !landed;
     }
@@ -620,9 +653,13 @@ impl Plate {
     fn shaped(&self) -> Option<(Rect, f32, (f32, f32))> {
         let e = self.edges.as_ref()?;
         let (w, h) = (self.size[0].pos, self.size[1].pos);
-        let (l, r, rx) = shape(e[0].pos, e[2].pos, w, leader(self.axis.0));
-        let (t, b, ry) = shape(e[1].pos, e[3].pos, h, leader(self.axis.1));
-        let gives = (self.gives).map_or([cross(ry), cross(rx)], |g| g.map(|g| g.pos));
+        let [rx, ry] = [(0, w), (1, h)].map(|(i, size)| ratio(e[i].pos, e[i + 2].pos, size));
+        let (gives, [wide, high]) = match &self.soft {
+            Some(s) => (s.gives.map(|g| g.pos), s.spans),
+            None => ([cross(ry), cross(rx)], [rx, ry]),
+        };
+        let (l, r) = span(e[0].pos, e[2].pos, w, wide, leader(self.axis.0));
+        let (t, b) = span(e[1].pos, e[3].pos, h, high, leader(self.axis.1));
         let (qx, qy) = (gives[0] * w / 2.0, gives[1] * h / 2.0);
         let r = Rect::from_ltrb(
             (l - qx) as f32,
@@ -707,8 +744,8 @@ impl Plate {
         canvas.draw_rrect(rr, &fill(ui.fg(0.12 * glass)));
         canvas.draw_rrect(rr, &fill(ui.accent(0.10 * glass)));
         let squash = self.edges.as_ref().map_or(0.0, |e| {
-            let rx = shape(e[0].pos, e[2].pos, self.size[0].pos, None).2;
-            let ry = shape(e[1].pos, e[3].pos, self.size[1].pos, None).2;
+            let rx = ratio(e[0].pos, e[2].pos, self.size[0].pos);
+            let ry = ratio(e[1].pos, e[3].pos, self.size[1].pos);
             (1.0 - rx.min(ry)).max(0.0)
         });
         let pulse = (squash / SQUASH_MAX * 0.35).min(0.35) as f32;
@@ -860,22 +897,28 @@ fn leader(along: f64) -> Option<bool> {
 }
 
 /// One axis: the edges' span against `size`, eased so a long throw saturates toward
-/// [`STRETCH_MAX`] and [`SQUASH_MAX`] instead of tearing. The leading edge stays put and
-/// the back gives; with no leader, the centre. The edges, then the span's ratio to `size`;
-/// exactly the edges when they span `size`.
-fn shape(lo: f64, hi: f64, size: f64, lead: Option<bool>) -> (f64, f64, f64) {
+/// [`STRETCH_MAX`] and [`SQUASH_MAX`] instead of tearing. 1 when they span `size`.
+fn ratio(lo: f64, hi: f64, size: f64) -> f64 {
     let d = (hi - lo) / size.max(1.0) - 1.0;
     if d == 0.0 || size <= 1.0 {
-        return (lo, hi, 1.0);
+        return 1.0;
     }
     let cap = if d > 0.0 { STRETCH_MAX } else { SQUASH_MAX };
-    let len = size * (1.0 + cap * (d / cap).tanh());
-    let (lo, hi) = match lead {
+    1.0 + cap * (d / cap).tanh()
+}
+
+/// The edges of one axis as drawn, `long` times `size` apart. The leading edge stays put and the
+/// back gives; with no leader, the centre. At a `long` of 1 they stand where they are.
+fn span(lo: f64, hi: f64, size: f64, long: f64, lead: Option<bool>) -> (f64, f64) {
+    if long == 1.0 {
+        return (lo, hi);
+    }
+    let len = size * long;
+    match lead {
         Some(true) => (hi - len, hi),
         Some(false) => (lo, lo + len),
         None => ((lo + hi - len) / 2.0, (lo + hi + len) / 2.0),
-    };
-    (lo, hi, len / size)
+    }
 }
 
 /// How far the cross axis grows, as a fraction of its size, for an axis at `ratio`:

@@ -1205,3 +1205,25 @@ fn a_plate_passes_into_a_list_that_scrolls_by_the_rules() {
         }
     }
 }
+
+/// From a wide row to a narrow key and back before the plate has settled there: its sides are then
+/// much closer than it is drawn. They part again without a jolt.
+#[test]
+fn a_plate_turns_back_from_a_key_by_the_rules() {
+    for k in [1.0, 1.35, 1.5] {
+        for ms in [50, 100, 200, 250, 300] {
+            let (mut tree, _, key) = panelled(None);
+            tree.set(key, Attr::Width(Some(48.0)));
+            let mut walk = Walk::new(tree, k, false, 1.0);
+            walk.wide = 640.0;
+            walk.settle();
+            for _ in 0..2 {
+                assert!(walk.act(|t| t.focus_on("key", &mut |_, _| false)));
+                walk.run(ms);
+                walk.go(MenuDir::Up);
+                walk.run(ms);
+            }
+            walk.settle();
+        }
+    }
+}
