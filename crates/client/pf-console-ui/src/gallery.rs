@@ -797,6 +797,7 @@ fn on_notice(
         title: n.title.into(),
         line: n.line.into(),
         stand: notice::Stand::Region,
+        fades: true,
         buttons: n.buttons.iter().map(|b| String::from(*b)).collect(),
         autofocus: false,
         aims: None,

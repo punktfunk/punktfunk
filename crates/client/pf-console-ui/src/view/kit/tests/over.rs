@@ -35,8 +35,8 @@ enum Show {
     AtOnce,
     /// A sheet with a speed of its own.
     Paced,
-    /// A notice alone on a screen.
-    Alone(Lead, &'static str, &'static str),
+    /// A notice alone on a screen, and whether it fades by itself.
+    Alone(Lead, &'static str, &'static str, bool),
     Switch(bool),
 }
 
@@ -160,8 +160,8 @@ fn Show_(show: Show, groups: Vec<CatalogueGroup>, current: String) -> Element {
                 onclose: close,
             }
         }),
-        Show::Alone(lead, title, line) => Some(rsx! {
-            Notice { lead, title, line, stand: Stand::Screen }
+        Show::Alone(lead, title, line, fades) => Some(rsx! {
+            Notice { lead, title, line, fades, stand: Stand::Screen }
         }),
         Show::Switch(on) => Some(rsx! {
             row { center: true,
@@ -622,7 +622,7 @@ fn a_notice_alone_on_a_screen_stands_as_a_takeover() {
         (Lead::Spinner, "Waking Desk"),
     ] {
         let mut bed = stage((900, 600), 1.25);
-        bed.screen.state_mut().show = Show::Alone(lead, title, line);
+        bed.screen.state_mut().show = Show::Alone(lead, title, line, true);
         bed.frames(60);
         let new = Shot::of(&mut bed);
         let mut surface = skia_safe::surfaces::raster_n32_premul((900, 600)).unwrap();
@@ -647,6 +647,21 @@ fn a_notice_alone_on_a_screen_stands_as_a_takeover() {
         assert_eq!(new.off(&Shot::read(&mut surface), area), 0, "{title:?}");
         assert!(new.brightest(area) > 100);
     }
+}
+
+/// Without a fade of its own a notice is whole in the frame it comes, for a card that fades as one.
+#[test]
+fn a_notice_can_come_whole() {
+    let whole = [true, false].map(|fades| {
+        let mut bed = stage((900, 600), 1.25);
+        bed.screen.state_mut().show = Show::Alone(Lead::None, "Waking Desk", "", fades);
+        bed.frames(1);
+        let title = Rect::from_ltrb(300.0, 200.0, 600.0, 400.0);
+        let first = Shot::of(&mut bed).brightest(title);
+        bed.frames(60);
+        first == Shot::of(&mut bed).brightest(title)
+    });
+    assert_eq!(whole, [false, true]);
 }
 
 /// A notice fades in and out by the rules, and a pill's switch glides with its plate standing.

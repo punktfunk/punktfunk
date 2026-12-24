@@ -20,6 +20,9 @@ pub(crate) fn Notice(
     /// [`Stand::Screen`] has no buttons: the legend names what they would.
     #[props(default = Stand::Region)]
     stand: Stand,
+    /// Without it the notice comes and goes with what is around it alone.
+    #[props(default = true)]
+    fades: bool,
     #[props(default)] buttons: Vec<String>,
     /// The first button takes focus as the notice comes.
     #[props(default)]
@@ -40,8 +43,8 @@ pub(crate) fn Notice(
             grow: true,
             least: 0.0,
             center: true,
-            enter: Enter::From(Absent::FADED),
-            exit: Absent::FADED,
+            enter: fades.then_some(Enter::From(Absent::FADED)),
+            exit: fades.then_some(Absent::FADED),
             if !whole {
                 column { grow: true }
             }
