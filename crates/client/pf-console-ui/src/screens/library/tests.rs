@@ -2200,3 +2200,26 @@ fn a_scrolled_row_is_cut_in_the_margin() {
     assert_ne!(at(&mut bed, 12), short, "it shows short of the line");
     assert_eq!(at(&mut bed, 4), past, "and past it is only the page");
 }
+
+/// What a failed list says stands in the middle of what shows of its room, also while a finger has
+/// the page: where the page takes some of that room off the screen, the notice goes half as far.
+#[test]
+fn a_notice_stays_in_the_middle_of_what_shows() {
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid);
+    bed.rect = Rect::from_wh(1280.0, 480.0);
+    bed.library
+        .set_phase(&bed.library.req(), failed("The host refused."));
+    bed.settle();
+    let at = bed.rect.center();
+    bed.point(at, PointerKind::PanStart { horizontal: false });
+    // The first step takes the room's air off the screen, the next one part of the room.
+    let went = [0.0, 0.0].map(|_| {
+        let was = (bed.place("state").top, bed.scrolled());
+        bed.point(at, PointerKind::Pan { dx: 0.0, dy: 20.0 });
+        bed.frames(1);
+        assert_eq!(bed.scrolled(), was.1 - 20.0);
+        bed.place("state").top - was.0
+    });
+    let by = went[1];
+    assert!((by - 10.0).abs() <= 1.0, "the notice went {by} px");
+}

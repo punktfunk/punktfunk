@@ -200,19 +200,6 @@ impl Geom {
             _ => (self.cover.0, self.card_h),
         }
     }
-
-    /// How much of the state's block shows above the title band where the page stands at its top: a
-    /// phone's first screenful still says the state.
-    fn state_shows(&self, stack: &Stack) -> f64 {
-        let above = stack.lines.iter().take_while(|l| **l != Line::State);
-        let high = |l: &Line| match l {
-            Line::Chips => CHIP_AIR + CHIP_H + BAND_AIR,
-            Line::Band(b) => BAND_HEAD + self.item(stack.bands[*b].section).1,
-            _ => 0.0,
-        };
-        let top: f64 = above.map(high).sum();
-        (self.usable - top).clamp(0.0, self.state_h)
-    }
 }
 
 /// Decoded covers by title. They are the same ones as long as none came or went.
@@ -412,29 +399,15 @@ pub(crate) fn View(
                 }
             },
         },
-        Line::State => {
-            let (title, body, loads) = state.clone();
-            let shows = match stack.zone {
-                Zone::State => geom.state_h,
-                _ => geom.state_shows(&stack),
-            };
-            rsx! {
-                column { key: "{key(line)}", whole: 0.0, edge: true, height: geom.state_h,
-                    column { height: shows,
-                        Notice {
-                            lead: if loads { notice::Lead::Spinner } else { notice::Lead::None },
-                            title,
-                            line: body,
-                            buttons: stack.action.iter().map(|a| StateAction::label(*a).to_owned()).collect::<Vec<_>>(),
-                            autofocus: on == Some(Zone::State),
-                            id: "state",
-                            onpick: |_| send(Msg::Open),
-                            onfocus: |_| send(Msg::Reached(Zone::State, 0)),
-                        }
-                    }
-                }
+        Line::State => rsx! {
+            State {
+                key: "{key(line)}",
+                state: state.clone(),
+                action: stack.action,
+                high: geom.state_h,
+                on: on == Some(Zone::State),
             }
-        }
+        },
     });
     rsx! {
         column {
@@ -464,6 +437,39 @@ pub(crate) fn View(
             }
             if geom.tray > 0.0 {
                 column { id: named.then_some(BAND), height: geom.tray }
+            }
+        }
+    }
+}
+
+/// What a list that is not ready says, in the middle of what shows of its block, `high`: a phone's
+/// first screenful still says it.
+#[component]
+fn State(
+    state: (String, String, bool),
+    action: Option<StateAction>,
+    high: f64,
+    on: bool,
+) -> Element {
+    let mut shows = use_signal(|| f64::INFINITY);
+    let (title, line, loads) = state;
+    rsx! {
+        column {
+            whole: 0.0,
+            edge: true,
+            height: high,
+            onshows: move |e: Event<f64>| shows.set(*e.data()),
+            column { height: shows().min(high),
+                Notice {
+                    lead: if loads { notice::Lead::Spinner } else { notice::Lead::None },
+                    title,
+                    line,
+                    buttons: action.map(|a| a.label().to_owned()).into_iter().collect::<Vec<_>>(),
+                    autofocus: on,
+                    id: "state",
+                    onpick: |_| send(Msg::Open),
+                    onfocus: |_| send(Msg::Reached(Zone::State, 0)),
+                }
             }
         }
     }
