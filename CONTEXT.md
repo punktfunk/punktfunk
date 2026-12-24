@@ -224,7 +224,8 @@ frame's render pose and the time it was predicted for, whether gaze is wanted, a
 tells it from other bytes. The client takes it off before decoding.
 
 **Gaze wanted**: one bit of the frame trailer, with which the host asks for the player's gaze. A
-client sends gaze only while the newest trailer has the bit set. A host that never sets it gets none.
+client sends gaze only while the newest trailer has the bit set and came within the last second. A
+host that never sets it gets none.
 
 **Light delay**: how long after the time a frame was predicted for its picture first lights on
 the headset's panel. Encoding, the network, decoding and the client's own refresh all fall in it,
