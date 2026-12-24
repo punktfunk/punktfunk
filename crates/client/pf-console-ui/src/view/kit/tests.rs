@@ -19,6 +19,7 @@ mod against;
 mod blurb;
 mod key_tray;
 mod over;
+mod pill;
 mod tabs;
 mod typing;
 

@@ -443,6 +443,8 @@ fn as_component(pill: &Pill) -> Option<PillProps> {
         id: None,
         autofocus: false,
         onpress: None,
+        chosen: None,
+        onfocus: None,
     })
 }
 
@@ -796,6 +798,8 @@ fn on_notice(
         buttons: n.buttons.iter().map(|b| String::from(*b)).collect(),
         autofocus: false,
         onpick: None,
+        id: None,
+        onfocus: None,
     };
     let old = |area| {
         notice::draw(c, ui, fonts, n, notice::Stand::Region, area, k, 0.0);
