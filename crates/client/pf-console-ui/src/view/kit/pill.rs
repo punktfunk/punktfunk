@@ -51,6 +51,7 @@ pub(crate) fn Pill(
     #[props(default)] autofocus: bool,
     /// OK, a click or a tap. Without it the pill takes no focus.
     onpress: Option<EventHandler<()>>,
+    onfocus: Option<EventHandler<()>>,
 ) -> Element {
     let knob = match &trail {
         Some(Trail::Switch(on)) => Some(To(f64::from(u8::from(*on)), springs::FOCUS.kc())),
@@ -74,6 +75,7 @@ pub(crate) fn Pill(
             number: knob,
             painter: Painted::new(pill),
             onactivate: move |_| onpress.iter().for_each(|f| f.call(())),
+            onfocus: move |_| onfocus.iter().for_each(|f| f.call(())),
         }
     }
 }

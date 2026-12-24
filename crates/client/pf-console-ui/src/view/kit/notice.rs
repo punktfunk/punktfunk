@@ -26,6 +26,8 @@ pub(crate) fn Notice(
     autofocus: bool,
     /// OK, a click or a tap on a button.
     onpick: Option<EventHandler<usize>>,
+    /// A button has focus.
+    onfocus: Option<EventHandler<usize>>,
 ) -> Element {
     let lone = buttons.is_empty();
     let whole = stand == Stand::Screen;
@@ -56,6 +58,7 @@ pub(crate) fn Notice(
                             label,
                             autofocus: autofocus && i == 0,
                             onpress: move |()| onpick.iter().for_each(|f| f.call(i)),
+                            onfocus: move |()| onfocus.iter().for_each(|f| f.call(i)),
                         }
                     }
                 }
