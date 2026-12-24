@@ -548,6 +548,7 @@ fn title_and_the_rest(s: &mut crate::shell::Shell, vp: &Viewport) -> (f32, usize
 fn nothing_stands_beside_a_title() {
     use crate::model::ProfilesAnswer;
     use crate::screens::profiles::ProfilesScreen;
+    use crate::view::Hosted;
     use pf_client_core::profiles::{ListedProfile, ProfilePick};
     let tall_narrow = Viewport {
         scale: Some(1.125),
@@ -607,14 +608,14 @@ fn nothing_stands_beside_a_title() {
         let ask = intent.ask.clone().unwrap();
         let gone = Some("Theo".to_string());
         let pick = ProfilesScreen::before(intent, ask, listed.clone(), gone, None);
-        s.stack.push(Screen::Profiles(pick));
+        s.stack.push(Screen::Profiles(Hosted::of(pick)));
         check(&mut s, "the connect picker");
         s.profiles.learn("aa11", &answer);
         let switch = ProfilesScreen::switch(&rows[0], &s.profiles).unwrap();
-        s.stack.push(Screen::Profiles(switch));
+        s.stack.push(Screen::Profiles(Hosted::of(switch)));
         check(&mut s, "the switch");
         let games = ProfilesScreen::games(&rows[0], &rows, &s.profiles);
-        s.stack.push(Screen::Profiles(games));
+        s.stack.push(Screen::Profiles(Hosted::of(games)));
         check(&mut s, "Host and profile");
     }
 }

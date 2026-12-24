@@ -992,13 +992,21 @@ impl Shell {
             }
             self.apply(fx);
         }
-        if let Some(Screen::Profiles(p)) = self.stack.last_mut() {
-            if p.waiting() {
-                if let Some(answer) = self.console.take_profiles(p.fp_hex()) {
-                    self.profiles.learn(p.fp_hex(), &answer);
-                    p.set_answer(answer);
-                }
+        let answer = match self.stack.last() {
+            Some(Screen::Profiles(p)) if p.waiting() => self.console.take_profiles(p.fp_hex()),
+            _ => None,
+        };
+        if let (Some(answer), Some(Screen::Profiles(p))) = (answer, self.stack.last()) {
+            self.profiles.learn(p.fp_hex(), &answer);
+            let mut fx = crate::screens::Outbox::default();
+            if let (mut ctx, Screen::Profiles(p)) = self.ctx_and_top() {
+                p.tell(
+                    crate::screens::profiles::Msg::Answer(answer),
+                    &mut ctx,
+                    &mut fx,
+                );
             }
+            self.apply(fx);
         }
         if let Some(Screen::Library(l)) = self.stack.last_mut() {
             let answer = (l.hidden_profile())

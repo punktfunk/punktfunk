@@ -12,6 +12,7 @@ use crate::library::LibraryShared;
 use crate::model::HostRow;
 use crate::motionprobe::{Rules, DT};
 use crate::pointer::{Pointer, PointerKind};
+use crate::screens::profiles::ProfileBook;
 use crate::screens::{Ctx, Device, Outbox, Raw, ScreenView};
 use crate::store::SnapshotStore;
 use crate::theme::{Fonts, Frame};
@@ -29,6 +30,8 @@ pub(crate) struct Testbed<S> {
     pub(crate) hosts: Vec<HostRow>,
     pub(crate) settings: Settings,
     pub(crate) library: LibraryShared,
+    /// What the hosts listed of their profiles.
+    pub(crate) profiles: ProfileBook,
     /// Its own, in memory: the presets, the saved hosts, what the screen saves.
     pub(crate) store: SnapshotStore,
     pub(crate) device: Device,
@@ -64,6 +67,7 @@ impl<S: ScreenView> Testbed<S> {
             hosts: hosts.to_vec(),
             settings: Settings::default(),
             library: LibraryShared::default(),
+            profiles: ProfileBook::default(),
             store: SnapshotStore::new(Settings::default(), Vec::new()),
             device: Device::test(),
             pads: Vec::new(),
@@ -85,6 +89,7 @@ impl<S: ScreenView> Testbed<S> {
     pub(crate) fn with<T>(&mut self, act: impl FnOnce(&mut S, &mut Ctx, &mut Outbox) -> T) -> T {
         let mut ctx = Ctx {
             hosts: &self.hosts,
+            profiles: &self.profiles,
             device: &self.device,
             pads: &self.pads,
             bluetooth_off: self.bluetooth_off,

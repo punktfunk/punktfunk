@@ -2845,11 +2845,11 @@ fn every_screen_speaks_its_focus() {
             &pad.id, pad.pref,
         ))),
         Screen::ChangeOrder(sc::change_order::ChangeOrderScreen::new()),
-        Screen::Profiles(sc::profiles::ProfilesScreen::games(
+        Screen::Profiles(Hosted::of(sc::profiles::ProfilesScreen::games(
             &host,
             &hosts(),
             &sc::profiles::NO_PROFILES,
-        )),
+        ))),
         Screen::Unlock(crate::view::Hosted::of(sc::unlock::Unlock::new(
             unlock,
             ("Ben".into(), host.name.clone()),
