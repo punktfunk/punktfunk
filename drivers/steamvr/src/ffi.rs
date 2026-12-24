@@ -879,7 +879,7 @@ mod tests {
         };
         let eyes = eyes_of(74);
         eyes.follow(&None, now);
-        eyes.follow(&Some(Some(PoseSample::default())), now);
+        eyes.follow(&Some(Some(Default::default())), now);
         assert_eq!(LINES.take(), [""; 0], "no gaze came");
         let first = ["first gaze told to SteamVR"];
         assert_eq!(reads(&eyes), first);
