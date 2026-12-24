@@ -17,6 +17,7 @@ use pf_client_core::profiles::ProfilePick;
 use skia_safe::{Canvas, Color4f, Rect};
 
 /// What leads the words of a pill.
+#[allow(dead_code)] // A component names what it needs.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Lead {
     Icon(Icon),

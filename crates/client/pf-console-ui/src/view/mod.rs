@@ -13,14 +13,15 @@ mod dx;
 mod hosted;
 pub(crate) mod kit;
 pub(crate) mod prelude;
+pub(crate) mod shell;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use dx::Host;
+pub(crate) use dx::{Host, SharedTree};
 pub(crate) use hosted::{Drawn, Hosted};
 
 use crate::pointer::Pointer;
-use crate::render::{Absent, Fire, Tree};
+use crate::render::{Fire, Tree};
 use crate::screens::Outbox;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 
@@ -72,26 +73,6 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         self.show(props);
         self.land(fx, &mut step);
         self.give(act, fx, &mut step)
-    }
-
-    /// Has the whole view leave: it goes to where `exit` has it, takes no input on the way, and is
-    /// [`Self::gone`] once it is there. Whoever holds it draws it until then.
-    #[cfg_attr(not(test), allow(dead_code))] // The shell takes a screen out itself.
-    pub(crate) fn leave(&mut self, exit: Absent) {
-        self.tree().leave(exit);
-    }
-
-    /// Has the whole view come, from where `from` has it: a new one, or one that has left, with the
-    /// focus it had. One that still leaves turns round.
-    #[cfg_attr(not(test), allow(dead_code))] // As above.
-    pub(crate) fn come(&mut self, from: Absent) {
-        self.tree().come(from);
-    }
-
-    /// It has left: a frame draws nothing.
-    #[cfg_attr(not(test), allow(dead_code))] // As above.
-    pub(crate) fn gone(&mut self) -> bool {
-        self.tree().gone()
     }
 
     /// Takes focus to the node called `id`, as a step asked. `false` when there is none, or it

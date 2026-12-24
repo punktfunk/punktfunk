@@ -424,7 +424,7 @@ fn a_view_leaves_as_a_whole() {
     let mut fx = Outbox::default();
     assert!(host.focus("2", &mut fx, |_: Msg, _| None));
     for back_at in [Some(4), None] {
-        host.leave(side);
+        host.tree().leave(side);
         let mut left = 0.0;
         for n in 0.. {
             let plate = host.tree().plate_rect().map(|p| p.0.left);
@@ -448,13 +448,13 @@ fn a_view_leaves_as_a_whole() {
             assert!(!host.pointer(props.clone(), over, &mut fx, |_: Msg, _| None));
             assert!(!host.focus("1", &mut fx, |_: Msg, _| None));
             draw(&mut host, props.clone(), &canvas);
-            if host.gone() || back_at == Some(n) {
+            if host.tree().gone() || back_at == Some(n) {
                 assert!(n > 3 && n < 37, "{n} frames");
                 break;
             }
         }
         assert!(back_at.is_some() || (host.tree().painted().is_empty() && !host.restless()));
-        host.come(side);
+        host.tree().come(side);
         for _ in 0..60 {
             draw(&mut host, props.clone(), &canvas);
         }

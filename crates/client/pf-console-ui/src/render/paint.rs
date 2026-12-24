@@ -186,7 +186,8 @@ impl Tree {
     }
 
     /// Draws what stands over the shell's trays ([`super::Attr::Over`]), which [`Self::draw`] left
-    /// out of the same frame. It lies over the rest for a pointer too, except for a modal node.
+    /// out of the same frame, as a mount of it in another scope does ([`Mounted::Over`]).
+    #[cfg(test)]
     pub(crate) fn draw_over(
         &mut self,
         canvas: &Canvas,

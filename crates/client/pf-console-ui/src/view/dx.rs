@@ -72,7 +72,6 @@ pub(crate) type SharedTree = Rc<RefCell<Tree>>;
 /// One component and the tree it is drawn in: one of its own, or a scope of a console's. `P` is the
 /// component's props.
 pub(crate) struct Host<P> {
-    #[cfg_attr(not(test), allow(dead_code))] // As [`Host::join`].
     component: fn(P) -> Element,
     dom: VirtualDom,
     /// What the component is rendered from; `None` until it is first shown.
@@ -95,7 +94,6 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
 
     /// From here on the component is drawn in a scope of `tree`. It starts anew there, so whoever has
     /// a tree for it gives it that before its first input and its first frame.
-    #[cfg_attr(not(test), allow(dead_code))] // No console draws its screens in one tree yet.
     pub(crate) fn join(&mut self, tree: &SharedTree) {
         if !Rc::ptr_eq(&self.to.tree, tree) {
             let scope = tree.borrow_mut().add_scope();
@@ -104,7 +102,6 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
     }
 
     /// What a [`Kind::Mount`] shows it by.
-    #[cfg_attr(not(test), allow(dead_code))] // As above.
     pub(crate) fn scope(&self) -> ScopeKey {
         self.to.scope
     }

@@ -172,6 +172,20 @@ impl Tree {
         .collect()
     }
 
+    /// Where each node called `id` that listens for a pointer was last drawn, px, and in it what its
+    /// painter tells apart ([`Painter::parts`]).
+    pub(crate) fn heard(&self, id: &str) -> Vec<(Rect, Vec<Rect>)> {
+        let named = |s: &&tree::Surface| self.node(s.node).id.as_deref() == Some(id);
+        let k = self.places.k;
+        let on = |s: &tree::Surface, p: &Rect| {
+            let (left, top) = (s.rect.left + p.left * k, s.rect.top + p.top * k);
+            Rect::from_xywh(left, top, p.width() * k, p.height() * k)
+        };
+        let all = self.surfaces.iter().filter(named);
+        all.map(|s| (s.rect, s.parts.iter().map(|p| on(s, p)).collect()))
+            .collect()
+    }
+
     /// Where the target called `id` was drawn last frame.
     pub(crate) fn rect(&self, id: &str) -> Option<Rect> {
         let called = |t: &&NodeId| self.node(**t).id.as_deref() == Some(id);

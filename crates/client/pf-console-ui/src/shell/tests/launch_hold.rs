@@ -820,7 +820,7 @@ fn a_coverless_card_keeps_its_rounded_corners_in_the_hold() {
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
     s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
-    let card = crate::shell::overlays::hold_cover_for_test(1280.0, 800.0, 1.0);
+    let card = crate::view::shell::hold::hold_cover_for_test(1280.0, 800.0, 1.0);
     let px = surface.peek_pixels().unwrap();
     let at = |x: f32, y: f32| px.get_color((x as i32, y as i32));
     let face = at(card.left + 24.0, card.top + 24.0);
@@ -874,7 +874,7 @@ fn under_reduce_motion_the_cover_stands_and_fades_in() {
     s.start_connect(intent("steam:570"));
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let card = crate::shell::overlays::hold_cover_for_test(1280.0, 800.0, 1.0);
+    let card = crate::view::shell::hold::hold_cover_for_test(1280.0, 800.0, 1.0);
     let mut face = |s: &mut Shell| {
         s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
         let px = surface.peek_pixels().unwrap();

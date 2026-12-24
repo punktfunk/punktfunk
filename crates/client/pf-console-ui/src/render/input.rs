@@ -551,6 +551,11 @@ impl Tree {
         self.plate.press();
     }
 
+    /// In how many places focus can rest.
+    pub(crate) fn stops(&self) -> usize {
+        self.targets().len()
+    }
+
     /// What a screen reader says for what has focus. While the platform's keyboard types, the
     /// platform says what is typed.
     pub(crate) fn spoken(&self) -> Option<&str> {

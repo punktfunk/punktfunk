@@ -57,7 +57,7 @@ pub enum LibraryPhase {
     Ready,
 }
 
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LibraryGame {
     pub id: String,
     pub title: String,
@@ -111,7 +111,7 @@ pub struct DownloadsPush {
 }
 
 /// A title's files on the host, its download, and the one row its menu offers for them.
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TitleFiles {
     #[serde(flatten)]
     pub install: pf_client_core::library::TitleInstall,

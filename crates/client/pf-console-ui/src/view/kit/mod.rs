@@ -10,8 +10,6 @@ mod key_tray;
 mod keyboard;
 mod list;
 mod notice;
-#[cfg_attr(not(test), allow(dead_code))]
-// No screen that needs it is drawn from a component yet.
 mod pill;
 mod prose;
 mod row;

@@ -381,6 +381,29 @@ pub fn hint_row(
     rects
 }
 
+/// The box of each hint of a [`hint_bar`], px from the bar's corner: empty for one that the style has
+/// no glyph for.
+pub(crate) fn hint_boxes(
+    fonts: &Fonts,
+    hints: &[Hint],
+    style: GlyphStyle,
+    room: f64,
+    k: f64,
+) -> Vec<Rect> {
+    let pad = HINT_PAD * k;
+    let rows = hint_lines(fonts, hints, style, room, k);
+    let boxes = rows.into_iter().enumerate().flat_map(|(i, row)| {
+        let foot = pad + BADGE_D * k + i as f64 * line_pitch(k);
+        let mut places = hint_places(fonts, row, style, pad, foot, k).peekable();
+        let of = move |hint: &Hint| {
+            let here = places.next_if(|(on, ..)| std::ptr::eq(*on, hint));
+            here.map_or_else(Rect::new_empty, |(_, _, _, at)| at)
+        };
+        row.iter().map(of).collect::<Vec<_>>()
+    });
+    boxes.collect()
+}
+
 /// Each hint of a [`hint_row`] that the style has a glyph for: where its glyph and its word start,
 /// and its box, px. A box reaches half the gap to its neighbour, so none lies over another.
 pub(crate) fn hint_places<'h>(

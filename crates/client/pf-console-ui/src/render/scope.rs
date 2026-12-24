@@ -145,6 +145,16 @@ impl Tree {
         self.motion(root).settle();
     }
 
+    /// How strong the tree is as a whole, 0–1, on its way in or out.
+    pub(crate) fn strength(&self) -> f32 {
+        let root = self.node(self.root);
+        if root.gone() {
+            0.0
+        } else {
+            root.moved.opacity
+        }
+    }
+
     /// Whether the tree has come, and nothing of it leaves.
     pub(crate) fn is_there(&self) -> bool {
         let motion = self.node(self.root).motion.as_ref();

@@ -6,15 +6,17 @@
 //! focus ([`Outbox::focus`]) it goes once that input's messages are dealt with.
 
 use super::prelude::Element;
-use super::Host;
+use super::{Host, SharedTree};
 use crate::glyphs::Hint;
 use crate::pointer::{Pointer, PointerKind};
-use crate::render::{Fire, Tree};
+use crate::render::{Fire, ScopeKey, Tree};
 use crate::screens::{Ctx, EditField, Focus, Outbox, Raw, ScreenState, ScreenView};
 use crate::theme::Fonts;
 use crate::widgets::Tag;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
-use skia_safe::{Canvas, Rect};
+#[cfg(test)]
+use skia_safe::Canvas;
+use skia_safe::Rect;
 use std::borrow::Cow;
 use std::cell::{Ref, RefMut};
 use std::ops::Deref;
@@ -124,8 +126,8 @@ impl<S: Drawn> Hosted<S> {
         self.host.trays()
     }
 
-    /// Draws what stands over the shell's trays, once the shell has drawn those over
-    /// [`ScreenView::render`] ([`Tree::draw_over`]).
+    /// Draws what stands over the shell's trays, over [`ScreenView::render`].
+    #[cfg(test)]
     pub(crate) fn render_over(
         &mut self,
         canvas: &Canvas,
@@ -195,8 +197,7 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         }
     }
 
-    /// The console's clock is that of every tree. A frame can move focus, and what a step asks the
-    /// shell for then is kept until the shell takes it ([`ScreenView::asked`]).
+    #[cfg(test)]
     fn render(
         &mut self,
         canvas: &Canvas,
@@ -206,6 +207,22 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         fonts: &Fonts,
         ctx: &mut Ctx,
     ) {
+        self.lay(rect, k, dt, fonts, ctx);
+        self.tree().paint(canvas, ctx.ui, fonts, k, dt);
+        self.rested(ctx);
+    }
+
+    fn join(&mut self, tree: &SharedTree) {
+        self.host.join(tree);
+    }
+
+    fn scope(&self) -> ScopeKey {
+        self.host.scope()
+    }
+
+    /// The console's clock is that of every tree. A frame can move focus, and what a step asks the
+    /// shell for then is kept until the shell takes it ([`ScreenView::asked`]).
+    fn lay(&mut self, rect: Rect, k: f64, dt: f64, fonts: &Fonts, ctx: &mut Ctx) {
         let (ui, mut asked) = (ctx.ui, std::mem::take(&mut self.asked));
         let fx = &mut asked;
         self.tree().clock(ctx.t);
@@ -218,18 +235,15 @@ impl<S: Drawn> ScreenView for Hosted<S> {
             s.tell(msg, ctx, fx);
             s.state.props(ctx)
         };
-        Host::frame(
-            self,
-            |s| &mut s.host,
-            props,
-            canvas,
-            ui,
-            fonts,
-            rect,
-            k,
-            dt,
-            step,
-        );
+        Host::lay(self, |s| &mut s.host, props, ui, fonts, rect, k, dt, step);
+        self.asked = asked;
+    }
+
+    fn rested(&mut self, ctx: &mut Ctx) {
+        let mut asked = std::mem::take(&mut self.asked);
+        for msg in self.host.rested(ctx.ui) {
+            self.tell(msg, ctx, &mut asked);
+        }
         self.asked = asked;
     }
 

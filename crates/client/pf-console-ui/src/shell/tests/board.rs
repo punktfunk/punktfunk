@@ -462,7 +462,7 @@ fn a_click_on_the_legends_menu_asks_for_the_map() {
     let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
     s.fake_clock = Some((100.0, 0.5));
     let menu = |s: &Shell| {
-        (s.hint_rects.iter())
+        (s.hint_rects().iter())
             .find(|(key, _)| *key == crate::glyphs::HintKey::Menu)
             .map(|(_, rect)| *rect)
     };

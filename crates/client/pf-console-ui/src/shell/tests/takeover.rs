@@ -6,11 +6,20 @@ use super::*;
 use crate::glyphs::HintKey;
 use crate::pointer::{Pointer, PointerKind};
 use crate::shell::connect::{Asking, SeatWait};
-use crate::shell::overlays::cardprobe::{self, Shape};
 use crate::theme::Fonts;
 use pf_client_core::library::{DownloadProgress, LaunchVerdict, LocalLaunch, RunningGame};
 
 type Raise = fn(&mut Shell);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Shape {
+    Plain { spinner: bool },
+    Chart,
+    Hold,
+}
+
+/// What the takeover drew: each drawing's shape and its legend, with each entry's box.
+pub(super) type Drawn = Vec<(Shape, Vec<(HintKey, Rect)>)>;
 
 const HOST: &str = "Living Room PC";
 const OTHER: &str = "Office Tower";
@@ -266,12 +275,11 @@ fn build(raise: &[Raise]) -> (Shell, ConsoleBus) {
 }
 
 /// One still frame: what the takeover drew, each drawing with its legend's boxes.
-fn draw(s: &mut Shell, fonts: &Fonts) -> cardprobe::Drawn {
+fn draw(s: &mut Shell, fonts: &Fonts) -> Drawn {
     let (w, h) = SIZE;
     let mut surface = skia_safe::surfaces::raster_n32_premul((w as i32, h as i32)).unwrap();
-    cardprobe::begin();
     s.render(surface.canvas(), w, h, fonts, None, None, &[]);
-    cardprobe::end()
+    s.drawn_cards()
 }
 
 /// What a state shows: who owns the input, each drawing's shape, and the text the takeover
@@ -747,7 +755,9 @@ fn a_kept_ground_follows_the_palette() {
         s.sync();
         // One frame hands the takeover the surface's size and this palette's ink.
         s.render(surface.canvas(), 640, 360, &fonts, None, None, &[]);
-        s.draw_takeover_field(surface.canvas(), 640.0, 360.0, 0.0);
+        let (all, still) = (Rect::from_wh(640.0, 360.0), crate::render::Look::STILL);
+        let ground = crate::view::shell::Ground(s.scene());
+        crate::render::Painter::paint(&ground, surface.canvas(), &s.ui, &fonts, all, 1.0, &still);
         let pixels = surface.peek_pixels().unwrap();
         pixels.bytes().unwrap().to_vec()
     };

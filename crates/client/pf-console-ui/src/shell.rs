@@ -23,17 +23,20 @@ use crate::screens::pair;
 use crate::screens::players::PadAction;
 use crate::screens::{Bg, ConnectIntent, Ctx, Device, Nav, Outbox, Raw, Screen};
 use crate::store::SettingsStore;
+use crate::view::shell::{Hit, Picture};
 use anyhow::Result;
 use pf_client_core::console::OverlayAction;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
 use pf_client_core::start;
 use pf_client_core::trust;
-use skia_safe::{Canvas, Color4f, Image, Rect};
+use skia_safe::{Canvas, Color4f, Image};
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-mod backdrop;
+pub(crate) mod backdrop;
 mod connect;
 mod overlays;
 mod render;
@@ -61,9 +64,9 @@ const NAV_REVEAL_ALPHA: f64 = 0.4;
 const NAV_INPUT_OPENS: f64 = 0.85;
 /// Chrome bands, design units: pinned title above, hints below.
 pub(crate) const TOP_BAND: f64 = 88.0;
-const BOTTOM_BAND: f64 = 86.0;
+pub(crate) const BOTTOM_BAND: f64 = 86.0;
 /// The hint bar's bottom over the window's foot, design units.
-const HINT_FOOT: f64 = 18.0;
+pub(crate) const HINT_FOOT: f64 = 18.0;
 /// A tab switch slides the new root this share of the width.
 pub(crate) const TAB_SLIDE: f64 = 0.25;
 /// Seconds OK stays down on a remote before it opens the focused card's menu instead.
@@ -197,8 +200,6 @@ struct Toast {
     kind: ToastKind,
     /// A player's number leads it in place of the kind's mark.
     tag: Option<u8>,
-    /// Slide-in 0 → 1 on `springs::MODAL`.
-    seat: Spring,
 }
 
 /// Seconds between `/status` reads while the shelf polls. Often enough that a download's
@@ -333,8 +334,6 @@ pub(crate) struct Shell {
     strip_parked: bool,
     /// Focus targets the root placed when last painted; `None` until it paints.
     root_targets: Option<usize>,
-    /// The strip's pills and focus plate.
-    strip: crate::el::Tree,
     /// OK down on a remote: when, and whether the hold already fired.
     ok_down: Option<(f64, bool)>,
     motion: Motion,
@@ -403,7 +402,7 @@ pub(crate) struct Shell {
     /// verbatim — including the `None` a dismiss writes.
     speed: Option<SpeedStatus>,
     /// The speed chart as drawn, chasing `speed` every frame.
-    speed_view: overlays::SpeedView,
+    speed_view: crate::view::shell::speed::SpeedView,
     toast: Option<Toast>,
     /// Notices about controllers that wait for the toast in front to go: text and number.
     pad_toasts: VecDeque<(String, u8)>,
@@ -411,15 +410,18 @@ pub(crate) struct Shell {
     /// [`Self::open_first_paired_library`].
     first_pair: Option<String>,
     /// The field behind every screen and takeover.
-    backdrop: Backdrop,
+    backdrop: Rc<RefCell<Backdrop>>,
+    /// The console's tree, and how far the trays reach in it past the shell's bands, px.
+    picture: Picture,
+    reach: Rc<Cell<(f32, f32)>>,
+    /// The screens that nothing leads back to, until they have left the picture.
+    parting: Vec<Screen>,
     glyphs: GlyphStyle,
     /// Last input device (pad or keys), noted at [`Shell::note_input_source`]
     /// and [`Shell::key`]. `None` until anything drives: then the connected
     /// pad, or the platform's key device.
     input_source: Option<crate::console::InputSource>,
     chip: Option<String>,
-    /// The chip as last drawn, safe-area px. A click or a touch on it asks for the map.
-    chip_rect: Option<Rect>,
     /// The sides, once the host splits the screen ([`Self::set_sides`]): the hint tray offers
     /// the map and the board groups by side. `None` is a host with no sides.
     split: Option<crate::screens::map::Split>,
@@ -432,9 +434,6 @@ pub(crate) struct Shell {
     pads: Vec<PadInfo>,
     /// The notices the controller list gives.
     pad_watch: crate::screens::players::Watch,
-    /// Settled top screen's hint-bar hit boxes, from [`Shell::render`].
-    /// For a pointer, which has no face buttons, this *is* the button bar.
-    hint_rects: Vec<(crate::glyphs::HintKey, Rect)>,
     /// (left, top) inset of the last layout. Pointer coords arrive in surface
     /// pixels; hit boxes were published in this space.
     last_insets: (f32, f32),
@@ -502,7 +501,6 @@ impl Shell {
             strip_focus: false,
             strip_parked: false,
             root_targets: None,
-            strip: crate::el::Tree::new(),
             ok_down: None,
             motion: Motion::None,
             console,
@@ -537,22 +535,23 @@ impl Shell {
             wake: None,
             waking: None,
             speed: None,
-            speed_view: overlays::SpeedView::default(),
+            speed_view: Default::default(),
             toast: None,
             pad_toasts: VecDeque::new(),
             first_pair: None,
-            backdrop,
+            backdrop: Rc::new(RefCell::new(backdrop)),
+            picture: Picture::default(),
+            reach: Rc::default(),
+            parting: Vec::new(),
             glyphs: GlyphStyle::Keyboard,
             input_source: None,
             chip: None,
-            chip_rect: None,
             split: None,
             map: None,
             map_actions: VecDeque::new(),
             map_asked: false,
             pads: Vec::new(),
             pad_watch: Default::default(),
-            hint_rects: Vec::new(),
             last_insets: (0.0, 0.0),
             last_full: (0.0, 0.0),
             last_k: 1.0,
@@ -594,7 +593,8 @@ impl Shell {
         self.root_targets = None;
         self.stack = stack;
         self.motion = Motion::None;
-        self.backdrop.bg_mix = match self.stack.last().expect("non-empty").background() {
+        self.backdrop.borrow_mut().bg_mix = match self.stack.last().expect("non-empty").background()
+        {
             Bg::Aurora => 0.0,
             Bg::Form => 1.0,
         };
@@ -705,6 +705,9 @@ impl Shell {
     /// The top screen and a [`Ctx`] over the rest of the shell, borrowed apart.
     fn ctx_and_top(&mut self) -> (Ctx<'_>, &mut Screen) {
         let t = self.t();
+        // Joined to the console's tree before its first input.
+        let top = self.stack.last_mut().expect("non-empty stack");
+        top.view_mut().join(self.picture.tree());
         let ctx = Ctx {
             hosts: &self.hosts,
             library: &self.library,
@@ -788,7 +791,6 @@ impl Shell {
             at: self.t(),
             kind,
             tag: None,
-            seat: Spring::rest(0.0),
         });
     }
 
@@ -803,7 +805,7 @@ impl Shell {
     /// What the service reported since the last frame, taken into the shell. A host that
     /// draws no frame (a title playing here) calls it on its own.
     pub(crate) fn sync(&mut self) {
-        self.backdrop.sync(&self.settings);
+        self.backdrop.borrow_mut().sync(&self.settings);
         if self.sync_hosts() {
             self.catch_up();
         }
@@ -1252,10 +1254,10 @@ impl Shell {
         }
     }
 
-    /// `root` becomes the stack; the current root parks and a pushed screen is dropped.
+    /// `root` becomes the stack; the current root parks and a pushed screen leaves for good.
     /// What it can focus is unknown until it paints.
     fn mount(&mut self, to: Tab, root: Screen) {
-        self.stack.truncate(1);
+        self.parting.extend(self.stack.drain(1..));
         if let Some(Screen::Players(p)) = self.stack.first_mut() {
             p.state_mut().close_add();
         }
@@ -1263,10 +1265,10 @@ impl Shell {
         self.stack.push(root);
         self.root_targets = None;
         let from = std::mem::replace(&mut self.tab, to);
-        self.motion = Motion::Tab {
+        self.set_motion(Motion::Tab {
             spring: Spring::rest(0.0),
             from,
-        };
+        });
     }
 
     /// `tab`'s parked root, or a fresh one. Games needs a paired host and follows the one
@@ -1319,6 +1321,7 @@ impl Shell {
         let stack = std::mem::replace(&mut self.stack, vec![Screen::Home(HomeScreen::new())]);
         let parked = std::mem::take(&mut self.parked);
         let motion = std::mem::replace(&mut self.motion, Motion::None);
+        let picture = std::mem::take(&mut self.picture);
         let strip_focus = std::mem::replace(&mut self.strip_focus, false);
         let games_key = self.games_key.take();
         let bus = std::mem::take(&mut self.bus);
@@ -1350,6 +1353,8 @@ impl Shell {
             }
         }
         (self.tab, self.stack, self.parked, self.motion) = (tab, stack, parked, motion);
+        self.parting.clear();
+        self.picture = picture;
         (self.strip_focus, self.bus, self.library) = (strip_focus, bus, library);
         self.profiles = profiles;
         self.games_key = games_key;
@@ -1450,7 +1455,7 @@ impl Shell {
             return;
         }
         if self.strip_focus && self.stack.len() == 1 {
-            self.strip.press();
+            self.picture.press();
         } else if let Some(s) = self.stack.last_mut() {
             s.view_mut().press();
         }
@@ -1626,8 +1631,10 @@ impl Shell {
             if p.kind == PointerKind::Back {
                 self.handle_menu(MenuEvent::Back);
             } else if p.press() {
-                let entry = self.hint_rects.iter().find(|(_, r)| p.hits(*r));
-                let ev = entry.and_then(|(key, _)| hint_event(*key));
+                let ev = match self.picture.pointer(p).1 {
+                    Some(Hit::Key(key)) => hint_event(key),
+                    _ => None,
+                };
                 if let Some(ev) = ev.or_else(|| self.card().and_then(|(_, c)| c.tap)) {
                     self.handle_menu(ev);
                 }
@@ -1665,26 +1672,28 @@ impl Shell {
             }
             _ => {}
         }
-        if p.press() {
-            if let Some(&(key, _)) = self.hint_rects.iter().find(|(_, r)| p.hits(*r)) {
+        let (taken, hit) = self.picture.pointer(p);
+        match hit {
+            // Under a toast the bar has left.
+            Some(Hit::Key(_)) if self.toast_on_bar(self.t()) > 0.999 => {}
+            Some(Hit::Key(key)) => {
                 if let Some(ev) = hint_event(key) {
                     self.handle_menu(ev);
                 }
                 self.map_asked |= key == crate::glyphs::HintKey::Menu;
                 return true;
             }
-            let on_chip = self.chip_rect.is_some_and(|r| p.hits(r));
-            if on_chip && self.split.is_some() {
+            Some(Hit::Chip) if self.split.is_some() => {
                 self.map_asked = true;
                 return true;
             }
-        }
-        if let Some(tab) = self.pill_at(p) {
-            if p.press() {
+            Some(Hit::Tab(tab)) => {
                 self.strip_focus = false;
                 self.switch_tab(tab);
+                return true;
             }
-            return true;
+            None if taken => return true,
+            _ => {}
         }
         if !p.press() {
             return self.screen_pointer(p);
@@ -1697,13 +1706,6 @@ impl Shell {
             self.dip();
         }
         used
-    }
-
-    /// The strip pill under `p`, when the strip is up.
-    fn pill_at(&self, p: Pointer) -> Option<Tab> {
-        let id = self.strip.hit(p.x as f32, p.y as f32)?;
-        (self.stack.len() == 1).then_some(())?;
-        TABS.into_iter().find(|t| render::pill_id(*t) == id)
     }
 
     /// The top screen's turn at a pointer already in safe-area space.
@@ -2086,12 +2088,24 @@ impl Shell {
     }
 
     fn begin_nav(&mut self, kind: NavKind, leaving: Option<Box<Screen>>) {
-        self.motion = Motion::Nav {
+        self.set_motion(Motion::Nav {
             spring: Spring::rest(0.0),
             target: 1.0,
             kind,
             leaving,
-        };
+        });
+    }
+
+    /// Another transition begins, or none is under way any more. The screen that the last one saw out
+    /// goes on leaving beside it.
+    fn set_motion(&mut self, motion: Motion) {
+        if let Motion::Nav {
+            leaving: Some(left),
+            ..
+        } = std::mem::replace(&mut self.motion, motion)
+        {
+            self.parting.push(*left);
+        }
     }
 
     fn apply_nav(&mut self, nav: Nav) {
@@ -2171,7 +2185,7 @@ impl Shell {
             // correct) and start the next one.
             NavKind::Pop => {
                 let _ = spring;
-                self.motion = Motion::None;
+                self.set_motion(Motion::None);
                 self.apply_nav(Nav::Pop);
                 true
             }
@@ -2215,7 +2229,7 @@ impl Shell {
             // Reversed push never happened: pop its screen. Length-guarded
             // because the root must stay; `nav_back` already refuses there.
             if *kind == NavKind::Push && *target == 0.0 && self.stack.len() > 1 {
-                self.stack.pop();
+                self.parting.extend(self.stack.pop());
                 // Reversed REPLACE restores what it swapped out. Undo means
                 // the menu that was on glass, not the parent one level out.
                 if let Some(back) = leaving.take() {
@@ -2223,24 +2237,7 @@ impl Shell {
                 }
             }
         }
-        // Dropping Nav drops a completed pop's `leaving` screen.
-        self.motion = Motion::None;
-    }
-
-    /// Backdrop shader clock. Reduced motion freezes the phase; the colour
-    /// is the picked palette and a still gradient is what an OLED can hold.
-    /// Calm mix is not frozen — that tracks which screen is up.
-    fn field_clock(&self, t: f64) -> f64 {
-        if self.reduce_motion() {
-            0.0
-        } else {
-            t
-        }
-    }
-
-    fn draw_aurora(&self, canvas: &Canvas, w: f64, h: f64, t: f64, calm: f64) {
-        let (t, detail) = (self.field_clock(t), self.field_detail());
-        self.backdrop.draw(canvas, w, h, t, calm, detail);
+        self.set_motion(Motion::None);
     }
 
     fn field_detail(&self) -> backdrop::Detail {

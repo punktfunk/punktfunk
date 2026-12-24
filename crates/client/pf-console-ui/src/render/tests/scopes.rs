@@ -390,7 +390,7 @@ fn a_screen_that_leaves_lets_go_of_focus() {
     let fire: Fire = &mut |_, _| false;
     let screen = rig.tree.enter(rig.screen);
     screen.menu(MenuEvent::Move(MenuDir::Down), fire);
-    assert_eq!(screen.focus, Some(row));
+    assert_eq!((screen.focus, screen.stops()), (Some(row), 3));
     screen.leave(Absent::FADED);
     screen.remove(row);
     rig.frame();

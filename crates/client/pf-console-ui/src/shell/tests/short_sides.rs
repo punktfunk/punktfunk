@@ -60,7 +60,7 @@ fn a_short_side_shows_the_focused_item_whole_and_no_band_over_it() {
         let Some(Screen::Library(l)) = s.stack.last() else {
             panic!("Games is on top");
         };
-        assert_eq!(l.pinned(k), (0.0, 0.0), "step {step}: the band gives way");
+        assert_eq!(s.reach.get(), (0.0, 0.0), "step {step}: the band gives way");
         let (plate, _) = l.plate_vs_focus().expect("focus rests on an item");
         assert!(
             plate.top >= top && plate.bottom <= foot,
@@ -69,10 +69,7 @@ fn a_short_side_shows_the_focused_item_whole_and_no_band_over_it() {
         s.handle_menu(MenuEvent::Move(MenuDir::Down));
     }
     frames(&mut s, &Viewport::plain(1280, 800), &[], 90);
-    let Some(Screen::Library(l)) = s.stack.last() else {
-        panic!("Games is on top");
-    };
-    assert_ne!(l.pinned(1.0), (0.0, 0.0), "a whole Deck keeps the band");
+    assert_ne!(s.reach.get(), (0.0, 0.0), "a whole Deck keeps the band");
 }
 
 /// The four root tabs' runs on the strip's line, and the chip's left edge: the side's right edge
@@ -87,7 +84,7 @@ fn strip_named(s: &crate::shell::Shell, runs: &[Run], k: f64, lang: &str) -> (Ve
     let line = |r: &&Run| r.y1 < (70.0 * k) as f32;
     let tab = |r: &&Run| names.contains(&r.text.as_str());
     let tabs = runs.iter().filter(line).filter(tab).cloned().collect();
-    (tabs, s.chip_rect.map_or(f32::MAX, |c| c.left))
+    (tabs, s.chip_rect().map_or(f32::MAX, |c| c.left))
 }
 
 /// Four players in the least quartered side (593 dp wide): the chip gives way, first its mark,
@@ -168,9 +165,9 @@ fn beside_a_title_the_chip_stays_whole() {
             let (mut s, _console, _library) = shell(vec![home, screen()]);
             s.fake_clock = Some((100.0, 1.0 / 60.0));
             frames(&mut s, wide, &pads, 30);
-            let whole = s.chip_rect.expect("a chip").width();
+            let whole = s.chip_rect().expect("a chip").width();
             let runs = frames(&mut s, narrow, &pads, 30);
-            let chip = s.chip_rect.expect("a chip");
+            let chip = s.chip_rect().expect("a chip");
             let at = narrow.width;
             assert_eq!(
                 chip.width(),
@@ -349,16 +346,17 @@ fn a_long_title_beside_the_chip_is_never_cut() {
         let tag = tag.map(crate::widgets::Tag::player);
         crate::textprobe::begin();
         let k = crate::theme::SIDE_FLOOR;
-        super::super::render::screen_title(
-            surface.canvas(),
-            &ui,
-            &fonts,
-            title,
+        let drawn = crate::view::shell::Title {
+            words: title.into(),
             tag,
-            None,
-            max_w,
-            k,
+            line: None,
+            room: max_w / k,
+        };
+        let (all, still) = (
+            skia_safe::Rect::from_wh(640.0, 400.0),
+            crate::render::Look::STILL,
         );
+        crate::render::Painter::paint(&drawn, surface.canvas(), &ui, &fonts, all, k, &still);
         let runs = crate::textprobe::end();
         let right = (ui.edge(k) + max_w) as f32;
         assert!(!runs.is_empty());
@@ -666,7 +664,7 @@ fn the_tab_row_starts_on_the_margin_beside_any_chip() {
                 .filter(line)
                 .filter(|r| names.contains(&r.text.as_str()))
                 .collect();
-            let chip = s.chip_rect.map_or(vp.width as f32, |c| c.left);
+            let chip = s.chip_rect().map_or(vp.width as f32, |c| c.left);
             assert_eq!(tabs.len(), TABS.len(), "{at}: every tab shows: {tabs:?}");
             let first = tabs.iter().map(|r| r.x0).fold(f32::MAX, f32::min);
             let margin = s.ui.edge(k) as f32;

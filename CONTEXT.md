@@ -350,6 +350,10 @@ each screen. A screen that another one covers keeps its scope, with its focus, f
 
 **Mount**: the node of the shell in whose room a screen's scope is drawn.
 
+**Passage**: how one screen takes the place of another: where the one that comes is from, where the one
+that goes is off to, and which of the two lies over the other. A passage begun during another turns
+that one round, or goes on from where it is.
+
 **Painter**: data, with the two functions that measure and draw it on a canvas. It keeps nothing
 from one frame to the next.
 

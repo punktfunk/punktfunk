@@ -39,6 +39,9 @@ pub struct Frame {
     /// The field being typed into as this frame drew it, device px, and its caret's offset
     /// from the field's left. The input method's candidate window opens there.
     pub(crate) caret: Cell<Option<(Rect, f32)>>,
+    /// How much of what stands at the foot of the screen shows, 0–1: the hint bar, or on a remote
+    /// the screen's own [`Foot`](crate::widgets::Foot). It leaves for a toast.
+    pub(crate) foot: f32,
     /// The part of the surface this console draws in, device px, as the host clipped the
     /// canvas. A band's copy of the surface stays inside it. `None` is the whole surface.
     pub(crate) part: Option<skia_safe::IRect>,
@@ -76,6 +79,7 @@ impl Frame {
             el: crate::el::Ledger::default(),
             preedit: String::new(),
             caret: Cell::new(None),
+            foot: 1.0,
             part: None,
         }
     }
@@ -168,6 +172,7 @@ impl Frame {
             glyphs: self.glyphs,
             opacity: self.opacity * by,
             in_layer: Cell::new(self.in_layer.get()),
+            foot: self.foot,
             ..Frame::new(
                 self.ink,
                 self.reduce_motion,

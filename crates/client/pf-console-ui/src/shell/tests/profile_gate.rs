@@ -421,7 +421,7 @@ fn cancel_leaves_the_wait_without_a_dial() {
             let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
             s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
             let (_, rect) = *s
-                .hint_rects
+                .hint_rects()
                 .iter()
                 .find(|(key, _)| *key == crate::glyphs::HintKey::Back)
                 .expect("the wait draws a Cancel");

@@ -65,8 +65,12 @@ impl ScreenView for Old {
         self.state.title()
     }
 
-    fn list(&self) -> Option<&MenuList> {
-        Some(&self.list)
+    fn raw(&mut self, input: crate::screens::Raw, _: &mut Ctx, _: &mut Outbox) -> bool {
+        matches!(input, crate::screens::Raw::Finger(p) if self.list.pan(p))
+    }
+
+    fn announcement(&self, _: &Ctx) -> Option<String> {
+        self.list.spoken().map(str::to_owned)
     }
 
     fn moves(&self) -> bool {

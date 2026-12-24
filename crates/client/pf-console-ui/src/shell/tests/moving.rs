@@ -1,0 +1,232 @@
+//! How the shell moves, by the rules of [`crate::motionprobe`]: a screen that takes the place of
+//! another, also one that turns round or that another one overtakes, the plate between the tabs and
+//! the screen under them, a toast that comes meanwhile.
+
+use super::*;
+use crate::motionprobe::{Broken, Rules, DT};
+
+use skia_safe::PictureRecorder;
+use std::collections::BTreeMap;
+use MenuDir::{Down, Left, Right, Up};
+
+const SIZE: (u32, u32) = (1280, 800);
+
+struct Walk {
+    s: Shell,
+    rules: Rules,
+    fonts: crate::theme::Fonts,
+    /// How strong each screen stood in the last frame.
+    stood: BTreeMap<String, f32>,
+    /// The frames left in which a screen that comes may bring a plate.
+    fresh: u8,
+}
+
+impl Walk {
+    fn new(k: f64, still: bool) -> Walk {
+        let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+        s.settings.reduce_motion = still;
+        s.fake_clock = Some((100.0, 1.0 / 60.0));
+        let mut walk = Walk {
+            s,
+            rules: Rules::new(k, still, 0.5),
+            fonts: crate::theme::build_fonts().unwrap(),
+            stood: BTreeMap::new(),
+            fresh: 0,
+        };
+        // It comes to rest before it is looked at.
+        (0..60).for_each(|_| _ = walk.frame(k));
+        walk.rules = Rules::new(k, still, 0.5);
+        walk.s.fake_clock = Some((200.0, DT));
+        walk
+    }
+
+    fn rests(&self) -> bool {
+        let tree = self.s.picture.tree();
+        let still = !tree.borrow().animating();
+        still && matches!(self.s.motion, Motion::None) && self.s.parting.is_empty()
+    }
+
+    fn frame(&mut self, k: f64) -> Vec<Broken> {
+        crate::el::frame_begins();
+        let vp = crate::console::Viewport {
+            scale: Some(k),
+            ..crate::console::Viewport::plain(SIZE.0, SIZE.1)
+        };
+        let mut rec = PictureRecorder::new();
+        let canvas = rec.begin_recording(Rect::from_wh(SIZE.0 as f32, SIZE.1 as f32), false);
+        self.s.render_in(canvas, &vp, &self.fonts, None, None, &[]);
+        let picture = &self.s.picture;
+        let around = picture.around().entered();
+        let mut drew = Vec::new();
+        let mut stand = BTreeMap::new();
+        for key in picture.standing().iter().copied().chain([around]) {
+            let mut tree = picture.tree().borrow_mut();
+            let all = tree.enter(key).stand().into_iter();
+            drew.extend(all.map(|(node, id, rect, o)| {
+                // A legend with other hints is another one.
+                let wide = if id == "legend" { rect.width() } else { 0.0 };
+                (format!("{id} {node} {wide}"), rect, o)
+            }));
+            stand.insert(format!("{key:?}"), tree.strength());
+            tree.enter(around);
+        }
+        let reach = self.s.reach.get();
+        let trays = Rect::from_ltrb(0.0, reach.0, 0.0, reach.1);
+        drew.push(("trays".into(), trays, 1.0));
+        let mut broken = self.rules.frame(drew);
+        // The plate of a screen comes with it, and shows once that does.
+        let comes = stand.keys().any(|key| !self.stood.contains_key(key));
+        self.fresh = if comes {
+            3
+        } else {
+            self.fresh.saturating_sub(1)
+        };
+        broken.retain(|b| self.fresh == 0 || b.0 != "a plate comes from nowhere");
+        for (key, was) in &self.stood {
+            if *was > 0.05 && !stand.contains_key(key) {
+                broken.push((format!("{key} is gone at once"), *was));
+            }
+        }
+        self.stood = stand;
+        broken
+    }
+}
+
+/// Each script with 50, 100, 200 and 300 ms between its inputs, and with some of them at a broken
+/// scale and under Reduce Motion.
+fn walk(acts: &[fn(&mut Shell)]) {
+    crate::textprobe::set_bare(true);
+    let some = [50, 200].as_slice();
+    let all = [50, 100, 200, 300].as_slice();
+    for (k, still, waits) in [(1.0, false, all), (1.35, false, some), (1.0, true, some)] {
+        for &ms in waits {
+            let mut w = Walk::new(k, still);
+            let step = |w: &mut Walk, n: usize, act: usize| {
+                for i in 0..n {
+                    let broken = w.frame(k);
+                    let when = format!("{i} ms after act {act}, {ms} ms apart, at {k}, {still}");
+                    assert!(broken.is_empty(), "{broken:?} {when}");
+                }
+            };
+            for (i, act) in acts.iter().enumerate() {
+                w.rules.acted();
+                act(&mut w.s);
+                step(&mut w, ms, i + 1);
+            }
+            // Then until it rests.
+            for _ in 0..30 {
+                step(&mut w, 50, acts.len());
+                if w.rests() {
+                    break;
+                }
+            }
+            assert!(matches!(w.s.motion, Motion::None));
+            assert_eq!(w.s.picture.standing().len(), 1, "one screen stands");
+            assert!(w.s.parting.is_empty(), "what left is let go");
+            let off = w.rules.rest(|n| !n.starts_with("plate") && n != "trays");
+            assert!(off.is_empty(), "{off:?} at {k}");
+        }
+    }
+    crate::textprobe::set_bare(false);
+}
+
+fn push(s: &mut Shell) {
+    s.apply_nav(Nav::Push(Box::new(searching())));
+}
+
+fn replace(s: &mut Shell) {
+    s.apply_nav(Nav::Replace(Box::new(searching())));
+}
+
+fn back(s: &mut Shell) {
+    s.handle_menu(MenuEvent::Back);
+}
+
+fn toast(s: &mut Shell) {
+    s.show_toast("Saved".into());
+}
+
+fn go(s: &mut Shell, dir: MenuDir) {
+    s.handle_menu(MenuEvent::Move(dir));
+}
+
+#[test]
+fn a_push_and_a_pop_turn_round() {
+    walk(&[push, back, push, back, back]);
+}
+
+#[test]
+fn a_pop_begun_during_a_pop_goes_on() {
+    walk(&[push, push, back, back, push]);
+}
+
+#[test]
+fn a_replaced_screen_comes_back() {
+    walk(&[push, replace, back, replace, replace]);
+}
+
+#[test]
+fn a_tab_change_overtakes_a_push() {
+    walk(&[
+        push,
+        |s| _ = s.switch_tab(Tab::Players),
+        |s| _ = s.switch_tab(Tab::Settings),
+        push,
+        |s| _ = s.switch_tab(Tab::Hosts),
+    ]);
+}
+
+#[test]
+fn a_toast_comes_during_a_transition() {
+    walk(&[push, toast, back, toast, |s| _ = s.switch_tab(Tab::Players)]);
+}
+
+#[test]
+fn the_plate_goes_between_the_tabs_and_the_screen() {
+    walk(&[
+        |s| go(s, Up),
+        |s| go(s, Right),
+        |s| go(s, Left),
+        |s| go(s, Down),
+        |s| go(s, Up),
+        |s| go(s, Down),
+    ]);
+}
+
+/// A frame in which nothing changes edits no node and lays nothing out, on each tab and in a pushed
+/// screen.
+#[test]
+fn a_frame_of_an_unchanged_console_does_no_work() {
+    let mut w = Walk::new(1.0, false);
+    let acts: [fn(&mut Shell); 4] = [
+        |_| {},
+        |s| _ = s.switch_tab(Tab::Players),
+        |s| _ = s.switch_tab(Tab::Settings),
+        push,
+    ];
+    for (at, act) in acts.into_iter().enumerate() {
+        act(&mut w.s);
+        w.s.fake_clock = Some((300.0 + at as f64, 1.0 / 60.0));
+        (0..180).for_each(|_| _ = w.frame(1.0));
+        for _ in 0..30 {
+            w.frame(1.0);
+            let done = w.s.picture.tree().borrow_mut().last();
+            assert_eq!((done.edits, done.layouts), (0, 0), "after act {at}");
+        }
+    }
+}
+
+/// The rules see a screen that is cut.
+#[test]
+#[should_panic(expected = "is gone at once")]
+fn a_cut_is_seen() {
+    walk(&[
+        push,
+        |s| s.motion = Motion::None,
+        push,
+        |s| {
+            s.stack.truncate(1);
+            s.motion = Motion::None;
+        },
+    ]);
+}

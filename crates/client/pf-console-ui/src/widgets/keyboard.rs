@@ -205,6 +205,7 @@ pub(crate) fn type_text(text: &mut String, typed: &str, admits: impl Fn(&str, ch
 
 /// A hardware key while a field is open: Backspace deletes, Return and Escape close.
 /// `None` leaves the key to the shell.
+#[cfg(test)]
 pub(crate) fn field_key(key: crate::input::Key, text: &mut String) -> Option<Entry> {
     use crate::input::Key as K;
     match key {

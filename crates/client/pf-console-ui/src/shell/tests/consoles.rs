@@ -341,12 +341,13 @@ fn a_console_in_a_part_stays_inside_it() {
     assert_ne!(e1, e2, "the part draws its seam on its inner edge");
     assert_eq!(right.last_k, crate::theme::scale_for(f64::from(h)));
     assert_eq!(
-        right.hint_rects, alone.hint_rects,
+        right.hint_rects(),
+        alone.hint_rects(),
         "hit boxes in its own pixels"
     );
     for x in (0..w / 2).step_by(8) {
-        let at = |s: &Shell| s.pill_at(pointer_at(f64::from(x), 50.0));
-        assert_eq!(at(&right), at(&alone), "the strip at x {x}");
+        let at = |s: &mut Shell| s.picture.pointer(pointer_at(f64::from(x), 50.0)).1;
+        assert_eq!(at(&mut right), at(&mut alone), "the strip at x {x}");
     }
 
     let mut stacked = console(

@@ -29,6 +29,7 @@ use crate::screens::home::HomeScreen;
 use crate::screens::library::LibraryScreen;
 use crate::screens::settings::rows::Section;
 use punktfunk_core::config::GamepadPref;
+use skia_safe::Rect;
 
 /// The `#[ignore]` screenshot harnesses and their art.
 mod shots;
@@ -42,6 +43,7 @@ mod dump_sides_map;
 mod dump_sides_window;
 mod launch_hold;
 mod legend;
+mod moving;
 mod plates;
 mod profile_gate;
 mod pseudo;
@@ -982,12 +984,12 @@ fn a_on_a_takeover_leaves_the_screen_under_it_still() {
         s.handle_menu(MenuEvent::Confirm),
         Some(MenuPulse::Confirm)
     ));
-    assert!(!s.strip.plate_busy(), "the tab under the card stays still");
+    assert!(!s.tab_plate_busy(), "the tab under the card stays still");
     console.set_wake(None);
     s.sync();
     assert_eq!(s.takeover(), None);
     s.handle_menu(MenuEvent::Confirm);
-    assert!(s.strip.plate_busy(), "with the card gone, A dips the tab");
+    assert!(s.tab_plate_busy(), "with the card gone, A dips the tab");
 }
 
 /// Tab / Shift+Tab walk the console's tabs, the keyboard's L1/R1.
@@ -1873,7 +1875,7 @@ fn a_completed_pop_frees_its_screen_and_republishes_hints() {
     );
     s.render(surface.canvas(), w, h, &fonts, None, None, &pads);
     assert!(
-        s.hint_rects.is_empty(),
+        s.hint_rects().is_empty(),
         "mid-transition the drawn rects are slid and scaled, so none are published"
     );
 
@@ -1881,13 +1883,75 @@ fn a_completed_pop_frees_its_screen_and_republishes_hints() {
     assert!(matches!(s.motion, Motion::None));
     s.render(surface.canvas(), w, h, &fonts, None, None, &pads);
     assert!(
-        !s.hint_rects.is_empty(),
+        !s.hint_rects().is_empty(),
         "settled, the legend is clickable again"
     );
 }
 
 /// One small frame. A freshly pushed screen adopts the shared model on its first
 /// sync; asserting on content before that is asking before the answer exists.
+/// What a test reads of the last frame.
+impl Shell {
+    /// The boxes of the legend that a press finds, px: none during a transition, and none while a
+    /// toast has the bar's place.
+    fn hint_rects(&self) -> Vec<(crate::glyphs::HintKey, Rect)> {
+        let over = self.takeover().is_some();
+        let bar = matches!(self.motion, Motion::None) && self.toast_on_bar(self.t()) < 0.999;
+        let last = self.picture.legends().pop().filter(|_| over || bar);
+        last.unwrap_or_default()
+    }
+
+    /// Where the chip was drawn, px.
+    fn chip_rect(&self) -> Option<Rect> {
+        let drawn = self.picture.around().heard("chip").pop();
+        drawn.map(|(rect, _)| rect)
+    }
+
+    /// The plate on the tabs is on its way.
+    fn tab_plate_busy(&self) -> bool {
+        self.picture.around().plate_busy()
+    }
+
+    /// The surface as the painters under and over the screens share it.
+    fn scene(&self) -> crate::view::shell::Scene {
+        crate::view::shell::Scene {
+            backdrop: self.backdrop.clone(),
+            detail: self.field_detail(),
+            insets: [0.0; 4],
+            foot: BOTTOM_BAND,
+            reach: self.reach.clone(),
+        }
+    }
+
+    /// The time the field and a takeover's ground draw themselves by at `t`.
+    fn field_clock(&self, t: f64) -> f64 {
+        use crate::render::Painter;
+        use crate::view::shell::{Field, Ground};
+        let still = self.reduce_motion();
+        let moves = Field(self.scene()).reads_clock(still);
+        assert_eq!(moves, Ground(self.scene()).reads_clock(still));
+        f64::from(u8::from(moves)) * t
+    }
+
+    /// The cards the last frame drew, the lowest first, each with its legend's boxes.
+    fn drawn_cards(&self) -> takeover::Drawn {
+        use crate::view::shell::Page;
+        use takeover::Shape;
+        let shown = self.picture.shown();
+        let shown = shown.as_ref().expect("a frame was drawn");
+        let card = shown.card.as_ref().map(|c| match c.page {
+            Page::Words { spinner, .. } => (Shape::Plain { spinner }, !c.keys.is_empty()),
+            Page::Speed(_) => (Shape::Chart, !c.keys.is_empty()),
+        });
+        let hold = (shown.hold.as_ref()).map(|c| (Shape::Hold, !c.keys.is_empty()));
+        let mut legends = self.picture.legends().into_iter();
+        let mut own = |keyed: bool| keyed.then(|| legends.next()).flatten();
+        let all = card.into_iter().chain(hold);
+        all.map(|(shape, keyed)| (shape, own(keyed).unwrap_or_default()))
+            .collect()
+    }
+}
+
 fn frame(s: &mut Shell) {
     let fonts = crate::theme::build_fonts().unwrap();
     let pads: Vec<PadInfo> = Vec::new();
@@ -2065,8 +2129,8 @@ fn toast_kinds_are_visually_distinct() {
     );
 }
 
-/// Reduced motion freezes `field_clock` and shortens the spring. Asserted on the
-/// clock, not pixels: `draw_aurora` and the takeover's ground both read the time through it.
+/// Reduced motion freezes the field's clock and shortens the spring. Asserted on the clock, not
+/// pixels: the field and the takeover's ground both read the time through it.
 #[test]
 fn reduce_motion_freezes_the_field_and_shortens_the_transition() {
     let fonts = crate::theme::build_fonts().unwrap();
@@ -2135,7 +2199,12 @@ fn the_backdrop_caches_its_field() {
     let mut frame = |s: &mut Shell, t: f64| {
         s.fake_clock = Some((t, 0.0));
         s.render(surface.canvas(), 1280, 800, &fonts, None, None, &pads);
-        s.backdrop.field.borrow().as_ref().map(|c| (c.size, c.t))
+        s.backdrop
+            .borrow()
+            .field
+            .borrow()
+            .as_ref()
+            .map(|c| (c.size, c.t))
     };
 
     assert_eq!(frame(&mut s, 0.0), Some(((192, 120), 0.0)));
@@ -2152,7 +2221,7 @@ fn the_backdrop_caches_its_field() {
     s.fake_clock = Some((2.0, 0.0));
     s.render(small.canvas(), 480, 300, &fonts, None, None, &pads);
     assert_eq!(
-        s.backdrop.field.borrow().as_ref().map(|c| c.size),
+        s.backdrop.borrow().field.borrow().as_ref().map(|c| c.size),
         Some((192, 120))
     );
 
@@ -2163,7 +2232,7 @@ fn the_backdrop_caches_its_field() {
     s.fake_clock = Some((3.0, 0.0));
     s.render(surface.canvas(), 1280, 800, &fonts, None, None, &pads);
     assert_eq!(
-        s.backdrop.field.borrow().as_ref().map(|c| c.size),
+        s.backdrop.borrow().field.borrow().as_ref().map(|c| c.size),
         Some((512, 320))
     );
 }
@@ -3309,17 +3378,18 @@ fn an_explainer_reaches_the_shells_tray_in() {
         ..crate::screens::Ctx::test(&mut settings, &library)
     };
     let band = (0.0, crate::widgets::FOOT_DETAIL_H as f32);
+    let pinned = |s: &Screen| (0.0, s.foot(&ctx).map_or(0.0, |f| f.high as f32));
     let grants = Screen::Grants(crate::view::Hosted::of(
         crate::screens::grants::Grants::default(),
     ));
     assert!(grants.view().foot(&ctx).is_some());
-    assert_eq!(grants.pinned(1.0, &ctx), band);
+    assert_eq!(pinned(&grants), band);
     // No saved host to pin to: the screen says so mid-list and explains nothing below.
     let pin = Screen::PinHosts(crate::view::Hosted::of(
         crate::screens::pin_hosts::PinHosts::new("p1".into(), "Work".into()),
     ));
     assert_eq!(pin.view().foot(&ctx), None);
-    assert_eq!(pin.pinned(1.0, &ctx), (0.0, 0.0));
+    assert_eq!(pinned(&pin), (0.0, 0.0));
 }
 
 /// On a phone the root tabs need the controller chip's room: the chip gives way to the pad's
@@ -3500,7 +3570,7 @@ fn menu_on_a_one_stream_device_opens_the_map_that_says_so() {
         .iter()
         .any(|t| t == pf_l10n::console::console_map_new_side()));
     assert!(s
-        .hint_rects
+        .hint_rects()
         .iter()
         .all(|(k, _)| *k != crate::glyphs::HintKey::Menu));
     s.handle_menu(MenuEvent::Back);

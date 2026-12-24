@@ -1358,7 +1358,7 @@ fn least(scene: &'static str, s: &Shell, runs: Vec<crate::textprobe::Run>) -> Le
         scene,
         k: s.last_k,
         runs,
-        chip: s.chip_rect.map(|r| r.left),
+        chip: s.chip_rect().map(|r| r.left),
         own,
     }
 }

@@ -19,7 +19,6 @@ mod field;
 mod input;
 mod motion;
 mod paint;
-#[cfg_attr(not(test), allow(dead_code))] // No console draws its screens in one tree yet.
 mod scope;
 #[cfg(test)]
 mod tests;
@@ -198,7 +197,7 @@ pub(crate) struct Look<'a> {
 
 impl Look<'_> {
     /// Without focus, and at rest.
-    const STILL: Look<'static> = Look {
+    pub(crate) const STILL: Look<'static> = Look {
         room: Rect {
             left: 0.0,
             top: 0.0,

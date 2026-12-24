@@ -267,9 +267,8 @@ fn tray_band(rect: Rect, toward: Toward, k: f64) -> crate::blur::Band {
 }
 
 /// The band at a screen's foot, on the shell's bottom tray: a focused title with its
-/// provenance, or one detail line led by a mark. A screen reaches the tray in by the
-/// band's height (`Screen::pinned`) and paints this from `render_pinned`, so one tray
-/// serves every screen and none draws its own.
+/// provenance, or one detail line led by a mark. The shell's tray reaches in by the band's
+/// height ([`crate::screens::Screen::foot`]), so one tray serves every screen.
 #[derive(Default)]
 pub struct Foot<'a> {
     /// Centred, bold: the focused game.
@@ -298,8 +297,28 @@ const FOOT_DETAIL_TOP: f64 = 6.0;
 const FOOT_MARK_LEAD: f64 = 22.0;
 
 impl Foot<'_> {
-    /// Over `band`, the tray already under it; the detail runs from `left` to `right`.
+    /// Over `band`, the tray already under it; the detail runs from `left` to `right`. On a remote,
+    /// which has no hint bar, it leaves for a toast as that does ([`Frame::foot`]).
     pub fn paint(
+        &self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        band: Rect,
+        across: (f64, f64),
+        k: f64,
+    ) {
+        let leaves = ui.foot < 1.0 && ui.glyphs == crate::glyphs::GlyphStyle::Remote;
+        if leaves {
+            crate::theme::save_layer_alpha(canvas, None, ui.foot);
+        }
+        self.words(canvas, ui, fonts, band, across, k);
+        if leaves {
+            canvas.restore();
+        }
+    }
+
+    fn words(
         &self,
         canvas: &Canvas,
         ui: &Frame,

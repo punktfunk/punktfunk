@@ -23,10 +23,10 @@ use crate::render::{Look, Painted, Painter, Tree};
 use crate::screens::Ctx;
 use crate::theme::{corner, space, CardState, Fonts, Frame, Tone, Type};
 use crate::view::kit::{self, Notice, Pill};
-use crate::view::{prelude::*, Drawn};
+use crate::view::{prelude::*, shell, Drawn};
 use crate::widgets::cover::{paint_tile, TILE_CORNER, TILE_H, TILE_W};
 use crate::widgets::heading::{self, Kind};
-use crate::widgets::{notice, Foot, FOOT_TITLE_H};
+use crate::widgets::{notice, FOOT_TITLE_H};
 use pf_client_core::menu_nav::MenuDir;
 use pf_client_core::profiles::ProfilePick;
 use skia_safe::{Canvas, Image, Rect};
@@ -1037,41 +1037,17 @@ impl Drawn for Library {
 
 /// Where the last frame had things, and the covers, for the shell and for who opened the page.
 impl LibraryScreen {
-    /// The title band reaches this far into the shell's tray, over the foot of the lines.
-    pub(crate) fn pinned(&self, k: f64) -> (f32, f32) {
-        let band = self.peek().room_from(BAND);
-        (0.0, band.map_or(0.0, |_| (FOOT_TITLE_H * k) as f32))
-    }
-
-    /// The title in focus on the shell's tray. It is drawn after the trays, over the lines.
-    pub(crate) fn render_pinned(
-        &self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        fonts: &Fonts,
-        ctx: &Ctx,
-    ) {
-        let (_, high) = self.pinned(k);
-        if high == 0.0 {
-            return;
-        }
+    /// The title in focus, for the shell's tray, while its band is there: over the foot of the lines.
+    pub(crate) fn foot_title(&self, ctx: &Ctx) -> Option<shell::Foot> {
+        self.peek().room_from(BAND)?;
         let band = self.title_band(ctx);
-        Foot {
-            title: band.title.as_deref(),
-            subtitle: band.subtitle.as_deref(),
-            note: band.note,
-            deep: false,
-            ..Default::default()
-        }
-        .paint(
-            canvas,
-            ctx.ui,
-            fonts,
-            Rect::from_ltrb(rect.left, rect.bottom - high, rect.right, rect.bottom),
-            (0.0, 0.0),
-            k,
-        );
+        Some(shell::Foot {
+            high: FOOT_TITLE_H,
+            title: band.title,
+            subtitle: band.subtitle,
+            note: band.note.map(str::to_owned),
+            detail: None,
+        })
     }
 
     /// Takes the decoded covers of the screen that opened this one.

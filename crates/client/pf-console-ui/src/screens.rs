@@ -39,14 +39,16 @@ use crate::pointer::Pointer;
 use crate::theme::Fonts;
 #[cfg(test)]
 use crate::theme::Frame;
+use crate::view::shell::Foot;
 use crate::view::Hosted;
-use crate::widgets::{field_key, type_text, Entry, MenuList};
 #[cfg(test)]
-use crate::widgets::{Keyboard, ROW_H};
+use crate::widgets::{Entry, Keyboard, ROW_H};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::{menu_nav::PadInfo, trust};
-use skia_safe::{Canvas, Rect};
+#[cfg(test)]
+use skia_safe::Canvas;
+use skia_safe::Rect;
 use std::borrow::Cow;
 
 /// Backdrop the shell crossfades on push/pop.
@@ -812,7 +814,8 @@ pub(crate) trait ScreenView {
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint>;
 
-    #[allow(clippy::too_many_arguments)]
+    /// The screen on its own, in one go.
+    #[cfg(test)]
     fn render(
         &mut self,
         canvas: &Canvas,
@@ -841,11 +844,6 @@ pub(crate) trait ScreenView {
         false
     }
 
-    /// The menu list this screen steps through now, when it has one.
-    fn list(&self) -> Option<&MenuList> {
-        None
-    }
-
     /// The console's data moved on. A screen that goes by one of its hosts finds that again, before
     /// the shell asks for it.
     fn catch_up(&mut self, _ctx: &mut Ctx, _fx: &mut Outbox) {}
@@ -856,6 +854,21 @@ pub(crate) trait ScreenView {
         false
     }
 
+    /// From here on the screen is drawn in a scope of `tree`, the console's.
+    fn join(&mut self, _tree: &crate::view::SharedTree) {}
+
+    /// That scope.
+    fn scope(&self) -> crate::render::ScopeKey {
+        unreachable!("a screen that joins no tree")
+    }
+
+    /// The first part of a frame, `dt` seconds after the last one: the screen is laid out in `rect`,
+    /// at scale `k`, and what moves in it goes on. The console's tree then paints it.
+    fn lay(&mut self, _rect: Rect, _k: f64, _dt: f64, _fonts: &Fonts, _ctx: &mut Ctx) {}
+
+    /// The last part, once it is painted.
+    fn rested(&mut self, _ctx: &mut Ctx) {}
+
     /// What this screen asked for while it drew, for the shell to take once the frame is drawn. Only
     /// a [`Hosted`] screen asks then.
     fn asked(&mut self) -> Option<&mut Outbox> {
@@ -864,60 +877,12 @@ pub(crate) trait ScreenView {
 
     /// An input beside [`Self::menu`] and [`Self::pointer`]. `false` leaves it to the shell: a hold
     /// is the pad's Secondary then, a drag scrolls by ticks, a key steps the drawn keyboard.
-    fn raw(&mut self, input: Raw, ctx: &mut Ctx, _fx: &mut Outbox) -> bool {
-        match input {
-            Raw::Finger(p) => self.pan(p),
-            Raw::Text(typed) => {
-                self.text_input(typed);
-                true
-            }
-            Raw::Key(key) => self.edit_key(key, ctx),
-            Raw::Preedit(_) => false,
-        }
+    fn raw(&mut self, _input: Raw, _ctx: &mut Ctx, _fx: &mut Outbox) -> bool {
+        false
     }
 
     /// OK went down on a remote: what has focus dips now, before the release acts on it.
-    fn press(&mut self) {
-        if let Some(list) = self.list() {
-            list.dip();
-        }
-    }
-
-    /// A finger drag, offered to what the screen scrolls: its menu list, or the library
-    /// grid. `false` scrolls it by ticks, as on the carousels or over a keyboard tray.
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list().is_some_and(|list| list.pan(p))
-    }
-
-    /// The open text field's text, and which character it takes after the text so far.
-    fn field(&mut self) -> Option<(&mut String, Admits)> {
-        None
-    }
-
-    /// A hardware key closed the open field: what closing means here, from committing it to
-    /// moving on to the row that acts. Takes `ctx` because settings commits a typed bitrate.
-    fn closed(&mut self, _ctx: &mut Ctx) {}
-
-    /// SDL `TextInput` (hardware keyboards; Steam's keyboard under gamescope).
-    fn text_input(&mut self, typed: &str) {
-        if let Some((text, admits)) = self.field() {
-            type_text(text, typed, admits);
-        }
-    }
-
-    /// Raw key while a field is open: Backspace deletes, Return and Escape close it.
-    fn edit_key(&mut self, key: crate::input::Key, ctx: &mut Ctx) -> bool {
-        let Some((text, _)) = self.field() else {
-            return false;
-        };
-        let Some(entry) = field_key(key, text) else {
-            return false;
-        };
-        if entry != Entry::Stay {
-            self.closed(ctx);
-        }
-        true
-    }
+    fn press(&mut self) {}
 
     /// A text field is open — the run loop keeps SDL text input started.
     fn editing(&self) -> bool {
@@ -934,11 +899,10 @@ pub(crate) trait ScreenView {
         None
     }
 
-    /// What a screen reader should speak for whatever this screen has focused: by default its
-    /// list's focused row. `None` where a screen does not answer: silence beats naming the
-    /// wrong row.
+    /// What a screen reader should speak for whatever this screen has focused. `None` where a screen
+    /// does not answer: silence beats naming the wrong row.
     fn announcement(&self, _ctx: &Ctx) -> Option<String> {
-        self.list()?.spoken().map(str::to_owned)
+        None
     }
 }
 
@@ -989,53 +953,24 @@ impl Screen {
         }
     }
 
-    /// How far past the content's top and bottom edges the shell's trays reach in, px:
-    /// the depth of a screen's own pinned chrome, so one ramp covers it with the band's.
-    pub(crate) fn pinned(&self, k: f64, ctx: &Ctx) -> (f32, f32) {
+    /// What the shell writes at the screen's foot, over its tray.
+    pub(crate) fn foot(&self, ctx: &Ctx) -> Option<Foot> {
         match self {
-            Screen::Library(s) => s.pinned(k),
-            Screen::Settings(s) => s.trays(),
-            _ if self.view().foot(ctx).is_some() => {
-                (0.0, (crate::widgets::FOOT_DETAIL_H * k) as f32)
-            }
-            _ => (0.0, 0.0),
+            Screen::Library(s) => s.foot_title(ctx),
+            _ => self.view().foot(ctx).map(|detail| Foot {
+                high: crate::widgets::FOOT_DETAIL_H,
+                detail: Some(detail.into_owned()),
+                ..Foot::default()
+            }),
         }
     }
 
-    /// A screen's own pinned chrome, drawn by the shell over its trays after [`ScreenView::render`].
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render_pinned(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &Ctx,
-    ) {
-        let ui = ctx.ui;
+    /// How far past the shell's bands at the top and at the foot its trays reach in, px, beside what
+    /// it writes there itself.
+    pub(crate) fn trays(&self) -> (f32, f32) {
         match self {
-            Screen::Library(s) => s.render_pinned(canvas, rect, k, fonts, ctx),
-            Screen::Settings(s) => s.render_over(canvas, k, dt, fonts, ctx),
-            _ => {
-                let Some(detail) = self.view().foot(ctx) else {
-                    return;
-                };
-                let h = (crate::widgets::FOOT_DETAIL_H * k) as f32;
-                let edge = ui.edge(k);
-                crate::widgets::Foot {
-                    detail: Some(&detail),
-                    ..Default::default()
-                }
-                .paint(
-                    canvas,
-                    ui,
-                    fonts,
-                    Rect::from_ltrb(rect.left, rect.bottom - h, rect.right, rect.bottom),
-                    (f64::from(rect.left) + edge, f64::from(rect.right) - edge),
-                    k,
-                );
-            }
+            Screen::Settings(s) => s.trays(),
+            _ => (0.0, 0.0),
         }
     }
 
