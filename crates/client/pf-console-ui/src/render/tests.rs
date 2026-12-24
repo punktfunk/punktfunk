@@ -1981,6 +1981,24 @@ fn a_centred_grid_stands_whole_beside_focus_under_it() {
     assert!(max > 0.0 && end == max, "{end} of {max}");
 }
 
+/// A list whose edges are told to be less deep hides less of the row at its foot.
+#[test]
+fn a_list_can_have_shallow_edges() {
+    let ink = |deep: Option<f32>| {
+        let (mut tree, scroll, _) = list(9);
+        tree.set(scroll, Attr::Soft(deep));
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+        let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
+        let canvas = surface.canvas();
+        FONTS.with(|f| tree.frame(canvas, &ui, f, rect, 1.0, 1.0 / 60.0, &mut |_, _| false));
+        let alpha = |y| surface.peek_pixels().unwrap().get_color((200, y)).a();
+        [280, 298].map(alpha)
+    };
+    let (every, shallow) = (ink(None), ink(Some(8.0)));
+    assert!(every[0] < shallow[0], "in the edge: {every:?} {shallow:?}");
+    assert!(shallow[1] < shallow[0], "over it: {shallow:?}");
+}
+
 #[test]
 fn a_wheel_and_a_finger_run_along_a_sideways_scroll() {
     let (mut tree, [row, _], cards) = page(12, Follow::Start);

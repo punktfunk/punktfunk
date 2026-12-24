@@ -282,7 +282,10 @@ impl Tree {
         let row = |i: usize| stops.get(i).map(|n| self.exact(*n));
         let on = stops.iter().position(|n| *n == on).unwrap_or(0);
         let (centre, soft) = rest(row, on, stops.len(), view, k);
-        self.scrolled(scroll).expect("a scroll").soft = soft;
+        let s = self.scrolled(scroll).expect("a scroll");
+        s.soft = s
+            .deep
+            .map_or(soft, |deep| soft.min((f64::from(deep) * k) as f32));
         centre.map_or(0.0, |y| y - view.center_y())
     }
 

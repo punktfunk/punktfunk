@@ -150,6 +150,8 @@ pub(crate) struct Scrolled {
     pub(super) axis: Axis,
     /// How deep its edges fade, px.
     pub(super) soft: f32,
+    /// [`Attr::Soft`]
+    pub(super) deep: Option<f32>,
     /// How far under its place the end of a list is still drawn, px, once that place is another: what
     /// it shows is cut off where the end is, so that goes there and does not jump.
     pub(super) end: Spring,
@@ -187,6 +189,7 @@ impl Default for Scrolled {
             to: None,
             axis: Axis::Vertical,
             soft: 0.0,
+            deep: None,
             end: Spring::rest(0.0),
             start: Spring::rest(0.0),
             current: None,
@@ -363,6 +366,9 @@ pub(crate) enum Attr {
     /// blur what is there, so its own edges are not soft. A tray starts this far before what stands
     /// over it ([`Tree::trays`]). While a modal node stands the list keeps to its place.
     Under(Option<f32>),
+    /// How deep the edges of a list fade where it goes on past them, at most. Without it as deep as
+    /// every list's ([`SOFT_EDGE`]).
+    Soft(Option<f32>),
     /// It is drawn over the shell's trays: [`Tree::draw`] leaves it out, and [`Tree::draw_over`]
     /// draws it. It stands in no scroll and in nothing that moves by itself.
     Over(bool),
@@ -1032,6 +1038,10 @@ impl Tree {
             Attr::Still(on) => self.scrolling(node, |s| s.still = on),
             Attr::Lines(v) => self.scrolling(node, |s| s.lines = v),
             Attr::Under(v) => self.scrolling(node, |s| s.under = v),
+            Attr::Soft(v) => {
+                self.scrolling(node, |s| s.deep = v);
+                self.dirty = true;
+            }
             Attr::Tight(tight) => {
                 self.scrolling(node, |s| s.tight = tight);
                 self.tight.retain(|n| *n != node);
@@ -1532,7 +1542,7 @@ impl Tree {
                 s.scroll.offset = offset;
                 s.end.pos += f64::from(if by.1 == 0.0 { shorter } else { 0.0 });
             }
-            s.soft = (SOFT_EDGE * k) as f32;
+            s.soft = (s.deep.map_or(SOFT_EDGE, f64::from) * k) as f32;
             inner = Some(node);
         }
         let mut gave_way = false;

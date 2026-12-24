@@ -541,6 +541,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "lines" => Attr::Lines(length()),
         "bleed" => Attr::Bleed(length()),
         "under" => Attr::Under(length()),
+        "soft" => Attr::Soft(length()),
         "over" => Attr::Over(on()),
         "count" => Attr::Count(whole().unwrap_or(0)),
         "extent" => Attr::Extent(length()),
@@ -606,7 +607,7 @@ pub(crate) mod dioxus_elements {
         }
         window { count extent gap }
         scroll {
-            width height grow least gap center edge sideways follow tight hangs still lines bleed under hides_focus
+            width height grow least gap center edge sideways follow tight hangs still lines bleed under soft hides_focus
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {
