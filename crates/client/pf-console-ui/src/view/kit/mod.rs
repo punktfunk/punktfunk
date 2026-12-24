@@ -4,8 +4,9 @@
 //! motion are the tree's. It sends no message of its own: it hands what the player did to the
 //! handler it was given, and the screen's handler [`send`](super::prelude::send)s.
 
-#[cfg_attr(not(test), allow(dead_code))]
-// No screen with a text field is drawn from a component yet.
+#[cfg_attr(not(test), allow(dead_code))] // No screen that needs it is drawn from a component yet.
+mod blurb;
+#[cfg_attr(not(test), allow(dead_code))] // As above.
 mod key_tray;
 #[cfg_attr(not(test), allow(dead_code))] // As above.
 mod keyboard;
@@ -22,6 +23,8 @@ mod tests;
 #[cfg_attr(not(test), allow(dead_code))] // As above.
 mod typing;
 
+#[allow(unused_imports)] // As above.
+pub(crate) use blurb::Blurb;
 #[allow(unused_imports)] // As above.
 pub(crate) use key_tray::{named, KeyTray, Named};
 #[allow(unused_imports)] // As above.

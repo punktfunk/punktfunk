@@ -579,7 +579,7 @@ pub(crate) mod dioxus_elements {
 
     elements! {
         column {
-            width max_width max_share most height fill grow least gap padding center edge cut dark focusable
+            width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
             autofocus group modal label id pin clear
             shift_x shift_y scale opacity enter exit shown recoil slides
         }
