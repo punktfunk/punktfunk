@@ -310,3 +310,29 @@ fn a_dropped_scope_shows_nothing() {
     assert_eq!(rig.pixel(5, 80), Color::WHITE);
     assert_eq!(rig.pixel(5, 30), RED);
 }
+
+/// What had focus can go from a screen that leaves. When the screen turns round, focus rests on what
+/// is left.
+#[test]
+fn a_screen_that_leaves_lets_go_of_focus() {
+    let mut rig = Rig::new();
+    let screen = rig.tree.enter(rig.screen);
+    let list = screen.create(Kind::Scroll(Default::default()));
+    let root = screen.root();
+    screen.append(root, list);
+    let row = fill(screen, GREEN, 50.0);
+    screen.set(row, Attr::Focusable(Some(14.0)));
+    screen.append(list, row);
+    rig.frame();
+    let fire: Fire = &mut |_, _| false;
+    let screen = rig.tree.enter(rig.screen);
+    screen.menu(MenuEvent::Move(MenuDir::Down), fire);
+    assert_eq!(screen.focus, Some(row));
+    screen.leave(Absent::FADED);
+    screen.remove(row);
+    rig.frame();
+    rig.tree.enter(rig.screen).come(Absent::FADED);
+    rig.frame();
+    let on = rig.tree.enter(rig.screen).focused().map(|on| on.0);
+    assert_eq!(on.as_deref(), Some("two"));
+}

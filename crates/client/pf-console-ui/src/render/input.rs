@@ -582,9 +582,13 @@ impl Tree {
         self.focus != was
     }
 
-    /// With `now` it waits for no frame.
+    /// With `now` it waits for no frame. A tree that leaves keeps what has focus for when it comes back,
+    /// and lets go of a node that was removed.
     fn seat(&mut self, now: bool, fire: Fire) {
         if self.deaf() {
+            let stands = |f: &NodeId| self.nodes.get_node_context(*f).is_some();
+            let on = self.focus.filter(stands);
+            self.focus = on;
             return;
         }
         let focus = self.focus;
