@@ -219,3 +219,31 @@ fn a_key_is_picked_and_the_tray_closes() {
     let mut bed = tray(keys(), Some("not a key"), 1280, 1);
     assert_eq!(bed.focus().as_deref(), Some("key escape"));
 }
+
+/// A press on the tray that is on no key closes it, as on the old one. A hover and a wheel do nothing
+/// there, on a key or beside it.
+#[test]
+fn a_press_between_two_keys_closes_the_tray() {
+    let mut bed = tray(named(&PAD, str::to_uppercase), None, 1280, 1);
+    let (a, b) = (bed.place("key a"), bed.place("key b"));
+    let plate = bed.screen.tree().modal_rect().unwrap();
+    let between = Point::new((a.right + b.left) / 2.0, a.center_y());
+    let corner = Point::new(plate.left + 6.0, plate.bottom - 6.0);
+    let wheel = PointerKind::Scroll { up: false };
+    for (at, kind) in [b.center(), between, corner]
+        .into_iter()
+        .flat_map(|at| [(at, PointerKind::Move), (at, wheel)])
+    {
+        assert!(bed.point(at, kind), "it is on the tray");
+        assert!(bed.screen.open && bed.screen.picked.is_empty(), "{kind:?}");
+        assert_eq!(bed.focus().as_deref(), Some("key a"));
+    }
+    for at in [between, corner] {
+        assert!(bed.point(at, PointerKind::Press));
+        assert!(!bed.screen.open && bed.screen.picked.is_empty(), "{at:?}");
+        bed.settle();
+        assert_eq!(bed.focus().as_deref(), Some("#0"));
+        bed.pad(MenuEvent::Confirm);
+        bed.settle();
+    }
+}

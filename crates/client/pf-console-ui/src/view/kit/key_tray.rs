@@ -34,7 +34,7 @@ pub(crate) fn KeyTray(
     /// The key that has focus first. Without it, or where no key is called this, the first one.
     at: Option<String>,
     onpick: EventHandler<&'static str>,
-    /// Y, Back or a press outside of the tray.
+    /// Y, Back or a press that is on no key.
     onclose: EventHandler<()>,
 ) -> Element {
     let rows = keys.len() as f64;
@@ -51,7 +51,9 @@ pub(crate) fn KeyTray(
     rsx! {
         column { fill: true, height: height + SLOT_GAP, least: 0.0,
             column { height, pin: Pin { x: Align::Fill, y: Align::End, air: 0.0 },
-                Tray { height, least: height, width: NAMES_W, gap: NAME_GAP, ondone: onclose, onclose,
+                Tray {
+                    height, least: height, width: NAMES_W, gap: NAME_GAP,
+                    ondone: onclose, onclose, onbeside: onclose,
                     for (r, row) in keys.iter().enumerate() {
                         row { key: "{r}", height: NAME_KEY_H, line: true,
                             column { grow: true }

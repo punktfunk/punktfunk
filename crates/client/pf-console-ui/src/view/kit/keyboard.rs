@@ -9,6 +9,7 @@
 
 use super::row::Row;
 use super::typing::{Typed, Typing};
+use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{corner, Fonts, Frame};
 use crate::view::prelude::*;
@@ -143,6 +144,8 @@ pub(super) fn Tray(
     ondelete: Option<EventHandler<()>>,
     ondone: EventHandler<()>,
     onclose: EventHandler<()>,
+    /// A press on the tray that is on no key. Without it such a press does nothing.
+    onbeside: Option<EventHandler<()>>,
     children: Element,
 ) -> Element {
     let under = Absent {
@@ -168,6 +171,11 @@ pub(super) fn Tray(
                     paint {
                         pin: Pin { x: Align::Fill, y: Align::Fill, air: 0.0 },
                         painter: Painted::new(Plate),
+                        // The keys lie over it: it hears of none of theirs.
+                        onpointer: move |e: Event<Touched>| {
+                            let press = e.data().kind == PointerKind::Press;
+                            onbeside.iter().filter(|_| press).for_each(|f| f.call(()));
+                        },
                     }
                     // The focus plate shows over the tray's own.
                     scroll { grow: true, still: true, gap, {children} }
