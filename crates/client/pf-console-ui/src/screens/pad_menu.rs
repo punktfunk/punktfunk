@@ -254,7 +254,7 @@ impl PadMenuScreen {
                 fx.replace(Screen::InputTest(test));
             }
             Row::ChangeOrder => {
-                let order = super::change_order::ChangeOrderScreen::new();
+                let order = crate::view::Hosted::of(super::change_order::ChangeOrderScreen);
                 fx.replace(Screen::ChangeOrder(order));
             }
             Row::Rumble => fx.cmds.push(self.command(PadAction::Rumble, None)),

@@ -795,7 +795,9 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "change order",
-            Screen::ChangeOrder(crate::screens::change_order::ChangeOrderScreen::new()),
+            Screen::ChangeOrder(crate::view::Hosted::of(
+                crate::screens::change_order::ChangeOrderScreen,
+            )),
         ),
         (
             "shortcuts",

@@ -768,7 +768,7 @@ fn change_order(rig: &Rig) {
             ..p
         })
     };
-    let order = || Screen::ChangeOrder(ChangeOrderScreen::new());
+    let order = || Screen::ChangeOrder(crate::view::Hosted::of(ChangeOrderScreen));
     // Player 1 pressed; the worker waits on Player 2.
     rig.scene("pn-change-order", || {
         let pads = waiting(2);

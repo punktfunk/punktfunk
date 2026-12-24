@@ -161,7 +161,7 @@ fn beside_a_title_the_chip_stays_whole() {
                 &pads[2],
                 vec![Row::Player, Row::Forget],
             ))),
-            _ => Screen::ChangeOrder(ChangeOrderScreen::new()),
+            _ => Screen::ChangeOrder(crate::view::Hosted::of(ChangeOrderScreen)),
         };
         for (narrow, wide) in &sizes {
             let home = Screen::Home(crate::screens::home::HomeScreen::new());

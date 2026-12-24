@@ -719,7 +719,7 @@ screens! {
     /// The live controller test. Raised from a pad's menu on the Controllers tab.
     InputTest(input_test::InputTestScreen),
     /// Every controller presses in turn to take the next number. Raised from a pad's menu.
-    ChangeOrder(change_order::ChangeOrderScreen),
+    ChangeOrder(Hosted<change_order::ChangeOrderScreen>),
     /// Who plays on a host. Raised by Switch profile, and by a connect that needs a pick.
     Profiles(profiles::ProfilesScreen),
     /// A locked profile's password. Raised by a connect to one, and by the host's refusal.

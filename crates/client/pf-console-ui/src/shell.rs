@@ -900,17 +900,22 @@ impl Shell {
     /// Change order acts on everyone, so a console that did not start it opens its screen when
     /// the pad list says an ask began. That console sends no start of its own; its leaving
     /// sends the Back, as the starter's does. A console over a stream shows nothing, and the
-    /// ask a console started itself is not another's: its screen stays shut once left.
+    /// ask a console started itself is not another's: its screen stays shut once left. The
+    /// worker's end of the ask closes the screen on every console.
     fn follow_change_order(&mut self) {
         let asks = self.pads.iter().any(|p| p.waits_on.is_some());
         let began = asks && !self.order_asks;
+        let ended = !asks && self.order_asks;
         self.order_asks = asks;
         let own = began && (self.order_own.take()).is_some_and(|at| self.t() - at < OWN_ORDER);
         let shown = matches!(self.stack.last(), Some(Screen::ChangeOrder(_)));
         if began && !own && !shown && !self.in_stream {
             self.ordering = true;
-            let order = crate::screens::change_order::ChangeOrderScreen::new();
+            let order = crate::view::Hosted::of(crate::screens::change_order::ChangeOrderScreen);
             self.push_screen(Screen::ChangeOrder(order));
+        }
+        if ended && shown {
+            self.apply_nav(Nav::Pop);
         }
     }
 
@@ -918,7 +923,7 @@ impl Shell {
     /// licences, profiles and hidden titles.
     /// The host's test mode follows the test screen or a recording shortcut, whatever took
     /// it off the top. Change order runs while its screen is on top: a screen that leaves
-    /// without OK keeps the old order, and the worker's end closes the screen.
+    /// without OK keeps the old order.
     fn feed_top(&mut self) {
         let (testing, pad) = match self.stack.last() {
             Some(Screen::InputTest(test)) => (true, test.pad.clone()),
@@ -949,11 +954,6 @@ impl Shell {
                 pad: String::new(),
                 to: None,
             });
-        }
-        if let Some(Screen::ChangeOrder(order)) = self.stack.last_mut() {
-            if order.ended(&self.pads) {
-                self.apply_nav(Nav::Pop);
-            }
         }
         let t = self.t();
         if let Some(Screen::InputTest(test)) = self.stack.last_mut() {

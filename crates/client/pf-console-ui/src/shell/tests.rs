@@ -2841,7 +2841,7 @@ fn every_screen_speaks_its_focus() {
             Default::default(),
         ))),
         Screen::InputTest(sc::input_test::InputTestScreen::new(None)),
-        Screen::ChangeOrder(sc::change_order::ChangeOrderScreen::new()),
+        Screen::ChangeOrder(Hosted::of(sc::change_order::ChangeOrderScreen)),
         Screen::Profiles(sc::profiles::ProfilesScreen::games(
             &host,
             &hosts(),
