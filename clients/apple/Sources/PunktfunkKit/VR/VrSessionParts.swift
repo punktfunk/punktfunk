@@ -94,8 +94,8 @@ protocol VrStreamLink: AnyObject, Sendable {
     func startRoomScreen(onPicture: @escaping @Sendable (ReadyImage) -> Void,
                          onEnd: @escaping @Sendable () -> Void) -> Bool
     func stopRoomScreen()
-    /// Asks the host to end the room screen's stream for the rest of the connection. Its next layout names
-    /// the eyes alone.
+    /// Asks the host to end the room screen's stream. Its next layout names the eyes alone. The host may
+    /// start the stream again only once a later ask names the room screen.
     func askForEyesOnly()
     /// Stops decode and audio, then closes the connection; `quit` first tells the host the user
     /// quit, so it holds no session for a redial. Blocks for the joins, part of them on the main

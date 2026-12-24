@@ -19,6 +19,9 @@ final class VrRoomScreenFeed: @unchecked Sendable {
     /// A decoder that ended by itself is made again after `retryS`, and `retries` times in one layout. Then
     /// the host is asked for the eyes alone, and the screen stays off until the next connect.
     static let retryS = 2.0, retries = 3
+    /// A decoder that lived so long showed pictures (`pictureS`) and worked: its end counts as the first. A
+    /// decoder that shows one picture and then fails lives a few seconds, and must not retry for good.
+    static let workedS = 60.0
     /// A decoder without a picture so long after its start counts as ended: one that can't decode its stream
     /// may ask for keyframes for good and never say that it ended. The host names the screen once it
     /// captures and encodes it, so a healthy start takes one keyframe's way, well under a second.
@@ -100,14 +103,17 @@ final class VrRoomScreenFeed: @unchecked Sendable {
 
     /// Decoder `decoder` ended by itself, as it does when the host drops its stream. The screen keeps its
     /// last picture until the layout drops it or no retry is left. A decoder from an older layout ended
-    /// with the stream it had there: the newer one's comes at once and has every retry.
+    /// with the stream it had there: the newer one's comes at once and has every retry. The link says
+    /// which layout is the newest: a decoder's end can come before the next look at it.
     ///
-    /// With no retry left the host drops the stream: the eyes give up part of their bitrate for it. A host
-    /// asked for the eyes alone no longer looks for flat games, so no later layout says when to ask again.
+    /// With no retry left the Mac asks the host to drop the stream: the eyes give up part of their bitrate
+    /// for it. A host asked for the eyes alone no longer looks for flat games, so no later layout says when
+    /// to ask again.
     private func ended(_ decoder: Int, of link: VrStreamLink) {
         guard gate.withLock({ open == decoder }) else { return }
         close()
-        if startedIn == layout { (ends, endedAt) = (ends + 1, now()) }
+        let worked = now() - startedAt >= Self.workedS
+        if startedIn == link.roomScreen?.layout { (ends, endedAt) = (worked ? 1 : ends + 1, now()) }
         if ends > Self.retries {
             feedLog.warning("vr room screen decoder not made again after \(Self.retries) retries")
             hide()
