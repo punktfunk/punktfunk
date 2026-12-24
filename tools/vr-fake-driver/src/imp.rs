@@ -3,13 +3,13 @@ use pf_vr_proto::msg::{
     decode, device, range, refuse, semaphore, FormatModifier, FrameReady, Haptic, Health, Hello,
     Msg, Sender, MAX_MSG,
 };
-use pf_vr_proto::pose::{BodyPose, Pose};
+use pf_vr_proto::pose::{BodyPose, Controller, Pose};
 use pf_vr_proto::{monotonic_ns, seqpacket, MAGIC, VERSION, XB24, XB30};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// How the fake driver behaves.
@@ -32,6 +32,8 @@ pub struct Options {
     pub stop: Arc<AtomicBool>,
     /// What the newest pose sample holds, its `present` bits, for a caller to read during the run.
     pub present: Arc<AtomicU32>,
+    /// The left and the right controller in that sample.
+    pub controllers: Arc<Mutex<[Controller; 2]>>,
     /// A haptic pulse every this many frames; 0 sends none.
     pub haptic_every: u64,
     /// Frames are numbered from one past this, so the frames of two runs tell apart.
@@ -62,6 +64,7 @@ impl Options {
             lingers: false,
             stop: Arc::default(),
             present: Arc::default(),
+            controllers: Arc::default(),
             haptic_every: 0,
             frame_base: 0,
             hdr_game: Arc::default(),
@@ -174,6 +177,8 @@ fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(
         if let Some(s) = poses.read() {
             report.head = Some(s.head);
             opts.present.store(s.present, Ordering::Relaxed);
+            let seen = opts.controllers.lock();
+            *seen.unwrap_or_else(PoisonError::into_inner) = [s.left, s.right];
         }
         if link.lent().is_some() {
             frame += 1;

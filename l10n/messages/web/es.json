@@ -1629,7 +1629,7 @@
 	"profiles_seat_account_new": "Cuenta nueva",
 	"profiles_seat_account_new_hint": "Punktfunk crea una: pf_seat1, pf_seat2 y así sucesivamente.",
 	"profiles_seat_account_existing": "Cuenta existente",
-	"profiles_seat_account_existing_hint": "Una cuenta estándar que ya existe en el host, con su propio Steam y sus partidas guardadas.",
+	"profiles_seat_account_existing_hint": "Una cuenta que ya existe en el host, con su propio Steam y sus partidas guardadas.",
 	"profiles_seat_account_none": "No hay ninguna cuenta de Windows libre en el host.",
 	"profiles_seat_password": "Contraseña de Windows",
 	"profiles_seat_account_lock": "Mientras un puesto use esta cuenta, nadie podrá iniciar sesión en ella desde el equipo host. Elimina el perfil para volver a permitirlo.",

@@ -307,8 +307,8 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         held.timer.activate()
         let opened = device.open { [weak self, weak held] bytes, ns, lateNs in
             guard let self, let held else { return }
-            let (took, first, gapNs) = held.reports.withLockUnchecked { r -> (Bool, Bool, Int64) in
-                guard r.live else { return (false, false, 0) }
+            let (took, first, gapNs) = held.reports.withLockUnchecked { r -> (Bool?, Bool, Int64) in
+                guard r.live else { return (nil, false, 0) }
                 r.heardNs = Self.now()
                 r.lateNs = max(r.lateNs, lateNs)
                 guard self.core.feed(source, bytes, at: ns) else {
@@ -321,7 +321,8 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
                 r.longestGapNs = max(r.longestGapNs, gapNs)
                 return (true, r.taken == 1, gapNs)
             }
-            if took { onReport() }
+            if took == true { onReport() }
+            if let took { self.core.recording?.input(held.device.hand, bytes, took: took, at: ns) }
             if gapNs >= silentNs {
                 senseLog.info("""
                     sense controller reports again hand=\(held.device.hand) \
@@ -355,10 +356,16 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         // From here only this queue makes reports for the hand.
         let last = connected ? core.nextOutput(hand, at: Self.now()).report : nil
         core.detach(hand)
-        old.queue.async(group: released) {
+        // The block holds the recording and not the core: a write to a dead controller can wait forever.
+        old.queue.async(group: released) { [recording = core.recording] in
             if connected, let last = last ?? old.refused?.report {
                 var waits = Self.resendWaitsS.prefix(3)
-                while !device.send(last), let wait = waits.popFirst() { Thread.sleep(forTimeInterval: wait) }
+                var sent = device.send(last)
+                while !sent, let wait = waits.popFirst() {
+                    Thread.sleep(forTimeInterval: wait)
+                    sent = device.send(last)
+                }
+                if sent { recording?.sent(last, to: hand) }
             }
             device.close()
             senseLog.info("""
@@ -417,6 +424,7 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     private func send(_ report: [UInt8], to held: Held, waits: ArraySlice<Double>) {
         if held.device.send(report) {
             held.refused = nil
+            core.recording?.sent(report, to: held.device.hand)
         } else {
             held.refused = (report, waits.dropFirst(), waits.first.map { Self.now() + Int64($0 * 1e9) } ?? .max)
         }

@@ -124,14 +124,22 @@ final class VrWrapperTests: XCTestCase {
     #if os(macOS)
     /// `crates/client/pf-psvr2/tests/fixtures/still-desk.hallrec`: stream, arrival, bytes.
     static func still() throws -> [(stream: UInt8, ns: Int64, data: Data)] {
+        records(try fixture("still-desk.hallrec"))
+    }
+
+    static func fixture(_ name: String) throws -> Data {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // PunktfunkKitTests
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // apple
             .deletingLastPathComponent() // clients
             .deletingLastPathComponent() // repo
-            .appendingPathComponent("crates/client/pf-psvr2/tests/fixtures/still-desk.hallrec")
-        let file = try Data(contentsOf: url)
+            .appendingPathComponent("crates/client/pf-psvr2/tests/fixtures/\(name)")
+        return try Data(contentsOf: url)
+    }
+
+    /// The records of a file in the format of `pf_psvr2::recording`.
+    static func records(_ file: Data) -> [(stream: UInt8, ns: Int64, data: Data)] {
         XCTAssertEqual(file.prefix(8), Data("HALLREC\0".utf8))
         func int<T: FixedWidthInteger>(_ at: Int, _: T.Type) -> T {
             file.subdata(in: at..<at + MemoryLayout<T>.size)

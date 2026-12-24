@@ -135,7 +135,7 @@ impl SessionLaunch {
             &crate::library::View::here(),
         );
         let target = self.target?;
-        let verdict = launch_verdict(&target.game.title, claim.as_ref(), spawned.now);
+        let verdict = spawned.verdict(&target.game.title, claim.as_ref());
         let _ = extras.outcome.as_ref().map(|tx| tx.send(verdict));
         #[cfg(target_os = "linux")]
         let command = target.command.as_deref();
@@ -627,6 +627,8 @@ pub(crate) struct Spawned {
     /// When the title started: stamped as the start returns, before the launch's synced
     /// write. `None` when `now` is `false`.
     pub started_at: Option<std::time::Instant>,
+    /// Why the start failed, where the player can be told more than that nothing ran.
+    pub why: Option<StartFailure>,
     /// Windows pid for the lease. `None` when nothing spawned, or the spawn only forwards.
     pub pid: Option<u32>,
     /// The launch child and whether it leads its process group: the liveness signal and the
@@ -636,6 +638,62 @@ pub(crate) struct Spawned {
     /// Workspace this launch owns on the streamed head; the lease releases it.
     #[cfg(target_os = "linux")]
     pub workspace: Option<crate::vdisplay::WorkspaceClaim>,
+}
+
+/// The message id of a failed start, and its English with `{title}` for the game's title.
+pub(crate) type StartFailure = (&'static str, &'static str);
+
+/// What the player is told for the Win32 error a program's start failed with. `None` for one
+/// that has no sentence of its own.
+#[cfg(any(windows, test))]
+fn start_failure(win32: u32) -> Option<StartFailure> {
+    Some(match win32 {
+        // ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
+        2 | 3 => (
+            "launch_command_missing",
+            "Couldn't start {title} — the host can't find its launch command",
+        ),
+        // ERROR_ACCESS_DENIED
+        5 => (
+            "launch_account_cant_open",
+            "Couldn't start {title} — this account isn't allowed to open its files",
+        ),
+        // ERROR_ELEVATION_REQUIRED
+        740 => (
+            "launch_needs_administrator",
+            "Couldn't start {title} — it needs administrator rights, which this account doesn't \
+             have",
+        ),
+        _ => return None,
+    })
+}
+
+/// [`start_failure`] of the error `launch_title` ended with.
+#[cfg(windows)]
+fn failure_of(error: &anyhow::Error) -> Option<StartFailure> {
+    if error.is::<crate::library::SeatSteamMissing>() {
+        return Some((
+            "launch_seat_steam_missing",
+            "Couldn't start {title} — this desktop doesn't have its own copy of Steam yet",
+        ));
+    }
+    start_failure(crate::interactive::win32_error(error)?)
+}
+
+impl Spawned {
+    /// [`launch_verdict`] for this start, with the reason it failed where there is one.
+    pub(in crate::game) fn verdict(
+        &self,
+        title: &str,
+        claim: Option<&crate::launchreg::Claim>,
+    ) -> punktfunk_core::quic::LaunchOutcome {
+        use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind};
+        let Some((id, english)) = self.why else {
+            return launch_verdict(title, claim, self.now);
+        };
+        let text = english.replace("{title}", title);
+        LaunchOutcome::new(LaunchOutcomeKind::Refused, &text).worded(id, &[("title", title)])
+    }
 }
 
 /// Once capture is live: end this client's other games, start the title unless the claim
@@ -698,12 +756,15 @@ pub(in crate::game) fn spawn(
                 out.pid = l.and_then(|l| l.tracked_pid());
                 out.now = true;
             }
-            Err(e) => tracing::warn!(
-                title = %t.game.title,
-                plane = owner.plane.as_str(),
-                error = %format!("{e:#}"),
-                "requested title not launched"
-            ),
+            Err(e) => {
+                out.why = failure_of(&e);
+                tracing::warn!(
+                    title = %t.game.title,
+                    plane = owner.plane.as_str(),
+                    error = %format!("{e:#}"),
+                    "requested title not launched"
+                );
+            }
         }
     }
     // macOS starts the command on the logged-in desktop; `open` hands a link or a bundle over.
@@ -945,6 +1006,26 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
+
+    /// A start that failed for a reason the player can act on names it; any other says that
+    /// nothing ran.
+    #[test]
+    fn a_failed_start_tells_the_player_why() {
+        let told = |win32| {
+            let why = start_failure(win32);
+            let said = Spawned {
+                why,
+                ..Spawned::default()
+            }
+            .verdict("Quail", None);
+            assert!(said.message.starts_with("Couldn't start Quail — "));
+            said.message_id
+        };
+        assert_eq!(told(740), "launch_needs_administrator");
+        assert_eq!(told(5), "launch_account_cant_open");
+        assert_eq!(told(2), "launch_command_missing");
+        assert_eq!(told(1), "launch_nothing_to_run");
+    }
 
     /// A title with nothing to recognize it by: the pid the host starts is the only signal.
     fn target(id: &str) -> LaunchTarget {

@@ -160,8 +160,8 @@ impl PlatformBackend for FakeBackend {
         self.record("adopt_account", seat);
         if seat.account == "Administrator" {
             return Err(BackendError::new(
-                "account_is_administrator",
-                "account is an administrator",
+                "account_last_administrator",
+                "account is the last administrator",
             ));
         }
         refuse_wrong(&seat.account, password)?;
