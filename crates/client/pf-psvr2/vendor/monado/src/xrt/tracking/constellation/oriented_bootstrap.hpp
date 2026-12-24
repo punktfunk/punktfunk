@@ -53,8 +53,8 @@ struct OrientedBootstrapParams
 		JointSolveParams p;
 		p.max_rms_px = 0.8f;
 		p.orientation_prior_sigma_deg = 4.0f;
-		// The orientation prior rules out a pose slipped round the ring, which coverage otherwise catches; a
-		// partly occluded ring reaches 0.5-0.8.
+		// A partly occluded ring reaches 0.5-0.8. So low a coverage lets a pose slipped round the ring pass, and
+		// the orientation prior doesn't rule one out: the caller checks for it (kTippedDeg).
 		p.min_coverage = 0.5f;
 		return p;
 	}();

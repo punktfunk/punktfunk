@@ -421,7 +421,8 @@
 // [`PunktfunkVrState::present`]: `right_hand` holds a pose.
 #define PUNKTFUNK_VR_STATE_RIGHT_HAND 4
 
-// [`PunktfunkVrState::present`]: `eyes` holds a reading.
+// [`PunktfunkVrState::present`]: `eyes` holds a reading. The library sends it only while the
+// newest frame's [`PunktfunkVrRenderPose::gaze_wanted`] is set.
 #define PUNKTFUNK_VR_STATE_EYES 8
 
 // [`PunktfunkVrState::present`]: `left` holds a controller.
@@ -648,7 +649,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 105
+#define PUNKTFUNK_ABI_VERSION 107
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1010,10 +1011,9 @@
 // [`VIDEO_CAP_10BIT`].
 #define PUNKTFUNK_VIDEO_CAP_HDR 2
 
-// [`Hello::video_caps`]: client can decode HEVC 4:4:4 and asked for it. The host emits
-// 4:4:4 only when this bit is set, HEVC or PyroWave won, the operator allows it, and the GPU can
-// encode 4:4:4; otherwise the session stays 4:2:0 and [`Welcome::chroma_format`] is the
-// real value. Independent of 10-bit / HDR.
+// [`Hello::video_caps`]: client asks for 4:4:4. With [`CLIENT_CAP_PYROWAVE_ONLY_444`],
+// only PyroWave can meet the ask; otherwise HEVC can too. The host and GPU must allow
+// it. [`Welcome::chroma_format`] names what it sends.
 #define PUNKTFUNK_VIDEO_CAP_444 4
 
 // [`Hello::video_caps`]: client consumes per-AU host-timing datagrams (`HOST_TIMING_MAGIC`,
@@ -1120,6 +1120,10 @@
 // `HOST_CAP` echo; an older host ignores it and still re-routes. Concurrent sessions share
 // host-global wiring, so any live session that asked wins until it ends.
 #define PUNKTFUNK_CLIENT_CAP_KEEP_HOST_AUDIO 32
+
+// [`Hello::client_caps`]: the client's [`VIDEO_CAP_444`] ask is backed only by PyroWave.
+// If HEVC wins, stream 4:2:0. Without this bit, the ask can apply to either codec.
+#define PUNKTFUNK_CLIENT_CAP_PYROWAVE_ONLY_444 128
 
 // [`Welcome::host_caps`]: the session is on the lossless audio plane
 // ([`AUDIO_PCM_MAGIC`](super::datagram::AUDIO_PCM_MAGIC), `0xD3`). A wire statement, not
@@ -2762,8 +2766,10 @@ typedef struct {
     float orientation[4];
     // `PUNKTFUNK_VR_RANGE_*`: what the frame's picture holds.
     uint8_t range;
+    // Non-zero while the host asks for the player's gaze.
+    uint8_t gaze_wanted;
     // Zero.
-    uint8_t reserved[3];
+    uint8_t reserved[2];
 } PunktfunkVrRenderPose;
 #endif
 
@@ -2860,6 +2866,10 @@ typedef struct {
     uint8_t reserved2[4];
     PunktfunkVrController left;
     PunktfunkVrController right;
+    // When the report `eyes` comes from reached this client, on the clock of `pose_ns`. 0 is no
+    // time, and a gaze without a time is no gaze. A caller whose struct ends before this field
+    // sends 0.
+    uint64_t eyes_ns;
 } PunktfunkVrState;
 #endif
 
@@ -2982,7 +2992,7 @@ typedef struct {
     PunktfunkPsvr2Eye right;
     // Both eyes together, a unit direction; zero unless `combined_valid`.
     float combined_direction[3];
-    // The headset's own microsecond stamp; its relation to the pose clock is unknown.
+    // The headset's own microsecond stamp, on the clock of its motion samples.
     uint32_t timestamp_us;
     // Non-zero when `combined_direction` is set.
     uint8_t combined_valid;

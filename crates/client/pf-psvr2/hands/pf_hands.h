@@ -89,7 +89,7 @@ typedef struct pf_hand
  * What the solver did for one hand since it was last asked. A search is one for a first pose: a hand that the lights
  * of an exposure do not carry on from the exposure before is searched for in it, once more when the exposure is solved
  * a second time. A candidate is a pose that a search holds against the lights. Those refused are counted for the
- * searches that found nothing, each by one rule.
+ * searches that found nothing, each by one rule. Only slip counts for the others too, and for a hand carried on.
  */
 typedef struct pf_counts
 {
@@ -104,6 +104,7 @@ typedef struct pf_counts
 	uint32_t rival;          /* candidates whose lights the other controller explains as well */
 	uint32_t unconfirmed;    /* times a found hand was lost before its third solve in a row */
 	uint32_t filter_refused; /* confirmed poses that the motion filter refused as too far from its own */
+	uint32_t slip;           /* poses refused because they tip the controller over, by its motion sensor */
 } pf_counts;
 
 /*
@@ -130,11 +131,14 @@ pf_hands_lever(pf_hands *hands, int side, const float lever[3]);
 /*
  * One motion report of one controller, as soon as it has arrived. t_ns is the moment it was measured, on the light
  * clock: the caller fits the controller's clock to it. gyro: rad/s, accel: m/s^2, both in the sensor's axes, as
- * reported. turn: the controller's own orientation from the same report (sensor axes, its own world), or NULL; it
- * is used only before a hand's first pose from the lights, and one more than 1 % from unit length counts as NULL.
+ * reported. turn: the controller's own orientation from the same report (sensor axes, its own world with gravity
+ * along -y), or NULL; it finds a hand before its first pose from the lights and refuses a pose that tips the
+ * controller over: by more than 7 to 10 degrees at rest, by more still in motion. One more than 1 % from unit length
+ * counts as NULL.
  * A report with a number that is not finite is dropped. Against the report before it: up to 500 ms older, or less
  * than 1 ms later, it is dropped; more than 500 ms away either way, the hand starts again as in a new object and is
- * found again from the lights.
+ * found again from the lights. A hand placed before and then lost is not searched for in an exposure with no report
+ * within 100 ms of it, and no search is counted.
  *
  * Between two reports the library draws straight lines, a point about every 4 ms. A pose waiting for this report
  * is taken now, and an exposure that missed a hand is solved once more when every side's motion covers it.

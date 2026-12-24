@@ -2548,6 +2548,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
     static let clientCapPadAudio = UInt8(PUNKTFUNK_CLIENT_CAP_PAD_AUDIO)
     /// `clientCaps` bit: this client draws the host cursor locally.
     public static let clientCapCursor = UInt8(PUNKTFUNK_CLIENT_CAP_CURSOR)
+    /// A 4:4:4 ask that only PyroWave can decode.
+    public static let clientCapPyroWaveOnly444 = UInt8(PUNKTFUNK_CLIENT_CAP_PYROWAVE_ONLY_444)
 
     /// The `codec` SETTING (a `DefaultsKey.codec` / preset-overlay string) as a soft-preference
     /// byte; `0` = Automatic, i.e. the host decides. Lives here beside the bits so the settings

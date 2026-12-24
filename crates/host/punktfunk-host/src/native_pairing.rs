@@ -807,6 +807,12 @@ impl NativePairing {
         seq
     }
 
+    /// Keep the ML-DSA-87 pin a knock offered, for [`Self::approve_pending`] to hold. The caller
+    /// holds proof that the device owns `pin`'s key.
+    pub fn note_offer(&self, fp_hex: &str, knock_seq: u32, pin: [u8; 32]) {
+        self.approval.note_offer(fp_hex, knock_seq, pin);
+    }
+
     pub fn pending(&self) -> Vec<PendingRequest> {
         self.approval.pending()
     }
@@ -821,7 +827,8 @@ impl NativePairing {
     /// the queue entry. `access` is the dialog choice; `None` keeps existing access or the
     /// full/permanent default. `NotFound` = unknown or expired id. Reads the entry (does not
     /// pre-remove), then writes the record and clears the knock — waiters rely on that order.
-    /// A record that moved to a pin keeps it.
+    /// A record that moved to a pin keeps it. The pin the knock offered is held as the next one,
+    /// so a device that left before the approval is known by both its certificates.
     pub fn approve_pending(
         &self,
         id: u32,
@@ -842,13 +849,16 @@ impl NativePairing {
             }
             Some((KnockSource::Lan, via)) => via,
         };
-        let (knock_name, fp_hex) = match self.approval.read_entry(id) {
+        let (knock_name, fp_hex, offered) = match self.approval.read_entry(id) {
             Some(x) => x,
             None => return Ok(ApproveOutcome::NotFound),
         };
         let name = name_override.unwrap_or(&knock_name).to_string();
         // The knock names a record, not the credential shown: a moved device keeps its pin.
         self.store.approve(&name, &fp_hex, access, None)?;
+        if let (Some(pin), Some(device)) = (offered, punktfunk_core::fp::parse_hex32(&fp_hex)) {
+            self.hold_pin(&device, &pin);
+        }
         self.paired(&name, &fp_hex, access.is_some());
         if let Some(origin) = &via.origin {
             self.remember_origin(&fp_hex, origin);
@@ -938,7 +948,7 @@ impl NativePairing {
         let entry = self.approval.read_entry(id);
         let denied = self.approval.deny_pending(id);
         if denied {
-            if let Some((name, fp_hex)) = entry {
+            if let Some((name, fp_hex, _)) = entry {
                 crate::events::emit(crate::events::EventKind::PairingDenied {
                     device: crate::events::DeviceRef {
                         name: sanitize_device_name(&name, &fp_hex),

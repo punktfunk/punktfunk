@@ -60,7 +60,7 @@ pub struct AppModel {
     library: Controller<LibraryPage>,
     /// Hosts · Library.
     views: adw::ViewStack,
-    /// One connect per host: whatever asks for a host while its own is in flight is ignored.
+    /// The connects on their way, one per card, and the running sessions, one per profile.
     flights: connect::Flights,
     /// Controllers attached at the last poll — the edge Controller-optimized UI opens on.
     pads: usize,
@@ -83,6 +83,12 @@ pub enum AppMsg {
     /// and the dial starts at once, since mDNS absence is not unreachable. Only a failed dial
     /// falls into the visible wake-and-wait.
     WakeConnect(ConnectRequest),
+    /// A click in the Library (see `AppModel::play`). `asleep`: it dials as
+    /// [`AppMsg::WakeConnect`] does.
+    Play {
+        req: ConnectRequest,
+        asleep: bool,
+    },
     /// A link's PIN pairing held as `fp_hex`: the card's connect goes on.
     Paired {
         key: CardKey,
@@ -107,13 +113,17 @@ pub enum AppMsg {
         switch: bool,
         listed: Option<Option<Vec<ProfileRow>>>,
     },
-    /// A circle in the picker was chosen.
+    /// A circle in the picker was chosen. `connect`: it dials. `saves`: it becomes the host's
+    /// saved pick, as the picker read it when it opened.
     ProfilePicked {
         req: ConnectRequest,
         fp_hex: String,
         row: ProfileRow,
         connect: bool,
+        saves: bool,
     },
+    /// A picker or unlock prompt for a connect closed without dialing.
+    ConnectCancelled(CardKey),
     /// The host refused the dialed profile as unknown; its list came back (`None`: the read
     /// failed or ran late). `msg` is the refusal, shown when the profile is gone.
     ProfileReasked {
@@ -155,20 +165,22 @@ pub enum AppMsg {
     /// Rescan the network, or reload the shelf.
     Reload,
     /// Spawn the card's session child now (trust already decided; `tofu` = persist the
-    /// fingerprint once the child proves it).
+    /// fingerprint once the child proves it). `name`: the display name of the profile it dials
+    /// as, where it is known.
     StartSession {
         key: CardKey,
         fp_hex: String,
         tofu: bool,
         dial: WhoPlays,
+        name: Option<String>,
     },
-    /// The card's child presented its first frame.
-    SessionReady(CardKey),
-    /// What the host waits on before the session's first picture: the card's line.
-    SessionStarting(CardKey, punktfunk_core::quic::StartStatus),
-    /// The card's child exited (the session is over, or the connect failed).
+    /// The session's child presented its first frame.
+    SessionReady(connect::SessionKey),
+    /// What the host waits on before the session's first picture: the session's line.
+    SessionStarting(connect::SessionKey, punktfunk_core::quic::StartStatus),
+    /// The session's child exited (the session is over, or the connect failed).
     SessionExited {
-        key: CardKey,
+        key: connect::SessionKey,
         code: i32,
         error: Option<pf_client_core::orchestrate::SessionError>,
         ended: Option<String>,
@@ -209,8 +221,8 @@ pub enum AppMsg {
     Toast(String),
     /// A title left the Library's shelf: the line, with Undo for the title's id.
     Hidden(String, String),
-    /// A plain connect the host parked for its operator: show the card's waiting dialog.
-    AwaitingApproval(CardKey),
+    /// A plain connect the host parked for its operator: show the session's waiting dialog.
+    AwaitingApproval(connect::SessionKey),
     /// The app's own update.
     Update(updates::UpdateMsg),
 }
@@ -359,8 +371,8 @@ impl SimpleComponent for AppModel {
                 narrow,
             })
             .forward(sender.input_sender(), |out| match out {
-                LibraryOutput::Connect(req) => AppMsg::Connect(req),
-                LibraryOutput::WakeConnect(req) => AppMsg::WakeConnect(req),
+                LibraryOutput::Connect(req) => AppMsg::Play { req, asleep: false },
+                LibraryOutput::WakeConnect(req) => AppMsg::Play { req, asleep: true },
                 LibraryOutput::Toast(msg) => AppMsg::Toast(msg),
                 LibraryOutput::Hidden(msg, id) => AppMsg::Hidden(msg, id),
                 LibraryOutput::ShowHosts => AppMsg::ShowView("hosts"),
@@ -507,10 +519,11 @@ impl SimpleComponent for AppModel {
             AppMsg::DeepLink(url) => self.open_deep_link(&url, &sender),
             AppMsg::Connect(req) => self.connect(req, false, &sender),
             AppMsg::WakeConnect(req) => self.connect(req, true, &sender),
+            AppMsg::Play { req, asleep } => self.play(req, asleep, &sender),
             AppMsg::Paired { key, fp_hex } => self.paired(key, fp_hex, &sender),
             AppMsg::Woken { key, at } => self.woken(key, at, &sender),
             AppMsg::Pair(req) => {
-                if !self.flights.busy(&req.card_key()) {
+                if !self.flights.engaged(&req.card_key()) {
                     gate::pin_dialog(&self.window, &sender, self.identity.clone(), req);
                 }
             }
@@ -531,7 +544,13 @@ impl SimpleComponent for AppModel {
                 fp_hex,
                 row,
                 connect,
-            } => self.profile_picked(req, fp_hex, row, connect, &sender),
+                saves,
+            } => self.profile_picked(req, fp_hex, row, connect, saves, &sender),
+            AppMsg::ConnectCancelled(key) => {
+                if !self.flights.busy(&key) {
+                    self.flights.of(&key).connect = None;
+                }
+            }
             AppMsg::ProfileReasked {
                 req,
                 fp_hex,
@@ -583,11 +602,15 @@ impl SimpleComponent for AppModel {
                 fp_hex,
                 tofu,
                 dial,
-            } => self.start_session(key, fp_hex, tofu, dial, &sender),
+                name,
+            } => self.start_session(key, fp_hex, tofu, dial, name, &sender),
             AppMsg::SessionReady(key) => self.session_ready(key),
-            AppMsg::SessionStarting(key, status) => self
-                .hosts
-                .emit(HostsMsg::SetSession(key, Some(Phase::Starting(status)))),
+            AppMsg::SessionStarting(key, status) => {
+                if let Some(flight) = self.flights.sessions.get_mut(&key) {
+                    flight.start = Some(status);
+                    self.show_card(&key.card);
+                }
+            }
             AppMsg::SessionExited {
                 key,
                 code,
@@ -647,7 +670,9 @@ impl SimpleComponent for AppModel {
                 self.toasts.add_toast(toast);
             }
             AppMsg::AwaitingApproval(key) => {
-                let flight = self.flights.of(&key);
+                let Some(flight) = self.flights.sessions.get(&key) else {
+                    return;
+                };
                 // A join's connecting line gives way to the code its operator decides by.
                 let host = flight.connect.as_ref().map(|c| &c.request().host);
                 if host.is_some_and(|h| h.invite.is_some()) {

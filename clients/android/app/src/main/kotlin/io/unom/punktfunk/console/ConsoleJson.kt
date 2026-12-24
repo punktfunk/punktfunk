@@ -486,14 +486,20 @@ internal object ConsoleJson {
         val rumble: Boolean,
     )
 
-    /** One input-test reading in `PadTestState`'s names, and the pad it is drawn as. */
-    class PadTest(val held: List<String>, val axes: List<Pair<String, Float>>, val pref: Int) {
+    /** One input-test reading in `PadTestState`'s names. [pref] is the pad it is drawn as, null for
+     *  the pad the test was opened on; [leave] is the B hold of a controller that is not tested. */
+    class PadTest(
+        val held: List<String>,
+        val axes: List<Pair<String, Float>>,
+        val pref: Int?,
+        val leave: Boolean = false,
+    ) {
         fun json(): String {
             val h = JSONArray()
             held.forEach { h.put(it) }
             val a = JSONArray()
             axes.forEach { (name, v) -> a.put(JSONArray().put(name).put(v.toDouble())) }
-            return JSONObject().put("held", h).put("axes", a).put("pref", pref).toString()
+            return JSONObject().put("held", h).put("axes", a).put("pref", pref).put("leave", leave).toString()
         }
     }
 

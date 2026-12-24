@@ -978,10 +978,10 @@ pub(crate) async fn park_knock(
     np: &NativePairing,
     label: &str,
     fp_hex: &str,
-    profile: Option<&str>,
+    first: &ClientHello,
     sem: &Arc<tokio::sync::Semaphore>,
 ) -> Result<Result<tokio::sync::OwnedSemaphorePermit, punktfunk_core::reject::RejectReason>> {
-    if let Err(reason) = wait_for_approval(conn, send, np, label, fp_hex, profile).await? {
+    if let Err(reason) = wait_for_approval(conn, send, np, label, fp_hex, first).await? {
         return Ok(Err(reason));
     }
     Ok(Ok(slot_while_connected(conn, sem).await?))
@@ -1017,7 +1017,7 @@ pub(crate) async fn wait_for_approval(
     np: &NativePairing,
     label: &str,
     fp_hex: &str,
-    profile: Option<&str>,
+    first: &ClientHello,
 ) -> Result<Result<(), punktfunk_core::reject::RejectReason>> {
     use punktfunk_core::reject::RejectReason;
     if np.pairing_refused() {
@@ -1040,8 +1040,11 @@ pub(crate) async fn wait_for_approval(
         fp_hex,
         Some(conn.remote_address().ip()),
         conn.via(),
-        profile,
+        first.profile.as_deref(),
     );
+    if let Some((_, pin)) = proven_offer(conn, first) {
+        np.note_offer(fp_hex, knock_seq, pin);
+    }
     let wait = np.wait_for_decision(fp_hex, knock_seq, PENDING_APPROVAL_WAIT);
     tokio::pin!(wait);
     let mut pending = tokio::time::interval(PENDING_EVERY);
@@ -1378,11 +1381,11 @@ async fn serve_session(
                 );
             }
             let decision = if access_only {
-                wait_for_approval(&conn, Some(&mut send), np, &label, &fp_hex, asked)
+                wait_for_approval(&conn, Some(&mut send), np, &label, &fp_hex, &first)
                     .await?
                     .map(|()| None)
             } else {
-                park_knock(&conn, Some(&mut send), np, &label, &fp_hex, asked, &sem)
+                park_knock(&conn, Some(&mut send), np, &label, &fp_hex, &first, &sem)
                     .await?
                     .map(Some)
             };
@@ -1716,24 +1719,31 @@ struct Admitted {
     rollover: Option<[u8; 32]>,
 }
 
-/// The host's ML-DSA-87 fingerprint when it now holds the pin `first` offers for this device:
-/// the answer `ServerHello`, `Redirect` or `Rollover` carries. Only a paired device that
-/// presented its record's name as a certificate is heard, and only with the offered key's
-/// signature naming it. A browser's key moves by its token.
+/// The device's name and the pin `first` offers for it. Only a device that presented its name
+/// as a certificate is heard, and only with the offered key's signature naming it. A browser's
+/// key moves by its token.
+fn proven_offer(conn: &link::SessionLink, first: &ClientHello) -> Option<([u8; 32], [u8; 32])> {
+    let offer = first.rollover.as_ref().filter(|_| !conn.is_web())?;
+    let name = conn.peer_fingerprint()?;
+    let proven = punktfunk_core::tls::verify_device_rollover(&offer.cert, &offer.sig, &name)
+        .is_ok_and(|pin| pin == offer.pin);
+    (proven && conn.presented_fingerprint() == Some(name)).then_some((name, offer.pin))
+}
+
+/// The host's ML-DSA-87 fingerprint when it now holds the pin `first` offers for this device
+/// ([`proven_offer`]): the answer `ServerHello`, `Redirect` or `Rollover` carries. Only a paired
+/// device's offer is held.
 fn hold_offered_pin(
     np: &NativePairing,
     host_pq: &[u8; 32],
     conn: &link::SessionLink,
     first: &ClientHello,
 ) -> Option<[u8; 32]> {
-    let offer = first.rollover.as_ref().filter(|_| !conn.is_web())?;
-    let name = conn.peer_fingerprint()?;
-    let proven = punktfunk_core::tls::verify_device_rollover(&offer.cert, &offer.sig, &name)
-        .is_ok_and(|pin| pin == offer.pin);
-    let heard =
-        proven && conn.presented_fingerprint() == Some(name) && np.hold_pin(&name, &offer.pin);
+    first.rollover.as_ref()?;
+    let heard = proven_offer(conn, first).is_some_and(|(name, pin)| np.hold_pin(&name, &pin));
     if !heard {
-        tracing::debug!(device = %hex::encode(name), "offered ML-DSA-87 pin not held");
+        let device = conn.peer_fingerprint().map(hex::encode).unwrap_or_default();
+        tracing::debug!(%device, "offered ML-DSA-87 pin not held");
     }
     heard.then_some(*host_pq)
 }
@@ -2619,10 +2629,12 @@ fn display_half(
 /// own Linux account goes there only once the supervisor unlocked it for this device, and the
 /// device's claim on it goes to [`unlock::watch_left`]. A made seat starts for a dial that
 /// announced an unlock ([`start_for_dial`]) when `unlocked` (that unlock opened the profile's
-/// lock) or when a wake would start it for this device ([`crate::seats::wake::may_wake`]).
+/// lock) or when a wake would start it for this device ([`crate::seats::wake::may_wake`]). A
+/// browser waits for its seat's browser plane ([`await_browser_plane`]), and a relayed one is
+/// refused at a person's own Linux account.
 /// `Some` when the session ended in a redirect, with the redirect record made once the redirect
 /// left (none for a device with no fingerprint); `None` when it plays here.
-async fn place_profile(
+pub(crate) async fn place_profile(
     conn: &link::SessionLink,
     (send, recv): (&mut link::CtlSend, &mut link::CtlReader),
     fp: Option<String>,
@@ -2632,6 +2644,7 @@ async fn place_profile(
 ) -> Result<Option<Option<crate::seats::sent::Sent>>> {
     use crate::seats::placement::{here, place, Asker, Placement};
     if here(&resolved.os_account) {
+        unlock::refuse_relayed_browser_here(conn).await?;
         return Ok(None);
     }
     let seats = unlock::seats_for(fp.as_deref());
@@ -2639,6 +2652,7 @@ async fn place_profile(
     let mut snap = tokio::task::spawn_blocking(move || asked.ledger())
         .await
         .context("seat ledger task")?;
+    let mut seat_started = false;
     let claim = match snap.person_row(&resolved.os_account).cloned() {
         Some(row) => {
             let device = fp.as_deref().map(|fp| {
@@ -2650,8 +2664,9 @@ async fn place_profile(
                     .map(|c| c.name);
                 unlock::device(fp, label.as_deref())
             });
-            let (seat, claim) =
+            let (seat, claim, started) =
                 unlock::unlock(conn, send, recv, first, &row, device, &seats).await?;
+            seat_started = started;
             if let Some(at) = snap.seats.iter().position(|s| s.id == seat.id) {
                 snap.seats[at] = seat;
             }
@@ -2672,12 +2687,37 @@ async fn place_profile(
                 fp.as_deref(),
             ))
     {
-        snap = start_for_dial(conn, send, &seats, snap, &resolved.os_account, pq).await?;
+        let (next, started) =
+            start_for_dial(conn, send, &seats, snap, &resolved.os_account, pq).await?;
+        snap = next;
+        seat_started |= started;
     }
     let follows = first
         .features
         .has(punktfunk_core::quic::v2::registry::FEATURE_PROFILES);
     let browser = conn.is_web();
+    let running = snap
+        .row_of(&resolved.os_account)
+        .and_then(|id| snap.seat(id))
+        .filter(|(s, _)| s.runtime.state == pf_seats::RuntimeState::Running);
+    let plane = if let Some((seat, _)) = running.filter(|_| browser) {
+        let wait = if seat_started {
+            STARTED_PLANE_WAIT
+        } else {
+            RUNNING_PLANE_WAIT
+        };
+        match await_browser_plane(conn, send, seat.clone(), wait).await {
+            Ok(plane) => plane,
+            Err(e) => {
+                if let Some(claim) = claim {
+                    unlock::watch_left(seats, claim, false);
+                }
+                return Err(e);
+            }
+        }
+    } else {
+        None
+    };
     let who = resolved.clone();
     // The row `place` redirects to, and the device it redirects.
     let row = snap.row_of(&resolved.os_account).map(str::to_owned);
@@ -2695,7 +2735,7 @@ async fn place_profile(
             browser,
             pq,
         };
-        place(&who, &asker, &snap)
+        place(&who, &asker, &snap, plane)
     })
     .await
     .context("placement task")?;
@@ -2724,13 +2764,96 @@ async fn place_profile(
     }
 }
 
+/// How long a browser waits for the browser plane of the seat its own dial started. The seat runs
+/// once its management port is up, and the plane binds after that: at the seat host's next look at
+/// the box's switch (1 s), or 5 s later when the port was still held. 15 s covers two such retries.
+const STARTED_PLANE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The same wait on a seat this dial didn't start: 8 s covers one retry. A seat whose plane stays
+/// down costs every browser this long before its refusal.
+const RUNNING_PLANE_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// `seat`'s browser plane, asked for at once and then every 500 ms until it answers on the seat's
+/// browser port, with `Pending` to the client every [`PENDING_EVERY`] meanwhile. `None` when it
+/// didn't answer within `wait`, and placement refuses. Errs once the client is gone.
+async fn await_browser_plane(
+    conn: &link::SessionLink,
+    send: &mut link::CtlSend,
+    seat: pf_seats::Seat,
+    wait: std::time::Duration,
+) -> Result<Option<serde_json::Value>> {
+    await_browser_plane_with(
+        conn,
+        send,
+        seat,
+        wait,
+        std::time::Duration::from_millis(500),
+        PENDING_EVERY,
+        crate::seats::placement::browser_plane,
+    )
+    .await
+}
+
+/// [`await_browser_plane`] with its timings and its fetch, which a test sets.
+pub(crate) async fn await_browser_plane_with<F>(
+    conn: &link::SessionLink,
+    send: &mut link::CtlSend,
+    seat: pf_seats::Seat,
+    wait_budget: std::time::Duration,
+    poll_every: std::time::Duration,
+    pending_every: std::time::Duration,
+    fetch: F,
+) -> Result<Option<serde_json::Value>>
+where
+    F: Fn(&pf_seats::Seat) -> Option<serde_json::Value> + Send + Sync + 'static,
+{
+    if seat.browser_port().is_none() {
+        return Ok(None);
+    }
+    let fetch = Arc::new(fetch);
+    let deadline = tokio::time::Instant::now() + wait_budget;
+    let mut pending = tokio::time::interval(pending_every);
+    pending.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    pending.reset();
+    let mut poll = tokio::time::interval(poll_every);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = conn.closed() => anyhow::bail!("client left while waiting for seat browser plane"),
+            _ = pending.tick() => {
+                // Bounded: a peer that stops reading would hold the other arms with this one.
+                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending {});
+                if !matches!(tokio::time::timeout(pending_every, sent).await, Ok(Ok(_))) {
+                    anyhow::bail!("client stopped reading while waiting for seat browser plane");
+                }
+            }
+            _ = poll.tick() => {
+                let s = seat.clone();
+                let fetch = Arc::clone(&fetch);
+                let plane = tokio::task::spawn_blocking(move || fetch(&s))
+                    .await
+                    .context("browser plane poll task")?;
+                if let Some(plane) = plane
+                    && crate::seats::placement::browser_plane_matches(&plane, &seat)
+                {
+                    return Ok(Some(plane));
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+}
+
 /// How long a dial waits for the seat it started. A first logon takes tens of seconds.
 const SEAT_START_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// The ledger once `account`'s made seat is up, started for this dial when it was down, with
 /// `Pending` to the client every [`PENDING_EVERY`] meanwhile. A seat already up, a person's own
 /// account, one that went down again and one still down after [`SEAT_START_WAIT`] come back as
-/// they stand, and placement answers for them. `pq` is whether the dial is on ML-DSA-87.
+/// they stand, and placement answers for them. The flag is whether this dial had to wait for the
+/// seat. `pq` is whether the dial is on ML-DSA-87.
 async fn start_for_dial(
     conn: &link::SessionLink,
     send: &mut link::CtlSend,
@@ -2738,14 +2861,14 @@ async fn start_for_dial(
     snap: crate::seats::Snapshot,
     account: &crate::profiles::OsAccount,
     pq: bool,
-) -> Result<crate::seats::Snapshot> {
+) -> Result<(crate::seats::Snapshot, bool)> {
     let Some(id) = snap.row_of(account).map(str::to_string) else {
-        return Ok(snap);
+        return Ok((snap, false));
     };
     let mut moved = false;
     match snap.seat(&id) {
         Some((s, _)) if !s.kind.starts_on_proof() && !start_settled(Some(s), pq, &mut moved) => {}
-        _ => return Ok(snap),
+        _ => return Ok((snap, false)),
     }
     tracing::info!(seat = %id, "starting the seat for a dial");
     crate::seats::wake::start_seat(&id);
@@ -2769,7 +2892,7 @@ async fn start_for_dial(
                     .context("seat ledger task")?;
                 let settled = start_settled(now.seat(&id).map(|(s, _)| s), pq, &mut moved);
                 if settled || tokio::time::Instant::now() >= deadline {
-                    return Ok(now);
+                    return Ok((now, true));
                 }
             }
         }

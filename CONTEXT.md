@@ -216,7 +216,11 @@ over SDR white, and whether it tracks gaze.
 head, hands, gaze and controllers. A **complete** one leaves at every refresh, and what it lacks
 is gone. Each controller report sends it again, until the moment of that refresh's poses. A report
 after that moment, or before the first refresh, sends the controllers alone. The host keeps the
-newest of each part.
+newest of each part. The gaze and each controller have a time of their own, when their report reached
+the client; a gaze without one is no gaze.
+
+**Gaze**: where each eye points, as a direction from the head, and how open it is. A log line or a
+printed value says which eyes were seen, never where they point.
 
 **Edge**: one press or one release of a button. VR state carries each button's count of them, so
 a tap that fell between two datagrams still shows.
@@ -237,8 +241,11 @@ newest pulse and the trigger effect. It repeats, so the next one heals a lost on
 
 **Frame trailer**: the last 64 bytes of every unit on a VR session's first video stream; no
 other stream carries one. It carries the
-frame's render pose and the time it was predicted for, and a check that tells it from other
-bytes. The client takes it off before decoding.
+frame's render pose and the time it was predicted for, whether gaze is wanted, and a check that
+tells it from other bytes. The client takes it off before decoding.
+
+**Gaze wanted**: one bit of the frame trailer, with which the host asks for the player's gaze. A
+client sends gaze only while the newest trailer has the bit set. A host that never sets it gets none.
 
 **Light delay**: how long after the time a frame was predicted for its picture first lights on
 the headset's panel. Encoding, the network, decoding and the client's own refresh all fall in it,

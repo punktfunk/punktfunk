@@ -299,7 +299,10 @@ private fun rememberInputTest(
             // the one Android guessed for a pad it has no key layout for — the two differ on every
             // controller [Gamepad.padKeyCode] exists for, and a tester that disagrees with the
             // stream is worse than no tester. The raw pair is still reported in "Last input".
-            val code = Gamepad.padKeyCode(event)
+            // A Select that arrives as BACK is Select there too.
+            val code = Gamepad.padKeyCode(event).let {
+                if (Gamepad.padButtonBit(it, event.flags) == Gamepad.BTN_BACK) KeyEvent.KEYCODE_BUTTON_SELECT else it
+            }
             when (event.action) {
                 KeyEvent.ACTION_DOWN -> {
                     test.held[code] = true
@@ -342,8 +345,17 @@ private fun rememberInputTest(
             consume
         }
         val motionProbe: (MotionEvent) -> Boolean = probe@{ event ->
-            if (!Gamepad.isPad(event.device)) return@probe false
-            test.axes.putAll(padAxes(event))
+            if (isPadTouch(event)) {
+                test.held[KeyEvent.KEYCODE_BUTTON_15] = padClick(event)
+                padFingers(event).first().at?.let { (x, y) ->
+                    test.axes["TPX"] = x / 32767.5f - 1f
+                    test.axes["TPY"] = y / 32767.5f - 1f
+                }
+            } else if (event.isFromSource(InputDevice.SOURCE_JOYSTICK) && event.device?.let(::isForwarded) == true) {
+                test.axes.putAll(padAxes(event))
+            } else {
+                return@probe false
+            }
             consuming
         }
         val probes = MainActivity.PadProbes(keyProbe, motionProbe)
@@ -355,6 +367,8 @@ private fun rememberInputTest(
     // in the key probe, so that release never reaches the menu.
     DisposableEffect(testing) {
         if (!testing) return@DisposableEffect onDispose {}
+        val window = activity?.window?.decorView
+        window?.grabForPadTest(true)
         var bSince = 0L
         activity?.sc2TestSink = { r ->
             applySc2Reading(test, r)
@@ -372,7 +386,10 @@ private fun rememberInputTest(
                 }
             }
         }
-        onDispose { activity?.sc2TestSink = null }
+        onDispose {
+            window?.grabForPadTest(false)
+            activity?.sc2TestSink = null
+        }
     }
     // Hold-B-to-exit: with events consumed, the pad can't reach the Switch — holding B for
     // HOLD_TO_FINISH_MS ends the test instead (touch still works). This half only ANSWERS the hold
@@ -879,7 +896,7 @@ private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
  * (e.g. a DualSense motion-sensor sibling, or an adapter that enumerates as bare joystick) shows in
  * the list but isn't forwarded.
  */
-private fun isForwarded(dev: InputDevice): Boolean =
+internal fun isForwarded(dev: InputDevice): Boolean =
     !dev.isVirtual && dev.sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD
 
 /**
@@ -999,7 +1016,7 @@ private val TEST_BUTTONS = listOf(
     "QAM" to CHIP_QAM,
     "LPad" to CHIP_LPAD,
     // The two buttons Android has no keycode for, on the keycodes [Gamepad.buttonBit] borrows for
-    // them. Only a driverless Sony pad reaches these; every other controller leaves them dark.
+    // them. A Sony pad's kernel driver gives the click to the touchpad and keeps the mute button.
     "Touch" to KeyEvent.KEYCODE_BUTTON_15,
     "Mute" to KeyEvent.KEYCODE_BUTTON_16,
     "↑" to KeyEvent.KEYCODE_DPAD_UP,
@@ -1011,8 +1028,9 @@ private val TEST_BUTTONS = listOf(
 /** Axis bars shown in the test view, in display order. */
 private val AXIS_LABELS = listOf("LX", "LY", "RX", "RY", "LT", "RT", "HX", "HY")
 
-/** A Steam Controller's trackpad bars, from the first touch on: left pad, then right. */
-private val PAD_AXIS_LABELS = listOf("LPX", "LPY", "RPX", "RPY")
+/** The trackpad bars, from the first touch on: a Steam Controller's left pad and right pad, then
+ *  another controller's touchpad. */
+private val PAD_AXIS_LABELS = listOf("LPX", "LPY", "RPX", "RPY", "TPX", "TPY")
 
 private const val CHIP_L5 = -1
 private const val CHIP_R5 = -2

@@ -20,7 +20,7 @@ use punktfunk_core::config::GamepadPref;
 use skia_safe::{Canvas, Rect};
 
 pub(crate) const HOLD_TO_LEAVE: f64 = 1.0;
-/// An axis has to move this far to count as the last input.
+/// How far from rest, or how far at once, an axis has to move to count as the last input.
 const AXIS_NOTICE: f32 = 0.25;
 /// The line that names the last input: a sentence, a size over [`Type::BODY`].
 const LAST: Type = Type {
@@ -68,13 +68,17 @@ impl InputTestScreen {
         }
     }
 
-    /// The host's latest reading, at shell time `t`.
+    /// The host's latest reading, at shell time `t`. The line names an axis as it leaves rest and
+    /// then follows it: a slow push moves too little per reading to count by the move alone.
     pub(crate) fn set_state(&mut self, state: PadTestState, t: f64) {
         if let Some(b) = state.held.iter().find(|b| !self.state.held.contains(b)) {
             self.last = Some(LastInput::Pressed(b.clone()));
         }
         for (name, v) in &state.axes {
-            if (v - self.state.axis(name)).abs() >= AXIS_NOTICE {
+            let was = self.state.axis(name);
+            let left_rest = was.abs() < AXIS_NOTICE && v.abs() >= AXIS_NOTICE;
+            let named = matches!(&self.last, Some(LastInput::Axis(n, _)) if n == name);
+            if named || left_rest || (v - was).abs() >= AXIS_NOTICE {
                 self.last = Some(LastInput::Axis(name.clone(), *v));
             }
         }
@@ -217,6 +221,20 @@ mod tests {
         assert_eq!(s.last, pressed, "noise");
         s.set_state(state(&[], &[("LX", 0.8)]), 0.2);
         assert_eq!(s.last, Some(LastInput::Axis("LX".into(), 0.8)));
+    }
+
+    /// A stick pushed slowly is named once it has left rest, with where it stands.
+    #[test]
+    fn a_slow_push_is_the_last_input() {
+        let mut s = InputTestScreen::new(None);
+        s.set_state(state(&["A"], &[]), 0.0);
+        for step in 1..=10u8 {
+            s.set_state(state(&[], &[("LX", f32::from(step) / 10.0)]), 0.1);
+        }
+        assert_eq!(s.last, Some(LastInput::Axis("LX".into(), 1.0)));
+        s.set_state(state(&["Y"], &[("LX", 0.95)]), 0.2);
+        s.set_state(state(&[], &[("LX", 0.9)]), 0.3);
+        assert_eq!(s.last, Some(LastInput::Pressed("Y".into())));
     }
 
     /// B held a second finishes; a tap does not, and letting go restarts the count.

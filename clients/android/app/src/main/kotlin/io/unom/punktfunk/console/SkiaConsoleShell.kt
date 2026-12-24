@@ -39,6 +39,8 @@ import io.unom.punktfunk.DS_USB_PERMISSION_ACTION
 import io.unom.punktfunk.MainActivity
 import io.unom.punktfunk.Settings
 import io.unom.punktfunk.SettingsStore
+import io.unom.punktfunk.grabForPadTest
+import io.unom.punktfunk.isPadTouch
 import io.unom.punktfunk.kit.DsDevice
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.NativeBridge
@@ -96,6 +98,7 @@ fun SkiaConsoleShell(
             onSettingsChange = { currentOnSettingsChange(it) },
             onQuit = { activity?.moveTaskToBack(true) },
             onPadAction = { cmd -> padAction(activity, cmd) },
+            onPadTest = { on -> activity?.window?.decorView?.grabForPadTest(on) },
             onPulse = { pulse ->
                 when (pulse) {
                     "move" -> haptics.tick()
@@ -116,7 +119,10 @@ fun SkiaConsoleShell(
                 activity?.saveLauncherFiles(files) { SkiaConsole.notice(it) }
             },
         )
-        onDispose { SkiaConsole.detach() }
+        onDispose {
+            if (SkiaConsole.padTesting()) activity?.window?.decorView?.grabForPadTest(false)
+            SkiaConsole.detach()
+        }
     }
 
     // Settings edited elsewhere (the touch UI shares the store) reach the shell on its next read.
@@ -239,7 +245,7 @@ fun SkiaConsoleShell(
             val fromPad = Gamepad.eventFromPad(ev)
             if (fromPad) {
                 followTest()
-                if (SkiaConsole.padTestKey(Gamepad.padKeyCode(ev), down)) return@probe true
+                if (SkiaConsole.padTestKey(ev)) return@probe true
                 if (down && ev.repeatCount == 0) {
                     // Change order takes a controller's first press in it; the menu never hears it.
                     val board = PlayerNumbers.board
@@ -346,6 +352,7 @@ fun SkiaConsoleShell(
             true
         }
         val motionProbe: (MotionEvent) -> Boolean = probe@{ ev ->
+            if (isPadTouch(ev)) return@probe SkiaConsole.padTestMotion(ev)
             if (!ev.isFromSource(InputDevice.SOURCE_JOYSTICK) && !ev.isFromSource(InputDevice.SOURCE_GAMEPAD)) {
                 return@probe false
             }
@@ -613,7 +620,7 @@ private fun padAction(activity: MainActivity?, cmd: JSONObject) {
 }
 
 /** Prefix of an [sc2Extras] row's key — what tells a pad action it is aimed at the capture. */
-private const val SC2_PAD_KEY = "sc2:"
+internal const val SC2_PAD_KEY = "sc2:"
 
 /**
  * The Steam Controller 2 as a pad row, when it has no [android.view.InputDevice] of its own:

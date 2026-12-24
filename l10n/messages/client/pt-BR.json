@@ -151,6 +151,7 @@
 	"profile_none": "Nenhum perfil neste host.",
 	"profile_remember_device": "Lembrar neste dispositivo",
 	"profile_steam_sign_in": "Login no Steam na primeira transmissão",
+	"profile_streaming_here": "Transmitindo neste dispositivo",
 	"profile_title": "Quem vai jogar em {host}?",
 	"profile_unavailable": "Indisponível",
 	"profile_wake_failed": "Não foi possível preparar a área de trabalho de {name} — {reason}",

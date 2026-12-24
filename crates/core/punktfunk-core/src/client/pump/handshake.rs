@@ -172,8 +172,8 @@ async fn dial_through(
     news: &mut Option<PqPin>,
 ) -> Result<HandshakeOut> {
     let p = &args.params;
-    // One connect budget covers a redirect's second dial.
-    let deadline = tokio::time::Instant::now() + p.timeout;
+    // One connect budget covers a redirect's second dial, unless an operator's answer spent it.
+    let mut deadline = tokio::time::Instant::now() + p.timeout;
     let held =
         p.pq.as_ref()
             .and_then(|t| t.host_pin)
@@ -229,6 +229,9 @@ async fn dial_through(
         };
         if on_box_pq && unconfirmed {
             *news = certs.pin.map(PqPin::Confirmed);
+        }
+        if args.shared.pending.load(Ordering::Relaxed) {
+            deadline = deadline.max(tokio::time::Instant::now() + p.timeout);
         }
         match dialed {
             Dialed::Session(mut out) => {
@@ -1171,6 +1174,47 @@ mod tests {
         }
     }
 
+    /// An operator who takes longer than the connect budget leaves the dial to the seat a whole
+    /// budget of its own.
+    #[test]
+    fn a_redirect_after_a_long_approval_still_reaches_the_seat() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let ([door, seat], pin) = one_box();
+        let door_port = door.local_addr().unwrap().port();
+        let seat_port = seat.local_addr().unwrap().port();
+        let budget = Duration::from_secs(1);
+        rt.spawn(async move {
+            let (conn, mut tx, _r, _) = hello(&door).await;
+            let pending = crate::quic::v2::msg::Pending {};
+            crate::quic::v2::io::send(&mut tx, &pending).await.unwrap();
+            tokio::time::sleep(budget + Duration::from_millis(500)).await;
+            let to = Redirect {
+                port: seat_port,
+                ..Redirect::default()
+            };
+            crate::quic::v2::io::send(&mut tx, &to).await.unwrap();
+            conn.closed().await;
+        });
+        rt.spawn(async move {
+            let (conn, _tx, _r, _) = hello(&seat).await;
+            let locked = crate::reject::PROFILE_LOCKED_CLOSE_CODE;
+            conn.close(locked.into(), b"locked");
+            let _ = tokio::time::timeout(Duration::from_secs(1), seat.wait_idle()).await;
+        });
+        let params = ConnectParams {
+            pin: Some(pin),
+            on_pending: Some(Arc::new(|| {})),
+            ..ConnectParams::new("127.0.0.1", door_port, mode(), budget)
+        };
+        match crate::client::NativeClient::connect(params).map(|_| ()) {
+            Err(PunktfunkError::Rejected(r, _)) => {
+                assert_eq!(r, crate::reject::RejectReason::ProfileLocked)
+            }
+            other => panic!("the seat never answered: {other:?}"),
+        }
+    }
+
     /// The box's dial offers the ML-DSA-87 certificate with a proof that names this device; the
     /// dial a `Redirect` sends offers nothing, and a seat's `Rollover` moves nothing.
     #[test]
@@ -1594,6 +1638,7 @@ mod tests {
             orientation: [0.92, 0.0, 0.38, 0.0],
             predicted_ns: 1_234_567,
             range: crate::quic::v2::vr::DynamicRange::Sdr,
+            gaze_wanted: true,
         }
     }
 

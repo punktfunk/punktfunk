@@ -63,8 +63,11 @@ internal class ConsoleState {
      */
     var pendingSession: ActiveSession? = null
 
-    /** The driving pad's reading while the console's input test is on (`ConsoleCmd::PadTest`). */
+    /** The input test's reading while it is on (`ConsoleCmd::PadTest`). */
     var padTest: PadTestReading? = null
+
+    /** The input test starts or ends: the activity grabs the pointer for the pad's touchpad. */
+    var onPadTest: ((Boolean) -> Unit)? = null
 
     /** The link [SkiaConsole.ensure] routed: [SkiaConsole.handleDeepLink] skips it once. */
     var entryLink: String? = null

@@ -1,11 +1,11 @@
 //! `punktfunk-session` — the Vulkan session binary: the power-user / gamescope stream client.
 //!
 //! One stream session per invocation: `--connect host[:port]` (+ `--fp HEX`,
-//! `--launch id`, `--as profile`, `--fullscreen`), exits when the session ends. Reads the same identity
-//! / known-hosts / settings stores as the desktop shell on each OS — the GTK client
-//! (`punktfunk-client`) on Linux, the WinUI client on Windows — so pairing on either side
-//! makes the other connect silently. `--pair - --connect host` runs the ceremony here,
-//! with no window and no toolkit, for machines that have only a shell.
+//! `--launch id`, `--as profile`, `--as-name "its name"`, `--fullscreen`), exits when the session
+//! ends. Reads the same identity / known-hosts / settings stores as the desktop shell on each
+//! OS — the GTK client (`punktfunk-client`) on Linux, the WinUI client on Windows — so pairing
+//! on either side makes the other connect silently. `--pair - --connect host` runs the ceremony
+//! here, with no window and no toolkit, for machines that have only a shell.
 //!
 //! Stdout is the machine interface (the shell↔session contract): `{"ready":true}` after
 //! the first presented frame, `stats:` lines per 1 s window, one `{"error": …}` /
@@ -295,6 +295,13 @@ mod session_main {
             eprintln!("unparsable port in '{target}', using default 9777");
             (target.to_string(), pf_client_core::deeplink::DEFAULT_PORT)
         })
+    }
+
+    /// The stream window's title: the host, the profile's name, so two windows of one host
+    /// differ, and the launched title's id.
+    fn window_title(host: &str, profile: Option<&str>, launch: Option<&str>) -> String {
+        let parts = [Some("Punktfunk"), Some(host), profile, launch];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 
     /// `--as` takes a profile id or name; the wire takes the id, so a name is looked up in the
@@ -1143,9 +1150,7 @@ mod session_main {
             .or_else(|| known_host.map(|h| h.name.clone()))
             .unwrap_or_else(|| addr.clone());
         let launch = arg_value("--launch");
-        let title = launch
-            .clone()
-            .map_or_else(|| host_label.clone(), |id| format!("{host_label} · {id}"));
+        let as_name = arg_value(orchestrate::PROFILE_NAME_ARG);
 
         // `--fullscreen` carries the client's own `fullscreen_on_stream`, so the env may only
         // ADD to it under a real gamescope — a loose env read would make every flatpak
@@ -1153,7 +1158,7 @@ mod session_main {
         let fullscreen = arg_flag("--fullscreen") || gaming_mode();
 
         let opts = pf_presenter::SessionOpts {
-            window_title: format!("Punktfunk · {title}"),
+            window_title: window_title(&host_label, as_name.as_deref(), launch.as_deref()),
             fullscreen,
             window_pos: window_pos(),
             stats_verbosity: stats_tier(&settings),
@@ -1306,6 +1311,19 @@ mod session_main {
             assert_eq!(value(&["--assume=x"], "--as"), None);
             let spec = ["--connect=--resolved-spec=/x:9777"];
             assert_eq!(value(&spec, "--resolved-spec"), None);
+        }
+
+        #[test]
+        fn a_window_names_its_host_profile_and_title() {
+            let title = |profile, launch| window_title("Desk", profile, launch);
+            assert_eq!(title(None, None), "Punktfunk · Desk");
+            assert_eq!(title(Some("Kid"), None), "Punktfunk · Desk · Kid");
+            assert_eq!(
+                title(None, Some("steam:570")),
+                "Punktfunk · Desk · steam:570"
+            );
+            let both = title(Some("Kid"), Some("steam:570"));
+            assert_eq!(both, "Punktfunk · Desk · Kid · steam:570");
         }
 
         /// `--stats` is a floor, never a ceiling: it lifts Off to Normal and leaves every

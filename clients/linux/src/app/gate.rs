@@ -129,6 +129,7 @@ pub fn tofu_dialog(
                 profile: req.profile.clone().map(Some),
                 ..WhoPlays::default()
             },
+            name: None,
         }),
         "pair" => sender.input(AppMsg::Pair(req.clone())),
         _ => {}

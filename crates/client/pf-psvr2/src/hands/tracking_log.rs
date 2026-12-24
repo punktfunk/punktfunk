@@ -264,7 +264,7 @@ impl fmt::Display for Line {
              solve_ms={solves} lights={} matched={} unseen_ms={unseen} longest_unseen_ms={} \
              returns={returns} jump_mm={:.0} searches={} found={} out_of_budget={} no_candidate={} \
              bad_fit={} low_coverage={} rival={} unconfirmed={} filter_refused={} \
-             moving={moving} left_over={} secs={:.1}",
+             moving={moving} left_over={} slip={} secs={:.1}",
             name(self.side),
             self.reports,
             self.longest_gap_ns / 1_000_000,
@@ -285,6 +285,7 @@ impl fmt::Display for Line {
             n.unconfirmed,
             n.filter_refused,
             left_over.join("/"),
+            n.slip,
             self.window_ns as f64 / 1e9,
         )
     }
@@ -356,6 +357,7 @@ pub(super) mod tests {
                     rival: u32::from(n < 8),
                     unconfirmed: u32::from(n < 9),
                     filter_refused: u32::from(n < 10),
+                    slip: u32::from(n < 11),
                 },
                 ..Places::default()
             };
@@ -378,7 +380,7 @@ pub(super) mod tests {
               solve_ms=2.1/6.4 lights=9.0/7.0/1.0/0.0 matched=11.5 unseen_ms=348 \
               longest_unseen_ms=548 returns=3 jump_mm=184 searches=1198 found=40 out_of_budget=5 \
               no_candidate=50 bad_fit=6 low_coverage=7 rival=8 unconfirmed=9 filter_refused=10 \
-              moving=20 left_over=5.5/5.5 secs=10.0"
+              moving=20 left_over=5.5/5.5 slip=11 secs=10.0"
             ]
         );
         log.report(Side::Right, 10_005 * MS);
@@ -391,7 +393,7 @@ pub(super) mod tests {
               solve_ms=none lights=none/none/none/none matched=none unseen_ms=10348 \
               longest_unseen_ms=10348 returns=0 jump_mm=0 searches=0 found=0 out_of_budget=0 \
               no_candidate=0 bad_fit=0 low_coverage=0 rival=0 unconfirmed=0 filter_refused=0 \
-              moving=0 left_over=none/none secs=10.0"
+              moving=0 left_over=none/none slip=0 secs=10.0"
             ]
         );
     }

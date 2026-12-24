@@ -58,8 +58,10 @@ int main(void) {
         || offsetof(PunktfunkConnectOpts, vr_projection) != (sizeof(void *) == 8 ? 264u : 184u)
         || offsetof(PunktfunkConnectOpts, vr_headset) != (sizeof(void *) == 8 ? 356u : 276u)
         || offsetof(PunktfunkConnectOpts, invite_server) != (sizeof(void *) == 8 ? 360u : 280u)
-        || sizeof(PunktfunkVrState) != 328u || offsetof(PunktfunkVrState, head) != 24u
+        || sizeof(PunktfunkVrState) != 336u || offsetof(PunktfunkVrState, head) != 24u
         || offsetof(PunktfunkVrState, eyes) != 192u || offsetof(PunktfunkVrState, left) != 232u
+        || offsetof(PunktfunkVrState, eyes_ns) != 328u
+        || offsetof(PunktfunkVrRenderPose, gaze_wanted) != 37u
         || sizeof(PunktfunkVrController) != 48u
         || offsetof(PunktfunkVrController, reported_ns) != 16u
         || sizeof(PunktfunkVrOutput) != 32u || offsetof(PunktfunkVrOutput, trigger_effect) != 20u

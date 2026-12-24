@@ -177,7 +177,7 @@ Each session gets its own display at the client's resolution and refresh rate â€
    around 8K fall back to 4:2:0. 10-bit SDR on Linux, and on Windows 11 24H2 and later. Not in
    Windows ARM64 builds or on a Mac host.
 8. Only with `PUNKTFUNK_ENCODER=software`; `auto` never picks it on Linux.
-9. HEVC, 8-bit only: an HDR session is 4:2:0.
+9. HEVC only. It combines with HDR where VideoToolbox encodes 10-bit 4:4:4; 10-bit SDR is 4:2:0.
 
 For 4:4:4, stream HEVC from an NVIDIA or Mac host, or pick PyroWave. Asking for 4:4:4 is a
 client setting, off by default, on the Linux, Windows and Apple clients; Android has none, and
@@ -372,8 +372,9 @@ Keyboard chords are in [Shortcuts and quick actions](/docs/shortcuts).
 
 1. On by default, where the presenter can show it; Windows also needs the output in HDR mode.
 2. Opt-in **Full chroma (4:4:4)**, offered where the GPU hardware-decodes 4:4:4 HEVC, or on any
-   GPU for PyroWave. HEVC 4:4:4 needs an NVIDIA or Mac host. From NVIDIA it combines with HDR;
-   a Mac host sends an HDR session in 4:2:0. The stats overlay shows what you got.
+   GPU for PyroWave. Where only PyroWave gives the client 4:4:4, a session that lands on HEVC is
+   4:2:0. HEVC 4:4:4 needs an NVIDIA or Mac host, and combines with HDR where the encoder
+   supports it. The stats overlay shows what you got.
 3. The host rounds the request to stereo, 5.1 or 7.1 and says so before the first frame.
 4. Text and PNG images; an incoming image over 4 MiB is skipped. To the host also HTML, RTF,
    JPEG and GIF.

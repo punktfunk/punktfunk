@@ -151,6 +151,7 @@
 	"profile_none": "No hay perfiles en este host.",
 	"profile_remember_device": "Recordar en este dispositivo",
 	"profile_steam_sign_in": "Inicia sesión en Steam en la primera transmisión",
+	"profile_streaming_here": "Transmitiendo en este dispositivo",
 	"profile_title": "¿Quién juega en {host}?",
 	"profile_unavailable": "No disponible",
 	"profile_wake_failed": "No se pudo preparar el escritorio de {name} — {reason}",

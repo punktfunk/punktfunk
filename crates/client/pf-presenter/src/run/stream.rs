@@ -1469,10 +1469,9 @@ impl Shell {
                 let Some(c) = &st.connector else { return };
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (addr, mgmt, fp) = (st.params.host.clone(), c.mgmt_port(), st.fp_hex.clone());
-                let port = st.params.port;
-                let plays = Some((fp.as_str(), st.params.profile.as_deref()));
-                let profile = pf_client_core::sides::seat_profile(self.layout.count(), plays, &fp)
-                    .map(str::to_string);
+                // Always named: another window may stream a second profile of the same host, and
+                // an unnamed call reaches the seat this device was sent to last.
+                let (port, profile) = (st.params.port, st.params.profile.clone());
                 std::thread::Builder::new()
                     .name("punktfunk-endgame".into())
                     .spawn(move || {

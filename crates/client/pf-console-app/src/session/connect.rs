@@ -20,11 +20,16 @@ use crate::session::pipeline::{Media, MediaPipeline};
 use crate::session::StreamStats;
 
 #[derive(Default)]
-pub struct ConnectAttempt(Arc<std::sync::Mutex<AttemptState>>);
+pub struct ConnectAttempt {
+    state: Arc<std::sync::Mutex<AttemptState>>,
+    /// Ends the dial in core, which a wait for the host's operator needs.
+    cancelled: Arc<AtomicBool>,
+    /// The host said its operator is deciding, and nobody read it yet.
+    pending: Arc<AtomicBool>,
+}
 
 #[derive(Default)]
 struct AttemptState {
-    cancelled: bool,
     media_started: bool,
     /// What the dial changed of the host's ML-DSA-87 pin: set before media setup, and by
     /// [`ConnectAttempt::keeps_pin`] when the dial fails.
@@ -32,29 +37,37 @@ struct AttemptState {
 }
 
 impl ConnectAttempt {
-    /// Refuses media from here on. Returns whether media had already started, in which case
-    /// the session's own teardown releases it.
+    /// Ends the dial and refuses media from here on. Returns whether media had already
+    /// started, in which case the session's own teardown releases it.
     pub fn cancel(&self) -> bool {
-        let mut state = self.0.lock().expect("connect attempt poisoned");
-        state.cancelled = true;
+        let state = self.state.lock().expect("connect attempt poisoned");
+        self.cancelled.store(true, Ordering::SeqCst);
         state.media_started
+    }
+
+    /// `true` once: the host's operator is deciding about this console.
+    pub fn take_pending(&self) -> bool {
+        self.pending.swap(false, Ordering::Relaxed)
     }
 
     /// What the dial changed of the host's ML-DSA-87 pin, whether the connect landed or not:
     /// the host may hold it already.
     pub fn pq_pin(&self) -> Option<PqPin> {
-        self.0.lock().expect("connect attempt poisoned").pq_pin
+        self.state.lock().expect("connect attempt poisoned").pq_pin
     }
 
     /// The hook that leaves a pin here when the dial that learned it failed.
     fn keeps_pin(&self) -> punktfunk_core::client::PqKeep {
-        let state = self.0.clone();
+        let state = self.state.clone();
         Arc::new(move |pin| state.lock().expect("connect attempt poisoned").pq_pin = Some(pin))
     }
 
     fn enter_media(&self) -> Result<()> {
-        let mut state = self.0.lock().expect("connect attempt poisoned");
-        anyhow::ensure!(!state.cancelled, "connection cancelled");
+        let mut state = self.state.lock().expect("connect attempt poisoned");
+        anyhow::ensure!(
+            !self.cancelled.load(Ordering::SeqCst),
+            "connection cancelled"
+        );
         state.media_started = true;
         Ok(())
     }
@@ -120,6 +133,8 @@ pub struct ConnectParams {
     pub audio_channels: u8,
     /// This client's TLS identity, `(cert_pem, key_pem)`.
     pub identity: (String, String),
+    /// What a host that does not know this console lists it as. Pairing sends the same name.
+    pub device_name: String,
     /// Trusted host fingerprint from a prior pairing; `None` = trust-on-first-use.
     pub pin: Option<[u8; 32]>,
     /// What this console holds of the host's ML-DSA-87 pin.
@@ -131,6 +146,9 @@ pub struct ConnectParams {
     pub launch: Option<String>,
     /// Handshake budget.
     pub timeout: Duration,
+    /// Wait past `timeout` for a host whose operator is deciding about this console. Only for a
+    /// dial the player can cancel.
+    pub waits_for_approval: bool,
     pub codec: CodecPref,
     /// Advisory: the host falls back to its own default when this one is unavailable.
     pub compositor: CompositorPref,
@@ -261,11 +279,7 @@ fn dial(
         .then(crate::services::store::pq_identity_or_log)
         .flatten();
     let pq = pf_client_core::trust::pq_trust_of(identity, params.pq).context("connect")?;
-    let core = punktfunk_core::client::ConnectParams {
-        on_pq_pin: Some(attempt.keeps_pin()),
-        ..core_params(params, negotiated, pq)
-    };
-    NativeClient::connect(core).context("connect")
+    NativeClient::connect(core_params(params, negotiated, pq, attempt)).context("connect")
 }
 
 /// What the handshake asks for: the console's request with its wire-facing half as `negotiated`
@@ -274,6 +288,7 @@ fn core_params(
     params: &ConnectParams,
     negotiated: &Negotiated,
     pq: Option<punktfunk_core::client::PqTrust>,
+    attempt: &ConnectAttempt,
 ) -> punktfunk_core::client::ConnectParams {
     punktfunk_core::client::ConnectParams {
         compositor: params.compositor,
@@ -309,10 +324,18 @@ fn core_params(
         launch: params.launch.clone(),
         pin: params.pin,
         identity: Some(params.identity.clone()),
+        name: Some(params.device_name.clone()),
         pq,
         profile: params.profile.clone(),
         screen_wish: params.screen_wish.clone(),
-        // Uncancelable: the connect has its own thread and the caller joins it.
+        cancel: Some(attempt.cancelled.clone()),
+        on_pq_pin: Some(attempt.keeps_pin()),
+        on_pending: params.waits_for_approval.then(|| {
+            let pending = attempt.pending.clone();
+            let hook: Arc<dyn Fn() + Send + Sync> =
+                Arc::new(move || pending.store(true, Ordering::Relaxed));
+            hook
+        }),
         ..punktfunk_core::client::ConnectParams::new(
             &params.host,
             params.port,
@@ -349,7 +372,7 @@ fn log_handshake(client: &NativeClient, negotiated: &Negotiated) {
 }
 
 /// Connects to a punktfunk host and starts the media pipeline. Blocks until the handshake
-/// completes or `params.timeout` elapses. What the dial changed of the host's ML-DSA-87 pin is
+/// completes, `params.timeout` elapses or `attempt` is cancelled. What the dial changed of the host's ML-DSA-87 pin is
 /// left on `attempt` ([`ConnectAttempt::pq_pin`]) before media setup can fail.
 pub fn connect(
     params: &ConnectParams,
@@ -358,7 +381,11 @@ pub fn connect(
 ) -> Result<Connected> {
     let negotiated = Negotiated::clamp(params, media.video.as_ref());
     let client = Arc::new(dial(params, &negotiated, attempt)?);
-    attempt.0.lock().expect("connect attempt poisoned").pq_pin = client.pq_pin;
+    attempt
+        .state
+        .lock()
+        .expect("connect attempt poisoned")
+        .pq_pin = client.pq_pin;
     log_handshake(&client, &negotiated);
     // Before any pad arrives: core adds the renderer to each pad's arrival.
     for pad in 0..crate::platform::PAD_SLOTS as u8 {
@@ -537,11 +564,13 @@ mod tests {
             ten_bit_sdr: false,
             audio_channels: 2,
             identity: (String::new(), String::new()),
+            device_name: "PlayStation 5".into(),
             pin: None,
             pq: None,
             offer_pq: false,
             launch: None,
             timeout: Duration::from_secs(1),
+            waits_for_approval: false,
             codec,
             compositor: CompositorPref::default(),
             gamepad_type: GamepadType::default(),
@@ -562,7 +591,12 @@ mod tests {
             abr_probe_kbps: Some(320_000),
             ..params(CodecPref::Hevc, mode(1920, 1080, 60))
         };
-        let core = core_params(&asked, &Negotiated::clamp(&asked, &Sliced), None);
+        let core = core_params(
+            &asked,
+            &Negotiated::clamp(&asked, &Sliced),
+            None,
+            &ConnectAttempt::default(),
+        );
         assert_eq!(
             (core.abr_max_mbps, core.abr_probe_kbps),
             (Some(650), Some(320_000))
@@ -571,8 +605,35 @@ mod tests {
             &params(CodecPref::Hevc, mode(1920, 1080, 60)),
             &Negotiated::clamp(&asked, &Sliced),
             None,
+            &ConnectAttempt::default(),
         );
         assert_eq!((core.abr_max_mbps, core.abr_probe_kbps), (None, None));
+    }
+
+    /// A launch hears the host's `Pending` once. A redial, which nobody can cancel, never waits
+    /// for an operator. Both dials name the console, and both end when the attempt is cancelled.
+    #[test]
+    fn only_a_launch_waits_for_the_operator() {
+        for waits_for_approval in [true, false] {
+            let asked = ConnectParams {
+                waits_for_approval,
+                ..params(CodecPref::Hevc, mode(1920, 1080, 60))
+            };
+            let attempt = ConnectAttempt::default();
+            let core = core_params(&asked, &Negotiated::clamp(&asked, &Sliced), None, &attempt);
+            assert_eq!(core.on_pending.is_some(), waits_for_approval);
+            assert_eq!(core.name.as_deref(), Some("PlayStation 5"));
+            assert!(!attempt.take_pending());
+            if let Some(hook) = &core.on_pending {
+                hook();
+                assert!(attempt.take_pending());
+                assert!(!attempt.take_pending(), "the card is told once");
+            }
+            assert!(!attempt.cancel());
+            let cancel = core.cancel.expect("the dial can be cancelled");
+            assert!(cancel.load(Ordering::SeqCst));
+            assert!(attempt.enter_media().is_err());
+        }
     }
 
     #[test]

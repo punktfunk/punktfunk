@@ -1391,7 +1391,8 @@ impl LibraryPage {
         Some((url, client::lib_shortcut_label(self.title(id), shelf.label)))
     }
 
-    /// Ending a game can lose unsaved progress, so it asks first.
+    /// Ending a game can lose unsaved progress, so it asks first. The game ends on the seat of
+    /// the profile [`Store::seat_profile`] names once the answer is in.
     fn confirm_end(&self, id: &str) {
         let Some(shelf) = self.shelf() else {
             return;
@@ -1414,7 +1415,9 @@ impl LibraryPage {
             self.identity.clone(),
             self.generation,
         );
+        let store = self.store.clone();
         dialog.connect_response(Some("end"), move |_, _| {
+            let profile = store.seat_profile(&shelf.req.host);
             let (sender, id, identity, title) =
                 (sender.clone(), id.clone(), identity.clone(), title.clone());
             let (addr, port) = (shelf.req.host.addr.clone(), shelf.mgmt_port);
@@ -1423,8 +1426,9 @@ impl LibraryPage {
             std::thread::Builder::new()
                 .name("punktfunk-endgame".into())
                 .spawn(move || {
+                    let profile = profile.as_deref();
                     let outcome =
-                        library::end_game(&addr, port, stream_port, &identity, pin, &id, None);
+                        library::end_game(&addr, port, stream_port, &identity, pin, &id, profile);
                     let running = library::fetch_running(&addr, port, stream_port, &identity, pin);
                     let _ = sender.send(LibraryMsg::Ended(generation, outcome, title, running));
                 })

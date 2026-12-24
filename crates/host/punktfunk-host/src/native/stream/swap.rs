@@ -500,6 +500,7 @@ pub(super) mod tests {
                 ),
                 format_facts: crate::native::handshake::FormatFacts {
                     video_caps: 0,
+                    client_caps: 0,
                     compositor: None,
                     gamescope_route: None,
                     sdr10_widen: false,

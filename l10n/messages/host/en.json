@@ -466,6 +466,7 @@
 	"close_umbriel_mismatch": "The host can't talk to this version of Umbriel. Update Punktfunk on the host.",
 	"close_umbriel_no_capture": "The host can't stream this Umbriel session without a GPU encoder.",
 	"close_unlock_from_browser": "This profile can't be opened in a browser. Open it in the Punktfunk app.",
+	"close_unlock_needs_direct": "This profile opens only over a direct connection to the host, or in the Punktfunk app.",
 	"close_unlock_not_started": "This profile's desktop didn't start. Try again in a moment.",
 	"close_unlock_silent": "The host couldn't reach the service that opens this profile. Try again in a moment.",
 	"close_unlock_unreadable": "Couldn't read the password this device sent. Try again.",

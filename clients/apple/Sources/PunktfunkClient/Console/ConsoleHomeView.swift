@@ -125,7 +125,7 @@ struct ConsoleHomeView: View {
                 entry: opening?.host, stream: opening?.stream ?? false,
                 pin: opening.flatMap(preset(of:)), store: store,
                 discovery: discovery, presets: presets, power: .shared, nowPlaying: .shared,
-                waker: waker,
+                waker: waker, side: model.side,
                 actions: ConsoleModel.Actions(
                     connect: connect, connectDiscovered: connectDiscovered,
                     launchTitle: launchTitle, connectShelf: connectShelf, wakeOnly: wakeOnly,
@@ -134,7 +134,7 @@ struct ConsoleHomeView: View {
                     holding: { held in
                         self.model.consoleHold = held
                         self.model.consoleNav =
-                            held ? { [weak console = self.console] in console?.nav($0) } : nil
+                            held ? { [weak console = self.console] in console?.nav($0, pad: $1) } : nil
                     },
                     paired: onPaired, quit: onQuit))
         else {
@@ -143,7 +143,7 @@ struct ConsoleHomeView: View {
             return
         }
         built.attach()
-        if let sides { built.join(sides, side: model.side) }
+        if let sides { built.join(sides) }
         console = built
         // `onChange` never sees a session that ended while the console was off screen. Told here,
         // the console says why, and keeps reading what the host runs for a while.

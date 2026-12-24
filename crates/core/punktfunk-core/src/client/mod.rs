@@ -2093,9 +2093,10 @@ impl NativeClient {
     }
 
     /// Send the newest of everything the client tracks, at each refresh and each controller
-    /// report, or the controllers alone. Core numbers it. It leaves at once unless the congestion
-    /// window holds sends back; then it waits in order in the datagram send buffer, which drops
-    /// its oldest datagram when full. Its times are host time, this client's clock plus
+    /// report, or the controllers alone. Core numbers it, and sends its gaze only while the newest
+    /// frame's trailer has `gaze_wanted` set. It leaves at once unless the congestion window holds
+    /// sends back; then it waits in order in the datagram send buffer, which drops its oldest
+    /// datagram when full. Its times are host time, this client's clock plus
     /// [`clock_offset_now_ns`](Self::clock_offset_now_ns). `Unsupported` outside VR.
     pub fn send_vr_state(&self, state: &crate::quic::v2::vr::State) -> Result<()> {
         let vr = self

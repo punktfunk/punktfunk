@@ -33,7 +33,6 @@ use pf_console_ui::{
 };
 use pf_presenter::overlay::OverlayAction;
 use pf_presenter::ActionOutcome;
-use punktfunk_core::input::gamepad as wire;
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -2363,35 +2362,8 @@ fn pad_tests(consoles: &[Console]) -> Vec<pf_client_core::gamepad::PadTest> {
 /// The input test's names for a pad reading: Xbox positions, the drawn pads' paddle and
 /// trackpad names, a trigger past half travel as held, and a finger as its pad's axes.
 fn pad_test_state(r: PadReading) -> PadTestState {
-    const NAMES: [(u32, &str); 21] = [
-        (wire::BTN_A, "A"),
-        (wire::BTN_B, "B"),
-        (wire::BTN_X, "X"),
-        (wire::BTN_Y, "Y"),
-        (wire::BTN_LB, "LB"),
-        (wire::BTN_RB, "RB"),
-        (wire::BTN_BACK, "Back"),
-        (wire::BTN_START, "Start"),
-        (wire::BTN_GUIDE, "Guide"),
-        (wire::BTN_LS_CLICK, "LS"),
-        (wire::BTN_RS_CLICK, "RS"),
-        (wire::BTN_DPAD_UP, "Up"),
-        (wire::BTN_DPAD_DOWN, "Down"),
-        (wire::BTN_DPAD_LEFT, "Left"),
-        (wire::BTN_DPAD_RIGHT, "Right"),
-        (wire::BTN_TOUCHPAD, "Touchpad"),
-        (wire::BTN_MISC1, "Misc"),
-        (wire::BTN_PADDLE1, "R4"),
-        (wire::BTN_PADDLE2, "L4"),
-        (wire::BTN_PADDLE3, "R5"),
-        (wire::BTN_PADDLE4, "L5"),
-    ];
     const AXES: [&str; 6] = ["LX", "LY", "RX", "RY", "LT", "RT"];
-    let mut held: Vec<String> = NAMES
-        .iter()
-        .filter(|(bit, _)| r.buttons & bit != 0)
-        .map(|(_, name)| (*name).to_string())
-        .collect();
+    let mut held = PadTestState::held_names(r.buttons);
     if r.left_pad {
         held.push("LPad".to_string());
     }

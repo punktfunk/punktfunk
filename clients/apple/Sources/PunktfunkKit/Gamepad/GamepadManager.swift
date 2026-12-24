@@ -266,7 +266,7 @@ public final class GamepadManager: ObservableObject {
     /// Whether a GameController device is the SC2 family's shadow. Keyed on the measured
     /// vendorName; GameController surfaced no Valve device before the SC2 family, so the prefix
     /// only matches hardware `Sc2Capture` captures.
-    private static func isSteamController2(_ c: GCController) -> Bool {
+    static func isSteamController2(_ c: GCController) -> Bool {
         (c.vendorName ?? "").hasPrefix("Steam Controller")
     }
 
@@ -352,8 +352,22 @@ public final class GamepadManager: ObservableObject {
     /// switches below say something could use it; on macOS only while the input test is up. Nil
     /// otherwise, so the radio and its permission prompt cost nothing by default.
     private var sc2Menu: Sc2MenuPad?
-    /// A streaming `Sc2Capture` holds the physical pad (`holdSc2Hardware`).
-    private var sc2HardwareHeld = false
+    /// The streaming `Sc2Capture` that holds the physical pad (`holdSc2Hardware`). Published
+    /// because the console's legend names its pad, and a hold can end with no claim to drop.
+    @Published private var sc2Hold: Sc2Hold?
+
+    struct Sc2Hold {
+        let side: UUID
+        /// The Steam Controller it has. Until the first claim, which can take over a second or
+        /// never come, it is the one the menus had. Nil with none, and in a window that was split
+        /// as the stream started: its sides claim no new controller.
+        var kind: PunktfunkConnection.GamepadType?
+
+        func kind(on side: UUID) -> PunktfunkConnection.GamepadType? {
+            side == self.side ? kind : nil
+        }
+    }
+
     #if os(macOS)
     /// The console's input test is up (`readSc2ForTest`).
     private var sc2TestWanted = false
@@ -362,12 +376,6 @@ public final class GamepadManager: ObservableObject {
     /// The live SC2 state for `GamepadMenuInput`'s poll and the input test — nil whenever no
     /// pad is delivering. Polled rather than published: see `sc2MenuAttached`.
     var sc2MenuState: Sc2Device.State? { sc2Menu?.snapshot }
-
-    /// Whether the active controller is GameController's twin of an SC2, which carries no grips
-    /// or trackpads. The input test then prefers `sc2MenuState`. Never true on iOS.
-    public var activeIsSteamController2: Bool {
-        active.map { Self.isSteamController2($0.controller) } ?? false
-    }
 
     /// The console's input test is up (`true`) or gone. On macOS that is the reader's whole life,
     /// and only with the SC2 passthrough switch on, the opt-in that pays for its prompts. iOS,
@@ -386,8 +394,8 @@ public final class GamepadManager: ObservableObject {
     }
 
     /// The menu pad's kind for the console's Controllers card — a 2015 pad or an SC2 — nil on
-    /// macOS, and while no pad delivers. GameController never lists this device, so the card and
-    /// the legend's glyph family come from here alone.
+    /// macOS, and while no pad delivers. GameController never lists this device, so the card and,
+    /// until a stream captures it, the legend's glyph family come from here alone.
     public var sc2MenuKind: PunktfunkConnection.GamepadType? {
         #if !os(macOS)
         guard sc2MenuAttached, let pad = sc2Menu else { return nil }
@@ -397,13 +405,28 @@ public final class GamepadManager: ObservableObject {
         #endif
     }
 
-    /// A streaming `Sc2Capture` is taking the pad (`true`) or handing it back. Two readers of
-    /// one pad would double-feed it, so the reader stands down for the stream and re-acquires
-    /// after it.
-    func holdSc2Hardware(_ held: Bool) {
-        guard held != sc2HardwareHeld else { return }
-        sc2HardwareHeld = held
+    /// The streaming `Sc2Capture` on `side` is taking the pad, or (nil) handing it back. Two
+    /// readers of one pad would double-feed it, so the reader stands down for the stream and
+    /// re-acquires after it.
+    func holdSc2Hardware(for side: UUID?) {
+        guard side != sc2Hold?.side else { return }
+        let twin = controllers.contains { Self.isSteamController2($0.controller) }
+        let kind = sc2MenuKind ?? (twin ? .steamController2 : nil)
+        sc2Hold = side.map { Sc2Hold(side: $0, kind: sides.newcomersLand(on: $0) ? kind : nil) }
         syncSc2Menu()
+    }
+
+    /// The `Sc2Capture` that holds the hardware has claimed `count` pads. `kind` is the type of
+    /// one of them, nil with none.
+    func claimSc2(_ count: Int, kind: PunktfunkConnection.GamepadType?) {
+        sc2Hold?.kind = kind
+        steamController2Claims = count
+    }
+
+    /// The Steam Controller the stream on `side` captured, which closes the console's launch hold
+    /// over that stream. Until the first claim, the one the menus had.
+    public func capturedSc2Kind(on side: UUID) -> PunktfunkConnection.GamepadType? {
+        sc2Hold?.kind(on: side)
     }
 
     /// Start or stop the reader from what decides whether anything could use it: the SC2
@@ -418,7 +441,7 @@ public final class GamepadManager: ObservableObject {
         // `gamepadUIEnabled` defaults to ON, which `bool(forKey:)` alone cannot express.
         let user = (defaults.object(forKey: DefaultsKey.gamepadUIEnabled) as? Bool) ?? true
         #endif
-        let wanted = defaults.bool(forKey: DefaultsKey.sc2Capture) && user && !sc2HardwareHeld
+        let wanted = defaults.bool(forKey: DefaultsKey.sc2Capture) && user && sc2Hold == nil
         guard wanted != (sc2Menu != nil) else { return }
         guard wanted else {
             sc2Menu?.stop()

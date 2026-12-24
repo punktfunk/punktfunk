@@ -530,8 +530,7 @@ pub fn fetch_targets(
 
 /// `PUT /api/v1/display/clients/{device}` with a row's [`Pick`], on the caller's agent.
 /// `device` is the fingerprint of this device's P-256 certificate, which names its row on the
-/// host whichever certificate the call presents. `profile` names a split side's profile
-/// ([`crate::sides::seat_profile`]).
+/// host whichever certificate the call presents. `profile` is as [`crate::library::end_game`]'s.
 #[cfg(fetch)]
 pub fn put_pick(
     api: &crate::library::HostApi,

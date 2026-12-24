@@ -718,16 +718,19 @@ impl HostsPage {
     }
 
     /// Write a Screen row's pick on a worker, then redraw from the rows `set_pick` read back:
-    /// the radio stays where the host says. Only a refusal says anything.
+    /// the radio stays where the host says. It goes to the seat of the profile
+    /// [`Store::seat_profile`] names. Only a refusal says anything.
     fn set_screen(&self, req: ConnectRequest, pick: Pick, label: String) {
         let mgmt = (req.host.mgmt_port).unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT);
         let (identity, sender) = (self.identity.clone(), self.sender.clone());
+        let profile = self.store.seat_profile(&req.host);
         std::thread::Builder::new()
             .name("punktfunk-screen".into())
             .spawn(move || {
                 let (addr, port, fp) = (&req.host.addr, req.host.port, req.host.pin_or_empty());
+                let profile = profile.as_deref();
                 if let Err(e) =
-                    display_targets::set_pick(addr, mgmt, port, &identity, fp, &pick, None)
+                    display_targets::set_pick(addr, mgmt, port, &identity, fp, &pick, profile)
                 {
                     tracing::warn!(?pick, error = %e, "screen pick refused");
                     let said = client::hostcard_action_failed(&label, e);

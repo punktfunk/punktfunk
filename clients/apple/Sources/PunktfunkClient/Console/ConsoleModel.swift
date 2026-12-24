@@ -43,6 +43,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     let screens = HostScreenStore.shared
     let nowPlaying: NowPlayingStore
     let waker: HostWaker
+    /// The side this console draws.
+    let side: UUID
     let actions: Actions
     /// The pairing ceremony the console's PIN screen drives.
     let ceremony = PairCeremony()
@@ -100,7 +102,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
 
     init?(entry: StoredHost?, stream: Bool, pin: StreamPreset?, store: HostStore,
           discovery: HostDiscovery, presets: PresetStore, power: HostPowerStore,
-          nowPlaying: NowPlayingStore, waker: HostWaker, actions: Actions) {
+          nowPlaying: NowPlayingStore, waker: HostWaker, side: UUID, actions: Actions) {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
             let bridge = ConsoleBridge(
                 options: Self.options(
@@ -117,6 +119,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         self.power = power
         self.nowPlaying = nowPlaying
         self.waker = waker
+        self.side = side
         self.actions = actions
         self.shelf = entry
         wirePads()
@@ -223,9 +226,9 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         followMap()
     }
 
-    /// This console draws `side` of a window with `sides`: it reads only that side's
-    /// controllers, and ☰ opens the map.
-    func join(_ sides: WindowSides, side: UUID) {
+    /// This console's window has `sides`: it reads only its own side's controllers, and ☰ opens
+    /// the map.
+    func join(_ sides: WindowSides) {
         guard sides.bridge != nil else { return }
         self.sides = sides
         pads.side = side
@@ -412,7 +415,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
                 name: kind.padName, key: "sc2-ble", pref: kind.rawValue, detail: "Bluetooth",
                 forwarded: true, rumble: false, battery: nil, charging: false)
             let taken = Set(pads.compactMap(\.number))
-            sc2.id = "sc2-ble"
+            sc2.id = ConsoleJSON.sc2BlePad
             sc2.number = (1...UInt8(GamepadWire.maxPads)).first { !taken.contains($0) }
             pads.append(sc2)
             if active == nil { active = sc2 }
@@ -429,8 +432,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         bridge.push(
             .pads,
             ConsoleJSON.pads(
-                pads, active: active, others: others, waitsOn: m.board.waitsOn,
-                bluetoothOff: m.bluetoothRefused))
+                pads, active: active, captured: m.capturedSc2Kind(on: side), others: others,
+                waitsOn: m.board.waitsOn, bluetoothOff: m.bluetoothRefused))
     }
 
     private static func number(_ pad: inout ConsoleJSON.Pad, _ card: PlayerBoard.Card) {
@@ -442,10 +445,12 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         pad.leftOut = card.leftOut == true
     }
 
-    /// The console's input test is up (`true`) or gone. While up, the pad's every button and
-    /// axis goes to the console at 30 Hz, and the pad moves no menu. A Mac reads an SC2 for as
-    /// long, which GameController shows without grips and trackpads.
-    func padTest(_ on: Bool) {
+    /// The console's input test is up (`true`) or gone. While up, every button and axis of the
+    /// controller with card `pad`, or of the active one, goes to the console at 30 Hz, and no pad
+    /// moves a menu. A Mac reads an SC2 for as long, which GameController shows without grips and
+    /// trackpads.
+    func padTest(_ on: Bool, pad card: String? = nil) {
+        let pad = card.flatMap { $0.isEmpty ? nil : $0 } // a pad with no card
         padTestTimer?.invalidate()
         padTestTimer = nil
         GamepadManager.shared.readSc2ForTest(on)
@@ -455,38 +460,14 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         }
         pads.stop()
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.pushPadTest() }
+            Task { @MainActor in
+                guard let self else { return }
+                self.bridge.push(
+                    .padTest, ConsoleJSON.padTest(pad: pad, leave: self.pads.backHeld, .shared))
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         padTestTimer = timer
-    }
-
-    private func pushPadTest() {
-        let m = GamepadManager.shared
-        let sc2 = m.active == nil || m.activeIsSteamController2 ? ConsoleJSON.padTest(sc2: m) : nil
-        if let sc2 {
-            bridge.push(.padTest, sc2)
-            return
-        }
-        guard let g = m.active?.controller.extendedGamepad else { return }
-        let buttons: [(String, GCControllerButtonInput?)] = [
-            ("A", g.button(at: .a)), ("B", g.button(at: .b)), ("X", g.button(at: .x)),
-            ("Y", g.button(at: .y)),
-            ("LB", g.leftShoulder), ("RB", g.rightShoulder),
-            ("LT", g.leftTrigger), ("RT", g.rightTrigger),
-            ("Back", g.buttonOptions), ("Start", g.buttonMenu), ("Guide", g.buttonHome),
-            ("LS", g.leftThumbstickButton), ("RS", g.rightThumbstickButton),
-            ("Up", g.dpad.up), ("Down", g.dpad.down), ("Left", g.dpad.left),
-            ("Right", g.dpad.right),
-        ]
-        // GameController's +y is up; the console's is down.
-        let axes: [[Any]] = [
-            ["LX", g.leftThumbstick.xAxis.value], ["LY", -g.leftThumbstick.yAxis.value],
-            ["RX", g.rightThumbstick.xAxis.value], ["RY", -g.rightThumbstick.yAxis.value],
-            ["LT", g.leftTrigger.value], ["RT", g.rightTrigger.value],
-        ]
-        let held = buttons.filter { $0.1?.isPressed == true }.map(\.0)
-        bridge.push(.padTest, ConsoleJSON.string(["held": held, "axes": axes]))
     }
 
     private func pushKnownHosts() {
@@ -533,14 +514,15 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         }
     }
 
-    /// A press on a Steam Controller the covered stream has captured, which `pads` cannot read.
-    /// The launch hold answers A and B alone.
-    func nav(_ press: RingNav) {
-        switch press {
-        case .confirm: fromPad(.confirm)
-        case .back: fromPad(.back)
-        default: break
-        }
+    /// A press on a controller the covered stream holds, on wire pad `pad`, which `pads` does not
+    /// read. The launch hold answers A and B alone. A map open over it takes the D-pad, A, B and X
+    /// of the controller it is open for, and another's only once that one left (`MapWho.ignores`).
+    func nav(_ press: RingNav, pad: UInt32) {
+        let who = bridge.mapWho
+        guard !who.ignores(press: pad, on: GamepadManager.shared.board), let event = press.mapEvent,
+            who != .none || event == .confirm || event == .back
+        else { return }
+        fromPad(event)
     }
 
     @discardableResult
