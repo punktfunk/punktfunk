@@ -10,7 +10,7 @@ use crate::glyphs::HintKey;
 use crate::input::Key;
 use crate::library::LibraryShared;
 use crate::model::HostRow;
-use crate::motionprobe::Rules;
+use crate::motionprobe::{Rules, DT};
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{Ctx, Device, Outbox, Raw, ScreenView};
 use crate::store::SnapshotStore;
@@ -173,5 +173,31 @@ impl<S: Drawn> Testbed<Hosted<S>> {
         let mut broken = rules.frame(stands.map(named));
         broken.extend(rules.plate(tree.focused(), tree.plate_busy()));
         assert!(broken.is_empty(), "{broken:?} at {:.3} s", self.t);
+    }
+
+    /// The screen `make` gives, from its first frame through each of `acts` with `ms` frames of a
+    /// millisecond after it. All of them keep the rules of motion, also under Reduce Motion, and what
+    /// has come to rest stands on whole pixels. An act that is an OK dips the plate at once.
+    pub(crate) fn walk(make: impl Fn() -> Self, ms: usize, acts: &[fn(&mut Self)]) {
+        for (k, reduced) in [(1.35, false), (1.0, true)] {
+            let mut bed = make();
+            (bed.k, bed.dt) = (k, DT);
+            bed.ui = Frame::new(bed.ui.ink, reduced, false, 0.0);
+            let mut rules = Rules::new(k, reduced, 0.5);
+            // The soft edges blur on the CPU here, and move nothing.
+            crate::textprobe::set_bare(true);
+            for act in std::iter::once::<fn(&mut Self)>(|_| ()).chain(acts.iter().copied()) {
+                rules.acted();
+                act(&mut bed);
+                (0..ms).for_each(|_| bed.frame_by(&mut rules));
+            }
+            let since = bed.t;
+            while bed.screen.moves() && bed.t - since < 3.0 {
+                bed.frame_by(&mut rules);
+            }
+            crate::textprobe::set_bare(false);
+            let broken = rules.rest(|n| !n.starts_with("plate"));
+            assert!(broken.is_empty(), "{broken:?} at {k}");
+        }
     }
 }
