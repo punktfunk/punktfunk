@@ -250,7 +250,7 @@ impl MirrorDisplay {
 }
 
 /// The head `target` as an output, and the cursor mode of its cast. Changes nothing on the
-/// desktop: a powered-off head stays off, and no [`Streaming`] claim is made.
+/// desktop and makes no [`Streaming`] claim: the caller lights a powered-off head first.
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(crate) fn attach(
     compositor: Compositor,
