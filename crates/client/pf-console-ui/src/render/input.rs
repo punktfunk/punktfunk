@@ -387,8 +387,8 @@ impl Tree {
         true
     }
 
-    /// The target of those called `ids` that the last frame showed nearest across to what has focus.
-    /// `None` where it showed none of them, or not what has focus.
+    /// The target of those called `ids` that the last frame showed nearest across to what has focus,
+    /// the first of two that are as near. `None` where it showed none of them, or not what has focus.
     pub(crate) fn across(&self, ids: &[String]) -> Option<String> {
         let shown = self.places.placed.iter().filter(|p| p.focus.is_some());
         let shown = shown.filter(|p| !p.visible.is_empty());
@@ -399,7 +399,9 @@ impl Tree {
             let name = n.id.as_ref().filter(|n| ids.contains(n))?;
             Some(((p.rect.center_x() - from).abs(), name))
         };
-        let near = (shown.filter_map(called)).min_by(|a, b| a.0.total_cmp(&b.0));
+        // Every side stands on a whole pixel, so two middles as far off each differ by up to 2.
+        let near = shown.filter_map(called);
+        let near = near.reduce(|a, b| if b.0 < a.0 - 2.0 { b } else { a });
         near.map(|(_, name)| name.clone())
     }
 

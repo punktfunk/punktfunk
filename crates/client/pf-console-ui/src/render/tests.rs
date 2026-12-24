@@ -3382,3 +3382,27 @@ fn a_press_on_a_card_outside_a_scroll_acts_once_it_has_focus() {
     }
     assert_eq!(acts, 1);
 }
+
+/// Of two that are as near across the first one is it, whatever their sides are rounded to: these are
+/// 100.3 and 100.4 px off, and drawn 100.5 and 100 px off.
+#[test]
+fn the_first_of_two_as_near_across_is_it() {
+    let mut tree = Tree::default();
+    for (id, x, wide) in [("on", 100.0, 100.0), ("a", 0.0, 99.4), ("b", 200.4, 100.0)] {
+        let row = tree.create(Kind::Row);
+        let b = tree.create(Kind::Column);
+        tree.set(b, Attr::Id(Some(id.into())));
+        tree.set(b, Attr::Focusable(Some(4.0)));
+        tree.set(b, Attr::Height(Some(20.0)));
+        tree.set(b, Attr::Width(Some(wide)));
+        let room = tree.create(Kind::Column);
+        tree.set(room, Attr::Width(Some(x)));
+        for n in [room, b] {
+            tree.append(row, n);
+        }
+        tree.append(tree.root(), row);
+    }
+    frame(&mut tree);
+    let of = ["a", "b"].map(String::from);
+    assert_eq!(tree.across(&of).as_deref(), Some("a"));
+}
