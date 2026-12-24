@@ -152,73 +152,118 @@ fn a_strip_changes_the_section_from_one_stop() {
     assert_eq!(bed.focus().as_deref(), Some("Audio 0"));
 }
 
-/// What a [`TabStrip`] shows at rest, `w` px wide at `k`, with `at` current.
-fn strip(labels: &[&str], at: usize, focused: bool, w: f32, k: f64) -> (TabStrip, Shot) {
-    let fonts = crate::theme::test_fonts(&[]);
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let (ui, rect) = (Frame::default(), Rect::from_wh(w, (TAB_STRIP_H * k) as f32));
-    let mut strip = TabStrip::new();
-    for _ in 0..120 {
-        let canvas = surface.canvas();
-        canvas.clear(Color4f::new(0.0, 0.0, 0.0, 0.0));
-        strip.render(
-            canvas,
-            &ui,
-            rect,
-            labels,
-            at,
-            focused,
-            &fonts,
-            k,
-            1.0 / 60.0,
-        );
+/// A strip at rest: its picture, its words and its plate.
+struct Seen(Shot, Vec<Run>, Option<Rect>);
+
+impl Seen {
+    /// What `frame` draws on `surface`.
+    fn of(surface: &mut skia_safe::Surface, frame: impl FnOnce(&mut skia_safe::Surface)) -> Seen {
+        surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 0.0));
+        crate::el::frame_begins();
+        crate::textprobe::begin();
+        frame(surface);
+        let words = crate::textprobe::end();
+        let plate = crate::el::drawn().first().map(|p| p.rect);
+        Seen(Shot::read(surface), words, plate)
     }
-    (strip, Shot::read(&mut surface))
 }
 
-/// At rest the strip is the one [`TabStrip`] draws, but on whole pixels, which makes a label up to
-/// 1.5 px wider: at its first and at its last section, where it fits, where its space gives way and
-/// where it scrolls, with focus and without.
+/// `w` px wide and as high as the strip at `k`.
+fn strip_surface(w: f32, k: f64) -> skia_safe::Surface {
+    let size = (w as i32, (TAB_STRIP_H * k) as i32);
+    skia_safe::surfaces::raster_n32_premul(size).unwrap()
+}
+
+/// What a [`TabStrip`] shows at rest, `w` px wide at `k`, with `at` current.
+fn strip(labels: &[&str], at: usize, focused: bool, w: f32, k: f64) -> (TabStrip, Seen) {
+    let fonts = crate::theme::test_fonts(&[]);
+    let ui = Frame::new(Frame::default().ink, false, true, 0.0);
+    let rect = Rect::from_wh(w, (TAB_STRIP_H * k) as f32);
+    let mut strip = TabStrip::new();
+    let mut surface = strip_surface(w, k);
+    let mut frame = |s: &mut skia_safe::Surface| {
+        let canvas = s.canvas();
+        strip.render(canvas, &ui, rect, labels, at, focused, &fonts, k, 1.0);
+    };
+    (0..3).for_each(|_| frame(&mut surface));
+    let seen = Seen::of(&mut surface, frame);
+    (strip, seen)
+}
+
+/// What [`Tabs`] show there.
+fn tabs(labels: [&'static str; 7], at: usize, focused: bool, w: f32, k: f64) -> Seen {
+    let mut bed = sections(labels);
+    (bed.k, bed.rect) = (k, Rect::from_wh(w, (300.0 * k) as f32));
+    // The shadow of a plate in the rows would fall on the strip.
+    bed.ui = Frame::new(bed.ui.ink, false, true, 0.0);
+    (bed.screen.state_mut().tab, bed.screen.state_mut().in_rows) = (at, !focused);
+    bed.surface = strip_surface(w, k);
+    bed.settle();
+    let mut surface = bed.surface.clone();
+    Seen::of(&mut surface, |_| bed.frames(1))
+}
+
+/// At rest the strip is the one that [`TabStrip`] draws, in every room the console is judged in,
+/// where its space gives way and where it scrolls (`scrolls`). Its words stand where they stood, so
+/// that without a plate the picture is the same; its plate and its scroll go to whole pixels.
 #[test]
 fn a_strip_stands_as_a_tab_strip_does() {
-    let mut most = 0.0f64;
-    for (labels, w, k) in [
-        (TABS, 1280.0, 1.0),
-        (TABS, 640.0, 1.0),
-        (TABS, 600.0, 1.0),
-        (TABS, 420.0, 1.0),
-        (GERMAN, 640.0, 0.9),
-        (GERMAN, 480.0, 0.9),
+    use crate::screens::settings::rows::Section::*;
+    let settings = [General, Display, Audio, Input, Controllers, Presets, About].map(|s| s.name());
+    for (labels, w, k, scrolls) in [
+        (settings, 1280.0, 1.0, false),
+        (settings, 710.0, 1.0, false),
+        (settings, 960.0, 0.9, false),
+        (settings, 780.0, 2.0, true),
+        (settings, 2130.0, 3.0, false),
+        (TABS, 640.0, 1.0, false),
+        (TABS, 600.0, 1.0, false),
+        (TABS, 420.0, 1.0, true),
+        (GERMAN, 640.0, 0.9, false),
+        (GERMAN, 480.0, 0.9, true),
     ] {
-        for (at, focused) in [(0, true), (6, true), (6, false), (3, false)] {
-            let mut bed = sections(labels);
-            (bed.k, bed.rect) = (k, Rect::from_wh(w, 700.0));
-            bed.screen.state_mut().tab = at;
-            bed.screen.state_mut().in_rows = !focused;
-            bed.settle();
+        let by = if scrolls { 0.501 } else { 0.01 };
+        for (at, focused) in [0, 2, 4, 6]
+            .into_iter()
+            .flat_map(|i| [(i, true), (i, false)])
+        {
+            let on = format!("{at} at {w}, focus {focused}");
+            let (was, is) = (
+                strip(&labels, at, focused, w, k).1,
+                tabs(labels, at, focused, w, k),
+            );
+            for word in &was.1 {
+                let now = is.1.iter().find(|r| r.text == word.text);
+                let now = now.unwrap_or_else(|| panic!("no {} with {on}", word.text));
+                let [x, y] = [now.x0 - word.x0, now.y0 - word.y0].map(f32::abs);
+                // A strip that starts between two pixels starts on one.
+                assert!(x < by && y < 0.5, "{now:?} for {word:?} with {on}");
+            }
+            if let (Some(now), Some(plate)) = (is.2, was.2) {
+                let off = [
+                    now.left - plate.left,
+                    now.right - plate.right,
+                    now.top - plate.top,
+                ];
+                let most = off.map(f32::abs).into_iter().fold(0.0, f32::max);
+                assert!(
+                    most <= 0.5 + if scrolls { 0.5 } else { 0.0 },
+                    "{now:?} for {plate:?} with {on}"
+                );
+            }
             // The first row's edge reaches into the strip from under it, and its plate further.
             let tall = if focused { TAB_STRIP_H - 2.0 } else { 30.0 };
             let band = Rect::from_wh(w, (tall * k) as f32);
-            let shot = Shot::of(&mut bed);
-            let (old, same) = strip(&labels, at, focused, w, k);
-            let ink = |s: &Shot| s.lines(band).flatten().map(|b| f64::from(*b)).sum::<f64>();
-            let off = (ink(&shot) / ink(&same) - 1.0).abs();
-            most = most.max(off);
-            assert!(same.brightest(band) > 200, "it is drawn");
-            assert!(off < 0.02, "{off} off with {at} at {w}, focus {focused}");
-            if focused {
-                let (tab, was) = (
-                    bed.screen.tree().focused().unwrap().1,
-                    old.pill(at).unwrap(),
-                );
-                let by = (tab.left - was.left).abs();
-                assert!(by < 1.0 + at as f32, "{tab:?} for {was:?}");
-                let wider = tab.width() - was.width();
-                assert!((-1.0..1.6).contains(&wider), "{tab:?} for {was:?}");
+            assert!(was.0.brightest(band) > 200, "it is drawn");
+            if !focused && !scrolls && k.fract() == 0.0 {
+                let off = is.0.off(&was.0, band);
+                assert!(off <= 1, "another picture with {on}: {off}");
             }
+            let ink = |s: &Shot| s.lines(band).flatten().map(|b| f64::from(*b)).sum::<f64>();
+            let off = (ink(&is.0) / ink(&was.0) - 1.0).abs();
+            assert!(off < 0.02, "{off} brighter or darker with {on}");
         }
     }
-    println!("the strip is {most} brighter or darker at most");
 }
 
 /// The strip, its plate and its scroll go by the rules of motion as sections change, also faster

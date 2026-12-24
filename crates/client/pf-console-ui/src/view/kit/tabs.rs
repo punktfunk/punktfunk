@@ -85,8 +85,9 @@ impl Painter for Tab {
         (fonts.at(TAB, k).measure(&self.label) / k as f32, 0.0)
     }
 
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
+    /// The words stand in the unrounded place: a node on whole pixels is up to half a pixel off it.
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, _: Rect, k: f64, look: &Look) {
         let ink = ui.ink(if self.on { Tone::FULL } else { Tone::SECOND });
-        text_tab(canvas, fonts, &self.label, rect, TAB.size * k, ink);
+        text_tab(canvas, fonts, &self.label, look.room, TAB.size * k, ink);
     }
 }
