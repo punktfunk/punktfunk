@@ -22,16 +22,16 @@ own devices away from home, use [a VPN](/docs/security#keep-it-on-a-trusted-netw
    password and click **Create invite**.
 6. Click **Copy link** and send the link to your friend in any chat.
 7. When your friend opens it, their device shows up in **Devices** under **Open invites**, with a
-   code. Compare it with the code your friend sends you. If the two match, click **Approve**. If
-   they differ, or you don't expect the device, click **Deny**: it can't ask again through this
-   invite.
+   code. The host's [status icon](/docs/install#good-to-know), or its menu bar item on a Mac, also
+   shows a notification that opens **Devices**. On Linux and macOS it names the device and its code.
+8. Compare the code with the one your friend sends you. If the two match, click **Approve**. If they
+   differ, or you don't expect the device, click **Deny**: it can't ask again through this invite.
 
 The stream then starts on your friend's device. On a host with several profiles, your friend is asked
 who is playing, like on any paired device, and can open every profile that isn't locked:
 [Lock a profile](/docs/profiles#lock-a-profile).
 
-The stream goes directly between the two and never through the invite server:
-[how they find each other](/docs/how-it-works#a-friend-outside-your-network) and
+The stream never passes through the [invite server](/docs/how-it-works#a-friend-outside-your-network):
 [what the server learns](/docs/security#what-the-invite-server-learns).
 
 ### Which link you send
@@ -57,6 +57,8 @@ With **My screen**, it depends on what the host streams when your friend connect
 - **Your friend sees only an empty desktop?** Start your own stream, or click **Stream this
   monitor**. Then your friend disconnects and connects again.
 - **Your stream is in HDR?** Your friend needs HDR on in their app to join it.
+- **On a gamescope or Game Mode host**, a stream that was already running when you made the invite
+  can't be joined: connect your own device again, then your friend can join.
 
 **My screen** is saved in the device's **Display settings…** when you first let it in, and holds for
 later visits until you change it there. A device that already has display settings keeps them.
@@ -86,16 +88,14 @@ friend's side in detail: [Join a friend's host](/docs/pairing#join-a-friends-hos
   back in if the connection drops.
 - **Ending it early.** **Close** on the invite's row stops the link at once. Friends who are
   playing stay connected and can't rejoin. To end a session too, use **End stream** on **Home**.
-- **Next time.** Make a new invite and send its link. A device whose access outlasts the old
-  invite joins through the new one without asking.
+- **Next time.** Send a new invite. A device whose access outlasts the old one joins without asking.
 
 ## When an invite doesn't work
 
 | What stands in the way | What to do |
 |---|---|
 | Your friend's app says **Couldn't connect directly from this network** | They try another network, such as Wi-Fi instead of mobile data. The direct path uses IPv4 and works through ordinary home routers. Some mobile carriers, hotels and campuses block it, and Punktfunk has no relay to go around them. If no other network is at hand, use [another way](#other-ways-in). |
-| Your friend has a TV, a console, a Vision Pro or only a browser | Use [another way](#other-ways-in). |
-| Your host has [seats](/docs/profiles) turned on | A host with seats can't invite yet. Use [another way](#other-ways-in). |
+| Your friend has a TV, a console, a Vision Pro or only a browser, or your host has [seats](/docs/profiles) turned on | Invites don't work there yet. Use [another way](#other-ways-in). |
 | Your host runs with `--open` | Turn pairing [back on](/docs/security#pairing-policy-open-hosts-and-trust-on-first-use). An open host makes no invites. |
 | The invite's row says **Couldn't reach the invite server** or **Couldn't reach your invite server** | Check the host's internet connection, or the address of your own server in **Host** → **Network**. |
 

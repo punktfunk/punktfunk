@@ -66,8 +66,9 @@ invite server, and nothing here applies.
   it holds, and the friend's screen shows the code of the certificate it has. The approval admits
   only a device that proves this very certificate when it connects. Another device can choose the
   same name, but not the same code.
-- **The device reaches your host and no other.** The link carries the host's certificate
-  fingerprints. Neither the invite server nor someone who holds the link can pose as your host.
+- **The device reaches your host and no other.** The link carries the fingerprint of the
+  host's ML-DSA-87 certificate, and the host has to prove it holds that certificate. Neither the
+  invite server nor someone who holds the link can pose as your host.
 - **You set the access once.** Making an invite takes the console password, and approving a device
   through it gives the access you chose there: **Controller only** until the invite ends, unless you
   picked something else.
@@ -85,7 +86,11 @@ A stranger with the link can ask to join and shows up under **Open invites** as 
 expect. Its name is whatever the stranger typed, so go by the code: approve only the code your
 friend sent you. **Deny** turns that device away for as long as the invite lives. **Close** stops
 the link for everybody; then make a new invite. The link also tells its holder the host's name and
-certificate fingerprints. The chat you send it through can read it like any other message.
+that certificate's fingerprint. The chat you send it through can read it like any other message.
+
+A forged link can't reach into the hosts an app has saved. The app changes nothing it has saved until
+the host has proven the fingerprint in the link, and the join screen shows the name the link gives,
+not a saved host's.
 
 ### What the invite server learns
 

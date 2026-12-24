@@ -120,8 +120,8 @@ An invite link asks to join a host this device has never seen. The host's consol
 ([Invite a friend](/docs/friends-over-the-internet#invite-a-friend)), in two forms:
 
 ```text
-punktfunk://invite/<code>?server=<addr[:port]>&fp=<64-hex>&pq=<64-hex>&name=<label>
-https://punktfunk.unom.io/invite#<code>?server=<addr[:port]>&fp=<64-hex>&pq=<64-hex>&name=<label>
+punktfunk://invite/<code>?server=<addr[:port]>&pq=<64-hex>&name=<label>
+https://punktfunk.unom.io/invite#<code>?server=<addr[:port]>&pq=<64-hex>&name=<label>
 ```
 
 The first opens the app. The second opens a web page with a button that opens the app; a browser
@@ -131,7 +131,7 @@ keeps the part after `#` to itself and sends it to no server.
 |---|---|
 | `<code>` | The invite's secret, 16 letters and digits. Whoever has it can ask to join. |
 | `server` | The invite server that introduces the device to the host; the port defaults to `9770` |
-| `fp`, `pq` | The host's two certificate fingerprints. The app connects to no other host. |
+| `pq` | The host's post-quantum certificate fingerprint. The app connects to no other host. |
 | `name` | The host's name on the join screen. It is never trusted. |
 
 An `invite` link differs from the links above in what it may do:
