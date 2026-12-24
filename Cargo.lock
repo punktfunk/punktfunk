@@ -4844,6 +4844,7 @@ dependencies = [
  "opus",
  "pf-audio",
  "pf-capture",
+ "pf-client-core",
  "pf-clipboard",
  "pf-driver-proto",
  "pf-encode",

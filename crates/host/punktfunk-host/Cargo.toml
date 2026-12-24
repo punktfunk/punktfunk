@@ -202,6 +202,8 @@ tempfile = "3"
 punktfunk-ffi = { path = "../../client/punktfunk-ffi", features = ["quic"] }
 # The scripted `FakeCapturer` the stream-loop tests drive.
 pf-capture = { path = "../pf-capture", features = ["test-support"] }
+# The apps' link parser, for the test of a friend's join (`native/tests/invite.rs`).
+pf-client-core = { path = "../../client/pf-client-core", default-features = false }
 # The invite server's logic, which the registration tests run against.
 pf-invite = { path = "../../core/pf-invite", features = ["relay"] }
 

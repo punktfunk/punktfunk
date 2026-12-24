@@ -1,6 +1,7 @@
 use super::*;
 use punktfunk_core::quic::v2::msg::V2Message;
 
+mod invite;
 #[cfg(target_os = "linux")]
 mod vr;
 #[cfg(target_os = "linux")]
@@ -2443,11 +2444,12 @@ fn spawn_profile_host(
     np: Arc<NativePairing>,
     profiles: Arc<crate::profiles::Profiles>,
 ) -> std::thread::JoinHandle<Result<()>> {
-    spawn_logged_host(port, max_sessions, np, profiles, None, None)
+    let identity = crate::identity::ephemeral().unwrap();
+    spawn_logged_host(port, max_sessions, np, profiles, None, None, identity)
 }
 
-/// [`spawn_profile_host`] whose every thread logs to `logs`, when given, and which lets in the
-/// devices approved through `invites`.
+/// [`spawn_profile_host`] with the keys of `identity`, whose every thread logs to `logs`, when
+/// given, and which lets in the devices approved through `invites`.
 fn spawn_logged_host(
     port: u16,
     max_sessions: u32,
@@ -2455,6 +2457,7 @@ fn spawn_logged_host(
     profiles: Arc<crate::profiles::Profiles>,
     logs: Option<tracing::Dispatch>,
     invites: Option<Arc<crate::invites::Invites>>,
+    identity: crate::identity::NativeIdentity,
 ) -> std::thread::JoinHandle<Result<()>> {
     std::thread::spawn(move || {
         let on_each = logs.clone();
@@ -2493,7 +2496,7 @@ fn spawn_logged_host(
             StatsRecorder::new(
                 std::env::temp_dir().join(format!("pf-access-stats-{port}-{}", std::process::id())),
             ),
-            crate::identity::ephemeral().unwrap(),
+            identity,
             None,
             invites,
         ))
@@ -4528,7 +4531,9 @@ fn a_wrong_password_never_reaches_a_log_or_an_error() {
         Err(refused("credential_wrong", "That isn't jdoe's password."))
     }));
     let _armed = fake::arm(&fp, sup.clone());
-    let host = spawn_logged_host(19798, 1, np, person_profiles("logs"), Some(logs), None);
+    let (profiles, logs) = (person_profiles("logs"), Some(logs));
+    let identity = crate::identity::ephemeral().unwrap();
+    let host = spawn_logged_host(19798, 1, np, profiles, logs, None, identity);
     std::thread::sleep(std::time::Duration::from_millis(500));
     let features = FeatureSet::default()
         .with(FEATURE_PROFILES)
@@ -5206,9 +5211,9 @@ fn an_approved_invite_knock_is_paired_by_its_ml_dsa_87_handshake() {
     assert!(invites.approve(&invite.id, &knock));
     ask(&invites, &invite, stranger_fp);
 
-    let logs = None;
-    let profiles = test_profiles();
-    let host = spawn_logged_host(19818, 3, np.clone(), profiles, logs, Some(invites.clone()));
+    let (profiles, on) = (test_profiles(), Some(invites.clone()));
+    let identity = crate::identity::ephemeral().unwrap();
+    let host = spawn_logged_host(19818, 3, np.clone(), profiles, None, on, identity);
     std::thread::sleep(std::time::Duration::from_millis(500));
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {

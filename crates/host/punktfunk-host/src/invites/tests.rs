@@ -114,7 +114,8 @@ fn an_ended_invite_is_not_open() {
 #[test]
 fn a_failed_save_leaves_the_invites_as_they_were() {
     // The store's own path is a directory, so no file can take its place.
-    let path = crate::test_support::scratch();
+    let path = file();
+    std::fs::create_dir(&path).unwrap();
     std::fs::write(path.join("in the way"), "").unwrap();
     let invites = open_at(path, chosen);
     assert!(invites.create(in_an_hour(), GRANT).is_err());
@@ -220,12 +221,14 @@ fn an_unanswered_packet_is_sent_again_after_a_growing_wait() {
 
 /// An invite server on a loopback socket, with a clock the test can move on.
 pub(crate) struct FakeServer {
-    pub(super) addr: SocketAddr,
+    pub(crate) addr: SocketAddr,
     relay: Mutex<Relay>,
     start: std::time::Instant,
     skew: Mutex<Duration>,
     /// The kinds of packet that arrived, in order.
     got: Mutex<Vec<&'static str>>,
+    /// Every packet it sent, in order.
+    sent: Mutex<Vec<Vec<u8>>>,
 }
 
 impl FakeServer {
@@ -241,6 +244,7 @@ impl FakeServer {
             start: std::time::Instant::now(),
             skew: Mutex::default(),
             got: Mutex::default(),
+            sent: Mutex::default(),
         });
         let this = server.clone();
         std::thread::spawn(move || {
@@ -252,6 +256,7 @@ impl FakeServer {
                 }
                 for (to, packet) in this.handle(from, &buf[..len]) {
                     let _ = socket.send_to(&packet, to);
+                    this.sent.lock().unwrap().push(packet);
                 }
             }
         });
@@ -264,6 +269,16 @@ impl FakeServer {
         let mut relay = self.relay.lock().unwrap();
         relay.handle(now, from, datagram, &mut out);
         out
+    }
+
+    /// What it passed on to the devices of the invite with `keys`, in order.
+    pub(crate) fn answers(&self, keys: &pf_invite::seal::Keys) -> Vec<Answer> {
+        let sent = self.sent.lock().unwrap();
+        let answer = |packet: &Vec<u8>| match Message::decode(packet) {
+            Ok(Message::AnswerFwd { knock_id, sealed }) => keys.open_answer(&knock_id, sealed),
+            _ => None,
+        };
+        sent.iter().filter_map(answer).collect()
     }
 
     /// Whether a device's knock on `invite` is passed on to a host.
