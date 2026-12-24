@@ -1,7 +1,7 @@
 //! A VR session from the command line: dial with the VR bit and a headset, count frames and
 //! the frames that carry a render pose, then end as the user's stop does, or as a drop with
 //! `--drop`. No decode, no presentation. Writes a new identity to `CERT` and `KEY` when they
-//! do not exist, so a host can trust it. [`USAGE`] names the arguments.
+//! do not exist, so a host can trust it. [`USAGE`] names the arguments, [`Look`] a `--gaze`.
 //!
 //! It sends a head that moves slowly from connect on: without one SteamVR shows plain grey.
 //! `--no-head` sends no VR state at all. `--lead-ms N` stamps each state N ms (0 to 100) early.
@@ -25,8 +25,8 @@
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::registry::VR_MODEL_PSVR2_SENSE;
 use punktfunk_core::quic::v2::vr::{
-    button, plays, BodyPose, Controller, DynamicRange, Head, Moment, Power, State, Tracking,
-    VrHeadset,
+    button, plays, BodyPose, Controller, DynamicRange, Eye, Eyes, Head, Moment, Power, State,
+    Tracking, Vec3, VrHeadset,
 };
 use punktfunk_core::quic::{
     wall_clock_ns, Codec, CodecPreference, CODEC_HEVC, CODEC_PYROWAVE, VIDEO_CAP_10BIT,
@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage: vr-smoke <host> <port> <CERT> <KEY> [seconds] [--drop] [--no-head] \
      [--controllers[=rest|inputs|poses|all]] [--wait-file PATH] [--wait-s N] \
+     [--gaze[=walk|fixed|left|none]] \
      [--hdr] [--codec=hevc|pyrowave] [--dump DIR] [--dump-n N] [--lead-ms N]";
 
 /// What `--hdr` says the panel reaches over SDR white while it shows HDR.
@@ -100,6 +101,57 @@ enum Phase {
     Silent,
 }
 
+/// The gaze `--gaze` makes up, never a person's. It goes out while the newest trailer asks for
+/// one; a `WANTED` line says when that changes. Once a second a `GAZE` line says where the made
+/// gaze points and its session time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Look {
+    /// A circle 10° around straight ahead, once in 8 s.
+    Walk,
+    /// 10° right, 5° up.
+    Fixed,
+    /// The walk, with the left eye alone.
+    Left,
+    /// The gaze field with no valid eye in it.
+    None,
+}
+
+impl Look {
+    /// Where it points at second `t`: degrees right and up.
+    fn at(self, t: f64) -> [f64; 2] {
+        let turn = t * std::f64::consts::TAU / 8.0;
+        match self {
+            Look::Walk | Look::Left => [10.0 * turn.cos(), 10.0 * turn.sin()],
+            Look::Fixed => [10.0, 5.0],
+            Look::None => [f64::NAN; 2],
+        }
+    }
+
+    /// The eyes at second `t`, measured at `now`. Two eyes turn 1° inward each, so their middle
+    /// points where [`Look::at`] says. The left eye alone points there itself.
+    fn eyes(self, t: f64, now: u64) -> Eyes {
+        let [right, up] = self.at(t);
+        let eye = |inward: f64| Eye {
+            gaze: Some(direction(right + inward, up)),
+            openness: Some(1.0),
+        };
+        Eyes {
+            eyes: match self {
+                Look::Walk | Look::Fixed => [eye(1.0), eye(-1.0)],
+                Look::Left => [eye(0.0), Eye::default()],
+                Look::None => [Eye::default(); 2],
+            },
+            measured_ns: now,
+        }
+    }
+}
+
+/// The unit vector in head space that points this many degrees right and up.
+fn direction(right: f64, up: f64) -> Vec3 {
+    let ((sr, cr), (su, cu)) = (right.to_radians().sin_cos(), up.to_radians().sin_cos());
+    [sr * cu, su, -cr * cu].map(|x| x as f32)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let kind = args.iter().find_map(|a| match a.as_str() {
@@ -109,8 +161,16 @@ fn main() {
         "--controllers" | "--controllers=all" => Some(Some(Kind::All)),
         a => a.starts_with("--controllers").then_some(None),
     });
+    let look = args.iter().find_map(|a| match a.as_str() {
+        "--gaze" | "--gaze=walk" => Some(Some(Look::Walk)),
+        "--gaze=fixed" => Some(Some(Look::Fixed)),
+        "--gaze=left" => Some(Some(Look::Left)),
+        "--gaze=none" => Some(Some(Look::None)),
+        a => a.starts_with("--gaze").then_some(None),
+    });
     let head = !args.iter().any(|a| a == "--no-head");
-    if args.len() < 5 || kind == Some(None) || kind.is_some() && !head {
+    let unknown = kind == Some(None) || look == Some(None);
+    if args.len() < 5 || unknown || (kind.is_some() || look.is_some()) && !head {
         eprintln!("{USAGE}");
         std::process::exit(2);
     }
@@ -118,7 +178,7 @@ fn main() {
     let port: u16 = args[2].parse().expect("port");
     let (cert, key) = (&args[3], &args[4]);
     let drop_only = args.iter().any(|a| a == "--drop");
-    let kind = kind.flatten();
+    let (kind, look) = (kind.flatten(), look.flatten());
     let after = |flag: &str| {
         let at = args.iter().position(|a| a == flag)?;
         args.get(at + 1).cloned()
@@ -177,7 +237,7 @@ fn main() {
         eye_offset: [[-0.032, 0.0, 0.0], [0.032, 0.0, 0.0]],
         refresh_mhz: vec![90_000, 120_000],
         peak_over_sdr_white: if hdr { HDR_PEAK } else { 1.0 },
-        gaze: false,
+        gaze: look.is_some(),
     };
     let started = Instant::now();
     let client = match NativeClient::connect(ConnectParams {
@@ -211,10 +271,13 @@ fn main() {
     let deadline = Instant::now() + Duration::from_secs(secs);
     let first = OnceLock::<Duration>::new();
     let ended = AtomicBool::new(false);
+    // What the newest trailer says.
+    let gaze_wanted = AtomicBool::new(false);
     let (mut frames, mut posed) = (0u64, 0u64);
     std::thread::scope(|s| {
         let states = head.then(|| {
-            let scene = Scene::new(&client, kind, lead_ns);
+            let look = look.map(|look| (look, &gaze_wanted));
+            let scene = Scene::new(&client, kind, look, lead_ns);
             let (first, ended, wait) = (&first, &ended, wait_file.as_deref());
             s.spawn(move || scene.run(first, ended, deadline, wait, wait_s))
         });
@@ -225,7 +288,13 @@ fn main() {
                         watch.frame(&client, &f);
                     }
                     frames += 1;
-                    posed += u64::from(client.render_pose(f.frame_index).is_some());
+                    if let Some(t) = client.render_pose(f.frame_index) {
+                        posed += 1;
+                        let before = gaze_wanted.swap(t.gaze_wanted, Ordering::Relaxed);
+                        if before != t.gaze_wanted {
+                            println!("WANTED t={:.6} gaze={}", unix_s(), t.gaze_wanted);
+                        }
+                    }
                     if first.set(started.elapsed()).is_ok() {
                         println!("FIRST t={:.6}", unix_s());
                     }
@@ -468,11 +537,21 @@ struct Scene<'a> {
     sent: [u64; 2],
     /// How far before now a state's moment is stamped, in ns.
     lead_ns: u64,
+    /// The made gaze, and whether the host asks for one.
+    look: Option<(Look, &'a AtomicBool)>,
+    /// When the next `GAZE` line is due, on the session clock.
+    gaze_line_ns: u64,
 }
 
 impl<'a> Scene<'a> {
-    /// `kind`: the controllers' row; `None` sends a head alone. `lead_ns`: see [`state`].
-    fn new(client: &'a NativeClient, kind: Option<Kind>, lead_ns: u64) -> Self {
+    /// `kind`: the controllers' row; `None` sends no controllers. `look`: the made gaze, and
+    /// whether the host asks for one. `lead_ns`: see [`state`].
+    fn new(
+        client: &'a NativeClient,
+        kind: Option<Kind>,
+        look: Option<(Look, &'a AtomicBool)>,
+        lead_ns: u64,
+    ) -> Self {
         let mut steps = Vec::new();
         let inputs_end = matches!(kind, Some(Kind::Inputs | Kind::All)).then(|| inputs(&mut steps));
         let poses_from_ms =
@@ -500,6 +579,8 @@ impl<'a> Scene<'a> {
             held,
             sent: [0; 2],
             lead_ns,
+            look,
+            gaze_line_ns: 0,
         }
     }
 
@@ -648,16 +729,28 @@ impl<'a> Scene<'a> {
         }
     }
 
-    /// One datagram: a complete state, or the controllers alone.
+    /// One datagram: a complete state, with the made gaze while the host asks for one, or the
+    /// controllers alone.
     fn send(&mut self, phase: Phase, complete: bool) {
         let now = (wall_clock_ns() as i64 + self.client.clock_offset_now_ns()) as u64;
         let held = self.controllers.then_some(&self.held);
         let t = complete.then(|| self.born.elapsed().as_secs_f64());
-        if self
-            .client
-            .send_vr_state(&state(held, phase, t, now, self.lead_ns))
-            .is_ok()
-        {
+        let mut state = state(held, phase, t, now, self.lead_ns);
+        let look = self
+            .look
+            .filter(|(_, wanted)| wanted.load(Ordering::Relaxed));
+        if let Some(((look, _), t)) = look.zip(t) {
+            state.gaze = Some(look.eyes(t, now));
+            if now >= self.gaze_line_ns {
+                self.gaze_line_ns = now + 1_000_000_000;
+                let [right, up] = look.at(t);
+                println!(
+                    "GAZE t={:.6} made={look:?} right_deg={right:.2} up_deg={up:.2} measured_ns={now}",
+                    unix_s()
+                );
+            }
+        }
+        if self.client.send_vr_state(&state).is_ok() {
             self.sent[usize::from(!complete)] += 1;
         }
     }
@@ -919,6 +1012,31 @@ mod tests {
         );
         let reported = |s: State| s.controllers.map(|c| c.map(|c| c.reported_ns));
         assert_eq!(reported(led), [Some(5_000_000_000); 2]);
+    }
+
+    /// The middle of both made eyes, and the left eye alone, point where the printed line says.
+    /// The eyes turn inward, `none` holds no valid eye, and each carries its time.
+    #[test]
+    fn a_made_gaze_points_where_its_line_says() {
+        for (look, count) in [(Look::Walk, 2), (Look::Fixed, 2), (Look::Left, 1)] {
+            for t in [0.0, 1.0, 3.5, 6.0] {
+                let made = look.eyes(t, 7);
+                assert_eq!(made.measured_ns, 7);
+                let seen: Vec<Vec3> = made.eyes.iter().filter_map(|e| e.gaze).collect();
+                assert_eq!(seen.len(), count);
+                if let [left, right] = seen[..] {
+                    assert!(left[0] > right[0], "inward");
+                }
+                let [x, y, z] = [0, 1, 2].map(|i| seen.iter().map(|g| f64::from(g[i])).sum());
+                let got = [f64::atan2(x, -z), f64::atan2(y, x.hypot(z))].map(f64::to_degrees);
+                let want = look.at(t);
+                let close = (0..2).all(|i| (got[i] - want[i]).abs() < 0.01);
+                assert!(close, "{look:?} at {t} s: {got:?}, not {want:?}");
+            }
+        }
+        assert_eq!(Look::Fixed.at(3.0), [10.0, 5.0]);
+        let none = Look::None.eyes(1.0, 7);
+        assert_eq!((none.eyes, none.measured_ns), ([Eye::default(); 2], 7));
     }
 
     /// The row leaves every button up, every finger off and every axis at rest, and no press of

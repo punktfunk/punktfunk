@@ -92,7 +92,7 @@ pub const PUNKTFUNK_PSVR2_EYE_BLINK: u8 = 8;
 /// One eye as the headset measures it, in tracking axes. A value whose `valid` bit is clear is
 /// zero.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct PunktfunkPsvr2Eye {
     /// Unit gaze direction.
     pub direction: [f32; 3],
@@ -107,15 +107,24 @@ pub struct PunktfunkPsvr2Eye {
     pub reserved: [u8; 2],
 }
 
+/// Which values are there. A gaze is personal, so no value reaches a log.
+impl std::fmt::Debug for PunktfunkPsvr2Eye {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PunktfunkPsvr2Eye")
+            .field("valid", &self.valid)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One gaze report. The library writes it whole; growing it is an ABI bump.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct PunktfunkPsvr2Gaze {
     pub left: PunktfunkPsvr2Eye,
     pub right: PunktfunkPsvr2Eye,
     /// Both eyes together, a unit direction; zero unless `combined_valid`.
     pub combined_direction: [f32; 3],
-    /// The headset's own microsecond stamp; its relation to the pose clock is unknown.
+    /// The headset's own microsecond stamp, on the clock of its motion samples.
     pub timestamp_us: u32,
     /// Non-zero when `combined_direction` is set.
     pub combined_valid: u8,
@@ -123,6 +132,19 @@ pub struct PunktfunkPsvr2Gaze {
     pub valid: u8,
     /// Zero.
     pub reserved: [u8; 2],
+}
+
+/// Which values are there, as in [`PunktfunkPsvr2Eye`].
+impl std::fmt::Debug for PunktfunkPsvr2Gaze {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PunktfunkPsvr2Gaze")
+            .field("left", &self.left)
+            .field("right", &self.right)
+            .field("combined_valid", &self.combined_valid)
+            .field("valid", &self.valid)
+            .field("timestamp_us", &self.timestamp_us)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The headset's lens calibration: Monado's 8 parameters, per eye an x and y offset and a
@@ -1335,6 +1357,35 @@ mod tests {
         assert_eq!((gaze.left.valid, gaze.left.blink), (want, 1));
         assert_eq!(gaze.left.direction, [0.0, 0.0, -1.0]);
         assert_eq!(gaze.right.valid, 0);
+    }
+
+    /// `Debug` of the C gaze report says which values are there and prints none, a closed eye
+    /// included.
+    #[test]
+    fn the_debug_of_a_c_gaze_report_holds_no_value() {
+        let eye = PunktfunkPsvr2Eye {
+            direction: [0.123456, -0.234567, 0.345678],
+            origin_mm: [31.456789, 2.567891, -9.678912],
+            pupil_diameter_mm: 3.789123,
+            valid: 0x0F,
+            blink: 1,
+            reserved: [0; 2],
+        };
+        let gaze = PunktfunkPsvr2Gaze {
+            left: eye,
+            right: eye,
+            combined_direction: [0.891234, 0.912345, -0.135791],
+            combined_valid: 1,
+            ..Default::default()
+        };
+        let said = format!("{eye:?} {gaze:?} {eye:#?} {gaze:#?}");
+        for hidden in [
+            "123456", "234567", "345678", "456789", "567891", "678912", "789123", "891234",
+            "912345", "135791", "blink",
+        ] {
+            assert!(!said.contains(hidden), "{hidden}");
+        }
+        assert!(said.contains("valid: 15") && said.contains("combined_valid: 1"));
     }
 
     /// The parser reads the payload after the GET's header: version 4 turns the raw offsets and

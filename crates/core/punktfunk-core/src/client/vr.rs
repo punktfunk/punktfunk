@@ -176,6 +176,7 @@ mod tests {
             orientation: [1.0, 0.0, 0.0, 0.0],
             predicted_ns: 42,
             range: DynamicRange::Sdr,
+            gaze_wanted: false,
         }
     }
 

@@ -15,6 +15,7 @@
 
 use super::field::*;
 use crate::quic::TRIGGER_EFFECT_MAX;
+use std::fmt;
 use std::time::{Duration, Instant};
 
 /// Client → host [`State`], under [`DGRAM_POSE`](super::registry::DGRAM_POSE).
@@ -157,7 +158,8 @@ impl BodyPose {
     }
 }
 
-/// The stamp of one datagram's poses and gaze. 12 bytes on the wire.
+/// The stamp of one datagram's poses. The gaze has a time of its own, [`Eyes::measured_ns`].
+/// 12 bytes on the wire.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Moment {
     /// The session clock, in a video pts's form. SteamVR carries the poses from this instant to
@@ -355,23 +357,48 @@ impl Controller {
 
 /// One eye: its gaze as a unit vector in head space, and how open it is, 0 closed to 1 open.
 /// Each is `None` while the tracker has no valid reading.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Eye {
     pub gaze: Option<Vec3>,
     pub openness: Option<f32>,
 }
 
-/// Both eyes, left first. 33 bytes on the wire: a validity byte (bit 0 and 1 the left and right
-/// gaze, bit 2 and 3 their openness), both gazes, both openness values. An invalid value rides
-/// as zeros and is not read.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Eyes(pub [Eye; 2]);
+/// Which values are there. A gaze is personal, so no value reaches a log.
+impl fmt::Debug for Eye {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Eye")
+            .field("gaze", &self.gaze.map(drop))
+            .field("openness", &self.openness.map(drop))
+            .finish()
+    }
+}
 
-const EYES_LEN: usize = 1 + 2 * 12 + 2 * 4;
+/// Both eyes, left first. 41 bytes on the wire: a validity byte (bit 0 and 1 the left and right
+/// gaze, bit 2 and 3 their openness), both gazes, both openness values, then the time. An
+/// invalid value rides as zeros and is not read.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Eyes {
+    pub eyes: [Eye; 2],
+    /// When the client received the tracker's report, on the session clock. 0 is no time, and a
+    /// gaze without a time is no gaze.
+    pub measured_ns: u64,
+}
+
+/// The time, and which values are there, as in [`Eye`].
+impl fmt::Debug for Eyes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Eyes")
+            .field("eyes", &self.eyes)
+            .field("measured_ns", &self.measured_ns)
+            .finish()
+    }
+}
+
+const EYES_LEN: usize = 1 + 2 * 12 + 2 * 4 + 8;
 
 impl Eyes {
     fn value(&self) -> Vec<u8> {
-        let [l, r] = self.0;
+        let [l, r] = self.eyes;
         let bit = |on: bool, n: u8| u8::from(on) << n;
         let mut b = Vec::with_capacity(EYES_LEN);
         b.push(
@@ -380,12 +407,13 @@ impl Eyes {
                 | bit(l.openness.is_some(), 2)
                 | bit(r.openness.is_some(), 3),
         );
-        for e in self.0 {
+        for e in self.eyes {
             put_f32s(&mut b, &e.gaze.unwrap_or_default());
         }
-        for e in self.0 {
+        for e in self.eyes {
             put_f32s(&mut b, &[e.openness.unwrap_or_default()]);
         }
+        b.extend_from_slice(&self.measured_ns.to_le_bytes());
         b
     }
 
@@ -394,15 +422,18 @@ impl Eyes {
         let valid = t.u8();
         let gaze = [t.f32s::<3>(), t.f32s::<3>()];
         let open = [t.f32(), t.f32()];
-        let mut eyes = Eyes::default();
+        let mut eyes = Eyes {
+            measured_ns: t.u64(),
+            ..Eyes::default()
+        };
         for i in 0..2 {
             if valid & (1 << i) != 0 {
                 finite(&gaze[i]).then_some(())?;
-                eyes.0[i].gaze = Some(gaze[i]);
+                eyes.eyes[i].gaze = Some(gaze[i]);
             }
             if valid & (1 << (i + 2)) != 0 {
                 open[i].is_finite().then_some(())?;
-                eyes.0[i].openness = Some(open[i]);
+                eyes.eyes[i].openness = Some(open[i]);
             }
         }
         Some(eyes)
@@ -426,7 +457,7 @@ pub enum Hand {
 /// field 1     12 bytes  moment
 /// field 2     57 bytes  head
 /// field 3, 4  53 bytes  left hand, right hand
-/// field 5     33 bytes  gaze
+/// field 5     41 bytes  gaze, with its own time
 /// field 6, 7  46 bytes  left controller, right controller
 /// ```
 ///
@@ -711,19 +742,23 @@ pub enum DynamicRange {
 /// ```text
 /// 0..12   f32×3 position          28..36  u64 predicted_ns, session clock, a video pts's form
 /// 12..28  f32×4 orientation       36      u8  range: 0 SDR, 1 PQ
-///                                 37..55  reserved, written zero
+///                                 37      u8  bit 0: gaze wanted
+///                                 38..55  reserved, written zero
 /// 55      u8    version           56..60  "PFVR"        60..64  u32 CRC-32 of bytes 0..60
 /// ```
 ///
 /// The footer's place and the 64 bytes hold for every version, so a reader finds the version
-/// at nine bytes from the unit's end. Version 1 ignores the reserved bytes on read, so a later
-/// host may fill them without a new version.
+/// at nine bytes from the unit's end. Version 1 ignores the reserved bytes and byte 37's other
+/// bits on read, so a later host may fill them without a new version.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameTrailer {
     pub position: Vec3,
     pub orientation: Quat,
     pub predicted_ns: u64,
     pub range: DynamicRange,
+    /// The host asks for the player's gaze in the [`State`]s that follow. False from a host that
+    /// has no use for it.
+    pub gaze_wanted: bool,
 }
 
 impl FrameTrailer {
@@ -733,6 +768,7 @@ impl FrameTrailer {
         put_f32s(&mut b, &self.orientation);
         b.extend_from_slice(&self.predicted_ns.to_le_bytes());
         b.push(self.range as u8);
+        b.push(u8::from(self.gaze_wanted));
         b.resize(FOOTER, 0);
         b.push(TRAILER_VERSION);
         b.extend_from_slice(&TRAILER_MARK);
@@ -763,6 +799,7 @@ impl FrameTrailer {
             orientation,
             predicted_ns,
             range,
+            gaze_wanted: r.u8() & 1 != 0,
         })
     }
 }
@@ -966,16 +1003,19 @@ mod tests {
     }
 
     fn eyes() -> Eyes {
-        Eyes([
-            Eye {
-                gaze: Some([-0.205, 0.138, -0.969]),
-                openness: Some(0.8),
-            },
-            Eye {
-                gaze: None,
-                openness: Some(0.0),
-            },
-        ])
+        Eyes {
+            eyes: [
+                Eye {
+                    gaze: Some([-0.205, 0.138, -0.969]),
+                    openness: Some(0.8),
+                },
+                Eye {
+                    gaze: None,
+                    openness: Some(0.0),
+                },
+            ],
+            measured_ns: 0x2122_2324_2526_2728,
+        }
     }
 
     fn full() -> State {
@@ -1050,7 +1090,7 @@ mod tests {
                 ],
             };
             let b = s.encode(9);
-            let sizes = [12, 57, 53, 53, 33, 46, 46];
+            let sizes = [12, 57, 53, 53, 41, 46, 46];
             let len: usize = (0..7)
                 .filter(|&i| on(i))
                 .map(|i| 2 + sizes[i as usize])
@@ -1078,8 +1118,8 @@ mod tests {
             (2, 57, 21),
             (3, 53, 80),
             (4, 53, 135),
-            (5, 33, 190),
-            (6, 46, 225),
+            (5, 41, 190),
+            (6, 46, 233),
         ];
         for (n, len, at) in fields {
             assert_eq!(s[at - 2..at], [n, len], "field {n}");
@@ -1095,9 +1135,16 @@ mod tests {
         );
         assert_eq!(s[80..84], (-0.2f32).to_le_bytes(), "the left hand's x");
         assert_eq!(s[190], 0b1101, "which eye values hold");
+        let eyes = [-0.205f32, 0.138, -0.969, 0.0, 0.0, 0.0, 0.8, 0.0].map(f32::to_le_bytes);
+        assert_eq!(s[191..223], *eyes.as_flattened(), "left first");
+        assert_eq!(
+            s[223..231],
+            [0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21],
+            "the gaze's time"
+        );
         let (right, _) = field_at(&s, 7);
         assert_eq!(s[right..right + 2], [3, 2], "the right controller's model");
-        assert_eq!(s.len(), 319);
+        assert_eq!(s.len(), 327);
 
         let pressed = left_only().encode(0x0A0B_0C0D);
         let head = [0xD8, 0x0D, 0x0C, 0x0B, 0x0A, 6, 46];
@@ -1130,7 +1177,7 @@ mod tests {
     fn the_largest_state_fits_the_smallest_datagram() {
         const SMALLEST_DATAGRAM: usize = 1200 - (1 + 20 + 4 + 16) - 9;
         let wire = super::super::dgram::wrap(&full().encode(0)).unwrap();
-        assert_eq!(wire.len(), 320);
+        assert_eq!(wire.len(), 328);
         assert!(wire.len() <= SMALLEST_DATAGRAM);
         let both = State {
             controllers: full().controllers,
@@ -1202,6 +1249,57 @@ mod tests {
                 assert_eq!(Output::decode(&b), None, "output float at {at}, {bad}");
             }
         }
+    }
+
+    /// The first 33 bytes of the gaze, all but its time, refuse the datagram: a gaze of unknown
+    /// age is not read.
+    #[test]
+    fn a_gaze_without_its_time_refuses_the_datagram() {
+        let value = eyes().value();
+        let read = |v: &[u8]| {
+            let fields = Fields::new().bytes(5, v).into_body();
+            State::decode(&[&[STATE_MAGIC, 1, 0, 0, 0][..], &fields].concat())
+        };
+        assert_eq!(read(&value).unwrap().1.gaze, Some(eyes()));
+        assert_eq!(read(&value[..33]), None);
+    }
+
+    /// `Debug` of everything that holds a gaze says which values are there and prints none.
+    #[test]
+    fn the_debug_of_a_state_holds_no_gaze() {
+        let made = Eyes {
+            eyes: [
+                Eye {
+                    gaze: Some([0.123456, -0.234567, 0.345678]),
+                    openness: Some(0.456789),
+                },
+                Eye {
+                    gaze: Some([0.567891, 0.678912, -0.789123]),
+                    openness: None,
+                },
+            ],
+            measured_ns: 7,
+        };
+        let state = State {
+            gaze: Some(made),
+            ..full()
+        };
+        let mut newest = NewestState::default();
+        assert!(newest.take(1, &state));
+        for said in [
+            format!("{:?} {made:?} {state:?} {newest:?}", made.eyes[0]),
+            format!("{:#?} {made:#?} {state:#?} {newest:#?}", made.eyes[0]),
+        ] {
+            for digits in [
+                "123456", "234567", "345678", "456789", "567891", "678912", "789123",
+            ] {
+                assert!(!said.contains(digits), "{digits}");
+            }
+        }
+        let eyes =
+            "[Eye { gaze: Some(()), openness: Some(()) }, Eye { gaze: Some(()), openness: None }]";
+        let want = format!("Eyes {{ eyes: {eyes}, measured_ns: 7 }}");
+        assert_eq!(format!("{made:?}"), want);
     }
 
     /// A byte with no meaning here reads as unknown, and an eye value that does not hold is not
@@ -1534,7 +1632,17 @@ mod tests {
             orientation: [0.99, 0.01, -0.12, 0.0],
             predicted_ns: 1_700_000_000_500_000_000,
             range: DynamicRange::Pq,
+            gaze_wanted: false,
         }
+    }
+
+    /// `t` with `change` made to it and a CRC that fits.
+    fn changed(t: FrameTrailer, change: impl FnOnce(&mut [u8; TRAILER_LEN])) -> [u8; TRAILER_LEN] {
+        let mut b = t.encode();
+        change(&mut b);
+        let crc = crc32fast::hash(&b[..60]).to_le_bytes();
+        b[60..].copy_from_slice(&crc);
+        b
     }
 
     #[test]
@@ -1579,10 +1687,7 @@ mod tests {
             assert_eq!(split_trailer(&flipped), (body, None), "byte {i}");
         }
         // A version this build does not read still comes off, with no pose.
-        let mut newer = trailer().encode();
-        newer[FOOTER] = 2;
-        let crc = crc32fast::hash(&newer[..60]).to_le_bytes();
-        newer[60..].copy_from_slice(&crc);
+        let newer = changed(trailer(), |t| t[FOOTER] = 2);
         let unit = [body, &newer[..]].concat();
         assert_eq!(split_trailer(&unit), (body, None));
         // A unit shorter than a trailer comes back whole.
@@ -1590,17 +1695,48 @@ mod tests {
         assert_eq!(split_trailer(&sent[3000..]), (&[][..], Some(trailer())));
     }
 
-    /// Version 1 reads past bytes 37..55: a trailer that fills them, with a CRC over them,
-    /// gives the same pose, and that pose encodes to the zero-filled form and back.
+    /// Version 1 reads past bytes 38..55 and the upper bits of byte 37: a trailer that fills
+    /// them, with a CRC over them, gives the same pose, and that pose encodes to the zero-filled
+    /// form and back.
     #[test]
     fn a_trailer_with_filled_reserved_bytes_reads_the_same() {
-        let mut filled = trailer().encode();
-        filled[37..FOOTER].fill(0xA5);
-        let crc = crc32fast::hash(&filled[..60]).to_le_bytes();
-        filled[60..].copy_from_slice(&crc);
+        let filled = changed(trailer(), |t| {
+            t[37] = 0xFE;
+            t[38..FOOTER].fill(0xA5);
+        });
         let read = FrameTrailer::decode(&filled).unwrap();
         assert_eq!(read, trailer());
         assert_eq!(FrameTrailer::decode(&read.encode()), Some(read));
+    }
+
+    /// Bit 0 of byte 37 is "gaze wanted", there and back. It moves no other byte before the CRC,
+    /// and no other bit of the byte says it.
+    #[test]
+    fn byte_37_is_gaze_wanted_and_nothing_else() {
+        let wanted = FrameTrailer {
+            gaze_wanted: true,
+            ..trailer()
+        };
+        assert_eq!(FrameTrailer::decode(&wanted.encode()), Some(wanted));
+        let mut plain = trailer().encode();
+        plain[37] = 1;
+        assert_eq!(wanted.encode()[..60], plain[..60]);
+        for bit in 0..8 {
+            let one = changed(trailer(), |t| t[37] = 1 << bit);
+            let read = FrameTrailer::decode(&one).unwrap();
+            assert_eq!(read.gaze_wanted, bit == 0, "bit {bit}");
+        }
+    }
+
+    /// A host without the flag writes zeros from byte 37 on, which asks for no gaze.
+    #[test]
+    fn an_older_hosts_trailer_wants_no_gaze() {
+        let wanted = FrameTrailer {
+            gaze_wanted: true,
+            ..trailer()
+        };
+        let older = changed(wanted, |t| t[37..FOOTER].fill(0));
+        assert_eq!(FrameTrailer::decode(&older), Some(trailer()));
     }
 
     fn headset() -> VrHeadset {
