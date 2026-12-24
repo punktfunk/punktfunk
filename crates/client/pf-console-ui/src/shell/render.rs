@@ -6,6 +6,7 @@ use crate::icons::Icon;
 use crate::library::LibraryShared;
 use crate::model::HostRow;
 use crate::screens::{Bg, Ctx, Screen};
+use crate::stream::OpenMap;
 use crate::theme::{
     fade, scale_for, sized, space, Fonts, Frame, Styled, Tone, Type, EDGE_INSET, HALF_CAP, W,
 };
@@ -163,23 +164,22 @@ impl Shell {
         canvas.draw_path(&seam.detach(), &ink);
     }
 
-    /// The compact map over the whole `w` × `h` window, at the console's scale for its height,
-    /// `dt` seconds after it last drew. It stands over the band each console keeps for its hint
-    /// bar, so no bar shows cut beside it.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn draw_map(
-        &mut self,
-        canvas: &Canvas,
-        map: &mut crate::Map,
-        w: u32,
-        h: u32,
-        fonts: &Fonts,
-        pads: &[PadInfo],
-        dt: f64,
-    ) {
+    /// The compact `map` over the whole `w` × `h` window, at the console's scale for its height. It
+    /// stands over the band each console keeps for its hint bar, so no bar shows cut beside it.
+    pub(crate) fn over_window<'a>(
+        &'a self,
+        map: &'a mut crate::Map,
+        (w, h): (u32, u32),
+        pads: &'a [PadInfo],
+    ) -> OpenMap<'a> {
         let k = sized(scale_for(f64::from(h)), f64::from(h), self.ui_size());
-        let area = Rect::from_wh(w as f32, (f64::from(h) - BOTTOM_BAND * k) as f32);
-        map.draw(canvas, &self.ui, fonts, area, 0.0, pads, k, dt);
+        OpenMap {
+            map,
+            ui: &self.ui,
+            area: Rect::from_wh(w as f32, (f64::from(h) - BOTTOM_BAND * k) as f32),
+            k,
+            pads,
+        }
     }
 
     /// `compact`, else this console's open map, alone in a `w` × `h` canvas at the scale of its
@@ -202,31 +202,29 @@ impl Shell {
         true
     }
 
-    /// This console's open map over its stream, in a `w` × `h` part of a window `window_h` px
-    /// high, at the scale this console draws at in that part ([`part_scale`]). While its side
-    /// plays the console draws no frame, so the map keeps the console's clock. `false` while no
-    /// map is open.
+    /// What this console gives its stream in a `w` × `h` part of a window `window_h` px high: the look
+    /// it last drew in, and its map while that is open, at the scale the console draws at in that
+    /// part ([`part_scale`]).
     #[cfg(any(
         test,
         all(any(target_os = "linux", windows), feature = "vulkan-overlay")
     ))]
-    pub(crate) fn draw_own_map(
-        &mut self,
-        canvas: &Canvas,
+    pub(crate) fn over_stream<'a>(
+        &'a mut self,
         (w, h): (u32, u32),
         window_h: u32,
-        fonts: &Fonts,
-        pads: &[PadInfo],
-    ) -> bool {
-        let base = part_scale(h, window_h);
-        let k = sized(base, f64::from(h), self.ui_size());
-        let dt = self.tick();
-        let Some(map) = &mut self.map else {
-            return false;
-        };
-        let area = Rect::from_wh(w as f32, h as f32);
-        map.draw(canvas, &self.ui, fonts, area, 0.0, pads, k, dt);
-        true
+        pads: &'a [PadInfo],
+    ) -> (&'a Frame, Option<OpenMap<'a>>) {
+        let k = sized(part_scale(h, window_h), f64::from(h), self.ui_size());
+        let ui = &self.ui;
+        let map = self.map.as_mut().map(|map| OpenMap {
+            map,
+            ui,
+            area: Rect::from_wh(w as f32, h as f32),
+            k,
+            pads,
+        });
+        (ui, map)
     }
 
     /// Seconds since this console's last frame, at most 0.05, and the clock set to now; under

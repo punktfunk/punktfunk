@@ -206,7 +206,7 @@ pub(super) struct Case {
     /// The keyboard drives: the hints draw as key caps.
     pub keys: bool,
     pub reduce: bool,
-    /// The opener's side plays: the map lies over its picture, drawn by `draw_own_map`.
+    /// The opener's side plays: the map lies over its picture, drawn over the stream.
     pub stream: bool,
 }
 
@@ -280,7 +280,8 @@ impl Open<'_> {
                 // A set scale stands for a side shorter than its window.
                 let window = self.rig.d.scale.map_or(part.h, |_| u32::MAX);
                 let size = (part.w, part.h);
-                assert!(self.s.draw_own_map(canvas, size, window, fonts, pads));
+                let (_, map) = self.s.over_stream(size, window, pads);
+                map.expect("the map is open").draw(canvas, fonts, STEP);
             } else {
                 frames(
                     self.rig,
@@ -682,7 +683,8 @@ fn motion(rig: &Rig) {
             for step in 0..=RUN[RUN.len() - 1] {
                 frames(rig, &mut s, &mut surface, (&pads, false), 1);
                 let canvas = surface.canvas();
-                s.draw_map(canvas, &mut map, width, height, &rig.fonts, &pads, STEP);
+                s.over_window(&mut map, (width, height), &pads)
+                    .draw(canvas, &rig.fonts, STEP);
                 if RUN.contains(&step) {
                     rig.d.save(&mut surface, &format!("{name}-{step:02}"));
                 }
@@ -732,7 +734,8 @@ fn compacts(rig: &Rig) {
                 for _ in 0..SETTLE {
                     frames(rig, &mut s, &mut surface, (&pads, false), 1);
                     let canvas = surface.canvas();
-                    s.draw_map(canvas, &mut map, width, height, &rig.fonts, &pads, STEP);
+                    s.over_window(&mut map, (width, height), &pads)
+                        .draw(canvas, &rig.fonts, STEP);
                 }
                 rig.d.save(&mut surface, &name);
             });
@@ -758,7 +761,8 @@ fn compacts(rig: &Rig) {
         for _ in 0..SETTLE {
             frames(rig, &mut s, &mut surface, (&pads, false), 1);
             let canvas = surface.canvas();
-            s.draw_map(canvas, &mut map, width, height, &rig.fonts, &pads, STEP);
+            s.over_window(&mut map, (width, height), &pads)
+                .draw(canvas, &rig.fonts, STEP);
         }
         rig.d.save(&mut surface, "sd-compact-long-name");
     });
@@ -777,52 +781,29 @@ fn over_stream(rig: &Rig, name: &str, over: impl FnOnce(&Canvas, &Frame, (u32, u
     });
 }
 
-/// The players a side's roster shows `secs` after they came: their tags and how much of them.
-fn roster_after(players: &[u8], secs: f64) -> (Vec<u8>, f32) {
-    let t0 = std::time::Instant::now();
-    let mut roster = crate::roster::Roster::default();
-    roster.set(players, t0);
-    let (tags, alpha, _) = roster.shown(t0 + std::time::Duration::from_secs_f64(secs));
-    (tags.to_vec(), alpha)
-}
-
 /// What lies over a stream on one side: the players' tags, the loss of the last controller, a
 /// console side nobody is on, the second stream the device cannot play, and the ring.
 fn streams(rig: &Rig) {
-    use crate::stream_chrome::{draw_hud, Hud};
-    use punktfunk_core::hud::HudCorner;
-    let hud = |tags: &'static [u8], alpha: f32, lost: bool, held: &'static [(u8, u32)]| Hud {
-        stats: None,
-        stats_corner: HudCorner::TopRight,
-        stats_scale: 1.0,
-        mic_notice: None,
-        audio_mute: "",
-        access: None,
-        pill: None,
-        held,
-        tags,
-        tags_alpha: alpha,
-        pad: GamepadPref::Xbox360,
-        lost,
-    };
+    use crate::stream::{tests::play, StreamFacts, StreamUi};
     // The chrome's scale is the display's, 1.0 at 100 %: not the console's rule on a height.
-    let hud_on = |name: &str, players: &[u8], secs: f64| {
-        let (tags, alpha) = roster_after(players, secs);
+    let hud_on = |name: &str, players: &[u8], held: &[(u8, u32)], secs: f64| {
         over_stream(rig, name, |canvas, ui, size| {
-            let h = Hud {
-                tags: &tags,
-                ..hud(&[], alpha, false, &[])
+            let (mut stream, now) = (StreamUi::default(), std::time::Instant::now());
+            stream.players(&[1], now);
+            stream.players(players, now);
+            let facts = StreamFacts {
+                held,
+                pad: GamepadPref::Xbox360,
+                split: true,
+                ..StreamFacts::new(size, 1.0, now)
             };
-            draw_hud(canvas, ui, &rig.fonts, &h, size, 1.0);
+            play(&mut stream, &facts, secs, canvas, ui, &rig.fonts);
         });
     };
-    hud_on("sd-stream-tags", &[1, 3], 1.0);
-    hud_on("sd-stream-tags-fade", &[1, 3], 3.7);
-    hud_on("sd-stream-tags-four", &[1, 2, 3, 4], 1.0);
-    over_stream(rig, "sd-stream-lost", |canvas, ui, size| {
-        let lost = hud(&[], 0.0, true, &[(1, 272)]);
-        draw_hud(canvas, ui, &rig.fonts, &lost, size, 1.0);
-    });
+    hud_on("sd-stream-tags", &[1, 3], &[], 1.0);
+    hud_on("sd-stream-tags-fade", &[1, 3], &[], 3.45);
+    hud_on("sd-stream-tags-four", &[1, 2, 3, 4], &[], 1.0);
+    hud_on("sd-stream-lost", &[], &[(1, 272)], 1.0);
 
     rig.scene("sd-stream-nobody", || {
         let mut w = world(2, 4);
@@ -998,15 +979,8 @@ fn rise(rig: &Rig, reduce: bool) -> Vec<Vec<(String, i32)>> {
     for _ in 0..SETTLE {
         frames(rig, &mut s, &mut surface, (&pads, false), 1);
         crate::textprobe::begin();
-        s.draw_map(
-            surface.canvas(),
-            &mut map,
-            width,
-            height,
-            &rig.fonts,
-            &pads,
-            STEP,
-        );
+        s.over_window(&mut map, (width, height), &pads)
+            .draw(surface.canvas(), &rig.fonts, STEP);
         let runs = crate::textprobe::end();
         // A word is told where it is laid out: the card has the rise.
         let card = map.card().top;

@@ -378,8 +378,8 @@ impl Console {
         pads: &[PadInfo],
         dt: f64,
     ) {
-        self.shell
-            .draw_map(canvas, map, w, h, &self.fonts, pads, dt);
+        let map = self.shell.over_window(map, (w, h), pads);
+        map.draw(canvas, &self.fonts, dt);
     }
 
     /// `compact`, else this console's open map, alone in a `w` × `h` canvas over whatever is

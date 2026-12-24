@@ -33,10 +33,6 @@ impl Tree {
     /// and asking lays nothing out. Of `ui` its margin and its [`Frame::finish`] count, and not the
     /// text that an input method composes.
     // The console draws every frame. The stream's chrome draws only on a change.
-    #[cfg(any(
-        test,
-        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
-    ))]
     pub(crate) fn needs_frame(&self, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64) -> bool {
         let room = super::tree::Room::new(ui, fonts, (rect.width(), rect.height()), k);
         let moved = self.origin != self.corner(rect);
@@ -56,10 +52,6 @@ impl Tree {
     ///
     /// In pixels from the corner of the surface, as the presenter blends them, and not from the
     /// corner of the part of it the tree fills.
-    #[cfg(any(
-        test,
-        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
-    ))]
     pub(crate) fn painted(&self) -> &[IRect] {
         &self.painted
     }

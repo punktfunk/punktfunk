@@ -454,6 +454,44 @@ impl Map {
         hints
     }
 
+    /// Brings the component and its focus to the map's state. Takes what [`Self::draw`] does.
+    fn show(
+        &mut self,
+        ui: &Frame,
+        area: Rect,
+        top: f32,
+        pads: &[PadInfo],
+        k: f64,
+    ) -> view::ViewProps {
+        let clear = f64::from(top - area.top) / k;
+        let props = view::props(self, ui.glyphs, clear, pads);
+        let focus = match self.state {
+            State::At(spot) => spot,
+            State::Armed(side) => Spot::Side(side),
+        };
+        self.host.show(props.clone());
+        // The state says where focus is, so what the tree says of its way there is no news.
+        let mut fx = Outbox::default();
+        self.host
+            .focus(&view::id(focus), &mut fx, |_: Input, _| None);
+        props
+    }
+
+    /// Whether [`Self::draw`] would draw something else than it last did.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn needs_frame(
+        &mut self,
+        ui: &Frame,
+        fonts: &Fonts,
+        area: Rect,
+        top: f32,
+        pads: &[PadInfo],
+        k: f64,
+    ) -> bool {
+        self.show(ui, area, top, pads, k);
+        self.host.tree().needs_frame(ui, fonts, area, k)
+    }
+
     /// Draws the map in `area`, px: in a console's part as a modal sheet, or the compact one
     /// over the window, rising into place. A modal card that would cover the band over `top`,
     /// px, stands under it. `pads` names the controllers and their numbers.
@@ -469,17 +507,7 @@ impl Map {
         k: f64,
         dt: f64,
     ) {
-        let clear = f64::from(top - area.top) / k;
-        let props = view::props(self, ui.glyphs, clear, pads);
-        let focus = match self.state {
-            State::At(spot) => spot,
-            State::Armed(side) => Spot::Side(side),
-        };
-        self.host.show(props.clone());
-        // The state says where focus is, so what the tree says of its way there is no news.
-        let mut fx = Outbox::default();
-        self.host
-            .focus(&view::id(focus), &mut fx, |_: Input, _| None);
+        let props = self.show(ui, area, top, pads, k);
         let after = |_: &mut Host<_>, _: Input| props.clone();
         let (host, first) = (&mut self.host, props.clone());
         Host::frame(host, |h| h, first, canvas, ui, fonts, area, k, dt, after);

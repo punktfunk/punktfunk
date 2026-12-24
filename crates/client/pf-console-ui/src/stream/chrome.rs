@@ -1,14 +1,11 @@
-//! The stream's chrome over the video: the stats panel, the corner pills, the bottom pill and the
-//! resize notice. The first three are the HUD, a tree of its own ([`HudView`]). It says when it
-//! has to be drawn again and which pixels it drew on, so the presenter blends only those
-//! (`OverlayFrame::rects`); the resize notice covers the window. Platform-free so the Mac tests
-//! prove that reach on a raster and dump each piece.
+//! The stream's chrome over the video: the resize notice, the loss card, the stats panel, the
+//! corner pills and the pill at the foot. It is a tree of its own ([`HudView`]) that says when it has
+//! to be drawn again and which pixels it drew on, so that a presenter blends only those.
 //!
-//! On a side of a split window the chrome draws inside that side's part, and
-//! [`crate::roster::Roster`] says what it shows of the players on the side.
+//! On a side of a split window the chrome draws inside that side's part.
 
 use crate::glyphs::pad_icon;
-use crate::render::{self, Painted, Painter};
+use crate::render::{self, Absent, Enter, Painted, Painter};
 use crate::theme::{fill, spinner, Fonts, Frame, ERROR, W};
 use crate::view::prelude::*;
 use crate::view::Host;
@@ -33,8 +30,7 @@ pub(crate) mod base {
     pub const PILL_BOTTOM: f32 = 24.0;
 }
 
-/// The HUD of one render: everything the stream chrome draws but the resize scrim, the exit
-/// banner and the ring.
+/// What the chrome shows.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Hud<'a> {
     pub stats: Option<&'a [HudLine]>,
@@ -45,20 +41,51 @@ pub(crate) struct Hud<'a> {
     /// The speakers' mute sentence; empty while none shows.
     pub audio_mute: &'a str,
     pub access: Option<&'a str>,
-    /// The bottom pill: the access toast, else the capture hint.
+    /// The pill at the foot, and whether it stays. One that does not fades out.
     pub pill: Option<&'a str>,
+    pub pill_stays: bool,
     /// Each held number with the seconds its place still waits.
     pub held: &'a [(u8, u32)],
-    /// The side's players, as tags on a chip beside `pad`'s silhouette, at `tags_alpha`;
-    /// empty draws no chip.
+    /// The side's players, as tags on a chip beside `pad`'s silhouette, and whether they stay; empty
+    /// draws no chip.
     pub tags: &'a [u8],
-    pub tags_alpha: f32,
+    pub tags_stay: bool,
     pub pad: GamepadPref,
     /// The side lost its last controller: a card over the dimmed part says so.
     pub lost: bool,
+    /// The stream takes another size: a scrim covers the picture until it has that.
+    pub resizing: bool,
 }
 
-/// Draws `hud` once, in a tree of its own. Answers what it drew on.
+impl Hud<'_> {
+    #[cfg(test)]
+    pub(crate) const EMPTY: Hud<'static> = Hud {
+        stats: None,
+        stats_corner: HudCorner::TopLeft,
+        stats_scale: 1.0,
+        mic_notice: None,
+        audio_mute: "",
+        access: None,
+        pill: None,
+        pill_stays: true,
+        held: &[],
+        tags: &[],
+        tags_stay: true,
+        pad: GamepadPref::Auto,
+        lost: false,
+        resizing: false,
+    };
+
+    /// Something of it is over the picture.
+    pub(crate) fn shows(&self) -> bool {
+        let words = [self.access, self.pill].iter().any(Option::is_some);
+        let words = words || self.mic_notice.is_some() || !self.audio_mute.is_empty();
+        let players = !self.held.is_empty() || !self.tags.is_empty();
+        self.stats.is_some() || words || players || self.lost || self.resizing
+    }
+}
+
+/// Draws `hud` at rest, in a tree of its own. Answers what it drew on.
 #[cfg(test)]
 pub(crate) fn draw_hud(
     canvas: &Canvas,
@@ -69,12 +96,20 @@ pub(crate) fn draw_hud(
     scale: f32,
 ) -> Vec<IRect> {
     let mut view = HudView::new();
+    let mut off = skia_safe::surfaces::raster_n32_premul((8, 8)).unwrap();
+    let still = Hud {
+        resizing: false,
+        ..*hud
+    };
+    while view.show(ui, fonts, &still, size, scale) {
+        view.draw(off.canvas(), ui, fonts, 1.0 / 60.0);
+    }
     view.show(ui, fonts, hud, size, scale);
     view.draw(canvas, ui, fonts, 0.0);
     view.painted().to_vec()
 }
 
-/// One side's HUD. It is no screen: a plain `--connect` side has no console to give it a context,
+/// One side's chrome. It is no screen: a plain `--connect` side has no console to give it a context,
 /// and it takes no input, so it has a view and no step.
 pub(crate) struct HudView {
     host: Host<ViewProps>,
@@ -123,8 +158,7 @@ impl HudView {
         (shown.as_ref()).map_or(1.0, |s| f64::from(s.hud.room.scale))
     }
 
-    /// Draws what [`Self::show`] last brought, all of it, its pills at `ui`'s opacity, `dt`
-    /// seconds after it last drew.
+    /// Draws what [`Self::show`] last brought, all of it, `dt` seconds after it last drew.
     pub(crate) fn draw(&mut self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, dt: f64) {
         let shown = self.host.shown().clone();
         let Some(props) = shown else {
@@ -147,10 +181,17 @@ impl HudView {
         );
     }
 
-    /// What it last drew on, in the pixels of its surface: a rectangle each for the loss card,
-    /// the stats panel and every pill, in that order.
+    /// What it last drew on, in the pixels of its surface: a rectangle each for the scrim, the loss
+    /// card, the stats panel and every pill, in that order.
     pub(crate) fn painted(&mut self) -> &[IRect] {
         self.host.tree().painted()
+    }
+
+    /// The edits and the layouts of the last frame.
+    #[cfg(test)]
+    pub(crate) fn work(&mut self) -> (usize, usize) {
+        let done = self.host.tree().last();
+        (done.edits, done.layouts)
     }
 }
 
@@ -174,14 +215,34 @@ struct Shown {
     audio_mute: String,
     access: Option<String>,
     pill: Option<String>,
+    pill_stays: bool,
     /// The bottom pill's size over the display scale.
     pill_size: f32,
     held: Vec<(u8, u32)>,
     tags: Vec<u8>,
-    tags_alpha: f32,
+    tags_stay: bool,
     pad: GamepadPref,
     lost: bool,
+    resizing: bool,
     room: Room,
+}
+
+/// A pill of a corner's column, and what tells it from the others there.
+struct Row {
+    key: String,
+    chip: Chip,
+    /// It fades in as it comes, and whether it stays: the players' tags alone.
+    fades: Option<bool>,
+}
+
+impl Row {
+    fn of(key: &str, chip: Chip) -> Row {
+        Row {
+            key: key.to_owned(),
+            chip,
+            fades: None,
+        }
+    }
 }
 
 impl Shown {
@@ -201,12 +262,14 @@ impl Shown {
             audio_mute: hud.audio_mute.to_owned(),
             access: hud.access.map(str::to_owned),
             pill: hud.pill.map(str::to_owned),
+            pill_stays: hud.pill_stays,
             pill_size,
             held: hud.held.to_vec(),
             tags: hud.tags.to_vec(),
-            tags_alpha: hud.tags_alpha,
+            tags_stay: hud.tags_stay,
             pad: hud.pad,
             lost: hud.lost,
+            resizing: hud.resizing,
             room,
         }
     }
@@ -220,46 +283,51 @@ impl Shown {
             audio_mute: &self.audio_mute,
             access: self.access.as_deref(),
             pill: self.pill.as_deref(),
+            pill_stays: self.pill_stays,
             held: &self.held,
             tags: &self.tags,
-            tags_alpha: self.tags_alpha,
+            tags_stay: self.tags_stay,
             pad: self.pad,
             lost: self.lost,
+            resizing: self.resizing,
         }
     }
 
-    /// Whether `hud` in `room` looks as this does. A fade counts in 32 steps. A scale counts in
-    /// percent: fine enough for every display's, and float noise on one display is no change.
+    /// Whether `hud` in `room` looks as this does. A scale counts in percent: fine enough for every
+    /// display's, and float noise on one display is no change.
     fn is(&self, hud: &Hud, room: &Room) -> bool {
-        let steps = |alpha: f32| (alpha * 32.0).round();
         let percent = |scale: f32| (scale * 100.0).round();
-        let mut hud = *hud;
-        if steps(hud.tags_alpha) == steps(self.tags_alpha) {
-            hud.tags_alpha = self.tags_alpha;
-        }
         let mut room = *room;
         if percent(room.scale) == percent(self.room.scale) {
             room.scale = self.room.scale;
         }
-        self.room == room && self.hud() == hud
+        self.room == room && self.hud() == *hud
     }
 
     /// The side's players, as tags on one chip, then each held place: the player's tag, dimmed,
     /// and the time it still waits.
-    fn players(&self) -> Vec<Chip> {
+    fn players(&self) -> Vec<Row> {
         let tags: Vec<Tag> = self.tags.iter().map(|&n| Tag::player(n)).collect();
-        let chip = (!tags.is_empty()).then(|| Chip {
-            lead: Some(ChipLead::Pad(self.pad)),
-            tags,
-            alpha: self.tags_alpha,
-            ..Chip::of("")
+        let chip = (!tags.is_empty()).then(|| Row {
+            fades: Some(self.tags_stay),
+            ..Row::of(
+                "tags",
+                Chip {
+                    lead: Some(ChipLead::Pad(self.pad)),
+                    tags,
+                    ..Chip::of("")
+                },
+            )
         });
-        let held = self.held.iter().map(|&(number, waits)| Chip {
-            lead: Some(ChipLead::Tag(Tag {
-                held: true,
-                ..Tag::player(number)
-            })),
-            ..Chip::of(&pf_client_core::players::held_line(waits))
+        let held = self.held.iter().map(|&(number, waits)| {
+            let chip = Chip {
+                lead: Some(ChipLead::Tag(Tag {
+                    held: true,
+                    ..Tag::player(number)
+                })),
+                ..Chip::of(&pf_client_core::players::held_line(waits))
+            };
+            Row::of(&format!("held {number}"), chip)
         });
         chip.into_iter().chain(held).collect()
     }
@@ -267,21 +335,27 @@ impl Shown {
     /// The microphone, the speakers, and the access chip (preset and countdown). A host's mute
     /// stands; the player's own switches say so for a moment and go. A full-control permanent
     /// session has no access chip. Words, not a mute glyph Geist lacks.
-    fn said(&self) -> Vec<Chip> {
-        let said = |text: &str, dot: bool| Chip {
-            lead: dot.then_some(ChipLead::Dot),
-            ..Chip::of(text)
+    fn said(&self) -> Vec<Row> {
+        let said = |key: &str, text: &str, dot: bool| {
+            let chip = Chip {
+                lead: dot.then_some(ChipLead::Dot),
+                ..Chip::of(text)
+            };
+            Row::of(key, chip)
         };
-        let mic = self.mic_notice;
-        let mic = mic.map(|muted| said(punktfunk_core::audio::mic_mute_label(muted), muted));
-        let mute = (!self.audio_mute.is_empty()).then(|| said(&self.audio_mute, true));
-        let access = self.access.as_deref().map(|text| said(text, false));
+        let label = punktfunk_core::audio::mic_mute_label;
+        let mic = (self.mic_notice).map(|muted| said("mic", label(muted), muted));
+        let mute = (!self.audio_mute.is_empty()).then(|| said("mute", &self.audio_mute, true));
+        let access = self
+            .access
+            .as_deref()
+            .map(|text| said("access", text, false));
         [mic, mute, access].into_iter().flatten().collect()
     }
 }
 
-/// The HUD over one part: the loss card under all, the stats panel in its corner, the pills in
-/// the two top corners, and the capture hint or a toast at the foot.
+/// The chrome over one part: the scrim and the loss card under all, the stats panel in its corner,
+/// the pills in the two top corners, and one at the foot.
 ///
 /// The players stand top left and what is said top right. A panel in a top corner has it to
 /// itself: every pill goes to the other one, the players first, clear of the panel.
@@ -302,8 +376,19 @@ fn View(hud: Rc<Shown>) -> Element {
     };
     let columns = [(Align::Start, left), (Align::End, right)];
     rsx! {
-        if hud.lost {
-            paint { grow: true, painter: Painted::new(Lost) }
+        if hud.resizing || hud.lost {
+            // In a box of their own: what stands in a corner keeps clear of what is pinned beside it.
+            column { grow: true,
+                if hud.resizing {
+                    paint {
+                        pin: Pin { x: Align::Fill, y: Align::Fill, air: 0.0 },
+                        painter: Painted::new(Scrim),
+                    }
+                }
+                if hud.lost {
+                    paint { grow: true, painter: Painted::new(Lost) }
+                }
+            }
         }
         if let Some(panel) = hud.panel.clone() {
             paint {
@@ -323,8 +408,13 @@ fn View(hud: Rc<Shown>) -> Element {
                 pin: corner(x),
                 gap: base::PILL_GAP,
                 clear: top.then_some(base::PILL_GAP),
-                for (i, pill) in pills.into_iter().enumerate() {
-                    paint { key: "{i}", painter: Painted::new(pill) }
+                for Row { key, chip, fades } in pills {
+                    paint {
+                        key: "{key}",
+                        enter: fades.map(|_| Enter::From(Absent::FADED)),
+                        shown: fades.unwrap_or(true),
+                        painter: Painted::new(chip),
+                    }
                 }
             }
         }
@@ -335,6 +425,7 @@ fn View(hud: Rc<Shown>) -> Element {
                     y: Align::End,
                     air: base::PILL_BOTTOM * hud.pill_size,
                 },
+                shown: hud.pill_stays,
                 painter: Painted::new(Chip { size: hud.pill_size, ..Chip::of(text) }),
             }
         }
@@ -416,7 +507,6 @@ struct Chip {
     lead: Option<ChipLead>,
     /// The players' tags after the label.
     tags: Vec<Tag>,
-    alpha: f32,
     /// Its size over the display scale.
     size: f32,
 }
@@ -435,7 +525,6 @@ impl Chip {
             label: label.to_owned(),
             lead: None,
             tags: Vec::new(),
-            alpha: 1.0,
             size: 1.0,
         }
     }
@@ -473,9 +562,9 @@ impl Painter for Chip {
         k: f64,
         look: &render::Look,
     ) {
-        let (ui, k) = (ui.dim(self.alpha), self.k(k));
-        self.pill().capsule(canvas, &ui, rect, k);
-        self.pill().content(canvas, &ui, fonts, look.room, k);
+        let k = self.k(k);
+        self.pill().capsule(canvas, ui, rect, k);
+        self.pill().content(canvas, ui, fonts, look.room, k);
     }
 }
 
@@ -505,6 +594,45 @@ impl Painter for Lost {
             buttons: &[],
         };
         notice::draw_card(canvas, ui, fonts, &n, rect, k);
+    }
+}
+
+/// The stream takes another size: a scrim over the stretched picture between the two, with a spinner
+/// and what it waits for. The overlay can't read the video, so nothing blurs. Its ink is white,
+/// whatever the console's palette.
+#[derive(PartialEq)]
+struct Scrim;
+
+impl Painter for Scrim {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    /// The spinner turns under Reduce Motion too: it is the only sign of life.
+    fn reads_clock(&self, _: bool) -> bool {
+        true
+    }
+
+    fn paint(
+        &self,
+        canvas: &Canvas,
+        _: &Frame,
+        fonts: &Fonts,
+        rect: Rect,
+        k: f64,
+        look: &render::Look,
+    ) {
+        let scale = k as f32;
+        canvas.draw_rect(rect, &fill(Color4f::new(0.0, 0.0, 0.0, 0.55)));
+        let (cx, cy) = (f64::from(rect.center_x()), f64::from(rect.center_y()));
+        let r = (f64::from(rect.width().min(rect.height())) * 0.045).clamp(16.0, 44.0);
+        spinner(canvas, &Frame::default(), cx, cy - r, r, look.age);
+        let (_, metrics) = fonts.font(W::Medium, chrome_px(scale)).metrics();
+        let label = pf_l10n::client::notice_resizing();
+        let x = cx - f64::from(chrome_w(fonts, label, scale)) / 2.0;
+        let y = cy + r * 0.9 - f64::from(metrics.ascent);
+        let ink = Color4f::new(1.0, 1.0, 1.0, 0.9);
+        fonts.draw(canvas, label, x, y, W::Medium, chrome_px(scale), ink);
     }
 }
 
@@ -538,61 +666,6 @@ fn role_color(role: Role) -> Color4f {
         Role::Muted => Color4f::new(1.0, 1.0, 1.0, 0.6),
         Role::Warn => crate::theme::ERROR,
     }
-}
-
-/// The exit hint: a pill centred near the bottom, at `ui`'s opacity. `scale` is the display UI
-/// scale.
-pub(crate) fn draw_hint_pill(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    text: &str,
-    (width, height): (u32, u32),
-    scale: f32,
-) {
-    // Fit to the window (4 % gutter), as the capture hint in its place is.
-    let pill = Pill::new(Size::Chip, Look::Video, text);
-    let pill_w = |s: f32| pill.measure(fonts, f64::from(s)) as f32;
-    let scale = fit_scale(scale, pill_w(scale), width as f32 * 0.96);
-    let k = f64::from(scale);
-    let (w, h) = (pill_w(scale), pill.height(k) as f32);
-    let x = (width as f32 - w) / 2.0;
-    let y = height as f32 - h - base::PILL_BOTTOM * scale;
-    let r = Rect::from_xywh(x, y, w, h);
-    pill.paint(canvas, ui, fonts, r, k);
-}
-
-/// Mid-stream resize cover: full-screen scrim + spinner + "Resizing…". The overlay
-/// cannot sample the video to blur it, so a dark scrim covers the stretched
-/// in-between frame instead. Over the video its ink is white, whatever the console's palette.
-pub(crate) fn draw_resize_scrim(
-    canvas: &Canvas,
-    fonts: &Fonts,
-    width: u32,
-    height: u32,
-    phase: f64,
-    scale: f32,
-) {
-    let (wf, hf) = (width as f32, height as f32);
-    canvas.draw_rect(
-        Rect::from_wh(wf, hf),
-        &fill(Color4f::new(0.0, 0.0, 0.0, 0.55)),
-    );
-    let (cx, cy) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
-    let r = (f64::from(width.min(height)) * 0.045).clamp(16.0, 44.0);
-    spinner(canvas, &Frame::default(), cx, cy - r, r, phase);
-    let (_, metrics) = fonts.font(W::Medium, chrome_px(scale)).metrics();
-    let label = pf_l10n::client::notice_resizing();
-    let tw = chrome_w(fonts, label, scale);
-    fonts.draw(
-        canvas,
-        label,
-        f64::from((wf - tw) / 2.0),
-        cy + r * 0.9 - f64::from(metrics.ascent),
-        W::Medium,
-        chrome_px(scale),
-        Color4f::new(1.0, 1.0, 1.0, 0.9),
-    );
 }
 
 #[cfg(test)]
@@ -743,9 +816,7 @@ pub(crate) mod tests {
                                 pill: None,
                                 held: &[],
                                 tags: &[],
-                                tags_alpha: 1.0,
-                                pad: GamepadPref::Auto,
-                                lost: false,
+                                ..Hud::EMPTY
                             };
                             let what = format!("{tier:?} {corner:?} {size:?} ×{scale}");
                             assert_covered(&fonts, &hud, size, scale, &what);
@@ -789,9 +860,7 @@ pub(crate) mod tests {
                                 &[]
                             },
                             tags: if size == SIZES[0] { &[1, 3] } else { &[] },
-                            tags_alpha: 1.0,
-                            pad: GamepadPref::Auto,
-                            lost: false,
+                            ..Hud::EMPTY
                         };
                         let what = format!("pills {muted} {panel:?} {size:?} ×{scale}");
                         assert_covered(&fonts, &hud, size, scale, &what);
@@ -825,9 +894,7 @@ pub(crate) mod tests {
             pill: Some("Click to capture"),
             held: &[(2, 272)],
             tags: &[1],
-            tags_alpha: 1.0,
-            pad: GamepadPref::Auto,
-            lost: false,
+            ..Hud::EMPTY
         };
         let (size, mut view) = ((1280, 720), HudView::new());
         let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 720)).unwrap();
@@ -841,15 +908,16 @@ pub(crate) mod tests {
         };
         let (asks, _, layouts, drew) = frame(&first, 1.0);
         assert_eq!((asks, layouts, drew.len()), (true, 1, 6));
+        // The players' chip comes in by itself.
+        while frame(&first, 1.0).0 {}
         // A change, and the layouts of its frame.
         type Step<'a> = (&'a str, &'a dyn Fn(&mut Hud<'a>), usize);
-        let steps: [Step; 6] = [
+        let steps: [Step; 5] = [
             ("another line", &|h| h.stats = Some(&b), 0),
             ("the widest line", &|h| h.stats = Some(&c), 1),
             ("a pill comes", &|h| h.mic_notice = Some(true), 1),
             ("a corner", &|h| h.stats_corner = HudCorner::BottomLeft, 1),
             ("a held second", &|h| h.held = &[(2, 271)], 1),
-            ("a step of the fade", &|h| h.tags_alpha = 0.9, 0),
         ];
         for (what, change, layouts) in steps {
             let mut hud = first;
@@ -861,12 +929,8 @@ pub(crate) mod tests {
             let again = frame(&hud, 1.0);
             assert!(!again.0, "{what}, again");
             assert_eq!(again.3, drew, "{what}, again");
-            // Float noise in the scale and a sliver of a fade are no change.
-            let near = Hud {
-                tags_alpha: hud.tags_alpha - 0.004,
-                ..hud
-            };
-            assert!(!frame(&near, 1.001).0, "{what}, nearly");
+            // Float noise in the scale is no change.
+            assert!(!frame(&hud, 1.001).0, "{what}, nearly");
             assert!(frame(&first, 1.0).0, "{what}, back");
         }
         assert!(frame(&first, 1.25).0, "another display");
@@ -901,9 +965,7 @@ pub(crate) mod tests {
                                 pill: None,
                                 held: &[(2, 272)],
                                 tags: &[1, 3],
-                                tags_alpha: 1.0,
-                                pad: GamepadPref::Auto,
-                                lost: false,
+                                ..Hud::EMPTY
                             };
                             let mut surface = skia_safe::surfaces::raster_n32_premul((
                                 size.0 as i32,
@@ -967,9 +1029,7 @@ pub(crate) mod tests {
                 pill: None,
                 held,
                 tags: &[1],
-                tags_alpha: 1.0,
-                pad: GamepadPref::Auto,
-                lost: false,
+                ..Hud::EMPTY
             };
             let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 720)).unwrap();
             draw_hud(
@@ -1052,7 +1112,6 @@ pub(crate) mod tests {
                 let canvas = surface.canvas();
                 canvas.clear(Color4f::new(0.0, 0.0, 0.0, 0.0));
                 canvas.translate((m as f32, m as f32));
-                draw_resize_scrim(canvas, &fonts, w, h, 0.4, scale);
                 let hud = Hud {
                     stats: Some(&lines),
                     stats_corner: HudCorner::TopRight,
@@ -1063,9 +1122,9 @@ pub(crate) mod tests {
                     pill: Some(&hint),
                     held: &[(2, 272)],
                     tags: &[1, 3, 4],
-                    tags_alpha: 1.0,
-                    pad: GamepadPref::Auto,
                     lost: true,
+                    resizing: true,
+                    ..Hud::EMPTY
                 };
                 draw_hud(canvas, &Frame::default(), &fonts, &hud, (w, h), scale);
                 let ui = Frame::default();
@@ -1096,7 +1155,12 @@ pub(crate) mod tests {
         let (w, h) = (1280, 800);
         let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
         surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 1.0));
-        draw_resize_scrim(surface.canvas(), &fonts, 1280, 800, 0.4, 1.0);
+        let hud = Hud {
+            resizing: true,
+            ..Hud::EMPTY
+        };
+        let (ui, size) = (look("paper"), (1280, 800));
+        draw_hud(surface.canvas(), &ui, &fonts, &hud, size, 1.0);
         // The spinner's box: radius 36 at this size, centred one radius above the middle.
         let info = ImageInfo::new_n32_premul((w, h), None);
         let mut px = vec![0u8; (w * h * 4) as usize];
@@ -1141,9 +1205,11 @@ pub(crate) mod tests {
     /// Every frame of [`dump_stream`], drawn by `d`.
     pub(crate) fn scenes(d: &crate::dump::Dump) {
         use crate::ring::Ring;
+        use crate::stream::{tests::play, StreamFacts, StreamUi};
         use pf_client_core::menu_nav::MenuEvent;
         use pf_client_core::ring::{RingFacts, RingInput};
         use pf_l10n::client as c;
+        use std::time::Instant;
         let fonts = test_fonts(&[TEST_FALLBACK]);
         let size = (d.w as u32, d.h as u32);
         let (w, h) = (size.0 as f32, size.1 as f32);
@@ -1163,9 +1229,7 @@ pub(crate) mod tests {
             pill: Some(&hint),
             held: &[(2, 272)],
             tags: &[],
-            tags_alpha: 1.0,
-            pad: GamepadPref::Auto,
-            lost: false,
+            ..Hud::EMPTY
         };
         video(surface.canvas(), size);
         draw_hud(
@@ -1188,9 +1252,7 @@ pub(crate) mod tests {
             pill: None,
             held: &[(2, 272)],
             tags: &[],
-            tags_alpha: 1.0,
-            pad: GamepadPref::Auto,
-            lost: false,
+            ..Hud::EMPTY
         };
         video(surface.canvas(), size);
         draw_hud(
@@ -1202,15 +1264,34 @@ pub(crate) mod tests {
             scale,
         );
         d.save(&mut surface, "pn-stream-held");
-        for (name, alpha) in [("stream-exit-hint", 1.0), ("stream-exit-hint-fading", 0.5)] {
+        let exit = |now| StreamFacts {
+            exit: Some(&leave),
+            ..StreamFacts::new(size, scale, now)
+        };
+        let resize = |now| StreamFacts {
+            resizing: true,
+            ..StreamFacts::new(size, scale, now)
+        };
+        type Facts<'a> = &'a dyn Fn(Instant) -> StreamFacts<'a>;
+        let over: [(&str, Facts, f64); 3] = [
+            ("stream-exit-hint", &exit, 1.0),
+            ("stream-exit-hint-fading", &exit, 5.45),
+            ("stream-resize", &resize, 0.4),
+        ];
+        for (name, facts, secs) in over {
             video(surface.canvas(), size);
-            let ui = Frame::default().dim(alpha);
-            draw_hint_pill(surface.canvas(), &ui, &fonts, &leave, size, scale);
+            let (mut stream, now, ui) = (StreamUi::default(), Instant::now(), Frame::default());
+            stream.begin(now);
+            play(
+                &mut stream,
+                &facts(now),
+                secs,
+                surface.canvas(),
+                &ui,
+                &fonts,
+            );
             d.save(&mut surface, name);
         }
-        video(surface.canvas(), size);
-        draw_resize_scrim(surface.canvas(), &fonts, size.0, size.1, 0.4, scale);
-        d.save(&mut surface, "stream-resize");
 
         let facts = RingFacts {
             mode: (1920, 1080, 60),

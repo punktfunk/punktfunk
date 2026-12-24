@@ -74,12 +74,7 @@ mod shell;
 #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
 mod skia_overlay;
 pub(crate) mod store;
-// The overlay's stream HUD; built for tests everywhere, which prove its drawn rects.
-#[cfg(any(
-    test,
-    all(any(target_os = "linux", windows), feature = "vulkan-overlay")
-))]
-mod stream_chrome;
+mod stream;
 #[cfg(test)]
 mod testbed;
 #[cfg(test)]
@@ -112,6 +107,7 @@ pub use shell::{ConsoleOptions, DeviceScreen, DEFAULT_GPU_CACHE_BYTES, MIN_GPU_C
 #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
 pub use skia_overlay::SkiaOverlay;
 pub use store::{PresetEntry, SettingsStore, SnapshotStore};
+pub use stream::{OpenMap, Painted, StreamFacts, StreamUi};
 
 /// This kit's release: what [`Device::version`] shows when the host names no build of its own.
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -315,6 +315,13 @@ toast and the controller chip are pills.
 **Notice**: what a screen says where its content would be: loading, empty or failed, with the way
 on as a button.
 
+**Chrome**: what a client draws over a stream's picture besides the ring and the map: the stats panel,
+the pills in the corners and at the foot, the card of a side that lost its last controller, and the
+dark layer with a spinner while the stream takes another size.
+
+**Exit hint**: the pill at the foot of a stream that says how to leave it. It shows for the stream's
+first six seconds, where nothing else has that place.
+
 **Card state**: how a card stands: live, held for someone who is away, resting, or offered.
 
 **Tree**: what the renderer keeps of a screen between frames: its nodes and where they stand, the
