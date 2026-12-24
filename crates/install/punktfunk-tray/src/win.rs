@@ -281,6 +281,7 @@ pub fn run(args: crate::Args) -> anyhow::Result<()> {
                 let _ = PostMessageW(Some(hwnd), WMAPP_STATUS, WPARAM(0), LPARAM(0));
             }
         }),
+        None,
     );
     let _ = app().poller.set(poller);
 

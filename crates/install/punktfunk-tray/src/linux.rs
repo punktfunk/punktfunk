@@ -14,12 +14,13 @@
 //! Status model and poller: `status.rs`. Service-vs-machine restart wording:
 //! `design/host-actions.md`.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
 
 use pf_l10n::tools;
 
-use crate::status::{self, AtLogin, Poller, TrayStatus, Unit};
+use crate::status::{self, AtLogin, Knock, Poller, TrayStatus, Unit};
 
 /// The poller writes the state fields through `Handle::update`, which re-emits SNI props.
 struct HostTray {
@@ -50,11 +51,15 @@ impl HostTray {
         });
     }
 
-    /// Empty `path` is the dashboard.
     fn open_console(&self, path: &str) {
-        let url = format!("https://127.0.0.1:{}/{path}", self.web_port);
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        open_console(self.web_port, path);
     }
+}
+
+/// Empty `path` is the dashboard.
+fn open_console(web_port: u16, path: &str) {
+    let url = format!("https://127.0.0.1:{web_port}/{path}");
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
 impl ksni::Tray for HostTray {
@@ -261,27 +266,104 @@ fn acquire_instance_lock() -> Option<std::fs::File> {
 /// A desktop notification that the status icon isn't shown, titled with the host service's
 /// state: `--start-host` from the app menu has nothing else to show for itself.
 fn notify_no_tray() {
-    use std::collections::HashMap;
-    let notify = || {
-        zbus::blocking::Connection::session()?.call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "Notify",
-            &(
-                "Punktfunk",
-                0u32,
-                "punktfunk-tray",
-                status::host_unit_label(),
-                tools::tray_icon_unavailable(),
-                Vec::<&str>::new(),
-                HashMap::<&str, zbus::zvariant::Value>::new(),
-                -1i32,
-            ),
-        )
-    };
-    if let Err(e) = notify() {
+    let (title, body) = (status::host_unit_label(), tools::tray_icon_unavailable());
+    let shown = notifications().and_then(|service| notify(&service, title, body, &[]));
+    if let Err(e) = shown {
         eprintln!("punktfunk-tray: desktop notification did not show: {e}");
+    }
+}
+
+/// The desktop's notification service, on the session bus.
+fn notifications() -> zbus::Result<zbus::blocking::Proxy<'static>> {
+    zbus::blocking::Proxy::new(
+        &zbus::blocking::Connection::session()?,
+        "org.freedesktop.Notifications",
+        "/org/freedesktop/Notifications",
+        "org.freedesktop.Notifications",
+    )
+}
+
+/// Shows a notification and returns its id. `actions` alternates each action's key and label.
+fn notify(
+    service: &zbus::blocking::Proxy,
+    title: &str,
+    body: &str,
+    actions: &[&str],
+) -> zbus::Result<u32> {
+    let hints = HashMap::<&str, zbus::zvariant::Value>::new();
+    let args = (
+        "Punktfunk",
+        0u32,
+        "punktfunk-tray",
+        title,
+        body,
+        actions,
+        hints,
+        -1i32,
+    );
+    service.call("Notify", &args)
+}
+
+/// Notifies of each device sent here; activating the notification opens the console's Devices
+/// page. Its own thread: a notification service that hangs must not hold up the poller.
+fn knock_notifier(web_port: u16) -> mpsc::Sender<Knock> {
+    let (tx, rx) = mpsc::channel::<Knock>();
+    std::thread::spawn(move || {
+        let mut service = None;
+        for knock in rx {
+            let shown = match &service {
+                Some(open) => Ok(open),
+                None => KnockService::open(web_port).map(|s| &*service.insert(s)),
+            };
+            if let Err(e) = shown.and_then(|s| s.show(&knock)) {
+                eprintln!("punktfunk-tray: desktop notification did not show: {e}");
+            }
+        }
+    });
+    tx
+}
+
+struct KnockService {
+    service: zbus::blocking::Proxy<'static>,
+    /// The service renders markup in the body.
+    markup: bool,
+    /// The notifications shown and not activated. Every program's activations arrive here.
+    shown: Arc<Mutex<HashSet<u32>>>,
+}
+
+impl KnockService {
+    fn open(web_port: u16) -> zbus::Result<KnockService> {
+        let service = notifications()?;
+        let can: Vec<String> = service.call("GetCapabilities", &())?;
+        let shown = Arc::new(Mutex::new(HashSet::new()));
+        let activated = service.receive_signal("ActionInvoked")?;
+        let ours = shown.clone();
+        std::thread::spawn(move || {
+            for signal in activated {
+                let Ok((id, _)) = signal.body().deserialize::<(u32, String)>() else {
+                    continue;
+                };
+                let mut ours = ours.lock().unwrap_or_else(PoisonError::into_inner);
+                if ours.remove(&id) {
+                    open_console(web_port, status::DEVICES_PAGE);
+                }
+            }
+        });
+        Ok(KnockService {
+            service,
+            markup: can.iter().any(|c| c == "body-markup"),
+            shown,
+        })
+    }
+
+    fn show(&self, knock: &Knock) -> zbus::Result<()> {
+        // Held over the call: an activation waits until its id is known.
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        // The specification's key for activating the notification itself.
+        let actions = ["default", tools::tray_open_console()];
+        let body = knock.text(self.markup);
+        shown.insert(notify(&self.service, "Punktfunk", &body, &actions)?);
+        Ok(())
     }
 }
 
@@ -331,6 +413,7 @@ pub fn run(args: crate::Args) -> anyhow::Result<()> {
     let dead = Arc::new(AtomicBool::new(false));
     let dead_flag = dead.clone();
     let update_handle = handle.clone();
+    let knocks = knock_notifier(args.web_port);
     let poller = Poller::spawn(
         args.mgmt_addr.clone(),
         args.mgmt_port,
@@ -346,6 +429,9 @@ pub fn run(args: crate::Args) -> anyhow::Result<()> {
                 dead_flag.store(true, Ordering::SeqCst);
             }
         }),
+        Some(Box::new(move |knock| {
+            let _ = knocks.send(knock);
+        })),
     );
     let _ = poller_slot.set(poller);
 
