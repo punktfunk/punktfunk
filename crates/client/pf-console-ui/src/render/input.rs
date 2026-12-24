@@ -265,7 +265,7 @@ impl Tree {
             None => self.dragged(|s| match p.kind {
                 PointerKind::PanStart { .. } => {
                     s.scroll.pan(0.0);
-                    (s.follow, s.let_go) = (false, false);
+                    (s.follow, s.let_go) = (s.to == Some(Follow::Centre), false);
                 }
                 PointerKind::Pan { dx, dy } => s.scroll.pan(-s.along(dx, dy)),
                 PointerKind::Fling { vx, vy } => {

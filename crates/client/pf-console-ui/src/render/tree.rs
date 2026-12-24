@@ -144,7 +144,8 @@ pub(crate) struct Pin {
 /// A scroll between frames.
 pub(crate) struct Scrolled {
     pub(super) scroll: Scroll,
-    /// It keeps the focused node in view. A finger's drag lets go until focus moves.
+    /// It keeps the focused node in view. A finger's drag lets go until a step moves focus. One that
+    /// is centred on focus stays where the finger left it until focus has another place in it.
     pub(super) follow: bool,
     pub(super) to: Option<Follow>,
     pub(super) axis: Axis,

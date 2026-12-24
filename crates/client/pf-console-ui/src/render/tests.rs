@@ -1999,6 +1999,26 @@ fn a_centred_grid_stays_put_under_what_has_focus() {
     assert_eq!(rest("over"), there);
 }
 
+/// A centred grid stays where a finger left it, until a tap gives focus another place in it.
+#[test]
+fn a_tap_after_a_drag_centres_what_it_is_on() {
+    let (mut tree, scroll, cells) = grid(9);
+    let offset = |t: &mut Tree| t.scrolled(scroll).unwrap().scroll.offset;
+    rest_after(&mut tree, &[]);
+    drag(&mut tree, -170.0);
+    rest_after(&mut tree, &[]);
+    assert_eq!(offset(&mut tree), 170.0);
+    let on = tree.on_screen(cells[6]).center();
+    let tap = at(on.x.into(), on.y.into(), PointerKind::Press);
+    assert!(tree.pointer(tap, &mut |_, _| false));
+    assert_eq!(tree.focus, Some(cells[6]));
+    rest_after(&mut tree, &[]);
+    let tapped = offset(&mut tree);
+    assert!(tapped < 170.0, "{tapped}");
+    rest_after(&mut tree, &[MenuDir::Right]);
+    assert_eq!(offset(&mut tree), tapped);
+}
+
 /// A group that is called something goes back to the child it left by name, also once both have gone
 /// and come back.
 #[test]
