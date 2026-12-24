@@ -688,7 +688,7 @@ screens! {
     Settings(settings::SettingsScreen),
     AddHost(add_host::AddHostScreen),
     Pair(pair::PairScreen),
-    PinHosts(pin_hosts::PinHostsScreen),
+    PinHosts(Hosted<pin_hosts::PinHosts>),
     /// Which preset the host's primary tile connects with.
     BindPreset(Hosted<bind_preset::BindPreset>),
     /// The Controllers tab: attached pads, and the platform's grants and tests.

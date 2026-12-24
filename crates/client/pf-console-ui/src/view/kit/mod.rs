@@ -10,7 +10,6 @@ mod key_tray;
 #[cfg_attr(not(test), allow(dead_code))] // As above.
 mod keyboard;
 mod list;
-#[cfg_attr(not(test), allow(dead_code))] // As above.
 mod notice;
 #[cfg_attr(not(test), allow(dead_code))] // As above.
 mod pill;

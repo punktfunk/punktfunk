@@ -160,8 +160,8 @@ impl PresetMenu {
                 fx.push(Screen::PresetName(name));
             }
             Item::Pin => {
-                let pin = super::pin_hosts::PinHostsScreen::new(self.id.clone(), self.name.clone());
-                fx.push(Screen::PinHosts(pin));
+                let pin = super::pin_hosts::PinHosts::new(self.id.clone(), self.name.clone());
+                fx.push(Screen::PinHosts(crate::view::Hosted::of(pin)));
             }
             Item::Delete if !self.armed => {
                 self.armed = true;

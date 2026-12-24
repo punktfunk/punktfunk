@@ -2761,10 +2761,10 @@ fn every_screen_speaks_its_focus() {
             "deck",
             sc::pair::Offer::Any,
         )),
-        Screen::PinHosts(sc::pin_hosts::PinHostsScreen::new(
+        Screen::PinHosts(crate::view::Hosted::of(sc::pin_hosts::PinHosts::new(
             "p1".into(),
             "Couch".into(),
-        )),
+        ))),
         Screen::BindPreset(crate::view::Hosted::of(sc::bind_preset::BindPreset::new(
             host.key.clone(),
             host.name.clone(),
@@ -3254,9 +3254,8 @@ fn an_explainer_reaches_the_shells_tray_in() {
     assert!(grants.view().foot(&ctx).is_some());
     assert_eq!(grants.pinned(1.0, &ctx), band);
     // No saved host to pin to: the screen says so mid-list and explains nothing below.
-    let pin = Screen::PinHosts(crate::screens::pin_hosts::PinHostsScreen::new(
-        "p1".into(),
-        "Work".into(),
+    let pin = Screen::PinHosts(crate::view::Hosted::of(
+        crate::screens::pin_hosts::PinHosts::new("p1".into(), "Work".into()),
     ));
     assert_eq!(pin.view().foot(&ctx), None);
     assert_eq!(pin.pinned(1.0, &ctx), (0.0, 0.0));

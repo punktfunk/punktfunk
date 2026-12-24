@@ -819,9 +819,8 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "pin hosts",
-            Screen::PinHosts(crate::screens::pin_hosts::PinHostsScreen::new(
-                "p1".into(),
-                "Gaming rig".into(),
+            Screen::PinHosts(crate::view::Hosted::of(
+                crate::screens::pin_hosts::PinHosts::new("p1".into(), "Gaming rig".into()),
             )),
         ),
         (
