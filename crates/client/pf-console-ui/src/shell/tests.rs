@@ -2806,7 +2806,7 @@ fn every_screen_speaks_its_focus() {
         ))),
         Screen::CardMenu(Hosted::of(sc::card_menu::CardMenu::connect_with(&host))),
         Screen::Customize(crate::view::Hosted::of(sc::library::Customize::default())),
-        Screen::Palette(sc::palette::PaletteScreen::new("violet")),
+        Screen::Palette(Hosted::of(sc::palette::PaletteScreen)),
         Screen::Grants(crate::view::Hosted::of(sc::grants::Grants::default())),
         Screen::PadMenu(Hosted::of(sc::pad_menu::PadMenuScreen::new(
             &pad,

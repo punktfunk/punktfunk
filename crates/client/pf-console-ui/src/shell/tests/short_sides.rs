@@ -298,15 +298,17 @@ fn a_remote_toast_lands_on_no_word() {
 fn a_title_band_hides_what_scrolls_under_it() {
     use crate::screens::palette::PaletteScreen;
     let fonts = crate::theme::build_fonts().unwrap();
-    let last = crate::palette::PALETTES.last().unwrap().id;
-    let band = |id: &str| {
-        let picker = Screen::Palette(PaletteScreen::new(id));
+    let band = |down: usize| {
+        let picker = Screen::Palette(crate::view::Hosted::of(PaletteScreen));
         let home = Screen::Home(crate::screens::home::HomeScreen::new());
         let (mut s, _console, _library) = shell(vec![home, picker]);
         s.settings.reduce_motion = true;
         s.fake_clock = Some((100.0, 1.0 / 60.0));
         let mut surface = skia_safe::surfaces::raster_n32_premul((640, 400)).unwrap();
-        for _ in 0..60 {
+        for step in 0..60 {
+            if (1..=down).contains(&step) {
+                s.handle_menu(MenuEvent::Move(MenuDir::Down));
+            }
             s.render_in(
                 surface.canvas(),
                 &side(640, 400),
@@ -323,7 +325,7 @@ fn a_title_band_hides_what_scrolls_under_it() {
         assert!(surface.read_pixels(&info, &mut px, 640 * 4, (0, 0)));
         px
     };
-    let (top, bottom) = (band(""), band(last));
+    let (top, bottom) = (band(0), band(crate::palette::PALETTES.len()));
     let differ = top
         .chunks(4)
         .zip(bottom.chunks(4))

@@ -579,7 +579,7 @@ fn settings(g: &mut Gate) {
     }
     g.resize(desk);
 
-    let background = crate::screens::palette::PaletteScreen::new("violet");
+    let background = Hosted::of(crate::screens::palette::PaletteScreen);
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
         Screen::Palette(background),

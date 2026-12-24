@@ -691,7 +691,7 @@ screens! {
     /// The Games tab's sections: order and switches.
     Customize(Hosted<library::Customize>),
     /// The Background row's cards. Raised by the Interface section.
-    Palette(palette::PaletteScreen),
+    Palette(Hosted<palette::PaletteScreen>),
     /// Controller grants and tests. Raised by the Controllers tab's last card.
     Grants(Hosted<grants::Grants>),
     /// A pad's test and rumble rows. Raised by OK or a hold on its Controllers card.

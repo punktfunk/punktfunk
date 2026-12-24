@@ -73,9 +73,7 @@ impl Page {
             }
             Page::PresetStarter => Screen::PresetStarter(Hosted::of(super::preset::PresetStarter)),
             Page::Customize => Screen::Customize(Hosted::of(super::library::Customize::default())),
-            Page::Palette => {
-                Screen::Palette(super::palette::PaletteScreen::new(&ctx.settings.ui_palette))
-            }
+            Page::Palette => Screen::Palette(Hosted::of(super::palette::PaletteScreen)),
             Page::RingEditor => Screen::RingEditor(Box::new(
                 super::ring_editor::RingEditorScreen::new(ctx, scope),
             )),

@@ -13,6 +13,7 @@ use crate::screens::profiles::{ProfileBook, ProfilesScreen};
 use crate::screens::{ConnectIntent, ProfileAsk, Screen};
 use crate::shell::{ConsoleOptions, Shell};
 use crate::store::SnapshotStore;
+use crate::view::Hosted;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
 use pf_client_core::profiles::ListedProfile;
 use pf_client_core::trust::Settings;
@@ -139,7 +140,7 @@ fn background_keeps_focus_in_the_window() {
     check(
         "Background",
         |w| w.lines(),
-        || Setup::over_home(Screen::Palette(PaletteScreen::new("violet"))),
+        || Setup::over_home(Screen::Palette(Hosted::of(PaletteScreen))),
     );
 }
 
