@@ -160,9 +160,10 @@ fn Circles(faces: Vec<Cell>, waits: bool, remember: Option<bool>, at: On) -> Ele
                     soft: p.soft,
                     column { height: AIR }
                     // Up and Down stay among the circles while a row lies ahead, hidden or not. Left and
-                    // Right never leave them.
+                    // Right never leave them. By its id the group goes back to the circle that had focus
+                    // last, on whichever host.
                     for (cols, faces) in [(p.cols, &faces)] {
-                        column { key: "{cols}", fill: true, center: true, gap: p.gap, group: Group::Column, line: true,
+                        column { key: "{cols}", id: "circles", fill: true, center: true, gap: p.gap, group: Group::Column, line: true,
                             for (r, row) in faces.chunks(cols).enumerate() {
                                 row { width: p.width, gap: CELL_GAP,
                                     for (i, cell) in row.iter().enumerate().map(|(c, cell)| (r * cols + c, cell)) {

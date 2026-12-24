@@ -638,6 +638,7 @@ impl<'a> Walk<'a> {
             let shows = if shown { visible } else { Rect::new_empty() };
             self.note(Placed {
                 id: id(node),
+                name: self.called(node),
                 rect: view.on_screen(rect),
                 visible: view.on_screen(shows),
                 clip: view.clip.map(|c| view.on_screen(c)),
@@ -770,10 +771,17 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// What a group remembers `node` by, and what a group itself goes by: its [`super::Attr::Id`], so
+    /// that it is the same one once it has gone and come back. One without that is itself alone.
+    fn called(&self, node: NodeId) -> Id {
+        let name = self.get(node).id.as_deref();
+        name.map_or(id(node), |name| Id::new(name, 0))
+    }
+
     /// Notes `node` as a group inside `parent`, and answers its place in [`Places::groups`].
     fn gather(&mut self, node: NodeId, kind: Group, parent: Option<usize>) -> usize {
         self.groups.push(GroupBox {
-            id: Some(id(node)),
+            id: Some(self.called(node)),
             kind,
             parent,
         });
@@ -856,6 +864,7 @@ impl<'a> Walk<'a> {
         let sides = clip;
         self.note(Placed {
             id: id(node),
+            name: self.called(node),
             rect: view.on_screen(clip),
             visible: view.on_screen(clip),
             clip: view.clip.map(|c| view.on_screen(c)),

@@ -300,7 +300,8 @@ pub(crate) enum Attr {
     /// though focus is elsewhere.
     Current(bool),
     /// A direction it holds looks among its own focus targets first. A step into it from outside
-    /// goes to the one that had focus last. A sideways scroll is a [`Group::Row`] without this.
+    /// goes to the one that had focus last. It knows that one by its [`Attr::Id`], also once either has
+    /// gone and come back. A sideways scroll is a [`Group::Row`] without this.
     Group(Option<Group>),
     /// A step left or right that finds nothing more in it is refused, though something else lies that
     /// way.

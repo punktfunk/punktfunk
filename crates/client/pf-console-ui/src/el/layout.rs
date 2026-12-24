@@ -251,6 +251,7 @@ impl Tree {
             if let Some(id) = n.id {
                 self.places.placed.push(Placed {
                     id,
+                    name: id,
                     rect,
                     visible,
                     clip: c,

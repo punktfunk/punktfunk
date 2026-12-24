@@ -401,6 +401,31 @@ fn the_circles_stay_where_they_are_under_the_hosts() {
     assert_eq!(bed.place("face 0").top, there);
 }
 
+/// Down on another host goes to the circle that had focus last, also where that host has yet to list
+/// its profiles.
+#[test]
+fn down_goes_back_to_the_circle_it_left_on_any_host() {
+    for known in [true, false] {
+        let mut bed = two_long_grids();
+        if !known {
+            bed.profiles = ProfileBook::default();
+        }
+        go_to(&mut bed, MenuDir::Down, "face 0");
+        bed.settle();
+        bed.go(MenuDir::Up);
+        bed.go(MenuDir::Right);
+        bed.frames(3);
+        if !known {
+            assert!(bed.screen.waiting());
+            let nine = (0..9).map(|i| profile(&i.to_string(), "Kid")).collect();
+            answer(&mut bed, ProfilesAnswer::Listed(nine));
+        }
+        bed.settle();
+        bed.go(MenuDir::Down);
+        assert_eq!(bed.focus().as_deref(), Some("face 0"), "known: {known}");
+    }
+}
+
 /// A shell that never asks: the Games chooser shows its hosts and waits on no list, and a
 /// remembered pick offers no switch.
 #[test]

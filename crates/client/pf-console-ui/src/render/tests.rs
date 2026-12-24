@@ -1999,6 +1999,39 @@ fn a_centred_grid_stays_put_under_what_has_focus() {
     assert_eq!(rest("over"), there);
 }
 
+/// A group that is called something goes back to the child it left by name, also once both have gone
+/// and come back.
+#[test]
+fn a_group_remembers_what_it_left_by_name() {
+    let mut tree = Tree::default();
+    let over = block(&mut tree, 40.0);
+    tree.append(tree.root(), over);
+    let cells = |tree: &mut Tree| {
+        let row = tree.create(Kind::Row);
+        tree.set(row, Attr::Group(Some(Group::Row)));
+        tree.set(row, Attr::Id(Some("cells".into())));
+        tree.append(tree.root(), row);
+        for i in 0..3 {
+            let cell = block(tree, 40.0);
+            tree.set(cell, Attr::Width(Some(100.0)));
+            tree.set(cell, Attr::Id(Some(i.to_string())));
+            tree.append(row, cell);
+        }
+        row
+    };
+    let row = cells(&mut tree);
+    assert!(tree.focus_on("0", &mut |_, _| false));
+    rest_after(&mut tree, &[]);
+    rest_after(&mut tree, &[MenuDir::Up]);
+    assert_eq!(tree.focus, Some(over));
+    tree.remove(row);
+    rest_after(&mut tree, &[]);
+    cells(&mut tree);
+    rest_after(&mut tree, &[]);
+    rest_after(&mut tree, &[MenuDir::Down]);
+    assert_eq!(tree.focused().unwrap().0, "0");
+}
+
 /// A list whose edges are told to be less deep hides less of the row at its foot.
 #[test]
 fn a_list_can_have_shallow_edges() {
