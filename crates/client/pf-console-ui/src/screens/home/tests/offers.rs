@@ -6,7 +6,8 @@ use crate::glyphs::HintKey;
 use crate::model::PresetChip;
 use crate::screens::card_menu::Action;
 use crate::screens::home::*;
-use crate::screens::Nav;
+use crate::screens::{Nav, ScreenView};
+use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Flag {

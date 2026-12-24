@@ -4,6 +4,8 @@
 //! [`Geom`] is every size, from the room the page has. The page goes only as far as a step takes and
 //! runs on under the bars above and below it. The grid is a window per section, so a long library
 //! holds the rows around what shows. The cards arrive outward from the title the page opens on.
+//!
+//! [`Under`] is the grid alone, in the page that Home scrolls with its hosts.
 
 use super::bar::{Bar, BAR_H};
 use super::card::{self, Card, DESK_H, DESK_W};
@@ -63,7 +65,7 @@ const DESK_CORNER: f64 = 14.0;
 /// The state card's height among the tab's rows.
 const STATE_H: f64 = 190.0;
 /// Air a scroll keeps round the focused item.
-const REVEAL_AIR: f64 = 20.0;
+pub(crate) const REVEAL_AIR: f64 = 20.0;
 /// The least share of their size the covers under the hosts shrink to.
 const EMBED_LEAST: f64 = 0.75;
 
@@ -126,7 +128,8 @@ fn embed_fit(room: f64) -> f64 {
 }
 
 impl Geom {
-    /// `avail` lies between the margins, `high` is all of the page's height.
+    /// `avail` lies between the margins, `high` is all of the page's height, or what the hosts over
+    /// it leave of that.
     pub(super) fn new((avail, high): (f64, f64), of: Form) -> Geom {
         let full = columns(avail, 1.0);
         // Under the hosts a heading (the launchers' band) takes the whole band too.
@@ -297,7 +300,6 @@ pub(crate) fn View(
     cards: Cards,
     cursor: usize,
     on: Option<Zone>,
-    embedded: bool,
     sectioned: bool,
     barred: bool,
     waits: bool,
@@ -308,38 +310,23 @@ pub(crate) fn View(
     let mut wide = use_signal(|| 0.0);
     let mut high = use_signal(|| 0.0);
     if waits {
-        // Once the list is there it stands for the title the page opens on: OK plays that before its
-        // card shows.
-        let field = stack.stops.contains(&Line::Grid);
-        return rsx! {
-            paint {
-                id: title_id(cursor),
-                grow: true,
-                focusable: field.then_some(0.0),
-                bare: true,
-                autofocus: on == Some(Zone::Grid),
-                painter: Painted::new(Loading),
-                onmove: |e: Event<MenuDir>| send(Msg::Go(*e.data(), 0)),
-                onactivate: |_| send(Msg::Open),
-            }
-        };
+        let on = on == Some(Zone::Grid);
+        return waiting(cursor, stack.stops.contains(&Line::Grid), on, None);
     }
     let form = Form {
         len: stack.titles.view.len(),
         lead: stack.titles.lead,
         shelf: stack.shelf,
-        embedded,
+        embedded: false,
         sectioned,
         barred,
     };
     let geom = Geom::new((wide(), high()), form);
     let cols = geom.shape.cols;
     let field = stack.zone == Zone::Grid;
-    let page = match (geom.short, embedded && on.is_none()) {
-        (true, _) => Page::Fades(space::CARD_GAP as f32),
-        // The hosts are drawn above.
-        (false, true) => Page::Below,
-        (false, false) => Page::Whole,
+    let page = match geom.short {
+        true => Page::Fades(space::CARD_GAP as f32),
+        false => Page::Whole,
     };
     // Where no whole row of cards stands above it, the band shows only for a shelf's cover, which has
     // no caption of its own: every other item names itself under its picture.
@@ -395,7 +382,6 @@ pub(crate) fn View(
                     cursor,
                     on: on == Some(Zone::Grid),
                     named: sectioned,
-                    embedded,
                 }
             },
         },
@@ -437,6 +423,74 @@ pub(crate) fn View(
             }
             if geom.tray > 0.0 {
                 column { id: named.then_some(BAND), height: geom.tray }
+            }
+        }
+    }
+}
+
+/// The spinner alone, before any card can show, `high` or as tall as there is room. With a title to
+/// play it takes focus for the one the page opens on: OK plays that before its card shows.
+fn waiting(cursor: usize, plays: bool, on: bool, high: Option<f64>) -> Element {
+    rsx! {
+        paint {
+            id: title_id(cursor),
+            grow: high.is_none(),
+            height: high,
+            focusable: plays.then_some(0.0),
+            bare: true,
+            autofocus: on,
+            painter: Painted::new(Loading),
+            onmove: |e: Event<MenuDir>| send(Msg::Go(*e.data(), 0)),
+            onactivate: |_| send(Msg::Open),
+        }
+    }
+}
+
+/// The games under the hosts on Home. `room` is what the hosts leave of the page while that stands
+/// at its start: the covers fit in there, and keep that size wherever the page goes. The page is
+/// Home's own, so a finger, a wheel and focus go from the hosts to the games in one scroll.
+#[component]
+pub(crate) fn Under(games: ViewProps, room: f64) -> Element {
+    let mut wide = use_signal(|| 0.0);
+    let ViewProps {
+        stack,
+        cards,
+        cursor,
+        on,
+        barred,
+        waits,
+        state,
+        ..
+    } = games;
+    let (on, field) = (on.is_some(), stack.stops.contains(&Line::Grid));
+    if waits {
+        return waiting(cursor, field || on, on, Some(room));
+    }
+    let form = Form {
+        len: stack.titles.view.len(),
+        lead: stack.titles.lead,
+        embedded: true,
+        barred,
+        ..Form::default()
+    };
+    let geom = Geom::new((wide(), room), form);
+    let cols = geom.shape.cols;
+    rsx! {
+        column {
+            onmove: move |e: Event<MenuDir>| send(Msg::Go(*e.data(), cols)),
+            onjump: move |e: Event<isize>| send(Msg::Jump(*e.data(), cols)),
+            onwheel: move |e: Event<isize>| send(Msg::Wheel(*e.data(), cols)),
+            onsecondary: |_| send(Msg::Options),
+            if field {
+                Grid { cards, geom, cursor, on, named: false }
+            } else if stack.lines.contains(&Line::State) {
+                State { state, action: stack.action, high: geom.state_h, on: false }
+            }
+            // A page with nothing to walk has nothing to scroll.
+            column {
+                edge: true,
+                height: if field { geom.heading_h } else { 0.0 },
+                onroom: move |e: Event<(f64, f64)>| wide.set(e.data().0),
             }
         }
     }
@@ -563,7 +617,6 @@ fn Grid(
     on: bool,
     /// Among the tab's rows the grid is named like the rest.
     named: bool,
-    embedded: bool,
 ) -> Element {
     let shape = geom.shape;
     let split = (shape.split > 0).then(|| shape.split_row());
@@ -579,10 +632,10 @@ fn Grid(
             edge: true,
             recoil: Recoil::Drawn,
             {heading(first, base, geom.heading_h)}
-            Rows { cards: cards.clone(), geom, from: 0, to: above, cursor, on, embedded }
+            Rows { cards: cards.clone(), geom, from: 0, to: above, cursor, on }
             if let Some(split) = under {
                 {heading(Some(games), ROW_GAP + base, ROW_GAP + geom.heading_h)}
-                Rows { cards, geom, from: split, to: shape.rows(), cursor, on, embedded }
+                Rows { cards, geom, from: split, to: shape.rows(), cursor, on }
             }
             column { height: ROW_GAP }
         }
@@ -591,15 +644,7 @@ fn Grid(
 
 /// The rows `from..to` of the grid, held while they are near what shows.
 #[component]
-fn Rows(
-    cards: Cards,
-    geom: Geom,
-    from: usize,
-    to: usize,
-    cursor: usize,
-    on: bool,
-    embedded: bool,
-) -> Element {
+fn Rows(cards: Cards, geom: Geom, from: usize, to: usize, cursor: usize, on: bool) -> Element {
     let mut span = use_signal(Span::default);
     let (shape, count) = (geom.shape, to - from);
     let at = shape.cell_of(cursor).0.saturating_sub(from).min(count);
@@ -624,7 +669,7 @@ fn Rows(
                 size: (geom.cover.0, geom.card_h),
                 corner: corner::COVER,
                 painter: Painted::new(poster),
-                leaves: embedded.then_some(shape.cols),
+                leaves: shape.cols,
             }
         }
     };
@@ -881,6 +926,34 @@ impl Painter for Deck {
 }
 
 impl Library {
+    /// Where `tree` drew title `id` of the field, for a launch hold to grow out of. Empty where it did
+    /// not.
+    pub(crate) fn tile_rect(&self, id: &str, tree: &Tree) -> Rect {
+        let at = self.last().and_then(|t| t.find(id));
+        let drawn = at.and_then(|i| tree.drawn(&title_id(i)));
+        drawn.unwrap_or_else(Rect::new_empty)
+    }
+
+    /// The decoded poster of title `id`, for the launch hold over this page.
+    pub(crate) fn poster(&self, id: &str) -> Option<&Image> {
+        self.covers.poster(id)
+    }
+
+    /// Warm-up only: `art` for the titles, bare leading tiles and every third title, so the
+    /// warm-up draws each placeholder beside covers. The entrance runs as on a first visit;
+    /// both are programs the GPU would otherwise compile then.
+    pub(crate) fn warm(&mut self, art: &Image) {
+        let Some(titles) = self.last() else {
+            return;
+        };
+        let covers = Rc::make_mut(&mut self.covers.art);
+        for (i, g) in titles.games.iter().enumerate() {
+            if !g.leads() && i % 3 != 2 {
+                covers.insert(g.id.clone(), art.clone());
+            }
+        }
+    }
+
     /// What the state card says, and whether the list still loads.
     fn says(&self, stack: &Stack) -> (String, String, bool) {
         let (title, line) = match &stack.phase {
@@ -931,8 +1004,7 @@ impl Drawn for Library {
                 anchor,
             },
             cursor: self.cursor,
-            on: (!self.quiet).then_some(stack.zone),
-            embedded: self.embedded,
+            on: Some(stack.zone),
             sectioned: self.sectioned(),
             barred: ctx.ui.glyphs != GlyphStyle::Remote,
             waits: self.waits(&stack.phase),
@@ -948,9 +1020,7 @@ impl Drawn for Library {
     }
 
     fn on_change(&self, was: &ViewProps, now: &ViewProps) -> Option<Msg> {
-        let quiet = was.on.is_none() != now.on.is_none();
-        let other = quiet || !now.stack.stands_as(&was.stack);
-        other.then(|| {
+        (!now.stack.stands_as(&was.stack)).then(|| {
             Msg::Moved(Was {
                 titles: was.stack.titles.clone(),
                 stops: was.stack.stops.clone(),
@@ -1002,39 +1072,6 @@ impl LibraryScreen {
             (0.0, 0.0),
             k,
         );
-    }
-
-    /// The decoded poster of title `id`, for the launch hold over this page.
-    pub(crate) fn poster(&self, id: &str) -> Option<&Image> {
-        self.covers.poster(id)
-    }
-
-    /// Where the field drew title `id`, for a launch hold to grow out of. Empty where it did not.
-    pub(crate) fn tile_rect(&self, id: &str) -> Rect {
-        let at = self.last().and_then(|t| t.find(id));
-        let drawn = at.and_then(|i| self.peek().drawn(&title_id(i)));
-        drawn.unwrap_or_else(Rect::new_empty)
-    }
-
-    /// The cursor is in the grid's top row, from which Up leaves an embedded page.
-    pub(crate) fn at_top(&self) -> bool {
-        let top = |i: usize| self.peek().room_from(&title_id(i)).map(|r| r.top);
-        self.cursor == 0 || top(self.cursor) == top(0)
-    }
-
-    /// Warm-up only: `art` for the titles, bare leading tiles and every third title, so the
-    /// warm-up draws each placeholder beside covers. The entrance runs as on a first visit;
-    /// both are programs the GPU would otherwise compile then.
-    pub(crate) fn warm(&mut self, art: &Image) {
-        let Some(titles) = self.last() else {
-            return;
-        };
-        let covers = Rc::make_mut(&mut self.state_mut().covers.art);
-        for (i, g) in titles.games.iter().enumerate() {
-            if !g.leads() && i % 3 != 2 {
-                covers.insert(g.id.clone(), art.clone());
-            }
-        }
     }
 
     /// Takes the decoded covers of the screen that opened this one.

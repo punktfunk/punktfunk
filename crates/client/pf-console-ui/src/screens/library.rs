@@ -4,7 +4,8 @@
 //! looks like: every line in one page that scrolls, the sort and view pills ([`bar`]), the host pill,
 //! the section rows, and the field, which is the grid or the shelf ([`shelf`]) by `library_view`.
 //! [`games`] says which lines there are and takes the D-pad across them. A collection's shelf has
-//! only the pills and its field. The same screen stands under the hosts on Home, without rows.
+//! only the pills and its field. Home holds the same state for the games under its hosts, a plain
+//! grid ([`Library::embedded`], [`Under`]).
 //!
 //! What the lists hold comes from the console's data at each frame ([`Library::titles`]). A cursor is
 //! a place in the list as it is shown; where the list is another one the cursor goes along
@@ -40,7 +41,7 @@ mod shelf;
 mod view;
 pub(crate) use customize::Customize;
 use games::{line_of, Line, Stack, Zone};
-pub(crate) use view::PAGE;
+pub(crate) use view::{Under, ViewProps, PAGE, REVEAL_AIR};
 
 #[cfg(test)]
 mod tests;
@@ -101,8 +102,6 @@ pub(crate) struct Library {
     hidden: Option<Box<Hidden>>,
     /// Under the hosts on Home: the plain grid, no pills.
     embedded: bool,
-    /// Embedded, while something above has focus.
-    quiet: bool,
     /// Where the D-pad is. `None` until a person moved it or the list is ready: focus is then where
     /// it lands on arrival ([`games::seat`]).
     zone: Option<Zone>,
@@ -200,7 +199,7 @@ pub(crate) struct Was {
     /// The lines focus could stand on, and the section of each row.
     stops: Vec<Line>,
     sections: Vec<Section>,
-    /// What the node was called that focus was on, unless the page was quiet.
+    /// What the node was called that focus was on, if that was in the page.
     on: Option<String>,
 }
 
@@ -214,7 +213,7 @@ pub(crate) enum Msg {
     Jump(isize, usize),
     /// A wheel's notch, up below 0.
     Wheel(isize, usize),
-    /// Focus left the field of a page that is quiet now.
+    /// Focus left a title of the grid.
     Left(usize),
     /// OK on what has focus.
     Open,
@@ -235,7 +234,6 @@ impl Library {
             drilled: false,
             hidden: None,
             embedded: false,
-            quiet: false,
             zone: None,
             cursor: 0,
             column: None,
@@ -384,10 +382,10 @@ impl Library {
             return;
         }
         let now = self.stack(ctx);
-        let on = (!self.quiet).then(|| now.id(now.zone, self.cursor));
+        let on = now.id(now.zone, self.cursor);
         let stood = was.stops.contains(&line_of(now.zone));
-        if on != was.on || !stood {
-            fx.focus = Some(on.map_or(Focus::Away, Focus::On));
+        if was.on.as_ref() != Some(&on) || !stood {
+            fx.focus = Some(Focus::On(on));
         }
     }
 
@@ -541,10 +539,31 @@ impl Library {
         self.hidden.as_ref().map(|h| h.profile.as_str())
     }
 
+    /// The games of `host` as they stand under the hosts on Home.
+    pub(crate) fn embedded(host: &HostRow) -> Library {
+        Library {
+            embedded: true,
+            ..Library::new(host)
+        }
+    }
+
     /// Titles to walk: Down from the row has somewhere to land.
     pub(crate) fn has_titles(&self) -> bool {
         let ready = |t: &Titles| *self.phase(t) == LibraryPhase::Ready && !t.view.is_empty();
         self.last().is_some_and(|t| ready(&t))
+    }
+
+    /// Titles are on their way, so focus that waits for them can stay.
+    pub(crate) fn loads(&self) -> bool {
+        (self.last()).is_some_and(|t| *self.phase(&t) == LibraryPhase::Loading)
+    }
+
+    /// Focus is above the page: it comes back into the top row, in the column it left.
+    pub(crate) fn rise(&mut self, ctx: &Ctx) {
+        if let Some((column, _)) = self.column.take() {
+            let last = self.titles(ctx).view.len().saturating_sub(1);
+            self.cursor = column.min(last);
+        }
     }
 
     // Narrow host readers for `RefreshRunning`. A `&HostRow` also hands over pin and preset.
@@ -583,6 +602,13 @@ impl Library {
     /// Title `id` as this shelf lists it: the launch hold draws its placeholder from it.
     pub(crate) fn listed(&self, id: &str) -> Option<LibraryGame> {
         self.last()?.games.iter().find(|g| g.id == id).cloned()
+    }
+
+    /// The launch hold over this shelf draws `id`'s cover ([`Covers::keep_cover`]).
+    pub(crate) fn keep_cover(&mut self, id: &str) {
+        if let Some(t) = self.last() {
+            self.covers.keep_cover(id, &t.games);
+        }
     }
 
     /// Whether a search found nothing in `titles`: the shelf says so instead of standing empty.
@@ -641,17 +667,6 @@ impl LibraryScreen {
         })
     }
 
-    /// The focused host's shelf under the hosts. It opens without focus.
-    pub(crate) fn embedded(host: &HostRow) -> LibraryScreen {
-        let mut shelf = Hosted::of(Library {
-            embedded: true,
-            quiet: true,
-            ..Library::new(host)
-        });
-        shelf.tree().leave(&mut |_, _| false);
-        shelf
-    }
-
     /// The host's answer for a hidden shelf.
     pub(crate) fn set_hidden_list(&mut self, answer: HiddenAnswer) {
         let s = self.state_mut();
@@ -695,12 +710,6 @@ impl LibraryScreen {
         }
     }
 
-    /// The hosts above have focus (`true`) or have handed it down. A quiet shelf stands on its top
-    /// row, where the pad leaves it: a pointer can leave from any row.
-    pub(crate) fn set_quiet(&mut self, quiet: bool) {
-        self.state_mut().quiet = quiet;
-    }
-
     /// Focus the host pill, as a shelf swapped in from Host and profile does.
     pub(crate) fn focus_pill(&mut self) {
         self.state_mut().zone = Some(Zone::Chip(0));
@@ -719,13 +728,6 @@ impl LibraryScreen {
         s.query = Some(query.into());
         s.filter_label = Some(pf_l10n::client::lib_query_quoted(query));
         s.drilled = true;
-    }
-
-    /// The launch hold over this shelf draws `id`'s cover ([`Covers::keep_cover`]).
-    pub(crate) fn keep_cover(&mut self, id: &str) {
-        if let Some(t) = self.last() {
-            self.state_mut().covers.keep_cover(id, &t.games);
-        }
     }
 
     /// Launch `g` on `host`. The host gives this device its own running launch back, so the
@@ -777,11 +779,7 @@ impl ScreenState for Library {
             Msg::Jump(by, cols) => self.jump(by, cols, ctx, fx),
             Msg::Wheel(by, cols) => self.wheel(by, cols, ctx, fx),
             Msg::Left(cols) => {
-                if self.quiet {
-                    let last = self.titles(ctx).view.len().saturating_sub(1);
-                    let column = self.column_of(&self.stack(ctx), cols);
-                    (self.cursor, self.column) = (column.min(last), None);
-                }
+                self.column = Some((self.column_of(&self.stack(ctx), cols), cols));
                 None
             }
             Msg::Open => self.open(ctx, fx),

@@ -673,6 +673,10 @@ mod tests {
         let stands = |console: &mut Console, what: &str| {
             assert!(now(console), "{what}");
             let frames = (0..200).find(|_| {
+                // Each host answers at once: a list on its way moves too.
+                for asked in fetches(&handles.bus) {
+                    handles.library.set_games(&asked, vec![title("a:1")]);
+                }
                 draw(console);
                 !now(console)
             });

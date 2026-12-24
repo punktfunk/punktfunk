@@ -1380,16 +1380,16 @@ impl Shell {
     /// prompt on top is leaving: its shelf is under it.
     fn launch_from(&self, intent: &ConnectIntent) -> Option<(LaunchHost, Rect)> {
         let id = intent.launch.as_ref()?;
-        let lib = (self.stack.iter().rev())
-            .find(|s| !matches!(s, Screen::Profiles(_) | Screen::Unlock(_)))
-            .and_then(Screen::shelf)?;
+        let screen = (self.stack.iter().rev())
+            .find(|s| !matches!(s, Screen::Profiles(_) | Screen::Unlock(_)))?;
+        let lib = screen.shelf()?;
         let host = LaunchHost {
             id: id.clone(),
             addr: intent.addr.clone(),
             mgmt: lib.host_mgmt_port(),
             fp_hex: intent.fp_hex.clone(),
         };
-        Some((host, lib.tile_rect(id)))
+        Some((host, screen.tile_rect(id)))
     }
 
     /// Ask this device's own host to start `intent`'s title, under the hold. Nothing dials. A

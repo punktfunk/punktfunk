@@ -14,6 +14,7 @@ use crate::glyphs::GlyphStyle;
 use crate::grid::{GRID_GAP, GRID_H, GRID_W};
 use crate::library::LibraryShared;
 use crate::pointer::PointerKind;
+use crate::screens::home::HomeScreen;
 use crate::screens::{Nav, Screen, ScreenView};
 use crate::testbed::Testbed;
 use crate::theme::{fill, space, Frame};
@@ -420,62 +421,94 @@ fn back_on_a_pill_leaves_like_any_line() {
     assert!(matches!(fx.nav, Some(Nav::Pop)));
 }
 
-/// A pointer leaves the Hosts shelf from any row. Quiet, the shelf rests on its top
-/// row in the same column, so it scrolls home instead of over the returning row.
-#[test]
-fn a_quiet_shelf_rests_on_its_top_row() {
-    let page = LibraryScreen::embedded(&host());
-    let mut bed = Bed::of(page, LibraryView::Grid).narrow().list(many(24));
-    bed.screen.set_quiet(false);
-    bed.go_to(10);
+/// Home over the games of [`host`], in a window with room for three columns, with focus on title 10 in
+/// their fourth row.
+fn under_hosts() -> Testbed<HomeScreen> {
+    crate::screens::settings::tests::fake_home();
+    let mut bed = Testbed::new(HomeScreen::with_games(&host()), &[host()]);
+    bed.rect = Rect::from_wh(600.0, 800.0);
+    bed.library.set_games(&bed.library.req(), many(24));
+    bed.frames(60);
+    for dir in [Down, Down, Right, Down, Down, Down] {
+        bed.pad(go(dir));
+    }
     bed.settle();
-    assert!(!bed.screen.at_top());
+    assert_eq!(bed.focus().as_deref(), Some("title 10"));
+    bed
+}
+
+/// A finger in the middle of the page goes `dy` px down.
+fn pull(bed: &mut Testbed<HomeScreen>, dy: f64) {
     let at = bed.rect.center();
-    bed.point(at, PointerKind::PanStart { horizontal: false });
-    bed.point(at, PointerKind::Pan { dx: 0.0, dy: -90.0 });
-    bed.point(at, PointerKind::Fling { vx: 0.0, vy: 0.0 });
-    bed.frames(1);
-    assert!(bed.scrolled() > 0.0);
-    bed.screen.set_quiet(true);
-    bed.frames(1);
-    assert!(bed.screen.at_top(), "cursor {}", bed.screen.cursor);
-    assert_eq!(bed.screen.cursor, 1, "the column stays");
+    assert!(bed.point(at, PointerKind::PanStart { horizontal: false }));
+    assert!(bed.point(at, PointerKind::Pan { dx: 0.0, dy }));
+    assert!(bed.point(at, PointerKind::Fling { vx: 0.0, vy: 0.0 }));
+}
+
+/// A wheel turned between the games' covers while focus is on the hosts: its first notch counts from the
+/// games' top row, so it scrolls. Up from that row the hosts have focus again, and there it does no
+/// more. With one row it brings focus down.
+#[test]
+fn a_wheel_takes_focus_down_to_the_games_as_it_scrolls() {
+    for (titles, first, second) in [(24, "title 4", "title 7"), (2, "title 1", "title 1")] {
+        let mut bed = under_hosts();
+        bed.rect = Rect::from_wh(600.0, 700.0);
+        bed.library.set_games(&bed.library.req(), many(titles));
+        bed.pad(MenuEvent::Back);
+        bed.settle();
+        let offset = |bed: &Testbed<HomeScreen>| bed.screen.peek().offset(PAGE).unwrap();
+        assert!(bed.screen.shelf().is_none() && offset(&bed) == 0.0);
+        let top = bed.place("title 0");
+        let gap = Point::new(top.right + 8.0, top.center_y());
+        let mut notch = |up| {
+            bed.point(gap, PointerKind::Scroll { up });
+            bed.settle();
+            (bed.focus().unwrap(), offset(&bed))
+        };
+        assert_eq!(notch(true).0, "aa", "nothing above");
+        let went = notch(false);
+        assert_eq!(went.0, first);
+        assert_eq!(went.1 > 0.0, titles > 3);
+        assert_eq!(notch(false).0, second);
+        for _ in 0..3 {
+            notch(true);
+        }
+        assert_eq!(notch(true), ("aa".into(), 0.0));
+    }
+}
+
+/// A finger takes focus to the hosts from any row of the games under them. The way down leads to
+/// their top row then, in the column that focus left.
+#[test]
+fn games_that_focus_left_wait_on_their_top_row() {
+    let mut bed = under_hosts();
+    let offset = |bed: &Testbed<HomeScreen>| bed.screen.peek().offset(PAGE).unwrap();
+    assert!(offset(&bed) > 0.0);
+    pull(&mut bed, 2000.0);
     bed.settle();
-    assert_eq!(bed.scrolled(), 0.0, "the scroll chases it");
+    assert!(bed.screen.shelf().is_none(), "focus is on the hosts");
+    assert_eq!(offset(&bed), 0.0);
+    let games = bed.screen.state_mut().games_mut().expect("the games");
+    assert_eq!(games.cursor, 1, "the column stays");
+    bed.pad(go(Down));
+    bed.pad(go(Down));
+    assert_eq!(bed.focus().as_deref(), Some("title 1"));
 }
 
 /// Under the Hosts row, a finger that pulls the games down past their top hands focus back
-/// to the row at its lift. A pull the other way keeps it in the games. A trackpad's cursor
-/// resting on the games leaves the row its focus until it moves off them.
+/// to the row. A pull the other way keeps it in the games. A trackpad's cursor resting on the
+/// games leaves the row its focus until it moves off them.
 #[test]
 fn pulling_the_games_past_their_top_brings_the_hosts_row_back() {
-    use crate::screens::home::HomeScreen;
-    crate::screens::settings::tests::fake_home();
-    let mut bed = Testbed::new(HomeScreen::new(), &[host()]);
-    bed.library.set_games(&bed.library.req(), six());
-    let games = LibraryScreen::embedded(&host());
-    bed.with(|s, ctx, fx| s.set_shelf(games, ctx, fx));
-    bed.frames(60);
-    bed.pad(go(Down));
-    bed.pad(go(Down));
-    assert!(
-        bed.screen.shelf().is_some(),
-        "focus went down into the games"
-    );
-    bed.frames(60);
-
-    let on_games = Point::new(640.0, 500.0);
-    let pull = |bed: &mut Testbed<HomeScreen>, dy: f64| {
-        assert!(bed.point(on_games, PointerKind::PanStart { horizontal: false }));
-        assert!(bed.point(on_games, PointerKind::Pan { dx: 0.0, dy }));
-        assert!(bed.point(on_games, PointerKind::Fling { vx: 0.0, vy: 0.0 }));
-    };
+    let mut bed = under_hosts();
     pull(&mut bed, -40.0);
+    bed.settle();
     assert!(bed.screen.shelf().is_some(), "a pull up stays in the games");
-    bed.frames(60);
-    pull(&mut bed, 80.0);
+    pull(&mut bed, 2000.0);
+    bed.settle();
     assert!(bed.screen.shelf().is_none(), "the row has focus again");
 
+    let on_games = bed.rect.center();
     bed.point(on_games, PointerKind::Move);
     assert!(
         bed.screen.shelf().is_none(),
@@ -1229,7 +1262,7 @@ fn the_stamps_ask_for_what_every_title_would() {
     let mut bed = long_grid();
     bed.go_to(120);
     bed.frames(2);
-    bed.screen.keep_cover("g7");
+    bed.screen.state_mut().keep_cover("g7");
     let stamped = agrees(&mut bed, "on the way");
     assert!(stamped.contains(&"g7".to_string()), "{stamped:?}");
 
@@ -1408,7 +1441,7 @@ fn decode_ahead_is_a_window_of_places() {
     assert_eq!(bed.wanted(), Vec::<String>::new());
     // A launch hold's cover is wanted wherever its tile sits.
     let far = &titles.game(299).expect("listed").id;
-    bed.screen.keep_cover(far);
+    bed.screen.state_mut().keep_cover(far);
     assert_eq!(bed.wanted().first(), Some(far));
 }
 
@@ -2259,42 +2292,58 @@ fn a_shelf_glides_under_reduce_motion() {
     assert!(to < way && way < from, "{from} {way} {to}");
 }
 
-/// Down on the last row is refused. Only under the hosts does the grid recoil from it. In the tab
-/// and in a drilled shelf it holds still, and a page that a finger had scrolled shows focus again.
+/// Draws `bed` on a clear surface and answers with the pixels.
+fn pixels<S: ScreenView>(bed: &mut Testbed<S>) -> Vec<u8> {
+    bed.surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 1.0));
+    bed.frames(1);
+    let shot = bed.surface.image_snapshot();
+    let shot = shot.peek_pixels().expect("a raster");
+    shot.bytes().expect("its pixels").to_vec()
+}
+
+/// Down on the last row is refused. In the tab and in a drilled shelf the grid holds still, and a page
+/// that a finger had scrolled shows focus again.
 #[test]
 fn the_last_row_refuses_down() {
-    let pixels = |bed: &mut Bed| {
-        bed.surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 1.0));
-        bed.frames(1);
-        let shot = bed.surface.image_snapshot();
-        let shot = shot.peek_pixels().expect("a raster");
-        shot.bytes().expect("its pixels").to_vec()
-    };
-    let hosted = || LibraryScreen::embedded(&host());
-    let drilled = || LibraryScreen::new(&host()).plain();
-    for (page, recoils) in [(hosted(), true), (drilled(), false)] {
-        let mut bed = Bed::of(page, LibraryView::Grid).list(many(60));
-        bed.screen.set_quiet(false);
-        let last = bed.list_now().view.len() - 1;
-        bed.go_to(last);
-        bed.settle();
-        let (rests, drew) = (bed.card(last), pixels(&mut bed));
-        let (pulse, _) = bed.press(go(Down));
-        assert!(matches!(pulse, Some(MenuPulse::Boundary)));
-        bed.frames(2);
-        assert_eq!(pixels(&mut bed) != drew, recoils);
-        bed.settle();
+    let mut bed = Bed::of(LibraryScreen::new(&host()).plain(), LibraryView::Grid).list(many(60));
+    let last = bed.list_now().view.len() - 1;
+    bed.go_to(last);
+    bed.settle();
+    let (rests, drew) = (bed.card(last), pixels(&mut bed));
+    let (pulse, _) = bed.press(go(Down));
+    assert!(matches!(pulse, Some(MenuPulse::Boundary)));
+    bed.frames(2);
+    assert!(pixels(&mut bed) == drew, "it holds still");
+    bed.settle();
 
-        let at = bed.rect.center();
-        bed.point(at, PointerKind::PanStart { horizontal: false });
-        bed.point(at, PointerKind::Pan { dx: 0.0, dy: 900.0 });
-        bed.point(at, PointerKind::Fling { vx: 0.0, vy: 0.0 });
-        bed.settle();
-        assert_eq!(bed.card(last), None, "out of view");
-        bed.press(go(Down));
-        bed.settle();
-        assert_eq!(bed.card(last), rests, "and back");
-    }
+    let at = bed.rect.center();
+    bed.point(at, PointerKind::PanStart { horizontal: false });
+    bed.point(at, PointerKind::Pan { dx: 0.0, dy: 900.0 });
+    bed.point(at, PointerKind::Fling { vx: 0.0, vy: 0.0 });
+    bed.settle();
+    assert_eq!(bed.card(last), None, "out of view");
+    bed.press(go(Down));
+    bed.settle();
+    assert_eq!(bed.card(last), rests, "and back");
+}
+
+/// Under the hosts the grid recoils from it, and focus goes along with a finger instead.
+#[test]
+fn the_last_row_under_the_hosts_recoils() {
+    let mut bed = under_hosts();
+    while !matches!(bed.pad(go(Down)), Some(MenuPulse::Boundary)) {}
+    bed.settle();
+    assert_eq!(bed.focus().as_deref(), Some("title 22"));
+    let drew = pixels(&mut bed);
+    bed.pad(go(Down));
+    bed.frames(2);
+    assert!(pixels(&mut bed) != drew, "it recoils");
+    bed.settle();
+    assert!(pixels(&mut bed) == drew, "and comes back");
+    pull(&mut bed, 900.0);
+    bed.settle();
+    let (on, at) = bed.screen.tree().focused().unwrap();
+    assert!(on != "title 22" && at.top >= bed.rect.top, "{on} at {at:?}");
 }
 
 /// Up from the shelf to a row that a finger scrolled out of view goes to the row's first item: none

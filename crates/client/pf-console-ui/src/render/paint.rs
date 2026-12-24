@@ -747,14 +747,6 @@ impl<'a> Walk<'a> {
                 font.leading(self.canvas, words, ink, x, y, look.room.width().into());
             }
             Kind::Scroll(s) => self.scroll(node, s, rect, view, look),
-            _ if n.cut => {
-                // Each scroll and painter in it cuts itself: a plate's shadow falls past the cut.
-                let inner = View {
-                    clip: Some(view.within(self.across(rect, view))),
-                    ..*view
-                };
-                self.children(node, &inner, look);
-            }
             _ => self.children(node, view, look),
         }
         if own.input.is_some() && !lifted && !self.leaves && self.typing.is_none() {
@@ -810,13 +802,6 @@ impl<'a> Walk<'a> {
         matches!(self.get(node).kind, Kind::Paint(_) | Kind::Str(..))
     }
 
-    /// `rect` with a screen's width more at each side: a push shows a screen smaller than it is.
-    fn across(&self, rect: Rect, view: &View) -> Rect {
-        let all = self.get(self.root).rect.with_offset(view.at);
-        let more = all.width();
-        Rect::from_ltrb(all.left - more, rect.top, all.right + more, rect.bottom)
-    }
-
     fn children(&mut self, node: NodeId, view: &View, look: Look<'a>) {
         for i in 0..self.nodes.child_count(node) {
             let child = self.nodes.child_at_index(node, i).expect("a child");
@@ -854,7 +839,7 @@ impl<'a> Walk<'a> {
         let mut clip = match s.axis {
             Axis::Vertical if s.page.is_some() => {
                 let all = self.canvas.local_clip_bounds().unwrap_or(rect);
-                let top = match blurs && s.page != Some(Page::Below) {
+                let top = match blurs {
                     true => rect.top.min(all.top),
                     false => rect.top,
                 };

@@ -596,8 +596,6 @@ pub(crate) enum Focus {
     Nearest { of: Vec<String>, or: String },
     /// Nowhere: the step finds nothing that way, and what has focus recoils from it.
     Refused(MenuDir),
-    /// Out of the screen's own nodes, to another screen that is drawn in one of them.
-    Away,
 }
 
 impl Outbox {
@@ -936,13 +934,35 @@ pub(crate) trait ScreenView {
 }
 
 impl Screen {
-    /// The shelf a launch leaves from: the Games tab's, or the games under the Hosts row.
-    pub(crate) fn shelf(&self) -> Option<&library::LibraryScreen> {
+    /// The shelf a launch leaves from: the Games tab's, or the games under the hosts while focus is
+    /// in them.
+    pub(crate) fn shelf(&self) -> Option<&library::Library> {
         match self {
             Screen::Library(l) => Some(l),
             Screen::Home(h) => h.shelf(),
             _ => None,
         }
+    }
+
+    /// The games this screen holds, wherever focus is, for what the shell does to their covers.
+    pub(crate) fn games_mut(&mut self) -> Option<&mut library::Library> {
+        match self {
+            Screen::Library(l) => Some(l.state_mut()),
+            Screen::Home(h) => h.state_mut().games_mut(),
+            _ => None,
+        }
+    }
+
+    /// Where [`Self::shelf`] drew title `id`, for a launch hold to grow out of. Empty where it did
+    /// not.
+    pub(crate) fn tile_rect(&self, id: &str) -> Rect {
+        let tree = match self {
+            Screen::Library(l) => l.peek(),
+            Screen::Home(h) => h.peek(),
+            _ => return Rect::new_empty(),
+        };
+        let drawn = self.shelf().map(|lib| lib.tile_rect(id, tree));
+        drawn.unwrap_or_else(Rect::new_empty)
     }
 
     /// [`ScreenView::raw`], but a finger never moves what is under an open field: it scrolls by

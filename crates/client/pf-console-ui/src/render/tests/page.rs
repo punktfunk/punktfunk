@@ -58,11 +58,6 @@ fn a_page_goes_only_as_far_as_it_takes_to_show_a_line_whole() {
     // Lines start at 30, 160 and 290 and are 100 high.
     assert_eq!([(); 4].map(|_| step(Down)), [0.0, 70.0, 70.0, 200.0]);
     assert_eq!([(); 4].map(|_| step(Up)), [150.0, 150.0, 0.0, 0.0]);
-    step(Down);
-    step(Down);
-    tree.leave(&mut |_, _| false);
-    frame_reduced(&mut tree);
-    assert_eq!(offset(&tree, scroll), 0.0, "focus is elsewhere");
 }
 
 /// A node hears how much of it stands above the end of its page, once and whenever that changes.
@@ -134,12 +129,11 @@ fn drawn(kind: Page) -> (i32, i32) {
 }
 
 /// Its own ends are at 90 and 190. What is drawn under a tray that blurs runs on to both ends of the
-/// canvas, but for a page that something is drawn above. Where nothing blurs it starts at its top.
+/// canvas. Where nothing blurs it starts at its top.
 #[test]
 fn a_page_is_drawn_to_the_ends_of_the_canvas() {
     assert_eq!(drawn(Page::Whole), (0, 299));
     assert_eq!(drawn(Page::Fades(16.0)), (0, 299));
-    assert_eq!(drawn(Page::Below), (88, 299));
     set_style_override(Some(Style::Off));
     assert_eq!(drawn(Page::Whole), (88, 299));
     set_style_override(None);
@@ -339,7 +333,7 @@ fn focus_goes_to_what_a_finger_brought_into_view() {
 }
 
 /// A finger parks a page where it lets go. The next step shows focus again, one that finds nothing
-/// that way too, and so does focus that goes elsewhere.
+/// that way too.
 #[test]
 fn a_refused_step_brings_a_parked_page_back_to_focus() {
     let (mut tree, scroll) = page(Page::Whole);
@@ -355,7 +349,6 @@ fn a_refused_step_brings_a_parked_page_back_to_focus() {
             tree.menu(MenuEvent::Move(MenuDir::Left), &mut |_, _| false);
         },
         |tree: &mut Tree| tree.refuse(MenuDir::Up),
-        |tree: &mut Tree| tree.leave(&mut |_, _| false),
     ] {
         park(&mut tree);
         steer(&mut tree);
@@ -416,29 +409,11 @@ fn a_page_that_gets_much_shorter_still_shows_something() {
     }
 }
 
-/// Focus that comes from elsewhere, once a finger lifts, leaves the page where that put it. A step
-/// into the page has it show what gets focus.
-#[test]
-fn focus_from_elsewhere_leaves_a_page_where_a_finger_parked_it() {
-    for (parked, stands) in [(true, 60.0), (false, 0.0)] {
-        let (mut tree, scroll) = page(Page::Whole);
-        let block = tree.child(tree.child(scroll, 1), 0);
-        tree.set(block, Attr::Id(Some("first".into())));
-        frame_reduced(&mut tree);
-        tree.leave(&mut |_, _| false);
-        let s = tree.scrolled(scroll).unwrap();
-        (s.follow, s.scroll.offset) = (!parked, 60.0);
-        tree.focus_on("first", &mut |_, _| false);
-        frame_reduced(&mut tree);
-        assert_eq!(offset(&tree, scroll), stands);
-    }
-}
-
 /// A target is drawn where it stands on screen, all of it where a part shows. What the page has
 /// scrolled away is drawn nowhere.
 #[test]
 fn a_target_is_drawn_where_any_of_it_shows() {
-    let (mut tree, scroll) = page(Page::Below);
+    let (mut tree, scroll) = page(Page::Whole);
     tree.set(scroll, Attr::Id(Some("page".into())));
     for (i, name) in ["first", "second"].into_iter().enumerate() {
         let line = tree.child(scroll, 1);
@@ -451,10 +426,10 @@ fn a_target_is_drawn_where_any_of_it_shows() {
     assert_eq!(tree.offset("page"), Some(0.0));
     let s = tree.scrolled(scroll).unwrap();
     s.follow = false;
-    s.scroll.jump(100.0);
+    s.scroll.jump(125.0);
     frame_reduced(&mut tree);
-    assert_eq!(tree.offset("page"), Some(100.0));
-    let second = Rect::from_xywh(0.0, 20.0, 400.0, 50.0);
+    assert_eq!(tree.offset("page"), Some(125.0));
+    let second = Rect::from_xywh(0.0, -5.0, 400.0, 50.0);
     assert_eq!(
         (tree.drawn("first"), tree.drawn("second")),
         (None, Some(second))

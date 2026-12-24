@@ -1,14 +1,17 @@
-//! What Home looks like: the row of tiles, the verbs that hang from the tile it goes by, and the
-//! room the games are drawn in. With focus in the games, all that stands over them slides up out
-//! of their way.
+//! What Home looks like: one page that scrolls, with the row of tiles, the verbs that hang from the
+//! tile it goes by, and the games of that host under them.
+//!
+//! The page moves no further than focus needs. While focus is on the hosts all of them shows, so the
+//! page stands at its start there. A finger leads it wherever it likes, and focus follows.
 
 use super::state::{keys, verb_id, Home, Msg, Spot};
 use super::tile::{draw_action_tile, draw_host_tile, ActionTile, TILE_CORNER, TILE_H, TILE_W};
 use super::{default_key, group_of, grouping, is_default, no_games, offer, playing_side, slot_at};
 use super::{verbs, Slot, Verb, FOCUS_LIFT, GAMES_AIR, GROUP_AIR, ROW_AIR, VERB_AIR};
-use crate::anim::{springs, SPRING_C, SPRING_K};
+use crate::anim::{SPRING_C, SPRING_K};
 use crate::model::HostRow;
-use crate::render::{Look, Painted, Painter};
+use crate::render::{Look, Painted, Painter, Tree};
+use crate::screens::library::{self, Under, PAGE, REVEAL_AIR};
 use crate::screens::Ctx;
 use crate::theme::{space, Fonts, Frame, Tone, Type};
 use crate::view::{prelude::*, Drawn};
@@ -17,7 +20,7 @@ use crate::widgets::{self, Pill, Size};
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Canvas, Rect};
 
-/// The node the games are drawn at. Host keys start with no `\0`.
+/// The node that holds the games, or says why there are none. Host keys start with no `\0`.
 pub(super) const GAMES: &str = "\0games";
 /// The most a tile takes of the row, so that a narrow screen shows the next one.
 const TILE_SHARE: f64 = 0.8;
@@ -26,49 +29,52 @@ const VERBS_BLEED: f64 = 32.0;
 
 /// A tile of the row.
 #[derive(Clone, PartialEq)]
-pub(super) struct Entry {
+pub(crate) struct Entry {
     pub(super) key: String,
     pub(super) face: Painted,
     /// The name of the band it is the first card of.
     pub(super) caption: Option<String>,
 }
 
-/// `at` is the place of the tile the row goes by, and `verbs` are its own. `games`: there are
-/// titles under it. `line` says why there are none. While a finger has the page (`held`), its verbs
-/// show wherever focus is.
+/// `at` is the place of the tile the row goes by, and `verbs` are its own. `games` stand under it,
+/// and `titles` says that they have some to walk. Without them `line` says why there are none.
 #[component]
-pub(super) fn View(
+pub(crate) fn View(
     tiles: Vec<Entry>,
     at: usize,
-    on: Spot,
     verbs: Vec<(Verb, String)>,
-    games: bool,
+    games: Option<library::ViewProps>,
+    titles: bool,
     line: Option<String>,
     captions: bool,
-    held: bool,
 ) -> Element {
+    let mut high = use_signal(|| 0.0);
     let row_air = ROW_AIR + if captions { GROUP_AIR } else { 0.0 };
     let under = match verbs.is_empty() {
         true => 0.0,
         false => VERB_AIR + Size::Control.h(),
     };
-    let away = on == Spot::Games;
-    let fade = |to| To(to, springs::FOCUS.kc());
+    // From the hosts' own heights and not from where the games are: the page scrolls those.
+    let room = (high() - (row_air + TILE_H + under + GAMES_AIR)).max(0.0);
     let some = !verbs.is_empty();
     // Down always lands on the first verb.
-    let down = match (some, games) {
+    let down = match (some, titles) {
         (true, _) => Some(Spot::Verb(0)),
         (false, true) => Some(Spot::Games),
         (false, false) => None,
     };
     rsx! {
-        column {
+        scroll {
+            id: PAGE,
             grow: true,
-            cut: true,
-            onsecondary: |_| send(Msg::Options),
-            ontertiary: |_| send(Msg::Settings),
+            follow: Follow::Shown(REVEAL_AIR as f32),
+            page: Page::Whole,
+            led: true,
+            onroom: move |e: Event<(f64, f64)>| high.set(e.data().1),
             column {
-                slides: Slide { way: row_air + TILE_H + under, up: (!held).then_some(away) },
+                whole: 0.0,
+                onsecondary: |_| send(Msg::Options),
+                ontertiary: |_| send(Msg::Settings),
                 scroll {
                     sideways: true,
                     follow: Follow::Start,
@@ -115,10 +121,9 @@ pub(super) fn View(
                         hangs: true,
                         bleed: VERBS_BLEED,
                         gap: space::CONTROL_GAP,
-                        opacity: fade(if away && !held { 0.0 } else { 1.0 }),
                         onmove: move |e: Event<MenuDir>| match *e.data() {
                             MenuDir::Up => send(Msg::Go(Spot::Tile)),
-                            MenuDir::Down if games => send(Msg::Go(Spot::Games)),
+                            MenuDir::Down if titles => send(Msg::Go(Spot::Games)),
                             _ => {}
                         },
                         onback: |_| send(Msg::Go(Spot::Tile)),
@@ -135,10 +140,25 @@ pub(super) fn View(
                     }
                 }
                 column { height: GAMES_AIR }
+            }
+            if let Some(games) = games {
+                column {
+                    id: GAMES,
+                    onback: |_| send(Msg::Go(Spot::Tile)),
+                    Games { games, room }
+                }
+            } else {
                 paint { id: GAMES, height: LINE_H, painter: Painted::new(Line(line)) }
             }
         }
     }
+}
+
+/// The games' own component, whose messages are Home's here.
+#[component]
+fn Games(games: library::ViewProps, room: f64) -> Element {
+    use_messages(Msg::Games);
+    rsx! { Under { games, room } }
 }
 
 impl Drawn for Home {
@@ -154,28 +174,39 @@ impl Drawn for Home {
                 .collect(),
             _ => Vec::new(),
         };
-        let line = match self.shelf_live(ctx.hosts) {
-            true => None,
-            false if ctx.hosts.is_empty() => Some(pf_l10n::client::hosts_empty_body().into()),
+        let live = self.live(ctx.hosts);
+        // Before the games' titles are asked after: this lists them anew where they are others.
+        let games = live.map(|g| {
+            let mut games = g.props(ctx);
+            games.on = games.on.filter(|_| self.below());
+            games
+        });
+        let line = match ctx.hosts.is_empty() {
+            true => Some(pf_l10n::client::hosts_empty_body().into()),
             false => no_games(&slot),
         };
         ViewProps {
             tiles: entries(ctx),
             at: self.at(ctx.hosts),
-            on: self.on,
             verbs,
-            games: self.games(ctx.hosts),
-            line,
+            titles: live.is_some_and(library::Library::has_titles),
+            line: line.filter(|_| games.is_none()),
+            games,
             captions: grouping(ctx.settings) != "none",
-            held: self.held,
         }
     }
 
-    fn on_change(&self, was: &ViewProps, _: &ViewProps) -> Option<Msg> {
+    fn on_change(&self, was: &ViewProps, now: &ViewProps) -> Option<Msg> {
         let mut tiles = was.tiles.iter();
         let at = tiles.position(|t| self.key.as_ref() == Some(&t.key));
         let at = at.unwrap_or(was.at);
-        Some(Msg::Changed { at })
+        let games = (self.games.as_ref()).zip(was.games.as_ref().zip(now.games.as_ref()));
+        let games = games.and_then(|(g, (was, now))| g.on_change(was, now));
+        Some(Msg::Changed { at, games })
+    }
+
+    fn on_frame(&self, k: f64, tree: &Tree) -> Option<Msg> {
+        self.games.as_ref()?.on_frame(k, tree).map(Msg::Games)
     }
 }
 
@@ -207,7 +238,7 @@ fn entries(ctx: &Ctx) -> Vec<Entry> {
 
 /// What a tile shows, whole.
 #[derive(Clone, PartialEq)]
-pub(super) enum Face {
+pub(crate) enum Face {
     Host {
         host: Box<HostRow>,
         /// The default host's card.

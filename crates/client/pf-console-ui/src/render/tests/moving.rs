@@ -92,7 +92,7 @@ fn a_clock_out_of_sight_asks_for_no_frame() {
     fn send(tree: &mut Tree, node: NodeId, moves: Moves, to: f64) {
         tree.set(node, Attr::Send(moves, Some(To(to, KC))));
     }
-    let ways: [(&str, Hide); 4] = [
+    let ways: [(&str, Hide); 3] = [
         ("scrolled out", |t, _, out| {
             let dir = if out { MenuDir::Down } else { MenuDir::Up };
             for _ in 0..9 {
@@ -101,10 +101,6 @@ fn a_clock_out_of_sight_asks_for_no_frame() {
         }),
         ("past the surface", |t, [scroll, _], out| {
             send(t, scroll, Moves::Y, if out { -400.0 } else { 0.0 });
-        }),
-        ("cut away", |t, [scroll, _], out| {
-            t.set(t.root(), Attr::Cut(true));
-            send(t, scroll, Moves::Y, if out { 400.0 } else { 0.0 });
         }),
         ("at no strength", |t, [_, clock], out| {
             send(t, clock, Moves::Opacity, if out { 0.0 } else { 1.0 });

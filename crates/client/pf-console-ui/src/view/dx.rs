@@ -18,7 +18,7 @@
 use crate::el::Group;
 use crate::render::{
     Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Most, Moves, Page,
-    Painted, Pin, Recoil, Slide, Span, Tight, To, Touched, Tree,
+    Painted, Pin, Recoil, Span, Tight, To, Touched, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -54,7 +54,6 @@ pub(crate) fn send<M: 'static>(msg: M) {
 /// Has a screen show the component of another state that it holds: the messages `M` of that state,
 /// which the components under this one send, reach the screen as `wrap` makes them its own. Every
 /// other message passes.
-#[cfg_attr(not(test), allow(dead_code))] // Home shows the games so.
 pub(crate) fn use_messages<M: 'static, N: 'static>(wrap: fn(M) -> N) {
     use_hook(|| {
         let around: Post = dioxus_core::consume_context();
@@ -536,7 +535,6 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "input" => Attr::Input(own(name, value)),
         "label" => Attr::Label(words()),
         "yields" => Attr::Yields(on()),
-        "cut" => Attr::Cut(on()),
         "dark" => Attr::Dark(on()),
         "aims" => Attr::Aims(on()),
         "bare" => Attr::Bare(on()),
@@ -559,7 +557,6 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "lifts" => Attr::Lifts(words()),
         "recoil" => Attr::Recoil(own(name, value)),
         "carousel" => Attr::Carousel(on()),
-        "slides" => Attr::Slide(own(name, value)),
         "sideways" => Attr::Sideways(on()),
         "follow" => Attr::Follow(own(name, value)),
         "tight" => Attr::Tight(own(name, value)),
@@ -593,7 +590,7 @@ macro_rules! values {
     };
 }
 
-values! { Painted Type Tone To Enter Absent Recoil Slide Follow Tight Page Pin Most Group Input }
+values! { Painted Type Tone To Enter Absent Recoil Follow Tight Page Pin Most Group Input }
 
 /// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
@@ -626,9 +623,9 @@ pub(crate) mod dioxus_elements {
 
     elements! {
         column {
-            width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
+            width max_width max_share most height fill grow least yields gap padding center edge dark focusable
             autofocus group modal label id pin clear whole over
-            shift_x shift_y scale opacity enter exit shown recoil slides glides
+            shift_x shift_y scale opacity enter exit shown recoil glides
         }
         row {
             width max_width height max_high fill grow least gap padding center edge focusable
@@ -702,8 +699,7 @@ pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send, use_messages};
     pub(crate) use crate::el::{Axis, Group};
     pub(crate) use crate::render::{
-        Absent, Align, Enter, Follow, Input, Most, Page, Pin, Recoil, Slide, Span, Tight, To,
-        Touched,
+        Absent, Align, Enter, Follow, Input, Most, Page, Pin, Recoil, Span, Tight, To, Touched,
     };
     pub(crate) use dioxus_core::{use_hook, Element, Event, EventHandler};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};

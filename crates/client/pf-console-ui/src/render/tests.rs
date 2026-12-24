@@ -646,16 +646,11 @@ fn a_node_asks_for_focus_when_it_comes() {
         tree.append(scroll, choice);
         choice
     };
-    let choice = opens(&mut tree);
+    opens(&mut tree);
     tree.menu(MenuEvent::Move(MenuDir::Up), &mut |_, _| false);
     assert_eq!(tree.focus, Some(blocks[19]), "a step counts from it");
     frame(&mut tree);
     assert_eq!(tree.focus, Some(blocks[19]), "once");
-    tree.remove(choice);
-    tree.leave(&mut |_, _| false);
-    opens(&mut tree);
-    frame(&mut tree);
-    assert_eq!(tree.focus, None, "focus is outside the tree");
 }
 
 /// A block 100 wide and 40 high in `parent`.
@@ -746,41 +741,22 @@ fn a_node_hears_that_focus_left_it() {
     frame_heard(&mut tree, (400.0, 300.0), 1.0, &mut hear);
     tree.remove(blocks[2]);
     frame_heard(&mut tree, (400.0, 300.0), 1.0, &mut hear);
-    tree.leave(&mut hear);
     use Event::{Blur, Focus};
     assert_eq!(heard[..3], [(0, Focus), (0, Blur), (1, Focus)]);
     assert_eq!(heard[3..5], [(1, Blur), (2, Focus)], "it takes none");
-    assert_eq!(
-        heard[5..],
-        [(3, Focus), (3, Blur)],
-        "gone, then out of the tree"
-    );
+    assert_eq!(heard[5..], [(3, Focus)], "gone");
 }
 
-/// Focus outside the tree lights nothing here, and comes back to the node that is named or
-/// hovered.
+/// Focus goes to the node that is named, if it takes any.
 #[test]
-fn focus_leaves_the_tree_and_comes_back_by_name() {
+fn focus_goes_to_a_node_by_its_name() {
     let (mut tree, scroll, blocks) = list(3);
     for (b, id) in blocks.iter().zip(["a", "b", "c"]) {
         tree.set(*b, Attr::Id(Some(id.into())));
         tree.listen(*b, "focus", true);
     }
     tree.set(scroll, Attr::Id(Some("list".into())));
-    rest_after(&mut tree, &[MenuDir::Down]);
-    assert_eq!(tree.plate_rect().unwrap().0, tree.rect("b").unwrap());
-    tree.leave(&mut |_, _| false);
     frame(&mut tree);
-    assert!(tree.plate_busy(), "the plate fades");
-    for _ in 0..90 {
-        frame(&mut tree);
-    }
-    assert!(tree.focus.is_none() && !tree.animating());
-    assert_eq!(tree.node(blocks[1]).lit, 0.0);
-    assert!(tree.plate_rect().is_none(), "the plate has faded");
-    let right = tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| true);
-    assert!(matches!(right, Some(MenuPulse::Boundary)) && tree.focus.is_none());
-
     let mut heard = Vec::new();
     let mut hear = |name, ev| {
         heard.push((name, ev));
@@ -789,11 +765,9 @@ fn focus_leaves_the_tree_and_comes_back_by_name() {
     assert!(tree.focus_on("c", &mut hear));
     assert!(!tree.focus_on("list", &mut hear), "it takes no focus");
     assert_eq!(heard, [(2, Event::Focus)]);
-    frame(&mut tree);
+    rest_after(&mut tree, &[]);
     assert_eq!(tree.focus, Some(blocks[2]));
-    tree.leave(&mut |_, _| false);
-    let over = at(100.0, 25.0, PointerKind::Move);
-    assert!(tree.pointer(over, &mut |_, _| false) && tree.focus == Some(blocks[0]));
+    assert_eq!(tree.plate_rect().unwrap().0, tree.rect("c").unwrap());
 
     let from = tree.room_from("b").unwrap();
     assert_eq!(from, Rect::from_ltrb(0.0, 50.0, 400.0, 300.0));
@@ -2090,69 +2064,6 @@ fn a_tap_on_a_flying_carousel_acts_on_nothing() {
     assert!(tap(&mut tree));
 }
 
-/// A node that slides goes with a finger one to one, also one that lands on it in flight. Let go of,
-/// it goes on at the finger's speed: toward a flick, or else to the other end from a fifth of the way
-/// on. Its owner can send it after that, and under Reduce Motion it is there at once.
-#[test]
-fn a_slide_goes_with_a_finger_and_lands_on_an_end() {
-    let mut tree = Tree::default();
-    let page = tree.create(Kind::Column);
-    tree.append(tree.root(), page);
-    let on = block(&mut tree, 50.0);
-    tree.append(page, on);
-    let slide = |up| Attr::Slide(Some(Slide { way: 100.0, up }));
-    tree.set(page, slide(Some(false)));
-    frame(&mut tree);
-    let drag = |tree: &mut Tree, dy: f64, vy: f64| {
-        for kind in [
-            PointerKind::PanStart { horizontal: false },
-            PointerKind::Pan { dx: 0.0, dy },
-        ] {
-            assert!(tree.pan(at(60.0, 200.0, kind), &mut |_, _| false));
-        }
-        let was = tree.on_screen(on).top;
-        frame(tree);
-        assert!((tree.on_screen(on).top - was - dy as f32).abs() < 0.001);
-        tree.pan(
-            at(60.0, 200.0, PointerKind::Fling { vx: 0.0, vy }),
-            &mut |_, _| false,
-        );
-        let was = tree.on_screen(on).top;
-        frame(tree);
-        tree.on_screen(on).top - was
-    };
-    let rests = |tree: &mut Tree, top: f32, left: f64, up: bool| {
-        (0..60).for_each(|_| frame(tree));
-        assert_eq!(
-            (tree.on_screen(on).top, tree.slides()),
-            (top, Some((left, up)))
-        );
-        assert!(!tree.animating());
-    };
-    drag(&mut tree, -15.0, 0.0);
-    rests(&mut tree, 0.0, 100.0, false);
-    drag(&mut tree, -25.0, 0.0);
-    rests(&mut tree, -100.0, 0.0, true);
-    drag(&mut tree, 15.0, 0.0);
-    rests(&mut tree, -100.0, 0.0, true);
-    let first = drag(&mut tree, 10.0, 600.0);
-    assert!((first - 600.0 / 60.0).abs() < 3.0, "{first}");
-    rests(&mut tree, 0.0, 100.0, false);
-
-    tree.set(page, slide(Some(true)));
-    (0..4).for_each(|_| frame(&mut tree));
-    drag(&mut tree, 5.0, 900.0);
-    tree.set(page, slide(None));
-    rests(&mut tree, 0.0, 100.0, false);
-    drag(&mut tree, -20.0, -900.0);
-    tree.set(page, slide(Some(false)));
-    rests(&mut tree, 0.0, 100.0, false);
-
-    tree.set(page, slide(Some(true)));
-    frame_reduced(&mut tree);
-    assert_eq!(tree.on_screen(on).top, -100.0);
-}
-
 /// Three steps between two frames: the way back up leads to the card focus went down from.
 #[test]
 fn a_quick_step_down_still_remembers_its_card() {
@@ -2210,65 +2121,6 @@ fn a_row_hangs_from_the_card_it_belongs_to() {
     rest_after(&mut tree, &[Down]);
     tree.menu(MenuEvent::JumpBack, &mut |_, _| false);
     assert_eq!(tree.focus, Some(cards[2]));
-}
-
-/// What a page slides out of its room does not show there, and takes no pointer.
-/// The cut is for what a node holds. The shadow of the plate falls past it, as past a scroll's
-/// edge.
-#[test]
-fn a_plates_shadow_falls_past_a_cut() {
-    let mut tree = Tree::default();
-    let room = tree.create(Kind::Column);
-    let card = block(&mut tree, 40.0);
-    tree.append(tree.root(), room);
-    tree.append(room, card);
-    let air = block(&mut tree, 14.0);
-    tree.set(air, Attr::Focusable(None));
-    tree.append(room, air);
-    tree.set(room, Attr::Cut(true));
-    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
-    let white = skia_safe::Color::WHITE;
-    let (ui, fonts) = (Frame::default(), test_fonts(&[]));
-    let rect = Rect::from_wh(400.0, 300.0);
-    for _ in 0..30 {
-        let canvas = surface.canvas();
-        canvas.clear(white);
-        tree.frame(canvas, &ui, &fonts, rect, 1.0, 1.0 / 60.0, &mut |_, _| {
-            false
-        });
-    }
-    let info = skia_safe::ImageInfo::new_n32_premul((1, 1), None);
-    for y in 0..90 {
-        let mut b = [0u8; 4];
-        surface.read_pixels(&info, &mut b, 4, (200, y));
-        print!("{y}:{} ", b[0]);
-    }
-    let mut below = [0; 4];
-    assert!(surface.read_pixels(&info, &mut below, 4, (200, 56)));
-    assert!(below[0] < 250, "{below:?}: 2 px past the cut");
-}
-
-#[test]
-fn a_cut_node_hides_what_slides_out_of_it() {
-    let mut tree = Tree::default();
-    let (room, page) = (tree.create(Kind::Column), tree.create(Kind::Column));
-    let first = block(&mut tree, 40.0);
-    tree.append(tree.root(), room);
-    tree.append(room, page);
-    tree.append(page, first);
-    let second = block(&mut tree, 40.0);
-    tree.append(page, second);
-    let kc = crate::anim::springs::FOCUS.kc();
-    tree.set(page, Attr::Send(Moves::Y, Some(To(-20.0, kc))));
-    let up = at(100.0, -10.0, PointerKind::Press);
-    for cut in [false, true] {
-        tree.set(room, Attr::Cut(cut));
-        frame(&mut tree);
-        assert_eq!(tree.target_rect(0).unwrap().top, -20.0);
-        assert_eq!(tree.pointer(up, &mut |_, _| true), !cut);
-    }
-    let shows = tree.places.visible(tree::id(first)).unwrap();
-    assert_eq!((shows.top, shows.bottom), (0.0, 20.0));
 }
 
 /// A card takes the width it wants, and on a narrow screen the share of the row that lets the
@@ -2753,12 +2605,11 @@ fn a_tree_names_the_rectangles_it_painted() {
         assert_covered(&mut tree, 2.0, "words");
     }
 
-    // The plate waits a frame, then shows. Its shadow falls past the list and past a cut, and a
-    // list's soft edge blurs its blocks into the gaps between them.
+    // The plate waits a frame, then shows. Its shadow falls past the list, and a list's soft edge
+    // blurs its blocks into the gaps between them.
     let (mut list, scroll, _) = list(8);
     list.set(scroll, Attr::Gap(Some(30.0)));
     let (mut row, _, _) = page(8, Follow::Start);
-    row.set(row.root(), Attr::Cut(true));
     let (down, right) = (MenuDir::Down, MenuDir::Right);
     for (tree, dir, what) in [(&mut list, down, "a list"), (&mut row, right, "a row")] {
         for n in 0..40 {
@@ -3257,16 +3108,20 @@ fn whole_pixels_leave_words_the_room_they_measured() {
     assert!(short > 0);
 }
 
-/// A plate that loses its target fades out in the row it was in: nothing puts it somewhere else.
+/// A plate that loses its target fades out on the card it was on, in the row that goes back to its
+/// start: nothing puts it somewhere else.
 #[test]
 fn a_lost_plate_fades_out_where_it_was() {
-    let (mut tree, _, _) = page(8, Follow::Start);
+    let (mut tree, _, cards) = page(8, Follow::Start);
     rest_after(&mut tree, &[MenuDir::Right, MenuDir::Right]);
-    let was = tree.plate_rect().unwrap().0;
-    tree.leave(&mut |_, _| false);
+    for target in tree.targets().to_vec() {
+        tree.set(target, Attr::Focusable(None));
+    }
     frame(&mut tree);
-    let now = tree.plate_rect().unwrap().0;
-    assert_eq!(now, was);
+    assert_eq!(tree.plate_rect().unwrap().0, tree.on_screen(cards[2]));
+    assert!(tree.focus.is_none() && tree.plate_busy(), "it fades");
+    rest_after(&mut tree, &[]);
+    assert!(tree.plate_rect().is_none() && !tree.animating());
 }
 
 #[test]
@@ -3277,9 +3132,8 @@ fn a_refused_move_pushes_only_the_drawing() {
     tree.append(tree.root(), above);
     let all = tree.create(Kind::Column);
     tree.set(all, Attr::Recoil(Some(Recoil::Drawn)));
-    tree.set(all, Attr::Cut(true));
     tree.append(tree.root(), all);
-    let seen = Rc::new(Cell::new((0.0, 0.0, 0)));
+    let seen = Rc::new(Cell::new((0.0, 0.0)));
     let card = tree.create(Kind::Paint(Some(Painted::new(Where(seen.clone())))));
     tree.set(card, Attr::Focusable(Some(4.0)));
     tree.append(all, card);
@@ -3290,15 +3144,14 @@ fn a_refused_move_pushes_only_the_drawing() {
     for (dir, push) in [(MenuDir::Right, (-1.0, 0.0)), (MenuDir::Up, (0.0, 1.0))] {
         tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
         frame(&mut tree);
-        let (x, y, cut) = seen.get();
+        let (x, y) = seen.get();
         assert_eq!((sign(x), sign(y)), push, "{dir:?}");
-        assert_eq!(cut, 40, "what cuts it stays");
         assert_eq!(tree.target_rect(0), Some(at));
         assert_eq!(tree.plate_rect().unwrap().0, at);
         for _ in 0..90 {
             frame(&mut tree);
         }
-        assert_eq!(seen.get(), (0.0, 0.0, 40), "back again");
+        assert_eq!(seen.get(), (0.0, 0.0), "back again");
         assert_eq!(tree.done, tree::Work::default());
     }
 }
@@ -3311,9 +3164,9 @@ fn sign(v: f32) -> f32 {
     }
 }
 
-/// Says how far the canvas is moved when it draws, and from which row of pixels on it shows.
+/// Says how far the canvas is moved when it draws.
 #[derive(PartialEq)]
-struct Where(Rc<Cell<(f32, f32, i32)>>);
+struct Where(Rc<Cell<(f32, f32)>>);
 
 impl Painter for Where {
     fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
@@ -3322,8 +3175,7 @@ impl Painter for Where {
 
     fn paint(&self, canvas: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, _: &Look) {
         let m = canvas.local_to_device_as_3x3();
-        let top = canvas.device_clip_bounds().unwrap().top;
-        self.0.set((m.translate_x(), m.translate_y(), top));
+        self.0.set((m.translate_x(), m.translate_y()));
     }
 }
 
@@ -3394,9 +3246,6 @@ fn a_look_changes_at_once_with_focus() {
     tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
     frame(&mut tree);
     assert_eq!((on(0), on(1)), (false, true));
-    tree.leave(&mut |_, _| false);
-    frame(&mut tree);
-    assert_eq!((on(0), on(1)), (false, false));
 }
 
 #[test]

@@ -91,7 +91,6 @@ impl<S: Drawn> Hosted<S> {
                 Focus::Nearest { or, .. } => drop(host.focus(&near.unwrap_or(or), fx, step)),
                 Focus::Refused(dir) => host.tree().refuse(dir),
                 Focus::On(id) => drop(host.focus(&id, fx, step)),
-                Focus::Away => host.blur(fx, step),
             }
         }
     }

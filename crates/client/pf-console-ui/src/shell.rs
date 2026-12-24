@@ -18,7 +18,7 @@ use crate::platform::Platform;
 #[cfg(test)]
 use crate::pointer::DRAG_TICK_DP;
 use crate::pointer::{Pointer, PointerKind, Touch};
-use crate::screens::home::HomeScreen;
+use crate::screens::home::{self, HomeScreen};
 use crate::screens::pair;
 use crate::screens::players::PadAction;
 use crate::screens::{Bg, ConnectIntent, Ctx, Device, Nav, Outbox, Raw, Screen};
@@ -1122,14 +1122,13 @@ impl Shell {
         let (mut ctx, Screen::Home(home)) = self.ctx_and_top() else {
             return;
         };
-        let Some(host) = home.wants_shelf(ctx.hosts, &ctx.library.req().host) else {
+        let mut fx = Outbox::default();
+        home.tell(home::Msg::Fetch, &mut ctx, &mut fx);
+        let asked = home.focused(ctx.hosts).filter(|_| !fx.cmds.is_empty());
+        let Some(host) = asked.cloned() else {
             return;
         };
-        let host = host.clone();
-        let shelf = crate::screens::library::LibraryScreen::embedded(&host);
-        // All this asks for is where Home's focus goes, and Home has taken that when it returns.
-        home.set_shelf(shelf, &mut ctx, &mut Outbox::default());
-        self.send_cmd(ConsoleCmd::fetch_library(&host));
+        self.apply(fx);
         self.ask_profiles(&host);
     }
 
@@ -1359,10 +1358,8 @@ impl Shell {
             .iter_mut()
             .chain(self.parked.iter_mut().flatten())
         {
-            match screen {
-                Screen::Library(l) => l.warm(poster),
-                Screen::Home(h) => h.shelf_mut().into_iter().for_each(|l| l.warm(poster)),
-                _ => {}
+            if let Some(games) = screen.games_mut() {
+                games.warm(poster);
             }
         }
     }
@@ -1380,8 +1377,7 @@ impl Shell {
                 _ => None,
             });
         let usable = |h: &&HostRow| h.paired && h.saved;
-        home.and_then(HomeScreen::focused_key)
-            .and_then(|k| self.hosts.iter().find(|h| h.key == k))
+        home.and_then(|h| h.focused(&self.hosts))
             .filter(usable)
             .or_else(|| self.hosts.iter().find(usable))
     }
@@ -2052,7 +2048,10 @@ impl Shell {
             // The menu that asks for this has left by now, and Home stands under no other screen
             // that raises one. All it asks for is where its focus goes, which it takes itself.
             let below = match self.ctx_and_top() {
-                (mut ctx, Screen::Home(home)) => home.browse(&mut ctx, &mut Outbox::default()),
+                (mut ctx, Screen::Home(home)) => {
+                    let to = home::Msg::Browse;
+                    home.tell(to, &mut ctx, &mut Outbox::default()).is_some()
+                }
                 _ => false,
             };
             if !below {

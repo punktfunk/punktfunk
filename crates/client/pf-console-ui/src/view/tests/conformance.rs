@@ -433,7 +433,6 @@ impl Rolls {
                 tree.focus_on(&key.to_string(), fire);
                 return;
             }
-            8 => return tree.leave(fire),
             _ => return self.point(tree, fire),
         };
         tree.menu(menu, fire);

@@ -12,7 +12,7 @@
 //!
 //! What leaves takes no input and hears nothing. A tree that leaves as a whole answers none.
 
-use super::motion::{along, stands, Sliding, LEFT};
+use super::motion::{along, stands, LEFT};
 use super::tree::{id, Kind, Node, Scrolled, Surface, Tree};
 use super::{Event, Fire, Follow, Touched};
 use crate::anim::{SPRING_C, SPRING_K};
@@ -263,8 +263,7 @@ impl Tree {
     }
 
     /// A finger's drag: the scroll it started on along its axis follows it, and flies on at its
-    /// lift. A drag up or down that started on none goes to the node that slides
-    /// ([`super::Slide`]). `false` when nothing takes it.
+    /// lift. `false` when nothing takes it.
     pub(crate) fn pan(&mut self, p: Pointer, fire: Fire) -> bool {
         if self.deaf() {
             return false;
@@ -276,27 +275,20 @@ impl Tree {
         }
         self.dragging = (self.dragging)
             .filter(|d| self.nodes.get_node_context(*d).is_some() && !self.leaves(*d));
-        let k = self.places.k;
-        let taken = match self.slid() {
-            Some(s) => {
-                s.drag(p.kind, k);
-                true
+        let taken = self.dragged(|s| match p.kind {
+            PointerKind::PanStart { .. } => {
+                s.scroll.pan(0.0);
+                (s.follow, s.let_go) = (false, false);
             }
-            None => self.dragged(|s| match p.kind {
-                PointerKind::PanStart { .. } => {
-                    s.scroll.pan(0.0);
-                    (s.follow, s.let_go) = (false, false);
-                }
-                PointerKind::Pan { dx, dy } => s.scroll.pan(-s.along(dx, dy)),
-                PointerKind::Fling { vx, vy } => {
-                    s.scroll.release(-s.along(vx, vy));
-                    // Past an end it is on its way back from now on: a layout would put it there.
-                    s.scroll.tick(0.0);
-                    s.let_go = true;
-                }
-                _ => {}
-            }),
-        };
+            PointerKind::Pan { dx, dy } => s.scroll.pan(-s.along(dx, dy)),
+            PointerKind::Fling { vx, vy } => {
+                s.scroll.release(-s.along(vx, vy));
+                // Past an end it is on its way back from now on: a layout would put it there.
+                s.scroll.tick(0.0);
+                s.let_go = true;
+            }
+            _ => {}
+        });
         if matches!(p.kind, PointerKind::Fling { .. }) {
             self.dragging = None;
         }
@@ -332,8 +324,7 @@ impl Tree {
                         .unwrap_or(s),
                 )
             }
-            None if horizontal => under(Axis::Vertical).filter(led),
-            None => self.sliding(),
+            None => under(Axis::Vertical).filter(led),
         }
     }
 
@@ -426,26 +417,6 @@ impl Tree {
         (held().filter(ahead).min_by(nearest)).or_else(|| held().min_by(nearest))
     }
 
-    /// The node that slides, as last listed.
-    fn sliding(&self) -> Option<NodeId> {
-        let slides = |n: &NodeId| self.node(*n).motion.as_ref()?.slide.as_ref();
-        (self.moving().iter().copied()).find(|n| slides(n).is_some())
-    }
-
-    /// The slide a finger drags.
-    fn slid(&mut self) -> Option<&mut Sliding> {
-        let node = self.nodes.get_node_context_mut(self.dragging?)?;
-        node.motion.as_mut()?.slide.as_mut()
-    }
-
-    /// How much further up the node that slides can go, px, and whether it is up or on its way
-    /// there.
-    pub(crate) fn slides(&self) -> Option<(f64, bool)> {
-        let s = (self.node(self.sliding()?).motion.as_ref()?.slide).as_ref()?;
-        let left = (s.scroll.max - s.scroll.offset).max(0.0);
-        Some((f64::from(left * self.places.k), s.up))
-    }
-
     fn dragged(&mut self, act: impl FnOnce(&mut Scrolled)) -> bool {
         let taken = (self.dragging.and_then(|s| self.scrolled(s)).map(act)).is_some();
         self.steered |= taken;
@@ -453,8 +424,7 @@ impl Tree {
     }
 
     /// Takes focus to the target called `id`, from wherever it is. One that a modal node lies over
-    /// gets it once that is gone, and its scroll goes there now. A scroll that a finger parked while
-    /// focus was in no node here stays. `false` when there is none.
+    /// gets it once that is gone, and its scroll goes there now. `false` when there is none.
     pub(crate) fn focus_on(&mut self, id: &str, fire: Fire) -> bool {
         if self.deaf() {
             return false;
@@ -464,7 +434,6 @@ impl Tree {
         let Some(to) = self.targets().iter().copied().find(called) else {
             return false;
         };
-        let away = self.away;
         if self.reach().contains(&to) {
             self.give(to, fire);
         } else {
@@ -472,9 +441,7 @@ impl Tree {
             self.reseat(fire);
             self.behind.push(to);
         }
-        if !away {
-            self.follow_again(to);
-        }
+        self.follow_again(to);
         true
     }
 
@@ -520,6 +487,7 @@ impl Tree {
     }
 
     /// How far down the scroll called `id` is, px. `None` where there is none.
+    #[cfg(test)]
     pub(crate) fn offset(&self, id: &str) -> Option<f32> {
         let scroll = self.find(self.root(), &|n| n.id.as_deref() == Some(id))?;
         match &self.node(scroll).kind {
@@ -535,18 +503,6 @@ impl Tree {
             self.follow_again(on);
             self.kick(on, dir);
         }
-    }
-
-    /// Focus goes to something that is no node here, and the node that had it hears so. Nothing in
-    /// the tree has it until [`Self::focus_on`] or a pointer brings it back. Each scroll that focus
-    /// was in goes to where it stands without.
-    pub(crate) fn leave(&mut self, fire: Fire) {
-        self.away = true;
-        let left = self.focus.take();
-        if let Some(left) = left.filter(|n| self.nodes.get_node_context(*n).is_some()) {
-            self.follow_again(left);
-        }
-        self.blur(left, fire);
     }
 
     /// Tells `node` that focus left it, if it still stands.
@@ -595,7 +551,7 @@ impl Tree {
 
     /// With `now` it waits for no frame.
     fn seat(&mut self, now: bool, fire: Fire) {
-        if self.deaf() || self.away {
+        if self.deaf() {
             return;
         }
         let focus = self.focus;
@@ -848,7 +804,7 @@ impl Tree {
     }
 
     fn give(&mut self, to: NodeId, fire: Fire) {
-        (self.away, self.heir, self.comes) = (false, None, None);
+        (self.heir, self.comes) = (None, None);
         self.vacated = None;
         let was = self.focus.replace(to).filter(|was| *was != to);
         self.blur(was, fire);

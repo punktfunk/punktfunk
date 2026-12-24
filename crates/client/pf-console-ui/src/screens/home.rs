@@ -8,30 +8,24 @@
 //! with…, who plays, Wake, Details…), then the games; Y (OK held on a remote) opens the
 //! card's menu; X jumps to Settings; Up from the row, or B, is the tab strip's.
 //!
-//! The games are the Games tab's grid for that host ([`LibraryScreen::embedded`]). The
-//! shell fetches them once the row settles on a paired, online host. With focus in them
-//! the row and verbs slide up out of the way; Up from their top row returns to the verbs.
+//! The games are the Games tab's grid for that host, in one page with the row. The shell has
+//! them fetched once the row settles on a paired, online host. Up from their top row returns to
+//! the verbs.
 //!
 //! Discovery churns the list; focus follows the tile key, not the index. A press on
 //! another card only focuses it; a second press connects. Pin with the tests in this
 //! module: key-follow, confirm routing, verbs, pinned-card preset, trailing Add Host.
 //!
 //! This file says what each tile is and does. [`state`] holds what Home knows, [`view`] how it
-//! looks, [`tile`] draws a tile, and [`screen`] has the games under the row, which are a screen
-//! of their own.
+//! looks, and [`tile`] draws a tile.
 
-use crate::glyphs::Hint;
 use crate::model::{ConsoleCmd, HostRow};
-use crate::pointer::{Pointer, PointerKind};
 use crate::screens::card_menu::{Action, CardMenu};
-use crate::screens::library::LibraryScreen;
 use crate::screens::pair::{Offer, Pair};
 use crate::screens::profiles::ProfilesScreen;
-use crate::screens::{Ctx, Outbox, Screen, ScreenView};
-use crate::theme::{space, Fonts};
+use crate::screens::{Ctx, Outbox, Screen};
+use crate::theme::space;
 use crate::view::Hosted;
-use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
-use skia_safe::{Canvas, Rect};
 
 /// How much the focused card grows over its neighbours.
 const FOCUS_LIFT: f64 = 0.04;
@@ -45,14 +39,22 @@ const GAMES_AIR: f64 = space::CARD_GAP;
 /// Air over the row for a group's caption, when the hosts are grouped.
 const GROUP_AIR: f64 = 24.0;
 
-mod screen;
 mod state;
 mod tile;
 mod view;
 #[cfg(test)]
 mod walk;
-pub(crate) use screen::HomeScreen;
+pub(crate) use state::{Home, Msg};
 use tile::*;
+
+/// Home as the shell holds it.
+pub(crate) type HomeScreen = Hosted<Home>;
+
+impl HomeScreen {
+    pub(crate) fn new() -> HomeScreen {
+        Hosted::of(Home::default())
+    }
+}
 
 // The device's host order, shared with the desktop shell through one settings file.
 pub(crate) use pf_client_core::host_order::arrange;
@@ -143,7 +145,7 @@ fn on_ok<'h>(slot: &Slot<'h>) -> OnOk<'h> {
 /// What a card offers besides OK, each one press away under it, declared in the order the
 /// buttons stand.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Verb {
+pub(crate) enum Verb {
     Pair,
     /// Save a found host.
     AddHost,
@@ -277,12 +279,61 @@ fn no_games(slot: &Slot<'_>) -> Option<String> {
 mod tests {
     use super::*;
     use crate::glyphs::HintKey;
+    use crate::pointer::PointerKind;
+    use crate::render::Work;
+    use crate::screens::ScreenView;
     use crate::testbed::Testbed;
     use crate::theme::{Frame, Type, HALF_CAP};
+    use crate::view::Drawn;
     use crate::widgets::avatar::{BADGE, BADGE_CORNER};
     use pf_client_core::host_status::{Status, Tile};
+    use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
+    use skia_safe::Rect;
 
     mod offers;
+
+    impl HomeScreen {
+        pub(crate) fn on_add_tile_for_test(&self) -> bool {
+            self.key.as_deref() == Some(ADD_KEY)
+        }
+
+        /// The place of the row's tile among `hosts`.
+        fn cursor(&self, hosts: &[HostRow]) -> usize {
+            self.at(hosts)
+        }
+
+        /// The verb focus is on.
+        fn verb(&self) -> Option<usize> {
+            match self.on {
+                state::Spot::Verb(i) => Some(i),
+                _ => None,
+            }
+        }
+
+        /// Where the games go.
+        pub(crate) fn shelf_rect(&mut self) -> skia_safe::Rect {
+            let room = self.tree().room_from(view::GAMES);
+            room.expect("a frame was drawn")
+        }
+
+        /// Has the tree focus the tile of `key`, also before the first frame.
+        fn focus_tile(&mut self, key: &str, ctx: &mut Ctx) {
+            let mut fx = Outbox {
+                focus: Some(crate::screens::Focus::On(key.into())),
+                ..Outbox::default()
+            };
+            self.follow(ctx, &mut fx);
+            assert_eq!(self.key.as_deref(), Some(key));
+        }
+
+        /// Home over the games of `host`, before they are listed.
+        pub(crate) fn with_games(host: &HostRow) -> HomeScreen {
+            let mut home = HomeScreen::new();
+            let games = crate::screens::library::Library::embedded(host);
+            home.state_mut().games = Some(Box::new(games));
+            home
+        }
+    }
 
     fn host(key: &str, paired: bool, online: bool, can_wake: bool) -> HostRow {
         HostRow {
@@ -509,7 +560,7 @@ mod tests {
             bed.hosts = left.to_vec();
             assert!(bed.screen.wants_shelf(left, "").is_none());
             bed.with(|s, ctx, fx| s.catch_up(ctx, fx));
-            assert_eq!(bed.screen.focused_key(), Some(heir));
+            assert_eq!(bed.screen.key.as_deref(), Some(heir));
         }
     }
 
@@ -565,7 +616,7 @@ mod tests {
         for _ in 0..3 {
             bed.go(MenuDir::Right);
         }
-        assert_eq!(bed.screen.focused_key(), Some(UPDATE_KEY));
+        assert_eq!(bed.screen.key.as_deref(), Some(UPDATE_KEY));
         let first = bed.with(|_, ctx, _| state::keys(ctx).next());
         assert_eq!(first.as_deref(), Some("desk"));
         bed.pad(MenuEvent::Confirm);
@@ -653,8 +704,11 @@ mod tests {
             (bed.screen.wants_shelf(&hosts, "")).map(|h| h.key.as_str()),
             Some("desk")
         );
-        let shelf = LibraryScreen::embedded(&desk);
-        bed.with(|s, ctx, fx| s.set_shelf(shelf, ctx, fx));
+        bed.with(|s, ctx, fx| s.tell(Msg::Fetch, ctx, fx));
+        assert!(matches!(
+            &bed.fx.cmds[..],
+            [ConsoleCmd::FetchLibrary { .. }]
+        ));
         assert!(bed.screen.wants_shelf(&hosts, "d1").is_none(), "asked once");
         assert!(
             bed.screen.wants_shelf(&hosts, "other").is_some(),
@@ -840,6 +894,35 @@ mod tests {
                 "{platform:?} tv={tv}"
             );
         }
+    }
+
+    /// What a frame costs: nothing where nothing changed, the cards' and the verbs' attributes for
+    /// a focus move, one card's nodes for a host that appears.
+    #[test]
+    fn a_frame_edits_what_changed_and_an_unchanged_one_nothing() {
+        let host = |key: &str| HostRow {
+            fp_hex: key.into(),
+            ..HostRow::fixture(key, key)
+        };
+        let mut bed = Testbed::new(HomeScreen::new(), &[host("a"), host("b")]);
+        let work = |bed: &mut Testbed<HomeScreen>| {
+            bed.frames(1);
+            bed.screen.tree().last()
+        };
+        work(&mut bed);
+        assert_eq!(work(&mut bed), Work::default());
+        let same = bed.with(|s, ctx, _| s.props(ctx) == s.props(ctx));
+        assert!(same, "the component does not run");
+        bed.go(MenuDir::Right);
+        let moved = work(&mut bed);
+        assert_eq!(work(&mut bed), Work::default(), "only motion");
+        bed.hosts.insert(1, host("x"));
+        let came = work(&mut bed);
+        assert_eq!(work(&mut bed), Work::default());
+        println!("a focus move: {moved:?}, a host appearing: {came:?}");
+        assert_eq!((moved.edits, moved.layouts), (2, 0), "the two cards' lift");
+        assert_eq!(bed.screen.key.as_deref(), Some("b"));
+        assert_eq!(came.layouts, 1);
     }
 
     /// Right goes through the tree, three presses between frames included (the culled

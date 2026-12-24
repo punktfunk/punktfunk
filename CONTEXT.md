@@ -398,9 +398,6 @@ the line under it are.
 **Run-up**: how far a shell tray starts before the words over it, so that they stand where the blur is
 under way.
 
-**Slide**: how a node goes up out of the way of what stands under it, and comes down again. A finger
-takes it along and lets go of it toward one of its two ends, as Home's hosts make way for the games.
-
 **Tight**: how a row of words makes room for what does not fit: the space beside the words gives way
 first, evenly and down to a least share, and only then does the row scroll. Its ends fade.
 
