@@ -69,7 +69,13 @@ impl Tree {
             MenuEvent::Tertiary => self.told(Event::Tertiary, fire),
             MenuEvent::Menu => self.told(Event::Menu, fire),
             MenuEvent::Back => self.told(Event::Back, fire),
-            MenuEvent::Sector(_) => None,
+            MenuEvent::Sector(at) => {
+                let hears = self.find(self.root(), &|n| n.listens.contains(&"sector"));
+                if let Some(on) = hears {
+                    self.fire(on, Event::Sector(at), fire);
+                }
+                None
+            }
         }
     }
 

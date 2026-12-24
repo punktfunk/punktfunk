@@ -173,3 +173,25 @@ fn focus_sent_under_a_modal_node_waits_until_it_is_gone() {
     frame(&mut tree);
     assert_eq!(tree.focus, Some(blocks[9]));
 }
+
+/// Where a stick is held is said to whoever listens for it, wherever focus is: a stick let go under a
+/// sheet is no longer held once the sheet is gone. It is nobody's input, so nothing pulses.
+#[test]
+fn a_sticks_sector_is_heard_from_under_a_modal_node() {
+    let (mut tree, list, _) = list(3);
+    tree.listen(list, "sector", true);
+    tree.name(list, 60);
+    frame(&mut tree);
+    over(&mut tree, 2);
+    frame(&mut tree);
+    let mut heard = Vec::new();
+    for at in [Some(2), None] {
+        let pulse = tree.menu(MenuEvent::Sector(at), &mut |on, ev| {
+            heard.push((on, ev));
+            true
+        });
+        assert!(pulse.is_none(), "{pulse:?}");
+    }
+    let sector = |at| (60, Event::Sector(at));
+    assert_eq!(heard, [sector(Some(2)), sector(None)]);
+}

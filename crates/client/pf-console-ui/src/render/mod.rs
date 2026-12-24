@@ -85,6 +85,10 @@ pub(crate) enum Event {
     /// ☰, on what has focus.
     Menu,
     Back,
+    /// The stick is held toward this sixth of a circle, from the top on clockwise, or it is let go.
+    /// Who listens hears it wherever focus is, also from behind a modal node: a stick that went out
+    /// before that came can be let go under it.
+    Sector(Option<u8>),
     /// A key of a keyboard, for the open text field ([`Attr::Input`]).
     Key(Key),
     /// What a person typed or an input method committed, for the open text field.
@@ -114,6 +118,7 @@ impl Event {
             Event::Tertiary => "tertiary",
             Event::Menu => "menu",
             Event::Back => "back",
+            Event::Sector(_) => "sector",
             Event::Key(_) => "key",
             Event::Text(_) => "text",
             Event::Preedit(_) => "preedit",
