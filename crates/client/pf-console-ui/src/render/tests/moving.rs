@@ -1157,6 +1157,36 @@ fn a_plate_passes_to_what_moves_by_the_rules() {
     }
 }
 
+/// From a card that stands to one that still glides to its new place, and back: the plate takes up
+/// and gives up the speed of what it goes along with.
+#[test]
+fn a_plate_goes_to_what_glides_by_the_rules() {
+    for k in [1.0, 1.35] {
+        for ms in [50, 100, 200] {
+            let (mut tree, _, cards) = page(4, Follow::Centre);
+            for (i, card) in cards[..4].iter().enumerate() {
+                tree.set(*card, Attr::Glides(true));
+                tree.set(*card, Attr::Id(Some(format!("card {i}"))));
+            }
+            let mut walk = Walk::new(tree, k, false, 1.0);
+            walk.settle();
+            walk.go(MenuDir::Right);
+            walk.run(ms);
+            for _ in 0..3 {
+                let new = block(&mut walk.tree, 50.0);
+                walk.tree.set(new, Attr::Width(Some(100.0)));
+                walk.tree.set(new, Attr::Enter(Some(Enter::Card(0))));
+                walk.act(|t| t.insert(cards[2], new, false));
+            }
+            walk.run(ms);
+            assert!(walk.act(|t| t.focus_on("card 2", &mut |_, _| false)));
+            walk.run(ms);
+            assert!(walk.act(|t| t.focus_on("card 1", &mut |_, _| false)));
+            walk.settle();
+        }
+    }
+}
+
 /// A plate that lands on a wide row bulges as far as the side of the list. A move to a key outside
 /// the list, and one back, take it from there without a jump, however soon they come.
 #[test]

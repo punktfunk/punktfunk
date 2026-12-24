@@ -449,6 +449,8 @@ impl Motion {
 pub(super) struct Moved {
     /// px
     pub(super) by: (f32, f32),
+    /// How fast it goes to the place the last layout gave it, px a second ([`Motion::behind`]).
+    pub(super) glides: (f32, f32),
     /// About the node's middle, across and down.
     pub(super) scale: (f32, f32),
     pub(super) opacity: f32,
@@ -459,6 +461,7 @@ pub(super) struct Moved {
 impl Moved {
     pub(super) const STILL: Moved = Moved {
         by: (0.0, 0.0),
+        glides: (0.0, 0.0),
         scale: (1.0, 1.0),
         opacity: 1.0,
         number: None,
@@ -694,10 +697,11 @@ impl Tree {
             }
             motion.behind.step(0.0, spring.0, spring.1, dt);
             motion.behind.settle(0.0, 0.25, 4.0);
-            let behind = match axis {
-                Axis::Horizontal => (motion.behind.pos as f32, 0.0),
-                Axis::Vertical => (0.0, motion.behind.pos as f32),
+            let along = |v: f64| match axis {
+                Axis::Horizontal => (v as f32, 0.0),
+                Axis::Vertical => (0.0, v as f32),
             };
+            let (behind, glides) = (along(motion.behind.pos), along(motion.behind.vel));
             let slid = motion.slide.as_mut().map_or(0.0, |s| {
                 let up = s.step(view as f32, dt, snap) * k;
                 // Whole pixels at its upper end, and on the way there the same share of them.
@@ -756,6 +760,7 @@ impl Tree {
                     px(Moves::X, right + absent.x * off) + behind.0,
                     px(Moves::Y, rise + down) + behind.1 - slid as f32,
                 ),
+                glides,
                 scale: (scale(n.rect.width()), scale(n.rect.height())),
                 opacity: opacity.clamp(0.0, 1.0) as f32,
                 number: motion.now(Moves::Number),

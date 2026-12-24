@@ -916,8 +916,13 @@ impl<'a> Walk<'a> {
                 );
                 let up = std::iter::successors(Some(on), |n| self.nodes.parent(*n));
                 let within = up.take_while(|n| Some(*n) != view.ground);
-                strength *= within.map(|n| self.get(n).moved.opacity).product::<f32>();
-                self.plate.ride(id(on), to, corner);
+                let mut speed = (0.0, 0.0);
+                for n in within {
+                    let moved = &self.get(n).moved;
+                    strength *= moved.opacity;
+                    speed = (speed.0 + moved.glides.0, speed.1 + moved.glides.1);
+                }
+                self.plate.ride(id(on), to, corner, speed);
                 take_over(self.plate, canvas, space, view.shift, ui);
                 // Where the content of its scroll starts on screen.
                 let by = (
