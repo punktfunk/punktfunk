@@ -1004,9 +1004,11 @@ fn rise(rig: &Rig, reduce: bool) -> Vec<Vec<(String, i32)>> {
             STEP,
         );
         let runs = crate::textprobe::end();
+        // A word is told where it is laid out: the card has the rise.
+        let card = map.card().top;
         tops.push(
             runs.into_iter()
-                .map(|r| (r.text, r.y0.round() as i32))
+                .map(|r| (r.text, (r.y0 + card).round() as i32))
                 .collect(),
         );
     }

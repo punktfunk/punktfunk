@@ -807,7 +807,6 @@ impl Tree {
     /// The tree comes over another one that stays: its first plate is on its focus from the first frame
     /// on, and does not wait for one that leaves the other tree, to go on from there. Under Reduce
     /// Motion all that is in its first frame stands there at once.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn land_in_place(&mut self) {
         self.in_place = true;
         self.plate.set_in_place(true);
