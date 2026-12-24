@@ -641,9 +641,9 @@ impl PresetEdit {
         let field = preset_field(id)?;
         if id == super::settings::rows::RowId::Hdr && delta > 0 && hdr_asks_first(ctx) {
             let scope = Scope::Preset(self.draft.clone());
-            fx.push(Screen::Prompt(
-                super::prompt::PromptScreen::hdr_without_headroom(scope),
-            ));
+            fx.push(Screen::Prompt(crate::view::Hosted::of(
+                super::prompt::Question::hdr_without_headroom(scope),
+            )));
             return Some(MenuPulse::Confirm);
         }
         let held = |s: &Settings| {

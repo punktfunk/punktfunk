@@ -449,8 +449,9 @@ impl Shell {
         if playing.is_empty() {
             return false;
         }
-        let ask = crate::screens::prompt::PromptScreen::second_stream(&playing);
-        self.apply_nav(Nav::Push(Box::new(Screen::Prompt(ask))));
+        let ask = crate::screens::prompt::Question::second_stream(&playing);
+        let ask = Screen::Prompt(crate::view::Hosted::of(ask));
+        self.apply_nav(Nav::Push(Box::new(ask)));
         true
     }
 
@@ -926,7 +927,7 @@ impl Shell {
         }
         let stalled = std::mem::take(&mut self.scan_stalled);
         if stalled && crate::screens::settings::rows::wifi_lock_asks(&self.device, &self.settings) {
-            let ask = crate::screens::prompt::PromptScreen::wifi_lock();
+            let ask = crate::view::Hosted::of(crate::screens::prompt::Question::wifi_lock());
             self.apply_nav(Nav::Push(Box::new(Screen::Prompt(ask))));
         }
     }

@@ -706,7 +706,7 @@ screens! {
     /// A pad's test and rumble rows. Raised by OK or a hold on its Controllers card.
     PadMenu(pad_menu::PadMenuScreen),
     /// A question the app asks through the console ([`prompt::Prompt`]).
-    Prompt(prompt::PromptScreen),
+    Prompt(Hosted<prompt::Question>),
     /// The in-stream shortcuts. Raised by the Shortcuts settings row.
     Shortcuts(shortcuts::ShortcutsScreen),
     /// One shortcut: its action, buttons or keys, press or hold. Raised by a Shortcuts row.

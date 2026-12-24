@@ -2788,7 +2788,7 @@ fn every_screen_speaks_its_focus() {
             &pad,
             sc::pad_menu::Row::ALL.to_vec(),
         )),
-        Screen::Prompt(sc::prompt::PromptScreen::new(prompt)),
+        Screen::Prompt(crate::view::Hosted::of(sc::prompt::Question::new(prompt))),
         Screen::Shortcuts(sc::shortcuts::ShortcutsScreen::new(
             &ctx,
             Default::default(),

@@ -2126,7 +2126,7 @@ impl Shell {
         if !self.device.can_quit() {
             return Some(MenuPulse::Boundary);
         }
-        let exit = crate::screens::prompt::PromptScreen::exit();
+        let exit = crate::view::Hosted::of(crate::screens::prompt::Question::exit());
         self.apply_nav(Nav::Push(Box::new(Screen::Prompt(exit))));
         Some(MenuPulse::Confirm)
     }

@@ -442,8 +442,9 @@ impl Console {
     /// Ask the player something a system alert would put out of a pad's reach. The answer
     /// arrives as [`ConsoleCmd::PromptAnswer`].
     pub fn prompt(&mut self, prompt: crate::screens::prompt::Prompt) {
-        let screen = crate::screens::prompt::PromptScreen::new(prompt);
-        self.shell.push_screen(Screen::Prompt(screen));
+        let question = crate::screens::prompt::Question::new(prompt);
+        let screen = Screen::Prompt(crate::view::Hosted::of(question));
+        self.shell.push_screen(screen);
     }
 
     /// Skia resource-cache budget for the host `DirectContext`. The shell only carries it.

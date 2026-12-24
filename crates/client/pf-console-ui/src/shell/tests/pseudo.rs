@@ -886,12 +886,14 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "prompt",
-            Screen::Prompt(crate::screens::prompt::PromptScreen::new(crate::Prompt {
-                id: "q".into(),
-                title: "Delete preset".into(),
-                message: "This cannot be undone.".into(),
-                choices: vec!["Remove it".into(), "Keep".into()],
-            })),
+            Screen::Prompt(crate::view::Hosted::of(
+                crate::screens::prompt::Question::new(crate::Prompt {
+                    id: "q".into(),
+                    title: "Delete preset".into(),
+                    message: "This cannot be undone.".into(),
+                    choices: vec!["Remove it".into(), "Keep".into()],
+                }),
+            )),
         ),
     ];
     for (name, screen) in screens {
