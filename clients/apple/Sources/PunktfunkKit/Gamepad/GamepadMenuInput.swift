@@ -315,6 +315,9 @@ public final class GamepadMenuInput {
         return pads
     }
 
+    /// Whether a pad that drives these menus holds B, polled while the input test has the pads.
+    public var backHeld: Bool { livePads().contains { $0.pad.back } }
+
     /// Fire `action` on the rising edge of `pressed`, tracking the last state in `was`.
     private func edge(_ pressed: Bool, _ was: inout Bool, _ action: () -> Void) {
         if pressed, !was { action() }

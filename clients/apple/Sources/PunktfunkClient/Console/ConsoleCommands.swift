@@ -148,7 +148,7 @@ extension ConsoleModel {
                 a["action"] as? String ?? "", key: a["pad_key"] as? String ?? "",
                 pad: a["pad"] as? String ?? "", to: a["to"] as? Int)
         case .padTest:
-            padTest(a["on"] as? Bool ?? false)
+            padTest(a["on"] as? Bool ?? false, pad: a["pad"] as? String)
         case .promptAnswer:
             answerPrompt(id: a["id"] as? String ?? "", choice: a["choice"] as? Int)
         case .setHidden:

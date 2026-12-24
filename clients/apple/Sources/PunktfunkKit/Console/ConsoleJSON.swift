@@ -5,6 +5,7 @@
 // An answer to a command carries that command's `req`, copied verbatim.
 
 import Foundation
+import GameController
 import PunktfunkShared
 
 public enum ConsoleJSON {
@@ -343,17 +344,66 @@ public enum ConsoleJSON {
         return string(doc)
     }
 
-    /// The input test's push for the raw-read SC2, nil while none delivers. Same names and signs
-    /// as `ConsoleModel.pushPadTest`'s GameController path: +y is down, a trigger counts as held
+    /// The input test's push for the controller with card `pad`, nil for the active one. `leave` is
+    /// a B held on any controller that drives the console, which ends the test. A Steam Controller
+    /// is read raw where that is possible: GameController shows it without grips and trackpads.
+    @MainActor public static func padTest(pad: String?, leave: Bool, _ m: GamepadManager) -> String {
+        let tested = pad == nil ? m.active : m.controllers.first { m.card(for: $0)?.id == pad }
+        let raw = tested.map { GamepadManager.isSteamController2($0.controller) }
+            ?? (pad == nil || pad == sc2BlePad)
+        if raw, let state = m.sc2MenuState {
+            return padTest(sc2: state, kind: m.sc2ReaderKind, leave: leave)
+        }
+        return padTest(tested?.controller.extendedGamepad, leave: leave)
+    }
+
+    /// The card of a Bluetooth Steam Controller, which the player rules do not count.
+    public static let sc2BlePad = "sc2-ble"
+
+    /// The input test's push for a controller GameController reads: the wire bits a stream sends
+    /// for it by the drawing's names, the triggers, and the first finger on its touchpad.
+    @MainActor static func padTest(_ g: GCExtendedGamepad?, leave: Bool) -> String {
+        guard let g else { return string(["leave": leave]) }
+        let names: [(String, UInt32)] = [
+            ("A", GamepadWire.a), ("B", GamepadWire.b), ("X", GamepadWire.x), ("Y", GamepadWire.y),
+            ("LB", GamepadWire.leftShoulder), ("RB", GamepadWire.rightShoulder),
+            ("Back", GamepadWire.back), ("Start", GamepadWire.start),
+            ("LS", GamepadWire.leftStickClick), ("RS", GamepadWire.rightStickClick),
+            ("Up", GamepadWire.dpadUp), ("Down", GamepadWire.dpadDown),
+            ("Left", GamepadWire.dpadLeft), ("Right", GamepadWire.dpadRight),
+            ("Touchpad", GamepadWire.touchpadClick), ("Misc", GamepadWire.misc1),
+            ("R4", GamepadWire.paddle1), ("L4", GamepadWire.paddle2),
+            ("R5", GamepadWire.paddle3), ("L5", GamepadWire.paddle4),
+        ]
+        let bits = GamepadCapture.heldButtons(g)
+        var held = names.filter { bits & $0.1 != 0 }.map(\.0)
+        let home = g.controller?.physicalInputProfile.buttons[GCInputButtonHome] ?? g.buttonHome
+        if home?.isPressed == true { held.append("Guide") }
+        if g.leftTrigger.isPressed { held.append("LT") }
+        if g.rightTrigger.isPressed { held.append("RT") }
+        // GameController's +y is up; the console's is down.
+        var axes: [[Any]] = [
+            ["LX", g.leftThumbstick.xAxis.value], ["LY", -g.leftThumbstick.yAxis.value],
+            ["RX", g.rightThumbstick.xAxis.value], ["RY", -g.rightThumbstick.yAxis.value],
+            ["LT", g.leftTrigger.value], ["RT", g.rightTrigger.value],
+        ]
+        // A finger that is up reads exactly (0, 0).
+        if let pad = GamepadCapture.touchpad(g),
+            let at = [pad.primary, pad.secondary].first(where: { $0.xAxis.value != 0 || $0.yAxis.value != 0 })
+        {
+            axes.append(["TouchpadX", at.xAxis.value])
+            axes.append(["TouchpadY", -at.yAxis.value])
+        }
+        return string(["held": held, "axes": axes, "leave": leave])
+    }
+
+    /// The input test's push for a raw-read Steam Controller. Same names and signs as a
+    /// GameController pad's: +y is down, a trigger counts as held
     /// past half travel, ⧉ is Back and ☰ is Start. The rear grips, ⋯ and both trackpads go too:
     /// a click lights the pad, a touch adds its finger as `<pad>X`/`<pad>Y`. `pref` names the
     /// pad, which the pads push shows as a twin or not at all.
-    @MainActor public static func padTest(sc2 manager: GamepadManager) -> String? {
-        manager.sc2MenuState.map { padTest(sc2: $0, kind: manager.sc2ReaderKind) }
-    }
-
     static func padTest(
-        sc2 s: Sc2Device.State, kind: PunktfunkConnection.GamepadType? = nil
+        sc2 s: Sc2Device.State, kind: PunktfunkConnection.GamepadType? = nil, leave: Bool = false
     ) -> String {
         let buttons: [(String, UInt32)] = [
             ("A", Sc2Device.btnA), ("B", Sc2Device.btnB), ("X", Sc2Device.btnX),
@@ -382,7 +432,7 @@ public enum ConsoleJSON {
             axes.append(["\(name)X", Float(x) / 32768])
             axes.append(["\(name)Y", -Float(y) / 32768])
         }
-        var doc: [String: Any] = ["held": held, "axes": axes]
+        var doc: [String: Any] = ["held": held, "axes": axes, "leave": leave]
         if let kind { doc["pref"] = kind.rawValue }
         return string(doc)
     }

@@ -1,3 +1,4 @@
+import GameController
 import XCTest
 
 @testable import PunktfunkKit
@@ -186,6 +187,27 @@ final class ConsoleJSONTests: XCTestCase {
         XCTAssertEqual(pads.first?["key"] as? String, "DualSense|Gamepad")
         XCTAssertEqual((pads.first?["battery"] as? [String: Any])?["percent"] as? Int, 42)
         XCTAssertTrue(pads.last?["battery"] is NSNull)
+    }
+
+    /// A GameController pad's input test: the bits a stream would send, by the drawing's names.
+    /// No pad under test still carries the B hold that ends it.
+    @MainActor func testAPadTestReadsWhatAStreamSends() throws {
+        let read = { (g: GCExtendedGamepad?, leave: Bool) -> [String: Any] in
+            let data = try XCTUnwrap(ConsoleJSON.padTest(g, leave: leave).data(using: .utf8))
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        let g = try XCTUnwrap(GCController.withExtendedGamepad().extendedGamepad)
+        g.buttonA.setValue(1)
+        g.leftShoulder.setValue(1)
+        g.rightTrigger.setValue(1)
+        g.leftThumbstick.setValueForXAxis(0, yAxis: 1)
+        let doc = try read(g, false)
+        XCTAssertEqual(doc["held"] as? [String], ["A", "LB", "RT"])
+        XCTAssertEqual(doc["leave"] as? Bool, false)
+        let axes = try XCTUnwrap(doc["axes"] as? [[Any]])
+        XCTAssertEqual(axes[1][1] as? Double, -1, "GameController's +y is up, the test's down")
+        XCTAssertEqual(axes.count, 6, "no touchpad, no finger")
+        XCTAssertEqual(try read(nil, true)["leave"] as? Bool, true)
     }
 
     /// The iOS SC2 menu pad's input test: the GameController path's names and signs.
