@@ -45,7 +45,7 @@ pub use identity::{
     request_access_and_save, REQUEST_ACCESS_TIMEOUT,
 };
 #[cfg(not(target_family = "wasm"))]
-pub use invite::{approval_code, end_join, invite_device_code, start_join};
+pub use invite::{approval_code, end_join, invite_device_code};
 pub use invite::{HostInvite, JoinWords, PRIVACY_POLICY_URL, PUNKTFUNK_INVITE_SERVER};
 pub use messages::{
     access_error_message, connect_reject_message, invite_error_message, pair_error_message,

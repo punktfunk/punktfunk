@@ -145,21 +145,26 @@ impl HostTarget {
         }
     }
 
-    /// The host an invite link names, `None` for any other link. A saved host keeps its name
-    /// and its rejoin token. One the link didn't name goes by the start of its pin.
+    /// The host an invite link leads to, `None` for any other link. It goes by the name in the
+    /// link, else by the start of its pin, and never by a saved host's: the link is text from
+    /// whoever sent it. A saved host that holds the link's ML-DSA-87 pin
+    /// ([`KnownHosts::invited`]) lends its record and its rejoin token.
     pub fn invited(link: &DeepLink, known: &KnownHosts) -> Option<HostTarget> {
-        let (invite, fp) = (link.invite.as_ref()?, link.fp.as_deref()?);
-        let saved = known.find_by_fp(fp);
-        let mut host = saved.map_or_else(
-            || {
-                let name = link.name.clone().unwrap_or_else(|| fp[..8].to_string());
-                let port = crate::deeplink::DEFAULT_PORT;
-                HostTarget::typed(name, String::new(), port).dialing(fp)
-            },
-            HostTarget::from,
-        );
-        host.invite = Some(Box::new(invite.for_host(saved)));
-        Some(host)
+        let invite = link.invite.as_ref()?;
+        let saved = known.invited(invite).map(|i| &known.hosts[i]);
+        let new = || {
+            let port = crate::deeplink::DEFAULT_PORT;
+            HostTarget::typed(String::new(), String::new(), port).dialing(&invite.key())
+        };
+        let pin_start = || crate::trust::hex(&invite.pq)[..8].to_string();
+        Some(HostTarget {
+            name: link.name.clone().unwrap_or_else(pin_start),
+            invite: Some(Box::new(HostInvite {
+                rejoin: saved.and_then(|h| h.invite.as_ref()?.rejoin),
+                ..invite.clone()
+            })),
+            ..saved.map_or_else(new, HostTarget::from)
+        })
     }
 
     /// The host a link claims: its name as claimed, else its address, and the pin the link
@@ -194,7 +199,8 @@ impl HostTarget {
         }
     }
 
-    /// The pin to dial with. The session refuses to dial without one.
+    /// The pin to dial with. The session refuses to dial without one. For a host only ever
+    /// joined it is the key of its record ([`KnownHost::fp_hex`]), and its invite has the pin.
     pub fn pin(&self) -> Option<&str> {
         match &self.asked {
             Asked::Pin(fp) => Some(fp),
@@ -579,7 +585,7 @@ impl Connect {
     }
 
     /// The trust gate: [`trust_route`], and what its pairing surface may offer. An invite brings
-    /// the host's pin, and the host's operator decides, so its host needs no pairing here.
+    /// the host's ML-DSA-87 pin, and the host's operator decides, so its host needs no pairing here.
     pub fn gate(&self, known: &KnownHosts) -> Gate {
         let (host, optional) = (&self.req.host, self.req.pair_optional);
         if let (Some(_), Some(fp)) = (&host.invite, host.pin()) {
@@ -605,8 +611,10 @@ impl Connect {
         }
     }
 
-    /// A dial of `fp_hex`, the pin the gate settled on. `tofu`: it is an advertised pin.
+    /// A dial of `fp_hex`, the pin the gate settled on. `tofu`: it is an advertised pin, which
+    /// a join has none of.
     pub fn dial(&mut self, fp_hex: &str, tofu: bool, who: WhoPlays) -> DialSpec {
+        let tofu = tofu && self.req.host.invite.is_none();
         let profile = who.profile.as_ref().and_then(|p| p.as_deref());
         self.attempt
             .dial(tofu, profile, who.redial, who.unlock.is_some());
@@ -1890,8 +1898,10 @@ pub(crate) mod tests {
         use punktfunk_core::reject::RejectReason as R;
         use ExitRoute::*;
         let code = "abcdefghjkmnpqrs";
-        let (fp, pq) = ("c".repeat(64), "b1".repeat(32));
-        let url = format!("punktfunk://invite/{code}?server=a.example&fp={fp}&pq={pq}");
+        let url = format!(
+            "punktfunk://invite/{code}?server=a.example&pq={}",
+            "b1".repeat(32)
+        );
         let link = crate::deeplink::parse(&url).unwrap();
         let host = HostTarget::invited(&link, &KnownHosts::default()).unwrap();
         let joined = |why| ConnectOutcome::JoinFailed {
@@ -1939,9 +1949,10 @@ pub(crate) mod tests {
                 profile: Some(Some("kid".into())),
                 ..WhoPlays::default()
             };
-            c.dial(&fp, false, kid);
+            let fp = host.pin().unwrap();
+            c.dial(fp, true, kid);
             if ready {
-                c.on_ready();
+                assert_eq!(c.on_ready(), None, "no pin to trust on first use");
             }
             assert_eq!(
                 c.on_exit(&outcome, None),

@@ -1,13 +1,14 @@
 //! The invite a saved host is joined through: what it holds, the connect it makes, and what
 //! each join leaves in the store.
 //!
-//! The host's record keeps it under the pin of the invite's link. A record with an invite is
-//! always joined: `punktfunk-core`'s join opens a path for one connect and no other, so its
+//! An invite's link is text from whoever sent it. A join proves one thing: that the host holds
+//! the ML-DSA-87 key behind the link's `pq`. So that pin alone says which saved host a link
+//! belongs to ([`KnownHosts::invited`]), and the store changes only once a join got in
+//! ([`KnownHosts::end_join`]). A record with an invite is always joined: `punktfunk-core`'s join opens a path for one connect and no other, so its
 //! library, its presence and a wake have no way to the host.
 
-#[cfg(not(target_family = "wasm"))]
-use super::same_pin;
-use super::{KnownHost, KnownHosts};
+use super::hosts::JOINED_KEY;
+use super::{hex, parse_hex32, KnownHost, KnownHosts};
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_family = "wasm"))]
 use {
@@ -91,35 +92,25 @@ impl HostInvite {
         }
     }
 
-    /// Whether both came from one link. The rejoin token and `ended` are what joins added.
-    fn same_link(&self, other: &HostInvite) -> bool {
-        (&self.server, self.secret, self.pq) == (&other.server, other.secret, other.pq)
+    /// Whether both are one invite: one server and one secret there.
+    fn same_invite(&self, other: &HostInvite) -> bool {
+        (&self.server, self.secret) == (&other.server, other.secret)
     }
 
-    /// This invite as a connect uses it: with the rejoin token `host`'s record holds, which
-    /// outlives the invite it came with.
-    pub(crate) fn for_host(&self, host: Option<&KnownHost>) -> HostInvite {
-        let held = host.and_then(|h| h.invite.as_ref()?.rejoin);
-        HostInvite {
-            rejoin: held.or(self.rejoin),
-            ..self.clone()
-        }
+    /// The key of a record this invite's join makes ([`JOINED_KEY`]).
+    pub(crate) fn key(&self) -> String {
+        format!("{JOINED_KEY}{}", hex(&self.pq))
     }
 
-    /// `params` as a connect through this invite to the host pinned to `fp`, as `identity`,
-    /// this device's ML-DSA-87 identity. It dials no address and falls back to no P-256
-    /// certificate: the operator approves the one key.
+    /// `params` as a connect through this invite, as `identity`, this device's ML-DSA-87
+    /// identity. It dials no address and pins the host's ML-DSA-87 certificate alone, with no
+    /// P-256 one to fall back to: the operator approves the one key.
     #[cfg(not(target_family = "wasm"))]
-    pub fn dial(
-        &self,
-        fp: [u8; 32],
-        identity: &(String, String),
-        params: ConnectParams,
-    ) -> ConnectParams {
+    pub fn dial(&self, identity: &(String, String), params: ConnectParams) -> ConnectParams {
         ConnectParams {
             host: String::new(),
             port: 0,
-            pin: Some(fp),
+            pin: None,
             pq: Some(PqTrust {
                 identity: identity.clone(),
                 host_pin: Some(PqPin::Confirmed(self.pq)),
@@ -168,58 +159,61 @@ fn code_for(
     }
 }
 
+impl KnownHosts {
+    /// Index of the saved host `invite` leads to: one that holds its ML-DSA-87 pin, pending or
+    /// confirmed. Nothing else in a link picks a record. Of two such hosts, the one saved with
+    /// this invite.
+    pub(crate) fn invited(&self, invite: &HostInvite) -> Option<usize> {
+        let holds = |h: &KnownHost| parse_hex32(&h.pq_pin) == Some(invite.pq);
+        let own = |h: &KnownHost| h.invite.as_ref().is_some_and(|i| i.same_invite(invite));
+        (self.hosts.iter().position(|h| holds(h) && own(h)))
+            .or_else(|| self.hosts.iter().position(holds))
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl KnownHosts {
-    fn pinned_mut(&mut self, fp_hex: &str) -> Option<&mut KnownHost> {
-        (self.hosts.iter_mut()).find(|h| same_pin(&h.fp_hex, fp_hex) == Some(true))
-    }
-
-    /// `host` is about to be joined through its invite. A record that is joined already takes
-    /// the invite of a newer link and keeps its rejoin token. One without an invite waits for
-    /// the join to succeed. `true` when it changed.
-    fn start_join(&mut self, host: &HostTarget) -> bool {
-        let (Some(new), Some(h)) = (&host.invite, self.pinned_mut(host.pin_or_empty())) else {
-            return false;
-        };
-        let changed = h.invite.as_ref().is_some_and(|old| !old.same_link(new));
-        if changed {
-            h.invite = Some(Box::new(new.for_host(Some(h))));
-        }
-        changed
-    }
-
-    /// `host`'s join ended. One that got in saves the host as paired, with the name the host
-    /// gave, no address, its invite and the new rejoin token. An ended invite leaves a host
-    /// that has an address, whose card dials it again, and marks any other as ended. A host the
-    /// server does not know may only be off, so its record stays. `true` when one changed.
+    /// `host`'s join ended. One that got in proved the ML-DSA-87 pin of `host`'s invite: the
+    /// saved host that holds the pin ([`KnownHosts::invited`]), else a new record without an
+    /// address or a P-256 pin, is paired and takes the pin, the invite, the new rejoin token
+    /// and the host's own name.
+    ///
+    /// An ended invite touches only the records that hold that very invite. One with an address
+    /// and a P-256 pin drops it, so its card dials the address again; any other is marked as
+    /// ended. Every other ending changes nothing: a host the server does not know may only be
+    /// off. `true` when a record changed.
     fn end_join(&mut self, host: &HostTarget, end: Result<&Joined, InviteError>) -> bool {
-        let (Some(invite), fp_hex) = (&host.invite, host.pin_or_empty()) else {
+        let Some(invite) = &host.invite else {
             return false;
         };
         let joined = match end {
             Ok(joined) => joined,
             Err(InviteError::Ended) => {
-                let Some(h) = self.pinned_mut(fp_hex).filter(|h| h.invite.is_some()) else {
-                    return false;
-                };
-                match h.addr.is_empty() {
-                    true => h.invite.iter_mut().for_each(|i| i.ended = true),
-                    false => h.invite = None,
+                let own =
+                    |h: &&mut KnownHost| h.invite.as_ref().is_some_and(|i| i.same_invite(invite));
+                let mut changed = false;
+                for h in self.hosts.iter_mut().filter(own) {
+                    changed = true;
+                    match h.addr.is_empty() || h.p256_pin().is_none() {
+                        true => h.invite.iter_mut().for_each(|i| i.ended = true),
+                        false => h.invite = None,
+                    }
                 }
-                return true;
+                return changed;
             }
             Err(_) => return false,
         };
-        if self.find_by_fp(fp_hex).is_none() {
+        let i = self.invited(invite).unwrap_or_else(|| {
             self.hosts.push(KnownHost {
                 // As if advertised, so the card follows the name the host gives.
                 name: host.name.clone(),
                 advert_name: host.name.clone(),
-                fp_hex: fp_hex.to_string(),
+                fp_hex: invite.key(),
                 ..Default::default()
             });
-        }
-        let h = self.pinned_mut(fp_hex).expect("found or just added");
+            self.hosts.len() - 1
+        });
+        let h = &mut self.hosts[i];
         h.follow_advert_name(&joined.host_name);
         h.paired = true;
         h.last_used = super::hosts::now_secs();
@@ -230,16 +224,6 @@ impl KnownHosts {
             ..HostInvite::clone(invite)
         }));
         true
-    }
-}
-
-/// `host` is about to be joined: a host saved with an older invite takes the new link's
-/// ([`KnownHosts::end_join`] saves any other). Nothing for a host without an invite.
-#[cfg(not(target_family = "wasm"))]
-pub fn start_join(host: &HostTarget) {
-    let save = || KnownHosts::update_if(|known| known.start_join(host).then_some(()));
-    if let Err(e) = host.invite.as_ref().map(|_| save()).transpose() {
-        tracing::warn!(error = %format!("{e:#}"), "invite not saved");
     }
 }
 
@@ -258,10 +242,11 @@ mod tests {
     use crate::deeplink;
 
     const CODE: &str = "abcdefghjkmnpqrs";
+    const PQ: [u8; 32] = [0xb1; 32];
 
     fn link(code: &str, name: &str) -> deeplink::DeepLink {
-        let (fp, pq) = ("c".repeat(64), "b1".repeat(32));
-        let url = format!("punktfunk://invite/{code}?server=a.example&fp={fp}&pq={pq}&name={name}");
+        let pq = hex(&PQ);
+        let url = format!("punktfunk://invite/{code}?server=a.example&pq={pq}&name={name}");
         deeplink::parse(&url).unwrap()
     }
 
@@ -294,6 +279,123 @@ mod tests {
         serde_json::from_str(&serde_json::to_string(known).unwrap()).unwrap()
     }
 
+    /// The store as its file reads, to compare whole.
+    fn text(hosts: &[KnownHost]) -> String {
+        serde_json::to_string(hosts).unwrap()
+    }
+
+    /// A host paired at an address and joined since through an invite of its own, with
+    /// `pq_pin` as its ML-DSA-87 pin.
+    fn trusted(pq_pin: PqPin) -> KnownHost {
+        let mut h = KnownHost {
+            name: "Couch".into(),
+            addr: "10.0.0.2".into(),
+            fp_hex: "c".repeat(64),
+            paired: true,
+            invite: Some(Box::new(HostInvite {
+                server: "own.example".into(),
+                secret: [7; 10],
+                pq: pq_pin.fingerprint(),
+                rejoin: Some([9; 16]),
+                ended: false,
+            })),
+            ..Default::default()
+        };
+        h.set_pq(Some(pq_pin));
+        h
+    }
+
+    /// Every way a join ends without the host.
+    fn failures() -> impl Iterator<Item = InviteError> {
+        InviteError::ALL.iter().map(|&(why, _)| why)
+    }
+
+    /// A link whose ML-DSA-87 pin no saved host holds is nobody's: the join screen shows the
+    /// link's own name, no token goes with it, no failure touches the store, and a join that
+    /// got in adds one record beside the others.
+    #[test]
+    fn a_strangers_link_touches_no_saved_host() {
+        let paired_only = KnownHost {
+            fp_hex: hex(&PQ),
+            ..KnownHost::default()
+        };
+        let mut known = KnownHosts {
+            hosts: vec![trusted(PqPin::Confirmed([0xe1; 32])), paired_only],
+        };
+        let before = text(&known.hosts);
+        let host = target(CODE, &known);
+        assert_eq!((host.name.as_str(), host.addr.as_str()), ("Label", ""));
+        assert_eq!((host.id.as_deref(), host.mac.len()), (None, 0));
+        assert_eq!(host.invite.as_ref().unwrap().rejoin, None);
+        for why in failures() {
+            assert!(!known.end_join(&host, Err(why)), "{why:?}");
+        }
+        assert_eq!(text(&known.hosts), before);
+        assert!(known.end_join(&host, Ok(&joined(1, "Desk"))));
+        assert_eq!(known.hosts.len(), 3);
+        assert_eq!(text(&known.hosts[..2]), before);
+        assert_eq!(known.hosts[2].name, "Desk");
+    }
+
+    /// A link with a saved host's ML-DSA-87 pin, pending or confirmed, is that host's: its
+    /// token goes with the join. The screen still shows the link's name, and the record keeps
+    /// its own invite until the join got in.
+    #[test]
+    fn a_link_for_a_saved_host_changes_it_only_once_in() {
+        for pin in [PqPin::Pending(PQ), PqPin::Confirmed(PQ)] {
+            let mut known = KnownHosts {
+                hosts: vec![trusted(pin)],
+            };
+            let before = text(&known.hosts);
+            let host = target(CODE, &known);
+            assert_eq!(host.name, "Label");
+            assert_eq!(host.id, known.hosts[0].id);
+            assert_eq!(host.invite.as_ref().unwrap().rejoin, Some([9; 16]));
+            for why in failures() {
+                assert!(!known.end_join(&host, Err(why)), "{why:?}");
+            }
+            assert_eq!(text(&known.hosts), before);
+            assert!(known.end_join(&host, Ok(&joined(1, "Desk"))));
+            let [h] = &known.hosts[..] else {
+                panic!("the join made a second record");
+            };
+            assert_eq!(h.p256_pin(), Some("c".repeat(64).as_str()));
+            assert_eq!(h.pq(), Some(PqPin::Confirmed(PQ)));
+            let invite = h.invite.as_ref().unwrap();
+            assert_eq!(
+                (invite.server.as_str(), invite.rejoin),
+                ("a.example", Some([1; 16]))
+            );
+        }
+    }
+
+    /// A record a join made has no P-256 pin. Its key is none either, so no advert, no typed
+    /// address and no dial takes it for one, and a link it writes carries none.
+    #[test]
+    fn a_joined_record_is_met_only_through_its_invite() {
+        use crate::connect::{trust_route, TrustRoute};
+        let mut known = KnownHosts::default();
+        let host = target(CODE, &known);
+        known.end_join(&host, Ok(&joined(1, "Desk")));
+        // An address a person gives the card proves nothing about who answers there.
+        known.hosts[0].move_to("10.0.0.2", 9777);
+        let h = &known.hosts[0];
+        assert_eq!((h.p256_pin(), parse_hex32(&h.fp_hex)), (None, None));
+        let (pq, other) = (hex(&PQ), "c".repeat(64));
+        for fp in ["", &pq, &other, &h.fp_hex] {
+            for advertised in ["", &pq, &other] {
+                assert_eq!(h.names(fp, advertised), Some(false), "{fp} {advertised}");
+            }
+        }
+        for asked in [None, Some(""), Some(&*pq), Some(&*other)] {
+            assert!(known.resolve(asked, "10.0.0.2", 9777).is_none());
+            let route = trust_route(&known, asked, "10.0.0.2", 9777, false);
+            assert_eq!(route, TrustRoute::NeedsPairing, "{asked:?}");
+        }
+        let link = deeplink::DeepLink::for_host(h, None, None);
+        assert_eq!((link.fp, link.pq), (None, Some(pq)));
+    }
+
     /// The first connect saves the host, each later one replaces the rejoin token, and a new
     /// link replaces the invite but not the token.
     #[test]
@@ -301,7 +403,6 @@ mod tests {
         let mut known = KnownHosts::default();
         let first = target(CODE, &known);
         assert_eq!((first.name.as_str(), first.addr.as_str()), ("Label", ""));
-        assert!(!known.start_join(&first), "not saved before it lets us in");
         assert!(known.end_join(&first, Ok(&joined(1, "Desk"))));
         let mut known = reloaded(&known);
         let h = &known.hosts[0];
@@ -309,8 +410,8 @@ mod tests {
             (h.name.as_str(), h.addr.as_str(), h.paired),
             ("Desk", "", true)
         );
-        assert_eq!(h.fp_hex, "c".repeat(64));
-        assert_eq!(h.pq(), Some(PqPin::Confirmed([0xb1; 32])));
+        assert_eq!(h.pq(), Some(PqPin::Confirmed(PQ)));
+        assert_eq!(HostTarget::from(h).pin(), first.pin(), "one card key");
         assert_eq!(h.invite.as_ref().unwrap().rejoin, Some([1; 16]));
 
         known.end_join(&HostTarget::from(h), Ok(&joined(2, "Den")));
@@ -325,16 +426,16 @@ mod tests {
 
         let newer = target(&"z".repeat(16), &known);
         assert_eq!(newer.invite.as_ref().unwrap().rejoin, Some([2; 16]));
-        assert!(known.start_join(&newer));
-        assert!(!known.start_join(&newer), "the same link changes nothing");
+        assert!(known.end_join(&newer, Ok(&joined(3, "Den"))));
         assert_eq!(known.hosts.len(), 1);
-        assert_eq!(known.hosts[0].invite, newer.invite);
+        let kept = known.hosts[0].invite.as_ref().unwrap();
+        assert_eq!(kept.secret, newer.invite.as_ref().unwrap().secret);
     }
 
-    /// An ended invite leaves a host with an address, so its card dials that again. One without
-    /// keeps it, marked. No other ending touches the store.
+    /// An ended invite leaves a host with an address and a P-256 pin, so its card dials that
+    /// again. Any other keeps it, marked. No other ending touches the store.
     #[test]
-    fn an_ended_invite_leaves_a_host_that_has_an_address() {
+    fn an_ended_invite_leaves_a_host_that_can_be_dialed() {
         let mut known = KnownHosts::default();
         let host = target(CODE, &known);
         known.end_join(&host, Ok(&joined(1, "Desk")));
@@ -345,14 +446,17 @@ mod tests {
         assert!(reloaded(&known).hosts[0].invite.as_ref().unwrap().ended);
 
         known.hosts[0].move_to("192.168.1.9", 9777);
-        assert!(
-            known.hosts[0].prev_addrs.is_empty(),
-            "no address is none to remember"
-        );
         known.end_join(&host, Ok(&joined(2, "Desk")));
         assert_eq!(known.hosts[0].addr, "192.168.1.9");
         assert!(!known.hosts[0].invite.as_ref().unwrap().ended);
         assert!(known.end_join(&host, Err(InviteError::Ended)));
+        assert!(!known.hosts[0].joins(), "nothing was proven at the address");
+
+        let mut known = KnownHosts {
+            hosts: vec![trusted(PqPin::Confirmed(PQ))],
+        };
+        let own = HostTarget::from(&known.hosts[0]);
+        assert!(known.end_join(&own, Err(InviteError::Ended)));
         assert_eq!(known.hosts[0].invite, None);
     }
 
@@ -382,7 +486,7 @@ mod tests {
         assert!(!serde_json::to_string(&known).unwrap().contains("invite"));
     }
 
-    /// The connect of an invite pins both of the host's certificates and names no address.
+    /// The connect of an invite pins the host's ML-DSA-87 certificate alone and names no address.
     #[test]
     fn an_invite_dials_its_host_by_pin_alone() {
         let mut host = target(CODE, &KnownHosts::default());
@@ -391,11 +495,10 @@ mod tests {
         let mode = punktfunk_core::config::Mode::exact(1280, 720, 60_000);
         let params = ConnectParams::new(&host.addr, 9777, mode, std::time::Duration::ZERO);
         let invite = host.invite.as_ref().unwrap();
-        let p = invite.dial([0xcc; 32], &identity, params);
-        assert_eq!((p.host.as_str(), p.port), ("", 0));
-        assert_eq!(p.pin, Some([0xcc; 32]));
+        let p = invite.dial(&identity, params);
+        assert_eq!((p.host.as_str(), p.port, p.pin), ("", 0, None));
         let pq = p.pq.unwrap();
-        assert_eq!(pq.host_pin, Some(PqPin::Confirmed([0xb1; 32])));
+        assert_eq!(pq.host_pin, Some(PqPin::Confirmed(PQ)));
         assert_eq!(pq.identity, identity);
         let sent = p.invite.unwrap();
         assert_eq!((sent.server.as_str(), sent.rejoin), ("a.example", None));

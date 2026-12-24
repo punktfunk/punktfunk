@@ -467,16 +467,11 @@ pub fn link_step(
     base: &Settings,
 ) -> Result<LinkStep, PlanError> {
     if let Some(host) = HostTarget::invited(link, known) {
-        return match known.find_by_fp(host.pin_or_empty()) {
-            Some(saved) if link.pin_conflict(saved) => Err(PlanError::PinConflict {
-                host: saved.name.clone(),
-            }),
-            _ => Ok(LinkStep::Join(ConnectRequest {
-                host,
-                from_link: true,
-                ..ConnectRequest::default()
-            })),
-        };
+        return Ok(LinkStep::Join(ConnectRequest {
+            host,
+            from_link: true,
+            ..ConnectRequest::default()
+        }));
     }
     if link.route == Route::Browse {
         return match crate::deeplink::resolve_host(link, known) {
@@ -1224,9 +1219,6 @@ pub fn spawn_child_with(
             return Err(format!("couldn't start {}: {e}", SESSION_BIN));
         }
     };
-    if let Some(host) = &join {
-        crate::trust::start_join(host);
-    }
     if let Some(stdin) = child.stdin.take() {
         // A child that gets a torn frame refuses to dial, so a failed write fails closed.
         if let Err(e) = secrets.write(stdin) {
@@ -1665,16 +1657,13 @@ mod tests {
         }
     }
 
-    /// An invite link joins a host this device never saved. One for a saved host keeps the
-    /// rejoin token, and is refused when it names another ML-DSA-87 certificate. A host with an
-    /// invite wakes for no link and has no shelf.
+    /// An invite link joins a host this device never saved. One for a saved host goes with its
+    /// rejoin token under the link's own name. A host with an invite wakes for no link and has
+    /// no shelf.
     #[test]
     fn an_invite_link_joins_its_host() {
         let (fp, pq) = ("c".repeat(64), "b1".repeat(32));
-        let url = |pq: &str| {
-            let query = format!("server=a.example&fp={fp}&pq={pq}&name=Desk");
-            format!("punktfunk://invite/abcdefghjkmnpqrs?{query}")
-        };
+        let url = format!("punktfunk://invite/abcdefghjkmnpqrs?server=a.example&pq={pq}&name=Desk");
         let step = |url: &str, known: &KnownHosts| {
             let base = Settings {
                 auto_wake: true,
@@ -1683,7 +1672,7 @@ mod tests {
             let link = deeplink::parse(url).unwrap();
             link_step(&link, known, &PresetsFile::default(), &base)
         };
-        let Ok(LinkStep::Join(req)) = step(&url(&pq), &KnownHosts::default()) else {
+        let Ok(LinkStep::Join(req)) = step(&url, &KnownHosts::default()) else {
             panic!("an invite needs no saved host");
         };
         assert_eq!(
@@ -1693,7 +1682,12 @@ mod tests {
         let connect = Connect::start(req.clone(), true, true);
         assert!(!connect.wakes_first());
         let gate = connect.gate(&KnownHosts::default());
-        assert_eq!(gate, Gate::Dial { fp_hex: fp.clone() });
+        assert_eq!(
+            gate,
+            Gate::Dial {
+                fp_hex: format!("pq:{pq}")
+            }
+        );
 
         let mut saved = host("Couch PC", "10.0.0.2", "id-1", &fp);
         saved.pq_pin = pq.clone();
@@ -1702,12 +1696,13 @@ mod tests {
             i
         });
         let known = KnownHosts { hosts: vec![saved] };
-        let Ok(LinkStep::Join(again)) = step(&url(&pq), &known) else {
+        let Ok(LinkStep::Join(again)) = step(&url, &known) else {
             panic!("a saved host joins too");
         };
-        assert_eq!(again.host, HostTarget::from(&known.hosts[0]));
-        let other = step(&url(&"d".repeat(64)), &known);
-        assert!(matches!(other, Err(PlanError::PinConflict { .. })));
+        assert_eq!(again.host.name, "Desk");
+        let mut saved = HostTarget::from(&known.hosts[0]);
+        saved.name = again.host.name.clone();
+        assert_eq!(again.host, saved);
         let shelf = step("punktfunk://browse/id-1", &known);
         assert_eq!(shelf, Ok(LinkStep::Unsupported(Route::Browse)));
         let Ok(LinkStep::Connect { req, wake, .. }) = step("punktfunk://connect/id-1", &known)

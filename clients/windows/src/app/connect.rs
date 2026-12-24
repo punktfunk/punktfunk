@@ -164,9 +164,9 @@ fn redial_profile(
 }
 
 /// One dial of `connect` in the punktfunk-session binary, its events turned into screens. The
-/// child never connects unpinned: a stored or ceremony pin, else the advertised fingerprint
-/// (TOFU, saved once ready proves the host holds it); no fingerprint routes to the PIN
-/// ceremony. The events run with the connect, and its exit goes to [`exited`]. `dial.unlock`
+/// child never connects unpinned: an invite's pin, a stored or ceremony pin, else the advertised
+/// fingerprint (TOFU, saved once ready proves the host holds it); no fingerprint routes to the
+/// PIN ceremony. The events run with the connect, and its exit goes to [`exited`]. `dial.unlock`
 /// rides the child's stdin.
 fn connect_spawn(
     ctx: &Arc<AppCtx>,
@@ -179,8 +179,9 @@ fn connect_spawn(
     let tofu = pin.is_none();
     let fp_hex = pin.map(|p| trust::hex(&p)).or_else(|| {
         let host = &connect.request().host;
-        let pinned = host.pin().filter(|f| trust::parse_hex32(f).is_some());
-        pinned.map(str::to_string)
+        // A join's host goes by its record's key, and its invite has the pin.
+        let dials = |f: &&str| host.invite.is_some() || trust::parse_hex32(f).is_some();
+        host.pin().filter(dials).map(str::to_string)
     });
     let Some(fp_hex) = fp_hex else {
         let target = connect.request().clone();

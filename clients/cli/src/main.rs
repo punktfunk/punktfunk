@@ -170,9 +170,9 @@ friend's host by the invite link they sent
 Prints this device's code while the person who sent the link decides, which
 may take ten minutes: they approve it when the two codes match. The host is
 then saved with its invite and `punktfunk launch` streams from it; this verb
-never streams. Prints `joined <name> fp=<hex>` on success. Exit 2 when the
-invite leads to no host, 3 when the host turns this device away, 5 for a link
-that is no invite."
+never streams. Prints `joined <name> fp=<hex>` on success, with the host's
+ML-DSA-87 fingerprint. Exit 2 when the invite leads to no host, 3 when the host
+turns this device away, 5 for a link that is no invite."
             }
             "hosts" => {
                 "\
@@ -920,7 +920,6 @@ from the config directory for a true factory reset."
         let link = deeplink::parse(link).map_err(|e| (e.message(), e.code()))?;
         match orchestrate::link_step(&link, known, &PresetsFile::default(), &Settings::default()) {
             Ok(LinkStep::Join(req)) => Ok(req.host),
-            Err(e) if link.invite.is_some() => Err((e.message(), "pin-conflict")),
             _ => Err(("that is no invite link".into(), "not-an-invite")),
         }
     }
@@ -947,11 +946,9 @@ from the config directory for a true factory reset."
                 return refuse(PairFailure { msg, kind, reject }, UNRESOLVED);
             }
         };
-        let fp = host.pin_or_empty().to_string();
-        let (Some(join), Some(pin)) = (Join::saved(host.clone()), trust::parse_hex32(&fp)) else {
+        let Some(join) = Join::saved(host.clone()) else {
             return UNRESOLVED;
         };
-        trust::start_join(&host);
         let code = trust::invite_device_code().unwrap_or_default();
         let waiting = move || match json {
             true => println!("{}", serde_json::json!({ "waiting": true, "code": code })),
@@ -962,7 +959,6 @@ from the config directory for a true factory reset."
         };
         let params = ConnectParams {
             name: Some(value(args, "--name").unwrap_or_else(trust::device_name)),
-            pin: Some(pin),
             probe_only: true,
             on_pending: Some(std::sync::Arc::new(waiting)),
             ..ConnectParams::new("", 0, PROBE_MODE, JOIN_TIMEOUT)
@@ -972,6 +968,8 @@ from the config directory for a true factory reset."
                 // The host's own name, saved with it. It may have none.
                 let told = client.joined.as_ref().map(|j| j.host_name.as_str());
                 let name = told.filter(|n| !n.is_empty()).unwrap_or(&host.name);
+                // The host's ML-DSA-87 fingerprint, the one a join proves.
+                let fp = trust::hex(&client.host_fingerprint);
                 match json {
                     true => println!(
                         "{}",
@@ -2901,10 +2899,9 @@ from the config directory for a true factory reset."
         fn join_takes_an_invite_link_alone() {
             let known = KnownHosts::default();
             let kind = |link: &str| invited(link, &known).map(|h| h.name).map_err(|e| e.1);
-            let (fp, pq) = ("c".repeat(64), "b1".repeat(32));
-            let link = format!(
-                "punktfunk://invite/abcdefghjkmnpqrs?server=a.example&fp={fp}&pq={pq}&name=Desk"
-            );
+            let pq = "b1".repeat(32);
+            let link =
+                format!("punktfunk://invite/abcdefghjkmnpqrs?server=a.example&pq={pq}&name=Desk");
             assert_eq!(kind(&link), Ok("Desk".into()));
             assert_eq!(kind(&link[..link.len() - 40]), Err("incomplete-invite"));
             assert_eq!(kind("punktfunk://connect/desk"), Err("not-an-invite"));
