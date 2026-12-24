@@ -2,7 +2,8 @@
 //! optional row of keys at its foot. [`crate::widgets::sheet`] draws it.
 //!
 //! It is the last thing its screen draws, for as long as it is asked for: it fades in as it comes and
-//! out as it leaves, and over video it rises from the foot. It is a
+//! out as it leaves, and over video it rises from the foot. One that is
+//! [`at_once`](SheetProps::at_once) does neither. It is a
 //! [`modal`](crate::render::Attr::Modal) node, and what it holds is drawn with light ink on every
 //! palette, as its plate is dark on every one. A pointer has no buttons, so a sheet can take a press
 //! on one of its hints for that hint's key ([`SheetProps::onhint`]).
@@ -49,6 +50,9 @@ pub(crate) fn Sheet(
     /// A press outside of the card is no way out: Back alone closes it.
     #[props(default)]
     stays: bool,
+    /// It stands in full from its first frame, and nothing of it is left after its last.
+    #[props(default)]
+    at_once: bool,
     /// Back, or a press outside of the card.
     onclose: EventHandler<()>,
     /// A press on one of the hints, in place of its key.
@@ -65,7 +69,7 @@ pub(crate) fn Sheet(
         true => (VIDEO_SHARE, f64::from(VIDEO_RISE)),
         false => (MODAL_SHARE, 0.0),
     };
-    let there = Absent { y, ..Absent::FADED };
+    let there = (!at_once).then_some(Absent { y, ..Absent::FADED });
     let head = Head { title, tag, shape };
     let back = move |_| onclose.call(());
     let pressable: Vec<HintKey> = hints.iter().map(|h| h.key).collect();
@@ -121,7 +125,7 @@ pub(crate) fn Sheet(
     // In a row the card's width is settled before its height, and what lies pinned in it has no say
     // in either: only `width` and the title do.
     rsx! {
-        column { pin: over(0.0), enter: Enter::From(there), exit: there,
+        column { pin: over(0.0), enter: there.map(Enter::From), exit: there,
             onroom: move |e| hear(0, e),
             if !video {
                 paint { pin: over(-SCRIM_REACH), painter: Painted::new(Scrim) }

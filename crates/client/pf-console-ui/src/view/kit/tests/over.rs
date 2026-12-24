@@ -31,6 +31,8 @@ enum Show {
     Stays,
     /// A sheet that keeps clear of the top of the screen, as high as its content is here.
     Clear(f64),
+    /// A sheet that comes and goes at once.
+    AtOnce,
     /// A notice alone on a screen.
     Alone(Lead, &'static str, &'static str),
     Switch(bool),
@@ -126,6 +128,16 @@ fn Show_(show: Show, groups: Vec<CatalogueGroup>, current: String) -> Element {
                 height,
                 shape: Shape::Card,
                 clear: CLEAR,
+                onclose: close,
+            }
+        }),
+        Show::AtOnce => Some(rsx! {
+            Sheet {
+                title: "Screens",
+                width: 200.0,
+                height: 80.0,
+                shape: Shape::Card,
+                at_once: true,
                 onclose: close,
             }
         }),
@@ -290,6 +302,21 @@ fn a_press_outside_leaves_a_sheet_that_stays() {
     assert!(bed.screen.show == Show::Stays);
     bed.pad(MenuEvent::Back);
     assert!(bed.screen.show == Show::Rows);
+}
+
+/// One that comes at once stands in full in its first frame, with the scrim, and the frame after its
+/// last one has nothing of it.
+#[test]
+fn a_sheet_can_come_and_go_at_once() {
+    let mut bed = stage((900, 700), 1.0);
+    bed.screen.state_mut().show = Show::AtOnce;
+    let first = Shot::of(&mut bed);
+    bed.settle();
+    let (rest, card) = (Shot::of(&mut bed), card(&mut bed));
+    assert!(first.lines(card).eq(rest.lines(card)));
+    assert!(first.at(2.0, 2.0) == rest.at(2.0, 2.0) && rest.at(2.0, 2.0)[3] > 0);
+    bed.screen.state_mut().show = Show::Rows;
+    assert_eq!(Shot::of(&mut bed).at(2.0, 2.0)[3], 0);
 }
 
 /// Each row of a sheet lies far enough in for its focus plate, at the sides and at an end without
