@@ -54,6 +54,8 @@ const BAND_BASE: f64 = 0.62;
 const BAND_AIR: f64 = 24.0;
 /// What a band stands above its row where the field shows it whole: its heading and as much air.
 pub(super) const BAND_HEAD: f64 = BAND_HEADING + BAND_AIR;
+/// How far past the margins a line that scrolls sideways shows its items.
+pub(super) const LINE_PAST: f64 = 32.0;
 const CHIP_AIR: f64 = 4.0;
 const CHIP_H: f64 = 38.0;
 const CHIP_GAP: f64 = 10.0;
@@ -365,12 +367,12 @@ pub(crate) fn View(
     };
     let lines = stack.lines.iter().map(|&line| match line {
         Line::Bar => rsx! {
-            column { key: "{key(line)}", whole: 0.0, height: BAR_H + BAR_AIR,
+            column { key: "{key(line)}", whole: 0.0, edge: true, height: BAR_H + BAR_AIR,
                 Bar { applied, on: on.and_then(|z| match z { Zone::Bar(i) => Some(i), _ => None }) }
             }
         },
         Line::Chips => rsx! {
-            column { key: "{key(line)}", whole: 0.0, height: CHIP_AIR + CHIP_H + BAND_AIR,
+            column { key: "{key(line)}", whole: 0.0, edge: true, height: CHIP_AIR + CHIP_H + BAND_AIR,
                 column { height: CHIP_AIR }
                 Chips { chips: chips.clone(), on }
             }
@@ -474,7 +476,7 @@ fn Chips(chips: Vec<Chip>, on: Option<Zone>) -> Element {
         scroll {
             sideways: true,
             follow: Follow::Current,
-            edge: true,
+            beyond: LINE_PAST,
             height: CHIP_H,
             gap: CHIP_GAP,
             for (i, (label, face)) in chips.into_iter().enumerate() {
@@ -531,15 +533,12 @@ fn Row(bands: Rc<Vec<Band>>, at: usize, cards: Cards, geom: Geom, on: Option<usi
         }
     });
     rsx! {
-        column { whole: 0.0,
-            column { edge: true,
-                {heading(Some(section.label()), BAND_HEADING * BAND_BASE, BAND_HEADING)}
-            }
-            // Its items go on to the sides of the screen.
+        column { whole: 0.0, edge: true,
+            {heading(Some(section.label()), BAND_HEADING * BAND_BASE, BAND_HEADING)}
             scroll {
                 sideways: true,
                 follow: Follow::Current,
-                edge: true,
+                beyond: LINE_PAST,
                 height: size.1,
                 gap: GRID_GAP,
                 {items}

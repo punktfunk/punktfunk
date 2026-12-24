@@ -7,6 +7,7 @@
 //! too narrow for the row scrolls it sideways.
 
 use super::games::Zone;
+use super::view::LINE_PAST;
 use super::Msg;
 use crate::anim::springs;
 use crate::collate::SortKey;
@@ -105,7 +106,7 @@ pub(super) fn Bar(applied: [usize; 2], on: Option<usize>) -> Element {
         scroll {
             sideways: true,
             follow: Follow::Current,
-            edge: true,
+            beyond: LINE_PAST,
             center: true,
             height: BAR_H,
             {group(lucide::ARROW_UP_DOWN, 0, sorts, applied[0])}

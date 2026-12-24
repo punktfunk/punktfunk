@@ -2172,3 +2172,31 @@ fn the_bars_groups_sit_on_both_edges_without_touching() {
     assert_eq!(pills[8].right, 1280.0 - margin);
     bar(400.0);
 }
+
+/// A row that scrolled sideways is cut a little past the margins, wherever it stands: the item that
+/// passes there shows up to that line and no further.
+#[test]
+fn a_scrolled_row_is_cut_in_the_margin() {
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid);
+    bed.rect = Rect::from_wh(588.0, 800.0);
+    for i in 0..6 {
+        crate::library::toggle_favorite(&mut bed.settings, &host().fp_hex, &format!("g{i}"));
+    }
+    let mut bed = bed.list(six());
+    bed.press(go(Down));
+    bed.settle();
+    let y = bed.place("favorites 0").center_y() as i32;
+    let at = |bed: &mut Bed, x: i32| {
+        let shot = bed.surface.image_snapshot();
+        shot.peek_pixels().expect("a raster").get_color((x, y))
+    };
+    let (past, short) = (at(&mut bed, 4), at(&mut bed, 12));
+    for _ in 0..5 {
+        bed.press(go(Right));
+    }
+    bed.settle();
+    let card = bed.screen.peek().drawn("favorites 2").expect("in part");
+    assert!(card.left < 0.0 && card.right > 20.0, "{card:?}");
+    assert_ne!(at(&mut bed, 12), short, "it shows short of the line");
+    assert_eq!(at(&mut bed, 4), past, "and past it is only the page");
+}
