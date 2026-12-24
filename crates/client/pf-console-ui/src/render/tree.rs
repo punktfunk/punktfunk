@@ -313,8 +313,9 @@ pub(crate) enum Attr {
     /// How it leaves once it is removed or not [`Attr::Shown`], where that is not back to where it
     /// came from ([`Enter`]).
     Exit(Option<Absent>),
-    /// Where a layout gives it another place in what holds it, it sets out from the one it had. Under
-    /// Reduce Motion it is there at once, as every other node is.
+    /// Where a layout gives it another place in what holds it, it sets out from the one it had, along
+    /// its scroll on the cursor's spring. In no scroll it goes up or down with the tray that made it.
+    /// Under Reduce Motion it is there at once, as every other node is.
     Glides(bool),
     /// Without this it leaves, and with it it comes back. It keeps its room either way. While it
     /// leaves and once it has, neither focus nor a pointer finds it or what it holds, and nothing in
@@ -1500,8 +1501,8 @@ impl Tree {
     fn glide_on(&mut self, node: NodeId, from: Rect, by: (f32, f32), scroll: Option<NodeId>) {
         let to = self.node(node).rect;
         let off = match scroll.map(|s| self.axis(s)) {
-            Some(Axis::Vertical) => to.top - from.top - by.1,
-            _ => to.left - from.left - by.0,
+            Some(Axis::Horizontal) => to.left - from.left - by.0,
+            _ => to.top - from.top - by.1,
         };
         self.motion(node).behind.pos -= f64::from(off);
     }

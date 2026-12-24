@@ -105,6 +105,36 @@ fn what_may_be_lower_gives_way_down_to_its_least() {
     assert_eq!(rects.map(|r| (r.width(), r.height())), [(75.0, 20.0); 2]);
 }
 
+/// A line that glides stays on the panel as it rises under the line and goes again.
+#[test]
+fn a_line_that_glides_rides_the_panel() {
+    let (mut tree, scroll, _) = list(3);
+    tree.set(scroll, Attr::Grow(true));
+    let line = block(&mut tree, 30.0);
+    tree.set(line, Attr::Glides(true));
+    tree.append(tree.root(), line);
+    rest_after(&mut tree, &[]);
+    let foot = |tree: &Tree| tree.on_screen(line).bottom;
+    let bottom = foot(&tree);
+
+    let panel = block(&mut tree, 100.0);
+    tree.set(panel, Attr::Enter(Some(Enter::From(under(100.0)))));
+    tree.set(panel, Attr::Exit(Some(under(100.0))));
+    tree.append(tree.root(), panel);
+    let rides = |tree: &mut Tree| {
+        for _ in 0..90 {
+            frame(tree);
+            let gap = tree.on_screen(panel).top - foot(tree);
+            assert!(gap.abs() <= 1.0, "{gap} apart");
+        }
+    };
+    rides(&mut tree);
+    assert_eq!(foot(&tree), bottom - 100.0);
+    tree.remove(panel);
+    rest_after(&mut tree, &[]);
+    assert_eq!(foot(&tree), bottom);
+}
+
 /// A line that yields gives way before the panel under it is lower than it would be, and is whole or
 /// not there at all. It fades as it goes and as it comes back, and stands at once when it is new.
 #[test]

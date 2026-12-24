@@ -295,7 +295,8 @@ pub(super) struct Motion {
     absent: Option<Absent>,
     /// The tree's clock when it has left at the latest.
     until: f64,
-    /// How far it still is from where the last layout put it, px along the scroll it stands in.
+    /// How far it still is from where the last layout put it, px along the scroll it stands in, or down
+    /// where it stands in none.
     pub(super) behind: Spring,
     /// [`super::Attr::Glides`]
     pub(super) glides: bool,
@@ -653,7 +654,10 @@ impl Tree {
                 |s| matches!(&self.node(s).kind, Kind::Scroll(s) if s.to == Some(Follow::Start));
             let around = self.around(node);
             let snap = fresh || (self.reduced && !around.is_some_and(glides));
-            let axis = around.map_or(Axis::Horizontal, |s| self.axis(s));
+            let (axis, spring) = match around {
+                Some(s) => (self.axis(s), (SPRING_K, SPRING_C)),
+                None => (Axis::Vertical, (TRAY_K, TRAY_C)),
+            };
             let bump = match self.recoiling == Some(node) {
                 true => self.bump.pos,
                 false => 0.0,
@@ -676,7 +680,7 @@ impl Tree {
             if let Some(setting) = &mut motion.setting {
                 setting.step(dt, fresh || reduced);
             }
-            motion.behind.step(0.0, SPRING_K, SPRING_C, dt);
+            motion.behind.step(0.0, spring.0, spring.1, dt);
             motion.behind.settle(0.0, 0.25, 4.0);
             let behind = match axis {
                 Axis::Horizontal => (motion.behind.pos as f32, 0.0),
