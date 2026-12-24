@@ -32,7 +32,6 @@ use pf_console_ui::{
 };
 use pf_presenter::overlay::OverlayAction;
 use pf_presenter::ActionOutcome;
-use punktfunk_core::input::gamepad as wire;
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
