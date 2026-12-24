@@ -63,46 +63,41 @@ impl FlatGame {
     }
 }
 
-/// A game that drew in VR in this session: its launch reaper and the process that drew.
-struct VrGame {
-    reaper: ProcRef,
-    pid: u32,
-}
-
-/// Whether one of `games`, the launch reapers of the games Steam runs, has not drawn in VR, and
-/// the reaper of the game that joined `vr_games` in this call. That is the one `vr_pid` runs under
-/// by `parents`, `(pid, parent)` rows; 0 draws nothing. A game leaves `vr_games` once its reaper is
-/// not `alive`: one that `games` misses for a moment stays.
+/// Whether a game runs that has not drawn in VR, and the reapers this call added to `vr_games`.
+///
+/// `games` holds the launch reapers of the games Steam runs, and `vr_games` those of the games that
+/// drew in VR. `vr_pid` is the process that draws now; with 0 none does. Every one of `games` above
+/// that process, by the `(pid, parent)` rows of `parents`, is added: launch options that wrap the
+/// game's command put the wrapper into `games` too. A reaper leaves `vr_games` when it is no longer
+/// `alive`, and not when `games` misses it for a moment.
 fn flat_game_runs(
-    vr_games: &mut Vec<VrGame>,
+    vr_games: &mut Vec<ProcRef>,
     vr_pid: u32,
     games: &[ProcRef],
     alive: impl Fn(ProcRef) -> bool,
     parents: impl FnOnce() -> Vec<(u32, u32)>,
-) -> (bool, Option<ProcRef>) {
-    vr_games.retain(|g| alive(g.reaper));
-    let mut joined = None;
-    if vr_pid != 0 && vr_games.iter().all(|g| g.pid != vr_pid) {
-        let parents = parents();
-        let tree = |g: &ProcRef| crate::procscan::descend(&[g.pid], &parents);
-        joined = games.iter().copied().find(|g| tree(g).contains(&vr_pid));
-        vr_games.extend(joined.map(|reaper| VrGame {
-            reaper,
-            pid: vr_pid,
-        }));
+) -> (bool, Vec<ProcRef>) {
+    vr_games.retain(|g| alive(*g));
+    let mut flat = games.to_vec();
+    flat.retain(|g| !vr_games.contains(g));
+    if vr_pid == 0 || flat.is_empty() {
+        return (!flat.is_empty(), Vec::new());
     }
-    let flat = |game: &ProcRef| vr_games.iter().all(|g| g.reaper != *game);
-    (games.iter().any(flat), joined)
+    let parents = parents();
+    let draws = |g: &ProcRef| crate::procscan::descend(&[g.pid], &parents).contains(&vr_pid);
+    let (joined, flat): (Vec<_>, Vec<_>) = flat.into_iter().partition(draws);
+    vr_games.extend(&joined);
+    (!flat.is_empty(), joined)
 }
 
 /// One look: [`flat_game_runs`] now. It reads all of `/proc` once, and once more while a process
-/// draws that is not among `vr_games`.
-fn look(steamvr: &dyn Steamvr, shared: &Shared, vr_games: &mut Vec<VrGame>) -> bool {
+/// draws in VR beside a game that is not among `vr_games`.
+fn look(steamvr: &dyn Steamvr, shared: &Shared, vr_games: &mut Vec<ProcRef>) -> bool {
     let vr_pid = shared.vr_pid.load(Ordering::Relaxed);
     let games = steamvr.games();
     let alive = |reaper: ProcRef| !steamvr.alive(&[reaper]).is_empty();
     let (flat_runs, joined) = flat_game_runs(vr_games, vr_pid, &games, alive, || steamvr.parents());
-    if let Some(reaper) = joined {
+    for reaper in joined {
         tracing::info!(vr_pid, reaper = reaper.pid, "steam game that draws in vr");
     }
     flat_runs
@@ -173,35 +168,47 @@ mod tests {
     }
 
     /// Looks in a row at the games Steam runs. A game is flat until a process below its launch
-    /// reaper draws in VR, and a VR game from then on until that reaper has ended. A process
-    /// under no reaper makes no game a VR game.
+    /// reaper draws in VR, and a VR game from then on until that reaper has ended, whatever else
+    /// draws. A process under no reaper makes no game a VR game.
     #[test]
     fn a_game_that_drew_in_vr_is_no_flat_game_until_it_ends() {
         let p = |pid, start| ProcRef { pid, start };
-        let (vr, flat, reused) = (p(10, 1), p(20, 1), p(10, 2));
-        // Each game's process has a wrapper between itself and its reaper; 31 has no reaper.
-        let rows = [(12, 11), (11, 10), (22, 21), (21, 20), (31, 1)];
+        // The games A and B, a flat one, and a game with A's pids that starts later.
+        let (a, b, flat, a2) = (p(10, 1), p(40, 1), p(20, 1), p(10, 2));
+        // A launch option's wrapper, and the reaper below it.
+        let (w, r) = (p(50, 1), p(51, 1));
+        // A script runs between each reaper and its game's process. 31 has no reaper.
+        let a_rows = [(12, 11), (11, 10), (22, 21), (21, 20), (31, 1)];
+        let b_rows = [(42, 41), (41, 40), (53, 52), (52, 51), (51, 50)];
         let mut vr_games = Vec::new();
         for (step, games, missed, vr_pid, want, kept) in [
-            ("no game", vec![], None, 0, false, None),
-            ("it starts", vec![vr], None, 0, true, None),
-            ("no reaper above", vec![vr], None, 31, true, None),
-            ("it draws", vec![vr], None, 12, false, Some(vr)),
-            ("it pauses or exits", vec![vr], None, 0, false, Some(vr)),
-            ("a look misses it", vec![], Some(vr), 0, false, Some(vr)),
-            ("the look after", vec![vr], None, 0, false, Some(vr)),
-            ("a flat game", vec![flat, vr], None, 0, true, Some(vr)),
-            ("both", vec![flat, vr], None, 12, true, Some(vr)),
-            ("the pids again", vec![reused], None, 0, true, None),
-            ("it draws too", vec![reused], None, 12, false, Some(reused)),
-            ("the flat one", vec![flat], None, 0, true, None),
+            ("no game", vec![], None, 0, false, vec![]),
+            ("A starts", vec![a], None, 0, true, vec![]),
+            ("no reaper above", vec![a], None, 31, true, vec![]),
+            ("A draws", vec![a], None, 12, false, vec![a]),
+            ("A pauses or exits", vec![a], None, 0, false, vec![a]),
+            ("a look misses A", vec![], Some(a), 0, false, vec![a]),
+            ("the look after", vec![a], None, 0, false, vec![a]),
+            ("a flat game", vec![flat, a], None, 0, true, vec![a]),
+            ("A beside it", vec![flat, a], None, 12, true, vec![a]),
+            ("A's pids again", vec![a2], None, 0, true, vec![]),
+            ("that one draws", vec![a2], None, 12, false, vec![a2]),
+            ("the flat one", vec![flat], None, 0, true, vec![]),
+            ("A, B is flat", vec![a, b], None, 12, true, vec![a]),
+            ("B draws too", vec![a, b], None, 42, false, vec![a, b]),
+            ("both pause", vec![a, b], None, 0, false, vec![a, b]),
+            ("a wrapped game", vec![w, r], None, 0, true, vec![]),
+            ("it draws", vec![w, r], None, 53, false, vec![w, r]),
+            ("it pauses", vec![w, r], None, 0, false, vec![w, r]),
+            ("it ends", vec![], None, 0, false, vec![]),
+            ("wrapper missed", vec![r], None, 53, false, vec![r]),
+            ("wrapper seen", vec![w, r], None, 53, false, vec![r, w]),
         ] {
             let alive = |g| games.contains(&g) || missed == Some(g);
-            let parents = || rows.to_vec();
+            let parents = || [a_rows, b_rows].concat();
             let (found, _) = flat_game_runs(&mut vr_games, vr_pid, &games, alive, parents);
             assert_eq!(found, want, "{step}");
-            let reapers: Vec<_> = vr_games.iter().map(|g| g.reaper).collect();
-            assert_eq!(reapers, Vec::from_iter(kept), "{step}");
+            assert_eq!(vr_games, kept, "{step}");
         }
     }
 
