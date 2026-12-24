@@ -124,7 +124,7 @@ private let partsLog = ClientLog(category: "vr")
 
 /// The PS VR2 on USB: `Psvr2Device` feeding a `Psvr2Tracker`. It sends the GET of the lens
 /// calibration the presenter's lens mesh needs, and the brightness levels, camera modes and gaze
-/// request it is told. The head pose needs no request.
+/// requests it is told. The head pose needs no request.
 final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
     let tracker: Psvr2Tracker
     private let device = Psvr2Device { _ in }
@@ -183,9 +183,8 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
                     self?.take(gaze: bytes, at: ns)
                 }
             },
-            onLost: { [weak device] stream, error in
-                if stream == .gaze { newest.withLock { ($0.gazeLost, $0.gaze) = (true, nil) } }
-                if Self.goesOn(without: stream, error, cameras) { return }
+            onLost: { [weak self, weak device] stream, error in
+                if self?.goesOn(without: stream, error, cameras) == true { return }
                 device?.close()
                 gone(error)
             },
@@ -218,11 +217,13 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
     /// False when the session needs the stream that failed. Without the light reports or the
     /// calibration the placing ends, without the gaze reports the gaze; the pictures are missed by
     /// nobody.
-    static func goesOn(without stream: Psvr2Device.Stream, _ error: Psvr2Error, _ cameras: SenseCameras?) -> Bool {
+    func goesOn(without stream: Psvr2Device.Stream, _ error: Psvr2Error, _ cameras: SenseCameras?) -> Bool {
         switch stream {
         case .lights, .calibration: cameras?.lost(error)
         case .pictures: partsLog.warning("vr camera pictures ended, the hands go on: \(error)")
-        case .gaze: partsLog.warning("vr gaze ended, the stream goes on: \(error)")
+        case .gaze:
+            newest.withLock { ($0.gazeLost, $0.gaze) = (true, nil) }
+            partsLog.warning("vr gaze ended, the stream goes on: \(error)")
         case .motion, .pose: return false
         }
         return true
