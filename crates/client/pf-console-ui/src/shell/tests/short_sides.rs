@@ -298,15 +298,17 @@ fn a_remote_toast_lands_on_no_word() {
 fn a_title_band_hides_what_scrolls_under_it() {
     use crate::screens::palette::PaletteScreen;
     let fonts = crate::theme::build_fonts().unwrap();
-    let last = crate::palette::PALETTES.last().unwrap().id;
-    let band = |id: &str| {
-        let picker = Screen::Palette(PaletteScreen::new(id));
+    let band = |down: usize| {
+        let picker = Screen::Palette(crate::view::Hosted::of(PaletteScreen));
         let home = Screen::Home(crate::screens::home::HomeScreen::new());
         let (mut s, _console, _library) = shell(vec![home, picker]);
         s.settings.reduce_motion = true;
         s.fake_clock = Some((100.0, 1.0 / 60.0));
         let mut surface = skia_safe::surfaces::raster_n32_premul((640, 400)).unwrap();
-        for _ in 0..60 {
+        for step in 0..60 {
+            if (1..=down).contains(&step) {
+                s.handle_menu(MenuEvent::Move(MenuDir::Down));
+            }
             s.render_in(
                 surface.canvas(),
                 &side(640, 400),
@@ -323,7 +325,7 @@ fn a_title_band_hides_what_scrolls_under_it() {
         assert!(surface.read_pixels(&info, &mut px, 640 * 4, (0, 0)));
         px
     };
-    let (top, bottom) = (band(""), band(last));
+    let (top, bottom) = (band(0), band(crate::palette::PALETTES.len()));
     let differ = top
         .chunks(4)
         .zip(bottom.chunks(4))
@@ -546,6 +548,7 @@ fn title_and_the_rest(s: &mut crate::shell::Shell, vp: &Viewport) -> (f32, usize
 fn nothing_stands_beside_a_title() {
     use crate::model::ProfilesAnswer;
     use crate::screens::profiles::ProfilesScreen;
+    use crate::view::Hosted;
     use pf_client_core::profiles::{ListedProfile, ProfilePick};
     let tall_narrow = Viewport {
         scale: Some(1.125),
@@ -605,14 +608,14 @@ fn nothing_stands_beside_a_title() {
         let ask = intent.ask.clone().unwrap();
         let gone = Some("Theo".to_string());
         let pick = ProfilesScreen::before(intent, ask, listed.clone(), gone, None);
-        s.stack.push(Screen::Profiles(pick));
+        s.stack.push(Screen::Profiles(Hosted::of(pick)));
         check(&mut s, "the connect picker");
         s.profiles.learn("aa11", &answer);
         let switch = ProfilesScreen::switch(&rows[0], &s.profiles).unwrap();
-        s.stack.push(Screen::Profiles(switch));
+        s.stack.push(Screen::Profiles(Hosted::of(switch)));
         check(&mut s, "the switch");
         let games = ProfilesScreen::games(&rows[0], &rows, &s.profiles);
-        s.stack.push(Screen::Profiles(games));
+        s.stack.push(Screen::Profiles(Hosted::of(games)));
         check(&mut s, "Host and profile");
     }
 }

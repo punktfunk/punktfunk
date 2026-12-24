@@ -16,7 +16,7 @@ pub(crate) struct Places {
     pub(crate) placed: Vec<Placed>,
     /// Focus containers as last painted; [`Placed::group`] indexes here.
     pub(crate) groups: Vec<GroupBox>,
-    /// Per group id, the child that last had focus.
+    /// Per group id, the name of the child that last had focus. It outlives both.
     memory: HashMap<Id, Id>,
     /// Pixels per dp at the last paint: what [`Places::hit`] measures in.
     pub(crate) k: f32,
@@ -35,6 +35,8 @@ impl Default for Places {
 
 pub(crate) struct Placed {
     pub(crate) id: Id,
+    /// What its groups remember it by.
+    pub(crate) name: Id,
     pub(crate) rect: Rect,
     /// `rect` inside every scroll viewport around it: what shows.
     pub(crate) visible: Rect,
@@ -98,6 +100,12 @@ impl Places {
         Some(self.recall(from.group, to))
     }
 
+    /// Where focus lands that goes from `from` to `to`, as [`Self::step`] has it.
+    pub(crate) fn lands(&self, from: Id, to: Id) -> Id {
+        let from = self.placed.iter().find(|p| p.id == from);
+        self.recall(from.and_then(|p| p.group), to)
+    }
+
     /// Entering groups from outside lands on the child the outermost of them last had.
     fn recall(&self, from: Option<usize>, to: Id) -> Id {
         let Some(target) = self.placed.iter().find(|p| p.id == to) else {
@@ -107,12 +115,10 @@ impl Places {
         let mut g = target.group;
         while let Some(gi) = g {
             if !self.inside(from, gi) {
-                let back = self.groups[gi]
-                    .id
-                    .and_then(|gid| self.memory.get(&gid))
-                    .filter(|m| self.placed.iter().any(|p| p.id == **m && p.focus.is_some()));
+                let back = self.groups[gi].id.and_then(|gid| self.memory.get(&gid));
+                let back = back.and_then(|m| self.targets().find(|p| p.name == *m));
                 if let Some(back) = back {
-                    out = *back;
+                    out = back.id;
                 }
             }
             g = self.groups[gi].parent;
@@ -141,10 +147,10 @@ impl Places {
         let Some(p) = self.placed.iter().find(|p| Some(p.id) == focus) else {
             return;
         };
-        let (id, mut g) = (p.id, p.group);
+        let (name, mut g) = (p.name, p.group);
         while let Some(gi) = g {
             if let Some(gid) = self.groups[gi].id {
-                self.memory.insert(gid, id);
+                self.memory.insert(gid, name);
             }
             g = self.groups[gi].parent;
         }

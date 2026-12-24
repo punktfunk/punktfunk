@@ -44,7 +44,7 @@ use crate::widgets::{field_key, type_text, Entry, MenuList};
 #[cfg(test)]
 use crate::widgets::{Keyboard, ROW_H};
 use pf_client_core::console::OverlayAction;
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::{menu_nav::PadInfo, trust};
 use skia_safe::{Canvas, Rect};
 use std::borrow::Cow;
@@ -594,6 +594,11 @@ pub(crate) struct Outbox {
 pub(crate) enum Focus {
     /// To the node with this id.
     On(String),
+    /// To the one of these that shows nearest across from what has focus, as a step between two
+    /// lines goes. With none of them on screen, or nothing in focus there, to `or`.
+    Nearest { of: Vec<String>, or: String },
+    /// Nowhere: the step finds nothing that way, and what has focus recoils from it.
+    Refused(MenuDir),
     /// Out of the screen's own nodes, to another screen that is drawn in one of them.
     Away,
 }
@@ -694,7 +699,7 @@ screens! {
     /// The Games tab's sections: order and switches.
     Customize(Hosted<library::Customize>),
     /// The Background row's cards. Raised by the Interface section.
-    Palette(palette::PaletteScreen),
+    Palette(Hosted<palette::PaletteScreen>),
     /// Controller grants and tests. Raised by the Controllers tab's last card.
     Grants(Hosted<grants::Grants>),
     /// A pad's test and rumble rows. Raised by OK or a hold on its Controllers card.
@@ -706,9 +711,9 @@ screens! {
     /// One shortcut: its action, buttons or keys, press or hold. Raised by a Shortcuts row.
     ShortcutRow(Hosted<shortcuts::ShortcutRowScreen>),
     /// Open-source licences. Raised by the About section.
-    Licenses(licenses::LicensesScreen),
+    Licenses(Hosted<licenses::LicensesScreen>),
     /// This app's update on offer. Raised by the About section's Update row and the home tile.
-    Update(update::UpdateScreen),
+    Update(Hosted<update::UpdateScreen>),
     /// A title search over one host's shelf. Raised by the shelf's Search pill.
     Search(Hosted<search::Search>),
     /// A preset's menu: edit, rename, pin, delete. Raised by its Presets row.
@@ -720,11 +725,11 @@ screens! {
     /// A preset's settings over the global ones.
     PresetEdit(Hosted<preset::PresetEdit>),
     /// The live controller test. Raised from a pad's menu on the Controllers tab.
-    InputTest(input_test::InputTestScreen),
+    InputTest(Hosted<input_test::InputTestScreen>),
     /// Every controller presses in turn to take the next number. Raised from a pad's menu.
     ChangeOrder(Hosted<change_order::ChangeOrderScreen>),
     /// Who plays on a host. Raised by Switch profile, and by a connect that needs a pick.
-    Profiles(profiles::ProfilesScreen),
+    Profiles(Hosted<profiles::ProfilesScreen>),
     /// A locked profile's password. Raised by a connect to one, and by the host's refusal.
     Unlock(Hosted<unlock::Unlock>),
     /// The list screen that [`crate::testbed`] tries a console with.
@@ -851,6 +856,12 @@ pub(crate) trait ScreenView {
     /// any other counts as still.
     fn moves(&self) -> bool {
         false
+    }
+
+    /// What this screen asked for while it drew, for the shell to take once the frame is drawn. Only
+    /// a [`Hosted`] screen asks then.
+    fn asked(&mut self) -> Option<&mut Outbox> {
+        None
     }
 
     /// An input beside [`Self::menu`] and [`Self::pointer`]. `false` leaves it to the shell: a hold

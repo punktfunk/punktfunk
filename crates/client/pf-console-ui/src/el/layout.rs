@@ -251,6 +251,7 @@ impl Tree {
             if let Some(id) = n.id {
                 self.places.placed.push(Placed {
                     id,
+                    name: id,
                     rect,
                     visible,
                     clip: c,
@@ -328,12 +329,6 @@ impl Tree {
     /// The plate is still moving: keep drawing frames.
     pub fn plate_busy(&self) -> bool {
         self.plate.busy()
-    }
-
-    /// The next frame lays the tree out `by` px further down than the last, and the plate goes along
-    /// ([`Plate::carry`]).
-    pub(crate) fn carry(&mut self, by: f32) {
-        self.plate.carry(by);
     }
 
     /// Where the plate is this frame, before its outset, and its corner radius. `None`

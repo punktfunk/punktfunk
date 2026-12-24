@@ -13,6 +13,7 @@ use crate::model::{ConsoleShared, HostRow};
 use crate::motionprobe::{Rules, DT};
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::map::Split;
+use crate::screens::profiles::ProfileBook;
 use crate::screens::{Ctx, Device, Outbox, Raw, ScreenView};
 use crate::store::SnapshotStore;
 use crate::theme::{Fonts, Frame};
@@ -32,6 +33,8 @@ pub(crate) struct Testbed<S> {
     pub(crate) library: LibraryShared,
     /// What the host reports of its devices.
     pub(crate) console: ConsoleShared,
+    /// What the hosts listed of their profiles.
+    pub(crate) profiles: ProfileBook,
     /// Its own, in memory: the presets, the saved hosts, what the screen saves.
     pub(crate) store: SnapshotStore,
     pub(crate) device: Device,
@@ -73,6 +76,7 @@ impl<S: ScreenView> Testbed<S> {
             settings: Settings::default(),
             library: LibraryShared::default(),
             console: ConsoleShared::default(),
+            profiles: ProfileBook::default(),
             store: SnapshotStore::new(Settings::default(), Vec::new()),
             device: Device::test(),
             pads: Vec::new(),
@@ -97,6 +101,7 @@ impl<S: ScreenView> Testbed<S> {
         let mut ctx = Ctx {
             hosts: &self.hosts,
             console: &self.console,
+            profiles: &self.profiles,
             device: &self.device,
             pads: &self.pads,
             split: self.split.as_ref(),
@@ -145,8 +150,16 @@ impl<S: ScreenView> Testbed<S> {
             let (mut surface, fonts) = (self.surface.clone(), self.fonts.clone());
             let (rect, k, dt, over) = (self.rect, self.k, self.dt, self.over);
             let canvas = surface.canvas();
-            self.with(|s, ctx, _| {
+            self.with(|s, ctx, fx| {
+                // The screen adds to what the bed holds, and the bed has it back.
+                let swap = |s: &mut S, fx: &mut Outbox| {
+                    if let Some(asked) = s.asked() {
+                        std::mem::swap(asked, fx);
+                    }
+                };
+                swap(s, fx);
                 s.render(canvas, rect, k, dt, &fonts, ctx);
+                swap(s, fx);
                 over.iter()
                     .for_each(|over| over(s, canvas, rect, k, dt, &fonts, ctx));
             });

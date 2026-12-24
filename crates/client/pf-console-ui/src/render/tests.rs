@@ -12,6 +12,7 @@ mod headed;
 mod keys;
 mod modal;
 mod moving;
+mod page;
 mod sheet;
 mod trays;
 
@@ -337,6 +338,25 @@ fn a_listener_that_acts_on_a_jump_keeps_focus() {
     let passed = tree.menu(on, &mut |_, _| false);
     assert!(matches!(passed, Some(MenuPulse::Move)));
     assert_eq!(tree.focus, Some(cards[5]));
+}
+
+/// A wheel goes to what listens around focus, and steps where nothing does.
+#[test]
+fn a_listener_that_acts_on_a_wheel_keeps_focus() {
+    let (mut tree, scroll, blocks) = list(3);
+    frame(&mut tree);
+    let turn = |up| at(10.0, 10.0, PointerKind::Scroll { up });
+    assert!(tree.pointer(turn(false), &mut |_, _| false));
+    assert_eq!(tree.focus, Some(blocks[1]));
+    tree.listen(scroll, "wheel", true);
+    let mut heard = None;
+    let fire: Fire = &mut |_, ev| {
+        heard = Some(ev);
+        true
+    };
+    assert!(tree.pointer(turn(true), fire));
+    assert!(matches!(heard, Some(Event::Wheel(-1))));
+    assert_eq!(tree.focus, Some(blocks[1]));
 }
 
 /// The pad's other verbs go up from what has focus to the first node that takes them.
@@ -1926,6 +1946,172 @@ fn a_centred_row_goes_back_to_its_start_without_focus() {
     assert_eq!(offset(&mut tree), 0.0);
 }
 
+/// A grid of `rows` rows of two cells that is centred on focus, and a button under it. A cell is a
+/// target 40 high over a caption 20 high. The cells are called by their number, and the other one
+/// `button`.
+fn grid(rows: usize) -> (Tree, NodeId, Vec<NodeId>) {
+    let mut tree = Tree::default();
+    let scroll = tree.create(Kind::Scroll(Default::default()));
+    tree.set(scroll, Attr::Grow(true));
+    tree.set(scroll, Attr::Follow(Some(Follow::Centre)));
+    tree.append(tree.root(), scroll);
+    let mut cells = Vec::new();
+    for _ in 0..rows {
+        let row = tree.create(Kind::Row);
+        tree.append(scroll, row);
+        for _ in 0..2 {
+            let cell = tree.create(Kind::Column);
+            let on = block(&mut tree, 40.0);
+            let caption = block(&mut tree, 20.0);
+            tree.set(caption, Attr::Focusable(None));
+            tree.set(on, Attr::Width(Some(100.0)));
+            tree.set(on, Attr::Id(Some(cells.len().to_string())));
+            tree.append(row, cell);
+            tree.append(cell, on);
+            tree.append(cell, caption);
+            cells.push(on);
+        }
+    }
+    let button = block(&mut tree, 60.0);
+    tree.set(button, Attr::Id(Some("button".into())));
+    tree.append(tree.root(), button);
+    (tree, scroll, cells)
+}
+
+/// A grid that is centred on focus has the whole row there, with what stands under its targets.
+#[test]
+fn a_centred_grid_shows_the_caption_of_its_row() {
+    let (mut tree, scroll, cells) = grid(9);
+    assert!(tree.focus_on("8", &mut |_, _| false));
+    rest_after(&mut tree, &[]);
+    let on = tree.places.rect(tree::id(cells[8])).unwrap();
+    let view = tree.places.rect(tree::id(scroll)).unwrap();
+    assert_eq!((on.top + on.bottom + 20.0) / 2.0, view.center_y());
+}
+
+/// A centred grid rests on its end while focus is under it.
+#[test]
+fn a_centred_grid_stands_whole_beside_focus_under_it() {
+    let (mut tree, scroll, _) = grid(9);
+    let rest = |t: &mut Tree, on| {
+        assert!(t.focus_on(on, &mut |_, _| false));
+        rest_after(t, &[]);
+        let s = &t.scrolled(scroll).unwrap().scroll;
+        (s.offset, s.max)
+    };
+    assert_eq!(rest(&mut tree, "0").0, 0.0);
+    let (end, max) = rest(&mut tree, "button");
+    assert!(max > 0.0 && end == max, "{end} of {max}");
+}
+
+/// A centred grid stays where it is while focus is over it.
+#[test]
+fn a_centred_grid_stays_put_under_what_has_focus() {
+    let (mut tree, scroll, _) = grid(9);
+    let over = block(&mut tree, 40.0);
+    tree.set(over, Attr::Id(Some("over".into())));
+    tree.insert(scroll, over, false);
+    let mut rest = |on| {
+        assert!(tree.focus_on(on, &mut |_, _| false));
+        rest_after(&mut tree, &[]);
+        tree.scrolled(scroll).unwrap().scroll.offset
+    };
+    assert_eq!(rest("over"), 0.0);
+    let there = rest("8");
+    assert!(there > 0.0);
+    assert_eq!(rest("over"), there);
+}
+
+/// A centred grid stays where a finger left it, until a tap gives focus another place in it.
+#[test]
+fn a_tap_after_a_drag_centres_what_it_is_on() {
+    let (mut tree, scroll, cells) = grid(9);
+    let offset = |t: &mut Tree| t.scrolled(scroll).unwrap().scroll.offset;
+    rest_after(&mut tree, &[]);
+    drag(&mut tree, -170.0);
+    rest_after(&mut tree, &[]);
+    assert_eq!(offset(&mut tree), 170.0);
+    let on = tree.on_screen(cells[6]).center();
+    let tap = at(on.x.into(), on.y.into(), PointerKind::Press);
+    assert!(tree.pointer(tap, &mut |_, _| false));
+    assert_eq!(tree.focus, Some(cells[6]));
+    rest_after(&mut tree, &[]);
+    let tapped = offset(&mut tree);
+    assert!(tapped < 170.0, "{tapped}");
+    rest_after(&mut tree, &[MenuDir::Right]);
+    assert_eq!(offset(&mut tree), tapped);
+}
+
+/// A group that is called something goes back to the child it left by name, also once both have gone
+/// and come back.
+#[test]
+fn a_group_remembers_what_it_left_by_name() {
+    let mut tree = Tree::default();
+    let over = block(&mut tree, 40.0);
+    tree.append(tree.root(), over);
+    let cells = |tree: &mut Tree| {
+        let row = tree.create(Kind::Row);
+        tree.set(row, Attr::Group(Some(Group::Row)));
+        tree.set(row, Attr::Id(Some("cells".into())));
+        tree.append(tree.root(), row);
+        for i in 0..3 {
+            let cell = block(tree, 40.0);
+            tree.set(cell, Attr::Width(Some(100.0)));
+            tree.set(cell, Attr::Id(Some(i.to_string())));
+            tree.append(row, cell);
+        }
+        row
+    };
+    let row = cells(&mut tree);
+    assert!(tree.focus_on("0", &mut |_, _| false));
+    rest_after(&mut tree, &[]);
+    rest_after(&mut tree, &[MenuDir::Up]);
+    assert_eq!(tree.focus, Some(over));
+    tree.remove(row);
+    rest_after(&mut tree, &[]);
+    cells(&mut tree);
+    rest_after(&mut tree, &[]);
+    rest_after(&mut tree, &[MenuDir::Down]);
+    assert_eq!(tree.focused().unwrap().0, "0");
+}
+
+/// A list whose edges are told to be less deep hides less of the row at its foot.
+#[test]
+fn a_list_can_have_shallow_edges() {
+    let ink = |deep: Option<f32>| {
+        let (mut tree, scroll, _) = list(9);
+        tree.set(scroll, Attr::Soft(deep));
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+        let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
+        let canvas = surface.canvas();
+        FONTS.with(|f| tree.frame(canvas, &ui, f, rect, 1.0, 1.0 / 60.0, &mut |_, _| false));
+        let alpha = |y| surface.peek_pixels().unwrap().get_color((200, y)).a();
+        [280, 298].map(alpha)
+    };
+    let (every, shallow) = (ink(None), ink(Some(8.0)));
+    assert!(every[0] < shallow[0], "in the edge: {every:?} {shallow:?}");
+    assert!(shallow[1] < shallow[0], "over it: {shallow:?}");
+}
+
+/// An edge of its own depth only fades: the air between two rows stays clear there, which the blur of
+/// every list's edge fills.
+#[test]
+fn an_edge_of_its_own_depth_does_not_blur() {
+    let ink = |deep: Option<f32>| {
+        let (mut tree, scroll, _) = list(9);
+        tree.set(scroll, Attr::Gap(Some(10.0)));
+        tree.set(scroll, Attr::Soft(deep));
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+        let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
+        let canvas = surface.canvas();
+        FONTS.with(|f| tree.frame(canvas, &ui, f, rect, 1.0, 1.0 / 60.0, &mut |_, _| false));
+        // The fifth row ends at 290.
+        surface.peek_pixels().unwrap().get_color((200, 291)).a()
+    };
+    assert!(ink(None) > 0);
+    assert_eq!(ink(Some(40.0)), 0);
+}
+
 #[test]
 fn a_wheel_and_a_finger_run_along_a_sideways_scroll() {
     let (mut tree, [row, _], cards) = page(12, Follow::Start);
@@ -2549,6 +2735,20 @@ fn a_tree_says_whether_it_still_moves() {
     tree.set(blocks[0], Attr::Enter(Some(Enter::Row(0))));
     frame(&mut tree);
     settle(&mut tree, "an arrival");
+}
+
+/// OK on a target that shows no plate dips it, and it springs back though there has been no plate.
+#[test]
+fn a_press_ends_where_there_is_no_plate() {
+    let (mut tree, _, blocks) = list(1);
+    tree.set(blocks[0], Attr::Bare(true));
+    frame(&mut tree);
+    tree.press();
+    for _ in 0..60 {
+        frame(&mut tree);
+    }
+    assert_eq!(tree.plate.press_scale(), 1.0);
+    assert!(!tree.animating());
 }
 
 /// What a tree is drawn with, for the tests that ask first whether to.
@@ -3391,4 +3591,28 @@ fn a_press_on_a_card_outside_a_scroll_acts_once_it_has_focus() {
         });
     }
     assert_eq!(acts, 1);
+}
+
+/// Of two that are as near across the first one is it, whatever their sides are rounded to: these are
+/// 100.3 and 100.4 px off, and drawn 100.5 and 100 px off.
+#[test]
+fn the_first_of_two_as_near_across_is_it() {
+    let mut tree = Tree::default();
+    for (id, x, wide) in [("on", 100.0, 100.0), ("a", 0.0, 99.4), ("b", 200.4, 100.0)] {
+        let row = tree.create(Kind::Row);
+        let b = tree.create(Kind::Column);
+        tree.set(b, Attr::Id(Some(id.into())));
+        tree.set(b, Attr::Focusable(Some(4.0)));
+        tree.set(b, Attr::Height(Some(20.0)));
+        tree.set(b, Attr::Width(Some(wide)));
+        let room = tree.create(Kind::Column);
+        tree.set(room, Attr::Width(Some(x)));
+        for n in [room, b] {
+            tree.append(row, n);
+        }
+        tree.append(tree.root(), row);
+    }
+    frame(&mut tree);
+    let of = ["a", "b"].map(String::from);
+    assert_eq!(tree.across(&of).as_deref(), Some("a"));
 }

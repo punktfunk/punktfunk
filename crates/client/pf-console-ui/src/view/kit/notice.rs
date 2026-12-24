@@ -24,8 +24,14 @@ pub(crate) fn Notice(
     /// The first button takes focus as the notice comes.
     #[props(default)]
     autofocus: bool,
+    /// What the first button's node is called.
+    id: Option<String>,
+    /// Set, a press on a button is OK only where it has focus ([`Pill`]).
+    aims: Option<bool>,
     /// OK, a click or a tap on a button.
     onpick: Option<EventHandler<usize>>,
+    /// Focus arrived on a button.
+    onfocus: Option<EventHandler<usize>>,
 ) -> Element {
     let lone = buttons.is_empty();
     let whole = stand == Stand::Screen;
@@ -54,8 +60,11 @@ pub(crate) fn Notice(
                         Pill {
                             key: "{i}",
                             label,
+                            id: id.clone().filter(|_| i == 0),
                             autofocus: autofocus && i == 0,
+                            aims,
                             onpress: move |()| onpick.iter().for_each(|f| f.call(i)),
+                            onfocus: move |()| onfocus.iter().for_each(|f| f.call(i)),
                         }
                     }
                 }

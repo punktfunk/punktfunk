@@ -367,7 +367,7 @@ impl Shell {
                 let shelf = (self.stack.last()).and_then(crate::screens::Screen::shelf);
                 let poster = shelf.and_then(|lib| lib.poster(&l.host.id));
                 let game = shelf.and_then(|lib| lib.listed(&l.host.id));
-                self.draw_launch_hold(canvas, w, h, k, t, fonts, l, poster, game, hold)
+                self.draw_launch_hold(canvas, w, h, k, t, fonts, l, poster, game.as_ref(), hold)
             }
             _ => rects,
         };

@@ -574,6 +574,12 @@ impl Plate {
     /// Along the hop the leading edge takes [`LEAD`] and the trailing edge [`TRAIL`].
     fn travel(&mut self, dt: f64, live: bool) {
         self.t += dt;
+        // A target without a plate dips too.
+        if let Some(p) = self.press.as_mut() {
+            p.step_spec(1.0, crate::anim::springs::PRESS, dt);
+            p.settle(1.0, 0.0005, 0.01);
+        }
+        self.press = self.press.filter(|p| p.pos != 1.0 || p.vel != 0.0);
         let Some(edges) = self.edges.as_mut() else {
             return;
         };
@@ -619,11 +625,6 @@ impl Plate {
         if (self.shown - self.fade_to).abs() < 0.01 {
             self.shown = self.fade_to;
         }
-        if let Some(p) = self.press.as_mut() {
-            p.step_spec(1.0, crate::anim::springs::PRESS, dt);
-            p.settle(1.0, 0.0005, 0.01);
-        }
-        self.press = self.press.filter(|p| p.pos != 1.0 || p.vel != 0.0);
         let landed = edges
             .iter()
             .zip(self.goal)

@@ -31,7 +31,7 @@ pub(crate) use motion::{Absent, Enter, Moves, Recoil, Slide, To};
 #[cfg(test)]
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.
-pub(crate) use tree::{Align, Attr, Follow, Kind, Most, Pin, Tight, Tree};
+pub(crate) use tree::{Align, Attr, Follow, Kind, Most, Page, Pin, Tight, Tree};
 pub(crate) use window::Span;
 
 use crate::anim::EntranceAt;
@@ -47,7 +47,7 @@ use std::rc::Rc;
 /// What happened to a node.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
-    /// OK or a tap on it.
+    /// OK or a tap on it. In a view with nothing to focus, OK, for the first that listens.
     Activate,
     /// A click or a tap on it, where that does something else than OK. It is an [`Event::Activate`]
     /// where the node has no listener that acts on this.
@@ -66,12 +66,18 @@ pub(crate) enum Event {
     /// motion nor the scroll has [`motion::LEFT`] of a step to go. Once for each time it becomes
     /// current.
     Rest,
+    /// A mouse wheel turned by one notch, down or with a negative count up, while focus is on it or
+    /// in it. Without a listener focus steps that way.
+    Wheel(isize),
     /// It is a window ([`window`]), and what shows of it needs these items.
     Range(Span),
     /// A layout gave it this width and height inside its padding, design units, and it had others
     /// before or none. What it then shows is in the same frame: a component that lays out by the
     /// room it has hears of that here.
     Room((f64, f64)),
+    /// So much of its height, from its top down, stands above the lower end of its scroll, design
+    /// units, and it was more or less before. What it then shows is in the same frame.
+    Shows(f64),
     /// The pad's second verb, on what has focus.
     Secondary,
     /// The pad's third verb, on what has focus.
@@ -100,8 +106,10 @@ impl Event {
             Event::Focus => "focus",
             Event::Blur => "blur",
             Event::Rest => "rest",
+            Event::Wheel(_) => "wheel",
             Event::Range(_) => "range",
             Event::Room(_) => "room",
+            Event::Shows(_) => "shows",
             Event::Secondary => "secondary",
             Event::Tertiary => "tertiary",
             Event::Menu => "menu",
@@ -166,7 +174,8 @@ pub(crate) struct Look<'a> {
     /// How far the recoil of a refused move has it along the axis of the move, px
     /// ([`Recoil::Each`]).
     pub(crate) recoil: f64,
-    /// The number it was given a goal for, on its way: where a knob or a cursor stands.
+    /// The number it, or the nearest node around it with one, was given a goal for, on its way:
+    /// where a knob or a cursor stands.
     pub(crate) number: Option<f64>,
     pub(crate) swap: Option<Swap<'a>>,
     /// The time, seconds ([`Tree::clock`]), and how long the node has been there: 0 in its first
@@ -220,6 +229,12 @@ pub(crate) trait Painter {
     /// as on the canvas. Asked only of a node that listens for a pointer ([`Touched::part`]).
     fn parts(&self, _fonts: &Fonts, _k: f64, _size: (f64, f64)) -> Vec<Rect> {
         Vec::new()
+    }
+
+    /// Where a target lies: there a pointer finds it and the focus plate goes. It is `rect`, unless
+    /// what shows of the target is drawn elsewhere.
+    fn lies(&self, rect: Rect, _k: f64, _look: &Look) -> Rect {
+        rect
     }
 
     /// Draws it in `rect`, device pixels.

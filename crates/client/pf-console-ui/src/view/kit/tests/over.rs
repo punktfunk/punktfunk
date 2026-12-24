@@ -47,12 +47,15 @@ struct Stage {
     picked: Vec<String>,
     /// The hints that were pressed.
     pressed: Vec<HintKey>,
+    /// The button of a notice that has focus.
+    on: Option<usize>,
 }
 
 #[derive(Clone)]
 enum Did {
     Picked(String),
     Pressed(HintKey),
+    On(usize),
     Close,
 }
 
@@ -65,6 +68,10 @@ impl ScreenState for Stage {
             Did::Pressed(key) => {
                 self.pressed.push(key);
                 return None;
+            }
+            Did::On(i) => {
+                self.on = Some(i);
+                return Some(MenuPulse::Move);
             }
             Did::Close => {}
         }
@@ -116,6 +123,7 @@ fn Show_(show: Show, groups: Vec<CatalogueGroup>, current: String) -> Element {
                 buttons: buttons.into_iter().map(String::from).collect::<Vec<_>>(),
                 autofocus: true,
                 onpick: pick,
+                onfocus: |i| send(Did::On(i)),
             }
         }),
         Show::Stays => Some(rsx! {
@@ -197,6 +205,7 @@ fn stage(size: (i32, i32), k: f64) -> Stage_ {
         current,
         picked: Vec::new(),
         pressed: Vec::new(),
+        on: None,
     };
     let mut bed = Testbed::new(Hosted::of(stage), &[]);
     bed.surface = skia_safe::surfaces::raster_n32_premul(size).unwrap();
@@ -614,6 +623,17 @@ fn a_notice_and_a_switch_move_by_the_rules() {
         (0..ms).for_each(|_| bed.frame_by(&mut rules));
     }
     crate::textprobe::set_bare(false);
+}
+
+/// A screen hears which button of a notice has focus.
+#[test]
+fn a_notice_tells_which_button_has_focus() {
+    let mut bed = stage((600, 300), 1.0);
+    let buttons = vec!["Add", "Close"];
+    show(&mut bed, Show::Notice(Lead::None, "No games", "", buttons));
+    assert_eq!(bed.screen.on, Some(0));
+    bed.go(Right);
+    assert_eq!(bed.screen.on, Some(1));
 }
 
 /// A pill takes what its painter measures and has a plate of its own shape. OK, a click or a tap

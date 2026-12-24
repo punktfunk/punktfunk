@@ -10,14 +10,16 @@
 //! drawn those over the rest.
 
 use super::motion::{stands, Recoil};
-use super::tree::{id, Follow, Kind, Node, Scrolled, Surface, Tree};
+use super::tree::{id, Follow, Kind, Node, Page, Scrolled, Surface, Tree};
 use super::{Fire, Look};
 use crate::anim::{approach, Spring, BUMP_C, BUMP_K, TRAY_C, TRAY_K};
 use crate::el::layout::{hand_off, take_over};
 use crate::el::places::{GroupBox, Placed};
 use crate::el::{Axis, Group, Id, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
 use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
-use crate::widgets::{rest, soft_across, soft_scroll_by, whip, PLATE_AIR};
+use crate::widgets::{
+    fade_above, rest, soft_across, soft_inside, soft_scroll, soft_scroll_by, whip, PLATE_AIR,
+};
 use skia_safe::{Canvas, IRect, Matrix, Rect, RoundOut};
 use std::ops::Range;
 use taffy::{NodeId, TaffyTree, TraversePartialTree};
@@ -193,10 +195,10 @@ impl Tree {
     }
 
     /// Takes each scroll around the focused node to where that node rests in it. Once focus is
-    /// elsewhere a list stays by the one that had it last, and a scroll that is centred on focus goes
-    /// back to its start. One that comes stands there at once. In the outer one of two, what rests is the inner one ([`Self::stop`]). `carousels` are
-    /// the ones that keep their current target ([`Self::current`]) at their start, wherever focus
-    /// is, and else all others.
+    /// elsewhere a list stays by the one that had it last, and a scroll that is centred on focus as
+    /// [`Follow::Centre`] says. One that comes stands there at once. In the outer one of two, what
+    /// rests is the inner one ([`Self::stop`]). `carousels` are the ones that keep their current target
+    /// ([`Self::current`]) at their start, wherever focus is, and else all others.
     fn follow(&mut self, k: f64, carousels: bool) {
         for i in 0..self.listed().scrolls.len() {
             let scroll = self.listed().scrolls[i];
@@ -215,29 +217,33 @@ impl Tree {
                     self.beside(on.or(self.current(scroll)), scroll, Follow::Start, axis)
                 }
                 (on, Some(Follow::Current), axis) => {
-                    let first = || {
-                        let mut targets = self.targets().iter().copied();
-                        targets.find(|t| self.stop(*t, scroll).is_some())
+                    let only = || {
+                        let targets = self.targets().iter().copied();
+                        let mut held = targets.filter(|t| self.stop(*t, scroll).is_some());
+                        held.next().filter(|_| held.next().is_none())
                     };
-                    let on = on.or_else(|| self.current(scroll)).or_else(first);
+                    let on = on.or_else(|| self.current(scroll)).or_else(only);
                     self.beside(on, scroll, Follow::Centre, axis)
                 }
                 (Some(on), Some(Follow::AsNeeded), axis) => self.needed(on, scroll, axis),
                 (None, Some(Follow::AsNeeded), _) => continue,
                 (Some(on), None, Axis::Vertical) => self.rest(on, scroll, k),
+                (Some(_), Some(Follow::Shown(air)), _) => self.shown(scroll, air * k as f32),
                 (on @ Some(_), to, axis) => {
                     self.beside(on, scroll, to.unwrap_or(Follow::Centre), axis)
                 }
-                (None, Some(Follow::Centre), _) | (None, None, Axis::Horizontal) => 0.0,
-                (None, None, Axis::Vertical) => match self.current(scroll) {
-                    Some(had) => self.rest(had, scroll, k),
-                    None => continue,
+                (None, Some(Follow::Centre), Axis::Vertical) if self.under(scroll) => s.scroll.max,
+                (None, Some(Follow::Shown(_)), _) | (None, _, Axis::Horizontal) => 0.0,
+                (None, to, Axis::Vertical) => match self.current(scroll) {
+                    Some(had) if to.is_none() => self.rest(had, scroll, k),
+                    _ => continue,
                 },
             };
             let fresh = self.fresh || self.node(scroll).born == Some(self.age);
             let (reduced, to) = (self.reduced, to.round());
+            let carousel = self.node(scroll).carousel;
             let s = self.scrolled(scroll).expect("a scroll");
-            let glides = matches!(s.to, Some(Follow::Start | Follow::Current));
+            let glides = s.to == Some(Follow::Start) || carousel;
             let snap = fresh || (reduced && !glides);
             if s.follow {
                 s.scroll.follow(to.clamp(0.0, s.scroll.max), snap);
@@ -245,11 +251,46 @@ impl Tree {
         }
     }
 
+    /// The offset at which `scroll` shows what is around focus ([`Follow::Shown`]), `air` px from its
+    /// ends. It sets out from where it is headed, so one that shows it already stays.
+    fn shown(&self, scroll: NodeId, air: f32) -> f32 {
+        let from = match &self.node(scroll).kind {
+            Kind::Scroll(s) => s.scroll.destination(),
+            _ => 0.0,
+        };
+        let had = [self.focus, self.behind.last().copied()];
+        let held = |f: &NodeId| self.stop(*f, scroll).is_some();
+        let Some(focus) = had.into_iter().flatten().find(held) else {
+            return from;
+        };
+        let inside = self.up(focus).take_while(|n| *n != scroll);
+        let whole = |n: NodeId| self.node(n).whole.map(|more| (n, more));
+        let (on, more) = inside.filter_map(whole).last().unwrap_or((focus, 0.0));
+        let (at, view) = (self.exact(on), self.exact(scroll));
+        let above = more * self.scale() as f32 + air;
+        let down = from.max(at.bottom + air - view.bottom);
+        down.min(at.top - above - view.top)
+    }
+
     /// What `scroll` stops at for the target `node` in it: that itself, or the scroll in `scroll`
     /// that the target stands in.
     fn stop(&self, node: NodeId, scroll: NodeId) -> Option<NodeId> {
         let mut up = std::iter::successors(Some(node), |n| self.node(*n).scroll);
         up.find(|n| self.node(*n).scroll == Some(scroll))
+    }
+
+    /// What has focus stands under `scroll`.
+    fn under(&self, scroll: NodeId) -> bool {
+        let foot = self.on_screen(scroll).bottom;
+        self.focus.is_some_and(|f| self.on_screen(f).top >= foot)
+    }
+
+    /// The row of `scroll` that `node` stands in, or else `node`.
+    fn whole_row(&self, node: NodeId, scroll: NodeId) -> NodeId {
+        let up = std::iter::successors(Some(node), |n| self.nodes.parent(*n));
+        let inside = up.take_while(|n| *n != scroll);
+        let rows = inside.filter(|n| matches!(self.node(*n).kind, Kind::Row));
+        rows.last().unwrap_or(node)
     }
 
     /// Where `node` is laid out, each side in its unrounded place.
@@ -269,7 +310,10 @@ impl Tree {
         let row = |i: usize| stops.get(i).map(|n| self.exact(*n));
         let on = stops.iter().position(|n| *n == on).unwrap_or(0);
         let (centre, soft) = rest(row, on, stops.len(), view, k);
-        self.scrolled(scroll).expect("a scroll").soft = soft;
+        let s = self.scrolled(scroll).expect("a scroll");
+        s.soft = s
+            .deep
+            .map_or(soft, |deep| soft.min((f64::from(deep) * k) as f32));
         centre.map_or(0.0, |y| y - view.center_y())
     }
 
@@ -292,9 +336,13 @@ impl Tree {
                 let (on, first) = (self.node(on).rect, self.node(first).rect);
                 (on.left - first.left, on.top - first.top)
             }
-            Follow::Centre | Follow::Current | Follow::AsNeeded => {
+            Follow::Centre | Follow::Current | Follow::AsNeeded | Follow::Shown(_) => {
                 let Kind::Scroll(s) = &self.node(scroll).kind else {
                     return 0.0;
+                };
+                let on = match axis {
+                    Axis::Vertical => self.whole_row(on, scroll),
+                    Axis::Horizontal => on,
                 };
                 let by = self.exact(on).center() - self.exact(scroll).center();
                 (by.x + s.lead, by.y)
@@ -380,6 +428,8 @@ impl Tree {
             self.clock_shows = false;
         }
         let root = self.root();
+        let (left, top) = self.origin;
+        self.canvas = (canvas.local_clip_bounds()).map(|c| c.with_offset((-left, -top)));
         let dark = |n: &Node| n.dark && !n.leaves();
         let rides = |s: &Id| {
             let on = NodeId::from(s.0);
@@ -651,15 +701,34 @@ impl<'a> Walk<'a> {
         if n.focusable.is_none() && look.recoil == 0.0 && self.leaf(node) {
             look.recoil = self.share();
         }
-        if let Some(corner) = n.focusable {
+        if n.focusable.is_some() {
             look = self.look(n, look);
             look.on = self.focus.is_some_and(|(on, _)| on == node);
             look.pressed = if look.on { self.pressed } else { 0.0 };
+        }
+        let exact = n.exact(rect);
+        look.room = Rect::from_ltrb(exact.left, rect.top, exact.right, rect.bottom);
+        look.view = view.room;
+        look.number = n.moved.number.or(look.number);
+        let setting = n.motion.as_ref().and_then(|m| m.setting.as_ref());
+        look.swap = setting.and_then(|s| s.swap());
+        look.arrived = n.moved.arrived.unwrap_or(look.arrived);
+        (look.t, look.age) = (0.0, 0.0);
+        let ticks = matches!(&n.kind, Kind::Paint(Some(p)) if p.painter.reads_clock(self.reduced));
+        if ticks {
+            (look.t, look.age) = (self.time, self.age - n.born.unwrap_or(self.age));
+        }
+        if let Some(corner) = n.focusable {
+            let lies = self.lies(n, rect, &look);
             // A target out of view still answers a direction; it only stops taking a pointer.
-            let shows = if shown { visible } else { Rect::new_empty() };
+            let mut shows = lies;
+            if !view.clip.is_none_or(|c| shows.intersect(c)) {
+                shows = Rect::new_empty();
+            }
             self.note(Placed {
                 id: id(node),
-                rect: view.on_screen(rect),
+                name: self.called(node),
+                rect: view.on_screen(lies),
                 visible: view.on_screen(shows),
                 clip: view.clip.map(|c| view.on_screen(c)),
                 axis: None,
@@ -699,13 +768,6 @@ impl<'a> Walk<'a> {
         if lifts.is_some() {
             look.focus = own.lit;
         }
-        let exact = n.exact(rect);
-        look.room = Rect::from_ltrb(exact.left, rect.top, exact.right, rect.bottom);
-        look.view = view.room;
-        look.number = n.moved.number;
-        let setting = n.motion.as_ref().and_then(|m| m.setting.as_ref());
-        look.swap = setting.and_then(|s| s.swap());
-        look.arrived = n.moved.arrived.unwrap_or(look.arrived);
         // A press dips the focused node with its plate.
         let dip = match self.focus {
             Some((on, _)) if on == node => self.plate.press_scale(),
@@ -745,10 +807,7 @@ impl<'a> Walk<'a> {
         }
         match &n.kind {
             Kind::Paint(Some(p)) if shown && !lifted => {
-                if p.painter.reads_clock(self.reduced) {
-                    (look.t, look.age) = (self.time, self.age - n.born.unwrap_or(self.age));
-                    *self.clock_shows |= self.seen(visible, view);
-                }
+                *self.clock_shows |= ticks && self.seen(visible, view);
                 (p.painter).paint(self.canvas, self.ui, self.fonts, rect, self.k, &look);
             }
             Kind::Str(words, style, tone) if shown => {
@@ -786,6 +845,14 @@ impl<'a> Walk<'a> {
         self.pushed = was;
     }
 
+    /// Where the target `n`, laid out at `rect`, lies ([`super::Painter::lies`]).
+    fn lies(&self, n: &Node, rect: Rect, look: &Look) -> Rect {
+        match &n.kind {
+            Kind::Paint(Some(p)) => p.painter.lies(rect, self.k, look),
+            _ => rect,
+        }
+    }
+
     /// Notes where a target or a scroll is, for an input to find.
     fn note(&mut self, at: Placed) {
         if !self.leaves {
@@ -793,10 +860,17 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// What a group remembers `node` by, and what a group itself goes by: its [`super::Attr::Id`], so
+    /// that it is the same one once it has gone and come back. One without that is itself alone.
+    fn called(&self, node: NodeId) -> Id {
+        let name = self.get(node).id.as_deref();
+        name.map_or(id(node), |name| Id::new(name, 0))
+    }
+
     /// Notes `node` as a group inside `parent`, and answers its place in [`Places::groups`].
     fn gather(&mut self, node: NodeId, kind: Group, parent: Option<usize>) -> usize {
         self.groups.push(GroupBox {
-            id: Some(id(node)),
+            id: Some(self.called(node)),
             kind,
             parent,
         });
@@ -835,20 +909,30 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Draws what scrolls in `rect`. The viewport holds the plate's outset around the focused
-    /// node; past an end it does only while the scroll rests on that end. A sideways scroll is
-    /// cut there, a list fades, and so does a sideways one of words ([`super::Tight`]). A list that
-    /// runs on under the shell's trays ([`super::Attr::Under`]) is cut where the canvas ends. At the
-    /// tree's own side a sideways one is not cut in view, and it cuts nothing above or below it: a
-    /// plate's shadow falls there.
+    /// Draws what scrolls in `rect`, or past its ends ([`Page`], [`super::Attr::Beyond`]). The
+    /// viewport holds the plate's outset around the focused node; past an end it does only while the
+    /// scroll rests on that end. A sideways scroll is cut there, a list fades, and so does a sideways
+    /// one of words ([`super::Tight`]). A list that runs on under the shell's trays
+    /// ([`super::Attr::Under`]) is cut where the canvas ends. At the tree's own side a sideways one is
+    /// not cut in view, and it cuts nothing above or below it: a plate's shadow falls there.
     fn scroll(&mut self, node: NodeId, s: &Scrolled, mut rect: Rect, view: &View, look: Look<'a>) {
         rect.top += s.start.pos as f32;
         rect.bottom += s.end.pos as f32;
         let (offset, max) = (s.scroll.offset, s.scroll.max);
         let air = (PLATE_AIR * self.k) as f32;
         let past = |hidden: f32| if hidden > 0.5 { 0.0 } else { air };
+        let blurs = crate::blur::active();
         let runs_on = s.under.is_some() && !self.covered;
         let mut clip = match s.axis {
+            Axis::Vertical if s.page.is_some() => {
+                let all = self.canvas.local_clip_bounds().unwrap_or(rect);
+                let top = match blurs && s.page != Some(Page::Below) {
+                    true => rect.top.min(all.top),
+                    false => rect.top,
+                };
+                let bottom = rect.bottom.max(all.bottom);
+                Rect::from_ltrb(rect.left - air, top, rect.right + air, bottom)
+            }
             Axis::Vertical if runs_on => {
                 let all = self.canvas.local_clip_bounds().unwrap_or(rect);
                 Rect::from_ltrb(
@@ -864,6 +948,10 @@ impl<'a> Walk<'a> {
                 rect.right + air,
                 rect.bottom + past(max - offset),
             ),
+            Axis::Horizontal if s.beyond.is_some() => {
+                let more = s.beyond.unwrap_or(0.0) * self.k as f32;
+                rect.with_outset((more, air))
+            }
             Axis::Horizontal => {
                 let all = self.get(self.root).rect.with_offset(view.at);
                 let more = |at_side: bool| if at_side { all.width() * BESIDE } else { 0.0 };
@@ -879,6 +967,7 @@ impl<'a> Walk<'a> {
         let sides = clip;
         self.note(Placed {
             id: id(node),
+            name: self.called(node),
             rect: view.on_screen(clip),
             visible: view.on_screen(clip),
             clip: view.clip.map(|c| view.on_screen(c)),
@@ -887,8 +976,9 @@ impl<'a> Walk<'a> {
             group: view.group,
         });
         if s.axis == Axis::Horizontal {
-            let all = self.get(self.root).rect.with_offset(view.at);
-            let (top, bottom) = (all.top - all.height(), all.bottom + all.height());
+            // Two screens up and down from where it stands, which can be far down a page.
+            let far = 2.0 * self.get(self.root).rect.height();
+            let (top, bottom) = (rect.top - far, rect.bottom + far);
             clip = view.within(Rect::from_ltrb(sides.left, top, sides.right, bottom));
         }
         let by = s.offset();
@@ -919,7 +1009,17 @@ impl<'a> Walk<'a> {
             canvas.restore();
         };
         match s.axis {
+            Axis::Vertical if s.page.is_some() => match s.page {
+                Some(Page::Fades(over)) if blurs => {
+                    fade_above(canvas, clip, rect.top, over * k as f32, inside);
+                }
+                _ if blurs => inside(),
+                _ => soft_scroll(canvas, ui, clip, clip, (offset, max), k, inside),
+            },
             Axis::Vertical if runs_on => inside(),
+            Axis::Vertical if s.deep.is_some() => {
+                soft_inside(canvas, rect, (offset, max), s.soft.max(1.0), inside);
+            }
             Axis::Vertical => {
                 soft_scroll_by(canvas, ui, clip, rect, (offset, max), s.soft, k, inside);
             }
@@ -956,6 +1056,14 @@ impl<'a> Walk<'a> {
                 let content = (view.at.0 + view.shift.0, view.at.1 + view.shift.1);
                 // On the node as drawn, so that it goes where the node's motion goes.
                 let (at, scale) = stands(self.nodes, on, view.ground);
+                let mut up = std::iter::successors(Some(on), |n| self.nodes.parent(*n));
+                let look = Look {
+                    room: self.get(on).exact(at),
+                    number: up.find_map(|n| self.get(n).moved.number),
+                    t: self.time,
+                    ..Look::STILL
+                };
+                let at = self.lies(self.get(on), at, &look);
                 let (to, corner) = (
                     at.with_offset(content),
                     self.get(on).focusable.unwrap_or(0.0) * k * scale,
@@ -1025,6 +1133,7 @@ impl<'a> Walk<'a> {
         Look {
             focus: n.lit,
             arrived: around.arrived,
+            number: around.number,
             recoil,
             ..Look::STILL
         }

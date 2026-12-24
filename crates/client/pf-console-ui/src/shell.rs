@@ -927,7 +927,7 @@ impl Shell {
     /// without OK keeps the old order.
     fn feed_top(&mut self) {
         let (testing, pad) = match self.stack.last() {
-            Some(Screen::InputTest(test)) => (true, test.pad.clone()),
+            Some(Screen::InputTest(test)) => (true, Some(test.pad.clone())),
             Some(Screen::ShortcutRow(r)) => (r.recording(), None),
             _ => (false, None),
         };
@@ -956,19 +956,17 @@ impl Shell {
                 to: None,
             });
         }
-        let t = self.t();
-        if let Some(Screen::InputTest(test)) = self.stack.last_mut() {
-            if let Some(state) = self.console.take_pad_test() {
-                test.set_state(state, t);
+        if matches!(self.stack.last(), Some(Screen::InputTest(_))) {
+            let read = self.console.take_pad_test();
+            let mut fx = crate::screens::Outbox::default();
+            if let (mut ctx, Screen::InputTest(test)) = self.ctx_and_top() {
+                test.tell(crate::screens::input_test::Frame(read), &mut ctx, &mut fx);
             }
-            test.tick(t);
-            if test.done {
-                self.apply_nav(Nav::Pop);
-            }
+            self.apply(fx);
         }
         let scanning = match self.stack.last() {
             Some(Screen::Players(p)) => {
-                p.scan_wanted(self.console.bluetooth().adapter, t) && !self.in_stream
+                p.scan_wanted(self.console.bluetooth().adapter, self.t()) && !self.in_stream
             }
             _ => false,
         };
@@ -982,20 +980,32 @@ impl Shell {
                 self.apply(fx);
             }
         }
-        if let Some(Screen::Licenses(l)) = self.stack.last_mut() {
-            if l.waiting() {
-                if let Some(sections) = self.console.licenses() {
-                    l.set_host(sections.as_ref().clone());
-                }
+        let notices = match self.stack.last() {
+            Some(Screen::Licenses(l)) if l.waiting() => self.console.licenses(),
+            _ => None,
+        };
+        if let Some(notices) = notices {
+            let mut fx = crate::screens::Outbox::default();
+            if let (mut ctx, Screen::Licenses(l)) = self.ctx_and_top() {
+                l.tell(crate::screens::licenses::Loaded(notices), &mut ctx, &mut fx);
             }
+            self.apply(fx);
         }
-        if let Some(Screen::Profiles(p)) = self.stack.last_mut() {
-            if p.waiting() {
-                if let Some(answer) = self.console.take_profiles(p.fp_hex()) {
-                    self.profiles.learn(p.fp_hex(), &answer);
-                    p.set_answer(answer);
-                }
+        let answer = match self.stack.last() {
+            Some(Screen::Profiles(p)) if p.waiting() => self.console.take_profiles(p.fp_hex()),
+            _ => None,
+        };
+        if let (Some(answer), Some(Screen::Profiles(p))) = (answer, self.stack.last()) {
+            self.profiles.learn(p.fp_hex(), &answer);
+            let mut fx = crate::screens::Outbox::default();
+            if let (mut ctx, Screen::Profiles(p)) = self.ctx_and_top() {
+                p.tell(
+                    crate::screens::profiles::Msg::Answer(answer),
+                    &mut ctx,
+                    &mut fx,
+                );
             }
+            self.apply(fx);
         }
         if let Some(Screen::Library(l)) = self.stack.last_mut() {
             let answer = (l.hidden_profile())
@@ -1113,7 +1123,6 @@ impl Shell {
     }
 
     /// Fetch the games under the Hosts row once it rests on a host and no connect is up.
-    /// Lives here: a screen cannot send while it draws.
     fn home_shelf(&mut self) {
         if self.dialing() {
             return;

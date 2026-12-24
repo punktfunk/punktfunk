@@ -441,29 +441,6 @@ fn a_plate_turns_round_where_it_is_drawn() {
     }
 }
 
-/// A tree drawn further down than before takes its plate along, also one still on its way.
-#[test]
-fn a_plate_goes_where_its_tree_is_drawn() {
-    let mut tree = Tree::new();
-    let draw = |tree: &mut Tree, on: usize, down: f32| {
-        tree.set_focus(Some(Id::new("card", on)));
-        let root = El::column().children((0..3).map(|i| target("card", i, card(i))));
-        let frame = tree.layout(root, Rect::from_xywh(0.0, down, 600.0, 600.0));
-        let ui = Ui::default();
-        tree.paint_focus(canvas().canvas(), &ui, frame, 1.0, 1.0 / 60.0);
-        tree.plate_rect().unwrap_or_default().0
-    };
-    draw(&mut tree, 0, 0.0);
-    assert_eq!(draw(&mut tree, 0, 0.0), card(0));
-    tree.carry(80.0);
-    assert_eq!(draw(&mut tree, 0, 80.0), card(0).with_offset((0.0, 80.0)));
-    let travels = draw(&mut tree, 2, 80.0);
-    tree.carry(-50.0);
-    let now = draw(&mut tree, 2, 30.0);
-    assert!((now.center_y() - 60.0).abs() < 0.01, "{now:?}");
-    assert!(travels.left < now.left && now.right < card(2).right + 20.0);
-}
-
 /// Two tiles 5 px apart take their focus flush: the plate lies on the focused tile's edge and
 /// never over its neighbour. A plain target after them takes the outset plate again.
 #[test]

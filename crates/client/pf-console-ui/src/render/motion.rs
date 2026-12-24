@@ -664,7 +664,8 @@ impl Tree {
 
     /// Steps what moves by itself and leaves in each such node how it is drawn. A `fresh` tree
     /// has every value on its goal, and so has one under Reduce Motion outside a carousel, which
-    /// glides with what it holds ([`Follow::Start`]). What has left with that is taken away.
+    /// glides with what it holds ([`Follow::Start`], [`super::Attr::Carousel`]). What has left with
+    /// that is taken away.
     pub(super) fn run(&mut self, k: f64, dt: f64, fresh: bool) {
         let mut gone = false;
         for i in 0..self.moving().len() {
@@ -672,7 +673,9 @@ impl Tree {
             let glides =
                 |s| matches!(&self.node(s).kind, Kind::Scroll(s) if s.to == Some(Follow::Start));
             let around = self.around(node);
-            let snap = fresh || (self.reduced && !around.is_some_and(glides));
+            let rides =
+                || around.is_some_and(glides) || self.up(node).any(|n| self.node(n).carousel);
+            let snap = fresh || (self.reduced && !rides());
             let (axis, spring) = match around {
                 Some(s) => (self.axis(s), (SPRING_K, SPRING_C)),
                 None => (Axis::Vertical, (TRAY_K, TRAY_C)),
