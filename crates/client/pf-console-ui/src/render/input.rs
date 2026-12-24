@@ -87,6 +87,9 @@ impl Tree {
                 (self.modal()).is_some_and(|m| p.hits(self.on_screen(m)))
             }
             (PointerKind::Scroll { up }, _) => {
+                if self.offer(Event::Wheel(if up { -1 } else { 1 }), fire) {
+                    return true;
+                }
                 match (self.sideways(), up) {
                     (false, true) => self.travel(MenuDir::Up, fire),
                     (false, false) => self.travel(MenuDir::Down, fire),

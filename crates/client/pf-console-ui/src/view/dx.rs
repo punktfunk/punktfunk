@@ -141,7 +141,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
             let event = ev.name();
             let data: Rc<dyn Any> = match ev {
                 Did::Move(dir) => Rc::new(dir),
-                Did::Jump(by) => Rc::new(by),
+                Did::Jump(by) | Did::Wheel(by) => Rc::new(by),
                 Did::Range(span) => Rc::new(span),
                 Did::Room(size) => Rc::new(size),
                 Did::Key(key) => Rc::new(key),
@@ -641,6 +641,7 @@ pub(crate) mod dioxus_elements {
         onpress: ()
         onmove: MenuDir
         onjump: isize
+        onwheel: isize
         onfocus: ()
         onblur: ()
         onrest: ()

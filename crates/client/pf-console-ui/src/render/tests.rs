@@ -338,6 +338,25 @@ fn a_listener_that_acts_on_a_jump_keeps_focus() {
     assert_eq!(tree.focus, Some(cards[5]));
 }
 
+/// A wheel goes to what listens around focus, and steps where nothing does.
+#[test]
+fn a_listener_that_acts_on_a_wheel_keeps_focus() {
+    let (mut tree, scroll, blocks) = list(3);
+    frame(&mut tree);
+    let turn = |up| at(10.0, 10.0, PointerKind::Scroll { up });
+    assert!(tree.pointer(turn(false), &mut |_, _| false));
+    assert_eq!(tree.focus, Some(blocks[1]));
+    tree.listen(scroll, "wheel", true);
+    let mut heard = None;
+    let fire: Fire = &mut |_, ev| {
+        heard = Some(ev);
+        true
+    };
+    assert!(tree.pointer(turn(true), fire));
+    assert!(matches!(heard, Some(Event::Wheel(-1))));
+    assert_eq!(tree.focus, Some(blocks[1]));
+}
+
 /// The pad's other verbs go up from what has focus to the first node that takes them.
 #[test]
 fn a_verb_goes_up_from_the_focused_node() {

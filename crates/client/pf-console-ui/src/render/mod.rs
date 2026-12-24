@@ -66,6 +66,9 @@ pub(crate) enum Event {
     /// motion nor the scroll has [`motion::LEFT`] of a step to go. Once for each time it becomes
     /// current.
     Rest,
+    /// A mouse wheel turned by one notch, down or with a negative count up, while focus is on it or
+    /// in it. Without a listener focus steps that way.
+    Wheel(isize),
     /// It is a window ([`window`]), and what shows of it needs these items.
     Range(Span),
     /// A layout gave it this width and height inside its padding, design units, and it had others
@@ -100,6 +103,7 @@ impl Event {
             Event::Focus => "focus",
             Event::Blur => "blur",
             Event::Rest => "rest",
+            Event::Wheel(_) => "wheel",
             Event::Range(_) => "range",
             Event::Room(_) => "room",
             Event::Secondary => "secondary",
