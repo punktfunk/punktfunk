@@ -1,7 +1,52 @@
 use super::*;
+use crate::pointer::PointerKind;
+use crate::screens::{Nav, ScreenView};
+use crate::testbed::Testbed;
+use crate::widgets::{column, FOOT_DETAIL_H, TAB_STRIP_H};
 use pf_client_core::audio_format::AUDIO_FORMAT_OPUS;
+use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 use pf_client_core::presets::SettingsOverlay;
 use pf_client_core::trust::Settings;
+use skia_safe::Rect;
+
+type Bed = Testbed<Hosted<SettingsScreen>>;
+
+/// The screen over `presets`, with focus on `row`.
+fn at(row: RowId, presets: Vec<PresetEntry>) -> SettingsScreen {
+    let mut s = SettingsScreen::with_presets(presets);
+    s.tab = tab_of(row);
+    s.left[s.tab] = Some((row, 0));
+    s
+}
+
+/// `screen` on a console that has `settings`, also in its store, once it is drawn.
+fn drawn(screen: SettingsScreen, settings: Settings) -> Bed {
+    let mut bed = Testbed::new(Hosted::of(screen), &[]);
+    bed.store = crate::store::SnapshotStore::new(settings.clone(), screen_presets(&bed));
+    bed.settings = settings;
+    bed.draw_over();
+    bed.rect = Rect::from_ltrb(0.0, 64.0, 1280.0, 714.0);
+    bed.frames(1);
+    bed
+}
+
+/// What the store is to hold: the catalog that the screen has.
+fn screen_presets(bed: &Bed) -> Vec<PresetEntry> {
+    bed.screen.presets.clone()
+}
+
+/// The row with focus, or that had it last.
+fn row(bed: &mut Bed) -> Option<RowId> {
+    bed.with(|s, ctx, _| s.row(ctx))
+}
+
+/// What the screen opened since the last call.
+fn opened(bed: &mut Bed) -> Option<Screen> {
+    match bed.fx.nav.take()? {
+        Nav::Push(screen) => Some(*screen),
+        _ => None,
+    }
+}
 
 /// The row shows the global; a host's bound preset outranks it at launch, and the
 /// row has to say so or "Automatic" streams as DualSense with nothing explaining it.
@@ -65,10 +110,7 @@ fn a_preset_edit_reaches_the_marks_on_the_other_tabs() {
             ..Default::default()
         },
     };
-    let store = crate::store::SnapshotStore::new(Settings::default(), vec![entry(None)]);
-    let mut settings = Settings::default();
-    let library = crate::library::LibraryShared::default();
-    let hosts = [crate::model::HostRow {
+    let desk = crate::model::HostRow {
         bound_preset: Some(crate::model::PresetChip {
             id: "p1".into(),
             name: "Living room".into(),
@@ -77,26 +119,16 @@ fn a_preset_edit_reaches_the_marks_on_the_other_tabs() {
             host_screen: None,
         }),
         ..crate::model::HostRow::fixture("bb", "Desk")
-    }];
-    let mut ctx = Ctx {
-        hosts: &hosts,
-        store: &store,
-        ..Ctx::test(&mut settings, &library)
     };
-    let mut screen = SettingsScreen::new(&store);
-    screen.tab = TABS
-        .iter()
-        .position(|(_, rows)| rows.contains(&RowId::PadType))
-        .unwrap();
-    let marked = |s: &SettingsScreen, ctx: &Ctx| row_spec(RowId::PadType, ctx, &s.presets).dot;
-    assert!(!marked(&screen, &ctx));
-    store.set_presets(vec![entry(Some("dualsense"))]);
-    ctx.t = 1.0;
-    screen.sync_presets(&ctx);
-    assert!(
-        marked(&screen, &ctx),
-        "the edited preset now overrides the row"
-    );
+    let mut bed = drawn(at(RowId::PadType, vec![entry(None)]), Settings::default());
+    bed.hosts = vec![desk];
+    let marked =
+        |bed: &mut Bed| bed.with(|s, ctx, _| row_spec(RowId::PadType, ctx, &s.presets).dot);
+    assert!(!marked(&mut bed));
+    bed.store.set_presets(vec![entry(Some("dualsense"))]);
+    bed.t = 1.0;
+    bed.frames(1);
+    assert!(marked(&mut bed), "the edited preset now overrides the row");
 }
 
 /// A row a game in the open library has its host set carries the same dot, naming host,
@@ -486,40 +518,28 @@ pub(crate) fn fake_home() {
     });
 }
 
-/// Draw once so hit-testing reads real strip/list geometry: 1000 wide, the strip.
-fn rendered(screen: &mut SettingsScreen) -> f64 {
-    rendered_w(screen, 1000)
-}
-
-/// Draw once at `w` × 800.
-fn rendered_w(screen: &mut SettingsScreen, w: i32) -> f64 {
-    let fonts = crate::theme::build_fonts().unwrap();
-    let h = 800i32;
-    let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
-    let mut settings = Settings::default();
-    let library = crate::library::LibraryShared::default();
-    let mut ctx = Ctx::test(&mut settings, &library);
-    let k = f64::from(h) / 800.0;
-    let rect = Rect::from_ltrb(0.0, 64.0, w as f32, h as f32 - 86.0);
-    let dt = 1.0 / 60.0;
-    screen.render(surface.canvas(), rect, k, dt, &fonts, &mut ctx);
-    screen.render_pinned(surface.canvas(), rect, k, dt, &fonts, &ctx);
-    k
-}
-
-/// The tab that lists `id`.
+/// The tab that shows `id`.
 fn tab_of(id: RowId) -> usize {
-    TABS.iter()
-        .position(|(_, rows)| rows.contains(&id))
-        .expect("every row has a tab")
+    let on = TABS.iter().position(|(_, rows)| rows.contains(&id));
+    // The catalog's rows are in no list.
+    on.unwrap_or(PRESETS_TAB)
 }
 
-fn press(r: Rect) -> Pointer {
-    Pointer {
-        x: f64::from(r.center_x()),
-        y: f64::from(r.center_y()),
-        kind: crate::pointer::PointerKind::Press,
-    }
+/// A click there. Whether the screen took it.
+fn click(bed: &mut Bed, at: skia_safe::Point) -> bool {
+    let took = bed.point(at, PointerKind::Press);
+    bed.point(at, PointerKind::Release);
+    took
+}
+
+/// The middle of section `i`'s label, on a screen that is drawn.
+fn label(bed: &mut Bed, i: usize) -> skia_safe::Point {
+    let name = TABS[i].0.name();
+    crate::textprobe::begin();
+    bed.frames(1);
+    let runs = crate::textprobe::end();
+    let run = (runs.iter().find(|r| r.text == name)).expect("the strip draws every label");
+    skia_safe::Point::new((run.x0 + run.x1) / 2.0, (run.y0 + run.y1) / 2.0)
 }
 
 fn with_ctx(f: impl FnOnce(&mut Ctx)) {
@@ -611,59 +631,62 @@ fn the_row_writes_the_platforms_own_key() {
 
 #[test]
 fn a_press_on_a_pill_selects_that_tab() {
-    let mut s = SettingsScreen::with_presets(Vec::new());
-    rendered(&mut s);
-    assert_eq!(s.tab, 0);
+    let mut bed = drawn(
+        SettingsScreen::with_presets(Vec::new()),
+        Settings::default(),
+    );
+    assert_eq!(bed.screen.tab, 0);
     for target in [3, 1, TABS.len() - 1, 0] {
-        let pill = s.strip.pill(target).expect("the strip drew every pill");
-        with_ctx(|ctx| {
-            let mut fx = Outbox::default();
-            assert!(s.pointer(press(pill), ctx, &mut fx), "the pill took it");
-        });
-        assert_eq!(s.tab, target, "pressing pill {target} selects it");
-        // Selecting a tab re-lays the strip; re-render so the next pick is current.
-        rendered(&mut s);
+        let pill = label(&mut bed, target);
+        assert!(click(&mut bed, pill), "the pill took it");
+        assert_eq!(bed.screen.tab, target, "pressing pill {target} selects it");
+        bed.settle();
     }
 }
 
 #[test]
 fn a_pressed_tab_restores_that_tabs_cursor() {
-    let mut s = SettingsScreen::with_presets(Vec::new());
-    rendered(&mut s);
-    s.list.cursor = 2;
-    let second = s.strip.pill(1).unwrap();
-    with_ctx(|ctx| {
-        let mut fx = Outbox::default();
-        s.pointer(press(second), ctx, &mut fx);
-    });
-    assert_eq!(s.list.cursor, 0, "a fresh tab starts at its own top");
-    rendered(&mut s);
-    let first = s.strip.pill(0).unwrap();
-    with_ctx(|ctx| {
-        let mut fx = Outbox::default();
-        s.pointer(press(first), ctx, &mut fx);
-    });
-    assert_eq!(s.list.cursor, 2, "coming back lands where it was left");
+    let mut bed = drawn(
+        SettingsScreen::with_presets(Vec::new()),
+        Settings::default(),
+    );
+    bed.go(MenuDir::Down);
+    bed.go(MenuDir::Down);
+    let (first, second) = (label(&mut bed, 0), label(&mut bed, 1));
+    let left = row(&mut bed);
+    click(&mut bed, second);
+    bed.settle();
+    let top = bed.with(|s, ctx, _| s.row_ids(ctx)[0]);
+    assert_eq!(
+        row(&mut bed),
+        Some(top),
+        "a fresh tab starts at its own top"
+    );
+    assert_eq!(bed.focus(), Some(format!("{top:?}")));
+    click(&mut bed, first);
+    bed.settle();
+    assert_eq!(row(&mut bed), left, "coming back lands where it was left");
+    assert_eq!(bed.focus(), left.map(|row| format!("{row:?}")));
 }
 
 #[test]
 fn a_press_on_a_row_focuses_and_cycles_it() {
-    fake_home();
     let mut s = SettingsScreen::with_presets(Vec::new());
     s.tab = tab_of(RowId::Aspect);
-    rendered(&mut s);
-    let first = s.list.row_rect(0).expect("the list drew its rows");
-    let mut settings = Settings::default();
-    crate::store::file_store().save(&settings); // `apply_row` rebases on the store
-    let library = crate::library::LibraryShared::default();
-    let mut ctx = Ctx::test(&mut settings, &library);
-    assert_eq!(s.row_ids(&ctx)[0], RowId::Aspect);
-    let mut fx = Outbox::default();
-    assert_eq!(ctx.settings.width, 0);
-    assert!(s.pointer(press(first), &mut ctx, &mut fx));
-    assert_eq!(s.list.cursor, 0, "the pressed row takes focus");
+    let mut bed = drawn(s, Settings::default());
+    assert_eq!(bed.with(|s, ctx, _| s.row_ids(ctx)[0]), RowId::Aspect);
+    bed.go(MenuDir::Down);
+    bed.frames(1);
+    assert_eq!(bed.settings.width, 0);
+    let first = bed.place("Aspect").center();
+    assert!(click(&mut bed, first));
     assert_eq!(
-        (ctx.settings.width, ctx.settings.height),
+        bed.focus().as_deref(),
+        Some("Aspect"),
+        "the pressed row takes focus"
+    );
+    assert_eq!(
+        (bed.settings.width, bed.settings.height),
         (1920, 1200),
         "one press both focuses the row and cycles its value"
     );
@@ -671,17 +694,11 @@ fn a_press_on_a_row_focuses_and_cycles_it() {
 
 #[test]
 fn a_press_on_empty_space_is_not_consumed() {
-    let mut s = SettingsScreen::with_presets(Vec::new());
-    rendered(&mut s);
-    with_ctx(|ctx| {
-        let mut fx = Outbox::default();
-        let p = Pointer {
-            x: 4.0,
-            y: 780.0,
-            kind: crate::pointer::PointerKind::Press,
-        };
-        assert!(!s.pointer(p, ctx, &mut fx));
-    });
+    let mut bed = drawn(
+        SettingsScreen::with_presets(Vec::new()),
+        Settings::default(),
+    );
+    assert!(!click(&mut bed, skia_safe::Point::new(4.0, 710.0)));
 }
 
 /// Speaker row: stored `"mix"` reads Off; a step writes only `"pad"` / `"off"`.
@@ -1109,14 +1126,14 @@ fn smoothness_buffer_is_offered_only_under_smoothness() {
     assert!(adjust(RowId::SmoothBuffer, 1, false, &mut ctx));
     assert_eq!(ctx.settings.smooth_buffer, 1);
 
-    s.list.cursor = intent;
+    s.left[s.tab] = Some((RowId::PresentPriority, intent));
     assert!(adjust(RowId::PresentPriority, -1, false, &mut ctx));
     assert_eq!(ctx.settings.present_priority, "latency");
     let video = s.row_ids(&ctx);
     assert!(!video.contains(&RowId::SmoothBuffer));
     assert_eq!(
-        video.get(s.list.cursor),
-        Some(&RowId::PresentPriority),
+        s.row(&ctx),
+        Some(RowId::PresentPriority),
         "the cursor is still on the row the user was stepping"
     );
 }
@@ -1125,30 +1142,32 @@ fn smoothness_buffer_is_offered_only_under_smoothness() {
 /// flip presentation intent while this screen is open.
 #[test]
 fn a_shrinking_list_pulls_the_cursor_back() {
-    // Seat the STORE with the shrunken list: `apply_row` rebases on it.
-    fake_home();
+    // Seat the STORE with the shrunken list: a write rebases on it.
     let mut settings = Settings {
         present_priority: "latency".into(),
         show_advanced: true,
         ..Settings::default()
     };
-    crate::store::file_store().save(&settings);
+    let stored = settings.clone();
     settings.present_priority = "smooth".into();
-    let library = crate::library::LibraryShared::default();
-    let mut ctx = Ctx::test(&mut settings, &library);
     let mut s = SettingsScreen::with_presets(Vec::new());
-    s.tab = TABS
-        .iter()
-        .position(|(s, _)| *s == Section::Display)
-        .expect("the Picture section");
-    s.list.cursor = s.row_ids(&ctx).len() - 1;
-    let parked = s.list.cursor;
-    ctx.settings.present_priority = "latency".into();
-    let mut fx = Outbox::default();
-    let pulse = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+    s.tab = tab_of(RowId::PresentPriority);
+    let mut bed = drawn(s, settings);
+    bed.store = crate::store::SnapshotStore::new(stored, Vec::new());
+    let ids = bed.with(|s, ctx, _| s.row_ids(ctx));
+    let last = *ids.last().unwrap();
+    bed.with(|s, ctx, fx| {
+        SettingsScreen::stand(last, fx);
+        s.follow(ctx, fx);
+    });
+    let parked = row(&mut bed);
+    assert_eq!(parked, Some(last));
+    bed.settings.present_priority = "latency".into();
+    let pulse = bed.pad(MenuEvent::Confirm);
     assert!(pulse.is_some(), "the press was routed, not dropped");
-    assert!(s.list.cursor < parked, "the cursor came back onto the list");
-    assert!(fx.nav.is_none());
+    let place = bed.with(|s, ctx, _| s.at(&s.row_ids(ctx)));
+    assert!(place < ids.len() - 1, "the cursor came back onto the list");
+    assert!(bed.fx.nav.is_none());
 }
 
 #[test]
@@ -1236,49 +1255,37 @@ fn an_off_ladder_scale_steps_to_its_neighbour() {
 /// Y opens the typed percent; it is stored as a scale and kept inside 50 to 400.
 #[test]
 fn a_typed_scale_is_stored_and_clamped() {
+    use crate::input::Key::Return;
     // Render scale is an advanced row, and a save rebases on the store.
-    let mut settings = Settings {
+    let settings = Settings {
         show_advanced: true,
         ..Settings::default()
     };
-    let library = crate::library::LibraryShared::default();
-    // Snapshot, not the file store: this test saves.
-    let store = crate::store::SnapshotStore::new(settings.clone(), Vec::new());
-    let mut ctx = Ctx {
-        store: &store,
-        ..Ctx::test(&mut settings, &library)
-    };
-    let mut s = SettingsScreen::with_presets(Vec::new());
-    s.tab = tab_of(RowId::RenderScale);
-    let mut fx = Outbox::default();
-    let ids = s.row_ids(&ctx);
-    s.list.cursor = ids
-        .iter()
-        .position(|id| *id == RowId::RenderScale)
-        .expect("the render scale row");
-    s.menu(MenuEvent::Secondary, &mut ctx, &mut fx);
-    assert!(s.editing(), "Y opens the field");
-    s.text_input("11.0"); // digits only: '.' is refused
-    assert!(s.edit_key(crate::input::Key::Return, &mut ctx));
-    assert!(!s.editing(), "Return closes it");
-    assert_eq!(ctx.settings.render_scale, 1.1);
+    let mut bed = drawn(at(RowId::RenderScale, Vec::new()), settings);
+    bed.pad(MenuEvent::Secondary);
+    assert!(bed.screen.editing(), "Y opens the field");
+    bed.text("11.0"); // digits only: '.' is refused
+    assert!(bed.key(Return));
+    assert!(!bed.screen.editing(), "Return closes it");
+    assert_eq!(bed.settings.render_scale, 1.1);
+    let value = bed.with(|_, ctx, _| row_spec(RowId::RenderScale, ctx, &[]).value);
     assert_eq!(
-        row_spec(RowId::RenderScale, &ctx, &[]).value.as_deref(),
+        value.as_deref(),
         Some("1.1× (supersample)"),
         "and the row reads it back"
     );
 
     for (typed, want) in [("999", 4.0), ("7", 0.5)] {
-        s.menu(MenuEvent::Secondary, &mut ctx, &mut fx);
-        s.text_input(typed);
-        assert!(s.edit_key(crate::input::Key::Return, &mut ctx));
-        assert_eq!(ctx.settings.render_scale, want, "{typed} is clamped");
+        bed.pad(MenuEvent::Secondary);
+        bed.text(typed);
+        assert!(bed.key(Return));
+        assert_eq!(bed.settings.render_scale, want, "{typed} is clamped");
     }
 
-    s.menu(MenuEvent::Secondary, &mut ctx, &mut fx);
-    assert!(s.edit_key(crate::input::Key::Return, &mut ctx));
+    bed.pad(MenuEvent::Secondary);
+    assert!(bed.key(Return));
     assert_eq!(
-        ctx.settings.render_scale, 0.5,
+        bed.settings.render_scale, 0.5,
         "an empty field changes nothing"
     );
 }
@@ -1286,143 +1293,114 @@ fn a_typed_scale_is_stored_and_clamped() {
 /// A, OK or Y opens the typed rate; any rate up to the ceiling is stored.
 #[test]
 fn a_typed_bitrate_is_stored_and_clamped() {
-    let mut settings = Settings::default();
-    let library = crate::library::LibraryShared::default();
-    // Snapshot, not the file store: this test saves.
-    let store = crate::store::SnapshotStore::new(settings.clone(), Vec::new());
-    let mut ctx = Ctx {
-        store: &store,
-        ..Ctx::test(&mut settings, &library)
-    };
-    let mut s = SettingsScreen::with_presets(Vec::new());
-    s.tab = tab_of(RowId::Bitrate);
-    let mut fx = Outbox::default();
-    let ids = s.row_ids(&ctx);
-    s.list.cursor = ids
-        .iter()
-        .position(|id| *id == RowId::Bitrate)
-        .expect("the bitrate row");
-    s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-    assert!(s.editing(), "A opens the field: a remote has no Y");
-    assert_eq!(ctx.settings.bitrate_kbps, 0, "and steps nothing");
-    s.text_input("13x7"); // digits only: 'x' is refused
-    assert!(s.edit_key(crate::input::Key::Return, &mut ctx));
-    assert!(!s.editing(), "Return closes it");
-    assert_eq!(ctx.settings.bitrate_kbps, 137_000);
+    use crate::input::Key::Return;
+    let mut bed = drawn(at(RowId::Bitrate, Vec::new()), Settings::default());
+    bed.pad(MenuEvent::Confirm);
+    assert!(bed.screen.editing(), "A opens the field: a remote has no Y");
+    assert_eq!(bed.settings.bitrate_kbps, 0, "and steps nothing");
+    bed.text("13x7"); // digits only: 'x' is refused
+    assert!(bed.key(Return));
+    assert!(!bed.screen.editing(), "Return closes it");
+    assert_eq!(bed.settings.bitrate_kbps, 137_000);
 
-    s.menu(MenuEvent::Secondary, &mut ctx, &mut fx);
-    s.text_input("99999"); // four digits; the fifth is refused
-    assert!(s.edit_key(crate::input::Key::Return, &mut ctx));
+    bed.pad(MenuEvent::Secondary);
+    bed.text("99999"); // four digits; the fifth is refused
+    assert!(bed.key(Return));
     assert_eq!(
-        ctx.settings.bitrate_kbps, 2_000_000,
+        bed.settings.bitrate_kbps, 2_000_000,
         "clamped to the ceiling"
     );
 
-    s.menu(MenuEvent::Secondary, &mut ctx, &mut fx);
-    assert!(s.edit_key(crate::input::Key::Return, &mut ctx));
-    assert_eq!(ctx.settings.bitrate_kbps, 2_000_000, "left alone");
+    bed.pad(MenuEvent::Secondary);
+    assert!(bed.key(Return));
+    assert_eq!(bed.settings.bitrate_kbps, 2_000_000, "left alone");
 
-    s.list.cursor = 0;
-    s.menu(MenuEvent::Secondary, &mut ctx, &mut fx);
-    assert!(!s.editing());
+    while bed.with(|s, ctx, _| s.at(&s.row_ids(ctx))) > 0 {
+        bed.go(MenuDir::Up);
+    }
+    bed.pad(MenuEvent::Secondary);
+    assert!(!bed.screen.editing());
 }
 
 /// Y on Resolution takes a width, then a height, through the shared rule. The size then reads
 /// Custom, and a step leaves it for its list neighbour, never for Native.
 #[test]
 fn a_typed_size_is_stored_through_the_shared_rule() {
-    let mut settings = Settings {
+    use crate::input::Key::Return;
+    let settings = Settings {
         codec: "h264".into(),
         match_window: true,
         ..Settings::default()
     };
-    let library = crate::library::LibraryShared::default();
-    let store = crate::store::SnapshotStore::new(settings.clone(), Vec::new());
-    let mut ctx = Ctx {
-        store: &store,
-        ..Ctx::test(&mut settings, &library)
-    };
-    let mut s = SettingsScreen::with_presets(Vec::new());
-    s.tab = tab_of(RowId::Resolution);
-    let mut fx = Outbox::default();
-    let ids = s.row_ids(&ctx);
-    s.list.cursor = ids
-        .iter()
-        .position(|id| *id == RowId::Resolution)
-        .expect("the resolution row");
+    let mut bed = drawn(at(RowId::Resolution, Vec::new()), settings);
+    let named = |bed: &Bed| bed.screen.edit_field().expect("open").label;
 
-    s.menu(MenuEvent::Secondary, &mut ctx, &mut fx);
-    assert!(s.edit_key(crate::input::Key::Return, &mut ctx));
-    assert!(!s.editing(), "an empty width abandons the edit");
-    assert!(ctx.settings.match_window, "and changes nothing");
+    bed.pad(MenuEvent::Secondary);
+    assert!(bed.key(Return));
+    assert!(!bed.screen.editing(), "an empty width abandons the edit");
+    assert!(bed.settings.match_window, "and changes nothing");
 
-    s.menu(MenuEvent::Secondary, &mut ctx, &mut fx);
-    assert_eq!(s.edit_field().expect("open").label, "Width in pixels");
-    s.text_input("5121");
-    assert!(s.edit_key(crate::input::Key::Return, &mut ctx));
+    bed.pad(MenuEvent::Secondary);
+    assert_eq!(named(&bed), "Width in pixels");
+    bed.text("5121");
+    assert!(bed.key(Return));
     assert_eq!(
-        s.edit_field().expect("still open").label,
+        named(&bed),
         "Height in pixels",
         "the width moves on to the height"
     );
-    s.text_input("1601");
-    assert!(s.edit_key(crate::input::Key::Return, &mut ctx));
-    assert!(!s.editing());
+    bed.text("1601");
+    assert!(bed.key(Return));
+    assert!(!bed.screen.editing());
     assert_eq!(
-        (ctx.settings.width, ctx.settings.height),
+        (bed.settings.width, bed.settings.height),
         (4096, 1600),
         "even, and within H.264's 4096 a side"
     );
-    assert!(!ctx.settings.match_window);
-    let spec = row_spec(RowId::Resolution, &ctx, &[]);
-    assert_eq!(spec.value.as_deref(), Some("Custom (4096 × 1600)"));
+    assert!(!bed.settings.match_window);
+    bed.with(|_, ctx, _| {
+        let spec = row_spec(RowId::Resolution, ctx, &[]);
+        assert_eq!(spec.value.as_deref(), Some("Custom (4096 × 1600)"));
 
-    assert!(
-        !adjust(RowId::Resolution, 1, false, &mut ctx),
-        "the typed size is the last entry"
-    );
-    assert!(adjust(RowId::Resolution, -1, false, &mut ctx));
-    assert_eq!(
-        (ctx.settings.width, ctx.settings.height),
-        (5120, 2880),
-        "the largest listed size, not Native"
-    );
+        assert!(
+            !adjust(RowId::Resolution, 1, false, ctx),
+            "the typed size is the last entry"
+        );
+        assert!(adjust(RowId::Resolution, -1, false, ctx));
+        assert_eq!(
+            (ctx.settings.width, ctx.settings.height),
+            (5120, 2880),
+            "the largest listed size, not Native"
+        );
+    });
 }
 
 /// The Custom size row sits under Resolution on every platform. Confirm on it, a remote's OK,
 /// types a width and a height, and the row then reads the stored size.
 #[test]
 fn confirm_on_custom_size_types_a_size() {
-    let mut settings = Settings::default();
-    let library = crate::library::LibraryShared::default();
-    let store = crate::store::SnapshotStore::new(settings.clone(), Vec::new());
-    let mut ctx = Ctx {
-        store: &store,
-        ..Ctx::test(&mut settings, &library)
-    };
-    let mut s = SettingsScreen::with_presets(Vec::new());
-    s.tab = tab_of(RowId::CustomSize);
-    let mut fx = Outbox::default();
-    let ids = s.row_ids(&ctx);
-    let at = |id| ids.iter().position(|r| *r == id).expect("the row");
-    assert_eq!(at(RowId::CustomSize), at(RowId::Resolution) + 1);
+    use crate::input::Key::Return;
+    let mut bed = drawn(at(RowId::CustomSize, Vec::new()), Settings::default());
+    let ids = bed.with(|s, ctx, _| s.row_ids(ctx));
+    let place = |id| ids.iter().position(|r| *r == id).expect("the row");
+    assert_eq!(place(RowId::CustomSize), place(RowId::Resolution) + 1);
     for p in crate::platform::Platform::ALL {
         assert!(row_on(RowId::CustomSize, p), "{p:?}");
     }
-    let spec = row_spec(RowId::CustomSize, &ctx, &[]);
-    assert_eq!((spec.label.as_str(), spec.value), ("Custom size", None));
+    let spec = |bed: &mut Bed| bed.with(|_, ctx, _| row_spec(RowId::CustomSize, ctx, &[]));
+    let fresh = spec(&mut bed);
+    assert_eq!((fresh.label.as_str(), fresh.value), ("Custom size", None));
 
-    s.list.cursor = at(RowId::CustomSize);
-    s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-    assert_eq!(s.edit_field().expect("open").label, "Width in pixels");
-    s.text_input("800");
-    assert!(s.edit_key(crate::input::Key::Return, &mut ctx));
-    s.text_input("602");
-    assert!(s.edit_key(crate::input::Key::Return, &mut ctx));
-    assert!(!s.editing());
-    assert_eq!((ctx.settings.width, ctx.settings.height), (800, 602));
-    let spec = row_spec(RowId::CustomSize, &ctx, &[]);
-    assert_eq!(spec.value.as_deref(), Some("800 × 602"));
+    bed.pad(MenuEvent::Confirm);
+    let field = bed.screen.edit_field().expect("open");
+    assert_eq!(field.label, "Width in pixels");
+    bed.text("800");
+    assert!(bed.key(Return));
+    bed.text("602");
+    assert!(bed.key(Return));
+    assert!(!bed.screen.editing());
+    assert_eq!((bed.settings.width, bed.settings.height), (800, 602));
+    assert_eq!(spec(&mut bed).value.as_deref(), Some("800 × 602"));
 }
 
 /// Advanced rows stay out of a tab until Show advanced; the codec is not one. A changed one
@@ -1432,11 +1410,7 @@ fn confirm_on_custom_size_types_a_size() {
 fn advanced_rows_hide_until_shown_and_a_changed_one_is_counted() {
     let mut settings = Settings::default();
     let library = crate::library::LibraryShared::default();
-    let store = crate::store::SnapshotStore::new(settings.clone(), Vec::new());
-    let mut ctx = Ctx {
-        store: &store,
-        ..Ctx::test(&mut settings, &library)
-    };
+    let ctx = Ctx::test(&mut settings, &library);
     let mut s = SettingsScreen::with_presets(Vec::new());
     s.tab = tab_of(RowId::Chroma444);
     let ids = s.row_ids(&ctx);
@@ -1447,26 +1421,28 @@ fn advanced_rows_hide_until_shown_and_a_changed_one_is_counted() {
         "nothing changed yet"
     );
 
-    ctx.settings.enable_444 = true;
-    let ids = s.row_ids(&ctx);
+    let settings = Settings {
+        enable_444: true,
+        ..Settings::default()
+    };
+    s.left[s.tab] = Some((RowId::AdvancedChanged, 0));
+    let mut bed = drawn(s, settings);
+    let ids = bed.with(|s, ctx, _| s.row_ids(ctx));
     assert_eq!(ids.last(), Some(&RowId::AdvancedChanged));
     assert_eq!(
-        s.spec(RowId::AdvancedChanged, &ids, &ctx).label,
+        bed.with(|s, ctx, _| s.spec(RowId::AdvancedChanged, &ids, ctx).label),
         "1 advanced setting changed"
     );
 
-    s.list.jump_to(ids.len() - 1);
-    let mut fx = Outbox::default();
-    s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-    assert!(ctx.settings.show_advanced);
-    let ids = s.row_ids(&ctx);
-    assert_eq!(
-        ids.get(s.list.cursor),
-        Some(&RowId::Chroma444),
-        "lands on it"
-    );
-    let first = ids.iter().copied().find(|id| advanced(*id)).unwrap();
-    assert_eq!(s.spec(first, &ids, &ctx).header, Some("Advanced"));
+    bed.pad(MenuEvent::Confirm);
+    assert!(bed.settings.show_advanced);
+    assert_eq!(row(&mut bed), Some(RowId::Chroma444), "lands on it");
+    assert_eq!(bed.focus().as_deref(), Some("Chroma444"));
+    bed.with(|s, ctx, _| {
+        let ids = s.row_ids(ctx);
+        let first = ids.iter().copied().find(|id| advanced(*id)).unwrap();
+        assert_eq!(s.spec(first, &ids, ctx).header, Some("Advanced"));
+    });
 }
 
 /// Text from pf-l10n reads `[…]` under the pseudo-language `en-XA`; a row still worded in
@@ -1511,34 +1487,24 @@ fn moved_rows_read_the_pseudo_language() {
 /// The reset ends General, below the advanced count, and OK on it asks before anything moves.
 #[test]
 fn the_reset_ends_general_and_asks_first() {
-    let mut settings = Settings {
+    let settings = Settings {
         advanced_stats: true,
         ..Settings::default()
     };
-    let library = crate::library::LibraryShared::default();
-    let store = crate::store::SnapshotStore::new(settings.clone(), Vec::new());
-    let mut ctx = Ctx {
-        store: &store,
-        ..Ctx::test(&mut settings, &library)
-    };
-    let mut s = SettingsScreen::with_presets(Vec::new());
-    s.tab = tab_of(RowId::ResetSettings);
-    let ids = s.row_ids(&ctx);
-    assert_eq!(
-        ids[ids.len() - 2..],
-        [RowId::AdvancedChanged, RowId::ResetSettings]
-    );
-    assert!(s.spec(RowId::ResetSettings, &ids, &ctx).danger);
+    let mut bed = drawn(at(RowId::ResetSettings, Vec::new()), settings);
+    bed.with(|s, ctx, _| {
+        let ids = s.row_ids(ctx);
+        assert_eq!(
+            ids[ids.len() - 2..],
+            [RowId::AdvancedChanged, RowId::ResetSettings]
+        );
+        assert!(s.spec(RowId::ResetSettings, &ids, ctx).danger);
+    });
 
-    s.list.jump_to(ids.len() - 1);
-    let mut fx = Outbox::default();
-    s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-    assert!(matches!(
-        fx.nav,
-        Some(crate::screens::Nav::Push(ref p)) if matches!(**p, Screen::Prompt(_))
-    ));
+    bed.pad(MenuEvent::Confirm);
+    assert!(matches!(opened(&mut bed), Some(Screen::Prompt(_))));
     assert!(
-        ctx.settings.advanced_stats,
+        bed.settings.advanced_stats,
         "nothing resets before the answer"
     );
 }
@@ -1591,7 +1557,7 @@ fn preset_rows_navigate_instead_of_editing() {
         pinned.pin = None;
         pinned
     }];
-    let mut ctx = Ctx {
+    let ctx = Ctx {
         hosts: &hosts,
         ..Ctx::test(&mut settings, &library)
     };
@@ -1613,43 +1579,27 @@ fn preset_rows_navigate_instead_of_editing() {
     let spec = row_spec(RowId::Preset(1), &ctx, &s.presets);
     assert_eq!(spec.value.as_deref(), Some("Not pinned"));
 
-    s.list.cursor = 0;
-    let mut fx = Outbox::default();
-    s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+    let mut bed = drawn(s, Settings::default());
+    bed.pad(MenuEvent::Confirm);
     assert!(
-        matches!(fx.nav, Some(crate::screens::Nav::Push(b))
-            if matches!(*b, Screen::PresetMenu(_))),
+        matches!(opened(&mut bed), Some(Screen::PresetMenu(_))),
         "A on a preset row opens its menu"
     );
 
-    let mut fx = Outbox::default();
-    let pulse = s.menu(
-        MenuEvent::Move(pf_client_core::menu_nav::MenuDir::Right),
-        &mut ctx,
-        &mut fx,
-    );
-    assert!(matches!(pulse, Some(MenuPulse::Boundary)));
-    assert!(fx.nav.is_none() && fx.cmds.is_empty());
+    assert!(matches!(bed.go(MenuDir::Right), Some(MenuPulse::Boundary)));
+    assert!(bed.fx.nav.is_none() && bed.fx.cmds.is_empty());
 }
 
 /// With no presets the tab still offers New preset, which opens the starters.
 #[test]
 fn empty_catalog_offers_a_new_preset() {
-    let mut settings = Settings::default();
-    let library = crate::library::LibraryShared::default();
-    let mut ctx = Ctx::test(&mut settings, &library);
-    let mut s = SettingsScreen::with_presets(Vec::new());
-    s.tab = PRESETS_TAB;
-    let ids = s.row_ids(&ctx);
-    assert_eq!(ids, vec![RowId::NewPreset]);
-    let spec = row_spec(RowId::NewPreset, &ctx, &s.presets);
-    assert!(spec.enabled);
-
-    s.list.cursor = ids.len() - 1;
-    let mut fx = Outbox::default();
-    s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-    assert!(matches!(fx.nav, Some(crate::screens::Nav::Push(b))
-        if matches!(*b, Screen::PresetStarter(_))));
+    let mut bed = drawn(at(RowId::NewPreset, Vec::new()), Settings::default());
+    bed.with(|s, ctx, _| {
+        assert_eq!(s.row_ids(ctx), vec![RowId::NewPreset]);
+        assert!(row_spec(RowId::NewPreset, ctx, &s.presets).enabled);
+    });
+    bed.pad(MenuEvent::Confirm);
+    assert!(matches!(opened(&mut bed), Some(Screen::PresetStarter(_))));
 }
 
 #[test]
@@ -2105,53 +2055,64 @@ fn the_follow_system_row_exists_only_where_a_theme_is_published() {
 
 #[test]
 fn shoulders_cycle_tabs_and_keep_each_cursor() {
-    let mut settings = Settings::default();
-    let library = crate::library::LibraryShared::default();
-    let mut ctx = Ctx::test(&mut settings, &library);
-    let mut s = SettingsScreen::with_presets(Vec::new());
-    let mut fx = Outbox::default();
-    assert_eq!(s.tab, 0);
-    s.list.cursor = 3; // Stream / Bitrate
-    s.menu(MenuEvent::JumpForward, &mut ctx, &mut fx);
-    assert_eq!(s.tab, 1);
-    assert_eq!(s.list.cursor, 0, "a fresh tab starts at its first row");
-    s.list.cursor = 2; // Picture's third row
-    s.menu(MenuEvent::JumpBack, &mut ctx, &mut fx);
-    assert_eq!((s.tab, s.list.cursor), (0, 3), "Stream kept its place");
-    s.menu(MenuEvent::JumpBack, &mut ctx, &mut fx);
-    assert_eq!(s.tab, TABS.len() - 1, "About, the last");
-    assert_eq!(s.list.cursor, 0);
-    s.menu(MenuEvent::JumpForward, &mut ctx, &mut fx);
-    assert_eq!(s.tab, 0);
-    assert!(fx.nav.is_none() && fx.cmds.is_empty());
+    let mut bed = drawn(
+        SettingsScreen::with_presets(Vec::new()),
+        Settings::default(),
+    );
+    let place = |bed: &mut Bed| bed.with(|s, ctx, _| s.at(&s.row_ids(ctx)));
+    assert_eq!(bed.screen.tab, 0);
+    for _ in 0..3 {
+        bed.go(MenuDir::Down);
+    }
+    bed.pad(MenuEvent::JumpForward);
+    assert_eq!(bed.screen.tab, 1);
+    bed.frames(1);
+    assert_eq!(place(&mut bed), 0, "a fresh tab starts at its first row");
+    bed.go(MenuDir::Down);
+    bed.go(MenuDir::Down);
+    assert_eq!(place(&mut bed), 2);
+    bed.pad(MenuEvent::JumpBack);
+    bed.frames(1);
+    assert_eq!(
+        (bed.screen.tab, place(&mut bed)),
+        (0, 3),
+        "it kept its place"
+    );
+    let on = row(&mut bed).map(|row| format!("{row:?}"));
+    assert_eq!(bed.focus(), on);
+    bed.pad(MenuEvent::JumpBack);
+    bed.frames(1);
+    assert_eq!(bed.screen.tab, TABS.len() - 1, "About, the last");
+    assert_eq!(place(&mut bed), 0);
+    bed.pad(MenuEvent::JumpForward);
+    assert_eq!(bed.screen.tab, 0);
+    assert!(bed.fx.nav.is_none() && bed.fx.cmds.is_empty());
 }
 
 /// TV remotes have no shoulders and no Tab key: Up from row 0 focuses the strip.
 #[test]
 fn dpad_alone_reaches_every_tab() {
-    let mut settings = Settings::default();
-    let library = crate::library::LibraryShared::default();
-    let mut ctx = Ctx::test(&mut settings, &library);
-    let mut s = SettingsScreen::with_presets(Vec::new());
-    let mut fx = Outbox::default();
-    assert_eq!(s.list.cursor, 0);
-    s.menu(MenuEvent::Move(MenuDir::Up), &mut ctx, &mut fx);
-    assert!(s.strip_focus, "Up from the top row lands on the strip");
-    s.menu(MenuEvent::Move(MenuDir::Right), &mut ctx, &mut fx);
-    assert_eq!(s.tab, 1);
-    assert!(s.strip_focus, "switching keeps the strip focused");
-    s.menu(MenuEvent::Move(MenuDir::Left), &mut ctx, &mut fx);
-    s.menu(MenuEvent::Move(MenuDir::Left), &mut ctx, &mut fx);
+    let mut bed = drawn(
+        SettingsScreen::with_presets(Vec::new()),
+        Settings::default(),
+    );
+    bed.go(MenuDir::Up);
+    assert!(bed.screen.strip, "Up from the top row lands on the strip");
+    bed.go(MenuDir::Right);
+    assert_eq!(bed.screen.tab, 1);
+    assert!(bed.screen.strip, "switching keeps the strip focused");
+    bed.go(MenuDir::Left);
+    bed.go(MenuDir::Left);
     assert_eq!(
-        s.tab,
+        bed.screen.tab,
         TABS.len() - 1,
         "the strip wraps like the shoulders do"
     );
-    s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
-    assert!(!s.strip_focus, "Down drops back into the list");
-    s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
-    assert!(!s.strip_focus);
-    assert!(fx.nav.is_none() && fx.cmds.is_empty());
+    bed.go(MenuDir::Down);
+    assert!(!bed.screen.strip, "Down drops back into the list");
+    bed.go(MenuDir::Down);
+    assert!(!bed.screen.strip);
+    assert!(bed.fx.nav.is_none() && bed.fx.cmds.is_empty());
 }
 
 /// Assert against `audio_format` constants so a spelling change there reds this
@@ -2242,13 +2203,9 @@ fn palette_row_names_the_pick_and_opens_the_cards() {
         .iter()
         .position(|(s, _)| *s == Section::General)
         .expect("the Interface section");
-    let ids = s.row_ids(&ctx);
-    s.list.cursor = ids
-        .iter()
-        .position(|r| *r == RowId::Palette)
-        .expect("the Interface section lists Background");
+    assert!(s.row_ids(&ctx).contains(&RowId::Palette));
     let mut fx = Outbox::default();
-    s.apply_row(ListMsg::Activate, None, &ids, &mut ctx, &mut fx);
+    s.act(RowId::Palette, None, &mut ctx, &mut fx);
     assert!(matches!(fx.nav, Some(crate::screens::Nav::Push(ref b))
         if matches!(**b, Screen::Palette(_))));
 }
@@ -2265,9 +2222,8 @@ fn input_opens_the_shortcuts_page_on_every_platform() {
     let ids = s.row_ids(&ctx);
     let at = (ids.iter().position(|r| *r == RowId::ShortcutsPage)).expect("Input lists Shortcuts");
     assert_eq!(ids[at - 1], RowId::QuickActions);
-    s.list.cursor = at;
     let mut fx = Outbox::default();
-    s.apply_row(ListMsg::Activate, None, &ids, &mut ctx, &mut fx);
+    s.act(ids[at], None, &mut ctx, &mut fx);
     let Some(crate::screens::Nav::Push(b)) = fx.nav else {
         panic!("a press opens the page");
     };
@@ -2590,13 +2546,10 @@ fn the_licences_row_opens_the_console_screen_on_webos() {
         .iter()
         .position(|(s, _)| *s == Section::About)
         .expect("the About section");
-    let ids = s.row_ids(&ctx);
-    s.list.cursor = ids
-        .iter()
-        .position(|r| *r == RowId::Licenses)
-        .expect("webOS lists the licences");
+    let listed = s.row_ids(&ctx).contains(&RowId::Licenses);
+    assert!(listed, "webOS lists the licences");
     let mut fx = Outbox::default();
-    s.apply_row(ListMsg::Activate, None, &ids, &mut ctx, &mut fx);
+    s.act(RowId::Licenses, None, &mut ctx, &mut fx);
     assert!(matches!(fx.nav, Some(crate::screens::Nav::Push(ref b))
         if matches!(**b, Screen::Licenses(_))));
     assert_eq!(fx.cmds, vec![crate::model::ConsoleCmd::LoadLicenses]);
@@ -2629,13 +2582,9 @@ fn hdr_asks_once_on_a_display_without_headroom() {
         .iter()
         .position(|(s, _)| *s == Section::Display)
         .expect("the Display section");
-    let ids = s.row_ids(&ctx);
-    s.list.cursor = ids
-        .iter()
-        .position(|r| *r == RowId::Hdr)
-        .expect("the HDR row");
+    assert!(s.row_ids(&ctx).contains(&RowId::Hdr), "the HDR row");
     let mut fx = Outbox::default();
-    s.apply_row(ListMsg::Activate, None, &ids, &mut ctx, &mut fx);
+    s.act(RowId::Hdr, None, &mut ctx, &mut fx);
     let Some(crate::screens::Nav::Push(asked)) = fx.nav.take() else {
         panic!("the row asks first");
     };
@@ -2651,9 +2600,9 @@ fn hdr_asks_once_on_a_display_without_headroom() {
 
     // Off and back on, with no second question.
     let mut fx = Outbox::default();
-    s.apply_row(ListMsg::Adjust(-1), None, &ids, &mut ctx, &mut fx);
+    s.act(RowId::Hdr, Some(-1), &mut ctx, &mut fx);
     assert_eq!(value(&ctx), "Off");
-    s.apply_row(ListMsg::Activate, None, &ids, &mut ctx, &mut fx);
+    s.act(RowId::Hdr, None, &mut ctx, &mut fx);
     assert_eq!(value(&ctx), "On");
     assert!(fx.nav.is_none());
 }
@@ -2701,64 +2650,64 @@ mod platforms;
 /// first row rests sharp.
 #[test]
 fn the_trays_run_up_into_the_rows_under_the_strip_and_the_explainer() {
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut settings = Settings {
+    let settings = Settings {
         show_advanced: true,
         ..Settings::default()
     };
-    let library = crate::library::LibraryShared::default();
-    let mut ctx = Ctx::test(&mut settings, &library);
-    let mut s = SettingsScreen::with_presets(Vec::new());
-    let (k, rect) = (1.0, Rect::from_ltrb(0.0, 88.0, 1280.0, 400.0));
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 486)).unwrap();
+    let mut bed = drawn(SettingsScreen::with_presets(Vec::new()), settings);
+    bed.surface = skia_safe::surfaces::raster_n32_premul((1280, 486)).unwrap();
+    bed.rect = Rect::from_ltrb(0.0, 88.0, 1280.0, 400.0);
+    bed.settle();
     let (strip, lead) = (TAB_STRIP_H as f32, crate::widgets::TRAY_LEAD as f32);
-    s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
-    assert!(s.list.bleed, "the rows run under the trays");
-    assert_eq!(s.pinned(k), (strip, FOOT_DETAIL_H as f32 + lead), "at rest");
-    s.list.jump_to(s.row_ids(&ctx).len() - 1);
-    s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
-    assert!(s.list.scrolled() > lead, "the section scrolls here");
-    assert_eq!(s.pinned(k).0, strip + lead, "rows lie under the strip");
+    let first = bed.with(|s, ctx, _| s.row_ids(ctx)[0]);
+    let top = bed.place(&format!("{first:?}")).top;
+    assert_eq!(
+        bed.screen.trays(),
+        (strip, FOOT_DETAIL_H as f32 + lead),
+        "at rest"
+    );
+    while !matches!(bed.go(MenuDir::Down), Some(MenuPulse::Boundary)) {}
+    bed.settle();
+    let scrolled = top - bed.place(&format!("{first:?}")).top;
+    assert!(scrolled > lead, "the section scrolls here");
+    assert_eq!(
+        bed.screen.trays().0,
+        strip + lead,
+        "rows lie under the strip"
+    );
 }
 
 /// A hint that wraps takes the band it needs: the rows end above it, and its last line ends
 /// above the screen's foot.
 #[test]
 fn a_wrapped_hint_grows_its_band() {
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut settings = Settings {
+    let settings = Settings {
         show_advanced: true,
         ..Settings::default()
     };
-    let library = crate::library::LibraryShared::default();
-    let mut ctx = Ctx::test(&mut settings, &library);
-    let mut s = SettingsScreen::with_presets(Vec::new());
-    s.tab = tab_of(RowId::AdvancedStats);
-    let ids = s.row_ids(&ctx);
-    s.list.jump_to(
-        ids.iter()
-            .position(|id| *id == RowId::AdvancedStats)
-            .unwrap(),
-    );
     // A phone's screen under the shell's bands.
     let (k, rect) = (1.0, Rect::from_ltrb(0.0, 88.0, 390.0, 758.0));
-    let mut surface = skia_safe::surfaces::raster_n32_premul((390, 844)).unwrap();
-    s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
-    let ui = ctx.ui;
-    let col = column(ui, rect, k);
+    let mut bed = drawn(at(RowId::AdvancedStats, Vec::new()), settings);
+    bed.surface = skia_safe::surfaces::raster_n32_premul((390, 844)).unwrap();
+    bed.rect = rect;
+    bed.settle();
+    let fonts = crate::theme::test_fonts(&[]);
+    let col = column(&bed.ui, rect, k);
     let mark = crate::icons::by_name(row_icon(RowId::AdvancedStats)).map_or(0.0, |_| 22.0);
     let w = f64::from(col.width()) - 16.0 - mark;
-    let text = detail(RowId::AdvancedStats, &ctx);
+    let text = bed.with(|_, ctx, _| detail(RowId::AdvancedStats, ctx));
+    let ink = bed.ui.fg(1.0);
     let h = fonts.at(crate::theme::Type::CAPTION, k).leading(
-        surface.canvas(),
+        bed.surface.canvas(),
         &text,
-        ui.fg(1.0),
+        ink,
         0.0,
         0.0,
         w,
     );
     assert!(h > 40.0, "the hint wraps onto three lines or more: {h}");
-    let band_top = f64::from(s.list_rect(rect, k).bottom) + s.lead(k);
+    let (_, tray) = bed.screen.trays();
+    let band_top = f64::from(rect.bottom - tray) + crate::widgets::TRAY_LEAD * k;
     let last_line = band_top + 6.0 * k + h; // the detail stands 6 dp into its band
     assert!(
         last_line <= f64::from(rect.bottom),
@@ -2812,16 +2761,14 @@ fn the_update_rows_need_an_updater() {
             RowId::Licenses
         ]
     );
-    s.list.cursor = 2;
     let mut fx = Outbox::default();
-    s.apply_row(ListMsg::Activate, None, &ids, &mut ctx, &mut fx);
+    s.act(ids[2], None, &mut ctx, &mut fx);
     assert_eq!(
         fx.cmds,
         vec![ConsoleCmd::AppUpdate(UpdateAsk::AutoCheck(false))]
     );
-    s.list.cursor = 1;
     let mut fx = Outbox::default();
-    s.apply_row(ListMsg::Activate, None, &ids, &mut ctx, &mut fx);
+    s.act(ids[1], None, &mut ctx, &mut fx);
     assert!(matches!(fx.nav, Some(crate::screens::Nav::Push(ref b))
         if matches!(**b, Screen::Update(_))));
 
@@ -2832,4 +2779,33 @@ fn the_update_rows_need_an_updater() {
         ..Ctx::test(&mut settings, &library)
     };
     assert_eq!(s.row_ids(&ctx), [RowId::Version, RowId::Licenses]);
+}
+
+/// Through the rows and onto the strip, to other sections, a value on, and a field open and closed.
+/// The row under the strip and the words that grow move with the rest.
+#[test]
+fn it_moves_by_the_rules() {
+    let start = |row| move || drawn(at(row, Vec::new()), Settings::default());
+    let down: fn(&mut Bed) = |bed| _ = bed.go(MenuDir::Down);
+    let up: fn(&mut Bed) = |bed| _ = bed.go(MenuDir::Up);
+    let right: fn(&mut Bed) = |bed| _ = bed.go(MenuDir::Right);
+    let next: fn(&mut Bed) = |bed| _ = bed.pad(MenuEvent::JumpForward);
+    let last: fn(&mut Bed) = |bed| _ = bed.pad(MenuEvent::JumpBack);
+    let back: fn(&mut Bed) = |bed| _ = bed.pad(MenuEvent::Back);
+    let open: fn(&mut Bed) = |bed| _ = bed.pad(MenuEvent::Secondary);
+    Testbed::walk(
+        start(RowId::Resolution),
+        120,
+        &[right, down, up, up, up, right, down, down],
+    );
+    Testbed::walk(
+        start(RowId::Bitrate),
+        200,
+        &[down, down, down, next, next, down, last],
+    );
+    Testbed::walk(
+        start(RowId::Bitrate),
+        500,
+        &[open, right, back, down, open, back],
+    );
 }

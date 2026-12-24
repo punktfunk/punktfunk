@@ -455,23 +455,21 @@ pub(super) fn focus_row(s: &mut Shell, section: Section, id: RowId) {
         next_section(s);
     }
     assert!(showing(s), "Settings never showed {section:?}");
-    let (ctx, top) = s.ctx_and_top();
-    let Screen::Settings(st) = top else {
-        unreachable!("Settings is on top")
+    // Where that row is in the section, and where the one with focus is.
+    let places = |s: &mut Shell| {
+        let (ctx, top) = s.ctx_and_top();
+        let Screen::Settings(st) = top else {
+            unreachable!("Settings is on top")
+        };
+        let (ids, on) = (st.row_ids(&ctx), st.row(&ctx));
+        [Some(id), on].map(|row| ids.iter().position(|r| Some(*r) == row))
     };
-    let row = (st.row_index_for_test(&ctx, id))
-        .unwrap_or_else(|| panic!("{section:?} shows no {id:?} row"));
-    let at = |s: &Shell| match s.stack.last() {
-        Some(Screen::Settings(st)) => st.list().map(|l| l.cursor),
-        _ => None,
-    };
-    let dir = if Some(row) > at(s) {
-        MenuDir::Down
-    } else {
-        MenuDir::Up
-    };
+    let [row, on] = places(s);
+    assert!(row.is_some(), "{section:?} shows no {id:?} row");
+    let dir = if row > on { MenuDir::Down } else { MenuDir::Up };
     press_until(s, MenuEvent::Move(dir), &format!("the {id:?} row"), |s| {
-        at(s) == Some(row)
+        let [row, on] = places(s);
+        row == on
     });
 }
 

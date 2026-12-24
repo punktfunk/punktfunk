@@ -90,7 +90,6 @@ impl Typing {
     }
 
     /// The console's own keyboard types, on a tray at the foot of the screen.
-    #[cfg_attr(not(test), allow(dead_code))] // No screen with words there has a field yet.
     pub(crate) fn drawn(&self) -> bool {
         !self.system
     }

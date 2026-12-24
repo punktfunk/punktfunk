@@ -1274,7 +1274,8 @@ impl Shell {
                 }))
             }
             Tab::Settings => Some(parked.unwrap_or_else(|| {
-                Screen::Settings(crate::screens::settings::SettingsScreen::new(&*self.store))
+                let settings = crate::screens::settings::SettingsScreen::new(&*self.store);
+                Screen::Settings(crate::view::Hosted::of(settings))
             })),
             Tab::Games => {
                 let Some(host) = self.games_host().cloned() else {

@@ -399,11 +399,6 @@ impl TextEntry {
         self.seat = self.keyboard.seat(shown, ctx.ui.reduce_motion, dt);
     }
 
-    /// How far the tray is up, as [`Self::seat`] last left it.
-    pub(crate) fn seated(&self) -> f64 {
-        self.seat
-    }
-
     /// The height the tray takes from the bottom of the screen: the keys, and the open
     /// field's slot over them, each with its gap.
     pub(crate) fn reserve(&self, k: f64) -> f64 {
@@ -682,7 +677,7 @@ macro_rules! screens {
 screens! {
     Home(home::HomeScreen),
     Library(library::LibraryScreen),
-    Settings(settings::SettingsScreen),
+    Settings(Hosted<settings::SettingsScreen>),
     AddHost(Hosted<add_host::AddHost>),
     Pair(Hosted<pair::Pair>),
     PinHosts(Hosted<pin_hosts::PinHosts>),
@@ -957,7 +952,7 @@ impl Screen {
     /// the next thing down.
     pub(crate) fn enter_from_top(&mut self) {
         if let Screen::Settings(s) = self {
-            s.enter_from_top();
+            s.state_mut().enter_from_top();
         }
     }
 
@@ -966,7 +961,7 @@ impl Screen {
     pub(crate) fn pinned(&self, k: f64, ctx: &Ctx) -> (f32, f32) {
         match self {
             Screen::Library(s) => s.pinned(k),
-            Screen::Settings(s) => s.pinned(k),
+            Screen::Settings(s) => s.trays(),
             _ if self.view().foot(ctx).is_some() => {
                 (0.0, (crate::widgets::FOOT_DETAIL_H * k) as f32)
             }
@@ -988,7 +983,7 @@ impl Screen {
         let ui = ctx.ui;
         match self {
             Screen::Library(s) => s.render_pinned(canvas, rect, k, fonts, ctx),
-            Screen::Settings(s) => s.render_pinned(canvas, rect, k, dt, fonts, ctx),
+            Screen::Settings(s) => s.render_over(canvas, k, dt, fonts, ctx),
             _ => {
                 let Some(detail) = self.view().foot(ctx) else {
                     return;

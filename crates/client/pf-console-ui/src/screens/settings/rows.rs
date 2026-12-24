@@ -2302,7 +2302,7 @@ fn audio_format_label(value: &str) -> &'static str {
 
 /// Step (`wrap=false`, clamp; `None` = boundary) or cycle (`wrap=true`).
 /// Toggles: left = off, right = on. A no-op is a boundary. An action row acts in
-/// `SettingsScreen::apply_row`, so here it is a boundary too.
+/// `SettingsScreen::act`, so here it is a boundary too.
 pub fn adjust(id: RowId, delta: i32, wrap: bool, ctx: &mut Ctx) -> bool {
     // The HDR yes comes through the question, never a step: `allow_hdr_without_headroom`.
     if !row_enabled(id, ctx.settings) || (id == RowId::Hdr && hdr_asks_first(ctx)) {

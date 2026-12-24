@@ -605,7 +605,7 @@ pub(crate) mod dioxus_elements {
         }
         window { count extent gap }
         scroll {
-            width height grow gap center edge sideways follow tight hangs still lines bleed under over hides_focus
+            width height grow gap center edge sideways follow tight hangs still lines bleed under hides_focus
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {

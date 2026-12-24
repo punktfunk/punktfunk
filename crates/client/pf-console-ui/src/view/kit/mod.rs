@@ -32,6 +32,5 @@ pub(crate) use notice::{Notice, NoticeProps};
 pub(crate) use pill::{Lead, Pill, PillProps, Trail};
 pub(crate) use sheet::{Picker, Sheet};
 pub(crate) use status::Status;
-#[allow(unused_imports)] // No screen with sections is drawn from a component yet.
 pub(crate) use tabs::Tabs;
 pub(crate) use typing::{Typed, Typing};

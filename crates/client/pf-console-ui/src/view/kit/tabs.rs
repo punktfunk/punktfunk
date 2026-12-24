@@ -18,7 +18,6 @@ use skia_safe::{Canvas, Rect};
 
 /// The strip, with the text of its first label on the margin. The current label is always in view.
 #[component]
-#[allow(dead_code)] // No screen with sections is drawn from a component yet.
 pub(crate) fn Tabs(
     /// What a step finds the current tab by ([`Focus::On`](crate::screens::Focus)).
     id: Option<String>,

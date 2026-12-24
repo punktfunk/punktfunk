@@ -97,21 +97,19 @@ impl<S: Drawn> Hosted<S> {
         self.state.props(ctx)
     }
 
-    /// The state, for a screen that it holds and that is not drawn from a component: that one
-    /// takes its own input and frame. All else in a state changes by a message.
+    /// The state, for what comes from outside of the screen's own input: the shell sends focus into
+    /// it, or it holds a screen that takes its own input and frame. All else changes by a message.
     pub(crate) fn state_mut(&mut self) -> &mut S {
         &mut self.state
     }
 
     /// How far the shell's trays are to reach in over the screen, px ([`Tree::trays`]).
-    #[cfg_attr(not(test), allow(dead_code))] // No screen has rows under them yet.
     pub(crate) fn trays(&self) -> (f32, f32) {
         self.host.trays()
     }
 
     /// Draws what stands over the shell's trays, once the shell has drawn those over
     /// [`ScreenView::render`] ([`Tree::draw_over`]).
-    #[cfg_attr(not(test), allow(dead_code))] // As above.
     pub(crate) fn render_over(
         &mut self,
         canvas: &Canvas,
