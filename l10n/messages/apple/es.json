@@ -304,6 +304,10 @@
 	"apple_vr_headset_left": "La transmisión de RV terminó — el visor se desconectó",
 	"apple_vr_display_unavailable": "No se pudo mostrar la transmisión en el visor. Comprueba que su pantalla esté encendida y no duplicada.",
 	"apple_vr_host_plain": "{host} no inició una transmisión de RV",
+	"apple_vr_gaze_title": "¿Compartir hacia dónde miras con los juegos?",
+	"apple_vr_gaze_body": "Un juego de RV puede mostrar con más nitidez la zona que miras. Mientras un juego está en marcha, tu Mac envía al host hacia dónde miras. Los programas de ese equipo pueden leerlo. Punktfunk no lo guarda.",
+	"apple_vr_gaze_share": "Compartir",
+	"apple_vr_gaze_dont_share": "No compartir",
 	"apple_overlay_vr_missed": "refrescos perdidos {value}",
 	"apple_overlay_vr_held": "fotogramas retenidos {value}",
 	"apple_overlay_vr_no_pose": "fotogramas sin pose {value}"

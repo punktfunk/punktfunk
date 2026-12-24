@@ -316,6 +316,10 @@
 	"apple_vr_headset_left": "The VR stream ended — the headset was disconnected",
 	"apple_vr_display_unavailable": "Couldn't show the stream on the headset. Check that its display is on and not mirrored.",
 	"apple_vr_host_plain": "{host} didn't start a VR stream",
+	"apple_vr_gaze_title": "Share where you look with games?",
+	"apple_vr_gaze_body": "A VR game can draw the part you look at more sharply. While a game runs, your Mac sends where you look to your host. Programs on that computer can read it. Punktfunk doesn't store it.",
+	"apple_vr_gaze_share": "Share",
+	"apple_vr_gaze_dont_share": "Don't share",
 	"apple_overlay_vr_missed": "missed refreshes {value}",
 	"apple_overlay_vr_held": "frames held {value}",
 	"apple_overlay_vr_no_pose": "frames without pose {value}"

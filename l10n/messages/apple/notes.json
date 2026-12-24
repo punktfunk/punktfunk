@@ -243,6 +243,10 @@
 	"apple_vr_headset_left": "Why a VR stream ended: the headset was unplugged, stopped answering, or its display went away.",
 	"apple_vr_display_unavailable": "Why a VR stream ended: the app couldn't take the headset's display, for example because it mirrors another display.",
 	"apple_vr_host_plain": "Why a VR stream ended: the host answered without VR. {host}: the host's name.",
+	"apple_vr_gaze_title": "Title of the question the Mac asks once, before its first VR stream: may games on the host know where the player looks, which the headset measures.",
+	"apple_vr_gaze_body": "The text under that question. \"That computer\" is the host. \"It\" is where the player looks.",
+	"apple_vr_gaze_share": "Button of that question: yes. Either button starts the stream.",
+	"apple_vr_gaze_dont_share": "Button of that question: no. Either button starts the stream.",
 	"apple_overlay_vr_missed": "Statistics line in the VR window: headset display refreshes that showed no new picture. {value}: a count and a percentage, e.g. 12 (0.1%).",
 	"apple_overlay_vr_held": "Statistics line in the VR window: frames shown without turning to the newest head pose. {value}: a count.",
 	"apple_overlay_vr_no_pose": "Statistics line in the VR window: frames that arrived without the head pose they were drawn for. {value}: a count."

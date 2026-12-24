@@ -97,6 +97,23 @@ final class VrGazeTests: XCTestCase {
         XCTAssertEqual(requests(gaze), ["gaze on", "gaze off", "gaze on"])
     }
 
+    /// The question is a view of the app target, which no test can build, so its source is read: Return
+    /// answers nothing, Escape is Don't share, and no stream starts before the answer.
+    func testTheQuestionComesFirstAndNobodyAgreesByAccident() throws {
+        let folder = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/PunktfunkClient/Session")
+        let read = { try String(contentsOf: folder.appendingPathComponent($0), encoding: .utf8) }
+        let question = try read("VrGazeQuestion.swift"), launcher = try read("VrLauncher.swift")
+        XCTAssertFalse(question.contains("defaultAction"))
+        XCTAssertNotNil(question.range(
+            of: #"appleVrGazeDontShare\) \{ answer\(false\) \}\s+\.keyboardShortcut\(\.cancelAction\)"#,
+            options: .regularExpression))
+        let asked = try XCTUnwrap(launcher.range(of: "guard VrGazeConsent.isAsked() else"))
+        let started = try XCTUnwrap(launcher.range(of: "VrStreamDriver.shared.start("))
+        XCTAssertLessThan(asked.lowerBound, started.lowerBound)
+    }
+
     // MARK: The frames that ask
 
     func testGazeComesOnWithTheFirstWantedFrameAndGoesOffAfterTheLast() {
