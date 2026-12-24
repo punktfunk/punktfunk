@@ -1,6 +1,7 @@
 //! The stream's UI, driven frame by frame on the CPU.
 
 use super::*;
+use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 use skia_safe::Contains as _;
 
 /// Draws `stream` as it stands `secs` after `facts`, having drawn each 60th of a second up to there.
@@ -63,7 +64,7 @@ impl Rig {
         canvas.clear(skia_safe::Color::TRANSPARENT);
         match self.stream.frame(canvas, None, &self.ui, &self.fonts) {
             Painted::Rects(on) => Some(on.to_vec()),
-            Painted::Whole => panic!("no ring and no map is up"),
+            Painted::Whole => panic!("no map is up"),
         }
     }
 
@@ -249,6 +250,36 @@ fn the_resize_scrim_covers_the_picture_while_it_lasts() {
     }
     assert_eq!(rig.step(&quiet), Some(Vec::new()));
     assert!(rig.step(&quiet).is_none() && !rig.stream.shows());
+}
+
+/// The ring asks for frames while it opens and closes, and for none at rest. What it drew counts to
+/// what the frame did, also in the frame after it is gone, which draws nothing.
+#[test]
+fn the_ring_asks_for_frames_only_while_it_moves() {
+    let mut rig = Rig::new();
+    let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
+    let whole = IRect::from_wh(SIZE.0 as i32, SIZE.1 as i32);
+    rig.step(&quiet);
+    assert!(rig.step(&quiet).is_none() && !rig.stream.shows());
+    rig.stream
+        .ring
+        .input(RingInput::Toggle { x: 300.0, y: 200.0 });
+    let on = rig.step(&quiet).expect("the ring opens");
+    assert!(on.iter().any(|r| r.contains(whole)), "its scrim: {on:?}");
+    let opening = (0..600).take_while(|_| rig.step(&quiet).is_some()).count();
+    assert!((20..200).contains(&opening), "{opening} frames");
+    assert!(rig.stream.shows() && rig.strength() > 0);
+    assert!((0..60).all(|_| rig.step(&quiet).is_none()), "at rest");
+
+    rig.stream.ring.menu(MenuEvent::Move(MenuDir::Right));
+    assert!(rig.step(&quiet).is_some(), "another disc is lit");
+    rig.stream.ring.input(RingInput::Cancel);
+    let mut last = None;
+    while let Some(on) = rig.step(&quiet) {
+        last = Some(on);
+    }
+    assert_eq!(last, Some(Vec::new()), "the last frame clears it");
+    assert!(!rig.stream.shows() && rig.strength() == 0);
 }
 
 /// The ring closes once nobody has touched it for eight seconds of the frames' time, however long the

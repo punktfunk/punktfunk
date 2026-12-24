@@ -5,8 +5,8 @@
 //! again. A frame answers with where it drew ([`Painted`]). The host keeps nothing of the picture:
 //! what comes and goes, for how long, and what moves on the way is here.
 //!
-//! Three things lie over each other: the chrome, which is a tree of components
-//! ([`chrome::HudView`]), the ring, which draws itself, and the console's map.
+//! Three things lie over each other: the chrome ([`chrome::HudView`]) and the ring, each a tree of
+//! components, and the console's map.
 
 pub(crate) mod chrome;
 #[cfg(test)]
@@ -100,7 +100,7 @@ pub enum Painted<'a> {
     /// Every pixel lies in one of these, in the pixels of the canvas's surface. None of them: it drew
     /// nothing. One may lie over another, as a pill's does over the scrim's.
     Rects(&'a [IRect]),
-    /// Anywhere in its room.
+    /// Anywhere in its room: a map is over it.
     Whole,
 }
 
@@ -158,8 +158,10 @@ pub struct StreamUi {
     size: (u32, u32),
     scale: f32,
     shows: bool,
-    /// What the last frame drew over the chrome: the ring, as [`Ring::damage`] has it, and a map.
-    over: (u64, bool),
+    /// The last frame drew a map over it.
+    had_map: bool,
+    /// Where that frame drew.
+    painted: Vec<IRect>,
 }
 
 impl Default for StreamUi {
@@ -175,7 +177,8 @@ impl Default for StreamUi {
             size: (0, 0),
             scale: 1.0,
             shows: false,
-            over: (0, false),
+            had_map: false,
+            painted: Vec::new(),
         }
     }
 }
@@ -277,14 +280,14 @@ impl StreamUi {
             resizing: facts.resizing,
         };
         (self.size, self.scale) = (facts.size, facts.scale);
-        let (ring, had_map) = (self.ring.damage(), self.over.1);
         // A part that fades out is there as long as the last frame has it.
         let leaves = !self.chrome.painted().is_empty();
-        self.shows = hud.shows() || leaves || ring != 0 || map.is_some();
+        self.shows = hud.shows() || leaves || self.ring.visible() || map.is_some();
         // A map that went is still in the last frame.
-        let moved = map.map_or(had_map, |mut map| map.needs_frame(fonts));
+        let moved = map.map_or(self.had_map, |mut map| map.needs_frame(fonts));
         let chrome = self.chrome.show(ui, fonts, &hud, facts.size, facts.scale);
-        let draws = chrome || moved || ring != self.over.0;
+        let ring = (self.ring).needs_frame(ui, fonts, facts.size, facts.scale);
+        let draws = chrome || moved || ring;
         self.dt = self.pace.step(now, draws);
         draws
     }
@@ -305,15 +308,16 @@ impl StreamUi {
         fonts: &Fonts,
     ) -> Painted<'_> {
         self.chrome.draw(canvas, ui, fonts, self.dt);
-        self.over = (self.ring.damage(), map.is_some());
         let (w, h) = self.size;
         (self.ring).render(canvas, ui, w, h, self.scale, fonts, self.dt);
+        self.had_map = map.is_some();
         if let Some(map) = map {
             map.draw(canvas, fonts, self.dt);
+            return Painted::Whole;
         }
-        match self.over {
-            (0, false) => Painted::Rects(self.chrome.painted()),
-            _ => Painted::Whole,
-        }
+        self.painted.clear();
+        self.painted.extend_from_slice(self.chrome.painted());
+        self.painted.extend_from_slice(self.ring.painted());
+        Painted::Rects(&self.painted)
     }
 }

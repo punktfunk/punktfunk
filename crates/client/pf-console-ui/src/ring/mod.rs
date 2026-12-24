@@ -236,6 +236,24 @@ impl Ring {
         self.host.menu(props, ev, &mut Outbox::default(), step)
     }
 
+    /// Brings the picture to the state, for a window of `size` px. Answers whether
+    /// [`Self::render`] would draw something else than it last did.
+    pub(crate) fn needs_frame(
+        &mut self,
+        ui: &Frame,
+        fonts: &Fonts,
+        (width, height): (u32, u32),
+        scale: f32,
+    ) -> bool {
+        if !self.visible() {
+            return false;
+        }
+        let rect = Rect::from_wh(width as f32, height as f32);
+        self.room = ((rect.right, rect.bottom), scale, ui.reduce_motion);
+        self.host.show(self.props());
+        (self.host.tree()).needs_frame(ui, fonts, rect, f64::from(scale))
+    }
+
     /// Where the last frame drew, in the pixels of its canvas's surface.
     pub(crate) fn painted(&self) -> &[IRect] {
         self.host.peek().painted()
