@@ -230,7 +230,8 @@ pub(super) fn pipewire_thread(
 /// buffers away at once, and a gamescope without our patches that paints at that moment uses a
 /// freed one and aborts, which ends the desk's Game Mode. A paused gamescope starts no new paint.
 ///
-/// The daemon's answer comes first: a stream that just started has not read its own start yet.
+/// It also waits for one answer from the daemon: a stream that just started may not have
+/// read its own start, so its state alone says nothing. A stream whose daemon is gone gets none.
 fn pause_stream(
     core: &pw::core::Core,
     loop_: &pw::loop_::Loop,
@@ -252,10 +253,20 @@ fn pause_stream(
             }
         })
         .register();
-    while !answered.get() || matches!(stream.state(), pw::stream::StreamState::Streaming) {
+    loop {
+        match stream.state() {
+            pw::stream::StreamState::Streaming => {}
+            pw::stream::StreamState::Unconnected | pw::stream::StreamState::Error(_) => break,
+            _ if answered.get() => break,
+            _ => {}
+        }
         let left = until.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
-            tracing::warn!("pipewire: the stream did not pause before its disconnect");
+            let answered = answered.get();
+            tracing::warn!(
+                answered,
+                "pipewire: no pause before the stream's disconnect"
+            );
             break;
         }
         loop_.iterate(pw::loop_::Timeout::Finite(left));
@@ -1441,19 +1452,32 @@ mod tests {
         };
         // Such a gamescope can also start a capture that gets no frame, so only the last counts.
         let wait = crate::FirstFrame::Provisional(std::time::Duration::from_secs(1));
+        let mut frames = 0;
         for round in 0..400u64 {
             let mut cap = open();
             match round % 4 {
-                // Ends while it starts, 1 to 25 ms after its open.
-                0 | 2 => std::thread::sleep(std::time::Duration::from_millis(1 + round / 2 % 25)),
-                frames => {
-                    for _ in 0..frames {
-                        let _ = cap.next_frame(wait);
+                // Ends while it starts, 1 to 60 ms after its open.
+                0 | 2 => std::thread::sleep(std::time::Duration::from_millis(1 + round / 2 % 60)),
+                asks => {
+                    for _ in 0..asks {
+                        match cap.next_frame(wait).map_err(|e| format!("{e:#}")) {
+                            Ok(_) => frames += 1,
+                            Err(e)
+                                if e.contains("thread ended")
+                                    || e.contains("no capture target") =>
+                            {
+                                panic!("round {round}: the gamescope is gone: {e}")
+                            }
+                            Err(_) => {}
+                        }
                     }
                 }
             }
         }
-        assert!((0..3).any(|_| open().next_frame(wait).is_ok()), "it died");
+        assert!(frames > 0, "no capture got a frame");
+        let fed = (0..3).any(|_| open().next_frame(wait).is_ok());
+        assert!(fed, "no capture gets a frame any more");
+        println!("{frames} frames");
     }
 
     /// Each param's id (EnumFormat, Buffers, Meta), in connect order.
