@@ -88,8 +88,6 @@ struct Seen {
 #[derive(Default)]
 struct Commands {
     count: u32,
-    /// The number of the command in the newest report, `None` in a report without one.
-    number: Option<u8>,
     /// When the last one was made, and the shortest time between two.
     made_us: Option<u32>,
     closest_us: Option<u32>,
@@ -261,8 +259,8 @@ impl Summary {
             Stream::Picture => self.whole_pictures += u64::from(data.len() > 256),
             Stream::LeftIn => self.controllers[0].take(Side::Left, data),
             Stream::RightIn => self.controllers[1].take(Side::Right, data),
-            Stream::LeftOut => self.sent(Side::Left, data, at_ns),
-            Stream::RightOut => self.sent(Side::Right, data, at_ns),
+            Stream::LeftOut => self.command(Side::Left, data, at_ns),
+            Stream::RightOut => self.command(Side::Right, data, at_ns),
             Stream::Shown => self.shown(data, *t_ns),
             Stream::FirmwareInfo
             | Stream::DistortionCalibration
@@ -363,10 +361,9 @@ impl Summary {
         }
     }
 
-    /// A report a controller took over Bluetooth, with the fields where `sense::led_report` puts
-    /// them. Each report of the app repeats the newest light command under that command's number,
-    /// and has a pulse of 0 before the first one. Only a new number is a new command.
-    fn sent(&mut self, side: Side, data: &[u8], at_ns: i64) {
+    /// A light command, with the fields where `sense::led_report` puts them. The recorder sends a
+    /// controller nothing else, and the app writes no other report.
+    fn command(&mut self, side: Side, data: &[u8], at_ns: i64) {
         if data.len() != OUTPUT_REPORT_LEN {
             return;
         }
@@ -376,10 +373,6 @@ impl Summary {
         let age_us = taken_us.wrapping_sub(made_us) as i32;
         controller.taken_ages_ns.push(i64::from(age_us) * 1000);
         let c = &mut controller.commands;
-        let number = (data[24] != 0).then_some(data[23]);
-        if std::mem::replace(&mut c.number, number) == number || number.is_none() {
-            return;
-        }
         (self.commanded_ns, self.since) = (Some(at_ns), (0, 0));
         if let Some(last) = c.made_us.replace(made_us) {
             let gap = made_us.wrapping_sub(last);
@@ -785,9 +778,9 @@ mod tests {
         );
     }
 
-    /// The app's reports repeat the newest light command, and carry the Mac's own time.
+    /// The time in the app's reports counts from the Mac's start, not from the recording's.
     #[test]
-    fn a_vibration_is_no_light_command() {
+    fn the_apps_reports_are_as_old_as_their_uptime_says() {
         let mut s = Summary::default();
         let note = |text: &str| Record {
             stream: Stream::Note,
@@ -796,23 +789,19 @@ mod tests {
         };
         s.take(&note("uptime_ns=5000000000000"));
         s.take(&note("uptime_ns=soon"));
-        let blink = |sequence, period_id| crate::sense::LedBlink {
+        let blink = crate::sense::LedBlink {
             phase: led_phase::PRESCAN,
-            sequence,
-            period_id,
+            sequence: 1,
+            period_id: 32,
             cycle_position: 0,
             cycle_length: 50_050_000,
         };
-        // No command yet, two in turn with their repeats, a new connection, and the first again.
-        let numbers = [(0, 0), (1, 32), (1, 32), (2, 32), (2, 32), (0, 0), (1, 32)];
-        for (n, (number, pulse)) in (0..).zip(numbers) {
-            let at_ms = n * 500;
+        for at_ms in [0, 1000, 2500] {
             let made_us = 5_000_000_000_000u64 / 1000 + at_ms * 1000;
-            let data = crate::sense::led_report(0, 0, blink(number, pulse), made_us as u32);
             s.take(&Record {
                 stream: Stream::RightOut,
                 t_ns: (at_ms + 3) * 1_000_000,
-                data: data.to_vec(),
+                data: crate::sense::led_report(0, 0, blink, made_us as u32).to_vec(),
             });
         }
         let text = s.to_string();

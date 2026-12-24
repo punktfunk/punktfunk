@@ -109,7 +109,14 @@ final class VrRecordingTests: XCTestCase {
         _ = at(9)
         r.calibration(.right, [[5, 0, 1], [5, 0x81, 2]])
         _ = at(10)
-        r.sent([0x31, 1], to: .left)
+        // A new light command. A vibration then repeats it, and one before any command has none.
+        var out = report(0x31, 78)
+        r.sent(out, to: .left)
+        (out[3], out[5]) = (0x03, 0xFF)
+        r.sent(out, to: .left)
+        out[24] = 0
+        r.sent(out, to: .right)
+        r.sent(report(0x02, 39), to: .right)
         _ = at(11)
         var state = PunktfunkVrState.empty
         state.present = UInt8(2 | 4 | 16 | 32)
@@ -219,8 +226,8 @@ final class VrRecordingTests: XCTestCase {
 
     // MARK: What stays out
 
-    /// A report with every bit set, on both links: the motion, the clocks, the number and the charge
-    /// are left, and the core takes it with nothing pressed or touched.
+    /// A report with every bit set, on both links: the motion, the controller's clocks, the number and
+    /// the charge are left, and the core takes it with nothing pressed or touched.
     func testABlankedReportHasNothingAPlayerDid() throws {
         for (id, count, common) in [(UInt8(0x31), 78, 2), (0x01, 64, 1)] {
             var raw = [UInt8](repeating: 0xFF, count: count)
@@ -230,7 +237,8 @@ final class VrRecordingTests: XCTestCase {
                 XCTFail("\(blank.count) of \(count) bytes")
                 continue
             }
-            let kept = Set([0..<common, common + 11..<common + 31, common + 41..<common + 51].joined())
+            let ranges = [0..<1, common + 11..<common + 31, common + 41..<common + 43, common + 47..<common + 51]
+            let kept = Set(ranges.joined())
             for i in 0..<(common == 2 ? 74 : count) {
                 let rests: UInt8 = i == common || i == common + 1 ? 128 : 0
                 XCTAssertEqual(blank[i], kept.contains(i) ? raw[i] : rests, "byte \(i) of \(count)")
@@ -290,6 +298,18 @@ final class VrRecordingTests: XCTestCase {
         return tracker
     }
 
+    /// The core with light commands, which it has only with the hand library: each report says
+    /// the newest one.
+    private final class LitCore: SenseCore, @unchecked Sendable {
+        let number = OSAllocatedUnfairLock<UInt8>(initialState: 1)
+
+        override func nextOutput(_ hand: SenseHand, at ns: Int64) -> (report: [UInt8]?, due: Int64) {
+            var next = super.nextOutput(hand, at: ns)
+            next.report?.replaceSubrange(22..<25, with: [1, number.withLock { $0 }, 32])
+            return next
+        }
+    }
+
     /// Everything a session does with the tracker, the cameras and the controllers, and what of it is
     /// in the file. The last reference to the tracker ends the recording.
     func testASessionIsInTheFile() throws {
@@ -298,7 +318,7 @@ final class VrRecordingTests: XCTestCase {
         hearLog()
         var tracker: Psvr2Tracker? = try stillTracker(r)
         XCTAssertThrowsError(try tracker!.feedPose(Data([1, 2, 3]), arrivalNs: Int64(Psvr2Device.now())))
-        var core: SenseCore? = try XCTUnwrap(SenseCore(tracker: tracker!))
+        var core: LitCore? = try XCTUnwrap(LitCore(tracker: tracker!))
 
         // One whose placing ended takes nothing more, as one that falls behind drops some.
         let cameras = SenseCameras(core: core!, foreign: "", setMode: { _ in }, onFed: {}, onLost: { _ in })
@@ -329,6 +349,7 @@ final class VrRecordingTests: XCTestCase {
         (output.pulse, output.frequency_hz, output.amplitude, output.remaining_us) = (1, 160, 1, 1_000_000)
         sense!.play(output)
         while left.amplitudes.last == 0, Date() < end { Thread.sleep(forTimeInterval: 0.002) }
+        core!.number.withLock { $0 = 2 }
         let released = DispatchGroup()
         sense!.close(in: released)
         XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
@@ -349,8 +370,12 @@ final class VrRecordingTests: XCTestCase {
         XCTAssertEqual([UInt8](blank[2..<13]), [128, 128] + [UInt8](repeating: 0, count: 9))
         XCTAssertEqual(inputs.count, 4)
         XCTAssertEqual(left.refused.count, 1)
-        XCTAssertGreaterThanOrEqual(left.sent.count, 1)
-        XCTAssertEqual(of(.leftOut, records), left.sent.map(\.bytes))
+        XCTAssertTrue(left.amplitudes.contains(255))
+        let lit = [try XCTUnwrap(left.sent.first), try XCTUnwrap(left.sent.last)].map(\.bytes)
+        XCTAssertEqual(lit.map { $0[23] }, [1, 2])
+        XCTAssertEqual(of(.leftOut, records), lit.map { sent in
+            sent.indices.map { $0 == 0 || (18..<37).contains($0) ? sent[$0] : 0 }
+        })
         let shown = try XCTUnwrap(of(.shown, records).first)
         XCTAssertEqual(shown.count, 128)
         XCTAssertEqual(shown[8], UInt8(state.present))

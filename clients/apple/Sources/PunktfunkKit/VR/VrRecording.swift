@@ -1,13 +1,16 @@
 // A VR stream's trackers in a file, for looking at a play test afterwards: what the headset and the
-// two Sense controllers sent, what the controllers were sent, where the app showed the hands, and
-// the log's lines about them. Made only when the environment has `PUNKTFUNK_VR_RECORD=1`.
+// two Sense controllers sent, the light commands the controllers got, where the app showed the
+// hands, and the log's lines about them. Made only when the environment has `PUNKTFUNK_VR_RECORD=1`.
 //
 // The file stays on this Mac until the player deletes it: nothing sends it. It holds how the player
-// moves and how tall they are, but no button, stick, trigger or touch, no picture, no sound and no
-// host's name. `pf_psvr2::recording` has the format, and `psvr2-recorder --replay` reads it.
+// moves and how tall they are, but no button, stick, trigger or touch of a controller, no picture,
+// no sound and no host's name. It has no vibration either, since SteamVR's pointer vibrates on the
+// keys of its keyboard. So it shows how long macOS took for the light commands alone. The headset's
+// motion report goes in whole, and with it the headset's own function button.
 //
 // `write` copies a record into memory and returns. One queue alone touches the file, so a disk that
-// stalls holds up nobody: past `mostWaiting` records are dropped and counted.
+// stalls holds up nobody: past `mostWaiting` records are dropped and counted. The format is
+// `pf_psvr2::recording`'s, and `psvr2-recorder --replay` reads it.
 
 #if os(macOS)
 import Foundation
@@ -55,6 +58,8 @@ final class VrRecording: @unchecked Sendable {
     private let freeEvery: Int
     private let queue: DispatchQueue
     private let state = OSAllocatedUnfairLock(initialState: State())
+    /// The light settings each controller got last, to tell a new command from a repeated one.
+    private let lights = OSAllocatedUnfairLock<[SenseHand: ArraySlice<UInt8>]>(initialState: [:])
     // The file, touched on `queue` alone: its length, and the length at which the room is looked at
     // again.
     private var file: FileHandle?
@@ -137,9 +142,20 @@ final class VrRecording: @unchecked Sendable {
         }
     }
 
-    /// A report that macOS just took for a controller.
+    /// A report that macOS just took for a controller, if it brings a new light command: that and
+    /// the time the report was made. The core also sends one for each vibration, so any other
+    /// report leaves no record. Nor does the number of this one, which counts them, or its checksum,
+    /// which covers them.
     func sent(_ report: [UInt8], to hand: SenseHand) {
-        report.withUnsafeBytes { write(hand == .left ? .leftOut : .rightOut, $0, at: now()) }
+        // Over Bluetooth the light's settings are at 22 to 36: phase, number, pulse and the rest.
+        // Before the first command the pulse is 0.
+        guard report.count == 78, report[24] != 0 else { return }
+        let light = report[22..<37]
+        guard lights.withLock({ $0.updateValue(light, forKey: hand) }) != light else { return }
+        var kept = [UInt8](repeating: 0, count: report.count)
+        kept[0] = report[0]
+        kept.replaceSubrange(18..<37, with: report[18..<37])
+        kept.withUnsafeBytes { write(hand == .left ? .leftOut : .rightOut, $0, at: now()) }
     }
 
     /// Where the app says the hands are at `ns`.
@@ -174,8 +190,10 @@ final class VrRecording: @unchecked Sendable {
     // MARK: What stays out of the file
 
     /// An input report with nothing its player pressed or touched: what somebody types in VR could be
-    /// read from that and the hands' ways. The stick rests, and only the bytes known to be motion,
-    /// clocks, sequence, battery and plug are kept. No byte at all of a report of another form.
+    /// read from that and the hands' movement. The stick rests, and only the bytes known to be motion,
+    /// clocks, sequence, battery and plug are kept. The four bytes after the plug are not: by
+    /// Monado's account they repeat the time of the newest report that the controller got, so of
+    /// each vibration. No byte at all of a report of another form.
     static func blanked(_ report: UnsafeRawBufferPointer) -> [UInt8] {
         // Where the part begins that Bluetooth and the cable have in common.
         let common = switch (report.first, report.count) {
@@ -185,7 +203,7 @@ final class VrRecording: @unchecked Sendable {
         }
         guard common > 0 else { return [] }
         var out = [UInt8](repeating: 0, count: report.count)
-        for part in [0..<common, common + 11..<common + 31, common + 41..<common + 51] {
+        for part in [0..<1, common + 11..<common + 31, common + 41..<common + 43, common + 47..<common + 51] {
             for i in part { out[i] = report[i] }
         }
         (out[common], out[common + 1]) = (128, 128)

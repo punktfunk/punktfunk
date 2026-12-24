@@ -90,10 +90,10 @@ fn controller(sequence: u32) -> Vec<u8> {
     b
 }
 
-fn light_command(phase: u8, sequence: u8, made_ms: u64) -> Vec<u8> {
+fn light_command(phase: u8, made_ms: u64) -> Vec<u8> {
     let blink = LedBlink {
         phase,
-        sequence,
+        sequence: 1,
         period_id: 32,
         cycle_position: 0,
         cycle_length: 50_050_000,
@@ -144,12 +144,12 @@ fn recording(left_after_the_end: u8) -> Vec<u8> {
             }
             put(Stream::LeftIn, ms, &controller(n));
         }
-        let (phase, number) = match ms {
-            500 => (led_phase::PRESCAN, 1),
-            1600 => (led_phase::ALL_OFF, 2),
+        let phase = match ms {
+            500 => led_phase::PRESCAN,
+            1600 => led_phase::ALL_OFF,
             _ => continue,
         };
-        put(Stream::LeftOut, ms + 1, &light_command(phase, number, ms));
+        put(Stream::LeftOut, ms + 1, &light_command(phase, ms));
     }
     let mut broken = controller(1);
     broken[20] ^= 1;

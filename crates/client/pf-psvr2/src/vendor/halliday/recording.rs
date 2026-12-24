@@ -48,13 +48,15 @@ pub enum Stream {
     /// Camera picture: whole, or its 256-byte header alone while no pictures are kept.
     Picture = 8,
     /// What the left controller sent, report id first: input reports, and the two halves of
-    /// feature report `0x05`. The app writes an input report without its buttons, stick, trigger
-    /// and touch, and one it refused without any byte.
+    /// feature report `0x05`. The app writes of an input report only its number, motion, charge,
+    /// plug and the controller's own clocks, and one it refused without any byte.
     LeftIn = 9,
     RightIn = 10,
     /// Output report the left controller took, at the moment macOS said so. Its own time field
     /// (bytes 18 to 21) is when it was made, in microseconds since the recording started, or in
     /// the app's file since the Mac did: its first note `uptime_ns=` is the start on that clock.
+    /// The app writes only reports with a new light command, and of those only their id, that time
+    /// and the light's settings (bytes 22 to 36). The rest is 0, the checksum too.
     LeftOut = 11,
     RightOut = 12,
     /// Control packet the headset took, as `encode_control` made it: the camera mode.

@@ -10,16 +10,20 @@ use pf_psvr2::Side;
 const FILE: &[u8] = include_bytes!("fixtures/play-made-up.hallrec");
 const MS: u64 = 1_000_000;
 
-/// A controller's report with the byte `3 * i + 1` at each place `i` the app keeps: number, motion
-/// and its clock, then charge, plug and both clocks. The stick rests, and all else is 0.
-fn blanked(id: u8, len: usize, common: usize) -> Vec<u8> {
-    let raw = |i: usize| (i * 3 + 1) as u8;
+/// A report with the byte `3 * i + 1` at each place `i` the app keeps, and 0 elsewhere.
+fn kept(id: u8, len: usize, places: impl IntoIterator<Item = usize>) -> Vec<u8> {
     let mut b = vec![0; len];
-    (1..common).for_each(|i| b[i] = raw(i));
-    (b[0], b[common], b[common + 1]) = (id, 128, 128);
-    for i in (common + 11..common + 31).chain(common + 41..common + 51) {
-        b[i] = raw(i);
-    }
+    b[0] = id;
+    places.into_iter().for_each(|i| b[i] = (i * 3 + 1) as u8);
+    b
+}
+
+/// A controller's report: number, motion and its clock, then charge, plug and the controller's
+/// clock. The stick rests.
+fn blanked(id: u8, len: usize, common: usize) -> Vec<u8> {
+    let places = [11..31, 41..43, 47..51].into_iter().flatten();
+    let mut b = kept(id, len, places.map(|i| common + i));
+    (b[common], b[common + 1]) = (128, 128);
     if common == 2 {
         let crc = crc32(&[0xA1], &b[..74]).to_le_bytes();
         b[74..].copy_from_slice(&crc);
@@ -60,7 +64,8 @@ fn the_crate_and_the_app_write_the_same_file() {
         (Stream::RightIn, 8, vec![]),
         (Stream::RightIn, 9, vec![5, 0, 1]),
         (Stream::RightIn, 9, vec![5, 0x81, 2]),
-        (Stream::LeftOut, 10, vec![0x31, 1]),
+        // The time a light command was made, and the light's settings.
+        (Stream::LeftOut, 10, kept(0x31, 78, 18..37)),
         (Stream::Shown, 11, shown()),
         (
             Stream::Note,
@@ -89,6 +94,7 @@ fn the_crate_and_the_app_write_the_same_file() {
         "right hand shown 1 times: 0.0 % tracked, 0.0 % held, 100.0 % turn only",
         "left controller: 0 missed, 0 refused, calibration not read",
         "right controller: 0 missed, 1 refused, calibration not read",
+        "light commands to left: 1",
         "    0.01  vr recording ended dropped=0 reason=end",
     ] {
         assert!(text.contains(line), "{line} is not in\n{text}");
