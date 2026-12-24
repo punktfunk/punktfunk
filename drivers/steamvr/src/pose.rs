@@ -548,6 +548,7 @@ pub(crate) mod tests {
         let read = |measured_ns| gaze(Some(&looking(ahead, ahead, measured_ns)), NOW);
         assert!(read(NOW - 100_000_000).is_some());
         assert_eq!(read(NOW - 100_000_001), None);
+        assert_eq!(read(NOW - 1_000_000_000), None, "the host's oldest stamp");
         let early = gaze(Some(&looking(ahead, ahead, 0)), 1);
         assert_eq!(early, None, "never measured");
     }

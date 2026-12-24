@@ -2265,7 +2265,10 @@ mod imp {
             grip_near: c.grip_near,
         };
         let eyes = |e: wire::Eyes| {
-            let mut out = plane::Eyes::default();
+            let mut out = plane::Eyes {
+                measured_ns: wire_to_mono(clock, e.measured_ns),
+                ..Default::default()
+            };
             for (i, eye) in e.eyes.iter().enumerate() {
                 out.eyes[i] = plane::Eye {
                     gaze: eye.gaze.unwrap_or_default(),
@@ -2276,7 +2279,7 @@ mod imp {
             }
             out
         };
-        let gaze = s.gaze.map(eyes).filter(|e| e.measured_ns != 0);
+        let gaze = s.gaze.filter(|e| e.measured_ns != 0).map(eyes);
         let bit = |on: bool, b: u32| if on { b } else { 0 };
         let ([left_hand, right_hand], [left, right]) = (s.hands, s.controllers);
         plane::PoseSample {
@@ -2662,8 +2665,8 @@ mod imp {
         }
 
         /// Every field of a complete state lands in its own place in the plane's sample, and its
-        /// times move onto the host's monotonic clock: the pose's ahead of now, and each
-        /// controller's own report behind it. The gaze has no time yet and stays out.
+        /// times move onto the host's monotonic clock: the pose's ahead of now, and the gaze's
+        /// and each controller's own report behind it.
         #[test]
         fn a_state_lands_in_the_plane_field_for_field() {
             let clock = SessionClock::new();
@@ -2693,7 +2696,7 @@ mod imp {
                             openness: Some(0.7),
                         },
                     ],
-                    measured_ns: now,
+                    measured_ns: now - 300_000_000,
                 }),
                 ..head_at(1.0)
             };
@@ -2704,9 +2707,9 @@ mod imp {
             assert!(close(s.pose_ns, 80), "{}", off(s.pose_ns));
             assert!(close(s.left.reported_ns, -200), "the left one's report");
             assert!(close(s.right.reported_ns, -400), "the right one's report");
+            assert!(close(s.eyes.measured_ns, -300), "the gaze");
             assert_eq!((s.photon_latency_us, s.lens_distance_m), (17_000, 0.063));
-            let all_but_eyes = !plane::present::EYES & 0b11_1111;
-            assert_eq!((s.present, s.reserved), (all_but_eyes, 0));
+            assert_eq!((s.present, s.reserved), (0b11_1111, 0));
             let head = s.head;
             assert_eq!(head.position, [1.0, 1.1, 1.2]);
             assert_eq!(head.orientation, [1.3, 1.4, 1.5, 1.6]);
@@ -2727,6 +2730,10 @@ mod imp {
             assert_eq!((l.charge, l.power), (40, plane::power::CHARGING));
             assert_eq!(r.edges.0, [2, 2, 2, 3, 2, 255, 2, 2]);
             assert_eq!((r.charge, r.power), (plane::CHARGE_UNKNOWN, 3));
+            assert_eq!(s.eyes.eyes[0].gaze, [0.1, 0.2, -0.9]);
+            assert_eq!(s.eyes.eyes[1].openness, 0.7);
+            let valid = plane::eye_valid::LEFT_GAZE | plane::eye_valid::RIGHT_OPENNESS;
+            assert_eq!(s.eyes.valid, valid);
             let bare = sample(&State::default(), &clock);
             assert_eq!(bare, plane::PoseSample::default(), "nothing heard yet");
             // A hand without its controller, and a controller without its pose, stay apart.
@@ -2739,24 +2746,41 @@ mod imp {
             assert_eq!(sample(&apart, &clock).present, bits);
         }
 
-        /// The wire's gaze has no time of its own, so SteamVR gets none of it, while the head of
-        /// the same state arrives.
-        #[test]
-        fn a_gaze_without_a_time_is_no_gaze() {
+        /// A complete state whose eyes look ahead, read at `measured_ns` on the session clock.
+        fn looking(measured_ns: u64) -> State {
             let eye = Eye {
                 gaze: Some([0.0, 0.0, -1.0]),
                 openness: Some(1.0),
             };
-            let state = State {
+            State {
                 gaze: Some(Eyes {
                     eyes: [eye; 2],
-                    measured_ns: 0,
+                    measured_ns,
                 }),
                 ..head_at(1.0)
-            };
-            let s = sample(&state, &SessionClock::new());
+            }
+        }
+
+        /// A gaze the client gave no time does not reach the plane, while the head of the same
+        /// state does.
+        #[test]
+        fn a_gaze_without_a_time_is_no_gaze() {
+            let s = sample(&looking(0), &SessionClock::new());
             assert_eq!(s.present, plane::present::HEAD);
             assert_eq!(s.eyes, plane::Eyes::default());
+        }
+
+        /// A gaze older than a second lands a second ago. The driver takes one of the last 100 ms
+        /// alone, which its `gaze_older_than_100_ms_is_not_active` holds for this age too.
+        #[test]
+        fn an_old_gaze_lands_a_second_ago() {
+            let clock = SessionClock::new();
+            let now = clock.to_wire(punktfunk_core::quic::wall_clock_ns());
+            for measured_ns in [1, now - 5_000_000_000] {
+                let s = sample(&looking(measured_ns), &clock);
+                let age_ns = pf_vr::proto::monotonic_ns() - s.eyes.measured_ns;
+                assert!((1_000_000_000..1_050_000_000).contains(&age_ns), "{age_ns}");
+            }
         }
 
         /// The driver reads the client's numbers unchanged, so its own names for them are the
