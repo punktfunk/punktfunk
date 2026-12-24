@@ -169,7 +169,8 @@ pub(crate) struct Look<'a> {
     /// How far the recoil of a refused move has it along the axis of the move, px
     /// ([`Recoil::Each`]).
     pub(crate) recoil: f64,
-    /// The number it was given a goal for, on its way: where a knob or a cursor stands.
+    /// The number it, or the nearest node around it with one, was given a goal for, on its way:
+    /// where a knob or a cursor stands.
     pub(crate) number: Option<f64>,
     pub(crate) swap: Option<Swap<'a>>,
     /// The time, seconds ([`Tree::clock`]), and how long the node has been there: 0 in its first
@@ -210,6 +211,12 @@ pub(crate) trait Painter {
     /// stands still, and a spinner that is the only sign of life turns on.
     fn reads_clock(&self, _reduced: bool) -> bool {
         false
+    }
+
+    /// Where a target lies: there a pointer finds it and the focus plate goes. It is `rect`, unless
+    /// what shows of the target is drawn elsewhere.
+    fn lies(&self, rect: Rect, _k: f64, _look: &Look) -> Rect {
+        rect
     }
 
     /// Draws it in `rect`, device pixels.

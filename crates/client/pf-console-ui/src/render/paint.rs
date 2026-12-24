@@ -591,15 +591,32 @@ impl<'a> Walk<'a> {
         if n.focusable.is_none() && look.recoil == 0.0 && self.leaf(node) {
             look.recoil = self.share();
         }
-        if let Some(corner) = n.focusable {
+        if n.focusable.is_some() {
             look = self.look(n, look);
             look.on = self.focus.is_some_and(|(on, _)| on == node);
             look.pressed = if look.on { self.pressed } else { 0.0 };
+        }
+        let exact = n.exact(rect);
+        look.room = Rect::from_ltrb(exact.left, rect.top, exact.right, rect.bottom);
+        look.number = n.moved.number.or(look.number);
+        let setting = n.motion.as_ref().and_then(|m| m.setting.as_ref());
+        look.swap = setting.and_then(|s| s.swap());
+        look.arrived = n.moved.arrived.unwrap_or(look.arrived);
+        (look.t, look.age) = (0.0, 0.0);
+        let ticks = matches!(&n.kind, Kind::Paint(Some(p)) if p.painter.reads_clock(self.reduced));
+        if ticks {
+            (look.t, look.age) = (self.time, self.age - n.born.unwrap_or(self.age));
+        }
+        if let Some(corner) = n.focusable {
+            let lies = self.lies(n, rect, &look);
             // A target out of view still answers a direction; it only stops taking a pointer.
-            let shows = if shown { visible } else { Rect::new_empty() };
+            let mut shows = lies;
+            if !view.clip.is_none_or(|c| shows.intersect(c)) {
+                shows = Rect::new_empty();
+            }
             self.note(Placed {
                 id: id(node),
-                rect: view.on_screen(rect),
+                rect: view.on_screen(lies),
                 visible: view.on_screen(shows),
                 clip: view.clip.map(|c| view.on_screen(c)),
                 axis: None,
@@ -638,12 +655,6 @@ impl<'a> Walk<'a> {
         if lifts.is_some() {
             look.focus = own.lit;
         }
-        let exact = n.exact(rect);
-        look.room = Rect::from_ltrb(exact.left, rect.top, exact.right, rect.bottom);
-        look.number = n.moved.number;
-        let setting = n.motion.as_ref().and_then(|m| m.setting.as_ref());
-        look.swap = setting.and_then(|s| s.swap());
-        look.arrived = n.moved.arrived.unwrap_or(look.arrived);
         // A press dips the focused node with its plate.
         let dip = match self.focus {
             Some((on, _)) if on == node => self.plate.press_scale(),
@@ -683,10 +694,7 @@ impl<'a> Walk<'a> {
         }
         match &n.kind {
             Kind::Paint(Some(p)) if shown && !lifted => {
-                if p.painter.reads_clock(self.reduced) {
-                    (look.t, look.age) = (self.time, self.age - n.born.unwrap_or(self.age));
-                    *self.clock_shows |= self.seen(visible, view);
-                }
+                *self.clock_shows |= ticks && self.seen(visible, view);
                 (p.painter).paint(self.canvas, self.ui, self.fonts, rect, self.k, &look);
             }
             Kind::Str(words, style, tone) if shown => {
@@ -722,6 +730,14 @@ impl<'a> Walk<'a> {
             self.canvas.restore();
         }
         self.pushed = was;
+    }
+
+    /// Where the target `n`, laid out at `rect`, lies ([`super::Painter::lies`]).
+    fn lies(&self, n: &Node, rect: Rect, look: &Look) -> Rect {
+        match &n.kind {
+            Kind::Paint(Some(p)) => p.painter.lies(rect, self.k, look),
+            _ => rect,
+        }
     }
 
     /// Notes where a target or a scroll is, for an input to find.
@@ -899,6 +915,14 @@ impl<'a> Walk<'a> {
                 let content = (view.at.0 + view.shift.0, view.at.1 + view.shift.1);
                 // On the node as drawn, so that it goes where the node's motion goes.
                 let (at, scale) = stands(self.nodes, on, view.ground);
+                let mut up = std::iter::successors(Some(on), |n| self.nodes.parent(*n));
+                let look = Look {
+                    room: self.get(on).exact(at),
+                    number: up.find_map(|n| self.get(n).moved.number),
+                    t: self.time,
+                    ..Look::STILL
+                };
+                let at = self.lies(self.get(on), at, &look);
                 let (to, corner) = (
                     at.with_offset(content),
                     self.get(on).focusable.unwrap_or(0.0) * k * scale,
@@ -951,6 +975,7 @@ impl<'a> Walk<'a> {
         Look {
             focus: n.lit,
             arrived: around.arrived,
+            number: around.number,
             recoil,
             ..Look::STILL
         }

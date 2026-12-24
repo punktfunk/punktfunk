@@ -1135,6 +1135,59 @@ fn a_row_is_cut_as_far_past_its_sides_as_it_is_told() {
     }
 }
 
+/// Draws nothing, for something that is drawn as far to the right of it as its number says.
+#[derive(PartialEq)]
+struct Beside;
+
+impl Painter for Beside {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (50.0, 50.0)
+    }
+
+    fn lies(&self, rect: Rect, k: f64, look: &Look) -> Rect {
+        rect.with_offset(((look.number.unwrap() * k) as f32, 0.0))
+    }
+
+    fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, _: &Look) {}
+}
+
+/// A target that says it lies elsewhere is found there, also by the plate. It goes by the number of
+/// the row around it.
+#[test]
+fn a_target_is_found_where_it_says_it_lies() {
+    let mut tree = Tree::default();
+    let row = tree.create(Kind::Row);
+    tree.set(
+        row,
+        Attr::Send(Moves::Number, Some(To(100.0, (400.0, 40.0)))),
+    );
+    for i in 0..2 {
+        let b = tree.create(Kind::Paint(None));
+        tree.set(b, Attr::Painter(Some(Painted::new(Beside))));
+        tree.set(b, Attr::Focusable(Some(4.0)));
+        tree.set(b, Attr::Id(Some(i.to_string())));
+        tree.append(row, b);
+    }
+    tree.append(tree.root(), row);
+    frame(&mut tree);
+    assert_eq!(
+        tree.drawn("1"),
+        Some(Rect::from_xywh(150.0, 0.0, 50.0, 50.0))
+    );
+    assert!(!tree.pointer(at(75.0, 25.0, PointerKind::Move), &mut |_, _| false));
+    assert!(tree.pointer(at(175.0, 25.0, PointerKind::Move), &mut |_, _| false));
+    tree.set(
+        row,
+        Attr::Send(Moves::Number, Some(To(200.0, (400.0, 40.0)))),
+    );
+    settle(&mut tree);
+    let on = Rect::from_xywh(250.0, 0.0, 50.0, 50.0);
+    assert_eq!(
+        (tree.drawn("1"), tree.plate_rect().unwrap().0),
+        (Some(on), on)
+    );
+}
+
 /// A row with something in it that is wider than its middle leaves room for shows the start of it
 /// until it has focus, and the middle of it from then on.
 #[test]
