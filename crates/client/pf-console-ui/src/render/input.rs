@@ -402,7 +402,10 @@ impl Tree {
         let focus = self.focus;
         self.listed();
         let covered = |f: &NodeId| self.targets().contains(f) && !self.reach().contains(f);
-        self.behind.extend(focus.filter(covered));
+        // A screen that opens under a modal node opens on its first target once that is gone.
+        let first = self.targets().first().copied();
+        let opens = first.filter(|_| focus.is_none() && self.behind.is_empty());
+        self.behind.extend(focus.or(opens).filter(covered));
         let reach = self.reach();
         let back = self.behind.iter().rposition(|n| reach.contains(n));
         let back = back.map(|i| self.behind.split_off(i)[0]);

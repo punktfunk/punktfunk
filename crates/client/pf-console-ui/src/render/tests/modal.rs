@@ -139,3 +139,16 @@ fn a_list_under_a_modal_node_stays_by_its_row() {
     frame(&mut tree);
     assert_eq!(tree.focus, Some(blocks[5]));
 }
+
+/// A screen that opens under one is on its first target once that is gone, and not on the one
+/// that is nearest to it.
+#[test]
+fn a_screen_that_opens_under_a_modal_node_starts_at_its_first_target() {
+    let (mut tree, _, blocks) = list(5);
+    let (modal, held) = over(&mut tree, 1);
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(held[0]));
+    tree.remove(modal);
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(blocks[0]));
+}
