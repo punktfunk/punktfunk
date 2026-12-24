@@ -29,6 +29,8 @@ enum Show {
     Notice(Lead, &'static str, &'static str, Vec<&'static str>),
     /// A sheet with nothing on it that has focus, and that a press outside leaves open.
     Stays,
+    /// A sheet that keeps clear of the top of the screen, as high as its content is here.
+    Clear(f64),
     /// A notice alone on a screen.
     Alone(Lead, &'static str, &'static str),
     Switch(bool),
@@ -116,6 +118,16 @@ fn Show_(show: Show, groups: Vec<CatalogueGroup>, current: String) -> Element {
         }),
         Show::Stays => Some(rsx! {
             Sheet { width: 200.0, height: 80.0, shape: Shape::Card, stays: true, onclose: close }
+        }),
+        Show::Clear(height) => Some(rsx! {
+            Sheet {
+                title: "Mode",
+                width: 200.0,
+                height,
+                shape: Shape::Card,
+                clear: CLEAR,
+                onclose: close,
+            }
         }),
         Show::Alone(lead, title, line) => Some(rsx! {
             Notice { lead, title, line, stand: Stand::Screen }
@@ -231,6 +243,41 @@ fn a_picker_opens_on_what_is_in_use() {
         bed.settle();
         assert_eq!(bed.focus().as_deref(), Some("under row 2"));
         assert!(bed.screen.show == Show::Rows && bed.screen.picked.len() == 1);
+    }
+}
+
+/// How far down the band of [`Show::Clear`] reaches.
+const CLEAR: f64 = 88.0;
+
+/// A sheet stands in the middle of the screen. Where it would come into the band over it there, it
+/// stands in the middle under that, and is no higher than its share of what is left.
+#[test]
+fn a_sheet_keeps_clear_of_a_band_at_the_top() {
+    for (size, k) in [((900, 700), 1.0), ((900, 700), 1.25), ((1800, 1400), 2.0)] {
+        let mut bed = stage(size, k);
+        let (high, band) = (bed.rect.height(), (CLEAR * k) as f32);
+        let mut stood = Vec::new();
+        for height in (1..12).map(|i| f64::from(i) * 60.0) {
+            show(&mut bed, Show::Rows);
+            bed.screen.state_mut().show = Show::Clear(height);
+            // From its first frame on.
+            bed.frames(1);
+            let card = card(&mut bed);
+            // What is over and under the content: the title and the air at both ends.
+            let ends = ((crate::widgets::sheet::top(Shape::Card, 1)) * k) as f32
+                + crate::widgets::sheet::foot(Shape::Card, 0.0, k) as f32;
+            let wants = (height * k) as f32 + ends;
+            let under = (high - wants.min(high * 0.9)) / 2.0 < band;
+            let from = if under { band } else { 0.0 };
+            let (mid, tall) = ((from + high) / 2.0, wants.min((high - from) * 0.9));
+            let off = [card.center_y() - mid, card.height() - tall];
+            assert!(
+                off.iter().all(|by| by.abs() <= 1.0),
+                "{height} at {k}: {off:?}"
+            );
+            stood.push(under);
+        }
+        assert!(!stood[0] && stood[10], "both ways: {stood:?}");
     }
 }
 

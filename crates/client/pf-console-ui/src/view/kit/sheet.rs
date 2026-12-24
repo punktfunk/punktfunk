@@ -42,6 +42,10 @@ pub(crate) fn Sheet(
     /// It stands at the foot of a picture and dims nothing.
     #[props(default)]
     video: bool,
+    /// How far down a band reaches that stays in sight over the screen, as the shell's tabs. A card
+    /// that would come into it, in the middle of the screen, stands in the middle under it.
+    #[props(default)]
+    clear: f64,
     /// A press outside of the card is no way out: Back alone closes it.
     #[props(default)]
     stays: bool,
@@ -70,15 +74,27 @@ pub(crate) fn Sheet(
         glyphs,
         shape,
     };
+    // How high the screen, the card and the content are. A card that is cut short still says how high
+    // it wants to be: what is over and under its content does not change with that.
+    let mut high = use_signal(|| [0.0; 3]);
+    let mut hear = move |i: usize, e: Event<(f64, f64)>| {
+        if clear > 0.0 {
+            high.write()[i] = e.data().1;
+        }
+    };
+    let [screen, whole, inner] = high();
+    let wants = (whole - inner + height).min(screen * f64::from(share));
+    let under = screen > clear && (screen - wants) / 2.0 < clear;
+    let left = if under { 1.0 - clear / screen } else { 1.0 };
     let card = rsx! {
         paint { pin: over(0.0), painter: Painted::new(Plate { shape, video }) }
-        column { dark: true, grow: true, least: 0.0, onback: back,
+        column { dark: true, grow: true, least: 0.0, onback: back, onroom: move |e| hear(1, e),
             column { width, most: Most::Share(WIDTH_SHARE) }
             paint { most: Most::Margins, painter: Painted::new(Words(head.clone())) }
             // Only this part gives way to a low screen, so the hints stay on the card.
             column { fill: true, least: 0.0,
                 paint { fill: true, painter: Painted::new(head) }
-                row { fill: true, height, least: 0.0,
+                row { fill: true, height, least: 0.0, onroom: move |e| hear(2, e),
                     column { width: inset }
                     column { grow: true,
                         column { pin: over(0.0), {children} }
@@ -106,11 +122,15 @@ pub(crate) fn Sheet(
     // in either: only `width` and the title do.
     rsx! {
         column { pin: over(0.0), enter: Enter::From(there), exit: there,
+            onroom: move |e| hear(0, e),
             if !video {
                 paint { pin: over(-SCRIM_REACH), painter: Painted::new(Scrim) }
             }
+            if under {
+                column { height: clear }
+            }
             column { grow: true }
-            row { fill: true, max_high: f64::from(share),
+            row { fill: true, max_high: left * f64::from(share),
                 column { grow: true }
                 // A press outside is a Back that only the modal node itself hears.
                 if stays {
