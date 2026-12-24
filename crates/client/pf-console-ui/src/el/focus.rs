@@ -260,6 +260,8 @@ pub struct Plate {
     /// over on the way.
     held_before: [f32; 4],
     before: Spring,
+    /// It has just passed to another scroll, and goes as fast in that one's content as on screen.
+    passed: bool,
 }
 
 impl Plate {
@@ -394,6 +396,20 @@ impl Plate {
         }
         (self.space, self.shift, self.arriving) = (space, shift, true);
         (self.held_before, self.before) = (self.holds, Spring::rest(1.0));
+        self.passed = true;
+    }
+
+    /// The content of the plate's scroll goes `speed` px a second on screen. A scroll shows that
+    /// from its second frame on: a plate that passed to it in the first gives up as much there, and
+    /// so goes on as fast as it went on screen.
+    pub(crate) fn goes_with(&mut self, speed: (f32, f32)) {
+        if !std::mem::take(&mut self.passed) {
+            return;
+        }
+        let edges = self.edges.iter_mut().flatten();
+        for (edge, speed) in edges.zip([speed.0, speed.1].repeat(2)) {
+            edge.vel -= f64::from(speed);
+        }
     }
 
     /// Has the plate stretch along `axis` from here on. The axis says which edge a stretched plate
@@ -425,6 +441,7 @@ impl Plate {
         self.flat = Spring::rest(f64::from(u8::from(self.flush)));
         self.gives = self.gives.map(|_| [Spring::rest(0.0); 2]);
         self.before = Spring::rest(0.0);
+        self.passed = false;
     }
 
     /// Whether the first plate lands at once in place, taking none from another tree.

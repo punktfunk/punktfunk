@@ -1176,3 +1176,32 @@ fn a_plate_leaves_the_side_of_its_list_softly() {
         }
     }
 }
+
+/// From a key outside the list back to a row while the list still scrolls to it: on screen the plate
+/// goes on as fast as it went, and not faster by what the list goes.
+#[test]
+fn a_plate_passes_into_a_list_that_scrolls_by_the_rules() {
+    for k in [1.0, 1.35, 1.5] {
+        for ms in [50, 100, 200] {
+            let (mut tree, _, _) = list(30);
+            let key = block(&mut tree, 60.0);
+            tree.name(key, 40);
+            tree.set(key, Attr::Id(Some("key".into())));
+            let foot = Pin {
+                x: Align::Start,
+                y: Align::End,
+                air: 0.0,
+            };
+            tree.set(key, Attr::Pin(Some(foot)));
+            tree.append(tree.root(), key);
+            let mut walk = Walk::new(tree, k, false, 1.0);
+            walk.settle();
+            (0..8).for_each(|_| walk.go(MenuDir::Down));
+            walk.run(ms);
+            assert!(walk.act(|t| t.focus_on("key", &mut |_, _| false)));
+            walk.run(ms);
+            walk.go(MenuDir::Up);
+            walk.settle();
+        }
+    }
+}

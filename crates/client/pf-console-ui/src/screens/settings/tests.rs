@@ -2803,9 +2803,8 @@ fn it_moves_by_the_rules() {
         200,
         &[down, down, down, next, next, down, last],
     );
-    Testbed::walk(
-        start(RowId::Bitrate),
-        300,
-        &[open, right, back, down, open, back],
-    );
+    for ms in [50, 100, 200, 300] {
+        let field = [open, right, back, down, open, back];
+        Testbed::walk(start(RowId::Bitrate), ms, &field);
+    }
 }

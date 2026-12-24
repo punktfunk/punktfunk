@@ -929,6 +929,7 @@ impl<'a> Walk<'a> {
                 } else if self.dt > 0.0 {
                     let dt = self.dt as f32;
                     goes = (gone.0 / dt, gone.1 / dt);
+                    self.plate.goes_with(goes);
                 }
                 *self.carried = (by, goes);
                 (self.plate).step(id(on), to, corner, self.dt, space, view.shift, ui);
