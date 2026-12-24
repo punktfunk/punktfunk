@@ -125,11 +125,23 @@ pub fn held_back(view: &View, id: &str) -> bool {
 
 /// The message id and sentence a launch of `id` that [`resolve_launch`] found nothing for in
 /// `view` is refused with. A host that reads the box's library tells a title held back in `view`
-/// from one this desktop can't start, and so does any host for a profile's own title, which
-/// starts on its seat alone; the box says its library lacks any other.
+/// from one this desktop can't start, and names one that belongs to the owner's own launcher. Any
+/// host does so for a profile's own title, which starts on its seat alone; the box says its
+/// library lacks any other.
 pub fn launch_refusal(view: &View, id: &str) -> (&'static str, &'static str) {
     let elsewhere = pf_paths::seat::box_library_dir().is_some() || is_own_id(id);
     if elsewhere && !held_back(view, id) {
+        let theirs = |e: &CustomEntry| {
+            let provider = e.provider.as_deref();
+            has_library_id(e, id) && provider.is_some_and(|p| left_out(p, view.reach))
+        };
+        if catalog().entries.iter().any(theirs) {
+            return (
+                "launch_title_other_account",
+                "Couldn't start that game — it comes from a launcher on another account of this \
+                 PC. Add the game to this profile's library to play it here.",
+            );
+        }
         (
             "launch_title_not_on_desktop",
             "Couldn't start that game — this desktop doesn't have its emulator, launcher or game \
