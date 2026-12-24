@@ -27,6 +27,8 @@ enum Show {
         video: bool,
     },
     Notice(Lead, &'static str, &'static str, Vec<&'static str>),
+    /// A sheet with nothing on it that has focus, and that a press outside leaves open.
+    Stays,
     Switch(bool),
 }
 
@@ -101,6 +103,9 @@ fn Show_(show: Show, groups: Vec<CatalogueGroup>, current: String) -> Element {
                 autofocus: true,
                 onpick: pick,
             }
+        }),
+        Show::Stays => Some(rsx! {
+            Sheet { width: 200.0, height: 80.0, shape: Shape::Card, stays: true, onclose: close }
         }),
         Show::Switch(on) => Some(rsx! {
             row { center: true,
@@ -213,6 +218,17 @@ fn a_picker_opens_on_what_is_in_use() {
         assert_eq!(bed.focus().as_deref(), Some("under row 2"));
         assert!(bed.screen.show == Show::Rows && bed.screen.picked.len() == 1);
     }
+}
+
+/// One that stays has Back for its only way out.
+#[test]
+fn a_press_outside_leaves_a_sheet_that_stays() {
+    let mut bed = stage((1280, 800), 1.0);
+    show(&mut bed, Show::Stays);
+    assert!(bed.point(Point::new(20.0, 20.0), PointerKind::Press));
+    assert!(bed.screen.show == Show::Stays);
+    bed.pad(MenuEvent::Back);
+    assert!(bed.screen.show == Show::Rows);
 }
 
 /// Each row of a sheet lies far enough in for its focus plate, at the sides and at an end without

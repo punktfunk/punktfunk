@@ -40,6 +40,9 @@ pub(crate) fn Sheet(
     /// It stands at the foot of a picture and dims nothing.
     #[props(default)]
     video: bool,
+    /// A press outside of the card is no way out: Back alone closes it.
+    #[props(default)]
+    stays: bool,
     /// Back, or a press outside of the card.
     onclose: EventHandler<()>,
     children: Element,
@@ -56,6 +59,26 @@ pub(crate) fn Sheet(
     };
     let there = Absent { y, ..Absent::FADED };
     let head = Head { title, tag, shape };
+    let back = move |_| onclose.call(());
+    let card = rsx! {
+        paint { pin: over(0.0), painter: Painted::new(Plate { shape, video }) }
+        column { dark: true, grow: true, least: 0.0, onback: back,
+            column { width, most: Most::Share(WIDTH_SHARE) }
+            paint { most: Most::Margins, painter: Painted::new(Words(head.clone())) }
+            // Only this part gives way to a low screen, so the hints stay on the card.
+            column { fill: true, least: 0.0,
+                paint { fill: true, painter: Painted::new(head) }
+                row { fill: true, height, least: 0.0,
+                    column { width: inset }
+                    column { grow: true,
+                        column { pin: over(0.0), {children} }
+                    }
+                    column { width: inset }
+                }
+            }
+            paint { fill: true, painter: Painted::new(Keys { hints, glyphs, shape }) }
+        }
+    };
     // In a row the card's width is settled before its height, and what lies pinned in it has no say
     // in either: only `width` and the title do.
     rsx! {
@@ -66,24 +89,11 @@ pub(crate) fn Sheet(
             column { grow: true }
             row { fill: true, max_high: f64::from(share),
                 column { grow: true }
-                column { modal: true, least: 0.0, onback: move |_| onclose.call(()),
-                    paint { pin: over(0.0), painter: Painted::new(Plate { shape, video }) }
-                    column { dark: true, grow: true, least: 0.0,
-                        column { width, most: Most::Share(WIDTH_SHARE) }
-                        paint { most: Most::Margins, painter: Painted::new(Words(head.clone())) }
-                        // Only this part gives way to a low screen, so the hints stay on the card.
-                        column { fill: true, least: 0.0,
-                            paint { fill: true, painter: Painted::new(head) }
-                            row { fill: true, height, least: 0.0,
-                                column { width: inset }
-                                column { grow: true,
-                                    column { pin: over(0.0), {children} }
-                                }
-                                column { width: inset }
-                            }
-                        }
-                        paint { fill: true, painter: Painted::new(Keys { hints, glyphs, shape }) }
-                    }
+                // A press outside is a Back that only the modal node itself hears.
+                if stays {
+                    column { modal: true, least: 0.0, {card} }
+                } else {
+                    column { modal: true, least: 0.0, onback: back, {card} }
                 }
                 column { grow: true }
             }
