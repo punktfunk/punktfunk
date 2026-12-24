@@ -20,6 +20,8 @@ use skia_safe::{Canvas, Rect};
 #[component]
 #[allow(dead_code)] // No screen with sections is drawn from a component yet.
 pub(crate) fn Tabs(
+    /// What a step finds the current tab by ([`Focus::On`](crate::screens::Focus)).
+    id: Option<String>,
     labels: Vec<String>,
     /// The current one.
     at: usize,
@@ -44,16 +46,18 @@ pub(crate) fn Tabs(
             follow: Follow::Current,
             tight: Tight { least: TAB_LEAST, hang: PILL_PAD_X },
             for (i, label) in labels.into_iter().enumerate() {
-                // A press takes the whole height of the strip: the words are small for a finger.
+                // A press takes the whole height of the strip: the words are small for a finger. A
+                // label is pressed and needs no focus for it, so a hover moves none.
                 column {
                     key: "{i}",
-                    onpointer: move |e: Event<Touched>| {
-                        if e.data().kind == PointerKind::Press {
-                            ontab.call(i);
-                        }
+                    onpointer: move |e: Event<Touched>| match e.data().kind {
+                        PointerKind::Press => ontab.call(i),
+                        PointerKind::Move => e.prevent_default(),
+                        _ => {}
                     },
                     column { height: TAB_PILL_TOP }
                     column {
+                        id: id.clone().filter(|_| i == at),
                         height: TAB_PILL_H,
                         padding: PILL_PAD_X,
                         focusable: (i == at).then_some(PILL_CORNER),
