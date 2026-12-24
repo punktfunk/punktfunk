@@ -20,6 +20,8 @@ final class SenseCameras: @unchecked Sendable {
     /// Calibration transfers that may wait; past it the newest goes. The first two hold what the
     /// core reads. The headset sends other maps after them, about 1.5 times a second.
     static let mostCalibrations = 4
+    /// Calibration transfers a recording gets, for the same reason.
+    private static let recordedCalibrations = 4
     /// How long switching the cameras off may take in all: an end waits for it.
     static let offS = Psvr2Device.sendS
     private static let offTries = 3
@@ -45,6 +47,8 @@ final class SenseCameras: @unchecked Sendable {
     /// The reports go into the core here: a light report can take 14 ms there.
     private let queue = DispatchQueue(label: "io.unom.punktfunk.vr-lights", qos: .userInteractive)
     private let waiting = OSAllocatedUnfairLock(initialState: Waiting())
+    /// Calibration transfers that came. Touched on the USB queue.
+    private var calibrations = 0
     /// The cameras' mode requests, one at a time: each blocks for the headset.
     private let modes = DispatchQueue(label: "io.unom.punktfunk.vr-cameras", qos: .userInitiated)
     /// A request to switch them on went out, also one that failed, and none to switch them off was
@@ -81,11 +85,16 @@ final class SenseCameras: @unchecked Sendable {
     /// One light report. Copies it and returns.
     func lights(_ bytes: UnsafeRawBufferPointer, at ns: Int64) {
         take(Report(source: PUNKTFUNK_PSVR2_SOURCE_LIGHTS, bytes: [UInt8](bytes), ns: ns))
+        core.recording?.write(.lights, bytes, at: ns)
     }
 
     /// One transfer of the camera calibration, without which no hand is placed.
     func calibration(_ bytes: UnsafeRawBufferPointer, at ns: Int64) {
         take(Report(source: PUNKTFUNK_PSVR2_SOURCE_CAMERA_CALIBRATION, bytes: [UInt8](bytes), ns: ns))
+        calibrations += 1
+        if calibrations <= Self.recordedCalibrations {
+            core.recording?.write(.cameraCalibration, bytes, at: ns)
+        }
     }
 
     /// The light or the calibration stream failed, alone.

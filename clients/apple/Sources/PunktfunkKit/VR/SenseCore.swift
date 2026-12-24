@@ -13,6 +13,8 @@ import PunktfunkCore
 class SenseCore: @unchecked Sendable {
     private let handle: OpaquePointer
     private let free: @Sendable (OpaquePointer) -> Void
+    /// The tracker's, which ends it.
+    let recording: VrRecording?
     /// A placing did not end in time, so freeing the handle may wait for the learner's thread. Set
     /// on one queue, and read once nobody holds the core.
     var isLate = false
@@ -21,7 +23,7 @@ class SenseCore: @unchecked Sendable {
     init?(tracker: Psvr2Tracker,
           free: @escaping @Sendable (OpaquePointer) -> Void = { punktfunk_psvr2_controllers_free($0) }) {
         guard let handle = punktfunk_psvr2_controllers_new(tracker.handle) else { return nil }
-        (self.handle, self.free) = (handle, free)
+        (self.handle, self.free, recording) = (handle, free, tracker.recording)
     }
 
     /// The last reference often goes on the main thread, with the session, which must not wait.
@@ -33,15 +35,22 @@ class SenseCore: @unchecked Sendable {
 
     /// One report of `source`, a `PUNKTFUNK_PSVR2_SOURCE_*`. False when the core refuses it.
     func feed(_ source: Int32, _ bytes: UnsafeRawBufferPointer, at ns: Int64) -> Bool {
-        punktfunk_psvr2_controllers_feed(
+        let took = punktfunk_psvr2_controllers_feed(
             handle, UInt8(source), bytes.bindMemory(to: UInt8.self).baseAddress, UInt(bytes.count), ns, nil)
             == PUNKTFUNK_STATUS_OK.rawValue
+        // The cameras' reports are recorded by `SenseCameras`, which drops some of them.
+        if let recording, let hand = SenseHand(rawValue: UInt8(source)) {
+            recording.input(hand, bytes, took: took, at: ns)
+        }
+        return took
     }
 
     /// The motion sensor's calibration in two halves of one length. False when they are not that.
     func calibrate(_ hand: SenseHand, _ a: [UInt8], _ b: [UInt8]) -> Bool {
-        punktfunk_psvr2_controllers_calibrate(handle, hand.rawValue, a, b, UInt(a.count))
+        let took = punktfunk_psvr2_controllers_calibrate(handle, hand.rawValue, a, b, UInt(a.count))
             == PUNKTFUNK_STATUS_OK.rawValue
+        if took { recording?.calibration(hand, [a, b]) }
+        return took
     }
 
     func detach(_ hand: SenseHand) { _ = punktfunk_psvr2_controllers_detach(handle, hand.rawValue) }
@@ -64,6 +73,7 @@ class SenseCore: @unchecked Sendable {
 
     func add(to state: inout PunktfunkVrState, at ns: Int64, toHostNs: Int64) {
         _ = punktfunk_psvr2_controllers_at(handle, ns, toHostNs, &state)
+        recording?.shown(state, for: ns)
     }
 
     // MARK: The hands, placed by the headset's cameras
