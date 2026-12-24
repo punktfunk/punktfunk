@@ -2056,7 +2056,8 @@ mod imp {
     }
 
     /// The trailer of a frame the driver reported, its target time on the session clock. A range
-    /// or a pose the wire cannot carry is no pose. It asks for no gaze: the VR driver reads none.
+    /// or a pose the wire cannot carry is no pose. It asks for the player's gaze only while a VR
+    /// game draws, since nothing else reads it.
     fn trailer(m: &VrFrameMeta, clock: &SessionClock) -> Option<FrameTrailer> {
         let range = match m.range {
             range::SDR => DynamicRange::Sdr,
@@ -2068,7 +2069,7 @@ mod imp {
             orientation: m.pose.orientation,
             predicted_ns: mono_to_wire(clock, m.target_ns),
             range,
-            gaze_wanted: false,
+            gaze_wanted: m.vr_pid != 0,
         })
     }
 
@@ -2840,6 +2841,34 @@ mod imp {
                 "5 s ago"
             );
             assert!((-1_050..=-1_000).contains(&lead_ms(0)), "at the epoch");
+        }
+
+        /// The host asks for the gaze while a VR game draws, also with the dashboard open over
+        /// it, and not for SteamVR's own programs, which are no game's process.
+        #[test]
+        fn gaze_is_wanted_only_while_a_vr_game_draws() {
+            let wanted = |vr_pid, dashboard| {
+                let meta = VrFrameMeta {
+                    pts_ns: 1,
+                    frame: 1,
+                    pose: plane::Pose {
+                        position: [0.0; 3],
+                        orientation: [1.0, 0.0, 0.0, 0.0],
+                    },
+                    target_ns: pf_vr::proto::monotonic_ns(),
+                    range: range::SDR,
+                    hdr_game: false,
+                    dashboard,
+                    vr_pid,
+                    generation: 1,
+                };
+                let trailer = trailer(&meta, &SessionClock::new());
+                trailer.expect("the pose is whole").gaze_wanted
+            };
+            assert!(wanted(883_031, dashboard::CLOSED));
+            assert!(wanted(883_031, dashboard::OPEN));
+            assert!(!wanted(0, dashboard::CLOSED));
+            assert!(!wanted(0, dashboard::OPEN));
         }
 
         /// The trailer of frame `n` in these tests.
