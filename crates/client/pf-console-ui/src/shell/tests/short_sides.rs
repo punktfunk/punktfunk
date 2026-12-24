@@ -157,7 +157,10 @@ fn beside_a_title_the_chip_stays_whole() {
             .map(|n| player(&format!("Pro Controller {n}"), n))
             .collect();
         let screen = || match players {
-            6 => Screen::PadMenu(PadMenuScreen::new(&pads[2], vec![Row::Player, Row::Forget])),
+            6 => Screen::PadMenu(crate::view::Hosted::of(PadMenuScreen::new(
+                &pads[2],
+                vec![Row::Player, Row::Forget],
+            ))),
             _ => Screen::ChangeOrder(ChangeOrderScreen::new()),
         };
         for (narrow, wide) in &sizes {

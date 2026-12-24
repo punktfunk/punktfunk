@@ -784,10 +784,10 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "pad menu",
-            Screen::PadMenu(crate::screens::pad_menu::PadMenuScreen::new(
+            Screen::PadMenu(Hosted::of(crate::screens::pad_menu::PadMenuScreen::new(
                 &pad,
                 crate::screens::pad_menu::Row::ALL.to_vec(),
-            )),
+            ))),
         ),
         (
             "input test",

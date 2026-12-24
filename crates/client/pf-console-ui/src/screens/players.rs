@@ -362,9 +362,8 @@ impl PlayersScreen {
                 }
                 // The menu covers the board, so the search ends with it.
                 self.adding = None;
-                fx.push(Screen::PadMenu(super::pad_menu::PadMenuScreen::new(
-                    p, rows,
-                )));
+                let menu = super::pad_menu::PadMenuScreen::new(p, rows);
+                fx.push(Screen::PadMenu(crate::view::Hosted::of(menu)));
                 Some(MenuPulse::Confirm)
             }
             Target::Found(i) => {

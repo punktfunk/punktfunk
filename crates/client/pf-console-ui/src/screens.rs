@@ -701,7 +701,7 @@ screens! {
     /// Controller grants and tests. Raised by the Controllers tab's last card.
     Grants(Hosted<grants::Grants>),
     /// A pad's test and rumble rows. Raised by OK or a hold on its Controllers card.
-    PadMenu(pad_menu::PadMenuScreen),
+    PadMenu(Hosted<pad_menu::PadMenuScreen>),
     /// A question the app asks through the console ([`prompt::Prompt`]).
     Prompt(Hosted<prompt::Question>),
     /// The in-stream shortcuts. Raised by the Shortcuts settings row.
