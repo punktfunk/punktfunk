@@ -538,15 +538,10 @@ class MouseForwarder internal constructor(
         if (has) announcePad()
     }
 
-    /** Grabs the pointer on [v]. From API 37 a plain grab reports a touchpad as a relative mouse,
-     *  so while its contacts go to the host's touchpad, or a controller's to its pad, the grab asks
-     *  for them absolute. */
+    /** Grabs the pointer on [v]: for contacts while they go to the host's touchpad, or a
+     *  controller's to its pad. */
     fun grab(v: View) {
-        if ((padOn() || padWants) && Build.VERSION.SDK_INT >= 37) {
-            v.requestPointerCapture(View.POINTER_CAPTURE_MODE_ABSOLUTE)
-        } else {
-            v.requestPointerCapture()
-        }
+        if (padOn() || padWants) v.grabForContacts() else v.requestPointerCapture()
     }
 
     /** The ring opens (`true`) or closes: lift what is held, hand the pointer to it, take it back. */
