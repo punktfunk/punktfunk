@@ -182,6 +182,25 @@ final class Psvr2DeviceTests: XCTestCase {
         }
     }
 
+    /// Gaze waits for its switch. It stands before the cameras' streams in the list, which don't.
+    func testTheFirstMotionReportStartsEveryStreamButGaze() throws {
+        let streams = Psvr2Device.Stream.session + Psvr2Device.Stream.hands
+        let session = Psvr2Device.Session(
+            queue: DispatchQueue(label: "psvr2"), streams: streams, onReport: { _, _, _ in }, onLost: nil,
+            onEnd: { _ in })
+        var queued: [Psvr2Device.Stream: [(IOReturn, Int) -> Void]] = [:]
+        session.reads = streams.map { stream in
+            .init(buffer: { NSMutableData(length: $0)! }) { _, done in queued[stream, default: []].append(done) }
+        }
+        try session.start(.motion)
+        XCTAssertEqual(queued.mapValues(\.count), [.motion: 4])
+        let first = try XCTUnwrap(queued[.motion]?.removeFirst())
+        first(kIOReturnSuccess, 4)
+        XCTAssertEqual(queued.mapValues(\.count),
+                       [.motion: 4, .pose: 4, .lights: 4, .calibration: 4, .pictures: 4])
+        session.end(nil)
+    }
+
     /// The reads of a session's gaze stream that wait for a report.
     private final class GazeReads {
         var queued: [(buffer: NSMutableData, done: (IOReturn, Int) -> Void)] = []
@@ -449,7 +468,17 @@ final class Psvr2DeviceTests: XCTestCase {
         Thread.sleep(forTimeInterval: max(seconds - 2, 1))
         XCTAssertTrue(try device.gazeOff())
         XCTAssertFalse(device.gazeRearmArmed, "gaze off stops the re-arm")
-        Thread.sleep(forTimeInterval: 1)
+        // Reads again without asking. The scope lets go of the session before the close.
+        do {
+            let session = try XCTUnwrap(device.sessionObject)
+            Thread.sleep(forTimeInterval: 0.5)
+            let before = tally.counts()[2]
+            try session.queue.sync { try session.startGaze() }
+            Thread.sleep(forTimeInterval: 1)
+            let after = tally.counts()[2] - before
+            print("psvr2: \(after) gaze reports in the second after gaze off")
+            XCTAssertLessThanOrEqual(after, 4, "the headset stopped")
+        }
         device.close()
         let wall = Double(Psvr2Device.now() - start) / 1e9
         let cpuPercent = (cpu() - cpuStart) / wall * 100
