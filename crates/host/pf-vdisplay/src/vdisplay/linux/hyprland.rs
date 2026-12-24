@@ -1486,6 +1486,32 @@ fn hyprctl(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The protocol of our Hyprland capture plugin (repository `punktfunk/hyprland-plugin`) that
+/// this host speaks.
+const CAPTURE_PLUGIN_PROTOCOL: u32 = 1;
+
+/// The protocol in a reply of our capture plugin: `punktfunk-capture <protocol> <clients>
+/// <frames>`. A Hyprland without the plugin answers `unknown request`.
+fn capture_plugin_protocol(reply: &str) -> Option<u32> {
+    let mut words = reply.split_whitespace();
+    (words.next()? == "punktfunk-capture").then_some(())?;
+    words.next()?.parse().ok()
+}
+
+/// Asks our capture plugin to hand this process each output in the output's own colour.
+/// Hyprland alone captures an sRGB copy, so only a capture that asked carries HDR. False
+/// without the plugin, or with one that speaks another protocol.
+///
+/// The plugin keeps the ask while this process lives. The capture's Wayland connection must
+/// belong to this process: the plugin knows a client by its process id.
+pub(crate) fn capture_keeps_head_colour() -> bool {
+    let pid = std::process::id().to_string();
+    let protocol = hyprctl(&["punktfunk-capture", "add", &pid])
+        .ok()
+        .and_then(|reply| capture_plugin_protocol(&reply));
+    protocol == Some(CAPTURE_PLUGIN_PROTOCOL)
+}
+
 /// `hyprctl -j <args>`, parsed.
 fn hyprctl_json(args: &[&str]) -> Result<serde_json::Value> {
     let argv: Vec<&str> = std::iter::once("-j").chain(args.iter().copied()).collect();
@@ -1750,12 +1776,17 @@ fn apply_monitor_rule(
     set_monitor_rule(name, mode, scale, None, None).map(|()| None)
 }
 
+/// Depth and colour keys of an SDR head, hyprlang then Lua. Hyprland keeps the `bitdepth`
+/// and `cm` an output name last had, so a rule without them inherits an HDR session's.
+const SDR_KEYS: (&str, &str) = (",bitdepth,8,cm,srgb", ", bitdepth = 8, cm = \"srgb\"");
+
 /// The monitor rule for `name` as `hyprctl keyword monitor` takes it, then as `hyprctl eval`.
+/// `keys` is appended to each form, hyprlang then Lua.
 fn rule_forms(
     name: &str,
     mode: Mode,
     scale: f64,
-    colour: Option<HdrRule>,
+    keys: (&str, &str),
     at: Option<(i32, i32)>,
 ) -> (String, String) {
     // Hyprland reads the rate as a decimal: `@59.940` runs the head at 59.94 Hz.
@@ -1763,17 +1794,26 @@ fn rule_forms(
     let pos = at.map_or_else(|| "auto".to_string(), |(x, y)| format!("{x}x{y}"));
     let spec = format!(
         "{name},{}x{}@{hz},{pos},{scale}{}",
-        mode.width,
-        mode.height,
-        colour.map(|c| c.hyprlang()).unwrap_or_default()
+        mode.width, mode.height, keys.0
     );
     let lua = format!(
         "hl.monitor{{ output = \"{name}\", mode = \"{}x{}@{hz}\", position = \"{pos}\", scale = {scale}{} }}",
-        mode.width,
-        mode.height,
-        colour.map(|c| c.lua()).unwrap_or_default()
+        mode.width, mode.height, keys.1
     );
     (spec, lua)
+}
+
+/// The Lua call that sets Hyprland's tone map for the windows on the head `name`. Hyprland
+/// compresses a PQ window whose declared range tops the head's peak, which dims an HDR game.
+/// On an HDR head the rule turns that off, and the client's screen maps what tops its peak.
+/// Hyprland finds the rule again by its name, so an SDR head only switches it off.
+fn tonemap_rule_lua(name: &str, hdr: bool) -> String {
+    let rule = if hdr {
+        format!(", match = {{ workspace = \"m[{name}]\" }}, tonemap = \"off\"")
+    } else {
+        String::new()
+    };
+    format!("hl.window_rule({{ name = \"punktfunk-tonemap-{name}\", enabled = {hdr}{rule} }})")
 }
 
 /// Set the client's exact mode on `name`, both config eras.
@@ -1784,8 +1824,10 @@ fn rule_forms(
 /// Either way, confirm the output adopted the mode — some forms print `ok` for a command
 /// they ignored. A headless output starts at 0×0; if neither form yields a
 /// usable size, the compositor could not back the mode. `scale` is one the screen's
-/// order answered ([`crate::Screen`]). `colour` appends the HDR keys to both forms; `at`
-/// places the head, `None` lets Hyprland (`auto`).
+/// order answered ([`crate::Screen`]). `colour` appends the HDR keys to both forms, and
+/// without it the rule states SDR ([`SDR_KEYS`]); `at` places the head, `None` lets
+/// Hyprland (`auto`). The tone-map rule ([`tonemap_rule_lua`]) follows `colour`; only a
+/// Hyprland with a Lua config takes it, and only such a Hyprland lights an HDR head.
 fn set_monitor_rule(
     name: &str,
     mode: Mode,
@@ -1793,13 +1835,25 @@ fn set_monitor_rule(
     colour: Option<HdrRule>,
     at: Option<(i32, i32)>,
 ) -> Result<()> {
-    let (spec, lua) = rule_forms(name, mode, scale, colour, at);
-    let keyword: Vec<&str> = vec!["keyword", "monitor", &spec];
-    let eval: Vec<&str> = vec!["eval", &lua];
+    if let Err(e) = hyprctl_dispatch(&["eval", &tonemap_rule_lua(name, colour.is_some())]) {
+        tracing::debug!(output = %name, error = %format!("{e:#}"), "hyprctl rejected the tone-map window rule");
+    }
+    let hdr = colour.map(|c| (c.hyprlang(), c.lua()));
+    let keys = hdr
+        .as_ref()
+        .map_or(SDR_KEYS, |(spec, lua)| (spec.as_str(), lua.as_str()));
+    let (spec, lua) = rule_forms(name, mode, scale, keys, at);
+    // A Hyprland without `cm` rejects the SDR keys. Its heads have no HDR to inherit.
+    let (bare_spec, bare_lua) = rule_forms(name, mode, scale, ("", ""), at);
+    let mut forms: Vec<Vec<&str>> = vec![vec!["keyword", "monitor", &spec], vec!["eval", &lua]];
+    if colour.is_none() {
+        forms.push(vec!["keyword", "monitor", &bare_spec]);
+        forms.push(vec!["eval", &bare_lua]);
+    }
     // hyprctl reports rejection in the output text. Keep it, so the failure below
     // names the compositor's cause instead of guessing at GBM.
     let mut attempts: Vec<String> = Vec::new();
-    for a in [&keyword, &eval] {
+    for a in &forms {
         // Wrong-era command (`keyword` gone under Lua, or `eval` under
         // hyprlang) — skip to the other form.
         if let Err(e) = hyprctl_dispatch(a) {
@@ -2769,13 +2823,51 @@ mod tests {
 
     #[test]
     fn the_rule_states_the_scale_in_both_forms() {
-        let (spec, lua) = rule_forms("PF-1", MODE, 1.0, None, None);
+        let (spec, lua) = rule_forms("PF-1", MODE, 1.0, ("", ""), None);
         assert_eq!(spec, "PF-1,1920x1080@60,auto,1");
         assert!(lua.ends_with("position = \"auto\", scale = 1 }"), "{lua}");
-        let (spec, lua) = rule_forms("PF-1", MODE, 1.25, None, Some((1920, 0)));
+        let (spec, lua) = rule_forms("PF-1", MODE, 1.25, ("", ""), Some((1920, 0)));
         assert_eq!(spec, "PF-1,1920x1080@60,1920x0,1.25");
         assert!(
             lua.ends_with("position = \"1920x0\", scale = 1.25 }"),
+            "{lua}"
+        );
+    }
+
+    #[test]
+    fn only_our_capture_plugin_answers_with_a_protocol() {
+        assert_eq!(
+            capture_plugin_protocol("punktfunk-capture 1 2 77\n"),
+            Some(1)
+        );
+        assert_eq!(capture_plugin_protocol("punktfunk-capture 2 0 0"), Some(2));
+        assert_eq!(capture_plugin_protocol("unknown request"), None);
+        assert_eq!(
+            capture_plugin_protocol("punktfunk-capture: unknown request"),
+            None
+        );
+        assert_eq!(capture_plugin_protocol(""), None);
+    }
+
+    #[test]
+    fn only_an_hdr_head_turns_the_tone_map_off() {
+        assert_eq!(
+            tonemap_rule_lua("PF-1", true),
+            "hl.window_rule({ name = \"punktfunk-tonemap-PF-1\", enabled = true, \
+             match = { workspace = \"m[PF-1]\" }, tonemap = \"off\" })"
+        );
+        assert_eq!(
+            tonemap_rule_lua("PF-1", false),
+            "hl.window_rule({ name = \"punktfunk-tonemap-PF-1\", enabled = false })"
+        );
+    }
+
+    #[test]
+    fn an_sdr_rule_names_its_depth_and_colour() {
+        let (spec, lua) = rule_forms("PF-1", MODE, 1.0, SDR_KEYS, None);
+        assert_eq!(spec, "PF-1,1920x1080@60,auto,1,bitdepth,8,cm,srgb");
+        assert!(
+            lua.ends_with("scale = 1, bitdepth = 8, cm = \"srgb\" }"),
             "{lua}"
         );
     }

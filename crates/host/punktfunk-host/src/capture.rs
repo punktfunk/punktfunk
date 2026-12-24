@@ -606,7 +606,9 @@ pub fn capturer_supports_hdr_for(
 /// Direct capture's HDR answer. A pinned head must already be lit in BT.2020 PQ (its
 /// `wp_color_management_v1` description); a headless output is in HDR where the row says
 /// its backend makes it so (Hyprland). Needs an encoder that reads packed 10-bit RGB off a
-/// dmabuf, and no virtual-output latch from a rule or offer that did not take.
+/// dmabuf, and no virtual-output latch from a rule or offer that did not take. Where the
+/// row says so (Hyprland), it also needs our capture plugin, asked last: the ask changes
+/// what this host's captures receive.
 ///
 /// The compositor must advertise the globals an HDR capture binds: the portal a failed
 /// open falls back to is SDR, and the client already renders by the Welcome's colour.
@@ -625,10 +627,19 @@ fn direct_capture_hdr(
     if !ingests_rgb10 || !pf_capture::direct_hdr_globals() {
         return false;
     }
-    match pf_vdisplay::capture_monitor() {
+    let lit_in_pq = match pf_vdisplay::capture_monitor() {
         Some(head) => pf_capture::output_hdr(&head) == Some(true),
         None => compositor.hdr().headless_in_pq(),
+    };
+    if !lit_in_pq {
+        return false;
     }
+    if compositor.hdr().needs_capture_plugin() && !pf_vdisplay::hyprland_capture_keeps_head_colour()
+    {
+        tracing::info!("hyprland capture plugin did not answer, so the session is SDR");
+        return false;
+    }
+    true
 }
 
 /// Does the source composite 10-bit SDR itself? As the row says: our own gamescope build from

@@ -94,15 +94,34 @@ monitor is in HDR mode, the session streams SDR and says so in the host log.
 
 ### Linux + Hyprland
 
-The host makes the virtual display 10-bit HDR when the client asks for HDR. SDR content inside
-it shows at **SDR brightness** (the Game Mode setting, by default 203 nits). If Hyprland is too old
-to make the display HDR, the session streams SDR until the host restarts.
+HDR on Hyprland needs **Punktfunk's capture plugin** for Hyprland. Hyprland hands screen capture
+an SDR copy of every display, and the plugin gives the host the display's own picture. Without
+the plugin every session streams SDR.
+
+1. Install the plugin with `hyprpm`, Hyprland's plugin manager. It needs Hyprland 0.57 on an
+   x86-64 PC:
+
+   ```sh
+   hyprpm update
+   hyprpm add https://github.com/punktfunk/hyprland-plugin
+   hyprpm enable punktfunk-capture
+   ```
+
+2. Reconnect. Nothing changes in `host.env` or in your Hyprland options.
+
+[HDR on Hyprland](/docs/hyprland#hdr-on-hyprland) covers loading it at every start, Hyprland
+updates and removing it.
+
+With the plugin loaded, the host makes the virtual display 10-bit HDR when the client asks for
+HDR, at the client's peak brightness. HDR apps arrive in HDR, full screen or in a window, and SDR
+content beside them shows at **SDR brightness** (the Game Mode setting, by default 203 nits). If
+Hyprland is too old to make the display HDR, the session streams SDR until the host restarts.
 
 HDR needs Hyprland's colour management, which is on by default. With `render:cm_enabled = false`
 the session streams SDR.
 
-**Streaming a physical monitor** on Hyprland is HDR when that monitor is in HDR mode. Nothing
-to set on the host.
+**Streaming a physical monitor** on Hyprland is HDR when that monitor is in HDR mode and the
+plugin is loaded.
 
 ### Other Linux desktops
 
@@ -172,9 +191,10 @@ punktfunk-host hdr-probe
 ```
 
 It reports the monitor's HDR mode, whether the gamescope build offers 10-bit capture, the Game
-Mode HDR setting, the encoder's 10-bit answer for HEVC and AV1, and whether the resolved compositor
-and the GameStream side can do HDR. The service reads `host.env` and your shell doesn't, so load it
-first, or the answers describe your shell:
+Mode HDR setting, the encoder's 10-bit answer for HEVC and AV1, on Hyprland whether the capture
+plugin answers, and whether the resolved compositor and the GameStream side can do HDR. The
+service reads `host.env` and your shell doesn't, so load it first, or the answers describe your
+shell:
 
 ```bash
 set -a; . ~/.config/punktfunk/host.env; set +a
@@ -194,12 +214,19 @@ HDR: nothing is missing. Otherwise the first `false` among `host_wants_10bit`,
 `capture_supports_hdr`, `client_wants_hdr` and `gpu_can_10bit` names the missing link of
 [the chain](#the-chain): the host setting, the source, the client, or the codec and GPU.
 
+On Hyprland, `capture_supports_hdr=false` with the log line `hyprland capture plugin did not
+answer` means the [capture plugin](#linux--hyprland) isn't loaded. `hyprctl punktfunk-capture`
+answers `unknown request` then.
+
 ### HDR stopped working on a Linux host
 
 The log says `HDR capture negotiation failed`. After that the host offers SDR: on gamescope until
 that display closes, on the GNOME monitor mirror until the host restarts. Fix the cause (usually
 a gamescope that isn't the Punktfunk build, or a monitor out of HDR mode), then reconnect or
 restart.
+
+On Hyprland, a Hyprland update leaves the capture plugin built for the old version, and Hyprland
+no longer loads it. Run `hyprpm update`, then reconnect.
 
 ### A Vulkan game on Windows says HDR isn't supported
 

@@ -239,6 +239,8 @@ public enum VrDial {
         (offer.videoCodecs, offer.preferredCodec) = codecs(setting: settings.codec, pyroWave: pyroWave)
         offer.videoCaps &= PunktfunkConnection.videoCap10Bit | PunktfunkConnection.videoCapHDR
             | PunktfunkConnection.videoCap444
+        // Of the Mac's own client caps: the pad's sound. The headset draws no host cursor.
+        offer.clientCaps |= PunktfunkConnection.clientCapPadAudio
         return offer
     }
 
@@ -305,7 +307,8 @@ public extension VrStreamEnd {
 }
 
 /// The stats overlay's VR lines, after the core's own: missed refreshes at every tier, frames
-/// held and frames without a pose from Normal up. Counts run from the stream's start.
+/// held and frames without a pose from Normal up. The frames count from the stream's start, the
+/// refreshes from the last change of the panel's rate.
 enum VrStatsLines {
     static func lines(_ s: VrStreamStats, tier: StatsVerbosity) -> [PunktfunkConnection.HudLine] {
         guard tier != .off else { return [] }

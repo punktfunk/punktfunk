@@ -3,6 +3,7 @@
 // the poses and what a released session leaves behind. No hardware and no host.
 
 #if os(macOS)
+import AppKit
 import CoreVideo
 import os
 import PunktfunkCore
@@ -24,21 +25,188 @@ final class VrStreamSessionTests: XCTestCase {
         try rig.waitForEnd()
     }
 
+    /// The mirror is the presenter's, for as long as the session has one.
+    @MainActor
+    func testTheMirrorIsThePresenters() throws {
+        let rig = VrRig([.success(FakeVrLink())])
+        XCTAssertNil(rig.session.makeMirror())
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .connecting || rig.states.last == .streaming }
+        XCTAssertTrue(rig.session.makeMirror() === rig.presenter?.mirror)
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertNil(rig.session.makeMirror())
+    }
+
     /// One rate reaches the presenter, the host and the poses: the mode's whole hertz picks the
-    /// display mode, and the host and the poses get what the panel runs at in it.
+    /// display mode, and the host and the poses get what the panel runs at in it. The host hears of
+    /// the panel's lower rates after it, never of a higher one.
     func testTheSessionRunsAtThePanelsOwnRate() throws {
-        for (hz, milliHz, photonUs) in [(90, 89_910, 5_157), (120, 119_880, 3_868)] as [(Int, UInt32, UInt32)] {
-            let link = FakeVrLink()
+        let cases: [(Int, [UInt32], UInt32)] = [(90, [89_910], 5_157), (120, [119_880, 89_910], 3_868)]
+        for (hz, milliHz, photonUs) in cases {
+            let link = FakeVrLink(refreshMilliHz: milliHz[0])
             let rig = VrRig([.success(link)], refreshHz: hz)
             rig.session.start()
             try rig.waitFor { rig.states.last == .streaming }
             XCTAssertEqual(rig.presenter?.refreshHz, hz)
-            XCTAssertEqual(rig.asked.last, rig.headset.optics.headset(refreshMilliHz: [milliHz]))
+            XCTAssertEqual(rig.asked.last, rig.headset.optics.headset(refreshMilliHz: milliHz))
             rig.presenter?.refresh(generation: 1, at: Int64(Psvr2Device.now()))
             try rig.waitFor { !link.sent.isEmpty }
             XCTAssertEqual(link.sent.last?.photon_latency_us, photonUs)
             rig.session.stop()
             try rig.waitForEnd()
+        }
+    }
+
+    // MARK: A host that grants less than the ask
+
+    /// What the presenter and the link did, in order.
+    private func shown(_ rig: VrRig) -> [String] {
+        rig.events.all.filter { ["presenter.start", "presenter.stop", "link.start"].contains($0) }
+    }
+
+    /// At 120 Hz a stream at 89.91 has a picture for three refreshes in four, so a new presenter shows it
+    /// at 90, before the link decodes. The poses, the words and the frames are the new one's.
+    @MainActor
+    func testARateThePanelShowsUnevenlyMovesThePanel() throws {
+        let link = FakeVrLink(refreshMilliHz: 89_910)
+        let rig = VrRig([.success(link)], refreshHz: 120)
+        rig.session.say(VrWords(headline: "one"))
+        var first: FakeVrPresenter?
+        rig.onDial = { _ in
+            first = rig.presenter
+            first?.refresh(generation: 1, at: Int64(Psvr2Device.now()) - 1_000_000_000)
+        }
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        XCTAssertEqual(shown(rig), ["presenter.start", "presenter.stop", "presenter.start", "link.start"])
+        XCTAssertEqual(rig.states.all, [.openingHeadset, .connecting, .streaming])
+        let second = try XCTUnwrap(rig.presenter)
+        XCTAssertFalse(second === first)
+        XCTAssertEqual([first?.refreshHz, second.refreshHz], [120, 90])
+        XCTAssertEqual(rig.session.stats().presenters, 2)
+        XCTAssertTrue(rig.session.makeMirror() === second.mirror)
+        XCTAssertEqual(second.saidBeforeStart, [VrWords(headline: "one")])
+        let at = Int64(Psvr2Device.now())
+        second.refresh(generation: 1, at: at)
+        try rig.waitFor { link.sent.last?.photon_latency_us == 5_157 }
+        link.frame(predictedUptimeNs: at)
+        XCTAssertEqual(second.submitted.map(\.generation), [1], "tracking is the same: turned at once")
+        XCTAssertEqual(first?.submitted.count, 0)
+        first = nil
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(
+            rig.teardownSteps, ["presenter.stop", "link.quit", "link.close", "presenter.stop", "headset.close"])
+    }
+
+    func testARateThePanelShowsEvenlyChangesNothing() throws {
+        // The last two no panel rate shows evenly.
+        for milliHz in [119_880, 59_940, 39_960, 29_970, 100_000, 0] as [UInt32] {
+            let rig = VrRig([.success(FakeVrLink(refreshMilliHz: milliHz))], refreshHz: 120)
+            rig.session.start()
+            try rig.waitFor { rig.states.last == .streaming }
+            XCTAssertEqual(shown(rig), ["presenter.start", "link.start"], "\(milliHz)")
+            XCTAssertEqual(rig.session.stats().presenters, 1)
+            rig.session.stop()
+            try rig.waitForEnd()
+            rig.assertTeardown(quits: [true])
+        }
+    }
+
+    /// A display without the lower mode lists one rate, and an uneven grant leaves its panel as it is.
+    func testADisplayWithoutTheLowerModeListsOneRate() throws {
+        func mode(_ w: Int, _ hz: Double) -> VrDisplay.ModeFacts {
+            VrDisplay.ModeFacts(pixelWidth: w, pixelHeight: 2040, width: w, hz: hz, current: false)
+        }
+        XCTAssertEqual(VrDisplay.rates(below: 120, in: [mode(4000, 120), mode(4000, 90)]), [90])
+        XCTAssertEqual(VrDisplay.rates(below: 120, in: [mode(4000, 89.91), mode(4000, 119.88)]), [90])
+        XCTAssertEqual(VrDisplay.rates(below: 90, in: [mode(4000, 120), mode(4000, 90)]), [])
+        for modes in [[mode(4000, 120)], [mode(4000, 120), mode(3840, 90), mode(4000, 60)], []] {
+            XCTAssertEqual(VrDisplay.rates(below: 120, in: modes), [], "\(modes)")
+        }
+        let rig = VrRig([.success(FakeVrLink(refreshMilliHz: 89_910))], refreshHz: 120, lowerHz: [])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        XCTAssertEqual(rig.asked.map(\.refreshMilliHz), [[119_880]])
+        XCTAssertEqual(shown(rig), ["presenter.start", "link.start"])
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    func testThePanelRateForAStream() {
+        let cases: [(milliHz: UInt32, now: Int, hz: Int)] = [
+            (119_880, 120, 120), (89_910, 120, 90), (59_940, 120, 120), (44_955, 120, 90), (39_960, 120, 120),
+            (29_970, 120, 120), (22_477, 120, 90),
+            (119_880, 90, 120), (89_910, 90, 90), (59_940, 90, 120), (44_955, 90, 90), (29_970, 90, 90),
+            (90_000, 120, 120), (60_000, 90, 90), (20_000, 120, 120),
+        ]
+        for c in cases {
+            XCTAssertEqual(VrStreamSession.panelRate(showing: c.milliHz, among: [120, 90], now: c.now), c.hz, "\(c)")
+        }
+        XCTAssertEqual(VrStreamSession.panelRate(showing: 59_940, among: [90], now: 90), 90, "a rate it may not run at")
+    }
+
+    /// Each redial's answer counts anew, and asks for the session's own rate first again. The new
+    /// presenter starts in SDR light, so the headset gets that light's level first.
+    func testARedialAtAnotherRateMovesThePanelAgain() throws {
+        let rates: [UInt32] = [89_910, 44_955, 119_880, 59_940]
+        let rig = VrRig(rates.map { .success(FakeVrLink(refreshMilliHz: $0)) },
+                        waits: Array(repeating: .zero, count: 3), refreshHz: 120, hdr: VrLightTests.measured)
+        rig.session.start()
+        var ran: [Int?] = []
+        for i in rates.indices {
+            try rig.waitFor { rig.events.all.filter { $0 == "link.start" }.count == i + 1 }
+            ran.append(rig.presenter?.refreshHz)
+            if i < 3 { rig.link(i).onEnd?(.connectionLost) }
+        }
+        XCTAssertEqual(ran, [90, 90, 120, 120])
+        XCTAssertEqual(
+            rig.events.all.filter { $0.hasPrefix("presenter") || $0.hasPrefix("level") || $0 == "link.start" },
+            ["level 12", "presenter.start", "presenter.stop", "level 12", "presenter.start", "link.start", "link.start",
+             "presenter.stop", "level 12", "presenter.start", "link.start", "link.start"])
+        XCTAssertEqual(rig.asked.map(\.refreshMilliHz), Array(repeating: [119_880, 89_910], count: 4))
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    /// The host names the room screen while the panel changes: the new presenter shows it.
+    func testTheRoomScreenWaitsForThePanelsChange() throws {
+        let link = FakeVrLink(refreshMilliHz: 89_910)
+        link.tell(named: true)
+        let rig = VrRig([.success(link)], refreshHz: 120)
+        rig.onPresenter = { event, _ in
+            if event == "stop" { Thread.sleep(forTimeInterval: 3 * VrRoomScreenFeed.lookS) }
+        }
+        rig.session.start()
+        try rig.waitFor { rig.events.all.contains("room.start") }
+        XCTAssertNotNil(rig.presenter?.roomSince)
+        rig.onPresenter = nil
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    /// The stream ends as the first presenter stops, as the second one starts, or because it does not
+    /// start. Nothing decodes, and what runs then is stopped once.
+    func testAnEndDuringThePanelsChangeTearsDownOnce() throws {
+        for (at, stops, end) in [("stop", 1, .stopped), ("start", 2, .stopped), ("fail", 2, .displayUnavailable)]
+            as [(String, Int, VrStreamEnd)] {
+            let rig = VrRig([.success(FakeVrLink(refreshMilliHz: 89_910))], refreshHz: 120)
+            rig.onPresenter = { [unowned rig] event, presenter in
+                guard event == (at == "stop" ? "stop" : "start"), rig.asked.count == 1 else { return }
+                rig.onPresenter = nil
+                if at == "fail" { presenter.fails = true } else { rig.session.stop() }
+            }
+            rig.session.start()
+            try rig.waitForEnd()
+            XCTAssertEqual(rig.states.all.filter { if case .ended = $0 { true } else { false } }, [.ended(end)], at)
+            XCTAssertFalse(rig.states.all.contains(.streaming), at)
+            XCTAssertFalse(rig.events.all.contains("link.start"), at)
+            XCTAssertEqual(rig.events.all.filter { $0 == "presenter.stop" }.count, stops, at)
+            XCTAssertEqual(rig.events.all.filter { $0 == "presenter.start" }.count, stops, at)
+            for once in ["link.quit", "link.close", "headset.close"] {
+                XCTAssertEqual(rig.events.all.filter { $0 == once }.count, 1, "\(at) \(once)")
+            }
         }
     }
 
@@ -1243,6 +1411,8 @@ final class VrRig: @unchecked Sendable {
     let redial: FakeVrRedial
     var session: VrStreamSession!
     var presenterFails = false
+    /// Hears a presenter's "start" and "stop" as each begins, on the main thread.
+    var onPresenter: ((String, FakeVrPresenter) -> Void)?
     var presenterDrawsPanelCodes = true
     /// Runs in each dial, and fails it when it throws.
     var onDial: ((VrHeadset) throws -> Void)?
@@ -1259,7 +1429,7 @@ final class VrRig: @unchecked Sendable {
 
     /// `releaseWaitS` is long here, so no test ends because it ran slowly. The session gets `real`
     /// in place of the fake controllers, if given.
-    init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], refreshHz: Int = 90,
+    init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], refreshHz: Int = 90, lowerHz: [Int]? = nil,
          releaseWaitS: Double = 60, holdS: Double = 60, hdr: VrHdr = .psvr2, events: VrEvents = VrEvents(),
          real: VrControllersPort? = nil) {
         self.events = events
@@ -1268,10 +1438,12 @@ final class VrRig: @unchecked Sendable {
         redial = FakeVrRedial(waits: waits)
         pending = links
         session = VrStreamSession(
-            refreshHz: refreshHz, headset: headset, controllers: real ?? controllers,
+            refreshHz: refreshHz, lowerHz: lowerHz ?? [90].filter { $0 < refreshHz }, headset: headset,
+            controllers: real ?? controllers,
             makePresenter: { [unowned self] _ in
                 let made = FakeVrPresenter(events: events, fails: presenterFails)
                 made.drawsPanelCodes = presenterDrawsPanelCodes
+                made.onEvent = { [unowned self, unowned made] in onPresenter?($0, made) }
                 presenter = made
                 return made
             },
@@ -1487,7 +1659,8 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     }
 
     let events: VrEvents
-    let fails: Bool
+    var fails: Bool
+    var onEvent: ((String) -> Void)?
     /// How long each submit takes.
     var submitDelay: TimeInterval = 0
     var drawsPanelCodes = true
@@ -1508,6 +1681,7 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
                onEnd: ((VrPresenterError) -> Void)?) throws {
         events.add("presenter.start")
         saidBeforeStart = said
+        onEvent?("start")
         if fails || refreshHz <= 0 { throw VrPresenterError.noDisplay }
         _ = try VrPresenter.period(refreshHz: refreshHz)
         self.refreshHz = refreshHz
@@ -1516,7 +1690,10 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
         self.onEnd = onEnd
     }
 
-    @MainActor func stop() { events.add("presenter.stop") }
+    @MainActor func stop() {
+        events.add("presenter.stop")
+        onEvent?("stop")
+    }
 
     /// Each card of text it was handed, in order.
     private(set) var said: [VrWords?] = []
@@ -1554,6 +1731,9 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
         return stats
     }
 
+    let mirror = NSView()
+    @MainActor func makeMirror() -> NSView? { mirror }
+
     var submitted: [Submit] { lock.withLock { submits } }
 
     /// One refresh, as the presenter's link thread makes it, drawing the picture of `drawn` for
@@ -1580,6 +1760,7 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
     var events: VrEvents?
     let eyeSize: (width: UInt32, height: UInt32)?
     let codec = VideoCodec.hevc
+    let refreshMilliHz: UInt32
     /// Runs as the session takes the link in.
     var onLanding: (() -> Void)?
     /// The close needs the main thread, as the real link's does.
@@ -1600,9 +1781,10 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
     private var waiting: [PunktfunkVrOutput] = []
     private var closed = false
 
-    init(eyeSize: (width: UInt32, height: UInt32)? = (2000, 2040), offsetNs: Int64 = 0,
-         startFails: Bool = false, framesOnStart: Int = 0, sendGate: DispatchSemaphore? = nil) {
+    init(eyeSize: (width: UInt32, height: UInt32)? = (2000, 2040), refreshMilliHz: UInt32 = 89_910,
+         offsetNs: Int64 = 0, startFails: Bool = false, framesOnStart: Int = 0, sendGate: DispatchSemaphore? = nil) {
         self.eyeSize = eyeSize
+        self.refreshMilliHz = refreshMilliHz
         self.offsetNs = offsetNs
         self.startFails = startFails
         self.framesOnStart = framesOnStart
@@ -1666,6 +1848,12 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
     }
 
     func stopRoomScreen() { events?.add("room.stop") }
+
+    /// Answers as a host does: its next layout names the eyes alone.
+    func askForEyesOnly() {
+        events?.add("room.eyesOnly")
+        tell(named: false)
+    }
 
     var sent: [PunktfunkVrState] { lock.withLock { states } }
     /// The host's outputs not yet pulled.

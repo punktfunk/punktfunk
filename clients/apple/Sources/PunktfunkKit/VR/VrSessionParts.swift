@@ -3,7 +3,7 @@
 // budget. `VrStreamSessionTests` replaces each one with a fake.
 
 #if os(macOS)
-import Foundation
+import AppKit
 import os
 import PunktfunkCore
 
@@ -49,15 +49,27 @@ protocol VrPresenting: AnyObject {
     func submitRoomScreen(_ image: ReadyImage)
     func setRoomScreen(_ state: VrRoomScreenState)
     func stats() -> VrPresentStats
+    /// A view that shows what the wearer sees. Asked after the start; nil when there can be none.
+    @MainActor func makeMirror() -> NSView?
 }
 
-extension VrPresenter: VrPresenting {}
+extension VrPresenter: VrPresenting {
+    @MainActor func makeMirror() -> NSView? {
+        let process = ProcessInfo.processInfo
+        guard VrMirrorRule.allowed(asked: process.environment["PUNKTFUNK_VR_MIRROR"],
+                                   osMajor: process.operatingSystemVersion.majorVersion) else { return nil }
+        return VrMirrorView(presenter: self)
+    }
+}
 
 /// A connection that came up, with its decoders and audio once started.
 protocol VrStreamLink: AnyObject, Sendable {
     /// Each eye's render size as the host answered; nil when it answered without VR.
     var eyeSize: (width: UInt32, height: UInt32)? { get }
     var codec: VideoCodec { get }
+    /// The rate the host answered with, in millihertz. A host with a cap for this device answers with
+    /// less than the ask.
+    var refreshMilliHz: UInt32 { get }
     /// Host clock minus this Mac's `CLOCK_REALTIME`, live: a re-sync moves it. Takes the
     /// connection's lock.
     var clockOffsetNs: Int64 { get }
@@ -82,6 +94,9 @@ protocol VrStreamLink: AnyObject, Sendable {
     func startRoomScreen(onPicture: @escaping @Sendable (ReadyImage) -> Void,
                          onEnd: @escaping @Sendable () -> Void) -> Bool
     func stopRoomScreen()
+    /// Asks the host to end the room screen's stream. Its next layout names the eyes alone. The host may
+    /// start the stream again only once a later ask names the room screen.
+    func askForEyesOnly()
     /// Stops decode and audio, then closes the connection; `quit` first tells the host the user
     /// quit, so it holds no session for a redial. Blocks for the joins, part of them on the main
     /// thread, so never call it there.
@@ -231,6 +246,7 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
 
     var eyeSize: (width: UInt32, height: UInt32)? { connection.vrEyeSize }
     var codec: VideoCodec { connection.videoCodec }
+    var refreshMilliHz: UInt32 { connection.refreshMilliHz }
     var clockOffsetNs: Int64 { connection.clockOffsetNs }
 
     func send(_ state: PunktfunkVrState) -> Bool { connection.sendVrState(state) }
@@ -298,6 +314,13 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
         roomScreenPipeline = nil
         lock.unlock()
         if let pipeline { DispatchQueue.main.sync { MainActor.assumeIsolated { pipeline.stop() } } }
+    }
+
+    func askForEyesOnly() { connection.requestScreens(Self.eyesOnly(connection.screenLayout().screens)) }
+
+    /// The host's own records without the room screen's.
+    static func eyesOnly(_ layout: [PunktfunkScreen]) -> [PunktfunkScreen] {
+        layout.filter { $0.index != VrRoomScreenFeed.screen }
     }
 
     /// How a stream ended by itself, in the classes `SessionEndRoute` reads a session's end in,

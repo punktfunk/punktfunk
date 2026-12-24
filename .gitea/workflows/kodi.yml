@@ -7,7 +7,8 @@
 #   …/repository/repository.punktfunk-<its own version>.zip
 #
 # A tag also attaches the zip to the Gitea release. The repository itself is a small add-on that
-# only names those addresses. Kodi finds it through docs-site/public/kodi/index.html.
+# only names those addresses. The website's /kodi page (unom/punktfunk-website) links to its zip by
+# version: raise both together.
 #
 # Cross-compiled like deb.yml's arm64 client: the fleet has no arm64 runner.
 name: kodi
@@ -35,8 +36,6 @@ on:
       - 'clients/decky/assets/icon.png'
       - 'clients/shared/**'
       - 'packaging/kodi/**'
-      - 'docs-site/public/kodi/**'
-      - 'docs-site/vite.config.ts'
       - 'ci/skia-binaries.sh'
       - 'scripts/ci/ensure-sccache.sh'
       - 'scripts/ci/gitea-release.sh'
@@ -66,13 +65,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: The docs site offers this repository version
+      - name: Repository version
         run: |
           V=$(sed -n 's/^<addon .* version="\([^"]*\)".*/\1/p' packaging/kodi/repository.punktfunk/addon.xml)
-          for file in docs-site/public/kodi/index.html docs-site/vite.config.ts; do
-            grep -qF "repository.punktfunk-$V.zip" "$file" \
-              || { echo "ERROR: $file does not name repository $V"; exit 1; }
-          done
+          test -n "$V"
           echo "REPOSITORY=repository.punktfunk-$V.zip" >> "$GITHUB_ENV"
 
       - name: sccache (no-op once the image bakes it)
