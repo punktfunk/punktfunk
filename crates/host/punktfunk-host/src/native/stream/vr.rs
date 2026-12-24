@@ -24,6 +24,8 @@ use crate::vdisplay::{Compositor, DisplayKind, VirtualDisplay, VirtualOutput};
 
 #[cfg(target_os = "linux")]
 pub(crate) use imp::running;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use imp::tests::vr_host;
 #[cfg(target_os = "linux")]
 pub(in crate::native) use imp::*;
 #[cfg(not(target_os = "linux"))]
@@ -2337,6 +2339,16 @@ mod imp {
             let fake = steamvr::fake::Fake::new(setup);
             *STEAMVR.lock().unwrap_or_else(|e| e.into_inner()) = Some(fake.clone());
             fake
+        }
+
+        /// This process's VR host, for tests outside `native`. It offers VR when its SteamVR is
+        /// `installed`, and runs until the caller drops it.
+        pub(crate) fn vr_host(installed: bool) -> Arc<VrHost> {
+            fake_steamvr(steamvr::fake::Setup {
+                installed,
+                ..Default::default()
+            });
+            VrHost::start(true).expect("a vr host")
         }
 
         /// The SteamVR [`fake_steamvr`] set, else the owner's, running, whose driver is the
