@@ -229,7 +229,9 @@ impl Join {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn connect(&self, params: ConnectParams) -> Result<NativeClient, PunktfunkError> {
+    /// `params` as a join, with `params.pin` as the host's pin, on this device's ML-DSA-87
+    /// identity. How it ended has been told when this returns.
+    pub fn connect(&self, params: ConnectParams) -> Result<NativeClient, PunktfunkError> {
         let fp = params.pin.ok_or(PunktfunkError::InvalidArg("pin"))?;
         let identity = crate::trust::load_or_create_pq_identity().map_err(|e| {
             tracing::error!(error = %format!("{e:#}"), "ML-DSA-87 identity unavailable");
