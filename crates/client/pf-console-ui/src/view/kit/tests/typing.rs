@@ -202,6 +202,26 @@ fn a_field_of_digits_holds_no_space() {
     assert_eq!(held("").as_deref(), Some(""));
 }
 
+/// Left and right mean nothing on a row of a form. They give no pulse, and nothing moves.
+#[test]
+fn a_form_ignores_a_step_sideways() {
+    let mut bed = form(1);
+    for row in ["#0", "name", "password", "pin", "address", "save"] {
+        assert_eq!(bed.focus().as_deref(), Some(row));
+        let shot = Shot::of(&mut bed);
+        for dir in [Left, Right] {
+            assert!(bed.go(dir).is_none(), "{dir:?} on {row}");
+            for _ in 0..4 {
+                assert!(Shot::of(&mut bed).same(&shot, bed.rect), "{dir:?} on {row}");
+            }
+        }
+        assert_eq!(bed.focus().as_deref(), Some(row));
+        bed.go(Down);
+        bed.settle();
+    }
+    assert!(bed.screen.open.is_none() && bed.screen.saved == 0);
+}
+
 /// The form with this field open and its keyboard up.
 fn open(field: usize) -> Fields_ {
     let mut bed = form(0);

@@ -128,6 +128,9 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
     /// Hands the tree an input through `act` and answers with what the tree did and the
     /// messages that came of it. A message of another type than `M` is another screen's
     /// component used here, and is dropped.
+    ///
+    /// A handler took an event when it sent a message, or when it prevented the default: that is what
+    /// the tree does on its own, so then nothing comes of the event at all.
     pub(super) fn input<T, M: 'static>(
         &mut self,
         act: impl FnOnce(&mut Tree, Fire) -> T,
@@ -155,8 +158,9 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 | Did::Back => Rc::new(()),
             };
             // The tree has chosen the node; the virtual DOM asks no other.
-            runtime.handle_event(event, Event::new(data, false), ElementId(name));
-            queue.borrow().len() > before
+            let did = Event::new(data, false);
+            runtime.handle_event(event, did.clone(), ElementId(name));
+            queue.borrow().len() > before || !did.default_action_enabled()
         });
         let sent = queue.take().into_iter().filter_map(|m| {
             let m = m.downcast::<M>().ok();

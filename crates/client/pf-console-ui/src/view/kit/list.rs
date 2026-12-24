@@ -46,7 +46,8 @@ pub(crate) fn List(
     onpick: EventHandler<usize>,
     /// A click or a tap on a row, where that is something else than OK.
     onpress: Option<EventHandler<usize>>,
-    /// Left (−1) or right (1) on a row. Without it such a step is refused.
+    /// Left (−1) or right (1) on a row, which is the screen's then. Without it a form, a list with
+    /// `ontyped`, ignores such a step, and any other list refuses it.
     onadjust: Option<EventHandler<(usize, i32)>>,
     /// A press on a slider's track, and how far along it, 0–1.
     onseek: Option<EventHandler<(usize, f32)>>,
@@ -160,6 +161,9 @@ fn Line(
                     MenuDir::Right => 1,
                     _ => return,
                 };
+                if onadjust.is_some() || ontyped.is_some() {
+                    e.prevent_default();
+                }
                 onadjust.iter().for_each(|f| f.call((i, by)));
             },
             onpointer: move |e: Event<Touched>| {

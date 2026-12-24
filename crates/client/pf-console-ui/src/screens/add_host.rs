@@ -563,6 +563,7 @@ mod tests {
         bed.go(Down);
         bed.ok();
         assert_eq!(bed.screen.title(), "100.64.0.5");
+        assert!(bed.go(Right).is_none(), "nothing to change on an action");
         bed.pad(MenuEvent::Back);
         assert!(
             bed.screen.picked.is_none() && bed.fx.nav.is_none(),

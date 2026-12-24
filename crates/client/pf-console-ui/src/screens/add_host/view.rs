@@ -18,7 +18,7 @@ pub(crate) fn View(
     if let Some(rows) = menu {
         return rsx! {
             column { fill: true, grow: true, onback: |_| send(Msg::Shut),
-                List { rows, at: 0, anew: true, onpick: |i| send(Msg::Act(i)) }
+                List { rows, at: 0, anew: true, onpick: |i| send(Msg::Act(i)), onadjust: |_| () }
             }
         };
     }

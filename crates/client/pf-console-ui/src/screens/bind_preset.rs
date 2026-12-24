@@ -171,6 +171,18 @@ mod tests {
         Testbed::new(screen(), &[host(bound)])
     }
 
+    /// Left and right are refused: a choice has nothing to step. No row moves for it.
+    #[test]
+    fn a_step_sideways_is_refused_in_place() {
+        let mut bed = bed(Some("p1"));
+        bed.settle();
+        for dir in [MenuDir::Left, MenuDir::Right] {
+            assert!(matches!(bed.go(dir), Some(MenuPulse::Boundary)));
+            assert!(!bed.screen.moves(), "{dir:?}");
+        }
+        assert!(bed.fx.cmds.is_empty());
+    }
+
     #[test]
     fn choosing_a_preset_binds_and_no_default_clears() {
         let mut bed = bed(Some("p1"));
