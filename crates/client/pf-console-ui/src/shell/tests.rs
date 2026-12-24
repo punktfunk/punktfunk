@@ -664,18 +664,19 @@ fn a_woken_host_connects_once() {
 }
 
 /// A pairing result belongs to the Pair screen that sent its request: another host's Pair
-/// screen on top neither shows it nor closes on it.
+/// screen on top neither shows it nor closes on it. A failure leaves its own screen up, and the
+/// screen can ask again.
 #[test]
 fn a_pairing_result_stays_with_its_own_host() {
     let rows = hosts();
     let (a, b) = (rows[0].clone(), rows[1].clone());
     let (mut s, console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::Pair(crate::screens::pair::PairScreen::new(
+        Screen::Pair(crate::view::Hosted::of(crate::screens::pair::Pair::new(
             &b,
             "deck",
             crate::screens::pair::Offer::Any,
-        )),
+        ))),
     ]);
     let paired = |req, key: &str| PairStatus {
         req,
@@ -688,14 +689,22 @@ fn a_pairing_result_stays_with_its_own_host() {
         matches!(s.stack.last(), Some(Screen::Pair(_))),
         "B's screen stays"
     );
-    // Request access is B's first row.
-    s.handle_menu(MenuEvent::Confirm);
-    let asked = (s.bus.drain().into_iter())
-        .find_map(|c| match c {
+    // Request access is B's first row. It sends nothing while it waits for an answer.
+    let ask = |s: &mut Shell| {
+        s.handle_menu(MenuEvent::Confirm);
+        let sent = s.bus.drain().into_iter().find_map(|c| match c {
             ConsoleCmd::RequestAccess { req, .. } => Some(req),
             _ => None,
-        })
-        .expect("B's screen sent its request");
+        });
+        sent.expect("B's screen sent its request")
+    };
+    let failed = PairStatus {
+        req: ask(&mut s),
+        phase: PairPhase::Failed("No.".into()),
+    };
+    console.set_pair(failed);
+    s.sync();
+    let asked = ask(&mut s);
     console.set_pair(paired(asked, &b.key));
     s.sync();
     assert!(
@@ -2756,11 +2765,11 @@ fn every_screen_speaks_its_focus() {
         Screen::Library(LibraryScreen::new(&host)),
         Screen::Settings(sc::settings::SettingsScreen::new(ctx.store)),
         Screen::AddHost(crate::view::Hosted::of(sc::add_host::AddHost::new())),
-        Screen::Pair(sc::pair::PairScreen::new(
+        Screen::Pair(crate::view::Hosted::of(sc::pair::Pair::new(
             &hosts()[2],
             "deck",
             sc::pair::Offer::Any,
-        )),
+        ))),
         Screen::PinHosts(sc::pin_hosts::PinHostsScreen::new(
             "p1".into(),
             "Couch".into(),

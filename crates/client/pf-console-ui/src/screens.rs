@@ -684,7 +684,7 @@ screens! {
     Library(library::LibraryScreen),
     Settings(settings::SettingsScreen),
     AddHost(Hosted<add_host::AddHost>),
-    Pair(pair::PairScreen),
+    Pair(Hosted<pair::Pair>),
     PinHosts(pin_hosts::PinHostsScreen),
     /// Which preset the host's primary tile connects with.
     BindPreset(Hosted<bind_preset::BindPreset>),

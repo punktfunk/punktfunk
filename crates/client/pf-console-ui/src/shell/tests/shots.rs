@@ -1157,11 +1157,11 @@ fn store_shots_in_language() {
     let mut s = rig.shell(
         vec![
             Screen::Home(HomeScreen::new()),
-            Screen::Pair(crate::screens::pair::PairScreen::new(
+            Screen::Pair(crate::view::Hosted::of(crate::screens::pair::Pair::new(
                 &studio,
                 "Living Room TV",
                 crate::screens::pair::Offer::Any,
-            )),
+            ))),
         ],
         LibraryShared::default(),
     );

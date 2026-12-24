@@ -605,11 +605,11 @@ fn forms(g: &mut Gate) {
     let steambox = hosts()[2].clone();
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::Pair(crate::screens::pair::PairScreen::new(
+        Screen::Pair(crate::view::Hosted::of(crate::screens::pair::Pair::new(
             &steambox,
             "deck",
             crate::screens::pair::Offer::Any,
-        )),
+        ))),
     ]);
     g.look(&mut s, "pair", true);
     press(&mut s, &[MenuEvent::Confirm]);

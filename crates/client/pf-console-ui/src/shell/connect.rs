@@ -472,9 +472,10 @@ impl Shell {
             (self.hosts.iter()).find(|h| !h.fp_hex.is_empty() && h.fp_hex == i.fp_hex)
         });
         if let Some(row) = row {
-            use crate::screens::pair::{Offer, PairScreen};
-            let screen = PairScreen::new(row, &self.device.name, Offer::PinOnly);
-            self.apply_nav(Nav::Push(Box::new(Screen::Pair(screen))));
+            use crate::screens::pair::{Offer, Pair};
+            let pair = Pair::new(row, &self.device.name, Offer::PinOnly);
+            let screen = Screen::Pair(crate::view::Hosted::of(pair));
+            self.apply_nav(Nav::Push(Box::new(screen)));
         }
     }
 

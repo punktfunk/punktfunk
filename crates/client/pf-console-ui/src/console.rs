@@ -6,9 +6,11 @@
 //! knows a `VkImage`, an SDL event, or a JNI env.
 
 use crate::model::{ConsoleBus, ConsoleCmd, ConsoleShared, HostRow};
+use crate::screens::pair::{Offer, Pair};
 use crate::screens::Screen;
 use crate::shell::{ConsoleOptions, Shell};
 use crate::theme::Fonts;
+use crate::view::Hosted;
 use anyhow::Result;
 use pf_client_core::console::{OverlayAction, PointerInput, SessionPhase};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
@@ -489,11 +491,7 @@ fn entry_stack(entry: ConsoleEntry, device_name: &str) -> Vec<Screen> {
         ConsoleEntry::Home => vec![Screen::Home(crate::screens::home::HomeScreen::new())],
         ConsoleEntry::Pair(host) => vec![
             Screen::Home(crate::screens::home::HomeScreen::new()),
-            Screen::Pair(crate::screens::pair::PairScreen::new(
-                &host,
-                device_name,
-                crate::screens::pair::Offer::Any,
-            )),
+            Screen::Pair(Hosted::of(Pair::new(&host, device_name, Offer::Any))),
         ],
         // The Games tab's root.
         ConsoleEntry::Library(host)

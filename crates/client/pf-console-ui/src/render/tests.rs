@@ -131,6 +131,11 @@ impl Tree {
         Some((id, self.on_screen(on)))
     }
 
+    /// The node that has focus shows it, so that a plate is on it or on its way there.
+    pub(crate) fn has_plate(&self) -> bool {
+        self.shows_focus().is_some()
+    }
+
     /// The plate still travels, fades or dips.
     pub(crate) fn plate_busy(&self) -> bool {
         self.plate.busy()

@@ -167,7 +167,8 @@ impl<S: Drawn> Testbed<Hosted<S>> {
         // Two things that are drawn in one node of the screen's share its id.
         let named = |(node, id, rect, opacity)| (format!("{id} {node}"), rect, opacity);
         let mut broken = rules.frame(stands.map(named));
-        broken.extend(rules.plate(tree.focused(), tree.plate_busy()));
+        let on = tree.focused().filter(|_| tree.has_plate());
+        broken.extend(rules.plate(on, tree.plate_busy()));
         assert!(broken.is_empty(), "{broken:?} at {:.3} s", self.t);
     }
 }

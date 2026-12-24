@@ -14,6 +14,7 @@ use crate::library::LibraryGame;
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::Pointer;
 use crate::screens::library::LibraryScreen;
+use crate::screens::pair::{Offer, Pair};
 use crate::screens::profiles::ProfileBook;
 use crate::screens::{Ctx, Device, Outbox, Screen, ScreenView};
 use crate::store::{PresetEntry, SettingsStore};
@@ -838,11 +839,10 @@ impl CardMenu {
                 fx.cmds.push(ConsoleCmd::wake(&key, false));
                 fx.pop();
             }
-            Action::Pair => fx.replace(Screen::Pair(super::pair::PairScreen::new(
-                self.host(),
-                &ctx.device.name,
-                super::pair::Offer::Any,
-            ))),
+            Action::Pair => {
+                let pair = Pair::new(self.host(), &ctx.device.name, Offer::Any);
+                fx.replace(Screen::Pair(Hosted::of(pair)));
+            }
             Action::AddHost => {
                 save_host(self.host(), fx);
                 fx.pop();
