@@ -81,6 +81,9 @@ final class SettingsResetTests: XCTestCase {
         ConsoleSettings.apply(handed, defaults)
         XCTAssertFalse(VrGazeConsent.isGiven(defaults))
         XCTAssertEqual(ConsoleSettings.document(defaults)["vr_share_gaze"] as? Bool, false)
+        let kept = try XCTUnwrap(defaults.dictionary(forKey: ConsoleSettings.documentKey))
+        XCTAssertFalse(kept.isEmpty)
+        XCTAssertNil(kept["vr_share_gaze"], "no old consent is kept")
     }
     #endif
 }
