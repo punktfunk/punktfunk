@@ -1,7 +1,7 @@
 //! A console's one tree with more than one scope in it: the shell's, and that of each screen.
 
 use super::*;
-use crate::render::{Absent, Align, Mounted, Pin, ScopeKey};
+use crate::render::{Absent, Align, Mounted, Pin, ScopeKey, Speed};
 use skia_safe::{Color, Surface};
 
 /// Fills its node with one colour.
@@ -36,6 +36,7 @@ struct Rig {
     screen: ScopeKey,
     band: NodeId,
     page: Surface,
+    dt: f64,
 }
 
 impl Rig {
@@ -60,12 +61,13 @@ impl Rig {
             screen,
             band,
             page,
+            dt: 1.0 / 60.0,
         }
     }
 
     /// One frame of the shell, and of the screen in the room that has for it.
     fn frame(&mut self) {
-        let (ui, k, dt) = (Frame::default(), 1.0, 1.0 / 60.0);
+        let (ui, k, dt) = (Frame::default(), 1.0, self.dt);
         let fire: Fire = &mut |_, _| false;
         FONTS.with(|fonts| {
             let all = Rect::from_wh(400.0, 300.0);
@@ -240,6 +242,45 @@ fn a_scope_leaves_from_where_it_is() {
             last = now;
         }
         assert!(last.1 < 0.02 && last.0.top > 110.0, "{last:?}");
+    }
+}
+
+/// It keeps its speed then, however often it is sent elsewhere.
+#[test]
+fn a_scope_that_is_sent_elsewhere_keeps_its_speed() {
+    let way = |x, y| Absent {
+        x,
+        y,
+        speed: Speed::Spring(220.0, 26.0),
+        ..Absent::FADED
+    };
+    for after in [40, 80, 160] {
+        let mut rig = Rig::new();
+        rig.dt = 0.001;
+        rig.tree.enter(rig.screen).come(way(900.0, 0.0));
+        let mut was: Vec<(f32, f32)> = Vec::new();
+        for i in 0..900 {
+            let screen = rig.tree.enter(rig.screen);
+            match i {
+                _ if i == after => screen.leave(way(-900.0, 300.0)),
+                _ if i == 2 * after => screen.come(way(0.0, 0.0)),
+                _ if i == 3 * after => screen.leave(way(0.0, -700.0)),
+                _ => {}
+            }
+            rig.frame();
+            let screen = rig.tree.enter(rig.screen);
+            let root = screen.root();
+            let at = screen.node(root).moved.by;
+            if let [.., a, b] = was[..] {
+                let jolt = |a: f32, b: f32, c: f32| ((c - b) - (b - a)).abs();
+                let most = jolt(a.0, b.0, at.0).max(jolt(a.1, b.1, at.1));
+                assert!(most < 1.0, "{after}, {i}: {a:?} {b:?} {at:?}");
+            }
+            was.push(at);
+            if screen.gone() {
+                break;
+            }
+        }
     }
 }
 

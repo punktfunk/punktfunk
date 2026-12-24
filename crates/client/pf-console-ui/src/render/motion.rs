@@ -110,6 +110,10 @@ impl Absent {
     };
 }
 
+/// The speed that a bent way's own spring starts with, 1/s: it then gets about as far as 1 on the
+/// springs that screens move on, which is what a spring comes to rest by.
+const BENT_V: f64 = 20.0;
+
 /// What leaves on a spring is gone after this many seconds, however far it has got. It is long
 /// enough for every spring of [`crate::anim`] to get there.
 const LEAVES_WITHIN: f64 = 0.6;
@@ -276,8 +280,9 @@ pub(super) struct Motion {
     off: Spring,
     /// How it stands at 1. `None`: as its painter draws a row before it comes, or faded.
     absent: Option<Absent>,
-    /// What takes it from the way it came to the way it goes, and how much of that is left.
-    bent: Option<(Absent, Spring)>,
+    /// What takes it from the way it came to the way it goes, and how much of that is left: for how
+    /// far apart the two were, and for how fast it was.
+    bent: Option<[(Absent, Spring); 2]>,
     /// The tree's clock when it has left at the latest, on a spring.
     until: f64,
     /// [`super::Attr::Held`]
@@ -407,32 +412,42 @@ impl Motion {
     }
 
     /// Has it go to `to` from where it is, which may be on its way in from elsewhere. What the two
-    /// ways differ by there goes to nothing beside it.
+    /// ways differ by there goes to nothing beside it, from the speed it has.
     pub(super) fn bend(&mut self, to: Absent) {
-        let off = self.off.pos;
-        let Some(was) = self.absent.replace(to).filter(|_| off != 0.0) else {
+        let off = self.off;
+        let Some(was) = self.absent.replace(to).filter(|_| off.pos != 0.0) else {
             return;
         };
-        let (left, still) = self.bent();
-        let part = |was: f64, to: f64, left: f64| (was - to) * off + left * still;
-        let by = Absent {
-            x: part(was.x, to.x, left.x),
-            y: part(was.y, to.y, left.y),
-            scale: part(was.scale, to.scale, left.scale),
-            opacity: part(was.opacity, to.opacity, left.opacity),
+        let part = |by: f64, left: Absent, per: f64| Absent {
+            x: ((was.x - to.x) * by + left.x) / per,
+            y: ((was.y - to.y) * by + left.y) / per,
+            scale: ((was.scale - to.scale) * by + left.scale) / per,
+            opacity: ((was.opacity - to.opacity) * by + left.opacity) / per,
             speed: to.speed,
         };
-        self.bent = Some((by, Spring::rest(1.0)));
+        let far = part(off.pos, self.bent(|s| s.pos), 1.0);
+        let fast = part(off.vel, self.bent(|s| s.vel), BENT_V);
+        let goes = Spring {
+            pos: 0.0,
+            vel: BENT_V,
+        };
+        self.bent = Some([(far, Spring::rest(1.0)), (fast, goes)]);
     }
 
-    /// What [`Self::bend`] left to go, and how much of it that is by now, 0–1.
-    fn bent(&self) -> (Absent, f64) {
-        let straight = Absent {
+    /// What [`Self::bend`] left to go, by what `read` has of its springs.
+    fn bent(&self, read: fn(&Spring) -> f64) -> Absent {
+        let mut sum = Absent {
             scale: 0.0,
             ..Absent::FADED
         };
-        self.bent
-            .map_or((straight, 0.0), |(by, left)| (by, left.pos))
+        for (by, left) in self.bent.iter().flatten() {
+            let much = read(left);
+            sum.x += by.x * much;
+            sum.y += by.y * much;
+            sum.scale += by.scale * much;
+            sum.opacity += by.opacity * much;
+        }
+        sum
     }
 
     /// Has it stand where it goes to, at once: there, or gone.
@@ -489,12 +504,11 @@ impl Motion {
         let to = f64::from(u8::from(self.leaves));
         let speed = self.speed();
         speed.step(&mut self.off, to, dt);
-        if let Some((by, left)) = &mut self.bent {
+        for (by, left) in self.bent.iter_mut().flatten() {
             by.speed.step(left, 0.0, dt);
         }
-        self.bent = self
-            .bent
-            .filter(|(_, left)| (left.pos, left.vel) != (0.0, 0.0));
+        let goes = |(_, left): &(Absent, Spring)| (left.pos, left.vel) != (0.0, 0.0);
+        self.bent = self.bent.filter(|bent| bent.iter().any(goes));
         let late = matches!(speed, Speed::Spring(..)) && age >= self.until;
         if self.leaves && (self.off.pos > 0.999 || late) {
             self.vanish();
@@ -507,6 +521,7 @@ impl Motion {
         let held = self.held.is_some() && !self.leaves;
         let there = there && self.off.vel == 0.0 && (self.off.pos == 0.0 || held || self.gone());
         there
+            && self.bent.is_none()
             && self.setting.as_ref().is_none_or(|s| s.was.is_none())
             && self.coming.is_none()
             && self.tracks.iter().flatten().all(Track::still)
@@ -802,7 +817,7 @@ impl Tree {
             let off = motion.go(age, dt);
             gone |= !was && motion.gone();
             let mut absent = motion.absent.unwrap_or(Absent::FADED);
-            let (mut bent, left) = motion.bent();
+            let mut bent = motion.bent(|s| s.pos);
             if reduced {
                 (bent.x, bent.y, bent.scale) = (0.0, 0.0, 0.0);
                 // What would only move comes from nothing.
@@ -835,10 +850,10 @@ impl Tree {
                 (track.as_ref()).map_or(0.0, |t| t.adds(moves.none(), px))
             };
             let px = |moves, more| (adds(moves, k) + more * k) as f32;
-            let rise = (1.0 - card.travel) * ENTER_RISE + absent.y * off + bent.y * left;
+            let rise = (1.0 - card.travel) * ENTER_RISE + absent.y * off + bent.y;
             let grown = ENTER_SCALE + (1.0 - ENTER_SCALE) * card.travel;
-            let grown = grown * (1.0 + (absent.scale - 1.0) * off + bent.scale * left);
-            let strength = 1.0 + (absent.opacity - 1.0) * off + bent.opacity * left;
+            let grown = grown * (1.0 + (absent.scale - 1.0) * off + bent.scale);
+            let strength = 1.0 + (absent.opacity - 1.0) * off + bent.opacity;
             let strength = card.fade * strength;
             // A spring runs past its goal, and nothing is smaller than gone.
             let scale = |len: f32| {
@@ -849,7 +864,7 @@ impl Tree {
             let opacity = motion.now(Moves::Opacity).unwrap_or(1.0) * strength;
             n.moved = Moved {
                 by: (
-                    px(Moves::X, right + absent.x * off + bent.x * left) + behind.0,
+                    px(Moves::X, right + absent.x * off + bent.x) + behind.0,
                     px(Moves::Y, rise + down) + behind.1,
                 ),
                 glides,
