@@ -17,7 +17,7 @@ event, see [Events & hooks](/docs/automation#hooks).
 | `game.launching` | the host is about to start a launched game; not when it picks up one still running | app id, title, store, client, fingerprint, plane, preset, `profile` |
 | `game.running` | a launched game's own process runs (not just its launcher) | app id, title, store, client, fingerprint, plane, preset, `profile` |
 | `game.window` | the game's window reaches the screen, often 5–40 s after `game.running`; not on every host (see [below](#reacting-to-a-game-not-a-stream)) | the same, plus the window's `title` and `app_id` |
-| `game.exited` | a launched game is gone | the same, plus `reason`: `exited` (the player quit or it crashed) or `terminated` (the host closed it, per [these settings](/docs/when-a-game-ends)) |
+| `game.exited` | a launched game is gone, also when it outlived its stream | the same, plus `reason`: `exited` (the player quit or it crashed) or `terminated` (the host closed it, per [these settings](/docs/when-a-game-ends)) |
 | `pairing.pending` | an unpaired device knocks, once per device | name, fingerprint, plane (`native` for a browser too: it pairs into the same store) |
 | `pairing.completed` / `pairing.denied` | a pairing is approved / denied | name, fingerprint, plane |
 | `access.granted` / `access.changed` | you pick a device's access when pairing / edit it later | device, `grants` bits, `expires_unix` (absent: no expiry) |
