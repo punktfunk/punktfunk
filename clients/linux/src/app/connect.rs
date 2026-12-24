@@ -4,6 +4,7 @@ use super::*;
 use pf_client_core::connect::CardKey;
 use pf_client_core::orchestrate::{LinkStep, Opens};
 use pf_l10n::{client, common, desktop};
+use punktfunk_core::quic::StartStatus;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -30,6 +31,8 @@ pub(super) struct Flight {
     /// The "waiting for approval" dialog with its Cancel handler. A shared slot, not a
     /// message: a dialog is a main-thread object and `AppMsg` is `Send`.
     pub(super) waiting: crate::app::gate::WaitingSlot,
+    /// The last thing a session's host waited on before the first picture.
+    pub(super) start: Option<StartStatus>,
 }
 
 impl Flight {
@@ -48,11 +51,21 @@ impl Flight {
     }
 }
 
-/// Every host's flight by [`ConnectRequest::card_key`]: hosts connect and stream side by side,
-/// each with one session at most.
+/// A session's key: its card's, and the profile it plays as (`None`: it named none). One host
+/// streams once per profile.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SessionKey {
+    pub card: CardKey,
+    pub profile: Option<String>,
+}
+
+/// Every card's connect by [`ConnectRequest::card_key`], one at a time, and every session by
+/// [`SessionKey`]: hosts stream side by side, and one host once per profile.
 #[derive(Default)]
 pub(super) struct Flights {
     pub(super) hosts: BTreeMap<CardKey, Flight>,
+    /// The running sessions, each with the connect that dialed it.
+    pub(super) sessions: BTreeMap<SessionKey, Flight>,
     /// The console or a speed test runs. The console owns the screen and the pads, a speed
     /// test owns the link, so neither shares the shell with a connect.
     alone: bool,
@@ -63,14 +76,79 @@ impl Flights {
         self.hosts.entry(key.clone()).or_default()
     }
 
-    /// `key`'s host can't take a connect now.
+    /// `key`'s card can't take a connect now: one is on its way.
     pub(super) fn busy(&self, key: &CardKey) -> bool {
         self.alone || self.hosts.get(key).is_some_and(Flight::busy)
     }
 
+    /// Every flight (for cards and for sessions) keyed by card.
+    fn all(&self) -> impl Iterator<Item = (&CardKey, &Flight)> {
+        let sessions = self.sessions.iter().map(|(at, f)| (&at.card, f));
+        self.hosts.iter().chain(sessions)
+    }
+
+    /// The profiles card `card` streams as now.
+    pub(super) fn streaming_as(&self, card: &CardKey) -> Vec<Option<String>> {
+        let of_card = self.sessions.keys().filter(|at| at.card == *card);
+        of_card.map(|at| at.profile.clone()).collect()
+    }
+
+    /// Card `card` connects or streams: what may only start on an idle host waits.
+    pub(super) fn engaged(&self, card: &CardKey) -> bool {
+        self.busy(card) || !self.streaming_as(card).is_empty()
+    }
+
+    /// A session of `card` has no first frame yet. Until it has one the card takes no other
+    /// connect, so a second click never opens the picker over a stream that is starting.
+    pub(super) fn starting(&self, card: &CardKey) -> bool {
+        let dialing = |f: &Flight| matches!(f.slot, Slot::Session(_, None));
+        (self.sessions.iter()).any(|(at, f)| at.card == *card && dialing(f))
+    }
+
+    /// A connect to `card` as `profile` can't start: the card connects already, or that
+    /// profile streams there. One that names no profile needs the host idle.
+    pub(super) fn taken(&self, card: &CardKey, profile: Option<&str>) -> bool {
+        let Some(p) = profile else {
+            return self.engaged(card);
+        };
+        let streams = self.streaming_as(card).contains(&Some(p.to_string()));
+        self.busy(card) || self.starting(card) || streams
+    }
+
+    /// Files `key`'s connect under the card its host has once it is paired as `fp_hex`, and
+    /// returns that card. A link without a fingerprint starts under its address, but the host
+    /// just saved is keyed by its pin. `None`: no connect is left, or that card is busy.
+    fn pinned(&mut self, key: &CardKey, fp_hex: &str) -> Option<CardKey> {
+        let mut connect = self.hosts.get_mut(key)?.connect.take()?;
+        connect.woken(connect.request().host.dialing(fp_hex));
+        let card = connect.request().card_key();
+        if self.busy(&card) {
+            return None;
+        }
+        self.of(&card).connect = Some(connect);
+        Some(card)
+    }
+
+    /// What card `card` shows: streaming while one of its sessions does, else what its host
+    /// waits on, else connecting while anything of it is on its way.
+    pub(super) fn phase(&self, card: &CardKey) -> Option<Phase> {
+        let mut phase = None;
+        for (_, flight) in self.all().filter(|(at, _)| *at == card) {
+            match flight.slot {
+                Slot::Free => {}
+                Slot::Session(_, Some(_)) => return Some(Phase::Streaming),
+                _ => match flight.start {
+                    Some(status) => phase = Some(Phase::Starting(status)),
+                    None => phase = phase.or(Some(Phase::Connecting)),
+                },
+            }
+        }
+        phase
+    }
+
     /// Anything at all is running.
     pub(super) fn any(&self) -> bool {
-        self.alone || self.hosts.values().any(Flight::busy)
+        self.alone || self.all().any(|(_, f)| f.busy())
     }
 
     /// Takes `key`'s slot for something that ends on its own. `false`: it is taken.
@@ -101,23 +179,36 @@ impl Flights {
         self.alone = false;
     }
 
-    /// Ends `key`'s session, or every session with `None`. `terminate` records our own end on
-    /// the child's handle, so an escalated kill does not read as a crash.
+    /// Ends every session of card `key`, or every session with `None`. `terminate` records our
+    /// own end on the child's handle, so an escalated kill does not read as a crash.
     pub(super) fn terminate(&self, key: Option<&CardKey>, grace: Duration) {
-        for (at, flight) in &self.hosts {
+        for (at, flight) in self.all() {
             if let (true, Slot::Session(child, _)) = (key.is_none_or(|k| k == at), &flight.slot) {
                 child.terminate(grace);
             }
         }
     }
 
-    /// The names of the hosts streaming, and whether any stream is on its way out.
+    /// The sessions past their first frame: each one's card and profile. An earlier one may not
+    /// have reached its seat, so no call names it.
+    fn playing(&self) -> Vec<(CardKey, Option<String>)> {
+        (self.sessions.iter())
+            .filter(|(_, f)| matches!(f.slot, Slot::Session(_, Some(_))))
+            .map(|(at, _)| (at.card.clone(), at.profile.clone()))
+            .collect()
+    }
+
+    /// The names of the hosts streaming (each host once, even when several of its profiles
+    /// stream), and whether any stream is on its way out.
     fn streams(&self) -> (Vec<&str>, bool) {
-        let (mut names, mut closing) = (Vec::new(), false);
-        for flight in self.hosts.values() {
+        let (mut seen, mut names, mut closing) = (Vec::new(), Vec::new(), false);
+        for (card, flight) in self.all() {
             match &flight.slot {
                 Slot::Session(child, Some(_)) if child.is_cancelled() => closing = true,
-                Slot::Session(_, Some(name)) => names.push(name.as_str()),
+                Slot::Session(_, Some(name)) if !seen.contains(&card) => {
+                    seen.push(card);
+                    names.push(name.as_str());
+                }
                 _ => {}
             }
         }
@@ -126,9 +217,36 @@ impl Flights {
 
     /// The sessions the banner's button would end, the ones still dialing among them.
     fn live_sessions(&self) -> usize {
-        let live = |f: &&Flight| matches!(&f.slot, Slot::Session(c, _) if !c.is_cancelled());
-        self.hosts.values().filter(live).count()
+        let live = |(_, f): &(&CardKey, &Flight)| matches!(&f.slot, Slot::Session(c, _) if !c.is_cancelled());
+        self.all().filter(live).count()
     }
+}
+
+/// Whether `route` dials again and therefore needs the exited session's `Connect` back on the
+/// card slot.
+fn route_redials(route: &ExitRoute) -> bool {
+    matches!(
+        route,
+        ExitRoute::Repair(_)
+            | ExitRoute::RedialProfile { .. }
+            | ExitRoute::Unlock { .. }
+            | ExitRoute::Wake
+    )
+}
+
+/// Restores `connect` onto `card`'s slot when `route` dials again and no other connect or
+/// dialog already holds `card`. Returns whether `connect` was restored.
+fn restore_connect_on_exit(
+    flights: &mut Flights,
+    card: &CardKey,
+    route: &ExitRoute,
+    connect: Connect,
+) -> bool {
+    if !route_redials(route) || flights.busy(card) || flights.of(card).connect.is_some() {
+        return false;
+    }
+    flights.of(card).connect = Some(connect);
+    true
 }
 
 /// The banner's line for the hosts streaming.
@@ -160,7 +278,8 @@ fn link_connect(sender: relm4::Sender<AppMsg>, req: ConnectRequest, wake: bool) 
 
 impl AppModel {
     /// A click on a card, `asleep` when the card reads its host as asleep: the connect starts,
-    /// with the magic packet first where [`Connect::start`] says, then its gate.
+    /// with the magic packet first where [`Connect::start`] says, then its gate. A click while
+    /// the card connects or one of its sessions still starts is ignored.
     pub(super) fn connect(
         &mut self,
         req: ConnectRequest,
@@ -168,10 +287,25 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         let key = req.card_key();
-        if !self.flights.busy(&key) {
+        if !self.flights.busy(&key) && !self.flights.starting(&key) {
             self.begin(req, asleep);
             self.gate(&key, sender);
         }
+    }
+
+    /// A click in the Library, `asleep` as for [`Self::connect`]. A host that streams already
+    /// says so: only its card and its page start a second profile there.
+    pub(super) fn play(
+        &mut self,
+        req: ConnectRequest,
+        asleep: bool,
+        sender: &ComponentSender<Self>,
+    ) {
+        let key = req.card_key();
+        if self.flights.phase(&key) == Some(Phase::Streaming) {
+            return self.toast(client::link_session_running());
+        }
+        self.connect(req, asleep, sender);
     }
 
     /// Starts the connect for a click and files it in its card's flight, in place of an
@@ -216,9 +350,13 @@ impl AppModel {
         }
     }
 
-    /// A link's PIN pairing held as `fp_hex`: its connect asks who plays, as the gate's own
-    /// dial does, where the link's `as=` wins over the saved pick.
+    /// A link's PIN pairing held as `fp_hex`: its connect moves to the paired host's card and
+    /// asks who plays, as the gate's own dial does, where the link's `as=` wins over the saved
+    /// pick.
     pub(super) fn paired(&mut self, key: CardKey, fp_hex: String, sender: &ComponentSender<Self>) {
+        let Some(key) = self.flights.pinned(&key, &fp_hex) else {
+            return;
+        };
         let Some(connect) = &self.flights.of(&key).connect else {
             return;
         };
@@ -241,53 +379,70 @@ impl AppModel {
         }
     }
 
-    /// Spawns the session for `key`'s connect once its trust is decided, unless its slot is
-    /// taken.
+    /// Spawns the session for `key`'s connect once its trust is decided, unless the card is
+    /// busy or its profile streams there already. The connect moves to the session, which
+    /// frees the card for a connect as another profile. `name`: that profile's display name.
     pub(super) fn start_session(
         &mut self,
         key: CardKey,
         fp_hex: String,
         tofu: bool,
         dial: WhoPlays,
+        name: Option<String>,
         sender: &ComponentSender<Self>,
     ) {
-        if !self.flights.hold(&key) {
+        if self.flights.busy(&key) {
             return;
         }
-        let Some(connect) = self.flights.of(&key).connect.as_mut() else {
-            return self.flights.release(&key);
+        let Some(mut connect) = self.flights.of(&key).connect.take() else {
+            return;
         };
         let spec = connect.dial(&fp_hex, tofu, dial);
+        let at = SessionKey {
+            card: key.clone(),
+            profile: spawn::plays_as(&spec),
+        };
+        if self.flights.taken(&key, at.profile.as_deref()) {
+            return self.toast(client::link_session_running());
+        }
         self.hosts.emit(HostsMsg::ClearError);
-        self.hosts
-            .emit(HostsMsg::SetSession(key.clone(), Some(Phase::Connecting)));
         // No settings ride along: the spawner resolves this host's effective ones
         // (globals + its preset) for both the argv and the child's spec.
-        match spawn::spawn_session(sender.input_sender().clone(), spec) {
+        match spawn::spawn_session(sender.input_sender().clone(), at.clone(), spec, name) {
             Ok(child) => {
-                self.flights.of(&key).slot = Slot::Session(child, None);
+                let flight = self.flights.sessions.entry(at).or_default();
+                flight.slot = Slot::Session(child, None);
+                flight.connect = Some(connect);
+                self.show_card(&key);
                 self.show_streams();
             }
             Err(e) => {
-                self.flights.release(&key);
-                self.hosts.emit(HostsMsg::SetSession(key, None));
+                self.show_card(&key);
                 self.hosts.emit(HostsMsg::ShowError(e));
             }
         }
     }
 
+    /// Card `card` shows what [`Flights::phase`] reads.
+    pub(super) fn show_card(&self, card: &CardKey) {
+        let phase = self.flights.phase(card);
+        self.hosts.emit(HostsMsg::SetSession(card.clone(), phase));
+    }
+
     /// The child is streaming. A pin trusted on first use is saved now, with the request's
     /// MACs.
-    pub(super) fn session_ready(&mut self, key: CardKey) {
-        let flight = self.flights.of(&key);
+    pub(super) fn session_ready(&mut self, key: SessionKey) {
+        self.flights.of(&key.card).close_waiting();
+        let Some(flight) = self.flights.sessions.get_mut(&key) else {
+            return;
+        };
         flight.close_waiting();
         let connect = flight.connect.as_mut();
         if let (Slot::Session(_, name), Some(c)) = (&mut flight.slot, &connect) {
             *name = Some(c.request().host.name.clone());
         }
         let trusted = connect.and_then(Connect::on_ready);
-        self.hosts
-            .emit(HostsMsg::SetSession(key, Some(Phase::Streaming)));
+        self.show_card(&key.card);
         self.show_streams();
         // Ready proved the advertised fingerprint. The stream is up on a pin carried in
         // memory, so a failed save says so, or the host is gone at the next launch.
@@ -306,7 +461,9 @@ impl AppModel {
     }
 
     /// The banner follows the streams: who is streaming, or that the last ones are closing.
+    /// The pages read from the store which profile each of them plays as.
     pub(super) fn show_streams(&self) {
+        self.store.set_streams(self.flights.playing());
         let (names, closing) = self.flights.streams();
         match names[..] {
             [] if closing => self.streaming.show(desktop::desktop_disconnecting(), None),
@@ -321,27 +478,34 @@ impl AppModel {
         }
     }
 
-    /// The child is gone: frees its host's slot and opens the surface [`Connect::on_exit`]
-    /// picks, with the connect's request.
+    /// The child is gone: its session's flight goes, and the surface [`Connect::on_exit`] picks
+    /// opens. A detour that dials again needs the connect back on the card
+    /// ([`restore_connect_on_exit`]); where another connect holds the card, it says what failed.
     pub(super) fn session_exited(
         &mut self,
-        key: CardKey,
+        key: SessionKey,
         code: i32,
         error: Option<pf_client_core::orchestrate::SessionError>,
         ended: Option<String>,
         sender: &ComponentSender<Self>,
     ) {
-        let flight = self.flights.of(&key);
+        self.flights.of(&key.card).close_waiting();
+        let Some(flight) = self.flights.sessions.remove(&key) else {
+            return;
+        };
         flight.close_waiting();
         // Our own Disconnect is on the child's handle, whatever exit code the kill leaves.
-        let held = std::mem::take(&mut flight.slot);
-        let cancelled = matches!(held, Slot::Session(child, _) if child.is_cancelled());
+        let cancelled = matches!(&flight.slot, Slot::Session(child, _) if child.is_cancelled());
         let outcome = ConnectOutcome::from_exit(code, error, ended, cancelled);
-        let connect = flight.connect.as_mut();
-        let exit = connect.map(|c| (c.on_exit(&outcome, None), c.request().clone()));
+        let exit = flight.connect.map(|mut c| {
+            let route = c.on_exit(&outcome, None);
+            let req = c.request().clone();
+            let restored = restore_connect_on_exit(&mut self.flights, &key.card, &route, c);
+            (route, req, restored)
+        });
         self.show_streams();
-        self.hosts.emit(HostsMsg::SetSession(key, None));
-        let Some((route, req)) = exit else {
+        self.show_card(&key.card);
+        let Some((route, req, restored)) = exit else {
             return;
         };
         match route {
@@ -354,31 +518,57 @@ impl AppModel {
                     msg
                 }));
             }
-            ExitRoute::Repair(msg) => {
+            ExitRoute::Repair(msg) if restored => {
                 self.toast(&msg);
                 // Once the pairing holds, the connect goes where `Connect::paired` says: a link's
                 // dials, as after its first pairing, and a card's goes back to the hosts.
                 gate::pin_dialog(&self.window, sender, self.identity.clone(), req);
             }
-            ExitRoute::RedialProfile { id, msg } => match req.host.pin().map(str::to_string) {
-                Some(fp_hex) => self.reask_profile(req, fp_hex, id, msg, sender),
-                None => self.hosts.emit(HostsMsg::ShowError(msg)),
-            },
+            ExitRoute::Repair(msg) => self.hosts.emit(HostsMsg::ShowError(msg)),
+            ExitRoute::RedialProfile { id, msg } if restored => {
+                match req.host.pin().map(str::to_string) {
+                    Some(fp_hex) => self.reask_profile(req, fp_hex, id, msg, sender),
+                    None => {
+                        self.flights.of(&key.card).connect = None;
+                        self.hosts.emit(HostsMsg::ShowError(msg));
+                    }
+                }
+            }
+            ExitRoute::RedialProfile { msg, .. } => self.hosts.emit(HostsMsg::ShowError(msg)),
             ExitRoute::ForgetProfileThen(msg) => {
-                self.forget_profile(&req);
+                self.forget_profile(&req, key.profile.as_deref());
                 self.hosts.emit(HostsMsg::ShowError(msg));
             }
-            ExitRoute::Unlock { id, error, sent } => match req.host.pin().map(str::to_string) {
-                Some(fp_hex) => self.reask_unlock(req, fp_hex, id, error, sent, sender),
-                None => self
-                    .hosts
+            ExitRoute::Unlock { id, error, sent } if restored => {
+                match req.host.pin().map(str::to_string) {
+                    Some(fp_hex) => self.reask_unlock(req, fp_hex, id, error, sent, sender),
+                    None => {
+                        self.flights.of(&key.card).connect = None;
+                        self.hosts
+                            .emit(HostsMsg::ShowError(error.unwrap_or_else(|| {
+                                trust::connect_reject_message(
+                                    punktfunk_core::reject::RejectReason::ProfileLocked,
+                                )
+                            })));
+                    }
+                }
+            }
+            ExitRoute::Unlock { error, .. } => {
+                self.hosts
                     .emit(HostsMsg::ShowError(error.unwrap_or_else(|| {
                         trust::connect_reject_message(
                             punktfunk_core::reject::RejectReason::ProfileLocked,
                         )
-                    }))),
-            },
-            ExitRoute::Wake => gate::wake_and_connect(&self.window, sender, req),
+                    })))
+            }
+            ExitRoute::Wake if restored => gate::wake_and_connect(&self.window, sender, req),
+            // Another connect holds the card, so the failed dial ends here.
+            ExitRoute::Wake => self
+                .hosts
+                .emit(HostsMsg::ShowError(client::dial_host_reason(
+                    &req.host.name,
+                    client::dial_no_answer(),
+                ))),
         }
     }
 
@@ -401,8 +591,9 @@ impl AppModel {
 
     /// Routes a `punktfunk://` URL by [`orchestrate::link_step`], which holds every rule a link
     /// keeps. This end raises the messages a card click raises, so a link gets the card's wake,
-    /// trust and error surfaces. A link never preempts the session of the host it names, and
-    /// only this end knows what runs; another host streams beside it.
+    /// trust and error surfaces. A link never ends a running session, and only this end knows
+    /// what runs. Another host streams beside it, and so does a profile the link names that has
+    /// its own seat on the same host ([`profile::next_step`]).
     pub(super) fn open_deep_link(&mut self, url: &str, sender: &ComponentSender<AppModel>) {
         tracing::debug!(%url, "deep link");
         let link = match pf_client_core::deeplink::parse(url) {
@@ -416,9 +607,12 @@ impl AppModel {
             &self.store.settings(),
         );
         match step {
-            Ok(LinkStep::Connect { req, .. } | LinkStep::Pair(req))
-                if self.flights.busy(&req.card_key()) =>
+            Ok(LinkStep::Connect { req, .. })
+                if self.flights.taken(&req.card_key(), req.profile.as_deref()) =>
             {
+                self.toast(client::link_session_running())
+            }
+            Ok(LinkStep::Pair(req)) if self.flights.engaged(&req.card_key()) => {
                 self.toast(client::link_session_running())
             }
             Ok(LinkStep::Connect {
@@ -482,8 +676,8 @@ mod tests {
         CardKey::parse(s)
     }
 
-    /// A slot has one owner: a second taker is refused, and `release` frees only what `hold`
-    /// took.
+    /// A slot has one owner: a second taker is refused until `release` frees it. A session
+    /// runs under its own key and leaves the card's slot alone.
     #[test]
     fn the_slot_has_one_owner() {
         let (mut flights, a) = (Flights::default(), key("a"));
@@ -492,22 +686,194 @@ mod tests {
         flights.release(&a);
         assert!(!flights.busy(&a));
 
-        flights.of(&a).slot = Slot::Session(CancelHandle::default(), None);
-        assert!(!flights.hold(&a));
+        // A session runs under its own key, so the card takes a profile read beside it.
+        fly(&mut flights, "a", Some("anna"), Some("A"));
+        assert!(flights.hold(&a));
         flights.release(&a);
-        assert!(flights.busy(&a), "a session's slot is not `hold`'s to free");
+        assert!(!flights.busy(&a));
+        assert!(flights.engaged(&a), "the session outlives the read");
     }
 
     /// A stream takes its own host only: a second host dials beside it.
     #[test]
     fn hosts_connect_side_by_side() {
         let (mut flights, a, b) = (Flights::default(), key("a"), key("b"));
-        flights.of(&a).slot = Slot::Session(CancelHandle::default(), Some("A".into()));
-        assert!(flights.busy(&a));
-        assert!(!flights.busy(&b));
+        fly(&mut flights, "a", None, Some("A"));
+        assert!(flights.engaged(&a));
+        assert!(!flights.engaged(&b));
         assert!(flights.hold(&b));
         flights.release(&b);
         assert!(flights.any(), "the stream still runs");
+    }
+
+    /// Files a session of `card` as `profile`: streaming from `name`, or still dialing.
+    fn fly(flights: &mut Flights, card: &str, profile: Option<&str>, name: Option<&str>) {
+        let at = SessionKey {
+            card: key(card),
+            profile: profile.map(str::to_string),
+        };
+        let slot = Slot::Session(CancelHandle::default(), name.map(str::to_string));
+        flights.sessions.entry(at).or_default().slot = slot;
+    }
+
+    /// One host streams once per profile: a second profile connects beside the first, the
+    /// same one is refused, and a connect naming none waits for the host to be idle.
+    #[test]
+    fn a_host_streams_once_per_profile() {
+        let (mut flights, a) = (Flights::default(), key("a"));
+        fly(&mut flights, "a", Some("anna"), Some("A"));
+        assert_eq!(flights.streaming_as(&a), [Some("anna".to_string())]);
+        assert!(!flights.busy(&a), "the card takes a second connect");
+        assert!(flights.taken(&a, Some("anna")));
+        assert!(!flights.taken(&a, Some("ben")));
+        assert!(flights.taken(&a, None));
+        assert!(flights.engaged(&a));
+        assert!(!flights.engaged(&key("b")));
+        assert!(flights.streaming_as(&key("ab")).is_empty());
+
+        // A card on its way holds off every connect to it until it is done.
+        assert!(flights.hold(&a));
+        assert!(flights.taken(&a, Some("carla")));
+    }
+
+    /// A session with no first frame holds off every other connect to its card, a second
+    /// profile's too.
+    #[test]
+    fn a_starting_session_holds_its_card() {
+        let (mut flights, a) = (Flights::default(), key("a"));
+        fly(&mut flights, "a", Some("anna"), None);
+        assert!(flights.starting(&a));
+        assert!(!flights.starting(&key("b")));
+        assert!(flights.taken(&a, Some("ben")));
+        fly(&mut flights, "a", Some("anna"), Some("A"));
+        assert!(!flights.starting(&a));
+        assert!(!flights.taken(&a, Some("ben")));
+    }
+
+    /// A link without a fingerprint starts under its address. Once paired, its connect is on
+    /// the card of the host saved by that pairing, unless that card is busy.
+    #[test]
+    fn a_paired_link_moves_to_its_hosts_card() {
+        let fp = "ab".repeat(32);
+        let host = HostTarget::typed("Desk".into(), "10.0.0.2".into(), 9777);
+        let req = ConnectRequest {
+            host: host.clone(),
+            from_link: true,
+            ..ConnectRequest::default()
+        };
+        let (typed, saved) = (req.card_key(), CardKey::of_target(&host.dialing(&fp)));
+        assert_ne!(typed, saved);
+        let mut flights = Flights::default();
+        flights.of(&typed).connect = Some(Connect::start(req.clone(), false, false));
+        assert_eq!(flights.pinned(&typed, &fp), Some(saved.clone()));
+        assert!(flights.of(&typed).connect.is_none());
+        let moved = flights.of(&saved).connect.as_ref().unwrap().request();
+        assert_eq!(moved.card_key(), saved);
+        assert!(moved.from_link);
+        assert_eq!(flights.pinned(&typed, &fp), None, "nothing left to move");
+
+        flights.of(&typed).connect = Some(Connect::start(req, false, false));
+        assert!(flights.hold(&saved));
+        assert_eq!(flights.pinned(&typed, &fp), None);
+    }
+
+    /// A card shows streaming while one of its sessions does, else what a session's host waits
+    /// on, else connecting while anything of it is on its way.
+    #[test]
+    fn a_card_shows_its_sessions() {
+        let (mut flights, a) = (Flights::default(), key("a"));
+        assert_eq!(flights.phase(&a), None);
+        flights.hold(&a);
+        assert_eq!(flights.phase(&a), Some(Phase::Connecting));
+        flights.release(&a);
+        fly(&mut flights, "a", Some("ben"), None);
+        assert_eq!(flights.phase(&a), Some(Phase::Connecting));
+        let status = StartStatus::default();
+        for ben in flights.sessions.values_mut() {
+            ben.start = Some(status);
+        }
+        assert_eq!(flights.phase(&a), Some(Phase::Starting(status)));
+        fly(&mut flights, "a", None, Some("A"));
+        assert_eq!(flights.phase(&a), Some(Phase::Streaming));
+        assert_eq!(flights.phase(&key("b")), None);
+    }
+
+    /// A card's Disconnect ends each of its sessions, the banner lists each host once, and
+    /// `live_sessions` still counts every running stream.
+    #[test]
+    fn a_card_s_disconnect_ends_every_profile() {
+        let mut flights = Flights::default();
+        for (card, profile) in [("a", Some("anna")), ("a", Some("ben")), ("b", None)] {
+            fly(&mut flights, card, profile, Some(&card.to_uppercase()));
+        }
+        assert!(!flights.hold_alone(), "a stream keeps the shell shared");
+        assert_eq!(flights.streams(), (vec!["A", "B"], false));
+        assert_eq!(flights.live_sessions(), 3);
+        flights.terminate(Some(&key("a")), Duration::ZERO);
+        assert_eq!(flights.streams(), (vec!["B"], true));
+        assert_eq!(flights.live_sessions(), 1);
+    }
+
+    /// Exiting a stream only restores its `Connect` for routes that redial, and never
+    /// clobbers a second connect already open on the same card.
+    #[test]
+    fn session_exit_preserves_open_card_connect() {
+        let (mut flights, a) = (Flights::default(), key("a"));
+        let make = |name: &str| {
+            let mut req = ConnectRequest::default();
+            req.host.name = name.into();
+            Connect::start(req, false, false)
+        };
+        flights.of(&a).connect = Some(make("picker"));
+
+        // Non-redialing exit leaves the open picker's Connect untouched.
+        assert!(!restore_connect_on_exit(
+            &mut flights,
+            &a,
+            &ExitRoute::Silent,
+            make("exited")
+        ));
+        assert_eq!(
+            flights.of(&a).connect.as_ref().unwrap().request().host.name,
+            "picker"
+        );
+
+        // Even a redialing exit does not overwrite an open picker's Connect.
+        let redial = ExitRoute::RedialProfile {
+            id: "ben".into(),
+            msg: "gone".into(),
+        };
+        assert!(!restore_connect_on_exit(
+            &mut flights,
+            &a,
+            &redial,
+            make("exited")
+        ));
+        assert_eq!(
+            flights.of(&a).connect.as_ref().unwrap().request().host.name,
+            "picker"
+        );
+
+        // Once the card slot is free, a redialing exit restores its Connect, while Silent
+        // does not.
+        flights.of(&a).connect = None;
+        assert!(!restore_connect_on_exit(
+            &mut flights,
+            &a,
+            &ExitRoute::Silent,
+            make("silent")
+        ));
+        assert!(flights.of(&a).connect.is_none());
+        assert!(restore_connect_on_exit(
+            &mut flights,
+            &a,
+            &redial,
+            make("redial")
+        ));
+        assert_eq!(
+            flights.of(&a).connect.as_ref().unwrap().request().host.name,
+            "redial"
+        );
     }
 
     /// The console and a speed test run only when nothing else does, and hold off every host
@@ -522,7 +888,7 @@ mod tests {
         flights.release_alone();
         assert!(!flights.any());
 
-        flights.of(&a).slot = Slot::Session(CancelHandle::default(), None);
+        fly(&mut flights, "a", None, None);
         assert!(!flights.hold_alone(), "a stream keeps the shell shared");
     }
 
@@ -532,11 +898,11 @@ mod tests {
     fn the_banner_follows_each_stream() {
         let mut flights = Flights::default();
         for (at, name) in [("a", Some("Alpha")), ("b", Some("Beta")), ("c", None)] {
-            let session = Slot::Session(CancelHandle::default(), name.map(str::to_string));
-            flights.of(&key(at)).slot = session;
+            fly(&mut flights, at, None, name);
         }
         assert_eq!(flights.streams(), (vec!["Alpha", "Beta"], false));
         assert_eq!(flights.live_sessions(), 3, "the dial counts for the button");
+        assert_eq!(flights.playing(), [(key("a"), None), (key("b"), None)]);
 
         flights.terminate(Some(&key("a")), Duration::ZERO);
         assert_eq!(flights.streams(), (vec!["Beta"], true));

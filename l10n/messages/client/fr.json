@@ -132,6 +132,7 @@
 	"profile_none": "Aucun profil sur cet hôte.",
 	"profile_remember_device": "Mémoriser sur cet appareil",
 	"profile_steam_sign_in": "Connexion à Steam au premier streaming",
+	"profile_streaming_here": "Streaming sur cet appareil",
 	"profile_title": "Qui joue sur {host} ?",
 	"profile_unavailable": "Indisponible",
 	"profile_wake_failed": "Impossible de préparer le bureau du profil {name} — {reason}",

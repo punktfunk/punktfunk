@@ -477,9 +477,9 @@ impl DetailPage {
             self.avatar.set_icon_name(Some(&icon));
         }
         self.status.set_label(&live.status.sentence());
-        // One session per host: the window's banner or the card's menu ends it.
-        self.connect
-            .set_sensitive(!live.status.connecting() && live.status != Status::Streaming);
+        // A host that streams already still takes Connect: it opens the picker for a second
+        // profile, or says there is no place for one. The banner and the card's menu end streams.
+        self.connect.set_sensitive(!live.status.connecting());
         self.library.set_visible(k.paired);
         let streams = !live.local;
         for row in [

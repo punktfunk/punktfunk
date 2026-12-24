@@ -96,6 +96,7 @@
 	"profile_in_use_by": "Under a profile card in the picker. device: the name of the device playing as it.",
 	"profile_locked": "Screen reader label of the lock badge on a profile that needs its password.",
 	"profile_remember_device": "Switch in the profile picker before a connect: keep the pick on this device, so the next connect plays as it without asking.",
+	"profile_streaming_here": "A profile in the picker that this device already streams as; it can't be picked twice.",
 	"profile_steam_sign_in": "Under a profile card: its Steam has no account yet, so the first stream asks for one.",
 	"profile_title": "Title of the profile picker before a connect. host: the host's name.",
 	"profile_unavailable": "Under a profile card whose desktop can't run now.",

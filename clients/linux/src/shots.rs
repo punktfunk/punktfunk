@@ -113,7 +113,8 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
         "streaming" => {
             let _ = hosts.send(HostsMsg::Probed(mock_online(ctx)));
             if let Some(k) = ctx.store.hosts().hosts.first() {
-                sender.input(crate::app::AppMsg::SessionReady(k.card_key()));
+                let phase = Some(crate::hosts::Phase::Streaming);
+                let _ = hosts.send(HostsMsg::SetSession(k.card_key(), phase));
             }
         }
         "about" | "08-about" => {

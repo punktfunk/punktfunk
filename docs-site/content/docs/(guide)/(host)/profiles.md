@@ -304,6 +304,15 @@ Anyone on a paired device may pick any profile, except one you [lock](#lock-a-pr
 [someone's own account](/docs/own-account), which asks for that person's password. What a device
 may do still depends on its [access level](/docs/access-levels).
 
+### Two profiles of one host at once
+
+The Linux app streams a second profile beside the first, in its own window. Click the host again,
+or press **Connect** on its page, and pick who plays. Your saved pick stays as it is.
+
+At least one of the two needs an **Own desktop**. The owner, the profiles that share the owner's
+desktop and the ones that take turns play one at a time. A host with nobody free says **A stream is
+already running**.
+
 ## Lock a profile
 
 A locked profile opens only on the devices you choose.

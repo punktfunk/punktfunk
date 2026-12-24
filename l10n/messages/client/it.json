@@ -132,6 +132,7 @@
 	"profile_none": "Nessun profilo su questo host.",
 	"profile_remember_device": "Ricorda su questo dispositivo",
 	"profile_steam_sign_in": "Accedi a Steam al primo streaming",
+	"profile_streaming_here": "In streaming su questo dispositivo",
 	"profile_title": "Chi gioca su {host}?",
 	"profile_unavailable": "Non disponibile",
 	"profile_wake_failed": "Impossibile preparare il desktop di {name} — {reason}",
