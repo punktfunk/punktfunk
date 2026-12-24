@@ -776,7 +776,9 @@ fn pushed(g: &mut Gate) {
     let screens: Vec<(&str, Screen)> = vec![
         (
             "grants",
-            Screen::Grants(crate::screens::grants::GrantsScreen::new()),
+            Screen::Grants(crate::view::Hosted::of(
+                crate::screens::grants::Grants::default(),
+            )),
         ),
         (
             "pad menu",

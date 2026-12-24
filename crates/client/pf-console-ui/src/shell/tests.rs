@@ -2783,7 +2783,7 @@ fn every_screen_speaks_its_focus() {
         Screen::CardMenu(sc::card_menu::CardMenu::connect_with(&host)),
         Screen::Customize(sc::library::CustomizeScreen::new()),
         Screen::Palette(sc::palette::PaletteScreen::new("violet")),
-        Screen::Grants(sc::grants::GrantsScreen::new()),
+        Screen::Grants(crate::view::Hosted::of(sc::grants::Grants::default())),
         Screen::PadMenu(sc::pad_menu::PadMenuScreen::new(
             &pad,
             sc::pad_menu::Row::ALL.to_vec(),
@@ -3248,7 +3248,9 @@ fn an_explainer_reaches_the_shells_tray_in() {
         ..crate::screens::Ctx::test(&mut settings, &library)
     };
     let band = (0.0, crate::widgets::FOOT_DETAIL_H as f32);
-    let grants = Screen::Grants(crate::screens::grants::GrantsScreen::new());
+    let grants = Screen::Grants(crate::view::Hosted::of(
+        crate::screens::grants::Grants::default(),
+    ));
     assert!(grants.view().foot(&ctx).is_some());
     assert_eq!(grants.pinned(1.0, &ctx), band);
     // No saved host to pin to: the screen says so mid-list and explains nothing below.

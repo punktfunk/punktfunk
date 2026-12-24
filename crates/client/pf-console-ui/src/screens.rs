@@ -702,7 +702,7 @@ screens! {
     /// The Background row's cards. Raised by the Interface section.
     Palette(palette::PaletteScreen),
     /// Controller grants and tests. Raised by the Controllers tab's last card.
-    Grants(grants::GrantsScreen),
+    Grants(Hosted<grants::Grants>),
     /// A pad's test and rumble rows. Raised by OK or a hold on its Controllers card.
     PadMenu(pad_menu::PadMenuScreen),
     /// A question the app asks through the console ([`prompt::Prompt`]).
