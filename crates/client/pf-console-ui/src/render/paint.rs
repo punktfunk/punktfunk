@@ -14,7 +14,6 @@ use super::scope::{FadesAs, Mounted, ScopeKey};
 use super::tree::{id, Carried, Follow, Kind, Node, Page, Scope, Scrolled, Seen, Surface, Tree};
 use super::{Fire, Look};
 use crate::anim::{approach, Spring, BUMP_C, BUMP_K, TRAY_C, TRAY_K};
-use crate::el::layout::{hand_off, take_over};
 use crate::el::places::{GroupBox, Placed};
 use crate::el::{Axis, Group, Id, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
 use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
@@ -608,9 +607,6 @@ impl Pass<'_> {
                 }
             }
         }
-        if !over {
-            self.ui.el.claim(walk.targets);
-        }
         self.ui.in_layer.set(around);
         canvas.restore();
         scope.places.remember(scope.focus.map(id));
@@ -681,8 +677,7 @@ struct Walk<'a> {
     nodes: &'a TaffyTree<Node>,
     /// The scopes that are not entered, for a [`Kind::Mount`].
     others: &'a mut [Option<Box<Scope>>],
-    /// What another scope is drawn with, and the frame whose ledger hands a plate from one tree to
-    /// another.
+    /// What another scope is drawn with.
     pass: Pass<'a>,
     root: NodeId,
     placed: &'a mut Vec<Placed>,
@@ -1177,7 +1172,6 @@ impl<'a> Walk<'a> {
         if space != on.map_or(self.lost, |on| self.ground(on).map(id)) {
             return;
         }
-        let was = self.plate.live();
         let mut strength = view.strength;
         // Where the content of what it lies on starts on screen, and how far that went.
         let at = (
@@ -1220,7 +1214,6 @@ impl<'a> Walk<'a> {
                 }
                 self.plate.set_flush(self.get(on).flush);
                 self.plate.ride(id(on), to, corner, speed);
-                take_over(self.plate, canvas, space, view.shift, ui);
                 if self.plate.space() != space {
                     // On screen it goes on from where it is, as fast and as strong.
                     let by = (-gone.0, -gone.1);
@@ -1232,7 +1225,6 @@ impl<'a> Walk<'a> {
             }
             None => (self.plate).lose(self.dt, stays.then_some(view.shift), ui),
         }
-        hand_off(self.plate, canvas, was, ui);
         // A plate still coming in from outside its viewport would be cut at its edge, and one that
         // was whole elsewhere stays whole, also once it has landed on what still fades in.
         let (clip, shown) = match self.plate.arriving() {

@@ -962,7 +962,7 @@ mod tests {
         bed.screen = home;
         let group = (HOST_GROUPING_KEY.into(), "status".into());
         bed.settings.extra.extend([group]);
-        bed.ui.el.set_dormant(true);
+        bed.screen.tree().rests(true);
         bed
     }
 

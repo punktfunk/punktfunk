@@ -232,7 +232,7 @@ impl Shell {
         );
         let side = f64::from(viewport.insets.left);
         let ink = self.backdrop.borrow().ink;
-        self.ui = self.ui.next(ink, reduce, reduced_ui, side);
+        self.ui = crate::theme::Frame::new(ink, reduce, reduced_ui, side);
         self.ui.part = canvas.device_clip_bounds();
         // A field that closed takes its text in progress with it.
         if !self.editing() {

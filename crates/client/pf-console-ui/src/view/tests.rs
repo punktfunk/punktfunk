@@ -656,7 +656,7 @@ impl Shelf {
     fn frame(&mut self) -> usize {
         let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
         let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
-        let ui = ui.next(ui.ink, true, false, 0.0);
+        let ui = Frame::new(ui.ink, true, false, 0.0);
         let (props, canvas) = (self.props(), surface.canvas());
         let step = |s: &mut Shelf, msg| {
             if let Msg::Needs(span) = msg {

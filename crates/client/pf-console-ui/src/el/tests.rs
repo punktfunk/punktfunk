@@ -261,60 +261,6 @@ fn ids_are_stable_and_distinct() {
     assert_ne!(Id::new("row", 3), Id::new("tab", 3));
 }
 
-/// Focus moving between two trees glides from where the plate left, whichever tree paints
-/// first, and the plate that left hides as the other takes over.
-#[test]
-fn the_plate_glides_between_trees() {
-    for upper_first in [true, false] {
-        let mut surface = canvas();
-        let (mut upper, mut lower) = (Tree::new(), Tree::new());
-        let lower_rect = Rect::from_xywh(400.0, 500.0, 100.0, 60.0);
-        let mut ui = Ui::default();
-        let mut frame = |upper: &mut Tree, lower: &mut Tree, s: &mut skia_safe::Surface| {
-            ui = ui.next(ui.ink, false, false, 0.0);
-            let ui = &ui;
-            let paint = |t: &mut Tree, el: El<'_>, s: &mut skia_safe::Surface| {
-                let root = El::column().child(el);
-                let f = t.layout(root, Rect::from_xywh(0.0, 0.0, 1280.0, 800.0));
-                t.paint_focus(s.canvas(), ui, f, 1.0, 1.0 / 120.0);
-            };
-            if upper_first {
-                paint(upper, target("up", 0, card(0)), s);
-                paint(lower, target("low", 0, lower_rect), s);
-            } else {
-                paint(lower, target("low", 0, lower_rect), s);
-                paint(upper, target("up", 0, card(0)), s);
-            }
-        };
-        upper.set_focus(Some(Id::new("up", 0)));
-        lower.set_focus(None);
-        for _ in 0..40 {
-            frame(&mut upper, &mut lower, &mut surface);
-        }
-        assert_eq!(upper.plate_rect().map(|p| p.0.left), Some(0.0));
-        upper.set_focus(None);
-        lower.set_focus(Some(Id::new("low", 0)));
-        frame(&mut upper, &mut lower, &mut surface);
-        frame(&mut upper, &mut lower, &mut surface);
-        let left = lower.plate_rect().map(|p| p.0.left);
-        assert!(
-            left.is_some_and(|l| l < 100.0),
-            "starts where the other plate left, not on its target: {left:?} ({upper_first})"
-        );
-        // Painting first, the plate that left learns of it a frame later.
-        frame(&mut upper, &mut lower, &mut surface);
-        assert_eq!(upper.plate_rect(), None, "the plate that left hides");
-        for _ in 0..240 {
-            frame(&mut upper, &mut lower, &mut surface);
-        }
-        assert_eq!(
-            lower.plate_rect().map(|p| p.0.left),
-            Some(400.0),
-            "and lands"
-        );
-    }
-}
-
 fn target<'a>(name: &str, i: usize, r: Rect) -> El<'a> {
     El::paint(|_, _| {})
         .id(Id::new(name, i))
@@ -388,15 +334,9 @@ fn the_plate_travels_lands_and_settles() {
     tree.set_focus(Some(Id::new("card", 0)));
     draw(&mut tree, &mut surface);
     assert_eq!(
-        tree.plate_rect(),
-        None,
-        "waits a frame for a plate leaving another tree"
-    );
-    draw(&mut tree, &mut surface);
-    assert_eq!(
         tree.plate_rect().map(|p| p.0.left),
         Some(0.0),
-        "none left, so it starts on its target"
+        "it starts on its target"
     );
     tree.move_focus(Right);
     draw(&mut tree, &mut surface);
@@ -493,22 +433,15 @@ fn a_flush_target_keeps_its_focus_on_its_edge() {
 
 /// Paint the cards in `shown` of a row of three, the plate stepping a 60 Hz frame.
 fn cards(tree: &mut Tree, shown: &[usize]) {
-    cards_in(tree, shown, &Ui::default());
-}
-
-/// [`cards`] in a given frame, whose census counts them.
-fn cards_in(tree: &mut Tree, shown: &[usize], ui: &Ui) {
     let root = El::column().children(shown.iter().map(|&i| target("card", i, card(i))));
     let frame = tree.layout(root, Rect::from_xywh(0.0, 0.0, 600.0, 600.0));
-    tree.paint_focus(canvas().canvas(), ui, frame, 1.0, 1.0 / 60.0);
+    tree.paint_focus(canvas().canvas(), &Ui::default(), frame, 1.0, 1.0 / 60.0);
 }
 
 #[test]
 fn a_vanished_target_hands_focus_to_the_nearest_and_the_plate_glides() {
     let mut tree = Tree::new();
     tree.set_focus(Some(Id::new("card", 2)));
-    // The first frame waits for a plate leaving another tree; none does.
-    cards(&mut tree, &[0, 1, 2]);
     cards(&mut tree, &[0, 1, 2]);
     assert_eq!(tree.plate_rect().map(|p| p.0.left), Some(240.0));
 
@@ -543,11 +476,6 @@ fn a_held_focus_the_frame_lacks_fades_the_plate_out() {
 
     tree.set_focus(Some(Id::new("card", 2)));
     cards(&mut tree, &[0, 1, 2]);
-    assert!(
-        tree.plate_rect().is_none(),
-        "a frame's wait for another tree's plate"
-    );
-    cards(&mut tree, &[0, 1, 2]);
     assert_eq!(
         tree.plate_rect().map(|p| p.0.left),
         Some(240.0),
@@ -557,21 +485,12 @@ fn a_held_focus_the_frame_lacks_fades_the_plate_out() {
 }
 
 #[test]
-fn a_tree_with_no_targets_counts_none_and_focus_waits() {
+fn focus_waits_while_a_tree_has_no_targets() {
     let mut tree = Tree::new();
-    let ui = &Ui::default();
-    let el = &ui.el;
     tree.set_focus(Some(Id::new("card", 2)));
-    assert_eq!(el.census(|| cards_in(&mut tree, &[0, 1, 2], ui)), 3);
-
-    // Nothing focusable: the census says so, focus waits and the plate fades.
-    let empty = |tree: &mut Tree| {
-        let frame = tree.layout(El::column(), Rect::from_xywh(0.0, 0.0, 600.0, 600.0));
-        tree.paint_focus(canvas().canvas(), ui, frame, 1.0, 1.0 / 60.0);
-    };
-    assert_eq!(el.census(|| empty(&mut tree)), 0);
+    cards(&mut tree, &[0, 1, 2]);
     for _ in 0..60 {
-        empty(&mut tree);
+        cards(&mut tree, &[]);
     }
     assert!(tree.plate_rect().is_none() && !tree.plate_busy());
     assert_eq!(tree.focus(), Some(Id::new("card", 2)));
@@ -579,15 +498,6 @@ fn a_tree_with_no_targets_counts_none_and_focus_waits() {
     // Targets back: focus lands on the one nearest where it stood.
     cards(&mut tree, &[0, 1]);
     assert_eq!(tree.focus(), Some(Id::new("card", 1)));
-
-    // Nested counts add up; a claim outside a census goes nowhere.
-    assert_eq!(el.census(|| el.claim(2)), 2);
-    let outer = el.census(|| {
-        el.census(|| cards_in(&mut tree, &[0, 1], ui));
-        el.claim(1);
-    });
-    assert_eq!(outer, 3);
-    el.claim(5);
 }
 
 /// Up from the top row answers nothing and leaves focus put: a screen reads that as its

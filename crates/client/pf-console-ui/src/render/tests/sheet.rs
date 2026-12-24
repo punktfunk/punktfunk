@@ -66,7 +66,7 @@ impl Painter for Ink {
 #[test]
 fn what_stands_on_a_dark_plate_is_drawn_light() {
     let pale = crate::theme::Ink::of(crate::palette::palette("paper"));
-    let pale = Frame::default().next(pale, false, false, 0.0);
+    let pale = Frame::new(pale, false, false, 0.0);
     let mut tree = Tree::default();
     let inks: [Ink; 2] = std::array::from_fn(|_| Ink(Rc::new(Cell::new(-1.0))));
     let paint = |tree: &mut Tree, ink: &Ink| {

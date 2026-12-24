@@ -27,44 +27,6 @@ pub struct Tree {
     dragging: Option<Id>,
 }
 
-/// A plate that stopped being live this paint leaves its rect for another tree's plate;
-/// one whose rect was taken hides.
-pub(crate) fn hand_off(plate: &mut super::Plate, canvas: &Canvas, was: bool, ui: &Ui) {
-    let id = plate.id();
-    if was && !plate.live() {
-        let m = canvas.local_to_device_as_3x3();
-        if let Some((r, corner)) = plate.rect().filter(|_| m.is_scale_translate()) {
-            ui.el.offer(id, m.map_rect(r).0, corner * m.scale_y());
-        }
-    }
-    if ui.el.taken_from(id) {
-        plate.hide();
-    }
-}
-
-/// A plate waiting for focus to arrive from another tree starts where that tree's left.
-pub(crate) fn take_over(
-    plate: &mut super::Plate,
-    canvas: &Canvas,
-    space: Option<Id>,
-    shift: (f32, f32),
-    ui: &Ui,
-) {
-    if !plate.waiting() {
-        return;
-    }
-    let m = canvas.local_to_device_as_3x3();
-    let Some(inv) = m.invert().filter(|_| m.is_scale_translate()) else {
-        return;
-    };
-    let id = plate.id();
-    if let Some((dev, corner)) = ui.el.take(id) {
-        // Local to the canvas, then into the scroll's content: the plate draws content - shift.
-        let local = inv.map_rect(dev).0.with_offset(shift);
-        plate.seed(local, corner / m.scale_y(), space, shift);
-    }
-}
-
 /// One laid-out tree: nodes in paint order at content-space rects, before scroll offsets.
 pub struct Frame<'a> {
     nodes: Vec<Node<'a>>,
@@ -161,8 +123,7 @@ impl Tree {
     }
 
     /// A focus the caller did not hold and this frame lacks reseats on the target nearest
-    /// where it stood. Every paint reports its targets to the running census
-    /// ([`super::Ledger::census`]); a paint with a plate keeps its `k` for [`Self::hit`].
+    /// where it stood. A paint with a plate keeps its `k` for [`Self::hit`].
     fn paint_inner(
         &mut self,
         canvas: &Canvas,
@@ -217,20 +178,15 @@ impl Tree {
         if let (None, Some((k, dt, cheap))) = (at, plate) {
             let space = self.plate.space();
             let i = frame.scrolls.iter().position(|s| Some(s.id) == space);
-            let was = self.plate.live();
             self.plate.lose(dt, i.map(|i| shift[i]), ui);
-            hand_off(&mut self.plate, canvas, was, ui);
             self.plate.draw(canvas, i.map(|i| clip[i]), k, cheap, ui);
         }
         for (i, n) in frame.nodes.into_iter().enumerate() {
             if let Some((_, (k, dt, cheap), id, (target, corner, flush), space, d, c)) =
                 at.filter(|p| p.0 == i)
             {
-                let was = self.plate.live();
-                take_over(&mut self.plate, canvas, space, d, ui);
                 self.plate.set_flush(flush);
                 self.plate.step(id, target, corner, dt, space, d, ui);
-                hand_off(&mut self.plate, canvas, was, ui);
                 // A plate still coming in from outside its viewport would be cut at its edge.
                 let c = c.filter(|_| !self.plate.arriving());
                 self.plate.draw(canvas, c, k, cheap, ui);
@@ -278,7 +234,6 @@ impl Tree {
             p(canvas, rect);
             canvas.restore();
         }
-        ui.el.claim(self.places.targets().count());
         self.places.remember(self.focus);
     }
 
@@ -312,8 +267,8 @@ impl Tree {
         self.plate.press();
     }
 
-    /// The tree appears at once, as a modal sheet does: its first plate lands on the focus in
-    /// the first frame instead of waiting a frame for a plate from another tree.
+    /// The tree appears at once, as a modal sheet does: its first plate is whole from the first
+    /// frame, under Reduce Motion too.
     pub fn land_in_place(&mut self) {
         self.plate.set_in_place(true);
     }

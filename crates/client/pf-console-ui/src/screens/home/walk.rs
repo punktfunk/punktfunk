@@ -390,7 +390,7 @@ fn walk(s: &mut HomeScreen, room: Room, acts: &[(Act, f64)]) -> Broken {
             }
 
             still = s.still();
-            ui = ui.next(ink, reduce, false, 0.0);
+            ui = crate::theme::Frame::new(ink, reduce, false, 0.0);
         }
         // What rests stands on whole pixels.
         if still {

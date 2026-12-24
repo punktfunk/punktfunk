@@ -383,7 +383,7 @@ mod tests {
                 let rests = !list.animating() && !s.tree().animating();
                 assert!(!rests || off <= Some(5), "frame {n} at {k}: {off:?}");
                 rested += usize::from(rests);
-                uis = uis.map(|ui| ui.next(ink, reduce, false, 0.0));
+                uis = [(); 2].map(|()| crate::theme::Frame::new(ink, reduce, false, 0.0));
             }
             assert!(rested > 10, "the script comes to rest at {k}");
             assert_eq!(

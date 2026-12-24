@@ -396,13 +396,13 @@ fn frames(shell: &mut Shell, n: usize) {
 fn a_console_drives_a_screen_it_has_one_line_for() {
     let (mut shell, console, _) = console(&["anna", "ben"]);
     let moves = |shell: &Shell| shell.top().is_some_and(|s| s.view().moves());
-    frames(&mut shell, 1);
-    assert!(moves(&shell));
     frames(&mut shell, 120);
     assert!(!moves(&shell));
 
     shell.handle_menu(MenuEvent::Move(MenuDir::Down));
     assert_eq!(shell.focus_announcement().as_deref(), Some("ben"));
+    frames(&mut shell, 1);
+    assert!(moves(&shell));
     shell.handle_menu(MenuEvent::Secondary);
     frames(&mut shell, 1);
     shell.text_input("nn");

@@ -993,7 +993,7 @@ impl Walk {
         self.ring.tick_at(self.now);
         let (ring, canvas) = (&mut self.ring, self.surface.canvas());
         FONTS.with(|f| ring.render(canvas, &self.ui, 1600, 1200, self.k, f, DT));
-        self.ui = (self.ui).next(self.ui.ink, self.ui.reduce_motion, false, 0.0);
+        self.ui = crate::theme::Frame::new(self.ui.ink, self.ui.reduce_motion, false, 0.0);
         self.moves.frame(&ring.host.tree());
     }
 

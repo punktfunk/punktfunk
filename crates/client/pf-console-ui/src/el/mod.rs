@@ -14,8 +14,6 @@
 //! Focus is the tree's too: a node marked [`El::focusable`] is a target, a [`Group`] is a
 //! container, and [`Tree::move_focus`] answers a direction from last frame's rects. A
 //! target answers a pointer ([`Tree::hit`]) on at least 44 dp each way.
-//! [`Ledger::census`] tells the shell whether a surface has any target at all; the ledger
-//! rides the frame's [`crate::theme::Frame`].
 
 mod focus;
 pub(crate) mod layout;
@@ -25,7 +23,7 @@ pub(crate) mod scroll;
 #[cfg(test)]
 pub(crate) use focus::{cut_plates, drawn, frame_begins};
 pub(crate) use focus::{score, OUTSET as PLATE_OUTSET, SHADOW_REACH as PLATE_SHADOW_REACH};
-pub use focus::{Group, Ledger, Plate};
+pub use focus::{Group, Plate};
 pub use layout::{Frame, Tree};
 
 use skia_safe::{Canvas, Rect};

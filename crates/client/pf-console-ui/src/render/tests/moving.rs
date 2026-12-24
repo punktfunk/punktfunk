@@ -616,7 +616,7 @@ impl Walk {
                 false => &*endless,
             };
             FONTS.with(|fonts| tree.frame(canvas, ui, fonts, rect, k, DT, &mut |_, _| false));
-            self.ui = self.ui.next(self.ui.ink, self.reduced, false, 0.0);
+            self.ui = Frame::new(self.ui.ink, self.reduced, false, 0.0);
             let drew = tree.stand().into_iter();
             let drew: Vec<Drew> = drew
                 .map(|(node, called, rect, opacity)| match called.is_empty() {
@@ -1714,36 +1714,25 @@ fn a_tree_that_lands_in_place_comes_whole_under_reduce_motion() {
     }
 }
 
-/// A plate leaves one tree as another one comes. In that one the first plate goes on from where the
-/// other was, unless the tree lands its own in place: then it is on its node from the first frame on.
+/// The first plate is whole on its node from the first frame on. Under Reduce Motion it fades in, as
+/// all does there, unless the tree lands in place.
 #[test]
 fn the_first_plate_lands_in_place_where_the_tree_says_so() {
-    let ui = Frame::default();
-    let shown = |tree: &mut Tree| frame_with(tree, (400.0, 300.0), 1.0, &ui, &mut |_, _| false);
-    for in_place in [false, true] {
-        let (mut old, _, rows) = list(3);
-        for _ in 0..30 {
-            crate::el::frame_begins();
-            shown(&mut old);
-        }
-        let mut new = Tree::default();
-        let (above, node) = (block(&mut new, 200.0), block(&mut new, 40.0));
-        new.set(above, Attr::Focusable(None));
-        new.append(new.root(), above);
-        new.append(new.root(), node);
+    for (in_place, reduced) in [(false, false), (false, true), (true, false), (true, true)] {
+        let ui = Frame::new(Frame::default().ink, reduced, false, 0.0);
+        let mut tree = Tree::default();
+        let (above, node) = (block(&mut tree, 200.0), block(&mut tree, 40.0));
+        tree.set(above, Attr::Focusable(None));
+        tree.append(tree.root(), above);
+        tree.append(tree.root(), node);
         if in_place {
-            new.land_in_place();
+            tree.land_in_place();
         }
-        for row in rows {
-            old.set(row, Attr::Focusable(None));
-        }
-        let firsts = [0; 2].map(|_| {
-            crate::el::frame_begins();
-            shown(&mut old);
-            shown(&mut new);
-            new.plate_rect().map(|p| p.0) == Some(new.on_screen(node))
-        });
-        assert_eq!(firsts, [in_place; 2]);
+        crate::el::frame_begins();
+        frame_with(&mut tree, (400.0, 300.0), 1.0, &ui, &mut |_, _| false);
+        let drawn = crate::el::drawn().pop().expect("a plate");
+        assert_eq!(drawn.rect, tree.on_screen(node));
+        assert_eq!(drawn.shown == 1.0, in_place || !reduced);
     }
 }
 

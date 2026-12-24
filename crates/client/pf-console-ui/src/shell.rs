@@ -1360,7 +1360,6 @@ impl Shell {
         self.games_key = games_key;
         // The saved generation, so a list published meanwhile is still taken on the next sync.
         (self.hosts, self.hosts_gen) = hosts;
-        self.ui.el.forget_handoff();
     }
 
     /// Warm-up only: every shelf drawn or parked shows the stand-in cover, entrance over.

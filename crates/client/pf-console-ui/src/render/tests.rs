@@ -255,8 +255,7 @@ fn frame_heard(tree: &mut Tree, size: (f32, f32), k: f64, fire: Fire) {
 
 /// A frame under Reduce Motion.
 fn frame_reduced(tree: &mut Tree) {
-    let ui = Frame::default();
-    let ui = ui.next(ui.ink, true, false, 0.0);
+    let ui = Frame::new(Frame::default().ink, true, false, 0.0);
     frame_with(tree, (400.0, 300.0), 1.0, &ui, &mut |_, _| false);
 }
 

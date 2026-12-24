@@ -14,7 +14,7 @@ use crate::anim::{Spring, SpringSpec};
 use crate::theme::{fade, fill, stroke, Frame};
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{gradient, BlurStyle, Canvas, Color4f, MaskFilter, Point, RRect, Rect, TileMode};
-use std::cell::Cell;
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A focus container.
@@ -111,98 +111,9 @@ const BULGE: f64 = 0.6;
 /// at 120 Hz. The stretch looks the same, and no side changes its speed at once.
 const SPAN: f64 = 0.008;
 
-/// A plate's name in a [`Handoff`]: unique across trees, never 0.
+/// The next [`Plate::id`].
+#[cfg(test)]
 static NEXT_PLATE: AtomicU64 = AtomicU64::new(1);
-
-/// Where a plate stood when it gave up focus: device px, so any tree can read it.
-#[derive(Clone, Copy)]
-struct Handoff {
-    owner: u64,
-    rect: Rect,
-    corner: f32,
-    frame: u64,
-    taken: bool,
-}
-
-/// The element layer's share of a [`Frame`]: whether focus sleeps in the layer painting now,
-/// the running census of focus targets, and the plate handed from one tree to another.
-#[derive(Default)]
-pub struct Ledger {
-    /// Focus is on the shell's tab strip, not in the layer painting now: its trees step
-    /// their plates without drawing them, so one plate shows. Set by the shell per layer.
-    dormant: Cell<bool>,
-    /// Focus targets placed inside the running [`Ledger::census`]; `None` outside one.
-    census: Cell<Option<usize>>,
-    /// The last plate to give up focus, for a plate in another tree to glide on from.
-    handoff: Cell<Option<Handoff>>,
-    /// Frames since the first; a handoff keeps for its frame and the next.
-    frame: u64,
-}
-
-impl Ledger {
-    /// The next frame's: the handoff carries over, the rest starts again.
-    pub(crate) fn next(&self) -> Ledger {
-        Ledger {
-            handoff: Cell::new(self.handoff.get()),
-            frame: self.frame + 1,
-            ..Ledger::default()
-        }
-    }
-
-    pub fn set_dormant(&self, on: bool) {
-        self.dormant.set(on);
-    }
-
-    pub(crate) fn dormant(&self) -> bool {
-        self.dormant.get()
-    }
-
-    /// Runs `paint` and answers how many focus targets it placed. A tree counts its own;
-    /// focus drawn outside a tree [`Ledger::claim`]s it. Zero is a surface focus cannot enter.
-    pub fn census(&self, paint: impl FnOnce()) -> usize {
-        let outer = self.census.replace(Some(0));
-        paint();
-        let n = self.census.replace(outer).unwrap_or(0);
-        self.claim(n);
-        n
-    }
-
-    /// `n` more focus targets for the running [`Ledger::census`]; nothing outside one.
-    pub fn claim(&self, n: usize) {
-        self.census.set(self.census.get().map(|m| m + n));
-    }
-
-    /// `owner`'s plate just gave up focus at `rect`, device px.
-    pub(crate) fn offer(&self, owner: u64, rect: Rect, corner: f32) {
-        self.handoff.set(Some(Handoff {
-            owner,
-            rect,
-            corner,
-            frame: self.frame,
-            taken: false,
-        }));
-    }
-
-    /// The rect another plate left this frame or the last, once: a plate that takes it
-    /// glides on from there, and the one that left hides.
-    pub(crate) fn take(&self, taker: u64) -> Option<(Rect, f32)> {
-        let mut o = (self.handoff.get())
-            .filter(|o| o.owner != taker && !o.taken && self.frame <= o.frame + 1)?;
-        o.taken = true;
-        self.handoff.set(Some(o));
-        Some((o.rect, o.corner))
-    }
-
-    /// Drop any rect a plate left: nothing drawn since should glide from it.
-    pub(crate) fn forget_handoff(&self) {
-        self.handoff.set(None);
-    }
-
-    /// Another plate took up where `owner`'s left off.
-    pub(crate) fn taken_from(&self, owner: u64) -> bool {
-        (self.handoff.get()).is_some_and(|o| o.owner == owner && o.taken)
-    }
-}
 
 /// Sprung rect behind the focused node. It springs in its scroll's content space, so it
 /// rides a scrolling list rigidly and only its own travel lags. In flight its leading edge
@@ -217,7 +128,7 @@ pub struct Plate {
     /// Width and height on [`TRAVEL`]: the size the plate morphs through, which its span is
     /// measured against.
     size: [Spring; 2],
-    /// Came in from another tree or scroll this hop. Its viewport would cut it on the way
+    /// Came in from another scope or scroll this hop. Its viewport would cut it on the way
     /// in, so it draws unclipped until it lands.
     arriving: bool,
     /// Where the edges are springing to: the last target's rect and corner.
@@ -238,20 +149,16 @@ pub struct Plate {
     fade_to: f64,
     /// OK went down: the plate's scale, springing back to 1.
     press: Option<Spring>,
-    /// This plate's name in a [`Handoff`]; 0 until first asked.
+    /// Tells it from every other plate; 0 until it is first drawn.
+    #[cfg(test)]
     id: u64,
-    /// Focus arrived with nothing on screen: this frame the plate waits, unseen, for a plate
-    /// leaving another tree ([`Ledger::take`]); `fresh` if it had never been drawn.
-    waiting: bool,
-    fresh: bool,
     /// Reduce Motion as of the last frame that stepped the plate: a press reads it.
     reduced: bool,
     /// The target takes its focus flush ([`super::El::flush`]), and how far the plate has
     /// gone there, 0 to 1 on [`TRAVEL`]: the outset, wash and shadow give way to a rim.
     flush: bool,
     flat: Spring,
-    /// Its tree appears at once and takes no plate from another: the first plate lands on
-    /// its target in the frame the tree first paints, with or without Reduce Motion.
+    /// Its tree appears at once, and its first plate is whole from the start under Reduce Motion too.
     in_place: bool,
     /// What a soft plate eases. `None` has it all there at once.
     soft: Option<Soft>,
@@ -298,7 +205,7 @@ impl Plate {
     }
 
     /// Chase `target`, `id`'s content rect in the scroll `space` shifted by `shift` this
-    /// frame, by `dt` seconds. Dormant, it fades out on the way; a plate that had faded
+    /// frame, by `dt` seconds. The first one stands on its target at once. A plate that had faded
     /// out starts over on its target instead of gliding in from where it vanished.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn step(
@@ -329,7 +236,6 @@ impl Plate {
         self.goal = goal(target, corner);
         let reduced = ui.reduce_motion;
         self.reduced = reduced;
-        let live = !ui.el.dormant();
         if self.to != Some(id) {
             self.armed = true;
             // Off the last target it goes on as fast as that one took it along.
@@ -347,32 +253,13 @@ impl Plate {
             }
         }
         self.to = Some(id);
-        // Nothing on screen and focus arriving: wait one frame, unseen, for a plate leaving
-        // another tree to glide on from. The leaving tree may paint after this one.
-        let empty = self.edges.is_none() || self.shown == 0.0;
-        if empty && live && !reduced && !self.waiting && !self.in_place {
-            self.waiting = true;
-            self.fresh = self.edges.is_none();
-            self.rest_on(self.goal);
-            self.shown = 0.0;
-            self.armed = true;
-            return;
-        }
-        if std::mem::take(&mut self.waiting) && empty && self.fresh {
-            // No plate left one: the first appears in place.
-            self.shown = 1.0;
-        }
         if self.edges.is_none() {
-            self.shown = if live && (self.in_place || !reduced) {
-                1.0
-            } else {
-                0.0
-            };
+            self.shown = f64::from(u8::from(self.in_place || !reduced));
         }
         if reduced || self.edges.is_none() || self.shown == 0.0 {
             self.rest_on(self.goal);
         }
-        self.travel(dt, live);
+        self.travel(dt, true);
     }
 
     /// The target `id` stands on `target` now and glides `speed` px a second: a plate that is on it
@@ -494,7 +381,7 @@ impl Plate {
         self.rode = Some((0.0, 0.0));
     }
 
-    /// Whether the first plate lands at once in place, taking none from another tree.
+    /// Whether the first plate is whole from the start under Reduce Motion too.
     pub(crate) fn set_in_place(&mut self, in_place: bool) {
         self.in_place = in_place;
     }
@@ -511,60 +398,15 @@ impl Plate {
         if let Some(s) = shift {
             self.shift = s;
         }
-        self.waiting = false;
         self.travel(dt, false);
     }
 
-    /// This plate's name in a handoff.
-    pub(crate) fn id(&mut self) -> u64 {
-        if self.id == 0 {
-            self.id = NEXT_PLATE.fetch_add(1, Ordering::Relaxed);
-        }
-        self.id
-    }
-
-    /// Showing, and staying: what a plate is when it can hand off.
-    pub(crate) fn live(&self) -> bool {
-        self.fade_to == 1.0 && self.shown > 0.0
-    }
-
-    /// Waiting this frame for a plate to glide on from.
-    pub(crate) fn waiting(&self) -> bool {
-        self.waiting
-    }
-
-    /// Start from `rect` (content px of `space`, shifted by `shift`), fully shown and drawn
-    /// unclipped: the next step glides from here to the target.
-    pub(crate) fn seed(
-        &mut self,
-        rect: Rect,
-        corner: f32,
-        space: Option<super::Id>,
-        shift: (f32, f32),
-    ) {
-        let at = goal(rect, corner);
-        let (dx, dy) = (
-            self.goal[0] + self.goal[2] - at[0] - at[2],
-            self.goal[1] + self.goal[3] - at[1] - at[3],
-        );
-        if dx.hypot(dy) > 1.0 {
-            self.axis = (dx / dx.hypot(dy), dy / dx.hypot(dy));
-        }
-        self.rest_on(at);
-        self.space = space;
-        self.shift = shift;
-        self.shown = 1.0;
-        self.fade_to = 1.0;
-        self.waiting = false;
-        self.arriving = true;
-    }
-
-    /// In from another tree or scroll and not landed yet: its viewport must not clip it.
+    /// In from another scope or scroll and not landed yet: its viewport must not clip it.
     pub(crate) fn arriving(&self) -> bool {
         self.arriving
     }
 
-    /// Gone at once: another plate took up where this one left.
+    /// Gone at once.
     pub(crate) fn hide(&mut self) {
         self.shown = 0.0;
         self.fade_to = 0.0;
@@ -582,7 +424,7 @@ impl Plate {
 
     /// Spring the edges and size `dt` toward the goal, a soft plate's width and height toward what
     /// that has them give way by, the hold toward that of the scroll the plate is in, and fade
-    /// toward `live` at the state fade: out with no target or while dormant, in on the way back.
+    /// toward `live` at the state fade: out with no target, in on the way back.
     /// Along the hop the leading edge takes [`LEAD`] and the trailing edge [`TRAIL`].
     fn travel(&mut self, dt: f64, live: bool) {
         self.t += dt;
@@ -721,6 +563,10 @@ impl Plate {
         cheap: bool,
         ui: &Frame,
     ) {
+        #[cfg(test)]
+        if self.id == 0 {
+            self.id = NEXT_PLATE.fetch_add(1, Ordering::Relaxed);
+        }
         let Some((r, corner, bulge)) = self.shaped().filter(|_| self.visible()) else {
             #[cfg(test)]
             record(self.id, None);
@@ -1079,18 +925,15 @@ mod tests {
         }
     }
 
-    /// A plate seeded from another tree is arriving until it lands, and only then clips.
+    /// A plate that comes from another scope is arriving until it lands, and only then clips.
     #[test]
     fn a_handed_over_plate_arrives_then_lands() {
         let ui = Frame::default();
         let id = super::super::Id::new("t", 0);
+        let (from, still) = (Rect::from_xywh(0.0, -80.0, 60.0, 30.0), (0.0, 0.0));
         let mut p = Plate::default();
-        p.seed(
-            Rect::from_xywh(0.0, -80.0, 60.0, 30.0),
-            8.0,
-            None,
-            (0.0, 0.0),
-        );
+        p.step(id, from, 8.0, 1.0 / 60.0, None, still, &ui);
+        p.pass(still, still, 1.0, None, still);
         assert!(p.arriving());
         let to = Rect::from_xywh(0.0, 20.0, 200.0, 90.0);
         for _ in 0..3 {

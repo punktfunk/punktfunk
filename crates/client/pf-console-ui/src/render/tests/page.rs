@@ -68,7 +68,7 @@ fn a_node_hears_how_much_of_it_shows() {
     let line = tree.nodes.child_at_index(scroll, 3).unwrap();
     tree.name(line, 7);
     tree.listen(line, "shows", true);
-    let ui = Frame::default().next(Frame::default().ink, true, false, 0.0);
+    let ui = Frame::new(Frame::default().ink, true, false, 0.0);
     let hear = |tree: &mut Tree| {
         let mut heard = Vec::new();
         for _ in 0..2 {
@@ -111,7 +111,7 @@ fn drawn(kind: Page) -> (i32, i32) {
     let (mut tree, scroll) = page(kind);
     let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
     let rect = Rect::from_ltrb(0.0, 50.0, 400.0, 250.0);
-    let ui = Frame::default().next(Frame::default().ink, true, false, 0.0);
+    let ui = Frame::new(Frame::default().ink, true, false, 0.0);
     for i in 0..2 {
         FONTS.with(|f| tree.frame(surface.canvas(), &ui, f, rect, 1.0, 0.1, &mut |_, _| false));
         if i == 0 {

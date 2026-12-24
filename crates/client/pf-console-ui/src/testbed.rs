@@ -216,7 +216,7 @@ impl<S: Drawn> Testbed<Hosted<S>> {
         crate::el::frame_begins();
         self.frames(1);
         let (ink, reduced) = (self.ui.ink, self.ui.reduce_motion);
-        self.ui = self.ui.next(ink, reduced, false, 0.0);
+        self.ui = Frame::new(ink, reduced, false, 0.0);
         let tree = self.screen.tree();
         let stands = tree.stand().into_iter();
         // Two things that are drawn in one node of the screen's share its id.
