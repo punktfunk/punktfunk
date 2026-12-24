@@ -53,6 +53,9 @@ pub(crate) fn Sheet(
     /// It stands in full from its first frame, and nothing of it is left after its last.
     #[props(default)]
     at_once: bool,
+    /// How fast it comes and leaves, where that is not as every sheet does.
+    #[props(default = Absent::FADED.speed)]
+    speed: Speed,
     /// Back, or a press outside of the card.
     onclose: EventHandler<()>,
     /// A press on one of the hints, in place of its key.
@@ -69,7 +72,12 @@ pub(crate) fn Sheet(
         true => (VIDEO_SHARE, f64::from(VIDEO_RISE)),
         false => (MODAL_SHARE, 0.0),
     };
-    let there = (!at_once).then_some(Absent { y, ..Absent::FADED });
+    let from = Absent {
+        y,
+        speed,
+        ..Absent::FADED
+    };
+    let there = (!at_once).then_some(from);
     let head = Head { title, tag, shape };
     let back = move |_| onclose.call(());
     let pressable: Vec<HintKey> = hints.iter().map(|h| h.key).collect();

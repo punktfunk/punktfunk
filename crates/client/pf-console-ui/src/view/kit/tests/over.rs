@@ -33,6 +33,8 @@ enum Show {
     Clear(f64),
     /// A sheet that comes and goes at once.
     AtOnce,
+    /// A sheet with a speed of its own.
+    Paced,
     /// A notice alone on a screen.
     Alone(Lead, &'static str, &'static str),
     Switch(bool),
@@ -146,6 +148,15 @@ fn Show_(show: Show, groups: Vec<CatalogueGroup>, current: String) -> Element {
                 height: 80.0,
                 shape: Shape::Card,
                 at_once: true,
+                onclose: close,
+            }
+        }),
+        Show::Paced => Some(rsx! {
+            Sheet {
+                width: 200.0,
+                height: 80.0,
+                shape: Shape::Card,
+                speed: Speed::Eased(PACE),
                 onclose: close,
             }
         }),
@@ -270,6 +281,9 @@ fn a_picker_opens_on_what_is_in_use() {
 /// How far down the band of [`Show::Clear`] reaches.
 const CLEAR: f64 = 88.0;
 
+/// [`Speed::Eased`] of [`Show::Paced`], seconds.
+const PACE: f64 = 0.05;
+
 /// A sheet stands in the middle of the screen. Where it would come into the band over it there, it
 /// stands in the middle under that, and is no higher than its share of what is left.
 #[test]
@@ -326,6 +340,22 @@ fn a_sheet_can_come_and_go_at_once() {
     assert!(first.at(2.0, 2.0) == rest.at(2.0, 2.0) && rest.at(2.0, 2.0)[3] > 0);
     bed.screen.state_mut().show = Show::Rows;
     assert_eq!(Shot::of(&mut bed).at(2.0, 2.0)[3], 0);
+}
+
+/// One with a speed of its own comes and leaves by that: its scrim says how far it is.
+#[test]
+fn a_sheet_goes_at_the_speed_it_is_given() {
+    let mut bed = stage((900, 700), 1.0);
+    bed.screen.state_mut().show = Show::Paced;
+    let scrim = |bed: &mut _| f64::from(Shot::of(bed).at(2.0, 2.0)[3]);
+    let first = scrim(&mut bed);
+    bed.settle();
+    let whole = scrim(&mut bed);
+    let left = (-bed.dt / PACE).exp();
+    assert!((first - whole * (1.0 - left)).abs() < 1.5, "{first}");
+    bed.screen.state_mut().show = Show::Rows;
+    let last = scrim(&mut bed);
+    assert!((last - whole * left).abs() < 1.5, "{last} of {whole}");
 }
 
 /// Each row of a sheet lies far enough in for its focus plate, at the sides and at an end without
