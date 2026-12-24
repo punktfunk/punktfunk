@@ -17,11 +17,10 @@ final class SenseCameras: @unchecked Sendable {
     /// Light reports that may wait while the core solves one; past it the oldest goes. Three are
     /// 50 ms at 60 a second, as far as the core carries a hand's place meanwhile.
     static let mostLights = 3
-    /// Calibration transfers that may wait; past it the newest goes. The first two hold what the
-    /// core reads. The headset sends other maps after them, about 1.5 times a second.
+    /// Calibration transfers that may wait; past it the newest goes. A recording gets as many, the
+    /// first ones. The first two hold what the core reads. The headset sends other maps after them,
+    /// about 1.5 times a second.
     static let mostCalibrations = 4
-    /// Calibration transfers a recording gets, for the same reason.
-    private static let recordedCalibrations = 4
     /// How long switching the cameras off may take in all: an end waits for it.
     static let offS = Psvr2Device.sendS
     private static let offTries = 3
@@ -92,7 +91,7 @@ final class SenseCameras: @unchecked Sendable {
     func calibration(_ bytes: UnsafeRawBufferPointer, at ns: Int64) {
         take(Report(source: PUNKTFUNK_PSVR2_SOURCE_CAMERA_CALIBRATION, bytes: [UInt8](bytes), ns: ns))
         calibrations += 1
-        if calibrations <= Self.recordedCalibrations {
+        if calibrations <= Self.mostCalibrations {
             core.recording?.write(.cameraCalibration, bytes, at: ns)
         }
     }

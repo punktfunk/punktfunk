@@ -35,14 +35,9 @@ class SenseCore: @unchecked Sendable {
 
     /// One report of `source`, a `PUNKTFUNK_PSVR2_SOURCE_*`. False when the core refuses it.
     func feed(_ source: Int32, _ bytes: UnsafeRawBufferPointer, at ns: Int64) -> Bool {
-        let took = punktfunk_psvr2_controllers_feed(
+        punktfunk_psvr2_controllers_feed(
             handle, UInt8(source), bytes.bindMemory(to: UInt8.self).baseAddress, UInt(bytes.count), ns, nil)
             == PUNKTFUNK_STATUS_OK.rawValue
-        // The cameras' reports are recorded by `SenseCameras`, which drops some of them.
-        if let recording, let hand = SenseHand(rawValue: UInt8(source)) {
-            recording.input(hand, bytes, took: took, at: ns)
-        }
-        return took
     }
 
     /// The motion sensor's calibration in two halves of one length. False when they are not that.

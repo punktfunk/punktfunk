@@ -364,7 +364,7 @@ final class VrRecordingTests: XCTestCase {
 
         let bus = FakeSenseBus()
         var sense: SenseControllers? = SenseControllers(core: core!, handsFile: nil, silentS: 60, makeBus: { bus })
-        sense!.open(onReport: {})
+        sense!.open(onReport: { r.heard("vr", "told") })
         XCTAssertEqual(bus.started.wait(timeout: .now() + 60), .success)
         let halves = [UInt8(0), 0x81].map(SenseControllersTests.calibration)
         let left = bus.connect(.left, halves: halves), t = Int64(Psvr2Device.now())
@@ -387,6 +387,7 @@ final class VrRecordingTests: XCTestCase {
         let released = DispatchGroup()
         sense!.close(in: released)
         XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
+        left.report(at: t)
         (sense, core, tracker) = (nil, nil, nil)
 
         let records = VrWrapperTests.records(try file())
@@ -402,7 +403,12 @@ final class VrRecordingTests: XCTestCase {
         XCTAssertEqual(inputs.filter(\.isEmpty).count, 1, "the broken one")
         let blank = try XCTUnwrap(inputs.first { $0.first == 0x31 })
         XCTAssertEqual([UInt8](blank[2..<13]), [128, 128] + [UInt8](repeating: 0, count: 9))
-        XCTAssertEqual(inputs.count, 4)
+        XCTAssertEqual(inputs.count, 4, "none after the release")
+        let told = try XCTUnwrap(records.firstIndex { $0.data == Data("told".utf8) })
+        let written = try XCTUnwrap(records.firstIndex { $0.stream == Stream.leftIn.rawValue && $0.data.first == 0x31 })
+        XCTAssertLessThan(told, written, "the pose goes out first")
+
+        // Of the first report, the running motor's and the last one, the two with a new command.
         XCTAssertEqual(left.refused.count, 1)
         XCTAssertTrue(left.amplitudes.contains(255))
         let lit = [try XCTUnwrap(left.sent.first), try XCTUnwrap(left.sent.last)].map(\.bytes)

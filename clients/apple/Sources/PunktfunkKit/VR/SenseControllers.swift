@@ -307,8 +307,8 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         held.timer.activate()
         let opened = device.open { [weak self, weak held] bytes, ns, lateNs in
             guard let self, let held else { return }
-            let (took, first, gapNs) = held.reports.withLockUnchecked { r -> (Bool, Bool, Int64) in
-                guard r.live else { return (false, false, 0) }
+            let (took, first, gapNs) = held.reports.withLockUnchecked { r -> (Bool?, Bool, Int64) in
+                guard r.live else { return (nil, false, 0) }
                 r.heardNs = Self.now()
                 r.lateNs = max(r.lateNs, lateNs)
                 guard self.core.feed(source, bytes, at: ns) else {
@@ -321,7 +321,8 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
                 r.longestGapNs = max(r.longestGapNs, gapNs)
                 return (true, r.taken == 1, gapNs)
             }
-            if took { onReport() }
+            if took == true { onReport() }
+            if let took { self.core.recording?.input(held.device.hand, bytes, took: took, at: ns) }
             if gapNs >= silentNs {
                 senseLog.info("""
                     sense controller reports again hand=\(held.device.hand) \
