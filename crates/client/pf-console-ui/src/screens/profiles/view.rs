@@ -75,6 +75,7 @@ pub(crate) fn View(
                 line,
                 buttons: vec![pf_l10n::common::common_retry().to_string()],
                 autofocus: at == On::Retry,
+                aims: true,
                 onpick: |_| send(Msg::Retry),
                 onfocus: |_| send(Msg::On(On::Retry)),
             }

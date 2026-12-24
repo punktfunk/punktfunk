@@ -472,6 +472,26 @@ fn a_finger_picks_with_its_second_press() {
     assert_eq!(go.profile.as_deref(), Some("own"));
 }
 
+/// Retry takes a second press too, where focus is on a host.
+#[test]
+fn a_finger_retries_with_its_second_press() {
+    let hosts = desk_and_attic();
+    let mut bed = bed(
+        ProfilesScreen::games(&hosts[0], &hosts, &NO_PROFILES),
+        &hosts,
+    );
+    answer(&mut bed, ProfilesAnswer::Failed("down".into()));
+    bed.settle();
+    assert_eq!(bed.focus().as_deref(), Some("host aa"));
+    let retry = bed.with(|s, _, _| s.tree().target_rect(2)).unwrap();
+    let retry = Point::new(retry.center_x(), retry.center_y());
+    bed.point(retry, PointerKind::Press);
+    assert_eq!(bed.screen.on, On::Retry);
+    assert!(bed.fx.cmds.is_empty());
+    bed.point(retry, PointerKind::Press);
+    assert_eq!(bed.fx.cmds, [ProfilesScreen::fetch(&hosts[0])]);
+}
+
 /// Focus goes down a grid that scrolls, onto Remember and back, and along the hosts while their
 /// circles come and go.
 #[test]

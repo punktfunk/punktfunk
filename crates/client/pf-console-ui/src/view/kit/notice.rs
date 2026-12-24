@@ -24,6 +24,9 @@ pub(crate) fn Notice(
     /// The first button takes focus as the notice comes.
     #[props(default)]
     autofocus: bool,
+    /// A click or a tap on a button acts only while that has focus ([`Pill`]).
+    #[props(default)]
+    aims: bool,
     /// OK, a click or a tap on a button.
     onpick: Option<EventHandler<usize>>,
     /// A button has focus.
@@ -57,6 +60,7 @@ pub(crate) fn Notice(
                             key: "{i}",
                             label,
                             autofocus: autofocus && i == 0,
+                            aims,
                             onpress: move |()| onpick.iter().for_each(|f| f.call(i)),
                             onfocus: move |()| onfocus.iter().for_each(|f| f.call(i)),
                         }

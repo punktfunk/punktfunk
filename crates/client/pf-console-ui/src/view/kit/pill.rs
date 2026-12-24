@@ -49,6 +49,9 @@ pub(crate) fn Pill(
     ink: Option<Color4f>,
     id: Option<String>,
     #[props(default)] autofocus: bool,
+    /// A click or a tap acts only while it has focus. Another one only brings focus to it.
+    #[props(default)]
+    aims: bool,
     /// OK, a click or a tap. Without it the pill takes no focus.
     onpress: Option<EventHandler<()>>,
     onfocus: Option<EventHandler<()>>,
@@ -70,6 +73,7 @@ pub(crate) fn Pill(
         paint {
             id,
             autofocus,
+            aims,
             focusable: onpress.map(|_| pill.now(&|_, _, _, _| {}, (0.0, 0.0), corner)),
             label,
             number: knob,
