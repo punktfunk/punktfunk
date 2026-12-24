@@ -266,6 +266,9 @@ of an eye a frame does not cover.
 with a flat game's picture on it. That picture is the VR session's screen 1, a second video stream
 beside the eyes'. The waiting room and SteamVR's frames show behind the room screen, dimmed.
 
+**Controller route**: who gets the VR controllers' buttons, SteamVR or the flat game. The flat game
+has them while the room screen shows and SteamVR's dashboard is closed. They are one gamepad to it.
+
 **Mirror**: what the headset's wearer sees, shown in the VR stream's window on the Mac for the people
 around: the left eye's picture without the lens, at most 60 times a second. It has whatever the client
 draws in the headset, the waiting room and the room screen too.

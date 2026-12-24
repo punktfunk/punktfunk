@@ -40,7 +40,12 @@ mod openxr;
 #[cfg(target_os = "linux")]
 mod output;
 #[cfg(target_os = "linux")]
+mod pad;
+#[cfg(target_os = "linux")]
 mod steamvr;
+
+#[cfg(target_os = "linux")]
+pub(in crate::native) use pad::VrPadFeel;
 
 /// Why a VR session did not start or ended, in the words a user reads ([`VrRefusal::words`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,9 +217,11 @@ mod imp {
     use crate::session_plan::open_session_encoder_with;
     use anyhow::{Context, Result};
     use pf_capture::{Capturer, FirstFrame};
-    use pf_vr::proto::msg::{range, Haptic, SessionStart};
+    use pf_vr::proto::msg::{dashboard, range, Haptic, SessionStart};
     use pf_vr::proto::pose as plane;
     use pf_vr::{PoolKind, SessionSpec, VrCapturer, VrControl, VrFrameMeta, VrServer};
+    use punktfunk_core::config::GamepadPref;
+    use punktfunk_core::input::InputEvent;
     use punktfunk_core::quic::v2::clock::SessionClock;
     use punktfunk_core::quic::v2::vr::{
         append_trailer, DynamicRange, FrameTrailer, Hand, NewestState, Power, State, VrAnswer,
@@ -781,6 +788,7 @@ mod imp {
                 relaunched: false,
                 range: GameRange::default(),
                 flat: flat::FlatGame::default(),
+                room: Arc::default(),
                 kept_mode: KEPT_MODE,
                 au_at: None,
                 reopened: None,
@@ -824,6 +832,7 @@ mod imp {
             h.stop.store(true, Ordering::SeqCst);
             self.server.end_session();
             self.effects.end(TEST);
+            self.effects.end(pad::GAME);
             true
         }
 
@@ -874,6 +883,14 @@ mod imp {
 
         pub(super) fn effects(&self) -> &output::Effects {
             &self.effects
+        }
+
+        /// Play `pulses` as if the driver had sent them, for the session whose stop flag is `stop`
+        /// while it holds the slot ([`Self::while_held`]).
+        pub(super) fn play(&self, stop: &Arc<AtomicBool>, pulses: Vec<Haptic>) {
+            self.while_held(stop, || {
+                pulses.into_iter().for_each(|h| self.server.vibrate(h));
+            });
         }
 
         /// SteamVR Home's processes now ([`steamvr::Steamvr::homes`]). It reads all of `/proc`.
@@ -1654,6 +1671,8 @@ mod imp {
         relaunched: bool,
         range: GameRange,
         flat: flat::FlatGame,
+        /// The room screen shows. Shared with this session's [`VrPoses`].
+        room: Arc<AtomicBool>,
         /// The size of a display this session keeps for SteamVR: the room screen shows it.
         kept_mode: punktfunk_core::Mode,
         /// When the last AU left.
@@ -1697,6 +1716,7 @@ mod imp {
                 {
                     *holder = None;
                     self.host.effects.end(TEST);
+                    self.host.effects.end(pad::GAME);
                 }
             }
             self.host.release(self.quit.load(Ordering::SeqCst));
@@ -1756,6 +1776,9 @@ mod imp {
                 shown: watch::Sender::default(),
                 faults: [false; 2],
                 reports: self.reports.clone(),
+                room: self.room.clone(),
+                pair: pad::Pair::new(),
+                feel: VrPadFeel::new(self.host.clone(), self.stop.clone()),
             }
         }
 
@@ -1915,6 +1938,7 @@ mod imp {
             let meta = self.control.frame(frame.pts_ns);
             let vr_game = meta.is_some_and(|m| m.vr_pid != 0);
             self.flat.on_frame(vr_game, Instant::now());
+            self.room.store(self.flat.shows, Ordering::Relaxed);
             self.held = meta.and_then(|m| trailer(&m, &self.clock));
             if let Some(last) = last.filter(|last| last.format != frame.format) {
                 self.before = Some(CapturedFrame {
@@ -2087,6 +2111,11 @@ mod imp {
         /// client can report the fault as often as it likes.
         faults: [bool; 2],
         reports: Arc<Mutex<[Reports; 2]>>,
+        /// The room screen shows ([`VrSession::room`]).
+        room: Arc<AtomicBool>,
+        /// Both controllers as the gamepad of a flat game.
+        pair: pad::Pair,
+        feel: VrPadFeel,
     }
 
     /// Whether one hand's controller reports, for the log. The client's stamps only tell a new
@@ -2131,12 +2160,25 @@ mod imp {
             tokio::spawn(output::run(host, stop, send, grants, shown));
         }
 
+        /// What a game writes to the controllers' gamepad goes there. `chosen` is the controller
+        /// type the player picked in the client.
+        pub(in crate::native) fn gamepad(&mut self, chosen: GamepadPref) -> VrPadFeel {
+            self.pair.choose(chosen);
+            self.feel.clone()
+        }
+
+        /// The client sent `ev` for one of its own gamepads ([`pad::Pair::heard`]).
+        pub(in crate::native) fn heard(&mut self, ev: &InputEvent) {
+            self.pair.heard(ev);
+        }
+
         /// Take state `seq`, and write the newest of each field to the plane when it counts, while
         /// the session holds the slot ([`VrHost::while_held`]). The caller took the hands out of
-        /// a session without the gamepad grant.
-        pub(in crate::native) fn take(&mut self, seq: u32, s: State) {
+        /// a session without the gamepad grant, and puts what comes back into the session's input
+        /// queue: the controllers' gamepad ([`pad::Pair::take`]).
+        pub(in crate::native) fn take(&mut self, seq: u32, s: State) -> Vec<InputEvent> {
             if !self.newest.take(seq, &s) {
-                return;
+                return Vec::new();
             }
             let state = self.newest.state();
             for hand in [Hand::Left, Hand::Right] {
@@ -2155,9 +2197,17 @@ mod imp {
             let shown = state.controllers.map(|c| c.is_some());
             self.shown
                 .send_if_modified(|s| std::mem::replace(s, shown) != shown);
-            let sample = sample(state, &self.clock);
-            let host = &self.host;
-            host.while_held(&self.stop, || host.server.write_pose(&sample));
+            let mut sample = sample(state, &self.clock);
+            let (host, now) = (&self.host, pf_vr::proto::monotonic_ns());
+            let events = host.while_held(&self.stop, || {
+                let closed = host.server.dashboard() == dashboard::CLOSED;
+                let room = self.room.load(Ordering::Relaxed);
+                let events = self.pair.take(&mut sample, room, closed, now);
+                host.server.write_pose(&sample);
+                events
+            });
+            self.feel.follow(&self.pair, now);
+            events.unwrap_or_default()
         }
     }
 
@@ -2963,6 +3013,7 @@ mod imp {
         /// Poses into `server`'s plane from a session that holds the slot.
         fn poses(server: VrServer) -> VrPoses {
             let (host, stop) = (host(server), Arc::new(AtomicBool::new(false)));
+            let feel = VrPadFeel::new(host.clone(), stop.clone());
             *host.holder.lock().unwrap() = Some(VrHolder {
                 identity: None,
                 session: [0; 16],
@@ -2977,6 +3028,9 @@ mod imp {
                 shown: watch::Sender::default(),
                 faults: [false; 2],
                 reports: Arc::default(),
+                room: Arc::default(),
+                pair: pad::Pair::new(),
+                feel,
             }
         }
 
@@ -3015,6 +3069,7 @@ mod imp {
                 relaunched: false,
                 range: GameRange::default(),
                 flat: flat::FlatGame::default(),
+                room: Arc::default(),
                 kept_mode: KEPT_MODE,
                 au_at: None,
                 reopened: None,
@@ -4370,12 +4425,14 @@ mod imp {
 #[cfg(not(target_os = "linux"))]
 mod none {
     use super::*;
+    use punktfunk_core::input::InputEvent;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
     pub(crate) enum VrHost {}
     pub(in crate::native) enum VrSession {}
     pub(in crate::native) enum VrPoses {}
+    pub(in crate::native) enum VrPadFeel {}
 
     #[cfg_attr(windows, allow(dead_code, reason = "the signal handler is Unix only"))]
     pub(crate) fn stop_on_exit() {}
@@ -4490,11 +4547,32 @@ mod none {
             match *self {}
         }
 
+        pub(in crate::native) fn gamepad(
+            &mut self,
+            _chosen: punktfunk_core::config::GamepadPref,
+        ) -> VrPadFeel {
+            match *self {}
+        }
+
+        pub(in crate::native) fn heard(&mut self, _ev: &InputEvent) {
+            match *self {}
+        }
+
         pub(in crate::native) fn take(
             &mut self,
             _seq: u32,
             _s: punktfunk_core::quic::v2::vr::State,
-        ) {
+        ) -> Vec<InputEvent> {
+            match *self {}
+        }
+    }
+
+    impl VrPadFeel {
+        pub(in crate::native) fn rumble(&self, _pad: u16, _low: u16, _high: u16) -> bool {
+            match *self {}
+        }
+
+        pub(in crate::native) fn output(&self, _h: &punktfunk_core::quic::HidOutput) -> bool {
             match *self {}
         }
     }
