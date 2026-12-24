@@ -81,8 +81,7 @@ pub(crate) enum Follow {
     /// In the middle. It goes back to its start once focus is elsewhere.
     Centre,
     /// In the middle, and wherever focus is: the scroll goes by its current target, or by the only
-    /// one it has. One with more stands at its start until it had focus. It glides under Reduce
-    /// Motion too, as [`Self::Start`] does.
+    /// one it has. One with more stands at its start until it had focus.
     Current,
     /// In view, with this much air above and below it, design units: a scroll that runs down goes
     /// only as far as that takes, from where it is headed. Around focus it shows all of what says so
@@ -359,8 +358,8 @@ pub(crate) enum Attr {
     /// gone that one is not drawn. How it comes and leaves ([`Enter::From`]) says on which spring.
     Lifts(Option<String>),
     Recoil(Option<Recoil>),
-    /// What it holds goes along as one row and is no scroll. A value given to it or to what it holds
-    /// is on its way under Reduce Motion too, as a scroll is that follows [`Follow::Start`].
+    /// What it holds goes along as one row. A value given to it or to what it holds is on its way
+    /// under Reduce Motion too, and so is a scroll, as one that follows [`Follow::Start`].
     Carousel(bool),
     Slide(Option<Slide>),
     /// A scroll runs to the right.

@@ -1239,6 +1239,34 @@ fn a_row_that_never_had_focus_stands_at_its_start() {
     assert_eq!(left(&mut tree), 5.0, "390 in the middle of 400");
 }
 
+/// A step along a row that keeps its current item in the middle glides. Under Reduce Motion the row
+/// is there at once, unless it is a carousel.
+#[test]
+fn a_row_jumps_to_its_current_item_under_reduce_motion() {
+    for (reduced, carousel) in [(false, false), (true, false), (true, true)] {
+        let mut tree = Tree::default();
+        let row = tree.create(Kind::Scroll(Default::default()));
+        tree.set(row, Attr::Sideways(true));
+        tree.set(row, Attr::Follow(Some(Follow::Current)));
+        tree.set(row, Attr::Carousel(carousel));
+        for _ in 0..4 {
+            let b = block(&mut tree, 20.0);
+            tree.set(b, Attr::Width(Some(200.0)));
+            tree.append(row, b);
+        }
+        tree.append(tree.root(), row);
+        let frame = if reduced { frame_reduced } else { super::frame };
+        frame(&mut tree);
+        for _ in 0..2 {
+            tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
+        }
+        (0..2).for_each(|_| frame(&mut tree));
+        let s = tree.scrolled(row).unwrap().scroll;
+        assert_eq!(s.destination(), 300.0);
+        assert_eq!(s.offset == 300.0, reduced && !carousel, "{}", s.offset);
+    }
+}
+
 /// A list let go of past its end springs back, also where something is laid out in the same frame.
 #[test]
 fn a_list_let_go_past_its_end_springs_back_through_a_layout() {

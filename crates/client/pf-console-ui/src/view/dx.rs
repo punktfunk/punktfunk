@@ -609,7 +609,7 @@ pub(crate) mod dioxus_elements {
         window { count extent gap }
         scroll {
             width height grow gap center edge sideways follow page beyond tight hangs still lines bleed hides_focus
-            id shift_x shift_y scale opacity exit shown recoil
+            id shift_x shift_y scale opacity exit shown recoil carousel
         }
         paint {
             painter value width max_width most height fill grow least focusable bare autofocus aims input
