@@ -237,10 +237,8 @@ impl Tree {
             };
             let fresh = self.fresh || self.node(scroll).born == Some(self.age);
             let (reduced, to) = (self.reduced, to.round());
-            let carousel = self.node(scroll).carousel;
             let s = self.scrolled(scroll).expect("a scroll");
-            let glides = s.to == Some(Follow::Start) || carousel;
-            let snap = fresh || (reduced && !glides);
+            let snap = fresh || (reduced && s.to != Some(Follow::Start));
             if s.follow {
                 s.scroll.follow(to.clamp(0.0, s.scroll.max), snap);
             }

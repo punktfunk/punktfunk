@@ -366,7 +366,7 @@ pub(crate) enum Attr {
     Lifts(Option<String>),
     Recoil(Option<Recoil>),
     /// What it holds goes along as one row. A value given to it or to what it holds is on its way
-    /// under Reduce Motion too, and so is a scroll, as one that follows [`Follow::Start`].
+    /// under Reduce Motion too.
     Carousel(bool),
     Slide(Option<Slide>),
     /// A scroll runs to the right.
