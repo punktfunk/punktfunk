@@ -19,6 +19,7 @@ use crate::model::HostRow;
 use crate::pointer::Pointer;
 use crate::screens::card_menu::CardMenu;
 use crate::screens::profiles::{paired_hosts, ProfileBook, ProfilesScreen};
+use crate::screens::search::Search;
 use crate::screens::{ConnectIntent, Ctx, Outbox, Screen};
 use crate::theme::{Fonts, Frame};
 use crate::view::Hosted;
@@ -484,8 +485,8 @@ impl LibraryScreen {
     fn apply_pill(&mut self, i: usize, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         match Choice::all(true)[i] {
             Choice::Search => {
-                let search = super::super::search::SearchScreen::new(&self.host, &self.covers.art);
-                fx.push(crate::screens::Screen::Search(search));
+                let search = Search::new(&self.host, &self.covers.art, ctx.device);
+                fx.push(Screen::Search(Hosted::of(search)));
                 Some(MenuPulse::Confirm)
             }
             Choice::Sort(s) if s == self.sort => Some(MenuPulse::Boundary),

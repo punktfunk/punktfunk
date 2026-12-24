@@ -7,7 +7,6 @@
 mod blurb;
 #[cfg_attr(not(test), allow(dead_code))] // No screen that needs it is drawn from a component yet.
 mod key_tray;
-#[cfg_attr(not(test), allow(dead_code))] // As above.
 mod keyboard;
 mod list;
 mod notice;
@@ -25,7 +24,6 @@ mod typing;
 pub(crate) use blurb::Blurb;
 #[allow(unused_imports)] // As above.
 pub(crate) use key_tray::{named, KeyTray, Named};
-#[allow(unused_imports)] // As above.
 pub(crate) use keyboard::Keyboard;
 pub(crate) use list::{Foot, List};
 #[allow(unused_imports)] // As above.
@@ -36,5 +34,4 @@ pub(crate) use pill::{Lead, Pill, PillProps, Trail};
 pub(crate) use sheet::{Picker, Sheet};
 #[allow(unused_imports)] // No screen with sections is drawn from a component yet.
 pub(crate) use tabs::Tabs;
-#[allow(unused_imports)] // As above.
 pub(crate) use typing::{Typed, Typing};

@@ -716,7 +716,7 @@ screens! {
     /// This app's update on offer. Raised by the About section's Update row and the home tile.
     Update(update::UpdateScreen),
     /// A title search over one host's shelf. Raised by the shelf's Search pill.
-    Search(search::SearchScreen),
+    Search(Hosted<search::Search>),
     /// A preset's menu: edit, rename, pin, delete. Raised by its Presets row.
     PresetMenu(preset::PresetMenu),
     /// Where a new preset starts: empty, or a starter. Raised by New preset.

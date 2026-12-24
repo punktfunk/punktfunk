@@ -839,9 +839,8 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "search",
-            Screen::Search(crate::screens::search::SearchScreen::new(
-                &host,
-                &Default::default(),
+            Screen::Search(crate::view::Hosted::of(
+                crate::screens::search::Search::new(&host, &Default::default(), ctx.device),
             )),
         ),
         (

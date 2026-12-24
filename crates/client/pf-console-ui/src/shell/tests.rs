@@ -527,6 +527,21 @@ fn finish_motion(s: &mut Shell) {
     s.finish_nav();
 }
 
+/// The search on the first host, its field open.
+fn searching() -> Screen {
+    use crate::screens::search::Search;
+    let device = crate::screens::Device::test();
+    let search = Search::new(&hosts()[0], &Default::default(), &device);
+    Screen::Search(crate::view::Hosted::of(search))
+}
+
+/// One frame. A component knows its open field, its rows and its keys from its first one on.
+fn draw(s: &mut Shell) {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
+}
+
 /// Step at a fixed `dt` until settle. Bound so a spring that never settles fails
 /// instead of hanging.
 fn run_motion(s: &mut Shell) -> Vec<f64> {
@@ -1335,12 +1350,7 @@ fn a_grouped_host_row_rasters_in_its_new_order() {
 fn a_search_and_its_empty_result_raster() {
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let host = hosts().remove(0);
-    let search = crate::screens::search::SearchScreen::new(&host, &Default::default());
-    let (mut s, _console, library) = shell(vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::Search(search),
-    ]);
+    let (mut s, _console, library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
     library.set_games(&library.req(), Vec::new());
     library.set_phase(&library.req(), crate::library::LibraryPhase::Ready);
     let mut frame = |s: &mut Shell| s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
@@ -1363,12 +1373,8 @@ fn a_search_and_its_empty_result_raster() {
 /// keyboard's focused key.
 #[test]
 fn a_hardware_space_types_one_space() {
-    let host = hosts().remove(0);
-    let search = crate::screens::search::SearchScreen::new(&host, &Default::default());
-    let (mut s, _console, _library) = shell(vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::Search(search),
-    ]);
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
+    draw(&mut s);
     s.text_input("hollow");
     s.key(crate::input::Key::Space, false, false);
     s.text_input(" ");
@@ -1384,13 +1390,9 @@ fn text_in_progress_stays_out_of_the_value() {
     use crate::input::Key;
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let host = hosts().remove(0);
-    let search = crate::screens::search::SearchScreen::new(&host, &Default::default());
-    let (mut s, _console, _library) = shell(vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::Search(search),
-    ]);
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
     let typed = |s: &Shell| s.edit_field().map(|f| f.text).unwrap_or_default();
+    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
     s.text_input("ff");
     s.preedit("にほん");
     assert_eq!(typed(&s), "ff");
@@ -2801,7 +2803,11 @@ fn every_screen_speaks_its_focus() {
         ))),
         Screen::Licenses(sc::licenses::LicensesScreen::new(&mut fx)),
         Screen::Update(sc::update::UpdateScreen::new("1.2.0")),
-        Screen::Search(sc::search::SearchScreen::new(&host, &Default::default())),
+        Screen::Search(crate::view::Hosted::of(sc::search::Search::new(
+            &host,
+            &Default::default(),
+            ctx.device,
+        ))),
         Screen::PresetMenu(sc::preset::PresetMenu::new("p1".into(), "Couch".into())),
         Screen::PresetStarter(sc::preset::PresetStarter::new()),
         Screen::PresetName(sc::preset::PresetName::new()),

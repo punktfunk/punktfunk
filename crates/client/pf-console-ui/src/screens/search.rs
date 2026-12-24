@@ -1,276 +1,206 @@
 //! Find a title on this host's shelf by name. The console's keyboard types it, or the
 //! device's own (Steam's on a Deck); searching swaps this screen for the shelf filtered to
 //! the titles whose name contains it, so Back from the results lands on the whole shelf.
+//!
+//! [`Search`] is the screen's state, and [`Search::step`] the one place it acts. [`view`] is what it
+//! looks like.
 
+use crate::art::Decoded;
 use crate::glyphs::{Hint, HintKey};
 use crate::model::HostRow;
-use crate::pointer::Pointer;
-use crate::screens::{Admits, Ctx, Outbox, Screen, ScreenView, TextEntry};
-use crate::theme::Fonts;
-use crate::widgets::{blurb, Entry, ListMsg, MenuList, RowSpec};
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
-use skia_safe::{Canvas, Image, Rect};
-use std::collections::HashMap;
+use crate::screens::library::LibraryScreen;
+use crate::screens::{Ctx, Device, Focus, Outbox, Screen, ScreenState};
+use crate::view::kit::{Typed, Typing};
+use crate::widgets::Entry;
+use pf_client_core::menu_nav::MenuPulse;
+use pf_l10n::client;
 
-/// The field, then the Search row.
-const ROWS: usize = 2;
+mod view;
 
-pub(crate) struct SearchScreen {
-    host: HostRow,
+/// What the rows are called.
+const QUERY: &str = "query";
+const SEARCH: &str = "search";
+
+pub(crate) struct Search {
+    /// Boxed, as it is large and every other screen would take as much room.
+    host: Box<HostRow>,
     /// Covers the shelf already decoded, handed on so the results show them at once.
-    art: HashMap<String, Image>,
-    list: MenuList,
-    keyboard: TextEntry,
+    art: Decoded,
     query: String,
-    editing: bool,
+    /// Set while the field is open.
+    open: Option<Typing>,
 }
 
-impl SearchScreen {
+pub(crate) enum Msg {
+    /// OK on the field.
+    Open,
+    /// OK on the Search row.
+    Search,
+    Typed(Typed),
+}
+
+impl Search {
     /// Opens typing: the field is the only reason to be here.
-    pub(crate) fn new(host: &HostRow, art: &HashMap<String, Image>) -> SearchScreen {
-        SearchScreen {
-            host: host.clone(),
+    pub(crate) fn new(host: &HostRow, art: &Decoded, device: &Device) -> Search {
+        Search {
+            host: Box::new(host.clone()),
             art: art.clone(),
-            list: MenuList::new(),
-            keyboard: TextEntry::default(),
             query: String::new(),
-            editing: true,
+            open: Some(Typing::new(device)),
         }
-    }
-
-    /// A query takes any printable character.
-    fn admits(_: &str, ch: char) -> bool {
-        !ch.is_control()
-    }
-
-    fn activate(&mut self, fx: &mut Outbox) -> Option<MenuPulse> {
-        if self.list.cursor == 0 {
-            self.editing = true;
-            return Some(MenuPulse::Confirm);
-        }
-        self.search(fx)
     }
 
     /// Swap in the shelf of matches. An empty query goes back to typing instead.
-    fn search(&mut self, fx: &mut Outbox) -> Option<MenuPulse> {
+    fn search(&mut self, ctx: &Ctx, fx: &mut Outbox) -> MenuPulse {
         let query = self.query.trim();
         if query.is_empty() {
-            self.editing = true;
-            return Some(MenuPulse::Boundary);
+            self.open.get_or_insert_with(|| Typing::new(ctx.device));
+            return MenuPulse::Boundary;
         }
-        let mut shelf = super::library::LibraryScreen::new(&self.host);
+        let mut shelf = LibraryScreen::new(&self.host);
         shelf.set_query(query);
         shelf.adopt_art(self.art.clone());
         fx.replace(Screen::Library(shelf));
-        Some(MenuPulse::Confirm)
+        MenuPulse::Confirm
+    }
+
+    /// A query takes any printable character. Return closes the keyboard onto the Search row, so
+    /// that the next one searches; Back closes it onto the field.
+    fn typed(&mut self, typed: Typed, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let on = typed == Typed::Return;
+        let admits = |_: &str, c: char| !c.is_control();
+        let (entry, pulse) = (self.open.as_mut()?).step(typed, &mut self.query, admits, fx);
+        match entry {
+            Entry::Stay => return pulse,
+            Entry::Done => return Some(self.search(ctx, fx)),
+            Entry::Close => self.open = None,
+        }
+        let row = if on { SEARCH } else { QUERY };
+        fx.focus = Some(Focus::On(row.into()));
+        pulse
     }
 }
 
-impl ScreenView for SearchScreen {
-    fn title(&self) -> String {
-        pf_l10n::client::lib_search_host(&self.host.name)
-    }
+impl ScreenState for Search {
+    type Msg = Msg;
 
-    fn edit_field(&self) -> Option<crate::screens::EditField> {
-        let query = self.query.as_str();
-        self.editing
-            .then(|| {
-                crate::screens::EditField::new(pf_l10n::client::lib_search_field(), query, false)
-            })
-            .flatten()
-    }
-
-    fn field(&mut self) -> Option<(&mut String, Admits)> {
-        self.editing.then_some((&mut self.query, Self::admits))
-    }
-
-    /// Return closes the keyboard onto the Search row; the next Return searches.
-    fn closed(&mut self, _ctx: &mut Ctx) {
-        self.editing = false;
-        self.list.cursor = 1;
-    }
-
-    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        if self.editing {
-            let (entry, pulse) =
-                (self.keyboard).menu(ev, ctx.device, &mut self.query, Self::admits);
-            return match entry {
-                Entry::Stay => pulse,
-                Entry::Close => {
-                    self.editing = false;
-                    pulse
-                }
-                Entry::Done => self.search(fx),
-            };
-        }
-        if ev == MenuEvent::Back {
-            fx.pop();
-            return None;
-        }
-        let (msg, pulse) = self.list.menu(ev, ROWS);
+    fn step(&mut self, msg: Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         match msg {
-            ListMsg::Activate => self.activate(fx),
-            _ => pulse,
+            Msg::Open => {
+                self.open = Some(Typing::new(ctx.device));
+                Some(MenuPulse::Confirm)
+            }
+            Msg::Search => Some(self.search(ctx, fx)),
+            Msg::Typed(typed) => self.typed(typed, ctx, fx),
         }
     }
 
-    /// A press outside the tray closes it; the row underneath is not activated.
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let tray = self
-            .editing
-            .then(|| (self.keyboard).pointer(p, ctx.device, &mut self.query, Self::admits));
-        if let Some(entry) = tray.flatten() {
-            match entry {
-                None => return false,
-                Some(Entry::Stay) => {}
-                Some(Entry::Close) => self.editing = false,
-                Some(Entry::Done) => {
-                    self.search(fx);
-                }
-            }
-            return true;
-        }
-        let Some((msg, _)) = self.list.taken(p, ROWS) else {
-            return false;
-        };
-        if matches!(msg, ListMsg::Activate) {
-            self.activate(fx);
-        }
-        true
+    fn title(&self) -> String {
+        client::lib_search_host(&self.host.name)
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
-        if self.editing {
-            return self
-                .keyboard
-                .hints(ctx.device, pf_l10n::client::lib_search());
+        if let Some(open) = &self.open {
+            return open.hints(ctx.device, client::lib_search());
         }
         vec![
             Hint::new(HintKey::Confirm, pf_l10n::common::common_select()),
             Hint::new(HintKey::Back, pf_l10n::common::common_cancel()),
         ]
     }
-
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        let ui = ctx.ui;
-        let below = blurb(
-            canvas,
-            ui,
-            fonts,
-            pf_l10n::client::lib_search_blurb(),
-            rect,
-            k,
-        );
-        self.keyboard.seat(self.editing, ctx, dt);
-        let tray_h = self.keyboard.reserve(k);
-        let list_rect = Rect::from_ltrb(
-            rect.left,
-            below.top,
-            rect.right,
-            rect.bottom - tray_h as f32,
-        );
-        use pf_l10n::client as m;
-        let mut field = RowSpec::field(
-            m::lib_search_field(),
-            self.query.clone(),
-            m::lib_search_field_hint(),
-        );
-        field.caret = self.editing;
-        let rows = [
-            field,
-            RowSpec::action(m::lib_search(), !self.query.trim().is_empty()),
-        ];
-        self.list.lift = self.keyboard.lift(rect, k);
-        self.list
-            .render(canvas, ui, list_rect, &rows, fonts, k, dt, !self.editing);
-        self.keyboard.render(canvas, ui, fonts, rect, k);
-    }
-
-    fn list(&self) -> Option<&MenuList> {
-        Some(&self.list)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::Key;
     use crate::screens::Nav;
-    use pf_client_core::menu_nav::MenuDir;
-    use pf_client_core::trust::Settings;
+    use crate::testbed::Testbed;
+    use crate::view::Hosted;
+    use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 
-    fn host() -> HostRow {
-        HostRow {
+    /// The search of the host Desk, on a device whose own keyboard types or not.
+    fn bed(system_keyboard: bool) -> Testbed<Hosted<Search>> {
+        let host = HostRow {
             addr: "10.0.0.5".into(),
             mgmt_port: 9778,
             ..HostRow::fixture("aa", "Desk")
-        }
-    }
-
-    fn with_ctx<R>(system_keyboard: bool, f: impl FnOnce(&mut Ctx) -> R) -> R {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let device = crate::screens::Device {
+        };
+        let device = Device {
             system_keyboard,
-            ..crate::screens::Device::test()
+            ..Device::test()
         };
-        let mut ctx = Ctx {
-            device: &device,
-            ..Ctx::test(&mut settings, &library)
-        };
-        f(&mut ctx)
+        let search = Search::new(&host, &Decoded::new(), &device);
+        let mut bed = Testbed::new(Hosted::of(search), &[]);
+        bed.device = device;
+        bed
     }
 
     /// Typed text becomes the query, and searching swaps in the filtered shelf.
     #[test]
     fn typing_then_searching_opens_the_matching_shelf() {
-        let mut s = SearchScreen::new(&host(), &HashMap::new());
-        assert!(s.editing(), "it opens typing");
-        s.text_input("star");
-        let mut fx = Outbox::default();
-        with_ctx(false, |ctx| s.menu(MenuEvent::Back, ctx, &mut fx));
+        let mut bed = bed(false);
+        assert!(bed.screen.open.is_some(), "it opens typing");
+        bed.text("star");
+        bed.pad(MenuEvent::Back);
         assert!(
-            !s.editing() && fx.nav.is_none(),
+            bed.screen.open.is_none() && bed.fx.nav.is_none(),
             "Back only closes the keyboard"
         );
-        let mut fx = Outbox::default();
-        with_ctx(false, |ctx| {
-            s.menu(MenuEvent::Move(MenuDir::Down), ctx, &mut fx);
-            s.menu(MenuEvent::Confirm, ctx, &mut fx);
-        });
-        let Some(Nav::Replace(screen)) = fx.nav else {
+        bed.frames(1);
+        assert_eq!(bed.focus().as_deref(), Some(QUERY));
+        bed.go(MenuDir::Down);
+        bed.pad(MenuEvent::Confirm);
+        let Some(Nav::Replace(screen)) = bed.fx.nav else {
             panic!("the results replace the search");
         };
         let Screen::Library(shelf) = *screen else {
             panic!("a shelf");
         };
+        use crate::screens::ScreenView;
         assert_eq!(shelf.title(), "Desk \u{b7} \u{201c}star\u{201d}");
     }
 
     /// Nothing typed: searching goes back to the keyboard instead of an empty shelf.
     #[test]
     fn an_empty_query_keeps_typing() {
-        let mut s = SearchScreen::new(&host(), &HashMap::new());
-        s.text_input("   ");
-        let mut fx = Outbox::default();
-        with_ctx(true, |ctx| s.menu(MenuEvent::Confirm, ctx, &mut fx));
-        assert!(fx.nav.is_none());
-        assert!(s.editing());
+        let mut bed = bed(true);
+        bed.text("   ");
+        bed.pad(MenuEvent::Confirm);
+        assert!(bed.fx.nav.is_none());
+        assert!(bed.screen.open.is_some());
+    }
+
+    /// The first Return on a hardware keyboard closes the field onto the Search row, and the next
+    /// one searches.
+    #[test]
+    fn a_second_return_searches() {
+        let mut bed = bed(false);
+        bed.frames(1);
+        bed.text("star");
+        bed.key(Key::Return);
+        assert!(bed.screen.open.is_none() && bed.fx.nav.is_none());
+        assert_eq!(bed.focus().as_deref(), Some(SEARCH));
+        bed.pad(MenuEvent::Confirm);
+        assert!(matches!(bed.fx.nav, Some(Nav::Replace(_))));
+    }
+
+    #[test]
+    fn the_keyboard_comes_and_goes_by_the_rules() {
+        let steps: [fn(&mut Testbed<_>); 3] = [
+            |bed| _ = bed.pad(MenuEvent::Back),
+            |bed| _ = bed.go(MenuDir::Down),
+            |bed| _ = bed.go(MenuDir::Up),
+        ];
+        Testbed::walk(|| bed(false), 400, &steps);
     }
 
     /// The search and its shelf word themselves from pf-l10n: `[…]` under `en-XA`.
     #[test]
     fn search_reads_the_pseudo_language() {
-        let s = SearchScreen::new(&host(), &HashMap::new());
+        let bed = bed(false);
         pf_l10n::with_language("en-XA", || {
-            let title = s.title();
+            let title = bed.screen.title();
             assert!(title.starts_with('[') && title.contains("Desk"), "{title}");
         });
     }
