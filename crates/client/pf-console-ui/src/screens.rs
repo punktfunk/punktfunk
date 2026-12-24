@@ -40,7 +40,7 @@ use crate::theme::{Fonts, Frame};
 use crate::view::Hosted;
 use crate::widgets::{field_key, type_text, Entry, Keyboard, MenuList, ROW_H};
 use pf_client_core::console::OverlayAction;
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::{menu_nav::PadInfo, trust};
 use skia_safe::{Canvas, Rect};
 use std::borrow::Cow;
@@ -594,9 +594,15 @@ pub(crate) struct Outbox {
 
 /// Where a step sends focus that no direction leads to.
 #[derive(Debug, PartialEq, Eq)]
+#[allow(dead_code)] // No screen steps between its lines by itself yet.
 pub(crate) enum Focus {
     /// To the node with this id.
     On(String),
+    /// To the one of these that shows nearest across from what has focus, as a step between two
+    /// lines goes. With none of them on screen, or nothing in focus there, to `or`.
+    Nearest { of: Vec<String>, or: String },
+    /// Nowhere: the step finds nothing that way, and what has focus recoils from it.
+    Refused(MenuDir),
     /// Out of the screen's own nodes, to another screen that is drawn in one of them.
     Away,
 }

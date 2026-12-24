@@ -74,9 +74,16 @@ impl<S: Drawn> Hosted<S> {
     pub(crate) fn follow(&mut self, ctx: &mut Ctx, fx: &mut Outbox) {
         while let Some(to) = fx.focus.take() {
             let Hosted { state, host } = self;
+            // Before the tree changes: it goes by where the last frame drew them.
+            let near = match &to {
+                Focus::Nearest { of, .. } => host.tree().across(of),
+                _ => None,
+            };
             host.show(state.props(ctx));
             let step = |msg, fx: &mut Outbox| state.step(msg, ctx, fx);
             match to {
+                Focus::Nearest { or, .. } => drop(host.focus(&near.unwrap_or(or), fx, step)),
+                Focus::Refused(dir) => host.tree().refuse(dir),
                 Focus::On(id) => drop(host.focus(&id, fx, step)),
                 Focus::Away => host.blur(fx, step),
             }

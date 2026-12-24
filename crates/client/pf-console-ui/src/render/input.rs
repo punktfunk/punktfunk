@@ -16,7 +16,7 @@ use super::motion::{along, stands, Sliding, LEFT};
 use super::tree::{id, Kind, Node, Scrolled, Tree};
 use super::{Event, Fire, Follow, Touched};
 use crate::anim::{SPRING_C, SPRING_K};
-use crate::el::places::nearest;
+use crate::el::places::{nearest, Placed};
 use crate::el::Axis;
 use crate::pointer::{Pointer, PointerKind};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
@@ -379,6 +379,29 @@ impl Tree {
         }
         self.follow_again(to, None);
         true
+    }
+
+    /// The target of those called `ids` that the last frame showed nearest across to what has focus.
+    /// `None` where it showed none of them, or not what has focus.
+    pub(crate) fn across(&self, ids: &[String]) -> Option<String> {
+        let shown = self.places.placed.iter().filter(|p| p.focus.is_some());
+        let shown = shown.filter(|p| !p.visible.is_empty());
+        let from = self.focus.map(id);
+        let from = shown.clone().find(|p| Some(p.id) == from)?.rect.center_x();
+        let called = |p: &Placed| {
+            let n = self.nodes.get_node_context(NodeId::from(p.id.0))?;
+            let name = n.id.as_ref().filter(|n| ids.contains(n))?;
+            Some(((p.rect.center_x() - from).abs(), name))
+        };
+        let near = (shown.filter_map(called)).min_by(|a, b| a.0.total_cmp(&b.0));
+        near.map(|(_, name)| name.clone())
+    }
+
+    /// What has focus recoils from a move `dir` that its owner refused.
+    pub(crate) fn refuse(&mut self, dir: MenuDir) {
+        if let Some(on) = self.focus {
+            self.kick(on, dir);
+        }
     }
 
     /// Focus goes to something that is no node here, and the node that had it hears so. Nothing in
