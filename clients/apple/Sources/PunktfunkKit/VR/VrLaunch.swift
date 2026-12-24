@@ -36,18 +36,27 @@ struct VrHeadsetFacts: Equatable {
     /// Its USB interfaces are registered.
     var usb = false
     var display = VrDisplay.Place.nowhere
+    /// A USB port of this Mac is stuck, as `look` found it.
+    private(set) var portStuck = false
 
     /// A stream can open the headset and take its display.
     var complete: Bool { usb && display == .desktop }
     var seen: Bool { usb || display != .nowhere }
 
-    /// What to tell the player to see to; nil when `complete`. Without USB a display off the
-    /// desktop counts for nothing: the headset may be off.
+    /// Reads `ports` while the headset has a display but no USB: only then is a stuck port likely
+    /// the headset's.
+    mutating func look(at ports: () -> [UsbPort]) {
+        portStuck = !usb && display != .nowhere && ports().contains(where: \.stuck)
+    }
+
+    /// What to tell the player to see to; nil when `complete`. Without USB or a stuck port a
+    /// display off the desktop counts for nothing: the headset may be off.
     var missing: VrHeadsetMissing? {
         switch (usb, display) {
         case (true, .desktop): nil
         case (true, .offDesktop): .desktop
         case (true, .nowhere): .display
+        case (false, _) where portStuck: .port
         case (false, .desktop): .usb
         case (false, _): .headset
         }
@@ -60,6 +69,8 @@ public enum VrHeadsetMissing: Sendable, Equatable {
     case headset
     /// Its display is there, its USB is not.
     case usb
+    /// Its display is there, and the USB port it is probably in made no device of it.
+    case port
     /// Its USB is there, its display is not.
     case display
     /// macOS keeps its display off the desktop, where no app can draw on it.
@@ -69,6 +80,7 @@ public enum VrHeadsetMissing: Sendable, Equatable {
         switch self {
         case .headset: String(localized: L10n.appleVrWaitHeadsetBody)
         case .usb: String(localized: L10n.appleVrWaitUsbBody)
+        case .port: String(localized: L10n.appleVrWaitPortBody)
         case .display: String(localized: L10n.appleVrWaitDisplayBody)
         case .desktop: String(localized: L10n.appleVrWaitDesktopBody)
         }
@@ -103,6 +115,12 @@ struct VrHeadsetWait {
     private var opened = 0
     private var asked = 0
     private var shown: VrHeadsetMissing?
+    private var brought = false
+    private var advised = false
+
+    /// An ask of this start put the display on the desktop, so the app may take it off again. Not
+    /// once the player was told to choose Extended Display: then that choice may keep it there.
+    var broughtDisplay: Bool { brought && !advised }
 
     mutating func note(_ facts: VrHeadsetFacts, at now: TimeInterval) {
         guard facts != self.facts else { return }
@@ -114,12 +132,14 @@ struct VrHeadsetWait {
     /// A new stream was asked for.
     mutating func begin() {
         (waited, opened, asked, shown) = (false, 0, 0, nil)
+        (brought, advised) = (false, false)
     }
 
     /// An ask came back at `now`, which can be a while after the step: the next one waits from
     /// here. Without a way to ask, the player is told next.
     mutating func askReturned(_ answer: VrDisplay.Asked, at now: TimeInterval) {
         since = now
+        if answer == .taken { brought = true }
         if answer == .unavailable { asked = Self.asks }
     }
 
@@ -133,12 +153,15 @@ struct VrHeadsetWait {
         // Only a settled loss counts as an unplug: an ask may drop the display for a moment, and a
         // loose cable the USB. Counting those would ask without end.
         if settled, !facts.usb || facts.missing == .display { asked = 0 }
+        // A display plugged in again stands where macOS puts it.
+        if settled, facts.display == .nowhere { brought = false }
         if settled, facts.missing == .desktop, asked < Self.asks {
             asked += 1
             shown = nil
             return .ask
         }
         if facts.complete { shown = nil } else if settled { shown = facts.missing }
+        if shown == .desktop { advised = true }
         return .wait(shown)
     }
 
@@ -180,10 +203,11 @@ final class VrHeadsetWatch {
         onChange(facts)
     }
 
-    /// Reads where the display is. macOS posts nothing for one it keeps off the desktop, so a
-    /// waiting stream asks.
+    /// Reads where the display is, and the USB ports. macOS posts nothing for a display it keeps
+    /// off the desktop or for a stuck port, so a waiting stream asks.
     func lookAgain() {
         facts.display = VrDisplay.place()
+        facts.look(at: UsbPort.all)
         onChange(facts)
     }
 }
@@ -215,6 +239,8 @@ public enum VrDial {
         (offer.videoCodecs, offer.preferredCodec) = codecs(setting: settings.codec, pyroWave: pyroWave)
         offer.videoCaps &= PunktfunkConnection.videoCap10Bit | PunktfunkConnection.videoCapHDR
             | PunktfunkConnection.videoCap444
+        // Of the Mac's own client caps: the pad's sound. The headset draws no host cursor.
+        offer.clientCaps |= PunktfunkConnection.clientCapPadAudio
         return offer
     }
 
@@ -281,7 +307,8 @@ public extension VrStreamEnd {
 }
 
 /// The stats overlay's VR lines, after the core's own: missed refreshes at every tier, frames
-/// held and frames without a pose from Normal up. Counts run from the stream's start.
+/// held and frames without a pose from Normal up. The frames count from the stream's start, the
+/// refreshes from the last change of the panel's rate.
 enum VrStatsLines {
     static func lines(_ s: VrStreamStats, tier: StatsVerbosity) -> [PunktfunkConnection.HudLine] {
         guard tier != .off else { return [] }

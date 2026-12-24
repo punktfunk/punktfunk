@@ -13,8 +13,8 @@
 //! capture worker for a mirrored or joined session ([`CaptureBackend::resolve`],
 //! [`SessionPlan::sharing_live_display`]).
 //!
-//! Both planes open their encoder through [`open_session_encoder`] and price it with
-//! [`encoder_bps_for_budget`].
+//! Both planes open their encoder through [`open_session_encoder_with`], GameStream's loop by way
+//! of `open_session_encoder`, and price it with [`encoder_bps_for_budget`].
 //!
 //! See `design/windows-host-rewrite.md`.
 
@@ -1095,14 +1095,10 @@ pub(crate) fn open_encoder_fitted(
     Ok((open(full)?, full))
 }
 
-/// Open the session's encoder for `frame` on `encoder`, the session's resolution, framed as the
-/// intent's `framing` says (`session_plan::open_encoder_fitted`), with the plan's chunking, slice
-/// ceiling and the capturer's ring depth applied, and return the framing it encodes.
-/// `bitrate_bps` prices each framing it opens; depth and HDR are what the source composes now
-/// (`session_plan::live_depth`). A remote-encoder source gets the driver's or worker's encoder
-/// instead, framed only for a view on the driver, its wire-index domain continuing at
-/// `wire_seq_base` (the loop's `au_seq`). Both stream loops open here: GameStream's plan carries
-/// the client's own slice count.
+/// [`open_session_encoder_with`] on the host's own [`open_video`](crate::encode::open_video).
+/// GameStream's stream loop opens here, with the client's own slice count in its plan. The native
+/// loops call [`open_session_encoder_with`] themselves.
+#[cfg(feature = "gamestream")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_session_encoder(
     encoder: &crate::encode::Resolved,
@@ -1134,9 +1130,18 @@ pub(crate) fn open_session_encoder(
     )
 }
 
-/// [`open_session_encoder`] through `open_video`, which a test replaces. The encoder runs where
-/// `capturer` says ([`SessionPlan::captured_by`](crate::session_plan::SessionPlan::captured_by)),
-/// whatever the plan predicted before the display opened.
+/// Open the session's encoder for `frame` on `encoder`, the session's resolution, framed as the
+/// intent's `framing` says (`session_plan::open_encoder_fitted`), with the plan's chunking, slice
+/// ceiling and the capturer's ring depth applied, and return the framing it encodes.
+/// `bitrate_bps` prices each framing it opens; depth and HDR are what the source composes now
+/// (`session_plan::live_depth`). `open_video` opens an encoder in this process; a test passes its
+/// own.
+///
+/// The encoder runs where `capturer` says
+/// ([`SessionPlan::captured_by`](crate::session_plan::SessionPlan::captured_by)), whatever the
+/// plan predicted before the display opened. A remote-encoder source gets the driver's or
+/// worker's encoder instead, framed only for a view on the driver, its wire-index domain
+/// continuing at `wire_seq_base` (the loop's `au_seq`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_session_encoder_with(
     encoder: &crate::encode::Resolved,

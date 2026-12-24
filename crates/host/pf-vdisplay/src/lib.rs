@@ -450,12 +450,19 @@ impl DisplayAsleep {
 #[path = "vdisplay/mirror.rs"]
 mod mirror;
 
+/// The picture of the desktop session a flat game runs in, beside a VR session.
+#[cfg(target_os = "linux")]
+#[path = "vdisplay/desk.rs"]
+mod desk;
+#[cfg(target_os = "linux")]
+pub use desk::open_desk;
+
 // The displays a macOS host lists, mirrors and makes.
 #[cfg(target_os = "macos")]
 #[path = "vdisplay/macos.rs"]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{creates_displays, display_hdr, hdr_displays};
+pub use macos::{creates_displays, declare_user_activity, display_hdr, hdr_displays};
 
 // The private CoreGraphics classes behind a macOS virtual display, and nothing else.
 #[cfg(target_os = "macos")]
@@ -648,6 +655,13 @@ pub fn gamescope_hdr_available(route: Option<&GamescopeRoute>) -> bool {
         #[cfg(target_os = "linux")]
         gamescope::gamescope_hdr_capable,
     )
+}
+
+/// Does our Hyprland capture plugin answer, and now hand this host each head in the head's
+/// own colour? Without it a Hyprland capture is an sRGB copy, whatever the head is lit in.
+#[cfg(target_os = "linux")]
+pub fn hyprland_capture_keeps_head_colour() -> bool {
+    hyprland::capture_keeps_head_colour()
 }
 
 /// Will gamescope paint the pointer into its PipeWire node (no XFixes blend)?

@@ -7,5 +7,9 @@
 
 mod feedback;
 pub use self::feedback::FeedbackOut;
+mod recovery;
+pub use self::recovery::{
+    Arrival, Decoded, FrameOrder, RecoveryAsk, RecoveryDriver, RecoveryEvent, RecoveryStep, Shown,
+};
 mod session_end;
 pub use self::session_end::{end_class, PunktfunkEndClass, PunktfunkEndReason, Redial};

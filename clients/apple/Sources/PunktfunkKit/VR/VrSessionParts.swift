@@ -3,7 +3,7 @@
 // budget. `VrStreamSessionTests` replaces each one with a fake.
 
 #if os(macOS)
-import Foundation
+import AppKit
 import os
 import PunktfunkCore
 
@@ -49,15 +49,27 @@ protocol VrPresenting: AnyObject {
     func submitRoomScreen(_ image: ReadyImage)
     func setRoomScreen(_ state: VrRoomScreenState)
     func stats() -> VrPresentStats
+    /// A view that shows what the wearer sees. Asked after the start; nil when there can be none.
+    @MainActor func makeMirror() -> NSView?
 }
 
-extension VrPresenter: VrPresenting {}
+extension VrPresenter: VrPresenting {
+    @MainActor func makeMirror() -> NSView? {
+        let process = ProcessInfo.processInfo
+        guard VrMirrorRule.allowed(asked: process.environment["PUNKTFUNK_VR_MIRROR"],
+                                   osMajor: process.operatingSystemVersion.majorVersion) else { return nil }
+        return VrMirrorView(presenter: self)
+    }
+}
 
 /// A connection that came up, with its decoders and audio once started.
 protocol VrStreamLink: AnyObject, Sendable {
     /// Each eye's render size as the host answered; nil when it answered without VR.
     var eyeSize: (width: UInt32, height: UInt32)? { get }
     var codec: VideoCodec { get }
+    /// The rate the host answered with, in millihertz. A host with a cap for this device answers with
+    /// less than the ask.
+    var refreshMilliHz: UInt32 { get }
     /// Host clock minus this Mac's `CLOCK_REALTIME`, live: a re-sync moves it. Takes the
     /// connection's lock.
     var clockOffsetNs: Int64 { get }
@@ -231,6 +243,7 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
 
     var eyeSize: (width: UInt32, height: UInt32)? { connection.vrEyeSize }
     var codec: VideoCodec { connection.videoCodec }
+    var refreshMilliHz: UInt32 { connection.refreshMilliHz }
     var clockOffsetNs: Int64 { connection.clockOffsetNs }
 
     func send(_ state: PunktfunkVrState) -> Bool { connection.sendVrState(state) }

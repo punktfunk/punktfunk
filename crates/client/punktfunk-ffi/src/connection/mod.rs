@@ -62,6 +62,8 @@ pub struct PunktfunkConnection {
     last_audio: std::sync::Mutex<Option<punktfunk_core::client::AudioPacket>>,
     /// In-core PCM decode. Returned pointer valid until the next PCM call.
     audio_pcm: std::sync::Mutex<AudioPcmState>,
+    /// In-core decode of one DualSense's sound. Returned pointer valid until the next pad PCM call.
+    pad_pcm: std::sync::Mutex<PadPcmState>,
     /// Last clipboard payload. Pointer valid until the next `next_clipboard`.
     last_clip: std::sync::Mutex<Option<Vec<u8>>>,
     /// Last cursor RGBA. Pointer valid until the next cursor-shape call.

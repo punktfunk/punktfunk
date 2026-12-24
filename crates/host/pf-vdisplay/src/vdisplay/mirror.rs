@@ -102,9 +102,14 @@ pub(crate) fn streamed() -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+/// The kind of a display that shows one of `compositor`'s own outputs.
+pub(crate) fn kind(compositor: Compositor) -> crate::DisplayKind {
+    crate::DisplayKind::Mirror(compositor)
+}
+
 impl VirtualDisplay for MirrorDisplay {
     fn kind(&self) -> crate::DisplayKind {
-        crate::DisplayKind::Mirror(self.compositor)
+        kind(self.compositor)
     }
 
     fn set_hw_cursor(&mut self, on: bool) {
@@ -229,50 +234,7 @@ impl MirrorDisplay {
         let origin = (target.x, target.y);
         let dims = (target.width, target.height, refresh_hz(target.refresh_mhz));
 
-        let stream = match self.compositor {
-            #[cfg(target_os = "linux")]
-            Compositor::Kwin => {
-                crate::kwin::stream_existing_output(&target.connector, self.hw_cursor)?
-            }
-            #[cfg(target_os = "linux")]
-            Compositor::Mutter => {
-                crate::mutter::stream_existing_output(&target.connector, self.hw_cursor)?
-            }
-            #[cfg(target_os = "linux")]
-            Compositor::Wlroots => crate::portal_cast::stream_existing_output(
-                &crate::wlroots::SELECTOR,
-                &target.connector,
-            ),
-            #[cfg(target_os = "linux")]
-            Compositor::Niri => {
-                crate::niri::stream_existing_output(&target.connector, self.hw_cursor)?
-            }
-            #[cfg(target_os = "linux")]
-            Compositor::Umbriel => crate::umbriel::stream_existing_output(&target.connector),
-            #[cfg(target_os = "linux")]
-            Compositor::Mango => crate::mango::stream_existing_output(&target.connector),
-            #[cfg(target_os = "linux")]
-            Compositor::Hyprland => crate::portal_cast::stream_existing_output(
-                &crate::hyprland::SELECTOR,
-                &target.connector,
-            ),
-            // DRM gamescope drives a real head; nested/headless reports none, so
-            // `resolve` fails above and this arm is not reached for those.
-            #[cfg(target_os = "linux")]
-            Compositor::Gamescope => {
-                crate::gamescope::stream_existing_output(&target.connector, self.hw_cursor)?
-            }
-            #[cfg(target_os = "linux")]
-            Compositor::Windows => bail!("mirroring needs a Linux backend"),
-            // Linux match is exhaustive: a new `Compositor` is a compile error here.
-            // This arm exists because every arm above is `cfg(target_os = "linux")`.
-            #[cfg(not(target_os = "linux"))]
-            other => bail!(
-                "mirroring an existing monitor is not supported on the {} backend",
-                other.id()
-            ),
-        };
-
+        let stream = cast_output(self.compositor, &target.connector, self.hw_cursor)?;
         self.last_cursor_mode = stream.cursor_mode;
 
         tracing::info!(
@@ -296,6 +258,47 @@ impl MirrorDisplay {
         out.output_name = Some(target.connector.clone());
         Ok(out)
     }
+}
+
+/// A cast of the output `connector` that `compositor` already has, a monitor or one of ours. With
+/// `hw_cursor` the pointer comes beside the picture, where the compositor can do that.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub(crate) fn cast_output(
+    compositor: Compositor,
+    connector: &str,
+    hw_cursor: bool,
+) -> Result<MirrorStream> {
+    Ok(match compositor {
+        #[cfg(target_os = "linux")]
+        Compositor::Kwin => crate::kwin::stream_existing_output(connector, hw_cursor)?,
+        #[cfg(target_os = "linux")]
+        Compositor::Mutter => crate::mutter::stream_existing_output(connector, hw_cursor)?,
+        #[cfg(target_os = "linux")]
+        Compositor::Wlroots => {
+            crate::portal_cast::stream_existing_output(&crate::wlroots::SELECTOR, connector)
+        }
+        #[cfg(target_os = "linux")]
+        Compositor::Niri => crate::niri::stream_existing_output(connector, hw_cursor)?,
+        #[cfg(target_os = "linux")]
+        Compositor::Umbriel => crate::umbriel::stream_existing_output(connector),
+        #[cfg(target_os = "linux")]
+        Compositor::Mango => crate::mango::stream_existing_output(connector),
+        #[cfg(target_os = "linux")]
+        Compositor::Hyprland => {
+            crate::portal_cast::stream_existing_output(&crate::hyprland::SELECTOR, connector)
+        }
+        // A gamescope that drives a real head. Nested and headless ones list no monitor.
+        #[cfg(target_os = "linux")]
+        Compositor::Gamescope => crate::gamescope::stream_existing_output(connector, hw_cursor)?,
+        #[cfg(target_os = "linux")]
+        Compositor::Windows => bail!("mirroring needs a Linux backend"),
+        // The Linux match is exhaustive: a new `Compositor` is a compile error here.
+        #[cfg(not(target_os = "linux"))]
+        other => bail!(
+            "mirroring an existing monitor is not supported on the {} backend",
+            other.id()
+        ),
+    })
 }
 
 /// Refuse heads a compositor would otherwise answer with silence or a black stream.

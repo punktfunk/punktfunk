@@ -6,7 +6,8 @@
 //                   one combined engine otherwise), a RumbleRenderer per pad,
 //   lightbar      → GCDeviceLight,
 //   player LEDs   → GCController.playerIndex (the DS bit patterns map to player 1–4),
-//   trigger FX    → DualSenseTriggerEffect.parse → GCDualSenseAdaptiveTrigger.
+//   trigger FX    → DualSenseTriggerEffect.parse → GCDualSenseAdaptiveTrigger,
+//   pad sound     → PadAudio (macOS, a DualSense on USB; its own thread and core plane).
 //
 // Every forwarded controller on the session's side gets a per-pad feedback slot (its
 // RumbleRenderer + last light / player-LED / trigger state) keyed on the wire index GamepadCapture
@@ -79,10 +80,18 @@ public final class GamepadFeedback {
     /// when off or where the device has no haptic actuator.
     private let deviceRumble: RumbleRenderer?
 
+    #if os(macOS)
+    /// A game's haptics and speaker sound, on the DualSense that plays them.
+    private let padAudio: PadAudio
+    #endif
+
     public init(connection: PunktfunkConnection, manager: GamepadManager, side: UUID) {
         self.connection = connection
         self.manager = manager
         self.side = side
+        #if os(macOS)
+        padAudio = PadAudio(connection: connection, hostSends: connection.hostSendsPadAudio)
+        #endif
         #if os(iOS) || os(visionOS)
         if UserDefaults.standard.bool(forKey: DefaultsKey.rumbleOnDevice),
             CHHapticEngine.capabilitiesForHardware().supportsHaptics {
@@ -169,6 +178,9 @@ public final class GamepadFeedback {
                 }
             }
         }
+        #if os(macOS)
+        padAudio.update(withRouting { rumbleByPad })
+        #endif
     }
 
     public func start() {
@@ -225,6 +237,9 @@ public final class GamepadFeedback {
             drainDone.wait()
             drainStarted = false
         }
+        #if os(macOS)
+        padAudio.stop()
+        #endif
         let renderers = withRouting { () -> [RumbleRenderer] in
             stopped = true
             let r = Array(rumbleByPad.values)
@@ -275,11 +290,14 @@ public final class GamepadFeedback {
             renderer.apply(low: 0, high: 0, leftTrigger: 0, rightTrigger: 0)
             renderer.releaseSwitch()
         }
+        #if os(macOS)
+        padAudio.setSilenced(on)
+        #endif
         if !on { for (pad, slot) in slots { replay(pad, slot) } }
     }
 
     /// Controller rumble is switched off in Settings; an unset key is on.
-    private static var rumbleOff: Bool {
+    static var rumbleOff: Bool {
         UserDefaults.standard.object(forKey: DefaultsKey.padRumble) as? Bool == false
     }
 
@@ -318,6 +336,12 @@ public final class GamepadFeedback {
             sink?(pad, kind, muted ? [0x80] + [UInt8](repeating: 0, count: 9) : data)
             return
         }
+        #if os(macOS)
+        if case let .audioControl(pad, flags, raw) = ev {
+            withRouting { silenced ? nil : rumbleByPad[pad] }?.playAudioControl(flags: flags, raw: raw)
+            return
+        }
+        #endif
         DispatchQueue.main.async {
             MainActor.assumeIsolated { self.apply(ev) }
         }
@@ -354,6 +378,10 @@ public final class GamepadFeedback {
             // Routed on the drain thread (`render`) straight to the registered sink — a raw
             // report never touches a GameController profile, so it never reaches this actor.
             break
+        #if os(macOS)
+        case .audioControl:
+            break // `render` hands it to the pad's renderer
+        #endif
         }
     }
 

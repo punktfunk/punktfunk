@@ -6,9 +6,9 @@
 //! the device decides, whatever its source sets. A game's entry wins over its source's. A shared
 //! override that is gone, or values that fail validation, override nothing. A profile's layer
 //! holds a file of the same shape; its entry for a game or its source wins over the box's.
-//! [`GameEntry::overrides`] carries what each title resolves to; the native handshake holds a client to
-//! the downward half ([`game_override_terms`]), and a Moonlight launch to that half without the
-//! pad. Pin `library-overrides.json` in the tests below.
+//! [`GameEntry::overrides`] carries what each title resolves to; the native handshake and a
+//! Moonlight launch hold a client to the downward half ([`game_override_terms`]). Pin
+//! `library-overrides.json` in the tests below.
 
 use super::hidden::store_of;
 use super::*;

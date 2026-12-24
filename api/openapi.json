@@ -20440,6 +20440,10 @@
           },
           "video_streaming": {
             "type": "boolean"
+          },
+          "vr": {
+            "type": "boolean",
+            "description": "This host offers VR: SteamVR is installed, and has the Punktfunk driver or can get it.\nAbsent when it doesn't, and on the door, where each seat's own host says it."
           }
         }
       },

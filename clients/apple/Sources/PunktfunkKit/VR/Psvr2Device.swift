@@ -595,4 +595,38 @@ struct Psvr2GazeRearm {
     }
 }
 
+/// One of this Mac's USB ports, as the IO registry has it. Reading it opens nothing.
+struct UsbPort {
+    /// `port-status`: the bits of `tIOUSBHostPortStatus` (`IOUSBHostFamilyDefinitions.h`).
+    var status: Int
+    /// macOS made a device of what is plugged in: a port's only child is its device.
+    var hasDevice: Bool
+
+    /// The port has a SuperSpeed link, but macOS made no device of it. A healthy port is like this
+    /// only for a moment, so the caller waits before it says so.
+    var stuck: Bool {
+        // Of `ConnectedSpeedMask`, `Resetting` and `Enabled`, exactly `ConnectedSpeedSuper` and
+        // `Enabled`. The low bits are the port's type.
+        !hasDevice && status & 0x1F00 == 0x1400
+    }
+
+    /// Every port, hub ports included.
+    static func all() -> [UsbPort] {
+        var ports: io_iterator_t = 0
+        let matching = IOServiceMatching("AppleUSBHostPort")
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &ports) == KERN_SUCCESS else { return [] }
+        defer { IOObjectRelease(ports) }
+        var all: [UsbPort] = []
+        while case let port = IOIteratorNext(ports), port != 0 {
+            defer { IOObjectRelease(port) }
+            let status = IORegistryEntryCreateCFProperty(port, "port-status" as CFString, nil, 0)?.takeRetainedValue()
+            var device: io_registry_entry_t = 0
+            let hasDevice = IORegistryEntryGetChildEntry(port, kIOServicePlane, &device) == KERN_SUCCESS
+            if hasDevice { IOObjectRelease(device) }
+            all.append(UsbPort(status: status as? Int ?? 0, hasDevice: hasDevice))
+        }
+        return all
+    }
+}
+
 #endif

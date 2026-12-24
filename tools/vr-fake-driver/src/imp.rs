@@ -38,6 +38,8 @@ pub struct Options {
     pub frame_base: u64,
     /// Whether an HDR game runs, for a caller to change during the run.
     pub hdr_game: Arc<AtomicBool>,
+    /// Whether a VR game draws, for a caller to change during the run.
+    pub vr_game: Arc<AtomicBool>,
     /// Report another driver's headset active, as SteamVR with the owner's headset would.
     pub other_headset: bool,
     /// Keep running on the host's quit, as a SteamVR that does not quit would.
@@ -60,6 +62,7 @@ impl Options {
             haptic_every: 0,
             frame_base: 0,
             hdr_game: Arc::default(),
+            vr_game: Arc::default(),
             other_headset: false,
             ignore_quit: false,
         }
@@ -224,7 +227,7 @@ fn hand_over(
         index,
         range,
         hdr_game: opts.hdr_game.load(Ordering::Relaxed).into(),
-        reserved: 0,
+        vr_game: opts.vr_game.load(Ordering::Relaxed).into(),
         pose: fake_pose(frame),
     };
     if link.ready(ready)? {

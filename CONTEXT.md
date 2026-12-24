@@ -81,7 +81,8 @@ with that person's password or a key their device enrolled.
 faces the network, pairs devices and sends each player to their seat. It never streams.
 
 **The desk**: the physical machine's own screen, keyboard and controllers. "At the desk" means
-logged in there.
+logged in there. For a VR session, **the desk's picture** is what the desktop session shows: the
+picture of the running gamescope, or that of the display kept for SteamVR.
 
 **Contract**: the environment a seat host is started with, which makes an ordinary host a seat
 host (`pf_paths::seat`).
@@ -130,6 +131,10 @@ Every encoder and the codecs offered follow it, so a frame never crosses cards.
 on the box runs there. Before any report, a gamescope the host starts takes the card the firmware
 lit at boot; a stream of the desktop is copied and encoded on the card named in the console, else
 on the NVIDIA card.
+
+**Capture plugin**: the Hyprland plugin in the repository `punktfunk/hyprland-plugin`. Hyprland hands screen capture an
+sRGB copy of every head. For a host that asked, the plugin hands out the head's own colour, which
+is what makes a Hyprland stream HDR.
 
 **Hand-back**: the instant a decoder returns a picture to its client: MediaCodec's output
 callback on Android, the decode call returning on the desktop (the core's `returned`). Most
@@ -259,6 +264,10 @@ of an eye a frame does not cover.
 **Room screen**: the large flat screen the client stands in the room, straight ahead of the player,
 with a flat game's picture on it. That picture is the VR session's screen 1, a second video stream
 beside the eyes'. The waiting room and SteamVR's frames show behind the room screen, dimmed.
+
+**Mirror**: what the headset's wearer sees, shown in the VR stream's window on the Mac for the people
+around: the left eye's picture without the lens, at most 60 times a second. It has whatever the client
+draws in the headset, the waiting room and the room screen too.
 
 ## Controllers
 

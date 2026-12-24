@@ -643,6 +643,8 @@ pub(crate) fn is_permanent_build_error(chain: &str) -> bool {
         "its virtual outputs are windows",
         // The screen's one stream stays in the other session's format while that one lives.
         "shared capture is taken",
+        // Another session is on the picture this build would only look at.
+        "another session captures this screen",
         // A box whose Vulkan loader finds no driver aborts every gamescope it spawns.
         "no vulkan driver loads",
         // A GPU that refuses devices after a driver fault does so until the box restarts.
@@ -1108,6 +1110,8 @@ pub(crate) mod tests {
         assert!(is_permanent_build_error(
             "first frame: shared capture is taken in another format: no PipeWire frame within 10s"
         ));
+        let taken = format!("capture virtual output: {}", pf_capture::CaptureTaken);
+        assert!(is_permanent_build_error(&taken));
         assert!(is_permanent_build_error(
             "open capture: direct capture refused and the backend has no PipeWire node: no \
              ext_image_copy_capture_manager_v1"

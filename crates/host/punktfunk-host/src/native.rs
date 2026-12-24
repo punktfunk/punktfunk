@@ -38,9 +38,7 @@ pub(crate) mod accept;
 // The session's control connection, whichever transport carries it (quinn or WebTransport).
 pub(crate) mod link;
 use crate::compositor_route::resolve_compositor;
-
-mod gamepad;
-use gamepad::{resolve_gamepad, resolve_pad_kind, route_decision};
+use crate::inject::pad_kind::{resolve_gamepad, resolve_pad_kind};
 
 mod pairing;
 pub(crate) use pairing::{pair_ceremony, PairWire, Tells};
@@ -81,6 +79,8 @@ mod cursor_fwd;
 mod geometry;
 
 mod stream;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use stream::fake_desk;
 #[cfg(target_os = "linux")]
 pub(crate) use stream::vr::running as running_vr;
 use stream::{
@@ -274,6 +274,19 @@ pub(crate) fn native_serve_opts(cfg: &NativeServe) -> Punktfunk1Options {
     }
 }
 
+/// Whether this host offers VR, which its advert says too. This is what the last read of the disk
+/// found: a call reads no disk. `false` on the door, which runs no session.
+pub(crate) fn offers_vr() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        running_vr().is_some_and(|vr| vr.offer().load(Ordering::Relaxed))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve(
     opts: Punktfunk1Options,
@@ -343,7 +356,7 @@ pub(crate) async fn serve(
     // VR, for as long as the host serves. A door hands every stream on.
     let vr = stream::vr::VrHost::start(HostKnobs::get().vr && !door);
     // Held for the host lifetime: dropping `_advert` unregisters.
-    let offers_vr = vr.as_ref().is_some_and(|v| v.offered());
+    let offers_vr = advert_offer(door, vr.as_ref());
     let _advert = advertise(&opts, mgmt_port, [&fingerprint, &pq_fingerprint], offers_vr);
 
     // A sinkless capturer handed session to session (`AudioCapSlot`, `park_audio_capture`).
@@ -516,13 +529,22 @@ fn crossed_public_internet(incoming: &quinn::Incoming) -> bool {
     true
 }
 
-/// The `_punktfunk._udp` advert, with `vr=2` when the host `offers_vr`. None on a seat host,
+/// The offer of VR that the advert follows: on a door the seats' ([`crate::seats::VR_OFFER`]), on
+/// any other host that of its own `vr`.
+fn advert_offer(door: bool, vr: Option<&Arc<stream::vr::VrHost>>) -> Arc<AtomicBool> {
+    match door {
+        true => Arc::clone(&crate::seats::VR_OFFER),
+        false => vr.map(|v| v.offer()).unwrap_or_default(),
+    }
+}
+
+/// The `_punktfunk._udp` advert, with `vr=2` while the host `offers_vr`. None on a seat host,
 /// with `--no-mdns`, or when discovery fails: a client still connects by address.
 fn advertise(
     opts: &Punktfunk1Options,
     mgmt_port: u16,
     [fingerprint, pq_fingerprint]: [&[u8; 32]; 2],
-    offers_vr: bool,
+    offers_vr: Arc<AtomicBool>,
 ) -> Option<crate::discovery::Advert> {
     if pf_paths::seat::role().is_seat_host() {
         tracing::info!("seat host: no mDNS advertisement — clients arrive through the box");

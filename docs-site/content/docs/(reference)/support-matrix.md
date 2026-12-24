@@ -109,9 +109,9 @@ Each session gets its own display at the client's resolution and refresh rate �
     off the primary monitor, use `SendInput` too.
 12. The host doesn't carry niri's, Umbriel's or mango's pointer separately, so it is always part
     of the video.
-13. A virtual display runs in 10-bit HDR when the client asks, and a monitor in HDR mode streams
-    HDR. Needs Hyprland's colour management, on by default — see
-    [HDR](/docs/hdr#linux--hyprland).
+13. With Punktfunk's capture plugin for Hyprland loaded, a virtual display runs in 10-bit HDR
+    when the client asks, and a monitor in HDR mode streams HDR. Without it both are SDR. See
+    [HDR on Hyprland](/docs/hyprland#hdr-on-hyprland).
 14. Virtual displays are 8-bit. A real monitor in HDR mode streams HDR where the compositor
     reports the output's colour.
 15. Keyboard, mouse, stylus and touch are posted as system events. A stylus arrives as a
@@ -321,7 +321,7 @@ Apple is one app across macOS, iOS, iPadOS, tvOS and visionOS. Android TV is the
 | iPhone · iPad | ✅ ¹ | ✅ | ✅ ² | ✅ ⁶ | ✅ | ⚠️ ⁷ |
 | Apple TV | ✅ ¹ | ✅ | ✅ ² | ❌ | ❌ | ⚠️ ⁸ |
 | Android · Android TV | ✅ ¹ | ⚠️ ⁹ | ⚠️ ¹⁰ | ✅ ¹¹ | ✅ ¹² | ✅ |
-| Moonlight | ✅ | ✅ | ❌ ¹³ | ⚠️ ¹⁴ | ⚠️ ¹⁵ | — |
+| Moonlight | ✅ | ✅ | ⚠️ ¹³ | ⚠️ ¹⁴ | ⚠️ ¹⁵ | — |
 
 1. Several controllers, each on a stable slot. The type each reaches games as, and which host
    builds which: [Controller types](/docs/controller-types). A 2015 Steam Controller on its cable, its dongle or Bluetooth reaches a Linux or Windows host
@@ -350,8 +350,8 @@ Apple is one app across macOS, iOS, iPadOS, tvOS and visionOS. Android TV is the
     over Bluetooth on Android 12 to 14, Android 16 QPR2, or Android 17 and newer.
 11. Stylus with eraser, both barrel buttons and hover.
 12. Not on Android TV.
-13. The host's GameStream plane takes controller events, not the motion, touchpad or trigger
-    extensions.
+13. The host takes motion and the touchpad and sends adaptive triggers; whether your Moonlight app
+    has them is up to it. See [From Moonlight](/docs/controller-types#from-moonlight).
 14. The host takes Moonlight's pen and touch extensions; whether your Moonlight app sends them is
     up to it.
 15. Pressure and contact area are dropped.

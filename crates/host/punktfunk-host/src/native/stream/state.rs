@@ -467,10 +467,14 @@ impl StreamState {
     }
 
     /// Follow the further screens: the client's list, their layout, and the first screen's
-    /// share of the video at the size it encodes, which its encoder retargets to in place.
+    /// share of the video at the size it encodes, which its encoder retargets to in place. A VR
+    /// session's shows only while a flat game does.
     pub(super) fn on_screens(&mut self) {
         let g = &self.live.geometry;
         if let Some(set) = self.screens.as_mut() {
+            if let Some(vr) = &self.vr {
+                set.show(vr.room_screen_shows(set.wanted()));
+            }
             set.poll(g.delivered(), g.picture());
         }
         let share = self
@@ -521,6 +525,7 @@ impl StreamState {
             tell,
             wire: self.shared.screen_wire.clone(),
             life: self.facts.life.clone(),
+            desk: self.vr.as_ref().map(super::vr::VrSession::desk),
         };
         super::screens::ScreenSet::new(base, rx, asked)
     }
@@ -686,7 +691,7 @@ impl StreamState {
                 .expect("the Virtual source resolves a compositor during the handshake"),
         };
         let mut plan = session_plan(&ctx, compositor, vr.is_some());
-        let (cursor, mut vd_params) = display_request(&ctx, &plan, compositor);
+        let (cursor, mut vd_params) = display_request(&ctx, &plan, compositor, vr.is_some());
         let (streamed_wire, slice_wire) = wire_request(&ctx);
         let (intent, bitrate_kbps, adopted) = settle_mode(&ctx, &plan, prepared.is_some());
         // A mode queued meanwhile brings what it says of the glass its picture is on.
@@ -723,6 +728,10 @@ impl StreamState {
         let pipe = match (pipe, vr.as_mut()) {
             (Some(pipe), _) => pipe,
             (None, Some(vr)) => {
+                let asked = ctx.screens.as_deref().unwrap_or_default();
+                if let Some(room) = super::screens::room_mode(asked, intent.mode(), plan.codec) {
+                    vr.size_kept_display(room);
+                }
                 let req = first_request(
                     &display,
                     &facts,
@@ -1072,11 +1081,14 @@ type CursorPlan = (
 /// The display request: the cursor plan, and what every display of this session opens with.
 /// Bring-up's launch rides the params; a rebuild swaps in its own cursor and route, and drops
 /// the launch. `hdr` is the display's HDR verdict, not the depth or what the stream carries:
-/// a 10-bit SDR session leaves the output SDR, and SDR content leaves it lit in HDR.
+/// a 10-bit SDR session leaves the output SDR, and SDR content leaves it lit in HDR. The screens
+/// the client asks for are noted, unless the session is `vr`: its room screen makes no display to
+/// arrange.
 fn display_request(
     ctx: &SessionContext,
     plan: &crate::session_plan::SessionPlan,
     compositor: crate::vdisplay::Compositor,
+    vr: bool,
 ) -> (CursorPlan, crate::vdisplay::SessionParams) {
     let terms = &ctx.terms;
     let cursor_fwd = terms
@@ -1100,7 +1112,7 @@ fn display_request(
              compositor never embeds a pointer on a virtual stream)"
         );
     }
-    if let Some(fp) = ctx.conn.peer_fingerprint() {
+    if let Some(fp) = ctx.conn.peer_fingerprint().filter(|_| !vr) {
         super::screens::note_screens(fp, ctx.screens.as_deref().unwrap_or_default());
     }
     let params = crate::vdisplay::SessionParams {
@@ -2232,7 +2244,7 @@ mod tests {
             (terms.compositor, terms.gamescope_route) = (Some(compositor), route.clone());
             terms.tenure = tenure;
             let plan = session_plan(&ctx, compositor, false);
-            let (_, params) = display_request(&ctx, &plan, compositor);
+            let (_, params) = display_request(&ctx, &plan, compositor, false);
             let opens = (params.route, params.join_live);
             let want = (route, tenure.join_live());
             assert_eq!(opens, want, "{compositor:?} ({verdict:?})");
