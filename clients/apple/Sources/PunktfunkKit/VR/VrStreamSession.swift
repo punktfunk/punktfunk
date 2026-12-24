@@ -572,13 +572,29 @@ public final class VrStreamSession: @unchecked Sendable {
 
     /// Passes on what the host wants the controllers to play, each change as it comes, until the
     /// link ends. Then both fall silent: the next link's host numbers its pulses from the start.
+    ///
+    /// Controller rumble off plays every output with its vibration at zero, so a motor stops, and the
+    /// trigger effect stays, as on a gamepad. A pulse lasts up to 10 s without another output, so the
+    /// switch is read after each wait of `nextOutput` too.
     private func passOutputs(of link: VrStreamLink) {
         guard let controllers else { return }
         let shared = shared
         outputQueue.async {
+            /// Each hand's newest output, until it was played without its vibration.
+            var newest: [UInt8: PunktfunkVrOutput] = [:]
             do {
                 while shared.withLockUnchecked({ !$0.ended && $0.link === link }) {
-                    if let output = try link.nextOutput() { controllers.play(output) }
+                    let output = try link.nextOutput()
+                    if let output { newest[output.hand] = output }
+                    if GamepadFeedback.rumbleOff {
+                        for var still in newest.values {
+                            still.amplitude = 0
+                            controllers.play(still)
+                        }
+                        newest = [:]
+                    } else if let output {
+                        controllers.play(output)
+                    }
                 }
             } catch {} // the session ended
             for hand in SenseHand.allCases { controllers.play(.silence(hand)) }
