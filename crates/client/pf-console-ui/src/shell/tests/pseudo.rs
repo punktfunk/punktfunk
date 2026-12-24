@@ -859,7 +859,10 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "preset menu",
-            Screen::PresetMenu(PresetMenu::new("p1".into(), "Gaming rig".into())),
+            Screen::PresetMenu(Hosted::of(PresetMenu::new(
+                "p1".into(),
+                "Gaming rig".into(),
+            ))),
         ),
         (
             "preset starter",

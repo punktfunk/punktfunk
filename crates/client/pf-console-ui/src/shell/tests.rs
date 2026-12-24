@@ -2,6 +2,7 @@ use super::backdrop::{build_mesh_os, FIELD_STEP};
 use super::*;
 use crate::dump::Dump;
 use crate::screens::ScreenView;
+use crate::view::Hosted;
 
 #[test]
 fn the_os_field_compiles_for_both_modes() {
@@ -2802,7 +2803,10 @@ fn every_screen_speaks_its_focus() {
         Screen::Licenses(sc::licenses::LicensesScreen::new(&mut fx)),
         Screen::Update(sc::update::UpdateScreen::new("1.2.0")),
         Screen::Search(sc::search::SearchScreen::new(&host, &Default::default())),
-        Screen::PresetMenu(sc::preset::PresetMenu::new("p1".into(), "Couch".into())),
+        Screen::PresetMenu(Hosted::of(sc::preset::PresetMenu::new(
+            "p1".into(),
+            "Couch".into(),
+        ))),
         Screen::PresetStarter(sc::preset::PresetStarter::new()),
         Screen::PresetName(sc::preset::PresetName::new()),
         Screen::PresetEdit(sc::preset::PresetEdit::new(

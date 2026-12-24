@@ -18,6 +18,7 @@ use crate::pointer::Pointer;
 use crate::screens::{Admits, Ctx, Outbox, Screen, ScreenView, TextEntry};
 use crate::store::PresetEntry;
 use crate::theme::Fonts;
+use crate::view::Hosted;
 use crate::widgets::{
     column, permits, Charset, Entry, Foot, ListMsg, MenuList, RowSpec, TabStrip, FOOT_DETAIL_H,
     TAB_STRIP_H,
@@ -71,7 +72,8 @@ impl Page {
         match self {
             Page::PresetMenu(i) => {
                 let p = &presets[i];
-                Screen::PresetMenu(super::preset::PresetMenu::new(p.id.clone(), p.name.clone()))
+                let menu = super::preset::PresetMenu::new(p.id.clone(), p.name.clone());
+                Screen::PresetMenu(Hosted::of(menu))
             }
             Page::PresetStarter => Screen::PresetStarter(super::preset::PresetStarter::new()),
             Page::Customize => Screen::Customize(super::library::CustomizeScreen::new()),

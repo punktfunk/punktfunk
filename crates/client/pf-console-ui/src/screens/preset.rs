@@ -6,7 +6,7 @@
 //! The editor shows every row a preset can hold, at the preset's value over the global one.
 //! A step pins that row's field ([`SettingsOverlay::pin`]), even at the global value; X clears
 //! it, so the row follows the global value again. A row that is a page of its own (Shortcuts,
-//! Quick actions) opens that page in the preset's [`Scope`].
+//! Quick actions) opens that page in the preset's [`Scope`]. [`view`] is what the screens look like.
 
 use super::settings::rows::{
     adjust, advanced, hdr_asks_first, overrides_row, preset_field, preset_rows, row_spec, Section,
@@ -14,7 +14,8 @@ use super::settings::rows::{
 use crate::glyphs::{Hint, HintKey};
 use crate::model::ConsoleCmd;
 use crate::pointer::Pointer;
-use crate::screens::{Admits, Ctx, EditField, Outbox, Screen, ScreenView, TextEntry};
+use crate::screens::{Admits, Ctx, EditField, Outbox, Screen, ScreenState, ScreenView, TextEntry};
+use crate::store::PresetEntry;
 use crate::theme::Fonts;
 use crate::widgets::{blurb, type_text, Entry, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
@@ -24,6 +25,8 @@ use pf_l10n::{client, common, console};
 use skia_safe::{Canvas, Rect};
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, MutexGuard};
+
+mod view;
 
 fn save(id: &str, name: &str, overlay: &SettingsOverlay) -> ConsoleCmd {
     ConsoleCmd::SavePreset {
@@ -103,12 +106,19 @@ const ITEMS: [Item; 4] = [Item::Edit, Item::Rename, Item::Pin, Item::Delete];
 
 pub(crate) struct PresetMenu {
     id: String,
+    /// As the store last had it: a rename lands through the host.
     name: String,
-    list: MenuList,
     /// Delete fires on the second press.
     armed: bool,
-    /// When `name` was last read back from the store: a rename lands through the host.
-    read_at: f64,
+}
+
+pub(crate) enum MenuMsg {
+    /// Focus came to a row.
+    On(usize),
+    /// OK on a row.
+    Choose(usize),
+    /// It is time to read the name again.
+    Look,
 }
 
 impl PresetMenu {
@@ -116,47 +126,24 @@ impl PresetMenu {
         PresetMenu {
             id,
             name,
-            list: MenuList::new(),
             armed: false,
-            read_at: 0.0,
         }
     }
 
-    /// What this preset overrides as the store has it now; nothing for one the store lost.
-    fn overlay(&self, ctx: &Ctx) -> SettingsOverlay {
-        let found = ctx.store.presets().into_iter().find(|p| p.id == self.id);
-        found.map(|p| p.overrides).unwrap_or_default()
-    }
-
-    /// Shared by pad and pointer. Arming is per row: focus on any other row disarms Delete.
-    fn dispatch(
-        &mut self,
-        msg: ListMsg,
-        pulse: Option<MenuPulse>,
-        ctx: &mut Ctx,
-        fx: &mut Outbox,
-    ) -> Option<MenuPulse> {
-        let item = ITEMS[self.list.cursor];
-        if item != Item::Delete {
-            self.armed = false;
-        }
-        match msg {
-            ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
-            ListMsg::None => pulse,
-            ListMsg::Activate => self.run(item, ctx, fx),
-        }
+    /// This preset as the store has it now; nothing for one the store lost.
+    fn stored(&self, ctx: &Ctx) -> Option<PresetEntry> {
+        ctx.store.presets().into_iter().find(|p| p.id == self.id)
     }
 
     fn run(&mut self, item: Item, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let overlay = || self.stored(ctx).map(|p| p.overrides).unwrap_or_default();
         match item {
             Item::Edit => {
-                let overlay = self.overlay(ctx);
-                let edit = PresetEdit::new(self.id.clone(), self.name.clone(), overlay);
+                let edit = PresetEdit::new(self.id.clone(), self.name.clone(), overlay());
                 fx.push(Screen::PresetEdit(edit));
             }
             Item::Rename => {
-                let overlay = self.overlay(ctx);
-                let name = PresetName::rename(self.id.clone(), self.name.clone(), overlay);
+                let name = PresetName::rename(self.id.clone(), self.name.clone(), overlay());
                 fx.push(Screen::PresetName(name));
             }
             Item::Pin => {
@@ -179,26 +166,28 @@ impl PresetMenu {
     }
 }
 
-impl ScreenView for PresetMenu {
+impl ScreenState for PresetMenu {
+    type Msg = MenuMsg;
+
+    /// Arming is per row: focus on any other row disarms Delete.
+    fn step(&mut self, msg: MenuMsg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        match msg {
+            MenuMsg::On(i) => {
+                self.armed &= ITEMS[i] == Item::Delete;
+                Some(MenuPulse::Move)
+            }
+            MenuMsg::Choose(i) => self.run(ITEMS[i], ctx, fx),
+            MenuMsg::Look => {
+                if let Some(p) = self.stored(ctx) {
+                    self.name = p.name;
+                }
+                None
+            }
+        }
+    }
+
     fn title(&self) -> String {
         console::console_preset_title(&self.name)
-    }
-
-    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        if ev == MenuEvent::Back {
-            fx.pop();
-            return None;
-        }
-        let (msg, pulse) = self.list.menu(ev, ITEMS.len());
-        self.dispatch(msg, pulse, ctx, fx)
-    }
-
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let Some((msg, pulse)) = self.list.taken(p, ITEMS.len()) else {
-            return false;
-        };
-        self.dispatch(msg, pulse, ctx, fx);
-        true
     }
 
     fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
@@ -206,46 +195,6 @@ impl ScreenView for PresetMenu {
             Hint::new(HintKey::Confirm, common::common_select()),
             Hint::new(HintKey::Back, common::common_back()),
         ]
-    }
-
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        let ui = ctx.ui;
-        if (ctx.t - self.read_at).abs() >= 0.5 {
-            self.read_at = ctx.t;
-            if let Some(p) = ctx.store.presets().into_iter().find(|p| p.id == self.id) {
-                self.name = p.name;
-            }
-        }
-        let rows: Vec<RowSpec> = (ITEMS.iter())
-            .map(|item| {
-                let mut row = RowSpec::action(
-                    match item {
-                        Item::Edit => console::console_preset_menu_edit_settings(),
-                        Item::Rename => client::preset_menu_rename(),
-                        Item::Pin => console::console_preset_menu_pin(),
-                        Item::Delete if self.armed => console::console_preset_delete_confirm(),
-                        Item::Delete => console::console_preset_delete(),
-                    },
-                    true,
-                );
-                row.danger = *item == Item::Delete;
-                row
-            })
-            .collect();
-        self.list
-            .render(canvas, ui, rect, &rows, fonts, k, dt, true);
-    }
-
-    fn list(&self) -> Option<&MenuList> {
-        Some(&self.list)
     }
 }
 
@@ -775,8 +724,13 @@ impl ScreenView for PresetEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::motionprobe::{Rules, DT};
+    use crate::pointer::PointerKind;
     use crate::screens::settings::rows::RowId;
     use crate::screens::Nav;
+    use crate::testbed::Testbed;
+    use crate::theme::Frame;
+    use crate::view::{Drawn, Hosted};
     use pf_client_core::menu_nav::MenuDir;
 
     fn with_ctx<R>(f: impl FnOnce(&mut Ctx) -> R) -> R {
@@ -959,47 +913,99 @@ mod tests {
         );
     }
 
+    fn menu() -> Testbed<Hosted<PresetMenu>> {
+        let menu = PresetMenu::new("p1".into(), "Couch".into());
+        Testbed::new(Hosted::of(menu), &[])
+    }
+
     /// Delete arms first, then sends one DeletePreset and leaves.
     #[test]
     fn delete_arms_before_it_fires() {
-        let mut s = PresetMenu::new("p1".into(), "Couch".into());
-        s.list.cursor = 3;
-        let mut fx = Outbox::default();
-        with_ctx(|ctx| s.menu(MenuEvent::Confirm, ctx, &mut fx));
-        assert!(fx.cmds.is_empty());
-        with_ctx(|ctx| s.menu(MenuEvent::Confirm, ctx, &mut fx));
-        assert_eq!(fx.cmds, vec![ConsoleCmd::DeletePreset { id: "p1".into() }]);
-        assert!(matches!(fx.nav, Some(Nav::Pop)));
+        let mut bed = menu();
+        for _ in 0..3 {
+            bed.go(MenuDir::Down);
+        }
+        bed.pad(MenuEvent::Confirm);
+        assert!(bed.fx.cmds.is_empty());
+        bed.pad(MenuEvent::Confirm);
+        let gone = ConsoleCmd::DeletePreset { id: "p1".into() };
+        assert_eq!(bed.fx.cmds, vec![gone]);
+        assert!(matches!(bed.fx.nav, Some(Nav::Pop)));
     }
 
     /// A pointer press on another row disarms Delete, as a pad move off it does.
     #[test]
     fn a_press_on_another_row_disarms_delete() {
-        use crate::pointer::{Pointer, PointerKind};
-        let mut s = PresetMenu::new("p1".into(), "Couch".into());
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-        let rect = Rect::from_xywh(0.0, 0.0, 1280.0, 800.0);
-        with_ctx(|ctx| s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx));
-        let mut fx = Outbox::default();
-        let mut tap = |s: &mut PresetMenu, row: usize| {
-            let r = s.list.row_rect(row).expect("the menu drew");
-            let p = Pointer {
-                x: f64::from(r.center_x()),
-                y: f64::from(r.center_y()),
-                kind: PointerKind::Press,
-            };
-            with_ctx(|ctx| s.pointer(p, ctx, &mut fx));
-        };
-        tap(&mut s, 3);
-        tap(&mut s, 0);
-        tap(&mut s, 3);
+        let mut bed = menu();
+        bed.settle();
+        for row in ["#3", "#0", "#3"] {
+            let at = bed.place(row).center();
+            assert!(bed.point(at, PointerKind::Press));
+        }
+        let deletes = |c: &ConsoleCmd| matches!(c, ConsoleCmd::DeletePreset { .. });
         assert!(
-            !fx.cmds
-                .iter()
-                .any(|c| matches!(c, ConsoleCmd::DeletePreset { .. })),
+            !bed.fx.cmds.iter().any(deletes),
             "Edit in between: this Delete only arms"
         );
-        assert!(s.armed);
+        assert!(bed.screen.armed);
+    }
+
+    /// A rename lands through the host. The title follows it within half a second, and for a preset
+    /// the store lost it stays.
+    #[test]
+    fn the_title_follows_a_rename() {
+        let mut bed = menu();
+        let titled = |bed: &mut Testbed<Hosted<PresetMenu>>, seconds: f64| {
+            bed.frames((seconds / bed.dt) as usize + 1);
+            bed.screen.title()
+        };
+        assert_eq!(
+            titled(&mut bed, 0.5),
+            console::console_preset_title("Couch")
+        );
+        bed.store
+            .set_presets(vec![PresetEntry::named("p1", "Sofa")]);
+        assert_eq!(titled(&mut bed, 0.5), console::console_preset_title("Sofa"));
+        bed.store.set_presets(Vec::new());
+        assert_eq!(titled(&mut bed, 0.5), console::console_preset_title("Sofa"));
+    }
+
+    /// A screen that comes and then takes one input after the other, each frame held against the
+    /// rules of motion.
+    fn by_the_rules<S: Drawn>(open: fn() -> S, inputs: &[fn(&mut Testbed<Hosted<S>>)]) {
+        for (k, reduced) in [(1.35, false), (1.0, true)] {
+            let mut bed = Testbed::new(Hosted::of(open()), &[]);
+            (bed.k, bed.dt) = (k, DT);
+            bed.ui = Frame::new(bed.ui.ink, reduced, false, 0.0);
+            let mut rules = Rules::new(k, reduced, 0.5);
+            // The soft edges blur on the CPU here, and move nothing.
+            crate::textprobe::set_bare(true);
+            (0..200).for_each(|_| bed.frame_by(&mut rules));
+            for input in inputs {
+                rules.acted();
+                input(&mut bed);
+                (0..120).for_each(|_| bed.frame_by(&mut rules));
+            }
+            crate::textprobe::set_bare(false);
+            let broken = rules.rest(|n| n.starts_with('#'));
+            assert!(broken.is_empty(), "{broken:?} at {k}");
+        }
+    }
+
+    fn down<S: Drawn>(bed: &mut Testbed<Hosted<S>>) {
+        bed.go(MenuDir::Down);
+    }
+
+    #[test]
+    fn the_menu_moves_by_the_rules() {
+        let open = || PresetMenu::new("p1".into(), "Couch".into());
+        // A press dips the plate at once, so what it does comes without one.
+        let arm = |bed: &mut Testbed<Hosted<PresetMenu>>| {
+            bed.with(|s, ctx, fx| s.tell(MenuMsg::Choose(3), ctx, fx));
+        };
+        let up = |bed: &mut Testbed<Hosted<PresetMenu>>| {
+            bed.go(MenuDir::Up);
+        };
+        by_the_rules(open, &[down, down, down, down, arm, up]);
     }
 }

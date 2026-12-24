@@ -715,7 +715,7 @@ screens! {
     /// A title search over one host's shelf. Raised by the shelf's Search pill.
     Search(search::SearchScreen),
     /// A preset's menu: edit, rename, pin, delete. Raised by its Presets row.
-    PresetMenu(preset::PresetMenu),
+    PresetMenu(Hosted<preset::PresetMenu>),
     /// Where a new preset starts: empty, or a starter. Raised by New preset.
     PresetStarter(preset::PresetStarter),
     /// A preset's name, new or renamed.
