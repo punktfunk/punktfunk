@@ -186,6 +186,8 @@ pub(crate) struct Scrolled {
     pub(super) lines: Option<f32>,
     /// [`Attr::Page`]
     pub(super) page: Option<Page>,
+    /// [`Attr::Beyond`]
+    pub(super) beyond: Option<f32>,
     /// Where its content starts, px from its left: under the node it hangs from.
     pub(super) lead: f32,
     /// How far its content reaches from there, px.
@@ -213,6 +215,7 @@ impl Default for Scrolled {
             still: false,
             lines: None,
             page: None,
+            beyond: None,
             lead: 0.0,
             reach: 0.0,
             rested: false,
@@ -365,6 +368,9 @@ pub(crate) enum Attr {
     /// this much of what stands above it, design units.
     Whole(Option<f32>),
     Tight(Option<Tight>),
+    /// A sideways scroll shows what it holds this far past its own sides, design units, and cuts it
+    /// there, however far it is scrolled.
+    Beyond(Option<f32>),
     /// A sideways scroll belongs to the current node of the one before it: it starts under that
     /// node and goes where that one goes. A wheel and a jump in it go along the row before it.
     Hangs(bool),
@@ -1033,6 +1039,7 @@ impl Tree {
             Attr::Still(on) => self.scrolling(node, |s| s.still = on),
             Attr::Lines(v) => self.scrolling(node, |s| s.lines = v),
             Attr::Page(page) => self.scrolling(node, |s| s.page = page),
+            Attr::Beyond(more) => self.scrolling(node, |s| s.beyond = more),
             Attr::Whole(more) => self.node_mut(node).whole = more,
             Attr::Tight(tight) => {
                 self.scrolling(node, |s| s.tight = tight);

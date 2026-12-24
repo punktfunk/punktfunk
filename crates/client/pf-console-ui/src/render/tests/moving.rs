@@ -1109,6 +1109,32 @@ fn a_plate_passes_to_what_moves_by_the_rules() {
     }
 }
 
+/// A row that is told how far past its sides it shows is cut there at its start, on its way and at
+/// its end.
+#[test]
+fn a_row_is_cut_as_far_past_its_sides_as_it_is_told() {
+    let mut tree = Tree::default();
+    let [column, row] = [Kind::Column, Kind::Scroll(Default::default())].map(|k| tree.create(k));
+    tree.set(column, Attr::Edge(true));
+    tree.set(row, Attr::Sideways(true));
+    tree.set(row, Attr::Beyond(Some(10.0)));
+    for _ in 0..5 {
+        let b = block(&mut tree, 20.0);
+        tree.set(b, Attr::Width(Some(150.0)));
+        tree.append(row, b);
+    }
+    tree.append(column, row);
+    tree.append(tree.root(), column);
+    let edge = Frame::default().edge(1.0) as f32;
+    for _ in 0..5 {
+        frame_reduced(&mut tree);
+        let row = tree.places.placed.iter().find(|p| p.axis.is_some());
+        let shown = row.expect("the row was drawn").visible;
+        assert_eq!((shown.left, shown.right), (edge - 10.0, 410.0 - edge));
+        tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
+    }
+}
+
 /// A row with something in it that is wider than its middle leaves room for shows the start of it
 /// until it has focus, and the middle of it from then on.
 #[test]

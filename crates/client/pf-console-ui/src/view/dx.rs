@@ -536,6 +536,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "follow" => Attr::Follow(own(name, value)),
         "tight" => Attr::Tight(own(name, value)),
         "page" => Attr::Page(own(name, value)),
+        "beyond" => Attr::Beyond(length()),
         "whole" => Attr::Whole(length()),
         "hangs" => Attr::Hangs(on()),
         "still" => Attr::Still(on()),
@@ -605,7 +606,7 @@ pub(crate) mod dioxus_elements {
         }
         window { count extent gap }
         scroll {
-            width height grow gap center edge sideways follow page tight hangs still lines bleed hides_focus
+            width height grow gap center edge sideways follow page beyond tight hangs still lines bleed hides_focus
             id shift_x shift_y scale opacity exit shown recoil
         }
         paint {

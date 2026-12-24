@@ -769,11 +769,11 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Draws what scrolls in `rect`, or past its ends ([`Page`]). The viewport holds the plate's
-    /// outset around the focused node; past an end it does only while the scroll rests on that end. A sideways scroll is
-    /// cut there, a list fades, and so does a sideways one of words ([`super::Tight`]). At the
-    /// tree's own side a sideways one is not cut in view, and it cuts nothing above or below it: a
-    /// plate's shadow falls there.
+    /// Draws what scrolls in `rect`, or past its ends ([`Page`], [`super::Attr::Beyond`]). The
+    /// viewport holds the plate's outset around the focused node; past an end it does only while the
+    /// scroll rests on that end. A sideways scroll is cut there, a list fades, and so does a sideways
+    /// one of words ([`super::Tight`]). At the tree's own side a sideways one is not cut in view, and
+    /// it cuts nothing above or below it: a plate's shadow falls there.
     fn scroll(&mut self, node: NodeId, s: &Scrolled, mut rect: Rect, view: &View, look: Look<'a>) {
         rect.top += s.start.pos as f32;
         rect.bottom += s.end.pos as f32;
@@ -797,6 +797,10 @@ impl<'a> Walk<'a> {
                 rect.right + air,
                 rect.bottom + past(max - offset),
             ),
+            Axis::Horizontal if s.beyond.is_some() => {
+                let more = s.beyond.unwrap_or(0.0) * self.k as f32;
+                rect.with_outset((more, air))
+            }
             Axis::Horizontal => {
                 let all = self.get(self.root).rect.with_offset(view.at);
                 let more = |at_side: bool| if at_side { all.width() * BESIDE } else { 0.0 };
