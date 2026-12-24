@@ -84,6 +84,8 @@ final class VrStreamSessionTests: XCTestCase {
         let second = try XCTUnwrap(rig.presenter)
         XCTAssertFalse(second === first)
         XCTAssertEqual([first?.refreshHz, second.refreshHz], [120, 90])
+        XCTAssertEqual(rig.session.stats().presenters, 2)
+        XCTAssertTrue(rig.session.makeMirror() === second.mirror)
         XCTAssertEqual(second.saidBeforeStart, [VrWords(headline: "one")])
         let at = Int64(Psvr2Device.now())
         second.refresh(generation: 1, at: at)
@@ -105,6 +107,7 @@ final class VrStreamSessionTests: XCTestCase {
             rig.session.start()
             try rig.waitFor { rig.states.last == .streaming }
             XCTAssertEqual(shown(rig), ["presenter.start", "link.start"], "\(milliHz)")
+            XCTAssertEqual(rig.session.stats().presenters, 1)
             rig.session.stop()
             try rig.waitForEnd()
             rig.assertTeardown(quits: [true])

@@ -79,6 +79,8 @@ public struct VrStreamStats: Equatable {
     /// in metres, above the floor the core assumed. It tells nothing of the player's own height,
     /// and counts a headset that nobody wears too.
     public var eyeHeightM = VrSpread()
+    /// The presenters so far: one, and another at each change of the panel's rate.
+    public var presenters = 0
     /// The presenter's own numbers. They start anew when the panel changes its rate for a link, which
     /// takes a new presenter.
     public var present = VrPresentStats()
@@ -352,6 +354,7 @@ public final class VrStreamSession: @unchecked Sendable {
         panel = (optics, hz)
         let words = shared.withLockUnchecked { s -> VrWords? in
             s.presenter = presenter
+            s.stats.presenters += 1
             // The presenter refuses a rate without a mode.
             s.photonLatencyUs = VrDisplay.milliHz[hz].map {
                 UInt32((VrPresenter.photonDelayRefreshes / Double($0) * 1e9).rounded())

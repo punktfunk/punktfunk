@@ -133,6 +133,9 @@ public final class VrStreamDriver: ObservableObject {
     private var timer: Timer?
     private var tier = StatsVerbosity.normal
     private var pictures = VrPictures.awaited
+    /// The presenters the session had when the mirror was last asked for. A mirror shows one presenter's
+    /// pictures, so the next presenter needs a new one.
+    private var mirrored = 0
     /// The pictures the session had received when they were last looked at.
     private var counted = 0
     /// How long the host's notice may still cover the game, and when `tick` last looked.
@@ -446,7 +449,10 @@ public final class VrStreamDriver: ObservableObject {
         }
         guard case .ended(let end) = state else {
             status.state = state
-            if status.mirror == nil { status.mirror = session?.makeMirror() }
+            let presenters = session?.stats().presenters ?? 0
+            if status.mirror == nil || presenters != mirrored {
+                (status.mirror, mirrored) = (session?.makeMirror(), presenters)
+            }
             // The next link's pictures count anew. SteamVR runs already when the last link had some.
             if state == .reconnecting {
                 counted = session?.stats().framesReceived ?? 0
