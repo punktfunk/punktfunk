@@ -442,6 +442,82 @@ fn a_part_comes_and_leaves_in_its_own_time() {
     assert!(tree.leaving.is_empty() && !tree.animating());
 }
 
+/// Lines of small letters, each on its own and as a paragraph. In each another letter stands half-way
+/// between two of the quarters of a pixel that a letter is drawn on.
+#[derive(PartialEq)]
+struct Words;
+
+impl Painter for Words {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (700.0, 800.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
+        let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::FULL));
+        // One letter over and over: a paragraph would kern others.
+        let line = "n".repeat(60);
+        for i in 0..19 {
+            let before = words.measure(&line[..i]);
+            let x = f64::from(rect.left + 200.125 - before);
+            let y = f64::from(rect.top) + 40.0 * i as f64;
+            words.draw(canvas, &line, x, y + 16.0, ink);
+            words.leading(canvas, &line, ink, x, y + 20.0, 600.0);
+        }
+    }
+}
+
+/// What fades is one picture that only grows weaker: each letter stands where it does before the fade
+/// and after it.
+#[test]
+fn letters_keep_their_place_through_a_fade() {
+    const SIZE: (i32, i32) = (1400, 900);
+    let fades = Absent {
+        speed: Speed::Over(1.0),
+        ..Absent::FADED
+    };
+    let mut tree = Tree::default();
+    let page = tree.create(Kind::Column);
+    tree.set(page, Attr::Exit(Some(fades)));
+    let side = Pin {
+        x: Align::End,
+        y: Align::Start,
+        air: 0.0,
+    };
+    tree.set(page, Attr::Pin(Some(side)));
+    tree.set(page, Attr::Width(Some(700.0)));
+    let words = tree.create(Kind::Paint(None));
+    tree.set(words, Attr::Painter(Some(Painted::new(Words))));
+    tree.append(page, words);
+    tree.append(tree.root(), page);
+
+    let mut surface = skia_safe::surfaces::raster_n32_premul(SIZE).unwrap();
+    let mut picture = |tree: &mut Tree| {
+        let canvas = surface.canvas();
+        canvas.clear(skia_safe::Color::TRANSPARENT);
+        let rect = Rect::from_iwh(SIZE.0, SIZE.1);
+        let ui = Frame::default();
+        FONTS.with(|f| tree.frame(canvas, &ui, f, rect, 1.0, 1.0 / 60.0, &mut |_, _| false));
+        surface.peek_pixels().unwrap().bytes().unwrap().to_vec()
+    };
+    picture(&mut tree);
+    let rest = picture(&mut tree);
+    assert!(rest.iter().any(|b| *b > 100));
+    let mut check = |tree: &mut Tree, what: &str| {
+        let now = picture(tree);
+        let share = tree.node(page).moved.opacity;
+        let off = |(now, rest): (&u8, &u8)| (f32::from(*now) - f32::from(*rest) * share).abs();
+        let most = now.iter().zip(&rest).map(off).fold(0.0, f32::max);
+        assert!(most < 2.0, "{what}, at {share}: off by {most}");
+        share
+    };
+    tree.set(page, Attr::Shown(false));
+    for n in 0..30 {
+        assert!(check(&mut tree, &format!("frame {n} of the fade")) < 1.0);
+    }
+    tree.set(page, Attr::Shown(true));
+    while check(&mut tree, "back again") < 1.0 {}
+}
+
 /// A row's painter takes it out as it brought it in. Under Reduce Motion it fades where it is.
 #[test]
 fn a_row_that_is_hidden_goes_as_it_came() {

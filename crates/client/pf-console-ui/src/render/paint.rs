@@ -667,9 +667,11 @@ impl<'a> Walk<'a> {
                 rect.with_outset((reach, reach)),
                 inner.strength,
             );
+            self.fonts.in_layer(true);
         }
         self.still(node, rect, &inner, look);
         if faded {
+            self.fonts.in_layer(false);
             self.canvas.restore();
         }
         if place.is_some() {

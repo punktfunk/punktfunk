@@ -10,7 +10,9 @@ use skia_safe::textlayout::{
     FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, TextAlign, TextStyle,
     TypefaceFontProvider,
 };
-use skia_safe::{Canvas, Color4f, Data, Font, FontMgr, FontStyle, Point, Typeface, Unichar};
+use skia_safe::{
+    Canvas, Color4f, Data, Font, FontMgr, FontStyle, GlyphId, Paint, Point, Typeface, Unichar,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 
@@ -50,6 +52,8 @@ pub struct Fonts {
     paragraphs: RefCell<HashMap<ParaKey, Cached>>,
     /// Liveness clock, bumped by [`Fonts::begin_frame`].
     frame: Cell<u64>,
+    /// What is drawn now goes into a layer ([`Fonts::in_layer`]).
+    layer: Cell<bool>,
 }
 
 /// Faces found for chars Geist lacks, under one UI language: the language picks among the
@@ -110,6 +114,36 @@ fn sized(face: &Typeface, size: f64) -> Font {
     f.set_subpixel(true);
     f.set_linear_metrics(true);
     f
+}
+
+/// Draws the `glyphs` of a run from `at`, each where it stands on `canvas` outside of any layer.
+///
+/// Skia puts a glyph on a whole pixel down and a quarter of one across, rounded from the sum of its
+/// offset in the run and the run's place on the device. A layer is a device with a corner of its own:
+/// there the sum has another rounding error, and a glyph half-way between two quarters goes to the
+/// other one. This rounds the sum that the canvas has, and hands Skia places that are no longer
+/// half-way. Of a canvas that scales or turns, whose letters stand elsewhere in each frame, it keeps
+/// `offsets`.
+fn draw_steady(
+    canvas: &Canvas,
+    glyphs: &[GlyphId],
+    offsets: &[Point],
+    at: Point,
+    font: &Font,
+    paint: &Paint,
+) {
+    let m = canvas.local_to_device_as_3x3();
+    if !m.is_translate() {
+        return canvas.draw_glyphs_at(glyphs, offsets, at, font, paint);
+    }
+    let (dx, dy) = (m.translate_x(), m.translate_y());
+    let (x, y) = (at.x + dx + 0.125, at.y + dy + 0.5);
+    let steady = |o: &Point| {
+        let across = ((o.x + x) * 4.0).floor() / 4.0;
+        Point::new(across - dx, (o.y + y).floor() - dy)
+    };
+    let places: Vec<Point> = offsets.iter().map(steady).collect();
+    canvas.draw_glyphs_at(glyphs, &places[..], Point::default(), font, paint);
 }
 
 fn font_style(w: W) -> FontStyle {
@@ -260,6 +294,7 @@ fn build(fallback: &[&[u8]], mgr: FontMgr, system: FontMgr) -> Result<Fonts> {
         missing: RefCell::default(),
         paragraphs: RefCell::new(HashMap::new()),
         frame: Cell::new(0),
+        layer: Cell::new(false),
     };
     fonts.add_fallback(fallback)?;
     Ok(fonts)
@@ -401,6 +436,24 @@ impl Fonts {
         }
     }
 
+    /// Whether what is drawn from here on goes into a layer that is no larger than it has to be. Its
+    /// letters then stand where they do without one ([`draw_steady`]).
+    pub(crate) fn in_layer(&self, on: bool) {
+        self.layer.set(on);
+    }
+
+    /// One face's run of [`Self::put`].
+    fn run(&self, canvas: &Canvas, text: &str, at: Point, font: &Font, paint: &Paint) {
+        if !self.layer.get() {
+            canvas.draw_str(text, at, font, paint);
+            return;
+        }
+        let glyphs = font.str_to_glyphs_vec(text);
+        let mut offsets = vec![Point::default(); glyphs.len()];
+        font.get_pos(&glyphs, &mut offsets, None);
+        draw_steady(canvas, &glyphs, &offsets, at, font, paint);
+    }
+
     /// `draw_str` at a baseline, not a top edge.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
@@ -446,13 +499,15 @@ impl Fonts {
         match &runs {
             None => {
                 let font = self.font(w, size);
-                canvas.draw_str(text, Point::new(x as f32, baseline as f32), &font, &paint);
+                let at = Point::new(x as f32, baseline as f32);
+                self.run(canvas, text, at, &font, &paint);
             }
             Some(runs) => {
                 let mut pen = x as f32;
                 for (t, face) in runs {
                     let font = sized(face, size);
-                    canvas.draw_str(t, Point::new(pen, baseline as f32), &font, &paint);
+                    let at = Point::new(pen, baseline as f32);
+                    self.run(canvas, t, at, &font, &paint);
                     pen += font.measure_str(t, None).0;
                 }
             }
@@ -537,7 +592,17 @@ impl Fonts {
         });
         entry.used = frame;
         if let Some(canvas) = canvas {
-            entry.para.paint(canvas, at);
+            if self.layer.get() {
+                let paint = fill(Color4f::from(color.to_color()));
+                entry.para.visit(|_, run| {
+                    if let Some(run) = run {
+                        let (at, font) = (at + run.origin(), run.font());
+                        draw_steady(canvas, run.glyphs(), run.positions(), at, font, &paint);
+                    }
+                });
+            } else {
+                entry.para.paint(canvas, at);
+            }
             #[cfg(test)]
             {
                 let line = entry.para.longest_line();
