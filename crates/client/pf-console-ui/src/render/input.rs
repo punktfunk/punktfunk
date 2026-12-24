@@ -79,6 +79,9 @@ impl Tree {
         }
         let hit = self.places.hit(p.x as f32, p.y as f32);
         let on = (self.targets().iter().copied()).find(|t| Some(id(*t)) == hit);
+        // A small target takes a press beside it too. A key does not: the next one is as near.
+        let within = |t: &NodeId| self.places.rect(id(*t)).is_some_and(|r| p.hits(r));
+        let on = on.filter(|t| !self.on_keys() || within(t));
         match (p.kind, on) {
             (PointerKind::Scroll { .. } | PointerKind::Move, _) if self.on_keys() => {
                 (self.modal()).is_some_and(|m| p.hits(self.on_screen(m)))

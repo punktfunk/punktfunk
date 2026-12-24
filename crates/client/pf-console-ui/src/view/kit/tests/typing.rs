@@ -587,9 +587,8 @@ fn a_press_outside_of_the_keyboard_closes_the_field() {
     let pad = Point::new(q.left - 8.0, bed.rect.bottom - 4.0);
     for at in [between, pad] {
         assert!(bed.point(at, PointerKind::Press), "it is on the keyboard");
-        assert!(bed.holds(NAME).len() <= 2 && bed.screen.open.is_some());
+        assert!(bed.holds(NAME) == "w" && bed.screen.open.is_some());
     }
-    let typed = bed.holds(NAME).to_owned();
     let save = Point::new(640.0, 265.0);
     assert!(
         !bed.point(save, PointerKind::Move),
@@ -597,7 +596,7 @@ fn a_press_outside_of_the_keyboard_closes_the_field() {
     );
     assert!(bed.point(save, PointerKind::Press));
     assert_eq!((bed.screen.open, bed.screen.saved), (None, 0));
-    assert_eq!(bed.holds(NAME), typed);
+    assert_eq!(bed.holds(NAME), "w");
     bed.frames(1);
     assert_eq!(bed.focus().as_deref(), Some("name"));
     assert!(bed.point(save, PointerKind::Press) && bed.screen.saved == 1);

@@ -182,7 +182,7 @@ fn at_rest_it_draws_what_the_old_keyboard_does() {
 /// what is taken, what the field holds, whether it is still open and the picture at rest are the same.
 #[test]
 fn a_pointer_does_what_it_does_on_the_old_keyboard() {
-    use PointerKind::{Move, Scroll};
+    use PointerKind::{Move, Press, Scroll};
     let all = Rect::from_wh(393.0, 844.0);
     let (mut old, mut new) = both(NAME);
     for bed in [&mut old.rect, &mut new.rect] {
@@ -201,9 +201,19 @@ fn a_pointer_does_what_it_does_on_the_old_keyboard() {
         assert!(off == 0, "{off} off after {what}");
     };
     same(&mut old, &mut new, "it opened");
-    let key = new.place("key 2 4");
+    let [key, right, low] = ["key 2 4", "key 2 5", "key 3 4"].map(|id| new.place(id));
     let points = [
         ("a key", key.center()),
+        (
+            "the gap beside it",
+            Point::new((key.right + right.left) / 2.0, key.center_y()),
+        ),
+        (
+            "the gap under it",
+            Point::new(key.center_x(), (key.bottom + low.top) / 2.0),
+        ),
+        ("its corner", Point::new(key.right - 0.5, key.bottom - 0.5)),
+        ("the edge of the tray", Point::new(24.0, key.center_y())),
         (
             "the row over the tray",
             Point::new(200.0, new.place("key 0 0").top - 40.0),
@@ -211,12 +221,18 @@ fn a_pointer_does_what_it_does_on_the_old_keyboard() {
         ("a row of the list", Point::new(200.0, 75.0)),
     ];
     for (place, at) in points {
-        for kind in [Scroll { up: true }, Scroll { up: false }, Move] {
+        for kind in [Scroll { up: true }, Scroll { up: false }, Move, Press] {
             let what = format!("{kind:?} on {place}");
             assert_eq!(old.point(at, kind), new.point(at, kind), "{what}");
             same(&mut old, &mut new, &what);
         }
+        if new.screen.open.is_none() {
+            old.pad(MenuEvent::Confirm);
+            new.pad(MenuEvent::Confirm);
+            same(&mut old, &mut new, "it opened again");
+        }
     }
+    assert_eq!(new.holds(NAME).len(), 2, "two of the points are on a key");
 }
 
 /// A step from key to key edits nothing and lays nothing out, and a typed character edits the few
