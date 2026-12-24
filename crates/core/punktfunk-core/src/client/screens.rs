@@ -254,7 +254,7 @@ impl Screens {
     }
 
     /// The host's layout. A lane whose stream it no longer names is closed: its screen is gone.
-    /// Set under the lanes lock, so [`Self::open`] never opens one against the layout before, and
+    /// Set under the lanes lock, so [`Self::open`] never opens one against the old layout. Set
     /// before the lane closes, so an embedder whose pull ends reads the layout that ended it.
     pub(crate) fn set_layout(&self, screens: Vec<Screen>) {
         let mut lanes = self.lanes.lock().unwrap_or_else(|e| e.into_inner());

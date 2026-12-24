@@ -19,7 +19,7 @@ final class VrRoomScreenFeed: @unchecked Sendable {
     /// A decoder that ended by itself is made again after `retryS`, and `retries` times in one layout. Then
     /// the host is asked for the eyes alone, and the screen stays off until the next connect.
     static let retryS = 2.0, retries = 3
-    /// A decoder that lived so long showed pictures (`pictureS`) and worked: its end counts as the first. A
+    /// A decoder that lived so long has shown a picture (`pictureS`), and its end counts as the first. A
     /// decoder that shows one picture and then fails lives a few seconds, and must not retry for good.
     static let workedS = 60.0
     /// A decoder without a picture so long after its start counts as ended: one that can't decode its stream
