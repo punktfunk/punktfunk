@@ -1170,6 +1170,7 @@ impl Look<'_> {
     fn kept(&self) -> Look<'static> {
         Look {
             room: self.room,
+            view: self.view,
             focus: self.focus,
             on: self.on,
             pressed: self.pressed,

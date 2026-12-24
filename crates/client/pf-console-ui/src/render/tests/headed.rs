@@ -110,3 +110,32 @@ fn a_row_that_goes_as_needed_glides_under_reduce_motion_too() {
     let last = tree.scrolled(row).unwrap().scroll.offset;
     assert!(first > 0.0 && first < last / 2.0, "{first} of {last}");
 }
+
+/// The room is the row's own wherever the row is scrolled to, and in a node that is moved it is as
+/// far off as that node: what is drawn at a side of it stands there on screen. Outside of every
+/// scroll it is the whole tree.
+#[test]
+fn a_painter_knows_what_shows_of_the_row_it_scrolls_in() {
+    let (mut tree, row, cards) = groups(100.0);
+    let [inside, outside] = [Seeing::default(), Seeing::default()];
+    let look = |to: &Seeing| Attr::Painter(Some(Painted::new(Looked(to.clone()))));
+    tree.set(cards[0], look(&inside));
+    let under = tree.create(Kind::Paint(None));
+    tree.set(under, look(&outside));
+    tree.append(tree.root(), under);
+    let whole = Rect::from_wh(400.0, 300.0);
+    for right in [0, 5] {
+        rest_after(&mut tree, &vec![MenuDir::Right; right]);
+        let at = tree.node(row).rect;
+        assert_eq!((at.left, at.right), (0.0, 400.0));
+        assert_eq!(inside.get().unwrap().view, at, "{right} cards on");
+        assert_eq!(outside.get().unwrap().view, whole);
+    }
+    tree.set(
+        cards[0],
+        Attr::Send(Moves::X, Some(To(30.0, (170.0, 26.0)))),
+    );
+    rest_after(&mut tree, &[]);
+    let at = tree.node(row).rect;
+    assert_eq!(inside.get().unwrap().view, at.with_offset((-30.0, 0.0)));
+}

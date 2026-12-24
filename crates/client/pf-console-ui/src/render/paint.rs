@@ -433,6 +433,7 @@ impl Tree {
             at: self.origin,
             // Places count from the tree's corner, so the plate goes where that goes.
             shift: (-self.origin.0, -self.origin.1),
+            room: all,
             clip: None,
             scroll: None,
             ground: None,
@@ -474,6 +475,8 @@ struct View {
     /// Added to where something is on screen, where it is in what the focus plate counts from:
     /// the tree's corner, or the content of the scrolls.
     shift: (f32, f32),
+    /// The room of the scroll that is drawn here, or of the tree ([`Look::view`]).
+    room: Rect,
     clip: Option<Rect>,
     scroll: Option<NodeId>,
     /// What the focus plate lies on here: the innermost scroll or dark plate ([`super::Attr::Dark`]),
@@ -494,6 +497,7 @@ impl View {
         View {
             at: self.at,
             shift: self.shift,
+            room: back.map_rect(self.room).0,
             clip: self.clip.map(|c| back.map_rect(c).0),
             scroll: self.scroll,
             ground: self.ground,
@@ -696,6 +700,7 @@ impl<'a> Walk<'a> {
         }
         let exact = n.exact(rect);
         look.room = Rect::from_ltrb(exact.left, rect.top, exact.right, rect.bottom);
+        look.view = view.room;
         look.number = n.moved.number;
         let setting = n.motion.as_ref().and_then(|m| m.setting.as_ref());
         look.swap = setting.and_then(|s| s.swap());
@@ -893,6 +898,7 @@ impl<'a> Walk<'a> {
         let inner = View {
             at: (view.at.0 - by.0, view.at.1 - by.1),
             shift: (view.shift.0 + by.0, view.shift.1 + by.1),
+            room: rect,
             clip: Some(clip),
             scroll: Some(node),
             ground: Some(node),

@@ -150,6 +150,9 @@ pub(crate) struct Look<'a> {
     /// between two pixels. Words are fitted to this: `rect` may be up to a pixel narrower than they
     /// measured.
     pub(crate) room: Rect,
+    /// The room of the scroll around it, where that is on the canvas now, or of the whole tree: what
+    /// a heading keeps to that stays in view while the cards under it scroll by.
+    pub(crate) view: Rect,
     /// How far it has gone to its focused look, 0–1.
     pub(crate) focus: f64,
     /// It has focus: what changes at once and not by [`Self::focus`].
@@ -174,6 +177,12 @@ impl Look<'_> {
     /// Without focus, and at rest.
     const STILL: Look<'static> = Look {
         room: Rect {
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        },
+        view: Rect {
             left: 0.0,
             top: 0.0,
             right: 0.0,
