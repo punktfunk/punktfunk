@@ -1,13 +1,14 @@
 //! What a preset's screens look like.
 
 use super::super::settings::rows::{overrides_row, row_spec, RowId, Section};
-use super::{EditMsg, Item, MenuMsg, PresetEdit, PresetMenu, PresetStarter, Starter, ITEMS};
+use super::{EditMsg, Item, MenuMsg, NameMsg, Starter, ITEMS, NAME, SAVE};
+use super::{PresetEdit, PresetMenu, PresetName, PresetStarter};
 use crate::glyphs::{button_name, HintKey};
 use crate::screens::Ctx;
-use crate::view::kit::{Blurb, List};
+use crate::view::kit::{Blurb, Keyboard, List, Typing};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::RowSpec;
-use pf_l10n::{client, console};
+use pf_l10n::{client, common, console};
 
 // --- the menu --------------------------------------------------------------------------------
 
@@ -82,6 +83,62 @@ impl Drawn for PresetStarter {
     const COMPONENT: fn(()) -> Element = starters;
 
     fn props(&self, _: &Ctx) {}
+}
+
+// --- the name --------------------------------------------------------------------------------
+
+/// The name, the row that saves it, and what is to say about it.
+#[derive(Clone, PartialEq)]
+pub(crate) struct NameShows {
+    words: String,
+    rows: Vec<RowSpec>,
+    typing: Option<Typing>,
+}
+
+fn name(shows: NameShows) -> Element {
+    let NameShows {
+        words,
+        rows,
+        typing,
+    } = shows;
+    rsx! {
+        Blurb { words, yields: true }
+        List {
+            rows: rows.clone(),
+            typing,
+            onpick: |i| send(if i == 0 { NameMsg::Open } else { NameMsg::Save }),
+            ontyped: |typed| send(NameMsg::Typed(typed)),
+        }
+        Keyboard { rows, typing, ontyped: |typed| send(NameMsg::Typed(typed)) }
+    }
+}
+
+impl Drawn for PresetName {
+    type Props = NameShows;
+    const COMPONENT: fn(NameShows) -> Element = name;
+
+    fn props(&self, _: &Ctx) -> NameShows {
+        let (label, hint) = (client::preset_name(), client::preset_name_placeholder());
+        let field = RowSpec {
+            id: Some(NAME.into()),
+            caret: self.open.is_some(),
+            ..RowSpec::field(label, self.name.clone(), hint)
+        };
+        let action = match self.id {
+            Some(_) => common::common_save(),
+            None => common::common_create(),
+        };
+        let save = RowSpec {
+            id: Some(SAVE.into()),
+            ..RowSpec::action(action, !self.name.trim().is_empty())
+        };
+        let words = self.error.as_deref();
+        NameShows {
+            words: words.unwrap_or(console::console_preset_name_hint()).into(),
+            rows: vec![field, save],
+            typing: self.open,
+        }
+    }
 }
 
 // --- the settings ----------------------------------------------------------------------------

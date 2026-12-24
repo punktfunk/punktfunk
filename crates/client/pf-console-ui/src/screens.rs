@@ -719,7 +719,7 @@ screens! {
     /// Where a new preset starts: empty, or a starter. Raised by New preset.
     PresetStarter(Hosted<preset::PresetStarter>),
     /// A preset's name, new or renamed.
-    PresetName(preset::PresetName),
+    PresetName(Hosted<preset::PresetName>),
     /// A preset's settings over the global ones.
     PresetEdit(Hosted<preset::PresetEdit>),
     /// The live controller test. Raised from a pad's menu on the Controllers tab.

@@ -14,17 +14,15 @@ use super::settings::rows::{
 };
 use crate::glyphs::{Hint, HintKey};
 use crate::model::ConsoleCmd;
-use crate::pointer::Pointer;
-use crate::screens::{Admits, Ctx, EditField, Outbox, Screen, ScreenState, ScreenView, TextEntry};
+use crate::screens::{Ctx, Device, Focus, Outbox, Screen, ScreenState};
 use crate::store::PresetEntry;
-use crate::theme::Fonts;
+use crate::view::kit::{Typed, Typing};
 use crate::view::Hosted;
-use crate::widgets::{blurb, type_text, Entry, ListMsg, MenuList, RowSpec};
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use crate::widgets::Entry;
+use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::presets::{SettingsOverlay, StreamPreset};
 use pf_client_core::trust::Settings;
 use pf_l10n::{client, common, console};
-use skia_safe::{Canvas, Rect};
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -145,8 +143,9 @@ impl PresetMenu {
                 fx.push(Screen::PresetEdit(Hosted::of(edit)));
             }
             Item::Rename => {
-                let name = PresetName::rename(self.id.clone(), self.name.clone(), overlay());
-                fx.push(Screen::PresetName(name));
+                let (id, name) = (self.id.clone(), self.name.clone());
+                let name = PresetName::rename(id, name, overlay(), ctx.device);
+                fx.push(Screen::PresetName(Hosted::of(name)));
             }
             Item::Pin => {
                 let pin = super::pin_hosts::PinHostsScreen::new(self.id.clone(), self.name.clone());
@@ -218,7 +217,7 @@ impl ScreenState for PresetStarter {
 
     fn step(&mut self, from: Starter, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         let next = match from {
-            Starter::Empty => Screen::PresetName(PresetName::new()),
+            Starter::Empty => Screen::PresetName(Hosted::of(PresetName::new(ctx.device))),
             Starter::SecondScreen => {
                 let presets = ctx.store.presets();
                 let p = StreamPreset::second_screen(|n| {
@@ -246,37 +245,50 @@ impl ScreenState for PresetStarter {
 
 // --- the name --------------------------------------------------------------------------------
 
+/// The rows of the name's form, by their ids.
+const NAME: &str = "name";
+const SAVE: &str = "save";
+
 pub(crate) struct PresetName {
     /// `None` makes a new preset.
     id: Option<String>,
     overlay: SettingsOverlay,
     name: String,
-    list: MenuList,
-    keyboard: TextEntry,
-    editing: bool,
+    /// The name takes what is typed. It does so from the start.
+    open: Option<Typing>,
     error: Option<String>,
+}
+
+pub(crate) enum NameMsg {
+    /// OK on the name, or on the row that saves it.
+    Open,
+    Save,
+    Typed(Typed),
 }
 
 impl PresetName {
     /// A new preset: it overrides nothing until its editor sets something.
-    pub(crate) fn new() -> PresetName {
+    pub(crate) fn new(device: &Device) -> PresetName {
         PresetName {
             id: None,
             overlay: SettingsOverlay::default(),
             name: String::new(),
-            list: MenuList::new(),
-            keyboard: TextEntry::default(),
-            editing: true,
+            open: Some(Typing::new(device)),
             error: None,
         }
     }
 
-    pub(crate) fn rename(id: String, name: String, overlay: SettingsOverlay) -> PresetName {
+    pub(crate) fn rename(
+        id: String,
+        name: String,
+        overlay: SettingsOverlay,
+        device: &Device,
+    ) -> PresetName {
         PresetName {
             id: Some(id),
             overlay,
             name,
-            ..PresetName::new()
+            ..PresetName::new(device)
         }
     }
 
@@ -285,10 +297,33 @@ impl PresetName {
         !ch.is_control() && text.chars().count() < 40
     }
 
-    /// Typing clears a taken-name error; deleting leaves it up.
-    fn typed(&mut self, before: usize) {
+    /// The field closes, and `to` has focus.
+    fn close(&mut self, to: &str, fx: &mut Outbox) {
+        if self.open.take().is_some() {
+            fx.focus = Some(Focus::On(to.into()));
+        }
+    }
+
+    /// Typing clears a taken-name error; deleting leaves it up. Return on a keyboard goes on to the
+    /// row that saves, so that the next one saves.
+    fn typed(&mut self, typed: Typed, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let to = match typed {
+            Typed::Return => SAVE,
+            _ => NAME,
+        };
+        let before = self.name.len();
+        let typing = self.open.as_mut()?;
+        let (entry, pulse) = typing.step(typed, &mut self.name, Self::admits, fx);
         if self.name.len() > before {
             self.error = None;
+        }
+        match entry {
+            Entry::Stay => pulse,
+            Entry::Close => {
+                self.close(to, fx);
+                pulse
+            }
+            Entry::Done => self.save(ctx, fx),
         }
     }
 
@@ -296,14 +331,14 @@ impl PresetName {
     fn save(&mut self, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         let name = self.name.trim().to_string();
         if name.is_empty() {
-            self.editing = true;
+            self.open.get_or_insert(Typing::new(ctx.device));
             return Some(MenuPulse::Boundary);
         }
         let taken = (ctx.store.presets().iter())
             .any(|p| Some(&p.id) != self.id.as_ref() && p.name.eq_ignore_ascii_case(&name));
         if taken {
             self.error = Some(client::preset_name_taken(&name));
-            self.editing = false;
+            self.close(NAME, fx);
             return Some(MenuPulse::Boundary);
         }
         match &self.id {
@@ -322,7 +357,20 @@ impl PresetName {
     }
 }
 
-impl ScreenView for PresetName {
+impl ScreenState for PresetName {
+    type Msg = NameMsg;
+
+    fn step(&mut self, msg: NameMsg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        match msg {
+            NameMsg::Open => {
+                self.open = Some(Typing::new(ctx.device));
+                Some(MenuPulse::Confirm)
+            }
+            NameMsg::Save => self.save(ctx, fx),
+            NameMsg::Typed(typed) => self.typed(typed, ctx, fx),
+        }
+    }
+
     fn title(&self) -> String {
         match self.id {
             Some(_) => client::preset_rename_title().into(),
@@ -330,144 +378,14 @@ impl ScreenView for PresetName {
         }
     }
 
-    fn edit_field(&self) -> Option<EditField> {
-        let field = EditField {
-            label: client::preset_name().into(),
-            text: self.name.clone(),
-            digits: false,
-            secure: false,
-        };
-        self.editing.then_some(field)
-    }
-
-    fn field(&mut self) -> Option<(&mut String, Admits)> {
-        self.editing.then_some((&mut self.name, Self::admits))
-    }
-
-    /// Typing clears a taken-name error.
-    fn text_input(&mut self, typed: &str) {
-        if let Some((name, admits)) = self.field() {
-            let before = name.len();
-            type_text(name, typed, admits);
-            self.typed(before);
-        }
-    }
-
-    /// Return closes the keyboard onto Save; the next Return saves.
-    fn closed(&mut self, _ctx: &mut Ctx) {
-        self.editing = false;
-        self.list.cursor = 1;
-    }
-
-    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        if self.editing {
-            let before = self.name.len();
-            let (entry, pulse) = (self.keyboard).menu(ev, ctx.device, &mut self.name, Self::admits);
-            self.typed(before);
-            return match entry {
-                Entry::Stay => pulse,
-                Entry::Close => {
-                    self.editing = false;
-                    pulse
-                }
-                Entry::Done => self.save(ctx, fx),
-            };
-        }
-        if ev == MenuEvent::Back {
-            fx.pop();
-            return None;
-        }
-        let (msg, pulse) = self.list.menu(ev, 2);
-        match msg {
-            ListMsg::Activate if self.list.cursor == 0 => {
-                self.editing = true;
-                Some(MenuPulse::Confirm)
-            }
-            ListMsg::Activate => self.save(ctx, fx),
-            _ => pulse,
-        }
-    }
-
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let before = self.name.len();
-        let tray = self
-            .editing
-            .then(|| (self.keyboard).pointer(p, ctx.device, &mut self.name, Self::admits));
-        if let Some(entry) = tray.flatten() {
-            self.typed(before);
-            match entry {
-                None => return false,
-                Some(Entry::Stay) => {}
-                Some(Entry::Close) => self.editing = false,
-                Some(Entry::Done) => {
-                    self.save(ctx, fx);
-                }
-            }
-            return true;
-        }
-        let Some((msg, _)) = self.list.taken(p, 2) else {
-            return false;
-        };
-        if matches!(msg, ListMsg::Activate) {
-            if self.list.cursor == 0 {
-                self.editing = true;
-            } else {
-                self.save(ctx, fx);
-            }
-        }
-        true
-    }
-
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
-        if self.editing {
-            return self.keyboard.hints(ctx.device, common::common_save());
+        match &self.open {
+            Some(typing) => typing.hints(ctx.device, common::common_save()),
+            None => vec![
+                Hint::new(HintKey::Confirm, common::common_select()),
+                Hint::new(HintKey::Back, common::common_cancel()),
+            ],
         }
-        vec![
-            Hint::new(HintKey::Confirm, common::common_select()),
-            Hint::new(HintKey::Back, common::common_cancel()),
-        ]
-    }
-
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        let ui = ctx.ui;
-        let text = (self.error.as_deref()).unwrap_or(console::console_preset_name_hint());
-        let below = blurb(canvas, ui, fonts, text, rect, k);
-        self.keyboard.seat(self.editing, ctx, dt);
-        let tray_h = self.keyboard.reserve(k);
-        let list_rect = Rect::from_ltrb(
-            rect.left,
-            below.top,
-            rect.right,
-            rect.bottom - tray_h as f32,
-        );
-        let mut field = RowSpec::field(
-            client::preset_name(),
-            self.name.clone(),
-            client::preset_name_placeholder(),
-        );
-        field.caret = self.editing;
-        let action = if self.id.is_some() {
-            common::common_save()
-        } else {
-            common::common_create()
-        };
-        let rows = [field, RowSpec::action(action, !self.name.trim().is_empty())];
-        self.list.lift = self.keyboard.lift(rect, k);
-        self.list
-            .render(canvas, ui, list_rect, &rows, fonts, k, dt, !self.editing);
-        self.keyboard.render(canvas, ui, fonts, rect, k);
-    }
-
-    fn list(&self) -> Option<&MenuList> {
-        Some(&self.list)
     }
 }
 
@@ -616,13 +534,12 @@ impl ScreenState for PresetEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::motionprobe::{Rules, DT};
+    use crate::input::Key;
     use crate::pointer::PointerKind;
-    use crate::screens::{Focus, Nav};
+    use crate::screens::{Nav, ScreenView};
     use crate::testbed::Testbed;
-    use crate::theme::Frame;
     use crate::view::Drawn;
-    use pf_client_core::menu_nav::MenuDir;
+    use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 
     fn with_ctx<R>(f: impl FnOnce(&mut Ctx) -> R) -> R {
         let mut settings = Settings::default();
@@ -709,23 +626,52 @@ mod tests {
         assert!(!rows.iter().any(|(_, id)| *id == RowId::Palette));
     }
 
-    /// A new name saves an empty preset and opens its editor; a taken name stays put.
+    /// A new name saves an empty preset and opens its editor.
     #[test]
     fn naming_a_new_preset_opens_its_editor() {
-        let mut s = PresetName::new();
-        s.text_input("Travel");
-        let mut fx = Outbox::default();
-        with_ctx(|ctx| s.menu(MenuEvent::Back, ctx, &mut fx));
-        with_ctx(|ctx| {
-            s.menu(MenuEvent::Move(MenuDir::Down), ctx, &mut fx);
-            s.menu(MenuEvent::Confirm, ctx, &mut fx)
-        });
+        let mut bed = naming();
+        bed.text("Travel");
+        bed.pad(MenuEvent::Back);
+        bed.go(MenuDir::Down);
+        bed.pad(MenuEvent::Confirm);
         assert!(
-            matches!(fx.cmds.last(), Some(ConsoleCmd::SavePreset { name, .. }) if name == "Travel")
+            matches!(bed.fx.cmds.last(), Some(ConsoleCmd::SavePreset { name, .. }) if name == "Travel")
         );
         assert!(
-            matches!(fx.nav, Some(Nav::Replace(ref b)) if matches!(**b, Screen::PresetEdit(_)))
+            matches!(bed.fx.nav, Some(Nav::Replace(ref b)) if matches!(**b, Screen::PresetEdit(_)))
         );
+    }
+
+    /// The form of a new preset, whose name takes what is typed from the start.
+    fn naming() -> Testbed<Hosted<PresetName>> {
+        let mut bed = Testbed::new(Hosted::of(PresetName::new(&Device::test())), &[]);
+        bed.frames(1);
+        bed
+    }
+
+    /// A taken name stays put with its error, which typing clears and deleting does not. An empty
+    /// one opens the field.
+    #[test]
+    fn a_taken_name_says_so_until_something_is_typed() {
+        let mut bed = naming();
+        bed.store
+            .set_presets(vec![PresetEntry::named("p1", "Couch")]);
+        bed.pad(MenuEvent::Secondary);
+        assert!(bed.screen.open.is_some(), "nothing to save");
+        bed.text("couch ");
+        bed.pad(MenuEvent::Secondary);
+        assert_eq!(bed.screen.error, Some(client::preset_name_taken("couch")));
+        assert!(bed.fx.cmds.is_empty() && bed.screen.open.is_none());
+        assert_eq!(bed.focus().as_deref(), Some(NAME));
+        bed.pad(MenuEvent::Confirm);
+        bed.key(Key::Backspace);
+        assert!(bed.screen.error.is_some());
+        bed.text("2");
+        assert_eq!(bed.screen.error, None);
+        bed.key(Key::Return);
+        assert_eq!(bed.focus().as_deref(), Some(SAVE), "the next Return saves");
+        bed.pad(MenuEvent::Confirm);
+        assert_eq!(bed.fx.cmds.len(), 1);
     }
 
     /// Second screen saves the starter and opens its settings in one press; Empty names first.
@@ -853,48 +799,38 @@ mod tests {
         assert_eq!(titled(&mut bed, 0.5), console::console_preset_title("Sofa"));
     }
 
-    /// A screen that comes and then takes one input after the other, each frame held against the
-    /// rules of motion.
-    fn by_the_rules<S: Drawn>(open: fn() -> S, inputs: &[fn(&mut Testbed<Hosted<S>>)]) {
-        for (k, reduced) in [(1.35, false), (1.0, true)] {
-            let mut bed = Testbed::new(Hosted::of(open()), &[]);
-            (bed.k, bed.dt) = (k, DT);
-            bed.ui = Frame::new(bed.ui.ink, reduced, false, 0.0);
-            let mut rules = Rules::new(k, reduced, 0.5);
-            // The soft edges blur on the CPU here, and move nothing.
-            crate::textprobe::set_bare(true);
-            (0..200).for_each(|_| bed.frame_by(&mut rules));
-            for input in inputs {
-                rules.acted();
-                input(&mut bed);
-                (0..120).for_each(|_| bed.frame_by(&mut rules));
-            }
-            crate::textprobe::set_bare(false);
-            let broken = rules.rest(|n| n.starts_with('#'));
-            assert!(broken.is_empty(), "{broken:?} at {k}");
-        }
-    }
-
     fn down<S: Drawn>(bed: &mut Testbed<Hosted<S>>) {
         bed.go(MenuDir::Down);
     }
 
+    fn up<S: Drawn>(bed: &mut Testbed<Hosted<S>>) {
+        bed.go(MenuDir::Up);
+    }
+
+    // A press dips the plate at once, so what an OK does comes without one below.
+
     #[test]
     fn the_menu_moves_by_the_rules() {
-        let open = || PresetMenu::new("p1".into(), "Couch".into());
-        // A press dips the plate at once, so what it does comes without one.
-        let arm = |bed: &mut Testbed<Hosted<PresetMenu>>| {
-            bed.with(|s, ctx, fx| s.tell(MenuMsg::Choose(3), ctx, fx));
+        let arm: fn(&mut Testbed<_>) = |bed| {
+            bed.with(|s: &mut Hosted<PresetMenu>, ctx, fx| s.tell(MenuMsg::Choose(3), ctx, fx));
         };
-        let up = |bed: &mut Testbed<Hosted<PresetMenu>>| {
-            bed.go(MenuDir::Up);
-        };
-        by_the_rules(open, &[down, down, down, down, arm, up]);
+        Testbed::walk(menu, 120, &[down, down, down, down, arm, up]);
     }
 
     #[test]
     fn the_starter_moves_by_the_rules() {
-        by_the_rules(|| PresetStarter, &[down, down]);
+        let bed = || Testbed::new(Hosted::of(PresetStarter), &[]);
+        Testbed::walk(bed, 120, &[down, down]);
+    }
+
+    /// The keyboard goes, focus steps to Save and back, and the keyboard comes again.
+    #[test]
+    fn the_name_moves_by_the_rules() {
+        let back: fn(&mut Testbed<_>) = |bed| _ = bed.pad(MenuEvent::Back);
+        let open: fn(&mut Testbed<_>) = |bed| {
+            bed.with(|s: &mut Hosted<PresetName>, ctx, fx| s.tell(NameMsg::Open, ctx, fx));
+        };
+        Testbed::walk(naming, 300, &[back, down, up, open, down, back]);
     }
 
     /// Down past what the screen holds and one value on. An advanced row that was there only for
@@ -904,23 +840,16 @@ mod tests {
         let open = || {
             let mut over = SettingsOverlay::default();
             let rows = with_ctx(|ctx| preset_rows(ctx)).into_iter();
-            for field in rows
-                .filter(|r| advanced(r.1))
-                .filter_map(|r| preset_field(r.1))
-            {
+            let fields = rows.filter(|r| advanced(r.1)).map(|r| preset_field(r.1));
+            for field in fields.flatten() {
                 over.pin(field, &Settings::default());
             }
-            PresetEdit::new("p1".into(), "Couch".into(), over)
+            let edit = PresetEdit::new("p1".into(), "Couch".into(), over);
+            Testbed::new(Hosted::of(edit), &[])
         };
-        let right = |bed: &mut Testbed<Hosted<PresetEdit>>| {
-            bed.go(MenuDir::Right);
-        };
-        let clear = |bed: &mut Testbed<Hosted<PresetEdit>>| {
-            bed.pad(MenuEvent::Tertiary);
-        };
-        by_the_rules(
-            open,
-            &[down, right, down, down, down, down, down, clear, clear],
-        );
+        let right: fn(&mut Testbed<_>) = |bed| _ = bed.go(MenuDir::Right);
+        let clear: fn(&mut Testbed<_>) = |bed| _ = bed.pad(MenuEvent::Tertiary);
+        let acts = [down, right, down, down, down, down, down, clear, clear];
+        Testbed::walk(open, 120, &acts);
     }
 }

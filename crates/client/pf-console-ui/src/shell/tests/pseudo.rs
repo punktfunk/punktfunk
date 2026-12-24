@@ -868,7 +868,10 @@ fn pushed(g: &mut Gate) {
             "preset starter",
             Screen::PresetStarter(Hosted::of(PresetStarter)),
         ),
-        ("preset name", Screen::PresetName(PresetName::new())),
+        (
+            "preset name",
+            Screen::PresetName(Hosted::of(PresetName::new(ctx.device))),
+        ),
         (
             "preset",
             Screen::PresetEdit(Hosted::of(PresetEdit::new(
