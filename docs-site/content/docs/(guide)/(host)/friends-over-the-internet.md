@@ -14,29 +14,56 @@ own devices away from home, use [a VPN](/docs/security#keep-it-on-a-trusted-netw
    server**, or **Set up your own server** and enter the address of
    [the one you run](/docs/run-an-invite-server). Then click **Next**. Your host contacts no
    invite server until you have picked one.
-3. Choose what the invite gives. It starts at **Controller only**, **When the invite ends** and
-   **Open for** **24 hours**; you can also keep it open for **1 hour** or **7 days**. What each
-   level allows: [Access levels](/docs/access-levels#the-three-presets).
-4. Enter your console password and click **Create invite**.
-5. Click **Copy link** and send the link to your friend in any chat.
-6. When your friend opens it, their device shows up in **Devices** under **Open invites**, with a
+3. Choose what the invite gives. It starts at **Controller only** and **When the invite ends**. What
+   each level allows: [Access levels](/docs/access-levels#the-three-presets).
+4. Under **What your friend sees**, keep **My screen** to play together, or pick **A screen of their
+   own** ([what each one shows](#what-your-friend-sees)).
+5. Under **Open for**, keep **24 hours** or pick **1 hour** or **7 days**. Then enter your console
+   password and click **Create invite**.
+6. Click **Copy link** and send the link to your friend in any chat.
+7. When your friend opens it, their device shows up in **Devices** under **Open invites**, with a
    code. Compare it with the code your friend sends you. If the two match, click **Approve**. If
-   they differ, or you don't expect the device, click **Deny**.
+   they differ, or you don't expect the device, click **Deny**: it can't ask again through this
+   invite.
 
-The stream then starts on your friend's device. By default it gets a screen of its own. To share
-yours, click the [Play together](/docs/play-together) preset before your friend connects.
+The stream then starts on your friend's device. On a host with several profiles, your friend is asked
+who is playing, like on any paired device, and can open every profile that isn't locked:
+[Lock a profile](/docs/profiles#lock-a-profile).
 
-The invite server only tells the host and your friend's device where to find each other. They then
-connect directly, and the stream never passes through the server:
-[How a friend's device finds your host](/docs/how-it-works#a-friend-outside-your-network) and
+The stream goes directly between the two and never through the invite server:
+[how they find each other](/docs/how-it-works#a-friend-outside-your-network) and
 [what the server learns](/docs/security#what-the-invite-server-learns).
 
 ### Which link you send
 
-With Punktfunk's invite server, **Copy link** copies a web link, because chat apps only make
-`https` links clickable. With a server of your own it copies a link that opens the app directly.
-The **Web link** below it is for a friend without the app: it opens a page on the Punktfunk
-website, which never receives the invite itself.
+With Punktfunk's invite server, **Copy link** copies a web link, because chat apps only make `https`
+links clickable. With your own server it copies a link that opens the app; the **Web link** below it
+is for a friend without the app. It opens a page on the Punktfunk website, which never receives the
+invite itself.
+
+## What your friend sees
+
+With **My screen**, it depends on what the host streams when your friend connects:
+
+| You are | Your friend sees |
+|---|---|
+| Playing on a stream | The same stream, shared as [Play together](/docs/play-together#what-everyone-gets) describes |
+| Playing at the host's own monitor, with **Stream this monitor** on | That monitor |
+| Neither | An empty screen beside your monitors, which stay on |
+
+- **Playing at the host itself?** Before your friend joins, open **Displays** and click **Stream this
+  monitor** on that monitor's row ([Stream a real monitor](/docs/stream-a-monitor)). Only one device
+  at a time can stream a monitor, and a second one can't join it.
+- **Your friend sees only an empty desktop?** Start your own stream, or click **Stream this
+  monitor**. Then your friend disconnects and connects again.
+- **Your stream is in HDR?** Your friend needs HDR on in their app to join it.
+
+**My screen** is saved in the device's **Display settings…** when you first let it in, and holds for
+later visits until you change it there. A device that already has display settings keeps them.
+
+With **A screen of their own**, the host's [display settings](/docs/virtual-displays) decide, as for
+any device. Under the **Default** preset that can turn your monitors off. The invite's row shows which
+one you chose: **Sees your screen** or **Gets a separate screen**.
 
 ## What your friend does
 
@@ -45,7 +72,7 @@ website, which never receives the invite itself.
 2. The app names your host, and the invite server that learns their device's internet address. They
    choose **Join**.
 3. The app shows a code. They send it to you. The app waits ten minutes for your answer.
-4. You approve, and the stream starts.
+4. You approve, and the stream starts. A device that doesn't connect within ten minutes asks again.
 
 Invites work in the Windows, Linux, Mac, iPhone, iPad and Android apps, version 1.0.0 or newer. The
 friend's side in detail: [Join a friend's host](/docs/pairing#join-a-friends-host).
@@ -55,16 +82,12 @@ friend's side in detail: [Join a friend's host](/docs/pairing#join-a-friends-hos
 - **More friends, one link.** Any number of devices can join through it, and you approve each one.
 - **Coming back.** The app saves your host. Your friend selects its card to join again, without a
   new approval while their access lasts.
-- **Denied devices.** A device you denied can't ask again through the same invite.
 - **When the time is up.** Nobody new can join. A friend who is playing keeps playing, and gets
   back in if the connection drops.
 - **Ending it early.** **Close** on the invite's row stops the link at once. Friends who are
   playing stay connected and can't rejoin. To end a session too, use **End stream** on **Home**.
 - **Next time.** Make a new invite and send its link. A device whose access outlasts the old
   invite joins through the new one without asking.
-
-An approval holds for ten minutes. If the device hasn't connected by then, it asks again.
-Changing **Invite server** in **Host** → **Network** closes every open invite.
 
 ## When an invite doesn't work
 
@@ -84,10 +107,9 @@ Changing **Invite server** in **Host** → **Network** closes every open invite.
 | A browser, with nothing to install | [The browser client](/docs/browser-client#from-outside-your-network) at a domain you own |
 | Anything, and you run your own router | [Port forwarding](#port-forwarding): not recommended, it exposes the host to the internet |
 
-Tailscale and port forwarding open one port: UDP `9777` carries the stream, video and audio
-included. With [seats](/docs/profiles#what-a-seat-can-do) on, also open UDP `9779`–`9782`, and
-`9787`–`9790` with more than four seats. When the host puts your friend on a seat, it sends them
-to that seat's port.
+Tailscale and port forwarding open one port, UDP `9777`. With
+[seats](/docs/profiles#what-a-seat-can-do) on, also open each seat's port: UDP `9779`–`9782`, and
+`9787`–`9790` with more than four seats.
 
 ## Tailscale
 
@@ -156,9 +178,8 @@ device, and it has to see that device first. Do this together, over voice chat:
 The row goes away after ten minutes. If it's gone, or the app closed, your friend opens the link
 and requests access again.
 
-Once the port is open, strangers will try to connect too. An unpaired device gets nothing. If
-pairing keeps failing, a stranger is usually using up the same attempt limit. Wait a moment and try
-again.
+Strangers will try the open port too. An unpaired device gets nothing. If pairing keeps failing, a
+stranger is usually using up the same attempt limit: wait a moment and try again.
 
 ## Voice chat while they play
 

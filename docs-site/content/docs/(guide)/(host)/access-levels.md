@@ -54,7 +54,7 @@ disconnect**, or **Custom…** hours. **Approve as guest** is Controller only fo
 - **Until they disconnect** removes the pairing a minute after the device's last session ends. If
   the device reconnects within that minute, it stays paired.
 - **When the invite ends** is offered only while you make an [invite](/docs/friends-over-the-internet),
-  for **Controller only**, and is the default there. A friend who is playing at that moment keeps
+  with every access level, and is the default there. A friend who is playing at that moment keeps
   playing. Any other time you pick in an invite counts from when the device is let in.
 - An expired device stays listed as **Expired**. Its next connect waits under **Waiting for
   approval**; approve it again with one click.
