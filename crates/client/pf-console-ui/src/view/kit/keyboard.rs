@@ -23,7 +23,8 @@ use skia_safe::{Canvas, Rect};
 pub(super) const SLOT_GAP: f64 = 12.0;
 
 /// The keyboard and the field's row over it, last in the screen's column and under its list. It
-/// draws nothing while no field is open or the device's own keyboard types.
+/// draws nothing while no field is open or the device's own keyboard types. Where no row has the
+/// caret, as over a stream, it is the keys alone.
 #[component]
 pub(crate) fn Keyboard(
     /// The rows of the screen's [`List`](super::List). The field's is the one with the caret, and it
@@ -37,11 +38,13 @@ pub(crate) fn Keyboard(
     let mut keyed = use_signal(|| (false, Layer::Letters));
     let dots = dot_gutter(&rows, 1.0);
     let row = rows.into_iter().find(|r| r.caret);
-    let Some((typing, mut row)) = typing.filter(|t| !t.system).zip(row) else {
+    let row = row.map(|row| RowSpec {
+        header: None,
+        ..row
+    });
+    let Some(typing) = typing.filter(|t| !t.system) else {
         return rsx! {};
     };
-    row.header = None;
-    let lifts = row.id.clone();
     let (shift, layer) = match typing.pad {
         true => (false, Layer::Pad),
         false => keyed(),
@@ -63,18 +66,20 @@ pub(crate) fn Keyboard(
         ..Absent::FADED
     };
     rsx! {
-        column { height: SLOT_GAP }
-        column { fill: true, edge: true, center: true,
-            paint {
-                fill: true,
-                max_width: ROW_MAX_W,
-                painter: Painted::new(Row { spec: row, dots, card: false }),
-                lifts,
-                enter: Enter::From(there),
-                exit: there,
+        if let Some(row) = row {
+            column { height: SLOT_GAP }
+            column { fill: true, edge: true, center: true,
+                paint {
+                    fill: true,
+                    max_width: ROW_MAX_W,
+                    lifts: row.id.clone(),
+                    painter: Painted::new(Row { spec: row, dots, card: false }),
+                    enter: Enter::From(there),
+                    exit: there,
+                }
             }
+            column { height: SLOT_GAP }
         }
-        column { height: SLOT_GAP }
         Tray {
             height: high(KEY_H),
             least: high(KEY_H * FIT_FLOOR),

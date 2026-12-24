@@ -24,6 +24,8 @@ struct Form {
     open: Option<(usize, Typing)>,
     before: usize,
     line: bool,
+    /// The open field's row has no caret.
+    bare: bool,
     saved: usize,
 }
 
@@ -43,7 +45,7 @@ impl Form {
             };
             RowSpec {
                 id: Some(IDS[i].into()),
-                caret: self.open.is_some_and(|(open, _)| open == i),
+                caret: !self.bare && self.open.is_some_and(|(open, _)| open == i),
                 ..RowSpec::field(["Name", "Password", "PIN", "Address"][i], shown, "Empty")
             }
         };
@@ -620,6 +622,26 @@ fn a_press_outside_of_the_keyboard_closes_the_field() {
     bed.frames(1);
     assert_eq!(bed.focus().as_deref(), Some("name"));
     assert!(bed.point(save, PointerKind::Press) && bed.screen.saved == 1);
+}
+
+/// Where no row has the caret the keyboard is its keys alone, where they stand under a field too.
+#[test]
+fn without_a_field_it_is_the_keys_alone() {
+    let mut bed = open(NAME);
+    bed.settle();
+    let mut keys = |bare: bool| {
+        bed.screen.state_mut().bare = bare;
+        bed.settle();
+        let mut all = bed.screen.tree().stand();
+        all.retain(|n| n.1.starts_with("key "));
+        let rows = bed.screen.tree().stand().len() - all.len();
+        let keys: Vec<_> = all.into_iter().map(|n| (n.1, n.2)).collect();
+        (keys, rows)
+    };
+    let (under, with) = keys(false);
+    let (alone, without) = keys(true);
+    assert_eq!((alone.len(), without), (45, with - 1));
+    assert_eq!(alone, under);
 }
 
 /// The row leaves its cell for the place over the keys and goes back there, the tray comes from
