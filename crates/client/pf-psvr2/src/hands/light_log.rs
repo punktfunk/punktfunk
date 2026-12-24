@@ -40,6 +40,11 @@ pub(super) struct Line {
     way_moved_us: Option<i64>,
     seen: u64,
     of: u64,
+    /// Exposures with the controller flashing at its delay: not searched for, and not dark for the
+    /// other one's search.
+    lit: u32,
+    /// [`HandLight::moved_ns`].
+    flash_moved_us: Option<i64>,
 }
 
 impl LightLog {
@@ -84,6 +89,8 @@ impl LightLog {
                 way_moved_us: since(last.light.way_ns),
                 seen: seen - last.seen,
                 of: of - last.of,
+                lit: exposures,
+                flash_moved_us: light.moved_ns.map(|ns| ns / 1000),
             });
             *last = Last {
                 at_ns: now_ns,
@@ -117,6 +124,12 @@ impl fmt::Display for Line {
             us(self.way_moved_us),
             self.seen,
             self.of
+        )?;
+        write!(
+            f,
+            " lit={} flash_moved_us={}",
+            self.lit,
+            us(self.flash_moved_us)
         )
     }
 }
@@ -147,7 +160,7 @@ mod tests {
         };
         assert_eq!(
             texts(&mut log, 5 * S, l, 40, 400),
-            ["hand=right delay_us=-1706 found=1 steps_back=0 lights=none dark=3.1 way_us=0 way_moved_us=none seen=40 of=300"]
+            ["hand=right delay_us=-1706 found=1 steps_back=0 lights=none dark=3.1 way_us=0 way_moved_us=none seen=40 of=300 lit=0 flash_moved_us=none"]
         );
         l = HandLight {
             delay_ns: Some(-650_333),
@@ -155,16 +168,17 @@ mod tests {
             exposures: 10,
             steps_back: 2,
             way_ns: Some(-6_998_940_000),
+            moved_ns: Some(-758_334),
             ..l
         };
         assert!(texts(&mut log, 64 * S, l, 1_800, 3_900).is_empty());
         assert_eq!(
             texts(&mut log, 65 * S, l, 1_844, 3_996),
-            ["hand=right delay_us=-650 found=1 steps_back=2 lights=41.2 dark=3.1 way_us=1060 way_moved_us=1060 seen=1804 of=3596"]
+            ["hand=right delay_us=-650 found=1 steps_back=2 lights=41.2 dark=3.1 way_us=1060 way_moved_us=1060 seen=1804 of=3596 lit=10 flash_moved_us=-758"]
         );
         assert_eq!(
             texts(&mut log, 125 * S, l, 1_844, 7_592),
-            ["hand=right delay_us=-650 found=1 steps_back=0 lights=none dark=3.1 way_us=1060 way_moved_us=0 seen=0 of=3596"]
+            ["hand=right delay_us=-650 found=1 steps_back=0 lights=none dark=3.1 way_us=1060 way_moved_us=0 seen=0 of=3596 lit=0 flash_moved_us=-758"]
         );
     }
 
