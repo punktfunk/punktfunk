@@ -161,6 +161,26 @@ fn a_refused_step_brings_a_parked_page_back_to_focus() {
     }
 }
 
+/// A page that loses most of what it holds never shows nothing: it stands at its new end at once. One
+/// that loses little springs back there, and rests at that end.
+#[test]
+fn a_page_that_gets_much_shorter_still_shows_something() {
+    for (keeps, max, springs) in [(4, 60.0, false), (19, 1_000.0, true)] {
+        let (mut tree, scroll) = page(Page::Whole);
+        frame_reduced(&mut tree);
+        rest_after(&mut tree, &[Down; 19]);
+        assert_eq!(offset(&tree, scroll), 1_100.0);
+        let past = |i| tree.child(scroll, i);
+        let gone: Vec<_> = (keeps..20).map(past).collect();
+        gone.into_iter().for_each(|n| tree.remove(n));
+        frame(&mut tree);
+        let s = tree.scrolled(scroll).unwrap().scroll;
+        assert_eq!(s.offset > max, springs, "{}", s.offset);
+        rest_after(&mut tree, &[]);
+        assert_eq!(offset(&tree, scroll), max);
+    }
+}
+
 /// A target is drawn where it stands on screen, all of it where a part shows. What the page has
 /// scrolled away is drawn nowhere.
 #[test]

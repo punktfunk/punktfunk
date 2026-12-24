@@ -1517,11 +1517,14 @@ impl Tree {
                 Axis::Horizontal => (whole.width(), reach.0),
             };
             s.reach = reach;
-            let offset = s.scroll.offset;
+            let (offset, had) = (s.scroll.offset, s.scroll.view);
             s.scroll.lay_out(s.axis, view, s.furthest(view));
             if moves && s.axis == Axis::Vertical {
-                // Past its end now, it springs back to it.
-                s.scroll.offset = offset;
+                // Past its end now, it springs back to it, unless less than half of its view would
+                // show anything.
+                if reach - offset >= view.min(had).min(reach) / 2.0 {
+                    s.scroll.offset = offset;
+                }
                 s.end.pos += f64::from(if by.1 == 0.0 { shorter } else { 0.0 });
             }
             s.soft = (SOFT_EDGE * k) as f32;
