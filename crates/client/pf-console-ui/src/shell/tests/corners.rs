@@ -14,6 +14,7 @@ use crate::screens::Screen;
 use crate::shell::Tab;
 use crate::theme::corner;
 use crate::theme::shapes::{self, Shape};
+use crate::view::Hosted;
 use pf_client_core::menu_nav::PadInfo;
 
 /// A device px of slack for the rounding between a layout and a draw.
@@ -150,7 +151,7 @@ fn scenes(size: ((i32, i32), Option<f64>)) -> Vec<(&'static str, Vec<Shape>, [us
     out.push(("the board", settled(&mut s, size, &pads), [1, 3]));
     // A controller's menu: its card and its rows.
     let rows = vec![Row::Player, Row::Identify, Row::ChangeOrder, Row::Forget];
-    let menu = Screen::PadMenu(PadMenuScreen::new(&pads[1], rows));
+    let menu = Screen::PadMenu(Hosted::of(PadMenuScreen::new(&pads[1], rows)));
     let (mut s, _c, _l) = shell(vec![Screen::Home(HomeScreen::new()), menu]);
     s.fake_clock = Some((100.0, 1.0 / 60.0));
     out.push(("a controller's menu", settled(&mut s, size, &pads), [1, 0]));

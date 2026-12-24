@@ -143,6 +143,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 Did::Move(dir) => Rc::new(dir),
                 Did::Jump(by) => Rc::new(by),
                 Did::Range(span) => Rc::new(span),
+                Did::Room(size) => Rc::new(size),
                 Did::Key(key) => Rc::new(key),
                 Did::Pointer(at) => Rc::new(at),
                 Did::Text(words) => Rc::new(words),
@@ -605,7 +606,7 @@ pub(crate) mod dioxus_elements {
         }
         window { count extent gap }
         scroll {
-            width height grow gap center edge sideways follow tight hangs still lines bleed under hides_focus
+            width height grow least gap center edge sideways follow tight hangs still lines bleed under hides_focus
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {
@@ -650,6 +651,7 @@ pub(crate) mod dioxus_elements {
         onblur: ()
         onrest: ()
         onrange: Span
+        onroom: (f64, f64)
         onsecondary: ()
         ontertiary: ()
         onmenu: ()

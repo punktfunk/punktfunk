@@ -36,9 +36,13 @@ use crate::glyphs::Hint;
 use crate::library::LibraryShared;
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::Pointer;
-use crate::theme::{Fonts, Frame};
+use crate::theme::Fonts;
+#[cfg(test)]
+use crate::theme::Frame;
 use crate::view::Hosted;
-use crate::widgets::{field_key, type_text, Entry, Keyboard, MenuList, ROW_H};
+use crate::widgets::{field_key, type_text, Entry, MenuList};
+#[cfg(test)]
+use crate::widgets::{Keyboard, ROW_H};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::{menu_nav::PadInfo, trust};
@@ -318,28 +322,18 @@ pub struct EditField {
     pub secure: bool,
 }
 
-impl EditField {
-    fn new(label: &str, text: &str, digits: bool) -> Option<EditField> {
-        Some(EditField {
-            label: label.into(),
-            text: text.into(),
-            digits,
-            secure: false,
-        })
-    }
-}
-
 /// Whether a text field takes a character after the text it holds.
 pub(crate) type Admits = fn(&str, char) -> bool;
 
 /// The keyboard of a screen's text field. Where the device's own keyboard types
-/// ([`Device::system_keyboard`]) the tray never rises and the pad only confirms or closes;
-/// each method applies that rule, so a screen keeps only what its field's [`Entry`] means.
+/// ([`Device::system_keyboard`]) the tray never rises and the pad only confirms or closes.
 /// A password always types on the tray ([`TextEntry::secret`]).
 #[derive(Default)]
 pub(crate) struct TextEntry {
+    #[cfg(test)]
     keyboard: Keyboard,
     /// How far the tray is up, 0..1, as the last frame left it.
+    #[cfg(test)]
     seat: f64,
     secret: bool,
 }
@@ -349,23 +343,53 @@ impl TextEntry {
     /// types into the screen's one wiping buffer, with no copy in the host's text widget.
     pub(crate) fn secret() -> TextEntry {
         TextEntry {
+            #[cfg(test)]
+            keyboard: Keyboard::new(),
+            #[cfg(test)]
+            seat: 0.0,
             secret: true,
-            ..TextEntry::default()
-        }
-    }
-
-    /// [`Self::secret`] for a PIN: the tray is a number pad. The kit's keyboard is tested beside it.
-    #[cfg(test)]
-    pub(crate) fn secret_digits() -> TextEntry {
-        TextEntry {
-            keyboard: Keyboard::pad(),
-            ..TextEntry::secret()
         }
     }
 
     /// The device's own keyboard types into this field.
     fn system(&self, device: &Device) -> bool {
         device.system_keyboard && !self.secret
+    }
+
+    /// The legend while a field is open. Where the device's keyboard types, the pad only
+    /// confirms (`done`) or closes; on a Steam Deck the legend also names Steam's chord.
+    pub(crate) fn hints(&self, device: &Device, done: &'static str) -> Vec<Hint> {
+        use crate::glyphs::HintKey;
+        if !self.system(device) {
+            return vec![
+                Hint::new(HintKey::Confirm, pf_l10n::console::console_entry_type()),
+                Hint::new(HintKey::Tertiary, pf_l10n::common::common_delete()),
+                Hint::new(HintKey::Back, pf_l10n::common::common_done()),
+            ];
+        }
+        let mut hints = vec![
+            Hint::new(HintKey::Confirm, done),
+            Hint::new(HintKey::Back, pf_l10n::common::common_done()),
+        ];
+        if device.platform.facts().steam_keyboard {
+            hints.insert(
+                0,
+                Hint::new(HintKey::Key("STEAM + X"), pf_l10n::client::ring_keyboard()),
+            );
+        }
+        hints
+    }
+}
+
+/// The tray that the kit's keyboard is tested beside.
+#[cfg(test)]
+impl TextEntry {
+    /// [`Self::secret`] for a PIN: the tray is a number pad.
+    pub(crate) fn secret_digits() -> TextEntry {
+        TextEntry {
+            keyboard: Keyboard::pad(),
+            ..TextEntry::secret()
+        }
     }
 
     /// A pad or remote event for the open field over `text`, typing through `admits`.
@@ -408,8 +432,7 @@ impl TextEntry {
     /// Seats the tray and the open field's slot over it in `rect`, with the screen's line
     /// over them ending at `line`, px. Where the whole tray misses the room under the line,
     /// the line gives way first and the keys shrink only by what is still missing. Returns how
-    /// much of the line shows, 0–1: it fades as the tray rises. The kit's keyboard is tested beside it.
-    #[cfg(test)]
+    /// much of the line shows, 0–1: it fades as the tray rises.
     pub(crate) fn fit_under(&mut self, line: f32, rect: Rect, k: f64) -> f64 {
         let slot = 12.0 + ROW_H + 12.0;
         let room = |top: f32| f64::from(rect.bottom - top) / k - slot;
@@ -442,30 +465,6 @@ impl TextEntry {
             let (w, bottom) = (f64::from(rect.width()), f64::from(rect.bottom));
             (self.keyboard).render(canvas, ui, fonts, w, bottom, self.seat, k);
         }
-    }
-
-    /// The legend while a field is open. Where the device's keyboard types, the pad only
-    /// confirms (`done`) or closes; on a Steam Deck the legend also names Steam's chord.
-    pub(crate) fn hints(&self, device: &Device, done: &'static str) -> Vec<Hint> {
-        use crate::glyphs::HintKey;
-        if !self.system(device) {
-            return vec![
-                Hint::new(HintKey::Confirm, pf_l10n::console::console_entry_type()),
-                Hint::new(HintKey::Tertiary, pf_l10n::common::common_delete()),
-                Hint::new(HintKey::Back, pf_l10n::common::common_done()),
-            ];
-        }
-        let mut hints = vec![
-            Hint::new(HintKey::Confirm, done),
-            Hint::new(HintKey::Back, pf_l10n::common::common_done()),
-        ];
-        if device.platform.facts().steam_keyboard {
-            hints.insert(
-                0,
-                Hint::new(HintKey::Key("STEAM + X"), pf_l10n::client::ring_keyboard()),
-            );
-        }
-        hints
     }
 }
 
@@ -613,7 +612,7 @@ impl Outbox {
     /// ([`card_menu::CardMenu::for_host`], [`card_menu::CardMenu::for_game`]);
     /// the menu owns the verbs.
     pub(crate) fn options(&mut self, menu: card_menu::CardMenu) {
-        self.push(Screen::CardMenu(menu));
+        self.push(Screen::CardMenu(Hosted::of(menu)));
     }
 }
 
@@ -687,8 +686,8 @@ screens! {
     Players(players::PlayersScreen),
     /// In-stream ring, editing mode. Raised by the Quick actions settings row.
     RingEditor(Box<ring_editor::RingEditorScreen>),
-    KeyComboEditor(key_combo_editor::KeyComboEditorScreen),
-    CardMenu(card_menu::CardMenu),
+    KeyComboEditor(Hosted<key_combo_editor::KeyComboEditorScreen>),
+    CardMenu(Hosted<card_menu::CardMenu>),
     /// The Games tab's sections: order and switches.
     Customize(Hosted<library::Customize>),
     /// The Background row's cards. Raised by the Interface section.
@@ -696,7 +695,7 @@ screens! {
     /// Controller grants and tests. Raised by the Controllers tab's last card.
     Grants(Hosted<grants::Grants>),
     /// A pad's test and rumble rows. Raised by OK or a hold on its Controllers card.
-    PadMenu(pad_menu::PadMenuScreen),
+    PadMenu(Hosted<pad_menu::PadMenuScreen>),
     /// A question the app asks through the console ([`prompt::Prompt`]).
     Prompt(Hosted<prompt::Question>),
     /// The in-stream shortcuts. Raised by the Shortcuts settings row.

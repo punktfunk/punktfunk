@@ -256,7 +256,7 @@ pub(crate) enum Attr {
     /// At most this share of its parent's height.
     MaxHigh(Option<f32>),
     /// Where its parent has no room for all it holds, this node gives way before any other, and
-    /// fades out: it is there whole or not at all.
+    /// fades out: it is there whole or not at all. One that is told to yield no more fades back in.
     Yields(bool),
     /// As wide as its parent.
     Fill(bool),
@@ -430,6 +430,8 @@ pub(super) struct Node {
     pub(super) born: Option<f64>,
     /// Its owner has removed it. It takes no room, and stays until nothing in it leaves any more.
     pub(super) removed: bool,
+    /// What it last heard of its size ([`super::Event::Room`]).
+    pub(super) heard: Option<(f64, f64)>,
 }
 
 impl Node {
@@ -601,7 +603,7 @@ pub(crate) struct Tree {
     /// The scrolls with an [`Attr::Tight`].
     tight: Vec<NodeId>,
     /// The nodes a frame visits, in tree order; `None` once an edit moved one. Boxed: a screen
-    /// stands beside others in one enum.
+    /// moves by value, and its tree with it.
     pub(super) order: Option<Box<Order>>,
     pub(super) places: Places,
     /// [`Tree::painted`]
@@ -622,6 +624,9 @@ pub(crate) struct Tree {
     /// Where focus was as each modal node came, the last one last.
     pub(super) behind: Vec<NodeId>,
     pub(super) plate: Plate,
+    /// How far down the list under the plate stood in the last layout from where it is now laid out,
+    /// where it glides from there ([`Self::set_out`]), px.
+    pub(super) plate_off: f32,
     /// Where the content of the plate's scroll started on screen as it was last drawn, px, and how
     /// fast that went, px a second.
     pub(super) carried: ((f32, f32), (f32, f32)),
@@ -672,6 +677,8 @@ pub(super) struct Order {
     /// The scrolls in what leaves. They go on to where they were going and follow nothing.
     pub(super) coasting: Vec<NodeId>,
     pub(super) windows: Vec<NodeId>,
+    /// Those that listen for their size.
+    pub(super) rooms: Vec<NodeId>,
     /// Those that move by themselves.
     pub(super) moving: Vec<NodeId>,
     /// Those with [`Attr::Over`], each with which of the targets are in it.
@@ -711,6 +718,7 @@ impl Default for Tree {
             behind: Vec::new(),
             plate: Plate::soft(),
             carried: ((0.0, 0.0), (0.0, 0.0)),
+            plate_off: 0.0,
             leaving: Vec::new(),
             surfaces: Vec::new(),
             pressed: None,
@@ -766,6 +774,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         moved: Moved::STILL,
         born: None,
         removed: false,
+        heard: None,
     };
     nodes
         .new_leaf_with_context(style, node)
@@ -989,7 +998,11 @@ impl Tree {
             Attr::Height(v) => self.measured(node, |l| l.height = v),
             Attr::MaxHigh(v) => self.measured(node, |l| l.max_high = v),
             Attr::Yields(on) => {
-                self.motion(node);
+                let stays = self.node(node).lengths.yields && !on;
+                let motion = self.motion(node);
+                if stays {
+                    motion.send(Moves::Opacity, Some(To(1.0, (TRAY_K, TRAY_C))));
+                }
                 self.measured(node, |l| l.yields = on);
             }
             Attr::Fill(on) => self.measured(node, |l| l.fill = on),
@@ -1184,6 +1197,11 @@ impl Tree {
         let (width, height) = self.room?.size;
         let (right, bottom) = (self.origin.0 + width, self.origin.1 + height);
         Some(Rect::from_ltrb(at.left, at.top, right, bottom))
+    }
+
+    /// The scale of the last layout.
+    pub(super) fn scale(&self) -> f64 {
+        self.room.map_or(1.0, |r| r.k)
     }
 
     /// The size of the last layout, px.
@@ -1522,13 +1540,12 @@ impl Tree {
                 self.shift(child, by);
                 continue;
             }
-            let (was, stood) = (
-                self.node(child).rect,
-                moves.then(|| self.glider(child)).flatten(),
-            );
+            let n = self.node(child);
+            let (was, exact) = (n.rect, n.exact(n.rect));
+            let stood = moves.then(|| self.glider(child)).flatten();
             self.settle(child, rect, inner, k, glides);
             if gave_way && moves {
-                self.set_out(child, was);
+                self.set_out(child, exact);
             }
             if let Some(from) = stood {
                 self.glide_on(child, from, by, inner);
@@ -1544,14 +1561,20 @@ impl Tree {
         }
     }
 
-    /// Has the list `node`, which stood at `was`, go from there to where the line over it left it.
+    /// Has the list `node`, which stood at `was` unrounded, go from there to where the line over it
+    /// left it.
     fn set_out(&mut self, node: NodeId, was: Rect) {
         let n = self.node_mut(node);
-        let by = (was.top - n.rect.top, was.bottom - n.rect.bottom);
+        // Unrounded: its rows were rounded each from its own place, and are again.
+        let is = n.exact(n.rect);
+        let by = (was.top - is.top, was.bottom - is.bottom);
         if let Kind::Scroll(s) = &mut n.kind {
             if s.axis == Axis::Vertical && by.0 != 0.0 {
                 s.start.pos += f64::from(by.0);
                 s.end.pos += f64::from(by.1);
+                if self.plate.space() == Some(id(node)) {
+                    self.plate_off += by.0;
+                }
             }
         }
     }
@@ -1858,6 +1881,9 @@ impl Tree {
         }
         if n.motion.is_some() {
             order.moving.push(node);
+        }
+        if n.listens.contains(&"room") && !leaves {
+            order.rooms.push(node);
         }
         order.typed |= !leaves && n.input.as_ref().is_some_and(|i| i.system);
         for i in 0..self.nodes.child_count(node) {

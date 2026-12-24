@@ -89,8 +89,10 @@ pub(super) fn dump_walk(
     s.handle_menu(MenuEvent::Secondary);
     dump(&mut s, 40, 8, "01b-host-options", true);
     press_until(&mut s, MenuEvent::Move(MenuDir::Down), "Details", |s| {
-        let (ctx, top) = s.ctx_and_top();
-        matches!(top, Screen::CardMenu(m) if m.on_details_for_test(&ctx))
+        let Some(Screen::CardMenu(menu)) = s.stack.last_mut() else {
+            return false;
+        };
+        menu.tree().focused().is_some_and(|on| on.0 == "Details")
     });
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "01f-host-details", true);
@@ -849,7 +851,7 @@ fn dump_hide_for_me() {
 #[test]
 #[ignore]
 fn dump_title_details() {
-    use crate::screens::card_menu::CardMenu;
+    use crate::screens::card_menu::{CardMenu, Cover};
     let d = Dump::from_env((1280, 800));
     let fonts = crate::theme::build_fonts().unwrap();
     let game = crate::library::LibraryGame {
@@ -863,8 +865,11 @@ fn dump_title_details() {
         ..Default::default()
     };
     let cover = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(&poster_png(1)));
-    let details = CardMenu::title_details_for_test(&hosts()[0], &game, cover);
-    let stack = vec![Screen::Home(HomeScreen::new()), Screen::CardMenu(details)];
+    let details = CardMenu::title_details_for_test(&hosts()[0], &game, cover.map(Cover));
+    let stack = vec![
+        Screen::Home(HomeScreen::new()),
+        Screen::CardMenu(crate::view::Hosted::of(details)),
+    ];
     let (mut s, _console, _library) = shell(stack);
     s.fake_clock = Some((0.0, 1.0 / 60.0));
     let mut surface = d.surface();

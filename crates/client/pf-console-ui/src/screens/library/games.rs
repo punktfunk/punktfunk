@@ -17,7 +17,7 @@ use crate::grid::GRID_GAP;
 use crate::library::{LibraryGame, LibraryPhase, LibraryView, Section};
 use crate::model::HostRow;
 use crate::pointer::Pointer;
-use crate::screens::card_menu::CardMenu;
+use crate::screens::card_menu::{CardMenu, Cover};
 use crate::screens::profiles::{paired_hosts, ProfileBook, ProfilesScreen};
 use crate::screens::search::Search;
 use crate::screens::{ConnectIntent, Ctx, Outbox, Screen};
@@ -448,7 +448,7 @@ impl LibraryScreen {
                         Item::Desktop(h) => fx.options(CardMenu::for_host(h)),
                         Item::Game(i) => {
                             let g = &self.games[*i];
-                            let cover = self.covers.art.get(&g.id).cloned();
+                            let cover = self.covers.art.get(&g.id).cloned().map(Cover);
                             fx.options(CardMenu::for_game(&self.host, g, cover));
                         }
                         Item::Collection(_) => return Some(Some(MenuPulse::Boundary)),

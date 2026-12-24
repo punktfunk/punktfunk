@@ -44,6 +44,10 @@ pub(crate) fn List(
     /// Nothing shows or says which row has focus, as while the screen waits for an answer.
     #[props(default)]
     hides_focus: bool,
+    /// The height it keeps where a tray leaves less, as [`LIST_FLOOR`](crate::widgets::LIST_FLOOR).
+    /// What yields over it then goes, and what lies under it covers its foot.
+    #[props(default)]
+    least: Option<f64>,
     /// The open text field. Its row is the one with the caret, and what is typed on a keyboard of
     /// the platform goes to `ontyped`.
     #[props(default)]
@@ -110,6 +114,7 @@ pub(crate) fn List(
     rsx! {
         scroll {
             grow: true,
+            least,
             center: true,
             edge: !card,
             under: under.then_some(TRAY_LEAD),

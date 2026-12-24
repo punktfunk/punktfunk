@@ -68,6 +68,10 @@ pub(crate) enum Event {
     Rest,
     /// It is a window ([`window`]), and what shows of it needs these items.
     Range(Span),
+    /// A layout gave it this width and height inside its padding, design units, and it had others
+    /// before or none. What it then shows is in the same frame: a component that lays out by the
+    /// room it has hears of that here.
+    Room((f64, f64)),
     /// The pad's second verb, on what has focus.
     Secondary,
     /// The pad's third verb, on what has focus.
@@ -97,6 +101,7 @@ impl Event {
             Event::Blur => "blur",
             Event::Rest => "rest",
             Event::Range(_) => "range",
+            Event::Room(_) => "room",
             Event::Secondary => "secondary",
             Event::Tertiary => "tertiary",
             Event::Menu => "menu",

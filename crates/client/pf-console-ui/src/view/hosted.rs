@@ -160,11 +160,18 @@ impl<S: Drawn> ScreenView for Hosted<S> {
     }
 
     /// An input ends with it too: a second one can come before the next frame, and by then the
-    /// shell asks whether a field is open and what has focus.
+    /// shell asks whether a field is open, what has focus and what the hints are.
     fn catch_up(&mut self, ctx: &mut Ctx, fx: &mut Outbox) {
         self.follow(ctx, fx);
         let now = self.now(ctx, fx);
         self.host.show(now);
+        let state = &mut self.state;
+        let step = |msg, fx: &mut Outbox| state.step(msg, ctx, fx);
+        if self.host.land_early(fx, step) {
+            self.follow(ctx, fx);
+            let now = self.now(ctx, fx);
+            self.host.show(now);
+        }
     }
 
     /// The console's clock is that of every tree. A frame can move focus and asks the shell for

@@ -2799,19 +2799,18 @@ fn every_screen_speaks_its_focus() {
             &ctx,
             Default::default(),
         ))),
-        Screen::KeyComboEditor(sc::key_combo_editor::KeyComboEditorScreen::new(
-            &ctx,
+        Screen::KeyComboEditor(Hosted::of(sc::key_combo_editor::KeyComboEditorScreen::new(
             None,
             Default::default(),
-        )),
-        Screen::CardMenu(sc::card_menu::CardMenu::connect_with(&host)),
+        ))),
+        Screen::CardMenu(Hosted::of(sc::card_menu::CardMenu::connect_with(&host))),
         Screen::Customize(crate::view::Hosted::of(sc::library::Customize::default())),
         Screen::Palette(sc::palette::PaletteScreen::new("violet")),
         Screen::Grants(crate::view::Hosted::of(sc::grants::Grants::default())),
-        Screen::PadMenu(sc::pad_menu::PadMenuScreen::new(
+        Screen::PadMenu(Hosted::of(sc::pad_menu::PadMenuScreen::new(
             &pad,
             sc::pad_menu::Row::ALL.to_vec(),
-        )),
+        ))),
         Screen::Prompt(crate::view::Hosted::of(sc::prompt::Question::new(prompt))),
         Screen::Shortcuts(Hosted::of(sc::shortcuts::ShortcutsScreen::new(
             &ctx,
