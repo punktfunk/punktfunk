@@ -569,7 +569,8 @@ struct ConnectRequest {
     #[serde(default)]
     monitor_height_mm: u16,
     /// The invite server of an invite link, `host[:port]`: join the host through it and read
-    /// `host` and `port` for nothing. Needs `invite_code`, `pin_hex`, `pq_pin_hex` and the
+    /// `host`, `port` and `pin_hex` for nothing. Needs `invite_code`, `pq_pin_hex` (the link's
+    /// `pq=`), which `nativeHostFingerprint` then reports as the host's fingerprint, and the
     /// ML-DSA-87 identity. Empty dials `host`.
     #[serde(default)]
     invite_server: String,

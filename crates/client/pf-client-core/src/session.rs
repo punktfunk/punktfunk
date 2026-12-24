@@ -229,15 +229,19 @@ impl Join {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// `params` as a join, with `params.pin` as the host's pin, on this device's ML-DSA-87
-    /// identity. How it ended has been told when this returns.
+    /// The host's ML-DSA-87 pin, the only one a join proves.
+    pub fn pin(&self) -> [u8; 32] {
+        self.lock().pq
+    }
+
+    /// `params` as a join to the host its invite pins, on this device's ML-DSA-87 identity. How
+    /// it ended has been told when this returns.
     pub fn connect(&self, params: ConnectParams) -> Result<NativeClient, PunktfunkError> {
-        let fp = params.pin.ok_or(PunktfunkError::InvalidArg("pin"))?;
         let identity = crate::trust::load_or_create_pq_identity().map_err(|e| {
             tracing::error!(error = %format!("{e:#}"), "ML-DSA-87 identity unavailable");
             PunktfunkError::InvalidArg("identity")
         })?;
-        let params = self.lock().dial(fp, identity, params);
+        let params = self.lock().dial(identity, params);
         let connected = NativeClient::connect(params);
         match &connected {
             Ok(c) => {
@@ -255,7 +259,7 @@ impl Join {
 
 /// Host, pin, launch, and budget for one dial.
 ///
-/// The pin is the parsed form of the plan's `host.pin()`. Device handles stay
+/// The pin is the parsed form of the plan's `host.pin()`, or [`Join::pin`] for a join. Device handles stay
 /// on [`Probes`]: a plan is serialised across the shell.
 pub struct Dial {
     pub host: String,

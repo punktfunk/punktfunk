@@ -65,6 +65,8 @@
 	"join_server_other_hint": "Under the join screen's headline. {server} is the address of the invite server the link names.",
 	"join_privacy_policy": "Link on the join screen to the privacy policy of Punktfunk's invite server.",
 	"join_action": "Button on the join screen: connect to the host the invite link names.",
+	"join_failed_title": "Headline over the reason a join didn't get in. {host} is the host's name.",
+	"join_remove_body": "Body of the question that removes a host joined through an invite. The title names the host.",
 	"join_send_code_hint": "Under the device code while the person who sent the invite link decides.",
 	"join_host_away": "The invite server doesn't know the invite: the host is off or asleep, or the invite is over. Nothing tells which.",
 	"link_ambiguous_host": "A link named a host by a name two saved hosts share. name: the name from the link.",

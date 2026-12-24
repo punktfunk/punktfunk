@@ -2308,10 +2308,11 @@ typedef struct {
     uint8_t reserved10[2];
     // The invite server of an invite link (`server=`), NUL-terminated `host[:port]`: the
     // connect joins the invite's host through it. Null, which a shorter prefix defaults to,
-    // dials `host`. A join needs `invite_code`, `pin_sha256`, `pq_pin_sha256` and the
+    // dials `host`. A join needs `invite_code`, `pq_pin_sha256` (the link's `pq=`) and the
     // `pq_cert_pem` pair, else `INVALID_ARG`, and runs on that ML-DSA-87 pair alone: a device
-    // code shown meanwhile is its certificate's. `on_pending` reports that the operator
-    // decides, which may take ten minutes.
+    // code shown meanwhile is its certificate's. The connect reports `pq_pin_sha256` as the
+    // host's fingerprint, the only one a join proves, and does not read `pin_sha256`.
+    // `on_pending` reports that the operator decides, which may take ten minutes.
     const char *invite_server;
     // The invite's secret: the 16 characters of its link, NUL-terminated. Never log it.
     const char *invite_code;

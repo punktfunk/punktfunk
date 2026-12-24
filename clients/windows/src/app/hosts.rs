@@ -210,7 +210,7 @@ pub(super) fn is_here(host: &HostTarget) -> bool {
 /// What a saved host's card says under its name, from the probe sweep and what the host has
 /// up. This shell covers its window while it connects, so no card shows a session.
 pub(super) fn status_of(k: &KnownHost, online: bool, auto_wake: bool) -> Status {
-    let playing = match online && k.paired {
+    let playing = match online && k.answers() {
         true => pf_client_core::library::now_playing(&k.fp_hex),
         false => String::new(),
     };
@@ -725,7 +725,7 @@ fn screen_submenu(
 fn resume_row(k: &KnownHost, online: bool) -> MenuRows<MenuAction> {
     let mut rows = MenuRows::new();
     let here = pf_client_core::trust::local::is_this_device(&k.fp_hex);
-    let game = (online && k.paired && !here)
+    let game = (online && k.answers() && !here)
         .then(|| pf_client_core::library::resume_game(&k.fp_hex))
         .flatten();
     if let Some(g) = game {
@@ -736,14 +736,15 @@ fn resume_row(k: &KnownHost, online: bool) -> MenuRows<MenuAction> {
 
 /// The rows of a host's own card: Resume, what a connect uses, then where else the card leads.
 /// What configures the host is on its page. This device's own host offers no Connect with, Screen
-/// or Wake: nothing streams it.
+/// or Wake: nothing streams it. A host with an invite offers the join and its page, and once the
+/// invite ended its page alone.
 fn saved_menu_rows(c: &SavedCard, presets: &[CardPreset]) -> MenuRows<MenuAction> {
     use MenuAction as A;
     let (k, online) = (c.host, c.status.live());
     let streams = !pf_client_core::trust::local::is_this_device(&k.fp_hex);
     let mut rows = resume_row(k, online);
     // One-off connects: "Connect with" NEVER rebinds the host.
-    if !presets.is_empty() && streams {
+    if !presets.is_empty() && streams && k.joins() {
         let mut leaves = vec![rows.row(
             client::hostcard_default_settings(),
             A::ConnectWith(String::new()),
@@ -759,9 +760,14 @@ fn saved_menu_rows(c: &SavedCard, presets: &[CardPreset]) -> MenuRows<MenuAction
     }
     // Which screen a connect streams, under the binding's preset. Only a reachable host can
     // take a pick.
-    if let Some(t) = display_targets::cached(&k.fp_hex).filter(|_| k.paired && online && streams) {
+    if let Some(t) = display_targets::cached(&k.fp_hex).filter(|_| k.answers() && online && streams)
+    {
         let screen = screen_submenu(&mut rows, &t, bound_screen_preset(k, presets));
         rows.items.extend(screen);
+    }
+    if k.invite.is_some() {
+        rows.push(client::hostcard_details(), A::Details);
+        return rows;
     }
     // The library needs the paired identity.
     if k.paired {
@@ -780,15 +786,17 @@ fn saved_menu_rows(c: &SavedCard, presets: &[CardPreset]) -> MenuRows<MenuAction
 }
 
 /// A pinned card is a shortcut: its menu resumes a game with its preset, opens its library,
-/// copies its link or unpins it.
+/// copies its link or unpins it. A host with an invite is only joined, so its pin has Unpin.
 fn pinned_menu_rows(k: &KnownHost, online: bool) -> MenuRows<MenuAction> {
     use MenuAction as A;
     let mut rows = resume_row(k, online);
-    if k.paired {
+    if k.answers() {
         rows.push(client::hostcard_browse_library(), A::Library);
     }
-    rows.push(client::hostcard_copy_link(), A::CopyLink);
-    rows.separator();
+    if k.invite.is_none() {
+        rows.push(client::hostcard_copy_link(), A::CopyLink);
+        rows.separator();
+    }
     rows.push(client::hostcard_unpin_card(), A::Unpin);
     rows
 }
@@ -864,7 +872,7 @@ fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default
     // Core's screen line after the status: "Streams LG TV", "Second screen". The only screen
     // adds nothing.
     let screen = display_targets::cached(&k.fp_hex)
-        .filter(|_| k.paired && !is_here(&target.host))
+        .filter(|_| k.answers() && !is_here(&target.host))
         .and_then(|t| {
             t.card_line_under(match c.pinned {
                 Some(p) => p.bound(),
@@ -891,8 +899,8 @@ fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default
             .into(),
         None => status.into(),
     };
-    // The saved profile: its picture, else its initials on the app accent.
-    let profile = k.profile.as_ref().map(|p| {
+    // The saved profile: its picture, which the host serves, else its initials on the app accent.
+    let profile = k.profile.as_ref().filter(|_| k.answers()).map(|p| {
         let bump = svc.bump_hosts.clone();
         let picture = super::profiles::card_picture(&svc.ctx, k, move |_| bump.call(()));
         profile_face(pal, &p.display_name, picture, 15.0, None)
@@ -906,12 +914,20 @@ fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default
         line,
         star: default && c.pinned.is_none(),
         profile,
-        tooltip: format!("{}:{}", k.addr, k.port),
+        // A host joined through an invite has no address in use.
+        tooltip: match k.invite {
+            Some(_) => k.name.clone(),
+            None => format!("{}:{}", k.addr, k.port),
+        },
         found: false,
     };
     let click = {
-        let (svc, target) = (svc.clone(), target.clone());
-        move || connect_saved(&svc, target.clone(), online)
+        let (svc, target, who, joins) = (svc.clone(), target.clone(), who.clone(), k.joins());
+        // An ended invite joins nothing: the click opens the page that removes the host.
+        move || match joins {
+            true => connect_saved(&svc, target.clone(), online),
+            false => svc.set_host_page.call(Some(who.clone())),
+        }
     };
     // Everything that configures the host is on its own card's page.
     let info: Option<(String, Box<dyn Fn()>)> = c.pinned.is_none().then(|| {
@@ -1364,6 +1380,20 @@ mod tests {
             labels(&pinned_menu_rows(&host(false, false, false), true)),
             3
         );
+        // Joined through an invite: Connect with and the page, and the page alone once the
+        // invite ended. A pin has only Unpin.
+        for (ended, rows) in [(false, 2), (true, 1)] {
+            let mut k = host(true, true, true);
+            k.invite = Some(Box::new(pf_client_core::trust::HostInvite {
+                server: "a.example".into(),
+                secret: [0; 10],
+                pq: [0; 32],
+                rejoin: None,
+                ended,
+            }));
+            assert_eq!(card(&k, Status::of_invite(ended)), rows);
+            assert_eq!(labels(&pinned_menu_rows(&k, false)), 1);
+        }
     }
 
     /// The star and the host page's switch mark the host the player chose, never the only paired

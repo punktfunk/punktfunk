@@ -134,6 +134,9 @@ pub struct DetailPage {
     default_row: adw::SwitchRow,
     forget_row: adw::ActionRow,
     power_group: adw::PreferencesGroup,
+    /// The rows and groups that reach the host at its address, which a host with an invite
+    /// has none of.
+    direct: Vec<gtk::Widget>,
     wake_row: adw::ActionRow,
     actions_shown: RefCell<Option<ActionsShown>>,
     action_rows: RefCell<Vec<adw::ActionRow>>,
@@ -406,6 +409,17 @@ impl DetailPage {
         remove_group.add(&remove);
         prefs.add(&remove_group);
 
+        let direct = vec![
+            addrs_group.clone().upcast(),
+            mac_row.clone().upcast(),
+            mgmt_row.clone().upcast(),
+            link_row.upcast(),
+            shortcut_row.upcast(),
+            pairing.upcast(),
+            power_group.clone().upcast(),
+            support.upcast(),
+        ];
+
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&adw::HeaderBar::new());
         toolbar.set_content(Some(&prefs));
@@ -448,6 +462,7 @@ impl DetailPage {
             default_row,
             forget_row,
             power_group,
+            direct,
             wake_row,
             actions_shown: RefCell::new(None),
             action_rows: RefCell::default(),
@@ -461,7 +476,9 @@ impl DetailPage {
     }
 
     /// Show `k` as it is now. Rows being edited keep their text; handlers stay quiet. This
-    /// device's own host shows no Connect, presets, screen, clipboard, speed test or wake.
+    /// device's own host shows no Connect, presets, screen, clipboard, speed test or wake. A
+    /// host with an invite shows Join until the invite ends, what this device keeps for it, and
+    /// Remove.
     pub fn refresh(&self, k: &KnownHost, live: &Live) {
         self.ctx.quiet.set(true);
         *self.ctx.current.borrow_mut() = k.clone();
@@ -480,7 +497,14 @@ impl DetailPage {
         // One session per host: the window's banner or the card's menu ends it.
         self.connect
             .set_sensitive(!live.status.connecting() && live.status != Status::Streaming);
-        self.library.set_visible(k.paired);
+        self.connect.set_label(match k.invite {
+            Some(_) => client::join_action(),
+            None => common::common_connect(),
+        });
+        self.library.set_visible(k.answers());
+        for part in &self.direct {
+            part.set_visible(k.invite.is_none());
+        }
         let streams = !live.local;
         for row in [
             self.connect.upcast_ref::<gtk::Widget>(),
@@ -490,6 +514,10 @@ impl DetailPage {
             self.wake_row.upcast_ref(),
         ] {
             row.set_visible(streams);
+        }
+        if k.invite.is_some() {
+            self.connect.set_visible(k.joins());
+            self.speed_row.set_visible(false);
         }
 
         self.refresh_presets(k, &live.presets);
@@ -988,11 +1016,15 @@ fn forget_identity(ctx: &Ctx, anchor: &adw::ActionRow) {
 /// Remove the record, its cached library and a default pointing at it, then leave its page.
 fn remove_host(ctx: &Ctx, nav: &adw::NavigationView, anchor: &adw::ButtonRow) {
     let name = ctx.current.borrow().name.clone();
+    let body = match ctx.current.borrow().invite {
+        Some(_) => client::join_remove_body(),
+        None => client::hostcard_remove_body(),
+    };
     let (ctx, nav) = (ctx.clone(), nav.clone());
     confirm(
         anchor,
         &client::hostcard_remove_title(&name),
-        client::hostcard_remove_body(),
+        body,
         common::common_remove(),
         move || {
             let host = ctx.host.borrow().clone();

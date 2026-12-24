@@ -6,7 +6,7 @@
 //! ```text
 //! punktfunk://connect/<host-ref>[?fp=<64-hex>][&pq=<64-hex>][&host=<addr[:port]>]
 //!                               [&launch=<id>][&preset=<ref>][&as=<profile>][&name=<label>]
-//! punktfunk://invite/<code>?server=<host[:port]>&fp=<64-hex>&pq=<64-hex>&name=<label>
+//! punktfunk://invite/<code>?server=<host[:port]>&pq=<64-hex>&name=<label>
 //! ```
 //!
 //! A URL may only do what a click on an existing card could do, minus trust
@@ -73,7 +73,8 @@ pub struct DeepLink {
     pub as_profile: Option<String>,
     /// Label for the unknown-host confirmation sheet (external emitters).
     pub name: Option<String>,
-    /// The invite of an `invite` link, which always has one, `fp` and `pq`.
+    /// The invite of an `invite` link, which always has one and `pq`, and never `fp`: a join
+    /// proves the host's ML-DSA-87 key alone.
     pub invite: Option<HostInvite>,
 }
 
@@ -257,18 +258,18 @@ pub fn parse(url: &str) -> Result<DeepLink, ParseError> {
 
 /// The `invite` route. `code` is the invite's secret, so no error carries it. The first of a
 /// repeated parameter wins and one an invite has no use for is ignored, as on the other routes.
+/// `fp` is one of those: a join doesn't prove it, so nothing may be filed under it.
 fn parse_invite(code: &str, query: &str) -> Result<DeepLink, ParseError> {
-    let (mut server, mut fp, mut pq, mut name) = (None, None, None, None);
+    let (mut server, mut pq, mut name) = (None, None, None);
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let slot = match decode(key)?.to_ascii_lowercase().as_str() {
+        let (key, value) = (decode(key)?.to_ascii_lowercase(), decode(value)?);
+        let slot = match key.as_str() {
             "server" => &mut server,
-            "fp" => &mut fp,
             "pq" => &mut pq,
             "name" => &mut name,
             _ => continue,
         };
-        let value = decode(value)?;
         if slot.is_none() && !value.is_empty() {
             *slot = Some(value);
         }
@@ -283,7 +284,6 @@ fn parse_invite(code: &str, query: &str) -> Result<DeepLink, ParseError> {
         let pq = pin(&pq?)?;
         Some(DeepLink {
             route: Route::Invite,
-            fp: Some(pin(&fp?)?),
             pq: Some(pq.clone()),
             name,
             invite: Some(HostInvite {
@@ -321,10 +321,9 @@ impl DeepLink {
     pub fn to_url(&self) -> String {
         if let Some(invite) = &self.invite {
             return format!(
-                "punktfunk://invite/{}?server={}&fp={}&pq={}&name={}",
+                "punktfunk://invite/{}?server={}&pq={}&name={}",
                 pf_invite::link_code(&invite.secret).to_ascii_lowercase(),
                 invite.server,
-                self.fp.as_deref().unwrap_or_default(),
                 self.pq.as_deref().unwrap_or_default(),
                 encode_but(self.name.as_deref().unwrap_or_default(), b"!'()*"),
             );
@@ -376,7 +375,8 @@ impl DeepLink {
     }
 
     /// Id first (address-independent). Address and pin so a missing record degrades
-    /// to a confirmation sheet, not an unresolvable click. The desktop tile is no title:
+    /// to a confirmation sheet, not an unresolvable click; a host only ever joined has neither
+    /// address nor P-256 pin. The desktop tile is no title:
     /// its link is the host's.
     pub fn for_host(host: &KnownHost, launch: Option<&str>, preset: Option<&str>) -> DeepLink {
         DeepLink {
@@ -384,7 +384,7 @@ impl DeepLink {
             host_ref: host.id.clone().unwrap_or_else(|| {
                 punktfunk_core::discovery::join_host_port(&host.addr, host.port)
             }),
-            fp: (!host.fp_hex.is_empty()).then(|| host.fp_hex.clone()),
+            fp: host.p256_pin().map(str::to_string),
             pq: (!host.pq_pin.is_empty()).then(|| host.pq_pin.clone()),
             host: (!host.addr.is_empty()).then(|| (host.addr.clone(), host.port)),
             launch: launch
@@ -730,7 +730,7 @@ mod tests {
                 want["server"].as_str().unwrap(),
                 "{name} server"
             );
-            assert_eq!(link.fp.as_deref(), want["fp"].as_str(), "{name} fp");
+            assert_eq!(link.fp, None, "{name}: an invite proves no fp");
             assert_eq!(link.pq.as_deref(), want["pq"].as_str(), "{name} pq");
             assert_eq!(link.name.as_deref(), want["name"].as_str(), "{name} name");
             let written = link.to_url();
@@ -743,7 +743,7 @@ mod tests {
     #[test]
     fn an_invite_links_code_is_never_printed() {
         let (code, pin) = ("abcdefghjkmnpqrs", "c".repeat(64));
-        let good = format!("punktfunk://invite/{code}?server=a.example&fp={pin}&pq={pin}");
+        let good = format!("punktfunk://invite/{code}?server=a.example&pq={pin}");
         let link = parse(&good).unwrap();
         let secret = link.invite.as_ref().unwrap().secret;
         let cut = parse(&format!("punktfunk://invite/{code}?server=a.example")).unwrap_err();

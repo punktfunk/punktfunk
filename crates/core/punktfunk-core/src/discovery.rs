@@ -203,7 +203,12 @@ pub fn advert_from_txt<'a>(
             .to_string(),
         addr,
         port,
-        fp_hex: val("fp").to_string(),
+        // Other text is no pin. A client names a host it has no such pin for by a key with a
+        // `:`, and an advert must not match that key.
+        fp_hex: match val("fp") {
+            fp if fp.bytes().all(|b| b.is_ascii_hexdigit()) => fp.to_string(),
+            _ => String::new(),
+        },
         pq_hex: val("pq").to_string(),
         pair: val("pair").to_string(),
         // Absent, unparsable and `0` all mean "not advertised".
@@ -383,6 +388,13 @@ mod tests {
         assert_eq!(h.mgmt_port, Some(47991));
         assert_eq!(h.mac, ["aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"]);
         assert_eq!(h.os, "linux/fedora");
+    }
+
+    /// Text that is no hex is no pin: a client's own key for a host has a `:`.
+    #[test]
+    fn an_advert_spells_no_key_of_a_client() {
+        let key = format!("pq:{}", "b1".repeat(32));
+        assert_eq!(advert(&[("fp", &key)]).unwrap().fp_hex, "");
     }
 
     /// A dotted host name reads the same whether or not the resolver escapes its dots.

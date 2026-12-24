@@ -990,7 +990,7 @@ mod session_main {
         let (addr, port) = if let Some(target) = arg_value("--connect") {
             parse_host_port(&target)
         } else if fp_arg.is_some() {
-            // A host with an invite has no address to dial: its pin names it.
+            // A host with an invite has no address to dial: the key of its record names it.
             (String::new(), pf_client_core::deeplink::DEFAULT_PORT)
         } else {
             eprintln!(
@@ -1070,33 +1070,6 @@ mod session_main {
         // silent TOFU would defeat the pinning model. Pair via the desktop client.
         let known = trust::KnownHosts::load();
         let known_host = known.resolve(fp_arg.as_deref(), &addr, port);
-        let pin = fp_arg
-            .as_deref()
-            .and_then(trust::parse_hex32)
-            .or_else(|| known_host.and_then(|h| trust::parse_hex32(&h.fp_hex)));
-        let Some(pin) = pin else {
-            emit(SessionLine::Error {
-                msg: &pf_l10n::client::link_unpaired_host(format!("{addr}:{port}")),
-                trust_rejected: Some(true),
-                refused: None,
-            });
-            return exit::TRUST_REJECTED;
-        };
-        // A client never streams this device's own host: on a Game Mode box the dial takes
-        // over the session it runs in. Loopback test rigs opt in.
-        let self_stream = std::env::var_os("PUNKTFUNK_ALLOW_SELF_STREAM").is_some_and(|v| v == "1");
-        let here = |fp: &str| {
-            trust::local::look_once(port, fp);
-            trust::local::is_this_device(fp)
-        };
-        if !self_stream && here(&trust::hex(&pin)) {
-            emit(SessionLine::Error {
-                msg: pf_l10n::client::error_local_nothing_to_stream(),
-                trust_rejected: None,
-                refused: None,
-            });
-            return exit::CONNECT_FAILED;
-        }
 
         // What the shell passed on stdin only; a torn or missing part dials nothing.
         let (from_shell, unlock) = match orchestrate::read_secrets_from_stdin(
@@ -1133,6 +1106,33 @@ mod session_main {
         if addr.is_empty() && join.is_none() {
             emit(SessionLine::Error {
                 msg: pf_l10n::client::link_host_not_saved(),
+                trust_rejected: None,
+                refused: None,
+            });
+            return exit::CONNECT_FAILED;
+        }
+        let pin = (join.as_ref().map(Join::pin))
+            .or_else(|| fp_arg.as_deref().and_then(trust::parse_hex32))
+            .or_else(|| known_host.and_then(|h| trust::parse_hex32(&h.fp_hex)));
+        let Some(pin) = pin else {
+            emit(SessionLine::Error {
+                msg: &pf_l10n::client::link_unpaired_host(format!("{addr}:{port}")),
+                trust_rejected: Some(true),
+                refused: None,
+            });
+            return exit::TRUST_REJECTED;
+        };
+        // A client never streams this device's own host: on a Game Mode box the dial takes
+        // over the session it runs in. Loopback test rigs opt in.
+        let self_stream = std::env::var_os("PUNKTFUNK_ALLOW_SELF_STREAM").is_some_and(|v| v == "1");
+        let here = |fp: &str| {
+            trust::local::look_once(port, fp);
+            trust::local::is_this_device(fp)
+        };
+        let named = known_host.and_then(|h| h.p256_pin());
+        if !self_stream && here(named.unwrap_or(&trust::hex(&pin))) {
+            emit(SessionLine::Error {
+                msg: pf_l10n::client::error_local_nothing_to_stream(),
                 trust_rejected: None,
                 refused: None,
             });

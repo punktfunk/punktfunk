@@ -561,7 +561,7 @@ mod tests {
                 let name = (name.as_mut_ptr(), cap);
                 joined_into(told, &mut joined, rejoin.as_mut_ptr(), name)
             };
-            (out, joined, rejoin, name.map(|c| c as u8))
+            (out, joined, rejoin, name.map(|c| c.to_ne_bytes()[0]))
         };
         let told = punktfunk_core::client::Joined {
             rejoin: [9; 16],
