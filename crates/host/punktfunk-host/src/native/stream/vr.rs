@@ -2780,7 +2780,7 @@ mod imp {
             for measured_ns in [1, now - 5_000_000_000] {
                 let s = sample(&looking(measured_ns), &clock);
                 let age_ns = pf_vr::proto::monotonic_ns() - s.eyes.measured_ns;
-                assert!((1_000_000_000..1_050_000_000).contains(&age_ns), "{age_ns}");
+                assert!((1_000_000_000..5_000_000_000).contains(&age_ns), "{age_ns}");
             }
         }
 

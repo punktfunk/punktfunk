@@ -20,9 +20,10 @@ pub fn stale(at_ns: u64, now_ns: u64) -> bool {
     at_ns == 0 || now_ns.saturating_sub(at_ns) > STALE_NS
 }
 
-/// Whether a controller's report stamped `at_ns` came after its one stamped `last_ns`. The client
-/// and the host read two clocks each for every state, so the stamp of one report moves by tens of
-/// microseconds from state to state. Two reports come 2.5 ms apart or more.
+/// Whether a report stamped `at_ns` came after the one stamped `last_ns`, both of one controller or
+/// both of the eyes. The client and the host read two clocks each for every state, so the stamp of
+/// one report moves by tens of microseconds from state to state. Two reports of a controller come
+/// 2.5 ms apart or more, two of the eyes about 8 ms.
 pub fn newer(at_ns: u64, last_ns: u64) -> bool {
     at_ns.saturating_sub(last_ns) > 500_000
 }

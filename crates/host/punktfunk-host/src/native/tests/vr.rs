@@ -1111,8 +1111,8 @@ fn a_pulse_needs_no_video_frame() {
 }
 
 /// The player's gaze reaches the driver while a VR game draws, with a time on the host's clock.
-/// The game's first frame asks the client for it. Once the game is gone the client keeps the gaze
-/// back, and the next state takes the last one out of the plane.
+/// The game's frames ask the client for it. Once the game is gone the client keeps the gaze back,
+/// and the next state takes the last one out of the plane.
 #[test]
 fn gaze_crosses_from_client_to_driver_and_wanted_comes_back() {
     let test = "gaze_crosses_from_client_to_driver_and_wanted_comes_back";
@@ -1125,7 +1125,11 @@ fn gaze_crosses_from_client_to_driver_and_wanted_comes_back() {
     let (vr_pid, stop) = (opts.vr_pid.clone(), opts.stop.clone());
     let (plane, eyes) = (opts.present.clone(), opts.eyes.clone());
     let driver = drive(opts);
-    let client = dial(20043, Some(headset()));
+    let tracks_gaze = VrHeadset {
+        gaze: true,
+        ..headset()
+    };
+    let client = dial(20043, Some(tracks_gaze));
     let asks = |want: bool| {
         let deadline = Instant::now() + HANG;
         while Instant::now() < deadline {
