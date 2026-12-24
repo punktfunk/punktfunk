@@ -341,17 +341,24 @@ impl Tree {
         taken
     }
 
-    /// Takes focus to the target called `id`, from wherever it is. `false` when there is none.
+    /// Takes focus to the target called `id`, from wherever it is. One that a modal node lies over
+    /// gets it once that is gone, and its scroll goes there now. `false` when there is none.
     pub(crate) fn focus_on(&mut self, id: &str, fire: Fire) -> bool {
         if self.deaf() {
             return false;
         }
         self.listed();
         let called = |t: &NodeId| self.node(*t).id.as_deref() == Some(id);
-        let Some(to) = self.reach().iter().copied().find(called) else {
+        let Some(to) = self.targets().iter().copied().find(called) else {
             return false;
         };
-        self.give(to, fire);
+        if self.reach().contains(&to) {
+            self.give(to, fire);
+        } else {
+            // A modal node that just came first notes where focus was.
+            self.reseat(fire);
+            self.behind.push(to);
+        }
         self.follow_again(to, None);
         true
     }
