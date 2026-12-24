@@ -27,6 +27,7 @@ enum Msg {
     Pick(usize),
     Adjust(usize, i32),
     Seek(usize, f32),
+    Clear(usize),
     On(usize),
 }
 
@@ -55,13 +56,14 @@ impl Rows {
             }
             Msg::Pick(i) => (i, 1),
             Msg::Adjust(i, by) => (i, by),
-            Msg::Seek(i, _) => (i, 0),
+            Msg::Seek(i, _) | Msg::Clear(i) => (i, 0),
         };
         self.heard.push(msg);
         let row = &mut self.rows[i];
         match (msg, row.control) {
             _ if !row.enabled => return Some(MenuPulse::Boundary),
             (Msg::Seek(_, to), _) => row.control = Control::Slider(to),
+            (Msg::Clear(_), _) => {}
             (_, Control::Toggle(on)) => row.control = Control::Toggle(!on),
             (_, Control::Value) if row.adjustable => {
                 let now = VALUES.iter().position(|v| row.value.as_deref() == Some(v));
@@ -99,6 +101,7 @@ fn View(rows: Vec<RowSpec>, at: Option<usize>, card: bool) -> Element {
             onpick: |i| send(Msg::Pick(i)),
             onadjust: |(i, by)| send(Msg::Adjust(i, by)),
             onseek: |(i, to)| send(Msg::Seek(i, to)),
+            ontertiary: |i| send(Msg::Clear(i)),
             onfocus: |i| send(Msg::On(i)),
         }
     }
@@ -250,6 +253,8 @@ fn a_pad_steps_picks_and_is_refused_past_an_end() {
     );
     assert_eq!(bed.screen.heard[2..], [Msg::Pick(2)]);
     assert_eq!(bed.focus().as_deref(), Some("row 2"));
+    bed.pad(MenuEvent::Tertiary);
+    assert_eq!(bed.screen.heard[3..], [Msg::Clear(2)]);
 }
 
 /// A heading stands over its row, clear of the row before, and neither a step nor a pointer finds
