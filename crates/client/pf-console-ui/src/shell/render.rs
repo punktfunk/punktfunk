@@ -5,7 +5,7 @@ use crate::glyphs::{hint_bar, hint_bar_size, GlyphStyle};
 use crate::icons::Icon;
 use crate::library::LibraryShared;
 use crate::model::HostRow;
-use crate::screens::{Bg, Ctx, Screen};
+use crate::screens::{Bg, Ctx, Outbox, Screen};
 use crate::stream::OpenMap;
 use crate::theme::{
     fade, scale_for, sized, space, Fonts, Frame, Styled, Tone, Type, EDGE_INSET, HALF_CAP, W,
@@ -600,8 +600,27 @@ impl Shell {
         if inset {
             canvas.restore();
         }
-        // A screen under the top one keeps what it asked for until it is the top one, and what a
-        // leaving screen asked for goes with it.
+        self.take_asked();
+    }
+
+    /// Applies what the screens of this frame asked for. One under the top one keeps it until it is
+    /// the top one. One that leaves has no say any more in where the player goes.
+    fn take_asked(&mut self) {
+        if let Motion::Nav {
+            leaving: Some(left),
+            ..
+        } = &mut self.motion
+        {
+            let asked = left.view_mut().asked().map(std::mem::take);
+            let asked = asked.unwrap_or_default();
+            self.apply(Outbox {
+                cmds: asked.cmds,
+                toast: asked.toast,
+                copy: asked.copy,
+                action: asked.action,
+                ..Outbox::default()
+            });
+        }
         let top = self.stack.last_mut().map(Screen::view_mut);
         if let Some(asked) = top.and_then(|s| s.asked()).map(std::mem::take) {
             self.apply(asked);

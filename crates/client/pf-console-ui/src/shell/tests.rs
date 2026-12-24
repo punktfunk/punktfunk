@@ -543,6 +543,35 @@ fn finish_motion(s: &mut Shell) {
     s.finish_nav();
 }
 
+/// What a screen asks the host for in a frame that it leaves in is sent, and what it says is shown.
+/// Where it then wants to go is no matter any more: the player has gone elsewhere.
+#[test]
+fn a_leaving_screen_loses_no_command() {
+    let cmd = crate::screens::players::PadAction::OrderDone.command("");
+    for replaced in [false, true] {
+        let home = Screen::Home(HomeScreen::new());
+        let (mut s, _console, _library) = shell(vec![home, searching()]);
+        frame(&mut s);
+        s.apply_nav(match replaced {
+            true => Nav::Replace(Box::new(searching())),
+            false => Nav::Pop,
+        });
+        frame(&mut s);
+        s.bus.drain();
+        let Motion::Nav { leaving, .. } = &mut s.motion else {
+            panic!("no transition");
+        };
+        let left = leaving.as_mut().expect("a screen that leaves").view_mut();
+        let asked = left.asked().expect("a hosted screen");
+        asked.cmds.push(cmd.clone());
+        (asked.toast, asked.tab) = (Some("Saved".into()), Some(Tab::Players));
+        frame(&mut s);
+        assert!(s.bus.drain().contains(&cmd), "{replaced}: no command");
+        assert!(s.toast.is_some(), "{replaced}: no toast");
+        assert_eq!(s.tab, Tab::Hosts, "{replaced}: it takes nobody along");
+    }
+}
+
 /// The search on the first host, its field open.
 fn searching() -> Screen {
     use crate::screens::search::Search;
