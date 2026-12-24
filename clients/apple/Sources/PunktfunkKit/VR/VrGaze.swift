@@ -1,6 +1,6 @@
 // Where the player looks (CONTEXT.md, *Gaze*), on its way from the headset to a VR game. It goes out
 // only while the player agreed and the host's newest frames ask for it (CONTEXT.md, *Gaze wanted*),
-// and the Mac reads the headset's reports only about as long. `VrStreamSession` holds one `VrGaze` a
+// and the headset is asked to report it only about as long. `VrStreamSession` holds one `VrGaze` a
 // stream, `VrGazeTests` drives it with a fake headset. No direction reaches a log line.
 
 #if os(macOS)
@@ -154,14 +154,17 @@ final class VrGaze: @unchecked Sendable {
         look()
     }
 
-    /// After `linkLost`: returns once the gaze is off, and switches nothing more. Blocks for a
-    /// request under way too.
+    /// After `linkLost`: waits until the headset was asked to stop, and switches nothing more. The
+    /// stream's end waits no longer than one request takes: with an "on" still under way, "off"
+    /// goes out after this returned.
     func end() {
-        requests.sync {
+        let last = DispatchWorkItem { [self] in
             over = true
             let s = state.withLock { $0 }
             gazeLog.info("vr gaze on_s=\(onNs / 1_000_000_000) states=\(s.states) with_gaze=\(s.withGaze)")
         }
+        requests.async(execute: last)
+        _ = last.wait(timeout: .now() + Psvr2Device.sendS)
     }
 
     private func request() {
@@ -173,6 +176,7 @@ final class VrGaze: @unchecked Sendable {
             gazeLog.info("vr gaze \(on ? "on" : "off")")
         } catch {
             gazeLog.warning("switch vr gaze \(on ? "on" : "off"): \(error)")
+            // An "off" goes out once: the reports are read no more, and the repeat of "on" is over.
             told = on ? nil : false
             if on { state.withLock { $0.retryNs = now() + Self.retryNs } }
         }

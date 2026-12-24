@@ -235,7 +235,7 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
             (n.readsGaze, n.gaze) = (on, nil)
             return n.gazeLost
         }
-        if !on { device.gazeOff() } else if !lost { try device.send(.gazeOn) }
+        if !on { try device.gazeOff() } else if !lost { try device.send(.gazeOn) }
     }
 
     /// The USB session can end on a read error with the headset still there and its cameras on.

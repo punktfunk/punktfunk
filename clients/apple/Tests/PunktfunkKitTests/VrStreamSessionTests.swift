@@ -1300,6 +1300,25 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("gaze") }.count, 2)
     }
 
+    /// The headset goes on reporting then. The end is told, held and over as with one that took it.
+    func testARefusedOffDoesNotHoldUpTheEnd() throws {
+        let mark = "begin \(UUID().uuidString)"
+        ClientLogRing.note(mark)
+        let rig = VrRig([.success(FakeVrLink())], holdS: 600, gazeDefaults: try agreed())
+        rig.headset.sensor = true
+        _ = try gazing(rig)
+        rig.headset.gazeRefusals = 1
+        rig.link(0).onEnd?(.hostEnded)
+        try rig.waitFor { rig.states.last == .ending(.hostEnded) }
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("gaze") || $0 == "headset.close" },
+                       ["gaze on", "gaze off", "headset.close"])
+        let log = ClientLogRing.render(header: "").components(separatedBy: mark).last ?? ""
+        XCTAssertTrue(log.contains("switch vr gaze off: refused"), log)
+        XCTAssertTrue(log.contains("vr gaze on_s="), log)
+    }
+
     // MARK: An end held in the headset
 
     /// A session with a headset somebody wears. The hold is longer than any wait here, so a hold that
@@ -1719,16 +1738,20 @@ final class FakeVrHeadset: VrHeadsetPort, @unchecked Sendable {
 
     /// What it reports while it was told to report gaze; nothing without this.
     var gazeReport: (@Sendable () -> VrGazeReading?)?
-    /// How long it takes for a gaze request, seconds, and how many of the next "on" it refuses.
+    /// How long it takes for a gaze request, seconds, and how many of the next ones it refuses.
     var gazeTakes = 0.0
     var gazeRefusals = 0
+    /// Signals `asked` for each gaze request, and holds it until `answer` or for a minute.
+    var gazeGate: (asked: DispatchSemaphore, answer: DispatchSemaphore)?
     private let reportsGaze = OSAllocatedUnfairLock(initialState: false)
     var gaze: VrGazeReading? { reportsGaze.withLock { $0 } ? gazeReport?() : nil }
 
     func setGaze(_ on: Bool) throws {
         Thread.sleep(forTimeInterval: gazeTakes)
+        gazeGate?.asked.signal()
+        _ = gazeGate?.answer.wait(timeout: .now() + 60)
         events.add("gaze \(on ? "on" : "off")")
-        if on, gazeRefusals > 0 {
+        if gazeRefusals > 0 {
             gazeRefusals -= 1
             throw Psvr2Error.io("refused")
         }

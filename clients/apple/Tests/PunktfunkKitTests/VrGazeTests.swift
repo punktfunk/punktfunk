@@ -255,6 +255,24 @@ final class VrGazeTests: XCTestCase {
         XCTAssertEqual(events.all, ["gaze on", "gaze off"])
     }
 
+    /// Two requests that take their full time would hold up the end for twice that. "Off" still goes
+    /// out once the headset answers.
+    func testTheEndWaitsForNoMoreThanOneRequest() {
+        let gate = (asked: DispatchSemaphore(value: 0), answer: DispatchSemaphore(value: 0))
+        headset.gazeGate = gate
+        let gaze = gaze()
+        frame(gaze)
+        gaze.look()
+        XCTAssertEqual(gate.asked.wait(timeout: .now() + 30), .success)
+        gaze.linkLost()
+        gaze.end()
+        XCTAssertEqual(events.all, [], "the headset has answered neither yet")
+        gate.answer.signal()
+        gate.answer.signal()
+        queue.sync {}
+        XCTAssertEqual(events.all, ["gaze on", "gaze off"])
+    }
+
     /// The end waits for "off", asks nothing after it and logs counts. No line and nothing printed
     /// holds a number of the gaze.
     func testTheEndSwitchesItOffAndLogsCountsAlone() {

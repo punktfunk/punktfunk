@@ -19,6 +19,7 @@ final class Psvr2DeviceTests: XCTestCase {
         let camera: [UInt8] = [0x0B, 0, 1, 0, 8, 0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 0]
         let rows: [(Psvr2Request, [Int], [UInt8])] = [
             (.gazeOn, [0x42, 0x09, 0x0C, 0, 8], [0x0C, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            (.gazeOff, [0x42, 0x09, 0x0C, 0, 8], [0x0C, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]),
             (.brightness(packet: brightness), [0x42, 0x09, 0x12, 0, 9], brightness),
             (.cameraMode(packet: camera), [0x42, 0x09, 0x0B, 0, 16], camera),
             (.lensCalibration, [0xC2, 0x01, 0x8F, 0, 264], [UInt8](repeating: 0, count: 264)),
@@ -32,7 +33,7 @@ final class Psvr2DeviceTests: XCTestCase {
 
     func testOnlyTheLensCalibrationIsAGet() throws {
         let all: [Psvr2Request] = [
-            .gazeOn, .brightness(packet: [0x12, 0, 1, 0, 1, 0, 0, 0, 0]),
+            .gazeOn, .gazeOff, .brightness(packet: [0x12, 0, 1, 0, 1, 0, 0, 0, 0]),
             .cameraMode(packet: [0x0B, 0, 1, 0, 8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]), .lensCalibration,
         ]
         XCTAssertEqual(Set(all.map(\.report)), [0x0C, 0x12, 0x0B, 0x8F])
@@ -201,12 +202,34 @@ final class Psvr2DeviceTests: XCTestCase {
         return (session, { gaze[0](kIOReturnOverrun, 0) })
     }
 
+    /// The request goes out when no `.gazeOn` can follow it. A headset that refuses it is not asked
+    /// for gaze again either, and a session that ended is asked nothing.
     func testGazeOffStopsTheRepeat() throws {
-        let (session, _) = try gazeSession({ _ in }, {})
-        session.stopGazeRearm()
-        XCTAssertNil(session.timer)
-        XCTAssertFalse(session.rearm.wanted)
-        session.end(nil)
+        for refused in [false, true] {
+            let (session, _) = try gazeSession({ _ in }, {})
+            let device = Psvr2Device { _ in }
+            device.sessionObject = session
+            var sent: [[UInt8]] = []
+            session.control = { [unowned session] _, data in
+                XCTAssertNil(session.timer)
+                XCTAssertFalse(session.rearm.wanted)
+                sent.append([UInt8](data as Data))
+                if refused { throw NSError(domain: NSMachErrorDomain, code: Int(kIOReturnTimeout)) }
+                return data.length
+            }
+            if refused {
+                XCTAssertThrowsError(try device.gazeOff()) { error in
+                    XCTAssertTrue("\(error)".hasPrefix("send psvr2 report 0xc: "), "\(error)")
+                }
+            } else {
+                try device.gazeOff()
+            }
+            XCTAssertEqual(sent, [[0x0C, 0, 2, 0, 0, 0, 0, 0]])
+            XCTAssertFalse(device.gazeRearmArmed)
+            device.close()
+            XCTAssertNoThrow(try device.gazeOff())
+            XCTAssertEqual(sent.count, 1)
+        }
     }
 
     /// Nobody reads the reports of a stream that failed, so the headset is not kept measuring eyes.
@@ -300,7 +323,7 @@ final class Psvr2DeviceTests: XCTestCase {
         try device.send(.gazeOn)
         XCTAssertTrue(device.gazeRearmArmed, "gaze on arms the re-arm")
         Thread.sleep(forTimeInterval: max(seconds - 2, 1))
-        device.gazeOff()
+        try device.gazeOff()
         XCTAssertFalse(device.gazeRearmArmed, "gaze off stops the re-arm")
         Thread.sleep(forTimeInterval: 1)
         device.close()
