@@ -9,9 +9,11 @@
 use crate::glyphs::HintKey;
 use crate::input::Key;
 use crate::library::LibraryShared;
-use crate::model::HostRow;
+use crate::model::{ConsoleShared, HostRow};
 use crate::motionprobe::{Rules, DT};
 use crate::pointer::{Pointer, PointerKind};
+use crate::screens::map::Split;
+use crate::screens::profiles::ProfileBook;
 use crate::screens::{Ctx, Device, Outbox, Raw, ScreenView};
 use crate::store::SnapshotStore;
 use crate::theme::{Fonts, Frame};
@@ -29,11 +31,17 @@ pub(crate) struct Testbed<S> {
     pub(crate) hosts: Vec<HostRow>,
     pub(crate) settings: Settings,
     pub(crate) library: LibraryShared,
+    /// What the host reports of its devices.
+    pub(crate) console: ConsoleShared,
+    /// What the hosts listed of their profiles.
+    pub(crate) profiles: ProfileBook,
     /// Its own, in memory: the presets, the saved hosts, what the screen saves.
     pub(crate) store: SnapshotStore,
     pub(crate) device: Device,
     /// The connected controllers.
     pub(crate) pads: Vec<PadInfo>,
+    /// The sides of a split screen, if it is one.
+    pub(crate) split: Option<Split>,
     /// This app's Bluetooth access is refused.
     pub(crate) bluetooth_off: bool,
     /// A keyboard is attached.
@@ -48,6 +56,9 @@ pub(crate) struct Testbed<S> {
     pub(crate) rect: Rect,
     pub(crate) k: f64,
     pub(crate) surface: skia_safe::Surface,
+    /// Under Reduce Motion a row of this screen is at once where it goes, so [`Self::walk`] lets it
+    /// jump there.
+    pub(crate) jumps: bool,
     /// What the shell has the screen draw over its trays, after each frame.
     pub(crate) over: Option<Over<S>>,
     fonts: Rc<Fonts>,
@@ -64,9 +75,12 @@ impl<S: ScreenView> Testbed<S> {
             hosts: hosts.to_vec(),
             settings: Settings::default(),
             library: LibraryShared::default(),
+            console: ConsoleShared::default(),
+            profiles: ProfileBook::default(),
             store: SnapshotStore::new(Settings::default(), Vec::new()),
             device: Device::test(),
             pads: Vec::new(),
+            split: None,
             bluetooth_off: false,
             keyboard: false,
             ui: Frame::default(),
@@ -76,6 +90,7 @@ impl<S: ScreenView> Testbed<S> {
             rect: Rect::from_wh(1280.0, 800.0),
             k: 1.0,
             surface: skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap(),
+            jumps: false,
             over: None,
             fonts: Rc::new(crate::theme::test_fonts(&[])),
         }
@@ -85,8 +100,11 @@ impl<S: ScreenView> Testbed<S> {
     pub(crate) fn with<T>(&mut self, act: impl FnOnce(&mut S, &mut Ctx, &mut Outbox) -> T) -> T {
         let mut ctx = Ctx {
             hosts: &self.hosts,
+            console: &self.console,
+            profiles: &self.profiles,
             device: &self.device,
             pads: &self.pads,
+            split: self.split.as_ref(),
             bluetooth_off: self.bluetooth_off,
             keyboard: self.keyboard,
             t: self.t,
@@ -132,8 +150,16 @@ impl<S: ScreenView> Testbed<S> {
             let (mut surface, fonts) = (self.surface.clone(), self.fonts.clone());
             let (rect, k, dt, over) = (self.rect, self.k, self.dt, self.over);
             let canvas = surface.canvas();
-            self.with(|s, ctx, _| {
+            self.with(|s, ctx, fx| {
+                // The screen adds to what the bed holds, and the bed has it back.
+                let swap = |s: &mut S, fx: &mut Outbox| {
+                    if let Some(asked) = s.asked() {
+                        std::mem::swap(asked, fx);
+                    }
+                };
+                swap(s, fx);
                 s.render(canvas, rect, k, dt, &fonts, ctx);
+                swap(s, fx);
                 over.iter()
                     .for_each(|over| over(s, canvas, rect, k, dt, &fonts, ctx));
             });
@@ -209,7 +235,8 @@ impl<S: Drawn> Testbed<Hosted<S>> {
             let mut bed = make();
             (bed.k, bed.dt) = (k, DT);
             bed.ui = Frame::new(bed.ui.ink, reduced, false, 0.0);
-            let mut rules = Rules::new(k, reduced, 0.5);
+            let jolt = if reduced && bed.jumps { f32::MAX } else { 0.5 };
+            let mut rules = Rules::new(k, reduced, jolt);
             // The soft edges blur on the CPU here, and move nothing.
             crate::textprobe::set_bare(true);
             for act in std::iter::once::<fn(&mut Self)>(|_| ()).chain(acts.iter().copied()) {

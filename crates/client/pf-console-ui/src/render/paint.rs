@@ -17,7 +17,9 @@ use crate::el::layout::{hand_off, take_over};
 use crate::el::places::{GroupBox, Placed};
 use crate::el::{Axis, Group, Id, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
 use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
-use crate::widgets::{fade_above, rest, soft_across, soft_scroll, soft_scroll_by, whip, PLATE_AIR};
+use crate::widgets::{
+    fade_above, rest, soft_across, soft_inside, soft_scroll, soft_scroll_by, whip, PLATE_AIR,
+};
 use skia_safe::{Canvas, IRect, Matrix, Rect, RoundOut};
 use std::ops::Range;
 use taffy::{NodeId, TaffyTree, TraversePartialTree};
@@ -194,9 +196,9 @@ impl Tree {
     }
 
     /// Takes each scroll around the focused node to where that node rests in it. Once focus is
-    /// elsewhere a list stays by the one that had it last, and a scroll that is centred on focus goes
-    /// back to its start. One that comes stands there at once. In the outer one of two, what rests is
-    /// the inner one ([`Self::stop`]). `carousels` are the ones that keep their current target
+    /// elsewhere a list stays by the one that had it last, and a scroll that is centred on focus as
+    /// [`Follow::Centre`] says. One that comes stands there at once. In the outer one of two, what
+    /// rests is the inner one ([`Self::stop`]). `carousels` are the ones that keep their current target
     /// ([`Self::current`]) at their start, wherever focus is, and else all others.
     fn follow(&mut self, k: f64, carousels: bool) {
         for i in 0..self.listed().scrolls.len() {
@@ -224,16 +226,18 @@ impl Tree {
                     let on = on.or_else(|| self.current(scroll)).or_else(only);
                     self.beside(on, scroll, Follow::Centre, axis)
                 }
+                (Some(on), Some(Follow::AsNeeded), axis) => self.needed(on, scroll, axis),
+                (None, Some(Follow::AsNeeded), _) => continue,
                 (Some(on), None, Axis::Vertical) => self.rest(on, scroll, k),
                 (Some(_), Some(Follow::Shown(air)), _) => self.shown(scroll, air * k as f32),
                 (on @ Some(_), to, axis) => {
                     self.beside(on, scroll, to.unwrap_or(Follow::Centre), axis)
                 }
-                (None, Some(Follow::Centre | Follow::Shown(_)), _)
-                | (None, None, Axis::Horizontal) => 0.0,
-                (None, None, Axis::Vertical) => match self.current(scroll) {
-                    Some(had) => self.rest(had, scroll, k),
-                    None => continue,
+                (None, Some(Follow::Centre), Axis::Vertical) if self.under(scroll) => s.scroll.max,
+                (None, Some(Follow::Shown(_)), _) | (None, _, Axis::Horizontal) => 0.0,
+                (None, to, Axis::Vertical) => match self.current(scroll) {
+                    Some(had) if to.is_none() => self.rest(had, scroll, k),
+                    _ => continue,
                 },
             };
             let fresh = self.fresh || self.node(scroll).born == Some(self.age);
@@ -274,6 +278,20 @@ impl Tree {
         up.find(|n| self.node(*n).scroll == Some(scroll))
     }
 
+    /// What has focus stands under `scroll`.
+    fn under(&self, scroll: NodeId) -> bool {
+        let foot = self.on_screen(scroll).bottom;
+        self.focus.is_some_and(|f| self.on_screen(f).top >= foot)
+    }
+
+    /// The row of `scroll` that `node` stands in, or else `node`.
+    fn whole_row(&self, node: NodeId, scroll: NodeId) -> NodeId {
+        let up = std::iter::successors(Some(node), |n| self.nodes.parent(*n));
+        let inside = up.take_while(|n| *n != scroll);
+        let rows = inside.filter(|n| matches!(self.node(*n).kind, Kind::Row));
+        rows.last().unwrap_or(node)
+    }
+
     /// Where `node` is laid out, each side in its unrounded place.
     fn exact(&self, node: NodeId) -> Rect {
         let n = self.node(node);
@@ -291,7 +309,10 @@ impl Tree {
         let row = |i: usize| stops.get(i).map(|n| self.exact(*n));
         let on = stops.iter().position(|n| *n == on).unwrap_or(0);
         let (centre, soft) = rest(row, on, stops.len(), view, k);
-        self.scrolled(scroll).expect("a scroll").soft = soft;
+        let s = self.scrolled(scroll).expect("a scroll");
+        s.soft = s
+            .deep
+            .map_or(soft, |deep| soft.min((f64::from(deep) * k) as f32));
         centre.map_or(0.0, |y| y - view.center_y())
     }
 
@@ -314,9 +335,13 @@ impl Tree {
                 let (on, first) = (self.node(on).rect, self.node(first).rect);
                 (on.left - first.left, on.top - first.top)
             }
-            Follow::Centre | Follow::Current | Follow::Shown(_) => {
+            Follow::Centre | Follow::Current | Follow::AsNeeded | Follow::Shown(_) => {
                 let Kind::Scroll(s) = &self.node(scroll).kind else {
                     return 0.0;
+                };
+                let on = match axis {
+                    Axis::Vertical => self.whole_row(on, scroll),
+                    Axis::Horizontal => on,
                 };
                 let by = self.exact(on).center() - self.exact(scroll).center();
                 (by.x + s.lead, by.y)
@@ -326,6 +351,43 @@ impl Tree {
             Axis::Vertical => by.1,
             Axis::Horizontal => by.0,
         }
+    }
+
+    /// The offset of `scroll` around its stop `on` under [`Follow::AsNeeded`].
+    fn needed(&self, on: NodeId, scroll: NodeId, axis: Axis) -> f32 {
+        let Kind::Scroll(s) = &self.node(scroll).kind else {
+            return 0.0;
+        };
+        let along = |r: Rect| match axis {
+            Axis::Vertical => (r.top, r.bottom),
+            Axis::Horizontal => (r.left, r.right),
+        };
+        let pad = self.nodes.layout(scroll).expect("a laid-out node").padding;
+        let pad = along(Rect::new(pad.left, pad.top, pad.right, pad.bottom));
+        let view = along(self.exact(scroll));
+        let view = (view.0 + pad.0, view.1 - pad.1);
+        let held = std::iter::successors(Some(on), |n| self.nodes.parent(*n));
+        let held = held.take_while(|n| *n != scroll);
+        let held = held.map(|n| along(self.extent(n)));
+        let fits = held.filter(|(from, to)| to - from <= view.1 - view.0);
+        let (from, to) = fits.last().unwrap_or(along(self.exact(on)));
+        let rests = s.scroll.destination().clamp(0.0, s.scroll.max);
+        if from - rests >= view.0 - 0.5 && to - rests <= view.1 + 0.5 {
+            return rests;
+        }
+        self.beside(Some(on), scroll, Follow::Centre, axis)
+    }
+
+    /// What `node` and all it holds reach over, each side in its unrounded place.
+    fn extent(&self, node: NodeId) -> Rect {
+        let mut all = self.exact(node);
+        for i in 0..self.nodes.child_count(node) {
+            let child = self.child(node, i);
+            if !self.node(child).removed {
+                all.join(self.extent(child));
+            }
+        }
+        all
     }
 
     /// Steps each target's look and the recoil.
@@ -420,6 +482,7 @@ impl Tree {
             at: self.origin,
             // Places count from the tree's corner, so the plate goes where that goes.
             shift: (-self.origin.0, -self.origin.1),
+            room: all,
             clip: None,
             scroll: None,
             ground: None,
@@ -461,6 +524,8 @@ struct View {
     /// Added to where something is on screen, where it is in what the focus plate counts from:
     /// the tree's corner, or the content of the scrolls.
     shift: (f32, f32),
+    /// The room of the scroll that is drawn here, or of the tree ([`Look::view`]).
+    room: Rect,
     clip: Option<Rect>,
     scroll: Option<NodeId>,
     /// What the focus plate lies on here: the innermost scroll or dark plate ([`super::Attr::Dark`]),
@@ -481,6 +546,7 @@ impl View {
         View {
             at: self.at,
             shift: self.shift,
+            room: back.map_rect(self.room).0,
             clip: self.clip.map(|c| back.map_rect(c).0),
             scroll: self.scroll,
             ground: self.ground,
@@ -641,6 +707,7 @@ impl<'a> Walk<'a> {
         }
         let exact = n.exact(rect);
         look.room = Rect::from_ltrb(exact.left, rect.top, exact.right, rect.bottom);
+        look.view = view.room;
         look.number = n.moved.number.or(look.number);
         let setting = n.motion.as_ref().and_then(|m| m.setting.as_ref());
         look.swap = setting.and_then(|s| s.swap());
@@ -659,6 +726,7 @@ impl<'a> Walk<'a> {
             }
             self.note(Placed {
                 id: id(node),
+                name: self.called(node),
                 rect: view.on_screen(lies),
                 visible: view.on_screen(shows),
                 clip: view.clip.map(|c| view.on_screen(c)),
@@ -675,6 +743,7 @@ impl<'a> Walk<'a> {
                 rect: view.on_screen(rect),
                 visible: view.on_screen(shows),
                 after: self.placed.len(),
+                parts: self.parts(n),
             });
         }
         let grouped = n.group.map(|kind| View {
@@ -783,10 +852,17 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// What a group remembers `node` by, and what a group itself goes by: its [`super::Attr::Id`], so
+    /// that it is the same one once it has gone and come back. One without that is itself alone.
+    fn called(&self, node: NodeId) -> Id {
+        let name = self.get(node).id.as_deref();
+        name.map_or(id(node), |name| Id::new(name, 0))
+    }
+
     /// Notes `node` as a group inside `parent`, and answers its place in [`Places::groups`].
     fn gather(&mut self, node: NodeId, kind: Group, parent: Option<usize>) -> usize {
         self.groups.push(GroupBox {
-            id: Some(id(node)),
+            id: Some(self.called(node)),
             kind,
             parent,
         });
@@ -877,6 +953,7 @@ impl<'a> Walk<'a> {
         let sides = clip;
         self.note(Placed {
             id: id(node),
+            name: self.called(node),
             rect: view.on_screen(clip),
             visible: view.on_screen(clip),
             clip: view.clip.map(|c| view.on_screen(c)),
@@ -898,6 +975,7 @@ impl<'a> Walk<'a> {
         let inner = View {
             at: (view.at.0 - by.0, view.at.1 - by.1),
             shift: (view.shift.0 + by.0, view.shift.1 + by.1),
+            room: rect,
             clip: Some(clip),
             scroll: Some(node),
             ground: Some(node),
@@ -925,6 +1003,9 @@ impl<'a> Walk<'a> {
                 _ => soft_scroll(canvas, ui, clip, clip, (offset, max), k, inside),
             },
             Axis::Vertical if runs_on => inside(),
+            Axis::Vertical if s.deep.is_some() => {
+                soft_inside(canvas, rect, (offset, max), s.soft.max(1.0), inside);
+            }
             Axis::Vertical => {
                 soft_scroll_by(canvas, ui, clip, rect, (offset, max), s.soft, k, inside);
             }
@@ -975,8 +1056,14 @@ impl<'a> Walk<'a> {
                 );
                 let up = std::iter::successors(Some(on), |n| self.nodes.parent(*n));
                 let within = up.take_while(|n| Some(*n) != view.ground);
-                strength *= within.map(|n| self.get(n).moved.opacity).product::<f32>();
-                self.plate.ride(id(on), to, corner);
+                let mut speed = (0.0, 0.0);
+                for n in within {
+                    let moved = &self.get(n).moved;
+                    strength *= moved.opacity;
+                    speed = (speed.0 + moved.glides.0, speed.1 + moved.glides.1);
+                }
+                self.plate.set_flush(self.get(on).flush);
+                self.plate.ride(id(on), to, corner, speed);
                 take_over(self.plate, canvas, space, view.shift, ui);
                 // Where the content of its scroll starts on screen.
                 let by = (
@@ -1012,6 +1099,16 @@ impl<'a> Walk<'a> {
         };
         self.plate.draw(canvas, clip, k, ui.reduced_ui, ui);
         self.drew_plate();
+    }
+
+    /// The parts that the painter of `n` tells apart.
+    fn parts(&self, n: &Node) -> Vec<Rect> {
+        let Kind::Paint(Some(p)) = &n.kind else {
+            return Vec::new();
+        };
+        let long = |px: f32| f64::from(px) / self.k;
+        let size = (long(n.rect.width()), long(n.rect.height()));
+        p.painter.parts(self.fonts, self.k, size)
     }
 
     /// The next target's look, standing in a node with the look `around`. One that leaves keeps the

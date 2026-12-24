@@ -47,7 +47,7 @@ use std::rc::Rc;
 /// What happened to a node.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
-    /// OK or a tap on it.
+    /// OK or a tap on it. In a view with nothing to focus, OK, for the first that listens.
     Activate,
     /// A click or a tap on it, where that does something else than OK. It is an [`Event::Activate`]
     /// where the node has no listener that acts on this.
@@ -134,6 +134,8 @@ pub(crate) struct Touched {
     /// The node's size.
     pub(crate) width: f64,
     pub(crate) height: f64,
+    /// Which part of what the node draws is under it ([`Painter::parts`]).
+    pub(crate) part: Option<usize>,
 }
 
 /// Hands an event to the listener of the node with this [`Tree::name`]. `true` when the
@@ -158,6 +160,9 @@ pub(crate) struct Look<'a> {
     /// between two pixels. Words are fitted to this: `rect` may be up to a pixel narrower than they
     /// measured.
     pub(crate) room: Rect,
+    /// The room of the scroll around it, where that is on the canvas now, or of the whole tree: what
+    /// a heading keeps to that stays in view while the cards under it scroll by.
+    pub(crate) view: Rect,
     /// How far it has gone to its focused look, 0–1.
     pub(crate) focus: f64,
     /// It has focus: what changes at once and not by [`Self::focus`].
@@ -188,6 +193,12 @@ impl Look<'_> {
             right: 0.0,
             bottom: 0.0,
         },
+        view: Rect {
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        },
         focus: 0.0,
         on: false,
         pressed: 0.0,
@@ -211,6 +222,13 @@ pub(crate) trait Painter {
     /// stands still, and a spinner that is the only sign of life turns on.
     fn reads_clock(&self, _reduced: bool) -> bool {
         false
+    }
+
+    /// What a press on it tells apart, as the keys in a row of hints: a rectangle each, design units
+    /// from its corner, where it is `size` large. Where two lie over each other the last one counts,
+    /// as on the canvas. Asked only of a node that listens for a pointer ([`Touched::part`]).
+    fn parts(&self, _fonts: &Fonts, _k: f64, _size: (f64, f64)) -> Vec<Rect> {
+        Vec::new()
     }
 
     /// Where a target lies: there a pointer finds it and the focus plate goes. It is `rect`, unless

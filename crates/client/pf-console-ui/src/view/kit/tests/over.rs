@@ -29,6 +29,10 @@ enum Show {
     Notice(Lead, &'static str, &'static str, Vec<&'static str>),
     /// A sheet with nothing on it that has focus, and that a press outside leaves open.
     Stays,
+    /// A sheet that keeps clear of the top of the screen, as high as its content is here.
+    Clear(f64),
+    /// A sheet that comes and goes at once.
+    AtOnce,
     /// A notice alone on a screen.
     Alone(Lead, &'static str, &'static str),
     Switch(bool),
@@ -41,11 +45,17 @@ struct Stage {
     groups: Vec<CatalogueGroup>,
     current: String,
     picked: Vec<String>,
+    /// The hints that were pressed.
+    pressed: Vec<HintKey>,
+    /// The button of a notice that has focus.
+    on: Option<usize>,
 }
 
 #[derive(Clone)]
 enum Did {
     Picked(String),
+    Pressed(HintKey),
+    On(usize),
     Close,
 }
 
@@ -55,6 +65,14 @@ impl ScreenState for Stage {
     fn step(&mut self, msg: Did, _: &mut Ctx, _: &mut Outbox) -> Option<MenuPulse> {
         match msg {
             Did::Picked(what) => self.picked.push(what),
+            Did::Pressed(key) => {
+                self.pressed.push(key);
+                return None;
+            }
+            Did::On(i) => {
+                self.on = Some(i);
+                return Some(MenuPulse::Move);
+            }
             Did::Close => {}
         }
         self.show = self.then.clone();
@@ -95,6 +113,7 @@ fn Show_(show: Show, groups: Vec<CatalogueGroup>, current: String) -> Element {
                 width: size.0,
                 height: size.1,
                 onclose: close,
+                onhint: |key| send(Did::Pressed(key)),
                 List { rows: values(&["Native", "AV1"]), onpick: pick }
             }
         }),
@@ -104,10 +123,31 @@ fn Show_(show: Show, groups: Vec<CatalogueGroup>, current: String) -> Element {
                 buttons: buttons.into_iter().map(String::from).collect::<Vec<_>>(),
                 autofocus: true,
                 onpick: pick,
+                onfocus: |i| send(Did::On(i)),
             }
         }),
         Show::Stays => Some(rsx! {
             Sheet { width: 200.0, height: 80.0, shape: Shape::Card, stays: true, onclose: close }
+        }),
+        Show::Clear(height) => Some(rsx! {
+            Sheet {
+                title: "Mode",
+                width: 200.0,
+                height,
+                shape: Shape::Card,
+                clear: CLEAR,
+                onclose: close,
+            }
+        }),
+        Show::AtOnce => Some(rsx! {
+            Sheet {
+                title: "Screens",
+                width: 200.0,
+                height: 80.0,
+                shape: Shape::Card,
+                at_once: true,
+                onclose: close,
+            }
         }),
         Show::Alone(lead, title, line) => Some(rsx! {
             Notice { lead, title, line, stand: Stand::Screen }
@@ -164,6 +204,8 @@ fn stage(size: (i32, i32), k: f64) -> Stage_ {
         groups,
         current,
         picked: Vec::new(),
+        pressed: Vec::new(),
+        on: None,
     };
     let mut bed = Testbed::new(Hosted::of(stage), &[]);
     bed.surface = skia_safe::surfaces::raster_n32_premul(size).unwrap();
@@ -225,6 +267,41 @@ fn a_picker_opens_on_what_is_in_use() {
     }
 }
 
+/// How far down the band of [`Show::Clear`] reaches.
+const CLEAR: f64 = 88.0;
+
+/// A sheet stands in the middle of the screen. Where it would come into the band over it there, it
+/// stands in the middle under that, and is no higher than its share of what is left.
+#[test]
+fn a_sheet_keeps_clear_of_a_band_at_the_top() {
+    for (size, k) in [((900, 700), 1.0), ((900, 700), 1.25), ((1800, 1400), 2.0)] {
+        let mut bed = stage(size, k);
+        let (high, band) = (bed.rect.height(), (CLEAR * k) as f32);
+        let mut stood = Vec::new();
+        for height in (1..12).map(|i| f64::from(i) * 60.0) {
+            show(&mut bed, Show::Rows);
+            bed.screen.state_mut().show = Show::Clear(height);
+            // From its first frame on.
+            bed.frames(1);
+            let card = card(&mut bed);
+            // What is over and under the content: the title and the air at both ends.
+            let ends = ((crate::widgets::sheet::top(Shape::Card, 1)) * k) as f32
+                + crate::widgets::sheet::foot(Shape::Card, 0.0, k) as f32;
+            let wants = (height * k) as f32 + ends;
+            let under = (high - wants.min(high * 0.9)) / 2.0 < band;
+            let from = if under { band } else { 0.0 };
+            let (mid, tall) = ((from + high) / 2.0, wants.min((high - from) * 0.9));
+            let off = [card.center_y() - mid, card.height() - tall];
+            assert!(
+                off.iter().all(|by| by.abs() <= 1.0),
+                "{height} at {k}: {off:?}"
+            );
+            stood.push(under);
+        }
+        assert!(!stood[0] && stood[10], "both ways: {stood:?}");
+    }
+}
+
 /// One that stays has Back for its only way out.
 #[test]
 fn a_press_outside_leaves_a_sheet_that_stays() {
@@ -234,6 +311,21 @@ fn a_press_outside_leaves_a_sheet_that_stays() {
     assert!(bed.screen.show == Show::Stays);
     bed.pad(MenuEvent::Back);
     assert!(bed.screen.show == Show::Rows);
+}
+
+/// One that comes at once stands in full in its first frame, with the scrim, and the frame after its
+/// last one has nothing of it.
+#[test]
+fn a_sheet_can_come_and_go_at_once() {
+    let mut bed = stage((900, 700), 1.0);
+    bed.screen.state_mut().show = Show::AtOnce;
+    let first = Shot::of(&mut bed);
+    bed.settle();
+    let (rest, card) = (Shot::of(&mut bed), card(&mut bed));
+    assert!(first.lines(card).eq(rest.lines(card)));
+    assert!(first.at(2.0, 2.0) == rest.at(2.0, 2.0) && rest.at(2.0, 2.0)[3] > 0);
+    bed.screen.state_mut().show = Show::Rows;
+    assert_eq!(Shot::of(&mut bed).at(2.0, 2.0)[3], 0);
 }
 
 /// Each row of a sheet lies far enough in for its focus plate, at the sides and at an end without
@@ -315,6 +407,51 @@ fn a_sheets_words_never_leave_it() {
         keys[1].top > keys[0].bottom && keys[0].top >= rows[1].top,
         "{keys:?}"
     );
+}
+
+/// A press on a hint is one of its key, in each row of them. Beside a hint it is for nothing.
+#[test]
+fn a_press_on_a_hint_is_its_key() {
+    for (size, k) in [((400, 500), 1.0), ((800, 1000), 2.0)] {
+        let mut bed = stage(size, k);
+        let hints = [
+            (HintKey::Confirm, "Press again to end"),
+            (HintKey::Tertiary, "Close"),
+            (HintKey::Back, "Back"),
+        ];
+        let what = Show::Sheet {
+            title: Some("Mode"),
+            tag: None,
+            hints: hints.map(|(key, label)| Hint::new(key, label)).to_vec(),
+            size: (240.0, 80.0),
+            shape: Shape::Card,
+            video: false,
+        };
+        show(&mut bed, what);
+        crate::textprobe::begin();
+        bed.frames(1);
+        let runs = crate::textprobe::end();
+        let mut lines = Vec::new();
+        for (key, label) in hints {
+            let r = runs.iter().find(|r| r.text == label).expect("the hint");
+            let mid = Point::new((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+            lines.push(mid.y);
+            assert!(bed.point(mid, PointerKind::Press));
+            assert_eq!(bed.screen.state_mut().pressed.pop(), Some(key));
+            bed.point(mid, PointerKind::Release);
+        }
+        assert!(lines[0] < lines[2], "two rows: {lines:?}");
+        // A target is higher than its row, so between two rows the lower one's lies over the other's.
+        let back = runs.iter().find(|r| r.text == "Back").expect("the hint");
+        let between = Point::new((back.x0 + back.x1) / 2.0, (lines[0] + lines[2]) / 2.0);
+        bed.point(between, PointerKind::Press);
+        assert_eq!(bed.screen.state_mut().pressed.pop(), Some(HintKey::Back));
+        bed.point(between, PointerKind::Release);
+        let card = card(&mut bed);
+        let beside = Point::new(card.right - 4.0, lines[2]);
+        assert!(bed.point(beside, PointerKind::Press));
+        assert!(bed.screen.pressed.is_empty() && bed.screen.show != Show::Rows);
+    }
 }
 
 /// A sheet dims what it lies over, on the whole surface, and is dark on a pale palette with light
@@ -486,6 +623,17 @@ fn a_notice_and_a_switch_move_by_the_rules() {
         (0..ms).for_each(|_| bed.frame_by(&mut rules));
     }
     crate::textprobe::set_bare(false);
+}
+
+/// A screen hears which button of a notice has focus.
+#[test]
+fn a_notice_tells_which_button_has_focus() {
+    let mut bed = stage((600, 300), 1.0);
+    let buttons = vec!["Add", "Close"];
+    show(&mut bed, Show::Notice(Lead::None, "No games", "", buttons));
+    assert_eq!(bed.screen.on, Some(0));
+    bed.go(Right);
+    assert_eq!(bed.screen.on, Some(1));
 }
 
 /// A pill takes what its painter measures and has a plate of its own shape. OK, a click or a tap

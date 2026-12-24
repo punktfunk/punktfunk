@@ -538,9 +538,11 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "dark" => Attr::Dark(on()),
         "aims" => Attr::Aims(on()),
         "bare" => Attr::Bare(on()),
+        "flush" => Attr::Flush(on()),
         "hides_focus" => Attr::HidesFocus(on()),
         "modal" => Attr::Modal(on()),
         "line" => Attr::Line(on()),
+        "wheel" => Attr::Wheel(length()),
         "id" => Attr::Id(words()),
         "painter" => Attr::Painter(own::<Painted>(name, value)),
         "value" => Attr::Value(words()),
@@ -569,6 +571,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "led" => Attr::Led(on()),
         "bleed" => Attr::Bleed(length()),
         "under" => Attr::Under(length()),
+        "soft" => Attr::Soft(length()),
         "over" => Attr::Over(on()),
         "count" => Attr::Count(whole().unwrap_or(0)),
         "extent" => Attr::Extent(length()),
@@ -624,7 +627,7 @@ pub(crate) mod dioxus_elements {
     elements! {
         column {
             width max_width max_share most height fill grow least yields gap padding center edge dark focusable
-            autofocus group modal label id pin clear whole over
+            autofocus group line wheel modal label id pin clear whole over
             shift_x shift_y scale opacity enter exit shown recoil glides
         }
         row {
@@ -635,10 +638,10 @@ pub(crate) mod dioxus_elements {
         window { count extent gap }
         scroll {
             width height grow least gap center edge sideways follow page beyond tight hangs still lines led bleed under
-            hides_focus id shift_x shift_y scale opacity exit shown recoil
+            soft hides_focus id shift_x shift_y scale opacity exit shown recoil carousel
         }
         paint {
-            painter value width max_width most height fill grow least focusable bare autofocus current aims input
+            painter value width max_width most height fill grow least focusable bare flush autofocus current aims input
             label id at pin
             shift_x shift_y scale opacity number enter exit shown lifts glides
         }

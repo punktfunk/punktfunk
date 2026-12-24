@@ -579,7 +579,7 @@ fn settings(g: &mut Gate) {
     }
     g.resize(desk);
 
-    let background = crate::screens::palette::PaletteScreen::new("violet");
+    let background = Hosted::of(crate::screens::palette::PaletteScreen);
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
         Screen::Palette(background),
@@ -791,11 +791,15 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "input test",
-            Screen::InputTest(crate::screens::input_test::InputTestScreen::new(None)),
+            Screen::InputTest(crate::view::Hosted::of(
+                crate::screens::input_test::InputTestScreen::new("7", GamepadPref::XboxOne),
+            )),
         ),
         (
             "change order",
-            Screen::ChangeOrder(crate::screens::change_order::ChangeOrderScreen::new()),
+            Screen::ChangeOrder(crate::view::Hosted::of(
+                crate::screens::change_order::ChangeOrderScreen,
+            )),
         ),
         (
             "shortcuts",
@@ -817,7 +821,9 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "licenses",
-            Screen::Licenses(crate::screens::licenses::LicensesScreen::new(&mut fx)),
+            Screen::Licenses(crate::view::Hosted::of(
+                crate::screens::licenses::LicensesScreen::new(&mut fx),
+            )),
         ),
         (
             "pin hosts",

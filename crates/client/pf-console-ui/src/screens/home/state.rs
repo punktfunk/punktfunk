@@ -85,7 +85,7 @@ pub(crate) enum Msg {
     /// The games' own.
     Games(library::Msg),
     /// Fetch the games of the host the row rests on, if they are to stand under it and do not. The
-    /// shell asks before a frame, as a frame can send for nothing.
+    /// shell says so before each frame in which no connect is up.
     Fetch,
     /// Down to the games of the row's host, once they are here. Refused where there will be none:
     /// at a host that is offline or not paired.

@@ -13,6 +13,7 @@ mod notice;
 #[cfg_attr(not(test), allow(dead_code))]
 // No screen that needs it is drawn from a component yet.
 mod pill;
+mod prose;
 mod row;
 mod sheet;
 mod status;
@@ -30,6 +31,7 @@ pub(crate) use list::List;
 pub(crate) use notice::{Notice, NoticeProps};
 #[allow(unused_imports)] // No screen that needs it is drawn from a component yet.
 pub(crate) use pill::{Lead, Pill, PillProps, Trail};
+pub(crate) use prose::{Passage, Prose};
 pub(crate) use sheet::{Picker, Sheet};
 pub(crate) use status::Status;
 pub(crate) use tabs::Tabs;

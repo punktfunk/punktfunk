@@ -399,9 +399,9 @@ fn rumble_off_silences_menu_pulses() {
 /// Up that a root screen bumps reaches its tab.
 #[test]
 fn a_bumped_up_at_a_root_reaches_the_strip() {
-    let (mut s, _console, _library) = shell(vec![Screen::Players(
-        crate::screens::players::PlayersScreen::new(),
-    )]);
+    let (mut s, _console, _library) = shell(vec![Screen::Players(Hosted::of(
+        crate::screens::players::PlayersScreen::default(),
+    ))]);
     frame(&mut s);
     s.sync();
     assert!(!s.strip_focus);
@@ -647,7 +647,7 @@ fn a_fetch_clears_the_previous_hosts_list() {
 /// back lands, and nothing later in the press moves the model off that fetch.
 #[test]
 fn a_games_root_fetch_is_open_before_it_goes_out() {
-    let players = crate::screens::players::PlayersScreen::new();
+    let players = Hosted::of(crate::screens::players::PlayersScreen::default());
     let (mut s, _console, library) = shell(vec![Screen::Players(players)]);
     s.handle_menu(MenuEvent::JumpBack);
     let req = (s.bus.drain().into_iter())
@@ -1109,11 +1109,12 @@ fn the_licences_page_through_a_hosts_notices() {
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
     let mut fx = crate::screens::Outbox::default();
-    let licenses = crate::screens::licenses::LicensesScreen::new(&mut fx);
+    let licenses = Hosted::of(crate::screens::licenses::LicensesScreen::new(&mut fx));
     let (mut s, console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
         Screen::Licenses(licenses),
     ]);
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
     let notices: String = (0..12_000)
         .map(|i| format!("crate-{i} 1.0.0 — MIT OR Apache-2.0 — https://example.com/{i}\n"))
         .collect();
@@ -1130,11 +1131,12 @@ fn the_licences_page_through_a_hosts_notices() {
     for _ in 0..3 {
         s.handle_menu(MenuEvent::Move(MenuDir::Right));
     }
-    frame(&mut s);
-    let Some(Screen::Licenses(l)) = s.stack.last() else {
+    (0..60).for_each(|_| frame(&mut s));
+    let Some(Screen::Licenses(l)) = s.stack.last_mut() else {
         panic!("paging stays on the licences");
     };
-    assert!(l.scrolled() > 1000.0, "three pages down: {}", l.scrolled());
+    let top = l.tree().stand()[0].2.top;
+    assert!(top < -1000.0, "three pages down: {top}");
     s.handle_menu(MenuEvent::Back);
     finish_motion(&mut s);
     assert!(matches!(s.stack.last(), Some(Screen::Home(_))));
@@ -1221,11 +1223,10 @@ fn the_input_test_turns_the_hosts_test_mode_on_and_off() {
     use punktfunk_core::config::GamepadPref;
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let deck = Some(("7", GamepadPref::SteamDeck));
-    let test = crate::screens::input_test::InputTestScreen::new(deck);
+    let test = crate::screens::input_test::InputTestScreen::new("7", GamepadPref::SteamDeck);
     let (mut s, console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::InputTest(test),
+        Screen::InputTest(Hosted::of(test)),
     ]);
     s.fake_clock = Some((100.0, 1.0 / 60.0));
     // Another controller drives the console: the test still draws the one it names.
@@ -1238,7 +1239,7 @@ fn the_input_test_turns_the_hosts_test_mode_on_and_off() {
         pad: Some("7".into()),
     }));
     let drawn = match s.stack.last() {
-        Some(Screen::InputTest(test)) => test.pref,
+        Some(Screen::InputTest(test)) => Some(test.drawn_as()),
         _ => None,
     };
     assert_eq!(drawn, Some(GamepadPref::SteamDeck));
@@ -2794,7 +2795,7 @@ fn every_screen_speaks_its_focus() {
             host.name.clone(),
             vec![crate::store::PresetEntry::named("p1", "Couch")],
         ))),
-        Screen::Players(sc::players::PlayersScreen::new()),
+        Screen::Players(Hosted::of(sc::players::PlayersScreen::default())),
         Screen::RingEditor(Box::new(sc::ring_editor::RingEditorScreen::new(
             &ctx,
             Default::default(),
@@ -2805,7 +2806,7 @@ fn every_screen_speaks_its_focus() {
         ))),
         Screen::CardMenu(Hosted::of(sc::card_menu::CardMenu::connect_with(&host))),
         Screen::Customize(crate::view::Hosted::of(sc::library::Customize::default())),
-        Screen::Palette(sc::palette::PaletteScreen::new("violet")),
+        Screen::Palette(Hosted::of(sc::palette::PaletteScreen)),
         Screen::Grants(crate::view::Hosted::of(sc::grants::Grants::default())),
         Screen::PadMenu(Hosted::of(sc::pad_menu::PadMenuScreen::new(
             &pad,
@@ -2822,8 +2823,8 @@ fn every_screen_speaks_its_focus() {
             sc::shortcuts::client(ctx.device.platform),
             0,
         ))),
-        Screen::Licenses(sc::licenses::LicensesScreen::new(&mut fx)),
-        Screen::Update(sc::update::UpdateScreen::new("1.2.0")),
+        Screen::Licenses(Hosted::of(sc::licenses::LicensesScreen::new(&mut fx))),
+        Screen::Update(Hosted::of(sc::update::UpdateScreen::new("1.2.0"))),
         Screen::Search(crate::view::Hosted::of(sc::search::Search::new(
             &host,
             &Default::default(),
@@ -2840,13 +2841,15 @@ fn every_screen_speaks_its_focus() {
             "Couch".into(),
             Default::default(),
         ))),
-        Screen::InputTest(sc::input_test::InputTestScreen::new(None)),
-        Screen::ChangeOrder(sc::change_order::ChangeOrderScreen::new()),
-        Screen::Profiles(sc::profiles::ProfilesScreen::games(
+        Screen::InputTest(Hosted::of(sc::input_test::InputTestScreen::new(
+            &pad.id, pad.pref,
+        ))),
+        Screen::ChangeOrder(Hosted::of(sc::change_order::ChangeOrderScreen)),
+        Screen::Profiles(Hosted::of(sc::profiles::ProfilesScreen::games(
             &host,
             &hosts(),
             &sc::profiles::NO_PROFILES,
-        )),
+        ))),
         Screen::Unlock(crate::view::Hosted::of(sc::unlock::Unlock::new(
             unlock,
             ("Ben".into(), host.name.clone()),
@@ -3164,9 +3167,9 @@ fn dump_device_marks() {
         pad("Pro Controller", "057E:2009", GamepadPref::SwitchPro),
     ];
     for (i, chip) in pads.iter().enumerate() {
-        let (mut s, _console, _library) = shell(vec![Screen::Players(
-            crate::screens::players::PlayersScreen::new(),
-        )]);
+        let (mut s, _console, _library) = shell(vec![Screen::Players(Hosted::of(
+            crate::screens::players::PlayersScreen::default(),
+        ))]);
         s.fake_clock = Some((0.0, 1.0 / 60.0));
         let mut surface = d.surface();
         for _ in 0..60 {

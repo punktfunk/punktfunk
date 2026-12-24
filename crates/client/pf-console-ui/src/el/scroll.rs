@@ -27,7 +27,8 @@ pub(crate) struct Scroll {
     vel: f32,
     /// A finger is panning it.
     held: bool,
-    /// The end it is springing back to, until the spring settles there.
+    /// Where it is springing back to from past an end, until the spring settles there: that end, or
+    /// what a [`Scroll::follow`] asks for.
     bounce: Option<f32>,
     /// Where a [`Scroll::follow`] is taking the offset, and its speed, until it lands.
     goal: Option<(f32, f32)>,
@@ -35,7 +36,8 @@ pub(crate) struct Scroll {
     /// it left it until a different target arrives.
     asked: Option<f32>,
     parked: bool,
-    /// The follow took over from a finger ([`Scroll::land`]), until it lands.
+    /// The follow took over from a finger ([`Scroll::land`]) or meets an end that came nearer
+    /// ([`Scroll::lay_out`]), until it lands.
     thrown: bool,
     /// The stiffness and damping a follow glides on; the focus spring where nobody sets it.
     pub(crate) glide: Option<(f64, f64)>,
@@ -52,8 +54,11 @@ impl Scroll {
         self.offset - self.offset.clamp(0.0, self.max)
     }
 
-    /// The axis it runs on, its viewport's length and its furthest offset, as just laid out.
+    /// The axis it runs on, its viewport's length and its furthest offset, as just laid out. A glide
+    /// can meet an end that came nearer than its goal at any speed: it runs over that end and springs
+    /// back, as a fling does.
     pub(crate) fn lay_out(&mut self, axis: Axis, view: f32, max: f32) {
+        self.thrown |= max < self.max && self.goal.is_some_and(|(goal, _)| goal > max);
         self.max = max;
         self.view = view;
         self.axis = Some(axis);
@@ -84,17 +89,21 @@ impl Scroll {
         self.thrown = false;
     }
 
-    /// Glide to `target` on [`Scroll::glide`]; call it every frame. A finger or a bounce holds it
-    /// off, and a scroll a finger parked waits for a target other than the one it left. It takes
-    /// over a fling at its speed. `snap` lands at once. Clamped to the content of the last layout,
-    /// once there is one.
+    /// Glide to `target` on [`Scroll::glide`]; call it every frame. A finger holds it off, and a
+    /// scroll a finger parked waits for a target other than the one it left. It takes over a fling at
+    /// its speed. Past an end it springs back to `target` and not to that end. `snap` lands at once.
+    /// Clamped to the content of the last layout, once there is one.
     pub(crate) fn follow(&mut self, target: f32, snap: bool) {
         if self.parked && self.asked == Some(target) {
             return;
         }
         self.parked = false;
         self.asked = Some(target);
-        if self.held || self.excess() != 0.0 || self.bounce.is_some() {
+        if let Some(to) = &mut self.bounce {
+            *to = target.clamp(0.0, self.max);
+            return;
+        }
+        if self.held || self.vel != 0.0 && self.excess() != 0.0 {
             return;
         }
         let thrown = std::mem::take(&mut self.vel);
@@ -123,9 +132,10 @@ impl Scroll {
         self.goal.is_some()
     }
 
-    /// Where it comes to rest: a gliding follow's goal, else its offset.
+    /// Where it comes to rest: what it springs back to, a gliding follow's goal, else its offset.
     pub(crate) fn destination(&self) -> f32 {
-        self.goal.map_or(self.offset, |(goal, _)| goal)
+        let goal = self.goal.map(|(goal, _)| goal);
+        self.bounce.or(goal).unwrap_or(self.offset)
     }
 
     /// A finger moved the offset by `delta`. Past an end the content lags the finger, more the
@@ -160,6 +170,23 @@ impl Scroll {
         self.offset = self.offset.round().min(self.max);
     }
 
+    /// Glides `by` px on from where it is headed, as far as it goes, and parks it there as a finger
+    /// does. It sets out as fast as it goes already. `false` where it is at that end.
+    pub(crate) fn turn(&mut self, by: f32, snap: bool) -> bool {
+        if self.vel != 0.0 {
+            self.land();
+        }
+        let from = self.destination();
+        let to = (from + by).clamp(0.0, self.max);
+        if to == from {
+            return false;
+        }
+        let asked = self.asked.take();
+        self.follow(to, snap);
+        (self.asked, self.parked) = (asked, true);
+        true
+    }
+
     /// How fast the finger that let go had it, px/s, until something else moves it.
     pub(crate) fn speed(&self) -> f32 {
         self.vel
@@ -184,16 +211,16 @@ impl Scroll {
         if self.held {
             return;
         }
-        // Past an end: spring back to it, at the speed of the fling or the glide that led there.
-        // The spring owns the offset until it settles, swings into range included. The end moves
-        // with the content's length, which can change in every frame.
-        if self.excess() != 0.0 {
+        // Past an end: spring back, at the speed of the fling or the glide that led there. The
+        // spring owns the offset until it settles, swings into range included. Its goal stays on the
+        // content, whose length can change in every frame.
+        if self.excess() != 0.0 && self.bounce.is_none() {
             if let Some((_, vel)) = self.goal.take() {
                 self.vel = vel;
             }
             self.bounce = Some(self.offset - self.excess());
         }
-        if let Some(end) = self.bounce {
+        if let Some(end) = self.bounce.map(|end| end.clamp(0.0, self.max)) {
             let mut sp = Spring {
                 pos: f64::from(self.offset - end),
                 vel: f64::from(self.vel),

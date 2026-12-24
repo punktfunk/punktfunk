@@ -264,6 +264,9 @@ pub struct Plate {
     before: Spring,
     /// It has just passed to another scroll, and goes as fast in that one's content as on screen.
     passed: bool,
+    /// How fast the target went as the plate last went along with it ([`Plate::ride`]), px a second.
+    /// `None` until it goes along with a target it has just set out for.
+    rode: Option<(f32, f32)>,
 }
 
 /// What a soft plate eases of its shape.
@@ -329,6 +332,9 @@ impl Plate {
         let live = !ui.el.dormant();
         if self.to != Some(id) {
             self.armed = true;
+            // Off the last target it goes on as fast as that one took it along.
+            let rode = self.rode.take().unwrap_or_default();
+            self.speed_up(rode);
             let (dx, dy) = (
                 self.goal[0] + self.goal[2] - from[0] - from[2],
                 self.goal[1] + self.goal[3] - from[1] - from[3],
@@ -369,9 +375,10 @@ impl Plate {
         self.travel(dt, live);
     }
 
-    /// The target `id` stands on `target` now: a plate that is on it or on its way there goes along,
-    /// and what it has left to travel stays the same.
-    pub(crate) fn ride(&mut self, id: super::Id, target: Rect, corner: f32) {
+    /// The target `id` stands on `target` now and glides `speed` px a second: a plate that is on it
+    /// or on its way there goes along, and what it has left to travel stays the same. One that has
+    /// just set out for it gives up that speed of its own, and so goes on as fast as it went.
+    pub(crate) fn ride(&mut self, id: super::Id, target: Rect, corner: f32, speed: (f32, f32)) {
         let (Some(edges), true) = (self.edges.as_mut(), self.to == Some(id)) else {
             return;
         };
@@ -382,6 +389,17 @@ impl Plate {
         }
         for (i, size) in self.size.iter_mut().enumerate() {
             size.pos += by[i + 2] - by[i];
+        }
+        if self.rode.replace(speed).is_none() {
+            self.speed_up((-speed.0, -speed.1));
+        }
+    }
+
+    /// The plate goes `by` px a second faster by itself.
+    fn speed_up(&mut self, by: (f32, f32)) {
+        let edges = self.edges.iter_mut().flatten();
+        for (edge, by) in edges.zip([by.0, by.1].repeat(2)) {
+            edge.vel += f64::from(by);
         }
     }
 
@@ -431,10 +449,7 @@ impl Plate {
         if !std::mem::take(&mut self.passed) {
             return;
         }
-        let edges = self.edges.iter_mut().flatten();
-        for (edge, speed) in edges.zip([speed.0, speed.1].repeat(2)) {
-            edge.vel -= f64::from(speed);
-        }
+        self.speed_up((-speed.0, -speed.1));
     }
 
     /// Has the plate stretch along `axis` from here on. The axis says which edge a stretched plate
@@ -473,6 +488,7 @@ impl Plate {
         self.soft = self.soft.map(|_| Soft::REST);
         self.before = Spring::rest(0.0);
         self.passed = false;
+        self.rode = Some((0.0, 0.0));
     }
 
     /// Whether the first plate lands at once in place, taking none from another tree.
@@ -562,6 +578,12 @@ impl Plate {
     /// Along the hop the leading edge takes [`LEAD`] and the trailing edge [`TRAIL`].
     fn travel(&mut self, dt: f64, live: bool) {
         self.t += dt;
+        // A target without a plate dips too.
+        if let Some(p) = self.press.as_mut() {
+            p.step_spec(1.0, crate::anim::springs::PRESS, dt);
+            p.settle(1.0, 0.0005, 0.01);
+        }
+        self.press = self.press.filter(|p| p.pos != 1.0 || p.vel != 0.0);
         let Some(edges) = self.edges.as_mut() else {
             return;
         };
@@ -607,11 +629,6 @@ impl Plate {
         if (self.shown - self.fade_to).abs() < 0.01 {
             self.shown = self.fade_to;
         }
-        if let Some(p) = self.press.as_mut() {
-            p.step_spec(1.0, crate::anim::springs::PRESS, dt);
-            p.settle(1.0, 0.0005, 0.01);
-        }
-        self.press = self.press.filter(|p| p.pos != 1.0 || p.vel != 0.0);
         let landed = edges
             .iter()
             .zip(self.goal)

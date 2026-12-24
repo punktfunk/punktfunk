@@ -78,11 +78,17 @@ pub(crate) enum Follow {
     /// current target stays where it is on screen, and the others glide to their new places. A finger
     /// that lets go of it leaves it on a target, which gets focus.
     Start,
-    /// In the middle. It goes back to its start once focus is elsewhere.
+    /// In the middle, and in a list the whole row that it stands in. While focus is elsewhere a sideways
+    /// scroll goes to its start. A list goes to its end where focus is under it, so that its last row
+    /// is whole, and stays where it is where focus is over it.
     Centre,
     /// In the middle, and wherever focus is: the scroll goes by its current target, or by the only
     /// one it has. One with more stands at its start until it had focus.
     Current,
+    /// Where it rests, while the focused node stands whole there between the scroll's paddings, and
+    /// with it as much of what holds it as fits between them: a card, with the cards of its group,
+    /// with their heading. Else in the middle.
+    AsNeeded,
     /// In view, with this much air above and below it, design units: a scroll that runs down goes
     /// only as far as that takes, from where it is headed. Around focus it shows all of what says so
     /// ([`Attr::Whole`]), and of something longer than the view its top. It goes back to its start
@@ -159,12 +165,15 @@ pub(crate) struct Pin {
 /// A scroll between frames.
 pub(crate) struct Scrolled {
     pub(super) scroll: Scroll,
-    /// It keeps the focused node in view. A finger's drag lets go until focus moves.
+    /// It keeps the focused node in view. A finger's drag lets go until a step moves focus. One that
+    /// is centred on focus stays where the finger left it until focus has another place in it.
     pub(super) follow: bool,
     pub(super) to: Option<Follow>,
     pub(super) axis: Axis,
     /// How deep its edges fade, px.
     pub(super) soft: f32,
+    /// [`Attr::Soft`]
+    pub(super) deep: Option<f32>,
     /// How far under its place the end of a list is still drawn, px, once that place is another: what
     /// it shows is cut off where the end is, so that goes there and does not jump.
     pub(super) end: Spring,
@@ -208,6 +217,7 @@ impl Default for Scrolled {
             to: None,
             axis: Axis::Vertical,
             soft: 0.0,
+            deep: None,
             end: Spring::rest(0.0),
             start: Spring::rest(0.0),
             current: None,
@@ -244,6 +254,8 @@ pub(super) struct Surface {
     pub(super) visible: Rect,
     /// How many [`Places::placed`] were drawn before what it holds.
     pub(super) after: usize,
+    /// [`super::Painter::parts`]
+    pub(super) parts: Vec<Rect>,
 }
 
 impl Scrolled {
@@ -308,6 +320,9 @@ pub(crate) enum Attr {
     Focusable(Option<f32>),
     /// Its painter alone shows that it has focus ([`super::Look::focus`]): no plate comes to it.
     Bare(bool),
+    /// The focus plate lies on its edge, a bright rim with nothing outside it and no wash: for what
+    /// stands nearer to its neighbour than a plate reaches.
+    Flush(bool),
     /// Nothing shows or says that something in it has focus, as while a screen waits for an answer.
     /// What has focus still takes every input.
     HidesFocus(bool),
@@ -319,11 +334,15 @@ pub(crate) enum Attr {
     /// though focus is elsewhere.
     Current(bool),
     /// A direction it holds looks among its own focus targets first. A step into it from outside
-    /// goes to the one that had focus last. A sideways scroll is a [`Group::Row`] without this.
+    /// goes to the one that had focus last. It knows that one by its [`Attr::Id`], also once either has
+    /// gone and come back. A sideways scroll is a [`Group::Row`] without this.
     Group(Option<Group>),
     /// A step left or right that finds nothing more in it is refused, though something else lies that
     /// way.
     Line(bool),
+    /// A notch of a wheel, wherever the pointer is, scrolls the list in this node by so much, and focus
+    /// stays. Without a list in it the wheel does nothing. Where no node has this, a wheel moves focus.
+    Wheel(Option<f32>),
     /// A press on it acts only while it is current in its scroll ([`Tree::current`]), or has focus
     /// where nothing scrolls it. Another press only brings focus to it.
     Aims(bool),
@@ -398,6 +417,9 @@ pub(crate) enum Attr {
     /// blur what is there, so its own edges are not soft. A tray starts this far before what stands
     /// over it ([`Tree::trays`]). While a modal node stands the list keeps to its place.
     Under(Option<f32>),
+    /// How deep the edges of a list fade where it goes on past them, at most, and nothing blurs there.
+    /// Without it they are as deep as every list's ([`SOFT_EDGE`]), and blur what they fade.
+    Soft(Option<f32>),
     /// It is drawn over the shell's trays: [`Tree::draw`] leaves it out, and [`Tree::draw_over`]
     /// draws it. It stands in no scroll and in nothing that moves by itself.
     Over(bool),
@@ -423,6 +445,8 @@ pub(super) struct Node {
     pub(super) focusable: Option<f32>,
     /// [`Attr::Bare`]
     pub(super) bare: bool,
+    /// [`Attr::Flush`]
+    pub(super) flush: bool,
     /// [`Attr::HidesFocus`]
     hides_focus: bool,
     /// [`Attr::Autofocus`], and whether it has been listed as a target.
@@ -434,6 +458,8 @@ pub(super) struct Node {
     pub(super) group: Option<Group>,
     /// [`Attr::Line`]
     pub(super) line: bool,
+    /// [`Attr::Wheel`]
+    pub(super) wheel: Option<f32>,
     /// [`Attr::Dark`]
     pub(super) dark: bool,
     /// [`Attr::Carousel`]
@@ -661,6 +687,10 @@ pub(crate) struct Tree {
     pub(super) turned: Option<(f64, f64)>,
     /// What took the place of a focused node that is gone, in its scroll.
     pub(super) heir: Option<NodeId>,
+    /// The focused node is gone from a scroll that goes only as far as focus needs
+    /// ([`Follow::AsNeeded`]). It has no heir: the nearest one gets focus, once a frame has laid the
+    /// scroll out without the node.
+    pub(super) closes_up: bool,
     /// A target that came and asks for focus ([`Attr::Autofocus`]).
     pub(super) comes: Option<NodeId>,
     /// Where focus was as each modal node came, the last one last.
@@ -707,6 +737,8 @@ pub(crate) struct Tree {
     pub(super) flash: f64,
     /// Nothing has been drawn yet: the first frame lands every motion at once.
     pub(super) fresh: bool,
+    /// [`Tree::land_in_place`]
+    pub(super) in_place: bool,
     pub(super) work: Work,
     /// The last frame's.
     pub(super) done: Work,
@@ -758,6 +790,7 @@ impl Default for Tree {
             vacated: None,
             turned: None,
             heir: None,
+            closes_up: false,
             comes: None,
             behind: Vec::new(),
             plate: Plate::soft(),
@@ -781,6 +814,7 @@ impl Default for Tree {
             came: false,
             flash: 0.0,
             fresh: true,
+            in_place: false,
             work: Work::default(),
             done: Work::default(),
         }
@@ -795,12 +829,14 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         listens: Vec::new(),
         focusable: None,
         bare: false,
+        flush: false,
         hides_focus: false,
         autofocus: false,
         met: false,
         current: false,
         group: None,
         line: false,
+        wheel: None,
         dark: false,
         carousel: false,
         over: false,
@@ -834,6 +870,14 @@ impl Tree {
     /// counts from its own first frame.
     pub(crate) fn clock(&mut self, t: f64) {
         self.time = Some(t);
+    }
+
+    /// The tree comes over another one that stays: its first plate is on its focus from the first frame
+    /// on, and does not wait for one that leaves the other tree, to go on from there. Under Reduce
+    /// Motion all that is in its first frame stands there at once.
+    pub(crate) fn land_in_place(&mut self) {
+        self.in_place = true;
+        self.plate.set_in_place(true);
     }
 
     /// The node everything stands in: a column as large as the frame.
@@ -1081,6 +1125,10 @@ impl Tree {
             Attr::Beyond(more) => self.scrolling(node, |s| s.beyond = more),
             Attr::Whole(more) => self.node_mut(node).whole = more,
             Attr::Under(v) => self.scrolling(node, |s| s.under = v),
+            Attr::Soft(v) => {
+                self.scrolling(node, |s| s.deep = v);
+                self.dirty = true;
+            }
             Attr::Tight(tight) => {
                 self.scrolling(node, |s| s.tight = tight);
                 self.tight.retain(|n| *n != node);
@@ -1113,11 +1161,13 @@ impl Tree {
                 self.order = None;
             }
             Attr::Bare(on) => self.node_mut(node).bare = on,
+            Attr::Flush(on) => self.node_mut(node).flush = on,
             Attr::HidesFocus(on) => self.node_mut(node).hides_focus = on,
             Attr::Autofocus(on) => self.node_mut(node).autofocus = on,
             Attr::Current(on) => self.node_mut(node).current = on,
             Attr::Group(group) => self.node_mut(node).group = group,
             Attr::Line(on) => self.node_mut(node).line = on,
+            Attr::Wheel(notch) => self.node_mut(node).wheel = notch,
             Attr::Dark(on) => self.node_mut(node).dark = on,
             Attr::Carousel(on) => self.node_mut(node).carousel = on,
             Attr::Over(on) => {
@@ -1575,15 +1625,16 @@ impl Tree {
             s.reach = reach;
             let (offset, had) = (s.scroll.offset, s.scroll.view);
             s.scroll.lay_out(s.axis, view, s.furthest(view));
+            // Past its end now, it springs back to it, unless less than half of its view would show
+            // anything.
+            let shows = reach - offset >= view.min(had).min(reach) / 2.0;
+            if moves && held.is_none() && shows {
+                s.scroll.offset = offset;
+            }
             if moves && s.axis == Axis::Vertical {
-                // Past its end now, it springs back to it, unless less than half of its view would
-                // show anything.
-                if reach - offset >= view.min(had).min(reach) / 2.0 {
-                    s.scroll.offset = offset;
-                }
                 s.end.pos += f64::from(if by.1 == 0.0 { shorter } else { 0.0 });
             }
-            s.soft = (SOFT_EDGE * k) as f32;
+            s.soft = (s.deep.map_or(SOFT_EDGE, f64::from) * k) as f32;
             inner = Some(node);
         }
         let mut gave_way = false;
@@ -1810,7 +1861,8 @@ impl Tree {
     }
 
     /// Finds each scroll's current target again among the ones it holds now. Where it is gone, the
-    /// one that took its place is current.
+    /// one that took its place is current, and gets the focus the gone one had, but for a scroll that
+    /// only goes as needed: there [`Self::closes_up`] is set.
     fn keep_current(&mut self) {
         for i in 0..self.scrolls().len() {
             let scroll = self.scrolls()[i];
@@ -1831,12 +1883,16 @@ impl Tree {
                     .last()
                     .map(|(at, t)| (t, at)),
             };
-            if self.focus == Some(on) {
-                self.heir = current.map(|c| c.0).filter(|c| *c != on);
-            }
+            let heir = current.map(|c| c.0).filter(|c| *c != on);
+            let has_focus = self.focus == Some(on);
             let s = self.scrolled(scroll).expect("a scroll");
+            let as_needed = s.to == Some(Follow::AsNeeded);
             s.rested &= current.is_some_and(|c| c.0 == on);
             s.current = current;
+            if has_focus {
+                self.closes_up = as_needed && heir.is_some();
+                self.heir = heir.filter(|_| !as_needed);
+            }
         }
     }
 

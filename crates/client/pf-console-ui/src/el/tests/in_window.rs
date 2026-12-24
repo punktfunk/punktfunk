@@ -13,6 +13,7 @@ use crate::screens::profiles::{ProfileBook, ProfilesScreen};
 use crate::screens::{ConnectIntent, ProfileAsk, Screen};
 use crate::shell::{ConsoleOptions, Shell};
 use crate::store::SnapshotStore;
+use crate::view::Hosted;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
 use pf_client_core::profiles::ListedProfile;
 use pf_client_core::trust::Settings;
@@ -116,7 +117,7 @@ fn who_plays_keeps_focus_in_the_window() {
             let ask = ProfileAsk::of(h).expect("a paired host");
             let intent = ConnectIntent::to_host(h, None);
             let screen = ProfilesScreen::before(intent, ask, profiles(), None, None);
-            Setup::over_home(Screen::Profiles(screen))
+            Setup::over_home(Screen::Profiles(Hosted::of(screen)))
         },
     );
 }
@@ -129,7 +130,8 @@ fn host_and_profile_keeps_focus_in_the_window() {
         || {
             let h = &hosts()[0];
             let book = ProfileBook::with(&h.fp_hex, profiles());
-            Setup::over_home(Screen::Profiles(ProfilesScreen::games(h, &hosts(), &book)))
+            let screen = ProfilesScreen::games(h, &hosts(), &book);
+            Setup::over_home(Screen::Profiles(Hosted::of(screen)))
         },
     );
 }
@@ -139,7 +141,7 @@ fn background_keeps_focus_in_the_window() {
     check(
         "Background",
         |w| w.lines(),
-        || Setup::over_home(Screen::Palette(PaletteScreen::new("violet"))),
+        || Setup::over_home(Screen::Palette(Hosted::of(PaletteScreen))),
     );
 }
 
@@ -150,7 +152,9 @@ fn controllers_keeps_focus_in_the_window() {
         |w| w.lines(),
         || Setup {
             pads: pads(),
-            ..Setup::over_home(Screen::Players(PlayersScreen::new()))
+            ..Setup::over_home(Screen::Players(crate::view::Hosted::of(
+                PlayersScreen::default(),
+            )))
         },
     );
 }

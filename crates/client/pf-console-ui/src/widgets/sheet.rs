@@ -17,7 +17,7 @@
 //! one its edge, title, hints and content paint with the dark look's ink.
 
 use crate::el::PLATE_OUTSET;
-use crate::glyphs::{hint_row, hint_row_size, GlyphStyle, Hint, HintKey};
+use crate::glyphs::{hint_places, hint_row, hint_row_size, GlyphStyle, Hint, HintKey};
 use crate::theme::{
     corner, fill, panel, soft_shadow, space, stroke, Fonts, Frame, PanelStroke, Tone, Type, EDGE,
     HALF_CAP, SHEET_FILL,
@@ -375,14 +375,42 @@ pub(crate) fn draw_hints(
     card: Rect,
     k: f64,
 ) -> Vec<(HintKey, Rect)> {
+    let at = hint_feet(fonts, glyphs, rows, shape, card, k);
+    at.flat_map(|(row, x, foot)| hint_row(canvas, ui, fonts, row, glyphs, x, foot, k))
+        .collect()
+}
+
+/// Each hint's box as [`draw_hints`] answers with them, px.
+pub(crate) fn hint_boxes(
+    fonts: &Fonts,
+    glyphs: GlyphStyle,
+    rows: &[&[Hint]],
+    shape: Shape,
+    card: Rect,
+    k: f64,
+) -> Vec<(HintKey, Rect)> {
+    hint_feet(fonts, glyphs, rows, shape, card, k)
+        .flat_map(|(row, x, foot)| hint_places(fonts, row, glyphs, x, foot, k))
+        .map(|(hint, _, _, rect)| (hint.key, rect))
+        .collect()
+}
+
+/// The hints' `rows` on `card` from the last one up, each with its bottom left, px.
+fn hint_feet<'r, 'h>(
+    fonts: &'r Fonts,
+    glyphs: GlyphStyle,
+    rows: &'r [&'h [Hint]],
+    shape: Shape,
+    card: Rect,
+    k: f64,
+) -> impl Iterator<Item = (&'h [Hint], f64, f64)> + 'r {
     let words = shape.words() * k;
     let (x, mut foot) = (f64::from(card.left) + words, f64::from(card.bottom) - words);
-    let mut hints = Vec::new();
-    for row in rows.iter().rev() {
-        hints.extend(hint_row(canvas, ui, fonts, row, glyphs, x, foot, k));
+    rows.iter().rev().map(move |row| {
+        let at = foot;
         foot -= hint_row_size(fonts, row, glyphs, k).1 + space::MARK_GAP * k;
-    }
-    hints
+        (*row, x, at)
+    })
 }
 
 #[cfg(test)]

@@ -535,7 +535,7 @@ fn a_setting_saved_on_one_side_shows_on_the_other() {
 fn change_order_shows_on_every_console_side() {
     use crate::screens::change_order::ChangeOrderScreen;
     let (ha, hb) = two();
-    let order = || Screen::ChangeOrder(ChangeOrderScreen::new());
+    let order = || Screen::ChangeOrder(Hosted::of(ChangeOrderScreen));
     let mut a = console(&ha, vec![Screen::Home(HomeScreen::new()), order()]);
     let mut b = console(&hb, vec![Screen::Home(HomeScreen::new())]);
     let mut c = console(
@@ -614,7 +614,7 @@ fn change_order_shows_on_every_console_side() {
 fn a_change_order_left_at_once_stays_shut() {
     use crate::screens::change_order::ChangeOrderScreen;
     let h = ConsoleHandles::new();
-    let order = Screen::ChangeOrder(ChangeOrderScreen::new());
+    let order = Screen::ChangeOrder(Hosted::of(ChangeOrderScreen));
     let mut a = console(&h, vec![Screen::Home(HomeScreen::new()), order]);
     let pad = |waits_on| PadInfo {
         name: "Xbox".into(),

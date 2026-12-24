@@ -297,9 +297,6 @@ impl Shell {
         }
         self.glyphs = glyph_style(self.input_source, pad_pref, self.device.platform);
         self.ui.glyphs = self.glyphs;
-        if let Some(Screen::InputTest(test)) = self.stack.last_mut() {
-            test.pref = test.own_pref().or(test.kind).or(pad_pref);
-        }
         // The chip names the connected pad, rebuilt only when it changes; with none there
         // is nothing to say. `PadInfo` has no `PartialEq` in its crate.
         if self.chip.as_deref() != pad {
@@ -434,6 +431,7 @@ impl Shell {
             fonts,
             hosts: &self.hosts,
             library: &self.library,
+            console: &self.console,
             settings: &mut self.settings,
             store: &*self.store,
             pads: &self.pads,
@@ -603,6 +601,12 @@ impl Shell {
         }
         if inset {
             canvas.restore();
+        }
+        // A screen under the top one keeps what it asked for until it is the top one, and what a
+        // leaving screen asked for goes with it.
+        let top = self.stack.last_mut().map(Screen::view_mut);
+        if let Some(asked) = top.and_then(|s| s.asked()).map(std::mem::take) {
+            self.apply(asked);
         }
     }
 
@@ -963,6 +967,7 @@ struct LayerEnv<'a> {
     fonts: &'a Fonts,
     hosts: &'a [HostRow],
     library: &'a LibraryShared,
+    console: &'a crate::model::ConsoleShared,
     settings: &'a mut trust::Settings,
     store: &'a dyn crate::store::SettingsStore,
     pads: &'a [PadInfo],
@@ -1014,6 +1019,7 @@ impl LayerEnv<'_> {
         let ctx = Ctx {
             hosts: self.hosts,
             library: self.library,
+            console: self.console,
             settings: self.settings,
             store: self.store,
             pads: self.pads,
@@ -1045,6 +1051,7 @@ impl LayerEnv<'_> {
         let ctx = Ctx {
             hosts: self.hosts,
             library: self.library,
+            console: self.console,
             settings: self.settings,
             store: self.store,
             pads: self.pads,
@@ -1132,6 +1139,7 @@ impl LayerEnv<'_> {
         let mut ctx = Ctx {
             hosts: self.hosts,
             library: self.library,
+            console: self.console,
             settings: self.settings,
             store: self.store,
             pads: self.pads,

@@ -853,6 +853,35 @@ fn a_row_closes_up_by_the_rules() {
     }
 }
 
+/// A row that rests at its end or still glides there loses cards, so its end comes nearer than it is
+/// or goes: it springs back to where focus then has it, also while focus goes on.
+#[test]
+fn a_row_goes_with_its_end_by_the_rules() {
+    for (ms, reduced) in [50, 100, 200, 600]
+        .into_iter()
+        .flat_map(|ms| [(ms, false), (ms, true)])
+    {
+        let (mut tree, _, cards) = page(7, Follow::AsNeeded);
+        for card in &cards[..7] {
+            tree.set(*card, Attr::Glides(true));
+            tree.set(*card, Attr::Exit(Some(Absent::FADED)));
+        }
+        // Under Reduce Motion the row jumps, and its cards and the plate still keep together.
+        let mut w = Walk::new(tree, 1.0, reduced, if reduced { f32::MAX } else { 0.5 });
+        w.settle();
+        (0..6).for_each(|_| w.go(MenuDir::Right));
+        for gone in [0, 1, 5, 2] {
+            w.run(ms);
+            w.act(|t| t.remove(cards[gone]));
+            w.run(ms);
+            w.go(MenuDir::Left);
+        }
+        w.settle();
+        assert_eq!(w.tree.focus, Some(cards[3]));
+        assert!(w.tree.leaving.is_empty());
+    }
+}
+
 /// Keeps what its look last said of a swap: the former setting, the way, and how far is left.
 #[derive(Clone, Default)]
 struct Swaps(Rc<RefCell<Option<(String, f64, f64)>>>);
@@ -1153,6 +1182,36 @@ fn a_plate_passes_to_what_moves_by_the_rules() {
     }
 }
 
+/// From a card that stands to one that still glides to its new place, and back: the plate takes up
+/// and gives up the speed of what it goes along with.
+#[test]
+fn a_plate_goes_to_what_glides_by_the_rules() {
+    for k in [1.0, 1.35] {
+        for ms in [50, 100, 200] {
+            let (mut tree, _, cards) = page(4, Follow::Centre);
+            for (i, card) in cards[..4].iter().enumerate() {
+                tree.set(*card, Attr::Glides(true));
+                tree.set(*card, Attr::Id(Some(format!("card {i}"))));
+            }
+            let mut walk = Walk::new(tree, k, false, 1.0);
+            walk.settle();
+            walk.go(MenuDir::Right);
+            walk.run(ms);
+            for _ in 0..3 {
+                let new = block(&mut walk.tree, 50.0);
+                walk.tree.set(new, Attr::Width(Some(100.0)));
+                walk.tree.set(new, Attr::Enter(Some(Enter::Card(0))));
+                walk.act(|t| t.insert(cards[2], new, false));
+            }
+            walk.run(ms);
+            assert!(walk.act(|t| t.focus_on("card 2", &mut |_, _| false)));
+            walk.run(ms);
+            assert!(walk.act(|t| t.focus_on("card 1", &mut |_, _| false)));
+            walk.settle();
+        }
+    }
+}
+
 /// A row that is told how far past its sides it shows is cut there at its start, on its way and at
 /// its end.
 #[test]
@@ -1404,5 +1463,101 @@ fn a_plate_turns_back_from_a_key_by_the_rules() {
             }
             walk.settle();
         }
+    }
+}
+
+/// Two tiles stand nearer to each other than a plate reaches. The plate lies on the edge of the one
+/// with focus and never over the other. It goes from one to the other, and out to where it lies
+/// around a node that asks for nothing.
+#[test]
+fn a_plate_lies_on_the_edge_of_a_node_that_asks_for_it() {
+    let mut tree = Tree::default();
+    let tiles = tree.create(Kind::Row);
+    tree.set(tiles, Attr::Gap(Some(5.0)));
+    let [first, second, plain] = ["first", "second", "plain"].map(|name| {
+        let node = block(&mut tree, 60.0);
+        tree.set(node, Attr::Id(Some(name.into())));
+        node
+    });
+    for tile in [first, second] {
+        tree.set(tile, Attr::Width(Some(100.0)));
+        tree.set(tile, Attr::Flush(true));
+        tree.append(tiles, tile);
+    }
+    tree.append(tree.root(), tiles);
+    tree.append(tree.root(), plain);
+    // The plate at rest on the node called `name`, and that node.
+    let mut on = |name: &str| {
+        frame(&mut tree);
+        assert!(tree.focus_on(name, &mut |_, _| false));
+        for _ in 0..60 {
+            crate::el::frame_begins();
+            frame(&mut tree);
+        }
+        (crate::el::drawn()[0].plate, tree.rect(name).unwrap())
+    };
+    for tile in ["first", "second"] {
+        let (plate, tile) = on(tile);
+        assert_eq!(plate, tile);
+    }
+    let (plate, node) = on("plain");
+    assert!(
+        plate.left < node.left && plate.bottom > node.bottom,
+        "{plate:?} around {node:?}"
+    );
+}
+
+/// What a tree has in its first frame comes in as the nodes say. In a tree that lands in place it
+/// stands there whole under Reduce Motion.
+#[test]
+fn a_tree_that_lands_in_place_comes_whole_under_reduce_motion() {
+    for (in_place, reduced) in [(false, false), (true, false), (false, true), (true, true)] {
+        let ui = Frame::new(Frame::default().ink, reduced, false, 0.0);
+        let (mut tree, panel, _) = panelled(Some(Enter::From(BELOW)));
+        if in_place {
+            tree.land_in_place();
+        }
+        frame_with(&mut tree, (400.0, 300.0), 1.0, &ui, &mut |_, _| false);
+        let whole = stand(&tree, panel) == (0.0, 1.0);
+        assert_eq!(whole, in_place && reduced, "{in_place} {reduced}");
+        // What comes later comes in as ever.
+        tree.set(panel, Attr::Shown(false));
+        settle(&mut tree);
+        tree.set(panel, Attr::Shown(true));
+        frame_with(&mut tree, (400.0, 300.0), 1.0, &ui, &mut |_, _| false);
+        assert!(stand(&tree, panel).1 < 1.0, "{in_place} {reduced}");
+    }
+}
+
+/// A plate leaves one tree as another one comes. In that one the first plate goes on from where the
+/// other was, unless the tree lands its own in place: then it is on its node from the first frame on.
+#[test]
+fn the_first_plate_lands_in_place_where_the_tree_says_so() {
+    let ui = Frame::default();
+    let shown = |tree: &mut Tree| frame_with(tree, (400.0, 300.0), 1.0, &ui, &mut |_, _| false);
+    for in_place in [false, true] {
+        let (mut old, _, rows) = list(3);
+        for _ in 0..30 {
+            crate::el::frame_begins();
+            shown(&mut old);
+        }
+        let mut new = Tree::default();
+        let (above, node) = (block(&mut new, 200.0), block(&mut new, 40.0));
+        new.set(above, Attr::Focusable(None));
+        new.append(new.root(), above);
+        new.append(new.root(), node);
+        if in_place {
+            new.land_in_place();
+        }
+        for row in rows {
+            old.set(row, Attr::Focusable(None));
+        }
+        let firsts = [0; 2].map(|_| {
+            crate::el::frame_begins();
+            shown(&mut old);
+            shown(&mut new);
+            new.plate_rect().map(|p| p.0) == Some(new.on_screen(node))
+        });
+        assert_eq!(firsts, [in_place; 2]);
     }
 }

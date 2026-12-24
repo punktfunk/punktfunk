@@ -484,8 +484,12 @@ fn focus_palette(
     target: &str,
     want: impl Fn(&crate::palette::Palette) -> bool,
 ) {
-    let focused = |s: &Shell| match s.stack.last() {
-        Some(Screen::Palette(p)) => p.focused_for_test(),
+    let focused = |s: &mut Shell| match s.stack.last_mut() {
+        Some(Screen::Palette(p)) => {
+            let on = p.tree().focused().expect("a card has focus").0;
+            let mut all = crate::palette::PALETTES.iter();
+            all.find(|p| p.id == on).expect("a palette's card")
+        }
         _ => panic!("the background cards are not on top"),
     };
     let press = |s: &mut Shell, dir: MenuDir| {
@@ -1115,7 +1119,7 @@ fn store_shots_in_language() {
     let mut s = rig.shell(
         vec![
             Screen::Home(HomeScreen::new()),
-            Screen::Players(crate::screens::players::PlayersScreen::new()),
+            Screen::Players(Hosted::of(crate::screens::players::PlayersScreen::default())),
         ],
         LibraryShared::default(),
     );

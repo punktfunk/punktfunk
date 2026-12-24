@@ -1,202 +1,118 @@
 //! A live controller test: the card's controller drawn large, each button lit while held, the
 //! sticks tilting and the triggers filling, and the last thing that moved named. Raised from a
-//! pad card's menu on the Controllers tab, whose cards draw the same pad at rest ([`draw_pad`]).
-//! The test reads and draws that card's controller, whichever controller opened the menu.
+//! pad card's menu on the Controllers tab. [`view`] is what it looks like. The test reads and draws
+//! that card's controller, whichever controller opened the menu.
 //!
 //! While it is on top the shell asks the host for [`PadTestState`]s and the host stops
 //! turning the pad into menu moves ([`crate::model::ConsoleCmd::PadTest`]), so B shows as a
 //! button instead of backing out. Holding B for [`HOLD_TO_LEAVE`] leaves, on the controller
 //! under test or on one that drives the console; a remote or keyboard Back leaves at once.
 
-use crate::glyphs::{button_name, GlyphStyle, Hint, HintKey};
+use crate::glyphs::{Hint, HintKey};
 use crate::model::PadTestState;
-use crate::pointer::Pointer;
-use crate::screens::{Ctx, Outbox, ScreenView};
-use crate::theme::{Fonts, Tone, Type, W};
-use crate::widgets::blurb;
-use crate::widgets::pad::{art_for, draw_pad, engraved, Drawing};
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use crate::screens::{Ctx, Outbox, ScreenState};
+use pf_client_core::menu_nav::MenuPulse;
 use punktfunk_core::config::GamepadPref;
-use skia_safe::{Canvas, Rect};
+
+mod view;
 
 pub(crate) const HOLD_TO_LEAVE: f64 = 1.0;
 /// An axis has to move this far to count as the last input.
 const AXIS_NOTICE: f32 = 0.25;
-/// The line that names the last input: a sentence, a size over [`Type::BODY`].
-const LAST: Type = Type {
-    size: 15.0,
-    weight: W::Regular,
-};
 
 /// What moved last: a button, or an axis and where it went.
 #[derive(Clone, PartialEq, Debug)]
-enum LastInput {
+pub(crate) enum LastInput {
     Pressed(String),
     Axis(String, f32),
 }
 
 pub(crate) struct InputTestScreen {
-    state: PadTestState,
+    /// The controller under test: its `PadInfo::id` and its family.
+    pub(crate) pad: String,
+    pub(crate) kind: GamepadPref,
+    /// Its latest reading, which the console hands over once.
+    read: PadTestState,
     last: Option<LastInput>,
     /// When B went down, while it stays down.
     b_since: Option<f64>,
-    /// The controller under test, as its `PadInfo::id`. `None`: whichever drives the console.
-    pub(crate) pad: Option<String>,
-    /// The family of the controller under test, where the test names one.
-    pub(crate) kind: Option<GamepadPref>,
-    /// The family drawn, set by the shell each frame: the reading's own, else `kind`, else
-    /// the driving pad's.
-    pub(crate) pref: Option<GamepadPref>,
-    /// The drawing for `pref`, parsed once per controller rather than every frame.
-    drawing: Option<Drawing>,
-    pub(crate) done: bool,
 }
 
+/// A frame of the test, with the reading the host sent since the last one. A held button with still
+/// sticks sends none.
+pub(crate) struct Frame(pub(crate) Option<PadTestState>);
+
 impl InputTestScreen {
-    /// The test of controller `pad`, its `PadInfo::id` and family. `None` tests whichever
-    /// controller drives the console.
-    pub(crate) fn new(pad: Option<(&str, GamepadPref)>) -> InputTestScreen {
+    pub(crate) fn new(pad: &str, kind: GamepadPref) -> InputTestScreen {
         InputTestScreen {
-            state: PadTestState::default(),
+            pad: pad.to_owned(),
+            kind,
+            read: PadTestState::default(),
             last: None,
             b_since: None,
-            pad: pad.map(|(id, _)| id.to_owned()),
-            kind: pad.map(|(_, kind)| kind),
-            pref: None,
-            drawing: None,
-            done: false,
         }
     }
 
-    /// The host's latest reading, at shell time `t`.
-    pub(crate) fn set_state(&mut self, state: PadTestState, t: f64) {
-        if let Some(b) = state.held.iter().find(|b| !self.state.held.contains(b)) {
+    fn take(&mut self, read: PadTestState, t: f64) {
+        if let Some(b) = read.held.iter().find(|b| !self.read.held.contains(b)) {
             self.last = Some(LastInput::Pressed(b.clone()));
         }
-        for (name, v) in &state.axes {
-            if (v - self.state.axis(name)).abs() >= AXIS_NOTICE {
+        for (name, v) in &read.axes {
+            if (v - self.read.axis(name)).abs() >= AXIS_NOTICE {
                 self.last = Some(LastInput::Axis(name.clone(), *v));
             }
         }
-        let b_down = state.leave || state.held.iter().any(|b| b == "B");
-        self.b_since = if b_down {
-            Some(self.b_since.unwrap_or(t))
-        } else {
-            None
-        };
-        self.state = state;
-        self.tick(t);
+        let b_down = read.leave || read.held.iter().any(|b| b == "B");
+        self.b_since = b_down.then(|| self.b_since.unwrap_or(t));
+        self.read = read;
     }
 
-    /// The kind the latest reading names itself ([`PadTestState::pref`]), over the driving pad's.
-    pub(crate) fn own_pref(&self) -> Option<GamepadPref> {
-        self.state.pref.map(GamepadPref::from_u8)
-    }
-
-    /// Finishes once B has been down [`HOLD_TO_LEAVE`]. Runs every frame: a held button with
-    /// still sticks sends no new reading.
-    pub(crate) fn tick(&mut self, t: f64) {
-        if self.b_since.is_some_and(|since| t - since >= HOLD_TO_LEAVE) {
-            self.done = true;
-        }
+    /// The family drawn: what the latest reading names itself ([`PadTestState::pref`]), else the
+    /// controller's own.
+    pub(crate) fn drawn_as(&self) -> GamepadPref {
+        self.read.pref.map_or(self.kind, GamepadPref::from_u8)
     }
 }
 
-impl ScreenView for InputTestScreen {
-    /// Only a remote or keyboard reaches here while the test is on: its Back leaves.
-    fn menu(&mut self, ev: MenuEvent, _ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        if ev == MenuEvent::Back {
+impl ScreenState for InputTestScreen {
+    type Msg = Frame;
+
+    /// Leaves once B has been down [`HOLD_TO_LEAVE`].
+    fn step(&mut self, Frame(read): Frame, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        if let Some(read) = read {
+            self.take(read, ctx.t);
+        }
+        if self.b_since.is_some_and(|b| ctx.t - b >= HOLD_TO_LEAVE) {
             fx.pop();
         }
         None
-    }
-
-    fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
-        vec![Hint::new(
-            HintKey::Back,
-            pf_l10n::console::console_pad_test_hold_hint(),
-        )]
-    }
-
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        _dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        use pf_l10n::console as c;
-        let ui = ctx.ui;
-        // The test ends on the wire's B, named as the drawn pad engraves it.
-        let style = self
-            .pref
-            .map_or(GlyphStyle::Letters, |p| GlyphStyle::from_pref(Some(p)));
-        let blurb_text = format!(
-            "{} {}",
-            c::console_pad_test_blurb(),
-            c::console_pad_test_finish_hold(button_name(HintKey::Back, style))
-        );
-        let below = blurb(canvas, ui, fonts, &blurb_text, rect, k);
-        let art = art_for(self.pref);
-        if !self
-            .drawing
-            .as_ref()
-            .is_some_and(|d| std::ptr::eq(d.art, art))
-        {
-            self.drawing = Some(Drawing::new(art));
-        }
-        let Some(drawing) = &self.drawing else { return };
-        let line = 40.0 * k;
-        let gap = 16.0 * k;
-        let avail_w = (f64::from(rect.width()) * 0.8).min(760.0 * k);
-        let avail_h = f64::from(rect.bottom - below.top) - line - 2.0 * gap;
-        let scale = (avail_w / f64::from(art.w)).min(avail_h / f64::from(art.h));
-        let (w, h) = (f64::from(art.w) * scale, f64::from(art.h) * scale);
-        let x = f64::from(rect.center_x()) - w / 2.0;
-        let top = f64::from(below.top) + gap;
-        // The test's pad lies on the screen, not on a card: the face it flattens onto is its own.
-        let face = Some(ui.card_face(0.12));
-        draw_pad(
-            canvas,
-            ui,
-            fonts,
-            drawing,
-            &self.state,
-            face,
-            x,
-            top,
-            scale,
-            k,
-        );
-        let last = match &self.last {
-            Some(LastInput::Pressed(b)) => c::console_pad_test_last_pressed(engraved(art, b)),
-            Some(LastInput::Axis(name, v)) => {
-                pf_l10n::client::pad_test_last_input(format!("{name} {v:+.2}"))
-            }
-            None => c::console_pad_test_prompt().into(),
-        };
-        let text = fonts.at(LAST, k);
-        let tw = f64::from(text.measure(&last));
-        let y = top + h + gap + line * 0.5;
-        let cx = f64::from(rect.center_x());
-        text.draw(canvas, &last, cx - tw / 2.0, y, ui.ink(Tone::SECOND));
     }
 
     fn title(&self) -> String {
         pf_l10n::console::console_pad_test_title().into()
     }
 
-    /// The whole screen is the test: no tap falls through to the backdrop.
-    fn pointer(&mut self, _p: Pointer, _ctx: &mut Ctx, _fx: &mut Outbox) -> bool {
-        true
+    fn hints(&self, _: &Ctx) -> Vec<Hint> {
+        vec![Hint::new(
+            HintKey::Back,
+            pf_l10n::console::console_pad_test_hold_hint(),
+        )]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screens::Nav;
+    use crate::testbed::Testbed;
+    use crate::view::Hosted;
+
+    type Bed = Testbed<Hosted<InputTestScreen>>;
+
+    fn bed() -> Bed {
+        let test = InputTestScreen::new("7", GamepadPref::SteamDeck);
+        Testbed::new(Hosted::of(test), &[])
+    }
 
     fn state(held: &[&str], axes: &[(&str, f32)]) -> PadTestState {
         PadTestState {
@@ -206,72 +122,114 @@ mod tests {
         }
     }
 
+    /// The frame at `t`. `true` once it has the screen leave.
+    fn feed(bed: &mut Bed, t: f64, read: Option<PadTestState>) -> bool {
+        bed.t = t;
+        bed.with(|s, ctx, fx| s.tell(Frame(read), ctx, fx));
+        matches!(bed.fx.nav.take(), Some(Nav::Pop))
+    }
+
     /// A press or a real stick move becomes the last input; stick noise does not.
     #[test]
     fn the_last_input_is_what_moved() {
-        let mut s = InputTestScreen::new(None);
-        s.set_state(state(&["A"], &[]), 0.0);
+        let mut s = bed();
+        feed(&mut s, 0.0, Some(state(&["A"], &[])));
         let pressed = Some(LastInput::Pressed("A".into()));
-        assert_eq!(s.last, pressed);
-        s.set_state(state(&["A"], &[("LX", 0.1)]), 0.1);
-        assert_eq!(s.last, pressed, "noise");
-        s.set_state(state(&[], &[("LX", 0.8)]), 0.2);
-        assert_eq!(s.last, Some(LastInput::Axis("LX".into(), 0.8)));
+        assert_eq!(s.screen.last, pressed);
+        feed(&mut s, 0.1, Some(state(&["A"], &[("LX", 0.1)])));
+        assert_eq!(s.screen.last, pressed, "noise");
+        feed(&mut s, 0.2, Some(state(&[], &[("LX", 0.8)])));
+        assert_eq!(s.screen.last, Some(LastInput::Axis("LX".into(), 0.8)));
     }
 
     /// B held a second finishes; a tap does not, and letting go restarts the count.
     #[test]
     fn holding_b_finishes() {
-        let mut s = InputTestScreen::new(None);
-        s.set_state(state(&["B"], &[]), 0.0);
-        s.set_state(state(&[], &[]), 0.5);
-        s.set_state(state(&["B"], &[]), 0.6);
-        s.set_state(state(&["B"], &[]), 1.4);
-        assert!(!s.done, "only 0.8 s since B went down again");
-        s.set_state(state(&["B"], &[]), 1.7);
-        assert!(s.done);
+        let mut s = bed();
+        assert!(!feed(&mut s, 0.0, Some(state(&["B"], &[]))));
+        assert!(!feed(&mut s, 0.5, Some(state(&[], &[]))));
+        assert!(!feed(&mut s, 0.6, Some(state(&["B"], &[]))));
+        let on = feed(&mut s, 1.4, Some(state(&["B"], &[])));
+        assert!(!on, "only 0.8 s since B went down again");
+        assert!(feed(&mut s, 1.7, Some(state(&["B"], &[]))));
     }
 
     /// A controller that drives the console ends the test of another one with the same hold,
     /// and shows as nothing on the tested controller.
     #[test]
     fn a_hold_on_the_pad_in_hand_finishes() {
-        let mut s = InputTestScreen::new(Some(("7", GamepadPref::SteamDeck)));
+        let mut s = bed();
         let held = PadTestState {
             leave: true,
             ..PadTestState::default()
         };
-        s.set_state(held, 0.0);
-        s.tick(0.9);
-        assert!(!s.done);
-        s.tick(1.0);
-        assert!(s.done);
-        assert_eq!(s.last, None);
+        feed(&mut s, 0.0, Some(held));
+        assert!(!feed(&mut s, 0.9, None));
+        assert!(feed(&mut s, 1.0, None));
+        assert_eq!(s.screen.last, None);
     }
 
     /// A pad that sends nothing while B stays down still finishes on the frame clock.
     #[test]
     fn a_silent_hold_finishes() {
-        let mut s = InputTestScreen::new(None);
-        s.set_state(state(&["B"], &[]), 0.0);
-        s.tick(0.9);
-        assert!(!s.done);
-        s.tick(1.0);
-        assert!(s.done);
+        let mut s = bed();
+        feed(&mut s, 0.0, Some(state(&["B"], &[])));
+        assert!(!feed(&mut s, 0.9, None));
+        assert!(feed(&mut s, 1.0, None));
     }
 
-    /// A reading that names its pad draws as that pad; one that names none follows the driving
-    /// pad.
+    /// A reading that names its pad draws as that pad; one that names none is the pad of the menu
+    /// that opened the test.
     #[test]
     fn a_reading_can_name_its_pad() {
-        let mut s = InputTestScreen::new(None);
-        assert_eq!(s.own_pref(), None);
+        let mut s = bed();
+        assert_eq!(s.screen.drawn_as(), GamepadPref::SteamDeck);
         let sc2 = GamepadPref::SteamController2;
         let mut named = state(&["LPad"], &[]);
         named.pref = Some(sc2.to_u8());
-        s.set_state(named, 0.0);
-        assert_eq!(s.own_pref(), Some(sc2));
-        s.set_state(state(&[], &[]), 0.1);
-        assert_eq!(s.own_pref(), None);
+        feed(&mut s, 0.0, Some(named));
+        assert_eq!(s.screen.drawn_as(), sc2);
+        feed(&mut s, 0.1, Some(state(&[], &[])));
+        assert_eq!(s.screen.drawn_as(), GamepadPref::SteamDeck);
+    }
+
+    /// A reading is an edit of the picture and moves nothing else; a frame without one, or with the
+    /// same one again, is none.
+    #[test]
+    fn only_a_new_reading_edits_the_view() {
+        let mut s = bed();
+        s.settle();
+        let mut edits = |read| {
+            let t = s.t;
+            feed(&mut s, t, read);
+            s.frames(1);
+            let work = s.screen.tree().last();
+            (work.edits, work.layouts)
+        };
+        assert_eq!(edits(None), (0, 0));
+        assert_eq!(edits(Some(state(&[], &[("LX", 0.5)]))), (1, 0));
+        assert_eq!(edits(Some(state(&[], &[("LX", 0.5)]))), (0, 0));
+        assert_eq!(edits(None), (0, 0));
+    }
+
+    /// The host has the pad, so what steps here is a remote or a keyboard, and nothing answers it but
+    /// Back.
+    #[test]
+    fn only_back_does_something() {
+        use pf_client_core::menu_nav::{MenuDir, MenuEvent};
+        let mut s = bed();
+        s.frames(1);
+        for ev in [
+            MenuEvent::Move(MenuDir::Down),
+            MenuEvent::Move(MenuDir::Left),
+            MenuEvent::Confirm,
+            MenuEvent::Secondary,
+            MenuEvent::JumpForward,
+        ] {
+            assert!(s.pad(ev).is_none(), "{ev:?}");
+        }
+        assert!(s.fx.nav.is_none());
+        s.pad(MenuEvent::Back);
+        assert!(matches!(s.fx.nav, Some(Nav::Pop)));
     }
 }

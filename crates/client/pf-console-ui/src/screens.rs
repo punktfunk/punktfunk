@@ -216,6 +216,8 @@ pub struct Ctx<'a> {
     pub hosts: &'a [HostRow],
     /// Live library slot; the top screen owns it.
     pub library: &'a LibraryShared,
+    /// What the host last said of its other input devices and of the Bluetooth adapter.
+    pub(crate) console: &'a crate::model::ConsoleShared,
     pub settings: &'a mut trust::Settings,
     /// Persistence for `settings` and the preset catalog. A settings change goes through
     /// [`Ctx::write`].
@@ -280,6 +282,7 @@ impl<'a> Ctx<'a> {
         Ctx {
             hosts: &[],
             library,
+            console: Box::leak(Box::default()),
             settings,
             store: crate::store::file_store(),
             pads: &[],
@@ -686,7 +689,7 @@ screens! {
     /// Which preset the host's primary tile connects with.
     BindPreset(Hosted<bind_preset::BindPreset>),
     /// The Controllers tab: attached pads, and the platform's grants and tests.
-    Players(players::PlayersScreen),
+    Players(Hosted<players::PlayersScreen>),
     /// In-stream ring, editing mode. Raised by the Quick actions settings row.
     RingEditor(Box<ring_editor::RingEditorScreen>),
     KeyComboEditor(Hosted<key_combo_editor::KeyComboEditorScreen>),
@@ -694,7 +697,7 @@ screens! {
     /// The Games tab's sections: order and switches.
     Customize(Hosted<library::Customize>),
     /// The Background row's cards. Raised by the Interface section.
-    Palette(palette::PaletteScreen),
+    Palette(Hosted<palette::PaletteScreen>),
     /// Controller grants and tests. Raised by the Controllers tab's last card.
     Grants(Hosted<grants::Grants>),
     /// A pad's test and rumble rows. Raised by OK or a hold on its Controllers card.
@@ -706,9 +709,9 @@ screens! {
     /// One shortcut: its action, buttons or keys, press or hold. Raised by a Shortcuts row.
     ShortcutRow(Hosted<shortcuts::ShortcutRowScreen>),
     /// Open-source licences. Raised by the About section.
-    Licenses(licenses::LicensesScreen),
+    Licenses(Hosted<licenses::LicensesScreen>),
     /// This app's update on offer. Raised by the About section's Update row and the home tile.
-    Update(update::UpdateScreen),
+    Update(Hosted<update::UpdateScreen>),
     /// A title search over one host's shelf. Raised by the shelf's Search pill.
     Search(Hosted<search::Search>),
     /// A preset's menu: edit, rename, pin, delete. Raised by its Presets row.
@@ -720,11 +723,11 @@ screens! {
     /// A preset's settings over the global ones.
     PresetEdit(Hosted<preset::PresetEdit>),
     /// The live controller test. Raised from a pad's menu on the Controllers tab.
-    InputTest(input_test::InputTestScreen),
+    InputTest(Hosted<input_test::InputTestScreen>),
     /// Every controller presses in turn to take the next number. Raised from a pad's menu.
-    ChangeOrder(change_order::ChangeOrderScreen),
+    ChangeOrder(Hosted<change_order::ChangeOrderScreen>),
     /// Who plays on a host. Raised by Switch profile, and by a connect that needs a pick.
-    Profiles(profiles::ProfilesScreen),
+    Profiles(Hosted<profiles::ProfilesScreen>),
     /// A locked profile's password. Raised by a connect to one, and by the host's refusal.
     Unlock(Hosted<unlock::Unlock>),
     /// The list screen that [`crate::testbed`] tries a console with.
@@ -851,6 +854,12 @@ pub(crate) trait ScreenView {
     /// any other counts as still.
     fn moves(&self) -> bool {
         false
+    }
+
+    /// What this screen asked for while it drew, for the shell to take once the frame is drawn. Only
+    /// a [`Hosted`] screen asks then.
+    fn asked(&mut self) -> Option<&mut Outbox> {
+        None
     }
 
     /// An input beside [`Self::menu`] and [`Self::pointer`]. `false` leaves it to the shell: a hold

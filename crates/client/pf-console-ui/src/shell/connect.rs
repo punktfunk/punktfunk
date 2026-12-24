@@ -1090,7 +1090,9 @@ impl Shell {
             let ask = ProfileAsk { saved: None, ..ask };
             let screen =
                 crate::screens::profiles::ProfilesScreen::before(intent, ask, listed, None, lead);
-            return self.apply_nav(Nav::Push(Box::new(Screen::Profiles(screen))));
+            return self.apply_nav(Nav::Push(Box::new(Screen::Profiles(
+                crate::view::Hosted::of(screen),
+            ))));
         }
         // The row as it stands now: a shelf's copy predates a pick made since it opened.
         let saved = self
@@ -1118,7 +1120,9 @@ impl Shell {
                     gone,
                     lead,
                 );
-                self.apply_nav(Nav::Push(Box::new(Screen::Profiles(screen))));
+                self.apply_nav(Nav::Push(Box::new(Screen::Profiles(
+                    crate::view::Hosted::of(screen),
+                ))));
             }
             (Ask::Dial { send, row }, after) => {
                 // The old seat's profile is the host's word for this device: it stays remembered.

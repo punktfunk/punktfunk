@@ -500,7 +500,7 @@ fn a_picked_stopped_seat_is_woken() {
 fn the_switch_screen_takes_its_hosts_answer() {
     let (mut s, console, _bus, row) = asking(pick("kid", "Kid"));
     let screen = crate::screens::profiles::ProfilesScreen::switch(&row, &s.profiles).unwrap();
-    s.push_screen(Screen::Profiles(screen));
+    s.push_screen(Screen::Profiles(crate::view::Hosted::of(screen)));
     console.set_profiles("bb22", listed(&[("x", "Other")]));
     s.sync();
     assert!(matches!(s.stack.last(), Some(Screen::Profiles(p)) if p.waiting()));

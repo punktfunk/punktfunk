@@ -3,21 +3,26 @@
 use super::Testbed;
 use crate::glyphs::{Hint, HintKey};
 use crate::input::Key;
-use crate::model::HostRow;
+use crate::model::{ConsoleBus, ConsoleCmd, ConsoleShared, HostRow};
 use crate::pointer::PointerKind;
-use crate::render::{Look, Painted, Painter};
-use crate::screens::{Ctx, Focus, Outbox, Screen, ScreenState, ScreenView};
+use crate::render::{Look, Painted, Painter, Tree};
+use crate::screens::prompt::Question;
+use crate::screens::{Ctx, Focus, Nav, Outbox, Screen, ScreenState, ScreenView};
+use crate::shell::{ConsoleOptions, Shell};
 use crate::theme::{Fonts, Frame};
 use crate::view::{prelude::*, Drawn, Hosted};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, IRect, Point, Rect};
 use std::cell::Cell;
 
-/// The hosts by name, narrowed by what is typed. OK on one says its name.
+/// The hosts by name, narrowed by what is typed. OK on one says its name. A command is sent and a
+/// screen opens when "has focus" has focus, when "comes" comes and once a frame shows "shows".
 #[derive(Default)]
 pub(crate) struct Names {
     /// What is typed so far, while the field is open.
     typed: Option<String>,
+    /// A frame showed "shows".
+    seen: bool,
 }
 
 pub(crate) enum Msg {
@@ -25,6 +30,8 @@ pub(crate) enum Msg {
     Typed(String),
     Key(Key),
     Pick(String),
+    Asks,
+    Seen,
 }
 
 impl ScreenState for Names {
@@ -37,6 +44,11 @@ impl ScreenState for Names {
             (Msg::Key(Key::Backspace), Some(typed)) => drop(typed.pop()),
             (Msg::Key(_), typed) => *typed = None,
             (Msg::Pick(name), _) => fx.toast = Some(name),
+            (msg @ (Msg::Asks | Msg::Seen), _) => {
+                self.seen |= matches!(msg, Msg::Seen);
+                fx.cmds.push(ConsoleCmd::Probe);
+                fx.push(Screen::Prompt(Hosted::of(Question::exit())));
+            }
             _ => return Some(MenuPulse::Boundary),
         }
         Some(MenuPulse::Confirm)
@@ -86,12 +98,18 @@ pub(crate) fn List(typed: Option<String>, names: Vec<String>) -> Element {
 fn Name(name: String) -> Element {
     let pick = name.clone();
     let hold = name.clone();
+    let on = name == "has focus";
     rsx! {
         row {
             id: "{name}",
             label: "{name}",
             focusable: 8.0,
             height: 60,
+            onfocus: move |_| {
+                if on {
+                    send(Msg::Asks);
+                }
+            },
             onactivate: move |_| send(Msg::Pick(pick.clone())),
             onpointer: move |e: Event<Touched>| {
                 if e.data().kind == PointerKind::LongPress {
@@ -114,7 +132,20 @@ impl Drawn for Names {
         let names = names.filter(|n| n.contains(find)).collect();
         ListProps { typed, names }
     }
+
+    fn on_change(&self, was: &ListProps, now: &ListProps) -> Option<Msg> {
+        let there = |shown: &ListProps| shown.names.iter().any(|n| n == "comes");
+        (there(now) && !there(was)).then_some(Msg::Asks)
+    }
+
+    fn on_frame(&self, _: f64, tree: &Tree) -> Option<Msg> {
+        let shows = tree.shows().any(|id| id == "shows");
+        (shows && !self.seen).then_some(Msg::Seen)
+    }
 }
+
+/// Each a name that has [`Names`] ask the shell for something while a frame is drawn.
+const ASKS: [&str; 3] = ["has focus", "comes", "shows"];
 
 /// A spinner, for as long as there are no names.
 #[derive(PartialEq)]
@@ -337,29 +368,33 @@ fn the_hints_follow_focus_within_the_input_that_moves_it() {
     assert_eq!(bed.focus().as_deref(), Some("new"));
 }
 
-/// A console hands it the same, though it knows of the screen only by its line in the list of
-/// screens. It asks the screen about its field with no frame between two inputs.
-#[test]
-fn a_console_drives_a_screen_it_has_one_line_for() {
-    use crate::model::{ConsoleBus, ConsoleShared};
-    use crate::shell::{ConsoleOptions, Shell};
-    let console = ConsoleShared::default();
-    console.set_hosts(hosts(&["anna", "ben"]));
+/// A console with [`Names`] of these hosts open.
+fn console(names: &[&str]) -> (Shell, ConsoleShared, ConsoleBus) {
+    let (console, bus) = (ConsoleShared::default(), ConsoleBus::default());
+    console.set_hosts(hosts(names));
     let mut opts = ConsoleOptions::desktop("deck".into(), false);
     let store = crate::store::SnapshotStore::new(Default::default(), Vec::new());
     opts.store = Some(std::sync::Arc::new(store));
     let library = crate::library::LibraryShared::default();
-    let stack = vec![Screen::Names(names())];
-    let bus = ConsoleBus::default();
-    let mut shell = Shell::new(console.clone(), library, bus, opts, stack).unwrap();
+    let stack = vec![Screen::Names(self::names())];
+    let mut shell = Shell::new(console.clone(), library, bus.clone(), opts, stack).unwrap();
     shell.fake_clock = Some((0.0, 1.0 / 60.0));
+    (shell, console, bus)
+}
+
+fn frames(shell: &mut Shell, n: usize) {
     let fonts = crate::theme::test_fonts(&[]);
     let canvas = skia_safe::utils::new_null_canvas();
-    let frames = |shell: &mut Shell, n| {
-        for _ in 0..n {
-            shell.render(&canvas, 1280, 800, &fonts, None, None, &[]);
-        }
-    };
+    for _ in 0..n {
+        shell.render(&canvas, 1280, 800, &fonts, None, None, &[]);
+    }
+}
+
+/// A console hands it the same, though it knows of the screen only by its line in the list of
+/// screens. It asks the screen about its field with no frame between two inputs.
+#[test]
+fn a_console_drives_a_screen_it_has_one_line_for() {
+    let (mut shell, console, _) = console(&["anna", "ben"]);
     let moves = |shell: &Shell| shell.top().is_some_and(|s| s.view().moves());
     frames(&mut shell, 1);
     assert!(moves(&shell));
@@ -383,4 +418,72 @@ fn a_console_drives_a_screen_it_has_one_line_for() {
     shell.sync();
     frames(&mut shell, 1);
     assert_eq!(shell.focus_announcement().as_deref(), Some("carl"));
+}
+
+/// What a screen asks for while it draws is kept until a test takes it, with what it asked for
+/// before.
+#[test]
+fn what_a_frame_asks_for_is_handed_on_once() {
+    for name in ASKS {
+        let mut bed = Testbed::new(names(), &hosts(&["anna"]));
+        bed.settle();
+        bed.fx.toast = Some("before".into());
+        bed.hosts = hosts(&[name]);
+        bed.frames(2);
+        assert_eq!(bed.fx.cmds, [ConsoleCmd::Probe], "{name}");
+        assert!(matches!(bed.fx.nav, Some(Nav::Push(_))), "{name}");
+        let asked = std::mem::take(&mut bed.fx);
+        assert_eq!(asked.toast.as_deref(), Some("before"));
+        bed.frames(60);
+        bed.go(MenuDir::Down);
+        assert!(bed.fx.cmds.is_empty() && bed.fx.nav.is_none(), "{name}");
+    }
+}
+
+fn probes(bus: &ConsoleBus) -> usize {
+    let sent = bus.drain().into_iter();
+    sent.filter(|c| *c == ConsoleCmd::Probe).count()
+}
+
+fn asked(shell: &Shell) -> bool {
+    matches!(shell.top(), Some(Screen::Prompt(_)))
+}
+
+/// The console sends the command and opens the screen with the frame that asks, once.
+#[test]
+fn a_console_applies_what_a_frame_asks_for() {
+    for name in ASKS {
+        let (mut shell, console, bus) = console(&["anna"]);
+        frames(&mut shell, 60);
+        assert!(!asked(&shell) && probes(&bus) == 0, "{name}");
+        console.set_hosts(hosts(&[name]));
+        frames(&mut shell, 2);
+        assert!(asked(&shell) && probes(&bus) == 1, "{name}");
+        frames(&mut shell, 120);
+        shell.handle_menu(MenuEvent::Back);
+        frames(&mut shell, 120);
+        assert!(!asked(&shell), "{name}: one screen was opened");
+        assert_eq!(probes(&bus), 0, "{name}");
+    }
+}
+
+/// What a screen asks for that is drawn under another one waits until that one has left.
+#[test]
+fn a_screen_below_waits_with_what_it_asks_for() {
+    let (mut shell, console, bus) = console(&["anna", "has focus"]);
+    frames(&mut shell, 120);
+    shell.handle_menu(MenuEvent::Move(MenuDir::Down));
+    assert!(asked(&shell));
+    for now in ["anna", "has focus"] {
+        console.set_hosts(hosts(&[now]));
+        frames(&mut shell, 2);
+    }
+    frames(&mut shell, 120);
+    assert_eq!(probes(&bus), 1, "the second one waits");
+    shell.handle_menu(MenuEvent::Back);
+    assert!(!asked(&shell));
+    frames(&mut shell, 1);
+    assert!(asked(&shell));
+    frames(&mut shell, 120);
+    assert_eq!(probes(&bus), 1);
 }

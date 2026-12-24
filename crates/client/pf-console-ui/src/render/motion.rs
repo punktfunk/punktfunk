@@ -382,6 +382,8 @@ impl Motion {
 pub(super) struct Moved {
     /// px
     pub(super) by: (f32, f32),
+    /// How fast it goes to the place the last layout gave it, px a second ([`Motion::behind`]).
+    pub(super) glides: (f32, f32),
     /// About the node's middle, across and down.
     pub(super) scale: (f32, f32),
     pub(super) opacity: f32,
@@ -392,6 +394,7 @@ pub(super) struct Moved {
 impl Moved {
     pub(super) const STILL: Moved = Moved {
         by: (0.0, 0.0),
+        glides: (0.0, 0.0),
         scale: (1.0, 1.0),
         opacity: 1.0,
         number: None,
@@ -436,7 +439,8 @@ pub(super) fn stands(nodes: &TaffyTree<Node>, node: NodeId, within: Option<NodeI
 
 impl Tree {
     /// Lets the nodes with an [`Enter`] arrive, from the first frame that has any until the last
-    /// of them has. A row and a cell that come after that stand at once.
+    /// of them has. A row and a cell that come after that stand at once, and so does a part of a
+    /// tree that comes whole ([`Tree::land_in_place`]).
     pub(super) fn arrive(&mut self) {
         let reduced = self.reduced;
         let place = |n: &Node| match n.motion.as_ref()?.enter? {
@@ -458,6 +462,7 @@ impl Tree {
         let age = self.age;
         self.entrance = (self.entrance).filter(|all| all.iter().any(|e| !e.done(age)));
         let all = self.entrance;
+        let whole = self.in_place && self.fresh && reduced;
         for i in 0..self.moving().len() {
             let n = self.moving()[i];
             let motion = self.node_mut(n).motion.as_deref_mut();
@@ -474,7 +479,9 @@ impl Tree {
                     Enter::Cell(i) => all.map(|e| (e[2], i)),
                     Enter::From(absent) => {
                         motion.absent = Some(absent);
-                        motion.vanish();
+                        if !whole {
+                            motion.vanish();
+                        }
                         None
                     }
                 };
@@ -629,10 +636,11 @@ impl Tree {
             }
             motion.behind.step(0.0, spring.0, spring.1, dt);
             motion.behind.settle(0.0, 0.25, 4.0);
-            let behind = match axis {
-                Axis::Horizontal => (motion.behind.pos as f32, 0.0),
-                Axis::Vertical => (0.0, motion.behind.pos as f32),
+            let along = |v: f64| match axis {
+                Axis::Horizontal => (v as f32, 0.0),
+                Axis::Vertical => (0.0, v as f32),
             };
+            let (behind, glides) = (along(motion.behind.pos), along(motion.behind.vel));
             let (mut row, mut card) = (None, EntranceAt::SETTLED);
             if let Some((entrance, i)) = motion.coming {
                 match motion.enter {
@@ -682,6 +690,7 @@ impl Tree {
                     px(Moves::X, right + absent.x * off) + behind.0,
                     px(Moves::Y, rise + down) + behind.1,
                 ),
+                glides,
                 scale: (scale(n.rect.width()), scale(n.rect.height())),
                 opacity: opacity.clamp(0.0, 1.0) as f32,
                 number: motion.now(Moves::Number),

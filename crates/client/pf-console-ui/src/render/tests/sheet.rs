@@ -144,6 +144,24 @@ fn a_text_scrolls_by_its_lines() {
     assert_eq!(offset(&mut tree), 290.0, "at once");
 }
 
+/// With nothing to focus, OK goes to the first node that listens for it, whose pulse it is to give.
+#[test]
+fn a_view_without_focus_takes_ok() {
+    let (mut tree, scroll) = text();
+    let ok = |t: &mut Tree| {
+        let mut heard = Vec::new();
+        let pulse = t.menu(MenuEvent::Confirm, &mut |on, ev| {
+            heard.push((on, ev));
+            true
+        });
+        (heard, pulse.is_some())
+    };
+    let words = tree.child(scroll, 0);
+    assert_eq!(ok(&mut tree), (vec![(0, Event::Activate)], false));
+    tree.listen(words, "activate", false);
+    assert_eq!(ok(&mut tree), (vec![], false), "nobody listens");
+}
+
 /// A finger has the text while it drags, and a fling coasts. A step takes over the fling, and goes
 /// on from where it is.
 #[test]

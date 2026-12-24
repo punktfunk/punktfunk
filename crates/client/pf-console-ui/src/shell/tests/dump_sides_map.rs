@@ -928,15 +928,18 @@ fn pixels(rig: &Rig, surface: &mut Surface) -> Vec<u8> {
     px
 }
 
-/// Under Reduce Motion the map, a sheet that opens modal, draws in its first frame what it
-/// draws settled.
+/// The map stands in full in its first frame, over a console and over a stream, with and without
+/// Reduce Motion: it draws there what it draws settled.
 #[test]
-fn under_reduce_motion_the_map_opens_settled() {
+fn the_map_opens_settled() {
     crate::textprobe::set_bare(true);
-    for (size, scale) in [((1280, 800), None), ((640, 400), Some(0.9))] {
+    let sizes = [((1280, 800), None), ((640, 400), Some(0.9))];
+    let ways = [(false, false), (false, true), (true, false), (true, true)];
+    for ((size, scale), (stream, reduce)) in sizes.into_iter().flat_map(|s| ways.map(|w| (s, w))) {
         let rig = Rig::new(Dump::probe(size, scale));
         let mut m = Case {
-            reduce: true,
+            stream,
+            reduce,
             ..Case::new(2, 2)
         }
         .open(&rig);
@@ -961,12 +964,13 @@ fn under_reduce_motion_the_map_opens_settled() {
         let w = size.0 as usize;
         let inside =
             |i: &usize| card.contains(Rect::from_xywh((i % w) as f32, (i / w) as f32, 1.0, 1.0));
+        // The console under it still moves. A stream's picture does not, so there the scrim counts.
         let moved = (first.chunks(4).zip(settled.chunks(4)).enumerate())
-            .filter(|(i, (a, b))| a != b && inside(i))
+            .filter(|(i, (a, b))| a != b && (stream || inside(i)))
             .count();
         assert_eq!(
             moved, 0,
-            "{size:?}: px of the card that the first frame draws otherwise"
+            "{size:?}, stream {stream}, reduce {reduce}: px that the first frame draws otherwise"
         );
     }
     crate::textprobe::set_bare(false);
@@ -1004,9 +1008,11 @@ fn rise(rig: &Rig, reduce: bool) -> Vec<Vec<(String, i32)>> {
             STEP,
         );
         let runs = crate::textprobe::end();
+        // A word is told where it is laid out: the card has the rise.
+        let card = map.card().top;
         tops.push(
             runs.into_iter()
-                .map(|r| (r.text, r.y0.round() as i32))
+                .map(|r| (r.text, (r.y0 + card).round() as i32))
                 .collect(),
         );
     }

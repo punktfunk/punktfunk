@@ -15,6 +15,7 @@ use crate::screens::players::{
     can_rumble, can_test, card_line, face, steam_in_front, streams_as, told, Face, PadAction,
 };
 use crate::screens::{Ctx, Outbox, Pairs, Screen, ScreenState};
+use crate::view::Hosted;
 use crate::widgets::Tag;
 use pf_client_core::menu_nav::{MenuPulse, PadInfo, PadLink};
 use punktfunk_core::config::GamepadPref;
@@ -250,11 +251,11 @@ impl PadMenuScreen {
             // These two in place of this menu, so that Back returns to the cards: from the test, and
             // from an order whose numbers this menu no longer shows.
             Row::Test => {
-                let test = super::input_test::InputTestScreen::new(Some((&self.id, self.pref)));
-                fx.replace(Screen::InputTest(test));
+                let test = super::input_test::InputTestScreen::new(&self.id, self.pref);
+                fx.replace(Screen::InputTest(Hosted::of(test)));
             }
             Row::ChangeOrder => {
-                let order = super::change_order::ChangeOrderScreen::new();
+                let order = crate::view::Hosted::of(super::change_order::ChangeOrderScreen);
                 fx.replace(Screen::ChangeOrder(order));
             }
             Row::Rumble => fx.cmds.push(self.command(PadAction::Rumble, None)),

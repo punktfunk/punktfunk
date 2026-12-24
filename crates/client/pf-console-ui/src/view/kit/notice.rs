@@ -26,6 +26,8 @@ pub(crate) fn Notice(
     autofocus: bool,
     /// What the first button's node is called.
     id: Option<String>,
+    /// Set, a press on a button is OK only where it has focus ([`Pill`]).
+    aims: Option<bool>,
     /// OK, a click or a tap on a button.
     onpick: Option<EventHandler<usize>>,
     /// Focus arrived on a button.
@@ -60,6 +62,7 @@ pub(crate) fn Notice(
                             label,
                             id: id.clone().filter(|_| i == 0),
                             autofocus: autofocus && i == 0,
+                            aims,
                             onpress: move |()| onpick.iter().for_each(|f| f.call(i)),
                             onfocus: move |()| onfocus.iter().for_each(|f| f.call(i)),
                         }

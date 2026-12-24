@@ -21,6 +21,7 @@ mod foot;
 mod key_tray;
 mod over;
 mod pill;
+mod prose;
 pub(crate) mod tabs;
 mod typing;
 

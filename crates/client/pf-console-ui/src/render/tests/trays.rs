@@ -113,6 +113,27 @@ fn a_step_leaves_a_list_that_has_yet_to_follow() {
     assert_eq!(tree.focus, Some(lines[0]));
 }
 
+/// The line above the list has tabs in it: that step goes back to the one that had focus last.
+#[test]
+fn a_step_out_of_a_list_goes_back_to_the_tab_it_left() {
+    let (mut tree, list, _) = list(20);
+    let line = tree.create(Kind::Scroll(Default::default()));
+    tree.set(line, Attr::Sideways(true));
+    tree.insert(list, line, false);
+    let tabs = [0, 1, 2].map(|_| {
+        let tab = block(&mut tree, 40.0);
+        tree.set(tab, Attr::Width(Some(100.0)));
+        tree.append(line, tab);
+        tab
+    });
+    drawn(&mut tree);
+    rest_after_drawn(&mut tree, 19);
+    for _ in 0..19 {
+        tree.menu(MenuEvent::Move(MenuDir::Up), &mut |_, _| false);
+    }
+    assert_eq!(tree.focus, Some(tabs[0]));
+}
+
 /// While a modal node stands the list keeps to its place, the tray at the foot is gone, and what stands
 /// over the trays is drawn and takes no pointer.
 #[test]

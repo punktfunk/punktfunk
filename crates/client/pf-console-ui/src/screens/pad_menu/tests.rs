@@ -79,12 +79,12 @@ fn the_rows_open_the_test_or_pulse_the_pad() {
     bed.pad(MenuEvent::Confirm);
     let of = match asked(&mut bed).nav {
         Some(Nav::Replace(b)) => match *b {
-            Screen::InputTest(test) => Some((test.pad, test.kind)),
+            Screen::InputTest(test) => Some((test.pad.clone(), test.kind)),
             _ => None,
         },
         _ => None,
     };
-    assert_eq!(of, Some((Some("7".into()), Some(this.pref))));
+    assert_eq!(of, Some(("7".into(), this.pref)));
     bed.go(MenuDir::Down);
     bed.pad(MenuEvent::Confirm);
     let fx = asked(&mut bed);
