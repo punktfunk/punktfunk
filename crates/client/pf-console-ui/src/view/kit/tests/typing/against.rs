@@ -3,6 +3,7 @@
 
 use super::super::against::timed;
 use super::*;
+use crate::pointer::Pointer;
 use crate::screens::TextEntry;
 use crate::theme::Fonts;
 use crate::widgets::MenuList;
@@ -39,8 +40,15 @@ impl ScreenView for Old {
         pulse
     }
 
-    fn pointer(&mut self, _: crate::pointer::Pointer, _: &mut Ctx, _: &mut Outbox) -> bool {
-        false
+    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, _: &mut Outbox) -> bool {
+        let (field, _) = self.form.open.expect("a pointer comes while it is open");
+        let text = &mut self.form.texts[field];
+        let entry = self.entry.pointer(p, ctx.device, text, admits(field));
+        let entry = entry.flatten();
+        if entry.is_some_and(|e| e != Entry::Stay) {
+            self.form.open = None;
+        }
+        entry.is_some()
     }
 
     fn hints(&self, _: &Ctx) -> Vec<Hint> {
@@ -166,6 +174,47 @@ fn at_rest_it_draws_what_the_old_keyboard_does() {
                     assert!(was.off(&a, all) > 50, "step {i} shows");
                 }
             }
+        }
+    }
+}
+
+/// The mouse or a finger at each of these points, on a key, on the tray beside one and outside of it:
+/// what is taken, what the field holds, whether it is still open and the picture at rest are the same.
+#[test]
+fn a_pointer_does_what_it_does_on_the_old_keyboard() {
+    use PointerKind::Scroll;
+    let all = Rect::from_wh(393.0, 844.0);
+    let (mut old, mut new) = both(NAME);
+    for bed in [&mut old.rect, &mut new.rect] {
+        *bed = all;
+    }
+    let same = |old: &mut Testbed<Old>, new: &mut Fields_, what: &str| {
+        old.frames(120);
+        new.settle();
+        assert_eq!(
+            old.screen.form.texts[NAME], new.screen.texts[NAME],
+            "{what}"
+        );
+        let open = (old.screen.form.open.is_some(), new.screen.open.is_some());
+        assert_eq!(open.0, open.1, "{what}");
+        let off = Shot::of(old).off(&Shot::of(new), all);
+        assert!(off == 0, "{off} off after {what}");
+    };
+    same(&mut old, &mut new, "it opened");
+    let key = new.place("key 2 4");
+    let points = [
+        ("a key", key.center()),
+        (
+            "the row over the tray",
+            Point::new(200.0, new.place("key 0 0").top - 40.0),
+        ),
+        ("a row of the list", Point::new(200.0, 75.0)),
+    ];
+    for (place, at) in points {
+        for kind in [Scroll { up: true }, Scroll { up: false }] {
+            let what = format!("{kind:?} on {place}");
+            assert_eq!(old.point(at, kind), new.point(at, kind), "{what}");
+            same(&mut old, &mut new, &what);
         }
     }
 }

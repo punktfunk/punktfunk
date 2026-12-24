@@ -80,6 +80,9 @@ impl Tree {
         let hit = self.places.hit(p.x as f32, p.y as f32);
         let on = (self.targets().iter().copied()).find(|t| Some(id(*t)) == hit);
         match (p.kind, on) {
+            (PointerKind::Scroll { .. }, _) if self.on_keys() => {
+                (self.modal()).is_some_and(|m| p.hits(self.on_screen(m)))
+            }
             (PointerKind::Scroll { up }, _) => {
                 match (self.sideways(), up) {
                     (false, true) => self.travel(MenuDir::Up, fire),
@@ -194,6 +197,16 @@ impl Tree {
             && scrolls.all(|s| self.axis(s) == Axis::Horizontal)
     }
 
+    /// Focus is on a key: it stands in a scroll that holds still ([`super::Attr::Still`]).
+    fn on_keys(&self) -> bool {
+        let around = self.focus.and_then(|f| self.around(f));
+        around.is_some_and(|s| self.still(s))
+    }
+
+    fn still(&self, scroll: NodeId) -> bool {
+        matches!(&self.node(scroll).kind, Kind::Scroll(s) if s.still)
+    }
+
     pub(super) fn axis(&self, scroll: NodeId) -> Axis {
         match &self.node(scroll).kind {
             Kind::Scroll(s) => s.axis,
@@ -251,9 +264,8 @@ impl Tree {
         let on = (self.listed().scrolls.iter().copied()).find(|s| Some(id(*s)) == under);
         let whole =
             |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.scroll.max == 0.0);
-        let still = |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.still);
         match on {
-            Some(s) if still(s) => None,
+            Some(s) if self.still(s) => None,
             Some(s) => {
                 let s = self.hangs_from(s).filter(|_| whole(s)).unwrap_or(s);
                 let mut around = std::iter::successors(Some(s), |s| self.node(*s).scroll);

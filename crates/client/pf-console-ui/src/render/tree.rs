@@ -341,8 +341,9 @@ pub(crate) enum Attr {
     /// A sideways scroll belongs to the current node of the one before it: it starts under that
     /// node and goes where that one goes. A wheel and a jump in it go along the row before it.
     Hangs(bool),
-    /// A finger does not drag this scroll. It is there to show the focus plate over what lies behind
-    /// it, and holds what fits.
+    /// It holds the keys of a tray, which all fit, and shows the focus plate over what lies behind it.
+    /// A finger does not drag it, and a wheel moves nothing while focus is on a key: over the tray it
+    /// is taken.
     Still(bool),
     /// It holds text to read, in lines this high, and nothing that takes focus: a step up or down
     /// scrolls three of them, and left or right as many as show but one.
