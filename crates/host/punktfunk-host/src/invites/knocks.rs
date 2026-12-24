@@ -257,6 +257,7 @@ impl Invites {
         knock: &pf_invite::seal::Knock,
     ) -> Result<Standing, Denial> {
         let invite = &state.invites[at];
+        let keys = Keys::new(&invite.secret);
         let fp_hex = hex::encode(knock.fingerprint);
         if invite.denied.contains(&fp_hex) {
             return Err(Denial::Declined);
@@ -267,8 +268,9 @@ impl Invites {
             .find(|k| k.fingerprint == knock.fingerprint);
         let device = state.devices.iter().find(|d| d.fingerprint == fp_hex);
         if let Some(device) = device.filter(|_| self.in_force(&fp_hex)) {
-            let shown = knock.rejoin.is_some_and(|t| same(&t, &device.rejoin));
-            // The knock that led to the handshake repeats without the token.
+            let proof = keys.rejoin_proof(&device.rejoin, &knock.fingerprint);
+            let shown = knock.rejoin_proof.is_some_and(|p| same(&p, &proof));
+            // The knock that led to the handshake repeats without a proof.
             let let_in = listed.is_some_and(|k| k.id == *knock_id && !k.asks());
             if (shown || let_in) && (invite.is_open() || self.in_use(state, &invite.id)) {
                 let rejoin = device.rejoin;
@@ -482,7 +484,7 @@ pub(super) fn share_screen(displays: &DisplayPolicyStore, record: &str) -> anyho
     Ok(())
 }
 
-/// Compares two rejoin tokens in the same time whatever the first difference is.
+/// Compares two rejoin proofs in the same time whatever the first difference is.
 fn same(a: &[u8; 16], b: &[u8; 16]) -> bool {
     a.iter().zip(b).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
 }

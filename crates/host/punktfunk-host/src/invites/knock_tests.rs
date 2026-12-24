@@ -14,15 +14,14 @@ use std::net::UdpSocket;
 const FRIEND: [u8; 32] = [0xab; 32];
 
 /// What a device with the certificate `fingerprint` seals when the server saw it at `seen_at`.
-fn knock(fingerprint: [u8; 32], seen_at: Addrs, rejoin: Option<[u8; 16]>) -> Knock {
+fn knock(fingerprint: [u8; 32], seen_at: Addrs, rejoin_proof: Option<[u8; 16]>) -> Knock {
     Knock {
         fingerprint,
-        ml_dsa_fingerprint: Some([0xee; 32]),
         name: "Anna's\u{7} \u{202e}phone\n".into(),
         platform: "ios\u{1b}".into(),
         seen_at,
         local: Vec::new(),
-        rejoin,
+        rejoin_proof,
     }
 }
 
@@ -38,7 +37,7 @@ fn hand_in(invites: &Invites, invite: &Invite, id: u8, knock: &Knock, from: Addr
     invites.knocked(&mut invites.state(), ids, from, &sealed, now);
 }
 
-/// The answer to a knock with the id `id`, handed in at `now`.
+/// The answer to a knock with the id `id`, handed in at `now`, that proves the token `rejoin`.
 fn ask_at(
     invites: &Invites,
     invite: &Invite,
@@ -48,14 +47,10 @@ fn ask_at(
 ) -> Answer {
     let from = at("9.9.9.9:4000");
     let before = invites.state().replies.len();
-    hand_in(
-        invites,
-        invite,
-        id,
-        &knock(fingerprint, from, rejoin),
-        from,
-        now,
-    );
+    let keys = Keys::new(&invite.secret);
+    let proof = rejoin.map(|token| keys.rejoin_proof(&token, &fingerprint));
+    let knock = knock(fingerprint, from, proof);
+    hand_in(invites, invite, id, &knock, from, now);
     let mut state = invites.state();
     assert_eq!(state.replies.len(), before + 1, "every knock is answered");
     state.replies.pop().unwrap().answer
@@ -102,7 +97,7 @@ fn let_in(invites: &Invites, invite: &Invite, fingerprint: [u8; 32]) -> [u8; 16]
 }
 
 /// Moves the end of `invite` into the past, and of the access that lasts as long.
-fn end(invites: &Invites, np: &NativePairing, invite: &Invite) {
+pub(crate) fn end(invites: &Invites, np: &NativePairing, invite: &Invite) {
     let now = crate::clock::unix_secs();
     invites.state().invites.iter_mut().for_each(|i| {
         if i.id == invite.id {
@@ -279,6 +274,16 @@ fn a_device_comes_back_on_its_token_while_its_record_holds() {
     assert!(invites.devices(&invite.id).is_empty());
 
     assert_eq!(back(&next, 4, [0; 16]), Answer::Waiting);
+    // A proof made for another invite or for another device brings nobody back.
+    let from = at("9.9.9.9:4000");
+    let shows = |id, by: &Invite, device: [u8; 32]| {
+        let proof = Keys::new(&by.secret).rejoin_proof(&token, &device);
+        let (now, knock) = (Instant::now(), knock(FRIEND, from, Some(proof)));
+        hand_in(&invites, &next, id, &knock, from, now);
+        invites.state().replies.pop().unwrap().answer
+    };
+    assert_eq!(shows(4, &invite, FRIEND), Answer::Waiting);
+    assert_eq!(shows(4, &next, [0xcd; 32]), Answer::Waiting);
     // Turned away there, whatever it shows.
     assert!(invites.deny(&next.id, &hex::encode([4; 16])).unwrap());
     let declined = Answer::Denied(Denial::Declined);

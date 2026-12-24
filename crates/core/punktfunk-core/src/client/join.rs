@@ -136,18 +136,19 @@ async fn knock_and_punch(
         return Err(PunktfunkError::InvalidArg("an invite needs an identity"));
     };
     let mut socket = bind()?;
+    // The operator compares the code of this one certificate, so the dial presents it.
+    let fingerprint = endpoint::fingerprint_of_pem(&pq.identity.0)
+        .map_err(|_| PunktfunkError::InvalidArg("unreadable client certificate"))?;
+    let keys = Keys::new(&invite.secret);
+    let proof = |token| keys.rejoin_proof(&token, &fingerprint);
     let mut knock = Knock {
-        // The operator compares the code of this one certificate, so the dial presents it.
-        fingerprint: endpoint::fingerprint_of_pem(&pq.identity.0)
-            .map_err(|_| PunktfunkError::InvalidArg("unreadable client certificate"))?,
-        ml_dsa_fingerprint: None,
+        fingerprint,
         name: p.name.clone().unwrap_or_default(),
         platform: crate::quic::PLATFORM.into(),
         seen_at: Addrs::default(),
         local: local_addrs(&socket)?,
-        rejoin: invite.rejoin,
+        rejoin_proof: invite.rejoin.map(proof),
     };
-    let keys = Keys::new(&invite.secret);
     let knock_id = <[u8; 16]>::generate();
 
     let server_by = deadline.min(Instant::now() + SERVER_WAIT);
@@ -711,24 +712,24 @@ mod tests {
         let knock: Knock = seen.lock().unwrap().take().unwrap();
         let ours = endpoint::fingerprint_of_pem(&p.pq.as_ref().unwrap().identity.0);
         assert_eq!(knock.fingerprint, ours.unwrap());
-        assert_eq!(knock.ml_dsa_fingerprint, None);
         assert_eq!(knock.name, "Tom's Deck");
         assert_eq!(knock.platform, crate::quic::PLATFORM);
-        assert_eq!(knock.rejoin, None);
+        assert_eq!(knock.rejoin_proof, None);
         let port = path.socket.local_addr().unwrap().port();
         assert_eq!(knock.seen_at.v4.map(|a| a.port()), Some(port));
         assert!(knock.local.iter().all(|a| a.port() == port));
     }
 
-    /// The yes to the first knock is lost, so the second one gets it. The knock carries the
-    /// token of the last join, and the host's new one comes back.
+    /// The yes to the first knock is lost, so the second one gets it. The knock proves the token
+    /// of the last join without carrying it, and the host's new one comes back.
     #[tokio::test]
     async fn a_lost_yes_costs_one_knock() {
         let mut run = Running::default();
         let at = server(&mut run);
         let mut knocks = 0;
         let host = host(&mut run, at, None, move |knock, me| {
-            assert_eq!(knock.rejoin, Some([4; 16]));
+            let proof = Keys::new(&SECRET).rejoin_proof(&[4; 16], &knock.fingerprint);
+            assert_eq!(knock.rejoin_proof, Some(proof));
             knocks += 1;
             match knocks {
                 1 => vec![],

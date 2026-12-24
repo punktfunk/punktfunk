@@ -24,10 +24,8 @@ const MAX_LOCAL: usize = 4;
 /// What a device tells the host with every knock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Knock {
-    /// The fingerprint of the device's certificate.
+    /// The fingerprint of the one certificate the device dials with.
     pub fingerprint: [u8; 32],
-    /// The fingerprint of its ML-DSA-87 certificate.
-    pub ml_dsa_fingerprint: Option<[u8; 32]>,
     /// Sealed up to 64 bytes; the rest is cut.
     pub name: String,
     /// Sealed up to 16 bytes; the rest is cut.
@@ -37,8 +35,9 @@ pub struct Knock {
     pub seen_at: Addrs,
     /// Local addresses. The first four are sealed.
     pub local: Vec<SocketAddr>,
-    /// From an earlier [`Answer::Go`].
-    pub rejoin: Option<[u8; 16]>,
+    /// [`Keys::rejoin_proof`] of the token from an earlier [`Answer::Go`]. Never the token: a
+    /// link can come from anyone, and whoever made it opens this knock.
+    pub rejoin_proof: Option<[u8; 16]>,
 }
 
 /// Where a knock stands, as the host tells the device.
@@ -96,6 +95,13 @@ impl Keys {
         expand(&self.prk, b"punch", knock_id)
     }
 
+    /// Proves that the device `fingerprint` holds the rejoin `token`. Another invite or another
+    /// device makes another proof of it.
+    pub fn rejoin_proof(&self, token: &[u8; 16], fingerprint: &[u8; 32]) -> [u8; 16] {
+        let mac = hmac(token, &[b"pf-invite rejoin", &self.invite_id, fingerprint]);
+        std::array::from_fn(|i| mac[i])
+    }
+
     /// The `sealed` part of a Knock message.
     pub fn seal_knock(&self, knock_id: &[u8; 16], knock: &Knock) -> Vec<u8> {
         seal(&self.knock, &self.aad(KNOCK, knock_id), &knock.encode())
@@ -146,12 +152,11 @@ fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
 impl Knock {
     fn encode(&self) -> Vec<u8> {
         let mut out = self.fingerprint.to_vec();
-        put_option(&mut out, self.ml_dsa_fingerprint.as_ref());
         put_text(&mut out, &self.name, MAX_NAME);
         put_text(&mut out, &self.platform, MAX_PLATFORM);
         put_addrs(&mut out, &self.seen_at);
         put_local(&mut out, &self.local);
-        put_option(&mut out, self.rejoin.as_ref());
+        put_option(&mut out, self.rejoin_proof.as_ref());
         out
     }
 
@@ -159,12 +164,11 @@ impl Knock {
         let mut r = Reader(plaintext);
         let knock = Knock {
             fingerprint: r.array()?,
-            ml_dsa_fingerprint: r.option()?,
             name: r.text(MAX_NAME)?,
             platform: r.text(MAX_PLATFORM)?,
             seen_at: r.addrs()?,
             local: r.local()?,
-            rejoin: r.option()?,
+            rejoin_proof: r.option()?,
         };
         r.0.is_empty().then_some(knock)
     }
@@ -282,12 +286,11 @@ mod tests {
     fn largest_knock() -> Knock {
         Knock {
             fingerprint: [1; 32],
-            ml_dsa_fingerprint: Some([2; 32]),
             name: "n".repeat(MAX_NAME),
             platform: "p".repeat(MAX_PLATFORM),
             seen_at: addrs(),
             local: vec!["[fd00::1]:9770".parse().unwrap(); MAX_LOCAL],
-            rejoin: Some([3; 16]),
+            rejoin_proof: Some([3; 16]),
         }
     }
 
@@ -315,17 +318,29 @@ mod tests {
         assert_eq!(hex(&keys.punch_tag(&ID)), "ab25b218050a949a");
     }
 
+    /// The host works the proof out again from the token it stored, so both ends must agree on
+    /// every byte that goes in.
+    #[test]
+    fn a_rejoin_proof_names_one_token_one_invite_and_one_device() {
+        let keys = Keys::new(&SECRET);
+        let (token, device) = ([5; 16], [1; 32]);
+        let proof = keys.rejoin_proof(&token, &device);
+        assert_eq!(hex(&proof), "7f52118e1c590cc92bbd6552cbe5d53e");
+        assert_ne!(proof, keys.rejoin_proof(&[6; 16], &device));
+        assert_ne!(proof, keys.rejoin_proof(&token, &[2; 32]));
+        assert_ne!(proof, Keys::new(&[0; 10]).rejoin_proof(&token, &device));
+    }
+
     #[test]
     fn plaintexts_round_trip_and_fit_a_datagram() {
         let keys = Keys::new(&SECRET);
         let smallest = Knock {
             fingerprint: [1; 32],
-            ml_dsa_fingerprint: None,
             name: String::new(),
             platform: String::new(),
             seen_at: Addrs::default(),
             local: Vec::new(),
-            rejoin: None,
+            rejoin_proof: None,
         };
         for knock in [largest_knock(), smallest] {
             let sealed = keys.seal_knock(&ID, &knock);
