@@ -234,9 +234,7 @@ fn windows_term_ladder(shared: &LeaseShared) {
 /// [`crate::launchreg`] and what descends from it ([`crate::procscan::tree`]), nothing
 /// else. A shell the host started is in the set; the game is its child. For
 /// [`crate::session_settings::GameOnNewLaunch::End`] and [`super::end_detached`].
-/// No lease reports this exit. The emulator bindings go back in the caller:
-/// a new launch's prepare reverts them itself, after which a revert here
-/// would undo that launch's own.
+/// The caller reports the exit and puts the emulator bindings back.
 ///
 /// Blocking, bounded by [`TERM_GRACE`].
 pub fn end_previous_launch(title: &str, procs: &[crate::procscan::ProcRef], why: &str) -> usize {
@@ -347,11 +345,14 @@ pub fn others_a_launch_ends(
 /// the new one starts; it has its own display, so the contention is moot.
 pub fn end_others_for_new_launch(fingerprint: Option<&str>, game_id: Option<&str>) {
     for other in others_a_launch_ends(fingerprint, game_id) {
-        end_previous_launch(
-            &other.game_id,
-            &other.procs,
-            "the player launched a different title",
-        );
+        let why = "the player launched a different title";
+        match crate::launchreg::take_detached(fingerprint, Some(&other.game_id)).pop() {
+            Some(left) => super::end_detached_blocking(left, why),
+            // A session still holds it, and its watcher reports the exit.
+            None => {
+                end_previous_launch(&other.game_id, &other.procs, why);
+            }
+        }
     }
 }
 
