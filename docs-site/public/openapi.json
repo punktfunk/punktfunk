@@ -13918,7 +13918,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Seconds from now until the access of those devices ends. Omit it beside `grants` for\naccess that stays.",
+            "description": "Seconds a device keeps its access, counted from when it is let in. Omit it beside\n`grants` for access that stays.",
             "minimum": 0
           },
           "grants": {
@@ -17405,25 +17405,29 @@
         "description": "One open invite. Its links are as good as a key: whoever has one can ask to be let in.",
         "required": [
           "id",
+          "link",
+          "web_link",
           "created_unix",
           "expires_unix",
           "state",
           "grants",
           "access_level",
-          "until_disconnect"
+          "until_disconnect",
+          "until_invite_ends"
         ],
         "properties": {
-          "access_expires_unix": {
+          "access_level": {
+            "type": "string",
+            "description": "The mask's name: `full`, `controller`, `view` or `custom`."
+          },
+          "access_secs": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64",
-            "description": "When that device's access ends, in host unix seconds. `null`: it stays."
-          },
-          "access_level": {
-            "type": "string",
-            "description": "The mask's name: `full`, `controller`, `view` or `custom`."
+            "description": "How long that device keeps its access, in seconds from when it is let in. `null`: no\nsuch limit.",
+            "minimum": 0
           },
           "created_unix": {
             "type": "integer",
@@ -17445,11 +17449,8 @@
             "example": "5f0c9a1e"
           },
           "link": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Opens the Punktfunk app. `null` while no invite server is chosen."
+            "type": "string",
+            "description": "Opens the Punktfunk app."
           },
           "state": {
             "$ref": "#/components/schemas/InviteState",
@@ -17459,11 +17460,12 @@
             "type": "boolean",
             "description": "The device's access also ends once it disconnects."
           },
+          "until_invite_ends": {
+            "type": "boolean",
+            "description": "The device's access lasts as long as the invite."
+          },
           "web_link": {
-            "type": [
-              "string",
-              "null"
-            ],
+            "type": "string",
             "description": "The same invite as a web page, for a friend without the app."
           }
         }

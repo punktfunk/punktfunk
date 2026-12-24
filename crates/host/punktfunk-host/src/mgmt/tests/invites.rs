@@ -1,4 +1,4 @@
-//! The friend invites: what they answer, and the three reasons a host makes none.
+//! The friend invites: what they answer, and the reasons a host makes none.
 
 use super::*;
 use crate::invites::{Invites, LinkHost};
@@ -13,7 +13,7 @@ fn state_with(server: &'static str, refused: Option<Code>) -> Arc<AppState> {
         name: "test-host",
     };
     let path = crate::test_support::scratch().join("invites.json");
-    let invites = Invites::open(path, move || server.into(), refused, host);
+    let invites = Invites::open(path, move || server.into(), move || refused, host);
     assert!(state.invites.set(Arc::new(invites)).is_ok());
     state
 }
@@ -31,7 +31,8 @@ async fn an_invite_is_made_listed_and_closed() {
     assert_eq!(made["expires_unix"], made_at + 24 * 3600);
     // Left out, the access is a controller for as long as the invite.
     assert_eq!(made["access_level"], "controller");
-    assert_eq!(made["access_expires_unix"], made["expires_unix"]);
+    assert_eq!(made["until_invite_ends"], true);
+    assert!(made["access_secs"].is_null());
     assert_eq!(made["state"], "connecting");
     let link = made["link"].as_str().unwrap();
     assert!(link.starts_with("punktfunk://invite/"), "{link}");
@@ -63,12 +64,13 @@ async fn an_invite_is_made_listed_and_closed() {
 async fn an_invite_gives_the_access_that_was_picked() {
     let app = test_app(state_with("invite.example.org", None), None);
     let body = serde_json::json!({
-        "lifetime_secs": 604800, "grants": 0, "until_disconnect": true,
+        "lifetime_secs": 604800, "grants": 0, "expires_in_secs": 7200, "until_disconnect": true,
     });
     let (s, made) = make(&app, body).await;
     assert_eq!(s, StatusCode::CREATED, "{made}");
     assert_eq!(made["access_level"], "view");
-    assert!(made["access_expires_unix"].is_null());
+    assert_eq!(made["access_secs"], 7200);
+    assert_eq!(made["until_invite_ends"], false);
     assert_eq!(made["until_disconnect"], true);
 }
 
@@ -89,7 +91,6 @@ async fn an_invite_lasts_seven_days_at_most() {
 #[tokio::test]
 async fn a_host_that_makes_no_invite_says_why() {
     let named = "invite.example.org";
-    let seats = super::door::a_box_with_seats();
     let hosts = [
         (test_app(state_with("", None), None), "invite_no_server"),
         (
@@ -102,10 +103,6 @@ async fn a_host_that_makes_no_invite_says_why() {
         ),
         (
             test_app(state_with(named, Some(Code("invite_seats"))), None),
-            "invite_seats",
-        ),
-        (
-            test_app_door(state_with(named, None), None, seats),
             "invite_seats",
         ),
     ];

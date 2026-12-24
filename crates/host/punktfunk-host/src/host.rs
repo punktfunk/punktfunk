@@ -43,9 +43,14 @@ fn open_invites(
             .map(hex::encode)
             .map_err(|e| anyhow::anyhow!("host certificate fingerprint: {e}"))
     };
-    let refused = match pf_paths::seat::role() {
-        pf_paths::seat::HostRole::Plain if require_pairing => None,
-        pf_paths::seat::HostRole::Plain => Some(Code("invite_pairing_off")),
+    // On Windows seats turn on and off while this host runs. On Linux they change its role.
+    let refused = move || match pf_paths::seat::role() {
+        pf_paths::seat::HostRole::Plain if !require_pairing => Some(Code("invite_pairing_off")),
+        pf_paths::seat::HostRole::Plain
+            if !(crate::seats::has_supervisor() && crate::seats::enabled()) =>
+        {
+            None
+        }
         _ => Some(Code("invite_seats")),
     };
     Ok(crate::invites::Invites::open(

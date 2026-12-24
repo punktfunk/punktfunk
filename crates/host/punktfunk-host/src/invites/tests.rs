@@ -8,19 +8,28 @@ use pf_invite::Message;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 
-const ACCESS: Access = Access {
+const GRANT: Grant = Grant {
     grants: 0x3f,
-    expires_unix: None,
+    secs: Some(3600),
     until_disconnect: false,
+    with_invite: false,
 };
 
+fn named_host(name: &str) -> LinkHost<'_> {
+    LinkHost {
+        fp: "ab",
+        pq: "cd",
+        name,
+    }
+}
+
 fn open_at(path: PathBuf, server: impl Fn() -> String + Send + Sync + 'static) -> Invites {
-    let host = LinkHost {
-        fp: &"ab".repeat(32),
-        pq: &"cd".repeat(32),
-        name: "Anna's PC & co",
-    };
-    Invites::open(path, server, None, host)
+    Invites::open(path, server, || None, named_host("PC"))
+}
+
+/// The setting of a host whose operator chose a server.
+fn chosen() -> String {
+    "invite.example.org".into()
 }
 
 fn file() -> PathBuf {
@@ -34,17 +43,17 @@ fn in_an_hour() -> i64 {
 #[test]
 fn an_invite_survives_a_restart_in_an_owner_only_file() {
     let path = file();
-    let made = open_at(path.clone(), String::new)
-        .create(in_an_hour(), ACCESS)
+    let made = open_at(path.clone(), chosen)
+        .create(in_an_hour(), GRANT)
         .unwrap();
-    let again = open_at(path.clone(), String::new);
+    let again = open_at(path.clone(), chosen);
     let [kept] = &again.list()[..] else {
         panic!("one invite")
     };
     assert_eq!(kept.id, made.id);
     assert_eq!((kept.secret, kept.token), (made.secret, made.token));
     assert_eq!(kept.expires_unix, made.expires_unix);
-    assert!(kept.access == ACCESS);
+    assert!(kept.grant == GRANT);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -53,15 +62,15 @@ fn an_invite_survives_a_restart_in_an_owner_only_file() {
     }
     assert!(again.close(&made.id).unwrap());
     assert!(!again.close(&made.id).unwrap());
-    assert!(open_at(path, String::new).list().is_empty());
+    assert!(open_at(path, chosen).list().is_empty());
 }
 
 #[test]
 fn an_ended_invite_is_not_open() {
-    let invites = open_at(file(), String::new);
+    let invites = open_at(file(), chosen);
     let now = crate::clock::unix_secs();
-    invites.create(now, ACCESS).unwrap();
-    let open = invites.create(now + 3600, ACCESS).unwrap();
+    invites.create(now, GRANT).unwrap();
+    let open = invites.create(now + 3600, GRANT).unwrap();
     let ids: Vec<_> = invites.list().into_iter().map(|i| i.id).collect();
     assert_eq!(ids, [open.id]);
 }
@@ -71,22 +80,19 @@ fn a_failed_save_leaves_the_invites_as_they_were() {
     // The store's own path is a directory, so no file can take its place.
     let path = crate::test_support::scratch();
     std::fs::write(path.join("in the way"), "").unwrap();
-    let invites = open_at(path, String::new);
-    assert!(invites.create(in_an_hour(), ACCESS).is_err());
+    let invites = open_at(path, chosen);
+    assert!(invites.create(in_an_hour(), GRANT).is_err());
     assert!(invites.list().is_empty());
 }
 
 #[test]
 fn the_link_names_the_server_the_host_and_its_pins() {
-    let invites = open_at(file(), || " invite.example.org:9000 ".into());
-    let mut invite = invites.create(in_an_hour(), ACCESS).unwrap();
+    let server = || " invite.example.org:9000 ".into();
+    let invites = Invites::open(file(), server, || None, named_host("Anna's PC"));
+    let mut invite = invites.create(in_an_hour(), GRANT).unwrap();
     invite.secret = *b"0123456789";
-    let (link, web) = invites.links(&invite).unwrap();
-    let rest = format!(
-        "60RK4CSM6MV3EE1S?server=invite.example.org:9000&fp={}&pq={}&name=Anna%27s%20PC%20%26%20co",
-        "ab".repeat(32),
-        "cd".repeat(32)
-    );
+    let (link, web) = invites.links(&invite);
+    let rest = "60RK4CSM6MV3EE1S?server=invite.example.org:9000&fp=ab&pq=cd&name=Anna%27s%20PC";
     assert_eq!(link, format!("punktfunk://invite/{rest}"));
     assert_eq!(web, format!("https://punktfunk.unom.io/invite#{rest}"));
     let code = link["punktfunk://invite/".len()..].split('?').next();
@@ -94,7 +100,46 @@ fn the_link_names_the_server_the_host_and_its_pins() {
         pf_invite::parse_link_code(code.unwrap()),
         Some(invite.secret)
     );
-    assert!(open_at(file(), String::new).links(&invite).is_none());
+}
+
+#[test]
+fn a_host_name_in_a_link_keeps_only_unreserved_characters() {
+    assert_eq!(query_value("aZ09-._~"), "aZ09-._~");
+    assert_eq!(query_value(":@&=+#'"), "%3A%40%26%3D%2B%23%27");
+    assert_eq!(query_value("Büro PC"), "B%C3%BCro%20PC");
+}
+
+#[test]
+fn an_invite_closes_once_the_setting_names_another_server() {
+    let path = file();
+    let setting = Arc::new(Mutex::new(chosen()));
+    let read = setting.clone();
+    let invites = open_at(path.clone(), move || read.lock().unwrap().clone());
+    let set = |to: &str| {
+        *setting.lock().unwrap() = to.into();
+        invites.server_changed();
+    };
+    let invite = invites.create(in_an_hour(), GRANT).unwrap();
+    // The same server, spelled another way.
+    set("Invite.Example.org:9770 ");
+    assert_eq!(invites.list().len(), 1);
+    assert!(invites
+        .links(&invite)
+        .0
+        .contains("?server=invite.example.org&"));
+    set("other.example.org");
+    assert!(invites.list().is_empty());
+    invites.create(in_an_hour(), GRANT).unwrap();
+    set("");
+    assert!(invites.list().is_empty());
+
+    // Across a restart.
+    set("invite.example.org");
+    invites.create(in_an_hour(), GRANT).unwrap();
+    assert_eq!(open_at(path.clone(), chosen).list().len(), 1);
+    let other = || "other.example.org".into();
+    assert!(open_at(path.clone(), other).list().is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), b"[]");
 }
 
 #[test]
@@ -113,6 +158,7 @@ fn a_server_is_a_name_with_an_optional_port() {
         "[::1]:99",
         "::1",
         "a b",
+        "a_b",
         "a/b",
         "a&fp=1",
         "https://a",
@@ -214,6 +260,7 @@ fn kind(datagram: &[u8]) -> &'static str {
 struct FakeHost {
     invites: Arc<Invites>,
     setting: Arc<Mutex<String>>,
+    refused: Arc<Mutex<Option<Code>>>,
     addr: SocketAddr,
     _endpoint: quinn::Endpoint,
 }
@@ -231,13 +278,20 @@ impl FakeHost {
             )
             .unwrap();
         let setting = Arc::new(Mutex::new(server.addr.to_string()));
-        let chosen = setting.clone();
-        let invites = Arc::new(open_at(file(), move || chosen.lock().unwrap().clone()));
+        let refused = Arc::new(Mutex::new(None));
+        let (chosen, why) = (setting.clone(), refused.clone());
+        let invites = Arc::new(Invites::open(
+            file(),
+            move || chosen.lock().unwrap().clone(),
+            move || *why.lock().unwrap(),
+            named_host("PC"),
+        ));
         let addr = socket.local_addr().unwrap();
         tokio::spawn(run(invites.clone(), Arc::new(socket), packets, every));
         FakeHost {
             invites,
             setting,
+            refused,
             addr,
             _endpoint: endpoint,
         }
@@ -266,8 +320,8 @@ async fn a_host_contacts_the_server_only_while_an_invite_is_open() {
     assert!(server.got.lock().unwrap().is_empty());
 
     let made = std::time::Instant::now();
-    let first = host.invites.create(in_an_hour(), ACCESS).unwrap();
-    let second = host.invites.create(in_an_hour(), ACCESS).unwrap();
+    let first = host.invites.create(in_an_hour(), GRANT).unwrap();
+    let second = host.invites.create(in_an_hour(), GRANT).unwrap();
     eventually("both registered", || {
         let open = host.invites.list();
         open.iter().all(|i| i.state() == InviteState::Registered)
@@ -297,7 +351,7 @@ async fn a_host_contacts_the_server_only_while_an_invite_is_open() {
 async fn a_cookie_the_server_no_longer_takes_is_renewed() {
     let server = FakeServer::start(true);
     let host = FakeHost::start(&server, Duration::from_millis(200));
-    let invite = host.invites.create(in_an_hour(), ACCESS).unwrap();
+    let invite = host.invites.create(in_an_hour(), GRANT).unwrap();
     eventually("registered", || server.knows(&invite)).await;
     *server.skew.lock().unwrap() = Duration::from_secs(300);
     assert!(!server.knows(&invite));
@@ -310,7 +364,7 @@ async fn a_cookie_the_server_no_longer_takes_is_renewed() {
 async fn closing_with_an_old_cookie_unregisters_with_the_new_one() {
     let server = FakeServer::start(true);
     let host = FakeHost::start(&server, REGISTER_EVERY);
-    let invite = host.invites.create(in_an_hour(), ACCESS).unwrap();
+    let invite = host.invites.create(in_an_hour(), GRANT).unwrap();
     eventually("registered", || host.state() == InviteState::Registered).await;
     *server.skew.lock().unwrap() = Duration::from_secs(300);
     host.invites.close(&invite.id).unwrap();
@@ -322,29 +376,47 @@ async fn an_invite_that_ends_is_unregistered_and_leaves_the_file() {
     let server = FakeServer::start(true);
     let host = FakeHost::start(&server, Duration::from_millis(200));
     let soon = crate::clock::unix_secs() + 2;
-    let invite = host.invites.create(soon, ACCESS).unwrap();
+    let invite = host.invites.create(soon, GRANT).unwrap();
     eventually("registered", || server.knows(&invite)).await;
     eventually("forgotten", || !server.knows(&invite)).await;
     assert_eq!(std::fs::read(&host.invites.path).unwrap(), b"[]");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_server_setting_moves_the_invites_there() {
+async fn another_server_setting_unregisters_the_invites_at_the_old_one() {
     let (old, new) = (FakeServer::start(true), FakeServer::start(true));
     let host = FakeHost::start(&old, REGISTER_EVERY);
-    let invite = host.invites.create(in_an_hour(), ACCESS).unwrap();
+    let invite = host.invites.create(in_an_hour(), GRANT).unwrap();
     eventually("registered", || old.knows(&invite)).await;
     *host.setting.lock().unwrap() = new.addr.to_string();
     host.invites.server_changed();
+    eventually("forgotten", || !old.knows(&invite)).await;
+    assert!(new.got.lock().unwrap().is_empty());
+    let invite = host.invites.create(in_an_hour(), GRANT).unwrap();
     eventually("at the new server", || new.knows(&invite)).await;
-    eventually("not at the old one", || !old.knows(&invite)).await;
+}
+
+/// Seats that turn on while the host runs stop the registration, and off again renew it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_that_begins_to_refuse_leaves_the_server() {
+    let server = FakeServer::start(true);
+    let host = FakeHost::start(&server, Duration::from_millis(100));
+    let invite = host.invites.create(in_an_hour(), GRANT).unwrap();
+    eventually("registered", || server.knows(&invite)).await;
+    *host.refused.lock().unwrap() = Some(Code("invite_seats"));
+    eventually("forgotten", || !server.knows(&invite)).await;
+    let sent = server.got.lock().unwrap().len();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.got.lock().unwrap().len(), sent);
+    *host.refused.lock().unwrap() = None;
+    eventually("registered again", || server.knows(&invite)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_server_that_never_answers_shows_on_the_invite() {
     let server = FakeServer::start(false);
     let host = FakeHost::start(&server, Duration::from_millis(50));
-    host.invites.create(in_an_hour(), ACCESS).unwrap();
+    host.invites.create(in_an_hour(), GRANT).unwrap();
     assert_eq!(host.state(), InviteState::Connecting);
     eventually("no answer", || host.state() == InviteState::NoAnswer).await;
 }

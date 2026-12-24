@@ -6,7 +6,6 @@
 //! [`Closing`] have no `Debug`.
 
 use crate::mgmt::shared::Code;
-use crate::native_pairing::Access;
 use pf_invite::Addrs;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -32,6 +31,30 @@ pub(crate) const MAX_LIFETIME: i64 = 7 * 24 * 3600;
 /// The longest host label a client reads from a link, in characters.
 const MAX_NAME: usize = 64;
 
+/// The access the operator picked for the devices of an invite. Its time runs from the moment
+/// a device is let in, so the end of a device's access is worked out then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Grant {
+    /// `GRANT_*` bits.
+    pub(crate) grants: u32,
+    /// How long a device keeps its access, in seconds. `None` is no limit.
+    pub(crate) secs: Option<u64>,
+    /// The access ends once the device disconnects.
+    pub(crate) until_disconnect: bool,
+    /// The access lasts as long as the invite. `secs` and `until_disconnect` are unset beside it.
+    pub(crate) with_invite: bool,
+}
+
+impl Grant {
+    /// What a device gets when the operator picked nothing.
+    pub(crate) const DEFAULT: Grant = Grant {
+        grants: punktfunk_core::quic::GRANT_PRESET_CONTROLLER_ONLY,
+        secs: None,
+        until_disconnect: false,
+        with_invite: true,
+    };
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Invite {
     /// Names the invite in the management API. It says nothing about the secret.
@@ -40,10 +63,12 @@ pub(crate) struct Invite {
     secret: [u8; 10],
     /// Proves to the invite server that a packet about this invite comes from its host.
     token: [u8; 16],
+    /// The invite server its links name. The invite never moves to another one.
+    server: String,
     pub(crate) created_unix: i64,
     pub(crate) expires_unix: i64,
     /// What a device let in through this invite gets.
-    pub(crate) access: Access,
+    pub(crate) grant: Grant,
     #[serde(skip)]
     contact: Contact,
 }
@@ -138,8 +163,8 @@ pub(crate) struct Invites {
     path: PathBuf,
     /// The invite server the operator chose, as typed; empty is none.
     server: Box<dyn Fn() -> String + Send + Sync>,
-    /// Why this host never makes an invite, whatever server is chosen.
-    refused: Option<Code>,
+    /// Why this host takes no part in invites now, whatever server is chosen.
+    refused: Box<dyn Fn() -> Option<Code> + Send + Sync>,
     /// `&fp=…&pq=…&name=…`, the end of every link.
     link_host: String,
     state: Mutex<State>,
@@ -149,31 +174,28 @@ pub(crate) struct Invites {
 
 impl Invites {
     /// Reads the invites kept at `path`. A file that can't be read counts as empty: the host
-    /// serves its paired devices either way.
+    /// serves its paired devices either way. `server` and `refused` are asked at each use.
     pub(crate) fn open(
         path: PathBuf,
         server: impl Fn() -> String + Send + Sync + 'static,
-        refused: Option<Code>,
+        refused: impl Fn() -> Option<Code> + Send + Sync + 'static,
         host: LinkHost,
     ) -> Self {
         let name: String = host.name.chars().take(MAX_NAME).collect();
-        let link_host = format!(
-            "&fp={}&pq={}&name={}",
-            host.fp,
-            host.pq,
-            crate::mgmt::path_segment(&name)
-        );
-        Invites {
+        let link_host = format!("&fp={}&pq={}&name={}", host.fp, host.pq, query_value(&name));
+        let invites = Invites {
             state: Mutex::new(State {
                 invites: load(&path),
                 ..State::default()
             }),
             path,
             server: Box::new(server),
-            refused,
+            refused: Box::new(refused),
             link_host,
             changed: Notify::new(),
-        }
+        };
+        invites.sweep(&mut invites.state());
+        invites
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -187,9 +209,10 @@ impl Invites {
         (!server.is_empty()).then(|| server.to_string())
     }
 
-    /// Why this host makes no invite now.
+    /// Why this host takes no part in invites now: it makes none, registers none and takes no
+    /// knock. The answer can change while the host runs.
     pub(crate) fn unavailable(&self) -> Option<Code> {
-        self.refused.or_else(|| match self.server() {
+        (self.refused)().or_else(|| match self.server() {
             None => Some(Code("invite_no_server")),
             Some(server) => parse_server(&server)
                 .is_none()
@@ -197,9 +220,22 @@ impl Invites {
         })
     }
 
-    /// The server setting changed: contact the new one.
+    /// The server setting changed: the invites made with another server close.
     pub(crate) fn server_changed(&self) {
+        self.sweep(&mut self.state());
         self.changed.notify_one();
+    }
+
+    /// Takes out every invite that ended, by its time or because the setting no longer names
+    /// the server its links name.
+    fn sweep(&self, state: &mut State) {
+        let server = self.server().unwrap_or_default();
+        let unix = crate::clock::unix_secs();
+        if state.end(|i| i.expires_unix <= unix || !same_server(&i.server, &server)) {
+            if let Err(e) = self.save(state) {
+                tracing::warn!(error = %e, "ended invites not removed from the file");
+            }
+        }
     }
 
     /// The host's own addresses as the invite server sees them.
@@ -219,9 +255,9 @@ impl Invites {
         open.cloned().collect()
     }
 
-    /// Makes an invite that ends at `expires_unix`. The caller checked [`Self::unavailable`] and
-    /// [`MAX_LIFETIME`]. On `Err` nothing was made.
-    pub(crate) fn create(&self, expires_unix: i64, access: Access) -> std::io::Result<Invite> {
+    /// Makes an invite at the chosen server that ends at `expires_unix`. The caller checked
+    /// [`Self::unavailable`] and [`MAX_LIFETIME`]. On `Err` nothing was made.
+    pub(crate) fn create(&self, expires_unix: i64, grant: Grant) -> std::io::Result<Invite> {
         let mut state = self.state();
         let id = loop {
             let id = hex::encode(rand::random::<[u8; 4]>());
@@ -233,9 +269,10 @@ impl Invites {
             id,
             secret: rand::random(),
             token: rand::random(),
+            server: self.server().unwrap_or_default(),
             created_unix: crate::clock::unix_secs(),
             expires_unix,
-            access,
+            grant,
             contact: Contact::default(),
         };
         state.invites.push(invite.clone());
@@ -271,13 +308,11 @@ impl Invites {
         pf_paths::replace_secret_file(&self.path, &bytes)
     }
 
-    /// The link that opens the app, and the same invite as a web address. `None` while no
-    /// server is chosen, which a link has to name.
-    pub(crate) fn links(&self, invite: &Invite) -> Option<(String, String)> {
-        let server = self.server()?;
+    /// The link that opens the app, and the same invite as a web address.
+    pub(crate) fn links(&self, invite: &Invite) -> (String, String) {
         let code = pf_invite::link_code(&invite.secret);
-        let invite = format!("{code}?server={server}{}", self.link_host);
-        Some((format!("{LINK}{invite}"), format!("{WEB_PAGE}{invite}")))
+        let invite = format!("{code}?server={}{}", invite.server, self.link_host);
+        (format!("{LINK}{invite}"), format!("{WEB_PAGE}{invite}"))
     }
 }
 
@@ -308,8 +343,29 @@ pub(crate) fn parse_server(text: &str) -> Option<(&str, u16)> {
         && host.len() <= 253
         && host
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b));
+            .all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b));
     named.then_some((host, port))
+}
+
+/// Whether two texts name one invite server. One that names none is no server at all.
+fn same_server(a: &str, b: &str) -> bool {
+    match (parse_server(a), parse_server(b)) {
+        (Some((a, ap)), Some((b, bp))) => ap == bp && a.eq_ignore_ascii_case(b),
+        _ => false,
+    }
+}
+
+/// `text` as a value in a link: every byte but `A-Z a-z 0-9 - . _ ~` as `%XX`. The invite page
+/// takes few characters beyond these as they are and refuses the link over any other.
+fn query_value(text: &str) -> String {
+    text.bytes().fold(String::new(), |mut out, b| {
+        match b {
+            b'-' | b'.' | b'_' | b'~' => out.push(b as char),
+            _ if b.is_ascii_alphanumeric() => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+        out
+    })
 }
 
 /// The wait before the next packet after `misses` unanswered ones: 1 s, doubled each time, never

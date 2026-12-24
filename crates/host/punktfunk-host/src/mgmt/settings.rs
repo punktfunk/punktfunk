@@ -110,7 +110,7 @@ pub(crate) struct HostSettingsPatch(BTreeMap<String, Value>);
 /// Whether this box runs seats, for the Seat defaults. A seat host has none to set.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SeatsOn {
-    pub(super) full: bool,
+    full: bool,
 }
 
 pub(crate) async fn seats_on() -> SeatsOn {

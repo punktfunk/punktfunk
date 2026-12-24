@@ -35,17 +35,14 @@ struct Client {
     lookup: Option<JoinHandle<Option<SocketAddr>>>,
 }
 
-/// Keeps `invites` registered until the endpoint behind `packets` is gone. A host that refuses
-/// to make invites contacts no server for the ones its file still holds.
+/// Keeps `invites` registered until the endpoint behind `packets` is gone. While the host takes
+/// no part in invites it contacts no server for the ones its file still holds.
 pub(crate) async fn run(
     invites: Arc<Invites>,
     socket: Arc<UdpSocket>,
     mut packets: InvitePackets,
     every: Duration,
 ) {
-    if invites.refused.is_some() {
-        return;
-    }
     let mut client = Client {
         invites: invites.clone(),
         socket,
@@ -107,12 +104,14 @@ impl Client {
         let now = Instant::now();
         let unix = crate::clock::unix_secs();
 
-        if state.end(|i| i.expires_unix <= unix) {
-            if let Err(e) = invites.save(state) {
-                tracing::warn!(error = %e, "ended invites not removed from the file");
-            }
+        invites.sweep(state);
+        // The reason can pass while the host runs, so an invite that is still open is looked
+        // at again.
+        if invites.unavailable().is_some() {
+            self.leave(state);
+            return (!state.invites.is_empty()).then(|| now + self.every);
         }
-        let server = invites.server().filter(|s| parse_server(s).is_some());
+        let server = invites.server();
         if server != self.server {
             self.leave(state);
             self.server = server;
@@ -122,9 +121,7 @@ impl Client {
             self.leave(state);
             return None;
         }
-        if self.server.is_some() {
-            self.register(state, now);
-        }
+        self.register(state, now);
 
         let ends = state.invites.iter().map(|i| {
             let left = u64::try_from(i.expires_unix - unix).unwrap_or(0);

@@ -1,13 +1,12 @@
 //! `/invites` — the friend invites this host made: list them with their links, make one, close
 //! one. An invite opens this host's own desktop, so a box with seats makes none.
 
-use super::native::{access_level, chosen_access, reject_lone_until_disconnect, reject_reserved};
+use super::native::{access_level, reject_lone_until_disconnect, reject_reserved};
 use super::shared::*;
 use crate::invites::{
-    Invite, InviteState, Invites, DEFAULT_LIFETIME, MAX_LIFETIME, PUNKTFUNK_SERVER,
+    Grant, Invite, InviteState, Invites, DEFAULT_LIFETIME, MAX_LIFETIME, PUNKTFUNK_SERVER,
 };
-use crate::native_pairing::Access;
-use punktfunk_core::quic::GRANT_PRESET_CONTROLLER_ONLY;
+use punktfunk_core::quic::GRANT_ALL;
 
 #[derive(Serialize, ToSchema)]
 pub(crate) struct InviteList {
@@ -28,10 +27,10 @@ pub(crate) struct InviteList {
 pub(crate) struct InviteInfo {
     #[schema(example = "5f0c9a1e")]
     id: String,
-    /// Opens the Punktfunk app. `null` while no invite server is chosen.
-    link: Option<String>,
+    /// Opens the Punktfunk app.
+    link: String,
     /// The same invite as a web page, for a friend without the app.
-    web_link: Option<String>,
+    web_link: String,
     created_unix: i64,
     /// The end, in host wall-clock unix seconds.
     expires_unix: i64,
@@ -41,10 +40,13 @@ pub(crate) struct InviteInfo {
     grants: u32,
     /// The mask's name: `full`, `controller`, `view` or `custom`.
     access_level: String,
-    /// When that device's access ends, in host unix seconds. `null`: it stays.
-    access_expires_unix: Option<i64>,
+    /// How long that device keeps its access, in seconds from when it is let in. `null`: no
+    /// such limit.
+    access_secs: Option<u64>,
     /// The device's access also ends once it disconnects.
     until_disconnect: bool,
+    /// The device's access lasts as long as the invite.
+    until_invite_ends: bool,
 }
 
 /// How long the invite is open and what it gives. With no access field a device gets a
@@ -56,15 +58,15 @@ pub(crate) struct CreateInvite {
     lifetime_secs: Option<i64>,
     /// Grant mask for each device let in. Reserved bits are refused (400).
     grants: Option<u32>,
-    /// Seconds from now until the access of those devices ends. Omit it beside `grants` for
-    /// access that stays.
+    /// Seconds a device keeps its access, counted from when it is let in. Omit it beside
+    /// `grants` for access that stays.
     expires_in_secs: Option<u64>,
     /// End a device's access once it disconnects. Needs `grants` or `expires_in_secs`.
     until_disconnect: Option<bool>,
 }
 
 fn info(invites: &Invites, invite: &Invite) -> InviteInfo {
-    let (link, web_link) = invites.links(invite).unzip();
+    let (link, web_link) = invites.links(invite);
     InviteInfo {
         id: invite.id.clone(),
         link,
@@ -72,10 +74,11 @@ fn info(invites: &Invites, invite: &Invite) -> InviteInfo {
         created_unix: invite.created_unix,
         expires_unix: invite.expires_unix,
         state: invite.state(),
-        grants: invite.access.grants,
-        access_level: access_level(Some(invite.access.grants)).into(),
-        access_expires_unix: invite.access.expires_unix,
-        until_disconnect: invite.access.until_disconnect,
+        grants: invite.grant.grants,
+        access_level: access_level(Some(invite.grant.grants)).into(),
+        access_secs: invite.grant.secs,
+        until_disconnect: invite.grant.until_disconnect,
+        until_invite_ends: invite.grant.with_invite,
     }
 }
 
@@ -85,14 +88,6 @@ fn no_store() -> Response {
         StatusCode::SERVICE_UNAVAILABLE,
         "this host keeps no invites",
     )
-}
-
-/// Why this host makes no invite now. Seats can turn on while it runs, so they are asked here.
-async fn unavailable(st: &MgmtState, invites: &Invites) -> Option<Code> {
-    if st.door.is_some() || super::settings::seats_on().await.full {
-        return Some(Code("invite_seats"));
-    }
-    invites.unavailable()
 }
 
 /// List the friend invites
@@ -113,11 +108,10 @@ pub(crate) async fn list_invites(State(st): State<Arc<MgmtState>>) -> Response {
     let Some(invites) = st.app.invites.get() else {
         return no_store();
     };
-    let unavailable = unavailable(&st, invites).await;
     Json(InviteList {
         server: invites.server(),
         punktfunk_server: PUNKTFUNK_SERVER.into(),
-        unavailable: unavailable.map(|code| ApiError::coded(code.0)),
+        unavailable: invites.unavailable().map(|code| ApiError::coded(code.0)),
         invites: invites.list().iter().map(|i| info(invites, i)).collect(),
     })
     .into_response()
@@ -161,17 +155,20 @@ pub(crate) async fn create_invite(
     }) {
         return r;
     }
-    if let Some(code) = unavailable(&st, invites).await {
+    if let Some(code) = invites.unavailable() {
         return api_error_coded(StatusCode::CONFLICT, code.0);
     }
     let expires_unix = crate::clock::unix_secs() + lifetime;
-    let access = chosen_access(req.grants, req.expires_in_secs, req.until_disconnect);
-    let access = access.unwrap_or(Access {
-        grants: GRANT_PRESET_CONTROLLER_ONLY,
-        expires_unix: Some(expires_unix),
-        until_disconnect: false,
-    });
-    match invites.create(expires_unix, access) {
+    let grant = match (req.grants, req.expires_in_secs) {
+        (None, None) => Grant::DEFAULT,
+        (grants, secs) => Grant {
+            grants: grants.unwrap_or(GRANT_ALL),
+            secs,
+            until_disconnect: req.until_disconnect.unwrap_or(false),
+            with_invite: false,
+        },
+    };
+    match invites.create(expires_unix, grant) {
         Ok(invite) => {
             tracing::info!(id = %invite.id, lifetime, "management API: friend invite made");
             (StatusCode::CREATED, Json(info(invites, &invite))).into_response()

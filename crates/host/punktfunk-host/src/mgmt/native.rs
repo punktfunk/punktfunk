@@ -48,7 +48,7 @@ pub(crate) fn reject_reserved(grants: u32) -> Option<Response> {
 /// Merge optional `grants` + `expires_in_secs`. `None` when both omitted
 /// (pre-grants behavior). Else grants-only is permanent, expiry-only is full
 /// until then. Caller already ran [`reject_reserved`].
-pub(super) fn chosen_access(
+fn chosen_access(
     grants: Option<u32>,
     expires_in_secs: Option<u64>,
     until_disconnect: Option<bool>,
