@@ -56,21 +56,18 @@ export const INVITE_ACCESS: AccessDraft = {
 };
 
 /**
- * The host ties access to the invite's end only for its default access, Controller only. Any
- * other level falls back to the shortest expiry the picker has.
+ * The create call's body. Without any duration field the host ends access with the invite, so
+ * access that never expires has to say `until_invite_ends: false`.
  */
-export const settleAccess = (draft: AccessDraft): AccessDraft =>
-	draft.expiry === "invite" && draft.grants !== PRESET_CONTROLLER
-		? { ...draft, expiry: "session" }
-		: draft;
-
-/** The create call's body. With no access field the host gives its default access. */
 export const inviteBody = (
 	draft: AccessDraft,
+	sharesScreen: boolean,
 	lifetime: number,
 ): CreateInvite => ({
 	lifetime_secs: lifetime,
-	...(draft.expiry === "invite" ? {} : grantFields(draft, true)),
+	shares_screen: sharesScreen,
+	...grantFields(draft, true),
+	until_invite_ends: draft.expiry === "invite",
 });
 
 export async function makeInvite(

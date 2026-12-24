@@ -441,6 +441,7 @@ const invite: InviteInfo = {
 	access_level: "controller",
 	until_disconnect: false,
 	until_invite_ends: true,
+	shares_screen: true,
 	knocks: [],
 	devices: [],
 };
@@ -470,7 +471,13 @@ export const inviteList: InviteList = {
 				},
 			],
 		},
-		{ ...invite, id: "77aa01bc", state: "no_answer", grants: 0 },
+		{
+			...invite,
+			id: "77aa01bc",
+			state: "no_answer",
+			grants: 0,
+			shares_screen: false,
+		},
 	],
 };
 

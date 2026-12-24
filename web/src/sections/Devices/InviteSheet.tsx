@@ -26,7 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Segmented } from "@/components/ui/segmented";
 import { m } from "@/paraglide/messages";
-import { AccessPicker, PRESET_CONTROLLER } from "./access";
+import { AccessPicker } from "./access";
 import {
 	chosenServer,
 	DAY,
@@ -39,11 +39,10 @@ import {
 	refusalText,
 	type ServerPick,
 	saveInviteServer,
-	settleAccess,
 	WEEK,
 } from "./invites";
 
-const PRIVACY_POLICY = "https://punktfunk.unom.io/en/legal/privacy";
+const PRIVACY_POLICY = "https://punktfunk.unom.io/legal/privacy";
 
 /** Invite a friend: pick an invite server once, choose what the invite gives, send its link. */
 export const InviteSheet: FC<{
@@ -182,7 +181,7 @@ export const ServerChoice: FC<{
 					onPick={() => setPick("own")}
 				>
 					<p className="text-xs text-muted-foreground">
-						<DocsLink path="friends-over-the-internet">
+						<DocsLink path="run-an-invite-server">
 							{m.invite_choice_own_docs()}
 						</DocsLink>
 					</p>
@@ -265,16 +264,41 @@ export const InviteForm: FC<{
 	error: string | null;
 }> = ({ onCreate, onCancel, isPending, failure, error }) => {
 	const [access, setAccess] = useState(INVITE_ACCESS);
+	const [mine, setMine] = useState(true);
 	const [lifetime, setLifetime] = useState(DAY);
 	const [password, setPassword] = useState("");
 	return (
 		<div className="space-y-4">
 			<AccessPicker
 				value={access}
-				onChange={(next) => setAccess(settleAccess(next))}
+				onChange={setAccess}
 				idPrefix="invite"
-				allowInviteExpiry={access.grants === PRESET_CONTROLLER}
+				allowInviteExpiry
 			/>
+			<div className="space-y-2">
+				<p className="text-sm font-medium">{m.invite_sees()}</p>
+				<Segmented
+					label={m.invite_sees()}
+					value={mine}
+					onPick={setMine}
+					options={[
+						[true, m.invite_sees_mine()],
+						[false, m.invite_sees_own()],
+					]}
+				/>
+				<p className="text-xs text-muted-foreground">
+					{mine ? (
+						<>
+							{m.invite_sees_mine_hint()} {m.invite_sees_mine_idle_hint()}{" "}
+							<DocsLink path="friends-over-the-internet#what-your-friend-sees">
+								{m.invite_sees_mine_docs()}
+							</DocsLink>
+						</>
+					) : (
+						m.invite_sees_own_hint()
+					)}
+				</p>
+			</div>
 			<div className="space-y-2">
 				<p className="text-sm font-medium">{m.invite_lifetime()}</p>
 				<Segmented
@@ -293,7 +317,7 @@ export const InviteForm: FC<{
 				onSubmit={(e) => {
 					e.preventDefault();
 					if (!isPending && password.length > 0)
-						onCreate(inviteBody(access, lifetime), password);
+						onCreate(inviteBody(access, mine, lifetime), password);
 				}}
 			>
 				<PasswordConfirmField
