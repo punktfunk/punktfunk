@@ -202,6 +202,44 @@ fn page_under_cards() -> (Tree, NodeId, Vec<NodeId>) {
     (tree, scroll, cards)
 }
 
+/// From a card of a row that has gone along to what stands below and to its right: the plate goes there
+/// as it does from the row's first card, with its right side ahead, though the row counts its places
+/// from its own start.
+#[test]
+fn a_plate_leaves_a_row_that_scrolled_the_way_it_goes() {
+    let went = |right: &[MenuDir]| -> Vec<Rect> {
+        let (mut tree, scroll, cards) = page_under_cards();
+        let below = block(&mut tree, 50.0);
+        tree.set(below, Attr::Width(Some(150.0)));
+        tree.set(below, Attr::Id(Some("below".into())));
+        let [line, air] = [Kind::Row, Kind::Column].map(|kind| tree.create(kind));
+        tree.set(air, Attr::Width(Some(100.0)));
+        tree.append(line, air);
+        tree.append(line, below);
+        let next = tree.child(scroll, 1);
+        tree.insert(next, line, false);
+        rest_after(&mut tree, right);
+        assert_eq!(tree.on_screen(cards[right.len()]).left, 0.0);
+        tree.focus_on("below", &mut |_, _| false);
+        let plate = |_| {
+            crate::el::frame_begins();
+            frame(&mut tree);
+            crate::el::drawn()[0].rect
+        };
+        (0..60).map(plate).collect()
+    };
+    let (first, second) = (went(&[]), went(&[MenuDir::Right]));
+    for (a, b) in first.iter().zip(&second) {
+        let off = [
+            a.left - b.left,
+            a.top - b.top,
+            a.right - b.right,
+            a.bottom - b.bottom,
+        ];
+        assert!(off.iter().all(|by| by.abs() < 0.1), "{a:?} and {b:?}");
+    }
+}
+
 /// A wheel over a carousel and a jump in it go along its cards, though a page runs down around it.
 /// Over what listens for a wheel it goes to that, wherever focus is.
 #[test]

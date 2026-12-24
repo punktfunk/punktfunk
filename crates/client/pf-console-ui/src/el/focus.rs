@@ -314,8 +314,9 @@ impl Plate {
                 f64::from(shift.0 - self.shift.0),
                 f64::from(shift.1 - self.shift.1),
             );
-            for (s, d) in e.iter_mut().zip([dx, dy, dx, dy, 0.0]) {
-                s.pos += d;
+            for (i, d) in [dx, dy, dx, dy].into_iter().enumerate() {
+                e[i].pos += d;
+                self.goal[i] += d;
             }
             self.arriving = true;
         }
@@ -397,7 +398,7 @@ impl Plate {
 
     /// The plate leaves a scroll for the scroll `space`, shifted by `shift` this frame: it stands
     /// `by` px further in that one's content and goes `speed` px a second faster, so that on screen
-    /// it goes on as it went.
+    /// it goes on as it went. The next hop's way is told from where its last goal is there.
     pub(crate) fn pass(
         &mut self,
         by: (f32, f32),
@@ -414,6 +415,9 @@ impl Plate {
         {
             edge.pos += f64::from(by);
             edge.vel += f64::from(speed);
+        }
+        for (goal, by) in self.goal.iter_mut().zip([by.0, by.1].repeat(2)) {
+            *goal += f64::from(by);
         }
         (self.space, self.shift, self.arriving) = (space, shift, true);
         (self.held_before, self.before) = (self.holds, Spring::rest(1.0));
