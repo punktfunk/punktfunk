@@ -14,13 +14,14 @@
 //! its slot, for good.
 
 use crate::ffi::{self, LayerEye, SwapDesc, SwapSet};
+use crate::fov;
 use crate::gpu::{Gpu, FORMATS};
 use crate::link::{Events, Shared};
 use crate::sync::State;
 use ash::vk;
 use pf_vr_proto::msg::{range, semaphore, FormatModifier, FrameReady, Pool};
 use pf_vr_proto::pose::Pose;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -496,6 +497,8 @@ pub struct Frames {
     game_logged: AtomicBool,
     /// Whether each process that asked for textures is SteamVR's own, as last logged.
     judged: Mutex<HashMap<u32, bool>>,
+    /// Each process, whether it drew the scene, and how its layer was placed, once logged.
+    placed_logged: Mutex<HashSet<(u32, bool, &'static str)>>,
     /// Recorded copies, to the submit thread, which hands each on to the completion thread.
     jobs: Mutex<Option<SyncSender<Job>>>,
     asks: Mutex<Option<Sender<Arc<Texture>>>>,
@@ -553,6 +556,7 @@ impl Frames {
             game_pid: AtomicU32::new(0),
             game_logged: AtomicBool::new(false),
             judged: Mutex::default(),
+            placed_logged: Mutex::default(),
             jobs: Mutex::new(Some(tx)),
             asks: Mutex::new(Some(ask)),
             threads: Mutex::new(threads),
@@ -804,13 +808,14 @@ impl Frames {
     /// `began`: when `Present` did. `marks`: when the buffer was taken, the waits found, the copy
     /// recorded.
     fn render(&self, frame: Submitted, began: Instant, marks: &mut [Instant; 3]) {
-        if frame.layers.is_empty() || self.shared.state().session.is_none() {
+        let headset = self.shared.state().session.as_ref().map(|s| s.projection);
+        let Some(headset) = headset.filter(|_| !frame.layers.is_empty()) else {
             return;
-        }
+        };
         let Some(targets) = lock(&self.targets).clone() else {
             return;
         };
-        let layers = self.layers(&frame.layers);
+        let layers = self.layers(&frame.layers, &headset);
         let Some(scene) = layers.first().map(|eyes| eyes[0].0.format) else {
             return;
         };
@@ -938,10 +943,17 @@ impl Frames {
         free(&self.gpu, slot);
     }
 
-    /// The layers whose textures are known and whose bounds are sane; none without the scene.
-    fn layers(&self, submitted: &[[LayerEye; 2]]) -> Vec<[(Arc<Texture>, [f32; 4]); 2]> {
+    /// The layers whose textures are known and whose bounds are sane, each with the region to
+    /// show; none without the scene. The scene is placed by its own field of view, in both eyes
+    /// or in neither. An overlay is not: no public text says what its matrix describes.
+    fn layers(
+        &self,
+        submitted: &[[LayerEye; 2]],
+        headset: &[[f32; 4]; 2],
+    ) -> Vec<[(Arc<Texture>, [f32; 4]); 2]> {
         let map = lock(&self.textures);
         let mut out = Vec::new();
+        let mut lines = Vec::new();
         for (n, layer) in submitted.iter().enumerate() {
             let eye = |e: &LayerEye| {
                 let b = e.bounds;
@@ -949,12 +961,36 @@ impl Frames {
                     b.iter().all(|v| (0.0..=1.0).contains(v)) && b[0] != b[2] && b[1] != b[3];
                 Some((map.get(&e.texture)?.clone(), b)).filter(|_| sane)
             };
-            match (eye(&layer[0]), eye(&layer[1])) {
-                (Some(l), Some(r)) => out.push([l, r]),
+            let mut pair = match (eye(&layer[0]), eye(&layer[1])) {
+                (Some(l), Some(r)) => [l, r],
                 _ if n == 0 => return Vec::new(),
-                _ => {}
+                _ => continue,
+            };
+            let own = [0, 1].map(|i| {
+                let e = &layer[i];
+                fov::place(&e.projection, headset[i], e.bounds)
+            });
+            let how = match own {
+                _ if n > 0 => "is not looked at",
+                [Some(l), Some(r)] if [l, r] == [pair[0].1, pair[1].1] => "is the headset's",
+                [Some(l), Some(r)] => {
+                    (pair[0].1, pair[1].1) = (l, r);
+                    "is its own"
+                }
+                _ => "makes no sense",
+            };
+            let pid = pair[0].0.pid;
+            if lock(&self.placed_logged).insert((pid, n == 0, how)) {
+                let what = if n == 0 { "scene" } else { "overlay" };
+                let [l, r] = [0, 1].map(|i| sight(&layer[i]));
+                lines.push(format!(
+                    "process {pid} {what}: its field of view {how}; left {l}; right {r}"
+                ));
             }
+            out.push(pair);
         }
+        drop(map);
+        lines.iter().for_each(|l| ffi::log(l));
         out
     }
 
@@ -1919,6 +1955,16 @@ unsafe fn import_semaphore(gpu: &Gpu, handle: u64) -> Result<vk::Semaphore, Stri
             }
         }
     }
+}
+
+/// What a layer says of its field of view, for the log.
+fn sight(e: &LayerEye) -> String {
+    let m = &e.projection;
+    let depth = if e.depth == 0 { "no" } else { "yes" };
+    format!(
+        "m00 {} m02 {} m11 {} m12 {} row 3 {:?} bounds {:?} depth {depth}",
+        m[0][0], m[0][2], m[1][1], m[1][2], m[3], e.bounds
+    )
 }
 
 /// The blend's objects and the ring of copy slots. A failure leaves what it made: the driver
