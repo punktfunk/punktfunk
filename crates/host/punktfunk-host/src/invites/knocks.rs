@@ -268,10 +268,11 @@ impl Invites {
             .find(|k| k.fingerprint == knock.fingerprint);
         let device = state.devices.iter().find(|d| d.fingerprint == fp_hex);
         if let Some(device) = device.filter(|_| self.in_force(&fp_hex)) {
-            let proof = keys.rejoin_proof(&device.rejoin, &knock.fingerprint);
+            let (token, from) = (&device.rejoin, &knock.seen_at);
+            let proof = keys.rejoin_proof(token, &knock.fingerprint, from);
             let shown = knock.rejoin_proof.is_some_and(|p| same(&p, &proof));
-            // The knock that led to the handshake repeats without a proof.
-            let let_in = listed.is_some_and(|k| k.id == *knock_id && !k.asks());
+            // The knock that led to the handshake repeats without a proof, from where it came.
+            let let_in = listed.is_some_and(|k| k.id == *knock_id && !k.asks() && k.addrs == *from);
             if (shown || let_in) && (invite.is_open() || self.in_use(state, &invite.id)) {
                 let rejoin = device.rejoin;
                 return Ok(Standing::Paired { rejoin });

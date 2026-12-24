@@ -140,14 +140,13 @@ async fn knock_and_punch(
     let fingerprint = endpoint::fingerprint_of_pem(&pq.identity.0)
         .map_err(|_| PunktfunkError::InvalidArg("unreadable client certificate"))?;
     let keys = Keys::new(&invite.secret);
-    let proof = |token| keys.rejoin_proof(&token, &fingerprint);
     let mut knock = Knock {
         fingerprint,
         name: p.name.clone().unwrap_or_default(),
         platform: crate::quic::PLATFORM.into(),
         seen_at: Addrs::default(),
         local: local_addrs(&socket)?,
-        rejoin_proof: invite.rejoin.map(proof),
+        rejoin_proof: None,
     };
     let knock_id = <[u8; 16]>::generate();
 
@@ -216,6 +215,8 @@ async fn knock_and_punch(
                     wait = (deadline, PunktfunkError::Timeout);
                 }
                 knock.seen_at.set(addr);
+                let proof = |token| keys.rejoin_proof(&token, &fingerprint, &knock.seen_at);
+                knock.rejoin_proof = invite.rejoin.map(proof);
                 // The knock the server answered with a new cookie had no effect.
                 if cookie.replace(fresh) != Some(fresh) {
                     next = Instant::now();
@@ -728,7 +729,8 @@ mod tests {
         let at = server(&mut run);
         let mut knocks = 0;
         let host = host(&mut run, at, None, move |knock, me| {
-            let proof = Keys::new(&SECRET).rejoin_proof(&[4; 16], &knock.fingerprint);
+            let keys = Keys::new(&SECRET);
+            let proof = keys.rejoin_proof(&[4; 16], &knock.fingerprint, &knock.seen_at);
             assert_eq!(knock.rejoin_proof, Some(proof));
             knocks += 1;
             match knocks {

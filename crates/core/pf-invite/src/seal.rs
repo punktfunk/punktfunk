@@ -95,10 +95,25 @@ impl Keys {
         expand(&self.prk, b"punch", knock_id)
     }
 
-    /// Proves that the device `fingerprint` holds the rejoin `token`. Another invite or another
-    /// device makes another proof of it.
-    pub fn rejoin_proof(&self, token: &[u8; 16], fingerprint: &[u8; 32]) -> [u8; 16] {
-        let mac = hmac(token, &[b"pf-invite rejoin", &self.invite_id, fingerprint]);
+    /// Proves that the device `fingerprint` holds the rejoin `token` and knocks from `seen_at`,
+    /// the addresses its [`Knock`] carries. Another invite, device or address makes another
+    /// proof, so a copied one shows nothing from elsewhere. The server the device asked names
+    /// that address: whoever runs one can name their own.
+    pub fn rejoin_proof(
+        &self,
+        token: &[u8; 16],
+        fingerprint: &[u8; 32],
+        seen_at: &Addrs,
+    ) -> [u8; 16] {
+        let mut from = Vec::new();
+        put_addrs(&mut from, seen_at);
+        let parts = [
+            &b"pf-invite rejoin"[..],
+            &self.invite_id,
+            fingerprint,
+            &from,
+        ];
+        let mac = hmac(token, &parts);
         std::array::from_fn(|i| mac[i])
     }
 
@@ -321,14 +336,21 @@ mod tests {
     /// The host works the proof out again from the token it stored, so both ends must agree on
     /// every byte that goes in.
     #[test]
-    fn a_rejoin_proof_names_one_token_one_invite_and_one_device() {
+    fn a_rejoin_proof_names_its_token_invite_device_and_address() {
         let keys = Keys::new(&SECRET);
         let (token, device) = ([5; 16], [1; 32]);
-        let proof = keys.rejoin_proof(&token, &device);
-        assert_eq!(hex(&proof), "7f52118e1c590cc92bbd6552cbe5d53e");
-        assert_ne!(proof, keys.rejoin_proof(&[6; 16], &device));
-        assert_ne!(proof, keys.rejoin_proof(&token, &[2; 32]));
-        assert_ne!(proof, Keys::new(&[0; 10]).rejoin_proof(&token, &device));
+        let from = addrs();
+        let proof = keys.rejoin_proof(&token, &device, &from);
+        assert_eq!(hex(&proof), "20cb38ef064211116af324e710c4b71d");
+        assert_ne!(proof, keys.rejoin_proof(&[6; 16], &device, &from));
+        assert_ne!(proof, keys.rejoin_proof(&token, &[2; 32], &from));
+        let other = Keys::new(&[0; 10]);
+        assert_ne!(proof, other.rejoin_proof(&token, &device, &from));
+        let v4 = Addrs { v6: None, ..from };
+        assert_ne!(proof, keys.rejoin_proof(&token, &device, &v4));
+        let mut elsewhere = from;
+        elsewhere.set("203.0.113.8:9770".parse().unwrap());
+        assert_ne!(proof, keys.rejoin_proof(&token, &device, &elsewhere));
     }
 
     #[test]

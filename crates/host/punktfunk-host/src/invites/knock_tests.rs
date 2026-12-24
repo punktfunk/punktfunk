@@ -48,7 +48,7 @@ fn ask_at(
     let from = at("9.9.9.9:4000");
     let before = invites.state().replies.len();
     let keys = Keys::new(&invite.secret);
-    let proof = rejoin.map(|token| keys.rejoin_proof(&token, &fingerprint));
+    let proof = rejoin.map(|token| keys.rejoin_proof(&token, &fingerprint, &from));
     let knock = knock(fingerprint, from, proof);
     hand_in(invites, invite, id, &knock, from, now);
     let mut state = invites.state();
@@ -272,12 +272,23 @@ fn a_device_comes_back_on_its_token_while_its_record_holds() {
     assert_eq!(go(back(&next, 3, token)), token);
     assert_eq!(invites.devices(&next.id).len(), 1);
     assert!(invites.devices(&invite.id).is_empty());
+    // Whoever holds the link can seal a copy of that knock, for an address of theirs too.
+    let (first, theirs) = (at("9.9.9.9:4000"), at("8.8.8.8:4000"));
+    let proof = Keys::new(&next.secret).rejoin_proof(&token, &FRIEND, &first);
+    for (id, seen_at) in [(3, first), (3, theirs), (9, theirs)] {
+        let before = invites.state().replies.len();
+        let copy = knock(FRIEND, seen_at, Some(proof));
+        hand_in(&invites, &next, id, &copy, theirs, Instant::now());
+        let answers = invites.state().replies.split_off(before);
+        let told_go = |r: &Reply| matches!(r.answer, Answer::Go { .. });
+        assert!(!answers.iter().any(told_go), "{id} {seen_at:?}");
+    }
 
     assert_eq!(back(&next, 4, [0; 16]), Answer::Waiting);
     // A proof made for another invite or for another device brings nobody back.
     let from = at("9.9.9.9:4000");
     let shows = |id, by: &Invite, device: [u8; 32]| {
-        let proof = Keys::new(&by.secret).rejoin_proof(&token, &device);
+        let proof = Keys::new(&by.secret).rejoin_proof(&token, &device, &from);
         let (now, knock) = (Instant::now(), knock(FRIEND, from, Some(proof)));
         hand_in(&invites, &next, id, &knock, from, now);
         invites.state().replies.pop().unwrap().answer
