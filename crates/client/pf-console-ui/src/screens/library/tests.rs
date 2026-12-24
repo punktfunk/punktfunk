@@ -2238,3 +2238,23 @@ fn a_press_hits_a_turned_cover_where_it_is_drawn() {
         assert_eq!(bed.screen.cursor, on, "a press at {y}");
     }
 }
+
+/// Under Reduce Motion the shelf still goes from cover to cover on its way: a jump would not say
+/// which way it went.
+#[test]
+fn a_shelf_glides_under_reduce_motion() {
+    let mut bed = plain_shelf();
+    bed.ui = Frame {
+        reduce_motion: true,
+        ..Default::default()
+    };
+    bed.settle();
+    let at = |bed: &Bed| bed.card(1).expect("on screen").center_x();
+    let from = at(&bed);
+    bed.press(go(Right));
+    bed.frames(2);
+    let way = at(&bed);
+    bed.settle();
+    let to = at(&bed);
+    assert!(to < way && way < from, "{from} {way} {to}");
+}

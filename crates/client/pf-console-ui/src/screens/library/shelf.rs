@@ -89,6 +89,7 @@ pub(super) fn Shelf(
             height: h + AIR,
             center: true,
             recoil: Recoil::Whole(Axis::Horizontal),
+            carousel: true,
             number: To(cursor as f64, spring),
             paint {
                 pin: Pin { x: Align::Fill, y: Align::Fill, air: 0.0 },
