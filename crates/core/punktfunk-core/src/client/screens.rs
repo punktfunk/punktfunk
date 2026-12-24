@@ -150,9 +150,9 @@ impl LaneState {
     }
 
     /// A keyframe ask when one is owed, none is already held for its config, and none went out
-    /// in the last [`ASK_EVERY`]. A repeat also needs a pull since the last ask: a lane nobody
-    /// pulls sheds its queue again and again, and each keyframe would cost the host for nothing.
-    /// Every embedder's pull returns within [`ASK_EVERY`], so one that waits keeps the asks going.
+    /// in the last [`ASK_EVERY`]. A repeat also needs a pull since the last ask, or one that waits:
+    /// a lane nobody pulls sheds its queue again and again, and each keyframe would cost the host
+    /// for nothing.
     fn ask(&mut self, now: Instant, out: &FrameChannel) -> Option<Feedback> {
         if !self.awaiting_key
             || self.held.iter().any(is_key)
@@ -254,18 +254,20 @@ impl Screens {
     }
 
     /// The host's layout. A lane whose stream it no longer names is closed: its screen is gone.
-    /// Set under the lanes lock, so [`Self::open`] never opens one against the layout before.
+    /// Set under the lanes lock, so [`Self::open`] never opens one against the layout before, and
+    /// before the lane closes, so an embedder whose pull ends reads the layout that ended it.
     pub(crate) fn set_layout(&self, screens: Vec<Screen>) {
         let mut lanes = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+        let named: Vec<u8> = screens.iter().map(|s| s.stream).collect();
+        *self.layout.lock().unwrap_or_else(|e| e.into_inner()) = screens;
+        self.layout_gen.fetch_add(1, Ordering::Relaxed);
         lanes.retain(|(stream, lane)| {
-            let kept = screens.iter().any(|s| s.stream == *stream);
+            let kept = named.contains(stream);
             if !kept {
                 lane.frames.close();
             }
             kept
         });
-        *self.layout.lock().unwrap_or_else(|e| e.into_inner()) = screens;
-        self.layout_gen.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The layout and its generation; generation `0` before the host sent one.
@@ -439,6 +441,38 @@ mod tests {
         assert_eq!(asks, 1);
         popped(&s, 2);
         assert_eq!(s.tick(now).len(), 1, "pulled again");
+    }
+
+    /// One pull that waits longer than the time between two asks keeps them coming, until the
+    /// keyframe ends it.
+    #[test]
+    fn a_pull_that_waits_keeps_the_asks_coming() {
+        let s = on();
+        let mut now = Instant::now();
+        s.config(cfg(2, 0));
+        s.want_key(2);
+        let lane = s.lane(2).unwrap();
+        lane.frames.take_popped();
+        let mut asks = 0;
+        let pulled = std::thread::scope(|t| {
+            let pull = t.spawn(|| lane.frames.pop(Duration::from_secs(60)));
+            // The pull's begin counts once: two in a row say that it waits.
+            let by = Instant::now() + Duration::from_secs(5);
+            while !(lane.frames.take_popped() && lane.frames.take_popped()) && Instant::now() < by {
+                std::thread::yield_now();
+            }
+            for _ in 0..5 {
+                asks += s.tick(now).len();
+                now += ASK_EVERY;
+            }
+            s.on_frame(frame(2, 0, 0, true), now);
+            pull.join().unwrap()
+        });
+        assert_eq!(asks, 5);
+        assert!(matches!(
+            pulled,
+            super::super::frame_channel::FramePop::Frame(_)
+        ));
     }
 
     /// A new decoder's ask drops to the next keyframe, and that frame names the format again.
