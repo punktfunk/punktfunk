@@ -165,6 +165,37 @@ fn a_line_that_yields_goes_before_the_panel_is_lower() {
     assert_eq!(stands(100.0 + high, 90), (1.0, high, 100.0));
 }
 
+/// A line that gave way and is told to yield no more takes its room again at once, and fades in there
+/// from as much of it as there was, also while it still fades out.
+#[test]
+fn a_line_that_yields_no_more_comes_back() {
+    for gone in [5, 90] {
+        let mut tree = Tree::default();
+        let line = block(&mut tree, 40.0);
+        tree.set(line, Attr::Yields(true));
+        let panel = tree.create(Kind::Column);
+        tree.set(panel, Attr::Height(Some(100.0)));
+        tree.set(panel, Attr::Least(Some(40.0)));
+        tree.append(tree.root(), line);
+        tree.append(tree.root(), panel);
+        frame(&mut tree);
+        let seen = |tree: &mut Tree| {
+            frame_at(tree, (400.0, 100.0), 1.0);
+            tree.node(line).moved.opacity
+        };
+        let mut was = 1.0;
+        (0..gone).for_each(|_| was = seen(&mut tree));
+        assert!(was < 0.8 && (was == 0.0) == (gone == 90), "{was}");
+        tree.set(line, Attr::Yields(false));
+        let is = seen(&mut tree);
+        assert!((is - was).abs() < 0.2, "{was} then {is}");
+        assert_eq!(tree.node(line).rect.height(), 40.0);
+        (0..90).for_each(|_| was = seen(&mut tree));
+        assert_eq!(was, 1.0);
+        assert!(!tree.animating());
+    }
+}
+
 /// Left and right stop at the ends of a line, though another target lies that way, and up and down
 /// leave it. It is so before a frame has placed anything, too.
 #[test]

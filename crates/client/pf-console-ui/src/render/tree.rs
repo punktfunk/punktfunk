@@ -252,7 +252,7 @@ pub(crate) enum Attr {
     /// At most this share of its parent's height.
     MaxHigh(Option<f32>),
     /// Where its parent has no room for all it holds, this node gives way before any other, and
-    /// fades out: it is there whole or not at all.
+    /// fades out: it is there whole or not at all. One that is told to yield no more fades back in.
     Yields(bool),
     /// As wide as its parent.
     Fill(bool),
@@ -976,7 +976,11 @@ impl Tree {
             Attr::Height(v) => self.measured(node, |l| l.height = v),
             Attr::MaxHigh(v) => self.measured(node, |l| l.max_high = v),
             Attr::Yields(on) => {
-                self.motion(node);
+                let stays = self.node(node).lengths.yields && !on;
+                let motion = self.motion(node);
+                if stays {
+                    motion.send(Moves::Opacity, Some(To(1.0, (TRAY_K, TRAY_C))));
+                }
                 self.measured(node, |l| l.yields = on);
             }
             Attr::Fill(on) => self.measured(node, |l| l.fill = on),
