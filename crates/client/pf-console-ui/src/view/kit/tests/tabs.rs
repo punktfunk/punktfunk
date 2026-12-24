@@ -23,6 +23,9 @@ const GERMAN: [&str; 7] = [
     "Über",
 ];
 
+/// What the strip is called.
+const STRIP: &str = "strip";
+
 struct Sections {
     labels: [&'static str; 7],
     tab: usize,
@@ -35,6 +38,7 @@ enum Go {
     To(usize),
     By(isize),
     Rows,
+    Strip,
     On { rows: bool },
 }
 
@@ -49,6 +53,7 @@ impl ScreenState for Sections {
                 let row = format!("{} 0", self.labels[self.tab]);
                 fx.focus = Some(crate::screens::Focus::On(row));
             }
+            Go::Strip => fx.focus = Some(crate::screens::Focus::On(STRIP.into())),
             Go::On { rows } => self.in_rows = rows,
         }
         Some(MenuPulse::Move)
@@ -77,6 +82,7 @@ fn Page(labels: Vec<String>, tab: usize, at: Option<usize>) -> Element {
             grow: true,
             onjump: |e: Event<isize>| send(Go::By(*e.data())),
             Tabs {
+                id: STRIP,
                 labels: labels.clone(),
                 at: tab,
                 ontab: |to| send(Go::To(to)),
@@ -259,6 +265,22 @@ fn a_press_on_a_label_opens_its_section() {
     assert_eq!(bed.screen.tab, 2);
     bed.frames(1);
     assert_eq!(bed.focus().as_deref(), Some("Audio 0"));
+}
+
+/// A mouse that crosses the strip leaves focus where it is, on the current label too: a label is
+/// pressed, which needs no focus on it first. A step can send focus to the strip by its name.
+#[test]
+fn a_hover_over_the_strip_moves_no_focus() {
+    let mut bed = sections(TABS);
+    bed.settle();
+    assert_eq!(bed.focus().as_deref(), Some(STRIP));
+    let on = bed.place(STRIP).center();
+    bed.go(Down);
+    bed.settle();
+    assert!(bed.point(on, PointerKind::Move));
+    assert_eq!(bed.focus().as_deref(), Some("Stream 0"));
+    bed.with(|s, ctx, fx| s.tell(Go::Strip, ctx, fx));
+    assert_eq!(bed.focus().as_deref(), Some(STRIP));
 }
 
 /// The list behind the next tab stands at its first row at once, wherever the one before it was,
