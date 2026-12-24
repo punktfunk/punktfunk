@@ -84,19 +84,20 @@ impl Scroll {
         self.thrown = false;
     }
 
-    /// Glide to `target` on [`Scroll::glide`]; call it every frame. A finger, a fling or a
-    /// bounce holds it off, and a scroll a finger parked waits for a target other than the one
-    /// it left. `snap` lands at once. Clamped to the content of the last layout, once there is
-    /// one.
+    /// Glide to `target` on [`Scroll::glide`]; call it every frame. A finger or a bounce holds it
+    /// off, and a scroll a finger parked waits for a target other than the one it left. It takes
+    /// over a fling at its speed. `snap` lands at once. Clamped to the content of the last layout,
+    /// once there is one.
     pub(crate) fn follow(&mut self, target: f32, snap: bool) {
         if self.parked && self.asked == Some(target) {
             return;
         }
         self.parked = false;
         self.asked = Some(target);
-        if self.held || self.vel != 0.0 || self.bounce.is_some() {
+        if self.held || self.excess() != 0.0 || self.bounce.is_some() {
             return;
         }
+        let thrown = std::mem::take(&mut self.vel);
         if snap || self.offset == target {
             // Past the end, the next tick would take it for a stretch and bounce it back.
             let laid_out = self.view > 0.0;
@@ -107,7 +108,7 @@ impl Scroll {
             };
             self.goal = None;
         } else {
-            self.goal = Some((target, self.goal.map_or(0.0, |(_, v)| v)));
+            self.goal = Some((target, self.goal.map_or(thrown, |(_, v)| v)));
         }
     }
 

@@ -209,6 +209,38 @@ fn a_refused_step_brings_a_parked_page_back_to_focus() {
     }
 }
 
+/// A step while a page flies takes that over: it goes on as fast as it flew, and turns to what has
+/// focus from the step's own frame on.
+#[test]
+fn a_step_takes_over_a_page_that_flies() {
+    let (mut tree, scroll) = page(Page::Whole);
+    rest_after(&mut tree, &[]);
+    let fling = PointerKind::Fling {
+        vx: 0.0,
+        vy: -3000.0,
+    };
+    for kind in [PointerKind::PanStart { horizontal: false }, fling] {
+        tree.pan(at(100.0, 150.0, kind), &mut |_, _| false);
+    }
+    let offset = |t: &mut Tree| t.scrolled(scroll).unwrap().scroll.offset;
+    let step = |tree: &mut Tree| {
+        let was = offset(tree);
+        frame(tree);
+        offset(tree) - was
+    };
+    (0..6).for_each(|_| frame(&mut tree));
+    let flew = step(&mut tree);
+    assert!(flew > 30.0, "{flew}");
+    tree.menu(MenuEvent::Move(Down), &mut |_, _| false);
+    // The page hears of a step at the end of the step's own frame.
+    step(&mut tree);
+    let (first, second) = (step(&mut tree), step(&mut tree));
+    assert!((0.0..flew).contains(&first), "{flew} then {first}");
+    assert!(second < 0.0, "it turns: {first} then {second}");
+    rest_after(&mut tree, &[]);
+    assert_eq!(offset(&mut tree), 0.0);
+}
+
 /// A page that loses most of what it holds never shows nothing: it stands at its new end at once. One
 /// that loses little springs back there, and rests at that end.
 #[test]
