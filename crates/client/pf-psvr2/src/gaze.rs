@@ -245,11 +245,15 @@ mod tests {
         }
     }
 
+    /// Sub-command 1 starts the stream and 2 stops it (`psvr2_protocol.h`). The Mac app sends these
+    /// bytes itself (`Psvr2Request` in `Psvr2Device.swift`).
     #[test]
-    fn the_gaze_enable_request_is_the_one_the_spike_sent() {
+    fn the_two_gaze_requests_are_these_bytes() {
         use crate::psvr2::protocol::{encode_control, report};
-        let bytes = encode_control(report::SET_GAZE_STREAM, 1, &[]).unwrap();
-        assert_eq!(bytes, [0x0C, 0, 1, 0, 0, 0, 0, 0]);
+        let request =
+            |subcommand| encode_control(report::SET_GAZE_STREAM, subcommand, &[]).unwrap();
+        assert_eq!(request(1), [0x0C, 0, 1, 0, 0, 0, 0, 0]);
+        assert_eq!(request(2), [0x0C, 0, 2, 0, 0, 0, 0, 0]);
     }
 
     #[test]
