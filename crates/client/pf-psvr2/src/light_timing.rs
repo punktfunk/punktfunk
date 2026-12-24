@@ -2913,7 +2913,8 @@ mod tests {
             n if n < 0 => return own[minute as usize] * 1_000,
             n => n as usize,
         };
-        let drawn = (more / 5 * 31 + seed as usize * 17 + line * 7 + 1) * 2_654_435_761 >> 7;
+        let block = more / 5 * 31 + seed as usize * 17 + line * 7 + 1;
+        let drawn = (block * 2_654_435_761) >> 7;
         let from = LINKS[(line + drawn % 2 * 2) % 4];
         from[drawn / 2 % (from.len() - 4) + more % 5] * 1_000
     }
