@@ -222,6 +222,8 @@ impl Tree {
                     let on = on.or_else(|| self.current(scroll)).or_else(first);
                     self.beside(on, scroll, Follow::Centre, axis)
                 }
+                (Some(on), Some(Follow::AsNeeded), axis) => self.needed(on, scroll, axis),
+                (None, Some(Follow::AsNeeded), _) => continue,
                 (Some(on), None, Axis::Vertical) => self.rest(on, scroll, k),
                 (on @ Some(_), to, axis) => {
                     self.beside(on, scroll, to.unwrap_or(Follow::Centre), axis)
@@ -235,7 +237,7 @@ impl Tree {
             let fresh = self.fresh || self.node(scroll).born == Some(self.age);
             let (reduced, to) = (self.reduced, to.round());
             let s = self.scrolled(scroll).expect("a scroll");
-            let glides = matches!(s.to, Some(Follow::Start | Follow::Current));
+            let glides = s.to.is_some_and(|to| to != Follow::Centre);
             let snap = fresh || (reduced && !glides);
             if s.follow {
                 s.scroll.follow(to.clamp(0.0, s.scroll.max), snap);
@@ -290,7 +292,7 @@ impl Tree {
                 let (on, first) = (self.node(on).rect, self.node(first).rect);
                 (on.left - first.left, on.top - first.top)
             }
-            Follow::Centre | Follow::Current => {
+            Follow::Centre | Follow::Current | Follow::AsNeeded => {
                 let Kind::Scroll(s) = &self.node(scroll).kind else {
                     return 0.0;
                 };
@@ -302,6 +304,43 @@ impl Tree {
             Axis::Vertical => by.1,
             Axis::Horizontal => by.0,
         }
+    }
+
+    /// The offset of `scroll` around its stop `on` under [`Follow::AsNeeded`].
+    fn needed(&self, on: NodeId, scroll: NodeId, axis: Axis) -> f32 {
+        let Kind::Scroll(s) = &self.node(scroll).kind else {
+            return 0.0;
+        };
+        let along = |r: Rect| match axis {
+            Axis::Vertical => (r.top, r.bottom),
+            Axis::Horizontal => (r.left, r.right),
+        };
+        let pad = self.nodes.layout(scroll).expect("a laid-out node").padding;
+        let pad = along(Rect::new(pad.left, pad.top, pad.right, pad.bottom));
+        let view = along(self.exact(scroll));
+        let view = (view.0 + pad.0, view.1 - pad.1);
+        let held = std::iter::successors(Some(on), |n| self.nodes.parent(*n));
+        let held = held.take_while(|n| *n != scroll);
+        let held = held.map(|n| along(self.extent(n)));
+        let fits = held.filter(|(from, to)| to - from <= view.1 - view.0);
+        let (from, to) = fits.last().unwrap_or(along(self.exact(on)));
+        let rests = s.scroll.destination().clamp(0.0, s.scroll.max);
+        if from - rests >= view.0 - 0.5 && to - rests <= view.1 + 0.5 {
+            return rests;
+        }
+        self.beside(Some(on), scroll, Follow::Centre, axis)
+    }
+
+    /// What `node` and all it holds reach over, each side in its unrounded place.
+    fn extent(&self, node: NodeId) -> Rect {
+        let mut all = self.exact(node);
+        for i in 0..self.nodes.child_count(node) {
+            let child = self.child(node, i);
+            if !self.node(child).removed {
+                all.join(self.extent(child));
+            }
+        }
+        all
     }
 
     /// Steps each target's look and the recoil.

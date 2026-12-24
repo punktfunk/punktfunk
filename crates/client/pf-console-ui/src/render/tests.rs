@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::fmt::Write;
 use taffy::{NodeId, TraversePartialTree};
 
+mod headed;
 mod keys;
 mod modal;
 mod moving;

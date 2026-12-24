@@ -194,6 +194,25 @@ fn an_end_that_moves_in_springs_a_glide_back() {
     assert_eq!((s.offset, s.moving()), (0.0, false));
 }
 
+/// Past an end that came nearer it goes to where focus has it, and does not stop at that end first.
+#[test]
+fn a_scroll_past_its_end_goes_where_it_is_asked() {
+    let mut s = scroll::Scroll::default();
+    s.lay_out(Axis::Horizontal, 100.0, 200.0);
+    s.follow(200.0, true);
+    s.max = 120.0;
+    for f in 0..1000 {
+        let was = s.offset;
+        s.tick(0.001);
+        s.clamp();
+        s.follow(40.0, false);
+        assert_eq!(s.destination(), 40.0);
+        let stands = s.offset >= was && (60.0..190.0).contains(&was);
+        assert!(!stands, "{f}: at {was}");
+    }
+    assert_eq!((s.offset, s.moving()), (40.0, false));
+}
+
 #[test]
 fn a_fling_decays_to_a_stop_and_bounces_off_an_end() {
     let list = Id::new("list", 0);

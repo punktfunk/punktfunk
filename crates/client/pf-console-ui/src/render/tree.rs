@@ -83,6 +83,11 @@ pub(crate) enum Follow {
     /// In the middle, and wherever focus is: the scroll goes by its current target, or by its first
     /// one until it had focus. It glides under Reduce Motion too, as [`Self::Start`] does.
     Current,
+    /// Where it rests, while the focused node stands whole there between the scroll's paddings, and
+    /// with it as much of what holds it as fits between them: a card, with the cards of its group,
+    /// with their heading. Else in the middle. It glides under Reduce Motion too.
+    #[cfg_attr(not(test), expect(dead_code))]
+    AsNeeded,
 }
 
 /// How a sideways scroll of words makes room for what it holds, before it scrolls. The space between
@@ -1500,7 +1505,9 @@ impl Tree {
             (rect.top + reach.bottom()).round() - whole.top,
         );
         let age = self.age;
-        let moves = glides && !self.reduced && self.node(node).born.is_some();
+        let own = matches!(self.node(node).kind, Kind::Scroll(_)).then_some(node);
+        let still = self.reduced && !own.or(scroll).is_some_and(|s| self.runs_on(s));
+        let moves = glides && !still && self.node(node).born.is_some();
         let n = self.node_mut(node);
         let by = (whole.left - n.rect.left, whole.top - n.rect.top);
         let shorter = n.rect.bottom - whole.bottom;
@@ -1525,9 +1532,11 @@ impl Tree {
             s.reach = reach;
             let offset = s.scroll.offset;
             s.scroll.lay_out(s.axis, view, s.furthest(view));
-            if moves && s.axis == Axis::Vertical {
+            if moves && held.is_none() {
                 // Past its end now, it springs back to it.
                 s.scroll.offset = offset;
+            }
+            if moves && s.axis == Axis::Vertical {
                 s.end.pos += f64::from(if by.1 == 0.0 { shorter } else { 0.0 });
             }
             s.soft = (SOFT_EDGE * k) as f32;
@@ -1577,6 +1586,16 @@ impl Tree {
                 }
             }
         }
+    }
+
+    /// Whether what `scroll` holds glides along it under Reduce Motion too: a row of cards would jump
+    /// across the whole screen there.
+    fn runs_on(&self, scroll: NodeId) -> bool {
+        let to = match &self.node(scroll).kind {
+            Kind::Scroll(s) => s.to,
+            _ => None,
+        };
+        matches!(to, Some(Follow::Start | Follow::AsNeeded))
     }
 
     /// Where the last layout put a node that glides.

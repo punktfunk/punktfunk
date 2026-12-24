@@ -857,6 +857,34 @@ fn a_row_closes_up_by_the_rules() {
     }
 }
 
+/// A row that rests at its end or still glides there loses cards, so its end comes nearer than it is
+/// or goes: it springs back to where focus then has it, also while focus goes on.
+#[test]
+fn a_row_goes_with_its_end_by_the_rules() {
+    for (ms, reduced) in [50, 100, 200, 600]
+        .into_iter()
+        .flat_map(|ms| [(ms, false), (ms, true)])
+    {
+        let (mut tree, _, cards) = page(7, Follow::AsNeeded);
+        for card in &cards[..7] {
+            tree.set(*card, Attr::Glides(true));
+            tree.set(*card, Attr::Exit(Some(Absent::FADED)));
+        }
+        let mut w = Walk::new(tree, 1.0, reduced, 0.5);
+        w.settle();
+        (0..6).for_each(|_| w.go(MenuDir::Right));
+        for gone in [0, 1, 5, 2] {
+            w.run(ms);
+            w.act(|t| t.remove(cards[gone]));
+            w.run(ms);
+            w.go(MenuDir::Left);
+        }
+        w.settle();
+        assert_eq!(w.tree.focus, Some(cards[3]));
+        assert!(w.tree.leaving.is_empty());
+    }
+}
+
 /// Keeps what its look last said of a swap: the former setting, the way, and how far is left.
 #[derive(Clone, Default)]
 struct Swaps(Rc<RefCell<Option<(String, f64, f64)>>>);
