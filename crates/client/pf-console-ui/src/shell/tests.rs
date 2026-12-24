@@ -2824,7 +2824,7 @@ fn every_screen_speaks_its_focus() {
             0,
         ))),
         Screen::Licenses(Hosted::of(sc::licenses::LicensesScreen::new(&mut fx))),
-        Screen::Update(sc::update::UpdateScreen::new("1.2.0")),
+        Screen::Update(Hosted::of(sc::update::UpdateScreen::new("1.2.0"))),
         Screen::Search(crate::view::Hosted::of(sc::search::Search::new(
             &host,
             &Default::default(),
