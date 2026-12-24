@@ -17,11 +17,7 @@ pub(super) const GRANT: Grant = Grant {
 };
 
 fn named_host(name: &str) -> LinkHost<'_> {
-    LinkHost {
-        fp: "ab",
-        pq: "cd",
-        name,
-    }
+    LinkHost { pq: "cd", name }
 }
 
 fn open_at(path: PathBuf, server: impl Fn() -> String + Send + Sync + 'static) -> Invites {
@@ -139,7 +135,7 @@ fn the_link_names_the_server_the_host_and_its_pins() {
     let mut invite = invites.create(in_an_hour(), GRANT).unwrap();
     invite.secret = *b"0123456789";
     let (link, web) = invites.links(&invite);
-    let rest = "60RK4CSM6MV3EE1S?server=invite.example.org:9000&fp=ab&pq=cd&name=Anna%27s%20PC";
+    let rest = "60RK4CSM6MV3EE1S?server=invite.example.org:9000&pq=cd&name=Anna%27s%20PC";
     assert_eq!(link, format!("punktfunk://invite/{rest}"));
     assert_eq!(web, format!("https://punktfunk.unom.io/invite#{rest}"));
     let code = link["punktfunk://invite/".len()..].split('?').next();
@@ -207,7 +203,7 @@ fn a_server_is_a_name_with_an_optional_port() {
         "a b",
         "a_b",
         "a/b",
-        "a&fp=1",
+        "a&pq=1",
         "https://a",
     ] {
         assert_eq!(parse_server(bad), None, "{bad}");

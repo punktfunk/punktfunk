@@ -39,11 +39,9 @@ fn open_invites(
     require_pairing: bool,
 ) -> Result<crate::invites::Invites> {
     use crate::mgmt::shared::Code;
-    let pin = |cert_pem: &str| {
-        punktfunk_core::quic::endpoint::fingerprint_of_pem(cert_pem)
-            .map(hex::encode)
-            .map_err(|e| anyhow::anyhow!("host certificate fingerprint: {e}"))
-    };
+    let pq = punktfunk_core::quic::endpoint::fingerprint_of_pem(&identity.mldsa_cert_pem)
+        .map(hex::encode)
+        .map_err(|e| anyhow::anyhow!("host certificate fingerprint: {e}"))?;
     // On Windows seats turn on and off while this host runs. On Linux they change its role.
     let refused = move || match pf_paths::seat::role() {
         pf_paths::seat::HostRole::Plain if !require_pairing => Some(Code("invite_pairing_off")),
@@ -63,8 +61,7 @@ fn open_invites(
         },
         refused,
         crate::invites::LinkHost {
-            fp: &pin(&identity.cert_pem)?,
-            pq: &pin(&identity.mldsa_cert_pem)?,
+            pq: &pq,
             name: host_name,
         },
         np,

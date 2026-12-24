@@ -5168,11 +5168,7 @@ fn an_approved_invite_knock_is_paired_by_its_ml_dsa_87_handshake() {
     let store = access_store_path("invite-knock");
     let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
     np.refuse_p256();
-    let label = LinkHost {
-        fp: "",
-        pq: "",
-        name: "PC",
-    };
+    let label = LinkHost { pq: "", name: "PC" };
     let file = store.with_file_name("invites.json");
     // Nothing answers there: the test hands in the knocks itself.
     let server = || "127.0.0.1:9".to_string();

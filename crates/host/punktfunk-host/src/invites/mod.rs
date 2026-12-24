@@ -224,11 +224,10 @@ impl State {
     }
 }
 
-/// The host's own part of every link it hands out.
+/// The host's own part of every link it hands out. The P-256 pin is no part of it: a join proves
+/// the ML-DSA-87 key alone, and an app can't trust a pin nothing proved.
 pub(crate) struct LinkHost<'a> {
-    /// SHA-256 of the host's P-256 certificate, as hex.
-    pub(crate) fp: &'a str,
-    /// SHA-256 of its ML-DSA-87 certificate, as hex.
+    /// SHA-256 of the host's ML-DSA-87 certificate, as hex.
     pub(crate) pq: &'a str,
     pub(crate) name: &'a str,
 }
@@ -239,7 +238,7 @@ pub(crate) struct Invites {
     server: Box<dyn Fn() -> String + Send + Sync>,
     /// Why this host takes no part in invites now, whatever server is chosen.
     refused: Box<dyn Fn() -> Option<Code> + Send + Sync>,
-    /// `&fp=…&pq=…&name=…`, the end of every link.
+    /// `&pq=…&name=…`, the end of every link.
     link_host: String,
     /// The host's label, as a device that is let in reads it.
     host_name: String,
@@ -265,7 +264,7 @@ impl Invites {
     ) -> Self {
         let kept = load(&path);
         let name: String = host.name.chars().take(MAX_NAME).collect();
-        let link_host = format!("&fp={}&pq={}&name={}", host.fp, host.pq, query_value(&name));
+        let link_host = format!("&pq={}&name={}", host.pq, query_value(&name));
         let invites = Invites {
             state: Mutex::new(State {
                 invites: kept.invites,

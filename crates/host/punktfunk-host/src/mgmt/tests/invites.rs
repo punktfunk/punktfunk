@@ -13,7 +13,6 @@ use std::time::Duration;
 fn state_with(server: &'static str, refused: Option<Code>) -> Arc<AppState> {
     let state = test_state();
     let host = LinkHost {
-        fp: "aa",
         pq: "bb",
         name: "test-host",
     };
@@ -46,7 +45,7 @@ async fn an_invite_is_made_listed_and_closed() {
     let link = made["link"].as_str().unwrap();
     assert!(link.starts_with("punktfunk://invite/"), "{link}");
     assert!(
-        link.ends_with("?server=invite.example.org&fp=aa&pq=bb&name=test-host"),
+        link.ends_with("?server=invite.example.org&pq=bb&name=test-host"),
         "{link}"
     );
 
