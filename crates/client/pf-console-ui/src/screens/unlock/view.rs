@@ -2,18 +2,11 @@
 //! that says whose they are, and over the sentence of a refusal.
 
 use super::{Msg, Unlock, FIELD};
-use crate::render::{Look, Painted, Painter};
 use crate::screens::Ctx;
-use crate::theme::{Fonts, Frame, Type, ERROR};
-use crate::view::kit::{Blurb, Keyboard, List, Typing};
+use crate::view::kit::{Blurb, Keyboard, List, Status, Typing};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::RowSpec;
 use pf_l10n::client;
-use skia_safe::{Canvas, Rect};
-
-/// The room of the sentence between the rows and the keyboard, and the air over it.
-const REFUSAL_H: f64 = 34.0;
-const REFUSAL_AIR: f64 = 6.0;
 
 #[component]
 pub(crate) fn View(
@@ -31,32 +24,8 @@ pub(crate) fn View(
             onfocus: |i| send(Msg::On(i)),
             ontyped: |typed| send(Msg::Typed(typed)),
         }
-        column { fill: true, height: REFUSAL_H, yields: true, glides: true,
-            paint { fill: true, height: REFUSAL_H, painter: Painted::new(Refusal(error)) }
-        }
+        Status { error, yields: true }
         Keyboard { rows, typing: open, ontyped: |typed| send(Msg::Typed(typed)) }
-    }
-}
-
-/// Why the last try was refused, in the middle of its room.
-#[derive(PartialEq)]
-struct Refusal(Option<String>);
-
-impl Painter for Refusal {
-    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
-        (0.0, 0.0)
-    }
-
-    fn paint(&self, canvas: &Canvas, _: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let Some(words) = &self.0 else {
-            return;
-        };
-        let (x, y) = (
-            rect.center_x().into(),
-            f64::from(rect.top) + REFUSAL_AIR * k,
-        );
-        let wide = f64::from(rect.width()) * 0.8;
-        (fonts.at(Type::CAPTION, k)).centered(canvas, words, ERROR, x, y, wide);
     }
 }
 

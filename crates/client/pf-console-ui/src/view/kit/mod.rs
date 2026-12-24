@@ -15,6 +15,7 @@ mod pill;
 mod row;
 #[cfg_attr(not(test), allow(dead_code))] // As above.
 mod sheet;
+mod status;
 mod tabs;
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,7 @@ pub(crate) use notice::{Notice, NoticeProps};
 pub(crate) use pill::{Lead, Pill, PillProps, Trail};
 #[allow(unused_imports)] // As above.
 pub(crate) use sheet::{Picker, Sheet};
+pub(crate) use status::Status;
 #[allow(unused_imports)] // No screen with sections is drawn from a component yet.
 pub(crate) use tabs::Tabs;
 pub(crate) use typing::{Typed, Typing};

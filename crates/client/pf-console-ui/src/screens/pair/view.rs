@@ -2,17 +2,10 @@
 //! waits for or why it failed, which stays over the keyboard of an open field.
 
 use super::{Asked, Field, Msg, Pair, Role};
-use crate::render::{Look, Painted, Painter};
 use crate::screens::Ctx;
-use crate::theme::{spinner, Fonts, Frame, Tone, Type, ERROR};
-use crate::view::kit::{Blurb, Keyboard, List, Typing};
+use crate::view::kit::{Blurb, Keyboard, List, Status, Typing};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::RowSpec;
-use skia_safe::{Canvas, Rect};
-
-/// The height of the line under the rows, and the air over its words.
-const STATUS_H: f64 = 34.0;
-const STATUS_AIR: f64 = 6.0;
 
 #[component]
 pub(crate) fn View(
@@ -22,6 +15,10 @@ pub(crate) fn View(
     asked: Option<Asked>,
     error: Option<String>,
 ) -> Element {
+    let waits = asked.map(|asked| match asked {
+        Asked::Access => pf_l10n::console::console_pair_status_requesting(),
+        Asked::Pin => pf_l10n::console::console_pair_status_pairing(),
+    });
     rsx! {
         column { fill: true, grow: true, least: 0.0, onback: |_| send(Msg::Back),
             Blurb { words: intro, yields: true }
@@ -32,12 +29,7 @@ pub(crate) fn View(
                 onpick: |i| send(Msg::Pick(i)),
                 ontyped: |typed| send(Msg::Typed(typed)),
             }
-            paint {
-                fill: true,
-                height: STATUS_H,
-                glides: true,
-                painter: Painted::new(Status { asked, error }),
-            }
+            Status { waits, error }
             Keyboard { rows, typing, ontyped: |typed| send(Msg::Typed(typed)) }
         }
     }
@@ -116,45 +108,4 @@ pub(super) fn rows(of: &Pair, code: Option<&str>) -> Vec<RowSpec> {
         ..row(role)
     };
     of.roles().into_iter().map(id).collect()
-}
-
-/// A spinner with what the host has yet to answer, or why the last pairing failed.
-#[derive(PartialEq)]
-struct Status {
-    asked: Option<Asked>,
-    error: Option<String>,
-}
-
-impl Painter for Status {
-    /// It fills what the screen gives it.
-    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
-        (0.0, 0.0)
-    }
-
-    fn reads_clock(&self, _: bool) -> bool {
-        self.asked.is_some()
-    }
-
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
-        let (cx, w) = (f64::from(rect.center_x()), f64::from(rect.width()));
-        let top = f64::from(rect.top) + STATUS_AIR * k;
-        let words = fonts.at(Type::CAPTION, k);
-        let Some(asked) = self.asked else {
-            if let Some(why) = &self.error {
-                words.centered(canvas, why, ERROR, cx, top, w * 0.8);
-            }
-            return;
-        };
-        let waits = match asked {
-            Asked::Access => pf_l10n::console::console_pair_status_requesting(),
-            Asked::Pin => pf_l10n::console::console_pair_status_pairing(),
-        };
-        // Spinner, gap and words centred as one line.
-        let (r, gap) = (7.0 * k, 10.0 * k);
-        let own = f64::from(words.measure(waits));
-        let left = cx - (2.0 * r + gap + own) / 2.0;
-        spinner(canvas, ui, left + r, top + 8.0 * k, r, look.t);
-        let middle = left + 2.0 * r + gap + own / 2.0;
-        words.centered(canvas, waits, ui.ink(Tone::THIRD), middle, top, w * 0.6);
-    }
 }
