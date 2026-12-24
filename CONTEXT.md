@@ -373,6 +373,10 @@ they come near.
 **Page**: a scroll that runs down and is drawn on past its own ends, to the ends of the canvas, under
 what the shell draws over it there. It goes only as far as it takes to show what has focus.
 
+**Carousel**: a row whose current item keeps its place while the row goes along under it, as the hosts
+do on Home and the covers on a shelf. It glides under Reduce Motion too: a jump would not say which
+way it went.
+
 **Hang**: a row hangs from the row before it when it belongs to that row's current node and stands
 under it, as a host's buttons stand under its card.
 

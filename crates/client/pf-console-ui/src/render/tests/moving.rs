@@ -1188,6 +1188,28 @@ fn a_target_is_found_where_it_says_it_lies() {
     );
 }
 
+/// Under Reduce Motion what is in a carousel goes to its goal, and what is not is there.
+#[test]
+fn a_carousel_goes_its_way_under_reduce_motion() {
+    for carousel in [false, true] {
+        let mut tree = Tree::default();
+        let row = tree.create(Kind::Row);
+        tree.set(row, Attr::Carousel(carousel));
+        let b = block(&mut tree, 50.0);
+        tree.set(b, Attr::Id(Some("b".into())));
+        tree.append(row, b);
+        tree.append(tree.root(), row);
+        for goal in [0.0, 100.0] {
+            tree.set(b, Attr::Send(Moves::X, Some(To(goal, (400.0, 40.0)))));
+            frame_reduced(&mut tree);
+        }
+        let at = tree.drawn("b").unwrap().left;
+        assert_eq!(at < 50.0, carousel, "{at}");
+        settle(&mut tree);
+        assert_eq!(tree.drawn("b").unwrap().left, 100.0);
+    }
+}
+
 /// A row with something in it that is wider than its middle leaves room for shows the start of it
 /// until it has focus, and the middle of it from then on.
 #[test]

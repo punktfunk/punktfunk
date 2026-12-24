@@ -532,6 +532,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "shown" => Attr::Shown(matches!(value, AttributeValue::None) || on()),
         "lifts" => Attr::Lifts(words()),
         "recoil" => Attr::Recoil(own(name, value)),
+        "carousel" => Attr::Carousel(on()),
         "slides" => Attr::Slide(own(name, value)),
         "sideways" => Attr::Sideways(on()),
         "follow" => Attr::Follow(own(name, value)),
@@ -603,7 +604,7 @@ pub(crate) mod dioxus_elements {
         row {
             width max_width height max_high fill grow least gap padding center edge focusable
             autofocus group line input label id at whole
-            shift_x shift_y scale opacity number enter exit shown recoil
+            shift_x shift_y scale opacity number enter exit shown recoil carousel
         }
         window { count extent gap }
         scroll {

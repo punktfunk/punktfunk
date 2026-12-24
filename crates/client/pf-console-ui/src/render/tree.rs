@@ -359,6 +359,9 @@ pub(crate) enum Attr {
     /// gone that one is not drawn. How it comes and leaves ([`Enter::From`]) says on which spring.
     Lifts(Option<String>),
     Recoil(Option<Recoil>),
+    /// What it holds goes along as one row and is no scroll. A value given to it or to what it holds
+    /// is on its way under Reduce Motion too, as a scroll is that follows [`Follow::Start`].
+    Carousel(bool),
     Slide(Option<Slide>),
     /// A scroll runs to the right.
     Sideways(bool),
@@ -418,6 +421,8 @@ pub(super) struct Node {
     pub(super) cut: bool,
     /// [`Attr::Dark`]
     pub(super) dark: bool,
+    /// [`Attr::Carousel`]
+    pub(super) carousel: bool,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
     /// [`Attr::Whole`]
@@ -773,6 +778,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         line: false,
         cut: false,
         dark: false,
+        carousel: false,
         aims: false,
         whole: None,
         modal: false,
@@ -1082,6 +1088,7 @@ impl Tree {
             Attr::Line(on) => self.node_mut(node).line = on,
             Attr::Cut(on) => self.node_mut(node).cut = on,
             Attr::Dark(on) => self.node_mut(node).dark = on,
+            Attr::Carousel(on) => self.node_mut(node).carousel = on,
             Attr::Aims(on) => self.node_mut(node).aims = on,
             Attr::Modal(on) => {
                 self.node_mut(node).modal = on;
