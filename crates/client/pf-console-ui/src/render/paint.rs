@@ -666,7 +666,8 @@ impl<'a> Walk<'a> {
                 group: view.group,
             });
         }
-        if n.listens.contains(&"pointer") && !self.leaves {
+        let hears = (n.listens.iter()).any(|ev| matches!(*ev, "pointer" | "wheel"));
+        if hears && !self.leaves {
             let shows = if shown { visible } else { Rect::new_empty() };
             self.surfaces.push(Surface {
                 node,

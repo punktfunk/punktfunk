@@ -183,6 +183,52 @@ fn a_sideways_scroll_shows_far_down_a_page() {
     assert!(tree.shows().any(|id| id == "last"));
 }
 
+/// A page with a carousel of four cards at its top and what it holds else under that.
+fn page_under_cards() -> (Tree, NodeId, Vec<NodeId>) {
+    let (mut tree, scroll) = page(Page::Whole);
+    let row = tree.create(Kind::Scroll(Default::default()));
+    tree.set(row, Attr::Sideways(true));
+    tree.set(row, Attr::Follow(Some(Follow::Start)));
+    let cards = (0..4).map(|_| {
+        let card = block(&mut tree, 50.0);
+        tree.set(card, Attr::Width(Some(150.0)));
+        tree.append(row, card);
+        card
+    });
+    let cards = cards.collect();
+    let first = tree.child(scroll, 0);
+    tree.insert(first, row, false);
+    rest_after(&mut tree, &[]);
+    (tree, scroll, cards)
+}
+
+/// A wheel over a carousel and a jump in it go along its cards, though a page runs down around it.
+/// Over what listens for a wheel it goes to that, wherever focus is.
+#[test]
+fn a_wheel_goes_where_the_pointer_is() {
+    let (mut tree, scroll, cards) = page_under_cards();
+    assert_eq!(tree.focus, Some(cards[0]));
+    let line = tree.child(scroll, 2);
+    tree.name(line, 7);
+    tree.listen(line, "wheel", true);
+    frame(&mut tree);
+    let mut heard = Vec::new();
+    let mut turn = |tree: &mut Tree, y: f64| {
+        let wheel = at(100.0, y, PointerKind::Scroll { up: false });
+        tree.pointer(wheel, &mut |name, ev| {
+            heard.push((name, ev));
+            name == 7
+        });
+        tree.focus
+    };
+    // The page starts at 40, the cards end at 90, and the line starts at 120.
+    assert_eq!(turn(&mut tree, 60.0), Some(cards[1]));
+    assert_eq!(turn(&mut tree, 150.0), Some(cards[1]), "the line's own");
+    assert_eq!(heard, [(7, Event::Wheel(1))]);
+    tree.menu(MenuEvent::JumpForward, &mut |_, _| false);
+    assert_eq!(tree.focus, Some(cards[3]));
+}
+
 /// A finger parks a page where it lets go. The next step shows focus again, one that finds nothing
 /// that way too, and so does focus that goes elsewhere.
 #[test]

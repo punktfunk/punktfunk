@@ -235,7 +235,7 @@ struct Held {
     all: Vec<(NodeId, f32)>,
 }
 
-/// Where a node that listens for a pointer was drawn, px on screen.
+/// Where a node that listens for a pointer or a wheel was drawn, px on screen.
 pub(super) struct Surface {
     pub(super) node: NodeId,
     pub(super) rect: Rect,

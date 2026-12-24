@@ -13,7 +13,7 @@
 //! What leaves takes no input and hears nothing. A tree that leaves as a whole answers none.
 
 use super::motion::{along, stands, Sliding, LEFT};
-use super::tree::{id, Kind, Node, Scrolled, Tree};
+use super::tree::{id, Kind, Node, Scrolled, Surface, Tree};
 use super::{Event, Fire, Follow, Touched};
 use crate::anim::{SPRING_C, SPRING_K};
 use crate::el::places::{nearest, Placed};
@@ -87,7 +87,9 @@ impl Tree {
                 (self.modal()).is_some_and(|m| p.hits(self.on_screen(m)))
             }
             (PointerKind::Scroll { up }, _) => {
-                if !self.offer(Event::Wheel(if up { -1 } else { 1 }), fire) {
+                let turn = Event::Wheel(if up { -1 } else { 1 });
+                let under = self.turns(p);
+                if !self.climb(under, turn.clone(), fire) && !self.offer(turn, fire) {
                     self.wheel(p, up, fire);
                 }
                 true
@@ -189,22 +191,28 @@ impl Tree {
         self.fire(node, Event::Pointer(touched), fire)
     }
 
+    /// The topmost node drawn under `p` that listens for a wheel.
+    fn turns(&self, p: Pointer) -> Option<NodeId> {
+        let hears = |s: &&Surface| self.node(s.node).listens.contains(&"wheel");
+        let mut over = self.surfaces.iter().filter(|s| p.hits(s.visible));
+        over.rfind(hears).map(|s| s.node)
+    }
+
     /// A wheel goes from node to node along the list that focus is in, and never out of it. With focus
-    /// in none it brings focus to the list under it first, to the one that had it last there, or else
-    /// goes along a sideways scroll.
+    /// in none it brings focus to the list under it first, to the one that had it last there. It goes
+    /// along a row instead where a jump does ([`Self::sideways`]).
     fn wheel(&mut self, p: Pointer, up: bool, fire: Fire) {
         let list = |tree: &Tree| tree.focus.and_then(|f| tree.list_around(f));
         if list(self).is_none() {
             let under = (self.places).scroll_at(p.x as f32, p.y as f32, Axis::Vertical);
             let under = self.scrolls().iter().find(|s| Some(id(**s)) == under);
-            match under.and_then(|s| self.current(*s)) {
-                Some(had) => self.give(had, fire),
-                None if self.sideways() => {
-                    self.skip(if up { -1 } else { 1 }, fire);
-                    return;
-                }
-                None => {}
+            if let Some(had) = under.and_then(|s| self.current(*s)) {
+                self.give(had, fire);
             }
+        }
+        if self.sideways() {
+            self.skip(if up { -1 } else { 1 }, fire);
+            return;
         }
         let dir = if up { MenuDir::Up } else { MenuDir::Down };
         self.travel(dir, list(self), fire);
@@ -216,13 +224,15 @@ impl Tree {
         around.find(|s| self.axis(*s) == Axis::Vertical)
     }
 
-    /// Focus stands in a sideways scroll, and nothing around it runs down: a wheel and a jump go
-    /// along it.
+    /// A wheel and a jump go along the row that focus is in: a carousel, or one that hangs from it,
+    /// or any other with nothing around it that runs down.
     fn sideways(&self) -> bool {
-        let around = |n: &NodeId| self.around(*n);
-        let mut scrolls = std::iter::successors(self.focus.as_ref().and_then(around), around);
-        self.focus.is_some_and(|f| self.row(f).is_some())
-            && scrolls.all(|s| self.axis(s) == Axis::Horizontal)
+        let Some(row) = self.focus.and_then(|f| self.row(f)) else {
+            return false;
+        };
+        let own = self.hangs_from(row).unwrap_or(row);
+        let starts = matches!(&self.node(own).kind, Kind::Scroll(s) if s.to == Some(Follow::Start));
+        starts || self.list_around(row).is_none()
     }
 
     /// Focus is on a key: it stands in a scroll that holds still ([`super::Attr::Still`]).
