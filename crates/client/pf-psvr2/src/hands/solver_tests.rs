@@ -1083,7 +1083,8 @@ fn a_turn_missed_in_motion_is_believed_soon() {
 
 /// A hand seen for one exposure has a turn to go by and no pose yet. Out of view it tilts and its
 /// sensor misses that. Its lights are believed 0.25 s after they last placed it, at rest and in
-/// motion, though each exposure is solved a second time.
+/// motion, though each exposure is solved a second time. Those are 15 exposures: 6 out of view and 8
+/// refused, then one finds the hand. The next one confirms it, so the tenth back in view shows it.
 #[test]
 fn a_tilt_missed_before_the_first_pose_is_believed_soon() {
     for (rate, degrees) in [(0.0f64, 40.0f64), (0.0, 90.0), (1.0, 40.0), (1.0, 90.0)] {
@@ -1095,21 +1096,29 @@ fn a_tilt_missed_before_the_first_pose_is_believed_soon() {
                 ..hand
             }
         };
+        // For each hand this exposure placed: degrees from where its lights are.
         let one = |w: &mut World, tilt: f64| {
             let t = w.exposed;
             w.turned(1, |side, _| Some(hand(side, t, tilt)));
-            (0..2).all(|side| w.tracker.pose(side, t).is_some_and(|h| h.seen_ns == t))
+            [0, 1].map(|side| {
+                let shown = w.tracker.pose(side, t).filter(|h| h.seen_ns == t)?;
+                let lit = conj(hand(side, t, tilt).q);
+                let off = rotvec(qmul(lit, shown.orientation.map(f64::from)));
+                Some(off.iter().map(|v| v * v).sum::<f64>().sqrt().to_degrees())
+            })
         };
         let mut w = World::with(rig());
         w.at = Box::new(move |side, t| hand(side, t, 0.0));
         w.turned(22, |_, _| None);
-        assert!(!one(&mut w, 0.0), "placed by one exposure");
+        assert_eq!(one(&mut w, 0.0), [None; 2], "a hand has a pose already");
         w.turned(6, |_, _| None);
-        let waited = (0..60).position(|_| one(&mut w, degrees));
-        let case = (rate, degrees);
+        let shown = (0..60).find_map(|n| match one(&mut w, degrees) {
+            [Some(left), Some(right)] => Some((n, left.max(right))),
+            _ => None,
+        });
         assert!(
-            waited.is_some_and(|n| n <= 12),
-            "{case:?}: waited {waited:?}"
+            shown.is_some_and(|(n, off)| (9..=12).contains(&n) && off < 5.0),
+            "{rate} rad/s, {degrees}: exposures waited, degrees off: {shown:?}"
         );
     }
 }
