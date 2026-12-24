@@ -14,13 +14,14 @@
 //! its slot, for good.
 
 use crate::ffi::{self, LayerEye, SwapDesc, SwapSet};
+use crate::fov;
 use crate::gpu::{Gpu, FORMATS};
 use crate::link::{Events, Shared};
 use crate::sync::State;
 use ash::vk;
 use pf_vr_proto::msg::{range, semaphore, FormatModifier, FrameReady, Pool};
 use pf_vr_proto::pose::Pose;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -496,6 +497,9 @@ pub struct Frames {
     game_logged: AtomicBool,
     /// Whether each process that asked for textures is SteamVR's own, as last logged.
     judged: Mutex<HashMap<u32, bool>>,
+    /// Each process, the kind of its layer, and what its field of view was found to be, once
+    /// logged.
+    placed_logged: Mutex<HashSet<(u32, &'static str, &'static str)>>,
     /// Recorded copies, to the submit thread, which hands each on to the completion thread.
     jobs: Mutex<Option<SyncSender<Job>>>,
     asks: Mutex<Option<Sender<Arc<Texture>>>>,
@@ -553,6 +557,7 @@ impl Frames {
             game_pid: AtomicU32::new(0),
             game_logged: AtomicBool::new(false),
             judged: Mutex::default(),
+            placed_logged: Mutex::default(),
             jobs: Mutex::new(Some(tx)),
             asks: Mutex::new(Some(ask)),
             threads: Mutex::new(threads),
@@ -804,13 +809,14 @@ impl Frames {
     /// `began`: when `Present` did. `marks`: when the buffer was taken, the waits found, the copy
     /// recorded.
     fn render(&self, frame: Submitted, began: Instant, marks: &mut [Instant; 3]) {
-        if frame.layers.is_empty() || self.shared.state().session.is_none() {
+        let headset = self.shared.state().session.as_ref().map(|s| s.projection);
+        let Some(headset) = headset.filter(|_| !frame.layers.is_empty()) else {
             return;
-        }
+        };
         let Some(targets) = lock(&self.targets).clone() else {
             return;
         };
-        let layers = self.layers(&frame.layers);
+        let layers = self.layers(&frame.layers, &headset);
         let Some(scene) = layers.first().map(|eyes| eyes[0].0.format) else {
             return;
         };
@@ -819,14 +825,15 @@ impl Frames {
         }
         let drawn = float_scene(&layers, |(t, _)| (t.pid, t.format));
         let game = game_scene(&layers, |(t, _)| (t.pid, t.steamvrs));
-        let (hdr, vr_game) = {
+        let (hdr, vr_pid) = {
             let map = lock(&self.textures);
             let float = map.values().filter(|t| t.format == FLOAT).map(|t| t.pid);
             (
                 still_holds(&self.float_pid, drawn, float),
-                still_holds(&self.game_pid, game, map.values().map(|t| t.pid)),
+                drawing_pid(&self.game_pid, game, map.values().map(|t| t.pid)),
             )
         };
+        let vr_game = vr_pid != 0;
         if self.hdr_logged.swap(hdr, Ordering::Relaxed) != hdr {
             let pid = self.float_pid.load(Ordering::Relaxed);
             let state = if hdr { "holds" } else { "let go of its" };
@@ -906,7 +913,8 @@ impl Frames {
                 index,
                 range: if pq { range::PQ } else { range::SDR },
                 hdr_game: hdr.into(),
-                vr_game: vr_game.into(),
+                dashboard: self.shared.dashboard(),
+                vr_pid,
                 pose: frame.pose,
             },
             waits: waits.iter().map(|w| (w.0, w.1)).collect(),
@@ -936,10 +944,17 @@ impl Frames {
         free(&self.gpu, slot);
     }
 
-    /// The layers whose textures are known and whose bounds are sane; none without the scene.
-    fn layers(&self, submitted: &[[LayerEye; 2]]) -> Vec<[(Arc<Texture>, [f32; 4]); 2]> {
+    /// The layers whose textures are known and whose bounds are sane, each with the region to
+    /// show; none without the scene. A game's scene is placed by its own field of view. SteamVR's
+    /// own scene and every overlay are not: no public text says what their matrices describe.
+    fn layers(
+        &self,
+        submitted: &[[LayerEye; 2]],
+        headset: &[[f32; 4]; 2],
+    ) -> Vec<[(Arc<Texture>, [f32; 4]); 2]> {
         let map = lock(&self.textures);
         let mut out = Vec::new();
+        let mut lines = Vec::new();
         for (n, layer) in submitted.iter().enumerate() {
             let eye = |e: &LayerEye| {
                 let b = e.bounds;
@@ -947,12 +962,33 @@ impl Frames {
                     b.iter().all(|v| (0.0..=1.0).contains(v)) && b[0] != b[2] && b[1] != b[3];
                 Some((map.get(&e.texture)?.clone(), b)).filter(|_| sane)
             };
-            match (eye(&layer[0]), eye(&layer[1])) {
-                (Some(l), Some(r)) => out.push([l, r]),
+            let mut pair = match (eye(&layer[0]), eye(&layer[1])) {
+                (Some(l), Some(r)) => [l, r],
                 _ if n == 0 => return Vec::new(),
-                _ => {}
+                _ => continue,
+            };
+            let steamvrs = pair.iter().any(|(t, _)| t.steamvrs);
+            let own = [0, 1].map(|i| fov::place(&layer[i].projection, headset[i], pair[i].1));
+            let (regions, how) = fov::pair(own, [pair[0].1, pair[1].1]);
+            let what = match (n, steamvrs) {
+                (0, false) => {
+                    (pair[0].1, pair[1].1) = (regions[0], regions[1]);
+                    "scene"
+                }
+                (0, true) => "steamvr's own scene, left as it is",
+                _ => "overlay, left as it is",
+            };
+            let pid = pair[0].0.pid;
+            if lock(&self.placed_logged).insert((pid, what, how)) {
+                let [l, r] = [0, 1].map(|i| sight(&layer[i]));
+                lines.push(format!(
+                    "process {pid} {what}: its field of view {how}; left {l}; right {r}"
+                ));
             }
+            out.push(pair);
         }
+        drop(map);
+        lines.iter().for_each(|l| ffi::log(l));
         out
     }
 
@@ -1568,6 +1604,16 @@ fn still_holds(last: &AtomicU32, drawn: Option<u32>, mut held: impl Iterator<Ite
     held.any(|pid| pid == game)
 }
 
+/// The process of the VR game that draws, or 0 once the last one that `drawn` named holds no
+/// texture ([`still_holds`]). `last` keeps naming a game that left.
+fn drawing_pid(last: &AtomicU32, drawn: Option<u32>, held: impl Iterator<Item = u32>) -> u32 {
+    if still_holds(last, drawn, held) {
+        last.load(Ordering::Relaxed)
+    } else {
+        0
+    }
+}
+
 /// The program of process `pid`, and whether it is one in SteamVR's own folder, as its compositor
 /// and SteamVR Home are. The folder is three above this process's own program,
 /// `bin/linux64/vrserver`. The compositor holds a file capability, so its `exe` link reads for
@@ -1907,6 +1953,16 @@ unsafe fn import_semaphore(gpu: &Gpu, handle: u64) -> Result<vk::Semaphore, Stri
             }
         }
     }
+}
+
+/// What a layer says of its field of view, for the log.
+fn sight(e: &LayerEye) -> String {
+    let [x, y, _, w] = &e.projection;
+    let depth = if e.depth == 0 { "no" } else { "yes" };
+    format!(
+        "rows {x:?} {y:?} last {w:?} bounds {:?} depth {depth}",
+        e.bounds
+    )
 }
 
 /// The blend's objects and the ring of copy slots. A failure leaves what it made: the driver
@@ -2347,13 +2403,13 @@ mod tests {
         assert_eq!(scene(&[[STEAMVR; 2], [GAME; 2]]), None, "its overlay");
         let last = AtomicU32::new(0);
         let draws = |scene_of: (u32, bool), held: &[u32]| {
-            still_holds(&last, scene(&[[scene_of; 2]]), held.iter().copied())
+            drawing_pid(&last, scene(&[[scene_of; 2]]), held.iter().copied())
         };
-        assert!(!draws(STEAMVR, &[1, 7]), "it has drawn nothing yet");
-        assert!(draws(GAME, &[1, 7]));
-        assert!(draws(STEAMVR, &[1, 7]), "the dashboard is open");
-        assert!(!draws(STEAMVR, &[1]), "it left");
-        assert!(draws((8, false), &[1, 8]), "the next game");
+        assert_eq!(draws(STEAMVR, &[1, 7]), 0, "it has drawn nothing yet");
+        assert_eq!(draws(GAME, &[1, 7]), 7);
+        assert_eq!(draws(STEAMVR, &[1, 7]), 7, "the dashboard is open");
+        assert_eq!(draws(STEAMVR, &[1]), 0, "it left");
+        assert_eq!(draws((8, false), &[1, 8]), 8, "the next game");
     }
 
     /// A process of a made-up `/proc`: its number, where its `exe` link leads if it reads, and its
@@ -2637,6 +2693,9 @@ mod tests {
                 ],
                 prediction_s: 0.01,
             };
+            if n > 0 {
+                shared.set_dashboard(n == 2);
+            }
             frames.submit_layer(&[eye, eye]);
             frames.present();
             frames.post_present();
@@ -2648,7 +2707,8 @@ mod tests {
             };
             let meta = cap.control().frame(frame.pts_ns).unwrap();
             let float = format == vk::Format::R16G16B16A16_SFLOAT;
-            assert_eq!((meta.hdr_game, meta.vr_game), (float, true), "case {n}");
+            assert_eq!((meta.hdr_game, meta.vr_pid), (float, 1), "case {n}");
+            assert_eq!(usize::from(meta.dashboard), n);
             // SAFETY: the device is live; the frame's hold keeps the buffer from the driver.
             let got = unsafe { read_back(&gpu, d, format_of(fourcc), frame.width, frame.height) };
             for (e, px) in got.into_iter().enumerate() {

@@ -1910,7 +1910,7 @@ mod imp {
         ) {
             self.log_gone();
             let meta = self.control.frame(frame.pts_ns);
-            let vr_game = meta.is_some_and(|m| m.vr_game);
+            let vr_game = meta.is_some_and(|m| m.vr_pid != 0);
             self.flat.on_frame(vr_game, Instant::now());
             self.held = meta.and_then(|m| trailer(&m, &self.clock));
             if let Some(last) = last.filter(|last| last.format != frame.format) {

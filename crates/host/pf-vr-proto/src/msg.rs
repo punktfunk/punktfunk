@@ -232,6 +232,14 @@ pub mod range {
     pub const PQ: u32 = 1;
 }
 
+/// [`FrameReady::dashboard`]: SteamVR's own menu, which opens in front of the scene.
+pub mod dashboard {
+    /// SteamVR has told the driver nothing of it yet.
+    pub const UNKNOWN: u16 = 0;
+    pub const CLOSED: u16 = 1;
+    pub const OPEN: u16 = 2;
+}
+
 /// Driver to host: buffer `index` holds a finished frame. Sent only once the GPU is done with it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -247,14 +255,18 @@ pub struct FrameReady {
     /// 1 while an HDR game runs: one that drew its picture in float, so with light above SDR
     /// white, and holds a float texture still. This frame may be in 8 bits, as under the
     /// dashboard. Else 0. It says nothing of the `range` the driver wrote the frame in.
-    pub hdr_game: u32,
-    /// 1 while a VR game draws: a process that is not SteamVR's own drew the scene and holds its
-    /// textures still. SteamVR's own are its compositor and its Home. The scene of this frame may
-    /// be SteamVR's, as under the dashboard. Else 0.
-    pub vr_game: u32,
+    pub hdr_game: u16,
+    /// A [`dashboard`] code, as the driver knew it when it drew this frame.
+    pub dashboard: u16,
+    /// The process of the VR game that draws: one that is not SteamVR's own drew the scene and
+    /// holds its textures still. SteamVR's own are its compositor and its Home. The scene of this
+    /// frame may be SteamVR's, as under the dashboard. 0 while no VR game draws.
+    pub vr_pid: u32,
     /// The head pose the game rendered for.
     pub pose: Pose,
 }
+
+const _: () = assert!(size_of::<FrameReady>() == 64);
 
 /// [`Haptic::device`].
 pub mod device {
@@ -586,7 +598,10 @@ fn validate(msg: &Msg) -> Result<(), ProtoError> {
         Msg::FrameReady(m) => {
             check(m.generation != 0, "ready generation")?;
             check(m.range == range::SDR || m.range == range::PQ, "ready range")?;
-            check(m.hdr_game <= 1 && m.vr_game <= 1, "ready scene")?;
+            check(
+                m.hdr_game <= 1 && m.dashboard <= dashboard::OPEN && m.vr_pid <= i32::MAX as u32,
+                "ready scene",
+            )?;
             check(m.target_ns != 0, "ready target time")?;
             check(m.pose.is_finite(), "ready pose")
         }
@@ -665,7 +680,8 @@ pub(crate) mod tests {
                 index: 1,
                 range: range::PQ,
                 hdr_game: 1,
-                vr_game: 1,
+                dashboard: dashboard::OPEN,
+                vr_pid: 883_031,
                 pose: Pose::IDENTITY,
             }),
             Msg::Haptic(Haptic {
@@ -719,7 +735,7 @@ pub(crate) mod tests {
     fn the_frozen_records_keep_their_bytes() {
         let mut out = [0u8; MAX_MSG];
         let n = Msg::Hello(Hello::ours()).encode(&mut out);
-        assert_eq!(&out[..n], b"\x01\0\0\0\0\0\0\0PFVR\x04\0\0\0");
+        assert_eq!(&out[..n], b"\x01\0\0\0\0\0\0\0PFVR\x05\0\0\0");
         let refuse = Msg::Refuse(Refuse {
             reason: refuse::BUSY,
             host_version: 7,
@@ -770,7 +786,7 @@ pub(crate) mod tests {
             decode(&out[..n], 0, Sender::Driver),
             Err(ProtoError::UnknownKind(99))
         );
-        let rows: [(Msg, &str); 11] = [
+        let rows: [(Msg, &str); 12] = [
             (Msg::Quit(Quit { reserved: 1 }), "quit reserved"),
             (
                 Msg::OtherHeadset(OtherHeadset { active: 2 }),
@@ -778,7 +794,8 @@ pub(crate) mod tests {
             ),
             (ready(&|r| r.range = 2), "ready range"),
             (ready(&|r| r.hdr_game = 2), "ready scene"),
-            (ready(&|r| r.vr_game = 2), "ready scene"),
+            (ready(&|r| r.dashboard = 3), "ready scene"),
+            (ready(&|r| r.vr_pid = 1 << 31), "ready scene"),
             (ready(&|r| r.pose.orientation[3] = f32::NAN), "ready pose"),
             (ready(&|r| r.generation = 0), "ready generation"),
             (ready(&|r| r.target_ns = 0), "ready target time"),
