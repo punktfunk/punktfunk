@@ -5,11 +5,20 @@
 /// How far an edge may lie from the headset's and still count as the same: about a pixel of a
 /// 4000-pixel eye, and more than a matrix loses to rounding.
 const NEAR: f32 = 1e-3;
+/// The same for a part of the picture that a game names in its bounds, which it may round to whole
+/// texels: a wide window spreads 4.0 over a texture, so a texel of 400 pixels is this.
+const TEXELS: f32 = 1e-2;
+
+/// Whether each edge of `a` lies within `by` of the same edge of `b`.
+fn near(a: [f32; 4], b: [f32; 4], by: f32) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= by)
+}
 
 /// The region of the texture (uMin, vMin, uMax, vMax) that fills the headset's window, for a layer
 /// drawn with the matrix `m` into the region `b`. `headset` is left, right, top, bottom as
-/// `SessionStart::projection` holds them, top negative. A layer drawn for the headset gets `b`
-/// back, bit for bit. `None`: `m` is no projection the headset sees a part of.
+/// `SessionStart::projection` holds them, top negative. A layer whose `b` already fills the
+/// headset's window gets it back, bit for bit. `None`: `m` is no projection the headset sees a
+/// part of.
 ///
 /// A picture narrower than the window gets a region past `b`; the sampler then repeats the edge
 /// pixels around it, or shows the texture beside `b`.
@@ -31,19 +40,23 @@ pub fn place(m: &[[f32; 4]; 4], headset: [f32; 4], b: [f32; 4]) -> Option<[f32; 
     let sized = |v: f32| (0.1..=20.0).contains(&v);
     let overlap = game[0].max(window[0]) < game[2].min(window[2])
         && game[3].max(window[3]) < game[1].min(window[1]);
-    if !(sized(width) && sized(height) && overlap) {
+    let shown = sized(window[2] - window[0]) && sized(window[1] - window[3]);
+    if !(sized(width) && sized(height) && shown && overlap) {
         return None;
     }
-    let same = |w: [f32; 4]| w.iter().zip(window).all(|(a, h)| zero(a - h));
-    // A game may draw wide and name the headset's part in `b`: then `m` spans the whole texture.
-    let across = |v: f32, from: f32, to: f32| if from < to { v } else { 1.0 - v };
-    let cut = [
-        game[0] + across(b[0], b[0], b[2]) * width,
-        game[1] - across(b[1], b[1], b[3]) * height,
-        game[0] + across(b[2], b[0], b[2]) * width,
-        game[1] - across(b[3], b[1], b[3]) * height,
-    ];
-    if same(game) || same(cut) {
+    // A game may draw wide and name the headset's part in `b`: then `m` spans the whole texture,
+    // or the half of it that holds this eye.
+    let named = |from: f32, size: f32| {
+        let across = |v: f32, first: f32, last: f32| if first < last { v } else { 1.0 - v };
+        let x = |v: f32| game[0] + across((v - from) / size, b[0], b[2]) * width;
+        let y = |v: f32| game[1] - across(v, b[1], b[3]) * height;
+        let part = [x(b[0]), y(b[1]), x(b[2]), y(b[3])];
+        near(part, window, TEXELS) && !near(part, game, NEAR)
+    };
+    let half = [0.0, 0.5]
+        .into_iter()
+        .find(|h| (*h..=h + 0.5).contains(&b[0]) && (*h..=h + 0.5).contains(&b[2]));
+    if near(game, window, NEAR) || named(0.0, 1.0) || half.is_some_and(|h| named(h, 0.5)) {
         return Some(b);
     }
     let u = |x: f32| b[0] + (x - game[0]) / width * (b[2] - b[0]);
@@ -56,7 +69,7 @@ pub fn place(m: &[[f32; 4]; 4], headset: [f32; 4], b: [f32; 4]) -> Option<[f32; 
 /// the two never disagree.
 pub fn pair(own: [Option<[f32; 4]>; 2], bounds: [[f32; 4]; 2]) -> ([[f32; 4]; 2], &'static str) {
     match own {
-        [Some(l), Some(r)] if [l, r] == bounds => (bounds, "is the headset's"),
+        [Some(l), Some(r)] if [l, r] == bounds => (bounds, "fits the headset's"),
         [Some(l), Some(r)] => ([l, r], "is its own"),
         _ => (bounds, "makes no sense"),
     }
@@ -199,7 +212,14 @@ mod tests {
         for m in bad {
             assert_eq!(place(&m, LEFT, WHOLE), None, "{m:?}");
         }
-        assert_eq!(place(&good, [0.0; 4], WHOLE), None);
+        for h in [
+            [0.0; 4],
+            [f32::NAN; 4],
+            [-1e38, 1e38, -1.0, 1.0],
+            [1.0, -1.0, -1.0, 1.0],
+        ] {
+            assert_eq!(place(&good, h, WHOLE), None, "{h:?}");
+        }
     }
 
     #[test]
@@ -218,7 +238,10 @@ mod tests {
         for own in [[None, Some(r)], [Some(l), None], [None, None]] {
             assert_eq!(pair(own, bounds), (bounds, "makes no sense"));
         }
-        assert_eq!(pair(bounds.map(Some), bounds), (bounds, "is the headset's"));
+        assert_eq!(
+            pair(bounds.map(Some), bounds),
+            (bounds, "fits the headset's")
+        );
     }
 
     #[test]
@@ -230,8 +253,41 @@ mod tests {
                 assert_eq!(place(&wide, h, own), Some(own));
             }
         }
-        // Side by side in one texture, each eye is cut inside its own half.
+        // Side by side in one texture, each eye is cut inside its own half, and once.
         let half = place(&wide, LEFT, [0.0, 0.0, 0.5, 1.0]).unwrap();
         assert!(close(half, [0.020, 0.058, 0.368, 0.942]), "{half:?}");
+        assert_eq!(place(&wide, LEFT, half), Some(half));
+        let half = place(&wide, RIGHT, [0.5, 0.0, 1.0, 1.0]).unwrap();
+        assert!(close(half, [0.632, 0.058, 0.980, 0.942]), "{half:?}");
+        assert_eq!(place(&wide, RIGHT, half), Some(half));
+    }
+
+    #[test]
+    fn bounds_rounded_to_texels_still_name_the_headsets_part() {
+        let wide = valve(-2.0, 2.0, 1.5, 1.5);
+        for h in [LEFT, RIGHT] {
+            for (from, eyes) in [(0.0, 1.0), (0.0, 2.0), (0.5, 2.0)] {
+                let own = place(&wide, h, [from, 0.0, from + 1.0 / eyes, 1.0]).unwrap();
+                for size in 1500..=4000 {
+                    let (w, t) = (size as f32 * eyes, size as f32);
+                    let nearest = [own[0] * w, own[1] * t, own[2] * w, own[3] * t].map(f32::round);
+                    let outward = [
+                        (own[0] * w).floor(),
+                        (own[1] * t).floor(),
+                        (own[2] * w).ceil(),
+                        (own[3] * t).ceil(),
+                    ];
+                    for r in [nearest, outward] {
+                        let b = [r[0] / w, r[1] / t, r[2] / w, r[3] / t];
+                        assert_eq!(place(&wide, h, b), Some(b), "{size} {eyes}");
+                    }
+                }
+            }
+        }
+        // Bounds that name no part leave a small difference to the mapping.
+        let off = valve(LEFT[0] - 0.005, LEFT[1], -LEFT[2], LEFT[3]);
+        for b in [WHOLE, FLIPPED, [0.0, 0.0, 0.5, 1.0]] {
+            assert_ne!(place(&off, LEFT, b).unwrap(), b);
+        }
     }
 }

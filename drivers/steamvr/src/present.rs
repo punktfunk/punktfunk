@@ -497,8 +497,9 @@ pub struct Frames {
     game_logged: AtomicBool,
     /// Whether each process that asked for textures is SteamVR's own, as last logged.
     judged: Mutex<HashMap<u32, bool>>,
-    /// Each process, whether it drew the scene, and how its layer was placed, once logged.
-    placed_logged: Mutex<HashSet<(u32, bool, &'static str)>>,
+    /// Each process, the kind of its layer, and what its field of view was found to be, once
+    /// logged.
+    placed_logged: Mutex<HashSet<(u32, &'static str, &'static str)>>,
     /// Recorded copies, to the submit thread, which hands each on to the completion thread.
     jobs: Mutex<Option<SyncSender<Job>>>,
     asks: Mutex<Option<Sender<Arc<Texture>>>>,
@@ -967,21 +968,18 @@ impl Frames {
                 _ => continue,
             };
             let steamvrs = pair.iter().any(|(t, _)| t.steamvrs);
-            let how = if n > 0 || steamvrs {
-                "is not used"
-            } else {
-                let own = [0, 1].map(|i| fov::place(&layer[i].projection, headset[i], pair[i].1));
-                let (regions, how) = fov::pair(own, [pair[0].1, pair[1].1]);
-                (pair[0].1, pair[1].1) = (regions[0], regions[1]);
-                how
+            let own = [0, 1].map(|i| fov::place(&layer[i].projection, headset[i], pair[i].1));
+            let (regions, how) = fov::pair(own, [pair[0].1, pair[1].1]);
+            let what = match (n, steamvrs) {
+                (0, false) => {
+                    (pair[0].1, pair[1].1) = (regions[0], regions[1]);
+                    "scene"
+                }
+                (0, true) => "steamvr's own scene, left as it is",
+                _ => "overlay, left as it is",
             };
             let pid = pair[0].0.pid;
-            if lock(&self.placed_logged).insert((pid, n == 0, how)) {
-                let what = match (n, steamvrs) {
-                    (0, true) => "steamvr's own scene",
-                    (0, false) => "scene",
-                    _ => "overlay",
-                };
+            if lock(&self.placed_logged).insert((pid, what, how)) {
                 let [l, r] = [0, 1].map(|i| sight(&layer[i]));
                 lines.push(format!(
                     "process {pid} {what}: its field of view {how}; left {l}; right {r}"
@@ -1959,11 +1957,11 @@ unsafe fn import_semaphore(gpu: &Gpu, handle: u64) -> Result<vk::Semaphore, Stri
 
 /// What a layer says of its field of view, for the log.
 fn sight(e: &LayerEye) -> String {
-    let m = &e.projection;
+    let [x, y, _, w] = &e.projection;
     let depth = if e.depth == 0 { "no" } else { "yes" };
     format!(
-        "m00 {} m02 {} m11 {} m12 {} row 3 {:?} bounds {:?} depth {depth}",
-        m[0][0], m[0][2], m[1][1], m[1][2], m[3], e.bounds
+        "rows {x:?} {y:?} last {w:?} bounds {:?} depth {depth}",
+        e.bounds
     )
 }
 

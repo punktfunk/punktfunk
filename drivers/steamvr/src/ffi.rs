@@ -77,7 +77,7 @@ pub struct LayerEye {
     /// uMin, vMin, uMax, vMax.
     pub bounds: [f32; 4],
     /// The matrix the layer's depth buffer was drawn with, by rows; [`crate::fov::place`] judges
-    /// whether it is one.
+    /// whether it is a projection.
     pub projection: [[f32; 4]; 4],
     /// The head pose the layer was drawn for, a 3×4 row-major matrix.
     pub pose: [[f32; 4]; 3],
