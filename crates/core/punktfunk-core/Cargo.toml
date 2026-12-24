@@ -23,7 +23,7 @@ tls = ["dep:rustls", "dep:webpki"]
 # The SPAKE2 pairing ceremony on its own, so a client that pairs over a transport quinn does
 # not speak (the browser, over WebTransport) can have it without the QUIC runtime.
 pake = ["dep:spake2"]
-quic = ["tls", "pake", "dep:quinn", "dep:quinn-udp", "dep:tokio", "dep:rcgen", "dep:opus"]
+quic = ["tls", "pake", "dep:quinn", "dep:quinn-udp", "dep:tokio", "dep:rcgen", "dep:opus", "dep:pf-invite"]
 # Blocking-HTTP clients that must speak the SAME pinned TLS as the QUIC plane: `tls::ureq_agent`
 # hands ureq a caller-built `rustls::ClientConfig` (which is how `PinVerify` gets installed —
 # ureq's own `TlsConfig` has no hook for a custom verifier). With `quic` it adds
@@ -91,6 +91,8 @@ serde = { version = "1", features = ["derive"], optional = true }
 pf-l10n = { path = "../../../l10n", features = ["client"], optional = true }
 # The `Codec` type, re-exported from `quic`, shared with the encoder and the Windows driver.
 pf-video-codec = { path = "../pf-video-codec" }
+# `is_invite`: the host socket takes invite packets out of what quinn reads.
+pf-invite = { path = "../pf-invite", optional = true }
 hmac = "0.13"
 spake2 = { version = "0.4", optional = true }
 # `io-util` for the `AsyncRead`/`AsyncWrite` extension traits the control framing is generic

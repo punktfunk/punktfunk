@@ -122,8 +122,8 @@ fn endpoint_config(host: Option<std::net::IpAddr>) -> quinn::EndpointConfig {
 pub fn server(addr: std::net::SocketAddr) -> anyhow_result::Result<quinn::Endpoint> {
     let (cert, key) = generate_identity()?;
     let certs = host_certs_minting_mldsa87(&cert, &key)?;
-    let server_config = server_config(certs, DEFAULT_IDLE_TIMEOUT, &[super::v2::registry::ALPN])?;
-    Ok(quinn::Endpoint::server(server_config, addr)?)
+    let alpns = [super::v2::registry::ALPN];
+    Ok(server_shared(addr, certs, DEFAULT_IDLE_TIMEOUT, &alpns)?.0)
 }
 
 /// `pkf1`, the protocol before `punktfunk/2`. A host lists it only to answer an older client's
@@ -147,27 +147,41 @@ fn bind_host_udp(addr: std::net::SocketAddr) -> std::io::Result<std::net::UdpSoc
 /// [`MediaSender`](crate::transport::shared::MediaSender). TLS takes the first of the host's
 /// ALPNs the client offers, so listing `pkf2` first picks it wherever both ends speak it.
 /// Its QUIC packets carry the video mark, as the media does. A host serves each family from
-/// an endpoint of its own ([`bind_host_udp`]).
+/// an endpoint of its own ([`bind_host_udp`]). Invite packets that arrive on it are dropped.
 pub fn server_shared(
     addr: std::net::SocketAddr,
     certs: Arc<crate::tls::HostCerts>,
     idle: std::time::Duration,
     alpns: &[&[u8]],
 ) -> anyhow_result::Result<(quinn::Endpoint, std::net::UdpSocket)> {
+    let (ep, media, _) = server_shared_with_invites(addr, certs, idle, alpns)?;
+    Ok((ep, media))
+}
+
+/// [`server_shared`], and the invite packets that arrive on its socket. The endpoint never lets
+/// a client grease the QUIC fixed bit, so no QUIC packet starts with the byte an invite packet
+/// starts with.
+pub fn server_shared_with_invites(
+    addr: std::net::SocketAddr,
+    certs: Arc<crate::tls::HostCerts>,
+    idle: std::time::Duration,
+    alpns: &[&[u8]],
+) -> anyhow_result::Result<(
+    quinn::Endpoint,
+    std::net::UdpSocket,
+    crate::transport::shared::InvitePackets,
+)> {
     let server_config = server_config(certs, idle, alpns)?;
     let socket = bind_host_udp(addr)?;
     crate::transport::grow_socket_buffers(&socket);
     let media = socket.try_clone()?;
     let runtime = quinn::default_runtime()
         .ok_or_else(|| anyhow_result::Error::msg("no async runtime found".into()))?;
-    let socket = crate::transport::shared::host_socket(socket, &*runtime)?;
-    let ep = quinn::Endpoint::new_with_abstract_socket(
-        quinn::EndpointConfig::default(),
-        Some(server_config),
-        socket,
-        runtime,
-    )?;
-    Ok((ep, media))
+    let (socket, invites) = crate::transport::shared::host_socket(socket, &*runtime)?;
+    let mut cfg = quinn::EndpointConfig::default();
+    cfg.grease_quic_bit(false);
+    let ep = quinn::Endpoint::new_with_abstract_socket(cfg, Some(server_config), socket, runtime)?;
+    Ok((ep, media, invites))
 }
 
 fn server_config(
