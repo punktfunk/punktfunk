@@ -4,7 +4,6 @@ use super::Testbed;
 use crate::glyphs::{Hint, HintKey};
 use crate::input::Key;
 use crate::model::HostRow;
-use crate::motionprobe::{Rules, DT};
 use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
 use crate::screens::{Ctx, Outbox, Screen, ScreenState, ScreenView};
@@ -196,23 +195,15 @@ fn a_list_screen_is_its_state_its_step_and_its_component() {
 
 #[test]
 fn a_list_screen_moves_by_the_rules() {
-    for reduced in [false, true] {
+    let many = || {
         let many: Vec<_> = (0..30).map(|i| format!("host {i}")).collect();
         let many: Vec<_> = many.iter().map(|n| n.as_str()).collect();
-        let mut bed = Testbed::new(names(), &hosts(&many));
-        bed.dt = DT;
-        bed.ui = Frame::new(bed.ui.ink, reduced, false, 0.0);
-        let mut rules = Rules::new(bed.k, reduced, 0.5);
-        // Far enough that the list scrolls, and back while it still does.
-        let ways = [[MenuDir::Down; 16], [MenuDir::Up; 16]].concat();
-        for dir in ways {
-            rules.acted();
-            bed.go(dir);
-            (0..40).for_each(|_| bed.frame_by(&mut rules));
-        }
-        bed.dt = 1.0 / 60.0;
-        bed.settle();
-    }
+        Testbed::new(names(), &hosts(&many))
+    };
+    // Far enough that the list scrolls, and back while it still does.
+    let down: fn(&mut Testbed<_>) = |bed| _ = bed.go(MenuDir::Down);
+    let up: fn(&mut Testbed<_>) = |bed| _ = bed.go(MenuDir::Up);
+    Testbed::walk(many, 40, &[[down; 16], [up; 16]].concat());
 }
 
 /// A screen that opens later shows the console's time, not its own.
