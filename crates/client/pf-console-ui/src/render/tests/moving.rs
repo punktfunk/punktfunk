@@ -1327,6 +1327,28 @@ fn a_plate_lies_on_the_edge_of_a_node_that_asks_for_it() {
     );
 }
 
+/// What a tree has in its first frame comes in as the nodes say. In a tree that lands in place it
+/// stands there whole under Reduce Motion.
+#[test]
+fn a_tree_that_lands_in_place_comes_whole_under_reduce_motion() {
+    for (in_place, reduced) in [(false, false), (true, false), (false, true), (true, true)] {
+        let ui = Frame::new(Frame::default().ink, reduced, false, 0.0);
+        let (mut tree, panel, _) = panelled(Some(Enter::From(BELOW)));
+        if in_place {
+            tree.land_in_place();
+        }
+        frame_with(&mut tree, (400.0, 300.0), 1.0, &ui, &mut |_, _| false);
+        let whole = stand(&tree, panel) == (0.0, 1.0);
+        assert_eq!(whole, in_place && reduced, "{in_place} {reduced}");
+        // What comes later comes in as ever.
+        tree.set(panel, Attr::Shown(false));
+        settle(&mut tree);
+        tree.set(panel, Attr::Shown(true));
+        frame_with(&mut tree, (400.0, 300.0), 1.0, &ui, &mut |_, _| false);
+        assert!(stand(&tree, panel).1 < 1.0, "{in_place} {reduced}");
+    }
+}
+
 /// A plate leaves one tree as another one comes. In that one the first plate goes on from where the
 /// other was, unless the tree lands its own in place: then it is on its node from the first frame on.
 #[test]

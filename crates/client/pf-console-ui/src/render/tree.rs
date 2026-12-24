@@ -674,6 +674,8 @@ pub(crate) struct Tree {
     pub(super) flash: f64,
     /// Nothing has been drawn yet: the first frame lands every motion at once.
     pub(super) fresh: bool,
+    /// [`Tree::land_in_place`]
+    pub(super) in_place: bool,
     pub(super) work: Work,
     /// The last frame's.
     pub(super) done: Work,
@@ -747,6 +749,7 @@ impl Default for Tree {
             came: false,
             flash: 0.0,
             fresh: true,
+            in_place: false,
             work: Work::default(),
             done: Work::default(),
         }
@@ -802,9 +805,11 @@ impl Tree {
     }
 
     /// The tree comes over another one that stays: its first plate is on its focus from the first frame
-    /// on, and does not wait for one that leaves the other tree, to go on from there.
+    /// on, and does not wait for one that leaves the other tree, to go on from there. Under Reduce
+    /// Motion all that is in its first frame stands there at once.
     #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn land_in_place(&mut self) {
+        self.in_place = true;
         self.plate.set_in_place(true);
     }
 

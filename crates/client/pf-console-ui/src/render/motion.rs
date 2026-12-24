@@ -506,7 +506,8 @@ pub(super) fn stands(nodes: &TaffyTree<Node>, node: NodeId, within: Option<NodeI
 
 impl Tree {
     /// Lets the nodes with an [`Enter`] arrive, from the first frame that has any until the last
-    /// of them has. A row and a cell that come after that stand at once.
+    /// of them has. A row and a cell that come after that stand at once, and so does a part of a
+    /// tree that comes whole ([`Tree::land_in_place`]).
     pub(super) fn arrive(&mut self) {
         let reduced = self.reduced;
         let place = |n: &Node| match n.motion.as_ref()?.enter? {
@@ -528,6 +529,7 @@ impl Tree {
         let age = self.age;
         self.entrance = (self.entrance).filter(|all| all.iter().any(|e| !e.done(age)));
         let all = self.entrance;
+        let whole = self.in_place && self.fresh && reduced;
         for i in 0..self.moving().len() {
             let n = self.moving()[i];
             let motion = self.node_mut(n).motion.as_deref_mut();
@@ -544,7 +546,9 @@ impl Tree {
                     Enter::Cell(i) => all.map(|e| (e[2], i)),
                     Enter::From(absent) => {
                         motion.absent = Some(absent);
-                        motion.vanish();
+                        if !whole {
+                            motion.vanish();
+                        }
                         None
                     }
                 };
