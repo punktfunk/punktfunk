@@ -117,3 +117,20 @@ fn a_page_is_drawn_to_the_ends_of_the_canvas() {
     assert_eq!(drawn(Page::Whole), (88, 299));
     set_style_override(None);
 }
+
+/// What a sideways scroll holds shows wherever in the page that scroll stands.
+#[test]
+fn a_sideways_scroll_shows_far_down_a_page() {
+    let (mut tree, scroll) = page(Page::Whole);
+    let row = tree.create(Kind::Scroll(Default::default()));
+    tree.set(row, Attr::Sideways(true));
+    let b = block(&mut tree, 50.0);
+    tree.set(b, Attr::Width(Some(50.0)));
+    tree.set(b, Attr::Id(Some("last".into())));
+    tree.append(row, b);
+    tree.append(scroll, row);
+    tree.focus_on("last", &mut |_, _| false);
+    frame_reduced(&mut tree);
+    assert!(offset(&tree, scroll) > 900.0, "three screens down");
+    assert!(tree.shows().any(|id| id == "last"));
+}

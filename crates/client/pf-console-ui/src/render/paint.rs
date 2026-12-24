@@ -819,8 +819,9 @@ impl<'a> Walk<'a> {
             group: view.group,
         });
         if s.axis == Axis::Horizontal {
-            let all = self.get(self.root).rect.with_offset(view.at);
-            let (top, bottom) = (all.top - all.height(), all.bottom + all.height());
+            // Two screens up and down from where it stands, which can be far down a page.
+            let far = 2.0 * self.get(self.root).rect.height();
+            let (top, bottom) = (rect.top - far, rect.bottom + far);
             clip = view.within(Rect::from_ltrb(sides.left, top, sides.right, bottom));
         }
         let by = s.offset();
