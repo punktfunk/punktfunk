@@ -603,6 +603,9 @@ pub(crate) struct Tree {
     /// Where focus was as each modal node came, the last one last.
     pub(super) behind: Vec<NodeId>,
     pub(super) plate: Plate,
+    /// How far down the list under the plate stood in the last layout from where it is now laid out,
+    /// where it glides from there ([`Self::set_out`]), px.
+    pub(super) plate_off: f32,
     /// Where the content of the plate's scroll started on screen as it was last drawn, px, and how
     /// fast that went, px a second.
     pub(super) carried: ((f32, f32), (f32, f32)),
@@ -690,6 +693,7 @@ impl Default for Tree {
             behind: Vec::new(),
             plate: Plate::soft(),
             carried: ((0.0, 0.0), (0.0, 0.0)),
+            plate_off: 0.0,
             leaving: Vec::new(),
             surfaces: Vec::new(),
             pressed: None,
@@ -1488,13 +1492,12 @@ impl Tree {
                 self.shift(child, by);
                 continue;
             }
-            let (was, stood) = (
-                self.node(child).rect,
-                moves.then(|| self.glider(child)).flatten(),
-            );
+            let n = self.node(child);
+            let (was, exact) = (n.rect, n.exact(n.rect));
+            let stood = moves.then(|| self.glider(child)).flatten();
             self.settle(child, rect, inner, k, glides);
             if gave_way && moves {
-                self.set_out(child, was);
+                self.set_out(child, exact);
             }
             if let Some(from) = stood {
                 self.glide_on(child, from, by, inner);
@@ -1510,14 +1513,20 @@ impl Tree {
         }
     }
 
-    /// Has the list `node`, which stood at `was`, go from there to where the line over it left it.
+    /// Has the list `node`, which stood at `was` unrounded, go from there to where the line over it
+    /// left it.
     fn set_out(&mut self, node: NodeId, was: Rect) {
         let n = self.node_mut(node);
-        let by = (was.top - n.rect.top, was.bottom - n.rect.bottom);
+        // Unrounded: its rows were rounded each from its own place, and are again.
+        let is = n.exact(n.rect);
+        let by = (was.top - is.top, was.bottom - is.bottom);
         if let Kind::Scroll(s) = &mut n.kind {
             if s.axis == Axis::Vertical && by.0 != 0.0 {
                 s.start.pos += f64::from(by.0);
                 s.end.pos += f64::from(by.1);
+                if self.plate.space() == Some(id(node)) {
+                    self.plate_off += by.0;
+                }
             }
         }
     }

@@ -114,6 +114,11 @@ impl Tree {
         self.origin = self.corner(rect);
         self.layout(ui, fonts, (rect.width(), rect.height()), k);
         self.reseat(fire);
+        // A plate that fades out has no focus to keep it on its row, and goes along with that.
+        let off = std::mem::take(&mut self.plate_off);
+        if (self.shows_focus()).is_none_or(|on| self.node(on).bare) {
+            self.plate.carry(-off);
+        }
         self.land(fire);
         // A carousel hears of a step before it moves, so that it starts in the step's own frame,
         // with the lift of the card. A list starts in the next, as `MenuList` does.

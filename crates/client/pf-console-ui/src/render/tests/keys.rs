@@ -366,6 +366,59 @@ fn a_list_sets_out_from_under_the_line_that_gave_way() {
     assert!(!tree.animating());
 }
 
+/// The line and the list end between two pixels here. A row that sets out is on the pixel it was on.
+#[test]
+fn a_row_sets_out_from_its_own_pixel() {
+    let (mut tree, scroll, blocks) = list(4);
+    tree.set(scroll, Attr::Least(Some(110.0)));
+    let line = block(&mut tree, 122.0);
+    tree.set(line, Attr::Yields(true));
+    tree.insert(scroll, line, false);
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 560)).unwrap();
+    let mut tops = |tree: &mut Tree| {
+        let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 560.0));
+        let mut fire = |_, _| false;
+        // No time goes by.
+        FONTS.with(|f| tree.frame(surface.canvas(), &ui, f, rect, 1.35, 0.0, &mut fire));
+        [0, 1, 2, 3].map(|i| top(tree, blocks[i]))
+    };
+    let was = tops(&mut tree);
+    let tray = tree.create(Kind::Column);
+    tree.set(tray, Attr::Height(Some(298.0)));
+    tree.append(tree.root(), tray);
+    let is = tops(&mut tree);
+    let off = was.iter().zip(is).map(|(was, is)| (was - is).abs());
+    assert!(off.fold(0.0, f32::max) <= 0.5, "{was:?} then {is:?}");
+}
+
+/// The plate that fades out on the row that had focus rises with it.
+#[test]
+fn a_fading_plate_rises_with_its_row() {
+    let (mut tree, scroll, blocks) = list(4);
+    let line = block(&mut tree, 40.0);
+    tree.set(line, Attr::Yields(true));
+    tree.set(line, Attr::Focusable(None));
+    tree.insert(scroll, line, false);
+    rest_after(&mut tree, &[]);
+    let tray = tree.create(Kind::Column);
+    tree.set(tray, Attr::Height(Some(300.0)));
+    tree.set(tray, Attr::Modal(true));
+    let key = block(&mut tree, 40.0);
+    tree.set(key, Attr::Bare(true));
+    tree.append(tray, key);
+    tree.append(tree.root(), tray);
+    let mut frames = 0;
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(key));
+    while let Some((plate, _)) = tree.plate_rect() {
+        let row = top(&tree, blocks[0]);
+        assert!((plate.top - row).abs() < 0.01, "{plate:?} on {row}");
+        frame(&mut tree);
+        frames += 1;
+    }
+    assert!(frames > 5, "the plate is gone after {frames} frames");
+}
+
 /// The bottom of the first thing drawn that is as wide as the tree: the list's own space.
 fn list_end(tree: &Tree) -> i32 {
     let wide = tree.painted().iter().find(|r| r.width() > 400);
