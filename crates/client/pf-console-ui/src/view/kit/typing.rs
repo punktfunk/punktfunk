@@ -2,22 +2,21 @@
 //!
 //! A screen holds a [`Typing`] for as long as a field is open and takes each [`Typed`] of its
 //! [`List`](super::List) and [`Keyboard`](super::Keyboard) to [`Typing::step`]. The text itself stays
-//! the screen's. Which key has focus is the tree's.
+//! the screen's, and which keys show is the keyboard's.
 
 use crate::glyphs::Hint;
 use crate::input::Key as Hard;
 use crate::render::Input;
 use crate::screens::{Device, Focus, Outbox, TextEntry};
-use crate::widgets::{strike, type_text, Entry, Key, KeyMsg, Layer, RowSpec};
+use crate::widgets::{type_text, Entry, RowSpec};
 use pf_client_core::menu_nav::MenuPulse;
 use punktfunk_core::quic::v2::msg::Zeroizing;
 
-/// An open text field: which keys its keyboard shows, and who types into it.
+/// An open text field: what it takes, and who types into it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Typing {
-    pub(super) layer: Layer,
-    /// Shift is armed: the next letter types as a capital and disarms it.
-    pub(super) shift: bool,
+    /// Its keyboard is a number pad.
+    pub(super) pad: bool,
     /// The device's own keyboard types, and the console draws none.
     pub(super) system: bool,
     secret: bool,
@@ -27,8 +26,10 @@ pub(crate) struct Typing {
 /// What a person did to an open field.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Typed {
-    /// OK or a press on a key of the drawn keyboard.
-    Key(Key),
+    /// OK or a press on the key of the drawn keyboard that types this.
+    Key(char),
+    /// The same on Shift, or on the key that swaps the layers.
+    Modifier,
     /// Text from a keyboard of the platform, or a whole word from an input method.
     Text(Zeroizing<String>),
     Delete,
@@ -72,8 +73,6 @@ impl Typing {
 
     /// A password. The console's own keyboard types it on every device, and nothing but the screen
     /// learns what is typed: Steam's keyboard has no password mode.
-    #[cfg_attr(not(test), allow(dead_code))]
-    // No screen with a password is drawn from a component yet.
     pub(crate) fn secret() -> Typing {
         Typing {
             secret: true,
@@ -82,10 +81,9 @@ impl Typing {
     }
 
     /// A PIN: a password on a number pad.
-    #[cfg_attr(not(test), allow(dead_code))] // As above.
     pub(crate) fn pin() -> Typing {
         Typing {
-            layer: Layer::Pad,
+            pad: true,
             digits: true,
             ..Typing::secret()
         }
@@ -94,7 +92,7 @@ impl Typing {
     /// Does what `typed` asks to `text`, which takes in a character where `admits` it. The answer is
     /// what the screen has left to do, and the pulse.
     pub(crate) fn step(
-        &mut self,
+        &self,
         typed: Typed,
         text: &mut String,
         admits: impl Fn(&str, char) -> bool,
@@ -109,16 +107,12 @@ impl Typing {
         };
         let done = (Entry::Done, Some(MenuPulse::Confirm));
         match typed {
-            Typed::Key(key) => match strike(key, &mut self.shift, &mut self.layer) {
-                (KeyMsg::Type(c), _) => {
-                    let was = text.len();
-                    type_text(text, c.encode_utf8(&mut [0; 4]), admits);
-                    stay(text.len() > was)
-                }
-                (KeyMsg::Backspace, _) => stay(text.pop().is_some()),
-                (KeyMsg::Done, _) => done,
-                (KeyMsg::None, pulse) => (Entry::Stay, pulse),
-            },
+            Typed::Key(c) => {
+                let was = text.len();
+                type_text(text, c.encode_utf8(&mut [0; 4]), admits);
+                stay(text.len() > was)
+            }
+            Typed::Modifier => stay(true),
             Typed::Text(typed) => {
                 type_text(text, &typed, admits);
                 (Entry::Stay, None)

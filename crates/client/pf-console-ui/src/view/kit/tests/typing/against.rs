@@ -10,6 +10,8 @@ use crate::widgets::MenuList;
 /// A [`Form`] drawn from the widgets, as a screen of the shell feeds them.
 struct Old {
     form: Form,
+    /// What OK opens again once the field is closed.
+    field: (usize, Typing),
     list: MenuList,
     entry: TextEntry,
 }
@@ -24,9 +26,17 @@ fn admits(field: usize) -> fn(&str, char) -> bool {
 
 impl ScreenView for Old {
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, _: &mut Outbox) -> Option<MenuPulse> {
-        let (field, _) = self.form.open?;
+        let Some((field, _)) = self.form.open else {
+            assert_eq!(ev, MenuEvent::Confirm, "it only opens again");
+            self.form.open = Some(self.field);
+            return Some(MenuPulse::Confirm);
+        };
         let text = &mut self.form.texts[field];
-        self.entry.menu(ev, ctx.device, text, admits(field)).1
+        let (entry, pulse) = self.entry.menu(ev, ctx.device, text, admits(field));
+        if entry != Entry::Stay {
+            self.form.open = None;
+        }
+        pulse
     }
 
     fn pointer(&mut self, _: crate::pointer::Pointer, _: &mut Ctx, _: &mut Outbox) -> bool {
@@ -76,6 +86,7 @@ fn both(field: usize) -> (Testbed<Old>, Fields_) {
                 open: new.screen.open,
                 ..Form::default()
             },
+            field: new.screen.open.expect("open"),
             list: MenuList::new(),
             entry,
         },
@@ -88,30 +99,43 @@ fn both(field: usize) -> (Testbed<Old>, Fields_) {
     (old, new)
 }
 
-/// The same picture at rest, in what a field holds, on every key that a step reaches and with Shift
-/// armed. On these screens each key is a whole number of pixels wide: elsewhere the old ones stand
+/// The same picture at rest, in what a field holds, on every key that a step reaches, with Shift
+/// armed, and with the field closed and open again: on its last key, among the symbols, and with Shift
+/// still armed. On these screens each key is a whole number of pixels wide: elsewhere the old ones stand
 /// between two.
 #[test]
 fn at_rest_it_draws_what_the_old_keyboard_does() {
     let go = MenuEvent::Move;
     let (ok, delete) = (MenuEvent::Confirm, MenuEvent::Tertiary);
+    let again = [MenuEvent::Back, ok];
     let letters = [
         vec![],
         vec![ok, go(Right), ok, ok, delete],
         vec![go(Down), go(Down), go(Down), go(Right), ok],
         vec![go(Up), ok, go(Down), go(Right)],
         vec![go(Right), ok, go(Right), go(Up)],
+        [&[go(Left)][..], &again].concat(),
+        [&[go(Down), go(Left), go(Left), go(Left), ok][..], &again].concat(),
+        vec![go(Up), ok],
+    ];
+    let symbols = [
+        vec![],
+        [&[go(Down); 3][..], &[ok], &again].concat(),
+        [&[go(Up), go(Right)][..], &again].concat(),
+        vec![ok],
     ];
     let digits = [
         vec![],
         vec![ok, go(Right), ok],
         vec![go(Down), go(Down), go(Down), ok, go(Left)],
+        [&[go(Up)][..], &again].concat(),
     ];
     // The keys of a low screen are lower, down to half their height.
     for (field, (width, high), script) in [
         (NAME, (393, 844), &letters[..]),
         (NAME, (393, 330), &letters),
         (NAME, (393, 235), &letters),
+        (NAME, (493, 844), &symbols),
         (PASSWORD, (393, 844), &letters),
         (PIN, (374, 844), &digits),
     ] {
@@ -139,7 +163,7 @@ fn at_rest_it_draws_what_the_old_keyboard_does() {
                     "{off} off with field {field} on {size:?} after {i}"
                 );
                 if let Some(was) = was.replace(b) {
-                    assert!(was.off(&a, all) > 50, "a step shows");
+                    assert!(was.off(&a, all) > 50, "step {i} shows");
                 }
             }
         }

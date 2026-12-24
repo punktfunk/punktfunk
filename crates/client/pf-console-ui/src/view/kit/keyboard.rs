@@ -3,13 +3,17 @@
 //!
 //! It is a [`modal`](crate::render::Attr::Modal) node: what lies over it has no input until it is gone.
 //! Focus is on a key. The tree hands it back to the field's row once the keyboard closes.
+//!
+//! The key that had focus last, the layer and Shift are the keyboard's own. It keeps them for as long
+//! as its screen stands, and the next field to open there finds them so.
 
 use super::row::Row;
 use super::typing::{Typed, Typing};
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{corner, Fonts, Frame};
 use crate::view::prelude::*;
-use crate::widgets::{across, dot_gutter, draw_key, key_rows, plate, Key, Layer, RowSpec};
+use crate::widgets::{across, dot_gutter, draw_key, key_rows, plate, strike};
+use crate::widgets::{Key, KeyMsg, Layer, RowSpec};
 use crate::widgets::{FIT_FLOOR, KEY_GAP, KEY_H, PAD_W, ROW_MAX_W, TRAY_PAD, TRAY_SIDE, TRAY_W};
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Canvas, Rect};
@@ -27,6 +31,9 @@ pub(crate) fn Keyboard(
     typing: Option<Typing>,
     ontyped: EventHandler<Typed>,
 ) -> Element {
+    let mut last = use_signal(|| None);
+    // Whether Shift is armed, and the layer.
+    let mut keyed = use_signal(|| (false, Layer::Letters));
     let dots = dot_gutter(&rows, 1.0);
     let row = rows.into_iter().find(|r| r.caret);
     let Some((typing, mut row)) = typing.filter(|t| !t.system).zip(row) else {
@@ -34,13 +41,18 @@ pub(crate) fn Keyboard(
     };
     row.header = None;
     let lifts = row.id.clone();
-    let (layer, shift) = (typing.layer, typing.shift);
+    let (shift, layer) = match typing.pad {
+        true => (false, Layer::Pad),
+        false => keyed(),
+    };
     let keys = key_rows(layer);
-    let (width, on) = match layer {
+    let (width, first) = match layer {
         Layer::Pad => (PAD_W, (0, 0)),
         // On a letter, and not on a digit.
         Layer::Letters | Layer::Symbols => (TRAY_W, (1, 0)),
     };
+    // `peek`: a step from key to key runs no component.
+    let on = last.peek().unwrap_or(first);
     let high = |key: f64| {
         let n = keys.len() as f64;
         n * key + (n - 1.0) * KEY_GAP + 2.0 * TRAY_PAD
@@ -80,7 +92,20 @@ pub(crate) fn Keyboard(
                             focusable: corner::KEY,
                             autofocus: (r, c) == on,
                             painter: Painted::new(Face { key, shift, layer }),
-                            onactivate: move |_| ontyped.call(Typed::Key(key)),
+                            onfocus: move |_| last.set(Some((r, c))),
+                            onactivate: move |_| {
+                                let (mut shift, mut layer) = (shift, layer);
+                                let (asks, _) = strike(key, &mut shift, &mut layer);
+                                if !typing.pad {
+                                    keyed.set((shift, layer));
+                                }
+                                ontyped.call(match asks {
+                                    KeyMsg::Type(c) => Typed::Key(c),
+                                    KeyMsg::Backspace => Typed::Delete,
+                                    KeyMsg::Done => Typed::Done,
+                                    KeyMsg::None => Typed::Modifier,
+                                });
+                            },
                             onmove: move |e: Event<MenuDir>| {
                                 let to = match *e.data() {
                                     MenuDir::Up => r.checked_sub(1),

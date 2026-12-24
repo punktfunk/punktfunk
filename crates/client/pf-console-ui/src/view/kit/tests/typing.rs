@@ -458,6 +458,7 @@ fn under_reduce_motion_the_keyboard_is_there_at_once() {
 fn the_pad_types_every_printable_ascii_character() {
     let all: String = (0x20u8..=0x7e).map(char::from).collect();
     let mut bed = open(NAME);
+    let mut layer = Layer::Letters;
     for ch in all.chars() {
         let (key, shift) = match ch {
             ' ' => (Key::Space, false),
@@ -468,13 +469,16 @@ fn the_pad_types_every_printable_ascii_character() {
             let mut keys = rows.flat_map(|(r, row)| row.iter().enumerate().map(move |k| (r, k)));
             keys.find_map(|(r, (c, k))| (*k == key).then_some((r, c)))
         };
-        let layer = bed.screen.open.expect("open").1.layer;
         let there = place(layer).or_else(|| {
             bed.to(4, 0);
             assert!(is_move(bed.ok()));
             assert_eq!(bed.focus().as_deref(), Some("key 4 0"), "focus stays put");
             bed.frames(1);
-            place(bed.screen.open.expect("open").1.layer)
+            layer = match layer {
+                Layer::Letters => Layer::Symbols,
+                _ => Layer::Letters,
+            };
+            place(layer)
         });
         if shift {
             bed.to(4, 1);
