@@ -120,6 +120,12 @@ impl<S: Drawn> Hosted<S> {
     pub(crate) fn tree(&mut self) -> &mut Tree {
         self.host.tree()
     }
+
+    /// [`Self::tree`], for one who changes nothing.
+    #[allow(dead_code)] // No screen goes by it yet.
+    pub(crate) fn peek(&self) -> &Tree {
+        self.host.peek()
+    }
 }
 
 impl<S: Drawn> ScreenView for Hosted<S> {
@@ -175,7 +181,7 @@ impl<S: Drawn> ScreenView for Hosted<S> {
     ) {
         let (ui, fx) = (ctx.ui, &mut Outbox::default());
         self.tree().clock(ctx.t);
-        if let Some(msg) = self.state.on_frame(k, self.host.tree()) {
+        if let Some(msg) = self.state.on_frame(k, self.host.peek()) {
             self.tell(msg, ctx, fx);
         }
         let props = self.now(ctx, fx);

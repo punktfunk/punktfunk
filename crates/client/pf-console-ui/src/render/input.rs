@@ -412,6 +412,28 @@ impl Tree {
         })
     }
 
+    /// Where the last frame drew the target called `id`, all of it, if any part showed.
+    #[cfg_attr(not(test), allow(dead_code))] // No screen goes by it yet.
+    pub(crate) fn drawn(&self, id: &str) -> Option<Rect> {
+        let shown = self.places.placed.iter().filter(|p| p.focus.is_some());
+        let mut shown = shown.filter(|p| !p.visible.is_empty());
+        let named = |p: &Placed| {
+            let n = self.nodes.get_node_context(NodeId::from(p.id.0));
+            n.is_some_and(|n| n.id.as_deref() == Some(id))
+        };
+        shown.find(|p| named(p)).map(|p| p.rect)
+    }
+
+    /// How far down the scroll called `id` is, px. `None` where there is none.
+    #[cfg_attr(not(test), allow(dead_code))] // No screen goes by it yet.
+    pub(crate) fn offset(&self, id: &str) -> Option<f32> {
+        let scroll = self.find(self.root(), &|n| n.id.as_deref() == Some(id))?;
+        match &self.node(scroll).kind {
+            Kind::Scroll(s) => Some(s.offset().1),
+            _ => None,
+        }
+    }
+
     /// What has focus recoils from a move `dir` that its owner refused, and shows again if a finger
     /// had scrolled it away.
     pub(crate) fn refuse(&mut self, dir: MenuDir) {

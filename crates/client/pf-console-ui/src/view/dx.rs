@@ -229,6 +229,11 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         &mut self.to.tree
     }
 
+    /// The tree as the last frame left it.
+    pub(crate) fn peek(&self) -> &Tree {
+        &self.to.tree
+    }
+
     /// Whether another frame would differ from the last though nobody acts ([`Tree::restless`]).
     pub(crate) fn restless(&self) -> bool {
         self.to.tree.restless()
@@ -601,7 +606,7 @@ pub(crate) mod dioxus_elements {
         window { count extent gap }
         scroll {
             width height grow gap center edge sideways follow page tight hangs still lines bleed hides_focus
-            shift_x shift_y scale opacity exit shown recoil
+            id shift_x shift_y scale opacity exit shown recoil
         }
         paint {
             painter value width max_width most height fill grow least focusable bare autofocus aims input

@@ -160,3 +160,30 @@ fn a_refused_step_brings_a_parked_page_back_to_focus() {
         assert_eq!(offset(&tree, scroll), 0.0);
     }
 }
+
+/// A target is drawn where it stands on screen, all of it where a part shows. What the page has
+/// scrolled away is drawn nowhere.
+#[test]
+fn a_target_is_drawn_where_any_of_it_shows() {
+    let (mut tree, scroll) = page(Page::Below);
+    tree.set(scroll, Attr::Id(Some("page".into())));
+    for (i, name) in ["first", "second"].into_iter().enumerate() {
+        let line = tree.child(scroll, 1);
+        let block = tree.child(line, i);
+        tree.set(block, Attr::Id(Some(name.into())));
+    }
+    frame_reduced(&mut tree);
+    let first = Rect::from_xywh(0.0, 70.0, 400.0, 50.0);
+    assert_eq!(tree.drawn("first"), Some(first));
+    assert_eq!(tree.offset("page"), Some(0.0));
+    let s = tree.scrolled(scroll).unwrap();
+    s.follow = false;
+    s.scroll.jump(100.0);
+    frame_reduced(&mut tree);
+    assert_eq!(tree.offset("page"), Some(100.0));
+    let second = Rect::from_xywh(0.0, 20.0, 400.0, 50.0);
+    assert_eq!(
+        (tree.drawn("first"), tree.drawn("second")),
+        (None, Some(second))
+    );
+}
