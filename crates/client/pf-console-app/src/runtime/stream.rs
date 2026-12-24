@@ -1254,11 +1254,6 @@ fn end_test_run(app: &mut App, ok: bool, detail: &str) -> Option<StreamOutcome> 
 }
 
 #[cfg(test)]
-mod against;
-#[cfg(test)]
-mod was;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1364,5 +1359,31 @@ mod tests {
                 GamepadType::DualShock4
             ]
         );
+    }
+
+    /// A pad types into the host on the keyboard over the stream: text only where the host takes it.
+    /// The chord that opens the ring puts that keyboard away first, and sends no Return.
+    #[test]
+    fn a_pad_types_into_the_host() {
+        use pf_client_core::menu_nav::MenuEvent::{Confirm, Tertiary};
+        let (mut ui, mut opener) = (StreamUi::default(), None);
+        let mut press = |ui: &mut StreamUi, routed, takes_text| {
+            assert_eq!(route(routed, ui, &mut opener, (1280, 720)), None);
+            let mut sent = Vec::new();
+            type_keys(ui, takes_text, |ev| sent.push((ev.kind, ev.code)));
+            (sent, opener)
+        };
+        ui.keyboard(true);
+        let text = vec![(InputKind::TextInput, u32::from('q'))];
+        assert_eq!(press(&mut ui, Routed::Dial(Confirm), true).0, text);
+        assert_eq!(press(&mut ui, Routed::Dial(Confirm), false).0, []);
+        let back = vec![(InputKind::KeyDown, VK_BACK), (InputKind::KeyUp, VK_BACK)];
+        assert_eq!(press(&mut ui, Routed::Dial(Tertiary), false).0, back);
+
+        let chord = |pad| Routed::ToggleDial(Some(pad));
+        assert_eq!(press(&mut ui, chord(1), true), (Vec::new(), None));
+        assert!(!ui.typing() && !ui.ring.open());
+        assert_eq!(press(&mut ui, chord(1), true), (Vec::new(), Some(1)));
+        assert!(ui.ring.open());
     }
 }
