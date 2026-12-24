@@ -1,7 +1,7 @@
 //! A VR session from the command line: dial with the VR bit and a headset, count frames and
 //! the frames that carry a render pose, then end as the user's stop does, or as a drop with
-//! `--drop`. No decode, no presentation. Writes a new identity to `CERT` and `KEY` when they
-//! do not exist, so a host can trust it. [`USAGE`] names the arguments, [`Look`] a `--gaze`.
+//! `--drop`. No decode, no presentation. A missing `CERT` and `KEY` are written new, so a host
+//! can trust them. [`USAGE`] names the arguments, and [`Look`] says what `--gaze` sends.
 //!
 //! It sends a head that moves slowly from connect on: without one SteamVR shows plain grey.
 //! `--no-head` sends no VR state at all. `--lead-ms N` stamps each state N ms (0 to 100) early.
@@ -1015,7 +1015,8 @@ mod tests {
     }
 
     /// The middle of both made eyes, and the left eye alone, point where the printed line says.
-    /// The eyes turn inward, `none` holds no valid eye, and each carries its time.
+    /// Each is a unit vector. The eyes turn inward, `none` holds no valid eye, and each carries its
+    /// time.
     #[test]
     fn a_made_gaze_points_where_its_line_says() {
         for (look, count) in [(Look::Walk, 2), (Look::Fixed, 2), (Look::Left, 1)] {
@@ -1024,6 +1025,10 @@ mod tests {
                 assert_eq!(made.measured_ns, 7);
                 let seen: Vec<Vec3> = made.eyes.iter().filter_map(|e| e.gaze).collect();
                 assert_eq!(seen.len(), count);
+                for [x, y, z] in &seen {
+                    let length = (x * x + y * y + z * z).sqrt();
+                    assert!((length - 1.0).abs() < 1e-6, "{length}");
+                }
                 if let [left, right] = seen[..] {
                     assert!(left[0] > right[0], "inward");
                 }

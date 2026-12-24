@@ -68,7 +68,16 @@ final class VrWrapperTests: XCTestCase {
         XCTAssertEqual(Int32(some.eyes.valid), PUNKTFUNK_VR_EYE_RIGHT_OPENNESS)
     }
 
-    /// However one prints what holds a gaze, no value of it shows. The values are made up.
+    /// All that `print`, `String(reflecting:)` and `dump` say of `value`.
+    private func printed(_ value: Any) -> String {
+        var said = String(reflecting: value)
+        print(value, to: &said)
+        dump(value, to: &said)
+        return said
+    }
+
+    /// However one prints what holds a gaze, no value of it shows, nor whether an eye is closed.
+    /// The values are made up.
     func testAPrintedGazeHoldsNoNumber() {
         let eyes = VrEyes(
             measuredNs: 7, leftGaze: SIMD3(0.123456, -0.234567, 0.345678),
@@ -90,12 +99,21 @@ final class VrWrapperTests: XCTestCase {
             "912345", "135791",
         ]
         for holder in holders {
-            var said = String(reflecting: holder)
-            print(holder, to: &said)
-            dump(holder, to: &said)
+            let said = printed(holder)
             for digits in hidden {
                 XCTAssertFalse(said.contains(digits), "\(type(of: holder)): \(digits)")
             }
+        }
+        var (cOpen, cOpenGaze, openGaze) = (cEye, cGaze, gaze)
+        cOpen.blink = 0
+        cOpenGaze.left.blink = 0
+        openGaze.left = Psvr2Eye(cOpen)
+        XCTAssertEqual(openGaze.left.blink, false)
+        let closedAndOpen: [(Any, Any)] = [
+            (cEye, cOpen), (eye, openGaze.left), (cGaze, cOpenGaze), (gaze, openGaze),
+        ]
+        for (closed, open) in closedAndOpen {
+            XCTAssertEqual(printed(closed), printed(open), "\(type(of: closed))")
         }
         XCTAssertEqual("\(eyes)", "VrEyes(valid: 7, measuredNs: 7)")
         XCTAssertTrue("\(gaze)".contains(#"has: ["direction", "originMM", "pupilDiameterMM", "blink"]"#))
