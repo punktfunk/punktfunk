@@ -501,6 +501,12 @@ impl Tree {
                 .filter(|to| self.keeps(from, *to, dir)),
             None => self.next(from, dir),
         };
+        let to = match self.list_around(from) {
+            Some(own) if along(dir).0 == Axis::Vertical && self.strays(from, own) => to
+                .filter(|to| self.list_around(*to) == Some(own))
+                .or_else(|| self.beyond(from, own, dir)),
+            _ => to,
+        };
         let to = to.filter(|to| list.is_none() || self.list_around(*to) == list);
         self.follow_again(from, Some(along(dir).0));
         match to {
@@ -513,6 +519,24 @@ impl Tree {
                 self.kick(from, dir);
                 MenuPulse::Boundary
             }
+        }
+    }
+
+    /// `node` stands outside of `list`, which has yet to follow focus there. Its place is good for a
+    /// step in the list, and says nothing of what is over and under that.
+    fn strays(&self, node: NodeId, list: NodeId) -> bool {
+        let (r, view) = (self.on_screen(node), self.on_screen(list));
+        !(view.top..=view.bottom).contains(&r.center_y())
+    }
+
+    /// The first target over `list`, or under it, in tree order from `from`, which is in it.
+    fn beyond(&self, from: NodeId, list: NodeId, dir: MenuDir) -> Option<NodeId> {
+        let targets = self.reach();
+        let i = targets.iter().position(|t| *t == from)?;
+        let out = |t: &NodeId| self.list_around(*t) != Some(list);
+        match along(dir).1 < 0 {
+            true => targets[..i].iter().rev().copied().find(out),
+            false => targets[i + 1..].iter().copied().find(out),
         }
     }
 

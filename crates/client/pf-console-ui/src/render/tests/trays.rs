@@ -98,6 +98,21 @@ fn what_stands_over_a_tray_lies_over_the_list() {
     assert_eq!(tree.focus, Some(lines[0]));
 }
 
+/// Steps come faster than the list follows. From its first row, which stands over the line above the
+/// list then, a step up goes to that line all the same.
+#[test]
+fn a_step_leaves_a_list_that_has_yet_to_follow() {
+    let (mut tree, _, lines, blocks) = screen(20);
+    rest_after_drawn(&mut tree, 19);
+    for _ in 0..19 {
+        tree.menu(MenuEvent::Move(MenuDir::Up), &mut |_, _| false);
+    }
+    assert_eq!(tree.focus, Some(blocks[0]));
+    assert!(tree.on_screen(blocks[0]).bottom < 50.0);
+    tree.menu(MenuEvent::Move(MenuDir::Up), &mut |_, _| false);
+    assert_eq!(tree.focus, Some(lines[0]));
+}
+
 /// While a modal node stands the list keeps to its place, the tray at the foot is gone, and what stands
 /// over the trays is drawn and takes no pointer.
 #[test]
