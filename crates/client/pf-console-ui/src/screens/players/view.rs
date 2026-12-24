@@ -144,6 +144,8 @@ fn view(board: Board) -> Element {
                 follow: Follow::AsNeeded,
                 height: head + CARD,
                 least: head + CARD_MIN,
+                // A step along the row would take focus off the card that the pointer is on.
+                onwheel: |e: Event<isize>| e.prevent_default(),
                 for (i, side) in groups.into_iter().enumerate() {
                     SideCards {
                         key: "{side.side:?}",

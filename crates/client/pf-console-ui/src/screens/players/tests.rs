@@ -912,6 +912,23 @@ fn focus_goes_along_with_a_controller_to_another_side() {
     }
 }
 
+/// A wheel leaves focus on the card that it had, wherever the pointer is.
+#[test]
+fn a_wheel_moves_nothing() {
+    let pads: Vec<PadInfo> = (0..6).map(|i| pad(&format!("Pad {i}"), true)).collect();
+    let mut b = bed(Platform::Desktop, &pads);
+    b.settle();
+    let (first, on) = (b.cards()[0], b.focus());
+    for y in [first.center_y(), 700.0] {
+        let at = skia_safe::Point::new(first.center_x(), y);
+        for up in [false, true, false] {
+            b.point(at, PointerKind::Scroll { up });
+            b.settle();
+            assert_eq!((b.cards()[0], b.focus()), (first, on.clone()), "{y} {up}");
+        }
+    }
+}
+
 /// A finger drags the row along with it, and a drag up or down leaves it alone.
 #[test]
 fn a_finger_drags_the_row() {
