@@ -11,15 +11,22 @@
 //!
 //! A controller differs in one thing more. The plane holds its OpenXR grip pose, the palm, and
 //! SteamVR wants the raw pose its render model and its tip are measured from ([`raw_of`]).
+//!
+//! The plane holds a direction per eye, and SteamVR wants one point the player looks at ([`gaze`]).
 
 use crate::ffi::PfPose;
 #[cfg(test)]
 pub use pf_vr_proto::pose::STALE_NS;
+use pf_vr_proto::pose::{eye_valid, present, tracking, BodyPose, PoseSample};
 pub use pf_vr_proto::pose::{newer, stale};
-use pf_vr_proto::pose::{present, tracking, BodyPose, PoseSample};
+use std::ops::Range;
 
 /// The furthest ahead a pose may claim to be: the host's own bound on a client's prediction.
 pub const LEAD_NS: i64 = 100_000_000;
+
+/// The oldest reading of the eyes SteamVR gets: the headset gives 120 a second, so twelve are
+/// missing by then. Eyes move on too fast for an older one to say where they look now.
+pub const GAZE_STALE_NS: u64 = 100_000_000;
 
 /// Where the OpenXR grip pose lies in the raw pose of SteamVR's Quest 2 controller: metres, x for
 /// the left hand and mirrored for the right, then a turn about x in degrees. Both numbers are
@@ -59,6 +66,38 @@ pub fn head(sample: Option<&PoseSample>, now_ns: u64) -> PfPose {
     sample
         .filter(|s| s.present & present::HEAD != 0)
         .map_or_else(lost, |s| body(&s.head, s.pose_ns, now_ns))
+}
+
+/// Where the player looks at `now_ns`, for the headset's eye tracking component: the point 1 m
+/// away in head space, and the reading's age as a negative offset in seconds. `None` with no
+/// reading, an old one, or no eye to go by. An eye counts when it is open and its direction is
+/// about one long. Two eyes give the middle of both directions, one eye gives its own.
+pub fn gaze(sample: Option<&PoseSample>, now_ns: u64) -> Option<([f32; 3], f64)> {
+    let eyes = &sample.filter(|s| s.present & present::EYES != 0)?.eyes;
+    let age_ns = now_ns.saturating_sub(eyes.measured_ns);
+    if eyes.measured_ns == 0 || age_ns > GAZE_STALE_NS {
+        return None;
+    }
+    let has = |bit: u32| eyes.valid & bit != 0;
+    let mut sum = [0.0; 3];
+    for (i, eye) in eyes.eyes.iter().enumerate() {
+        let closed = has(eye_valid::LEFT_OPENNESS << i) && eye.openness <= 0.0;
+        if !has(eye_valid::LEFT_GAZE << i) || closed {
+            continue;
+        }
+        if let Some(direction) = unit(eye.gaze.map(f64::from), 0.5..2.0) {
+            sum = [0, 1, 2].map(|n| sum[n] + direction[n]);
+        }
+    }
+    // Two eyes that point opposite ways have no middle: their sum is about 0 long, not 2.
+    let target = unit(sum, 0.1..3.0)?;
+    Some((target.map(|v| v as f32), -(age_ns as f64) / 1e9))
+}
+
+/// `v` made one long, when its length is within `lengths`. A broken number is within none.
+fn unit(v: [f64; 3], lengths: Range<f64>) -> Option<[f64; 3]> {
+    let length = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+    lengths.contains(&length).then(|| v.map(|c| c / length))
 }
 
 /// A connected controller of the hand `left` names, its grip pose `grip` from `pose_ns`. One
@@ -159,9 +198,9 @@ fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use pf_vr_proto::pose::BodyPose;
+    use pf_vr_proto::pose::{BodyPose, Eye, Eyes};
 
     fn close(a: [f64; 3], b: [f64; 3]) -> bool {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
@@ -418,6 +457,127 @@ mod tests {
         for gone in [late, controller(&unseen, true, NOW, NOW)] {
             assert_eq!((gone.valid, gone.connected), (0, 1));
             assert_eq!(gone.position, [0.0; 3]);
+        }
+    }
+
+    const BOTH: u32 = eye_valid::LEFT_GAZE | eye_valid::RIGHT_GAZE;
+
+    /// A made direction, in degrees right and up.
+    fn toward(right: f32, up: f32) -> [f32; 3] {
+        let ((sin_r, cos_r), (sin_u, cos_u)) =
+            (right.to_radians().sin_cos(), up.to_radians().sin_cos());
+        [sin_r * cos_u, sin_u, -cos_r * cos_u]
+    }
+
+    /// Both eyes open and read at `measured_ns`, looking along `left` and `right`.
+    pub(crate) fn looking(left: [f32; 3], right: [f32; 3], measured_ns: u64) -> PoseSample {
+        let eye = |gaze| Eye {
+            gaze,
+            openness: 1.0,
+        };
+        PoseSample {
+            present: present::EYES,
+            eyes: Eyes {
+                eyes: [eye(left), eye(right)],
+                valid: 0b1111,
+                measured_ns,
+                ..Eyes::default()
+            },
+            ..PoseSample::default()
+        }
+    }
+
+    fn same(point: [f32; 3], direction: [f32; 3]) -> bool {
+        close(point.map(f64::from), direction.map(f64::from))
+    }
+
+    /// Each eye counts the same, however long its direction is, and the middle is one long.
+    #[test]
+    fn two_eyes_become_the_middle() {
+        let longer = toward(14.0, 0.0).map(|v| v * 1.5);
+        let (point, _) = gaze(Some(&looking(toward(6.0, 0.0), longer, NOW)), NOW).unwrap();
+        assert!(same(point, toward(10.0, 0.0)), "{point:?}");
+        let (point, _) =
+            gaze(Some(&looking([0.0, 0.0, -1.0], [0.0, 0.0, -1.0], NOW)), NOW).unwrap();
+        assert!(same(point, [0.0, 0.0, -1.0]), "{point:?}");
+    }
+
+    /// An eye that is closed, without a reading or broken leaves the other one's direction. One
+    /// whose openness nobody measured counts as open.
+    #[test]
+    fn one_eye_is_enough() {
+        let (left, right) = (toward(12.0, 5.0), toward(8.0, -5.0));
+        let both = looking(left, right, NOW);
+        let only = |change: &dyn Fn(&mut Eyes)| {
+            let mut s = both;
+            change(&mut s.eyes);
+            gaze(Some(&s), NOW).expect("a gaze").0
+        };
+        assert!(same(only(&|e| e.eyes[1].openness = 0.0), left));
+        assert!(same(only(&|e| e.eyes[0].openness = 0.0), right));
+        assert!(same(only(&|e| e.valid = eye_valid::LEFT_GAZE), left));
+        assert!(same(only(&|e| e.valid = eye_valid::RIGHT_GAZE), right));
+        for bad in [[f32::NAN, 0.0, -1.0], [0.0, f32::INFINITY, -1.0], [0.0; 3]] {
+            assert!(same(only(&|e| e.eyes[0].gaze = bad), right), "{bad:?}");
+        }
+        let unmeasured = |e: &mut Eyes| (e.valid, e.eyes[0].openness) = (BOTH, 0.0);
+        let point = only(&unmeasured);
+        assert!(!same(point, right), "the left eye counts too");
+    }
+
+    #[test]
+    fn closed_or_missing_eyes_are_not_active() {
+        let ahead = [0.0, 0.0, -1.0];
+        let open = looking(ahead, ahead, NOW);
+        assert!(gaze(Some(&open), NOW).is_some());
+        assert_eq!(gaze(None, NOW), None);
+        for change in [
+            |s: &mut PoseSample| s.present = 0,
+            |s: &mut PoseSample| s.eyes.valid = 0,
+            |s: &mut PoseSample| s.eyes.eyes.iter_mut().for_each(|e| e.openness = 0.0),
+        ] {
+            let mut s = open;
+            change(&mut s);
+            assert_eq!(gaze(Some(&s), NOW), None);
+        }
+    }
+
+    #[test]
+    fn gaze_older_than_100_ms_is_not_active() {
+        let ahead = [0.0, 0.0, -1.0];
+        let read = |measured_ns| gaze(Some(&looking(ahead, ahead, measured_ns)), NOW);
+        assert!(read(NOW - 100_000_000).is_some());
+        assert_eq!(read(NOW - 100_000_001), None);
+        let early = gaze(Some(&looking(ahead, ahead, 0)), 1);
+        assert_eq!(early, None, "never measured");
+    }
+
+    /// SteamVR takes a positive offset for a prediction, and nobody predicts an eye.
+    #[test]
+    fn gazes_time_lies_behind_now() {
+        let ahead = [0.0, 0.0, -1.0];
+        for (measured_ns, offset) in [
+            (NOW - 30_000_000, -0.030),
+            (NOW, 0.0),
+            (NOW + 5_000_000, 0.0),
+        ] {
+            let (_, got) = gaze(Some(&looking(ahead, ahead, measured_ns)), NOW).unwrap();
+            assert!((got - offset).abs() < 1e-9, "{got}");
+        }
+    }
+
+    #[test]
+    fn opposite_or_broken_directions_are_not_active() {
+        let (left, right) = ([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert_eq!(gaze(Some(&looking(left, right, NOW)), NOW), None);
+        for bad in [
+            [f32::NAN; 3],
+            [f32::INFINITY; 3],
+            [0.0; 3],
+            [0.2; 3],
+            [2.0; 3],
+        ] {
+            assert_eq!(gaze(Some(&looking(bad, bad, NOW)), NOW), None, "{bad:?}");
         }
     }
 }
