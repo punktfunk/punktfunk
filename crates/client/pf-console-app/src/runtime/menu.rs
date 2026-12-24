@@ -85,14 +85,15 @@ pub(super) fn run(
             // The console reports no headroom figure; the display's HDR bit gates the row.
             hdr_no_headroom: false,
             screen: None,
-            // Hide for me is a profile's own list, and the profile picker is off here.
+            // `Service` answers no `SetHidden` or `FetchHidden`, so no title offers Hide for me.
             hides: false,
             ..Device::default()
         },
         store: Some(store.clone()),
         gpu_cache_bytes: pf_console_ui::DEFAULT_GPU_CACHE_BYTES,
-        profiles: false,
-        // No profile picker, so a locked profile is dialled as it stands.
+        // The host's profile picker: `Service` answers its list, picture, wake and pick.
+        profiles: true,
+        // `Service` has no password prompt, so a locked profile is dialled as it stands.
         prompts_unlock: false,
         languages: app.device.languages.clone(),
     };
