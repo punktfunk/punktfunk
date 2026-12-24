@@ -181,10 +181,10 @@ fn the_key_row_stays_over_the_key_tray() {
 }
 
 /// The tray of keys comes and goes, on a screen too low for the preview beside it, and then the
-/// keyboard.
+/// keyboard. Closed before its plate has settled, that hands the plate back to the wide row.
 #[test]
 fn it_moves_by_the_rules() {
-    let steps: [fn(&mut Bed); 5] = [
+    let steps: [fn(&mut Bed); 6] = [
         |bed| tell(bed, Msg::Choose(Field::Key)),
         |bed| tell(bed, Msg::Key("f5")),
         |bed| {
@@ -192,6 +192,7 @@ fn it_moves_by_the_rules() {
         },
         |bed| tell(bed, Msg::Turn(Field::Modifier(0), true)),
         |bed| tell(bed, Msg::Choose(Field::Name)),
+        |bed| _ = bed.pad(MenuEvent::Back),
     ];
     let low = || {
         let mut bed = bed(ShortcutDraft::default());
