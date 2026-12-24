@@ -700,7 +700,7 @@ impl WindowWatch {
                 self.token = now;
                 self.roots.clone_from(&roots);
                 let pids = crate::procscan::with_descendants(&roots);
-                let Some(all) = crate::vdisplay::list_all_toplevels(*compositor) else {
+                let Some(all) = crate::vdisplay::list_all_toplevels(*compositor, &[]) else {
                     // KWin without the grant, GNOME before the extension loads: waiting would hold
                     // the cover up to the client's cap on a game that is already playing.
                     shared.awaiting_window.store(false, Ordering::Relaxed);
