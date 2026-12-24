@@ -10,7 +10,7 @@
 //! drawn those over the rest.
 
 use super::motion::{stands, Recoil};
-use super::tree::{id, Follow, Kind, Node, Page, Scrolled, Surface, Tree};
+use super::tree::{id, Carried, Follow, Kind, Node, Page, Scrolled, Surface, Tree};
 use super::{Fire, Look};
 use crate::anim::{approach, Spring, BUMP_C, BUMP_K, TRAY_C, TRAY_K};
 use crate::el::layout::{hand_off, take_over};
@@ -423,12 +423,13 @@ impl Tree {
         let root = self.root();
         let (left, top) = self.origin;
         self.canvas = (canvas.local_clip_bounds()).map(|c| c.with_offset((-left, -top)));
-        let dark = |n: &Node| n.dark && !n.leaves();
-        let rides = |s: &Id| {
-            let on = NodeId::from(s.0);
-            self.scrolls().contains(&on) || self.nodes.get_node_context(on).is_some_and(dark)
+        // What leaves takes its plate along.
+        let holds = |n: &NodeId| {
+            let on = self.node(*n);
+            let drawn = !self.up(*n).any(|n| self.node(n).gone());
+            drawn && (on.dark || matches!(on.kind, Kind::Scroll(_)))
         };
-        let lost = self.plate.space().filter(rides);
+        let lost = self.under_plate().filter(holds).map(id);
         let place = |f: &NodeId| self.targets().iter().position(|t| t == f);
         let focus = self.shows_focus();
         let focus = focus.zip(focus.as_ref().and_then(place));
@@ -583,8 +584,7 @@ struct Walk<'a> {
     /// What the tree fills, on screen.
     all: Rect,
     plate: &'a mut Plate,
-    /// [`Tree::carried`]
-    carried: &'a mut ((f32, f32), (f32, f32)),
+    carried: &'a mut Carried,
     /// [`Tree::flash`]
     pressed: f64,
     /// The focused node, and its place among the targets.
@@ -1034,6 +1034,19 @@ impl<'a> Walk<'a> {
         }
         let was = self.plate.live();
         let mut strength = view.strength;
+        // Where the content of what it lies on starts on screen, and how far that went.
+        let at = (
+            view.moved.translate_x() - view.shift.0,
+            view.moved.translate_y() - view.shift.1,
+        );
+        let left = *self.carried;
+        let gone = (at.0 - left.at.0, at.1 - left.at.1);
+        let stays = self.plate.space() == space;
+        let dt = self.dt as f32;
+        let goes = match stays && dt > 0.0 {
+            true => (gone.0 / dt, gone.1 / dt),
+            false => (0.0, 0.0),
+        };
         match on {
             Some(on) => {
                 let content = (view.at.0 + view.shift.0, view.at.1 + view.shift.1);
@@ -1062,37 +1075,34 @@ impl<'a> Walk<'a> {
                 self.plate.set_flush(self.get(on).flush);
                 self.plate.ride(id(on), to, corner, speed);
                 take_over(self.plate, canvas, space, view.shift, ui);
-                // Where the content of its scroll starts on screen.
-                let by = (
-                    view.moved.translate_x() - view.shift.0,
-                    view.moved.translate_y() - view.shift.1,
-                );
-                let (was, speed) = *self.carried;
-                let gone = (by.0 - was.0, by.1 - was.1);
-                let mut goes = (0.0, 0.0);
                 if self.plate.space() != space {
-                    // On screen it goes on from where it is, and as fast.
-                    self.plate
-                        .pass((-gone.0, -gone.1), speed, space, view.shift);
-                } else if self.dt > 0.0 {
-                    let dt = self.dt as f32;
-                    goes = (gone.0 / dt, gone.1 / dt);
+                    // On screen it goes on from where it is, as fast and as strong.
+                    let by = (-gone.0, -gone.1);
+                    (self.plate).pass(by, left.speed, left.shown, space, view.shift);
+                } else if dt > 0.0 {
                     self.plate.goes_with(goes);
                 }
-                *self.carried = (by, goes);
                 (self.plate).step(id(on), to, corner, self.dt, space, view.shift, ui);
             }
-            None => {
-                let stays = self.plate.space() == space;
-                (self.plate).lose(self.dt, stays.then_some(view.shift), ui);
-            }
+            None => (self.plate).lose(self.dt, stays.then_some(view.shift), ui),
         }
         hand_off(self.plate, canvas, was, ui);
         // A plate still coming in from outside its viewport would be cut at its edge, and one that
-        // was whole elsewhere stays whole.
-        let (clip, ui) = match self.plate.arriving() {
-            true => (None, self.ui),
-            false => (view.clip, &self.ui.dim(strength)),
+        // was whole elsewhere stays whole, also once it has landed on what still fades in.
+        let (clip, shown) = match self.plate.arriving() {
+            true => (None, 1.0),
+            false if stays && left.shown > left.strength && left.strength > 0.0 => {
+                let shown = left.shown * strength / left.strength;
+                (view.clip, shown.min(1.0).max(strength))
+            }
+            false => (view.clip, strength),
+        };
+        let (speed, ui) = (goes, &self.ui.dim(shown));
+        *self.carried = Carried {
+            at,
+            speed,
+            strength,
+            shown,
         };
         self.plate.draw(canvas, clip, k, ui.reduced_ui, ui);
         self.drew_plate();

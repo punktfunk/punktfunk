@@ -664,6 +664,17 @@ pub(crate) struct Work {
     pub(crate) layouts: usize,
 }
 
+/// What the focus plate lay on as it was last drawn: what a plate that leaves it takes along.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Carried {
+    /// Where its content started on screen, px, and how fast that went, px a second.
+    pub(super) at: (f32, f32),
+    pub(super) speed: (f32, f32),
+    /// How much of its opacity that had, and how much the plate on it.
+    pub(super) strength: f32,
+    pub(super) shown: f32,
+}
+
 pub(crate) struct Tree {
     pub(super) nodes: TaffyTree<Node>,
     root: NodeId,
@@ -706,9 +717,7 @@ pub(crate) struct Tree {
     /// How far down the list under the plate stood in the last layout from where it is now laid out,
     /// where it glides from there ([`Self::set_out`]), px.
     pub(super) plate_off: f32,
-    /// Where the content of the plate's scroll started on screen as it was last drawn, px, and how
-    /// fast that went, px a second.
-    pub(super) carried: ((f32, f32), (f32, f32)),
+    pub(super) carried: Carried,
     /// What of the canvas the last frame could draw on, px, from the root's corner.
     pub(super) canvas: Option<Rect>,
     /// The removed nodes that still leave ([`Node::removed`]).
@@ -802,7 +811,7 @@ impl Default for Tree {
             comes: None,
             behind: Vec::new(),
             plate: Plate::soft(),
-            carried: ((0.0, 0.0), (0.0, 0.0)),
+            carried: Carried::default(),
             canvas: None,
             plate_off: 0.0,
             leaving: Vec::new(),
@@ -1938,6 +1947,12 @@ impl Tree {
         let stands = |n: &NodeId| self.nodes.get_node_context(*n).is_some();
         let hides = |n: NodeId| self.up(n).any(|n| self.node(n).hides_focus);
         self.focus.filter(|n| !typed && stands(n) && !hides(*n))
+    }
+
+    /// The scroll or the dark plate that the focus plate lies on, unless it is taken away.
+    pub(super) fn under_plate(&self) -> Option<NodeId> {
+        let on = NodeId::from(self.plate.space()?.0);
+        self.nodes.get_node_context(on).map(|_| on)
     }
 
     /// The scrolls, as last [`Self::listed`].

@@ -415,18 +415,21 @@ impl Plate {
     }
 
     /// The plate leaves a scroll for the scroll `space`, shifted by `shift` this frame: it stands
-    /// `by` px further in that one's content and goes `speed` px a second faster, so that on screen
-    /// it goes on as it went. The next hop's way is told from where its last goal is there.
+    /// `by` px further in that one's content and goes `speed` px a second faster, and has `strength` of
+    /// its opacity left, so that on screen it goes on as it went. The next hop's way is told from
+    /// where its last goal is there.
     pub(crate) fn pass(
         &mut self,
         by: (f32, f32),
         speed: (f32, f32),
+        strength: f32,
         space: Option<super::Id>,
         shift: (f32, f32),
     ) {
         let Some(edges) = self.edges.as_mut() else {
             return;
         };
+        self.shown *= f64::from(strength);
         for (edge, (by, speed)) in edges
             .iter_mut()
             .zip([(by.0, speed.0), (by.1, speed.1)].repeat(2))

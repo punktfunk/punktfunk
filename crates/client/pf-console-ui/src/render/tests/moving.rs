@@ -1307,6 +1307,66 @@ fn a_plate_passes_to_what_moves_by_the_rules() {
     }
 }
 
+/// A panel with a list goes before it has arrived, and focus has nowhere else to go: the plate fades
+/// out on its row and goes with that.
+#[test]
+fn a_lost_plate_goes_with_the_list_that_leaves() {
+    let from = Absent {
+        y: 120.0,
+        ..Absent::FADED
+    };
+    let (mut tree, panel, key) = panelled(Some(Enter::From(from)));
+    tree.set(panel, Attr::Exit(Some(from)));
+    tree.set(panel, Attr::Shown(false));
+    frame(&mut tree);
+    for target in tree.targets().to_vec() {
+        tree.set(target, Attr::Focusable(None));
+    }
+    tree.set(key, Attr::Focusable(Some(8.0)));
+    let space = tree.create(Kind::Scroll(Default::default()));
+    tree.append(panel, space);
+    tree.append(space, key);
+    let mut walk = Walk::new(tree, 1.35, false, 0.5);
+    walk.settle();
+    for ms in [40, 90, 600] {
+        walk.act(|t| t.set(panel, Attr::Shown(true)));
+        walk.run(ms);
+        assert!(walk.tree.plate_rect().is_some());
+        walk.act(|t| t.set(panel, Attr::Shown(false)));
+        walk.run(ms);
+        walk.settle();
+    }
+}
+
+/// A plate that comes from elsewhere is whole on its way to a panel that still fades in. It stays
+/// whole once it is there, and fades with the panel when that turns round and goes.
+#[test]
+fn a_plate_that_lands_on_a_panel_half_there_does_not_blink() {
+    let slow = Absent {
+        speed: Speed::Eased(1.0),
+        ..Absent::FADED
+    };
+    let (mut tree, panel, _) = panelled(Some(Enter::From(slow)));
+    tree.set(panel, Attr::Exit(Some(Absent::FADED)));
+    tree.set(panel, Attr::Dark(true));
+    tree.set(panel, Attr::Shown(false));
+    let mut walk = Walk::new(tree, 1.0, false, 0.5);
+    walk.settle();
+    for ms in [1, 100, 1500] {
+        walk.act(|t| t.set(panel, Attr::Shown(true)));
+        walk.act(|t| t.reseat(&mut |_, _| false));
+        assert!(walk.act(|t| t.focus_on("key", &mut |_, _| false)));
+        walk.run(2);
+        while walk.tree.plate.arriving() {
+            walk.run(1);
+        }
+        assert!(walk.tree.carried.strength < 0.8, "it lands first");
+        walk.run(ms);
+        walk.act(|t| t.set(panel, Attr::Shown(false)));
+        walk.settle();
+    }
+}
+
 /// From a card that stands to one that still glides to its new place, and back: the plate takes up
 /// and gives up the speed of what it goes along with.
 #[test]

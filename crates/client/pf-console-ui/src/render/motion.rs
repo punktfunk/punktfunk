@@ -799,6 +799,11 @@ impl Tree {
             };
         }
         if gone {
+            // A plate with nothing else to go to is gone with what it was on.
+            let rides = |on| self.up(on).any(|n| self.node(n).gone());
+            if self.shows_focus().is_none() && self.under_plate().is_some_and(rides) {
+                self.plate.hide();
+            }
             self.clear_away();
         }
     }
