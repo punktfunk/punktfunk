@@ -878,6 +878,14 @@ extension SettingsView {
                         Toggle(L10n.playerAutoWake, isOn: $autoWakeEnabled)
                     }
                 }
+                #if os(macOS)
+                // Only a Mac drives a headset, so only one that has seen a headset shows it.
+                if !inPresetScope, vrHeadsetSeen {
+                    described(L10n.playerVrShareGazeHint) {
+                        Toggle(L10n.playerVrShareGaze, isOn: $vrShareGaze)
+                    }
+                }
+                #endif
                 #if os(iOS) || os(visionOS) || os(tvOS)
                 if !inPresetScope {
                     described(L10n.playerBackgroundKeepAliveHint) {

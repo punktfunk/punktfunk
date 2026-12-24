@@ -4,6 +4,7 @@
     { "key": "start_in", "category": "general", "advanced": false, "options": ["hosts", "library", "stream"], "default": "hosts", "preset": false, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
     { "key": "auto_wake", "category": "general", "advanced": false, "default": true, "preset": false, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
     { "key": "wifi_lock", "category": "general", "advanced": false, "default": false, "preset": false, "on": ["desktop"] },
+    { "key": "vr_share_gaze", "category": "general", "advanced": false, "default": false, "preset": false, "on": ["apple"] },
     { "key": "fullscreen_on_stream", "category": "general", "advanced": false, "default": true, "preset": true, "on": ["desktop", "apple"] },
     { "key": "background_keep_alive", "category": "general", "advanced": false, "default": false, "preset": false, "on": ["android", "apple"] },
     { "key": "background_timeout_minutes", "category": "general", "advanced": false, "options": ["1", "5", "10", "30", "60"], "default": "10", "preset": false, "on": ["android", "apple"] },

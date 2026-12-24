@@ -790,6 +790,8 @@
 	"player_wifi_lock_offer_body": "Il Wi-Fi di questo dispositivo ha cercato reti durante lo streaming. Può restare su un solo punto di accesso durante uno streaming, e l’avvio richiede allora circa otto secondi in più.",
 	"player_wifi_lock_offer_confirm": "Resta su un punto di accesso",
 	"player_wifi_lock_offer_decline": "Non ora",
+	"player_vr_share_gaze": "Condividi con i giochi dove guardi",
+	"player_vr_share_gaze_hint": "Un gioco VR può mostrare più nitida la zona che guardi. I programmi sull’host possono leggere la direzione del tuo sguardo.",
 	"player_fullscreen_on_stream": "Avvia lo streaming a schermo intero",
 	"player_fullscreen_on_stream_hint": "Lo streaming si apre a schermo intero anziché in una finestra.",
 	"player_fullscreen": "Schermo intero",

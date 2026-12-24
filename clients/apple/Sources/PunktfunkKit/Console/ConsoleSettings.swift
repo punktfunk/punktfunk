@@ -195,6 +195,14 @@ public enum ConsoleSettings {
         .bool("android.sc2_capture", DefaultsKey.sc2Capture, SettingDefault.sc2Capture),
         .bool("visionos.spatial_audio", DefaultsKey.spatialAudio, SettingDefault.spatialAudio),
         .string("visionos.screen", DefaultsKey.screen, SettingDefault.screen),
+        // Never read back: a document the console was handed before the player took the consent
+        // back would give it again, and one from before the question would answer it.
+        Field(
+            write: { j, d in
+                j["vr_share_gaze"] = d.object(forKey: DefaultsKey.vrShareGaze) as? Bool
+                    ?? SettingDefault.vrShareGaze
+            },
+            read: { _, _ in }),
     ]
 
     // MARK: - the two that differ

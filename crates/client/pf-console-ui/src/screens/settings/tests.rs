@@ -267,11 +267,13 @@ const OFFERED_NEVER_SHOWN: &[&str] = &["follow_os_theme"];
 /// Catalogue entries naming a platform whose console has no row: the platform's own screen has
 /// one. The desktop shells (GTK, WinUI) draw the console toggle, and the console is the desktop
 /// session itself; the browser's page locks the pointer, so its settings sheet holds the raw
-/// mouse switch.
+/// mouse switch. Consent to share gaze is given in the Mac app's own window, never in a document
+/// that the console saves.
 const NATIVE_ONLY: &[(&str, &str)] = &[
     ("gamepad_ui_enabled", "desktop"),
     ("gamepad_ui_mode", "desktop"),
     ("raw_mouse", "web"),
+    ("vr_share_gaze", "apple"),
 ];
 
 /// Rows with no one stored default to name: none exists, it depends on the device, or an unset

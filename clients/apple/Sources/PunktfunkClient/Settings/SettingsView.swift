@@ -55,6 +55,8 @@ struct SettingsView: View {
     @AppStorage(DefaultsKey.smoothBuffer) var smoothBuffer = SettingDefault.smoothBuffer
     #if os(macOS)
     @AppStorage(DefaultsKey.vsync) var vsync = SettingDefault.vsync
+    @AppStorage(DefaultsKey.vrHeadsetSeen) var vrHeadsetSeen = false
+    @AppStorage(DefaultsKey.vrShareGaze) var vrShareGaze = SettingDefault.vrShareGaze
     #endif
     #if !os(tvOS)
     @AppStorage(DefaultsKey.allowVRR) var allowVRR = SettingDefault.allowVRR
