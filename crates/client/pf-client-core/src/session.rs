@@ -944,7 +944,7 @@ fn dial(
     .map_err(|e| {
         if let PunktfunkError::Invite(why) = e {
             tracing::warn!(error = %e, "join failed");
-            let msg = pf_l10n::client::dial_no_answer().to_string();
+            let msg = crate::trust::invite_error_message(why).to_string();
             return SessionEvent::JoinFailed { msg, why };
         }
         let trust_rejected = matches!(e, PunktfunkError::Crypto);

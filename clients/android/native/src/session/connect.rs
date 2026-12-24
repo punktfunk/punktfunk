@@ -29,13 +29,15 @@ static DIAL_PENDING: AtomicBool = AtomicBool::new(false);
 /// The stable token and what the host said for a failed pair or connect, matched by Kotlin
 /// (`ConnectErrors.kt`). A typed host rejection gives its `RejectReason::as_str()` token
 /// ("not-armed", "denied", "approval-timeout", …) and what the host said; transport causes give
-/// "crypto", "timeout" or "io", anything else "error", each with nothing said.
+/// "crypto", "timeout" or "io", an invite's ending its `InviteError::as_str()` token
+/// ("invite-gone", …), anything else "error", each with nothing said.
 fn error_token(
     e: &punktfunk_core::error::PunktfunkError,
 ) -> (&str, Option<&punktfunk_core::quic::Refused>) {
     use punktfunk_core::error::PunktfunkError as E;
     match e {
         E::Rejected(r, said) => (r.as_str(), Some(said)),
+        E::Invite(why) => (why.as_str(), None),
         E::Crypto => ("crypto", None),
         E::Timeout => ("timeout", None),
         E::Io(_) => ("io", None),
@@ -1744,6 +1746,16 @@ mod decoder_tests {
                 !TRANSPORT_TOKENS.contains(&token),
                 "{reason:?} reads as a transport failure"
             );
+        }
+    }
+
+    #[test]
+    fn every_invite_ending_keeps_its_own_token() {
+        for &(why, want) in punktfunk_core::error::InviteError::ALL {
+            let err = PunktfunkError::Invite(why);
+            assert_eq!(error_token(&err).0, want);
+            let taken = RejectReason::ALL.iter().any(|r| r.as_str() == want);
+            assert!(!taken && !TRANSPORT_TOKENS.contains(&want), "{want}");
         }
     }
 

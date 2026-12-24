@@ -825,6 +825,7 @@ from the config directory for a true factory reset."
             use punktfunk_core::PunktfunkError as E;
             let (kind, reject) = match err {
                 E::Rejected(reason, _) => ("rejected", Some(reason.as_str())),
+                E::Invite(why) => (why.as_str(), None),
                 E::Crypto => ("crypto", None),
                 E::Timeout => ("timeout", None),
                 E::Io(_) => ("unreachable", None),

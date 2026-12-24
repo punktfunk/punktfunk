@@ -34,6 +34,24 @@ pub struct HostInvite {
     pub ended: bool,
 }
 
+/// The invite server Punktfunk runs, as an invite link names it.
+pub const PUNKTFUNK_INVITE_SERVER: &str = "invite.punktfunk.unom.io";
+
+/// What a join screen says, top to bottom, before anything is sent to the invite server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinWords {
+    pub title: String,
+    pub approval: &'static str,
+    /// Who learns this device's internet address.
+    pub address: String,
+    /// The link to the privacy policy. `None` for a server Punktfunk doesn't run, which has
+    /// its own.
+    pub privacy_policy: Option<&'static str>,
+    pub join: &'static str,
+    /// Under the device code, once the host says its operator decides.
+    pub send_code: &'static str,
+}
+
 impl std::fmt::Debug for HostInvite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HostInvite")
@@ -44,6 +62,32 @@ impl std::fmt::Debug for HostInvite {
 }
 
 impl HostInvite {
+    /// What the screen that joins `host` through this invite says.
+    pub fn join_words(&self, host: &str) -> JoinWords {
+        use pf_l10n::client as m;
+        let name = self.server.strip_suffix(":9770").unwrap_or(&self.server);
+        let ours = name.eq_ignore_ascii_case(PUNKTFUNK_INVITE_SERVER);
+        JoinWords {
+            title: m::join_title(host),
+            approval: m::join_approval_hint(),
+            address: match ours {
+                true => m::join_server_punktfunk_hint().into(),
+                false => m::join_server_other_hint(&self.server),
+            },
+            privacy_policy: ours.then(m::join_privacy_policy),
+            join: m::join_action(),
+            send_code: m::join_send_code_hint(),
+        }
+    }
+
+    /// The line on a saved host's card that says how it is reached.
+    pub fn card_line(&self) -> &'static str {
+        match self.ended {
+            true => pf_l10n::client::join_ended(),
+            false => pf_l10n::client::hostcard_by_invite(),
+        }
+    }
+
     /// Whether both came from one link. The rejoin token and `ended` are what joins added.
     fn same_link(&self, other: &HostInvite) -> bool {
         (&self.server, self.secret, self.pq) == (&other.server, other.secret, other.pq)
@@ -273,6 +317,23 @@ mod tests {
         assert!(!known.hosts[0].invite.as_ref().unwrap().ended);
         assert!(known.end_join(&host, Err(InviteError::Ended)));
         assert_eq!(known.hosts[0].invite, None);
+    }
+
+    /// A person learns which server gets this device's address before it does.
+    #[test]
+    fn the_join_screen_names_a_server_that_is_not_punktfunks() {
+        let mut invite = target(CODE, &KnownHosts::default()).invite.unwrap();
+        let words = invite.join_words("Desk");
+        assert!(words.title.contains("Desk") && words.address.contains("a.example"));
+        assert_eq!(words.privacy_policy, None);
+        for ours in ["invite.punktfunk.unom.io", "Invite.Punktfunk.unom.io:9770"] {
+            invite.server = ours.into();
+            let words = invite.join_words("Desk");
+            assert_eq!(words.address, pf_l10n::client::join_server_punktfunk_hint());
+            assert!(words.privacy_policy.is_some());
+        }
+        invite.server = "invite.punktfunk.unom.io.example".into();
+        assert_eq!(invite.join_words("Desk").privacy_policy, None);
     }
 
     /// A store from before invites loads, and a host without one writes no trace of it.
