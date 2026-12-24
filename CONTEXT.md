@@ -322,6 +322,16 @@ dark layer with a spinner while the stream takes another size.
 **Exit hint**: the pill at the foot of a stream that says how to leave it. It shows for the stream's
 first six seconds, where nothing else has that place.
 
+**Ring**: the wheel of quick actions that a person opens over a stream. Its settings page is the
+ring's editor.
+
+**Slot**: one of the ring's six places. It holds an action, or nothing. In the editor a person moves
+what a slot holds: lifts it with a controller, or carries it with a pointer.
+
+**Disc**: a circle of the ring: one for each slot, and one in the middle that opens the ring's sheet.
+
+**Dial**: the seven discs with the label under them, as the ring and its editor both show them.
+
 **Card state**: how a card stands: live, held for someone who is away, resting, or offered.
 
 **Tree**: what the renderer keeps of a screen between frames: its nodes and where they stand, the

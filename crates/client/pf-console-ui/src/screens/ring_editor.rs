@@ -1,40 +1,24 @@
-//! Console editor for the in-stream quick-action [`Ring`].
+//! Settings → Input → Quick actions: the ring over a stream, and what its slots hold.
 //!
-//! Same type as the overlay, in editing mode. Stick or D-pad to a slot; A opens
-//! the catalogue [`Picker`]; Y lifts a disc and A on another swaps. Key-combination rows
-//! under the ring open [`super::key_combo_editor::KeyComboEditorScreen`].
+//! The stick or the D-pad goes round the slots. OK opens a picker of what a slot can hold. Y lifts
+//! what is in one, and OK on another swaps the two; a pointer carries it there. Under the ring, or
+//! beside it where the screen is low, a row for each key combination opens
+//! [`super::key_combo_editor::KeyComboEditorScreen`]. [`view`] is what it looks like.
 //!
-//! Writes go through a [`Scope`]: load-then-save on the device's settings, so another
-//! writer's edits are never reverted, or a preset's overlay. Design:
-//! `design/touch-client-overlay.md`.
+//! Writes go through a [`Scope`]: the device's settings, or a preset's. The page reads the ring from
+//! there each frame, so a save in the editor of a combination shows when that pops.
 
+use super::key_combo_editor::KeyComboEditorScreen;
 use super::preset::Scope;
 use crate::glyphs::{Hint, HintKey};
-use crate::pointer::{Pointer, PointerKind};
-use crate::ring::{EditEvent, Ring, LABEL_H};
-use crate::screens::{Ctx, Outbox, Screen, ScreenView};
-use crate::theme::{corner, fill, focus_halo, stroke, Fonts};
-use crate::widgets::picker::{Picked, Picker};
-use crate::widgets::{ListMsg, MenuList, RowSpec, ROW_MAX_W};
-use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
-use pf_client_core::overlay_actions::{catalogue, chord_chip, OverlayConfig, RingPlatform, SlotId};
-use pf_client_core::ring::{RingFacts, RING_RADIUS, SLOT_DIAMETER};
-use pf_l10n::client as c;
-use skia_safe::{Canvas, RRect, Rect};
+use crate::screens::{Ctx, Focus, Outbox, Screen, ScreenState};
+use crate::view::Hosted;
+use pf_client_core::menu_nav::{MenuDir, MenuPulse};
+use pf_client_core::overlay_actions::{OverlayConfig, RingPlatform, SlotId};
+use pf_client_core::trust::Settings;
+use pf_l10n::{client as c, common, console as con};
 
-/// Stage and caption in design units. Height is the in-stream ring (top slot, bottom
-/// slot, label band) plus `STAGE_PAD` above and below so nothing is clipped.
-const STAGE_PAD: f64 = 16.0;
-const RING_ABOVE: f64 = (RING_RADIUS + SLOT_DIAMETER / 2.0) as f64;
-const RING_BELOW: f64 = (RING_RADIUS + SLOT_DIAMETER + LABEL_H) as f64;
-const STAGE_H: f64 = STAGE_PAD + RING_ABOVE + RING_BELOW + STAGE_PAD;
-const CAPTION_H: f64 = 34.0;
-/// The stage's outline: lighter than a card's edge, as the ring on it is the picture.
-const STAGE_EDGE: f32 = 0.14;
-/// Shortcut-row floor: below this the stage scales down rather than shrinking the list.
-const LIST_MIN: f64 = 140.0;
-/// Horizontal fit: in-stream ring width plus 24 px of pad.
-const RING_W: f64 = 2.0 * RING_ABOVE + 24.0;
+mod view;
 
 /// The default ring a console platform starts from: touch or desktop.
 pub(crate) fn ring_platform(platform: crate::platform::Platform) -> RingPlatform {
@@ -46,502 +30,303 @@ pub(crate) fn ring_config(blob: &str, platform: crate::platform::Platform) -> Ov
     OverlayConfig::parse(blob, ring_platform(platform))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Focus {
-    Ring,
-    List,
+/// What the ring is called, for focus to go to it.
+const RING: &str = "ring";
+/// The slot at 6 o'clock, over the rows: a step down goes on from it to them.
+const LOWEST: usize = 3;
+/// How many slots there are. The centre is none.
+const SLOTS: usize = 6;
+
+/// A row beside the ring.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Line {
+    /// The key combination with this id.
+    Combo(String),
+    Add,
+    Reset,
+}
+
+impl Line {
+    fn id(&self) -> &str {
+        match self {
+            Line::Combo(id) => id,
+            Line::Add => "add",
+            Line::Reset => "reset",
+        }
+    }
+}
+
+fn lines(cfg: &OverlayConfig) -> Vec<Line> {
+    let combos = cfg.shortcuts.iter().map(|s| Line::Combo(s.id.clone()));
+    combos.chain([Line::Add, Line::Reset]).collect()
+}
+
+/// What a pointer has taken out of a slot, where it took it and how far it has it, design units.
+#[derive(Clone, Copy)]
+struct Carry {
+    slot: usize,
+    from: (f64, f64),
+    by: (f64, f64),
+}
+
+impl Carry {
+    /// A pointer that goes no further than this has pressed the slot.
+    const SLOP: f64 = 10.0;
+
+    fn moved(&self) -> bool {
+        self.by.0.hypot(self.by.1) > Self::SLOP
+    }
 }
 
 pub(crate) struct RingEditorScreen {
-    ring: Ring,
-    cfg: OverlayConfig,
-    platform: crate::platform::Platform,
     scope: Scope,
-    /// Settings string `cfg` was parsed from. Re-adopted when the shortcut editor pops
-    /// back after writing it.
-    blob: String,
-    list: MenuList,
-    focus: Focus,
-    /// The slot being picked for, and its picker.
-    picker: Option<(usize, Picker)>,
-    stage: Rect,
-    list_rect: Rect,
-    reset_armed: bool,
-    /// Last stick sector, even while the list is focused, so a handoff back to the ring
-    /// knows whether the stick is still held.
+    /// The slot that the controller is on.
+    slot: usize,
+    /// The row that has focus. Without one the ring has it.
+    on: Option<Line>,
+    /// Where the stick is held, also while a row or the picker has focus. The steps that ride along
+    /// with a held stick are none on the ring.
     stick: Option<u8>,
-    /// Stick sector just entered the list; the four-way Move in the same sample must not
-    /// also step a row.
-    swallow_move: bool,
+    /// The stick took focus to the rows: the step that comes with it is none.
+    swallow: bool,
+    /// The slot whose content the next OK swaps with that of the slot it is on.
+    lifted: Option<usize>,
+    carried: Option<Carry>,
+    /// The slot that the picker is open for.
+    picking: Option<usize>,
+    /// Reset fires on the second press, with no other step between.
+    reset_armed: bool,
+}
+
+/// What a player does.
+pub(crate) enum Msg {
+    /// The stick went to a sixth of the circle, or was let go.
+    Stick(Option<u8>),
+    /// A step on the ring.
+    Turn(MenuDir),
+    /// OK on the slot.
+    Slot,
+    Lift,
+    PutDown,
+    /// A pointer pressed this slot, there.
+    Take(usize, (f64, f64)),
+    /// It has what was in the slot there now.
+    Carry(f64, f64),
+    /// It lets go of that, over a slot or beside them all.
+    Drop(Option<usize>),
+    /// It is gone, and what it carried is back in its slot.
+    Lost,
+    /// Focus came to a row, or to the ring.
+    On(Option<usize>),
+    /// OK on a row.
+    Choose(usize),
+    /// A step on the rows that is not for the next one of them.
+    Leave(MenuDir),
+    Pick(String),
+    Close,
 }
 
 impl RingEditorScreen {
-    pub(crate) fn new(ctx: &Ctx, scope: Scope) -> RingEditorScreen {
-        let mut s = RingEditorScreen {
-            ring: Ring::new(),
-            cfg: OverlayConfig::platform_default(ring_platform(ctx.device.platform)),
-            platform: ctx.device.platform,
+    pub(crate) fn new(scope: Scope) -> RingEditorScreen {
+        RingEditorScreen {
             scope,
-            blob: String::new(),
-            list: MenuList::new(),
-            focus: Focus::Ring,
-            picker: None,
-            stage: Rect::new_empty(),
-            list_rect: Rect::new_empty(),
-            reset_armed: false,
+            slot: 0,
+            on: None,
             stick: None,
-            swallow_move: false,
-        };
-        s.ring.edit_at(0.0, 0.0);
-        let blob = s.scope.settings(ctx).overlay_actions.clone();
-        s.adopt(&blob, ctx.device.platform);
-        s
+            swallow: false,
+            lifted: None,
+            carried: None,
+            picking: None,
+            reset_armed: false,
+        }
     }
 
-    /// Parse `blob` into the ring. Empty is replaced with this platform's default JSON:
-    /// the ring parser otherwise assumes desktop.
-    fn adopt(&mut self, blob: &str, platform: crate::platform::Platform) {
-        self.platform = platform;
-        self.blob = blob.to_string();
-        self.cfg = ring_config(blob, platform);
-        let effective = if blob.trim().is_empty() {
-            self.cfg.to_json()
-        } else {
-            blob.to_string()
-        };
-        self.ring.set_facts(&RingFacts {
-            overlay_actions: effective,
-            touch_mode: "trackpad".into(),
-            stats_tier: pf_l10n::client::player_stats_verbosity_compact().into(),
-            mic_available: true,
-            pad_mouse_target: 0b1,
-            pointer_granted: true,
-            windowed: platform.facts().windowed,
-            pointer_capture: platform.facts().captures_pointer,
-            mode: (1920, 1080, 60),
-            native_mode: (1920, 1080, 60),
-            ..RingFacts::default()
-        });
+    fn cfg(&self, ctx: &Ctx) -> OverlayConfig {
+        let blob = &self.scope.settings(ctx).overlay_actions;
+        ring_config(blob, ctx.device.platform)
     }
 
-    /// Stores `blob` as the ring and adopts it.
-    fn write(&mut self, blob: String, ctx: &mut Ctx, fx: &mut Outbox) {
-        self.scope
-            .write("overlay_actions", ctx, fx, |s| s.overlay_actions = blob);
-        let b = self.scope.settings(ctx).overlay_actions.clone();
-        self.adopt(&b, ctx.device.platform);
+    fn carries(&self) -> bool {
+        self.lifted.is_some() || self.carried.is_some()
     }
 
-    fn pick(&mut self, slot: usize, id: &str, ctx: &mut Ctx, fx: &mut Outbox) {
-        let mut cfg = self.cfg.clone();
-        cfg.ring[slot] = if id.is_empty() {
-            None
-        } else {
-            SlotId::parse(id)
-        };
-        self.write(cfg.to_json(), ctx, fx);
+    /// Keeps the ring as `f` makes it.
+    fn write(&self, ctx: &mut Ctx, fx: &mut Outbox, f: impl FnOnce(&mut OverlayConfig)) {
+        let mut cfg = self.cfg(ctx);
+        f(&mut cfg);
+        let save = |s: &mut Settings| s.overlay_actions = cfg.to_json();
+        self.scope.write("overlay_actions", ctx, fx, save);
     }
 
-    fn swap(&mut self, a: usize, b: usize, ctx: &mut Ctx, fx: &mut Outbox) {
-        let mut cfg = self.cfg.clone();
-        cfg.ring.swap(a, b);
-        self.write(cfg.to_json(), ctx, fx);
+    fn go(&mut self, slot: usize) -> Option<MenuPulse> {
+        self.slot = slot;
+        Some(MenuPulse::Move)
     }
 
-    /// Empty blob = platform default, same as the settings row.
-    fn reset(&mut self, ctx: &mut Ctx, fx: &mut Outbox) {
-        self.write(String::new(), ctx, fx);
-        fx.toast = Some(pf_l10n::console::console_ring_reset_toast().into());
+    /// From the lowest slot on to the first row.
+    fn descend(&self, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let first = lines(&self.cfg(ctx)).swap_remove(0);
+        fx.focus = Some(Focus::On(first.id().into()));
+        Some(MenuPulse::Move)
     }
 
-    fn open_picker(&mut self, slot: usize) {
-        let current = self.cfg.ring[slot]
-            .as_ref()
-            .map(SlotId::id)
-            .unwrap_or_default();
-        let groups = catalogue(&self.cfg, ring_platform(self.platform));
-        self.picker = Some((slot, Picker::new(groups, &current)));
+    fn stick(&mut self, at: Option<u8>, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let was = std::mem::replace(&mut self.stick, at);
+        // Let go, it leaves the slot as it is: the centre is none.
+        let to = usize::from(at?) % SLOTS;
+        if self.on.is_some() || self.picking.is_some() {
+            return None;
+        }
+        if to != self.slot {
+            return self.go(to);
+        }
+        if to != LOWEST || was.is_some() || self.carries() {
+            return None;
+        }
+        self.swallow = true;
+        self.descend(ctx, fx)
     }
 
-    fn drain_edits(&mut self, ctx: &mut Ctx, fx: &mut Outbox) {
-        while let Some(ev) = self.ring.take_edit() {
-            match ev {
-                EditEvent::Pick(k) => self.open_picker(k),
-                EditEvent::Swap(a, b) => self.swap(a, b, ctx, fx),
+    fn turn(&mut self, dir: MenuDir, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        if self.stick.is_some() {
+            return None;
+        }
+        self.go(match dir {
+            MenuDir::Right => (self.slot + 1) % SLOTS,
+            MenuDir::Left => (self.slot + SLOTS - 1) % SLOTS,
+            MenuDir::Up => 0,
+            MenuDir::Down if self.slot == LOWEST && !self.carries() => {
+                return self.descend(ctx, fx);
             }
-        }
+            MenuDir::Down => LOWEST,
+        })
     }
 
-    fn rows(&self) -> Vec<RowSpec> {
-        let mut rows: Vec<RowSpec> = self
-            .cfg
-            .shortcuts
-            .iter()
-            .enumerate()
-            .map(|(i, sc)| {
-                let chip = chord_chip(&sc.keys);
-                let mut r = if sc.label.is_empty() {
-                    RowSpec::field(chip, String::new(), "")
-                } else {
-                    RowSpec::field(sc.label.clone(), chip, "")
-                };
-                r.adjustable = false;
-                r.id = Some(sc.id.clone());
-                if i == 0 {
-                    r.header = Some(c::ring_editor_shortcuts());
-                }
-                r
-            })
-            .collect();
-        // Shortcuts come and go above the last two rows, so each row carries an id.
-        let mut new = RowSpec::action(c::ring_shortcut_add(), true);
-        new.id = Some("add".into());
-        if rows.is_empty() {
-            new.header = Some(c::ring_editor_shortcuts());
-        }
-        rows.push(new);
-        rows.push(RowSpec {
-            id: Some("reset".into()),
-            ..RowSpec::action(
-                if self.reset_armed {
-                    c::ring_reset_confirm()
-                } else {
-                    c::ring_reset()
-                },
-                true,
-            )
-        });
-        rows
-    }
-
-    fn row_count(&self) -> usize {
-        self.cfg.shortcuts.len() + 2
-    }
-
-    fn activate_row(&mut self, i: usize, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        use super::key_combo_editor::KeyComboEditorScreen;
-        let n = self.cfg.shortcuts.len();
-        if i <= n {
-            let existing = self.cfg.shortcuts.get(i);
-            let editor = KeyComboEditorScreen::new(existing, self.scope.clone());
-            fx.push(Screen::KeyComboEditor(crate::view::Hosted::of(editor)));
-            self.reset_armed = false;
-            return Some(MenuPulse::Confirm);
-        }
-        if self.reset_armed {
-            self.reset_armed = false;
-            self.reset(ctx, fx);
-            Some(MenuPulse::Confirm)
-        } else {
-            self.reset_armed = true;
-            Some(MenuPulse::Boundary)
-        }
-    }
-
-    /// A picker event: the slot takes a pick, and the picker closes on it or on Back.
-    fn picked(&mut self, picked: Picked, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        match picked {
-            Picked::Stay(pulse) => pulse,
-            Picked::Closed => {
-                self.picker = None;
-                Some(MenuPulse::Confirm)
+    fn choose(&mut self, line: Line, ctx: &mut Ctx, fx: &mut Outbox) -> MenuPulse {
+        let armed = std::mem::take(&mut self.reset_armed);
+        let cfg = self.cfg(ctx);
+        let existing = match &line {
+            Line::Reset if armed => {
+                // An empty blob is the platform's default.
+                let save = |s: &mut Settings| s.overlay_actions.clear();
+                self.scope.write("overlay_actions", ctx, fx, save);
+                fx.toast = Some(con::console_ring_reset_toast().into());
+                return MenuPulse::Confirm;
             }
-            Picked::Chose(id) => {
-                if let Some((slot, _)) = self.picker.take() {
-                    self.pick(slot, &id, ctx, fx);
-                }
-                Some(MenuPulse::Confirm)
+            Line::Reset => {
+                self.reset_armed = true;
+                return MenuPulse::Boundary;
             }
-        }
+            Line::Combo(id) => cfg.shortcut(id),
+            Line::Add => None,
+        };
+        let editor = KeyComboEditorScreen::new(existing, self.scope.clone());
+        fx.push(Screen::KeyComboEditor(Hosted::of(editor)));
+        MenuPulse::Confirm
     }
 }
 
-impl ScreenView for RingEditorScreen {
+impl ScreenState for RingEditorScreen {
+    type Msg = Msg;
+
+    fn step(&mut self, msg: Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        // Focus comes to the row with the step to swallow still ahead.
+        let swallowed = !matches!(msg, Msg::On(_)) && std::mem::take(&mut self.swallow);
+        match msg {
+            Msg::Stick(at) => return self.stick(at, ctx, fx),
+            Msg::Turn(dir) => return self.turn(dir, ctx, fx),
+            Msg::Slot => match self.lifted.take() {
+                Some(from) if from != self.slot => {
+                    let to = self.slot;
+                    self.write(ctx, fx, |cfg| cfg.ring.swap(from, to));
+                }
+                Some(_) => {}
+                None => self.picking = Some(self.slot),
+            },
+            Msg::Lift => {
+                self.lifted = Some(self.slot).filter(|slot| self.lifted != Some(*slot));
+            }
+            Msg::PutDown => self.lifted = None,
+            Msg::Take(slot, from) => {
+                let by = (0.0, 0.0);
+                self.carried = Some(Carry { slot, from, by });
+                (self.slot, self.lifted) = (slot, None);
+                fx.focus = Some(Focus::On(RING.into()));
+            }
+            Msg::Carry(x, y) => {
+                if let Some(c) = &mut self.carried {
+                    c.by = (x - c.from.0, y - c.from.1);
+                }
+            }
+            Msg::Drop(to) => match (self.carried.take(), to) {
+                (Some(c), _) if !c.moved() => self.picking = Some(c.slot),
+                (Some(c), Some(to)) => self.write(ctx, fx, |cfg| cfg.ring.swap(c.slot, to)),
+                _ => {}
+            },
+            Msg::Lost => self.carried = None,
+            Msg::On(row) => {
+                self.on = row.map(|i| lines(&self.cfg(ctx)).swap_remove(i));
+                self.reset_armed = false;
+                return Some(MenuPulse::Move);
+            }
+            Msg::Choose(i) => {
+                let line = lines(&self.cfg(ctx)).swap_remove(i);
+                return Some(self.choose(line, ctx, fx));
+            }
+            Msg::Leave(_) if swallowed => return None,
+            Msg::Leave(MenuDir::Up) => {
+                self.slot = LOWEST;
+                fx.focus = Some(Focus::On(RING.into()));
+                return Some(MenuPulse::Move);
+            }
+            Msg::Leave(dir) => {
+                self.reset_armed = false;
+                fx.focus = Some(Focus::Refused(dir));
+                return Some(MenuPulse::Boundary);
+            }
+            Msg::Pick(id) => {
+                if let Some(slot) = self.picking.take() {
+                    self.write(ctx, fx, |cfg| cfg.ring[slot] = SlotId::parse(&id));
+                }
+            }
+            Msg::Close => self.picking = None,
+        }
+        Some(MenuPulse::Confirm)
+    }
+
     fn title(&self) -> String {
         c::ring_editor_title().into()
     }
 
-    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        if let MenuEvent::Sector(s) = ev {
-            self.stick = s;
-        }
-        if let Some((_, p)) = self.picker.as_mut() {
-            let picked = p.menu(ev);
-            return self.picked(picked, ctx, fx);
-        }
-        if matches!(ev, MenuEvent::Move(_)) {
-            self.reset_armed = false;
-        }
-        match self.focus {
-            Focus::Ring => {
-                // Down from 6 o'clock: D-pad Down, or a second stick push once highlight
-                // is there. Not the stick's four-way Move (it rides behind the sector).
-                let at_six = self.ring.highlight() == Some(3) && !self.ring.carrying();
-                let walks = at_six
-                    && !self.ring.stick_engaged()
-                    && matches!(
-                        ev,
-                        MenuEvent::Move(MenuDir::Down) | MenuEvent::Sector(Some(3))
-                    );
-                if walks {
-                    self.focus = Focus::List;
-                    self.list.jump_to(0);
-                    self.swallow_move = matches!(ev, MenuEvent::Sector(_));
-                    return Some(MenuPulse::Move);
-                }
-                let pulse = self.ring.menu(ev);
-                self.drain_edits(ctx, fx);
-                if pulse.is_none() && ev == MenuEvent::Back {
-                    fx.pop();
-                }
-                pulse
-            }
-            Focus::List => {
-                if std::mem::take(&mut self.swallow_move) && matches!(ev, MenuEvent::Move(_)) {
-                    return None;
-                }
-                if ev == MenuEvent::Back {
-                    fx.pop();
-                    return None;
-                }
-                if ev == MenuEvent::Move(MenuDir::Up) && self.list.cursor == 0 {
-                    // Up from row 0 returns to 6 o'clock. A held stick stays the ring's
-                    // so repeats do not step slots.
-                    self.focus = Focus::Ring;
-                    self.ring.set_highlight(3);
-                    self.ring.adopt_stick(self.stick.is_some());
-                    return Some(MenuPulse::Move);
-                }
-                let (msg, pulse) = self.list.menu(ev, self.row_count());
-                match msg {
-                    ListMsg::Activate => self.activate_row(self.list.cursor, ctx, fx),
-                    ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
-                    ListMsg::None => pulse,
-                }
-            }
-        }
-    }
-
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        if let Some((_, pk)) = self.picker.as_mut() {
-            let picked = pk.pointer(p);
-            self.picked(picked, ctx, fx);
-            return true;
-        }
-        if self.ring.pointer(p) {
-            self.focus = Focus::Ring;
-            self.reset_armed = false;
-            self.drain_edits(ctx, fx);
-            return true;
-        }
-        if p.hits(self.list_rect) || matches!(p.kind, PointerKind::Scroll { .. }) {
-            if p.press() {
-                self.focus = Focus::List;
-            }
-            let (msg, pulse) = self.list.pointer(p, self.row_count());
-            return match msg {
-                ListMsg::Activate => {
-                    self.activate_row(self.list.cursor, ctx, fx);
-                    true
-                }
-                ListMsg::Adjust(_) => true,
-                ListMsg::None => pulse.is_some(),
-            };
-        }
-        false
-    }
-
-    fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
-        use pf_l10n::common as m;
-        use pf_l10n::console as con;
-        if self.picker.is_some() {
-            return Picker::hints();
-        }
-        match self.focus {
-            Focus::Ring => {
-                let carrying = self.ring.carrying();
-                let (confirm, lift, back) = if carrying {
-                    let put_down = con::console_hint_put_down();
-                    (con::console_hint_drop_here(), put_down, put_down)
-                } else {
-                    (
-                        pf_l10n::common::common_change(),
-                        con::console_hint_lift(),
-                        m::common_back(),
-                    )
-                };
+    fn hints(&self, _: &Ctx) -> Vec<Hint> {
+        let confirm = |label| Hint::new(HintKey::Confirm, label);
+        let back = |label| Hint::new(HintKey::Back, label);
+        let leave = back(common::common_back());
+        let lift = |label| Hint::new(HintKey::Secondary, label);
+        let down = con::console_hint_put_down();
+        match &self.on {
+            _ if self.picking.is_some() => vec![
+                confirm(common::common_choose()),
+                back(common::common_cancel()),
+            ],
+            None if self.carries() => {
                 vec![
-                    Hint::new(HintKey::Confirm, confirm),
-                    Hint::new(HintKey::Secondary, lift),
-                    Hint::new(HintKey::Back, back),
+                    confirm(con::console_hint_drop_here()),
+                    lift(down),
+                    back(down),
                 ]
             }
-            Focus::List => {
-                let n = self.cfg.shortcuts.len();
-                let label = match self.list.cursor {
-                    i if i < n => m::common_edit(),
-                    i if i == n => m::common_add(),
-                    _ => m::common_reset(),
-                };
-                vec![
-                    Hint::new(HintKey::Confirm, label),
-                    Hint::new(HintKey::Back, m::common_back()),
-                ]
-            }
+            None => vec![
+                confirm(common::common_change()),
+                lift(con::console_hint_lift()),
+                leave,
+            ],
+            Some(Line::Combo(_)) => vec![confirm(common::common_edit()), leave],
+            Some(Line::Add) => vec![confirm(common::common_add()), leave],
+            Some(Line::Reset) => vec![confirm(common::common_reset()), leave],
         }
-    }
-
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        let ui = ctx.ui;
-        let blob = self.scope.settings(ctx).overlay_actions.clone();
-        if blob != self.blob {
-            self.adopt(&blob, ctx.device.platform);
-        }
-        self.ring.tick();
-        let kf = k as f32;
-        // Confirm and Secondary in the frame's legend, as the ring's own hints name them.
-        let name = |key| crate::glyphs::button_name(key, ui.glyphs);
-        crate::widgets::blurb(
-            canvas,
-            ui,
-            fonts,
-            &pf_l10n::console::console_ring_editor_hint(
-                name(HintKey::Confirm),
-                name(HintKey::Secondary),
-            ),
-            rect,
-            k,
-        );
-
-        // Side-by-side when stacked fit would shrink the ring below 0.75 and width
-        // holds RING_W plus a 420-wide list. Scale down only if even that cannot hold it.
-        let caption_h = (CAPTION_H + 12.0) * k;
-        let fit_below = (f64::from(rect.height()) - caption_h - LIST_MIN * k) / (STAGE_H * k);
-        let side = fit_below < 0.75 && f64::from(rect.width()) >= (RING_W + 420.0) * k;
-        let (fit, stage_w) = if side {
-            let fit = ((f64::from(rect.height()) - caption_h) / (STAGE_H * k)).clamp(0.35, 1.0);
-            (fit as f32, (RING_W * k * fit) as f32)
-        } else {
-            let stage_w = (ROW_MAX_W * k).min(f64::from(rect.width()) - 48.0 * k) as f32;
-            let fit_w = f64::from(stage_w) / (RING_W * k);
-            (fit_below.min(fit_w).clamp(0.35, 1.0) as f32, stage_w)
-        };
-        let rk = kf * fit;
-        let stage_x = if side {
-            rect.left + (ui.edge(k)) as f32
-        } else {
-            rect.center_x() - stage_w / 2.0
-        };
-        let stage = Rect::from_xywh(
-            stage_x,
-            rect.top + caption_h as f32,
-            stage_w,
-            (STAGE_H * k) as f32 * fit,
-        );
-        self.stage = stage;
-        let r = corner::CARD as f32;
-        let rr = RRect::new_rect_xy(stage, r * kf, r * kf);
-        canvas.draw_rrect(rr, &fill(ui.card_face(0.20)));
-        canvas.draw_rrect(rr, &stroke(ui.fg(STAGE_EDGE), kf));
-        if self.focus == Focus::Ring && self.picker.is_none() {
-            // Corner in design units: `focus_halo` scales it. A pre-scaled corner double-scales.
-            focus_halo(canvas, ui, stage, r, kf, 1.0);
-        }
-
-        self.ring.recentre(
-            stage.center_x(),
-            stage.top + (STAGE_PAD + RING_ABOVE) as f32 * rk,
-        );
-        canvas.save();
-        canvas.clip_rrect(rr, None, None);
-        self.ring.render(
-            canvas,
-            ui,
-            rect.right.max(1.0) as u32,
-            rect.bottom.max(1.0) as u32,
-            rk,
-            fonts,
-            dt,
-        );
-        canvas.restore();
-
-        let list_rect = if side {
-            Rect::from_ltrb(
-                stage.right + 8.0 * kf,
-                rect.top + caption_h as f32,
-                rect.right,
-                rect.bottom,
-            )
-        } else {
-            Rect::from_ltrb(rect.left, stage.bottom + 10.0 * kf, rect.right, rect.bottom)
-        };
-        self.list_rect = list_rect;
-        let rows = self.rows();
-        self.list.render(
-            canvas,
-            ui,
-            list_rect,
-            &rows,
-            fonts,
-            k,
-            dt,
-            self.focus == Focus::List && self.picker.is_none(),
-        );
-
-        if let Some((_, pk)) = self.picker.as_mut() {
-            pk.render(canvas, ui, rect, fonts, k, dt);
-        }
-    }
-
-    /// The picker's list while it is open, else the slot list.
-    fn list(&self) -> Option<&MenuList> {
-        Some(match &self.picker {
-            Some((_, pk)) => pk.list(),
-            None => &self.list,
-        })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_picker_marks_the_current_pick_and_empty_empties_the_slot() {
-        let blob = r#"{"v":2,"ring":["stats",null,null,null,null,null]}"#;
-        let cfg = OverlayConfig::parse(blob, RingPlatform::Desktop);
-        let mut s = RingEditorScreen {
-            ring: Ring::new(),
-            cfg,
-            platform: crate::platform::Platform::Desktop,
-            scope: Scope::Global,
-            blob: blob.into(),
-            list: MenuList::new(),
-            focus: Focus::Ring,
-            picker: None,
-            stage: Rect::new_empty(),
-            list_rect: Rect::new_empty(),
-            reset_armed: false,
-            stick: None,
-            swallow_move: false,
-        };
-        s.open_picker(0);
-        let (_, p) = s.picker.as_ref().expect("the picker");
-        let (id, row) = &p.rows()[p.list().cursor];
-        assert_eq!(id, "stats");
-        assert_eq!(row.value.as_deref(), Some("Current"));
-        assert_eq!(p.rows().last().map(|(id, _)| id.as_str()), Some(""));
-        assert_eq!(p.rows()[0].1.header, Some("Stream"));
-        let mut cfg = s.cfg.clone();
-        cfg.ring[0] = None;
-        assert_eq!(cfg.ring[0], None, "the empty entry's id is the empty slot");
-    }
-}
+mod tests;

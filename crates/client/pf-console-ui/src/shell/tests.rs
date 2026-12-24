@@ -2796,8 +2796,7 @@ fn every_screen_speaks_its_focus() {
             vec![crate::store::PresetEntry::named("p1", "Couch")],
         ))),
         Screen::Players(Hosted::of(sc::players::PlayersScreen::default())),
-        Screen::RingEditor(Box::new(sc::ring_editor::RingEditorScreen::new(
-            &ctx,
+        Screen::RingEditor(Hosted::of(sc::ring_editor::RingEditorScreen::new(
             Default::default(),
         ))),
         Screen::KeyComboEditor(Hosted::of(sc::key_combo_editor::KeyComboEditorScreen::new(

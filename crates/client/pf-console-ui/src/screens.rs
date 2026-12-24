@@ -690,8 +690,8 @@ screens! {
     BindPreset(Hosted<bind_preset::BindPreset>),
     /// The Controllers tab: attached pads, and the platform's grants and tests.
     Players(Hosted<players::PlayersScreen>),
-    /// In-stream ring, editing mode. Raised by the Quick actions settings row.
-    RingEditor(Box<ring_editor::RingEditorScreen>),
+    /// What the slots of the in-stream ring hold. Raised by the Quick actions settings row.
+    RingEditor(Hosted<ring_editor::RingEditorScreen>),
     KeyComboEditor(Hosted<key_combo_editor::KeyComboEditorScreen>),
     CardMenu(Hosted<card_menu::CardMenu>),
     /// The Games tab's sections: order and switches.

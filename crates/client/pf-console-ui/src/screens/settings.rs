@@ -74,9 +74,10 @@ impl Page {
             Page::PresetStarter => Screen::PresetStarter(Hosted::of(super::preset::PresetStarter)),
             Page::Customize => Screen::Customize(Hosted::of(super::library::Customize::default())),
             Page::Palette => Screen::Palette(Hosted::of(super::palette::PaletteScreen)),
-            Page::RingEditor => Screen::RingEditor(Box::new(
-                super::ring_editor::RingEditorScreen::new(ctx, scope),
-            )),
+            Page::RingEditor => {
+                let editor = super::ring_editor::RingEditorScreen::new(scope);
+                Screen::RingEditor(Hosted::of(editor))
+            }
             Page::Shortcuts => {
                 let page = super::shortcuts::ShortcutsScreen::new(ctx, scope);
                 Screen::Shortcuts(Hosted::of(page))

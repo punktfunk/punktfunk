@@ -861,8 +861,8 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "ring editor",
-            Screen::RingEditor(Box::new(
-                crate::screens::ring_editor::RingEditorScreen::new(&ctx, Default::default()),
+            Screen::RingEditor(Hosted::of(
+                crate::screens::ring_editor::RingEditorScreen::new(Default::default()),
             )),
         ),
         (

@@ -156,6 +156,19 @@ impl Tree {
         self.modal().map(|m| self.on_screen(m))
     }
 
+    /// Each part that a painter tells apart ([`Painter::parts`]), px, as the last frame drew it.
+    pub(crate) fn parts(&self) -> Vec<Rect> {
+        let k = self.places.k;
+        let all = self.surfaces.iter();
+        all.flat_map(|s| {
+            (s.parts.iter()).map(move |p| {
+                Rect::from_xywh(p.left * k, p.top * k, p.width() * k, p.height() * k)
+                    .with_offset((s.rect.left, s.rect.top))
+            })
+        })
+        .collect()
+    }
+
     /// Where the target called `id` was drawn last frame.
     pub(crate) fn rect(&self, id: &str) -> Option<Rect> {
         let called = |t: &&NodeId| self.node(**t).id.as_deref() == Some(id);
