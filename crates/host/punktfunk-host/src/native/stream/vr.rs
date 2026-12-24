@@ -2913,6 +2913,47 @@ mod imp {
             assert_eq!((plane.left_hand, plane.right_hand), Default::default());
         }
 
+        /// A trigger effect ends with the gamepad it was written to, also while the flat game keeps
+        /// the route: the player lays both controllers down, and picks one up after the gamepad
+        /// has gone.
+        #[test]
+        fn a_trigger_effect_ends_with_the_gamepad() {
+            const STIFF: output::Effect = [1; 11];
+            const NONE: output::Effect = [0; 11];
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let mut poses = poses(VrServer::bind(&dir.path().join("vr.sock")).expect("bind"));
+            let feel = poses.gamepad(GamepadPref::Auto);
+            let mut at = |s: u64, reports: bool, presses: u8| {
+                let now = s * 1_000_000_000;
+                let mut edges = plane::Edges::default();
+                edges.0[plane::button::LOWER] = presses;
+                let mut sample = plane::PoseSample {
+                    present: plane::present::RIGHT_CONTROLLER,
+                    right: plane::Controller {
+                        edges,
+                        reported_ns: if reports { now } else { 0 },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                poses.pair.take(&mut sample, true, true, now);
+                poses.feel.follow(&poses.pair, now);
+                poses.host.effects.now()[1]
+            };
+            at(1, true, 0);
+            assert_eq!(at(2, true, 1), NONE);
+            assert!(feel.output(&punktfunk_core::quic::HidOutput::Trigger {
+                pad: pad::PAD,
+                which: 1,
+                effect: STIFF.to_vec(),
+            }));
+            assert_eq!(at(4, true, 2), STIFF);
+            assert_eq!(at(18, false, 2), STIFF, "the gamepad is still there");
+            assert_eq!(at(20, false, 2), NONE);
+            at(21, true, 2);
+            assert_eq!(at(22, true, 3), NONE, "a new gamepad has no effect");
+        }
+
         /// A charging fault is one line in the log per hand, however often the client reports it.
         #[test]
         fn a_charging_fault_is_logged_once_for_each_hand() {
@@ -4187,7 +4228,13 @@ mod imp {
             let (old_stop, new_stop) = (Arc::default(), Arc::default());
             let old = open(&old_stop);
             let mut old_poses = old.poses();
+            host.effects.set(pad::GAME, Hand::Right, [1; 11]);
             host.steal(&old_stop);
+            assert_eq!(
+                host.effects.now()[1],
+                [0; 11],
+                "gone with the evicted session"
+            );
             let new = open(&new_stop);
             new.poses().take(1, head_at(1.0));
             old_poses.take(2, head_at(2.0));
@@ -4205,8 +4252,9 @@ mod imp {
             );
             let plane = link.pose_reader().read().expect("the plane holds a pose");
             assert_eq!(plane.head.position[0], 1.0, "the evicted session's pose");
+            host.effects.set(pad::GAME, Hand::Right, [1; 11]);
             drop(new);
-            assert_eq!(host.effects.now()[0], [0; 11], "gone with its session");
+            assert_eq!(host.effects.now(), [[0; 11]; 2], "gone with its session");
         }
 
         /// What a session's output task sends: while the session holds the slot and the grant and

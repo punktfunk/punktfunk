@@ -1,4 +1,5 @@
-//! The two VR controllers as one gamepad, for the flat game on the room screen.
+//! The two VR controllers as one gamepad, for the flat game on the room screen. The pair is both
+//! controllers of one session in that role ([`Pair`]).
 //!
 //! The controller route says who gets their buttons, SteamVR or the flat game. The game does while
 //! the room screen shows and the driver says that SteamVR's dashboard is closed. In every other
@@ -73,7 +74,7 @@ struct View {
     edges: Edges,
     /// Bit n: button n was down when this side got the controller, and shows once it was let go.
     waits: u8,
-    /// The same for the stick and the trigger, until each was near rest.
+    /// The same for the stick and the trigger, until each was near rest or the trigger clicked.
     stick_waits: bool,
     trigger_waits: bool,
     /// Bit n: button n is down. A press whose release came with it is down for this one state.
@@ -193,7 +194,7 @@ pub(super) struct Pair {
     tap_until_ns: u64,
     /// The D-pad's directions that are on.
     dpad: u32,
-    /// The gamepad's newest state and when it went out; `None` with no gamepad built.
+    /// The gamepad's newest state and when it went out; `None` with no gamepad asked for.
     sent: Option<(GamepadSnapshot, u64)>,
     seq: u8,
     /// When the room screen last showed while a controller reported.
@@ -321,9 +322,9 @@ impl Pair {
         }
     }
 
-    /// The events that bring the gamepad to `state`. It is built with the first press or push of a
-    /// controller, so it takes a player number no sooner than another gamepad would, and it goes
-    /// [`KEEP_NS`] after the pair last could play.
+    /// The events that bring the gamepad to `state`. The pair asks for it with the first press or
+    /// push of a controller, so it takes a player number no sooner than another gamepad would, and
+    /// gives it up [`KEEP_NS`] after it last could play. The host may build another kind, or none.
     fn send(&mut self, state: GamepadSnapshot, now_ns: u64) -> Vec<InputEvent> {
         if self.taken {
             self.sent = None;
@@ -343,13 +344,13 @@ impl Pair {
             None => {
                 tracing::info!(
                     kind = self.kind.as_str(),
-                    "gamepad of the vr controllers built"
+                    "gamepad asked for by the vr controllers"
                 );
                 let (kind, pad) = (self.kind.to_u8().into(), encode_gamepad_arrival(PAD, 0));
                 events.push(event(InputKind::GamepadArrival, kind, pad));
             }
             Some(_) if now_ns.saturating_sub(self.played_ns) > KEEP_NS => {
-                tracing::info!("gamepad of the vr controllers removed");
+                tracing::info!("gamepad given up by the vr controllers");
                 self.sent = None;
                 self.seq = self.seq.wrapping_add(1);
                 let pad = encode_gamepad_remove(PAD, self.seq);
@@ -411,7 +412,7 @@ const AGAIN_NS: u64 = 5_000_000_000;
 struct Felt {
     /// As [`Pair::taken`].
     taken: bool,
-    /// As [`Pair::game`]: the hands feel it only then.
+    /// The pair has its gamepad and the flat game has the pair: the hands feel it only then.
     game: bool,
     /// The heavy motor's level and the light one's.
     levels: [u16; 2],
@@ -461,9 +462,16 @@ impl VrPadFeel {
         }
     }
 
-    /// Taken before the slot's lock, never under it.
+    /// Taken before the slot's lock, never under it. The holder can wait for that one, so a call
+    /// for another gamepad must not take this.
     fn felt(&self) -> MutexGuard<'_, Felt> {
         self.felt.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// [`Self::felt`] when wire pad `pad` is the pair's gamepad.
+    fn felt_on(&self, pad: u16) -> Option<MutexGuard<'_, Felt>> {
+        let felt = (pad == u16::from(PAD)).then(|| self.felt());
+        felt.filter(|felt| !felt.taken)
     }
 
     fn play(&self, felt: &mut Felt, now_ns: u64) {
@@ -481,11 +489,12 @@ impl VrPadFeel {
         if pair.sent.is_none() {
             (felt.levels, felt.effects) = Default::default();
         }
-        if std::mem::replace(&mut felt.game, pair.game) != pair.game {
+        let game = pair.game && pair.sent.is_some();
+        if std::mem::replace(&mut felt.game, game) != game {
             let effects = self.host.effects();
             let set = [Hand::Left, Hand::Right].into_iter().zip(felt.effects);
             let set = set.filter(|(_, effect)| *effect != output::Effect::default());
-            self.host.while_held(&self.stop, || match pair.game {
+            self.host.while_held(&self.stop, || match game {
                 true => set.for_each(|(hand, effect)| effects.set(GAME, hand, effect)),
                 false => effects.end(GAME),
             });
@@ -496,10 +505,9 @@ impl VrPadFeel {
     /// The motors of wire pad `pad` are at `low` and `high`. `false` when that is not the pair's
     /// gamepad.
     pub(in crate::native) fn rumble(&self, pad: u16, low: u16, high: u16) -> bool {
-        let mut felt = self.felt();
-        if pad != u16::from(PAD) || felt.taken {
+        let Some(mut felt) = self.felt_on(pad) else {
             return false;
-        }
+        };
         felt.levels = [low, high];
         self.play(&mut felt, pf_vr::proto::monotonic_ns());
         true
@@ -508,10 +516,9 @@ impl VrPadFeel {
     /// A game wrote `h`. `false` when that is not for the pair's gamepad. Of all it can say, the
     /// hands play the trigger effects alone.
     pub(in crate::native) fn output(&self, h: &HidOutput) -> bool {
-        let mut felt = self.felt();
-        if h.pad() != u16::from(PAD) || felt.taken {
+        let Some(mut felt) = self.felt_on(h.pad()) else {
             return false;
-        }
+        };
         let HidOutput::Trigger { which, effect, .. } = h else {
             return true;
         };
@@ -667,22 +674,25 @@ mod tests {
         assert_eq!(rig.steamvr[L], want, "its charge and its report pass");
     }
 
-    /// A button, a trigger and a stick held while the route turns, either way, end where they
-    /// began, and count on the other side only once they were let go.
+    /// Buttons, a trigger, a grip and a stick held while the route turns, either way, end where
+    /// they began, and count on the other side only once they were let go.
     #[test]
     fn what_is_held_through_a_turn_stays_with_its_side() {
         const REST: ([i16; 4], [u8; 2]) = ([0; 4], [0; 2]);
         let hold = |rig: &mut Rig, pull: f32| {
             (rig.hands[R].trigger, rig.hands[R].stick) = (pull, [0.0, pull]);
+            rig.hands[R].grip = pull;
             rig.count(R, button::TRIGGER);
+            rig.count(R, button::GRIP);
             rig.edge(R, button::LOWER)
         };
         let steamvr = |rig: &Rig| {
             let c = &rig.steamvr[R];
-            let held = [button::LOWER, button::TRIGGER].map(|b| c.edges.held(b));
-            (held, c.trigger, c.stick[1])
+            let buttons = [button::LOWER, button::TRIGGER, button::GRIP];
+            let held = buttons.map(|b| c.edges.held(b));
+            (held, [c.trigger, c.grip, c.stick[1]])
         };
-        let (down, up) = (([true; 2], 1.0, 1.0), ([false; 2], 0.0, 0.0));
+        let (down, up) = (([true; 3], [1.0; 3]), ([false; 3], [0.0; 3]));
         let mut rig = Rig::new(false);
         hold(&mut rig, 1.0);
         assert_eq!(steamvr(&rig), down);
@@ -692,7 +702,7 @@ mod tests {
             assert_eq!((steamvr(&rig), rig.axes()), (up, REST));
         }
         hold(&mut rig, 0.0);
-        assert_eq!(hold(&mut rig, 1.0), pad::BTN_A);
+        assert_eq!(hold(&mut rig, 1.0), pad::BTN_A | pad::BTN_RB);
         let played = ([0, 0, 0, 32_767], [0, 255]);
         assert_eq!((steamvr(&rig), rig.axes()), (up, played));
         // A VR game draws: the room screen is gone while the player still holds all of it.
@@ -704,6 +714,21 @@ mod tests {
         hold(&mut rig, 0.0);
         assert_eq!(hold(&mut rig, 1.0), 0);
         assert_eq!((steamvr(&rig), rig.axes()), (down, REST));
+    }
+
+    /// A trigger pulled halfway while the route turns counts from its next click on, though the
+    /// player never let it go.
+    #[test]
+    fn a_half_pulled_trigger_counts_from_its_click() {
+        let mut rig = Rig::new(false);
+        rig.hands[R].trigger = 0.5;
+        rig.after(10);
+        rig.closed = true;
+        rig.after(10);
+        assert_eq!(rig.axes().1, [0, 0]);
+        rig.hands[R].trigger = 1.0;
+        rig.edge(R, button::TRIGGER);
+        assert_eq!(rig.axes().1, [0, 255]);
     }
 
     /// Both sides' counts wrap at 256 and keep telling a press from a release, though they differ
