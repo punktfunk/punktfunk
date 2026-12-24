@@ -656,6 +656,9 @@ pub(crate) struct Tree {
     pub(super) focus: Option<NodeId>,
     /// Where the focused node stood when it went: the next focus is the nearest to it.
     pub(super) vacated: Option<Rect>,
+    /// Where a wheel or a drag scrolled last, px, until the pointer leaves that place or does something
+    /// else.
+    pub(super) turned: Option<(f64, f64)>,
     /// What took the place of a focused node that is gone, in its scroll.
     pub(super) heir: Option<NodeId>,
     /// A target that came and asks for focus ([`Attr::Autofocus`]).
@@ -755,6 +758,7 @@ impl Default for Tree {
             origin: (0.0, 0.0),
             focus: None,
             vacated: None,
+            turned: None,
             heir: None,
             comes: None,
             away: false,

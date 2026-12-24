@@ -25,6 +25,9 @@ use taffy::NodeId;
 
 /// How many targets of a row a jump passes.
 const JUMP: isize = 5;
+/// A pointer this near to where it turned a wheel or dragged has not left that place, design units: a
+/// hand on a wheel moves the mouse a little.
+const STAYS: f64 = 12.0;
 /// How many lines of a text ([`super::Attr::Lines`]) a step up or down passes.
 const STEP_LINES: f32 = 3.0;
 
@@ -74,6 +77,12 @@ impl Tree {
             return false;
         }
         self.reseat(fire);
+        let near = |(x, y): (f64, f64)| (p.x - x).hypot(p.y - y) < STAYS * f64::from(self.places.k);
+        self.turned = match p.kind {
+            PointerKind::Scroll { .. } => Some((p.x, p.y)),
+            PointerKind::Move => self.turned.filter(|at| near(*at)),
+            _ => None,
+        };
         if self.touch(p, fire) {
             return true;
         }
@@ -94,8 +103,9 @@ impl Tree {
                 }
                 true
             }
-            // A pointer at rest sends a move every frame; only a new node takes focus.
-            (PointerKind::Move, Some(on)) if self.focus != Some(on) => {
+            // A pointer at rest sends a move every frame; only a new node takes focus, and none that a
+            // wheel or a trackpad brought under it.
+            (PointerKind::Move, Some(on)) if self.focus != Some(on) && self.turned.is_none() => {
                 self.give(on, fire);
                 true
             }
@@ -260,6 +270,7 @@ impl Tree {
             return false;
         }
         self.reseat(fire);
+        self.turned = Some((p.x, p.y));
         if let PointerKind::PanStart { horizontal } = p.kind {
             self.dragging = self.draggable(p, horizontal);
         }

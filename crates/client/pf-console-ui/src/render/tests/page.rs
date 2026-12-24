@@ -229,6 +229,24 @@ fn a_wheel_goes_where_the_pointer_is() {
     assert_eq!(tree.focus, Some(cards[3]));
 }
 
+/// What a wheel or a trackpad brought under the pointer does not take focus, until the pointer goes
+/// elsewhere.
+#[test]
+fn a_wheel_keeps_focus_from_what_comes_under_the_pointer() {
+    let (mut tree, _, cards) = page_under_cards();
+    let turn = at(200.0, 60.0, PointerKind::Scroll { up: false });
+    tree.pointer(turn, &mut |_, _| false);
+    rest_after(&mut tree, &[]);
+    for (x, on) in [(200.0, 1), (205.0, 1), (220.0, 2)] {
+        tree.pointer(at(x, 60.0, PointerKind::Move), &mut |_, _| false);
+        assert_eq!(tree.focus, Some(cards[on]), "{x}");
+    }
+    let drag = at(20.0, 60.0, PointerKind::PanStart { horizontal: false });
+    tree.pan(drag, &mut |_, _| false);
+    tree.pointer(at(20.0, 60.0, PointerKind::Move), &mut |_, _| false);
+    assert_eq!(tree.focus, Some(cards[2]), "the drag's place");
+}
+
 /// A finger parks a page where it lets go. The next step shows focus again, one that finds nothing
 /// that way too, and so does focus that goes elsewhere.
 #[test]
