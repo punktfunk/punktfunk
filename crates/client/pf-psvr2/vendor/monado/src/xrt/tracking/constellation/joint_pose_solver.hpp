@@ -155,6 +155,8 @@ struct Refused
 	uint32_t coverage{0};
 	//! Another device explains the same blobs as well.
 	uint32_t rival{0};
+	//! It tips the device over, by its motion sensor. The searches don't know: @ref joint_process counts it.
+	uint32_t slip{0};
 
 	//! Counts @p r, which @ref joint_solve_refine refused by @p p.
 	void

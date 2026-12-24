@@ -31,26 +31,35 @@ no Windows build compiles the solver.
   helper `interpret_as_rt8` are gone. The unused includes of `m_vec2.h` and `m_matrix_2x2.h` are
   replaced by `<assert.h>`.
 - `src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp`: cut to
-  `JointDeviceState`, without its `Loss` record. Added: `JointDevice`, `JointCameraView` and the
-  declarations of `joint_process`, `joint_predict` and `joint_push`, so the joint step runs
-  without the tracker object, its threads and its cameras. Added too: `joint_searched` and
-  `joint_unconfirmed`, which tell the caller how the searches went and change nothing.
+  `JointDeviceState`, without its `Loss` record. Added: its `last_calm_ns`, `JointDevice`, `JointCameraView`
+  and the declarations of `joint_process`, `joint_predict`, `joint_down`, `joint_silent` and `joint_push`, so the joint step runs
+  without the tracker object, its threads and its cameras. Added too: `joint_searched`,
+  `joint_unconfirmed` and `joint_slipped`, which tell the caller what became of a device and change nothing.
 - `t_constellation_tracker_joint.cpp` beside it: cut to the order of work of one exposure, as
   `joint_process`: follow each device from its prediction, then search for the ones not found by
   the stereo and the oriented first-pose searches over the free blobs, and confirm over three
   solves. Gone: the worker thread, the exposure assembly, timing, counters, log, loss accounting,
   the data recorder and the `PRIOR_REACQUIRE` branch. The oriented search is always on, with a
-  coverage of 0.5. `K_CONFIRM`, `K_SIGMA`, `K_GATE`, `K_FIRST` and `K_RMS` keep upstream's values.
+  coverage of 0.5; the comment on `kOrientedMinCoverage` is ours. `K_CONFIRM`, `K_SIGMA`,
+  `K_GATE`, `K_FIRST` and `K_RMS` keep upstream's values.
   - B, `K_OWN`: a device found again within 0.1 s keeps its track if its turn is the motion
     sensor's within 10 degrees and it moved slower than 12 m/s.
   - D, `K_REALIGN`: the alignment of the motion sensor's turn is taken afresh at every exposure.
+  - `kTippedDeg`: a fit that puts down in another place than the motion sensor does is refused, in all three
+    steps, while the expected turn's down agrees with the sensor's (`kLevelDeg`). A device that
+    keeps turning for 0.25 s without a solve is let go (`kCalmRadS`).
+    At rest no fit puts down further off than `kLevelDeg` either, so fewer small slips add up. One that tips
+    the device by less passes, and in some attitudes a larger one still gets in by steps.
+  - `joint_silent`: a device without a motion report within 100 ms of the exposure is followed, unchecked,
+    but not searched for.
 - `joint_pose_solver.hpp`: added `WorkBudget`, `budget_spend` and `budget_refine_steps`, the work
   one exposure's first-pose searches may do, in steps of about 1 ns on an Apple M-series core. And
-  `Refused`, the candidates a search refused, by rule.
+  `Refused`, the candidates a search refused, by rule. `joint_process` adds the ones that tip the device over.
 - `stereo_bootstrap.cpp`, `.hpp` and `oriented_bootstrap.cpp`, `.hpp`: a budget pointer in the
   parameters. A search charges its steps and ends without a pose when the budget runs out; with
   budget left it does exactly what upstream's does. The results have a `Refused`, which is counted
-  and never read there.
+  and never read there. The comment on the oriented search's coverage of 0.5 is ours: upstream's says
+  the orientation prior rules out a pose slipped round the ring.
 - `t_imu_optical_filter.cpp`, `.h`:
   - F1, `K_START`: `initial_velocity_sigma_m_s` is 5 m/s, was 0.5.
   - F2, `K_LIMIT`: push noise of 10 m/s2 for a sample at the accelerometer's end.
@@ -83,11 +92,15 @@ table is the source of `../../src/hands/light_table.rs`, which says so.
 
 Diff the new commit against the one above for the paths listed, port what applies by hand and
 keep this list current. `cargo test -p pf-psvr2 --features hands` then checks the solver on
-made-up motion. Of the changes above it sees four: each of these, taken out, fails a test.
+made-up motion. Of the changes above it sees eight: each of these, taken out, fails a test.
 
 - B, `K_OWN`, and D, `K_REALIGN`
 - a restart keeps how surely the biases are known
 - `gyro_noise_per_rate`
+- `kTippedDeg`
+- the limit at rest of `kLevelDeg`
+- `joint_silent`
+- `kCalmRadS`
 
 It does not see F1, F2, F3, F4 and E: with any one of them taken out every test still passes. For
 those, run `tests/hands_sitting.rs` on a recording before and after, and compare the two outputs.
