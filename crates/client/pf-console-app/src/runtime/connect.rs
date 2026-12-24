@@ -35,6 +35,11 @@ impl PendingConnect {
             .is_none_or(std::thread::JoinHandle::is_finished)
     }
 
+    /// `true` once: the host's operator is deciding about this console.
+    pub(super) fn take_pending(&self) -> bool {
+        self.attempt.take_pending()
+    }
+
     /// The connect's result, and what its dial changed of the host's ML-DSA-87 pin, which is
     /// kept whether the connect landed or not.
     pub(super) fn join(mut self) -> (Result<session::Connected>, Option<PqPin>) {
@@ -103,16 +108,19 @@ pub(super) fn launch_mode(
 }
 
 /// Starts the connect on its own thread, with this console's automatic-bitrate limits.
+/// `waits_for_approval` is [`session::ConnectParams::waits_for_approval`].
 pub(super) fn spawn(
     app: &App,
     target: ConnectTarget,
     settings: store::Settings,
     native: Mode,
+    waits_for_approval: bool,
 ) -> Result<PendingConnect> {
     let attempt = Arc::new(session::ConnectAttempt::default());
     let worker_attempt = attempt.clone();
     let media = app.media.clone();
     let identity = app.identity.clone();
+    let device_name = app.title.name.to_string();
     let (abr_max_mbps, abr_probe_kbps) = (app.title.abr_max_mbps, app.title.abr_probe_kbps);
     std::thread::Builder::new()
         .name("pf-connect".into())
@@ -137,12 +145,14 @@ pub(super) fn spawn(
                     ten_bit_sdr: settings.ten_bit_sdr,
                     audio_channels: settings.audio_channels,
                     identity,
+                    device_name,
                     pin: Some(target.fingerprint),
                     pq: target.pq,
                     offer_pq: target.saved,
                     launch: target.launch,
                     profile: target.profile,
                     timeout: crate::services::budget::CONNECT,
+                    waits_for_approval,
                     codec: settings.codec_pref(),
                     compositor: CompositorPref::from_name(&settings.compositor)
                         .unwrap_or(CompositorPref::Auto),
@@ -195,7 +205,7 @@ pub(super) fn start(
     let state = store.snapshot();
     let settings = session_settings(&state, &want, overlay, pad);
     let target = target(&state, want)?;
-    let handle = spawn(app, target.clone(), settings.clone(), native)?;
+    let handle = spawn(app, target.clone(), settings.clone(), native, true)?;
     Ok((handle, target, settings))
 }
 

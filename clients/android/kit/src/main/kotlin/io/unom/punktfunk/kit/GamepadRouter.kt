@@ -626,7 +626,7 @@ class GamepadRouter(
      */
     fun takesTouch(deviceId: Int): Boolean =
         slots[deviceId]?.declared in TOUCHPAD_PREFS &&
-            InputDevice.getDevice(deviceId)?.supportsSource(InputDevice.SOURCE_TOUCHPAD) == true
+            InputDevice.getDevice(deviceId)?.let(Gamepad::hasTouchpad) == true
 
     /**
      * One touchpad contact from real controller [deviceId] — [ExternalPad.touch] for a pad the
@@ -638,6 +638,12 @@ class GamepadRouter(
         if (forwarding && !(active && ringOpen)) {
             NativeBridge.nativeSendPadTouch(handle, slot.index, finger, active, x, y)
         }
+    }
+
+    /** The click of [deviceId]'s touchpad, which Android reports as a mouse button. It is a button
+     *  of the pad like any other, shortcuts included. */
+    fun deviceTouchClick(deviceId: Int, down: Boolean) {
+        slotButton(slots[deviceId] ?: return, Gamepad.BTN_TOUCHPAD, down, send = true)
     }
 
     /**

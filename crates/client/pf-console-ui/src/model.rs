@@ -500,7 +500,7 @@ pub enum SeatWake {
 
 /// One reading of the controller under test. `held` names buttons by Xbox position: `A` `B`
 /// `X` `Y` `LB` `RB` `LT` `RT` `Back` `Start` `Guide` `LS` `RS` `Up` `Down` `Left` `Right`,
-/// then `Misc`, the rear `L4` `R4` `L5` `R5`, and trackpad clicks: `Touchpad` (a Valve pad's
+/// then `Misc` `C`, the rear `L4` `R4` `L5` `R5`, and trackpad clicks: `Touchpad` (a Valve pad's
 /// right pad) and `LPad` (its left). `axes` are `LX` `LY` `RX` `RY` (−1…1, +y down) and `LT`
 /// `RT` (0…1); a touched trackpad adds `<pad>X` `<pad>Y` (−1…1, +y down), absent untouched.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -517,6 +517,41 @@ pub struct PadTestState {
     /// hold ends the test as the tested controller's B does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leave: bool,
+}
+
+impl PadTestState {
+    /// The names in `held` of the wire's held `buttons`. `C` is a Switch 2 pad's own button.
+    pub fn held_names(buttons: u32) -> Vec<String> {
+        use punktfunk_core::input::gamepad as wire;
+        const NAMES: [(u32, &str); 22] = [
+            (wire::BTN_A, "A"),
+            (wire::BTN_B, "B"),
+            (wire::BTN_X, "X"),
+            (wire::BTN_Y, "Y"),
+            (wire::BTN_LB, "LB"),
+            (wire::BTN_RB, "RB"),
+            (wire::BTN_BACK, "Back"),
+            (wire::BTN_START, "Start"),
+            (wire::BTN_GUIDE, "Guide"),
+            (wire::BTN_LS_CLICK, "LS"),
+            (wire::BTN_RS_CLICK, "RS"),
+            (wire::BTN_DPAD_UP, "Up"),
+            (wire::BTN_DPAD_DOWN, "Down"),
+            (wire::BTN_DPAD_LEFT, "Left"),
+            (wire::BTN_DPAD_RIGHT, "Right"),
+            (wire::BTN_TOUCHPAD, "Touchpad"),
+            (wire::BTN_MISC1, "Misc"),
+            (wire::BTN_MISC2, "C"),
+            (wire::BTN_PADDLE1, "R4"),
+            (wire::BTN_PADDLE2, "L4"),
+            (wire::BTN_PADDLE3, "R5"),
+            (wire::BTN_PADDLE4, "L5"),
+        ];
+        (NAMES.iter())
+            .filter(|(bit, _)| buttons & bit != 0)
+            .map(|(_, name)| (*name).to_string())
+            .collect()
+    }
 }
 
 /// An input device that is not a controller: `kind` is `keyboard`, `mouse` or `other`.
