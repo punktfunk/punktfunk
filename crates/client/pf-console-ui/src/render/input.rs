@@ -385,9 +385,10 @@ impl Tree {
         self.plate.press();
     }
 
-    /// What a screen reader says for what has focus.
+    /// What a screen reader says for what has focus. While the platform's keyboard types, the
+    /// platform says what is typed.
     pub(crate) fn spoken(&self) -> Option<&str> {
-        let on = self.nodes.get_node_context(self.focus?)?;
+        let on = self.nodes.get_node_context(self.shows_focus()?)?;
         on.label.as_deref()
     }
 
