@@ -15,6 +15,7 @@ use skia_safe::{Color4f, Point, Rect};
 use MenuDir::{Down, Left, Right, Up};
 
 mod against;
+mod blurb;
 mod key_tray;
 mod over;
 mod tabs;
