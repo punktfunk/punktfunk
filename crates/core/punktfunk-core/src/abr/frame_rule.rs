@@ -80,7 +80,7 @@ const TOGETHER_US: f64 = 60e6;
 
 /// One packet on the wire, and the fewest of them a frame is made of.
 pub const PACKET: f64 = 1200.0;
-const LEAST_BUDGET: f64 = 3.0 * PACKET;
+pub const LEAST_BUDGET: f64 = 3.0 * PACKET;
 /// Frame index of the opening train. Video counts from 1.
 pub const TRAIN_INDEX: u64 = 0;
 /// Rates an encoder is asked for, bytes per microsecond: 0.5 Mbit/s to 8 Gbit/s.
