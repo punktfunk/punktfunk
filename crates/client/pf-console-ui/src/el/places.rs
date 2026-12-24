@@ -98,6 +98,12 @@ impl Places {
         Some(self.recall(from.group, to))
     }
 
+    /// Where focus lands that goes from `from` to `to`, as [`Self::step`] has it.
+    pub(crate) fn lands(&self, from: Id, to: Id) -> Id {
+        let from = self.placed.iter().find(|p| p.id == from);
+        self.recall(from.and_then(|p| p.group), to)
+    }
+
     /// Entering groups from outside lands on the child the outermost of them last had.
     fn recall(&self, from: Option<usize>, to: Id) -> Id {
         let Some(target) = self.placed.iter().find(|p| p.id == to) else {

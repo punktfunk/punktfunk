@@ -525,7 +525,10 @@ impl Tree {
         let to = match self.list_around(from) {
             Some(own) if along(dir).0 == Axis::Vertical && self.strays(from, own) => to
                 .filter(|to| self.list_around(*to) == Some(own))
-                .or_else(|| self.beyond(from, own, dir)),
+                .or_else(|| {
+                    let to = self.beyond(from, own, dir)?;
+                    Some(NodeId::from(self.places.lands(id(from), id(to)).0))
+                }),
             _ => to,
         };
         let to = to.filter(|to| list.is_none() || self.list_around(*to) == list);
