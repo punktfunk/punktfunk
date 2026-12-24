@@ -1137,3 +1137,29 @@ fn a_row_that_never_had_focus_stands_at_its_start() {
     tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
     assert_eq!(left(&mut tree), 5.0, "390 in the middle of 400");
 }
+
+/// A list let go of past its end springs back, also where something is laid out in the same frame.
+#[test]
+fn a_list_let_go_past_its_end_springs_back_through_a_layout() {
+    let (mut tree, scroll, _) = list(20);
+    settle(&mut tree);
+    let finger = |kind| at(200.0, 100.0, kind);
+    for kind in [
+        PointerKind::PanStart { horizontal: false },
+        PointerKind::Pan { dx: 0.0, dy: 60.0 },
+    ] {
+        tree.pan(finger(kind), &mut |_, _| false);
+    }
+    frame(&mut tree);
+    let past = tree.scrolled(scroll).unwrap().scroll.offset;
+    assert!(past < -20.0, "{past}");
+    tree.pan(
+        finger(PointerKind::Fling { vx: 0.0, vy: 0.0 }),
+        &mut |_, _| false,
+    );
+    let more = block(&mut tree, 50.0);
+    tree.append(scroll, more);
+    frame(&mut tree);
+    let now = tree.scrolled(scroll).unwrap().scroll.offset;
+    assert!(past < now && now < past / 2.0, "{past} {now}");
+}

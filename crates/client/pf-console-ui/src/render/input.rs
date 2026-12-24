@@ -247,6 +247,8 @@ impl Tree {
                 PointerKind::Pan { dx, dy } => s.scroll.pan(-s.along(dx, dy)),
                 PointerKind::Fling { vx, vy } => {
                     s.scroll.release(-s.along(vx, vy));
+                    // Past an end it is on its way back from now on: a layout would put it there.
+                    s.scroll.tick(0.0);
                     s.let_go = true;
                 }
                 _ => {}
