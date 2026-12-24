@@ -1137,7 +1137,9 @@ fn store_shots_in_language() {
     let mut s = rig.shell(
         vec![
             Screen::Home(HomeScreen::new()),
-            Screen::AddHost(crate::screens::add_host::AddHostScreen::new()),
+            Screen::AddHost(crate::view::Hosted::of(
+                crate::screens::add_host::AddHost::new(),
+            )),
         ],
         LibraryShared::default(),
     );

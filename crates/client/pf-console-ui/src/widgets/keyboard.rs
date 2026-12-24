@@ -308,12 +308,6 @@ impl Keyboard {
         asks
     }
 
-    /// The plate on screen, before its outset; tests follow it in from the field's row.
-    #[cfg(test)]
-    pub(crate) fn plate(&self) -> Option<Rect> {
-        self.tree.plate_rect().map(|(r, _)| r)
-    }
-
     /// Whether `p` hits the tray, gaps and padding included. The screen asks first so only a
     /// press outside the raised keyboard dismisses it; a wobbly pointer between keys stays.
     pub fn covers(&self, p: Pointer) -> bool {

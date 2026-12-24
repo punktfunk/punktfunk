@@ -2647,9 +2647,9 @@ fn the_announcement_carries_a_settings_value() {
 /// say nothing. Drawn, Add host names its focused field and the value in it.
 #[test]
 fn the_announcement_stays_quiet_where_it_cannot_name_the_focus() {
-    let (mut s, _console, _library) = shell(vec![Screen::AddHost(
-        crate::screens::add_host::AddHostScreen::new(),
-    )]);
+    let (mut s, _console, _library) = shell(vec![Screen::AddHost(crate::view::Hosted::of(
+        crate::screens::add_host::AddHost::new(),
+    ))]);
     s.sync();
     assert!(s.focus_announcement().is_none());
     let fonts = crate::theme::build_fonts().unwrap();
@@ -2755,7 +2755,7 @@ fn every_screen_speaks_its_focus() {
         Screen::Home(HomeScreen::new()),
         Screen::Library(LibraryScreen::new(&host)),
         Screen::Settings(sc::settings::SettingsScreen::new(ctx.store)),
-        Screen::AddHost(sc::add_host::AddHostScreen::new()),
+        Screen::AddHost(crate::view::Hosted::of(sc::add_host::AddHost::new())),
         Screen::Pair(sc::pair::PairScreen::new(
             &hosts()[2],
             "deck",

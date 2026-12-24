@@ -68,6 +68,8 @@ impl Typing {
 
     /// A password. The console's own keyboard types it on every device, and nothing but the screen
     /// learns what is typed: Steam's keyboard has no password mode.
+    #[cfg_attr(not(test), allow(dead_code))]
+    // No screen with a password is drawn from a component yet.
     pub(crate) fn secret() -> Typing {
         Typing {
             secret: true,
@@ -76,6 +78,7 @@ impl Typing {
     }
 
     /// A PIN: a password on a number pad.
+    #[cfg_attr(not(test), allow(dead_code))] // As above.
     pub(crate) fn pin() -> Typing {
         Typing {
             layer: Layer::Pad,

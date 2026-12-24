@@ -10,12 +10,13 @@ use super::{
 };
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow};
-use crate::screens::add_host::AddHostScreen;
+use crate::screens::add_host::AddHost;
 use crate::screens::card_menu::CardMenu;
 use crate::screens::library::LibraryScreen;
 use crate::screens::pair::{Offer, PairScreen};
 use crate::screens::{update, ConnectIntent, Ctx, Focus, Outbox, Screen, ScreenState, ScreenView};
 use crate::shell::Tab;
+use crate::view::Hosted;
 use pf_client_core::menu_nav::MenuPulse;
 use std::borrow::Cow;
 
@@ -278,7 +279,7 @@ impl Home {
 
     fn open(&self, ctx: &Ctx, fx: &mut Outbox) {
         match on_ok(&self.slot(ctx.hosts)) {
-            OnOk::Add => fx.push(Screen::AddHost(AddHostScreen::new())),
+            OnOk::Add => fx.push(Screen::AddHost(Hosted::of(AddHost::new()))),
             OnOk::Rescan => {
                 fx.cmds.push(ConsoleCmd::Probe);
                 fx.toast = Some(pf_l10n::client::hosts_scanning().into());

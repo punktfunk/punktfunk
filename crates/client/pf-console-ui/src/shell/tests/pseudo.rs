@@ -591,7 +591,9 @@ fn settings(g: &mut Gate) {
 fn forms(g: &mut Gate) {
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::AddHost(crate::screens::add_host::AddHostScreen::new()),
+        Screen::AddHost(crate::view::Hosted::of(
+            crate::screens::add_host::AddHost::new(),
+        )),
     ]);
     g.look(&mut s, "add host", false);
     press(&mut s, &[MenuEvent::Confirm]);

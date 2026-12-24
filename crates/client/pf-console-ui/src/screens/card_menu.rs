@@ -18,6 +18,7 @@ use crate::screens::profiles::ProfileBook;
 use crate::screens::{Ctx, Device, Outbox, Screen, ScreenView};
 use crate::store::{PresetEntry, SettingsStore};
 use crate::theme::{corner, Fonts, Frame, Tone, Type, HALF_CAP};
+use crate::view::Hosted;
 use crate::widgets::cover::{crop, draw_poster_placeholder};
 use crate::widgets::{blurb, ListMsg, MenuList, RowSpec, TabStrip, LIST_FLOOR, TAB_STRIP_H};
 use pf_client_core::console::OverlayAction;
@@ -922,9 +923,10 @@ impl CardMenu {
                 fx.connect = Some(self.connect(preset));
                 fx.pop();
             }
-            Action::Edit => fx.replace(Screen::AddHost(super::add_host::AddHostScreen::edit(
-                self.host(),
-            ))),
+            Action::Edit => {
+                let form = super::add_host::AddHost::edit(self.host());
+                fx.replace(Screen::AddHost(Hosted::of(form)));
+            }
             // Same screen either way; the subject decides which binding it writes.
             Action::BindPreset => {
                 let host_name = self.host().name.clone();
@@ -942,7 +944,7 @@ impl CardMenu {
                         super::bind_preset::BindPreset::new(key, host_name, store.presets())
                     }
                 };
-                fx.replace(Screen::BindPreset(crate::view::Hosted::of(screen)));
+                fx.replace(Screen::BindPreset(Hosted::of(screen)));
             }
             Action::Pin(i) => {
                 if let Some(PresetEntry { id, name, .. }) = store.presets().get(i).cloned() {

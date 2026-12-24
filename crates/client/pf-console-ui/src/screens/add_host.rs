@@ -1,23 +1,24 @@
 //! Add or edit a host by address on the controller console.
 //!
-//! Where the device's own keyboard types (Steam's on a Deck) the tray never rises and pad
-//! events only dismiss the field. Elsewhere A raises the on-screen keyboard.
+//! OK on a field opens it: the on-screen keyboard rises, or the device's own one types (Steam's on
+//! a Deck) and the pad only closes the field.
 //!
 //! A saved host whose row carries its addresses ([`HostRow::addrs`]) is edited as a list of
 //! them, with a field for one more, in place of the Address and Port fields. A row with
 //! something to do opens that address's menu.
+//!
+//! [`AddHost`] is the screen's state, and [`AddHost::step`] the one place it acts.
+//! [`view`] is what it looks like.
 
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow};
-use crate::pointer::Pointer;
-use crate::screens::{Admits, Ctx, Outbox, ScreenView, TextEntry};
-use crate::theme::Fonts;
-use crate::widgets::{
-    blurb_below, blurb_shown, permits, Charset, Entry, ListMsg, MenuList, RowSpec,
-};
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use crate::screens::{Admits, Ctx, Focus, Outbox, ScreenState};
+use crate::view::kit::{Typed, Typing};
+use crate::widgets::{permits, Charset, Entry};
+use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::trust::{AddrRow, HostEdit};
-use skia_safe::{Canvas, Rect};
+
+mod view;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Field {
@@ -37,6 +38,20 @@ enum Item {
     Commit,
 }
 
+impl Item {
+    /// What its row is called. The rows of `addrs` come and go, so each goes by its address.
+    fn id(self, addrs: &[AddrRow]) -> String {
+        match self {
+            Item::Addr(i) => addr_id(&addrs[i]),
+            other => format!("{other:?}"),
+        }
+    }
+}
+
+fn addr_id(addr: &AddrRow) -> String {
+    format!("addr:{}", addr.text())
+}
+
 /// What an address's menu offers.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AddrAct {
@@ -44,58 +59,55 @@ enum AddrAct {
     Remove,
 }
 
-pub(crate) struct AddHostScreen {
-    list: MenuList,
-    keyboard: TextEntry,
+pub(crate) struct AddHost {
     name: String,
     address: String,
     port: String,
     /// One more address for the host under edit, as typed. Save sends it.
     add: String,
-    editing: Option<Field>,
+    /// The field a person types into.
+    open: Option<(Field, Typing)>,
     /// `Some(host key)`: save over that host. `None`: append.
     edits: Option<String>,
     /// The edited host's record id, which finds its row again once its address moved.
     id: Option<String>,
-    /// The address whose menu is up, and that menu's list, boxed to keep this screen the size
-    /// of the others.
+    /// The address whose menu is up.
     picked: Option<AddrRow>,
-    acts: Box<MenuList>,
 }
 
-impl AddHostScreen {
-    pub(crate) fn new() -> AddHostScreen {
-        AddHostScreen {
-            list: MenuList::new(),
-            keyboard: TextEntry::default(),
+#[derive(Debug)]
+pub(crate) enum Msg {
+    /// OK on a row of the form.
+    Pick(usize),
+    Typed(Typed),
+    /// OK on a row of the address's menu.
+    Act(usize),
+    /// Back in the address's menu, or its address is gone or has nothing left to do.
+    Shut,
+}
+
+impl AddHost {
+    pub(crate) fn new() -> AddHost {
+        AddHost {
             name: String::new(),
             address: String::new(),
             port: "9777".into(),
             add: String::new(),
-            editing: None,
+            open: None,
             edits: None,
             id: None,
             picked: None,
-            acts: Box::new(MenuList::new()),
         }
     }
 
-    pub(crate) fn edit(host: &HostRow) -> AddHostScreen {
-        AddHostScreen {
+    pub(crate) fn edit(host: &HostRow) -> AddHost {
+        AddHost {
             name: host.name.clone(),
             address: host.addr.clone(),
             port: host.port.to_string(),
             edits: Some(host.host_key().to_string()),
             id: host.id.clone(),
-            ..AddHostScreen::new()
-        }
-    }
-
-    fn commit_label(&self) -> &'static str {
-        if self.edits.is_some() {
-            pf_l10n::common::common_save()
-        } else {
-            pf_l10n::client::hosts_add_confirm()
+            ..AddHost::new()
         }
     }
 
@@ -160,18 +172,6 @@ impl AddHostScreen {
             || !self.address.trim().is_empty() && self.port.parse::<u16>().is_ok_and(|p| p > 0)
     }
 
-    /// The open field, its text, and the keyboard that types into it.
-    fn open(&mut self) -> Option<(Field, &mut TextEntry, &mut String)> {
-        let f = self.editing?;
-        let text = match f {
-            Field::Name => &mut self.name,
-            Field::Address => &mut self.address,
-            Field::Port => &mut self.port,
-            Field::Add => &mut self.add,
-        };
-        Some((f, &mut self.keyboard, text))
-    }
-
     /// Whether field `f` takes a character after its text. A port is five digits: u16 max is
     /// 65535.
     fn admits(f: Field) -> Admits {
@@ -182,25 +182,38 @@ impl AddHostScreen {
         }
     }
 
-    /// Opens field `f` with the cursor on its row.
-    fn open_field(&mut self, f: Field, hosts: &[HostRow]) {
-        let at = (self.items(hosts).iter()).position(|i| *i == Item::Field(f));
-        self.list.cursor = at.unwrap_or(self.list.cursor);
-        self.editing = Some(f);
+    /// Opens field `f`, and focus goes to its row from wherever it is.
+    fn open(&mut self, f: Field, ctx: &Ctx, fx: &mut Outbox) {
+        let typing = match f {
+            Field::Port => Typing::digits(ctx.device),
+            _ => Typing::new(ctx.device),
+        };
+        self.open = Some((f, typing));
+        fx.focus = Some(Focus::On(Item::Field(f).id(&[])));
     }
 
-    fn activate(&mut self, msg: ListMsg, ctx: &Ctx, fx: &mut Outbox) {
-        if !matches!(msg, ListMsg::Activate) {
-            return;
+    fn typed(&mut self, typed: Typed, fx: &mut Outbox) -> Option<MenuPulse> {
+        let (f, typing) = self.open.as_mut()?;
+        let text = match f {
+            Field::Name => &mut self.name,
+            Field::Address => &mut self.address,
+            Field::Port => &mut self.port,
+            Field::Add => &mut self.add,
+        };
+        let (entry, pulse) = typing.step(typed, text, Self::admits(*f), fx);
+        if entry != Entry::Stay {
+            self.open = None;
         }
-        match self.items(ctx.hosts).get(self.list.cursor) {
-            Some(Item::Field(f)) => self.editing = Some(*f),
+        pulse
+    }
+
+    fn pick(&mut self, i: usize, ctx: &Ctx, fx: &mut Outbox) {
+        match self.items(ctx.hosts).get(i) {
+            Some(Item::Field(f)) => self.open(*f, ctx, fx),
             Some(Item::Addr(i)) => {
-                let host = self.live(ctx.hosts);
-                let addr = host.zip(self.addrs(ctx.hosts).get(*i));
-                if let Some((_, addr)) = addr.filter(|(h, a)| !Self::acts_for(h, a).is_empty()) {
-                    self.picked = Some(addr.clone());
-                    *self.acts = MenuList::new();
+                self.picked = self.addrs(ctx.hosts).get(*i).cloned();
+                if self.menu_of(ctx.hosts).is_none() {
+                    self.picked = None;
                 }
             }
             Some(Item::Commit) => self.commit(ctx, fx),
@@ -211,7 +224,7 @@ impl AddHostScreen {
     fn commit(&mut self, ctx: &Ctx, fx: &mut Outbox) {
         if !self.can_add(ctx.hosts) {
             // Incomplete: jump to address instead of a dead press.
-            self.open_field(Field::Address, ctx.hosts);
+            self.open(Field::Address, ctx, fx);
             return;
         }
         let name = self.name.trim().to_string();
@@ -231,7 +244,7 @@ impl AddHostScreen {
                 Ok(more) => Some(more),
                 Err(why) => {
                     fx.toast = Some(why);
-                    self.open_field(Field::Add, ctx.hosts);
+                    self.open(Field::Add, ctx, fx);
                     return;
                 }
             },
@@ -265,99 +278,42 @@ impl AddHostScreen {
         fx.pop();
     }
 
-    /// Does what the menu's focused row says to the address the menu is up for, and closes it.
-    fn act(&mut self, msg: ListMsg, ctx: &Ctx, fx: &mut Outbox) {
-        if !matches!(msg, ListMsg::Activate) {
-            return;
-        }
-        let Some((host, addr, acts)) = self.menu_of(ctx.hosts) else {
+    /// Does what row `i` of the menu says to the address the menu is up for, and closes it.
+    fn act(&mut self, i: usize, hosts: &[HostRow], fx: &mut Outbox) {
+        let Some((host, addr, acts)) = self.menu_of(hosts) else {
             return;
         };
         let (key, addr, port) = (host.host_key().to_string(), addr.addr.clone(), addr.port);
-        match acts.get(self.acts.cursor) {
-            Some(AddrAct::Use) => fx.cmds.push(ConsoleCmd::UseHostAddress { key, addr, port }),
-            Some(AddrAct::Remove) => {
-                fx.cmds
-                    .push(ConsoleCmd::RemoveHostAddress { key, addr, port })
-            }
-            None => return,
-        }
-        self.picked = None;
+        fx.cmds.push(match acts[i] {
+            AddrAct::Use => ConsoleCmd::UseHostAddress { key, addr, port },
+            AddrAct::Remove => ConsoleCmd::RemoveHostAddress { key, addr, port },
+        });
+        self.shut(fx);
     }
 
-    fn rows(&self, hosts: &[HostRow]) -> Vec<RowSpec> {
-        let field_row = |label: &str, value: &str, placeholder: &str, f: Field| {
-            let mut row = RowSpec::field(label, value.to_string(), placeholder);
-            row.caret = self.editing == Some(f);
-            row
-        };
-        let addrs = self.addrs(hosts);
-        let row_of = |item: Item| match item {
-            Item::Field(Field::Name) => field_row(
-                pf_l10n::client::hosts_field_name(),
-                &self.name,
-                pf_l10n::client::hosts_field_name_placeholder(),
-                Field::Name,
-            ),
-            Item::Field(Field::Address) => field_row(
-                pf_l10n::client::hosts_field_address(),
-                &self.address,
-                pf_l10n::client::hosts_field_address_placeholder(),
-                Field::Address,
-            ),
-            Item::Field(Field::Port) => field_row(
-                pf_l10n::client::hosts_field_port(),
-                &self.port,
-                "9777",
-                Field::Port,
-            ),
-            Item::Field(Field::Add) => field_row(
-                pf_l10n::client::hosts_address_add(),
-                &self.add,
-                pf_l10n::client::hosts_field_address_placeholder(),
-                Field::Add,
-            ),
-            // A plain row: the address, and under what name the list holds it.
-            Item::Addr(i) => RowSpec {
-                label: addrs[i].text(),
-                value: Some(addrs[i].label().into()),
-                ..RowSpec::default()
-            },
-            Item::Commit => RowSpec::action(self.commit_label(), self.can_add(hosts)),
-        };
-        let mut rows: Vec<RowSpec> = (self.items(hosts).into_iter())
-            .map(|item| {
-                // The address rows come and go, so a row is known by what it is, not its place.
-                let id = match item {
-                    Item::Addr(i) => format!("addr:{}", addrs[i].text()),
-                    other => format!("{other:?}"),
-                };
-                RowSpec {
-                    id: Some(id),
-                    ..row_of(item)
-                }
-            })
-            .collect();
-        if let Some(first) = rows.get_mut(1).filter(|_| !addrs.is_empty()) {
-            first.header = Some(pf_l10n::client::hosts_addresses_title());
-        }
-        rows
-    }
-
-    fn act_rows(acts: &[AddrAct]) -> Vec<RowSpec> {
-        (acts.iter())
-            .map(|act| match act {
-                AddrAct::Use => RowSpec::action(pf_l10n::client::hosts_address_use(), true),
-                AddrAct::Remove => RowSpec {
-                    danger: true,
-                    ..RowSpec::action(pf_l10n::client::hosts_address_remove(), true)
-                },
-            })
-            .collect()
+    /// Closes the menu, and focus goes back to its address.
+    fn shut(&mut self, fx: &mut Outbox) {
+        let picked = self.picked.take();
+        fx.focus = picked.map(|a| Focus::On(addr_id(&a)));
     }
 }
 
-impl ScreenView for AddHostScreen {
+impl ScreenState for AddHost {
+    type Msg = Msg;
+
+    fn step(&mut self, msg: Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        match msg {
+            Msg::Typed(typed) => return self.typed(typed, fx),
+            Msg::Shut => {
+                self.shut(fx);
+                return None;
+            }
+            Msg::Pick(i) => self.pick(i, ctx, fx),
+            Msg::Act(i) => self.act(i, ctx.hosts, fx),
+        }
+        Some(MenuPulse::Confirm)
+    }
+
     fn title(&self) -> String {
         if let Some(picked) = &self.picked {
             picked.text()
@@ -368,84 +324,9 @@ impl ScreenView for AddHostScreen {
         }
     }
 
-    /// A press outside the tray closes it; the row underneath is not activated.
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let tray = (self.open())
-            .and_then(|(f, keyboard, text)| keyboard.pointer(p, ctx.device, text, Self::admits(f)));
-        if let Some(entry) = tray {
-            if entry.is_some_and(|e| e != Entry::Stay) {
-                self.editing = None;
-            }
-            return entry.is_some();
-        }
-        if let Some((_, _, acts)) = self.menu_of(ctx.hosts) {
-            let Some((msg, _)) = self.acts.taken(p, acts.len()) else {
-                return false;
-            };
-            self.act(msg, ctx, fx);
-            return true;
-        }
-        let Some((msg, _)) = self.list.taken(p, self.items(ctx.hosts).len()) else {
-            return false;
-        };
-        self.activate(msg, ctx, fx);
-        true
-    }
-
-    fn edit_field(&self) -> Option<crate::screens::EditField> {
-        let (label, text) = match self.editing? {
-            Field::Name => (pf_l10n::client::hosts_field_name(), &self.name),
-            Field::Address => (pf_l10n::client::hosts_field_address(), &self.address),
-            Field::Port => (pf_l10n::client::hosts_field_port(), &self.port),
-            Field::Add => (pf_l10n::client::hosts_address_add(), &self.add),
-        };
-        crate::screens::EditField::new(label, text, self.editing == Some(Field::Port))
-    }
-
-    fn field(&mut self) -> Option<(&mut String, Admits)> {
-        let (f, _, text) = self.open()?;
-        Some((text, Self::admits(f)))
-    }
-
-    fn closed(&mut self, _ctx: &mut Ctx) {
-        self.editing = None;
-    }
-
-    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        if let Some((f, keyboard, text)) = self.open() {
-            let (entry, pulse) = keyboard.menu(ev, ctx.device, text, Self::admits(f));
-            if entry != Entry::Stay {
-                self.editing = None;
-            }
-            return pulse;
-        }
-
-        if let Some((_, _, acts)) = self.menu_of(ctx.hosts) {
-            if ev == MenuEvent::Back {
-                self.picked = None;
-                return None;
-            }
-            let (msg, pulse) = self.acts.menu(ev, acts.len());
-            self.act(msg, ctx, fx);
-            return pulse;
-        }
-        // The address the menu was up for is gone: the form is what is left.
-        self.picked = None;
-
-        if ev == MenuEvent::Back {
-            fx.pop();
-            return None;
-        }
-        let (msg, pulse) = self.list.menu(ev, self.items(ctx.hosts).len());
-        self.activate(msg, ctx, fx);
-        pulse
-    }
-
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
-        if self.editing.is_some() {
-            return self
-                .keyboard
-                .hints(ctx.device, pf_l10n::common::common_done());
+        if let Some((_, typing)) = &self.open {
+            return typing.hints(ctx.device, pf_l10n::common::common_done());
         }
         let back = if self.picked.is_some() {
             pf_l10n::common::common_back()
@@ -457,208 +338,128 @@ impl ScreenView for AddHostScreen {
             Hint::new(HintKey::Back, back),
         ]
     }
-
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        let ui = ctx.ui;
-        if let Some((_, _, acts)) = self.menu_of(ctx.hosts) {
-            let rows = Self::act_rows(&acts);
-            self.acts
-                .render(canvas, ui, rect, &rows, fonts, k, dt, true);
-            return;
-        }
-        self.picked = None;
-        // The line goes on after the rows: a row that scrolls up under it never blurs it.
-        let line = pf_l10n::client::hosts_add_hint();
-        let below = blurb_below(ui, fonts, line, rect, k);
-
-        self.keyboard.seat(self.editing.is_some(), ctx, dt);
-        // With the keyboard up in a short side the line gives way and the rows rise to the title.
-        let shown = self.keyboard.fit_under(below.top, rect, k);
-        let top = rect.top + (below.top - rect.top) * shown as f32;
-        let tray_h = self.keyboard.reserve(k);
-        let list_rect = Rect::from_ltrb(rect.left, top, rect.right, rect.bottom - tray_h as f32);
-        let rows = self.rows(ctx.hosts);
-        self.list.lift = self.keyboard.lift(rect, k);
-        self.list.render(
-            canvas,
-            ui,
-            list_rect,
-            &rows,
-            fonts,
-            k,
-            dt,
-            self.editing.is_none(),
-        );
-        blurb_shown(canvas, ui, fonts, line, rect, k, shown);
-        self.keyboard.render(canvas, ui, fonts, rect, k);
-    }
-
-    fn list(&self) -> Option<&MenuList> {
-        Some(if self.picked.is_some() {
-            &*self.acts
-        } else {
-            &self.list
-        })
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screens::{Nav, Raw};
-    use pf_client_core::trust::Settings;
+    use crate::input::Key;
+    use crate::motionprobe::{Rules, DT};
+    use crate::pointer::PointerKind;
+    use crate::screens::{Nav, ScreenView};
+    use crate::testbed::Testbed;
+    use crate::theme::Frame;
+    use crate::view::Hosted;
+    use pf_client_core::menu_nav::{MenuDir, MenuEvent};
+    use skia_safe::Rect;
+    use MenuDir::{Down, Right, Up};
+
+    type Bed = Testbed<Hosted<AddHost>>;
+
+    /// The form over `hosts`: of the first one, or of a new one.
+    fn bed(hosts: &[HostRow]) -> Bed {
+        let form = hosts.first().map_or_else(AddHost::new, AddHost::edit);
+        Testbed::new(Hosted::of(form), hosts)
+    }
+
+    impl Bed {
+        fn open(&self) -> Option<Field> {
+            self.screen.open.map(|(f, _)| f)
+        }
+
+        fn down(&mut self, steps: usize) {
+            (0..steps).for_each(|_| _ = self.go(Down));
+        }
+
+        fn ok(&mut self) {
+            self.pad(MenuEvent::Confirm);
+        }
+    }
 
     /// The field's plate carries on into the keyboard: it starts row-wide, then lands on a key.
     #[test]
     fn the_plate_glides_from_the_field_into_the_keyboard() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let mut c = Ctx::test(&mut settings, &library);
-        let mut s = AddHostScreen::new();
-        let mut fx = Outbox::default();
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-        let rect = Rect::from_wh(1280.0, 800.0);
-        let mut ui = crate::theme::Frame::default();
-        let mut frame = |s: &mut AddHostScreen, c: &mut Ctx| {
-            ui = ui.next(ui.ink, false, false, 0.0);
-            let mut c = Ctx {
-                ui: &ui,
-                ..Ctx::test(c.settings, c.library)
-            };
-            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut c);
-        };
-        for _ in 0..30 {
-            frame(&mut s, &mut c);
-        }
-        s.menu(MenuEvent::Confirm, &mut c, &mut fx);
-        assert!(s.editing.is_some());
-        for _ in 0..2 {
-            frame(&mut s, &mut c);
-        }
-        let first = s.keyboard.keyboard.plate().expect("the plate came along");
+        let mut bed = bed(&[]);
+        bed.settle();
+        bed.ok();
+        assert!(bed.open().is_some());
+        bed.frames(2);
+        let plate = |bed: &mut Bed| bed.screen.tree().plate_rect().map(|(rect, _)| rect);
+        let first = plate(&mut bed).expect("the plate came along");
         assert!(first.width() > 300.0, "row-wide at first: {first:?}");
-        for _ in 0..90 {
-            frame(&mut s, &mut c);
-        }
-        let landed = s.keyboard.keyboard.plate().expect("on a key");
+        bed.settle();
+        let landed = plate(&mut bed).expect("on a key");
         assert!(landed.width() < 100.0, "a key wide: {landed:?}");
     }
 
+    /// OK on an incomplete form opens the address, and focus is on its row once that is typed.
     #[test]
     fn end_to_end_add_flow() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let mut c = Ctx::test(&mut settings, &library);
-        let mut s = AddHostScreen::new();
-        let mut fx = Outbox::default();
+        let mut bed = bed(&[]);
+        bed.down(3);
+        bed.ok();
+        assert_eq!(bed.open(), Some(Field::Address));
 
-        s.list.cursor = 3;
-        s.menu(MenuEvent::Confirm, &mut c, &mut fx);
-        assert_eq!(s.editing, Some(Field::Address));
-        assert_eq!(s.list.cursor, 1);
+        assert!(bed.text("deck tower.local"));
+        assert_eq!(bed.screen.address, "decktower.local");
+        bed.key(Key::Backspace);
+        assert_eq!(bed.screen.address, "decktower.loca");
+        bed.text("l");
+        bed.key(Key::Return);
+        bed.frames(1);
+        assert!(bed.open().is_none());
+        assert_eq!(bed.focus().as_deref(), Some("Field(Address)"));
+        assert!(bed.fx.cmds.is_empty() && bed.fx.nav.is_none());
 
-        s.text_input("deck tower.local");
-        assert_eq!(s.address, "decktower.local");
-        s.edit_key(crate::input::Key::Backspace, &mut c);
-        assert_eq!(s.address, "decktower.loca");
-        s.text_input("l");
-        s.edit_key(crate::input::Key::Return, &mut c);
-        assert!(s.editing.is_none());
-
-        s.list.cursor = 3;
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Confirm, &mut c, &mut fx);
+        bed.down(2);
+        bed.ok();
         assert!(matches!(
-            fx.cmds.first(),
+            bed.fx.cmds.first(),
             Some(ConsoleCmd::SaveHost { addr, port: 9777, .. }) if addr == "decktower.local"
         ));
-        assert!(matches!(fx.nav, Some(Nav::Pop)));
+        assert!(matches!(bed.fx.nav, Some(Nav::Pop)));
     }
 
     #[test]
     fn port_caps_at_five_digits() {
-        let mut s = AddHostScreen::new();
-        s.editing = Some(Field::Port);
-        s.port.clear();
-        s.text_input("123456789");
-        assert_eq!(s.port, "12345");
-        s.port.clear();
-        s.text_input("x");
-        assert!(s.port.is_empty(), "digits only");
+        let mut bed = bed(&[]);
+        bed.down(2);
+        bed.ok();
+        let clear = |bed: &mut Bed| (0..5).for_each(|_| _ = bed.key(Key::Backspace));
+        clear(&mut bed);
+        bed.text("123456789");
+        assert_eq!(bed.screen.port, "12345");
+        clear(&mut bed);
+        bed.text("x");
+        assert!(bed.screen.port.is_empty(), "digits only");
     }
 
     /// A drag over the tray must not scroll the form under it.
     #[test]
     fn the_form_takes_a_drag_only_while_no_field_is_edited() {
-        use crate::pointer::{Pointer, PointerKind};
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-        let mut s = AddHostScreen::new();
-        s.render(
-            surface.canvas(),
-            Rect::from_xywh(0.0, 0.0, 1280.0, 800.0),
-            1.0,
-            1.0 / 60.0,
-            &fonts,
-            &mut Ctx::test(&mut settings, &library),
-        );
-        let row = s.list.row_rect(0).expect("the form drew");
-        let drag = Pointer {
-            x: f64::from(row.center_x()),
-            y: f64::from(row.center_y()),
-            kind: PointerKind::PanStart { horizontal: false },
-        };
-        s.editing = Some(Field::Port);
-        let mut screen = crate::screens::Screen::AddHost(s);
-        let mut takes = |screen: &mut crate::screens::Screen| {
-            let ctx = &mut Ctx::test(&mut settings, &library);
-            screen.raw(Raw::Finger(drag), ctx, &mut Outbox::default())
-        };
-        assert!(!takes(&mut screen), "the tray is up");
-        if let crate::screens::Screen::AddHost(s) = &mut screen {
-            s.editing = None;
-        }
-        assert!(takes(&mut screen), "the form takes it");
+        let mut bed = bed(&[]);
+        bed.frames(1);
+        let row = bed.place("Field(Name)").center();
+        let drag = PointerKind::PanStart { horizontal: false };
+        assert!(bed.point(row, drag), "the form takes it");
+        bed.ok();
+        bed.frames(1);
+        assert!(!bed.point(row, drag), "the tray is up");
     }
 
     #[test]
     fn a_system_keyboard_never_uses_the_grid() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let deck = crate::screens::Device {
-            system_keyboard: true,
-            ..crate::screens::Device::test()
-        };
-        let mut c = Ctx {
-            device: &deck,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = AddHostScreen::new();
-        let mut fx = Outbox::default();
-        s.list.cursor = 1;
-        s.menu(MenuEvent::Confirm, &mut c, &mut fx);
-        assert!(s.editing());
-        assert!(s
-            .menu(
-                MenuEvent::Move(pf_client_core::menu_nav::MenuDir::Right),
-                &mut c,
-                &mut fx
-            )
-            .is_none());
-        s.menu(MenuEvent::Back, &mut c, &mut fx);
-        assert!(!s.editing());
-        assert!(fx.nav.is_none(), "B closed the field, not the screen");
+        let mut bed = bed(&[]);
+        bed.device.system_keyboard = true;
+        bed.go(Down);
+        bed.ok();
+        assert_eq!(bed.open(), Some(Field::Address));
+        assert!(bed.go(Right).is_none());
+        bed.frames(1);
+        assert!(bed.screen.tree().rect("key 1 0").is_none());
+        bed.pad(MenuEvent::Back);
+        assert!(bed.open().is_none());
+        assert!(bed.fx.nav.is_none(), "B closed the field, not the screen");
     }
 
     /// A saved host at `10.0.0.9` that also lists an address the player gave and one it left.
@@ -685,17 +486,10 @@ mod tests {
     /// is, then sends the address typed for it.
     #[test]
     fn a_listed_host_saves_its_name_and_the_address_typed_for_it() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
         let hosts = [listed(false)];
-        let mut c = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = AddHostScreen::edit(&hosts[0]);
-        let mut fx = Outbox::default();
+        let mut bed = bed(&hosts);
         assert_eq!(
-            s.items(&hosts),
+            bed.screen.items(&hosts),
             [
                 Item::Field(Field::Name),
                 Item::Addr(0),
@@ -707,19 +501,25 @@ mod tests {
         );
 
         // A port no host has: the entry stays in its field and nothing is sent.
-        s.add = "100.64.0.6:99999".into();
-        s.list.cursor = 5;
-        s.menu(MenuEvent::Confirm, &mut c, &mut fx);
+        bed.down(4);
+        bed.ok();
+        bed.text("100.64.0.6:99999");
+        bed.pad(MenuEvent::Back);
+        bed.down(1);
+        bed.ok();
+        let fx = std::mem::take(&mut bed.fx);
         assert!(fx.cmds.is_empty() && fx.nav.is_none() && fx.toast.is_some());
-        assert_eq!(s.editing, Some(Field::Add));
-        s.menu(MenuEvent::Back, &mut c, &mut fx);
+        assert_eq!(bed.open(), Some(Field::Add));
 
-        s.add = "100.64.0.6:9778".into();
-        s.list.cursor = 5;
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Confirm, &mut c, &mut fx);
+        (0..5).for_each(|_| _ = bed.key(Key::Backspace));
+        bed.text("9778");
+        bed.pad(MenuEvent::Back);
+        bed.frames(1);
+        assert_eq!(bed.focus().as_deref(), Some("Field(Add)"));
+        bed.down(1);
+        bed.ok();
         assert_eq!(
-            fx.cmds,
+            bed.fx.cmds,
             vec![
                 ConsoleCmd::UpdateHost {
                     key: "aa".into(),
@@ -734,18 +534,16 @@ mod tests {
                 },
             ]
         );
-        assert!(matches!(fx.nav, Some(Nav::Pop)));
+        assert!(matches!(bed.fx.nav, Some(Nav::Pop)));
     }
 
     /// An address row opens a menu only when there is something to do with it: Remove for one
     /// the player gave, Use while Keep this address is on, and nothing for the one in use.
     #[test]
     fn an_address_row_offers_what_can_be_done_with_it() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
         let acts = |keep, i: usize| {
             let host = listed(keep);
-            AddHostScreen::acts_for(&host, &host.addrs[i])
+            AddHost::acts_for(&host, &host.addrs[i])
         };
         assert_eq!(acts(false, 0), []);
         assert_eq!(acts(false, 1), [AddrAct::Remove]);
@@ -754,32 +552,33 @@ mod tests {
         assert_eq!(acts(true, 1), [AddrAct::Use, AddrAct::Remove]);
         assert_eq!(acts(true, 2), [AddrAct::Use]);
 
-        let hosts = [listed(true)];
-        let mut c = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = AddHostScreen::edit(&hosts[0]);
-        let mut fx = Outbox::default();
-        s.list.cursor = 1;
-        s.menu(MenuEvent::Confirm, &mut c, &mut fx);
-        assert!(s.picked.is_none(), "the address in use has no menu");
+        let mut bed = bed(&[listed(true)]);
+        bed.go(Down);
+        bed.ok();
+        assert!(
+            bed.screen.picked.is_none(),
+            "the address in use has no menu"
+        );
 
-        s.list.cursor = 2;
-        s.menu(MenuEvent::Confirm, &mut c, &mut fx);
-        assert_eq!(s.title(), "100.64.0.5");
-        s.menu(MenuEvent::Back, &mut c, &mut fx);
-        assert!(s.picked.is_none() && fx.nav.is_none(), "B closed the menu");
+        bed.go(Down);
+        bed.ok();
+        assert_eq!(bed.screen.title(), "100.64.0.5");
+        bed.pad(MenuEvent::Back);
+        assert!(
+            bed.screen.picked.is_none() && bed.fx.nav.is_none(),
+            "B closed the menu"
+        );
 
-        s.menu(MenuEvent::Confirm, &mut c, &mut fx);
-        s.acts.cursor = 1;
-        s.menu(MenuEvent::Confirm, &mut c, &mut fx);
-        s.list.cursor = 3;
-        s.menu(MenuEvent::Confirm, &mut c, &mut fx);
-        s.menu(MenuEvent::Confirm, &mut c, &mut fx);
+        bed.ok();
+        bed.go(Down);
+        bed.ok();
+        assert_eq!(bed.focus().as_deref(), Some("addr:100.64.0.5"));
+        bed.go(Down);
+        bed.ok();
+        bed.ok();
         let (key, port) = ("aa".to_string(), 9777);
         assert_eq!(
-            fx.cmds,
+            bed.fx.cmds,
             vec![
                 ConsoleCmd::RemoveHostAddress {
                     key: key.clone(),
@@ -793,17 +592,19 @@ mod tests {
                 },
             ]
         );
-        assert!(s.picked.is_none() && fx.nav.is_none(), "the form stays up");
+        assert!(
+            bed.screen.picked.is_none() && bed.fx.nav.is_none(),
+            "the form stays up"
+        );
     }
 
-    /// The rows say what the list holds, and the listed form and an address's menu both draw.
+    /// The rows say what the list holds, and the listed form and an address's menu both draw. The
+    /// menu closes by itself once its address is in use, and focus is on that one's row.
     #[test]
     fn the_listed_form_draws_its_rows_and_its_menu() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
         let hosts = [listed(true)];
-        let mut s = AddHostScreen::edit(&hosts[0]);
-        let rows = s.rows(&hosts);
+        let mut bed = bed(&hosts);
+        let rows = view::rows(&bed.screen, &hosts);
         let said = |i: usize| (rows[i].label.as_str(), rows[i].value.as_deref());
         assert_eq!(
             rows[1].header,
@@ -823,24 +624,25 @@ mod tests {
             ("10.0.0.7", label(pf_l10n::client::hosts_address_found))
         );
 
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-        let rect = Rect::from_wh(1280.0, 800.0);
-        let ui = crate::theme::Frame::default();
-        let mut fx = Outbox::default();
-        for menu_up in [false, true] {
-            let mut c = Ctx {
-                hosts: &hosts,
-                ui: &ui,
-                ..Ctx::test(&mut settings, &library)
-            };
-            if menu_up {
-                s.list.cursor = 2;
-                s.menu(MenuEvent::Confirm, &mut c, &mut fx);
-            }
-            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut c);
-            assert_eq!(s.picked.is_some(), menu_up);
-        }
+        bed.frames(1);
+        let place = |bed: &mut Bed, id: &str| bed.screen.tree().rect(id);
+        assert!(place(&mut bed, "Commit").is_some() && place(&mut bed, "Use").is_none());
+        bed.down(2);
+        bed.ok();
+        bed.frames(1);
+        assert!(place(&mut bed, "Commit").is_none() && place(&mut bed, "Use").is_some());
+        assert_eq!(bed.focus().as_deref(), Some("Use"));
+
+        bed.hosts[0].addrs[0].in_use = false;
+        bed.hosts[0].addrs[1].in_use = true;
+        bed.frames(1);
+        assert!(place(&mut bed, "Commit").is_some());
+        assert_eq!(bed.focus().as_deref(), Some("addr:100.64.0.5"));
+        assert_eq!(
+            bed.screen.title(),
+            pf_l10n::client::hosts_edit_title(),
+            "not the address"
+        );
     }
 
     /// A shell that sends no addresses keeps the Address and Port fields, and an unpinned
@@ -848,7 +650,7 @@ mod tests {
     #[test]
     fn the_form_follows_what_the_shell_sends() {
         let plain = HostRow::fixture("aa", "Desk");
-        let s = AddHostScreen::edit(&plain);
+        let s = AddHost::edit(&plain);
         assert_eq!(
             s.items(std::slice::from_ref(&plain)),
             [
@@ -863,7 +665,7 @@ mod tests {
             key: "10.0.0.9:9777".into(),
             ..listed(false)
         };
-        let s = AddHostScreen::edit(&unpinned);
+        let s = AddHost::edit(&unpinned);
         let moved = HostRow {
             key: "100.64.0.6:9777".into(),
             ..unpinned
@@ -874,5 +676,42 @@ mod tests {
             ..moved
         };
         assert!(s.live(std::slice::from_ref(&other)).is_none());
+    }
+
+    /// The rows arrive, a step goes from one to the next, the keyboard comes and goes, and a menu
+    /// takes the rows' place and gives it back, all by the rules of motion.
+    #[test]
+    fn the_form_moves_by_the_rules() {
+        let rooms = [
+            (1.35, false, 640.0, 0.6),
+            // The line gives way here. Each row then rounds to a whole pixel anew.
+            (0.9, false, 243.0, 1.2),
+            (1.0, true, 480.0, 0.6),
+        ];
+        for (k, reduced, high, jolt) in rooms {
+            let mut bed = bed(&[listed(true)]);
+            (bed.k, bed.dt) = (k, DT);
+            bed.rect = Rect::from_wh(900.0, high);
+            bed.ui = Frame::new(bed.ui.ink, reduced, false, 0.0);
+            let mut rules = Rules::new(k, reduced, jolt);
+            // The soft edges blur on the CPU here, and move nothing.
+            crate::textprobe::set_bare(true);
+            let mut walk = |act: &dyn Fn(&mut Bed)| {
+                rules.acted();
+                act(&mut bed);
+                (0..500).for_each(|_| bed.frame_by(&mut rules));
+            };
+            // OK on a row would dip the plate at once.
+            let pick = |b: &mut Bed, i| _ = b.with(|s, ctx, fx| s.tell(Msg::Pick(i), ctx, fx));
+            walk(&|_| {});
+            (0..4).for_each(|_| walk(&|b| b.down(1)));
+            walk(&|b| pick(b, 4));
+            walk(&|b| _ = b.text("100.64.0.6"));
+            walk(&|b| _ = b.pad(MenuEvent::Back));
+            (0..2).for_each(|_| walk(&|b| _ = b.go(Up)));
+            walk(&|b| pick(b, 2));
+            walk(&|b| _ = b.pad(MenuEvent::Back));
+            crate::textprobe::set_bare(false);
+        }
     }
 }

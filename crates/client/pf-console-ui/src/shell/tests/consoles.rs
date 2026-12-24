@@ -391,7 +391,7 @@ fn a_sides_keyboard_and_toast_stay_inside_its_part() {
     ];
     let toast = "Dota 2 is hidden for Kid";
     for ((ww, wh), part, k) in rows {
-        let add = crate::screens::add_host::AddHostScreen::new();
+        let add = crate::view::Hosted::of(crate::screens::add_host::AddHost::new());
         let mut s = console(&ConsoleHandles::new(), vec![Screen::AddHost(add)]);
         let mut surface = marked(ww, wh);
         let mut frame = |s: &mut Shell| {
