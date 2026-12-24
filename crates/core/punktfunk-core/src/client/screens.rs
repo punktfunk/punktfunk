@@ -150,11 +150,14 @@ impl LaneState {
     }
 
     /// A keyframe ask when one is owed, none is already held for its config, and none went out
-    /// in the last [`ASK_EVERY`].
-    fn ask(&mut self, now: Instant) -> Option<Feedback> {
+    /// in the last [`ASK_EVERY`]. A repeat also needs a pull since the last ask, or one that waits:
+    /// a lane nobody pulls sheds its queue again and again, and each keyframe would cost the host
+    /// for nothing.
+    fn ask(&mut self, now: Instant, out: &FrameChannel) -> Option<Feedback> {
         if !self.awaiting_key
             || self.held.iter().any(is_key)
             || self.last_ask.is_some_and(|t| now < t + ASK_EVERY)
+            || !out.take_popped()
         {
             return None;
         }
@@ -251,18 +254,20 @@ impl Screens {
     }
 
     /// The host's layout. A lane whose stream it no longer names is closed: its screen is gone.
-    /// Set under the lanes lock, so [`Self::open`] never opens one against the layout before.
+    /// Set under the lanes lock, so [`Self::open`] never opens one against the old layout. Set
+    /// before the lane closes, so an embedder whose pull ends reads the layout that ended it.
     pub(crate) fn set_layout(&self, screens: Vec<Screen>) {
         let mut lanes = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+        let named: Vec<u8> = screens.iter().map(|s| s.stream).collect();
+        *self.layout.lock().unwrap_or_else(|e| e.into_inner()) = screens;
+        self.layout_gen.fetch_add(1, Ordering::Relaxed);
         lanes.retain(|(stream, lane)| {
-            let kept = screens.iter().any(|s| s.stream == *stream);
+            let kept = named.contains(stream);
             if !kept {
                 lane.frames.close();
             }
             kept
         });
-        *self.layout.lock().unwrap_or_else(|e| e.into_inner()) = screens;
-        self.layout_gen.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The layout and its generation; generation `0` before the host sent one.
@@ -281,7 +286,7 @@ impl Screens {
         let lane = self.open(frame.stream, false)?;
         let mut st = lane.state.lock().unwrap_or_else(|e| e.into_inner());
         st.admit(frame, now, &lane.frames);
-        st.ask(now)
+        st.ask(now, &lane.frames)
     }
 
     /// The embedder's decoder for `stream` lost its picture, or is new: drop to the next
@@ -305,7 +310,7 @@ impl Screens {
             .filter_map(|lane| {
                 let mut st = lane.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.release(now, &lane.frames);
-                st.ask(now)
+                st.ask(now, &lane.frames)
             })
             .collect()
     }
@@ -401,6 +406,7 @@ mod tests {
         s.on_frame(frame(2, 0, 1, false), now);
         let ask = s.on_frame(frame(2, 0, 3, false), now).expect("a gap asks");
         assert_eq!((ask.stream, ask.keyframe), (2, true));
+        assert_eq!(popped(&s, 2), [0, 1]);
         assert!(
             s.on_frame(frame(2, 0, 4, false), now).is_none(),
             "asked just now"
@@ -408,11 +414,65 @@ mod tests {
         assert_eq!(s.tick(now + ASK_EVERY).len(), 1, "asks again");
         s.on_frame(frame(2, 0, 5, true), now + ASK_EVERY);
         s.on_frame(frame(2, 0, 6, false), now + ASK_EVERY);
-        assert_eq!(popped(&s, 2), [0, 1, 5, 6]);
+        assert_eq!(popped(&s, 2), [5, 6]);
         assert!(
             s.tick(now + ASK_EVERY * 3).is_empty(),
             "the keyframe ended the ask"
         );
+    }
+
+    /// A lane whose embedder stopped pulling asks once more, for the queue it shed, and then for
+    /// nothing. The next pull brings the asks back.
+    #[test]
+    fn a_lane_nobody_pulls_stops_asking() {
+        let s = on();
+        let mut now = Instant::now();
+        s.config(cfg(2, 0));
+        s.on_frame(frame(2, 0, 0, true), now);
+        assert_eq!(popped(&s, 2), [0]);
+        let mut asks = 0;
+        for i in 1..200 {
+            now += Duration::from_millis(11);
+            // The host answers each ask with a keyframe.
+            let key = asks > 0 && i % 20 == 0;
+            asks += usize::from(s.on_frame(frame(2, 0, i, key), now).is_some());
+            asks += s.tick(now).len();
+        }
+        assert_eq!(asks, 1);
+        popped(&s, 2);
+        assert_eq!(s.tick(now).len(), 1, "pulled again");
+    }
+
+    /// One pull that waits longer than the time between two asks keeps them coming, until the
+    /// keyframe ends it.
+    #[test]
+    fn a_pull_that_waits_keeps_the_asks_coming() {
+        let s = on();
+        let mut now = Instant::now();
+        s.config(cfg(2, 0));
+        s.want_key(2);
+        let lane = s.lane(2).unwrap();
+        lane.frames.take_popped();
+        let mut asks = 0;
+        let pulled = std::thread::scope(|t| {
+            let pull = t.spawn(|| lane.frames.pop(Duration::from_secs(60)));
+            // The pull's begin counts once: two in a row say that it waits.
+            let by = Instant::now() + Duration::from_secs(5);
+            while !(lane.frames.take_popped() && lane.frames.take_popped()) && Instant::now() < by {
+                std::thread::yield_now();
+            }
+            for _ in 0..5 {
+                asks += s.tick(now).len();
+                now += ASK_EVERY;
+            }
+            s.on_frame(frame(2, 0, 0, true), now);
+            pull.join().unwrap()
+        });
+        assert_eq!(asks, 5);
+        assert!(matches!(
+            pulled,
+            super::super::frame_channel::FramePop::Frame(_)
+        ));
     }
 
     /// A new decoder's ask drops to the next keyframe, and that frame names the format again.
