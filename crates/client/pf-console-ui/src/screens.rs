@@ -594,7 +594,6 @@ pub(crate) struct Outbox {
 
 /// Where a step sends focus that no direction leads to.
 #[derive(Debug, PartialEq, Eq)]
-#[allow(dead_code)] // No screen steps between its lines by itself yet.
 pub(crate) enum Focus {
     /// To the node with this id.
     On(String),

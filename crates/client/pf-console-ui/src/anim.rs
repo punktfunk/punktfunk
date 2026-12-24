@@ -180,7 +180,7 @@ pub fn ease_out_back(t: f64) -> f64 {
 /// Fraction of `window` spent fading. 0.34 so the card is solid before it stops moving.
 const FADE_SHARE: f64 = 0.34;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct EntranceSpec {
     /// Seconds for one item to arrive.
     pub window: f64,
@@ -233,7 +233,7 @@ impl EntranceAt {
 
 /// Pure function of the shell clock. A screen holds one and asks it per item;
 /// there is no per-card state. Arm once per mount, not per frame.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Entrance {
     spec: EntranceSpec,
     anchor: usize,

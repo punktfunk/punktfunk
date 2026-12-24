@@ -330,12 +330,6 @@ impl Tree {
         self.plate.busy()
     }
 
-    /// The next frame lays the tree out `by` px further down than the last, and the plate goes along
-    /// ([`Plate::carry`]).
-    pub(crate) fn carry(&mut self, by: f32) {
-        self.plate.carry(by);
-    }
-
     /// Where the plate is this frame, before its outset, and its corner radius. `None`
     /// once it has faded out.
     pub fn plate_rect(&self) -> Option<(Rect, f32)> {

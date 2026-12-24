@@ -122,7 +122,6 @@ impl<S: Drawn> Hosted<S> {
     }
 
     /// [`Self::tree`], for one who changes nothing.
-    #[allow(dead_code)] // No screen goes by it yet.
     pub(crate) fn peek(&self) -> &Tree {
         self.host.peek()
     }

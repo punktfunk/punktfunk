@@ -354,17 +354,6 @@ impl Plate {
         }
     }
 
-    /// All that the plate is among moved `by` px down, and the plate goes along.
-    pub(crate) fn carry(&mut self, by: f32) {
-        let by = f64::from(by);
-        for i in [1, 3] {
-            self.goal[i] += by;
-            if let Some(edges) = self.edges.as_mut() {
-                edges[i].pos += by;
-            }
-        }
-    }
-
     /// The plate leaves a scroll for the scroll `space`, shifted by `shift` this frame: it stands
     /// `by` px further in that one's content and goes `speed` px a second faster, so that on screen
     /// it goes on as it went.

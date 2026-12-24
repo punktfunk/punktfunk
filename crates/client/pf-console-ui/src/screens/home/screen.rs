@@ -5,8 +5,7 @@
 use super::state::{Home, Msg, Spot};
 use super::view::GAMES;
 use super::*;
-use crate::el::Id;
-use crate::screens::library::GRID;
+use crate::screens::library::PAGE;
 use crate::screens::Raw;
 use crate::view::Hosted;
 
@@ -15,8 +14,6 @@ pub(crate) struct HomeScreen {
     /// A scroll handed focus back to the row: a pointer resting on the games leaves it
     /// there until it moves off them.
     scrolled_up: bool,
-    /// Where the last frame had the top of the games, px.
-    top: f32,
 }
 
 impl HomeScreen {
@@ -24,7 +21,6 @@ impl HomeScreen {
         HomeScreen {
             view: Hosted::of(Home::default()),
             scrolled_up: false,
-            top: 0.0,
         }
     }
 
@@ -154,9 +150,9 @@ impl HomeScreen {
         self.shelf_mut().is_some_and(|s| s.pointer(p, ctx, fx))
     }
 
-    fn pan_games(&mut self, p: Pointer) {
+    fn pan_games(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) {
         if let Some(shelf) = self.shelf_mut() {
-            shelf.pan(p);
+            shelf.raw(Raw::Finger(p), ctx, fx);
         }
     }
 
@@ -165,8 +161,9 @@ impl HomeScreen {
     /// Lifted, focus goes to what the finger left there. With no games there is nothing to move.
     fn pan_page(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) {
         let left = self.view.tree().slides().map_or(0.0, |s| s.0);
-        let offset = |s: &LibraryScreen| s.grid.borrow().offset(Id::new(GRID, 0));
-        let scrolled = f64::from(self.view.shelf.as_deref().map_or(0.0, offset)).max(0.0);
+        let offset = |s: &LibraryScreen| s.peek().offset(PAGE);
+        let scrolled = self.view.shelf.as_deref().and_then(offset);
+        let scrolled = f64::from(scrolled.unwrap_or(0.0)).max(0.0);
         let with = |kind| Pointer { kind, ..p };
         match p.kind {
             PointerKind::PanStart { .. } if self.view.games(ctx.hosts) => {
@@ -175,7 +172,7 @@ impl HomeScreen {
                 // The games stop too, wherever on the page the finger is.
                 if let Some(on) = self.view.tree().room_from(GAMES) {
                     let (x, y) = (on.center_x().into(), f64::from(on.top) + 1.0);
-                    self.pan_games(Pointer { x, y, ..p });
+                    self.pan_games(Pointer { x, y, ..p }, ctx, fx);
                 }
             }
             PointerKind::Pan { dx, dy } => {
@@ -185,7 +182,7 @@ impl HomeScreen {
                 };
                 let by = |dy| with(PointerKind::Pan { dx, dy });
                 self.view.raw(Raw::Finger(by(row)), ctx, fx);
-                self.pan_games(by(dy - row));
+                self.pan_games(by(dy - row), ctx, fx);
             }
             PointerKind::Fling { vx, vy } => {
                 let (row, on) = match scrolled > 0.0 || (left == 0.0 && vy < 0.0) {
@@ -194,7 +191,7 @@ impl HomeScreen {
                 };
                 let by = |vy| with(PointerKind::Fling { vx, vy });
                 self.view.raw(Raw::Finger(by(row)), ctx, fx);
-                self.pan_games(by(on));
+                self.pan_games(by(on), ctx, fx);
                 self.view.tell(Msg::Held(false), ctx, fx);
                 let up = self.view.tree().slides().is_some_and(|s| s.1);
                 match (up, self.view.below()) {
@@ -279,12 +276,10 @@ impl ScreenView for HomeScreen {
         let Some(games) = games.filter(|_| self.view.shelf_live(ctx.hosts)) else {
             return;
         };
-        // To the content's foot, not the screen's: the grid runs on under the band by its own
-        // clip, and measures its last row against this edge.
-        let by = games.top - std::mem::replace(&mut self.top, games.top);
+        // To the content's foot, not the screen's: the games run on under the hint bar by their own
+        // clip, and measure their last row against this edge.
         if let Some(shelf) = self.shelf_mut() {
-            shelf.grid.get_mut().carry(by);
-            shelf.draw(canvas, games, k, dt, fonts, ctx);
+            shelf.render(canvas, games, k, dt, fonts, ctx);
         }
     }
 

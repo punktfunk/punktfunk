@@ -404,7 +404,6 @@ impl Tree {
     }
 
     /// What the targets are called of which the last frame showed any part.
-    #[cfg_attr(not(test), allow(dead_code))] // No screen goes by it yet.
     pub(crate) fn shows(&self) -> impl Iterator<Item = &str> {
         let shown = self.places.placed.iter().filter(|p| p.focus.is_some());
         let shown = shown.filter(|p| !p.visible.is_empty());
@@ -417,7 +416,6 @@ impl Tree {
     }
 
     /// Where the last frame drew the target called `id`, all of it, if any part showed.
-    #[cfg_attr(not(test), allow(dead_code))] // No screen goes by it yet.
     pub(crate) fn drawn(&self, id: &str) -> Option<Rect> {
         let shown = self.places.placed.iter().filter(|p| p.focus.is_some());
         let mut shown = shown.filter(|p| !p.visible.is_empty());
@@ -429,7 +427,6 @@ impl Tree {
     }
 
     /// How far down the scroll called `id` is, px. `None` where there is none.
-    #[cfg_attr(not(test), allow(dead_code))] // No screen goes by it yet.
     pub(crate) fn offset(&self, id: &str) -> Option<f32> {
         let scroll = self.find(self.root(), &|n| n.id.as_deref() == Some(id))?;
         match &self.node(scroll).kind {
