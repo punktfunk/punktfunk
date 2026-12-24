@@ -42,6 +42,13 @@ const CHOSEN: f32 = 0.35;
 const CHOSEN_EDGE: f32 = 0.9;
 const FLASH: f32 = 0.5;
 
+/// A press of the mouse, for the console app's comparison.
+#[doc(hidden)]
+pub fn press_at(x: f64, y: f64) -> Pointer {
+    let kind = crate::pointer::PointerKind::Press;
+    Pointer { x, y, kind }
+}
+
 /// What a field accepts (backspace always works).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Charset {

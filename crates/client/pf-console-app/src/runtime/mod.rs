@@ -7,13 +7,13 @@
 //! seams' capabilities.
 
 mod connect;
-mod hud;
 mod keys;
 mod menu;
 mod motion;
 pub mod pads;
 mod rich;
 mod rumble;
+mod stats;
 mod stream;
 pub mod testrun;
 mod touch;

@@ -1,18 +1,11 @@
-//! The stats overlay: core's own lines (`hud::format`) on a dark plate, top left, refreshed once
+//! The draws by hand that [`super::against`] holds the stage against: core's own lines (`hud::format`) on a dark plate, top left, refreshed once
 //! a second. Core samples for the whole session, so every tenth second's window also goes to the
 //! log, whether the overlay shows or not. A notice sits on a pill, bottom centre.
-
-use std::time::{Duration, Instant};
 
 use pf_console_ui::theme::{Fonts, Frame, W};
 use pf_console_ui::widgets::{Look, Pill, Size};
 use punktfunk_core::hud::{self, HudLine, Role, StatsVerbosity};
 use skia_safe::{Canvas, Color4f, Paint, RRect, Rect};
-
-use crate::session::Connected;
-
-const REFRESH: Duration = Duration::from_secs(1);
-const LOG_EVERY: Duration = Duration::from_secs(10);
 
 pub(super) struct StatsOverlay {
     pub tier: StatsVerbosity,
@@ -22,8 +15,6 @@ pub(super) struct StatsOverlay {
     local: Vec<String>,
     /// The widest line at a scale, measured once per change of lines.
     widest: Option<(f32, f32)>,
-    taken: Option<Instant>,
-    logged: Instant,
 }
 
 impl StatsOverlay {
@@ -34,43 +25,41 @@ impl StatsOverlay {
             lines: Vec::new(),
             local: Vec::new(),
             widest: None,
-            taken: None,
-            logged: Instant::now(),
         }
     }
 
     /// Steps to the next tier.
     pub fn cycle(&mut self) {
         self.tier = self.tier.next();
-        self.taken = None;
     }
 
-    /// Whether [`Self::refresh`] takes a new window this frame.
-    pub fn due(&self) -> bool {
-        self.taken.is_none_or(|t| t.elapsed() >= REFRESH)
-    }
-
-    /// Takes a new window when one is due. Every [`LOG_EVERY`] it returns that window's lines at
-    /// the detailed tier, joined, for the log.
-    pub fn refresh(&mut self, connected: &Connected, decoder: &str) -> Option<String> {
-        if !self.due() {
-            return None;
-        }
-        self.taken = Some(Instant::now());
-        let snap = connected.hud_snapshot(decoder);
-        self.lines = hud::format(&snap, self.tier, self.advanced);
+    pub fn take(&mut self, snap: &hud::StatsSnapshot) {
+        self.lines = hud::format(snap, self.tier, self.advanced);
         self.widest = None;
-        if self.logged.elapsed() < LOG_EVERY {
-            return None;
-        }
-        self.logged = Instant::now();
-        let lines = hud::format(&snap, StatsVerbosity::Detailed, true);
-        Some(
-            lines
-                .into_iter()
-                .map(|l| l.text)
-                .collect::<Vec<_>>()
-                .join(" | "),
+    }
+
+    /// Its lines as the panel over a stream has them.
+    pub fn shown(&self) -> Option<Vec<HudLine>> {
+        let on = self.tier != StatsVerbosity::Off;
+        on.then(|| {
+            self.texts()
+                .map(|(t, role)| HudLine::new(role, t.into()))
+                .collect()
+        })
+    }
+
+    /// Where its plate stands.
+    pub fn plate(&self, fonts: &Fonts, scale: f32) -> Rect {
+        let texts = self
+            .texts()
+            .map(|(t, _)| fonts.measure(t, W::Medium, f64::from(13.0 * scale)));
+        let (pad, n) = (10.0 * scale, self.texts().count() as f32);
+        let high = (f64::from(13.0 * scale) * 1.3) as f32 * n;
+        Rect::from_xywh(
+            pad,
+            pad,
+            texts.fold(0.0f32, f32::max) + pad * 2.0,
+            high + pad * 2.0,
         )
     }
 
@@ -127,9 +116,6 @@ impl StatsOverlay {
         }
     }
 }
-
-/// How long a notice stays up: the desktop client's notice time.
-pub(super) const NOTICE_FOR: Duration = Duration::from_secs(6);
 
 /// Air between the notice and the canvas's foot, design units.
 const NOTICE_FOOT: f32 = 48.0;
