@@ -12,10 +12,12 @@ right controller        1       0.0      2.00      0.0 ms  78
 sent to left            2       0.9      0.50   1100.0 ms  78
 sent to right           0
 sent to headset         1       0.0      2.00      0.0 ms  16
+hands shown             0
 
 whole pictures kept: 1
 pose: 10.0 ms old on arrival (median), 10.0 ms (95 of 100)
 lights: 25.0 ms old on arrival (median), 25.0 ms (95 of 100)
+sent to left: taken 1.0 ms after it was made (median), 1.0 ms (95 of 100)
 eyes while worn, raw: 0.50 to 0.50 m, 0.50 m (median)
 eyes while worn, above the floor: 1.60 to 1.60 m, 1.60 m (median)
 floor     0.22 s  why=start eye_raw_m=0.50 floor_raw_m=-1.10 moved_m=0.00

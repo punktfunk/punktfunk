@@ -1,8 +1,8 @@
 // Copied from Halliday (https://github.com/ThiagoTelho/halliday) at commit 328ce69,
 // core/halliday-core/src/recording.rs. MIT licence, Copyright (c) 2026 Thiago Telho: LICENSE beside
 // this file.
-// Changed here: `Stream::Gaze` (5) added for the gaze stream, and 6 to 13 for
-// `tools/psvr2-recorder`. `Stream::from_u8` is public.
+// Changed here: `Stream::Gaze` (5) added for the gaze stream, 6 to 13 for `tools/psvr2-recorder`
+// and 14 for the Mac app's recording. `Stream::from_u8` is public.
 
 //! Recordings of raw headset streams, so tracking code can be developed and tested without a
 //! headset: record once with `halliday-probe --record`, replay in tests and tools.
@@ -48,15 +48,21 @@ pub enum Stream {
     /// Camera picture: whole, or its 256-byte header alone while no pictures are kept.
     Picture = 8,
     /// What the left controller sent, report id first: input reports, and the two halves of
-    /// feature report `0x05`.
+    /// feature report `0x05`. The app writes an input report without its buttons, stick, trigger
+    /// and touch, and one it refused without any byte.
     LeftIn = 9,
     RightIn = 10,
     /// Output report the left controller took, at the moment macOS said so. Its own time field
-    /// (bytes 18 to 21) is when it was made, in microseconds since the recording started.
+    /// (bytes 18 to 21) is when it was made, in microseconds since the recording started, or in
+    /// the app's file since the Mac did: its first note `uptime_ns=` is the start on that clock.
     LeftOut = 11,
     RightOut = 12,
     /// Control packet the headset took, as `encode_control` made it: the camera mode.
     HeadsetOut = 13,
+    /// Where the app said the hands are, 128 bytes: `u64` the moment it is for, in ns since the
+    /// recording started; `u64` the state's `present` bits; the left hand's `PunktfunkVrBody` and
+    /// the right one's, as in memory. A body without its `present` bit says nothing.
+    Shown = 14,
 }
 
 impl Stream {
@@ -76,6 +82,7 @@ impl Stream {
             11 => Stream::LeftOut,
             12 => Stream::RightOut,
             13 => Stream::HeadsetOut,
+            14 => Stream::Shown,
             _ => return None,
         })
     }

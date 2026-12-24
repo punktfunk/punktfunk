@@ -1,6 +1,7 @@
-//! What a recording of `tools/psvr2-recorder` holds: which streams flowed and how fast, how many
-//! lights each camera saw, how high the eyes were, and whether the calibrations are there. With the
-//! `hands` feature also what the learner of the cameras' places makes of the lights.
+//! What a recording of `tools/psvr2-recorder` or of the Mac app holds: which streams flowed and how
+//! fast, how many lights each camera saw, how high the eyes were, where the app showed the hands,
+//! and whether the calibrations are there. With the `hands` feature also what the learner of the
+//! cameras' places makes of the lights.
 //!
 //! [`Summary::take`] gets every record in turn and keeps numbers, not packets. `Display` prints
 //! the text of `psvr2-recorder --replay`.
@@ -10,6 +11,7 @@ use std::fmt;
 #[cfg(feature = "hands")]
 use crate::hands::RecordingLearner;
 use crate::light_timing::LATE_NS;
+use crate::math::{length, sub};
 use crate::psvr2::protocol::{SlamRecord, StatusReport};
 use crate::recording::{Record, Stream};
 use crate::sense::{led_phase, Calibration, InputReport, CALIBRATION_REPORT_ID, OUTPUT_REPORT_LEN};
@@ -23,7 +25,7 @@ use crate::{
 const CAMERA_NAMES: [&str; CAMERAS] = ["bottom left", "bottom right", "top left", "top right"];
 
 /// The streams in the order they are printed.
-const STREAMS: [(Stream, &str); 11] = [
+const STREAMS: [(Stream, &str); 12] = [
     (Stream::Status, "motion sensor"),
     (Stream::Slam, "head pose"),
     (Stream::Lights, "lights"),
@@ -35,6 +37,7 @@ const STREAMS: [(Stream, &str); 11] = [
     (Stream::LeftOut, "sent to left"),
     (Stream::RightOut, "sent to right"),
     (Stream::HeadsetOut, "sent to headset"),
+    (Stream::Shown, "hands shown"),
 ];
 
 /// Lights a place can be worked out from.
@@ -85,6 +88,8 @@ struct Seen {
 #[derive(Default)]
 struct Commands {
     count: u32,
+    /// The number of the command in the newest report, `None` in a report without one.
+    number: Option<u8>,
     /// When the last one was made, and the shortest time between two.
     made_us: Option<u32>,
     closest_us: Option<u32>,
@@ -92,9 +97,68 @@ struct Commands {
     off: bool,
 }
 
+/// Where the app showed one hand, answer by answer.
+#[derive(Default)]
+struct Shown {
+    answers: u64,
+    tracked: u64,
+    held: u64,
+    turn_only: u64,
+    /// The cameras placed the hand since its controller came. A hand without a place now is held
+    /// where they last had it; before that it is at an assumed place beside the head.
+    placed: bool,
+    /// When the hold that goes on began, and the longest one: its length and its beginning.
+    held_ns: Option<u64>,
+    longest_hold_ns: (u64, u64),
+    /// Where the answer before had the hand, tracked or held.
+    before: Option<[f32; 3]>,
+    /// The largest step between two answers in a row, in metres, and when.
+    largest_step: (f32, u64),
+}
+
+impl Shown {
+    /// One answer. `body` is the hand's `PunktfunkVrBody`, `None` without a pose for it: its
+    /// controller is not `there`, or the head has none.
+    fn take(&mut self, there: bool, body: Option<&[u8]>, t_ns: u64) {
+        let was = self.before.take();
+        self.placed &= there;
+        let Some(body) = body else {
+            self.held_ns = None;
+            return;
+        };
+        self.answers += 1;
+        // `PunktfunkVrBody::tracking`: 1 is tracked, 2 the turn alone. Else nothing is known.
+        match body[52] {
+            1 => (self.tracked, self.placed, self.held_ns) = (self.tracked + 1, true, None),
+            2 if self.placed => {
+                self.held += 1;
+                let since = *self.held_ns.get_or_insert(t_ns);
+                let hold = (t_ns.saturating_sub(since), since);
+                self.longest_hold_ns = self.longest_hold_ns.max(hold);
+            }
+            2 => self.turn_only += 1,
+            _ => {}
+        }
+        if !self.placed {
+            return;
+        }
+        let at = [0, 4, 8].map(|n| f32::from_le_bytes([0, 1, 2, 3].map(|k| body[n + k])));
+        if let Some(was) = was {
+            let step = length(sub(at, was));
+            if step > self.largest_step.0 {
+                self.largest_step = (step, t_ns);
+            }
+        }
+        self.before = Some(at);
+    }
+}
+
 #[derive(Default)]
 struct Controller {
     commands: Commands,
+    shown: Shown,
+    /// How long after it was made macOS took each report for this controller.
+    taken_ages_ns: Vec<i64>,
     refused: u64,
     missed: u64,
     sequence: Option<u32>,
@@ -136,6 +200,8 @@ pub struct Summary {
     #[cfg(feature = "hands")]
     learner: Option<RecordingLearner>,
     controllers: [Controller; 2],
+    /// The clock of the sent reports' own time at the recording's start: 0 but in the app's files.
+    uptime_us: u32,
     notes: Vec<(u64, String)>,
 }
 
@@ -151,6 +217,10 @@ impl Summary {
         match stream {
             Stream::Note => {
                 let text = String::from_utf8_lossy(data);
+                let uptime = text.strip_prefix("uptime_ns=");
+                if let Some(ns) = uptime.and_then(|ns| ns.parse::<u64>().ok()) {
+                    self.uptime_us = (ns / 1000) as u32;
+                }
                 self.notes.push((*t_ns, text.into_owned()));
             }
             Stream::Status => {
@@ -191,8 +261,9 @@ impl Summary {
             Stream::Picture => self.whole_pictures += u64::from(data.len() > 256),
             Stream::LeftIn => self.controllers[0].take(Side::Left, data),
             Stream::RightIn => self.controllers[1].take(Side::Right, data),
-            Stream::LeftOut => self.command(Side::Left, data, at_ns),
-            Stream::RightOut => self.command(Side::Right, data, at_ns),
+            Stream::LeftOut => self.sent(Side::Left, data, at_ns),
+            Stream::RightOut => self.sent(Side::Right, data, at_ns),
+            Stream::Shown => self.shown(data, *t_ns),
             Stream::FirmwareInfo
             | Stream::DistortionCalibration
             | Stream::Gaze
@@ -279,20 +350,72 @@ impl Summary {
 }
 
 impl Summary {
-    /// A light command, with the fields where `sense::led_report` puts them.
-    fn command(&mut self, side: Side, data: &[u8], at_ns: i64) {
+    /// Where the app showed both hands: the layout is at [`Stream::Shown`].
+    fn shown(&mut self, data: &[u8], t_ns: u64) {
+        if data.len() != 128 {
+            return;
+        }
+        // `PUNKTFUNK_VR_STATE_LEFT` and `_LEFT_HAND`, then the right hand's.
+        for (i, (there, posed)) in [(16, 2), (32, 4)].into_iter().enumerate() {
+            let body = (data[8] & posed != 0).then(|| &data[16 + 56 * i..][..56]);
+            let there = data[8] & there != 0;
+            self.controllers[i].shown.take(there, body, t_ns);
+        }
+    }
+
+    /// A report a controller took over Bluetooth, with the fields where `sense::led_report` puts
+    /// them. Each report of the app repeats the newest light command under that command's number,
+    /// and has a pulse of 0 before the first one. Only a new number is a new command.
+    fn sent(&mut self, side: Side, data: &[u8], at_ns: i64) {
         if data.len() != OUTPUT_REPORT_LEN {
             return;
         }
-        (self.commanded_ns, self.since) = (Some(at_ns), (0, 0));
-        let c = &mut self.controllers[side as usize].commands;
+        let controller = &mut self.controllers[side as usize];
         let made_us = u32::from_le_bytes([data[18], data[19], data[20], data[21]]);
+        let taken_us = ((at_ns / 1000) as u32).wrapping_add(self.uptime_us);
+        let age_us = taken_us.wrapping_sub(made_us) as i32;
+        controller.taken_ages_ns.push(i64::from(age_us) * 1000);
+        let c = &mut controller.commands;
+        let number = (data[24] != 0).then_some(data[23]);
+        if std::mem::replace(&mut c.number, number) == number || number.is_none() {
+            return;
+        }
+        (self.commanded_ns, self.since) = (Some(at_ns), (0, 0));
         if let Some(last) = c.made_us.replace(made_us) {
             let gap = made_us.wrapping_sub(last);
             c.closest_us = Some(c.closest_us.map_or(gap, |least| least.min(gap)));
         }
         c.count += 1;
         c.off = data[22] == led_phase::ALL_OFF;
+    }
+
+    /// How much of the time each hand was where the cameras had it, as the app showed it.
+    fn hands_shown(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (side, c) in ["left", "right"].iter().zip(&self.controllers) {
+            let s = &c.shown;
+            if s.answers == 0 {
+                continue;
+            }
+            let share = |n: u64| n as f64 / s.answers as f64 * 100.0;
+            let at = |ns: u64| ns as f64 * 1e-9;
+            writeln!(
+                f,
+                "{side} hand shown {} times: {:.1} % tracked, {:.1} % held, {:.1} % turn only",
+                s.answers,
+                share(s.tracked),
+                share(s.held),
+                share(s.turn_only)
+            )?;
+            writeln!(
+                f,
+                "  longest hold {:.2} s from {:.2} s, largest step {:.1} cm at {:.2} s",
+                at(s.longest_hold_ns.0),
+                at(s.longest_hold_ns.1),
+                s.largest_step.0 * 100.0,
+                at(s.largest_step.1)
+            )?;
+        }
+        Ok(())
     }
 
     /// How many light commands went out, and whether the light went off with the last one.
@@ -416,6 +539,14 @@ impl fmt::Display for Summary {
                 )?;
             }
         }
+        for (side, c) in ["left", "right"].iter().zip(&self.controllers) {
+            if let Some((median, most)) = ages(&c.taken_ages_ns) {
+                writeln!(
+                    f,
+                    "sent to {side}: taken {median:.1} ms after it was made (median), {most:.1} ms (95 of 100)"
+                )?;
+            }
+        }
         for (name, values) in ["raw", "above the floor"].iter().zip(&self.eyes_m) {
             if let Some((least, median, most)) = spread(values) {
                 writeln!(
@@ -455,6 +586,7 @@ impl fmt::Display for Summary {
         }
         writeln!(f)?;
         self.light_commands(f)?;
+        self.hands_shown(f)?;
         writeln!(f)?;
         match &self.calibration {
             None => writeln!(f, "camera calibration: not found")?,
@@ -520,14 +652,20 @@ mod tests {
         let mut s = Summary::default();
         let all = STREAMS.map(|s| s.0).into_iter();
         for stream in all.chain([Stream::Note, Stream::FirmwareInfo]) {
-            for data in [vec![], vec![0xFF], vec![5; 64], vec![0; 36_944]] {
+            for data in [
+                vec![],
+                vec![0xFF],
+                vec![5; 64],
+                vec![0xFF; 128],
+                vec![0; 36_944],
+            ] {
                 for t_ns in [u64::MAX, 0, 1 << 63] {
                     let data = data.clone();
                     s.take(&Record { stream, t_ns, data });
                 }
             }
         }
-        assert_eq!((s.exposures, s.refused_lights), (0, 12));
+        assert_eq!((s.exposures, s.refused_lights), (0, 15));
         assert!(s.to_string().contains("camera calibration: not found"));
     }
 
@@ -590,6 +728,100 @@ mod tests {
         assert!(line.contains(r#" learned="1111" refused="" "#), "{line}");
         let (_, first) = line.rsplit_once("first_rig_s=").unwrap();
         assert!((1.0..20.0).contains(&first.parse().unwrap()), "{line}");
+    }
+
+    /// What the app says of both hands: `present`, then for each the tracking state and x in metres.
+    fn answer(present: u8, hands: [(u8, f32); 2]) -> Vec<u8> {
+        let mut data = vec![0; 128];
+        data[8] = present;
+        for (i, (tracking, x)) in hands.into_iter().enumerate() {
+            data[16 + 56 * i..][..4].copy_from_slice(&x.to_le_bytes());
+            data[16 + 56 * i + 52] = tracking;
+        }
+        data
+    }
+
+    /// The left hand is found, lost for 300 ms, found again 10 cm on, lost once more, and starts
+    /// over once its controller was away. The right one is never found.
+    #[test]
+    fn a_hand_is_held_only_once_the_cameras_had_it() {
+        const BOTH: u8 = 2 | 4 | 16 | 32;
+        let mut s = Summary::default();
+        let answers = [
+            (BOTH, (2, 5.0)),
+            (BOTH, (1, 0.50)),
+            (BOTH, (1, 0.52)),
+            (BOTH, (2, 0.52)),
+            (BOTH, (2, 0.52)),
+            // The head has no pose for a moment: the hand is where it was.
+            (16 | 32, (2, 9.0)),
+            (BOTH, (2, 0.52)),
+            (BOTH, (2, 0.52)),
+            (BOTH, (2, 0.52)),
+            (BOTH, (2, 0.52)),
+            (BOTH, (1, 0.62)),
+            (BOTH, (2, 0.62)),
+            (4 | 32, (1, 9.0)),
+            (BOTH, (2, 3.0)),
+            (BOTH, (0, 0.0)),
+        ];
+        for (n, (present, left)) in (0..).zip(answers) {
+            s.shown(&answer(present, [left, (2, n as f32)]), n * 100_000_000);
+        }
+        s.shown(&[1; 127], 0);
+        let text = s.to_string();
+        let lines: Vec<_> = (text.lines())
+            .skip_while(|l| !l.starts_with("left hand shown"))
+            .take(4)
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "left hand shown 13 times: 23.1 % tracked, 53.8 % held, 15.4 % turn only",
+                "  longest hold 0.30 s from 0.60 s, largest step 10.0 cm at 1.00 s",
+                "right hand shown 14 times: 0.0 % tracked, 0.0 % held, 100.0 % turn only",
+                "  longest hold 0.00 s from 0.00 s, largest step 0.0 cm at 0.00 s",
+            ]
+        );
+    }
+
+    /// The app's reports repeat the newest light command, and carry the Mac's own time.
+    #[test]
+    fn a_vibration_is_no_light_command() {
+        let mut s = Summary::default();
+        let note = |text: &str| Record {
+            stream: Stream::Note,
+            t_ns: 0,
+            data: text.into(),
+        };
+        s.take(&note("uptime_ns=5000000000000"));
+        s.take(&note("uptime_ns=soon"));
+        let blink = |sequence, period_id| crate::sense::LedBlink {
+            phase: led_phase::PRESCAN,
+            sequence,
+            period_id,
+            cycle_position: 0,
+            cycle_length: 50_050_000,
+        };
+        // No command yet, two in turn with their repeats, a new connection, and the first again.
+        let numbers = [(0, 0), (1, 32), (1, 32), (2, 32), (2, 32), (0, 0), (1, 32)];
+        for (n, (number, pulse)) in (0..).zip(numbers) {
+            let at_ms = n * 500;
+            let made_us = 5_000_000_000_000u64 / 1000 + at_ms * 1000;
+            let data = crate::sense::led_report(0, 0, blink(number, pulse), made_us as u32);
+            s.take(&Record {
+                stream: Stream::RightOut,
+                t_ns: (at_ms + 3) * 1_000_000,
+                data: data.to_vec(),
+            });
+        }
+        let text = s.to_string();
+        for line in [
+            "light commands to right: 3, at least 1.00 s apart, and no \"off\" at the end",
+            "sent to right: taken 3.0 ms after it was made (median), 3.0 ms (95 of 100)",
+        ] {
+            assert!(text.contains(line), "{text}");
+        }
     }
 
     #[test]

@@ -4,14 +4,15 @@
 //!
 //! ```sh
 //! PF_HANDS_RECORDING=sitting-hands-3.rec PF_HANDS_CALIBRATION=hands-calibration.json \
-//! PF_HANDS_REFERENCE=sitting-hands-3.judge.json [PF_HANDS_OUT=dir] \
+//! [PF_HANDS_REFERENCE=sitting-hands-3.judge.json] [PF_HANDS_OUT=dir] \
 //! cargo test -p pf-psvr2 --features hands --release --test hands_sitting -- --ignored --nocapture
 //! ```
 //!
 //! The reference file is what the judge said of the proof's run (`hands-lib/replay/calibration.py`):
 //! each exposure's headset time, the fast part's exposures and where five lights of a hand show,
 //! and the raises. With `PF_HANDS_OUT` the run is written as the proof's tool writes its own, for
-//! `hands-lib/replay/headline.py`.
+//! `hands-lib/replay/headline.py`. A play session that the app recorded has no judge: the figures
+//! are then of all of it, and nothing is asserted.
 //!
 //! Without `PF_HANDS_CALIBRATION` the hands start as the app does without a file: from the
 //! recording's camera calibration, with the learner running and nothing stored. That run is fed at
@@ -20,13 +21,13 @@
 #![cfg(feature = "hands")]
 
 use std::collections::HashMap;
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pf_psvr2::hands::{Calibration, Hands, Place};
 use pf_psvr2::math::Quat;
-use pf_psvr2::recording::{Reader, Stream};
+use pf_psvr2::recording::{Reader, Record, RecordingError, Stream};
 use pf_psvr2::sense::{self, Controller};
 use pf_psvr2::tracking::clock::VtsUnwrapper;
 use pf_psvr2::{calibration_entries, CameraCalibration, LightReport, CAMERA_CALIBRATION};
@@ -90,10 +91,39 @@ fn open(path: &str) -> Reader<BufReader<std::fs::File>> {
     Reader::new(BufReader::new(file)).expect("read the recording")
 }
 
+/// The next record, `None` at the end. A file of an app that quit or crashed ends inside a record.
+fn next<R: Read>(reader: &mut Reader<R>) -> Option<Record> {
+    match reader.next_record() {
+        Ok(record) => record,
+        Err(RecordingError::Truncated) => None,
+        Err(e) => panic!("read the recording: {e}"),
+    }
+}
+
+/// The headset's time of the recording's first exposure, ns. A report that an earlier reader left
+/// in the headset lies far from the one after it.
+fn first_exposure_ns(path: &str) -> i64 {
+    let (mut reader, mut last) = (open(path), None::<u32>);
+    while let Some(r) = next(&mut reader) {
+        let Some(report) = (r.stream == Stream::Lights)
+            .then(|| LightReport::parse(&r.data).ok())
+            .flatten()
+        else {
+            continue;
+        };
+        let us = report.time_us();
+        match last.replace(us) {
+            Some(first) if us.wrapping_sub(first) < 1_000_000 => return i64::from(first) * 1000,
+            _ => {}
+        }
+    }
+    panic!("the recording holds no light reports");
+}
+
 /// The headset's camera calibration, from the recording's first transfer that holds one.
 fn cameras(path: &str) -> CameraCalibration {
     let mut reader = open(path);
-    while let Some(r) = reader.next_record().expect("a whole record") {
+    while let Some(r) = next(&mut reader) {
         if r.stream != Stream::CameraCalibration {
             continue;
         }
@@ -119,7 +149,7 @@ pub fn run(path: &str, headset: &Headset, hands: &Hands, first_tick: i64, paced:
     let mut heard = [None::<i64>; 2];
     let mut next_tick = first_tick;
     let (mut vts, mut fastest, mut first) = (VtsUnwrapper::default(), i64::MAX, None);
-    while let Some(r) = reader.next_record().expect("a whole record") {
+    while let Some(r) = next(&mut reader) {
         let t = r.t_ns as i64;
         let data = &r.data[..];
         if paced {
@@ -347,9 +377,9 @@ fn unfelt(run: &Run, h: usize, first_tick: i64) {
 }
 
 /// How far a new pose moves a hand off its own path, cm: the answer for a moment `look` ahead
-/// against the one a tick before, carried a tick on. In the fast part, apart from the asks within
-/// 0.12 s of a find after 50 ms without one.
-fn corrections(run: &Run, h: usize, first_tick: i64, fast: (i64, i64)) {
+/// against the one a tick before, carried a tick on. In the `part` called `named`, apart from the
+/// asks within 0.12 s of a find after 50 ms without one.
+fn corrections(run: &Run, h: usize, first_tick: i64, named: &str, part: (i64, i64)) {
     let finds: Vec<i64> = run.placed[h]
         .windows(2)
         .filter(|w| w[1].0 - w[0].0 > 50_000_000)
@@ -357,12 +387,12 @@ fn corrections(run: &Run, h: usize, first_tick: i64, fast: (i64, i64)) {
         .collect();
     // 0 ms and 35 ms ahead, each with the next look, which says the speed.
     for look in [0, 3] {
-        let part = TICK_NS as f32 / ((AHEAD_MS[look + 1] - AHEAD_MS[look]) * 1_000_000) as f32;
+        let tick = TICK_NS as f32 / ((AHEAD_MS[look + 1] - AHEAD_MS[look]) * 1_000_000) as f32;
         let (mut near, mut away) = (Vec::new(), Vec::new());
         for w in run.asked.windows(2) {
             let (now, before) = (w[1].0, w[0].1[h]);
             let t = now - first_tick;
-            if t < fast.0 || t > fast.1 {
+            if t < part.0 || t > part.1 {
                 continue;
             }
             let tracked = |p: Option<Place>| p.filter(|p| p.tracked);
@@ -374,7 +404,7 @@ fn corrections(run: &Run, h: usize, first_tick: i64, fast: (i64, i64)) {
                 continue;
             };
             let path =
-                std::array::from_fn(|k| a.position[k] + (b.position[k] - a.position[k]) * part);
+                std::array::from_fn(|k| a.position[k] + (b.position[k] - a.position[k]) * tick);
             let i = finds.partition_point(|&f| f <= now);
             let found = i > 0 && now - finds[i - 1] < 120_000_000;
             let part_of = if found { &mut near } else { &mut away };
@@ -385,7 +415,7 @@ fn corrections(run: &Run, h: usize, first_tick: i64, fast: (i64, i64)) {
             ("just after a return", &mut near),
         ] {
             println!(
-                "{} hand: corrections in fast play, asked {} ms ahead, {when} ({}), cm middle / worst tenth / worst hundredth: {}",
+                "{} hand: corrections in {named}, asked {} ms ahead, {when} ({}), cm middle / worst tenth / worst hundredth: {}",
                 ["left", "right"][h],
                 AHEAD_MS[look],
                 v.len(),
@@ -395,11 +425,19 @@ fn corrections(run: &Run, h: usize, first_tick: i64, fast: (i64, i64)) {
     }
 }
 
-#[test]
-#[ignore = "needs PF_HANDS_RECORDING and PF_HANDS_REFERENCE"]
-fn a_real_sitting_places_the_hands_as_the_proof_does() {
-    let reference: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(env("PF_HANDS_REFERENCE")).unwrap()).unwrap();
+/// What the judge says of a run.
+struct Judged {
+    /// Raises found within 0.5 s of their light, and all of them.
+    quick: usize,
+    raises: usize,
+    /// [`SEEN_SHOWN`] of this run.
+    share: f64,
+    /// The fast part, ns from the judge's zero.
+    fast: (i64, i64),
+}
+
+/// Holds `run` against the judge's `reference`, and prints how it did.
+fn judge(reference: &serde_json::Value, run: &Run) -> Judged {
     let ints = |v: &serde_json::Value| -> Vec<i64> {
         v.as_array()
             .unwrap()
@@ -408,7 +446,6 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
             .collect()
     };
     let us = ints(&reference["exposures_us"]);
-    let zero = reference["zero_ns"].as_i64().unwrap();
     // The judge's exposure times, ns from its zero, and each exposure's index by its stamp.
     let mut times = vec![0i64; us.len()];
     for k in 1..us.len() {
@@ -416,20 +453,6 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
             times[k - 1] + i64::from((us[k] as u32).wrapping_sub(us[k - 1] as u32) as i32) * 1000;
     }
     let index: HashMap<u32, usize> = us.iter().enumerate().map(|(k, &u)| (u as u32, k)).collect();
-
-    let recording = env("PF_HANDS_RECORDING");
-    let file = std::env::var_os("PF_HANDS_CALIBRATION");
-    let headset = Arc::new(Headset::new());
-    let hands = match &file {
-        Some(file) => {
-            let calibration = Calibration::read(file.as_ref()).unwrap();
-            Hands::new(headset.clone(), calibration).expect("the library takes the rig")
-        }
-        None => Hands::of_headset(headset.clone(), &cameras(&recording), None)
-            .expect("the headset's numbers are in range"),
-    };
-    let first_tick = zero + ORIGIN_NS;
-    let run = run(&recording, &headset, &hands, first_tick, file.is_none());
 
     let mut found = vec![[false; 2]; us.len()];
     let mut unknown = 0;
@@ -441,11 +464,7 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
             }
         }
     }
-    let status = hands.status();
-    println!(
-        "{} light reports solved; placed left {} right {}; {unknown} placed exposures the judge did not keep",
-        status.exposures, run.placed[0].len(), run.placed[1].len()
-    );
+    println!("{unknown} placed exposures the judge did not keep");
 
     // Raises within 0.5 s of their first light (judge.py: table).
     let mut late = Vec::new();
@@ -491,6 +510,62 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
         tool["fast_found_where_shown"].as_f64().unwrap(),
         tool["fast_found_of_all"].as_f64().unwrap()
     );
+    Judged {
+        quick,
+        raises: late.len(),
+        share,
+        fast: (
+            times[fast[0] as usize],
+            times[fast[fast.len() - 1] as usize],
+        ),
+    }
+}
+
+/// The app's file ends wherever the app did.
+#[test]
+fn a_cut_record_is_the_end() {
+    let whole = include_bytes!("fixtures/play-made-up.hallrec");
+    let count = |bytes: &[u8]| {
+        let mut reader = Reader::new(bytes).unwrap();
+        std::iter::from_fn(|| next(&mut reader)).count()
+    };
+    let all = count(whole);
+    assert!(all > 5);
+    for cut in [1, 5, 13] {
+        assert_eq!(count(&whole[..whole.len() - cut]), all - 1, "{cut}");
+    }
+}
+
+#[test]
+#[ignore = "needs PF_HANDS_RECORDING"]
+fn a_real_sitting_places_the_hands_as_the_proof_does() {
+    let reference: Option<serde_json::Value> = std::env::var_os("PF_HANDS_REFERENCE")
+        .map(|file| serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap());
+    let recording = env("PF_HANDS_RECORDING");
+    let zero = match &reference {
+        Some(reference) => reference["zero_ns"].as_i64().unwrap(),
+        None => first_exposure_ns(&recording),
+    };
+    let file = std::env::var_os("PF_HANDS_CALIBRATION");
+    let headset = Arc::new(Headset::new());
+    let hands = match &file {
+        Some(file) => {
+            let calibration = Calibration::read(file.as_ref()).unwrap();
+            Hands::new(headset.clone(), calibration).expect("the library takes the rig")
+        }
+        None => Hands::of_headset(headset.clone(), &cameras(&recording), None)
+            .expect("the headset's numbers are in range"),
+    };
+    let first_tick = zero + ORIGIN_NS;
+    let run = run(&recording, &headset, &hands, first_tick, file.is_none());
+    let status = hands.status();
+    println!(
+        "{} light reports solved; placed left {} right {}",
+        status.exposures,
+        run.placed[0].len(),
+        run.placed[1].len()
+    );
+    let judged = reference.as_ref().map(|reference| judge(reference, &run));
 
     // Restarts: a controller back after its silence. The library starts over with both hands.
     let first_after = |h: usize, light: i64| {
@@ -521,12 +596,12 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
         );
         unfelt(&run, h, first_tick);
     }
-    let part = (
-        times[fast[0] as usize],
-        times[fast[fast.len() - 1] as usize],
-    );
+    let (named, part) = match &judged {
+        Some(judged) => ("fast play", judged.fast),
+        None => ("all of it", (0, i64::MAX)),
+    };
     for h in 0..2 {
-        corrections(&run, h, first_tick, part);
+        corrections(&run, h, first_tick, named, part);
     }
 
     // Returns: a hand held where it was last placed, then placed again.
@@ -647,16 +722,24 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
         "asked 5 ms before the newest light: {} of {} placed",
         run.past.1, run.past.0
     );
-    assert!(run.past.1 * 100 >= run.past.0 * 99);
-    assert!(percentile(&mut off, 0.5) < 0.1);
-
     if let Ok(dir) = std::env::var("PF_HANDS_OUT") {
         write_run(&dir, &run, zero);
     }
+    let Some(judged) = judged else {
+        return;
+    };
+    assert!(run.past.1 * 100 >= run.past.0 * 99);
+    assert!(percentile(&mut off, 0.5) < 0.1);
     if file.is_none() {
         return;
     }
-    assert_eq!(quick, late.len(), "every raise found within 0.5 s");
+    let Judged {
+        quick,
+        raises,
+        share,
+        ..
+    } = judged;
+    assert_eq!(quick, raises, "every raise found within 0.5 s");
     assert!(
         (share - SEEN_SHOWN).abs() <= 1.0,
         "fast part {share:.1} %, expected {SEEN_SHOWN} %"
