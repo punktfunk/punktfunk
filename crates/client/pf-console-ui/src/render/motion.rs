@@ -547,7 +547,10 @@ impl Tree {
     /// reads the clock. As of the last frame.
     pub(crate) fn animating(&self) -> bool {
         let gliding = |n: &NodeId| match &self.node(*n).kind {
-            Kind::Scroll(s) => s.scroll.moving() || s.scroll.following() || s.end.pos != 0.0,
+            Kind::Scroll(s) => {
+                let sides = s.start.pos != 0.0 || s.end.pos != 0.0;
+                s.scroll.moving() || s.scroll.following() || sides
+            }
             _ => false,
         };
         let focus = self.shows_focus();

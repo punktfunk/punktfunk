@@ -150,6 +150,9 @@ pub(crate) struct Scrolled {
     /// How far under its place the end of a list is still drawn, px, once that place is another: what
     /// it shows is cut off where the end is, so that goes there and does not jump.
     pub(super) end: Spring,
+    /// How far under its place a list still stands, px, once a line over it gave way or came back:
+    /// its start and what it shows go there and do not jump.
+    pub(super) start: Spring,
     /// The target in it that has focus, or had it last, and its place among the scroll's targets.
     pub(super) current: Option<(NodeId, usize)>,
     /// [`Attr::Tight`], and the share of its space that is left.
@@ -180,6 +183,7 @@ impl Default for Scrolled {
             axis: Axis::Vertical,
             soft: 0.0,
             end: Spring::rest(0.0),
+            start: Spring::rest(0.0),
             current: None,
             tight: None,
             share: 1.0,
@@ -216,7 +220,7 @@ impl Scrolled {
     /// Which way and how far its content is scrolled, px.
     pub(super) fn offset(&self) -> (f32, f32) {
         match self.axis {
-            Axis::Vertical => (0.0, self.scroll.offset),
+            Axis::Vertical => (0.0, self.scroll.offset - self.start.pos as f32),
             Axis::Horizontal => (self.scroll.offset - self.lead, 0.0),
         }
     }
@@ -1464,19 +1468,38 @@ impl Tree {
             s.soft = (SOFT_EDGE * k) as f32;
             inner = Some(node);
         }
+        let mut gave_way = false;
         for i in 0..self.nodes.child_count(node) {
             let child = self.child(node, i);
             if self.node(child).removed {
                 self.shift(child, by);
                 continue;
             }
+            let was = self.node(child).rect;
             self.settle(child, rect, inner, k, glides);
+            if gave_way && moves {
+                self.set_out(child, was);
+            }
+            let n = self.node(child);
+            gave_way |= n.lengths.yields && n.rect.height() != was.height();
             if let Some(gap) = self.node(child).lengths.clear {
                 self.clear(child, node, i, ((f64::from(gap) * k) as f32).round());
             }
         }
         if let Some(held) = held {
             self.hold(node, held);
+        }
+    }
+
+    /// Has the list `node`, which stood at `was`, go from there to where the line over it left it.
+    fn set_out(&mut self, node: NodeId, was: Rect) {
+        let n = self.node_mut(node);
+        let by = (was.top - n.rect.top, was.bottom - n.rect.bottom);
+        if let Kind::Scroll(s) = &mut n.kind {
+            if s.axis == Axis::Vertical && by.0 != 0.0 {
+                s.start.pos += f64::from(by.0);
+                s.end.pos += f64::from(by.1);
+            }
         }
     }
 

@@ -261,6 +261,31 @@ fn the_end_of_a_list_goes_where_it_has_to() {
     assert_eq!(list_end(&tree), whole);
 }
 
+/// Where a line that yields goes from over a list, the list's rows and its start set out from where
+/// they were, though they are laid out higher at once.
+#[test]
+fn a_list_sets_out_from_under_the_line_that_gave_way() {
+    let (mut tree, scroll, blocks) = list(4);
+    let line = block(&mut tree, 40.0);
+    tree.set(line, Attr::Yields(true));
+    tree.insert(scroll, line, false);
+    frame(&mut tree);
+    let tray = tree.create(Kind::Column);
+    tree.set(tray, Attr::Height(Some(300.0)));
+    tree.append(tree.root(), tray);
+    let mut last = top(&tree, blocks[0]);
+    assert_eq!((last, tree.node(scroll).rect.top), (40.0, 40.0));
+    for i in 0..60 {
+        frame(&mut tree);
+        let now = top(&tree, blocks[0]);
+        assert!(last - now < 12.0 && (i > 0 || now > 28.0), "{last} {now}");
+        last = now;
+    }
+    let offset = tree.scrolled(scroll).unwrap().scroll.offset;
+    assert_eq!((last, tree.node(scroll).rect.top), (-offset, 0.0));
+    assert!(!tree.animating());
+}
+
 /// The bottom of the first thing drawn that is as wide as the tree: the list's own space.
 fn list_end(tree: &Tree) -> i32 {
     let wide = tree.painted().iter().find(|r| r.width() > 400);
