@@ -1,13 +1,21 @@
-// A SteamVR game that prints where SteamVR says the player looks, once a second: by the input
-// action for the next frame, and by the centre each eye would be drawn sharpest around. Both in
-// degrees right and up of straight ahead, or "not active". It is a real game, so the host sees a
-// VR game draw. Run it with the made direction of a test client, not on a person's eyes.
+// A SteamVR game that asks SteamVR once a second where the player looks: by the input action for
+// the next frame, and by the centre each eye would be drawn sharpest around. It is a real game, so
+// the host sees a VR game draw.
+//
+// Given the direction a test client makes up, it prints how many degrees each answer lies off it.
+// Without one it prints "active" or "not active". It never prints a direction. An eye's centre
+// may lie 1.8 degrees off: the driver puts the point 1 m away, and each eye sits 32 mm aside.
+//
+// "Not active" with 0 origins says nothing about SteamVR's gaze: the binding below did not reach
+// the action. That "generic_hmd" is the type SteamVR looks for here is an assumption.
+//
 // It writes its action manifest and its binding into the folder it is started in.
-// usage: gaze-app [seconds]
+// usage: gaze-app [seconds [degrees-right degrees-up]], 10 and 5 for vr-smoke's --gaze=fixed
 // build: g++ -O2 -std=c++17 gaze-app.cpp volk.o -DVK_NO_PROTOTYPES -I<volk> -I<vulkan include>
 //        -I<openvr headers> -L<openvr lib> -lopenvr_api -ldl -lpthread -Wl,-rpath,'$ORIGIN'
 #include "volk.h"
 #include "openvr.h"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -20,7 +28,7 @@
 
 #define VK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { printf("%s = %d\n", #x, r_); exit(1); } } while (0)
 
-// SteamVR takes "generic_hmd" for a headset whose own type the game has no binding for.
+// Assumed: SteamVR takes "generic_hmd" for a headset whose own type the game has no binding for.
 static const char *const ACTIONS = R"({
 	"default_bindings": [{ "controller_type": "generic_hmd", "binding_url": "gaze-binding.json" }],
 	"actions": [{ "name": "/actions/main/in/gaze", "type": "eyetracking" }],
@@ -46,18 +54,33 @@ static std::vector<const char *> pointers(const std::vector<std::string> &names)
 	return v;
 }
 
-// A direction in head space, -z ahead, in degrees.
-static std::string degrees(double x, double y, double z)
+// The made direction as a unit vector in head space, -z ahead.
+struct Made { bool given; double v[3]; };
+
+// How far the direction x, y, z in head space lies off the made one.
+static std::string compare(const Made &made, double x, double y, double z)
 {
-	char s[64];
-	const double to = 180 / M_PI;
-	snprintf(s, sizeof s, "%.2f right %.2f up", atan2(x, -z) * to, atan2(y, hypot(x, z)) * to);
+	const double length = std::hypot(x, y, z);
+	if (!(length > 0)) return "no direction";
+	if (!made.given) return "active";
+	const double cosine = (x * made.v[0] + y * made.v[1] + z * made.v[2]) / length;
+	char s[32];
+	snprintf(s, sizeof s, "%.2f degrees off", acos(std::clamp(cosine, -1.0, 1.0)) * 180 / M_PI);
 	return s;
+}
+
+// How many inputs SteamVR bound to the gaze action.
+static std::string origins(vr::VRActionSetHandle_t set, vr::VRActionHandle_t action)
+{
+	vr::VRInputValueHandle_t found[vr::k_unMaxActionOriginCount]{};
+	const vr::EVRInputError e = vr::VRInput()->GetActionOrigins(set, action, found, vr::k_unMaxActionOriginCount);
+	if (e) return "input error " + std::to_string(e);
+	return std::to_string(std::count_if(std::begin(found), std::end(found), [](auto o) { return o != 0; }));
 }
 
 // The gaze action's ray for the frame `head` was predicted for, turned from the tracking space
 // into the head's.
-static std::string next_frame(vr::VRActionHandle_t action, const vr::TrackedDevicePose_t &head)
+static std::string next_frame(const Made &made, vr::VRActionHandle_t action, const vr::TrackedDevicePose_t &head)
 {
 	vr::VREyeTrackingData_t d{};
 	const auto space = vr::VRCompositor()->GetTrackingSpace();
@@ -70,12 +93,11 @@ static std::string next_frame(vr::VRActionHandle_t action, const vr::TrackedDevi
 	for (int i = 0; i < 3; i++)
 		for (int k = 0; k < 3; k++) v[i] += m[k][i] * (d.vGazeTarget.v[k] - d.vGazeOrigin.v[k]);
 	const char *flags = d.bValid && d.bTracked ? "" : d.bValid ? " (not tracked)" : " (not valid)";
-	return degrees(v[0], v[1], v[2]) + flags;
+	return compare(made, v[0], v[1], v[2]) + flags;
 }
 
-// The centre of each eye's sharp region, seen from that eye. A near target lies further in for
-// each eye than it does for the head.
-static std::string centre(vr::IVRSystem *sys)
+// The centre of each eye's sharp region, seen from that eye.
+static std::string centre(const Made &made, vr::IVRSystem *sys)
 {
 	vr::HmdVector2_t ndc[2]{};
 	if (!sys->GetEyeTrackedFoveationCenter(&ndc[0], &ndc[1])) return "not active";
@@ -83,7 +105,7 @@ static std::string centre(vr::IVRSystem *sys)
 	for (int eye = 0; eye < 2; eye++) {
 		const vr::HmdMatrix44_t p = sys->GetProjectionMatrix(vr::EVREye(eye), 0.1f, 100);
 		const double x = (ndc[eye].v[0] + p.m[0][2]) / p.m[0][0], y = (ndc[eye].v[1] + p.m[1][2]) / p.m[1][1];
-		s += (eye ? ", right eye " : "left eye ") + degrees(x, y, -1);
+		s += (eye ? ", right eye " : "left eye ") + compare(made, x, y, -1);
 	}
 	return s;
 }
@@ -91,7 +113,13 @@ static std::string centre(vr::IVRSystem *sys)
 int main(int argc, char **argv)
 {
 	setbuf(stdout, nullptr);
+	if (argc == 3 || argc > 4) { printf("usage: gaze-app [seconds [degrees-right degrees-up]]\n"); return 1; }
 	const double seconds = argc > 1 ? atof(argv[1]) : 20;
+	Made made{argc == 4, {}};
+	if (made.given) {
+		const double right = atof(argv[2]) * M_PI / 180, up = atof(argv[3]) * M_PI / 180;
+		made.v[0] = sin(right) * cos(up); made.v[1] = sin(up); made.v[2] = -cos(right) * cos(up);
+	}
 	vr::EVRInitError ie;
 	vr::IVRSystem *sys = vr::VR_Init(&ie, vr::VRApplication_Scene);
 	if (ie) { printf("VR_Init: %s\n", vr::VR_GetVRInitErrorAsEnglishDescription(ie)); return 1; }
@@ -184,7 +212,8 @@ int main(int argc, char **argv)
 		vr::VRActiveActionSet_t active{}; active.ulActionSet = set;
 		const vr::EVRInputError update = vr::VRInput()->UpdateActionState(&active, sizeof active, 1);
 		if (now() >= printed) {
-			printf("%3d s, next frame: %s; foveation centre: %s\n", printed++, update ? ("update error " + std::to_string(update)).c_str() : next_frame(action, pose[0]).c_str(), centre(sys).c_str());
+			const std::string gaze = update ? "update error " + std::to_string(update) : next_frame(made, action, pose[0]);
+			printf("%3d s, origins %s, next frame: %s; foveation centre: %s\n", printed++, origins(set, action).c_str(), gaze.c_str(), centre(made, sys).c_str());
 		}
 		for (auto eye : {vr::Eye_Left, vr::Eye_Right})
 			if (const vr::EVRCompositorError e = vr::VRCompositor()->Submit(eye, &t); e && errors++ < 5) printf("Submit eye %d: %d\n", eye, e);
