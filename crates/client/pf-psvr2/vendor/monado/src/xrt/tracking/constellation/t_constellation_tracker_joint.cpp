@@ -108,6 +108,9 @@ joint_process(int64_t timestamp_ns,
 			math_quat_normalize(&state.align);
 			state.have_align = true;
 		}
+		if (bootstrapped && state.tracking && state.confirmations < kConfirmSolves) {
+			joint_unconfirmed(owner, device);
+		}
 		state.tracking = true;
 		state.consecutive_failures = 0;
 		state.confirmations = bootstrapped ? 1 : state.confirmations + 1;
@@ -151,6 +154,9 @@ joint_process(int64_t timestamp_ns,
 		}
 		// A tentative track that fails is dropped at once, so its blobs are free for the other models.
 		if (state.confirmations < kConfirmSolves) {
+			if (state.tracking) {
+				joint_unconfirmed(owner, device);
+			}
 			state.tracking = false;
 		}
 	};
@@ -255,6 +261,8 @@ joint_process(int64_t timestamp_ns,
 			StereoBootstrapParams stereo_params;
 			stereo_params.budget = budget;
 			bool ok = stereo_bootstrap(cameras, *devices[need_bootstrap[i]].led_model, stereo_params, result);
+			Refused &refused = devices[need_bootstrap[i]].refused;
+			refused = result.refused;
 			// A ring in one camera, or partly occluded: re-acquire from the IMU orientation, carried into
 			// this world by the alignment from earlier solves.
 			xrt_quat orientation;
@@ -277,7 +285,11 @@ joint_process(int64_t timestamp_ns,
 				if (ok) {
 					result.refined = oriented_result.refined;
 				}
+				refused.fit += oriented_result.refused.fit;
+				refused.coverage += oriented_result.refused.coverage;
+				refused.rival += oriented_result.refused.rival;
 			}
+			devices[need_bootstrap[i]].out_of_budget = budget != nullptr && budget->out;
 			if (!ok) {
 				continue;
 			}
@@ -292,8 +304,12 @@ joint_process(int64_t timestamp_ns,
 			}
 		}
 		if (best < 0) {
+			for (size_t device : need_bootstrap) {
+				joint_searched(owner, device, false, devices[device].out_of_budget, devices[device].refused);
+			}
 			break;
 		}
+		joint_searched(owner, need_bootstrap[best], true, false, Refused{});
 		commit(need_bootstrap[best], best_result.refined, true);
 		need_bootstrap.erase(need_bootstrap.begin() + best);
 	}

@@ -224,8 +224,8 @@ mod imp {
     use punktfunk_core::input::InputEvent;
     use punktfunk_core::quic::v2::clock::SessionClock;
     use punktfunk_core::quic::v2::vr::{
-        append_trailer, DynamicRange, FrameTrailer, Hand, NewestState, Power, State, VrAnswer,
-        VrHeadset, TRAILER_LEN,
+        append_trailer, Controller, DynamicRange, FrameTrailer, Hand, NewestState, Power, State,
+        VrAnswer, VrHeadset, TRAILER_LEN,
     };
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -898,10 +898,9 @@ mod imp {
             self.steamvr.homes()
         }
 
-        /// Whether Steam runs a game now ([`steamvr::Steamvr::game_runs`]). It reads all of
-        /// `/proc`.
-        pub(super) fn game_runs(&self) -> bool {
-            self.steamvr.game_runs()
+        /// The account's SteamVR and Steam, for the looks at running games ([`flat::watch`]).
+        pub(super) fn steamvr(&self) -> &dyn steamvr::Steamvr {
+            &*self.steamvr
         }
 
         /// The compositor and the pool generation of the display kept for SteamVR. Waits for a
@@ -1738,13 +1737,13 @@ mod imp {
         /// Start looking for a flat game, for a client that can show one ([`flat::watch`]).
         /// `told` ends the look with the session. Called once a session.
         pub(in crate::native) fn look_for_flat_games(&self, told: crate::gamelease::OutcomeTx) {
-            let (wanted, runs) = (self.flat.wanted.clone(), self.flat.runs.clone());
-            tokio::spawn(flat::watch(self.host.clone(), wanted, runs, told));
+            let shared = self.flat.shared.clone();
+            tokio::spawn(flat::watch(self.host.clone(), shared, told));
         }
 
         /// Whether the room screen shows now. `wanted`: the client asks for one.
         pub(in crate::native::stream) fn room_screen_shows(&self, wanted: bool) -> bool {
-            self.flat.wanted.store(wanted, Ordering::Relaxed);
+            self.flat.shared.wanted.store(wanted, Ordering::Relaxed);
             self.flat.shows
         }
 
@@ -1936,8 +1935,8 @@ mod imp {
         ) {
             self.log_gone();
             let meta = self.control.frame(frame.pts_ns);
-            let vr_game = meta.is_some_and(|m| m.vr_pid != 0);
-            self.flat.on_frame(vr_game, Instant::now());
+            let vr_pid = meta.map_or(0, |m| m.vr_pid);
+            self.flat.on_frame(vr_pid, Instant::now());
             self.room.store(self.flat.shows, Ordering::Relaxed);
             self.held = meta.and_then(|m| trailer(&m, &self.clock));
             if let Some(last) = last.filter(|last| last.format != frame.format) {
@@ -1963,8 +1962,10 @@ mod imp {
             let now = pf_vr::proto::monotonic_ns();
             let mut reports = self.reports.lock().unwrap_or_else(|e| e.into_inner());
             for hand in [Hand::Left, Hand::Right] {
-                if reports[hand as usize].stopped(now) {
-                    tracing::info!(?hand, "vr controller gone");
+                let reports = &mut reports[hand as usize];
+                if reports.stopped(now) {
+                    let (charge, power) = reports.battery;
+                    tracing::info!(?hand, charge, ?power, "vr controller gone");
                 }
             }
         }
@@ -2118,9 +2119,13 @@ mod imp {
         feel: VrPadFeel,
     }
 
-    /// Whether one hand's controller reports, for the log. The client's stamps only tell a new
-    /// report from an old one and the host's clock measures the silence, so a client gets no more
-    /// than two lines a hand in each half second.
+    /// A changed charge waits this long after the controller's last line in the log: a client can
+    /// report another one with each state.
+    const CHARGE_EVERY_NS: u64 = 10_000_000_000;
+
+    /// Whether one hand's controller reports, and its charge, for the log. The client's stamps only
+    /// tell a new report from an old one and the host's clock measures the times, so a client gets
+    /// no more than two lines a hand in each half second.
     #[derive(Default)]
     struct Reports {
         /// The newest report's stamp, the client's own.
@@ -2128,17 +2133,34 @@ mod imp {
         /// When that report arrived, on the host's clock.
         arrived_ns: u64,
         there: bool,
+        /// Its charge in percent and its power state, and those in the newest line that
+        /// [`Reports::arrived`] gave, with that line's time.
+        battery: (Option<u8>, Power),
+        told: (Option<u8>, Power),
+        told_ns: u64,
     }
 
     impl Reports {
-        /// A state whose report is stamped `stamp` arrived at `now_ns`. `true` when the controller
-        /// was not there before.
-        fn arrived(&mut self, stamp: u64, now_ns: u64) -> bool {
-            if !plane::newer(stamp, self.stamp) {
-                return false;
+        /// The state `c` of the controller arrived at `now_ns`. The line for the log when the
+        /// controller was not there before, or its charge or power state changed.
+        fn arrived(&mut self, c: &Controller, now_ns: u64) -> Option<&'static str> {
+            if !plane::newer(c.reported_ns, self.stamp) {
+                return None;
             }
-            (self.stamp, self.arrived_ns) = (stamp, now_ns);
-            !std::mem::replace(&mut self.there, true)
+            (self.stamp, self.arrived_ns) = (c.reported_ns, now_ns);
+            self.battery = (c.charge, c.power);
+            let back = !std::mem::replace(&mut self.there, true);
+            let changed =
+                self.battery != self.told && now_ns.saturating_sub(self.told_ns) >= CHARGE_EVERY_NS;
+            if !back && !changed {
+                return None;
+            }
+            (self.told, self.told_ns) = (self.battery, now_ns);
+            Some(if back {
+                "vr controller reports"
+            } else {
+                "vr controller charge"
+            })
         }
 
         /// `true` once the controller sent no new report for as long as has the driver hold
@@ -2182,16 +2204,19 @@ mod imp {
             }
             let state = self.newest.state();
             for hand in [Hand::Left, Hand::Right] {
-                let controller = state.controllers[hand as usize];
+                let Some(controller) = &state.controllers[hand as usize] else {
+                    continue;
+                };
                 let logged = &mut self.faults[hand as usize];
-                if !*logged && controller.is_some_and(|c| c.power == Power::Fault) {
+                if !*logged && controller.power == Power::Fault {
                     *logged = true;
                     tracing::warn!(?hand, "vr controller charging fault");
                 }
                 let mut reports = self.reports.lock().unwrap_or_else(|e| e.into_inner());
-                let stamp = controller.map_or(0, |c| c.reported_ns);
-                if reports[hand as usize].arrived(stamp, pf_vr::proto::monotonic_ns()) {
-                    tracing::info!(?hand, "vr controller reports");
+                let now = pf_vr::proto::monotonic_ns();
+                if let Some(line) = reports[hand as usize].arrived(controller, now) {
+                    let Controller { charge, power, .. } = *controller;
+                    tracing::info!(?hand, charge, ?power, "{line}");
                 }
             }
             let shown = state.controllers.map(|c| c.is_some());
@@ -2368,9 +2393,7 @@ mod imp {
     pub(super) mod tests {
         use super::*;
         use crate::encode::{EncodedFrame, Encoder, OpenParams, Resolved};
-        use punktfunk_core::quic::v2::vr::{
-            BodyPose, Controller, Edges, Eye, Eyes, Head, Moment, Tracking,
-        };
+        use punktfunk_core::quic::v2::vr::{BodyPose, Edges, Eye, Eyes, Head, Moment, Tracking};
 
         /// Bytes before the trailer in each of [`FrameNumbers`]' AUs.
         pub(in crate::native) const AU_LEN: usize = 32;
@@ -2988,24 +3011,56 @@ mod imp {
         #[test]
         fn a_controller_is_gone_half_a_second_after_its_last_report() {
             const MS: u64 = 1_000_000;
+            let reported = |reported_ns| Controller {
+                reported_ns,
+                ..Default::default()
+            };
+            let back = Some("vr controller reports");
             let mut hand = Reports::default();
-            assert!(!hand.arrived(0, 1000 * MS), "no controller shown");
+            assert_eq!(hand.arrived(&reported(0), 1000 * MS), None, "no report yet");
             assert!(!hand.stopped(9000 * MS), "never there");
-            assert!(hand.arrived(7 * MS, 9000 * MS));
-            assert!(!hand.arrived(8 * MS, 9400 * MS));
-            assert!(
-                !hand.arrived(8 * MS + 60_000, 9800 * MS),
-                "the same report again"
-            );
+            assert_eq!(hand.arrived(&reported(7 * MS), 9000 * MS), back);
+            assert_eq!(hand.arrived(&reported(8 * MS), 9400 * MS), None);
+            let again = reported(8 * MS + 60_000);
+            assert_eq!(hand.arrived(&again, 9800 * MS), None, "the same report");
             assert!(!hand.stopped(9900 * MS), "a short silence");
             assert!(hand.stopped(9900 * MS + 1));
             assert!(!hand.stopped(9999 * MS), "once");
-            assert!(!hand.arrived(8 * MS, 9999 * MS), "an old report");
-            assert!(hand.arrived(9 * MS, 9999 * MS));
+            let old = reported(8 * MS);
+            assert_eq!(hand.arrived(&old, 9999 * MS), None, "an old report");
+            assert_eq!(hand.arrived(&reported(9 * MS), 9999 * MS), back);
+        }
+
+        /// The charge and the power state are in a line when they changed, up or down, ten seconds
+        /// after the line before at the earliest.
+        #[test]
+        fn a_changed_charge_is_logged_once_in_ten_seconds() {
+            const MS: u64 = 1_000_000;
+            let mut hand = Reports::default();
+            // A new report each time.
+            let mut line = |at_ms: u64, charge, power| {
+                let c = Controller {
+                    reported_ns: at_ms * MS,
+                    charge,
+                    power,
+                    ..Default::default()
+                };
+                hand.arrived(&c, at_ms * MS)
+            };
+            let changed = Some("vr controller charge");
+            let back = Some("vr controller reports");
+            assert_eq!(line(1_000, Some(25), Power::Battery), back);
+            assert_eq!(line(10_999, Some(15), Power::Battery), None, "too soon");
+            assert_eq!(line(11_000, Some(15), Power::Battery), changed);
+            assert_eq!(line(30_000, Some(15), Power::Battery), None, "the same");
+            assert_eq!(line(30_001, Some(15), Power::Charging), changed);
+            assert_eq!(line(50_000, Some(25), Power::Charging), changed);
+            assert_eq!(line(70_000, None, Power::Charging), changed);
+            assert_eq!(line(69_000, Some(5), Power::Battery), None, "an old report");
         }
 
         /// A client that falls silent while it shows a controller: the stream's next frame after
-        /// half a second logs the controller as gone.
+        /// half a second logs the controller as gone, with the charge of its newest report.
         #[test]
         fn a_silent_clients_controller_is_logged_as_gone() {
             let dir = tempfile::tempdir().expect("a runtime dir");
@@ -3025,15 +3080,19 @@ mod imp {
                 provenance: pf_frame::Provenance::source(1, 0),
             };
             tracing::subscriber::with_default(log.finish(), || {
-                let shown = Controller {
-                    reported_ns: 1_000_000,
-                    ..Default::default()
-                };
-                let state = State {
-                    controllers: [Some(shown), None],
-                    ..head_at(1.0)
-                };
-                poses.take(1, state);
+                for (seq, charge) in [(1u32, 15), (2, 5)] {
+                    let shown = Controller {
+                        reported_ns: u64::from(seq) * 1_000_000,
+                        charge: Some(charge),
+                        power: Power::Battery,
+                        ..Default::default()
+                    };
+                    let state = State {
+                        controllers: [Some(shown), None],
+                        ..head_at(1.0)
+                    };
+                    poses.take(seq, state);
+                }
                 std::thread::sleep(Duration::from_nanos(plane::STALE_NS + 1));
                 session.on_frame(&frame, None);
             });
@@ -3043,8 +3102,11 @@ mod imp {
                 .filter(|l| l.contains("vr controller"))
                 .collect();
             assert_eq!(lines.len(), 2, "{log}");
-            assert!(lines[0].contains("reports hand=Left"), "{log}");
-            assert!(lines[1].contains("gone hand=Left"), "{log}");
+            let [reports, gone] = ["reports", "gone"].map(|what| format!("vr controller {what}"));
+            let there = format!("{reports} hand=Left charge=15 power=Battery");
+            assert!(lines[0].contains(&there), "{log}");
+            let left = format!("{gone} hand=Left charge=5 power=Battery");
+            assert!(lines[1].contains(&left), "{log}");
         }
 
         fn host(server: VrServer) -> Arc<VrHost> {

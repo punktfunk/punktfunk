@@ -84,6 +84,8 @@ struct OrientedBootstrapResult
 	uint32_t hypotheses{0};
 	//! The accepted (or last attempted) refinement.
 	JointSolveResult refined{};
+	//! Without the candidates of the rivals' own searches.
+	Refused refused{};
 };
 
 /*!

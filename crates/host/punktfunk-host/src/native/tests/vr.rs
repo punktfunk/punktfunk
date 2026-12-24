@@ -5493,3 +5493,56 @@ fn the_gamepad_used_first_is_player_one() {
     driver.join().expect("the driver");
     served.join().expect("the host").expect("it served");
 }
+
+/// A game of Steam's that drew in VR shows no desk while its launch reaper lives, however long ago
+/// it drew, and shows it until its first frame. A flat game beside it brings the desk, ten
+/// seconds after the VR game's last frame. A game with the VR game's pids and another start is a
+/// new one.
+#[test]
+fn a_game_that_drew_in_vr_never_shows_on_the_room_screen() {
+    let test = "a_game_that_drew_in_vr_never_shows_on_the_room_screen";
+    if child(test, true).is_some() {
+        return;
+    }
+    let fake = a_desk();
+    let served = host(19936, 1);
+    let (opts, _) = game(false);
+    let (vr_pid, stop) = (opts.vr_pid.clone(), opts.stop.clone());
+    let driver = drive(opts);
+    let client = dial_room(19936);
+    let vr_game = |start| crate::procscan::ProcRef { pid: 50_000, start };
+    let runs = |games: &[crate::procscan::ProcRef]| *fake.games.lock().unwrap() = games.to_vec();
+
+    runs(&[vr_game(1)]);
+    turns(&client, true);
+    vr_pid.store(50_001, Ordering::SeqCst);
+    turns(&client, false);
+    // The second look from here on starts while the game draws.
+    let looks = || fake.game_looks.load(Ordering::SeqCst);
+    let seen = looks() + 2;
+    trailed(&client, |_| looks() >= seen);
+    vr_pid.store(0, Ordering::SeqCst);
+    // Past the ten seconds, in two reads: one read ends after 900 frames.
+    for _ in 0..2 {
+        stays(&client, false, Duration::from_secs(6));
+    }
+
+    fake.game.store(true, Ordering::SeqCst);
+    turns(&client, true);
+    vr_pid.store(50_001, Ordering::SeqCst);
+    turns(&client, false);
+    vr_pid.store(0, Ordering::SeqCst);
+    stays(&client, false, Duration::from_secs(8));
+    assert!(turns(&client, true) < Duration::from_secs(6));
+
+    fake.game.store(false, Ordering::SeqCst);
+    turns(&client, false);
+    runs(&[vr_game(2)]);
+    turns(&client, true);
+    runs(&[]);
+    turns(&client, false);
+    leaves(client);
+    stop.store(true, Ordering::SeqCst);
+    driver.join().expect("the driver");
+    served.join().expect("the host").expect("it served");
+}
