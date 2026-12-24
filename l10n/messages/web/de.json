@@ -1605,7 +1605,7 @@
 	"profiles_seat_account_new": "Neues Konto",
 	"profiles_seat_account_new_hint": "Punktfunk legt eines an: pf_seat1, pf_seat2 und so weiter.",
 	"profiles_seat_account_existing": "Vorhandenes Konto",
-	"profiles_seat_account_existing_hint": "Ein vorhandenes Standardkonto auf dem Host, mit eigenem Steam und eigenen Spielständen.",
+	"profiles_seat_account_existing_hint": "Ein vorhandenes Konto auf dem Host, mit eigenem Steam und eigenen Spielständen.",
 	"profiles_seat_account_none": "Auf dem Host ist kein Windows-Konto frei.",
 	"profiles_seat_password": "Windows-Passwort",
 	"profiles_seat_account_lock": "Solange ein Seat dieses Konto nutzt, kann sich niemand am Host-Rechner damit anmelden. Entferne das Profil, um das wieder zu erlauben.",

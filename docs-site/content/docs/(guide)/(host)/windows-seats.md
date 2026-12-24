@@ -23,15 +23,15 @@ of Windows.
 Each seat signs in to a Windows account of its own, `pf_seat1` to `pf_seat8`, which Punktfunk
 creates and manages. Nobody signs in to those accounts by hand.
 
-A seat can use an account this PC already has instead: one of its standard accounts, with its own
-Steam and saves. Sign the account out first. Then, under **Add profile**, pick **Own desktop**, then
+A seat can use an account this PC already has instead: an account with its own Steam
+and saves. Sign the account out first. Then, under **Add profile**, pick **Own desktop**, then
 **Existing account**, and enter the account and its Windows password. Punktfunk stores the password
 encrypted on this PC.
 
 - While the account is a seat, nobody can sign in to it at the PC. The seat doesn't start while
   someone is signed in to the account another way.
-- An administrator account can't be a seat. Make a standard account for the player, or change the
-  account to a standard user in Windows.
+- An administrator's account can be a seat, as long as another administrator can still sign in at
+  the PC. See [Games that need administrator rights](#games-that-need-administrator-rights).
 - Only the player can set this seat's [hooks](/docs/automation#hooks), from the seat's own desktop.
 - If Windows wants the password changed, remove the profile, sign in to the account at the PC and
   change the password, then add the profile again.
@@ -141,9 +141,16 @@ To play one of the last group on a seat, add the game itself:
 The seat's account must be able to open the game's folder. A folder on a second drive usually
 works; one inside another person's user folder doesn't.
 
-Seats use standard accounts. A game that needs administrator rights makes Windows ask for an
-administrator's password on the seat each time, so such a game isn't one for a seat. Don't add a
-seat's account to **Administrators**: the seat then refuses to start until you take it out again.
+### Games that need administrator rights
+
+The accounts Punktfunk makes are standard accounts, so they can't start a game that needs
+administrator rights. To allow it, add the seat's account, such as `pf_seat1`, to the
+**Administrators** group in Windows, then stop and start the seat. Windows asks the player each
+time such a game starts, and **Yes** starts it.
+
+An administrator can change the whole PC, open the other seats' files and read Punktfunk's own
+settings. Do this only for a player you would trust at the PC itself. **Doctor** names the seats
+whose account is an administrator.
 
 ## Windows 11
 

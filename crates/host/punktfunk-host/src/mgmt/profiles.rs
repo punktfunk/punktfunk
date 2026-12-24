@@ -670,7 +670,7 @@ fn backend_status(code: Option<&str>) -> StatusCode {
         ) => StatusCode::BAD_REQUEST,
         // `account_at_console` is the older name of `account_signed_in`.
         Some(
-            "account_is_administrator"
+            "account_last_administrator"
             | "account_signed_in"
             | "account_at_console"
             | "account_at_desk"
@@ -1179,7 +1179,7 @@ pub(crate) async fn list_profiles(
         (status = CREATED, description = "The new profile", body = ProfileAdmin),
         (status = BAD_REQUEST, description = "No name, an accent that is not #RRGGBB, an unknown account, or a password missing or refused", body = ApiError),
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
-        (status = CONFLICT, description = "Another profile has that name or account, seats are off (Windows), the door is off (Linux), or an account a seat can't use (an administrator, a system account, the box owner)", body = ApiError),
+        (status = CONFLICT, description = "Another profile has that name or account, seats are off (Windows), the door is off (Linux), or an account a seat can't use (the only administrator, a system account, the box owner)", body = ApiError),
         (status = UNPROCESSABLE_ENTITY, description = "The box already has eight profiles, or as many seats as its seat limit allows", body = ApiError),
         (status = TOO_MANY_REQUESTS, description = "Too many wrong passwords for that account; the sentence says when to try again", body = ApiError),
         (status = SERVICE_UNAVAILABLE, description = "The seat supervisor didn't answer", body = ApiError),

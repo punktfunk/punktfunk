@@ -11,7 +11,9 @@
 //! same groups and the same right, with the person's password. It never gets a comment or a
 //! flag. Releasing it takes back only what adopting gave.
 //!
-//! Membership in Administrators, or a denied remote-interactive logon, makes a seat unusable.
+//! Either kind may be an administrator: Windows keeps no administrator out of another account.
+//! The last one able to sign in at the PC is not adopted, since adopting denies that sign-in.
+//! A denied remote-interactive logon makes a seat unusable.
 //! Deleting needs the same exact identity and an explicit action by the caller. A made account
 //! is deleted with its profile, at the next service start if the profile can't be removed at
 //! once. An adopted account is never deleted. An uninstall that deletes all data has no seat
@@ -40,11 +42,12 @@ use windows::Win32::Foundation::{
 use windows::Win32::NetworkManagement::NetManagement::{
     NERR_GroupExists, NERR_GroupNotFound, NERR_Success, NERR_UserExists, NERR_UserInGroup,
     NERR_UserNotFound, NERR_UserNotInGroup, NetApiBufferFree, NetLocalGroupAdd,
-    NetLocalGroupAddMembers, NetLocalGroupDelMembers, NetUserAdd, NetUserDel, NetUserGetInfo,
-    NetUserGetLocalGroups, LG_INCLUDE_INDIRECT, LOCALGROUP_INFO_1, LOCALGROUP_MEMBERS_INFO_0,
-    LOCALGROUP_MEMBERS_INFO_3, LOCALGROUP_USERS_INFO_0, MAX_PREFERRED_LENGTH,
-    UF_DONT_EXPIRE_PASSWD, UF_NORMAL_ACCOUNT, UF_PASSWD_CANT_CHANGE, UF_SCRIPT, USER_ACCOUNT_FLAGS,
-    USER_INFO_1, USER_INFO_10, USER_PRIV_USER,
+    NetLocalGroupAddMembers, NetLocalGroupDelMembers, NetLocalGroupGetMembers, NetUserAdd,
+    NetUserDel, NetUserGetInfo, NetUserGetLocalGroups, LG_INCLUDE_INDIRECT, LOCALGROUP_INFO_1,
+    LOCALGROUP_MEMBERS_INFO_0, LOCALGROUP_MEMBERS_INFO_2, LOCALGROUP_MEMBERS_INFO_3,
+    LOCALGROUP_USERS_INFO_0, MAX_PREFERRED_LENGTH, UF_ACCOUNTDISABLE, UF_DONT_EXPIRE_PASSWD,
+    UF_NORMAL_ACCOUNT, UF_PASSWD_CANT_CHANGE, UF_SCRIPT, USER_ACCOUNT_FLAGS, USER_INFO_1,
+    USER_INFO_10, USER_PRIV_USER,
 };
 use windows::Win32::Security::Authentication::Identity::{
     LsaAddAccountRights, LsaClose, LsaEnumerateAccountRights, LsaFreeMemory, LsaNtStatusToWinError,
@@ -53,8 +56,8 @@ use windows::Win32::Security::Authentication::Identity::{
 };
 use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows::Win32::Security::{
-    LogonUserW, LookupAccountNameW, LookupAccountSidW, LOGON32_LOGON_NETWORK,
-    LOGON32_PROVIDER_DEFAULT, PSID, SID_NAME_USE,
+    LogonUserW, LookupAccountNameW, LookupAccountSidW, SidTypeGroup, SidTypeUser,
+    LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, PSID, SID_NAME_USE,
 };
 use windows::Win32::UI::Shell::DeleteProfileW;
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY};
@@ -142,7 +145,7 @@ impl AccountManager {
             }
         })?;
         join_seats_group(&seat.account)?;
-        ensure_safe_membership(&seat.account)?;
+        ensure_rdp_member(&seat.account)?;
         ensure_no_remote_deny(&seat.account)?;
         if !has_account_right(&seat.account, DENY_CONSOLE)? {
             return Err(backend_error(
@@ -219,18 +222,19 @@ impl AccountManager {
             .said("account_missing_windows")
             .param("account", account));
         };
-        if contains_name(
-            &local_groups(account)?,
-            &localized_alias(ADMINISTRATORS_SID)?,
-        ) {
+        let admins = localized_alias(ADMINISTRATORS_SID)?;
+        if contains_name(&local_groups(account)?, &admins)
+            && !another_administrator(account, &admins)?
+        {
             return Err(backend_error(
-                "account_is_administrator",
+                "account_last_administrator",
                 format!(
-                    "{account} is an administrator, and seats only work with standard users. Make \
-                     {account} a standard user in Windows, or pick another account."
+                    "{account} is the only administrator who can sign in at this host, and a \
+                     seat's account can't sign in there. Pick another account, or add an \
+                     administrator in Windows first."
                 ),
             )
-            .said("account_is_administrator")
+            .said("account_last_administrator")
             .param("account", account));
         }
         if has_account_right(account, DENY_REMOTE)? {
@@ -438,7 +442,7 @@ fn set_up_account(account: &str, credential: &Credential) -> WinResult<()> {
     verify_password(account, credential, |error| stored_fault(account, error))?;
     add_to_rdp_users(account)?;
     join_seats_group(account)?;
-    ensure_safe_membership(account)?;
+    ensure_rdp_member(account)?;
     ensure_no_remote_deny(account)?;
     add_account_right(account, DENY_CONSOLE)
 }
@@ -887,15 +891,8 @@ fn warn_unless_done(account: &str, result: WinResult<()>) {
     }
 }
 
-fn ensure_safe_membership(account: &str) -> WinResult<()> {
+fn ensure_rdp_member(account: &str) -> WinResult<()> {
     let memberships = local_groups(account)?;
-    let admins = localized_alias(ADMINISTRATORS_SID)?;
-    if contains_name(&memberships, &admins) {
-        return Err(backend_error(
-            "account_is_administrator",
-            format!("managed account '{account}' belongs to Administrators"),
-        ));
-    }
     let rdp = localized_alias(RDP_USERS_SID)?;
     if !contains_name(&memberships, &rdp) {
         return Err(backend_error(
@@ -904,6 +901,109 @@ fn ensure_safe_membership(account: &str) -> WinResult<()> {
         ));
     }
     Ok(())
+}
+
+/// Whether the group `admins` has a member besides `account` who can sign in at the PC: an
+/// enabled local user without the console deny, or a domain's user or group.
+fn another_administrator(account: &str, admins: &str) -> WinResult<bool> {
+    let here = computer_name()?;
+    for (domain, name, kind) in group_members(admins)? {
+        if !domain.eq_ignore_ascii_case(&here) {
+            if [SidTypeUser, SidTypeGroup].contains(&kind) {
+                return Ok(true);
+            }
+            continue;
+        }
+        if kind == SidTypeUser
+            && !name.eq_ignore_ascii_case(account)
+            && account_enabled(&name)?
+            && !has_account_right(&name, DENY_CONSOLE)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The direct members of the local `group`: domain or computer, name, and what each one is.
+fn group_members(group: &str) -> WinResult<Vec<(String, String, SID_NAME_USE)>> {
+    let group = wide(group, "group")?;
+    let mut buffer: *mut u8 = std::ptr::null_mut();
+    let (mut entries, mut total) = (0_u32, 0_u32);
+    // SAFETY: `group` is NUL-terminated and the output pointers are live for the call.
+    let status = unsafe {
+        NetLocalGroupGetMembers(
+            PCWSTR::null(),
+            PCWSTR(group.as_ptr()),
+            2,
+            &mut buffer,
+            MAX_PREFERRED_LENGTH,
+            &mut entries,
+            &mut total,
+            None,
+        )
+    };
+    let result = if status != NERR_Success {
+        Err(status_error(
+            "account_group",
+            "NetLocalGroupGetMembers failed",
+            status,
+        ))
+    } else if entries == 0 || buffer.is_null() {
+        Ok(Vec::new())
+    } else {
+        #[expect(
+            clippy::cast_ptr_alignment,
+            reason = "NetAPI aligns the buffer for the level's struct"
+        )]
+        // SAFETY: level 2 returned `entries` consecutive structures in the NetAPI allocation,
+        // which lives until the free below.
+        let members = unsafe {
+            std::slice::from_raw_parts(buffer.cast::<LOCALGROUP_MEMBERS_INFO_2>(), entries as usize)
+        };
+        members
+            .iter()
+            .map(|member| {
+                let full = pwstr_to_string(member.lgrmi2_domainandname)?;
+                let (domain, name) = full.split_once('\\').unwrap_or(("", &full));
+                Ok((domain.into(), name.into(), member.lgrmi2_sidusage))
+            })
+            .collect()
+    };
+    if !buffer.is_null() {
+        // SAFETY: this is the allocation returned by NetLocalGroupGetMembers and is freed once.
+        unsafe {
+            let _ = NetApiBufferFree(Some(buffer.cast()));
+        }
+    }
+    result
+}
+
+/// Whether the local `account` isn't disabled.
+fn account_enabled(account: &str) -> WinResult<bool> {
+    let account = wide(account, "account")?;
+    let mut buffer: *mut u8 = std::ptr::null_mut();
+    // SAFETY: `account` is NUL-terminated and `buffer` receives NetAPI-owned memory.
+    let status =
+        unsafe { NetUserGetInfo(PCWSTR::null(), PCWSTR(account.as_ptr()), 1, &mut buffer) };
+    if status != NERR_Success || buffer.is_null() {
+        return Err(status_error(
+            "account_query",
+            "NetUserGetInfo(level 1) failed",
+            status,
+        ));
+    }
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "NetAPI aligns the buffer for the level's struct"
+    )]
+    // SAFETY: level 1 returned a USER_INFO_1 allocation that remains live until free below.
+    let flags = unsafe { (*buffer.cast::<USER_INFO_1>()).usri1_flags };
+    // SAFETY: `buffer` is the allocation returned by NetUserGetInfo and is freed once.
+    unsafe {
+        let _ = NetApiBufferFree(Some(buffer.cast()));
+    }
+    Ok(flags.0 & UF_ACCOUNTDISABLE.0 == 0)
 }
 
 fn local_groups(account: &str) -> WinResult<Vec<String>> {
@@ -1227,6 +1327,20 @@ mod tests {
         let groups = vec!["Remote Desktop Users".into(), "Users".into()];
         assert!(contains_name(&groups, "REMOTE DESKTOP USERS"));
         assert!(!contains_name(&groups, "Desktop Users"));
+    }
+
+    /// The group reads against this machine's own accounts: an administrator can sign in here,
+    /// and a group nobody made is an error, not an empty one.
+    #[test]
+    fn this_machine_has_an_administrator_who_can_sign_in() {
+        let admins = localized_alias(ADMINISTRATORS_SID).unwrap();
+        assert!(another_administrator("nobody-here", &admins).unwrap());
+        assert!(group_members("punktfunk-no-such-group").is_err());
+        let usable: Vec<_> = group_members(&admins).unwrap();
+        let here = computer_name().unwrap();
+        assert!(usable
+            .iter()
+            .any(|(domain, ..)| domain.eq_ignore_ascii_case(&here)));
     }
 
     /// A refused typed password answers the console's sentence for its Win32 code, naming the

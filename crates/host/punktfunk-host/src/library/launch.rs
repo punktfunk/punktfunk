@@ -165,6 +165,13 @@ fn exec_recipe(entry: &GameEntry) -> Option<ExecRecipe> {
     exec::recipe(entry).or_else(|| emulator::recipe(entry))
 }
 
+/// Whether `cmd.exe` runs `cmdline` as `CreateProcess` would. A plugin's values may be in it, and
+/// `cmd.exe` gives these characters a meaning of its own, some of them inside quotes too.
+#[cfg(any(windows, test))]
+fn reads_the_same_in_cmd(cmdline: &str) -> bool {
+    !cmdline.contains("\\\"") && !cmdline.contains(['%', '&', '|', '<', '>', '^', '\r', '\n'])
+}
+
 // Per-kind launch values. Plugins supply the VALUE; the host builds the URI.
 // Lives here so URI construction stays with launch (design D1). Unparseable
 // or hostile → `None`, never a partial command.
@@ -341,6 +348,22 @@ pub(crate) fn resolvable_launcher_ui(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a line `cmd.exe` can't read as more than one program goes through it.
+    #[test]
+    fn a_line_with_cmd_syntax_does_not_go_through_cmd() {
+        assert!(reads_the_same_in_cmd(
+            r#""D:\Games (x86)\Quail\Quail.exe" -windowed"#
+        ));
+        for line in [
+            r#""D:\Quail.exe" & calc.exe"#,
+            r#""D:\Quail.exe" "%ProgramData%\x""#,
+            r#""D:\Quail.exe" "a\" & calc.exe""#,
+            "\"D:\\Quail.exe\"\ncalc.exe",
+        ] {
+            assert!(!reads_the_same_in_cmd(line), "{line}");
+        }
+    }
 
     #[test]
     fn steam_ui_is_a_closed_two_value_enum() {
