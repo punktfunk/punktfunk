@@ -362,7 +362,8 @@ impl Tree {
     }
 
     /// Takes focus to the target called `id`, from wherever it is. One that a modal node lies over
-    /// gets it once that is gone, and its scroll goes there now. `false` when there is none.
+    /// gets it once that is gone, and its scroll goes there now. A scroll that a finger parked while
+    /// focus was in no node here stays. `false` when there is none.
     pub(crate) fn focus_on(&mut self, id: &str, fire: Fire) -> bool {
         if self.deaf() {
             return false;
@@ -372,6 +373,7 @@ impl Tree {
         let Some(to) = self.targets().iter().copied().find(called) else {
             return false;
         };
+        let away = self.away;
         if self.reach().contains(&to) {
             self.give(to, fire);
         } else {
@@ -379,7 +381,9 @@ impl Tree {
             self.reseat(fire);
             self.behind.push(to);
         }
-        self.follow_again(to);
+        if !away {
+            self.follow_again(to);
+        }
         true
     }
 

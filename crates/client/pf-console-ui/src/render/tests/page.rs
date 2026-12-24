@@ -181,6 +181,24 @@ fn a_page_that_gets_much_shorter_still_shows_something() {
     }
 }
 
+/// Focus that comes from elsewhere, once a finger lifts, leaves the page where that put it. A step
+/// into the page has it show what gets focus.
+#[test]
+fn focus_from_elsewhere_leaves_a_page_where_a_finger_parked_it() {
+    for (parked, stands) in [(true, 60.0), (false, 0.0)] {
+        let (mut tree, scroll) = page(Page::Whole);
+        let block = tree.child(tree.child(scroll, 1), 0);
+        tree.set(block, Attr::Id(Some("first".into())));
+        frame_reduced(&mut tree);
+        tree.leave(&mut |_, _| false);
+        let s = tree.scrolled(scroll).unwrap();
+        (s.follow, s.scroll.offset) = (!parked, 60.0);
+        tree.focus_on("first", &mut |_, _| false);
+        frame_reduced(&mut tree);
+        assert_eq!(offset(&tree, scroll), stands);
+    }
+}
+
 /// A target is drawn where it stands on screen, all of it where a part shows. What the page has
 /// scrolled away is drawn nowhere.
 #[test]
