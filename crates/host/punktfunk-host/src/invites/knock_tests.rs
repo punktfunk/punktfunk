@@ -6,6 +6,7 @@ use super::server::{MAX_PUNCHES, PUNCH_FOR, REGISTER_EVERY};
 use super::tests::{chosen, eventually, in_an_hour, open_with, FakeHost, FakeServer, GRANT};
 use super::*;
 use crate::native_pairing::RECONNECT_GRACE;
+use crate::vdisplay::policy::{fp_hex, ClientOverlay, ModeConflict, Topology};
 use pf_invite::seal::{Denial, Keys, Knock};
 use pf_invite::Message;
 use std::net::UdpSocket;
@@ -291,6 +292,59 @@ fn a_device_comes_back_on_its_token_while_its_record_holds() {
     };
     np.set_access(&fp, past).unwrap();
     assert_eq!(back(&invite, 6, token), Answer::Waiting);
+}
+
+/// What a connect of the friend reads: whether it joins a live stream, and what its own screen
+/// does to the monitors.
+fn shown(invites: &Invites) -> (ModeConflict, Topology) {
+    let friend = fp_hex(Some(FRIEND));
+    let policy = invites.displays.get().effective_for(friend.as_deref());
+    (policy.mode_conflict, policy.topology)
+}
+
+#[test]
+fn a_friend_joins_the_live_stream_unless_it_gets_a_screen_of_its_own() {
+    for (shares_screen, reads) in [
+        (true, (ModeConflict::Join, Topology::Extend)),
+        (false, (ModeConflict::Separate, Topology::Auto)),
+    ] {
+        let grant = Grant {
+            shares_screen,
+            ..GRANT
+        };
+        let (invites, _, invite) = host(grant);
+        ask(&invites, &invite, FRIEND);
+        assert!(invites.displays.configured().is_none(), "only knocked");
+        let_in(&invites, &invite, FRIEND);
+        assert_eq!(shown(&invites), reads);
+        let saved = invites.displays.configured().is_some();
+        assert_eq!(saved, shares_screen);
+    }
+}
+
+#[test]
+fn a_friend_who_comes_back_keeps_the_display_settings_the_operator_changed() {
+    let (invites, np, invite) = host(Grant::DEFAULT);
+    let token = let_in(&invites, &invite, FRIEND);
+    let fp = hex::encode(FRIEND);
+    let mut row = ClientOverlay::default();
+    row.mode_conflict = Some(ModeConflict::Reject);
+    let changed = invites.displays.update(|p| {
+        p.clients.insert(fp.clone(), row);
+        true
+    });
+    assert!(changed.unwrap());
+    let kept = (ModeConflict::Reject, Topology::Auto);
+
+    let back = ask_at(&invites, &invite, (FRIEND, 2), Some(token), Instant::now());
+    assert_eq!(go(back), token);
+    assert!(invites.admit(&FRIEND, &FRIEND, true));
+    assert_eq!(shown(&invites), kept);
+    // Its access ended, and the operator approves it anew.
+    end(&invites, &np, &invite);
+    let next = invites.create(in_an_hour(), Grant::DEFAULT).unwrap();
+    let_in(&invites, &next, FRIEND);
+    assert_eq!(shown(&invites), kept);
 }
 
 /// The invite's end refuses new devices. The friend who plays stays, hears of no end, and comes

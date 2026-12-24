@@ -8,7 +8,6 @@ use crate::invites::{
     Grant, Invite, InviteState, Invites, DEFAULT_LIFETIME, MAX_LIFETIME, PUNKTFUNK_SERVER,
 };
 use crate::native_pairing::PairedClient;
-use punktfunk_core::quic::GRANT_ALL;
 
 #[derive(Serialize, ToSchema)]
 pub(crate) struct InviteList {
@@ -49,6 +48,9 @@ pub(crate) struct InviteInfo {
     until_disconnect: bool,
     /// The device's access lasts as long as the invite.
     until_invite_ends: bool,
+    /// The device joins the stream that is live. While none is, it gets a screen of its own, and
+    /// the host's monitors stay on.
+    shares_screen: bool,
     /// The devices that ask to be let in, oldest first.
     knocks: Vec<InviteKnock>,
     /// The devices that came through this invite and still have access.
@@ -92,20 +94,28 @@ pub(crate) struct InviteDevice {
     admitted_unix: i64,
 }
 
-/// How long the invite is open and what it gives. With no access field a device gets a
-/// controller only, until the invite ends.
+/// How long the invite is open and what it gives. An empty body gives a controller only, for as
+/// long as the invite, and shares the operator's stream.
 #[derive(Deserialize, ToSchema)]
 pub(crate) struct CreateInvite {
     /// Seconds until the invite ends. Default 86400, a day; 604800, seven days, at most.
     #[schema(example = 86400, minimum = 1, maximum = 604800)]
     lifetime_secs: Option<i64>,
-    /// Grant mask for each device let in. Reserved bits are refused (400).
+    /// Grant mask for each device let in. Default: a controller only. Reserved bits are refused
+    /// (400).
     grants: Option<u32>,
-    /// Seconds a device keeps its access, counted from when it is let in. Omit it beside
-    /// `grants` for access that stays.
+    /// Seconds a device keeps its access, counted from when it is let in.
     expires_in_secs: Option<u64>,
     /// End a device's access once it disconnects. Needs `grants` or `expires_in_secs`.
     until_disconnect: Option<bool>,
+    /// End a device's access with the invite. Default: true, unless `expires_in_secs` or
+    /// `until_disconnect` ends it, and refused (400) beside those. `false` with neither is access
+    /// without an end.
+    until_invite_ends: Option<bool>,
+    /// A device let in joins the stream that is live. While none is, it gets a screen of its own,
+    /// and the host's monitors stay on. Default: true. Saved as the device's display settings when
+    /// it is let in, unless it has some. `false` saves none: the host's own settings apply.
+    shares_screen: Option<bool>,
 }
 
 fn info(invites: &Invites, invite: &Invite) -> InviteInfo {
@@ -140,6 +150,7 @@ fn info(invites: &Invites, invite: &Invite) -> InviteInfo {
         access_secs: invite.grant.secs,
         until_disconnect: invite.grant.until_disconnect,
         until_invite_ends: invite.grant.with_invite,
+        shares_screen: invite.grant.shares_screen,
         knocks: invite.asking().map(knock).collect(),
         devices: devices.map(device).collect(),
     }
@@ -218,18 +229,24 @@ pub(crate) async fn create_invite(
     }) {
         return r;
     }
+    let until_disconnect = req.until_disconnect.unwrap_or(false);
+    let ends_itself = req.expires_in_secs.is_some() || until_disconnect;
+    if ends_itself && req.until_invite_ends == Some(true) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "until_invite_ends does not go with expires_in_secs or until_disconnect",
+        );
+    }
     if let Some(code) = invites.unavailable() {
         return api_error_coded(StatusCode::CONFLICT, code.0);
     }
     let expires_unix = crate::clock::unix_secs() + lifetime;
-    let grant = match (req.grants, req.expires_in_secs) {
-        (None, None) => Grant::DEFAULT,
-        (grants, secs) => Grant {
-            grants: grants.unwrap_or(GRANT_ALL),
-            secs,
-            until_disconnect: req.until_disconnect.unwrap_or(false),
-            with_invite: false,
-        },
+    let grant = Grant {
+        grants: req.grants.unwrap_or(Grant::DEFAULT.grants),
+        secs: req.expires_in_secs,
+        until_disconnect,
+        with_invite: req.until_invite_ends.unwrap_or(!ends_itself),
+        shares_screen: req.shares_screen.unwrap_or(true),
     };
     match invites.create(expires_unix, grant) {
         Ok(invite) => {

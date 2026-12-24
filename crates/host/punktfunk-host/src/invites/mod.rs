@@ -10,6 +10,7 @@
 
 use crate::mgmt::shared::Code;
 use crate::native_pairing::{Access, NativePairing};
+use crate::vdisplay::policy::DisplayPolicyStore;
 use pf_invite::seal::Answer;
 use pf_invite::Addrs;
 use serde::{Deserialize, Serialize};
@@ -39,8 +40,8 @@ pub(crate) const MAX_LIFETIME: i64 = 7 * 24 * 3600;
 /// The longest host label a client reads from a link, in characters.
 const MAX_NAME: usize = 64;
 
-/// The access the operator picked for the devices of an invite. Its time runs from the moment
-/// a device is let in, so the end of a device's access is worked out then.
+/// What the operator picked for the devices of an invite: their access, and the screen they see.
+/// The access runs from the moment a device is let in, so its end is worked out then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Grant {
     /// `GRANT_*` bits.
@@ -51,6 +52,9 @@ pub(crate) struct Grant {
     pub(crate) until_disconnect: bool,
     /// The access lasts as long as the invite. `secs` and `until_disconnect` are unset beside it.
     pub(crate) with_invite: bool,
+    /// The device joins the stream that is live, and never turns the operator's monitors off
+    /// ([`knocks::share_screen`]). Unset, it gets a screen by the host's own rules.
+    pub(crate) shares_screen: bool,
 }
 
 impl Grant {
@@ -60,6 +64,7 @@ impl Grant {
         secs: None,
         until_disconnect: false,
         with_invite: true,
+        shares_screen: true,
     };
 
     /// The access of a device that is let in at `unix`, through an invite that ends at
@@ -222,6 +227,8 @@ pub(crate) struct Invites {
     host_name: String,
     /// The pairing records, which the devices let in get.
     np: Arc<NativePairing>,
+    /// The display settings each device let in gets a row of its own in.
+    displays: &'static DisplayPolicyStore,
     state: Mutex<State>,
     /// Wakes [`server::run`]: an invite was made or closed, or the server setting changed.
     changed: Notify,
@@ -236,6 +243,7 @@ impl Invites {
         refused: impl Fn() -> Option<Code> + Send + Sync + 'static,
         host: LinkHost,
         np: Arc<NativePairing>,
+        displays: &'static DisplayPolicyStore,
     ) -> Self {
         let kept = load(&path);
         let name: String = host.name.chars().take(MAX_NAME).collect();
@@ -252,6 +260,7 @@ impl Invites {
             link_host,
             host_name: host.name.to_string(),
             np,
+            displays,
             changed: Notify::new(),
         };
         invites.sweep(&mut invites.state());

@@ -68,6 +68,7 @@ fn open_invites(
             name: host_name,
         },
         np,
+        crate::vdisplay::policy::prefs(),
     ))
 }
 

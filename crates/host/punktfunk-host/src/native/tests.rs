@@ -5160,7 +5160,7 @@ fn an_internet_request_is_listed_and_sent_to_its_pin() {
 #[test]
 fn an_approved_invite_knock_is_paired_by_its_ml_dsa_87_handshake() {
     use crate::invites::knock_tests::{ask, asking};
-    use crate::invites::tests::in_an_hour;
+    use crate::invites::tests::{displays, in_an_hour};
     use crate::invites::{Grant, Invites, LinkHost};
     let _registry = crate::session_status::tests::registry_lock();
     let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
@@ -5176,12 +5176,15 @@ fn an_approved_invite_knock_is_paired_by_its_ml_dsa_87_handshake() {
     let file = store.with_file_name("invites.json");
     // Nothing answers there: the test hands in the knocks itself.
     let server = || "127.0.0.1:9".to_string();
-    let invites = Arc::new(Invites::open(file, server, || None, label, np.clone()));
+    let shown = displays();
+    let invites = Invites::open(file, server, || None, label, np.clone(), shown);
+    let invites = Arc::new(invites);
     let grant = Grant {
         grants: punktfunk_core::quic::GRANT_PRESET_VIEW_ONLY,
         secs: Some(3600),
         until_disconnect: false,
         with_invite: false,
+        shares_screen: true,
     };
     let invite = invites.create(in_an_hour(), grant).unwrap();
     let identity = || {
@@ -5225,6 +5228,8 @@ fn an_approved_invite_knock_is_paired_by_its_ml_dsa_87_handshake() {
             assert!(rec.expires_unix.is_some());
             assert_eq!(rec.pin, None);
             assert_eq!(rec.key_algorithm.as_deref(), Some("mldsa87"));
+            // Kept under the name the session looks its display settings up by.
+            assert!(shown.get().overlay_for(Some(&rec.fingerprint)).is_some());
             conn.close(0u32.into(), b"");
             invites.close(&invite.id).unwrap();
         }
