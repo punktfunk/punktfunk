@@ -24,7 +24,7 @@ use taffy::{NodeId, TaffyTree};
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) struct To(pub(crate) f64, pub(crate) (f64, f64));
 
-/// How a node arrives, once, and for the first three its place in the order at that time. Rows and
+/// How a node arrives, once, and for all but the last its place in the order at that time. Rows and
 /// cards arrive outward from the place of the focused one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(dead_code)] // A component names what it needs.
@@ -33,6 +33,9 @@ pub(crate) enum Enter {
     /// [`super::Look::arrived`], and going where [`super::Attr::Shown`] hides it. Removed, it goes at
     /// once: the next row has its place.
     Row(usize),
+    /// As a row of a list that takes the place of another one on its screen: it arrives though the
+    /// rows of that one have, from the first row on.
+    Anew(usize),
     /// As a card ([`entrances::CARDS`]). The tree raises it to its size and place, and fades it in.
     /// One that comes later than the first arrives on its own. It leaves as [`Absent::CARD`].
     Card(usize),
@@ -346,7 +349,7 @@ impl Motion {
         match self.enter? {
             Enter::From(absent) => Some(absent),
             Enter::Card(_) => Some(Absent::CARD),
-            Enter::Row(_) | Enter::Cell(_) => None,
+            Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_) => None,
         }
     }
 
@@ -497,7 +500,7 @@ impl Tree {
         let reduced = self.reduced;
         let place = |n: &Node| match n.motion.as_ref()?.enter? {
             Enter::Row(i) | Enter::Card(i) | Enter::Cell(i) => Some(i),
-            Enter::From(_) => None,
+            Enter::Anew(_) | Enter::From(_) => None,
         };
         let first = !self.came && self.moving().iter().any(|n| place(self.node(*n)).is_some());
         if first {
@@ -522,6 +525,7 @@ impl Tree {
                 motion.begun = true;
                 motion.coming = match enter {
                     Enter::Row(i) => all.map(|e| (e[0], i)),
+                    Enter::Anew(i) => Some((Entrance::new(entrances::ROWS, 0, age, reduced), i)),
                     Enter::Card(i) => Some(match all.filter(|_| first) {
                         Some(e) => (e[1], i),
                         None => (Entrance::new(entrances::CARDS, i, age, reduced), i),
@@ -700,7 +704,10 @@ impl Tree {
             let off = motion.go(age, dt);
             gone |= !was && motion.gone();
             let mut absent = (motion.absent.filter(|_| !reduced)).unwrap_or(Absent::FADED);
-            let painter = matches!(motion.enter, Some(Enter::Row(_) | Enter::Cell(_)));
+            let painter = matches!(
+                motion.enter,
+                Some(Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_))
+            );
             if painter && motion.absent.is_none() && !reduced && off != 0.0 {
                 let at = row.unwrap_or(EntranceAt::SETTLED);
                 row = Some(EntranceAt {

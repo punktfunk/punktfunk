@@ -30,6 +30,9 @@ pub(crate) fn List(
     /// have no outline of their own.
     #[props(default)]
     card: bool,
+    /// The list takes the place of another one on its screen, and its rows arrive as those did.
+    #[props(default)]
+    anew: bool,
     /// The open text field. Its row is the one with the caret, and what is typed on a keyboard of
     /// the platform goes to `ontyped`.
     #[props(default)]
@@ -49,12 +52,16 @@ pub(crate) fn List(
     let keys: Vec<_> = (0..rows.len()).map(|i| key(&rows, i)).collect();
     let nodes = rows.into_iter().zip(keys).enumerate();
     let nodes = nodes.flat_map(|(i, (mut row, id))| {
+        let enter = match anew {
+            true => Enter::Anew(i),
+            false => Enter::Row(i),
+        };
         let heading = row.header.take().map(|words| {
             rsx! {
                 paint {
                     key: "{id} heading",
                     painter: Painted::new(Heading(words)),
-                    enter: Enter::Row(i),
+                    enter,
                 }
             }
         });
@@ -62,7 +69,7 @@ pub(crate) fn List(
         let row = rsx! {
             Line {
                 key: "{id}",
-                id, i, row, dots, card, input,
+                id, i, row, dots, card, input, enter,
                 at: at == Some(i),
                 onpick, onadjust, onseek, onfocus, ontyped,
             }
@@ -93,6 +100,7 @@ fn Line(
     card: bool,
     at: bool,
     input: Option<Input>,
+    enter: Enter,
     onpick: EventHandler<usize>,
     onadjust: Option<EventHandler<(usize, i32)>>,
     onseek: Option<EventHandler<(usize, f32)>>,
@@ -119,7 +127,7 @@ fn Line(
             value: row.value.clone().filter(|_| row.adjustable),
             number: knob,
             painter: Painted::new(Row { spec: row, dots, card }),
-            enter: Enter::Row(i),
+            enter,
             input,
             ontext: move |e: Event<Zeroizing<String>>| {
                 typed.iter().for_each(|f| f.call(Typed::Text((*e.data()).clone())));

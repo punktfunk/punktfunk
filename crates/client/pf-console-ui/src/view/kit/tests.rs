@@ -36,6 +36,7 @@ struct Rows {
     rows: Vec<RowSpec>,
     at: Option<usize>,
     card: bool,
+    anew: bool,
     heard: Vec<Msg>,
     /// The row that has focus.
     on: Option<usize>,
@@ -91,10 +92,10 @@ impl ScreenState for Rows {
 }
 
 #[component]
-fn View(rows: Vec<RowSpec>, at: Option<usize>, card: bool) -> Element {
+fn View(rows: Vec<RowSpec>, at: Option<usize>, card: bool, anew: bool) -> Element {
     rsx! {
         List {
-            rows, at, card,
+            rows, at, card, anew,
             onpick: |i| send(Msg::Pick(i)),
             onadjust: |(i, by)| send(Msg::Adjust(i, by)),
             onseek: |(i, to)| send(Msg::Seek(i, to)),
@@ -112,6 +113,7 @@ impl Drawn for Rows {
             rows: self.rows.clone(),
             at: self.at,
             card: self.card,
+            anew: self.anew,
         }
     }
 }
@@ -124,6 +126,7 @@ fn bed_at(rows: Vec<RowSpec>, at: Option<usize>, card: bool) -> Bed {
         rows,
         at,
         card,
+        anew: false,
         heard: Vec::new(),
         on: None,
     };
@@ -667,6 +670,31 @@ fn the_rows_arrive_once() {
     bed.screen.state_mut().rows = other;
     let now = Shot::of(&mut bed);
     assert!(now.same(&there, last), "it does not arrive again");
+}
+
+/// A list that takes the place of another one arrives as that one did, and the one before it stands
+/// at once as it is back.
+#[test]
+fn a_list_in_the_place_of_another_arrives() {
+    let mut bed = bed(values(&["Native"; 6]));
+    bed.settle();
+    let there = Shot::of(&mut bed);
+    let last = bed.place("row 5");
+    let rows = bed.screen.rows.clone();
+    let mut menu = rows.clone();
+    for (i, row) in menu.iter_mut().enumerate() {
+        row.id = Some(format!("other {i}"));
+    }
+    let state = bed.screen.state_mut();
+    (state.rows, state.anew) = (menu, true);
+    bed.frames(2);
+    let coming = Shot::of(&mut bed);
+    assert!(coming.brightest(last) < there.brightest(last) / 2);
+    bed.settle();
+    assert!(Shot::of(&mut bed).same(&there, bed.rect));
+    let state = bed.screen.state_mut();
+    (state.rows, state.anew) = (rows, false);
+    assert!(Shot::of(&mut bed).same(&there, last));
 }
 
 /// The rows, their plate and the scroll go by the rules of motion on a pad's steps, past an end,
