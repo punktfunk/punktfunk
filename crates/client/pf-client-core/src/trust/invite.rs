@@ -93,7 +93,7 @@ impl HostInvite {
     }
 
     /// Whether both are one invite: one server and one secret there.
-    fn same_invite(&self, other: &HostInvite) -> bool {
+    pub(crate) fn same_invite(&self, other: &HostInvite) -> bool {
         (&self.server, self.secret) == (&other.server, other.secret)
     }
 
@@ -337,8 +337,7 @@ mod tests {
         assert_eq!(known.hosts[2].name, "Desk");
     }
 
-    /// A link with a saved host's ML-DSA-87 pin, pending or confirmed, is that host's: its
-    /// token goes with the join. The screen still shows the link's name, and the record keeps
+    /// A link with a saved host's ML-DSA-87 pin, pending or confirmed, is that host's. The screen still shows the link's name, and the record keeps
     /// its own invite until the join got in.
     #[test]
     fn a_link_for_a_saved_host_changes_it_only_once_in() {
@@ -350,7 +349,7 @@ mod tests {
             let host = target(CODE, &known);
             assert_eq!(host.name, "Label");
             assert_eq!(host.id, known.hosts[0].id);
-            assert_eq!(host.invite.as_ref().unwrap().rejoin, Some([9; 16]));
+            assert_eq!(host.invite.as_ref().unwrap().rejoin, None);
             for why in failures() {
                 assert!(!known.end_join(&host, Err(why)), "{why:?}");
             }
@@ -366,6 +365,23 @@ mod tests {
                 (invite.server.as_str(), invite.rejoin),
                 ("a.example", Some([1; 16]))
             );
+        }
+    }
+
+    /// A link with the saved host's pin but another server or another code is another invite.
+    #[test]
+    fn a_token_goes_only_with_the_invite_it_came_with() {
+        let mut known = KnownHosts::default();
+        let own = link(CODE, "Label");
+        let host = HostTarget::invited(&own, &known).unwrap();
+        known.end_join(&host, Ok(&joined(1, "Desk")));
+        let mut elsewhere = own.clone();
+        elsewhere.invite.as_mut().unwrap().server = "b.example".into();
+        let other = link(&"z".repeat(16), "Label");
+        for (link, token) in [(own, Some([1; 16])), (elsewhere, None), (other, None)] {
+            let host = HostTarget::invited(&link, &known).unwrap();
+            assert_eq!(host.id, HostTarget::from(&known.hosts[0]).id);
+            assert_eq!(host.invite.unwrap().rejoin, token);
         }
     }
 
@@ -397,7 +413,7 @@ mod tests {
     }
 
     /// The first connect saves the host, each later one replaces the rejoin token, and a new
-    /// link replaces the invite but not the token.
+    /// link replaces the invite once the join got in.
     #[test]
     fn a_joined_host_is_saved_with_its_invite() {
         let mut known = KnownHosts::default();
@@ -425,7 +441,7 @@ mod tests {
         );
 
         let newer = target(&"z".repeat(16), &known);
-        assert_eq!(newer.invite.as_ref().unwrap().rejoin, Some([2; 16]));
+        assert_eq!(newer.invite.as_ref().unwrap().rejoin, None);
         assert!(known.end_join(&newer, Ok(&joined(3, "Den"))));
         assert_eq!(known.hosts.len(), 1);
         let kept = known.hosts[0].invite.as_ref().unwrap();

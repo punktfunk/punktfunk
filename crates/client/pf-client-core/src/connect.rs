@@ -148,10 +148,13 @@ impl HostTarget {
     /// The host an invite link leads to, `None` for any other link. It goes by the name in the
     /// link, else by the start of its pin, and never by a saved host's: the link is text from
     /// whoever sent it. A saved host that holds the link's ML-DSA-87 pin
-    /// ([`KnownHosts::invited`]) lends its record and its rejoin token.
+    /// ([`KnownHosts::invited`]) lends its record. It lends its rejoin token only to the invite
+    /// the token came with: a proof of it shown to another server could be shown again to the
+    /// host's own. Through any other link the device asks as if for the first time.
     pub fn invited(link: &DeepLink, known: &KnownHosts) -> Option<HostTarget> {
         let invite = link.invite.as_ref()?;
         let saved = known.invited(invite).map(|i| &known.hosts[i]);
+        let held = saved.and_then(|h| h.invite.as_ref());
         let new = || {
             let port = crate::deeplink::DEFAULT_PORT;
             HostTarget::typed(String::new(), String::new(), port).dialing(&invite.key())
@@ -160,7 +163,9 @@ impl HostTarget {
         Some(HostTarget {
             name: link.name.clone().unwrap_or_else(pin_start),
             invite: Some(Box::new(HostInvite {
-                rejoin: saved.and_then(|h| h.invite.as_ref()?.rejoin),
+                rejoin: held
+                    .filter(|i| i.same_invite(invite))
+                    .and_then(|i| i.rejoin),
                 ..invite.clone()
             })),
             ..saved.map_or_else(new, HostTarget::from)

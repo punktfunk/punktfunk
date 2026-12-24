@@ -1659,8 +1659,8 @@ mod tests {
         }
     }
 
-    /// An invite link joins a host this device never saved. One for a saved host goes with its
-    /// rejoin token under the link's own name. A host with an invite wakes for no link and has
+    /// An invite link joins a host this device never saved. The link a saved
+    /// host came with carries its rejoin token, under the link's own name. A host with an invite wakes for no link and has
     /// no shelf.
     #[test]
     fn an_invite_link_joins_its_host() {
