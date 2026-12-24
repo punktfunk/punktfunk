@@ -147,12 +147,12 @@ start_server() {
 }
 
 # A join opens no screen, but the host turns every connect away while it finds no desktop. Pinned
-# to gamescope, which it starts itself for a stream, it needs none.
+# to gamescope, which it starts itself for a stream, it needs none. start_host [compositor]
 start_host() {
   mkdir -p /tmp/host
   ip netns exec host env -i PATH="$PATH" HOME=/tmp/host PUNKTFUNK_MGMT_TOKEN=rig NO_COLOR=1 \
-    PUNKTFUNK_COMPOSITOR=gamescope RUST_LOG=info,punktfunk_host::invites=debug \
-    punktfunk-host serve --no-mdns > /out/host.log 2>&1 &
+    PUNKTFUNK_COMPOSITOR="${1-gamescope}" RUST_LOG=info,punktfunk_host::invites=debug \
+    punktfunk-host serve --no-mdns >> /out/host.log 2>&1 &
   HOST=$!
   for _ in $(seq 60); do
     if api GET /invites >/dev/null 2>&1; then return; fi
@@ -265,17 +265,29 @@ case_8() { # the friend moves to another network
   comes_back moved
 }
 
+case_9() { # the host lets the friend in, then refuses the session: it has no desktop
+  kill $HOST; wait $HOST || true
+  start_host ""
+  new_invite; asks first; decide approve; ends
+  check "the session is refused" says '"reject":"setup-failed"'
+  join second; ends
+  check "refused again" says '"reject":"setup-failed"'
+  if says '"waiting"'; then bad "without an approval"; else ok "without an approval"; fi
+  kill $HOST; wait $HOST || true
+  start_host
+}
+
 cleanup() { kill ${HOST:-} ${SERVER:-} 2>/dev/null || true; }
 trap cleanup EXIT
 
 ip netns add rig-check && ip netns del rig-check && nft --version >/dev/null
-mkdir -p /out/probe; : > /out/probe/result.txt; : > /out/server.log
+mkdir -p /out/probe; : > /out/probe/result.txt; : > /out/server.log; : > /out/host.log
 network
 say "routers"; verify_routers
 start_server; start_host
 api PATCH /host/settings "{\"invite_server\":\"33.0.0.7:$PORT\"}" >/dev/null
 
-for n in ${*:-1 2 3 4 5 6 7 8}; do
+for n in ${*:-1 2 3 4 5 6 7 8 9}; do
   CASE=case-$n; mkdir -p "/out/$CASE"; : > "/out/$CASE/result.txt"
   from=$(wc -l < /out/host.log)
   nat routerA ordinary; nat routerB ordinary; plug friend routerB 2 10
