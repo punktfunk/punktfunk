@@ -74,6 +74,10 @@ stating in the policy text anyway, because they are true and pre-empt questions:
 > von uns. Wir betreiben für den Streaming-Betrieb keine Vermittlungs-, Relay- oder Cloud-Dienste
 > und haben zu keinem Zeitpunkt Zugriff auf die Inhalte einer Sitzung.
 >
+> In VR überträgt Ihr Gerät außerdem, wie Sie Kopf und Hände bewegen, und mit Ihrer Zustimmung auch,
+> wohin Sie blicken. Der Host gibt das an SteamVR weiter, wo es die von Ihnen gestarteten Spiele
+> lesen können. Weder App noch Host speichern diese Daten.
+>
 > **Was auf dem Gerät bleibt.** Die App speichert lokal auf Ihrem Gerät: die von Ihnen
 > hinzugefügten oder im Netzwerk gefundenen Hosts, Ihre Einstellungen und Presets sowie einen
 > kryptografischen Schlüssel, mit dem sich Ihr Gerät gegenüber einem gekoppelten Host ausweist
@@ -116,6 +120,10 @@ stating in the policy text anyway, because they are true and pre-empt questions:
 > your microphone, if you switch it on — travel only between your device and that host, encrypted,
 > without passing through any server of ours. We operate no brokering, relay, or cloud service for
 > streaming, and we have no access to the contents of a session at any point.
+>
+> In VR, your device also sends how your head and hands move and, if you agree, where you look.
+> Your host passes this to SteamVR, where the games you run can read it. Neither the app nor the
+> host stores it.
 >
 > **What stays on your device.** The app stores locally on your device: the hosts you have added or
 > discovered on your network, your settings and presets, and a cryptographic key your device uses
