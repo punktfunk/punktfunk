@@ -89,11 +89,14 @@ const MOVED_NS: i64 = MS / 2;
 /// How long the place of a flash that was seen counts. Two devices' clocks run 0.2 ms apart
 /// meanwhile.
 const GOOD_NS: i64 = 30_000 * MS;
-/// A controller's clock and the headset's are compared this often, for the last half an hour, and
+/// A controller's clock and the headset's are compared this often, for the last 20 minutes, and
 /// each value with those of the last six minutes. With less, the link's own changes count more.
 /// With more, one step of the link bends the line for longer.
 const LINE_EACH_NS: i64 = 15_000 * MS;
-const LINE_VALUES: usize = 128;
+const LINE_VALUES: usize = 80;
+/// A clock's rate changes slowly, as it warms. The one of the line is that of the middle of its
+/// time.
+const LINE_HALF_NS: i64 = LINE_VALUES as i64 * LINE_EACH_NS / 2;
 const LINE_PAIR_NS: i64 = 360_000 * MS;
 /// How fast they run apart counts half after this time, and nearly whole after 5 minutes. In two
 /// sessions it was off by 4 millionths on average after 2 minutes, by 1.3 after 5, by 0.5 after 8.
@@ -242,8 +245,10 @@ impl Line {
             let near = pairs.filter(|(ns, _)| *ns <= LINE_PAIR_NS);
             slopes.extend(near.map(|(ns, apart_ns)| apart_ns as f64 * 1e6 / ns as f64));
         }
-        slopes.sort_unstable_by(f64::total_cmp);
-        self.slope = slopes.get(slopes.len() / 2).copied().unwrap_or(0.0);
+        let half = slopes.len() / 2;
+        if !slopes.is_empty() {
+            self.slope = *slopes.select_nth_unstable_by(half, f64::total_cmp).1;
+        }
     }
 
     /// The time it is known for, in seconds.
@@ -419,9 +424,12 @@ struct Hand {
     /// that placed the hand.
     solved: u32,
     placed: u32,
-    /// Where a flash was beside the exposure as its delay was proven, or moved, and when.
-    held: Option<(i64, i64)>,
-    /// How far its place ran on from there with the two devices' clocks.
+    /// Where a flash was beside the exposure as its delay was proven, or moved.
+    held: Option<i64>,
+    /// How far the two devices' clocks had run on from then to a moment, and that moment: the one
+    /// their rate is measured round.
+    ran: (i64, i64),
+    /// How far the flash's place is from `held` now, a look aside.
     run: i64,
     /// Commands in a row that did not place the hand. Once a look placed it twice: those since.
     lost: u32,
@@ -876,7 +884,6 @@ impl Timing {
         // The burst's own way ends with the window it is in.
         let known = hand.clock.age() > HAND_WINDOW_NS + SLOT_NS && clocks[1].offset.is_some();
         let held = hand.held.filter(|_| hand.proven() && !hand.aside);
-        let held = held.map(|(place, _)| place);
         Some(HandLight {
             delay_ns: self.known(side).map(around),
             found: hand.delay.is_some(),
@@ -1181,7 +1188,10 @@ impl Timing {
         // Where a flash at `delay` is beside the exposure, as in `Self::flash`.
         let linked = ours + delay - theirs;
         hand.linked = Some(linked);
-        let (from, from_ns) = *hand.held.get_or_insert((linked, now_ns));
+        let from = *hand.held.get_or_insert_with(|| {
+            hand.ran = (0, now_ns);
+            linked
+        });
         let share = hand.placed as f32 / hand.solved.max(1) as f32;
         let placed = hand.placed >= ENOUGH && (hand.look == 0 || share > LOOK_PLACES);
         let missed = !placed && hand.solved >= ENOUGH;
@@ -1199,8 +1209,8 @@ impl Timing {
             Some((_, new, true)) if placed && hand.look != 0 => {
                 delay += new - linked;
                 (hand.delay, hand.linked) = (Some(delay), Some(new));
-                (hand.held, hand.look, hand.found) = (Some((new, told_ns)), 0, None);
-                (hand.run, hand.lost) = (0, 0);
+                (hand.held, hand.look, hand.found) = (Some(new), 0, None);
+                (hand.ran, hand.run, hand.lost) = ((0, told_ns), 0, 0);
                 hand.steps_back += 1;
                 return delay;
             }
@@ -1234,9 +1244,14 @@ impl Timing {
         } else if missed {
             hand.lost += 1;
         }
-        let ran = |rate: f64, since_ns: i64| (rate * ((now_ns - since_ns) / MS) as f64) as i64;
-        let most = ran(PLACE_MOST, told_ns);
-        hand.run += (ran(hand.line.rate(), from_ns) - hand.run).clamp(-most, most);
+        let ran = |rate: f64, ns: i64| (rate * ns as f64 / 1e6) as i64;
+        let (rate, (run, at_ns)) = (hand.line.rate(), hand.ran);
+        // The rate of now says nothing of what is longer ago.
+        let sure_ns = at_ns.max(now_ns - LINE_HALF_NS);
+        hand.ran = (run + ran(rate, sure_ns - at_ns), sure_ns);
+        let most = ran(PLACE_MOST, now_ns - told_ns);
+        let run = hand.ran.0 + ran(rate, now_ns - sure_ns);
+        hand.run += (run - hand.run).clamp(-most, most);
         hand.look = beside(hand.lost) * TRY_NS / 2;
         delay + from + hand.run + hand.look - linked
     }
@@ -1372,6 +1387,9 @@ mod tests {
         /// From one exposure to the next.
         period: i64,
         slower: [f64; 3],
+        /// From this moment on the two controllers' rates change by so many millionths, evenly over
+        /// half an hour.
+        warms: (i64, f64),
         ways: [Vec<(i64, i64)>; 2],
         /// Per hand: the next report in `ways` and when it is sent, and what every report takes
         /// on top.
@@ -1439,6 +1457,7 @@ mod tests {
                 seed,
                 period,
                 slower: SLOWER,
+                warms: (0, 0.0),
                 ways: ways(),
                 next: [(0, 0); 2],
                 longer: [0; 2],
@@ -1482,7 +1501,12 @@ mod tests {
         }
 
         fn device(&self, which: usize, ns: i64) -> f64 {
-            ns as f64 * (1.0 - self.slower[which] * 1e-6) / 1000.0
+            let (from, ppm) = self.warms;
+            let s = (ns - from).max(0) as f64 / 1e9;
+            // How long the whole change would have taken for the same.
+            let whole_s = s.min(1_800.0).powi(2) / 3_600.0 + (s - 1_800.0).max(0.0);
+            let more = if which < 2 { ppm * whole_s * 1e3 } else { 0.0 };
+            (ns as f64 * (1.0 - self.slower[which] * 1e-6) - more) / 1000.0
         }
 
         /// The left one's counter wraps during a long test.
@@ -2968,6 +2992,55 @@ mod tests {
         }
     }
 
+    /// 90 minutes: the right hand in view all the time, the left one for 20 to 120 s and then away
+    /// for 1 to 9 s, each eighth time for 40 s. The clocks' rates change by `warms` millionths from
+    /// the start on, in every other pair of seeds from half an hour on. Returns the light of each
+    /// ten minutes, per hand.
+    fn long(s: Session, warms: f64) -> [Vec<f64>; 2] {
+        let mut w = World::with(CYCLE_NS, KNOWN, s.seed * 7919 + 9);
+        let ppm = if s.seed % 2 == 0 { s.ppm } else { -s.ppm };
+        w.slower = [ppm, ppm, 0.0];
+        let from = w.now;
+        w.warms = (from + i64::from(s.seed / 2 % 2) * 1_800_000 * MS, warms);
+        w.longer = [0, 1].map(|h| s.link(&w, from, 0, 0, h));
+        w.held(8_000);
+        w.dim = s.dim;
+        let (mut turn, mut turns, mut wrong) = (w.now, 0, w.now);
+        let mut all = [Vec::new(), Vec::new()];
+        while w.now < from + 5_400_000 * MS {
+            let (mut light, mut of) = ([0.0; 2], [0.0; 2]);
+            let until = from + (all[0].len() as i64 + 1) * 600_000 * MS;
+            while w.now < until {
+                w.longer = [0, 1].map(|h| s.link(&w, from, 0, 0, h));
+                if w.now >= turn {
+                    turns += 1;
+                    w.view[0] = f64::from(u8::from(turns % 2 == 1));
+                    let secs = match turns % 16 {
+                        0 => 40,
+                        n if n % 2 == 0 => 1 + w.random(9),
+                        _ => 20 + w.random(101),
+                    };
+                    turn = w.now + secs * 1_000 * MS;
+                }
+                if s.wrong_ms > 0 && w.now >= wrong {
+                    w.on_other[0] ^= true;
+                    let rest = 1_000 + w.random(5_000);
+                    wrong = w.now + if w.on_other[0] { s.wrong_ms } else { rest } * MS;
+                }
+                w.on_other[0] &= w.view[0] == 0.0;
+                w.run(500);
+                for h in (0..2).filter(|&h| w.view[h] > 0.0) {
+                    light[h] += w.light[h];
+                    of[h] += 1.0;
+                }
+            }
+            for h in 0..2 {
+                all[h].push(light[h] / of[h]);
+            }
+        }
+        all
+    }
+
     /// Every session is played, on three threads.
     fn play(sessions: &[Session]) -> Vec<(Session, Outcome)> {
         let play = |part: &[Session]| part.iter().map(|s| (*s, s.play())).collect::<Vec<_>>();
@@ -3027,6 +3100,36 @@ mod tests {
         }
     }
 
+    /// Long sessions, as [`grid`] for shorter ones.
+    #[test]
+    #[ignore = "160 sessions of 90 minutes, 2 minutes; prints them"]
+    fn long_grid() {
+        let links = ["real1", "real2", "steps", "shift"];
+        let mut all = Vec::new();
+        for (wrong, dim) in [(0, 0), (800, 2)] {
+            let one = sessions(
+                (&[5_400], &[(0, 0, 0)]),
+                (&links, &[10.0]),
+                (&[wrong], &[dim], 4),
+            );
+            let warms = [0.0, 1.0, -1.0, 2.0, -2.0];
+            all.extend(one.iter().flat_map(|&s| warms.map(|w| (s, w))));
+        }
+        std::thread::scope(|scope| {
+            for part in all.chunks(all.len().div_ceil(3)) {
+                scope.spawn(move || {
+                    for &(s, warms) in part {
+                        let [left, right] = long(s, warms);
+                        println!(
+                            "Long {} warms {warms} dim {} seed {}: L {left:.3?} R {right:.3?}",
+                            s.link, s.dim, s.seed
+                        );
+                    }
+                });
+            }
+        });
+    }
+
     /// Links and clocks as in two sessions, a solver that errs and one that misses dim hands.
     #[test]
     fn hands_have_their_light_in_sessions_like_the_real_ones() {
@@ -3048,6 +3151,49 @@ mod tests {
             light.iter().all(|&l| l > 0.9) && never < 45,
             "{light:?} {never}"
         );
+    }
+
+    /// The two devices' clocks do not run apart at the same rate for 90 minutes: a controller warms
+    /// in the hand. Both hands keep their light in each ten minutes of it.
+    #[test]
+    fn a_clock_whose_rate_changes_keeps_its_hands_light_in_a_long_session() {
+        let all = sessions(
+            (&[5_400], &[(0, 0, 0)]),
+            (&["real1", "steps"], &[10.0]),
+            (&[0], &[0], 4),
+        );
+        std::thread::scope(|scope| {
+            for part in all.chunks(3) {
+                scope.spawn(move || {
+                    for (&s, warms) in part.iter().zip([2.0, -2.0, 1.0]) {
+                        let light = long(s, warms);
+                        println!("{} {} warms {warms}: {light:.2?}", s.link, s.seed);
+                        let mut late = light.iter().flat_map(|l| &l[1..]);
+                        assert!(late.all(|&l| l > 0.7), "{s:?} {warms}: {light:.2?}");
+                    }
+                });
+            }
+        });
+    }
+
+    /// The link jumps in a connection's first minutes, while the hand is out of view. For a while
+    /// that looks like a clock that runs away, and the flash has not gone far when it does no more.
+    #[test]
+    fn a_jump_in_the_first_minutes_does_not_carry_the_flash_away() {
+        for (gone, seed) in [((160, 30, 4), 0), ((4, 4, 30), 2)] {
+            let session = Session {
+                age: 30,
+                gone,
+                link: "jump",
+                ppm: 10.0,
+                wrong_ms: 0,
+                dim: 0,
+                seed,
+            };
+            let out = session.play();
+            println!("{gone:?}: {out:.2?}");
+            assert!(out.light[0] > 0.9, "{out:.2?}");
+        }
     }
 
     /// A hand is back while its flash looks half a step beside its place, and a solver that misses
