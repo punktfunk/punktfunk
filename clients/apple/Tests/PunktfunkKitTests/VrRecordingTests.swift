@@ -137,11 +137,13 @@ final class VrRecordingTests: XCTestCase {
 
     /// A crash loses the last second at most: what came before is in the file without an end.
     func testARecordIsInTheFileWithinASecondOrSo() throws {
-        let r = recording()
+        let r = recording(), start = Date()
         write(r, .motion, [1, 2, 3], at: at(0))
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
-        let end = Date() + 60
-        while !FileManager.default.fileExists(atPath: folder.path), Date() < end { Thread.sleep(forTimeInterval: 0.05) }
+        while !FileManager.default.fileExists(atPath: folder.path), Date() < start + 60 {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
         XCTAssertEqual(of(.motion, VrWrapperTests.records(try file())), [[1, 2, 3]])
         r.end()
     }
@@ -152,7 +154,8 @@ final class VrRecordingTests: XCTestCase {
         }
         XCTAssertNil(try XCTUnwrap(Psvr2Tracker()).recording)
         let asked = try XCTUnwrap(VrRecording.asked(["PUNKTFUNK_VR_RECORD": "1"]))
-        withExtendedLifetime(asked) {}
+        XCTAssertTrue(asked.folder.path.hasSuffix("/Application Support/vr/recordings"), asked.folder.path)
+        XCTAssertGreaterThan(VrRecording.freeOnDisk(), 0)
         ClientLog.tap.withLock { $0 = nil }
         hearLog()
         // A start without a headset: the log goes on, and nothing else comes.
@@ -166,8 +169,9 @@ final class VrRecordingTests: XCTestCase {
 
     // MARK: The disk
 
-    /// The disk takes nothing for 74 MB of light reports. Each write returns all the same; past the
-    /// bound they are dropped, the last note says how many, and later ones are in the file again.
+    /// The disk takes nothing for 74 MB of light reports. Each write returns all the same. Past the
+    /// bound they are dropped, and later ones are in the file again, after a note that says how many
+    /// are missing there.
     func testAStalledDiskHoldsNobodyUp() throws {
         let r = recording(), lights = [UInt8](repeating: 7, count: 36_944), sent = 2000
         disk.suspend()
@@ -179,7 +183,10 @@ final class VrRecordingTests: XCTestCase {
         r.end()
         let records = VrWrapperTests.records(try file()), kept = VrRecording.mostWaiting / (13 + lights.count)
         XCTAssertEqual(of(.lights, records).count, kept + 1)
-        XCTAssertEqual(records.last { $0.stream == Stream.lights.rawValue }?.ns, 2 * ms)
+        let tail = records.suffix(3)
+        XCTAssertEqual(tail.map(\.stream), [Stream.note, .lights, .note].map(\.rawValue))
+        XCTAssertEqual(tail.prefix(2).map(\.ns), [2 * ms, 2 * ms])
+        XCTAssertEqual(notes(records).filter { $0.hasPrefix("dropped=") }, ["dropped=\(sent - kept)"])
         XCTAssertEqual(notes(records).last, "vr recording ended dropped=\(sent - kept) reason=end")
         let end = Date() + 60
         while logged("vr recording can't keep up").isEmpty, Date() < end { Thread.sleep(forTimeInterval: 0.01) }
@@ -209,6 +216,33 @@ final class VrRecordingTests: XCTestCase {
         XCTAssertEqual(of(.lights, records).count, 3)
         XCTAssertEqual(notes(records).last, "vr recording ended dropped=0 reason=low_disk")
         XCTAssertEqual(logged("vr recording ended").count, 1)
+    }
+
+    /// This process may write files of 2.5 MB at most here, so the third chunk goes out in part.
+    /// The file then ends after the second one, and the last note says why.
+    func testAWriteThatFailsLeavesAWholeFile() throws {
+        var old = rlimit()
+        XCTAssertEqual(getrlimit(RLIMIT_FSIZE, &old), 0)
+        var small = old
+        small.rlim_cur = 2_500_000
+        let onSignal = signal(SIGXFSZ, SIG_IGN)
+        XCTAssertEqual(setrlimit(RLIMIT_FSIZE, &small), 0)
+        defer {
+            setrlimit(RLIMIT_FSIZE, &old)
+            signal(SIGXFSZ, onSignal)
+        }
+        let r = recording(), chunk = [UInt8](repeating: 7, count: VrRecording.chunkBytes)
+        for n in 0..<4 {
+            write(r, .lights, chunk, at: at(Int64(n)))
+            disk.sync {}
+        }
+        r.end()
+        let data = try file()
+        guard data.count < 2_100_000 else { return XCTFail("\(data.count) bytes, with a part of the third chunk") }
+        let records = VrWrapperTests.records(data)
+        XCTAssertEqual(of(.lights, records), [chunk, chunk])
+        let last = try XCTUnwrap(notes(records).last)
+        XCTAssertTrue(last.hasPrefix("vr recording ended dropped=0 reason=write:"), last)
     }
 
     func testAFolderThatCannotBeMadeGetsNoRecording() throws {

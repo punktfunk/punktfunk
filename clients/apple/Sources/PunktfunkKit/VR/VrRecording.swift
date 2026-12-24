@@ -45,12 +45,14 @@ final class VrRecording: @unchecked Sendable {
         var timed = false
         /// Bytes of records that are not in the file yet.
         var waiting = 0
+        /// Records that found no room, and how many of them a note in the file tells of.
         var dropped = 0
+        var noted = 0
     }
 
     private struct LowDisk: Error {}
 
-    private let folder: URL
+    let folder: URL
     private let unixNs: UInt64
     private let startNs: Int64
     private let now: @Sendable () -> Int64
@@ -88,11 +90,14 @@ final class VrRecording: @unchecked Sendable {
          queue: DispatchQueue = DispatchQueue(label: "io.unom.punktfunk.vr-recording", qos: .utility)) {
         (self.folder, self.unixNs, self.now, self.queue) = (folder, unixNs, now, queue)
         (startNs, self.freeEvery) = (now(), freeEvery)
-        self.freeBytes = freeBytes ?? {
-            let disk = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
-            return (disk?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
-        }
+        self.freeBytes = freeBytes ?? { Self.freeOnDisk() }
         note("uptime_ns=\(startNs)", at: startNs)
+    }
+
+    /// The room on the volume of the app's container, 0 when macOS does not say.
+    static func freeOnDisk() -> Int64 {
+        let disk = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
+        return (disk?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
     }
 
     // MARK: What is recorded. Any thread but a real-time one; each call copies and returns
@@ -101,14 +106,19 @@ final class VrRecording: @unchecked Sendable {
     func write(_ stream: Stream, _ bytes: UnsafeRawBufferPointer, at ns: Int64) {
         let isLate = state.withLockUnchecked { s -> Bool in
             guard s.live else { return false }
-            let size = 13 + bytes.count
-            guard s.waiting + size <= Self.mostWaiting else {
+            guard s.waiting + 13 + bytes.count <= Self.mostWaiting else {
                 s.dropped += 1
                 return s.dropped == 1
             }
             if s.chunk.isEmpty { s.chunk.reserveCapacity(Self.chunkBytes + 65_536) }
+            let before = s.chunk.count
+            if s.noted < s.dropped {
+                // The hole has its place in the file, also when the last note never gets there.
+                s.noted = s.dropped
+                Self.frame("dropped=\(s.dropped)", sinceStart(ns), into: &s.chunk)
+            }
             Self.frame(stream, bytes, sinceStart(ns), into: &s.chunk)
-            s.waiting += size
+            s.waiting += s.chunk.count - before
             s.begun = s.begun || stream != .note
             guard s.begun else { return false }
             if s.chunk.count >= Self.chunkBytes {
@@ -185,6 +195,10 @@ final class VrRecording: @unchecked Sendable {
         withUnsafeBytes(of: ns.littleEndian) { out.append(contentsOf: $0) }
         withUnsafeBytes(of: UInt32(bytes.count).littleEndian) { out.append(contentsOf: $0) }
         out.append(contentsOf: bytes)
+    }
+
+    private static func frame(_ note: String, _ ns: UInt64, into out: inout [UInt8]) {
+        Array(note.utf8).withUnsafeBytes { frame(.note, $0, ns, into: &out) }
     }
 
     // MARK: What stays out of the file
@@ -287,19 +301,19 @@ final class VrRecording: @unchecked Sendable {
         return made
     }
 
-    /// Closes the file, if there is one, after a last note that says why and how much is missing.
+    /// Closes the file, if there is one, after a last note that says why, and how many records found
+    /// no room before that.
     private func finish(_ reason: String) {
-        let dropped = state.withLock { s -> Int in
-            (s.live, s.full, s.chunk) = (false, [], [])
-            return s.dropped
+        // What still waits is freed after the lock is let go.
+        let (dropped, _) = state.withLock { s -> (Int, [[UInt8]]) in
+            defer { (s.live, s.full, s.chunk) = (false, [], []) }
+            return (s.dropped, s.full + [s.chunk])
         }
         guard let file else { return }
         self.file = nil
         let text = "dropped=\(dropped) reason=\(reason)"
         var last: [UInt8] = []
-        Array("vr recording ended \(text)".utf8).withUnsafeBytes {
-            Self.frame(.note, $0, sinceStart(now()), into: &last)
-        }
+        Self.frame("vr recording ended \(text)", sinceStart(now()), into: &last)
         // A write that failed can have left a part of its chunk.
         try? file.truncate(atOffset: UInt64(length))
         try? file.write(contentsOf: last)
