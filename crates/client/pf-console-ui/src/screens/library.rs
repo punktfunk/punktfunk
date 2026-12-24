@@ -849,6 +849,7 @@ impl LibraryScreen {
                     fx.options(super::card_menu::CardMenu::for_host(&self.host));
                 } else {
                     let cover = self.covers.art.get(&g.id).cloned();
+                    let cover = cover.map(super::card_menu::Cover);
                     fx.options(super::card_menu::CardMenu::for_game(&self.host, g, cover));
                 }
                 Some(MenuPulse::Confirm)

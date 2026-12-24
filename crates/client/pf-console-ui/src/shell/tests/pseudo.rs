@@ -837,7 +837,11 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "card menu: game",
-            Screen::CardMenu(CardMenu::for_game(&host, &game(0, "Hades II"), None)),
+            Screen::CardMenu(Hosted::of(CardMenu::for_game(
+                &host,
+                &game(0, "Hades II"),
+                None,
+            ))),
         ),
         (
             "search",
@@ -847,7 +851,7 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "card menu: connect with",
-            Screen::CardMenu(CardMenu::connect_with(&host)),
+            Screen::CardMenu(Hosted::of(CardMenu::connect_with(&host))),
         ),
         (
             "ring editor",
@@ -930,7 +934,7 @@ fn side_only(g: &mut Gate) {
     let details = CardMenu::title_details_for_test(&hosts()[0], &game, None);
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::CardMenu(details),
+        Screen::CardMenu(Hosted::of(details)),
     ]);
     g.look(&mut s, "title details", true);
 

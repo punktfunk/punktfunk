@@ -618,7 +618,7 @@ impl Outbox {
     /// ([`card_menu::CardMenu::for_host`], [`card_menu::CardMenu::for_game`]);
     /// the menu owns the verbs.
     pub(crate) fn options(&mut self, menu: card_menu::CardMenu) {
-        self.push(Screen::CardMenu(menu));
+        self.push(Screen::CardMenu(Hosted::of(menu)));
     }
 }
 
@@ -693,7 +693,7 @@ screens! {
     /// In-stream ring, editing mode. Raised by the Quick actions settings row.
     RingEditor(Box<ring_editor::RingEditorScreen>),
     KeyComboEditor(Hosted<key_combo_editor::KeyComboEditorScreen>),
-    CardMenu(card_menu::CardMenu),
+    CardMenu(Hosted<card_menu::CardMenu>),
     /// The Games tab's sections: order and switches.
     Customize(Hosted<library::Customize>),
     /// The Background row's cards. Raised by the Interface section.
