@@ -602,6 +602,18 @@ fn the_searches_and_the_matched_lights_are_counted() {
     assert_eq!(w.counts(), [sys::Counts::default(); 2]);
 }
 
+/// A lost hand waits while its sensor is silent. No search is made for it, and none is counted.
+#[test]
+fn a_hand_that_waits_for_its_sensor_counts_no_search() {
+    let mut w = World::new();
+    w.run(1_000, [true; 2]);
+    w.reported += 20 * REPORT_NS;
+    w.run(120, [false; 2]);
+    assert!(w.counts().iter().all(|n| n.searches > 0));
+    w.run(150, [false; 2]);
+    assert_eq!(w.counts(), [sys::Counts::default(); 2]);
+}
+
 /// The left hand's search spends the work of an exposure full of lamps, and the right one's has none.
 /// That exposure is not solved again.
 #[test]

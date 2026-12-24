@@ -98,7 +98,7 @@ typedef struct pf_counts
 	uint32_t searches;
 	uint32_t found;          /* searches that found the hand */
 	uint32_t out_of_budget;  /* searches that ended without it because an exposure's work was spent */
-	uint32_t no_candidate;   /* searches in which too few lights belonged together to try a pose */
+	uint32_t no_candidate;   /* searches with too few lights to try a pose, or only poses that tip the controller over */
 	uint32_t bad_fit;        /* candidates too far from the lights, or with fewer than five of them */
 	uint32_t low_coverage;   /* candidates that fit, but too many lights that should show are missing */
 	uint32_t rival;          /* candidates whose lights the other controller explains as well */

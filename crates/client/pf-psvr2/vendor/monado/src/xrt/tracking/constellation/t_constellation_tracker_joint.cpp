@@ -308,6 +308,15 @@ joint_process(int64_t timestamp_ns,
 	}
 
 	/*
+	 * With the motion sensor silent tipped_over can't tell a slip. A device found now would have it as the expected
+	 * turn once the sensor is back, so the search waits. A device without a turn was never placed: it is searched for.
+	 */
+	auto waits = [&](size_t device) {
+		return relation_has(predictions[device], XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) &&
+		       joint_silent(owner, device, timestamp_ns);
+	};
+
+	/*
 	 * Phase 2: a contest between everything left. Every candidate bootstraps against the same free blobs and the
 	 * best fit wins, claims its blobs, and the rest try again on what remains. Mirror-image rings (left and right
 	 * Sense) can each fit the other's blobs just under the acceptance limits; in replay the right model took the
@@ -317,13 +326,7 @@ joint_process(int64_t timestamp_ns,
 		int best = -1;
 		StereoBootstrapResult best_result;
 		for (size_t i = 0; i < need_bootstrap.size(); i++) {
-			/*
-			 * The motion sensor is silent and tipped_over can't tell a slip. One found now would be the
-			 * expected turn once the sensor is back, so the search waits. A device without a turn was never
-			 * placed: it is searched for.
-			 */
-			if (relation_has(predictions[need_bootstrap[i]], XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) &&
-			    joint_silent(owner, need_bootstrap[i], timestamp_ns)) {
+			if (waits(need_bootstrap[i])) {
 				continue;
 			}
 			StereoBootstrapResult result;
@@ -376,7 +379,9 @@ joint_process(int64_t timestamp_ns,
 		}
 		if (best < 0) {
 			for (size_t device : need_bootstrap) {
-				joint_searched(owner, device, false, devices[device].out_of_budget, devices[device].refused);
+				if (!waits(device)) {
+					joint_searched(owner, device, false, devices[device].out_of_budget, devices[device].refused);
+				}
 			}
 			break;
 		}
