@@ -440,6 +440,7 @@ fn as_component(pill: &Pill) -> Option<PillProps> {
         lead,
         trail,
         ink: pill.ink,
+        fit: 1.0,
         id: None,
         autofocus: false,
         onpress: None,

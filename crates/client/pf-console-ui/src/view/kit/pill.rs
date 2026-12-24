@@ -50,6 +50,9 @@ pub(crate) fn Pill(
     ink: Option<Color4f>,
     /// It is one of a row of choices, and whether it is the chosen one: the ink says that then.
     chosen: Option<bool>,
+    /// Its size on top of the screen's scale. Its words are set at that size, not scaled to it.
+    #[props(default = 1.0)]
+    fit: f64,
     id: Option<String>,
     #[props(default)] autofocus: bool,
     /// Set, a press is OK only where this says that the pill has focus, and brings focus there else.
@@ -62,7 +65,7 @@ pub(crate) fn Pill(
         Some(Trail::Switch(on)) => Some(To(f64::from(u8::from(*on)), springs::FOCUS.kc())),
         _ => None,
     };
-    let corner = |p: widgets::Pill| p.corner_at(p.height(1.0));
+    let corner = |p: widgets::Pill| p.corner_at(p.height(1.0)) * fit as f32;
     let pill = Capsule {
         size,
         look,
@@ -71,6 +74,7 @@ pub(crate) fn Pill(
         trail,
         ink,
         chosen,
+        fit,
     };
     rsx! {
         paint {
@@ -102,6 +106,7 @@ struct Capsule {
     trail: Option<Trail>,
     ink: Option<Color4f>,
     chosen: Option<bool>,
+    fit: f64,
 }
 
 impl Capsule {
@@ -139,7 +144,10 @@ impl Capsule {
 
 impl Painter for Capsule {
     fn measure(&self, fonts: &Fonts, k: f64, _: Option<f32>) -> (f32, f32) {
-        let size = |pill: widgets::Pill| (pill.measure(fonts, k) / k, pill.height(1.0));
+        let size = |pill: widgets::Pill| {
+            let words = pill.measure(fonts, k * self.fit) / k;
+            (words, pill.height(self.fit))
+        };
         let (w, h) = self.now(&|_, _, _, _| {}, (0.0, 0.0), size);
         (w as f32, h as f32)
     }
@@ -154,7 +162,7 @@ impl Painter for Capsule {
                 draw_pick(canvas, ui, fonts, pick.as_ref(), x as f32, y as f32, r);
             }
         };
-        let now = (look.number.unwrap_or(0.0), look.t);
+        let (k, now) = (k * self.fit, (look.number.unwrap_or(0.0), look.t));
         self.now(&face, now, |mut pill| {
             match (self.chosen, look.on) {
                 (None, _) => pill.capsule(canvas, ui, rect, k),

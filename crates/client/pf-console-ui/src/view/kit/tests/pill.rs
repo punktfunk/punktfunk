@@ -137,3 +137,41 @@ fn a_press_on_a_choice_that_aims_is_ok_once_it_has_focus() {
         assert!(bed.screen.reached.ends_with(&["OK"]), "{aims}");
     }
 }
+
+#[component]
+fn Fitted(fit: f64) -> Element {
+    rsx! {
+        Pill { size: Size::Chip, look: Look::Video, label: "End stream", fit }
+    }
+}
+
+/// A pill of half its size on a screen of twice the scale is the same as a whole one on this screen,
+/// down to its words.
+#[test]
+fn a_smaller_pill_is_one_of_a_smaller_scale() {
+    let draw = |fit: f64, k: f64| {
+        let mut host = Host::new(Fitted);
+        let (ui, rect) = (Frame::default(), Rect::from_wh(200.0, 60.0));
+        let mut surface = skia_safe::surfaces::raster_n32_premul((200, 60)).unwrap();
+        let canvas = surface.canvas();
+        let (props, fonts) = (FittedProps { fit }, crate::theme::test_fonts(&[]));
+        let step = |_: &mut Host<FittedProps>, _: ()| FittedProps { fit };
+        Host::frame(
+            &mut host,
+            |h| h,
+            props,
+            canvas,
+            &ui,
+            &fonts,
+            rect,
+            k,
+            0.0,
+            step,
+        );
+        Shot::read(&mut surface)
+    };
+    let (small, whole) = (draw(0.5, 2.0), draw(1.0, 1.0));
+    let all = Rect::from_wh(200.0, 60.0);
+    assert!(whole.brightest(all) > 200, "it shows");
+    assert!(small.same(&whole, all));
+}
