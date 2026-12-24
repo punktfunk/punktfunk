@@ -835,8 +835,9 @@ impl<'a> Walk<'a> {
     /// viewport holds the plate's outset around the focused node; past an end it does only while the
     /// scroll rests on that end. A sideways scroll is cut there, a list fades, and so does a sideways
     /// one of words ([`super::Tight`]). A list that runs on under the shell's trays
-    /// ([`super::Attr::Under`]) is cut where the canvas ends. At the tree's own side a sideways one is
-    /// not cut in view, and it cuts nothing above or below it: a plate's shadow falls there.
+    /// ([`super::Attr::Under`]) is cut where the canvas ends. At the tree's own side a page and a
+    /// sideways one are not cut in view: a push shows the whole screen smaller than it is. A sideways
+    /// one cuts nothing above or below it: a plate's shadow falls there.
     fn scroll(&mut self, node: NodeId, s: &Scrolled, mut rect: Rect, view: &View, look: Look<'a>) {
         rect.top += s.start.pos as f32;
         rect.bottom += s.end.pos as f32;
@@ -845,6 +846,9 @@ impl<'a> Walk<'a> {
         let past = |hidden: f32| if hidden > 0.5 { 0.0 } else { air };
         let blurs = crate::blur::active();
         let runs_on = s.under.is_some() && !self.covered;
+        let tree = self.get(self.root).rect.with_offset(view.at);
+        let more = |at_side: bool| if at_side { tree.width() * BESIDE } else { 0.0 };
+        let (left, right) = (rect.left <= tree.left, rect.right >= tree.right);
         let mut clip = match s.axis {
             Axis::Vertical if s.page.is_some() => {
                 let all = self.canvas.local_clip_bounds().unwrap_or(rect);
@@ -853,7 +857,8 @@ impl<'a> Walk<'a> {
                     false => rect.top,
                 };
                 let bottom = rect.bottom.max(all.bottom);
-                Rect::from_ltrb(rect.left - air, top, rect.right + air, bottom)
+                let (left, right) = (air.max(more(left)), air.max(more(right)));
+                Rect::from_ltrb(rect.left - left, top, rect.right + right, bottom)
             }
             Axis::Vertical if runs_on => {
                 let all = self.canvas.local_clip_bounds().unwrap_or(rect);
@@ -874,16 +879,12 @@ impl<'a> Walk<'a> {
                 let more = s.beyond.unwrap_or(0.0) * self.k as f32;
                 rect.with_outset((more, air))
             }
-            Axis::Horizontal => {
-                let all = self.get(self.root).rect.with_offset(view.at);
-                let more = |at_side: bool| if at_side { all.width() * BESIDE } else { 0.0 };
-                Rect::from_ltrb(
-                    rect.left - past(offset).max(more(rect.left <= all.left)),
-                    rect.top - air,
-                    rect.right + past(max - offset).max(more(rect.right >= all.right)),
-                    rect.bottom + air,
-                )
-            }
+            Axis::Horizontal => Rect::from_ltrb(
+                rect.left - past(offset).max(more(left)),
+                rect.top - air,
+                rect.right + past(max - offset).max(more(right)),
+                rect.bottom + air,
+            ),
         };
         clip = view.within(clip);
         let sides = clip;

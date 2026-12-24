@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::blur::{set_style_override, Style};
+use crate::widgets::PLATE_AIR;
 use MenuDir::{Down, Up};
 
 /// Twenty blocks 50 high, two of them to a line that says it is shown whole, in a page with 40 px
@@ -142,6 +143,27 @@ fn a_page_is_drawn_to_the_ends_of_the_canvas() {
     set_style_override(Some(Style::Off));
     assert_eq!(drawn(Page::Whole), (88, 299));
     set_style_override(None);
+}
+
+/// At a side of the tree a page shows what lies past that side, a tenth of the width of it: a screen
+/// that another pushes away is drawn smaller. At a side of its own it holds the plate's outset.
+#[test]
+fn a_page_is_not_cut_at_the_side_of_the_tree() {
+    let (mut tree, scroll) = page(Page::Whole);
+    let sides = |tree: &mut Tree| {
+        frame_reduced(tree);
+        let cut = tree.places.rect(tree::id(scroll)).unwrap();
+        (cut.left, cut.right)
+    };
+    assert_eq!(sides(&mut tree), (-40.0, 440.0));
+    let (row, side) = (tree.create(Kind::Row), tree.create(Kind::Column));
+    tree.set(row, Attr::Grow(true));
+    tree.set(side, Attr::Width(Some(100.0)));
+    tree.insert(scroll, row, false);
+    tree.append(row, side);
+    tree.append(row, scroll);
+    let air = PLATE_AIR as f32;
+    assert_eq!(sides(&mut tree), (100.0 - air, 440.0));
 }
 
 /// What a sideways scroll holds shows wherever in the page that scroll stands.
