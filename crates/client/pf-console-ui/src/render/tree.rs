@@ -628,6 +628,10 @@ pub(crate) struct Tree {
     pub(super) vacated: Option<Rect>,
     /// What took the place of a focused node that is gone, in its scroll.
     pub(super) heir: Option<NodeId>,
+    /// The focused node is gone from a scroll that goes only as far as focus needs
+    /// ([`Follow::AsNeeded`]). It has no heir: the nearest one gets focus, once a frame has laid the
+    /// scroll out without the node.
+    pub(super) closes_up: bool,
     /// A target that came and asks for focus ([`Attr::Autofocus`]).
     pub(super) comes: Option<NodeId>,
     /// Focus is outside the tree ([`Tree::leave`]).
@@ -726,6 +730,7 @@ impl Default for Tree {
             focus: None,
             vacated: None,
             heir: None,
+            closes_up: false,
             comes: None,
             away: false,
             behind: Vec::new(),
@@ -1795,7 +1800,8 @@ impl Tree {
     }
 
     /// Finds each scroll's current target again among the ones it holds now. Where it is gone, the
-    /// one that took its place is current.
+    /// one that took its place is current, and gets the focus the gone one had, but for a scroll that
+    /// only goes as needed: there [`Self::closes_up`] is set.
     fn keep_current(&mut self) {
         for i in 0..self.scrolls().len() {
             let scroll = self.scrolls()[i];
@@ -1816,12 +1822,16 @@ impl Tree {
                     .last()
                     .map(|(at, t)| (t, at)),
             };
-            if self.focus == Some(on) {
-                self.heir = current.map(|c| c.0).filter(|c| *c != on);
-            }
+            let heir = current.map(|c| c.0).filter(|c| *c != on);
+            let has_focus = self.focus == Some(on);
             let s = self.scrolled(scroll).expect("a scroll");
+            let as_needed = s.to == Some(Follow::AsNeeded);
             s.rested &= current.is_some_and(|c| c.0 == on);
             s.current = current;
+            if has_focus {
+                self.closes_up = as_needed && heir.is_some();
+                self.heir = heir.filter(|_| !as_needed);
+            }
         }
     }
 

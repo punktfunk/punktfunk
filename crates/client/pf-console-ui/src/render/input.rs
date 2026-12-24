@@ -449,15 +449,16 @@ impl Tree {
 
     /// Focus rests on a target that stands, where there is one: one that just came and asks for it
     /// ([`super::Attr::Autofocus`]), else the first. Once the focused one is gone it is the one that
-    /// had focus before a modal node came, the one that took its place in its scroll, or else the
-    /// nearest to where it was. A new one hears of it, and so does one that lost it and still stands.
+    /// had focus before a modal node came, the one that took its place in its scroll
+    /// ([`Self::heir`]), or else the nearest to where it was. A new one hears of it, and so does one
+    /// that lost it and still stands.
     pub(crate) fn reseat(&mut self, fire: Fire) {
         self.seat(true, fire);
     }
 
     /// As [`Self::reseat`], once an input is dealt with and before the frame that shows what came of
-    /// it. Where the nearest target gets focus and some target has no place yet, that frame chooses.
-    /// `true` when focus moved.
+    /// it. Where the nearest target gets focus and some target has yet to get its place, that frame
+    /// chooses. `true` when focus moved.
     pub(crate) fn reseat_early(&mut self, fire: Fire) -> bool {
         let was = self.focus;
         self.seat(false, fire);
@@ -498,7 +499,8 @@ impl Tree {
             return;
         }
         let placed = |t: &NodeId| self.node(*t).born.is_some();
-        if !now && self.heir.is_none() && !targets.iter().all(placed) {
+        let stale = self.closes_up || !targets.iter().all(placed);
+        if !now && self.heir.is_none() && stale {
             return;
         }
         let first = targets.first().copied();
@@ -506,7 +508,7 @@ impl Tree {
             .vacated
             .or(self.plate.rect().map(|p| p.0))
             .and_then(|was| {
-                let places = self.reach().iter().map(|t| (id(*t), self.on_screen(*t)));
+                let places = self.reach().iter().map(|t| (id(*t), self.comes_to(*t)));
                 nearest(was, places.filter(|(_, r)| !r.is_empty()))
             });
         let left = self.focus.take();
@@ -723,6 +725,7 @@ impl Tree {
 
     fn give(&mut self, to: NodeId, fire: Fire) {
         (self.away, self.heir, self.comes) = (false, None, None);
+        self.closes_up = false;
         self.vacated = None;
         let was = self.focus.replace(to).filter(|was| *was != to);
         self.blur(was, fire);
@@ -801,6 +804,20 @@ impl Tree {
     pub(super) fn fire(&self, node: NodeId, ev: Event, fire: Fire) -> bool {
         let n = self.node(node);
         n.listens.contains(&ev.name()) && !self.leaves(node) && fire(n.name, ev)
+    }
+
+    /// Where `node` is on screen once the scroll around it is back on its content, px. A scroll that
+    /// got shorter still stands past its end when focus looks for its next node.
+    fn comes_to(&self, node: NodeId) -> Rect {
+        let on = self.on_screen(node);
+        let Some(Kind::Scroll(s)) = self.around(node).map(|s| &self.node(s).kind) else {
+            return on;
+        };
+        let past = s.scroll.offset - s.scroll.offset.clamp(0.0, s.scroll.max);
+        on.with_offset(match s.axis {
+            Axis::Vertical => (0.0, past),
+            Axis::Horizontal => (past, 0.0),
+        })
     }
 
     /// Where the last frame had `node`, or would have had one it did not draw, px.

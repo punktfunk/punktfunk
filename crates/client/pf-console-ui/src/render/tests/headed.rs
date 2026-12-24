@@ -72,6 +72,45 @@ fn a_row_stays_while_the_focused_card_and_its_group_stand_whole() {
     }
 }
 
+/// A card that is gone leaves focus to the nearest one to where it stood, as the row stands without
+/// it: near the start the next one closes up to that place, and at the end the row goes back and
+/// brings the one before it there. Reduce Motion changes nothing about it.
+#[test]
+fn the_nearest_card_takes_focus_once_the_row_has_closed_up() {
+    for (steps, heir, reduced) in [(1, 2, false), (8, 7, false), (1, 2, true), (8, 7, true)] {
+        let frame = if reduced { frame_reduced } else { frame };
+        let mut tree = Tree::default();
+        let row = tree.create(Kind::Scroll(Default::default()));
+        tree.set(row, Attr::Sideways(true));
+        tree.set(row, Attr::Edge(true));
+        tree.set(row, Attr::Gap(Some(10.0)));
+        tree.set(row, Attr::Follow(Some(Follow::AsNeeded)));
+        tree.append(tree.root(), row);
+        let cards = [0; 10].map(|_| {
+            let card = block(&mut tree, 50.0);
+            tree.set(card, Attr::Width(Some(60.0)));
+            tree.append(row, card);
+            card
+        });
+        frame(&mut tree);
+        // On to the end, so that the row stands there.
+        for _ in 0..9 {
+            tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
+        }
+        for _ in steps..9 {
+            tree.menu(MenuEvent::Move(MenuDir::Left), &mut |_, _| false);
+        }
+        (0..200).for_each(|_| frame(&mut tree));
+        let stood = tree.on_screen(cards[steps]);
+        tree.remove(cards[steps]);
+        assert!(!tree.reseat_early(&mut |_, _| false), "the frame chooses");
+        frame(&mut tree);
+        assert_eq!(tree.focus, Some(cards[heir]), "{steps} {reduced}");
+        (0..200).for_each(|_| frame(&mut tree));
+        assert_eq!(tree.on_screen(cards[heir]), stood, "{steps} {reduced}");
+    }
+}
+
 /// The shell makes wheel steps of a drag nobody takes, and a wheel steps along a sideways row.
 #[test]
 fn a_finger_up_or_down_on_a_sideways_row_moves_nothing() {
