@@ -169,7 +169,8 @@ pub(crate) struct Look<'a> {
     pub(crate) on: bool,
     /// How much is left of a press on it, 1–0. It fades, also under Reduce Motion.
     pub(crate) pressed: f64,
-    /// How far it, or a node around it, has arrived ([`Enter::Row`], [`Enter::Cell`]).
+    /// How far it, or a node around it, has arrived ([`Enter::Row`], [`Enter::Cell`],
+    /// [`Enter::Drawn`]).
     pub(crate) arrived: EntranceAt,
     /// How far the recoil of a refused move has it along the axis of the move, px
     /// ([`Recoil::Each`]).

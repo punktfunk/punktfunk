@@ -556,6 +556,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "exit" => Attr::Exit(own(name, value)),
         "glides" => Attr::Glides(on()),
         "shown" => Attr::Shown(matches!(value, AttributeValue::None) || on()),
+        "held" => Attr::Held(length().map(f64::from)),
         "lifts" => Attr::Lifts(words()),
         "recoil" => Attr::Recoil(own(name, value)),
         "carousel" => Attr::Carousel(on()),
@@ -629,7 +630,7 @@ pub(crate) mod dioxus_elements {
         column {
             width max_width max_share most height fill grow least yields gap padding center edge dark focusable
             autofocus group line wheel modal label id pin clear whole over
-            shift_x shift_y scale opacity enter exit shown recoil glides
+            shift_x shift_y scale opacity enter exit shown held recoil glides
         }
         row {
             width max_width height max_high fill grow least gap padding center edge focusable

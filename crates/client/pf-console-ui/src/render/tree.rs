@@ -380,6 +380,9 @@ pub(crate) enum Attr {
     /// leaves and once it has, neither focus nor a pointer finds it or what it holds, and nothing in
     /// it hears an event. One that is shown from its first frame on is there at once.
     Shown(bool),
+    /// A gesture has it this far in, 0–1, for as long as it lasts: it neither comes nor leaves by
+    /// itself. After that it goes on from there, in, or out where it is not [`Attr::Shown`] any more.
+    Held(Option<f64>),
     /// It is the node with this [`Attr::Id`], lifted out of its place, and as large as that one. As it
     /// comes it sets out from where that one stands, as it leaves it goes back there, and until it is
     /// gone that one is not drawn. How it comes and leaves ([`Enter::From`]) says how fast.
@@ -1210,6 +1213,7 @@ impl Tree {
             Attr::Exit(exit) => self.motion(node).exit = exit,
             Attr::Glides(on) => self.motion(node).glides = on,
             Attr::Shown(on) => self.show(node, on),
+            Attr::Held(far) => self.motion(node).held = far,
             Attr::Lifts(id) => self.motion(node).lifts = id,
             Attr::Recoil(recoil) => self.motion(node).recoil = recoil,
             Attr::Sideways(on) => {

@@ -3,10 +3,11 @@
 use super::*;
 use std::cell::RefCell;
 
-/// Keeps the numbers of its look.
+/// Keeps the numbers of its look, and how far it has arrived: travel and strength.
 #[derive(Clone, Default)]
 struct Eye {
     numbers: Rc<RefCell<Vec<f64>>>,
+    arrived: Rc<Cell<(f64, f64)>>,
 }
 
 impl PartialEq for Eye {
@@ -22,6 +23,7 @@ impl Painter for Eye {
 
     fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, look: &Look) {
         *self.numbers.borrow_mut() = look.numbers.iter().map(|n| n.pos).collect();
+        self.arrived.set((look.arrived.travel, look.arrived.fade));
     }
 }
 
@@ -75,4 +77,96 @@ fn numbers_go_each_to_its_own_goal() {
     tree.set(node, Attr::Numbers(None));
     frame(&mut tree);
     assert!(now().is_empty() && !tree.animating());
+}
+
+/// A part whose painter draws its coming and going goes at its own two speeds. On a spring it travels
+/// past its place, and is never more than whole. It stands where it is, as strong as it is, and takes
+/// no input once it leaves.
+#[test]
+fn a_painter_draws_its_own_coming_and_going() {
+    let (mut tree, node, eye) = eye();
+    let spring = crate::anim::springs::RING.kc();
+    let how = Enter::Drawn(Speed::Spring(spring.0, spring.1), Speed::Eased(0.06));
+    tree.set(node, Attr::Enter(Some(how)));
+    tree.set(node, Attr::Focusable(Some(4.0)));
+    let (mut last, mut most) = (0.0, 0.0f64);
+    while tree.age == 0.0 || tree.animating() {
+        frame(&mut tree);
+        let (travel, fade) = eye.arrived.get();
+        assert!(travel > last || last > 0.9, "{last} to {travel}");
+        assert_eq!(fade, travel.min(1.0));
+        assert_eq!(tree.node(node).moved.opacity, 1.0);
+        (last, most) = (travel, most.max(travel));
+    }
+    assert!(most > 1.01, "it went no further than {most}");
+    assert_eq!(eye.arrived.get(), (1.0, 1.0));
+    let on = |tree: &mut Tree| tree.pointer(at(20.0, 20.0, PointerKind::Press), &mut |_, _| false);
+    assert!(on(&mut tree));
+
+    let left = |n: f64| (-n / 60.0 / 0.06).exp();
+    tree.set(node, Attr::Shown(false));
+    for n in 1..=6 {
+        frame(&mut tree);
+        near(eye.arrived.get().0, left(f64::from(n)));
+    }
+    assert!(!on(&mut tree) && !tree.painted().is_empty());
+    tree.set(node, Attr::Shown(true));
+    frame(&mut tree);
+    let back = eye.arrived.get().0;
+    assert!(back > left(6.0) && back < 0.5, "it turns round at {back}");
+
+    tree.remove(node);
+    while tree.animating() {
+        frame(&mut tree);
+    }
+    assert!(tree.painted().is_empty() && tree.leaving.is_empty());
+}
+
+/// Under Reduce Motion a painter hears of its coming and going as ever, and the tree fades nothing.
+#[test]
+fn a_painter_draws_its_coming_under_reduce_motion_too() {
+    let (mut tree, node, eye) = eye();
+    let at_once = Speed::Over(0.0);
+    tree.set(node, Attr::Enter(Some(Enter::Drawn(at_once, at_once))));
+    tree.set(node, Attr::Held(Some(0.4)));
+    frame_reduced(&mut tree);
+    near(eye.arrived.get().0, 0.4);
+    assert_eq!(tree.node(node).moved.opacity, 1.0);
+    tree.set(node, Attr::Held(None));
+    frame_reduced(&mut tree);
+    assert_eq!(eye.arrived.get(), (1.0, 1.0));
+    tree.set(node, Attr::Shown(false));
+    frame_reduced(&mut tree);
+    assert!(tree.painted().is_empty() && !tree.animating());
+}
+
+/// A gesture has a part as far in as it is itself, and the part rests while the gesture does. Let go,
+/// it goes on from there at its own speed, in or out. A gesture that finds it on its way takes it.
+#[test]
+fn a_gesture_holds_a_part_on_its_way_in() {
+    let (mut tree, node, eye) = eye();
+    let how = Enter::Drawn(Speed::Eased(0.1), Speed::Eased(0.06));
+    tree.set(node, Attr::Enter(Some(how)));
+    let left = |n: f64, tau: f64| (-n / 60.0 / tau).exp();
+    for far in [0.25, 0.5] {
+        tree.set(node, Attr::Held(Some(far)));
+        for _ in 0..3 {
+            frame(&mut tree);
+            assert_eq!(eye.arrived.get(), (far, far));
+            assert!(!tree.restless(), "it waits for the gesture");
+        }
+    }
+    tree.set(node, Attr::Held(None));
+    frame(&mut tree);
+    near(eye.arrived.get().0, 1.0 - 0.5 * left(1.0, 0.1));
+    tree.set(node, Attr::Held(Some(0.5)));
+    frame(&mut tree);
+    tree.set(node, Attr::Held(None));
+    tree.set(node, Attr::Shown(false));
+    frame(&mut tree);
+    near(eye.arrived.get().0, 0.5 * left(1.0, 0.06));
+    tree.set(node, Attr::Shown(true));
+    tree.set(node, Attr::Held(Some(0.1)));
+    frame(&mut tree);
+    near(eye.arrived.get().0, 0.1);
 }

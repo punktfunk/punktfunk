@@ -47,6 +47,10 @@ pub(crate) enum Enter {
     Cell(usize),
     /// On its own, from there. It leaves the same way.
     From(Absent),
+    /// On its own, at the first speed, and it leaves at the second. The painters in it draw it coming
+    /// and going, from [`super::Look::arrived`]: on a spring that runs past 1. Under Reduce Motion too,
+    /// so its owner says then that both are at once.
+    Drawn(Speed, Speed),
 }
 
 /// How fast a node comes or leaves, or a number of its painter goes.
@@ -274,6 +278,8 @@ pub(super) struct Motion {
     absent: Option<Absent>,
     /// The tree's clock when it has left at the latest, on a spring.
     until: f64,
+    /// [`super::Attr::Held`]
+    pub(super) held: Option<f64>,
     /// How far it still is from where the last layout put it, px along the scroll it stands in, or down
     /// where it stands in none.
     pub(super) behind: Spring,
@@ -335,7 +341,7 @@ impl Motion {
         match self.enter? {
             Enter::From(absent) => Some(absent),
             Enter::Card(_) => Some(Absent::CARD),
-            Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_) => None,
+            Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_) | Enter::Drawn(..) => None,
         }
     }
 
@@ -347,9 +353,18 @@ impl Motion {
         }
     }
 
+    /// How fast it goes the way it goes now.
+    fn speed(&self) -> Speed {
+        match self.enter {
+            Some(Enter::Drawn(comes, _)) if !self.leaves => comes,
+            Some(Enter::Drawn(_, goes)) => goes,
+            _ => self.way(self.leaves).unwrap_or(Absent::FADED).speed,
+        }
+    }
+
     /// Whether a node that is removed leaves, and does not go at once.
     pub(super) fn has_exit(&self) -> bool {
-        self.way(true).is_some()
+        self.way(true).is_some() || matches!(self.enter, Some(Enter::Drawn(..)))
     }
 
     /// It has left, and nothing of it is drawn.
@@ -415,11 +430,15 @@ impl Motion {
         }
     }
 
-    /// One step out or in. Answers how far it is from being there. It has left once it first gets
-    /// there: nobody sees it swing.
+    /// One step out or in, or to where a gesture holds it. Answers how far it is from being there. It
+    /// has left once it first gets there: nobody sees it swing.
     fn go(&mut self, age: f64, dt: f64) -> f64 {
+        if let Some(held) = self.held.filter(|_| !self.leaves) {
+            self.off = Spring::rest(1.0 - held);
+            return self.off.pos;
+        }
         let to = f64::from(u8::from(self.leaves));
-        let speed = self.way(self.leaves).unwrap_or(Absent::FADED).speed;
+        let speed = self.speed();
         speed.step(&mut self.off, to, dt);
         let late = matches!(speed, Speed::Spring(..)) && age >= self.until;
         if self.leaves && (self.off.pos > 0.999 || late) {
@@ -430,7 +449,8 @@ impl Motion {
 
     fn still(&self) -> bool {
         let there = self.behind.pos == 0.0 && self.behind.vel == 0.0;
-        let there = there && self.off.vel == 0.0 && (self.off.pos == 0.0 || self.gone());
+        let held = self.held.is_some() && !self.leaves;
+        let there = there && self.off.vel == 0.0 && (self.off.pos == 0.0 || held || self.gone());
         there
             && self.setting.as_ref().is_none_or(|s| s.was.is_none())
             && self.coming.is_none()
@@ -519,7 +539,7 @@ impl Tree {
         let reduced = self.reduced;
         let place = |n: &Node| match n.motion.as_ref()?.enter? {
             Enter::Row(i) | Enter::Card(i) | Enter::Cell(i) => Some(i),
-            Enter::Anew(_) | Enter::From(_) => None,
+            Enter::Anew(_) | Enter::From(_) | Enter::Drawn(..) => None,
         };
         let first = !self.came && self.moving().iter().any(|n| place(self.node(*n)).is_some());
         if first {
@@ -551,8 +571,8 @@ impl Tree {
                         None => (Entrance::new(entrances::CARDS, i, age, reduced), i),
                     }),
                     Enter::Cell(i) => all.map(|e| (e[2], i)),
-                    Enter::From(absent) => {
-                        motion.absent = Some(absent);
+                    Enter::From(_) | Enter::Drawn(..) => {
+                        motion.absent = motion.comes_from();
                         if !whole {
                             motion.vanish();
                         }
@@ -727,11 +747,12 @@ impl Tree {
             let off = motion.go(age, dt);
             gone |= !was && motion.gone();
             let mut absent = (motion.absent.filter(|_| !reduced)).unwrap_or(Absent::FADED);
-            let painter = matches!(
-                motion.enter,
-                Some(Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_))
-            );
-            if painter && motion.absent.is_none() && !reduced && off != 0.0 {
+            let painter = match motion.enter {
+                Some(Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_)) => !reduced,
+                Some(Enter::Drawn(..)) => true,
+                _ => false,
+            };
+            if painter && motion.absent.is_none() && off != 0.0 {
                 let at = row.unwrap_or(EntranceAt::SETTLED);
                 row = Some(EntranceAt {
                     travel: at.travel * (1.0 - off),
