@@ -715,6 +715,53 @@ fn back_in(cameras: usize, most: f64) -> [sys::Counts; 2] {
     w.counts()
 }
 
+/// The fourth step towards a slip is refused, and so is what the two searches then find: three poses.
+/// A hand that is only searched for has two refused each time an exposure is solved. Such a search
+/// had its candidates.
+#[test]
+fn a_refused_slip_is_counted() {
+    let turn = [0.3, 0.0, 0.0];
+    for (degrees, gone, before, searches, slip) in [(15.0, 0, 4, 1, 3), (20.0, 20, 1, 2, 4)] {
+        let mut w = World::at_rest(rig(), turn);
+        w.turned(60, |side, _| Some(at_rest(side, turn)));
+        w.turned(gone, |_, _| None);
+        w.turned(before, |side, _| Some(slipped(side, turn, degrees)));
+        w.counts();
+        w.turned(1, |side, _| Some(slipped(side, turn, degrees)));
+        let refused = sys::Counts {
+            searches,
+            slip,
+            ..Default::default()
+        };
+        assert_eq!(w.counts(), [refused; 2]);
+    }
+}
+
+/// The left hand comes back with the lights of a flipped one 25 cm above it. The flip is refused and
+/// counted, and the same search finds the hand.
+#[test]
+fn a_slip_refused_before_a_find_is_counted() {
+    let turn = [0.3, 0.0, 0.0];
+    let mut w = World::at_rest(rig(), turn);
+    w.turned(60, |side, _| Some(at_rest(side, turn)));
+    w.turned(6, |_, _| None);
+    w.counts();
+    let mut lights = drawn(&w.rig, w.exposed, |side, _| Some(at_rest(side, turn)));
+    let flipped = drawn(&w.rig, w.exposed, |side, _| {
+        let mut hand = slipped(side, turn, 90.0);
+        hand.p[1] += 0.25;
+        Some(hand)
+    });
+    for (all, more) in lights.iter_mut().zip(flipped) {
+        all.extend(more);
+    }
+    w.step(&lights);
+    let [left, _] = w.counts();
+    assert_eq!((left.found, left.slip), (1, 1), "{left:?}");
+    let after = w.turned(10, |side, _| Some(at_rest(side, turn)));
+    assert_eq!(wrong(&after), 0);
+}
+
 /// A hand that shows in one exposure alone is found and never confirmed. So is one that is found
 /// 50 cm away each time.
 #[test]

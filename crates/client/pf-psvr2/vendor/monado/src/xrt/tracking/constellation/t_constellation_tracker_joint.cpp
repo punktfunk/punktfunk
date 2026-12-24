@@ -296,7 +296,11 @@ joint_process(int64_t timestamp_ns,
 		} else {
 			ok = joint_solve_refine(cameras, *devices[device].led_model, prior, params, result);
 		}
-		if (ok && !tipped_over(device, result)) {
+		const bool slip = ok && tipped_over(device, result);
+		if (slip) {
+			joint_slipped(owner, device);
+		}
+		if (ok && !slip) {
 			commit(device, result, false);
 		} else {
 			need_bootstrap.push_back(device);
@@ -328,10 +332,13 @@ joint_process(int64_t timestamp_ns,
 			StereoBootstrapResult result;
 			StereoBootstrapParams stereo_params;
 			stereo_params.budget = budget;
-			bool ok = stereo_bootstrap(cameras, *devices[need_bootstrap[i]].led_model, stereo_params, result) &&
-			          !tipped_over(need_bootstrap[i], result.refined);
+			bool ok = stereo_bootstrap(cameras, *devices[need_bootstrap[i]].led_model, stereo_params, result);
 			Refused &refused = devices[need_bootstrap[i]].refused;
 			refused = result.refused;
+			if (ok && tipped_over(need_bootstrap[i], result.refined)) {
+				refused.slip++;
+				ok = false;
+			}
 			// A ring in one camera, or partly occluded: re-acquire from the IMU orientation, carried into
 			// this world by the alignment from earlier solves.
 			xrt_quat orientation;
@@ -350,8 +357,11 @@ joint_process(int64_t timestamp_ns,
 				OrientedBootstrapParams oriented_params;
 				oriented_params.budget = budget;
 				ok = oriented_bootstrap(cameras, *devices[need_bootstrap[i]].led_model, orientation, oriented_params,
-				                        oriented_result, &rivals) &&
-				     !tipped_over(need_bootstrap[i], oriented_result.refined);
+				                        oriented_result, &rivals);
+				if (ok && tipped_over(need_bootstrap[i], oriented_result.refined)) {
+					refused.slip++;
+					ok = false;
+				}
 				if (ok) {
 					result.refined = oriented_result.refined;
 				}
@@ -381,7 +391,7 @@ joint_process(int64_t timestamp_ns,
 			}
 			break;
 		}
-		joint_searched(owner, need_bootstrap[best], true, false, Refused{});
+		joint_searched(owner, need_bootstrap[best], true, false, devices[need_bootstrap[best]].refused);
 		commit(need_bootstrap[best], best_result.refined, true);
 		need_bootstrap.erase(need_bootstrap.begin() + best);
 	}

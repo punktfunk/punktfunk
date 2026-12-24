@@ -554,12 +554,13 @@ joint_searched(void *owner, size_t device, bool found, bool out_of_budget, const
 {
 	pf_counts &n = static_cast<pf_hands *>(owner)->hand[device].counts;
 	n.searches++;
+	n.slip += refused.slip;
 	if (found) {
 		n.found++;
 		return;
 	}
 	n.out_of_budget += out_of_budget;
-	n.no_candidate += !out_of_budget && refused.fit + refused.coverage + refused.rival == 0;
+	n.no_candidate += !out_of_budget && refused.fit + refused.coverage + refused.rival + refused.slip == 0;
 	n.bad_fit += refused.fit;
 	n.low_coverage += refused.coverage;
 	n.rival += refused.rival;
@@ -569,6 +570,12 @@ void
 joint_unconfirmed(void *owner, size_t device)
 {
 	static_cast<pf_hands *>(owner)->hand[device].counts.unconfirmed++;
+}
+
+void
+joint_slipped(void *owner, size_t device)
+{
+	static_cast<pf_hands *>(owner)->hand[device].counts.slip++;
 }
 
 namespace {

@@ -46,6 +46,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("pf_counts", "rival"),
     ("pf_counts", "unconfirmed"),
     ("pf_counts", "filter_refused"),
+    ("pf_counts", "slip"),
     ("pf_hands_learned", "cameras"),
     ("pf_hands_learned", "version"),
     ("pf_hands_learned", "learned"),

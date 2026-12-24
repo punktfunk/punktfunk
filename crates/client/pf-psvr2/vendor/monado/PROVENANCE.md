@@ -33,8 +33,8 @@ no Windows build compiles the solver.
 - `src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp`: cut to
   `JointDeviceState`, without its `Loss` record. Added: `JointDevice`, `JointCameraView` and the
   declarations of `joint_process`, `joint_predict`, `joint_down`, `joint_silent` and `joint_push`, so the joint step runs
-  without the tracker object, its threads and its cameras. Added too: `joint_searched` and
-  `joint_unconfirmed`, which tell the caller how the searches went and change nothing.
+  without the tracker object, its threads and its cameras. Added too: `joint_searched`,
+  `joint_unconfirmed` and `joint_slipped`, which tell the caller what became of a device and change nothing.
 - `t_constellation_tracker_joint.cpp` beside it: cut to the order of work of one exposure, as
   `joint_process`: follow each device from its prediction, then search for the ones not found by
   the stereo and the oriented first-pose searches over the free blobs, and confirm over three
@@ -53,7 +53,7 @@ no Windows build compiles the solver.
     but not searched for.
 - `joint_pose_solver.hpp`: added `WorkBudget`, `budget_spend` and `budget_refine_steps`, the work
   one exposure's first-pose searches may do, in steps of about 1 ns on an Apple M-series core. And
-  `Refused`, the candidates a search refused, by rule.
+  `Refused`, the candidates a search refused, by rule. `joint_process` adds the ones that tip the device over.
 - `stereo_bootstrap.cpp`, `.hpp` and `oriented_bootstrap.cpp`, `.hpp`: a budget pointer in the
   parameters. A search charges its steps and ends without a pose when the budget runs out; with
   budget left it does exactly what upstream's does. The results have a `Refused`, which is counted

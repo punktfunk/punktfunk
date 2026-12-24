@@ -81,6 +81,7 @@ pub struct Counts {
     pub rival: u32,
     pub unconfirmed: u32,
     pub filter_refused: u32,
+    pub slip: u32,
 }
 
 impl std::ops::AddAssign for Counts {
@@ -96,6 +97,7 @@ impl std::ops::AddAssign for Counts {
         self.rival += more.rival;
         self.unconfirmed += more.unconfirmed;
         self.filter_refused += more.filter_refused;
+        self.slip += more.slip;
     }
 }
 
@@ -311,6 +313,7 @@ const _: () = {
     assert!(offset_of!(Counts, rival) == header::COUNTS_RIVAL);
     assert!(offset_of!(Counts, unconfirmed) == header::COUNTS_UNCONFIRMED);
     assert!(offset_of!(Counts, filter_refused) == header::COUNTS_FILTER_REFUSED);
+    assert!(offset_of!(Counts, slip) == header::COUNTS_SLIP);
     assert!(size_of::<Learned>() == header::HANDS_LEARNED);
     assert!(offset_of!(Learned, cameras) == header::HANDS_LEARNED_CAMERAS);
     assert!(offset_of!(Learned, version) == header::HANDS_LEARNED_VERSION);

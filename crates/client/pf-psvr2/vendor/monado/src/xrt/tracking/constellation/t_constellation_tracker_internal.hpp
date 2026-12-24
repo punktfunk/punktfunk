@@ -74,8 +74,9 @@ struct JointCameraView
  * relation at a moment. @ref joint_down gives down as a unit vector in the device's axes, from its motion sensor and
  * not from any fit; false if it can't for that moment. @ref joint_silent is true where the motion sensor gave nothing
  * near a moment that @ref joint_down could go by. @ref joint_push receives each confirmed pose. @ref joint_searched is
- * told once of each device searched for: whether it was found, and if not, whether the budget had run out and what its
- * last search refused. @ref joint_unconfirmed is told when a found device is lost before its poses are confirmed.
+ * told once of each device searched for: whether it was found, whether the budget had run out if not, and what its last
+ * search refused. @ref joint_unconfirmed is told when a found device is lost before its poses are confirmed,
+ * @ref joint_slipped when a followed one is refused because the fit tips it over.
  */
 void
 joint_predict(void *owner, size_t device, int64_t when_ns, xrt_space_relation *out);
@@ -93,6 +94,8 @@ joint_searched(void *owner,
                const xrt::tracking::constellation::Refused &refused);
 void
 joint_unconfirmed(void *owner, size_t device);
+void
+joint_slipped(void *owner, size_t device);
 
 /*!
  * One exposure of every camera, solved on the calling thread: tracked devices refine from their prediction and
