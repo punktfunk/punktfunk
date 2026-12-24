@@ -66,6 +66,9 @@ private const val SC2_MENU_PERMISSION = "io.unom.punktfunk.SC2_MENU_USB_PERMISSI
 /** Request code for the Bluetooth grant (see [MainActivity.maybeAskBtPermission]). */
 private const val REQ_BLUETOOTH = 0x5C2B
 
+/** The saved-state key of [MainActivity.onSaveInstanceState]. */
+private const val JOINING_LINK = "joining_link"
+
 /** Never ours, however modal the thing on screen is: the box's own volume and power. */
 private val SYSTEM_KEYS = intArrayOf(
     KeyEvent.KEYCODE_VOLUME_UP,
@@ -370,6 +373,11 @@ class MainActivity : FragmentActivity() {
         StreamKeepAliveService.renameChannel(this)
         readVendorKeysAtStart()
         pendingDeepLink = link
+        // The friend was sending the device's code when the system ended the app: wait again.
+        if (savedInstanceState?.getBoolean(JOINING_LINK) == true) {
+            deepLinkFrom(intent)?.let(DeepLinks::parse)?.let { it as? DeepLinkResult.Parsed }
+                ?.let { JoinFlow.shared(this).resume(it.link) }
+        }
         resolveHighRefreshMode()
         setConsoleHighRefreshRate(true) // the console UI wants max refresh; streaming manages its own
         // Dark, transparent system bars regardless of the system theme — our UI is always dark, so
@@ -435,6 +443,12 @@ class MainActivity : FragmentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) { App(forceGamepadUi = forceGamepadUi) }
             }
         }
+    }
+
+    /** Whether a link's join is under way. The link itself, a secret, stays in the intent alone. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(JOINING_LINK, JoinFlow.shared(this).dialingLink)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -522,18 +536,20 @@ class MainActivity : FragmentActivity() {
     }
 
     // Discovery and its Wi-Fi locks follow the app on screen, whichever shell subscribed, and so
-    // do the console's library watch and the controllers' number lights.
+    // do the console's library watch, the controllers' number lights and a join's wait.
     override fun onStart() {
         super.onStart()
         HostDiscovery.shared(this).onAppStart()
         io.unom.punktfunk.console.SkiaConsole.watchWhile(started = true)
         PlayerNumbers.foreground(true)
+        JoinFlow.shared(this).shown()
     }
 
     override fun onStop() {
         HostDiscovery.shared(this).onAppStop()
         io.unom.punktfunk.console.SkiaConsole.watchWhile(started = false)
         PlayerNumbers.foreground(false)
+        JoinFlow.shared(this).hidden()
         super.onStop()
     }
 

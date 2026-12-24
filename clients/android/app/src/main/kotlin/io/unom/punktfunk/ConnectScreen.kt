@@ -213,7 +213,7 @@ fun ConnectScreen(
             appLifecycle?.withStarted {}
             val now = android.os.SystemClock.elapsedRealtime()
             for (kh in ctl.savedHosts) {
-                if (!kh.paired || kh.fpHex.isEmpty()) continue
+                if (!kh.answers) continue
                 if (!kh.isOnline(ctl.reachable)) {
                     running = running - kh.fpHex
                     lastRunning.remove(kh.fpHex)
@@ -418,7 +418,12 @@ fun ConnectScreen(
         connecting = false,
         playing = running[kh.fpHex]?.nowPlaying(),
         wakes = settings.autoWakeEnabled && kh.mac.isNotEmpty(),
+        inviteEnded = kh.invite?.ended,
     )
+
+    // A join saves its host, replaces an invite or marks one as ended.
+    val joinFlow = remember { JoinFlow.shared(context) }
+    LaunchedEffect(joinFlow.stage) { ctl.refreshHosts() }
 
     if (detail != null) {
         val kh = detail
@@ -443,7 +448,7 @@ fun ConnectScreen(
                 back = { detailId = null },
                 connect = { ctl.connect(kh.address, kh.port, saved = kh) },
                 // The fetch authenticates with the pinned identity, so only a paired host browses.
-                browse = if (kh.paired) ({ onOpenLibrary(kh, null) }) else null,
+                browse = if (kh.answers) ({ onOpenLibrary(kh, null) }) else null,
                 switchProfile = if (kh.canSwitchProfile(multiProfile)) ({ switchProfile(kh) }) else null,
                 bind = { id -> write { HostRecords.bindPreset(knownHostStore, it, id, null) } },
                 togglePin = { id -> write { HostRecords.togglePin(knownHostStore, it, id) } },
