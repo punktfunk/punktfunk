@@ -41,11 +41,14 @@ struct Stage {
     groups: Vec<CatalogueGroup>,
     current: String,
     picked: Vec<String>,
+    /// The hints that were pressed.
+    pressed: Vec<HintKey>,
 }
 
 #[derive(Clone)]
 enum Did {
     Picked(String),
+    Pressed(HintKey),
     Close,
 }
 
@@ -55,6 +58,10 @@ impl ScreenState for Stage {
     fn step(&mut self, msg: Did, _: &mut Ctx, _: &mut Outbox) -> Option<MenuPulse> {
         match msg {
             Did::Picked(what) => self.picked.push(what),
+            Did::Pressed(key) => {
+                self.pressed.push(key);
+                return None;
+            }
             Did::Close => {}
         }
         self.show = self.then.clone();
@@ -95,6 +102,7 @@ fn Show_(show: Show, groups: Vec<CatalogueGroup>, current: String) -> Element {
                 width: size.0,
                 height: size.1,
                 onclose: close,
+                onhint: |key| send(Did::Pressed(key)),
                 List { rows: values(&["Native", "AV1"]), onpick: pick }
             }
         }),
@@ -164,6 +172,7 @@ fn stage(size: (i32, i32), k: f64) -> Stage_ {
         groups,
         current,
         picked: Vec::new(),
+        pressed: Vec::new(),
     };
     let mut bed = Testbed::new(Hosted::of(stage), &[]);
     bed.surface = skia_safe::surfaces::raster_n32_premul(size).unwrap();
@@ -315,6 +324,45 @@ fn a_sheets_words_never_leave_it() {
         keys[1].top > keys[0].bottom && keys[0].top >= rows[1].top,
         "{keys:?}"
     );
+}
+
+/// A press on a hint is one of its key, in each row of them. Beside a hint it is for nothing.
+#[test]
+fn a_press_on_a_hint_is_its_key() {
+    for (size, k) in [((400, 500), 1.0), ((800, 1000), 2.0)] {
+        let mut bed = stage(size, k);
+        let hints = [
+            (HintKey::Confirm, "Press again to end"),
+            (HintKey::Tertiary, "Close"),
+            (HintKey::Back, "Back"),
+        ];
+        let what = Show::Sheet {
+            title: Some("Mode"),
+            tag: None,
+            hints: hints.map(|(key, label)| Hint::new(key, label)).to_vec(),
+            size: (240.0, 80.0),
+            shape: Shape::Card,
+            video: false,
+        };
+        show(&mut bed, what);
+        crate::textprobe::begin();
+        bed.frames(1);
+        let runs = crate::textprobe::end();
+        let mut lines = Vec::new();
+        for (key, label) in hints {
+            let r = runs.iter().find(|r| r.text == label).expect("the hint");
+            let mid = Point::new((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+            lines.push(mid.y);
+            assert!(bed.point(mid, PointerKind::Press));
+            assert_eq!(bed.screen.state_mut().pressed.pop(), Some(key));
+            bed.point(mid, PointerKind::Release);
+        }
+        assert!(lines[0] < lines[2], "two rows: {lines:?}");
+        let card = card(&mut bed);
+        let beside = Point::new(card.right - 4.0, lines[2]);
+        assert!(bed.point(beside, PointerKind::Press));
+        assert!(bed.screen.pressed.is_empty() && bed.screen.show != Show::Rows);
+    }
 }
 
 /// A sheet dims what it lies over, on the whole surface, and is dark on a pale palette with light

@@ -674,6 +674,7 @@ impl<'a> Walk<'a> {
                 rect: view.on_screen(rect),
                 visible: view.on_screen(shows),
                 after: self.placed.len(),
+                parts: self.parts(n),
             });
         }
         let grouped = n.group.map(|kind| View {
@@ -1004,6 +1005,16 @@ impl<'a> Walk<'a> {
         };
         self.plate.draw(canvas, clip, k, ui.reduced_ui, ui);
         self.drew_plate();
+    }
+
+    /// The parts that the painter of `n` tells apart.
+    fn parts(&self, n: &Node) -> Vec<Rect> {
+        let Kind::Paint(Some(p)) = &n.kind else {
+            return Vec::new();
+        };
+        let long = |px: f32| f64::from(px) / self.k;
+        let size = (long(n.rect.width()), long(n.rect.height()));
+        p.painter.parts(self.fonts, self.k, size)
     }
 
     /// The next target's look, standing in a node with the look `around`. One that leaves keeps the

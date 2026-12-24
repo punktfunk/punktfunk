@@ -464,6 +464,7 @@ fn each_event_reaches_its_listener_with_its_data() {
             y,
             width,
             height,
+            part: None,
         },
         Span::default(),
     );

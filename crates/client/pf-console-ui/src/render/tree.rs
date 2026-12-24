@@ -222,6 +222,8 @@ pub(super) struct Surface {
     pub(super) visible: Rect,
     /// How many [`Places::placed`] were drawn before what it holds.
     pub(super) after: usize,
+    /// [`super::Painter::parts`]
+    pub(super) parts: Vec<Rect>,
 }
 
 impl Scrolled {

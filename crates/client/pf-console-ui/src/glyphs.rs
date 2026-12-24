@@ -370,33 +370,44 @@ pub fn hint_row(
     bottom: f64,
     k: f64,
 ) -> Vec<(HintKey, Rect)> {
-    let (gap_hint, gap_glyph) = (HINT_GAP * k, GLYPH_GAP * k);
     let label = fonts.at(Type::STRONG, k);
+    let cy = bottom - BADGE_D * k / 2.0;
+    let mut rects = Vec::with_capacity(hints.len());
+    for (hint, glyph, word, rect) in hint_places(fonts, hints, style, x, bottom, k) {
+        draw_glyph(canvas, ui, fonts, hint.key, style, glyph, cy, k);
+        label.mid(canvas, &hint.label, word, cy, ui.ink(Tone::TEXT));
+        rects.push((hint.key, rect));
+    }
+    rects
+}
+
+/// Each hint of a [`hint_row`] that the style has a glyph for: where its glyph and its word start,
+/// and its box, px. A box reaches half the gap to its neighbour, so none lies over another.
+pub(crate) fn hint_places<'h>(
+    fonts: &Fonts,
+    hints: &'h [Hint],
+    style: GlyphStyle,
+    x: f64,
+    bottom: f64,
+    k: f64,
+) -> impl Iterator<Item = (&'h Hint, f64, f64, Rect)> {
+    let (gap_hint, gap_glyph) = (HINT_GAP * k, GLYPH_GAP * k);
     let cy = bottom - BADGE_D * k / 2.0;
     let reach = (BADGE_D / 2.0 + HINT_PAD) * k;
     let mut pen = x;
-    let mut rects = Vec::with_capacity(hints.len());
-    for hint in hints {
-        let Some(gw) = glyph_width(fonts, hint.key, style, k) else {
-            continue;
-        };
-        let lw = f64::from(label.measure(&hint.label));
-        // Half the gap to the neighbour so the hit box is generous without overlapping.
-        rects.push((
-            hint.key,
-            Rect::from_xywh(
-                (pen - gap_glyph / 2.0) as f32,
-                (cy - reach) as f32,
-                (gw + gap_glyph + lw + gap_hint / 2.0) as f32,
-                (2.0 * reach) as f32,
-            ),
-        ));
-        draw_glyph(canvas, ui, fonts, hint.key, style, pen, cy, k);
-        pen += gw + gap_glyph;
-        label.mid(canvas, &hint.label, pen, cy, ui.ink(Tone::TEXT));
-        pen += lw + gap_hint;
-    }
-    rects
+    hints.iter().filter_map(move |hint| {
+        let gw = glyph_width(fonts, hint.key, style, k)?;
+        let lw = f64::from(fonts.at(Type::STRONG, k).measure(&hint.label));
+        let (glyph, word) = (pen, pen + gw + gap_glyph);
+        pen = word + lw + gap_hint;
+        let rect = Rect::from_xywh(
+            (glyph - gap_glyph / 2.0) as f32,
+            (cy - reach) as f32,
+            (gw + gap_glyph + lw + gap_hint / 2.0) as f32,
+            (2.0 * reach) as f32,
+        );
+        Some((hint, glyph, word, rect))
+    })
 }
 
 /// `None` when the style has no glyph; the hint takes no space.

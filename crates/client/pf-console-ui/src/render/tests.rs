@@ -989,6 +989,7 @@ fn a_node_meets_the_pointer_in_its_own_rectangle() {
             y,
             width,
             height,
+            part: None,
         };
         (name, Event::Pointer(at))
     };

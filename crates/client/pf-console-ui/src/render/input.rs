@@ -20,7 +20,7 @@ use crate::el::places::nearest;
 use crate::el::Axis;
 use crate::pointer::{Pointer, PointerKind};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
-use skia_safe::Rect;
+use skia_safe::{Contains, Point, Rect};
 use taffy::NodeId;
 
 /// How many targets of a row a jump passes.
@@ -177,12 +177,18 @@ impl Tree {
         let along = |at: f64, from: f32, drawn: f32, len: f32| {
             (at - f64::from(from)) / f64::from(drawn.max(1.0)) * f64::from(len) / k
         };
+        let (x, y) = (
+            along(p.x, rect.left, rect.width(), size.width()),
+            along(p.y, rect.top, rect.height(), size.height()),
+        );
+        let under = |r: &Rect| r.contains(Point::new(x as f32, y as f32));
         let touched = Touched {
             kind: p.kind,
-            x: along(p.x, rect.left, rect.width(), size.width()),
-            y: along(p.y, rect.top, rect.height(), size.height()),
+            x,
+            y,
             width: f64::from(size.width()) / k,
             height: f64::from(size.height()) / k,
+            part: s.parts.iter().position(under),
         };
         self.fire(node, Event::Pointer(touched), fire)
     }

@@ -126,6 +126,8 @@ pub(crate) struct Touched {
     /// The node's size.
     pub(crate) width: f64,
     pub(crate) height: f64,
+    /// Which part of what the node draws is under it ([`Painter::parts`]).
+    pub(crate) part: Option<usize>,
 }
 
 /// Hands an event to the listener of the node with this [`Tree::name`]. `true` when the
@@ -211,6 +213,13 @@ pub(crate) trait Painter {
     /// stands still, and a spinner that is the only sign of life turns on.
     fn reads_clock(&self, _reduced: bool) -> bool {
         false
+    }
+
+    /// What a press on it tells apart, as the keys in a row of hints: a rectangle each, design units
+    /// from its corner, where it is `size` large. Where two lie over each other the first one counts.
+    /// Asked only of a node that listens for a pointer ([`Touched::part`]).
+    fn parts(&self, _fonts: &Fonts, _k: f64, _size: (f64, f64)) -> Vec<Rect> {
+        Vec::new()
     }
 
     /// Draws it in `rect`, device pixels.

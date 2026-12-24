@@ -4,10 +4,12 @@
 //! It is the last thing its screen draws, for as long as it is asked for: it fades in as it comes and
 //! out as it leaves, and over video it rises from the foot. It is a
 //! [`modal`](crate::render::Attr::Modal) node, and what it holds is drawn with light ink on every
-//! palette, as its plate is dark on every one.
+//! palette, as its plate is dark on every one. A pointer has no buttons, so a sheet can take a press
+//! on one of its hints for that hint's key ([`SheetProps::onhint`]).
 
 use super::List;
-use crate::glyphs::{GlyphStyle, Hint};
+use crate::glyphs::{GlyphStyle, Hint, HintKey};
+use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{fill, Fonts, Frame};
 use crate::view::prelude::*;
@@ -45,6 +47,8 @@ pub(crate) fn Sheet(
     stays: bool,
     /// Back, or a press outside of the card.
     onclose: EventHandler<()>,
+    /// A press on one of the hints, in place of its key.
+    onhint: Option<EventHandler<HintKey>>,
     children: Element,
 ) -> Element {
     let inset = shape.inset();
@@ -60,6 +64,12 @@ pub(crate) fn Sheet(
     let there = Absent { y, ..Absent::FADED };
     let head = Head { title, tag, shape };
     let back = move |_| onclose.call(());
+    let pressable: Vec<HintKey> = hints.iter().map(|h| h.key).collect();
+    let keys = Keys {
+        hints,
+        glyphs,
+        shape,
+    };
     let card = rsx! {
         paint { pin: over(0.0), painter: Painted::new(Plate { shape, video }) }
         column { dark: true, grow: true, least: 0.0, onback: back,
@@ -76,7 +86,20 @@ pub(crate) fn Sheet(
                     column { width: inset }
                 }
             }
-            paint { fill: true, painter: Painted::new(Keys { hints, glyphs, shape }) }
+            if let Some(onhint) = onhint {
+                paint {
+                    fill: true,
+                    onpointer: move |e: Event<Touched>| {
+                        let on = e.data().part.filter(|_| e.data().kind == PointerKind::Press);
+                        if let Some(i) = on {
+                            onhint.call(pressable[i]);
+                        }
+                    },
+                    painter: Painted::new(keys),
+                }
+            } else {
+                paint { fill: true, painter: Painted::new(keys) }
+            }
         }
     };
     // In a row the card's width is settled before its height, and what lies pinned in it has no say
@@ -221,17 +244,37 @@ struct Keys {
     shape: Shape,
 }
 
+impl Keys {
+    /// The hints in rows on a card `wide` px wide.
+    fn rows(&self, fonts: &Fonts, wide: f64, k: f64) -> Vec<&[Hint]> {
+        sheet::hint_rows(fonts, self.glyphs, &self.hints, self.shape, wide + HAIR, k)
+    }
+}
+
 impl Painter for Keys {
     fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
-        let wide = width.map_or(f64::INFINITY, |w| f64::from(w) * k + HAIR);
-        let rows = sheet::hint_rows(fonts, self.glyphs, &self.hints, self.shape, wide, k);
-        let hints = sheet::hints_h(fonts, self.glyphs, &rows, k);
+        let wide = width.map_or(f64::INFINITY, |w| f64::from(w) * k);
+        let hints = sheet::hints_h(fonts, self.glyphs, &self.rows(fonts, wide, k), k);
         (0.0, (sheet::foot(self.shape, hints, k) / k) as f32)
     }
 
+    /// One for each hint, empty for one that these glyphs do not show.
+    fn parts(&self, fonts: &Fonts, k: f64, (width, height): (f64, f64)) -> Vec<Rect> {
+        let rows = self.rows(fonts, width * k, k);
+        let at = Rect::from_wh((width * k) as f32, (height * k) as f32);
+        let boxes = sheet::hint_boxes(fonts, self.glyphs, &rows, self.shape, at, k);
+        let part = |h: &Hint| {
+            let shown = boxes.iter().find(|(key, _)| *key == h.key);
+            let [l, t, r, b] = shown.map_or([0.0; 4], |(_, px)| {
+                [px.left, px.top, px.right, px.bottom].map(|v| v / k as f32)
+            });
+            Rect::from_ltrb(l, t, r, b)
+        };
+        self.hints.iter().map(part).collect()
+    }
+
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
-        let wide = f64::from(look.room.width()) + HAIR;
-        let rows = sheet::hint_rows(fonts, self.glyphs, &self.hints, self.shape, wide, k);
+        let rows = self.rows(fonts, f64::from(look.room.width()), k);
         sheet::draw_hints(canvas, ui, fonts, self.glyphs, &rows, self.shape, rect, k);
     }
 }
