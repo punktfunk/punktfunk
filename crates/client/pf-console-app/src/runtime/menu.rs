@@ -269,6 +269,9 @@ pub(super) fn run(
             }
         }
 
+        if connect.as_ref().is_some_and(|(h, ..)| h.take_pending()) {
+            console.session_phase(SessionPhase::AwaitingApproval);
+        }
         if connect.as_ref().is_some_and(|(h, ..)| h.is_finished()) {
             let (handle, mut target, settings) = connect.take().expect("just checked");
             let (connected, pin) = handle.join();
