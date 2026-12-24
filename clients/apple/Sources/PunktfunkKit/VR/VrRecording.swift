@@ -230,13 +230,13 @@ final class VrRecording: @unchecked Sendable {
         return out
     }
 
-    /// A log line as the file keeps it, nil for one it does not: only the lines about VR, and none
-    /// of a host's name or address. The error of a connect can hold them, and so can the sentence
-    /// with which a host ends a stream.
+    /// A log line as the file keeps it, nil for one it does not: only the lines about VR, none about
+    /// the player's gaze, and none of a host's name or address. The error of a connect can hold them,
+    /// and so can the sentence with which a host ends a stream.
     static func kept(_ category: String, _ line: String) -> String? {
-        guard category == "vr" || category == "core.pf_psvr2", !line.hasPrefix("connect for vr:") else {
-            return nil
-        }
+        guard category == "vr" || category == "core.pf_psvr2", !line.hasPrefix("connect for vr:"),
+              !line.contains("vr gaze")
+        else { return nil }
         guard line.hasPrefix("vr stream ended reason=") else { return line }
         return String(line.prefix { $0 != "(" })
     }

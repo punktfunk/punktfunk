@@ -350,9 +350,10 @@ final class VrRecordingTests: XCTestCase {
     }
 
     /// The file says neither where the player looks nor that a state had a gaze, for a state on its
-    /// own and for those of a session. The numbers are made up.
+    /// own and for those of a session, nor has it a line of the log about gaze. The numbers are made up.
     func testNoEyesAreInTheFile() throws {
         let r = recording(realClock: true)
+        r.listen()
         let directions: [SIMD3<Float>] = [SIMD3(0.123456, 0.234567, -0.964226), SIMD3(-0.345678, 0.012345, -0.938274)]
         let gaze = Psvr2Gaze.made(left: directions[0], right: directions[1])
         let now = Int64(Psvr2Device.now())
@@ -389,6 +390,8 @@ final class VrRecordingTests: XCTestCase {
         for number in directions.flatMap({ [$0.x, $0.y, $0.z] }) {
             XCTAssertNil(data.range(of: withUnsafeBytes(of: number) { Data($0) }))
         }
+        XCTAssertNotNil(data.range(of: Data("vr stream ended".utf8)), "the log's lines are there")
+        XCTAssertNil(data.range(of: Data("vr gaze".utf8)))
     }
 
     /// Everything a session does with the tracker, the cameras and the controllers, and what of it is
