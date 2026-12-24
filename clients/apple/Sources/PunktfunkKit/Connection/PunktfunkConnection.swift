@@ -1631,7 +1631,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
         var learned: UInt8 = UInt8(PUNKTFUNK_PQ_PIN_NONE)
         var learnedPin = [UInt8](repeating: 0, count: 32)
         _ = punktfunk_connection_pq_pin(opened, &learned, &learnedPin)
-        if learned != UInt8(PUNKTFUNK_PQ_PIN_NONE) {
+        // A join confirmed the pin it dialed, and takes no other from the host.
+        if invite == nil, learned != UInt8(PUNKTFUNK_PQ_PIN_NONE) {
             pqPin = PQPin(
                 sha256: Data(learnedPin), confirmed: learned == UInt8(PUNKTFUNK_PQ_PIN_CONFIRMED))
         }

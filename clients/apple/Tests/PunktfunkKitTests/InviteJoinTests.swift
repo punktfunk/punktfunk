@@ -12,10 +12,19 @@ final class InviteJoinTests: XCTestCase {
     private let pq = String(repeating: "b1", count: 32)
     private var link: HostInvite { HostInvite(server: "invite.example.net", code: code) }
 
-    private func deepLink(name: String = "Desk", pq: String? = nil) throws -> DeepLink {
+    /// The link as anyone could write it: `fp=` names the P-256 pin of the saved host `couch`.
+    private func deepLink(name: String = "Desk") throws -> DeepLink {
         try DeepLink.parse(
-            "punktfunk://invite/\(code)?server=invite.example.net&fp=\(fp)&pq=\(pq ?? self.pq)"
-                + "&name=\(name)")
+            "punktfunk://invite/\(code)?server=invite.example.net&fp=\(fp)&pq=\(pq)&name=\(name)")
+    }
+
+    /// A host paired at an address, whose card is joined through an invite of its own.
+    private func couch(pq: String?, confirmed: Bool = true) -> StoredHost {
+        var host = StoredHost(
+            name: "Couch", address: "10.0.0.2", pinnedSHA256: Data(hexString: fp))
+        host.pqPin = pq.map { PQPin(sha256: Data(hexString: $0)!, confirmed: confirmed) }
+        host.invite = .active
+        return host
     }
 
     private func resolve(
@@ -27,28 +36,26 @@ final class InviteJoinTests: XCTestCase {
     }
 
     /// The host of `link` as the router hands it to the join screen.
-    private func invited(hosts: [StoredHost] = []) throws -> StoredHost {
-        let saved = hosts.first { $0.pinnedSHA256 == Data(hexString: fp) }
-        return try XCTUnwrap(StoredHost.invited(by: deepLink(), saved: saved))
+    private func invited(name: String = "Desk", hosts: [StoredHost] = []) throws -> StoredHost {
+        guard case .join(let host, _) = resolve(try deepLink(name: name), hosts: hosts) else {
+            throw DeepLinkError.incompleteInvite
+        }
+        return host
     }
 
     // MARK: - The link
 
-    func testAnInviteLinkAsksWithBothPins() throws {
+    func testAnInviteLinkAsksWithItsOnePin() throws {
         guard case .join(let host, let invite) = resolve(try deepLink()) else { return XCTFail() }
         XCTAssertEqual(invite, link)
         XCTAssertEqual(host.name, "Desk")
         XCTAssertEqual(host.address, "")
-        XCTAssertEqual(host.pinnedSHA256, Data(hexString: fp))
+        XCTAssertNil(host.pinnedSHA256)
         XCTAssertEqual(host.pqPin, PQPin(sha256: Data(hexString: pq)!, confirmed: true))
         XCTAssertEqual(host.invite, .active)
     }
 
-    func testAnInviteLinkRefuses() throws {
-        var saved = StoredHost(name: "Desk", address: "10.0.0.2", pinnedSHA256: Data(hexString: fp))
-        saved.pqPin = PQPin(sha256: Data(repeating: 9, count: 32), confirmed: true)
-        XCTAssertEqual(
-            resolve(try deepLink(), hosts: [saved]), .notice(L10n.linkPinConflict(host: "Desk")))
+    func testAnInviteLinkWaitsForTheSessionToEnd() throws {
         XCTAssertEqual(
             resolve(try deepLink(), idle: false),
             .notice(String(localized: L10n.linkSessionRunning)))
@@ -73,6 +80,137 @@ final class InviteJoinTests: XCTestCase {
             XCTAssertFalse(invite.usesPunktfunkServer, server)
             XCTAssertEqual(invite.serverHint, L10n.joinServerOtherHint(server: server))
         }
+    }
+
+    // MARK: - Whose host it is
+
+    /// A link whose ML-DSA-87 pin no saved host holds is nobody's: its own name is on screen, its
+    /// host is a new one, whose id has no token, and only a join that got in adds a record.
+    func testAStrangersLinkTouchesNoSavedHost() throws {
+        for held in [nil, String(repeating: "e1", count: 32)] {
+            let saved = [couch(pq: held)]
+            let own = HostInvite(server: "own.example", code: "0000000000000000")
+            let host = try invited(name: "Label", hosts: saved)
+            XCTAssertEqual(host.displayName, "Label")
+            XCTAssertEqual(host.address, "")
+            XCTAssertNil(host.pinnedSHA256)
+            XCTAssertNotEqual(host.id, saved[0].id, "the token is kept under this id")
+
+            var hosts = saved
+            XCTAssertNil(hosts.joined(host, name: "Desk", wanted: false), "cancelled")
+            XCTAssertEqual(hosts.inviteEnded(link) { $0 == saved[0].id ? own : nil }, [])
+            XCTAssertEqual(hosts, saved)
+            XCTAssertEqual(hosts.joined(host, name: "Tower"), host.id)
+            XCTAssertEqual(hosts.count, 2)
+            XCTAssertEqual(hosts[0], saved[0])
+            XCTAssertEqual(hosts[1].name, "Tower")
+        }
+    }
+
+    /// A link with a saved host's ML-DSA-87 pin, pending or confirmed, is that host's, so its
+    /// token goes along. The record changes only once the join got in.
+    func testALinkForASavedHostChangesItOnlyOnceIn() throws {
+        for confirmed in [false, true] {
+            let saved = [couch(pq: pq, confirmed: confirmed)]
+            let own = HostInvite(server: "own.example", code: "0000000000000000")
+            let host = try invited(name: "Label", hosts: saved)
+            XCTAssertEqual(host.displayName, "Label")
+            XCTAssertEqual(host.id, saved[0].id)
+
+            var hosts = saved
+            XCTAssertEqual(hosts.inviteEnded(link) { _ in own }, [])
+            XCTAssertEqual(hosts, saved)
+            XCTAssertEqual(hosts.joined(host, name: "Tower"), saved[0].id)
+            var want = saved[0]
+            want.pqPin = PQPin(sha256: Data(hexString: pq)!, confirmed: true)
+            want.advertName = "Tower"
+            XCTAssertEqual(hosts, [want], "the name a person gave stays")
+        }
+    }
+
+    /// The host may have been removed, or paired anew, while the sheet was open. What the join
+    /// proved is then a new record, with nothing of the old one.
+    func testAJoinWhoseRecordChangedMeanwhileMakesANewOne() throws {
+        let host = try invited(name: "Label", hosts: [couch(pq: pq)])
+        var moved = couch(pq: String(repeating: "e1", count: 32))
+        moved.id = host.id
+        for before in [[], [moved]] {
+            var hosts = before
+            let id = try XCTUnwrap(hosts.joined(host, name: ""))
+            XCTAssertEqual(hosts.dropLast(), before[...])
+            XCTAssertEqual(hosts.filter { $0.id == id }.count, 1)
+            XCTAssertNil(hosts.last?.pinnedSHA256)
+            XCTAssertEqual(hosts.last?.address, "")
+        }
+    }
+
+    /// A record a join made holds no P-256 pin: no advert, address or certificate finds it, even
+    /// at an address it was given.
+    func testAJoinedRecordIsMetOnlyThroughItsInvite() throws {
+        var hosts: [StoredHost] = []
+        let id = hosts.joined(try invited(), name: "Desk")
+        XCTAssertNil(hosts[0].pinnedSHA256)
+        hosts[0].address = "10.0.0.9"
+        let joined = hosts[0]
+        for seen in [nil, fp, pq] {
+            for seenPQ in [nil, fp, pq] {
+                XCTAssertFalse(joined.matches(DiscoveredHost(
+                    id: "a", name: "Desk", host: "10.0.0.9", port: 9777, fingerprintHex: seen,
+                    pqFingerprintHex: seenPQ, requiresPairing: true, allowsTofu: false,
+                    macAddresses: [], osChain: "", mgmtPort: nil)))
+            }
+            XCTAssertNil(ConsoleJSON.host(in: hosts, fp: seen ?? "", addr: "10.0.0.9", port: 9777))
+            var link = DeepLink(hostRef: "10.0.0.9", fp: seen)
+            guard case .unknown = link.resolveHost(in: hosts) else { return XCTFail() }
+            guard let seen else { continue }
+            link.hostRef = joined.id.uuidString
+            XCTAssertEqual(
+                resolve(link, hosts: hosts), .notice(L10n.linkPinConflict(host: "Desk")))
+            XCTAssertNil(hosts.join(pin: Data(hexString: seen)!, address: "10.0.0.9", port: 9777))
+        }
+        XCTAssertNil(ConsoleJSON.host(in: hosts, key: "10.0.0.9:9777"))
+
+        // Nor does pairing with the machine at that address take the record in.
+        hosts.append(StoredHost(name: "New", address: "10.0.0.9", pinnedSHA256: Data(hexString: fp)))
+        XCTAssertFalse(
+            hosts.foldUnpinned(into: Data(hexString: fp)!, address: "10.0.0.9", port: 9777))
+        XCTAssertEqual(hosts.first?.id, id)
+    }
+
+    /// The fingerprint a joined session reports is the ML-DSA-87 one, so a lost stream's redial
+    /// takes none of it for a P-256 pin.
+    func testAJoinedHostsRedialTakesNoPin() throws {
+        let host = try invited()
+        XCTAssertNil(host.redialed(current: nil, pin: Data(hexString: pq)).pinnedSHA256)
+        let ended = StoredHost(name: "Desk", address: "10.0.0.2", pinnedSHA256: Data(hexString: fp))
+        XCTAssertEqual(
+            host.redialed(current: ended, pin: Data(hexString: pq)).pinnedSHA256,
+            Data(hexString: fp))
+    }
+
+    /// The controller home finds a joined host by its key, and hears that there is an invite: it
+    /// then lists neither the library nor the speed test.
+    func testTheConsolesRowSaysThereIsAnInvite() throws {
+        func rows(_ hosts: [StoredHost]) throws -> [[String: Any]] {
+            let json = ConsoleJSON.hostRows(saved: hosts, discovered: [], online: [], presets: [])
+            return try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
+        }
+        var hosts: [StoredHost] = []
+        _ = hosts.joined(try invited(), name: "Desk")
+        for mark in [InviteMark.active, .ended] {
+            hosts[0].invite = mark
+            let row = try XCTUnwrap(rows(hosts).first)
+            XCTAssertEqual(row["invite_ended"] as? Bool, mark == .ended)
+            XCTAssertEqual(row["paired"] as? Bool, true)
+            let key = try XCTUnwrap(row["key"] as? String)
+            XCTAssertNil(Data(hexString: key))
+            XCTAssertEqual(ConsoleJSON.host(in: hosts, key: key)?.id, hosts[0].id)
+            let fingerprint = row["fp_hex"] as? String ?? ""
+            XCTAssertEqual(
+                ConsoleJSON.host(in: hosts, fp: fingerprint, addr: "", port: 9777)?.id, hosts[0].id)
+        }
+        XCTAssertNil(try rows([StoredHost(name: "Desk", address: "10.0.0.2")])[0]["invite_ended"])
     }
 
     // MARK: - What is kept
@@ -101,7 +239,7 @@ final class InviteJoinTests: XCTestCase {
     /// The shared JSON says only that there is an invite: the widgets read it.
     func testTheStoreKeepsTheMarkAlone() throws {
         var hosts: [StoredHost] = []
-        let id = hosts.joined(try invited(), name: "Desk")
+        let id = try XCTUnwrap(hosts.joined(try invited(), name: "Desk"))
         let json = String(decoding: try JSONEncoder().encode(hosts), as: UTF8.self)
         XCTAssertFalse(json.contains(code))
         XCTAssertFalse(json.contains("invite.example.net"))
@@ -114,7 +252,7 @@ final class InviteJoinTests: XCTestCase {
 
     func testAJoinSavesTheHostOnceUnderItsOwnName() throws {
         var hosts: [StoredHost] = []
-        let id = hosts.joined(try invited(), name: "Alex's PC")
+        let id = try XCTUnwrap(hosts.joined(try invited(), name: "Alex's PC"))
         XCTAssertEqual(hosts.map(\.name), ["Alex's PC"])
         XCTAssertEqual(hosts[0].invite, .active)
         XCTAssertNotNil(hosts[0].addedAt)
@@ -127,22 +265,36 @@ final class InviteJoinTests: XCTestCase {
         XCTAssertEqual(hosts.map(\.name), ["Alex"])
     }
 
-    func testAnEndedInviteLeavesAHostWithAnAddressToItsAddress() throws {
-        var hosts = [
-            StoredHost(name: "Desk", address: "10.0.0.2", pinnedSHA256: Data(hexString: fp))
+    /// `Ended` is about one invite. A host with an address and its P-256 pin loses it and dials
+    /// that address again; any other says that it ended.
+    func testAnEndedInviteTouchesOnlyTheHostThatHoldsIt() throws {
+        var hosts = [couch(pq: pq), StoredHost(name: "Desk", address: "")]
+        hosts[1].invite = .active
+        let before = hosts
+        var held = [
+            hosts[0].id: link,
+            hosts[1].id: HostInvite(server: "b.example", code: code),
         ]
-        // Nothing to end before the host was joined through one.
-        hosts.inviteEnded(hosts[0].id)
-        XCTAssertNil(hosts[0].invite)
-        _ = hosts.joined(try invited(hosts: hosts), name: "Desk")
-        XCTAssertEqual(hosts.map(\.invite), [.active])
-        XCTAssertEqual(hosts[0].address, "10.0.0.2")
-        hosts.inviteEnded(hosts[0].id)
-        XCTAssertNil(hosts[0].invite)
+        for other in [
+            HostInvite(server: "invite.example.net", code: "0000000000000000"),
+            HostInvite(server: "c.example", code: code),
+        ] {
+            XCTAssertEqual(hosts.inviteEnded(other) { held[$0] }, [])
+        }
+        XCTAssertEqual(hosts, before)
 
-        hosts = []
-        hosts.inviteEnded(hosts.joined(try invited(), name: ""))
-        XCTAssertEqual(hosts[0].invite, .ended)
+        // Whatever token the invite has by now.
+        held[hosts[0].id]?.rejoin = Data(repeating: 1, count: 16)
+        XCTAssertEqual(hosts.inviteEnded(link) { held[$0] }, [hosts[0].id])
+        XCTAssertEqual(hosts.map(\.invite), [nil, .active])
+        XCTAssertEqual(hosts.inviteEnded(held[hosts[1].id]!) { held[$0] }, [])
+        XCTAssertEqual(hosts.map(\.invite), [nil, .ended])
+
+        // Nothing was proven at an address such a host was given.
+        hosts[1].address = "10.0.0.9"
+        hosts[1].invite = .active
+        _ = hosts.inviteEnded(held[hosts[1].id]!) { held[$0] }
+        XCTAssertEqual(hosts[1].invite, .ended)
         XCTAssertEqual(InviteMark.ended.cardLine, String(localized: L10n.joinEnded))
         XCTAssertEqual(InviteMark.active.cardLine, String(localized: L10n.hostcardByInvite))
     }

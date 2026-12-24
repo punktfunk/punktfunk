@@ -267,7 +267,7 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertGreaterThan(file.cases.count, 20, "the vector file is the contract; keep it rich")
         XCTAssertGreaterThanOrEqual(file.rollover.count, 7, "the rollover cases are the contract")
 
-        XCTAssertGreaterThanOrEqual(file.invite.count, 33, "the invite cases are the contract")
+        XCTAssertGreaterThanOrEqual(file.invite.count, 35, "the invite cases are the contract")
 
         for testCase in file.cases + file.rollover + file.invite { try assertVector(testCase) }
     }

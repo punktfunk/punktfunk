@@ -106,43 +106,79 @@ public extension StoredHost {
     /// Whether a connect can start at all.
     var canConnect: Bool { invite != .ended }
 
-    /// The host of an invite link as a join dials it: `saved` when this device has it, else a
-    /// record that is saved once the host lets this device in. nil without both pins.
-    static func invited(by link: DeepLink, saved: StoredHost?) -> StoredHost? {
-        guard let fp = link.fp, let name = Data(hexString: fp),
-              let pq = link.pq.flatMap(Data.init(hexString:))
-        else { return nil }
-        let label = link.name ?? String(fp.prefix(8))
-        var host = saved ?? StoredHost(name: label, address: "", pinnedSHA256: name)
-        // As if advertised, so the card follows the name the host gives.
-        if saved == nil { host.advertName = label }
+    /// Whether only a join ever proved this host: its record holds no P-256 pin. Such a host is
+    /// met through its invite alone, whatever certificate or address something else names.
+    var isOnlyJoined: Bool { pinnedSHA256 == nil && invite != nil }
+
+    /// Whether this record is one for the host at `address`:`port`.
+    func isAt(_ address: String, _ port: UInt16) -> Bool {
+        !isOnlyJoined && self.address == address && self.port == port
+    }
+
+    /// The host of an invite link as a join dials it, nil for any other link. The link is text
+    /// from whoever sent it, so the host goes by the link's own name, never by a saved one's. A
+    /// saved host that holds the link's ML-DSA-87 pin lends its record, and with the record's id
+    /// its rejoin token. Without one this is a new host, saved once it lets this device in.
+    static func invited(by link: DeepLink, in hosts: [StoredHost]) -> StoredHost? {
+        guard link.invite != nil, let pq = link.pq.flatMap(Data.init(hexString:)) else { return nil }
+        var host = hosts.holder(ofPQPin: pq).map { hosts[$0] } ?? StoredHost(name: "", address: "")
+        host.name = link.name ?? String(pq.hexLower.prefix(8))
         host.pqPin = PQPin(sha256: pq, confirmed: true)
         host.invite = .active
         return host
     }
+
+    /// This host's invite is over. One with an address and a P-256 pin loses it, so its card dials
+    /// that address again. For any other nothing was proven at an address: it says that it ended.
+    mutating func endInvite() {
+        guard invite != nil else { return }
+        invite = address.isEmpty || pinnedSHA256 == nil ? .ended : nil
+    }
 }
 
 public extension Array where Element == StoredHost {
-    /// `host` let this device in through its invite and calls itself `name`: its record, made now
-    /// when there is none, is joined that way from here on. The id of that record.
-    mutating func joined(_ host: StoredHost, name: String, now: Date = Date()) -> UUID {
-        guard let i = firstIndex(where: { $0.pinnedSHA256 == host.pinnedSHA256 }) else {
-            var new = host
+    /// The saved host that holds the ML-DSA-87 pin `pq`, pending or confirmed: the one thing a
+    /// join proves, so nothing else in a link picks a record. Of two, the one joined by invite.
+    func holder(ofPQPin pq: Data) -> Int? {
+        firstIndex { $0.pqPin?.sha256 == pq && $0.invite != nil }
+            ?? firstIndex { $0.pqPin?.sha256 == pq }
+    }
+
+    /// The join of `host` got in, which proved its ML-DSA-87 pin, and the host calls itself
+    /// `name`. The record that holds the pin, or a new one with no address and no P-256 pin, is
+    /// joined by invite from here on. Its id; nil when nothing is kept. Every join replaces the
+    /// rejoin token, so one the person gave up (`wanted` false) still counts for a host that is
+    /// already joined by invite.
+    mutating func joined(
+        _ host: StoredHost, name: String, wanted: Bool = true, now: Date = Date()
+    ) -> UUID? {
+        guard let pin = host.pqPin else { return nil }
+        let held = holder(ofPQPin: pin.sha256)
+        guard wanted || held.map({ self[$0].invite != nil }) == true else { return nil }
+        let i = held ?? endIndex
+        if held == nil {
+            let taken = contains { $0.id == host.id }
+            var new = StoredHost(id: taken ? UUID() : host.id, name: host.name, address: "")
+            // As if advertised, so the card follows the name the host gives.
+            new.advertName = host.name
             new.addedAt = now
-            _ = new.followAdvertName(name)
             append(new)
-            return new.id
         }
         _ = self[i].followAdvertName(name)
-        self[i].pqPin = host.pqPin
+        self[i].pqPin = PQPin(sha256: pin.sha256, confirmed: true)
         self[i].invite = .active
         return self[i].id
     }
 
-    /// The invite of the record `id` has ended. A host with an address loses the invite, so its
-    /// card dials that again; one without says that it ended.
-    mutating func inviteEnded(_ id: UUID) {
-        guard let i = firstIndex(where: { $0.id == id }), self[i].invite != nil else { return }
-        self[i].invite = self[i].address.isEmpty ? .ended : nil
+    /// The host behind the invite `used` said that it is over, which ends the records that hold
+    /// that very invite, as `held` reads it for a record's id, and no other. The ids of those that
+    /// have no invite now.
+    mutating func inviteEnded(_ used: HostInvite, held: (UUID) -> HostInvite?) -> [UUID] {
+        var without: [UUID] = []
+        for i in indices where self[i].invite != nil && held(self[i].id)?.sameLink(as: used) == true {
+            self[i].endInvite()
+            if self[i].invite == nil { without.append(self[i].id) }
+        }
+        return without
     }
 }

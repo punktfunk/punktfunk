@@ -153,10 +153,9 @@ struct ConnectFlow {
         }
     }
 
-    /// Dial the attempt a join is at, to the host's record as it is now. A link's invite first
-    /// takes the place of the one a saved host has.
+    /// Dial the attempt a join is at: a card's to the host's record as it is now, a link's with the
+    /// link's own invite. Nothing is stored before the host lets this device in.
     func dial(_ join: InviteJoin) {
-        if let link = join.link { store.takeInvite(link, for: join.host.id) }
         startSessionDirect(
             join.link == nil ? store.hosts.first { $0.id == join.host.id } ?? join.host : join.host,
             invite: join.link, launchID: join.launchID, preset: join.preset, allowTofu: false,

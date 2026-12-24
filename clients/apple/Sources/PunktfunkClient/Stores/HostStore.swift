@@ -20,16 +20,6 @@ import WidgetKit
 // because they reference PunktfunkKit's `DiscoveredHost`/`HostDiscovery`.
 
 extension StoredHost {
-    /// True when a live mDNS advert (`DiscoveredHost`) describes THIS saved host — drives the
-    /// "online" indicator and de-dupes the discovered section. The rule is
-    /// `DiscoveredHost.matches(pin:pq:address:port:)`. Online detection is LAN-scoped: a host not
-    /// advertising on this network (off, or a remote/cross-subnet address) simply won't match —
-    /// "not seen", not proven off.
-    func matches(_ discovered: DiscoveredHost) -> Bool {
-        discovered.matches(
-            pin: pinnedSHA256?.hexLower, pq: pqPin?.sha256.hexLower, address: address, port: port)
-    }
-
     /// A record for a host seen only in its advert, with what the advert carries.
     init(advert d: DiscoveredHost) {
         self.init(
@@ -40,7 +30,7 @@ extension StoredHost {
 }
 
 /// The join of live mDNS discovery against the saved-host store. The touch grid (HomeView) and
-/// the console (`ConsoleJSON.hostRows`) both classify hosts by `DiscoveredHost.matches`.
+/// the console (`ConsoleJSON.hostRows`) both classify hosts by `StoredHost.matches`.
 /// Presence is NOT part of it: whether a host is up is `HostStore.isReachable`, because an
 /// advert outlives the machine it describes by up to 75 minutes.
 extension HostDiscovery {
@@ -143,34 +133,34 @@ final class HostStore: ObservableObject {
         return nil
     }
 
-    /// `host` let this device in: its record, made now when there is none, keeps `invite`, which
-    /// carries the token for the next join, and follows the host's own `name`. The saved record;
-    /// nil when the Keychain took no invite, since a card without one could not join.
-    @discardableResult
-    func joined(_ host: StoredHost, through invite: HostInvite, name: String) -> StoredHost? {
+    /// `host` let this device in (`[StoredHost].joined`): the record keeps `invite`, which carries
+    /// the token for the next join. The saved record; nil when nothing is kept, or when the
+    /// Keychain took no invite, since a card without one could not join.
+    func joined(
+        _ host: StoredHost, through invite: HostInvite, name: String, wanted: Bool
+    ) -> StoredHost? {
         var all = hosts
-        let id = all.joined(host, name: name)
-        guard InviteStore.save(invite, for: id) else { return nil }
+        guard let id = all.joined(host, name: name, wanted: wanted),
+              InviteStore.save(invite, for: id)
+        else { return nil }
         hosts = all
         return hosts.first { $0.id == id }
     }
 
-    /// A newer link for a host that has an invite takes that one's place before the join, so the
-    /// card keeps it however this join ends.
-    func takeInvite(_ link: HostInvite, for hostID: UUID) {
-        guard let i = hosts.firstIndex(where: { $0.id == hostID }), hosts[i].invite != nil,
-              InviteStore.save(link.following(try? InviteStore.load(hostID)), for: hostID)
-        else { return }
-        hosts[i].invite = .active
-    }
-
-    /// The host said its invite is over (`[StoredHost].inviteEnded`).
-    func inviteEnded(_ hostID: UUID) {
+    /// The host behind the invite `used` said that it is over (`[StoredHost].inviteEnded`). A
+    /// record that only says so keeps its item: the rejoin token goes with a new link.
+    func inviteEnded(_ used: HostInvite) {
         var all = hosts
-        all.inviteEnded(hostID)
+        let without = all.inviteEnded(used) { try? InviteStore.load($0) }
         guard all != hosts else { return }
         hosts = all
-        InviteStore.remove(hostID)
+        without.forEach(InviteStore.remove)
+    }
+
+    /// The Keychain holds no invite for this record (`InviteStore.forDial`).
+    func inviteLost(_ hostID: UUID) {
+        guard let i = hosts.firstIndex(where: { $0.id == hostID }) else { return }
+        hosts[i].endInvite()
     }
 
     /// The record `gone` folded into `kept`: the start-screen pointer follows it, and what the

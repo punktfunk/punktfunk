@@ -115,18 +115,14 @@ public enum DeepLinkRouter {
         }
     }
 
-    /// An invite link names its host by the certificate alone.
+    /// An invite link conflicts with no saved host: until the join got in, it proves nothing.
     private static func join(
         _ link: DeepLink, _ invite: HostInvite, hosts: [StoredHost], session: SessionState
     ) -> Outcome {
-        let saved = hosts.first { $0.pinnedSHA256?.hexLower == link.fp }
-        if let saved, link.pinConflict(with: saved) {
-            return .notice(L10n.linkPinConflict(host: saved.displayName))
-        }
         guard session.isIdle else {
             return .notice(String(localized: L10n.linkSessionRunning))
         }
-        guard let host = StoredHost.invited(by: link, saved: saved) else {
+        guard let host = StoredHost.invited(by: link, in: hosts) else {
             return .notice(DeepLinkError.incompleteInvite.message)
         }
         return .join(host, invite)

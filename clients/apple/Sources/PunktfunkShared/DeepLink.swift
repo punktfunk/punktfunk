@@ -5,7 +5,7 @@
 //
 //   punktfunk://connect/<host-ref>[?fp=<64-hex>][&pq=<64-hex>][&host=<addr[:port]>][&launch=<id>]
 //                                 [&preset=<ref>][&as=<profile>][&name=<label>]
-//   punktfunk://invite/<code>?server=<host[:port]>&fp=<64-hex>&pq=<64-hex>&name=<label>
+//   punktfunk://invite/<code>?server=<host[:port]>&pq=<64-hex>&name=<label>
 //
 // The invariant the grammar exists to keep: **a URL may only ever do what a click on an existing
 // card could do, minus trust decisions.** So it carries *references* to things that already exist
@@ -80,8 +80,8 @@ public enum DeepLinkError: Error, Equatable, Sendable {
     case badHostParam
     /// `launch=` outside the charset `isSafeLaunchID` accepts.
     case badLaunchID
-    /// An invite link without a valid code, server, `fp` or `pq`: most often one cut off when it
-    /// was sent.
+    /// An invite link without a valid code, server or `pq`: most often one cut off when it was
+    /// sent.
     case incompleteInvite
 
     /// The stable code shared with the Rust/Kotlin ports and the vector file.
@@ -172,8 +172,8 @@ public struct DeepLink: Equatable, Sendable {
     public var urlString: String {
         if let invite {
             // `name=` stays with nothing after it: a link cut off in a message is seen to be.
-            return "punktfunk://invite/\(invite.code)?server=\(invite.server)&fp=\(fp ?? "")"
-                + "&pq=\(pq ?? "")&name=\(Self.encode(name ?? "", keeping: "-._~!'()*"))"
+            return "punktfunk://invite/\(invite.code)?server=\(invite.server)&pq=\(pq ?? "")"
+                + "&name=\(Self.encode(name ?? "", keeping: "-._~!'()*"))"
         }
         var s = "punktfunk://\(route.rawValue)/\(Self.encode(hostRef))"
         var separator = "?"
@@ -362,15 +362,16 @@ public struct DeepLink: Equatable, Sendable {
         return link
     }
 
-    /// An invite link: `code` as written, which is never percent-encoded, and the four parameters.
-    /// Without one of code, server and pins there is nothing to join.
+    /// An invite link: `code` as written, which is never percent-encoded, and the three parameters.
+    /// Without one of code, server and pin there is nothing to join. A `fp` is skipped like any
+    /// parameter this parser doesn't know: a join doesn't prove it, so nothing may rest on it.
     private static func parseInvite(code: String, query: Substring) throws -> DeepLink {
         var given: [String: String] = [:]
         for pair in query.split(separator: "&") {
             let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             let key = try decode(String(parts[0])).lowercased()
-            guard ["server", "fp", "pq", "name"].contains(key) else { continue }
             let value = try decode(parts.count == 2 ? String(parts[1]) : "")
+            guard ["server", "pq", "name"].contains(key) else { continue }
             if !value.isEmpty, given[key] == nil { given[key] = value }
         }
         guard (given["name"] ?? "").unicodeScalars.count <= DeepLinkLimits.name else {
@@ -378,10 +379,9 @@ public struct DeepLink: Equatable, Sendable {
         }
         guard let code = HostInvite.cleanCode(code),
               let server = given["server"], HostInvite.isServer(server),
-              let fp = given["fp"].flatMap({ try? fingerprint($0) }),
               let pq = given["pq"].flatMap({ try? fingerprint($0) })
         else { throw DeepLinkError.incompleteInvite }
-        var link = DeepLink(route: .invite, hostRef: "", fp: fp, pq: pq, name: given["name"])
+        var link = DeepLink(route: .invite, hostRef: "", pq: pq, name: given["name"])
         link.invite = HostInvite(server: server, code: code)
         return link
     }
@@ -389,12 +389,14 @@ public struct DeepLink: Equatable, Sendable {
     // MARK: - Resolution
 
     /// True when this link's `fp` or `pq` contradicts what we have pinned for that host — the
-    /// link is stale or lying, and the only safe answer is a hard refusal (design §3.1).
+    /// link is stale or lying, and the only safe answer is a hard refusal (design §3.1). Any `fp`
+    /// contradicts a host only a join proved.
     public func pinConflict(with host: StoredHost) -> Bool {
         func differs(_ link: String?, _ pin: Data?) -> Bool {
             guard let link, let pin else { return false }
             return link.lowercased() != pin.hexLower
         }
+        if host.isOnlyJoined, fp != nil { return true }
         return differs(fp, host.pinnedSHA256) || differs(pq, host.pqPin?.sha256)
     }
 
@@ -423,9 +425,7 @@ public struct DeepLink: Equatable, Sendable {
         let literal = Self.looksLikeAddress(hostRef) ? Self.parseAddressPort(hostRef) : nil
         let pin = fp?.lowercased()
         for candidate in [literal, host].compactMap({ $0 }) {
-            let atAddress = hosts.filter {
-                $0.address == candidate.address && $0.port == candidate.port
-            }
+            let atAddress = hosts.filter { $0.isAt(candidate.address, candidate.port) }
             let match: StoredHost?
             if let pin {
                 match = atAddress.first(where: { $0.pinnedSHA256?.hexLower == pin })
