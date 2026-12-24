@@ -259,7 +259,7 @@ impl StreamUi {
         if let Some(facts) = facts.ring {
             self.ring.set_facts(facts);
         }
-        self.ring.tick();
+        self.ring.tick_at(now);
         let hud = Hud {
             stats: facts.stats,
             stats_corner: facts.stats_corner,

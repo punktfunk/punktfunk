@@ -155,8 +155,9 @@ pub struct Ring {
     hint: Option<String>,
     /// The toggle whose state `hint` names: `set_facts` rewrites the hint from the new facts.
     toggled: Option<SlotId>,
-    hint_at: Instant,
-    last_touch: Instant,
+    /// The first tick after `hint` was said, and after the last input. `None` until that tick.
+    hint_at: Option<Instant>,
+    last_touch: Option<Instant>,
     /// Slot 0…5, or 6 for the centre. `None` until a pad or key moves it.
     highlight: Option<usize>,
     /// Stick past the deadzone owns the highlight: four-way moves are ignored until
@@ -209,8 +210,8 @@ impl Ring {
             armed: None,
             hint: None,
             toggled: None,
-            hint_at: Instant::now(),
-            last_touch: Instant::now(),
+            hint_at: None,
+            last_touch: None,
             highlight: None,
             stick: false,
             frame: 0,
@@ -360,13 +361,13 @@ impl Ring {
     }
 
     fn touch(&mut self) {
-        self.last_touch = Instant::now();
+        self.last_touch = None;
     }
 
     fn say(&mut self, text: String) {
         self.hint = Some(text);
         self.toggled = None;
-        self.hint_at = Instant::now();
+        self.hint_at = None;
     }
 
     fn toggle_hint(&self, slot: &SlotId) -> String {
@@ -374,18 +375,24 @@ impl Ring {
         format!("{}: {}", s.label, s.state)
     }
 
-    /// Idle-close after `IDLE_CLOSE` unless the sheet or editor is up; drop arm/hint
-    /// after `HINT_LIFE`. Once per frame, before `damage` is read.
+    /// [`Self::tick_at`] the time it is.
     pub fn tick(&mut self) {
+        self.tick_at(Instant::now());
+    }
+
+    /// Idle-close after `IDLE_CLOSE` unless the sheet or editor is up; drop arm/hint
+    /// after `HINT_LIFE`. Once per frame, at its time, before `damage` is read.
+    pub(crate) fn tick_at(&mut self, now: Instant) {
         self.frame = self.frame.wrapping_add(1);
-        if self.committed
-            && !self.sheet
-            && self.editing.is_none()
-            && self.last_touch.elapsed() > IDLE_CLOSE
-        {
+        let since = |at: &mut Option<Instant>| {
+            let at = *at.get_or_insert(now);
+            now.saturating_duration_since(at)
+        };
+        let (idle, said) = (since(&mut self.last_touch), since(&mut self.hint_at));
+        if self.committed && !self.sheet && self.editing.is_none() && idle > IDLE_CLOSE {
             self.close();
         }
-        if (self.armed.is_some() || self.hint.is_some()) && self.hint_at.elapsed() > HINT_LIFE {
+        if (self.armed.is_some() || self.hint.is_some()) && said > HINT_LIFE {
             self.armed = None;
             self.hint = None;
         }

@@ -250,3 +250,21 @@ fn the_resize_scrim_covers_the_picture_while_it_lasts() {
     assert_eq!(rig.step(&quiet), Some(Vec::new()));
     assert!(rig.step(&quiet).is_none() && !rig.stream.shows());
 }
+
+/// The ring closes once nobody has touched it for eight seconds of the frames' time, however long the
+/// frames themselves take.
+#[test]
+fn an_idle_ring_closes_by_the_time_of_the_frames() {
+    let mut rig = Rig::new();
+    rig.stream
+        .ring
+        .input(RingInput::Toggle { x: 300.0, y: 200.0 });
+    let mut open = |secs: f64| {
+        let now = rig.now + Duration::from_secs_f64(secs);
+        let facts = StreamFacts::new(SIZE, 1.0, now);
+        rig.stream.set(&facts, None, &rig.ui, &rig.fonts);
+        rig.stream.ring.open()
+    };
+    assert!(open(0.0) && open(7.9));
+    assert!(!open(8.1));
+}
