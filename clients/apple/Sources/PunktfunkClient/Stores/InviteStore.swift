@@ -45,10 +45,9 @@ enum InviteStore {
         _ = withFallback { SecItemDelete(query(host, dataProtection: $0) as CFDictionary) }
     }
 
-    /// What a dial of `host` joins with: the link's invite with the rejoin token kept under the
-    /// host's id, which is a saved host's only when that one holds the link's pin
-    /// (`StoredHost.invited`), or the saved invite. A marked host with none left, as after a
-    /// restored backup, needs a new one.
+    /// What a dial of `host` joins with: the link's invite, with a rejoin token only when the saved
+    /// one is that very invite (`HostInvite.following`), or the saved invite. A marked host with
+    /// none left, as after a restored backup, needs a new one.
     static func forDial(_ host: StoredHost, link: HostInvite?) throws -> HostInvite {
         if let link { return link.following(try? load(host.id)) }
         guard let saved = try load(host.id) else { throw PunktfunkClientError.invite(.ended) }

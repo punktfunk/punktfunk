@@ -94,7 +94,7 @@ final class InviteJoinTests: XCTestCase {
             XCTAssertEqual(host.displayName, "Label")
             XCTAssertEqual(host.address, "")
             XCTAssertNil(host.pinnedSHA256)
-            XCTAssertNotEqual(host.id, saved[0].id, "the token is kept under this id")
+            XCTAssertNotEqual(host.id, saved[0].id, "the saved invite is kept under this id")
 
             var hosts = saved
             XCTAssertNil(hosts.joined(host, name: "Desk", wanted: false), "cancelled")
@@ -107,8 +107,8 @@ final class InviteJoinTests: XCTestCase {
         }
     }
 
-    /// A link with a saved host's ML-DSA-87 pin, pending or confirmed, is that host's, so its
-    /// token goes along. The record changes only once the join got in.
+    /// A link with a saved host's ML-DSA-87 pin, pending or confirmed, is that host's.
+    /// The record changes only once the join got in.
     func testALinkForASavedHostChangesItOnlyOnceIn() throws {
         for confirmed in [false, true] {
             let saved = [couch(pq: pq, confirmed: confirmed)]
@@ -299,14 +299,29 @@ final class InviteJoinTests: XCTestCase {
         XCTAssertEqual(InviteMark.active.cardLine, String(localized: L10n.hostcardByInvite))
     }
 
-    func testANewerLinkKeepsTheRejoinToken() {
-        let token = Data(repeating: 1, count: 16)
-        let newer = HostInvite(server: "b.example", code: "0000000000000000")
-        let held = HostInvite(server: "a.example", code: code, rejoin: token)
+    /// A saved host's pin is public, so a link that names it proves nothing: the token goes only
+    /// with the very invite it came by, never to another server or under another code.
+    func testOnlyTheInviteATokenCameByDialsWithIt() throws {
+        let saved = couch(pq: pq)
+        func dialed(server: String, code: String) throws -> HostInvite {
+            let link = try DeepLink.parse(
+                "punktfunk://invite/\(code)?server=\(server)&pq=\(pq)&name=Desk")
+            guard case .join(let host, let invite) = resolve(link, hosts: [saved]) else {
+                throw DeepLinkError.incompleteInvite
+            }
+            XCTAssertEqual(host.id, saved.id)
+            XCTAssertEqual(invite.following(nil), invite)
+            let token = Data(repeating: 1, count: 16)
+            return invite.following(
+                HostInvite(server: "invite.example.net", code: self.code, rejoin: token))
+        }
+        XCTAssertNil(try dialed(server: "b.example", code: code).rejoin)
+        let other = try dialed(server: "invite.example.net", code: "0000000000000000")
+        XCTAssertNil(other.rejoin)
+        XCTAssertEqual(other.code, "0000000000000000")
         XCTAssertEqual(
-            newer.following(held),
-            HostInvite(server: "b.example", code: "0000000000000000", rejoin: token))
-        XCTAssertEqual(newer.following(nil), newer)
+            try dialed(server: "invite.example.net", code: code).rejoin,
+            Data(repeating: 1, count: 16))
     }
 
     // MARK: - The steps

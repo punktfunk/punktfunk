@@ -148,7 +148,8 @@ final class HostStore: ObservableObject {
     }
 
     /// The host behind the invite `used` said that it is over (`[StoredHost].inviteEnded`). A
-    /// record that only says so keeps its item: the rejoin token goes with a new link.
+    /// record that only says so keeps its item: opened again, that invite's own link still joins
+    /// with its token.
     func inviteEnded(_ used: HostInvite) {
         var all = hosts
         let without = all.inviteEnded(used) { try? InviteStore.load($0) }
