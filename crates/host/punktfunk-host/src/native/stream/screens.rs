@@ -658,6 +658,8 @@ impl ScreenRun {
 /// How one pipeline's loop ended.
 enum Ended {
     Stop,
+    /// The next create of its display shows another source.
+    Moved,
     /// Its capture was lost, or its encoder failed past an in-place reset.
     Lost(anyhow::Error),
 }
@@ -751,7 +753,7 @@ fn run_room_screen(
     let mut told = std::collections::HashSet::new();
     let mut failed = false;
     while !run.leaving(&base) {
-        let mut why = "no gamescope with steam in it, no display kept for steamvr";
+        let mut why = "no gamescope with steam in it, no display kept for steamvr, no monitor";
         if let Some(vd) = desk() {
             base.compositor = vd.kind().compositor();
             base.plan = desk_plan(&base.terms, codec, &verdict, base.compositor);
@@ -923,8 +925,8 @@ impl CaptureLossRebuild for ScreenLoss<'_> {
 }
 
 /// Tell the client what `pipe` delivers under its epoch and stream it, then the pipeline built
-/// after each loss ([`rebuild_after_capture_loss`]), until the screen stops or the rebuilds are
-/// spent. The slot's next loop continues the epoch and the frame index.
+/// after each loss ([`rebuild_after_capture_loss`]) and each move of its source, until the screen
+/// stops or the rebuilds are spent. The slot's next loop continues the epoch and the frame index.
 fn run_pipelines(
     base: &ScreenBase,
     run: &mut ScreenRun,
@@ -976,6 +978,22 @@ fn run_pipelines(
         let lost = match stream_screen(base, run, vd, &mut pipe, epoch, &mut au_seq, &mut rebuilds)
         {
             Ended::Stop => break,
+            Ended::Moved => {
+                epoch = epoch.wrapping_add(1);
+                // The old source's capture closes before the next one opens. The layout keeps the
+                // screen, so the client shows its last picture until then.
+                drop(pipe);
+                match display.build(base, run, au_seq, 1..=4) {
+                    Ok(p) => {
+                        pipe = p;
+                        continue;
+                    }
+                    Err(e) => {
+                        tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen is left out");
+                        break;
+                    }
+                }
+            }
             Ended::Lost(e) if capture_taken(&e) => break,
             Ended::Lost(e) => e,
         };
@@ -1073,8 +1091,9 @@ fn enc_of(base: &ScreenBase, run: &ScreenRun) -> EncDerive {
 /// lost. An encoder that stops answering is reset in place ([`EncoderWatchdog::on_stall`]); one
 /// that cannot be takes a new pipeline. The keyframe asks of the client and of the source go
 /// through a [`KeyframeGate`], and the client's ends the wait. A frame delivered and encoded
-/// clears `rebuilds`. A screen the client moved is placed again on `vd`, with no rebuild. The
-/// encoder draws the live pointer into a room screen whose gamescope paints none.
+/// clears `rebuilds`. A screen the client moved is placed again on `vd`, with no rebuild; a `vd`
+/// whose own source moved ends the loop. The encoder draws the live pointer into a room screen
+/// whose gamescope paints none.
 fn stream_screen(
     base: &ScreenBase,
     run: &mut ScreenRun,
@@ -1111,6 +1130,9 @@ fn stream_screen(
     loop {
         if run.leaving(base) {
             return Ended::Stop;
+        }
+        if vd.source_moved() {
+            return Ended::Moved;
         }
         let moved = run.moved.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(ask) = moved {
@@ -1562,12 +1584,13 @@ mod tests {
     }
 
     /// The eyes get the room screen's share back while it builds again after its desk went, and
-    /// give it up again once the desk is back. The loop runs throughout.
+    /// give it up again once the desk is back. A desk that shows another monitor is built again
+    /// under the next epoch. The loop runs, and the client keeps the screen, throughout.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_room_screen_that_rebuilds_holds_no_share() {
         use super::super::fake_desk;
-        let (mut base, frames, _told, wire) = kwin_base();
+        let (mut base, frames, mut told, wire) = kwin_base();
         std::thread::spawn(move || frames.iter().for_each(drop));
         base.desk = Some(Arc::new(fake_desk::open));
         let (_screens_tx, screens_rx) = std::sync::mpsc::channel();
@@ -1592,6 +1615,27 @@ mod tests {
         assert!(set.loops[0].built().is_some(), "it builds again");
         fake_desk::UP.store(true, Ordering::SeqCst);
         whole(&mut set, false);
+
+        let config = |t: ScreenTell| match t {
+            ScreenTell::Config(cfg) => Some(cfg.epoch),
+            _ => None,
+        };
+        // A build is told under the lock `built` takes: every one so far is in the channel.
+        assert!(set.loops[0].built().is_some());
+        let before = std::iter::from_fn(|| told.try_recv().ok()).filter_map(config);
+        let before = before.last().expect("two builds were told");
+        fake_desk::MOVED.store(true, Ordering::SeqCst);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let after = loop {
+            set.poll(eyes, Picture::of(eyes));
+            assert!(set.loops[0].built().is_some(), "the client keeps it");
+            if let Some(epoch) = told.try_recv().ok().and_then(config) {
+                break epoch;
+            }
+            assert!(std::time::Instant::now() < end, "no build on the other");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(after, before.wrapping_add(1));
         set.shutdown();
     }
 

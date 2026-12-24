@@ -20,6 +20,8 @@ pub(in crate::native) static UP: AtomicBool = AtomicBool::new(false);
 pub(in crate::native) static FAILS: AtomicBool = AtomicBool::new(false);
 /// Another session captures the desk.
 pub(in crate::native) static TAKEN: AtomicBool = AtomicBool::new(false);
+/// The desk shows another monitor from its next create on.
+pub(in crate::native) static MOVED: AtomicBool = AtomicBool::new(false);
 /// Looks for the desk.
 pub(in crate::native) static LOOKS: AtomicU32 = AtomicU32::new(0);
 /// Captures of the desk that run now.
@@ -52,8 +54,13 @@ impl VirtualDisplay for Desk {
         true
     }
 
+    fn source_moved(&self) -> bool {
+        MOVED.load(Ordering::SeqCst)
+    }
+
     fn create(&mut self, _screen: &crate::vdisplay::Screen) -> Result<VirtualOutput> {
         anyhow::ensure!(UP.load(Ordering::SeqCst), "the desk is gone");
+        MOVED.store(false, Ordering::SeqCst);
         let mut out = VirtualOutput::owned(1, Some((SIZE.0, SIZE.1, 120)), Box::new(()));
         out.ownership = DisplayOwnership::External;
         out.output_name = Some(OUTPUT.into());

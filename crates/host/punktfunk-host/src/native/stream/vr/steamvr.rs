@@ -18,6 +18,15 @@ use std::path::{Path, PathBuf};
 /// SteamVR's Steam app id.
 const APP_ID: u32 = 250_820;
 
+/// The processes of every game that Steam runs now, from Steam's launch reaper down. SteamVR is
+/// none. It reads all of `/proc`.
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn game_processes() -> Vec<u32> {
+    let games = crate::procscan::Scanner::system().steam_games(Some(APP_ID));
+    let reapers: Vec<u32> = games.iter().map(|g| g.pid).collect();
+    crate::procscan::with_descendants(&reapers)
+}
+
 /// The `name` in the Punktfunk driver's `driver.vrdrivermanifest`.
 const DRIVER_NAME: &str = "punktfunk";
 

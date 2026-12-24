@@ -1739,7 +1739,8 @@ mod imp {
             #[cfg(not(test))]
             {
                 let host = self.host.clone();
-                Arc::new(move || pf_vdisplay::open_desk(host.kept_display()))
+                let game: pf_vdisplay::GamePids = Arc::new(steamvr::game_processes);
+                Arc::new(move || pf_vdisplay::open_desk(host.kept_display(), game.clone()))
             }
         }
 

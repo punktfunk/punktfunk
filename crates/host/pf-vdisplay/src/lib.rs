@@ -455,7 +455,7 @@ mod mirror;
 #[path = "vdisplay/desk.rs"]
 mod desk;
 #[cfg(target_os = "linux")]
-pub use desk::open_desk;
+pub use desk::{open_desk, GamePids};
 
 // The displays a macOS host lists, mirrors and makes.
 #[cfg(target_os = "macos")]

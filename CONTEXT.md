@@ -82,7 +82,8 @@ faces the network, pairs devices and sends each player to their seat. It never s
 
 **The desk**: the physical machine's own screen, keyboard and controllers. "At the desk" means
 logged in there. For a VR session, **the desk's picture** is what the desktop session shows: the
-picture of the running gamescope, or that of the display kept for SteamVR.
+picture of the running gamescope, that of the display kept for SteamVR, or on a desktop with
+monitors that of the monitor the game's window is on, else of the primary monitor.
 
 **Contract**: the environment a seat host is started with, which makes an ordinary host a seat
 host (`pf_paths::seat`).
