@@ -396,17 +396,19 @@ void pf_shim_scalar(uint64_t component, float v, double offset_s) {
     if (IVRDriverInput *input = VRDriverInput()) input->UpdateScalarComponent(component, v, offset_s);
 }
 
-// Tells vrserver that the player looks from the middle of the head at the point x, y, z in head
-// space. Not active, it is not known where the player looks.
-void pf_shim_gaze(uint64_t component, bool active, float x, float y, float z, double offset_s) {
-    if (!live()) return;
+// Tells vrserver that the player looks from the middle of the head at the point x, y, z, and
+// returns its EVRInputError. Valve's header names no space for the two points: that they are in
+// head space is assumed. Not active, it is not known where the player looks.
+int32_t pf_shim_gaze(uint64_t component, bool active, float x, float y, float z, double offset_s) {
+    IVRDriverInput *input = live() ? VRDriverInput() : nullptr;
+    if (!input) return VRInputError_InvalidHandle;
     VREyeTrackingData_t d;
     memset(&d, 0, sizeof d);
     d.bActive = d.bValid = d.bTracked = active;
     d.vGazeTarget.v[0] = x;
     d.vGazeTarget.v[1] = y;
     d.vGazeTarget.v[2] = z;
-    if (IVRDriverInput *input = VRDriverInput()) input->UpdateEyeTrackingComponent(component, &d, offset_s);
+    return input->UpdateEyeTrackingComponent(component, &d, offset_s);
 }
 
 bool pf_shim_new_image(uint32_t format, uint32_t width, uint32_t height, uint32_t usage, SharedTextureHandle_t *out) {

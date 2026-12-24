@@ -109,7 +109,14 @@ unsafe extern "C" {
     fn pf_shim_component(container: u64, path: *const c_char, kind: u32) -> u64;
     safe fn pf_shim_button(component: u64, on: bool, offset_s: f64);
     safe fn pf_shim_scalar(component: u64, value: f32, offset_s: f64);
-    safe fn pf_shim_gaze(component: u64, active: bool, x: f32, y: f32, z: f32, offset_s: f64);
+    safe fn pf_shim_gaze(
+        component: u64,
+        active: bool,
+        x: f32,
+        y: f32,
+        z: f32,
+        offset_s: f64,
+    ) -> i32;
     pub safe fn pf_shim_vsync();
     pub safe fn pf_shim_quit(id: u32);
     fn pf_shim_device(id: u32, serial: *mut c_char, len: u32) -> i32;
@@ -223,10 +230,11 @@ pub fn input_updated(component: u64, kind: Component, value: f32, offset_s: f64)
 }
 
 /// Where the player looks, for eye tracking `component`: a point in head space, and its reading's
-/// time in seconds from now, 0 or negative. `None` clears the last point SteamVR got.
-pub fn gaze_updated(component: u64, gaze: Option<([f32; 3], f64)>) {
+/// time in seconds from now, 0 or negative. `None` says that it is not known. Returns vrserver's
+/// `EVRInputError`, 0 when it took the update.
+pub fn gaze_updated(component: u64, gaze: Option<([f32; 3], f64)>) -> i32 {
     let ([x, y, z], offset_s) = gaze.unwrap_or_default();
-    pf_shim_gaze(component, gaze.is_some(), x, y, z, offset_s);
+    pf_shim_gaze(component, gaze.is_some(), x, y, z, offset_s)
 }
 
 pub fn pose_updated(id: u32, pose: &PfPose) {
@@ -402,6 +410,7 @@ mod tests {
     use crate::driver::{prop, EyeTracking};
     use crate::pose::tests::looking;
     use crate::present::Times;
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -422,8 +431,11 @@ mod tests {
         eyes: Vec<(u64, String)>,
         /// Each update of such a component: its handle, the data and the offset.
         gazes: Vec<(u64, EyeData, f64)>,
-        /// The driver's lines in vrserver's log.
-        lines: Vec<String>,
+    }
+
+    thread_local! {
+        /// The driver's lines in vrserver's log, from this thread's test alone.
+        static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
 
     /// OpenVR's `VREyeTrackingData_t`.
@@ -436,9 +448,11 @@ mod tests {
         target: [f32; 3],
     }
 
-    /// The container whose eye tracking component vrserver refuses. Any other component's handle
-    /// is its container's number plus [`HANDLE`].
+    /// The container whose eye tracking component vrserver refuses, and the one whose component
+    /// it creates and takes no update of. A component's handle is its container's number plus
+    /// [`HANDLE`].
     const REFUSED: u64 = 70;
+    const NO_UPDATES: u64 = 75;
     const HANDLE: u64 = 500;
 
     static SEEN: Mutex<Seen> = Mutex::new(Seen {
@@ -450,7 +464,6 @@ mod tests {
         heard: Vec::new(),
         eyes: Vec::new(),
         gazes: Vec::new(),
-        lines: Vec::new(),
     });
 
     /// No panic, since vrserver's functions call it: one that unwinds out of them ends the process.
@@ -638,7 +651,11 @@ mod tests {
         // SAFETY: the caller's contract.
         let data = unsafe { *data };
         seen().gazes.push((handle, data, s));
-        0
+        if handle == NO_UPDATES + HANDLE {
+            4
+        } else {
+            0
+        }
     }
 
     /// `IVRDriverLog::Log`.
@@ -648,7 +665,7 @@ mod tests {
     unsafe extern "C" fn logged(_: usize, line: *const c_char) {
         // SAFETY: the caller's contract.
         let line = unsafe { CStr::from_ptr(line) }.to_string_lossy();
-        seen().lines.push(line.into_owned());
+        LINES.with_borrow_mut(|lines| lines.push(line.into_owned()));
     }
 
     /// The updates vrserver got for the component with this handle.
@@ -815,7 +832,7 @@ mod tests {
 
         let now = 1_000 * MS;
         let follow = |measured_ns| {
-            eyes.follow(Some(&looking(POINT, POINT, measured_ns)), now);
+            eyes.follow(&Some(Some(looking(POINT, POINT, measured_ns))), now);
             told(71 + HANDLE)
         };
         let updates = follow(now - 20 * MS);
@@ -835,38 +852,89 @@ mod tests {
     /// The log names vrserver's reason, OpenXR games hear of no gaze, and nothing is updated.
     #[test]
     fn a_refused_eye_component_is_left_out() {
+        LINES.take();
         let eyes = eyes_of(REFUSED);
         let supported = (REFUSED, prop::SUPPORTS_XR_EYE_GAZE_INTERACTION);
         assert_eq!(seen().props[&supported], [0]);
-        let refused = |l: &&String| l.contains("eye tracking") && l.ends_with("error 19");
-        assert_eq!(seen().lines.iter().filter(refused).count(), 1);
-        eyes.follow(Some(&looking(POINT, POINT, 1_000 * MS)), 1_000 * MS);
-        eyes.follow(None, 1_000 * MS);
+        let reading = Some(Some(looking(POINT, POINT, 1_000 * MS)));
+        eyes.follow(&reading, 1_000 * MS);
+        eyes.follow(&None, 1_000 * MS);
         assert_eq!(told(0), []);
+        let refused = "eye tracking refused by vrserver: input error 19";
+        assert_eq!(LINES.take(), [refused]);
     }
 
-    /// Without a session there is no sample. SteamVR would keep the last direction, so it hears
-    /// once that there is none, and again after the next reading when the client falls silent.
+    /// The log tells a client that sent no gaze from a SteamVR that takes none. Its line for the
+    /// first gaze comes once after each activation, its line for a refused update once.
+    #[test]
+    fn the_log_tells_whether_steamvr_takes_the_gaze() {
+        LINES.take();
+        let now = 1_000 * MS;
+        let reads = |eyes: &EyeTracking| {
+            for ago in [20 * MS, 10 * MS] {
+                eyes.follow(&Some(Some(looking(POINT, POINT, now - ago))), now);
+            }
+            eyes.follow(&None, now);
+            LINES.take()
+        };
+        let eyes = eyes_of(74);
+        eyes.follow(&None, now);
+        eyes.follow(&Some(Some(PoseSample::default())), now);
+        assert_eq!(LINES.take(), [""; 0], "no gaze came");
+        let first = ["first gaze told to SteamVR"];
+        assert_eq!(reads(&eyes), first);
+        assert_eq!(reads(&eyes), [""; 0], "told before");
+        eyes.activate(74);
+        assert_eq!(reads(&eyes), first, "a new activation");
+
+        let eyes = eyes_of(NO_UPDATES);
+        let refused = "gaze update refused by vrserver: input error 4";
+        assert_eq!(reads(&eyes), [refused]);
+        eyes.activate(NO_UPDATES);
+        assert_eq!(reads(&eyes), [""; 0], "refused before");
+        assert_eq!(told(NO_UPDATES + HANDLE).len(), 6, "each one was tried");
+    }
+
+    /// A plane that no read settles on ends no gaze. An old one ends at the next good read.
+    #[test]
+    fn an_unsettled_read_ends_no_gaze() {
+        let eyes = eyes_of(76);
+        let now = 1_000 * MS;
+        let good = Some(Some(looking(POINT, POINT, now)));
+        for (read, at, updates) in [
+            (&good, now, 1),
+            (&Some(None), now + 11 * MS, 1),
+            (&Some(None), now + 200 * MS, 1),
+            (&good, now + 211 * MS, 2),
+        ] {
+            eyes.follow(read, at);
+            assert_eq!(told(76 + HANDLE).len(), updates, "{at}");
+        }
+        assert_eq!(told(76 + HANDLE)[1].0.flags, [false; 3]);
+    }
+
+    /// Without a session there is no sample. SteamVR hears once that there is no gaze any more, and
+    /// again after the next reading when the client falls silent.
     #[test]
     fn an_ended_session_ends_the_gaze_once() {
         let eyes = eyes_of(73);
         let now = 1_000 * MS;
-        let reading = looking(POINT, POINT, now);
+        let reading = Some(Some(looking(POINT, POINT, now)));
         let none = EyeData {
             flags: [false; 3],
             origin: [0.0; 3],
             target: [0.0; 3],
         };
-        eyes.follow(None, now);
+        eyes.follow(&None, now);
         assert_eq!(told(73 + HANDLE), [], "nothing to end");
         for (sample, at, updates, active) in [
-            (Some(&reading), now, 1, true),
-            (None, now + 11 * MS, 2, false),
-            (None, now + 22 * MS, 2, false),
-            (Some(&reading), now + 33 * MS, 3, true),
-            (Some(&reading), now + 100 * MS, 3, true),
-            (Some(&reading), now + 101 * MS, 4, false),
-            (Some(&reading), now + 112 * MS, 4, false),
+            (&reading, now, 1, true),
+            (&None, now + 11 * MS, 2, false),
+            (&None, now + 22 * MS, 2, false),
+            (&reading, now + 33 * MS, 3, true),
+            (&reading, now + 100 * MS, 3, true),
+            (&reading, now + 101 * MS, 4, false),
+            (&reading, now + 112 * MS, 4, false),
         ] {
             eyes.follow(sample, at);
             let told = told(73 + HANDLE);

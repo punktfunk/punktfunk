@@ -22,7 +22,7 @@ use crate::present::{FrameEvents, Frames};
 use pf_vr_proto::msg::SessionStart;
 use pf_vr_proto::pose::PoseSample;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -132,18 +132,24 @@ struct Device {
 pub struct EyeTracking {
     /// The component's handle, 0 before `Activate` and when vrserver refused it.
     component: AtomicU64,
-    /// When the reading SteamVR holds was measured, 0 while it holds none.
+    /// When the reading SteamVR was told last was measured, 0 after it was told of none.
     told_ns: AtomicU64,
+    /// Whether the log says that SteamVR took a gaze since `Activate`.
+    taken: AtomicBool,
+    /// Whether the log says that SteamVR refused an update since `Init`.
+    refused: AtomicBool,
 }
 
 impl EyeTracking {
     /// Creates the component of the headset whose properties are `container`. When vrserver
-    /// refuses it, the shim logs why and the headset has no eye tracking.
+    /// refuses it, the shim logs the input error and the headset has no eye tracking. Nothing is
+    /// logged when vrserver has no input interface at all.
     pub fn activate(&self, container: u64) {
         let component = ffi::component(container, "/eyetracking", Component::Gaze);
         let there = component != 0;
         ffi::pf_shim_prop_bool(container, prop::SUPPORTS_XR_EYE_GAZE_INTERACTION, there);
         self.told_ns.store(0, Ordering::Relaxed);
+        self.taken.store(false, Ordering::Relaxed);
         self.component.store(component, Ordering::Relaxed);
     }
 
@@ -152,9 +158,15 @@ impl EyeTracking {
         self.component.store(0, Ordering::Relaxed);
     }
 
-    /// Hands SteamVR the gaze of `sample` when it is a new reading. SteamVR keeps the last one it
-    /// got, so it also hears, once, that there is none any more.
-    pub fn follow(&self, sample: Option<&PoseSample>, now_ns: u64) {
+    /// Hands SteamVR the gaze of what [`Driver::sample`] read when it is a new reading, and says
+    /// once when there is none any more. A plane that no read settles on says neither: the next
+    /// good read does. The log says when SteamVR takes the first gaze and when it refuses one: a
+    /// headset with the component and neither line got no gaze from its client.
+    pub fn follow(&self, read: &Option<Option<PoseSample>>, now_ns: u64) {
+        if matches!(read, Some(None)) {
+            return;
+        }
+        let sample = read.as_ref().and_then(Option::as_ref);
         let component = self.component.load(Ordering::Relaxed);
         let gaze = pose::gaze(sample, now_ns);
         let measured_ns = gaze.and(sample).map_or(0, |s| s.eyes.measured_ns);
@@ -162,7 +174,15 @@ impl EyeTracking {
         let ended = measured_ns == 0 && told_ns != 0;
         if component != 0 && (ended || pose::newer(measured_ns, told_ns)) {
             self.told_ns.store(measured_ns, Ordering::Relaxed);
-            ffi::gaze_updated(component, gaze);
+            let error = ffi::gaze_updated(component, gaze);
+            if error != 0 && !self.refused.swap(true, Ordering::Relaxed) {
+                ffi::log(&format!(
+                    "gaze update refused by vrserver: input error {error}"
+                ));
+            }
+            if error == 0 && gaze.is_some() && !self.taken.swap(true, Ordering::Relaxed) {
+                ffi::log("first gaze told to SteamVR");
+            }
         }
     }
 }
@@ -388,7 +408,7 @@ pub fn run_frame() {
     if id != NO_DEVICE {
         ffi::pose_updated(id, &headset(&sample, now_ns));
     }
-    d.eyes.follow(sample.flatten().as_ref(), now_ns);
+    d.eyes.follow(&sample, now_ns);
     d.follow_hands();
 }
 

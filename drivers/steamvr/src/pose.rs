@@ -71,7 +71,8 @@ pub fn head(sample: Option<&PoseSample>, now_ns: u64) -> PfPose {
 /// Where the player looks at `now_ns`, for the headset's eye tracking component: the point 1 m
 /// away in head space, and the reading's age as a negative offset in seconds. `None` with no
 /// reading, an old one, or no eye to go by. An eye counts when it is open and its direction is
-/// about one long. Two eyes give the middle of both directions, one eye gives its own.
+/// about one long. Two eyes give the middle of both directions, one eye gives its own. Valve's
+/// header names no space for the point: that SteamVR reads it in head space is assumed.
 pub fn gaze(sample: Option<&PoseSample>, now_ns: u64) -> Option<([f32; 3], f64)> {
     let eyes = &sample.filter(|s| s.present & present::EYES != 0)?.eyes;
     let age_ns = now_ns.saturating_sub(eyes.measured_ns);
@@ -553,7 +554,7 @@ pub(crate) mod tests {
         assert_eq!(early, None, "never measured");
     }
 
-    /// SteamVR takes a positive offset for a prediction, and nobody predicts an eye.
+    /// The offset is never positive: nobody predicts an eye.
     #[test]
     fn gazes_time_lies_behind_now() {
         let ahead = [0.0, 0.0, -1.0];
