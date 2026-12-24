@@ -1500,6 +1500,18 @@ mod tests {
     }
 
     #[test]
+    fn pyrowave_only_444_bit_survives_the_hello() {
+        use crate::quic::{CLIENT_CAP_PYROWAVE_ONLY_444, VIDEO_CAP_444};
+        let mut ch = ClientHello::from_body(&Fields::new().into_body()).unwrap();
+        assert_eq!(ch.hello.client_caps & CLIENT_CAP_PYROWAVE_ONLY_444, 0);
+        ch.hello.video_caps = VIDEO_CAP_444;
+        ch.hello.client_caps = CLIENT_CAP_PYROWAVE_ONLY_444;
+        let back = ClientHello::from_body(&ch.fields().into_body()).unwrap();
+        assert_eq!(back.hello.video_caps, VIDEO_CAP_444);
+        assert_eq!(back.hello.client_caps, CLIENT_CAP_PYROWAVE_ONLY_444);
+    }
+
+    #[test]
     fn start_extensions_and_session_fields_ride_along() {
         let ch = ClientHello {
             rollover: None,

@@ -1728,6 +1728,10 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(dialOffer(s, hw444: false).videoCaps, 0, "no real-time 4:4:4 decoder")
         s.codec = "pyrowave"
         XCTAssertEqual(dialOffer(s, hw444: false).videoCaps, PunktfunkConnection.videoCap444)
+        let plain = PunktfunkConnection.clientCapKeepHostAudio | PunktfunkConnection.clientCapPadAudio
+        XCTAssertEqual(dialOffer(s, hw444: false).clientCaps,
+                       plain | PunktfunkConnection.clientCapPyroWaveOnly444)
+        XCTAssertEqual(dialOffer(s, hw444: true).clientCaps, plain)
         // VR offers no other codec: a pick of one reads as automatic.
         s.codec = "h264"
         let h264 = dialOffer(s)
