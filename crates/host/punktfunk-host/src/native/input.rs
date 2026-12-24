@@ -1769,16 +1769,23 @@ impl InputLoop {
         self.pads.router.pump(
             self.desk,
             |pad, low, high, lt, rt| send_rumble(conn, rumble, vr, pad, (low, high, lt, rt)),
-            |h| match (h, pad_tx) {
-                (punktfunk_core::quic::HidOutput::HidRaw { pad, kind, data }, Some(tx))
-                    if pad_writes && kind == punktfunk_core::quic::HID_RAW_FEATURE =>
-                {
-                    let _ = tx.send(PadToClient::Feature(punktfunk_core::quic::PadFeature {
-                        pad,
-                        data,
-                    }));
+            |h| {
+                if vr.is_some_and(|vr| vr.output(&h)) {
+                    return;
                 }
-                (h, _) => send_output(conn, vr, h),
+                match (h, pad_tx) {
+                    (punktfunk_core::quic::HidOutput::HidRaw { pad, kind, data }, Some(tx))
+                        if pad_writes && kind == punktfunk_core::quic::HID_RAW_FEATURE =>
+                    {
+                        let _ = tx.send(PadToClient::Feature(punktfunk_core::quic::PadFeature {
+                            pad,
+                            data,
+                        }));
+                    }
+                    (h, _) => {
+                        conn.send_datagram(h.encode());
+                    }
+                }
             },
         );
     }
