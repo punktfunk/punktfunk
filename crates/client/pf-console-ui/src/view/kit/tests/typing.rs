@@ -188,6 +188,19 @@ fn the_line_gives_way_before_the_keys_shrink() {
     }
 }
 
+/// A row can set the digits of its field apart. The platform's keyboard gets what the field holds.
+#[test]
+fn a_field_of_digits_holds_no_space() {
+    let typing = Typing::digits(&crate::screens::Device::test());
+    let held = |shown: &str| {
+        typing
+            .input(&RowSpec::field("PIN", shown.into(), "Empty"))
+            .text
+    };
+    assert_eq!(held("1 2 3 4").as_deref(), Some("1234"));
+    assert_eq!(held("").as_deref(), Some(""));
+}
+
 /// The form with this field open and its keyboard up.
 fn open(field: usize) -> Fields_ {
     let mut bed = form(0);

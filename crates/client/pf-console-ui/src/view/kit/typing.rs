@@ -141,9 +141,14 @@ impl Typing {
     /// What the tree knows of the field that `row` shows.
     pub(super) fn input(&self, row: &RowSpec) -> Input {
         let text = row.value.clone().filter(|_| !row.value_dim);
+        let mut text = text.unwrap_or_default();
+        if self.digits {
+            // The row of a PIN sets its digits apart.
+            text.retain(|c| c != ' ');
+        }
         Input {
             label: row.label.clone(),
-            text: (!self.secret).then(|| text.unwrap_or_default()),
+            text: (!self.secret).then_some(text),
             digits: self.digits,
             system: self.system,
         }
