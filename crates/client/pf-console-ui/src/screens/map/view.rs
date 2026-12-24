@@ -232,6 +232,8 @@ pub(super) fn View(
             height: above + full.max(need) + below,
             shape: Shape::Card,
             video: compact,
+            // A press opens the map, which stands at once. The compact one comes unasked, and rises.
+            at_once: !compact,
             onclose: |()| send(Input::Back),
             onhint: press,
             column { pin: OVER,
