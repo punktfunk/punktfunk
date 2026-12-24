@@ -283,7 +283,7 @@ impl Painter for Keys {
     }
 
     /// One for each hint, empty for one that these glyphs do not show.
-    fn parts(&self, fonts: &Fonts, k: f64, (width, height): (f64, f64)) -> Vec<Rect> {
+    fn parts(&self, fonts: &Fonts, k: f64, (width, height): (f64, f64), _: &Look) -> Vec<Rect> {
         let rows = self.rows(fonts, width * k, k);
         let at = Rect::from_wh((width * k) as f32, (height * k) as f32);
         let boxes = sheet::hint_boxes(fonts, self.glyphs, &rows, self.shape, at, k);

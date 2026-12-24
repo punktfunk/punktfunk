@@ -21,6 +21,12 @@ impl Painter for Eye {
         (200.0, 100.0)
     }
 
+    /// One, which goes from its left side to its right as it arrives.
+    fn parts(&self, _: &Fonts, _: f64, (width, _): (f64, f64), look: &Look) -> Vec<Rect> {
+        let left = look.arrived.travel * width - 20.0;
+        vec![Rect::from_xywh(left as f32, 0.0, 20.0, 20.0)]
+    }
+
     fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, look: &Look) {
         *self.numbers.borrow_mut() = look.numbers.iter().map(|n| n.pos).collect();
         self.arrived.set((look.arrived.travel, look.arrived.fade));
@@ -31,6 +37,7 @@ impl Painter for Eye {
 fn eye() -> (Tree, NodeId, Eye) {
     let (mut tree, eye) = (Tree::default(), Eye::default());
     let node = tree.create(Kind::Paint(Some(Painted::new(eye.clone()))));
+    tree.set(node, Attr::Width(Some(200.0)));
     tree.append(tree.root(), node);
     (tree, node, eye)
 }
@@ -120,6 +127,29 @@ fn a_painter_draws_its_own_coming_and_going() {
         frame(&mut tree);
     }
     assert!(tree.painted().is_empty() && tree.leaving.is_empty());
+}
+
+/// A press finds a part of a painter where the frame drew it, on its way there too.
+#[test]
+fn a_press_finds_a_part_where_it_is_drawn() {
+    let (mut tree, node, _) = eye();
+    let at_once = Speed::Over(0.0);
+    tree.set(node, Attr::Enter(Some(Enter::Drawn(at_once, at_once))));
+    tree.listen(node, "pointer", true);
+    for far in [0.25, 0.75] {
+        tree.set(node, Attr::Held(Some(far)));
+        frame(&mut tree);
+        for x in [40.0, 140.0] {
+            let mut part = None;
+            tree.pointer(at(x, 10.0, PointerKind::Move), &mut |_, ev| {
+                if let Event::Pointer(on) = ev {
+                    part = on.part;
+                }
+                false
+            });
+            assert_eq!(part.is_some(), (far * 200.0 - x - 10.0).abs() < 10.0);
+        }
+    }
 }
 
 /// Under Reduce Motion a painter hears of its coming and going as ever, and the tree fades nothing.
