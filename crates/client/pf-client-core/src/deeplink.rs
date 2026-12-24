@@ -6,16 +6,18 @@
 //! ```text
 //! punktfunk://connect/<host-ref>[?fp=<64-hex>][&pq=<64-hex>][&host=<addr[:port]>]
 //!                               [&launch=<id>][&preset=<ref>][&as=<profile>][&name=<label>]
+//! punktfunk://invite/<code>?server=<host[:port]>&fp=<64-hex>&pq=<64-hex>&name=<label>
 //! ```
 //!
 //! A URL may only do what a click on an existing card could do, minus trust
 //! decisions: references (host record, settings preset, library id), never
 //! values (resolution, bitrate, codec). `pair` is not a route; pairing stays
-//! interactive. `pf://` parses as an alias so a typed or legacy link still
+//! interactive. `invite` is the one route that may name a host this device has not
+//! saved: the host's operator approves the device. `pf://` parses as an alias so a typed or legacy link still
 //! works, but nothing emits or registers it — claiming a two-letter scheme on
 //! MSIX/Apple is squatting, and a link that resolves on one platform only is a trap.
 
-use crate::trust::{KnownHost, KnownHosts};
+use crate::trust::{HostInvite, KnownHost, KnownHosts};
 
 /// Hostile-input caps. Generous for a real link; a pasted megabyte never reaches the decoder.
 pub const MAX_URL_LEN: usize = 2048;
@@ -36,6 +38,7 @@ pub enum Route {
     Connect,
     Wake,
     Browse,
+    Invite,
 }
 
 impl Route {
@@ -44,6 +47,7 @@ impl Route {
             Route::Connect => "connect",
             Route::Wake => "wake",
             Route::Browse => "browse",
+            Route::Invite => "invite",
         }
     }
 }
@@ -52,7 +56,7 @@ impl Route {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct DeepLink {
     pub route: Route,
-    /// Host record id, display name, or `addr[:port]`.
+    /// Host record id, display name, or `addr[:port]`. Empty on an `invite` link.
     pub host_ref: String,
     /// Expected host cert pin; lowercase hex, 64 chars.
     pub fp: Option<String>,
@@ -69,6 +73,8 @@ pub struct DeepLink {
     pub as_profile: Option<String>,
     /// Label for the unknown-host confirmation sheet (external emitters).
     pub name: Option<String>,
+    /// The invite of an `invite` link, which always has one, `fp` and `pq`.
+    pub invite: Option<HostInvite>,
 }
 
 /// Rejection codes shared with the Swift/Kotlin ports via `clients/shared/deeplink-vectors.json`.
@@ -90,6 +96,8 @@ pub enum ParseError {
     BadHostParam,
     /// Outside the printable, shell-safe charset the host and Decky agree on.
     BadLaunchId,
+    /// An `invite` link without a part it needs, or with a cut or mistyped one.
+    IncompleteInvite,
 }
 
 impl ParseError {
@@ -106,6 +114,7 @@ impl ParseError {
             ParseError::BadFingerprint => "bad-fingerprint",
             ParseError::BadHostParam => "bad-host-param",
             ParseError::BadLaunchId => "bad-launch-id",
+            ParseError::IncompleteInvite => "incomplete-invite",
         }
     }
 
@@ -123,6 +132,7 @@ impl ParseError {
             ParseError::BadFingerprint => m::link_error_bad_fingerprint().into(),
             ParseError::BadHostParam => m::link_error_bad_host_param().into(),
             ParseError::BadLaunchId => m::link_error_bad_launch_id().into(),
+            ParseError::IncompleteInvite => m::link_error_incomplete_invite().into(),
         }
     }
 }
@@ -166,6 +176,7 @@ pub fn parse(url: &str) -> Result<DeepLink, ParseError> {
         "connect" => Route::Connect,
         "wake" => Route::Wake,
         "browse" => Route::Browse,
+        "invite" => return parse_invite(host_ref_raw, query),
         "pair" => return Err(ParseError::PairRefused),
         other => return Err(ParseError::UnknownRoute(other.to_string())),
     };
@@ -195,18 +206,10 @@ pub fn parse(url: &str) -> Result<DeepLink, ParseError> {
         // and a newer emitter's extra parameter must not refuse an otherwise valid link.
         match key.as_str() {
             "fp" if link.fp.is_none() => {
-                let fp = value.to_ascii_lowercase();
-                if fp.len() != 64 || !fp.chars().all(|c| c.is_ascii_hexdigit()) {
-                    return Err(ParseError::BadFingerprint);
-                }
-                link.fp = Some(fp);
+                link.fp = Some(pin(&value).ok_or(ParseError::BadFingerprint)?);
             }
             "pq" if link.pq.is_none() => {
-                let pq = value.to_ascii_lowercase();
-                if pq.len() != 64 || !pq.chars().all(|c| c.is_ascii_hexdigit()) {
-                    return Err(ParseError::BadFingerprint);
-                }
-                link.pq = Some(pq);
+                link.pq = Some(pin(&value).ok_or(ParseError::BadFingerprint)?);
             }
             "host" if link.host.is_none() => {
                 link.host = Some(parse_addr_port(&value).ok_or(ParseError::BadHostParam)?);
@@ -252,10 +255,77 @@ pub fn parse(url: &str) -> Result<DeepLink, ParseError> {
     Ok(link)
 }
 
+/// The `invite` route. `code` is the invite's secret, so no error carries it. The first of a
+/// repeated parameter wins and one an invite has no use for is ignored, as on the other routes.
+fn parse_invite(code: &str, query: &str) -> Result<DeepLink, ParseError> {
+    let (mut server, mut fp, mut pq, mut name) = (None, None, None, None);
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let slot = match decode(key)?.to_ascii_lowercase().as_str() {
+            "server" => &mut server,
+            "fp" => &mut fp,
+            "pq" => &mut pq,
+            "name" => &mut name,
+            _ => continue,
+        };
+        let value = decode(value)?;
+        if slot.is_none() && !value.is_empty() {
+            *slot = Some(value);
+        }
+    }
+    if name
+        .as_ref()
+        .is_some_and(|n| n.chars().count() > MAX_NAME_LEN)
+    {
+        return Err(ParseError::ParamTooLong("name"));
+    }
+    let whole = || {
+        Some(DeepLink {
+            route: Route::Invite,
+            fp: Some(pin(&fp?)?),
+            pq: Some(pin(&pq?)?),
+            name,
+            invite: Some(HostInvite {
+                server: server.filter(|s| is_invite_server(s))?,
+                secret: pf_invite::parse_link_code(code)?,
+                rejoin: None,
+            }),
+            ..Default::default()
+        })
+    };
+    whole().ok_or(ParseError::IncompleteInvite)
+}
+
+/// `host[:port]` as a host's operator may write it. No IPv6 address: an invite runs over IPv4.
+fn is_invite_server(s: &str) -> bool {
+    let (host, port) = s.split_once(':').unwrap_or((s, "9770"));
+    (1..=253).contains(&host.len())
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+        && port.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
+/// A certificate fingerprint as every record spells it: 64 lowercase hex digits.
+fn pin(s: &str) -> Option<String> {
+    (s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| s.to_ascii_lowercase())
+}
+
 impl DeepLink {
     /// Always `punktfunk://`, never the `pf://` alias. Self-emitted links carry the stable
     /// id and `host`+`fp` so a wiped store still resolves.
+    /// An invite link has every part, in the order the invite web page reads.
     pub fn to_url(&self) -> String {
+        if let Some(invite) = &self.invite {
+            return format!(
+                "punktfunk://invite/{}?server={}&fp={}&pq={}&name={}",
+                pf_invite::link_code(&invite.secret).to_ascii_lowercase(),
+                invite.server,
+                self.fp.as_deref().unwrap_or_default(),
+                self.pq.as_deref().unwrap_or_default(),
+                encode_but(self.name.as_deref().unwrap_or_default(), b"!'()*"),
+            );
+        }
         let mut s = format!(
             "punktfunk://{}/{}",
             self.route.as_str(),
@@ -320,6 +390,7 @@ impl DeepLink {
             preset: preset.map(str::to_string),
             as_profile: None,
             name: None,
+            invite: None,
         }
     }
 
@@ -447,7 +518,7 @@ fn looks_like_address(s: &str) -> bool {
 fn is_route_word(s: &str) -> bool {
     matches!(
         s.to_ascii_lowercase().as_str(),
-        "connect" | "wake" | "browse" | "pair"
+        "connect" | "wake" | "browse" | "invite" | "pair"
     )
 }
 
@@ -532,12 +603,19 @@ fn decode(s: &str) -> Result<String, ParseError> {
 /// Unreserved plus `:`, which is legal in a query and left alone by Apple's `URLComponents`
 /// so the three emitters agree on `steam:570`.
 fn encode(s: &str) -> String {
+    encode_but(s, b":")
+}
+
+/// Percent-encodes all but the unreserved characters and `keep`. `encodeURIComponent` keeps
+/// `!'()*`.
+fn encode_but(s: &str, keep: &[u8]) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b':' => {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
                 out.push(b as char)
             }
+            b if keep.contains(&b) => out.push(b as char),
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -612,6 +690,63 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The `invite` rows: every part is required, whatever its order, and the link this code
+    /// writes parses back to itself.
+    #[test]
+    fn shared_invite_vectors() {
+        let raw = include_str!("../../../../clients/shared/deeplink-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
+        let cases = file["invite"].as_array().expect("invite array");
+        assert!(cases.len() > 20, "the vector file is the contract");
+        for case in cases {
+            let (name, url) = (
+                case["name"].as_str().unwrap(),
+                case["url"].as_str().unwrap(),
+            );
+            let got = parse(url);
+            if let Some(code) = case["error"].as_str() {
+                assert_eq!(got.map_err(|e| e.code()), Err(code), "{name}");
+                continue;
+            }
+            let link = got.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let want = &case["expect"];
+            let invite = link.invite.as_ref().expect("an invite link has its invite");
+            assert_eq!(link.route, Route::Invite, "{name}");
+            assert_eq!(
+                link.route.as_str(),
+                want["route"].as_str().unwrap(),
+                "{name}"
+            );
+            let code = pf_invite::link_code(&invite.secret).to_ascii_lowercase();
+            assert_eq!(code, want["code"].as_str().unwrap(), "{name} code");
+            assert_eq!(
+                invite.server,
+                want["server"].as_str().unwrap(),
+                "{name} server"
+            );
+            assert_eq!(link.fp.as_deref(), want["fp"].as_str(), "{name} fp");
+            assert_eq!(link.pq.as_deref(), want["pq"].as_str(), "{name} pq");
+            assert_eq!(link.name.as_deref(), want["name"].as_str(), "{name} name");
+            let written = link.to_url();
+            assert_eq!(written, case["emit"].as_str().unwrap(), "{name} emit");
+            assert_eq!(parse(&written).as_ref(), Ok(&link), "{name} written link");
+        }
+    }
+
+    /// The code is the invite's secret: neither a parsed link nor a refusal shows it.
+    #[test]
+    fn an_invite_links_code_is_never_printed() {
+        let (code, pin) = ("abcdefghjkmnpqrs", "c".repeat(64));
+        let good = format!("punktfunk://invite/{code}?server=a.example&fp={pin}&pq={pin}");
+        let link = parse(&good).unwrap();
+        let secret = link.invite.as_ref().unwrap().secret;
+        let cut = parse(&format!("punktfunk://invite/{code}?server=a.example")).unwrap_err();
+        for text in [format!("{link:?}"), format!("{cut:?}"), cut.message()] {
+            assert!(!text.to_lowercase().contains(code), "{text}");
+            assert!(!text.contains(&format!("{secret:?}")), "{text}");
         }
     }
 

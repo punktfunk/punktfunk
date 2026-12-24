@@ -1,5 +1,5 @@
 {
-  "$comment": "Cross-language contract for the punktfunk:// grammar (design/client-deep-links.md §2). The Rust (crates/client/pf-client-core/src/deeplink.rs), Swift (PunktfunkShared/DeepLink.swift) and Kotlin parsers each run every case in their own test suite, so the three cannot drift into three different security postures. `expect` fields absent from a case must parse as absent; `emit` is the canonical URL the parsed link must serialise back to (note that pf:// never round-trips — it is an accepted input alias, never an output). `error` is the stable refusal code, not a message. `profile` is the pre-rename spelling of `preset`: it still parses (`preset` wins wherever it sits), and emitters write both so an older parser keeps the preset. `as` names the profile to play as (design/profiles-and-seats.md §10.2). `rollover`: cases for `pq`, the host's ML-DSA-87 certificate fingerprint beside `fp`, under the same rules; a parser that does not read `pq` yet skips this list. `for_host`: the link an emitter writes for a saved host (`host`) and a library id (`launch`); the desktop tile's id is no title, so its link is the host's.",
+  "$comment": "Cross-language contract for the punktfunk:// grammar (design/client-deep-links.md §2). The Rust (crates/client/pf-client-core/src/deeplink.rs), Swift (PunktfunkShared/DeepLink.swift) and Kotlin parsers each run every case in their own test suite, so the three cannot drift into three different security postures. `expect` fields absent from a case must parse as absent; `emit` is the canonical URL the parsed link must serialise back to (note that pf:// never round-trips — it is an accepted input alias, never an output). `error` is the stable refusal code, not a message. `profile` is the pre-rename spelling of `preset`: it still parses (`preset` wins wherever it sits), and emitters write both so an older parser keeps the preset. `as` names the profile to play as (design/profiles-and-seats.md §10.2). `rollover`: cases for `pq`, the host's ML-DSA-87 certificate fingerprint beside `fp`, under the same rules; a parser that does not read `pq` yet skips this list. `invite`: the `invite` route, `punktfunk://invite/<code>?server=&fp=&pq=&name=`, where `code`, `server`, `fp` and `pq` are all required, `code` is the invite's secret (crates/core/pf-invite `parse_link_code`) and no parser logs or prints it; the Swift and Kotlin parsers do not read this route yet and skip this list. `for_host`: the link an emitter writes for a saved host (`host`) and a library id (`launch`); the desktop tile's id is no title, so its link is the host's.",
   "version": 2,
   "cases": [
     {
@@ -433,6 +433,249 @@
       "name": "pq-not-hex",
       "url": "punktfunk://connect/11111111-2222-4333-8444-555555555555?pq=zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
       "error": "bad-fingerprint"
+    }
+  ],
+  "invite": [
+    {
+      "name": "invite",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "expect": {
+        "route": "invite",
+        "code": "abcdefghjkmnpqrs",
+        "server": "invite.example.net",
+        "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Desk"
+      },
+      "emit": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk"
+    },
+    {
+      "name": "invite-server-port",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=192.0.2.7:9771&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "expect": {
+        "route": "invite",
+        "code": "abcdefghjkmnpqrs",
+        "server": "192.0.2.7:9771",
+        "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Desk"
+      },
+      "emit": "punktfunk://invite/abcdefghjkmnpqrs?server=192.0.2.7:9771&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk"
+    },
+    {
+      "name": "invite-upper-case-code",
+      "url": "punktfunk://invite/ABCDEFGHJKMNPQRS?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "expect": {
+        "route": "invite",
+        "code": "abcdefghjkmnpqrs",
+        "server": "invite.example.net",
+        "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Desk"
+      },
+      "emit": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk"
+    },
+    {
+      "name": "invite-any-order",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?name=Desk&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&server=invite.example.net",
+      "expect": {
+        "route": "invite",
+        "code": "abcdefghjkmnpqrs",
+        "server": "invite.example.net",
+        "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Desk"
+      },
+      "emit": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk"
+    },
+    {
+      "name": "invite-upper-case-pins",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC&pq=B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1B1&name=Desk",
+      "expect": {
+        "route": "invite",
+        "code": "abcdefghjkmnpqrs",
+        "server": "invite.example.net",
+        "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Desk"
+      },
+      "emit": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk"
+    },
+    {
+      "name": "invite-pf-alias",
+      "url": "pf://INVITE/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "expect": {
+        "route": "invite",
+        "code": "abcdefghjkmnpqrs",
+        "server": "invite.example.net",
+        "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Desk"
+      },
+      "emit": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk"
+    },
+    {
+      "name": "invite-first-of-two-wins",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk&server=other.example&fp=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "expect": {
+        "route": "invite",
+        "code": "abcdefghjkmnpqrs",
+        "server": "invite.example.net",
+        "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Desk"
+      },
+      "emit": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk"
+    },
+    {
+      "name": "invite-unknown-parameter",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk&later=1",
+      "expect": {
+        "route": "invite",
+        "code": "abcdefghjkmnpqrs",
+        "server": "invite.example.net",
+        "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Desk"
+      },
+      "emit": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk"
+    },
+    {
+      "name": "invite-without-a-name",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+      "expect": {
+        "route": "invite",
+        "code": "abcdefghjkmnpqrs",
+        "server": "invite.example.net",
+        "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+      },
+      "emit": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name="
+    },
+    {
+      "name": "invite-empty-name",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=",
+      "expect": {
+        "route": "invite",
+        "code": "abcdefghjkmnpqrs",
+        "server": "invite.example.net",
+        "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+      },
+      "emit": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name="
+    },
+    {
+      "name": "invite-encoded-name",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Alex%E2%80%99s%20PC%3A%20%26%23(1)!",
+      "expect": {
+        "route": "invite",
+        "code": "abcdefghjkmnpqrs",
+        "server": "invite.example.net",
+        "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "pq": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "name": "Alex’s PC: &#(1)!"
+      },
+      "emit": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Alex%E2%80%99s%20PC%3A%20%26%23(1)!"
+    },
+    {
+      "name": "invite-no-code",
+      "url": "punktfunk://invite",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-no-code-slash",
+      "url": "punktfunk://invite/?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-short-code",
+      "url": "punktfunk://invite/abcdefghjkmnpqr?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-long-code",
+      "url": "punktfunk://invite/abcdefghjkmnpqrsa?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-code-not-base32",
+      "url": "punktfunk://invite/abcdefghjkmnpqr-?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-code-with-a-path",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs/x?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-no-server",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-no-fp",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-no-pq",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-empty-server",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-server-with-a-path",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=a.example%2Fx&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-server-port-zero",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=a.example:0&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-server-port-too-high",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=a.example:65536&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-server-ipv6",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=[2001:db8::1]:9770&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-short-fp",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-pq-not-hex",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz&name=Desk",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-cut-off",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1",
+      "error": "incomplete-invite"
+    },
+    {
+      "name": "invite-name-too-long",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "error": "param-too-long"
+    },
+    {
+      "name": "invite-name-control-character",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=a%0Ab",
+      "error": "control-char"
+    },
+    {
+      "name": "invite-name-bad-escape",
+      "url": "punktfunk://invite/abcdefghjkmnpqrs?server=invite.example.net&fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1&name=a%4",
+      "error": "bad-escape"
     }
   ],
   "for_host": [

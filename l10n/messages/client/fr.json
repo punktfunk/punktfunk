@@ -86,6 +86,7 @@
 	"link_error_bad_fingerprint": "L’identité de l’hôte dans ce lien n’est pas valide.",
 	"link_error_bad_host_param": "L’adresse de l’hôte dans ce lien n’est pas valide.",
 	"link_error_bad_launch_id": "L’ID du jeu dans ce lien n’est pas valide.",
+	"link_error_incomplete_invite": "Ce lien d’invitation est incomplet. Demandez qu’on vous le renvoie.",
 	"link_error_malformed": "Ce lien est invalide.",
 	"link_error_missing_host_ref": "Ce lien n’indique pas quel hôte utiliser.",
 	"link_error_not_our_scheme": "Ce n’est pas un lien Punktfunk.",

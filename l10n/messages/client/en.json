@@ -92,6 +92,7 @@
 	"link_error_bad_fingerprint": "That link's host identity isn't valid.",
 	"link_error_bad_host_param": "That link's host address isn't valid.",
 	"link_error_bad_launch_id": "That link's game id isn't valid.",
+	"link_error_incomplete_invite": "That invite link is incomplete. Ask for it again.",
 	"link_error_malformed": "That link is broken.",
 	"link_error_missing_host_ref": "That link doesn't say which host to use.",
 	"link_error_not_our_scheme": "That isn't a Punktfunk link.",

@@ -72,6 +72,7 @@
 	"link_error_bad_fingerprint": "Die Host-Identität im Link ist ungültig.",
 	"link_error_bad_host_param": "Die Host-Adresse im Link ist ungültig.",
 	"link_error_bad_launch_id": "Die Spiel-ID im Link ist ungültig.",
+	"link_error_incomplete_invite": "Der Einladungslink ist unvollständig. Lass ihn dir noch einmal schicken.",
 	"link_error_malformed": "Der Link ist fehlerhaft.",
 	"link_error_missing_host_ref": "Der Link sagt nicht, welcher Host gemeint ist.",
 	"link_error_not_our_scheme": "Das ist kein Punktfunk-Link.",

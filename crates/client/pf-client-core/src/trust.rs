@@ -18,6 +18,7 @@ mod hosts;
 // the QUIC layer in a browser, so quinn never builds for that target.
 #[cfg(not(target_family = "wasm"))]
 mod identity;
+mod invite;
 #[cfg(fetch)]
 pub mod local;
 mod messages;
@@ -43,6 +44,7 @@ pub use identity::{
     mgmt_certs, mgmt_certs_of, pair_and_save, pq_keep, pq_trust, pq_trust_of,
     request_access_and_save, REQUEST_ACCESS_TIMEOUT,
 };
+pub use invite::HostInvite;
 pub use messages::{
     access_error_message, connect_reject_message, pair_error_message, reject_message,
     request_needs_pin,

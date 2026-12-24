@@ -3759,6 +3759,7 @@ dependencies = [
  "pf-client-video",
  "pf-dmabuf",
  "pf-installer-fetch",
+ "pf-invite",
  "pf-l10n",
  "pf-update-check",
  "pipewire",

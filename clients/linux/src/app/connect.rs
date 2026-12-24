@@ -404,11 +404,12 @@ impl AppModel {
     /// trust and error surfaces. A link never preempts the session of the host it names, and
     /// only this end knows what runs; another host streams beside it.
     pub(super) fn open_deep_link(&mut self, url: &str, sender: &ComponentSender<AppModel>) {
-        tracing::debug!(%url, "deep link");
         let link = match pf_client_core::deeplink::parse(url) {
             Ok(l) => l,
             Err(e) => return self.toast(&e.message()),
         };
+        // The URL holds an invite's secret; the parsed link prints without it.
+        tracing::debug!(?link, "deep link");
         let step = orchestrate::link_step(
             &link,
             &self.store.hosts(),
