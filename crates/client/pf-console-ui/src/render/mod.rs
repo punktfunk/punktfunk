@@ -31,7 +31,7 @@ pub(crate) use motion::{Absent, Enter, Moves, Recoil, Slide, To};
 #[cfg(test)]
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.
-pub(crate) use tree::{Align, Attr, Follow, Kind, Most, Pin, Tight, Tree};
+pub(crate) use tree::{Align, Attr, Follow, Kind, Most, Page, Pin, Tight, Tree};
 pub(crate) use window::Span;
 
 use crate::anim::EntranceAt;

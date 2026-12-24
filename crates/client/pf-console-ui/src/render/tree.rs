@@ -69,7 +69,7 @@ impl Kind {
 
 /// Where a scroll keeps the focused node, as far as its ends let it. A scroll that names none
 /// keeps it as a list does ([`crate::widgets::rest`]), and a sideways one in the middle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) enum Follow {
     /// Where its first focus target rests, so that the others pass through that place. It glides
@@ -83,6 +83,25 @@ pub(crate) enum Follow {
     /// In the middle, and wherever focus is: the scroll goes by its current target, or by its first
     /// one until it had focus. It glides under Reduce Motion too, as [`Self::Start`] does.
     Current,
+    /// In view, with this much air above and below it, design units: a scroll that runs down goes
+    /// only as far as that takes, from where it is headed. Around focus it shows all of what says so
+    /// ([`Attr::Whole`]), and of something longer than the view its top. It goes back to its start
+    /// once focus is elsewhere.
+    Shown(f32),
+}
+
+/// How far a scroll that runs down is drawn past its own ends. A page is drawn to the foot of the
+/// canvas, under what a screen's owner draws over it there. While that blurs what lies under it
+/// ([`crate::blur::active`]) the page is drawn to the top of the canvas too, and its ends do not fade.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)] // A component names what it needs.
+pub(crate) enum Page {
+    /// To both ends of the canvas.
+    Whole,
+    /// Above its own top it fades out over this length, design units.
+    Fades(f32),
+    /// Its own top cuts it: something else is drawn above.
+    Below,
 }
 
 /// How a sideways scroll of words makes room for what it holds, before it scrolls. The space between
@@ -164,6 +183,8 @@ pub(crate) struct Scrolled {
     pub(super) still: bool,
     /// [`Attr::Lines`]
     pub(super) lines: Option<f32>,
+    /// [`Attr::Page`]
+    pub(super) page: Option<Page>,
     /// Where its content starts, px from its left: under the node it hangs from.
     pub(super) lead: f32,
     /// How far its content reaches from there, px.
@@ -190,6 +211,7 @@ impl Default for Scrolled {
             hangs: false,
             still: false,
             lines: None,
+            page: None,
             lead: 0.0,
             reach: 0.0,
             rested: false,
@@ -337,6 +359,10 @@ pub(crate) enum Attr {
     /// A scroll runs to the right.
     Sideways(bool),
     Follow(Option<Follow>),
+    Page(Option<Page>),
+    /// A scroll that keeps focus [`Follow::Shown`] shows all of this node while focus is in it, and
+    /// this much of what stands above it, design units.
+    Whole(Option<f32>),
     Tight(Option<Tight>),
     /// A sideways scroll belongs to the current node of the one before it: it starts under that
     /// node and goes where that one goes. A wheel and a jump in it go along the row before it.
@@ -387,6 +413,8 @@ pub(super) struct Node {
     pub(super) dark: bool,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
+    /// [`Attr::Whole`]
+    pub(super) whole: Option<f32>,
     /// [`Attr::Modal`]
     pub(super) modal: bool,
     /// [`Attr::Input`]
@@ -609,6 +637,8 @@ pub(crate) struct Tree {
     /// Where the content of the plate's scroll started on screen as it was last drawn, px, and how
     /// fast that went, px a second.
     pub(super) carried: ((f32, f32), (f32, f32)),
+    /// What of the canvas the last frame could draw on, px, from the root's corner.
+    pub(super) canvas: Option<Rect>,
     /// The removed nodes that still leave ([`Node::removed`]).
     pub(super) leaving: Vec<NodeId>,
     /// The nodes that listen for a pointer, in paint order, as last drawn.
@@ -695,6 +725,7 @@ impl Default for Tree {
             behind: Vec::new(),
             plate: Plate::soft(),
             carried: ((0.0, 0.0), (0.0, 0.0)),
+            canvas: None,
             leaving: Vec::new(),
             surfaces: Vec::new(),
             pressed: None,
@@ -734,6 +765,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         cut: false,
         dark: false,
         aims: false,
+        whole: None,
         modal: false,
         input: None,
         label: None,
@@ -999,6 +1031,8 @@ impl Tree {
             Attr::Hangs(on) => self.scrolling(node, |s| s.hangs = on),
             Attr::Still(on) => self.scrolling(node, |s| s.still = on),
             Attr::Lines(v) => self.scrolling(node, |s| s.lines = v),
+            Attr::Page(page) => self.scrolling(node, |s| s.page = page),
+            Attr::Whole(more) => self.node_mut(node).whole = more,
             Attr::Tight(tight) => {
                 self.scrolling(node, |s| s.tight = tight);
                 self.tight.retain(|n| *n != node);

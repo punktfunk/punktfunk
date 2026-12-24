@@ -7,14 +7,14 @@
 //! to takes it along. What lies wholly outside its scroll is not drawn.
 
 use super::motion::{stands, Recoil};
-use super::tree::{id, Follow, Kind, Node, Scrolled, Surface, Tree};
+use super::tree::{id, Follow, Kind, Node, Page, Scrolled, Surface, Tree};
 use super::{Fire, Look};
 use crate::anim::{approach, Spring, BUMP_C, BUMP_K, TRAY_C, TRAY_K};
 use crate::el::layout::{hand_off, take_over};
 use crate::el::places::{GroupBox, Placed};
 use crate::el::{Axis, Group, Id, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
 use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
-use crate::widgets::{rest, soft_across, soft_scroll_by, whip, PLATE_AIR};
+use crate::widgets::{fade_above, rest, soft_across, soft_scroll, soft_scroll_by, whip, PLATE_AIR};
 use skia_safe::{Canvas, IRect, Matrix, Rect, RoundOut};
 use taffy::{NodeId, TaffyTree, TraversePartialTree};
 
@@ -201,10 +201,12 @@ impl Tree {
                     self.beside(on, scroll, Follow::Centre, axis)
                 }
                 (Some(on), None, Axis::Vertical) => self.rest(on, scroll, k),
+                (Some(_), Some(Follow::Shown(air)), _) => self.shown(scroll, air * k as f32),
                 (on @ Some(_), to, axis) => {
                     self.beside(on, scroll, to.unwrap_or(Follow::Centre), axis)
                 }
-                (None, Some(Follow::Centre), _) | (None, None, Axis::Horizontal) => 0.0,
+                (None, Some(Follow::Centre | Follow::Shown(_)), _)
+                | (None, None, Axis::Horizontal) => 0.0,
                 (None, None, Axis::Vertical) => continue,
             };
             let fresh = self.fresh || self.node(scroll).born == Some(self.age);
@@ -216,6 +218,27 @@ impl Tree {
                 s.scroll.follow(to.clamp(0.0, s.scroll.max), snap);
             }
         }
+    }
+
+    /// The offset at which `scroll` shows what is around focus ([`Follow::Shown`]), `air` px from its
+    /// ends. It sets out from where it is headed, so one that shows it already stays.
+    fn shown(&self, scroll: NodeId, air: f32) -> f32 {
+        let from = match &self.node(scroll).kind {
+            Kind::Scroll(s) => s.scroll.destination(),
+            _ => 0.0,
+        };
+        let had = [self.focus, self.behind.last().copied()];
+        let held = |f: &NodeId| self.stop(*f, scroll).is_some();
+        let Some(focus) = had.into_iter().flatten().find(held) else {
+            return from;
+        };
+        let inside = self.up(focus).take_while(|n| *n != scroll);
+        let whole = |n: NodeId| self.node(n).whole.map(|more| (n, more));
+        let (on, more) = inside.filter_map(whole).last().unwrap_or((focus, 0.0));
+        let (at, view) = (self.exact(on), self.exact(scroll));
+        let above = more * self.scale() as f32 + air;
+        let down = from.max(at.bottom + air - view.bottom);
+        down.min(at.top - above - view.top)
     }
 
     /// What `scroll` stops at for the target `node` in it: that itself, or the scroll in `scroll`
@@ -265,7 +288,7 @@ impl Tree {
                 let (on, first) = (self.node(on).rect, self.node(first).rect);
                 (on.left - first.left, on.top - first.top)
             }
-            Follow::Centre | Follow::Current => {
+            Follow::Centre | Follow::Current | Follow::Shown(_) => {
                 let Kind::Scroll(s) = &self.node(scroll).kind else {
                     return 0.0;
                 };
@@ -324,6 +347,8 @@ impl Tree {
         self.typing = None;
         self.clock_shows = false;
         let root = self.root();
+        let (left, top) = self.origin;
+        self.canvas = (canvas.local_clip_bounds()).map(|c| c.with_offset((-left, -top)));
         let dark = |n: &Node| n.dark && !n.leaves();
         let rides = |s: &Id| {
             let on = NodeId::from(s.0);
@@ -743,8 +768,8 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Draws what scrolls in `rect`. The viewport holds the plate's outset around the focused
-    /// node; past an end it does only while the scroll rests on that end. A sideways scroll is
+    /// Draws what scrolls in `rect`, or past its ends ([`Page`]). The viewport holds the plate's
+    /// outset around the focused node; past an end it does only while the scroll rests on that end. A sideways scroll is
     /// cut there, a list fades, and so does a sideways one of words ([`super::Tight`]). At the
     /// tree's own side a sideways one is not cut in view, and it cuts nothing above or below it: a
     /// plate's shadow falls there.
@@ -754,7 +779,17 @@ impl<'a> Walk<'a> {
         let (offset, max) = (s.scroll.offset, s.scroll.max);
         let air = (PLATE_AIR * self.k) as f32;
         let past = |hidden: f32| if hidden > 0.5 { 0.0 } else { air };
+        let under = crate::blur::active();
         let mut clip = match s.axis {
+            Axis::Vertical if s.page.is_some() => {
+                let all = self.canvas.local_clip_bounds().unwrap_or(rect);
+                let top = match under && s.page != Some(Page::Below) {
+                    true => rect.top.min(all.top),
+                    false => rect.top,
+                };
+                let bottom = rect.bottom.max(all.bottom);
+                Rect::from_ltrb(rect.left - air, top, rect.right + air, bottom)
+            }
             Axis::Vertical => Rect::from_ltrb(
                 rect.left - air,
                 rect.top - past(offset),
@@ -815,6 +850,13 @@ impl<'a> Walk<'a> {
             canvas.restore();
         };
         match s.axis {
+            Axis::Vertical if s.page.is_some() => match s.page {
+                Some(Page::Fades(over)) if under => {
+                    fade_above(canvas, clip, rect.top, over * k as f32, inside);
+                }
+                _ if under => inside(),
+                _ => soft_scroll(canvas, ui, clip, clip, (offset, max), k, inside),
+            },
             Axis::Vertical => {
                 soft_scroll_by(canvas, ui, clip, rect, (offset, max), s.soft, k, inside);
             }

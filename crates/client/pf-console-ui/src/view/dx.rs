@@ -17,8 +17,8 @@
 
 use crate::el::Group;
 use crate::render::{
-    Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Most, Moves, Painted, Pin,
-    Recoil, Slide, Span, Tight, To, Touched, Tree,
+    Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Most, Moves, Page,
+    Painted, Pin, Recoil, Slide, Span, Tight, To, Touched, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -530,6 +530,8 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "sideways" => Attr::Sideways(on()),
         "follow" => Attr::Follow(own(name, value)),
         "tight" => Attr::Tight(own(name, value)),
+        "page" => Attr::Page(own(name, value)),
+        "whole" => Attr::Whole(length()),
         "hangs" => Attr::Hangs(on()),
         "still" => Attr::Still(on()),
         "lines" => Attr::Lines(length()),
@@ -554,7 +556,7 @@ macro_rules! values {
     };
 }
 
-values! { Painted Type Tone To Enter Absent Recoil Slide Follow Tight Pin Most Group Input }
+values! { Painted Type Tone To Enter Absent Recoil Slide Follow Tight Page Pin Most Group Input }
 
 /// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
@@ -588,17 +590,17 @@ pub(crate) mod dioxus_elements {
     elements! {
         column {
             width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
-            autofocus group modal label id pin clear
+            autofocus group modal label id pin clear whole
             shift_x shift_y scale opacity enter exit shown recoil slides glides
         }
         row {
             width max_width height max_high fill grow least gap padding center edge focusable
-            autofocus group line input label id at
+            autofocus group line input label id at whole
             shift_x shift_y scale opacity enter exit shown recoil
         }
         window { count extent gap }
         scroll {
-            width height grow gap center edge sideways follow tight hangs still lines bleed hides_focus
+            width height grow gap center edge sideways follow page tight hangs still lines bleed hides_focus
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {
@@ -661,7 +663,8 @@ pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send};
     pub(crate) use crate::el::{Axis, Group};
     pub(crate) use crate::render::{
-        Absent, Align, Enter, Follow, Input, Most, Pin, Recoil, Slide, Span, Tight, To, Touched,
+        Absent, Align, Enter, Follow, Input, Most, Page, Pin, Recoil, Slide, Span, Tight, To,
+        Touched,
     };
     pub(crate) use dioxus_core::{use_hook, Element, Event, EventHandler};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};

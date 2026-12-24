@@ -1,0 +1,119 @@
+//! A page: a scroll that is drawn past its own ends and goes only as far as it takes.
+
+use super::*;
+use crate::blur::{set_style_override, Style};
+use MenuDir::{Down, Up};
+
+/// Twenty blocks 50 high, two of them to a line that says it is shown whole, in a page with 40 px
+/// over it and 60 under it. A line has a heading 30 high over it, and the first line shows it.
+fn page(page: Page) -> (Tree, NodeId) {
+    let mut tree = Tree::default();
+    let [head, foot] = [40.0, 60.0].map(|h| {
+        let n = tree.create(Kind::Column);
+        tree.set(n, Attr::Height(Some(h)));
+        n
+    });
+    let scroll = tree.create(Kind::Scroll(Default::default()));
+    tree.set(scroll, Attr::Grow(true));
+    tree.set(scroll, Attr::Follow(Some(Follow::Shown(10.0))));
+    tree.set(scroll, Attr::Page(Some(page)));
+    for i in 0..10 {
+        let heading = tree.create(Kind::Column);
+        tree.set(heading, Attr::Height(Some(30.0)));
+        let line = tree.create(Kind::Column);
+        tree.set(line, Attr::Whole(Some(if i == 0 { 30.0 } else { 0.0 })));
+        for _ in 0..2 {
+            let b = block(&mut tree, 50.0);
+            tree.append(line, b);
+        }
+        tree.append(scroll, heading);
+        tree.append(scroll, line);
+    }
+    for n in [head, scroll, foot] {
+        tree.append(tree.root(), n);
+    }
+    (tree, scroll)
+}
+
+fn offset(tree: &Tree, scroll: NodeId) -> f32 {
+    let Kind::Scroll(s) = &tree.node(scroll).kind else {
+        unreachable!()
+    };
+    s.scroll.destination()
+}
+
+/// The view is 200 high: a line and its air stand in it, and the scroll moves only for one that does
+/// not. The first line counts with its heading.
+#[test]
+fn a_page_goes_only_as_far_as_it_takes_to_show_a_line_whole() {
+    let (mut tree, scroll) = page(Page::Whole);
+    frame_reduced(&mut tree);
+    assert_eq!(offset(&tree, scroll), 0.0);
+    let mut step = |dir| {
+        tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+        frame_reduced(&mut tree);
+        offset(&tree, scroll)
+    };
+    // Lines start at 30, 160 and 290 and are 100 high.
+    assert_eq!([(); 4].map(|_| step(Down)), [0.0, 70.0, 70.0, 200.0]);
+    assert_eq!([(); 4].map(|_| step(Up)), [150.0, 150.0, 0.0, 0.0]);
+    step(Down);
+    step(Down);
+    tree.leave(&mut |_, _| false);
+    frame_reduced(&mut tree);
+    assert_eq!(offset(&tree, scroll), 0.0, "focus is elsewhere");
+}
+
+/// Of a line that has no room the top shows.
+#[test]
+fn a_page_shows_the_top_of_a_line_longer_than_it_is() {
+    let (mut tree, scroll) = page(Page::Whole);
+    frame_with(
+        &mut tree,
+        (400.0, 190.0),
+        1.0,
+        &Frame::default(),
+        &mut |_, _| false,
+    );
+    for _ in 0..2 {
+        tree.menu(MenuEvent::Move(Down), &mut |_, _| false);
+    }
+    frame(&mut tree);
+    frame_at(&mut tree, (400.0, 190.0), 1.0);
+    assert_eq!(offset(&tree, scroll), 150.0);
+}
+
+/// The rows of `page` that are drawn on, a canvas of 400 by 300 px whole, once it is scrolled to the
+/// middle, as the first and the last of them. The page is 50 px in from the canvas's ends.
+fn drawn(kind: Page) -> (i32, i32) {
+    let (mut tree, scroll) = page(kind);
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+    let rect = Rect::from_ltrb(0.0, 50.0, 400.0, 250.0);
+    let ui = Frame::default().next(Frame::default().ink, true, false, 0.0);
+    for i in 0..2 {
+        FONTS.with(|f| tree.frame(surface.canvas(), &ui, f, rect, 1.0, 0.1, &mut |_, _| false));
+        if i == 0 {
+            tree.scrolled(scroll).unwrap().scroll.pan(430.0);
+        }
+    }
+    let on = |y: i32| {
+        tree.painted()
+            .iter()
+            .skip(1)
+            .any(|r| r.top <= y && y < r.bottom)
+    };
+    let rows = || (0..300).filter(|y| on(*y));
+    (rows().next().unwrap(), rows().next_back().unwrap())
+}
+
+/// Its own ends are at 90 and 190. What is drawn under a tray that blurs runs on to both ends of the
+/// canvas, but for a page that something is drawn above. Where nothing blurs it starts at its top.
+#[test]
+fn a_page_is_drawn_to_the_ends_of_the_canvas() {
+    assert_eq!(drawn(Page::Whole), (0, 299));
+    assert_eq!(drawn(Page::Fades(16.0)), (0, 299));
+    assert_eq!(drawn(Page::Below), (88, 299));
+    set_style_override(Some(Style::Off));
+    assert_eq!(drawn(Page::Whole), (88, 299));
+    set_style_override(None);
+}

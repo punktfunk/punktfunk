@@ -11,6 +11,7 @@ use taffy::{NodeId, TraversePartialTree};
 mod keys;
 mod modal;
 mod moving;
+mod page;
 mod sheet;
 
 impl Tree {

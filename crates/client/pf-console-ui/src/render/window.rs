@@ -87,6 +87,10 @@ impl Tree {
         }
     }
 
+    fn is_page(&self, scroll: NodeId) -> bool {
+        matches!(&self.node(scroll).kind, Kind::Scroll(s) if s.page.is_some())
+    }
+
     /// What `window` has to hold, where that is not what it asked for last.
     fn wanted(&self, window: NodeId) -> Option<Span> {
         let Kind::Window(w) = &self.node(window).kind else {
@@ -95,7 +99,14 @@ impl Tree {
         let mut view = Rect::from_size(self.room_size()?);
         let mut around = self.node(window).scroll;
         while let Some(scroll) = around {
-            if !view.intersect(stands(&self.nodes, scroll, None).0) {
+            let mut shows = stands(&self.nodes, scroll, None).0;
+            if let Some(all) = self.canvas.filter(|_| self.is_page(scroll)) {
+                for part in [&mut shows, &mut view] {
+                    part.top = part.top.min(all.top);
+                    part.bottom = part.bottom.max(all.bottom);
+                }
+            }
+            if !view.intersect(shows) {
                 return None;
             }
             around = self.node(scroll).scroll;

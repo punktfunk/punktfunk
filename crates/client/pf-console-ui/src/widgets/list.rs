@@ -596,6 +596,18 @@ pub fn soft_inside(
     soft_inside_on(canvas, rect, scrolled, false, depth, paint);
 }
 
+/// Paints through `paint` in `view`, fading what lies above `top` to nothing over `depth` px.
+pub fn fade_above(canvas: &Canvas, view: Rect, top: f32, depth: f32, paint: impl FnOnce()) {
+    let rec = skia_safe::canvas::SaveLayerRec::default().bounds(&view);
+    canvas.save_layer(&rec.flags(crate::theme::layer_flags(canvas)));
+    paint();
+    let from = top - depth;
+    // The mask keeps what is under its last stop whole.
+    let mask = fade_mask((from, from + 2.0 * depth), false, depth, (1.0, 0.0));
+    canvas.draw_rect(view, &mask);
+    canvas.restore();
+}
+
 /// [`soft_inside`] for a scroller that runs sideways: its left and right ends fade.
 pub fn soft_across(
     canvas: &Canvas,

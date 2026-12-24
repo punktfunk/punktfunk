@@ -370,6 +370,9 @@ not for every host it passes.
 view and half a view more each way. A grid's items are its rows. It asks its owner for others as
 they come near.
 
+**Page**: a scroll that runs down and is drawn on past its own ends, to the ends of the canvas, under
+what the shell draws over it there. It goes only as far as it takes to show what has focus.
+
 **Hang**: a row hangs from the row before it when it belongs to that row's current node and stands
 under it, as a host's buttons stand under its card.
 
