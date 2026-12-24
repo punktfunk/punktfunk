@@ -8,6 +8,7 @@
 //! Every access is a relaxed 64-bit atomic, which is sound on the driver's read-only mapping.
 
 use bytemuck::{Pod, Zeroable};
+use std::fmt;
 use std::sync::atomic::{fence, AtomicU64, Ordering};
 
 /// A pose older than this is tracking lost, not a head held still, and a controller whose last
@@ -168,7 +169,7 @@ pub mod eye_valid {
 
 /// One eye.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+#[derive(Clone, Copy, Default, PartialEq, Pod, Zeroable)]
 pub struct Eye {
     /// Where the eye looks: a unit vector in head space.
     pub gaze: [f32; 3],
@@ -178,13 +179,35 @@ pub struct Eye {
 
 /// Both eyes, left first.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+#[derive(Clone, Copy, Default, PartialEq, Pod, Zeroable)]
 pub struct Eyes {
     pub eyes: [Eye; 2],
     /// [`eye_valid`] bits. A value without its bit is not read.
     pub valid: u32,
     /// Zero.
     pub reserved: u32,
+    /// When the client received the headset's reading, host `CLOCK_MONOTONIC` ns.
+    pub measured_ns: u64,
+}
+
+/// Prints no value: where a person looks belongs in no log.
+impl fmt::Debug for Eye {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Eye").finish_non_exhaustive()
+    }
+}
+
+/// Prints which values hold a reading, and no value.
+impl fmt::Debug for Eyes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let has = |bit: u32| self.valid & bit != 0;
+        f.debug_struct("Eyes")
+            .field("left_gaze", &has(eye_valid::LEFT_GAZE))
+            .field("right_gaze", &has(eye_valid::RIGHT_GAZE))
+            .field("left_openness", &has(eye_valid::LEFT_OPENNESS))
+            .field("right_openness", &has(eye_valid::RIGHT_OPENNESS))
+            .finish_non_exhaustive()
+    }
 }
 
 /// [`PoseSample::present`] bits: what the client sent.
@@ -202,7 +225,7 @@ pub mod present {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct PoseSample {
-    /// The stamp of the poses and the gaze, host `CLOCK_MONOTONIC` ns; 0 before the first.
+    /// The stamp of the poses, host `CLOCK_MONOTONIC` ns; 0 before the first.
     /// SteamVR carries the poses from it to the moment it predicts for. A client may stamp them
     /// earlier than the instant they describe, so that SteamVR carries them on to the moment the
     /// picture lights. It may lead now by the client's prediction.
@@ -353,6 +376,7 @@ pub(crate) mod tests {
                 eyes: [eye; 2],
                 valid: eye_valid::LEFT_GAZE | eye_valid::RIGHT_OPENNESS,
                 reserved: 0,
+                measured_ns: n,
             },
             left: controller(2.0),
             right: controller(3.0),
@@ -373,11 +397,43 @@ pub(crate) mod tests {
         assert_eq!(size_of::<Pose>(), 28);
         assert_eq!(size_of::<BodyPose>(), 56);
         assert_eq!(size_of::<Controller>(), 48);
-        assert_eq!(size_of::<Eyes>(), 40);
-        assert_eq!((size_of::<PoseSample>(), SAMPLE_WORDS), (328, 41));
+        assert_eq!(size_of::<Eyes>(), 48);
+        assert_eq!((size_of::<PoseSample>(), SAMPLE_WORDS), (336, 42));
+        assert_eq!(std::mem::offset_of!(Eyes, measured_ns), 40);
         assert_eq!(std::mem::offset_of!(Controller, reported_ns), 16);
         assert_eq!(std::mem::offset_of!(PoseSample, left_hand), 80);
-        assert_eq!(std::mem::offset_of!(PoseSample, left), 232);
+        assert_eq!(std::mem::offset_of!(PoseSample, left), 240);
+    }
+
+    /// Every log line that prints a sample goes through `Debug`.
+    #[test]
+    fn the_debug_of_a_sample_holds_no_gaze() {
+        let eye = Eye {
+            gaze: [0.123456, -0.234567, -0.345678],
+            openness: 0.456789,
+        };
+        let sample = PoseSample {
+            eyes: Eyes {
+                eyes: [eye; 2],
+                valid: eye_valid::LEFT_GAZE | eye_valid::RIGHT_OPENNESS,
+                ..Eyes::default()
+            },
+            ..PoseSample::default()
+        };
+        for text in [
+            format!("{sample:?}"),
+            format!("{sample:#?}"),
+            format!("{eye:?}"),
+        ] {
+            for digits in ["123456", "234567", "345678", "456789"] {
+                assert!(!text.contains(digits), "{text}");
+            }
+        }
+        let eyes = format!("{:?}", sample.eyes);
+        assert!(
+            eyes.contains("left_gaze: true, right_gaze: false"),
+            "{eyes}"
+        );
     }
 
     /// The cases `punktfunk-core` tests its own `Edges` with.
