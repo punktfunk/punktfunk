@@ -31,7 +31,7 @@ pub(crate) use field::{Field, Input};
 #[allow(unused_imports)] // As above.
 pub(crate) use motion::{Absent, Enter, Moves, Numbers, Recoil, Speed, To};
 #[allow(unused_imports)] // As above.
-pub(crate) use scope::{Mounted, ScopeKey};
+pub(crate) use scope::{FadesAs, Mounted, ScopeKey};
 #[cfg(test)]
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.

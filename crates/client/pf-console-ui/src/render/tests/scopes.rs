@@ -1,7 +1,7 @@
 //! A console's one tree with more than one scope in it: the shell's, and that of each screen.
 
 use super::*;
-use crate::render::{Absent, Align, Mounted, Pin, ScopeKey, Speed};
+use crate::render::{Absent, Align, FadesAs, Mounted, Pin, ScopeKey, Speed};
 use skia_safe::{Color, Surface};
 
 /// Fills its node with one colour.
@@ -284,29 +284,6 @@ fn a_scope_that_is_sent_elsewhere_keeps_its_speed() {
     }
 }
 
-/// A cut has all that comes be there and all that leaves be gone.
-#[test]
-fn a_scope_settles_at_once() {
-    let mut rig = Rig::new();
-    let shell = rig.tree.enter(rig.shell);
-    let come = |tree: &mut Tree, n| {
-        tree.set(
-            n,
-            Attr::Enter(Some(crate::render::Enter::From(Absent::FADED))),
-        );
-    };
-    come(shell, rig.band);
-    rig.frame();
-    assert_ne!(rig.pixel(5, 30), RED);
-    rig.tree.enter(rig.shell).cut(1.0);
-    rig.frame();
-    assert_eq!(rig.pixel(5, 30), RED);
-    rig.tree.enter(rig.shell).set(rig.band, Attr::Shown(false));
-    rig.tree.enter(rig.shell).cut(1.0);
-    rig.frame();
-    assert_eq!(rig.pixel(5, 30), Color::WHITE);
-}
-
 /// Focus that goes to another scope takes the plate along from where it is on screen, and back.
 #[test]
 fn the_plate_goes_from_scope_to_scope() {
@@ -350,6 +327,51 @@ fn a_dropped_scope_shows_nothing() {
     });
     assert_eq!(rig.pixel(5, 80), Color::WHITE);
     assert_eq!(rig.pixel(5, 30), RED);
+}
+
+/// What belongs to a screen is as strong as that stands. Where two share it, it holds still while one
+/// takes the place of the other.
+#[test]
+fn a_node_fades_as_the_scopes_it_belongs_to() {
+    let mut tree = Tree::default();
+    let (shell, root) = (tree.entered(), tree.root());
+    let screens = [tree.add_scope(), tree.add_scope()];
+    for of in [vec![screens[0]], screens.to_vec()] {
+        let row = tree.create(Kind::Column);
+        tree.set(row, Attr::FadesAs(Some(FadesAs(of))));
+        let bar = fill(&mut tree, GREEN, 40.0);
+        tree.append(row, bar);
+        tree.append(root, row);
+    }
+    let mut page = skia_safe::surfaces::raster_n32_premul((40, 80)).unwrap();
+    // How strong the bar of the first screen is drawn, and the one that both share.
+    let mut frame = |tree: &mut Tree| {
+        let (ui, k, dt) = (Frame::default(), 1.0, 1.0 / 60.0);
+        page.canvas().clear(Color::WHITE);
+        FONTS.with(|fonts| {
+            for scope in [screens[0], screens[1], shell] {
+                let all = Rect::from_wh(40.0, 80.0);
+                tree.enter(scope)
+                    .aim(&ui, fonts, all, k, dt, &mut |_, _| false);
+                tree.advance(k, dt);
+            }
+            tree.paint(page.canvas(), &ui, fonts, k, dt);
+        });
+        let page = page.image_snapshot();
+        let pixels = page.peek_pixels().unwrap();
+        [20, 60].map(|y| 255 - pixels.get_color((20, y)).r())
+    };
+    tree.enter(screens[0]).be_there();
+    tree.enter(screens[1]).be_gone();
+    assert_eq!(frame(&mut tree), [255, 255]);
+    tree.enter(screens[0]).leave(Absent::FADED);
+    tree.enter(screens[1]).come(Absent::FADED);
+    for _ in 0..4 {
+        let [own, shared] = frame(&mut tree);
+        assert!((1..250).contains(&own) && shared > 252, "{own} {shared}");
+    }
+    tree.enter(screens[0]).be_gone();
+    assert_eq!(frame(&mut tree)[0], 0, "it went with its screen");
 }
 
 /// What had focus can go from a screen that leaves. When the screen turns round, focus rests on what

@@ -29,6 +29,12 @@ impl Mounted {
     }
 }
 
+/// The scopes that a node belongs to, as a screen's title does to the screen: it fades as they come
+/// and leave, and is as strong as all of them together, at most whole. So what two screens share holds
+/// still while one takes the place of the other.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FadesAs(pub(crate) Vec<ScopeKey>);
+
 /// Names a [`Scope`] of its tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ScopeKey(usize);
@@ -132,19 +138,17 @@ impl Tree {
         self.motion(root).settle();
     }
 
+    /// The tree is not there, at once, wherever it was.
+    pub(crate) fn be_gone(&mut self) {
+        let root = self.root;
+        self.set(root, Attr::Shown(false));
+        self.motion(root).settle();
+    }
+
     /// Whether the tree has come, and nothing of it leaves.
     pub(crate) fn is_there(&self) -> bool {
         let motion = self.node(self.root).motion.as_ref();
         motion.is_none_or(|m| !m.leaves && m.there() == 1.0)
-    }
-
-    /// Whatever moves in this scope is where it goes to, at once: after [`Self::advance`].
-    pub(crate) fn cut(&mut self, k: f64) {
-        for i in 0..self.listed().moving.len() {
-            let n = self.moving()[i];
-            self.motion(n).settle();
-        }
-        self.run(k, 0.0, true);
     }
 
     /// The console's focus is elsewhere, or no more, with no plate on its way between the two.

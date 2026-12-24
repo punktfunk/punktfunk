@@ -17,8 +17,8 @@
 
 use crate::el::Group;
 use crate::render::{
-    Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Most, Mounted, Moves,
-    Numbers, Page, Painted, Pin, Recoil, ScopeKey, Span, Tight, To, Touched, Tree,
+    Absent, Attr, Enter, Event as Did, FadesAs, Field, Fire, Follow, Input, Kind, Most, Mounted,
+    Moves, Numbers, Page, Painted, Pin, Recoil, ScopeKey, Span, Tight, To, Touched, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -658,6 +658,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "pin" => Attr::Pin(own(name, value)),
         "clear" => Attr::Clear(length()),
         "scope" => Attr::Scope(own(name, value)),
+        "fades_as" => Attr::FadesAs(own(name, value)),
         "number" => Attr::Send(Moves::Number, own(name, value)),
         "numbers" => Attr::Numbers(own(name, value)),
         _ => unreachable!("an attribute without a meaning: {name}"),
@@ -674,7 +675,7 @@ macro_rules! values {
     };
 }
 
-values! { Painted Type Tone To Numbers Enter Absent Recoil Follow Tight Page Pin Most Group Input Mounted }
+values! { Painted Type Tone To Numbers Enter Absent Recoil Follow Tight Page Pin Most Group Input Mounted FadesAs }
 
 /// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
@@ -709,7 +710,7 @@ pub(crate) mod dioxus_elements {
         column {
             width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
             autofocus group line wheel modal label id pin clear whole over
-            shift_x shift_y scale opacity enter exit shown held recoil glides
+            shift_x shift_y scale opacity enter exit shown held recoil glides fades_as
         }
         row {
             width max_width height max_high fill grow least gap padding center edge focusable
@@ -785,8 +786,8 @@ pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send, use_messages};
     pub(crate) use crate::el::{Axis, Group};
     pub(crate) use crate::render::{
-        Absent, Align, Enter, Follow, Input, Most, Mounted, Numbers, Page, Pin, Recoil, Span,
-        Speed, Tight, To, Touched,
+        Absent, Align, Enter, FadesAs, Follow, Input, Most, Mounted, Numbers, Page, Pin, Recoil,
+        Span, Speed, Tight, To, Touched,
     };
     pub(crate) use dioxus_core::{use_hook, Element, Event, EventHandler};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};

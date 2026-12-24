@@ -10,7 +10,7 @@
 //! drawn those over the rest.
 
 use super::motion::{stands, Recoil};
-use super::scope::Mounted;
+use super::scope::{FadesAs, Mounted, ScopeKey};
 use super::tree::{id, Carried, Follow, Kind, Node, Page, Scope, Scrolled, Seen, Surface, Tree};
 use super::{Fire, Look};
 use crate::anim::{approach, Spring, BUMP_C, BUMP_K, TRAY_C, TRAY_K};
@@ -768,7 +768,7 @@ impl<'a> Walk<'a> {
             Some(m) => view.inside(m),
             None => View { ..*view },
         };
-        inner.strength *= moved.opacity;
+        inner.strength *= moved.opacity * self.fades(node);
         let faded = inner.strength < 0.999 && self.leaf(node);
         if faded {
             // A painter's shadow falls past its node.
@@ -955,6 +955,17 @@ impl<'a> Walk<'a> {
             self.canvas.restore();
         }
         self.pushed = was;
+    }
+
+    /// How strong the scopes that `node` belongs to stand ([`super::Attr::FadesAs`]).
+    fn fades(&self, node: NodeId) -> f32 {
+        let Some(FadesAs(of)) = &self.get(node).fades_as else {
+            return 1.0;
+        };
+        let held = |key: &ScopeKey| self.others.get(key.at())?.as_ref();
+        let roots = of.iter().filter_map(held).map(|s| self.get(s.root));
+        let there = roots.filter(|root| !root.gone());
+        there.map(|root| root.moved.opacity).sum::<f32>().min(1.0)
     }
 
     /// Draws another scope here. One that was dropped since shows nothing.

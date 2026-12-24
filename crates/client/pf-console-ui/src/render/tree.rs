@@ -11,7 +11,7 @@
 //! rectangle and needs no layout.
 
 use super::motion::{Absent, Enter, Motion, Moved, Moves, Numbers, Recoil, To};
-use super::scope::Mounted;
+use super::scope::{FadesAs, Mounted};
 use super::window::Windowed;
 use super::{Input, Painted};
 use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
@@ -448,6 +448,8 @@ pub(crate) enum Attr {
     Clear(Option<f32>),
     /// What a [`Kind::Mount`] shows. Without one it shows nothing.
     Scope(Option<Mounted>),
+    /// It is as strong as the scopes that it belongs to stand.
+    FadesAs(Option<FadesAs>),
 }
 
 pub(super) struct Node {
@@ -481,6 +483,8 @@ pub(super) struct Node {
     pub(super) carousel: bool,
     /// [`Attr::Over`]
     over: bool,
+    /// [`Attr::FadesAs`]
+    pub(super) fades_as: Option<FadesAs>,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
     /// [`Attr::Whole`]
@@ -931,6 +935,7 @@ pub(super) fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         dark: false,
         carousel: false,
         over: false,
+        fades_as: None,
         aims: false,
         whole: None,
         modal: false,
@@ -1325,6 +1330,7 @@ impl Tree {
                 self.node_mut(node).kind = Kind::Mount(of);
                 self.order = None;
             }
+            Attr::FadesAs(of) => self.node_mut(node).fades_as = of,
             Attr::Style(style) => self.reword(node, |s, _| *s = style),
             Attr::Tone(tone) => self.reword(node, |_, t| *t = tone),
         }
