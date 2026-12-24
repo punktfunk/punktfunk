@@ -55,7 +55,9 @@ constexpr float kLevelDeg = 10.0f;
 /*!
  * A device that has turned faster than this, rad/s, for kTrackingTimeoutNs without a solve is no longer held to its
  * down. The motion sensor and the expected turn share one gyro and miss a turn alike; up to here the sensor's down
- * comes back at full pace (CALM_RATE in sense.rs) and lets go of a right fit, above it may never.
+ * comes back at full pace (CALM_RATE in sense.rs) and lets go of a right fit, above it may never. Before its first
+ * confirmed pose a device is let go at any rate: both turns are then the controller's own and never part, so a tilt
+ * that the sensor missed would be refused until the sensor is right again.
  */
 constexpr float kCalmRadS = 0.5f;
 
@@ -162,6 +164,7 @@ joint_process(int64_t timestamp_ns,
 		if (state.confirmations < kConfirmSolves) {
 			return;
 		}
+		state.was_confirmed = true;
 
 		xrt_pose Txr_world_device;
 		math_pose_convert_from_opencv(&result.Tcv_world_device, &Txr_world_device);
@@ -210,7 +213,8 @@ joint_process(int64_t timestamp_ns,
 	/*
 	 * Whether a fit has the device tipped over: a turn slipped round the ring, or flipped, puts down in a wrong
 	 * place, and the motion sensor knows down whatever was fitted before. A hand first found wrong isn't held
-	 * there: its expected turn is the one tipped over. A wrong turn about the vertical isn't seen here.
+	 * there: its expected turn is the one tipped over. Nor is a hand not yet confirmed, for longer than
+	 * kTrackingTimeoutNs after its last solve. A wrong turn about the vertical isn't seen here.
 	 */
 	auto tipped_over = [&](size_t device, const JointSolveResult &result) {
 		xrt_quat expected;
@@ -238,7 +242,7 @@ joint_process(int64_t timestamp_ns,
 		joint_predict(owner, device, timestamp_ns, &predicted);
 		predictions[device] = predicted;
 		const xrt_vec3 &w = predicted.angular_velocity;
-		if (std::hypot(w.x, w.y, w.z) <= kCalmRadS) {
+		if (state.was_confirmed && std::hypot(w.x, w.y, w.z) <= kCalmRadS) {
 			state.last_calm_ns = timestamp_ns;
 		}
 		/*

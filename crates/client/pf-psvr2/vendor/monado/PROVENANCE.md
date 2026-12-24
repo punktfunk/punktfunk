@@ -31,7 +31,7 @@ no Windows build compiles the solver.
   helper `interpret_as_rt8` are gone. The unused includes of `m_vec2.h` and `m_matrix_2x2.h` are
   replaced by `<assert.h>`.
 - `src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp`: cut to
-  `JointDeviceState`, without its `Loss` record. Added: its `last_calm_ns`, `JointDevice`, `JointCameraView`
+  `JointDeviceState`, without its `Loss` record. Added: its `last_calm_ns` and `was_confirmed`, `JointDevice`, `JointCameraView`
   and the declarations of `joint_process`, `joint_predict`, `joint_down`, `joint_silent` and `joint_push`, so the joint step runs
   without the tracker object, its threads and its cameras. Added too: `joint_searched`,
   `joint_unconfirmed` and `joint_slipped`, which tell the caller what became of a device and change nothing.
@@ -47,7 +47,8 @@ no Windows build compiles the solver.
   - D, `K_REALIGN`: the alignment of the motion sensor's turn is taken afresh at every exposure.
   - `kTippedDeg`: a fit that puts down in another place than the motion sensor does is refused, in all three
     steps, while the expected turn's down agrees with the sensor's (`kLevelDeg`). A device that
-    keeps turning for 0.25 s without a solve is let go (`kCalmRadS`).
+    keeps turning for 0.25 s without a solve is let go (`kCalmRadS`), one with no confirmed pose yet
+    after 0.25 s at any rate (`was_confirmed`).
     At rest no fit puts down further off than `kLevelDeg` either, so fewer small slips add up. One that tips
     the device by less passes, and in some attitudes a larger one still gets in by steps.
   - `joint_silent`: a device without a motion report within 100 ms of the exposure is followed, unchecked,
@@ -92,7 +93,7 @@ table is the source of `../../src/hands/light_table.rs`, which says so.
 
 Diff the new commit against the one above for the paths listed, port what applies by hand and
 keep this list current. `cargo test -p pf-psvr2 --features hands` then checks the solver on
-made-up motion. Of the changes above it sees eight: each of these, taken out, fails a test.
+made-up motion. Of the changes above it sees nine: each of these, taken out, fails a test.
 
 - B, `K_OWN`, and D, `K_REALIGN`
 - a restart keeps how surely the biases are known
@@ -101,6 +102,7 @@ made-up motion. Of the changes above it sees eight: each of these, taken out, fa
 - the limit at rest of `kLevelDeg`
 - `joint_silent`
 - `kCalmRadS`
+- `was_confirmed`
 
 It does not see F1, F2, F3, F4 and E: with any one of them taken out every test still passes. For
 those, run `tests/hands_sitting.rs` on a recording before and after, and compare the two outputs.
