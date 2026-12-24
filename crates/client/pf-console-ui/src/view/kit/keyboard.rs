@@ -14,8 +14,8 @@ use crate::widgets::{FIT_FLOOR, KEY_GAP, KEY_H, PAD_W, ROW_MAX_W, TRAY_PAD, TRAY
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Canvas, Rect};
 
-/// Over and under the field's row, between the list and the tray.
-const SLOT_GAP: f64 = 12.0;
+/// Between the list and the tray, and over and under a field's row there.
+pub(super) const SLOT_GAP: f64 = 12.0;
 
 /// The keyboard and the field's row over it, last in the screen's column and under its list. It
 /// draws nothing while no field is open or the device's own keyboard types.

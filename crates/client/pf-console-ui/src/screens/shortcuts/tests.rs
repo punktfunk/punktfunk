@@ -519,10 +519,47 @@ fn the_editor_follows_the_legend_over_the_first_pads_kind() {
     }
 }
 
+/// The tray of keys stands at the foot of the screen with air over it. On a screen too low for that
+/// the list keeps two rows, and the tray covers their end.
+#[test]
+fn a_tray_leaves_the_list_two_rows() {
+    for (high, list) in [(458.0, 160.0), (330.0, 110.0)] {
+        let mut bed = add(Device::Keyboard);
+        bed.rect = Rect::from_xywh(0.0, 40.0, 1280.0, high);
+        tell(&mut bed, RowMsg::Action("overlay".into()));
+        bed.pad(MenuEvent::Back);
+        bed.settle();
+        on(&mut bed, Field::Press);
+        bed.pad(MenuEvent::Confirm);
+        bed.settle();
+        assert!(matches!(bed.screen.over, Some(Over::Keys)));
+        let tray = bed.screen.tree().modal_rect().unwrap();
+        assert_eq!((tray.bottom, tray.height()), (bed.rect.bottom, 286.0));
+        // The row that opened the tray and the one after it rest in the middle of the list.
+        let rows = bed.screen.tree().stand();
+        let row = |field: Field| rows.iter().find(|r| r.1 == field.id()).unwrap().2;
+        let (press, next) = (row(Field::Press), row(Field::Modifier(0)));
+        assert_eq!(press.top + next.bottom, 2.0 * bed.rect.top + list, "{high}");
+    }
+}
+
 /// The rows, the question, a tray, the list of actions and the recorder come and go by the rules.
 #[test]
 fn the_row_moves_by_the_rules() {
     let make = || edit(1);
+    let low = || {
+        let mut bed = edit(1);
+        bed.rect.bottom = bed.rect.top + 400.0;
+        bed
+    };
+    let tray: &[fn(&mut RowBed)] = &[
+        |s| on(s, Field::Press),
+        |s| tell(s, RowMsg::Choose(1)),
+        |s| {
+            s.pad(MenuEvent::Back);
+        },
+    ];
+    Testbed::walk(low, 300, tray);
     Testbed::walk(
         make,
         300,

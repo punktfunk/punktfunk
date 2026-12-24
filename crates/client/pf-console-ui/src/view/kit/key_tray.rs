@@ -4,7 +4,7 @@
 //! the [`Keyboard`](super::Keyboard) is. Focus is the key's face in the accent and no plate, and a
 //! press flashes on it.
 
-use super::keyboard::Tray;
+use super::keyboard::{Tray, SLOT_GAP};
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{corner, Fonts, Frame};
 use crate::view::prelude::*;
@@ -21,6 +21,10 @@ pub(crate) fn named(grid: &[&[&'static str]], legend: impl Fn(&str) -> String) -
 }
 
 /// The tray, last in the screen's column. It rises as it comes and goes back down as it leaves.
+/// Its keys keep their height. Over a list that keeps [`LIST_FLOOR`] of a low screen, it covers the
+/// end of that.
+///
+/// [`LIST_FLOOR`]: crate::widgets::LIST_FLOOR
 #[component]
 pub(crate) fn KeyTray(
     keys: Named,
@@ -45,28 +49,32 @@ pub(crate) fn KeyTray(
         rsx! { paint { least: 0.0, painter: Painted::new(Side { keys, row }) } }
     };
     rsx! {
-        Tray { height, least: height, width: NAMES_W, gap: NAME_GAP, ondone: onclose, onclose,
-            for (r, row) in keys.iter().enumerate() {
-                row { key: "{r}", height: NAME_KEY_H, line: true,
-                    column { grow: true }
-                    {side(r)}
-                    for (c, (name, legend)) in row.iter().cloned().enumerate() {
-                        paint {
-                            key: "{name}",
-                            id: "key {name}",
-                            least: 0.0,
-                            bare: true,
-                            focusable: corner::KEY,
-                            autofocus: on == Some(name),
-                            painter: Painted::new(Name { legend, chosen: chosen.contains(&name) }),
-                            onactivate: move |_| onpick.call(name),
-                        }
-                        if c + 1 < row.len() {
-                            column { width: NAME_GAP, least: 0.0 }
+        column { fill: true, height: height + SLOT_GAP, least: 0.0,
+            column { height, pin: Pin { x: Align::Fill, y: Align::End, air: 0.0 },
+                Tray { height, least: height, width: NAMES_W, gap: NAME_GAP, ondone: onclose, onclose,
+                    for (r, row) in keys.iter().enumerate() {
+                        row { key: "{r}", height: NAME_KEY_H, line: true,
+                            column { grow: true }
+                            {side(r)}
+                            for (c, (name, legend)) in row.iter().cloned().enumerate() {
+                                paint {
+                                    key: "{name}",
+                                    id: "key {name}",
+                                    least: 0.0,
+                                    bare: true,
+                                    focusable: corner::KEY,
+                                    autofocus: on == Some(name),
+                                    painter: Painted::new(Name { legend, chosen: chosen.contains(&name) }),
+                                    onactivate: move |_| onpick.call(name),
+                                }
+                                if c + 1 < row.len() {
+                                    column { width: NAME_GAP, least: 0.0 }
+                                }
+                            }
+                            {side(r)}
+                            column { grow: true }
                         }
                     }
-                    {side(r)}
-                    column { grow: true }
                 }
             }
         }

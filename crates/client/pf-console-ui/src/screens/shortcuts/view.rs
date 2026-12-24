@@ -9,7 +9,7 @@ use crate::theme::{Fonts, Frame};
 use crate::view::kit::{named, Blurb, KeyTray, List, Named, Picker, Sheet};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::sheet::Shape;
-use crate::widgets::RowSpec;
+use crate::widgets::{RowSpec, LIST_FLOOR};
 use pf_client_core::overlay_actions::{key_legend, CatalogueGroup, KEY_GRID};
 use pf_client_core::shortcuts::{Press, Trigger};
 use pf_l10n::client;
@@ -104,15 +104,18 @@ fn row(shows: RowShows) -> Element {
         },
     });
     rsx! {
-        column { fill: true, grow: true, onback: move |_| if asks { send(RowMsg::Close) },
+        column { fill: true, grow: true, least: 0.0, onback: move |_| if asks { send(RowMsg::Close) },
             if let Some(words) = question {
                 Blurb { words }
             }
-            List {
-                rows,
-                onpick: |i| send(RowMsg::Choose(i)),
-                onadjust: |(i, by)| send(RowMsg::Change(i, by)),
-                onfocus: |i| send(RowMsg::On(i)),
+            // On a low screen the list keeps two rows beside a tray of keys.
+            column { fill: true, grow: true, least: LIST_FLOOR,
+                List {
+                    rows,
+                    onpick: |i| send(RowMsg::Choose(i)),
+                    onadjust: |(i, by)| send(RowMsg::Change(i, by)),
+                    onfocus: |i| send(RowMsg::On(i)),
+                }
             }
             {over}
         }
