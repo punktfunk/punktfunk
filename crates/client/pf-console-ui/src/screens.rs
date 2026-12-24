@@ -324,14 +324,6 @@ impl EditField {
             secure: false,
         })
     }
-
-    /// A password field. What it holds stays with the screen.
-    fn secret(label: &str) -> Option<EditField> {
-        Some(EditField {
-            secure: true,
-            ..EditField::new(label, "", false)?
-        })
-    }
 }
 
 /// Whether a text field takes a character after the text it holds.
@@ -359,7 +351,8 @@ impl TextEntry {
         }
     }
 
-    /// [`Self::secret`] for a PIN: the tray is a number pad.
+    /// [`Self::secret`] for a PIN: the tray is a number pad. The kit's keyboard is tested beside it.
+    #[cfg(test)]
     pub(crate) fn secret_digits() -> TextEntry {
         TextEntry {
             keyboard: Keyboard::pad(),
@@ -732,7 +725,7 @@ screens! {
     /// Who plays on a host. Raised by Switch profile, and by a connect that needs a pick.
     Profiles(profiles::ProfilesScreen),
     /// A locked profile's password. Raised by a connect to one, and by the host's refusal.
-    Unlock(unlock::UnlockScreen),
+    Unlock(Hosted<unlock::Unlock>),
     /// The list screen that [`crate::testbed`] tries a console with.
     #[cfg(test)]
     Names(Hosted<crate::testbed::Names>),

@@ -5,40 +5,57 @@
 //!
 //! What was typed lives in one wiping buffer with room for the longest password the wire
 //! takes, so typing never moves it, and goes when Sign In takes it or the screen closes. The
-//! tray types it on every device, even where the device's own keyboard types other fields; for
-//! a PIN it opens on the digits. Rows, announcements and the host's [`EditField`] show dots or
-//! nothing. Back dials nothing.
+//! console's keyboard types it on every device, even where the device's own one types other
+//! fields; for a PIN it is a number pad. Rows, announcements and the host's `EditField` show dots
+//! or nothing. Back dials nothing.
+//!
+//! [`Unlock`] is the screen's state, and [`Unlock::step`] the one place it acts. [`view`] is what it
+//! looks like.
 
 use crate::glyphs::{Hint, HintKey};
-use crate::pointer::Pointer;
-use crate::screens::{Admits, ConnectIntent, Ctx, EditField, Outbox, ScreenView, TextEntry};
-use crate::theme::{Fonts, Type, ERROR};
-use crate::widgets::{blurb_below, blurb_shown, Entry, ListMsg, MenuList, RowSpec};
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use crate::screens::{ConnectIntent, Ctx, Focus, Outbox, ScreenState};
+use crate::view::kit::{Typed, Typing};
+use crate::widgets::Entry;
+use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::unlock;
+use pf_l10n::client;
 use punktfunk_core::quic::v2::msg::{Zeroizing, UNLOCK_PASSWORD_MAX};
-use skia_safe::{Canvas, Rect};
 
+mod view;
+
+/// The rows: the field, the switch and Sign In. [`view`] gives each its name.
 const PASSWORD: usize = 0;
 const STAY: usize = 1;
 const SIGN_IN: usize = 2;
+/// What the field's row is called.
+const FIELD: &str = "password";
 
-pub(crate) struct UnlockScreen {
-    /// The dial this prompt opens, its profile named.
-    intent: ConnectIntent,
+pub(crate) struct Unlock {
+    /// The dial this prompt opens, its profile named. Boxed, as every other screen would take as much
+    /// room.
+    intent: Box<ConnectIntent>,
     /// The profile's name, and its host's.
     name: String,
     host: String,
-    list: MenuList,
-    keyboard: TextEntry,
     /// The password, or the PIN.
     password: Zeroizing<String>,
     /// The profile opens with its PIN, not an account password.
     pin: bool,
-    editing: bool,
+    /// Set while the field is open.
+    open: Option<Typing>,
+    /// The row that has focus, and the field while it is open.
+    on: usize,
     stay: bool,
     /// The host's sentence after a refusal, or why the password can't be sent.
     error: Option<String>,
+}
+
+pub(crate) enum Msg {
+    /// Focus came to a row.
+    On(usize),
+    /// OK on a row.
+    Pick(usize),
+    Typed(Typed),
 }
 
 /// An empty buffer that holds the longest password without growing.
@@ -58,7 +75,7 @@ fn admits_digit(text: &str, ch: char) -> bool {
     digit && text.chars().count() < *unlock::PIN_LEN.end()
 }
 
-impl UnlockScreen {
+impl Unlock {
     /// The prompt for `intent`'s profile `name` on `host`, `error` under the field; for its
     /// PIN when `pin`.
     pub(crate) fn new(
@@ -66,19 +83,15 @@ impl UnlockScreen {
         (name, host): (String, String),
         pin: bool,
         error: Option<String>,
-    ) -> UnlockScreen {
-        UnlockScreen {
-            intent,
+    ) -> Unlock {
+        Unlock {
+            intent: Box::new(intent),
             name,
             host,
-            list: MenuList::new(),
-            keyboard: match pin {
-                true => TextEntry::secret_digits(),
-                false => TextEntry::secret(),
-            },
             password: buffer(),
             pin,
-            editing: false,
+            open: None,
+            on: PASSWORD,
             stay: false,
             error,
         }
@@ -89,24 +102,17 @@ impl UnlockScreen {
         self.error.as_deref()
     }
 
-    fn admits(&self) -> fn(&str, char) -> bool {
-        match self.pin {
-            true => admits_digit,
-            false => admits,
-        }
-    }
-
     /// Sign In: the dial with this password or PIN, past the checks it already passed. One
     /// the wire refuses stays in the field with the reason under it.
-    fn submit(&mut self, fx: &mut Outbox) -> Option<MenuPulse> {
-        self.editing = false;
+    fn submit(&mut self, fx: &mut Outbox) -> MenuPulse {
+        self.close(fx);
         let problem = match self.pin {
             true => unlock::pin_digits(self.password.as_bytes()).err(),
             false => unlock::password_problem(self.password.as_bytes()),
         };
         if let Some(line) = problem {
             self.error = Some(line.into());
-            return Some(MenuPulse::Boundary);
+            return MenuPulse::Boundary;
         }
         // The buffer itself moves into the unlock, which wipes it; no copy is made.
         let typed = std::mem::replace(
@@ -120,138 +126,68 @@ impl UnlockScreen {
         };
         match made {
             Ok(u) => {
-                fx.connect = Some(self.intent.clone());
+                fx.connect = Some((*self.intent).clone());
                 fx.unlock = Some(u);
                 fx.pop();
-                Some(MenuPulse::Confirm)
+                MenuPulse::Confirm
             }
             Err(line) => {
                 self.error = Some(line.into());
-                Some(MenuPulse::Boundary)
+                MenuPulse::Boundary
             }
         }
     }
 
-    fn activate(
-        &mut self,
-        msg: ListMsg,
-        pulse: Option<MenuPulse>,
-        fx: &mut Outbox,
-    ) -> Option<MenuPulse> {
-        if msg != ListMsg::Activate {
-            return pulse;
+    /// Puts the open field away. Focus goes to its row, also where Sign In opened it.
+    fn close(&mut self, fx: &mut Outbox) {
+        if self.open.take().is_some() {
+            fx.focus = Some(Focus::On(FIELD.into()));
         }
-        match self.list.cursor {
-            STAY => self.stay = !self.stay,
-            SIGN_IN if !self.password.is_empty() => return self.submit(fx),
-            // The field, or Sign In with nothing typed: type first.
-            _ => {
-                self.list.cursor = PASSWORD;
-                self.editing = true;
-            }
+    }
+
+    fn typed(&mut self, typed: Typed, fx: &mut Outbox) -> Option<MenuPulse> {
+        let admits = if self.pin { admits_digit } else { admits };
+        let (entry, pulse) = (self.open.as_mut()?).step(typed, &mut self.password, admits, fx);
+        match entry {
+            Entry::Stay => {}
+            Entry::Close => self.close(fx),
+            Entry::Done => return Some(self.submit(fx)),
         }
         pulse
     }
-
-    /// The field's label.
-    fn label(&self) -> &'static str {
-        match self.pin {
-            true => pf_l10n::client::unlock_pin(),
-            false => pf_l10n::client::unlock_password(),
-        }
-    }
-
-    fn rows(&self) -> Vec<RowSpec> {
-        let dots = "\u{2022}".repeat(self.password.chars().count());
-        let placeholder = match self.pin {
-            true => pf_l10n::client::unlock_pin_placeholder(),
-            false => pf_l10n::client::unlock_password_placeholder(),
-        };
-        let mut field = RowSpec::field(self.label(), dots, placeholder);
-        field.caret = self.editing;
-        vec![
-            field,
-            RowSpec::toggle(pf_l10n::client::unlock_stay_signed_in(), self.stay),
-            RowSpec::action(pf_l10n::client::unlock_sign_in(), !self.password.is_empty()),
-        ]
-    }
-
-    /// An open field's end: Done signs in, anything else puts the field away.
-    fn close(&mut self, entry: Entry, fx: &mut Outbox) -> Option<MenuPulse> {
-        match entry {
-            Entry::Stay => None,
-            Entry::Close => {
-                self.editing = false;
-                None
-            }
-            Entry::Done => self.submit(fx),
-        }
-    }
 }
 
-impl ScreenView for UnlockScreen {
-    fn edit_field(&self) -> Option<EditField> {
-        let field = self
-            .editing
-            .then(|| EditField::secret(self.label()))
-            .flatten();
-        field.map(|f| EditField {
-            digits: self.pin,
-            ..f
-        })
-    }
+impl ScreenState for Unlock {
+    type Msg = Msg;
 
-    fn field(&mut self) -> Option<(&mut String, Admits)> {
-        let admits = self.admits();
-        self.editing.then_some((&mut *self.password, admits))
-    }
-
-    fn closed(&mut self, _ctx: &mut Ctx) {
-        self.editing = false;
-    }
-
-    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        if self.editing {
-            let admits = self.admits();
-            let (entry, pulse) = self
-                .keyboard
-                .menu(ev, ctx.device, &mut self.password, admits);
-            return self.close(entry, fx).or(pulse);
-        }
-        if ev == MenuEvent::Back {
-            fx.pop();
-            return None;
-        }
-        let (msg, pulse) = self.list.menu(ev, SIGN_IN + 1);
-        self.activate(msg, pulse, fx)
-    }
-
-    /// The raised keyboard is modal, as on the pair screen.
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        if self.editing {
-            let admits = self.admits();
-            if let Some(entry) = self
-                .keyboard
-                .pointer(p, ctx.device, &mut self.password, admits)
-            {
-                if let Some(entry) = entry {
-                    self.close(entry, fx);
-                }
-                return entry.is_some();
+    fn step(&mut self, msg: Msg, _: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        match msg {
+            Msg::On(i) => {
+                self.on = i;
+                return Some(MenuPulse::Move);
+            }
+            Msg::Typed(typed) => return self.typed(typed, fx),
+            Msg::Pick(STAY) => self.stay = !self.stay,
+            Msg::Pick(SIGN_IN) if !self.password.is_empty() => return Some(self.submit(fx)),
+            // The field, or Sign In with nothing typed: type first.
+            Msg::Pick(_) => {
+                self.on = PASSWORD;
+                self.open = Some(match self.pin {
+                    true => Typing::pin(),
+                    false => Typing::secret(),
+                });
             }
         }
-        let Some((msg, pulse)) = self.list.taken(p, SIGN_IN + 1) else {
-            return false;
-        };
-        self.activate(msg, pulse, fx);
-        true
+        Some(MenuPulse::Confirm)
+    }
+
+    fn title(&self) -> String {
+        client::unlock_title(&self.name)
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
-        if self.editing {
-            return self
-                .keyboard
-                .hints(ctx.device, pf_l10n::client::unlock_sign_in());
+        if let Some(open) = &self.open {
+            return open.hints(ctx.device, client::unlock_sign_in());
         }
         vec![
             Hint::new(HintKey::Confirm, pf_l10n::common::common_select()),
@@ -259,71 +195,20 @@ impl ScreenView for UnlockScreen {
         ]
     }
 
-    fn announcement(&self, _ctx: &Ctx) -> Option<String> {
+    /// Whether something is typed, and never what.
+    fn announcement(&self, _: &Ctx) -> Option<String> {
         use pf_l10n::console as m;
         let empty = self.password.is_empty();
-        let said = match self.list.cursor {
+        let said = match self.on {
             PASSWORD if self.pin && empty => m::console_unlock_pin_empty_a11y(),
             PASSWORD if self.pin => m::console_unlock_pin_entered_a11y(),
             PASSWORD if empty => m::console_unlock_password_empty_a11y(),
             PASSWORD => m::console_unlock_password_entered_a11y(),
             STAY if self.stay => m::console_unlock_stay_signed_in_on_a11y(),
             STAY => m::console_unlock_stay_signed_in_off_a11y(),
-            _ => pf_l10n::client::unlock_sign_in(),
+            _ => client::unlock_sign_in(),
         };
         Some(said.into())
-    }
-
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        let ui = ctx.ui;
-        let intro = match self.pin {
-            true => pf_l10n::client::unlock_pin_intro(&self.host),
-            false => pf_l10n::client::unlock_intro(&self.host),
-        };
-        // The line goes on after the rows: a row that scrolls up under it never blurs it.
-        let below = blurb_below(ui, fonts, &intro, rect, k);
-        self.keyboard.seat(self.editing, ctx, dt);
-        // With the keyboard up in a short side the line gives way and the rows rise to the title.
-        let shown = self.keyboard.fit_under(below.top, rect, k);
-        let top = rect.top + (below.top - rect.top) * shown as f32;
-        let tray_h = self.keyboard.reserve(k);
-        // The error band; 34 matches the pair screen's.
-        let status_h = 34.0 * k;
-        let list_rect = Rect::from_ltrb(
-            rect.left,
-            top,
-            rect.right,
-            rect.bottom - tray_h as f32 - status_h as f32,
-        );
-        let rows = self.rows();
-        self.list.lift = self.keyboard.lift(rect, k);
-        self.list
-            .render(canvas, ui, list_rect, &rows, fonts, k, dt, !self.editing);
-        blurb_shown(canvas, ui, fonts, &intro, rect, k, shown);
-        if let Some(err) = &self.error {
-            let cx = f64::from(rect.left) + f64::from(rect.width()) / 2.0;
-            let y = f64::from(rect.bottom) - tray_h - status_h + 6.0 * k;
-            let max_w = f64::from(rect.width()) * 0.8;
-            let caption = fonts.at(Type::CAPTION, k);
-            caption.centered(canvas, err, ERROR, cx, y, max_w);
-        }
-        self.keyboard.render(canvas, ui, fonts, rect, k);
-    }
-
-    fn title(&self) -> String {
-        pf_l10n::client::unlock_title(&self.name)
-    }
-
-    fn list(&self) -> Option<&MenuList> {
-        Some(&self.list)
     }
 }
 

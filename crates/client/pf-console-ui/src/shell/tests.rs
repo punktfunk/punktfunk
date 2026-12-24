@@ -2823,12 +2823,12 @@ fn every_screen_speaks_its_focus() {
             &hosts(),
             &sc::profiles::NO_PROFILES,
         )),
-        Screen::Unlock(sc::unlock::UnlockScreen::new(
+        Screen::Unlock(crate::view::Hosted::of(sc::unlock::Unlock::new(
             unlock,
             ("Ben".into(), host.name.clone()),
             false,
             None,
-        )),
+        ))),
     ];
     let names: std::collections::BTreeSet<_> = screens.iter().map(variant).collect();
     assert_eq!(names.len(), 29, "one of each variant");

@@ -268,6 +268,7 @@ impl Keyboard {
     }
 
     /// The number pad of a PIN field, its plate on 1.
+    #[cfg(test)]
     pub(crate) fn pad() -> Keyboard {
         Keyboard {
             row: 0,

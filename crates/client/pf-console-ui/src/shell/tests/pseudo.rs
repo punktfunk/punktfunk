@@ -876,11 +876,13 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "unlock",
-            Screen::Unlock(crate::screens::unlock::UnlockScreen::new(
-                crate::screens::ConnectIntent::to_host(&host, None),
-                ("Ben".into(), host.name.clone()),
-                false,
-                None,
+            Screen::Unlock(crate::view::Hosted::of(
+                crate::screens::unlock::Unlock::new(
+                    crate::screens::ConnectIntent::to_host(&host, None),
+                    ("Ben".into(), host.name.clone()),
+                    false,
+                    None,
+                ),
             )),
         ),
         (

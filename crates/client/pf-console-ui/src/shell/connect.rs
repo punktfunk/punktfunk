@@ -1312,8 +1312,9 @@ impl Shell {
             .filter(|n| !n.is_empty())
             .unwrap_or(id);
         let host = self.host_name(&intent);
-        let screen = crate::screens::unlock::UnlockScreen::new(intent, (name, host), pin, error);
-        self.apply_nav(Nav::Push(Box::new(Screen::Unlock(screen))));
+        let ask = crate::screens::unlock::Unlock::new(intent, (name, host), pin, error);
+        let ask = Screen::Unlock(crate::view::Hosted::of(ask));
+        self.apply_nav(Nav::Push(Box::new(ask)));
     }
 
     /// The profile `intent` names, as its box last listed it.
