@@ -833,14 +833,13 @@ async fn a_seat_host_lists_what_the_box_lists_as_its_profile() {
     assert!(crate::session_settings::of_profile(&here).is_some());
 
     // A launch it can't resolve: held back by a hide or a source switch, the profile's or the
-    // box's, or a title this desktop can't start (Playnite is one account's), or none at all.
+    // box's, or a title of the owner's own launcher (Playnite), or none this desktop knows.
     let why = |id: &str| crate::library::launch_refusal(&here, id).0;
     for id in ["steam:70", "steam:570", "lutris:4", "custom:r1"] {
         assert_eq!(why(id), "launch_title_not_in_library", "{id}");
     }
-    for id in ["custom:p1", "steam:999999"] {
-        assert_eq!(why(id), "launch_title_not_on_desktop", "{id}");
-    }
+    assert_eq!(why("custom:p1"), "launch_title_other_account");
+    assert_eq!(why("steam:999999"), "launch_title_not_on_desktop");
 }
 
 /// The box says its library lacks every title it doesn't start: it has no desktop of a seat's

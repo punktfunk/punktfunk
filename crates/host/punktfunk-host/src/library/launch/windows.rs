@@ -131,6 +131,9 @@ pub fn launch_title(view: &View, id: &str) -> Result<WindowsLaunch> {
         .map(|r| WinRecipe::game(r.command_line(), r.cwd))
         .or_else(|| windows_launch_for(&spec))
         .ok_or_else(|| {
+            if spec.kind.starts_with("steam_") && seat_steam_missing() {
+                return SeatSteamMissing.into();
+            }
             anyhow::anyhow!(
                 "library entry '{id}' has no Windows launch recipe (kind '{}')",
                 spec.kind
@@ -290,6 +293,23 @@ fn windows_launch_for(spec: &LaunchSpec) -> Option<WinRecipe> {
         }
         _ => None,
     }
+}
+
+/// This seat's own Steam isn't copied yet, so its Steam titles have nothing to start with.
+#[derive(Debug)]
+pub struct SeatSteamMissing;
+
+impl std::fmt::Display for SeatSteamMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("this seat has no Steam client of its own yet")
+    }
+}
+
+impl std::error::Error for SeatSteamMissing {}
+
+fn seat_steam_missing() -> bool {
+    pf_paths::seat::role().is_seat_host()
+        && !pf_paths::seat::seat_steam().is_some_and(|exe| exe.is_file())
 }
 
 /// `steam.exe` with `uri`, else `explorer.exe` for the `steam://` handler in the user's hive. A
