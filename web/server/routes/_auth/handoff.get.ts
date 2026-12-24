@@ -10,6 +10,7 @@ import {
 import { type SessionData, sessionConfig, sessionEpoch } from "../../util/auth";
 import { ownerHandoffKeys, verifyHandoff } from "../../util/handoff";
 import { mgmtToken } from "../../util/mgmt";
+import { safeNextPath } from "../../util/paths";
 import { endSession } from "../../util/person";
 
 /** Tickets already redeemed, so a captured one cannot be replayed inside its TTL. Process-lifetime
@@ -49,5 +50,7 @@ export default defineEventHandler(async (event) => {
 	await endSession(event);
 	// Land on the console proper rather than returning JSON: a browser the desktop just launched is
 	// behind this request, and the person driving it wants the page.
-	return sendRedirect(event, "/", 302);
+	const { next } = getQuery(event);
+	const page = safeNextPath(typeof next === "string" ? next : undefined);
+	return sendRedirect(event, page, 302);
 });

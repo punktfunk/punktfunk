@@ -141,7 +141,7 @@ fn run(args: &[&str], json: bool) -> Result<()> {
         // See `console_stub` — the point is that reading the 0600 token IS the proof.
         #[cfg(unix)]
         "console-url" => {
-            let url = console_stub();
+            let url = console_stub(rest.contains(&"--devices"));
             #[cfg(target_os = "linux")]
             if url.as_ref().is_err_and(|f| f.code == client::EXIT_PIN) {
                 notify(pf_l10n::tools::tray_console_unverified);
@@ -822,8 +822,9 @@ fn render_stats(v: &Value) {
 /// ticket is signed.
 ///
 /// TTL and single-use are the redeemer's to enforce: a stub left from an earlier launch is spent.
+/// `devices` lands on the Devices page, which only the operator's console has.
 #[cfg(unix)]
-fn console_stub() -> Result<String> {
+fn console_stub(devices: bool) -> Result<String> {
     let dir = pf_paths::config_dir();
     // macOS sets no XDG_RUNTIME_DIR; the config dir is the user's own private folder.
     #[cfg(target_os = "macos")]
@@ -838,7 +839,7 @@ fn console_stub() -> Result<String> {
                     .to_string(),
             )
         })?;
-    console_stub_in(&dir, &runtime, CONSOLE)
+    console_stub_in(&dir, &runtime, CONSOLE, devices)
 }
 
 /// [`console_stub`] with the host's files in `dir`, the page in `runtime`, and the console at
@@ -848,6 +849,7 @@ fn console_stub_in(
     dir: &std::path::Path,
     runtime: &std::path::Path,
     console: std::net::SocketAddr,
+    devices: bool,
 ) -> Result<String> {
     #[allow(unused_mut)]
     let mut pins = client::host_pins(dir);
@@ -873,7 +875,8 @@ fn console_stub_in(
             ))
         })?;
         let ticket = handoff_ticket(&token, ts, &nonce)?;
-        format!("https://{console}/_auth/handoff?t={ticket}")
+        let page = if devices { "next=/devices&" } else { "" };
+        format!("https://{console}/_auth/handoff?{page}t={ticket}")
     };
     write_stub(runtime, &target)
 }
@@ -1343,6 +1346,7 @@ CONSOLE
                                  where every local user can read it.
                                  Inside a seat it opens that person's own Punktfunk instead.
                                  Windows: inside a seat only; prints the URL.
+                                 --devices (Linux, macOS) lands on the Devices page.
                                  --open also opens it. On Linux, with no console running it
                                  opens nothing and shows a desktop notification.
                                  The console must first present this host's certificate and
@@ -1445,7 +1449,7 @@ mod tests {
             let _ = conn.complete_io(&mut sock);
         });
         let runtime = tmp.path().join("run");
-        let err = console_stub_in(tmp.path(), &runtime, at).unwrap_err();
+        let err = console_stub_in(tmp.path(), &runtime, at, false).unwrap_err();
         assert_eq!(err.code, client::EXIT_PIN, "{}", err.message);
         assert!(!runtime.join("console-open.html").exists());
     }
