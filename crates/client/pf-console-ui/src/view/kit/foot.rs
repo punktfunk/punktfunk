@@ -31,8 +31,11 @@ pub(crate) fn Foot(
         if under {
             column { height: TRAY_LEAD }
         }
-        column { fill: true, edge: true, center: true, over: true, glides: true,
-            paint { fill: true, max_width: ROW_MAX_W, painter: Painted::new(Line { words, mark }) }
+        // It glides with the keyboard. Other words are another line, which is in its place at once.
+        for words in [words] {
+            column { key: "{words}", fill: true, edge: true, center: true, over: true, glides: true,
+                paint { fill: true, max_width: ROW_MAX_W, painter: Painted::new(Line { words, mark }) }
+            }
         }
     }
 }

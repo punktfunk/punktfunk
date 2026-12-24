@@ -176,6 +176,26 @@ fn a_foot_goes_up_with_the_keyboard() {
     assert_eq!(bed.screen.trays().1, ends);
 }
 
+/// Other words are there at once with the room they need. None of their lines comes from under the
+/// screen's edge, over the legend there.
+#[test]
+fn other_words_take_their_place_at_once() {
+    let mut bed = telling(1, None, false);
+    bed.settle();
+    for times in [5, 1] {
+        bed.screen.state_mut().words = SAYS.repeat(times);
+        bed.frames(1);
+        let line = |bed: &mut Testbed<Hosted<Told>>| {
+            let mut stand = bed.screen.tree().stand().into_iter();
+            stand.find(|s| !s.1.starts_with("row")).map(|s| s.2)
+        };
+        let at_once = line(&mut bed).expect("the words");
+        assert_eq!(at_once.bottom, 800.0, "{times}");
+        bed.settle();
+        assert_eq!(Some(at_once), line(&mut bed), "{times}");
+    }
+}
+
 /// The platform's keyboard is told what the field is called and holds, not what its row shows.
 #[test]
 fn the_platforms_keyboard_is_told_of_the_field() {
