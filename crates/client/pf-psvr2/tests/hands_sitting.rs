@@ -726,6 +726,7 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
         write_run(&dir, &run, zero);
     }
     let Some(judged) = judged else {
+        println!("no judge's file, so nothing is asserted");
         return;
     };
     assert!(run.past.1 * 100 >= run.past.0 * 99);
