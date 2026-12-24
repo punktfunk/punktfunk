@@ -459,6 +459,8 @@ struct Walk {
     ms: usize,
     /// How wide the frame is, design units.
     wide: f64,
+    /// Whether what is drawn is cut anywhere: a plate presses against the edge of what it lies on.
+    edges: bool,
 }
 
 impl Walk {
@@ -474,17 +476,25 @@ impl Walk {
             drew: Vec::new(),
             ms: 0,
             wide: 400.0,
+            edges: true,
         }
     }
 
     fn run(&mut self, ms: usize) {
-        let canvas = skia_safe::utils::new_null_canvas();
         let rect = Rect::from_wh((self.wide * self.k) as f32, (300.0 * self.k) as f32);
+        let beside = (100.0 * self.k) as f32;
+        let all = rect.with_outset((beside, beside));
+        let endless = skia_safe::utils::new_null_canvas();
+        let mut picture = skia_safe::PictureRecorder::new();
         for _ in 0..ms {
             self.ms += 1;
             crate::el::frame_begins();
             let (tree, ui, k) = (&mut self.tree, &self.ui, self.k);
-            FONTS.with(|fonts| tree.frame(&canvas, ui, fonts, rect, k, DT, &mut |_, _| false));
+            let canvas = match self.edges {
+                true => picture.begin_recording(all, false),
+                false => &*endless,
+            };
+            FONTS.with(|fonts| tree.frame(canvas, ui, fonts, rect, k, DT, &mut |_, _| false));
             self.ui = self.ui.next(self.ui.ink, self.reduced, false, 0.0);
             let drew = tree.stand().into_iter();
             let drew: Vec<Drew> = drew
@@ -724,7 +734,8 @@ fn a_finger_keeps_the_rules() {
 }
 
 /// A plate that comes in fast from far off narrows on its way and bulges as it lands. It goes from
-/// one to the other without a jolt, after a held key and after a jump by a page.
+/// one to the other without a jolt, after a held key and after a jump by a page. Here no edge holds
+/// the bulge.
 #[test]
 fn a_plate_lands_softly() {
     for (rows, ms) in [
@@ -733,7 +744,7 @@ fn a_plate_lands_softly() {
     ] {
         let (tree, _, blocks) = list(30);
         let mut w = Walk::new(tree, 1.35, false, 0.8);
-        w.wide = 1280.0;
+        (w.wide, w.edges) = (1280.0, false);
         w.settle();
         let to: usize = rows.iter().sum();
         let mut lefts = Vec::new();
@@ -1143,5 +1154,25 @@ fn a_plate_passes_to_what_moves_by_the_rules() {
             walk.run(ms);
         }
         walk.settle();
+    }
+}
+
+/// A plate that lands on a wide row bulges as far as the side of the list. A move to a key outside
+/// the list, and one back, take it from there without a jump, however soon they come.
+#[test]
+fn a_plate_leaves_the_side_of_its_list_softly() {
+    for k in [1.0, 1.35, 1.5] {
+        for ms in [50, 100, 200, 250, 300] {
+            let (tree, _, _) = panelled(None);
+            let mut walk = Walk::new(tree, k, false, 1.0);
+            walk.wide = 700.0;
+            walk.settle();
+            walk.go(MenuDir::Down);
+            walk.run(ms);
+            assert!(walk.act(|t| t.focus_on("key", &mut |_, _| false)));
+            walk.run(ms);
+            walk.go(MenuDir::Up);
+            walk.settle();
+        }
     }
 }

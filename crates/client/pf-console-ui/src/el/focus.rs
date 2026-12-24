@@ -253,6 +253,13 @@ pub struct Plate {
     /// How far width and height give way to a stretch or a squash of the other ([`cross`]), on
     /// [`LEAD`]: a plate that lands fast bulges without a jolt. `None` has them there at once.
     gives: Option<[Spring; 2]>,
+    /// What the last draw held back of a squash's bulge on each side ([`held`]), px.
+    holds: [f32; 4],
+    /// What it held back as the plate passed to another scroll, and how much of the hold is still
+    /// that one: 1 then, to 0 on [`LEAD`]. The two scrolls have other edges, so the hold changes
+    /// over on the way.
+    held_before: [f32; 4],
+    before: Spring,
 }
 
 impl Plate {
@@ -386,6 +393,7 @@ impl Plate {
             edge.vel += f64::from(speed);
         }
         (self.space, self.shift, self.arriving) = (space, shift, true);
+        (self.held_before, self.before) = (self.holds, Spring::rest(1.0));
     }
 
     /// Has the plate stretch along `axis` from here on. The axis says which edge a stretched plate
@@ -416,6 +424,7 @@ impl Plate {
         self.size = [Spring::rest(at[2] - at[0]), Spring::rest(at[3] - at[1])];
         self.flat = Spring::rest(f64::from(u8::from(self.flush)));
         self.gives = self.gives.map(|_| [Spring::rest(0.0); 2]);
+        self.before = Spring::rest(0.0);
     }
 
     /// Whether the first plate lands at once in place, taking none from another tree.
@@ -500,9 +509,9 @@ impl Plate {
     }
 
     /// Spring the edges and size `dt` toward the goal, a soft plate's width and height toward what
-    /// that has them give way by, and fade toward `live` at the state fade: out with no target or
-    /// while dormant, in on the way back. Along the hop the leading edge takes [`LEAD`] and the
-    /// trailing edge [`TRAIL`].
+    /// that has them give way by, the hold toward that of the scroll the plate is in, and fade
+    /// toward `live` at the state fade: out with no target or while dormant, in on the way back.
+    /// Along the hop the leading edge takes [`LEAD`] and the trailing edge [`TRAIL`].
     fn travel(&mut self, dt: f64, live: bool) {
         self.t += dt;
         let Some(edges) = self.edges.as_mut() else {
@@ -537,6 +546,8 @@ impl Plate {
         let flat = f64::from(u8::from(self.flush));
         self.flat.step_spec(flat, TRAVEL, dt);
         self.flat.settle(flat, 0.001, 0.01);
+        self.before.step_spec(0.0, LEAD, dt);
+        self.before.settle(0.0, 0.001, 0.01);
         self.fade_to = if live { 1.0 } else { 0.0 };
         self.shown = crate::anim::approach(self.shown, self.fade_to, dt, fade::STATE);
         if (self.shown - self.fade_to).abs() < 0.01 {
@@ -551,7 +562,7 @@ impl Plate {
             .iter()
             .zip(self.goal)
             .chain(self.size.iter().zip(size))
-            .chain([(&self.flat, flat)])
+            .chain([(&self.flat, flat), (&self.before, 0.0)])
             .chain(self.gives.iter().flatten().zip([0.0; 2]))
             .all(|(s, g)| s.pos == g && s.vel == 0.0);
         self.arriving &= !landed;
@@ -613,13 +624,14 @@ impl Plate {
     }
 
     /// A lifted glass plate with a brighter rim, drawn inside `clip`, its scroll's viewport.
-    /// The rim glows as the plate squashes on arrival, and its bulge stops at the clip. The
-    /// shadow falls past the clip on each side the plate stands whole ([`shadow_clip`]). On a
-    /// flush target the outset, the wash and the shadow give way to one bright rim inside
-    /// the target's edge. `k` scales the outset; `cheap` skips the blurred shadow. Under
-    /// test, each draw is recorded for [`cut_plates`].
+    /// The rim glows as the plate squashes on arrival, and its bulge stops at the clip: at once in
+    /// the scroll it is in, over a few frames in one it passed to on its way. The shadow falls past
+    /// the clip on each side the plate stands whole ([`shadow_clip`]). On a flush target the
+    /// outset, the wash and the shadow give way to one bright rim inside the target's edge. `k`
+    /// scales the outset; `cheap` skips the blurred shadow. Under test, each draw is recorded for
+    /// [`cut_plates`].
     pub(crate) fn draw(
-        &self,
+        &mut self,
         canvas: &Canvas,
         clip: Option<Rect>,
         k: f32,
@@ -642,7 +654,18 @@ impl Plate {
         let flat = self.flat.pos.clamp(0.0, 1.0) as f32;
         let glass = alpha * (1.0 - flat);
         let out = OUTSET * k * (1.0 - flat) - RIM * k / 2.0 * flat;
-        let r = held(canvas, r, bulge, out + RIM * k / 2.0);
+        let (hold, before) = (held(canvas, r, bulge, out + RIM * k / 2.0), self.before.pos);
+        self.holds = std::array::from_fn(|i| {
+            let was = self.held_before[i].min([bulge.0, bulge.1][i % 2]);
+            hold[i] + (was - hold[i]) * before as f32
+        });
+        let [left, top, right, bottom] = self.holds;
+        let r = Rect::from_ltrb(
+            r.left + left,
+            r.top + top,
+            r.right - right,
+            r.bottom - bottom,
+        );
         let round = (corner + out).max(0.0);
         let rr = RRect::new_rect_xy(r.with_outset((out, out)), round, round);
         #[cfg(test)]
@@ -699,24 +722,25 @@ fn shadow_clip(clip: Rect, plate: Rect, k: f32) -> Rect {
     )
 }
 
-/// `r` less as much of its squash's `bulge`, px a side, as would carry it past the canvas's
-/// clip by `reach`: a landing plate presses against the edge of the surface it lies on.
-fn held(canvas: &Canvas, r: Rect, (bx, by): (f32, f32), reach: f32) -> Rect {
+/// How much of the `bulge` of `r`'s squash, px a side, would carry `r` past the canvas's clip by
+/// `reach`, at the left, top, right and bottom. A landing plate gives that back: it presses against
+/// the edge of the surface it lies on.
+fn held(canvas: &Canvas, r: Rect, (bx, by): (f32, f32), reach: f32) -> [f32; 4] {
     let m = canvas.local_to_device_as_3x3();
     let (Some(inv), Some(clip)) = (m.invert(), canvas.device_clip_bounds()) else {
-        return r;
+        return [0.0; 4];
     };
     let room = inv
         .map_rect(Rect::from_irect(clip))
         .0
         .with_inset((reach, reach));
     let give = |past: f32, bulge: f32| past.clamp(0.0, bulge);
-    Rect::from_ltrb(
-        r.left + give(room.left - r.left, bx),
-        r.top + give(room.top - r.top, by),
-        r.right - give(r.right - room.right, bx),
-        r.bottom - give(r.bottom - room.bottom, by),
-    )
+    [
+        give(room.left - r.left, bx),
+        give(room.top - r.top, by),
+        give(r.right - room.right, bx),
+        give(r.bottom - room.bottom, by),
+    ]
 }
 
 /// One plate as drawn, device px: the focused element and its corner, the plate with its outset

@@ -2805,7 +2805,7 @@ fn it_moves_by_the_rules() {
     );
     Testbed::walk(
         start(RowId::Bitrate),
-        500,
+        300,
         &[open, right, back, down, open, back],
     );
 }
