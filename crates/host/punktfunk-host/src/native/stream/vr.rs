@@ -2237,7 +2237,8 @@ mod imp {
     }
 
     /// The newest state as the plane holds it, its times moved from the session clock to the host's
-    /// monotonic clock. A hand pose and a controller come apart, so each has its own bit.
+    /// monotonic clock. A hand pose and a controller come apart, so each has its own bit. A gaze
+    /// without a time is left out, because the driver can't tell how old it is.
     fn sample(s: &State, clock: &SessionClock) -> plane::PoseSample {
         use punktfunk_core::quic::v2::vr as wire;
         let body = |b: wire::BodyPose| plane::BodyPose {
@@ -2274,6 +2275,7 @@ mod imp {
             }
             out
         };
+        let gaze = s.gaze.map(eyes).filter(|e| e.measured_ns != 0);
         let bit = |on: bool, b: u32| if on { b } else { 0 };
         let ([left_hand, right_hand], [left, right]) = (s.hands, s.controllers);
         plane::PoseSample {
@@ -2283,14 +2285,14 @@ mod imp {
             present: bit(s.head.is_some(), plane::present::HEAD)
                 | bit(left_hand.is_some(), plane::present::LEFT_HAND)
                 | bit(right_hand.is_some(), plane::present::RIGHT_HAND)
-                | bit(s.gaze.is_some(), plane::present::EYES)
+                | bit(gaze.is_some(), plane::present::EYES)
                 | bit(left.is_some(), plane::present::LEFT_CONTROLLER)
                 | bit(right.is_some(), plane::present::RIGHT_CONTROLLER),
             reserved: 0,
             head: s.head.map(|h| body(h.pose)).unwrap_or_default(),
             left_hand: left_hand.map(body).unwrap_or_default(),
             right_hand: right_hand.map(body).unwrap_or_default(),
-            eyes: s.gaze.map(eyes).unwrap_or_default(),
+            eyes: gaze.unwrap_or_default(),
             left: left.map(controller).unwrap_or_default(),
             right: right.map(controller).unwrap_or_default(),
         }
@@ -2660,7 +2662,7 @@ mod imp {
 
         /// Every field of a complete state lands in its own place in the plane's sample, and its
         /// times move onto the host's monotonic clock: the pose's ahead of now, and each
-        /// controller's own report behind it.
+        /// controller's own report behind it. The gaze has no time yet and stays out.
         #[test]
         fn a_state_lands_in_the_plane_field_for_field() {
             let clock = SessionClock::new();
@@ -2699,7 +2701,8 @@ mod imp {
             assert!(close(s.left.reported_ns, -200), "the left one's report");
             assert!(close(s.right.reported_ns, -400), "the right one's report");
             assert_eq!((s.photon_latency_us, s.lens_distance_m), (17_000, 0.063));
-            assert_eq!((s.present, s.reserved), (0b11_1111, 0));
+            let all_but_eyes = !plane::present::EYES & 0b11_1111;
+            assert_eq!((s.present, s.reserved), (all_but_eyes, 0));
             let head = s.head;
             assert_eq!(head.position, [1.0, 1.1, 1.2]);
             assert_eq!(head.orientation, [1.3, 1.4, 1.5, 1.6]);
@@ -2720,10 +2723,6 @@ mod imp {
             assert_eq!((l.charge, l.power), (40, plane::power::CHARGING));
             assert_eq!(r.edges.0, [2, 2, 2, 3, 2, 255, 2, 2]);
             assert_eq!((r.charge, r.power), (plane::CHARGE_UNKNOWN, 3));
-            assert_eq!(s.eyes.eyes[0].gaze, [0.1, 0.2, -0.9]);
-            assert_eq!(s.eyes.eyes[1].openness, 0.7);
-            let valid = plane::eye_valid::LEFT_GAZE | plane::eye_valid::RIGHT_OPENNESS;
-            assert_eq!(s.eyes.valid, valid);
             let bare = sample(&State::default(), &clock);
             assert_eq!(bare, plane::PoseSample::default(), "nothing heard yet");
             // A hand without its controller, and a controller without its pose, stay apart.
@@ -2734,6 +2733,23 @@ mod imp {
             };
             let bits = plane::present::LEFT_HAND | plane::present::RIGHT_CONTROLLER;
             assert_eq!(sample(&apart, &clock).present, bits);
+        }
+
+        /// The wire's gaze has no time of its own, so SteamVR gets none of it, while the head of
+        /// the same state arrives.
+        #[test]
+        fn a_gaze_without_a_time_is_no_gaze() {
+            let eye = Eye {
+                gaze: Some([0.0, 0.0, -1.0]),
+                openness: Some(1.0),
+            };
+            let state = State {
+                gaze: Some(Eyes([eye; 2])),
+                ..head_at(1.0)
+            };
+            let s = sample(&state, &SessionClock::new());
+            assert_eq!(s.present, plane::present::HEAD);
+            assert_eq!(s.eyes, plane::Eyes::default());
         }
 
         /// The driver reads the client's numbers unchanged, so its own names for them are the
