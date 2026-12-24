@@ -7,6 +7,7 @@
 #   update.sh fails                  -> the stamp stays, and the next boot does not retry
 #   door on, no sudo, a new build    -> update.sh stops before pulling or building
 #   door on, no sudo, the same build -> update.sh rebuilds, as a post-OS-update check needs
+#   no bun on the login shell's PATH -> the console unit still starts, new or updated
 #
 # bash -n and shellcheck cannot see an unbound variable in lib.sh or a broken `set -e` path; this
 # sources the real lib.sh and takes each branch. rebuild-check.sh runs a stub update.sh that logs
@@ -85,4 +86,30 @@ rm "$tmp/door-on"
 version 0.46.0+gnew
 update --pull > /dev/null
 [ "$(steps ' pull --ff-only')" = 1 ] && [ "$(steps 'repulled sudo=0')" = 1 ] || fail "with the door off --pull didn't go on"
-echo "check-steamdeck-rebuild: healthy, rebuild, no-retry and door paths behave"
+# The console unit in a home whose shell profile never got bun: install.sh's, then an older one after
+# update.sh's rewrite. The stub distrobox runs what follows `--`; the stub bun prints its arguments.
+export HOME=$tmp/home
+UNITS=$tmp/units CONFIG=$HOME/.config/punktfunk
+unit=$UNITS/punktfunk-web.service
+mkdir -p "$UNITS" "$src/web" "$HOME/.local/lib/punktfunk-scripting"
+: > "$CONFIG/mgmt-token"
+: > "$CONFIG/web.env"
+# shellcheck disable=SC2016 # the stub expands it
+printf '#!/bin/sh\nshift 3\nexec "$@"\n' > "$stubs/distrobox"
+printf '#!/bin/sh\necho "console $*"\n' > "$HOME/.local/lib/punktfunk-scripting/bun"
+chmod +x "$stubs/distrobox" "$HOME/.local/lib/punktfunk-scripting/bun"
+exec_start=$(grep '^ExecStart=$DISTROBOX enter' scripts/steamdeck/install.sh)
+rewrite=$(grep 'sed -i "s#exec bun ' scripts/steamdeck/update.sh)
+# shellcheck disable=SC2034 # the lines from install.sh and update.sh expand these
+DISTROBOX=$stubs/distrobox BOX=pf2 SRC=$src WEB_PORT=47992 WEB=1
+eval "cat > \"\$unit\" <<EOF
+$exec_start
+EOF"
+console() { env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "$(sed -n 's/^ExecStart=//p' "$unit")" 2>&1; }
+[ "$(console)" = "console .output/server/index.mjs" ] || fail "the console unit didn't start: $(console)"
+sed "s#exec [^ ]*/bun #exec bun #" "$unit" > "$unit.old"
+mv "$unit.old" "$unit"
+console > /dev/null && fail "the older console unit found a bun; this case proves nothing"
+eval "$rewrite"
+[ "$(console)" = "console .output/server/index.mjs" ] || fail "update.sh left the console unit without bun: $(console)"
+echo "check-steamdeck-rebuild: healthy, rebuild, no-retry, door and console paths behave"
