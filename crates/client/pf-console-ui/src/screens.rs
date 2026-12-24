@@ -692,7 +692,7 @@ screens! {
     Players(players::PlayersScreen),
     /// In-stream ring, editing mode. Raised by the Quick actions settings row.
     RingEditor(Box<ring_editor::RingEditorScreen>),
-    KeyComboEditor(key_combo_editor::KeyComboEditorScreen),
+    KeyComboEditor(Hosted<key_combo_editor::KeyComboEditorScreen>),
     CardMenu(card_menu::CardMenu),
     /// The Games tab's sections: order and switches.
     Customize(Hosted<library::Customize>),

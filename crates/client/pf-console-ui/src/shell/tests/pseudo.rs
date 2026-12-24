@@ -857,7 +857,10 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "key combination editor",
-            Screen::KeyComboEditor(KeyComboEditorScreen::new(&ctx, None, Default::default())),
+            Screen::KeyComboEditor(Hosted::of(KeyComboEditorScreen::new(
+                None,
+                Default::default(),
+            ))),
         ),
         (
             "preset menu",
@@ -934,7 +937,7 @@ fn side_only(g: &mut Gate) {
     let mut settings = pf_client_core::trust::Settings::default();
     let library = LibraryShared::default();
     let ctx = crate::screens::Ctx::test(&mut settings, &library);
-    let editor = KeyComboEditorScreen::new(&ctx, None, Default::default());
+    let editor = Hosted::of(KeyComboEditorScreen::new(None, Default::default()));
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
         Screen::KeyComboEditor(editor),

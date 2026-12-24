@@ -2801,11 +2801,10 @@ fn every_screen_speaks_its_focus() {
             &ctx,
             Default::default(),
         ))),
-        Screen::KeyComboEditor(sc::key_combo_editor::KeyComboEditorScreen::new(
-            &ctx,
+        Screen::KeyComboEditor(Hosted::of(sc::key_combo_editor::KeyComboEditorScreen::new(
             None,
             Default::default(),
-        )),
+        ))),
         Screen::CardMenu(sc::card_menu::CardMenu::connect_with(&host)),
         Screen::Customize(crate::view::Hosted::of(sc::library::Customize::default())),
         Screen::Palette(sc::palette::PaletteScreen::new("violet")),
