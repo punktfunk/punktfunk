@@ -76,11 +76,12 @@ impl ScreenState for Form {
                     Charset::Hostname,
                 ][*i];
                 let admits = |_: &str, c: char| permits(charset, c);
+                let on = typed == Typed::Return;
                 let (entry, pulse) = typing.step(typed, &mut self.texts[*i], admits, fx);
                 if entry != Entry::Stay {
                     self.open = None;
                 }
-                if entry == Entry::Done {
+                if entry == Entry::Done || on {
                     fx.focus = Some(Focus::On("save".into()));
                 }
                 return pulse;
@@ -314,7 +315,7 @@ fn the_devices_own_keyboard_has_the_field_in_its_row() {
 
 /// A keyboard of the platform types into the open field though focus is on a key: one letter at a
 /// time through the field's own rule, a full-width digit as its plain twin. Backspace deletes, and
-/// Return and Escape close.
+/// Return and Escape close onto the row that saves, where Back closes onto the field.
 #[test]
 fn a_hardware_keyboard_types_into_the_open_field() {
     let mut bed = open(PIN);
@@ -324,6 +325,7 @@ fn a_hardware_keyboard_types_into_the_open_field() {
     assert_eq!(bed.holds(PIN), "12");
     assert!(bed.key(Hard::Return));
     assert!(bed.screen.open.is_none());
+    assert_eq!(bed.focus().as_deref(), Some("save"));
     assert!(
         !bed.text("4") && !bed.key(Hard::Backspace),
         "no field is open"
@@ -334,6 +336,7 @@ fn a_hardware_keyboard_types_into_the_open_field() {
     assert!(bed.text("ＰＣ１ ü") && bed.key(Hard::Escape));
     assert_eq!(bed.holds(NAME), "ＰＣ１ ü", "a name keeps the full width");
     assert!(bed.fx.nav.is_none() && bed.screen.open.is_none());
+    assert_eq!(bed.focus().as_deref(), Some("save"));
 }
 
 /// The shell learns what the field is called and holds and where its row and its caret are drawn,
