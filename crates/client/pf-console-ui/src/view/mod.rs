@@ -20,7 +20,7 @@ pub(crate) use dx::Host;
 pub(crate) use hosted::{Drawn, Hosted};
 
 use crate::pointer::Pointer;
-use crate::render::{Absent, Attr, Fire, Tree};
+use crate::render::{Absent, Fire, Tree};
 use crate::screens::Outbox;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 
@@ -78,16 +78,14 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
     /// [`Self::gone`] once it is there. Whoever holds it draws it until then.
     #[cfg_attr(not(test), allow(dead_code))] // The shell takes a screen out itself.
     pub(crate) fn leave(&mut self, exit: Absent) {
-        let root = self.tree().root();
-        self.tree().set(root, Attr::Exit(Some(exit)));
-        self.tree().set(root, Attr::Shown(false));
+        self.tree().leave(exit);
     }
 
-    /// Has a view that leaves or has left come back from there, with the focus it had.
+    /// Has the whole view come, from where `from` has it: a new one, or one that has left, with the
+    /// focus it had. One that still leaves turns round.
     #[cfg_attr(not(test), allow(dead_code))] // As above.
-    pub(crate) fn come_back(&mut self) {
-        let root = self.tree().root();
-        self.tree().set(root, Attr::Shown(true));
+    pub(crate) fn come(&mut self, from: Absent) {
+        self.tree().come(from);
     }
 
     /// It has left: a frame draws nothing.

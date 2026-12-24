@@ -291,7 +291,7 @@ fn the_editor_moves_by_the_rules() {
                 crate::el::frame_begins();
                 bed.frames(1);
                 bed.ui = bed.ui.next(bed.ui.ink, reduced, false, 0.0);
-                moves.frame(bed.screen.tree());
+                moves.frame(&bed.screen.tree());
             };
             (0..ms).for_each(|_| frame(&mut bed, None));
             for act in acts {

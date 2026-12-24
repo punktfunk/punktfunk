@@ -82,7 +82,7 @@ impl Speed {
 
 /// How a node stands while it is not there: where it comes from or goes to, from its own place, in
 /// design units. Between the two it goes at `speed` and stays in the layout as if it were there.
-/// Under Reduce Motion it only fades.
+/// Under Reduce Motion it only fades, from `opacity`, or from nothing where that is 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Absent {
     pub(crate) x: f64,
@@ -276,6 +276,8 @@ pub(super) struct Motion {
     off: Spring,
     /// How it stands at 1. `None`: as its painter draws a row before it comes, or faded.
     absent: Option<Absent>,
+    /// What takes it from the way it came to the way it goes, and how much of that is left.
+    bent: Option<(Absent, Spring)>,
     /// The tree's clock when it has left at the latest, on a spring.
     until: f64,
     /// [`super::Attr::Held`]
@@ -362,6 +364,11 @@ impl Motion {
         }
     }
 
+    /// Has it come from `from` from here on. One that `stood` already does that once it has left.
+    pub(super) fn from(&mut self, from: Absent, stood: bool) {
+        (self.enter, self.begun) = (Some(Enter::From(from)), stood);
+    }
+
     /// Whether a node that is removed leaves, and does not go at once.
     pub(super) fn has_exit(&self) -> bool {
         self.way(true).is_some() || matches!(self.enter, Some(Enter::Drawn(..)))
@@ -397,6 +404,43 @@ impl Motion {
     /// Has it be there, at once.
     pub(super) fn appear(&mut self) {
         self.off = Spring::rest(0.0);
+    }
+
+    /// Has it go to `to` from where it is, which may be on its way in from elsewhere. What the two
+    /// ways differ by there goes to nothing beside it.
+    pub(super) fn bend(&mut self, to: Absent) {
+        let off = self.off.pos;
+        let Some(was) = self.absent.replace(to).filter(|_| off != 0.0) else {
+            return;
+        };
+        let (left, still) = self.bent();
+        let part = |was: f64, to: f64, left: f64| (was - to) * off + left * still;
+        let by = Absent {
+            x: part(was.x, to.x, left.x),
+            y: part(was.y, to.y, left.y),
+            scale: part(was.scale, to.scale, left.scale),
+            opacity: part(was.opacity, to.opacity, left.opacity),
+            speed: to.speed,
+        };
+        self.bent = Some((by, Spring::rest(1.0)));
+    }
+
+    /// What [`Self::bend`] left to go, and how much of it that is by now, 0–1.
+    fn bent(&self) -> (Absent, f64) {
+        let straight = Absent {
+            scale: 0.0,
+            ..Absent::FADED
+        };
+        self.bent
+            .map_or((straight, 0.0), |(by, left)| (by, left.pos))
+    }
+
+    /// Has it stand where it goes to, at once: there, or gone.
+    pub(super) fn settle(&mut self) {
+        self.off = Spring::rest(f64::from(u8::from(self.leaves)));
+        (self.begun, self.coming) = (true, None);
+        (self.behind, self.bent) = (Spring::rest(0.0), None);
+        self.land();
     }
 
     /// Puts every value on its goal.
@@ -445,6 +489,12 @@ impl Motion {
         let to = f64::from(u8::from(self.leaves));
         let speed = self.speed();
         speed.step(&mut self.off, to, dt);
+        if let Some((by, left)) = &mut self.bent {
+            by.speed.step(left, 0.0, dt);
+        }
+        self.bent = self
+            .bent
+            .filter(|(_, left)| (left.pos, left.vel) != (0.0, 0.0));
         let late = matches!(speed, Speed::Spring(..)) && age >= self.until;
         if self.leaves && (self.off.pos > 0.999 || late) {
             self.vanish();
@@ -751,7 +801,17 @@ impl Tree {
             let was = motion.gone();
             let off = motion.go(age, dt);
             gone |= !was && motion.gone();
-            let mut absent = (motion.absent.filter(|_| !reduced)).unwrap_or(Absent::FADED);
+            let mut absent = motion.absent.unwrap_or(Absent::FADED);
+            let (mut bent, left) = motion.bent();
+            if reduced {
+                (bent.x, bent.y, bent.scale) = (0.0, 0.0, 0.0);
+                // What would only move comes from nothing.
+                let faded = Some(absent.opacity).filter(|o| *o < 1.0);
+                absent = Absent {
+                    opacity: faded.unwrap_or(0.0),
+                    ..Absent::FADED
+                };
+            }
             let painter = match motion.enter {
                 Some(Enter::Row(_) | Enter::Anew(_) | Enter::Cell(_)) => !reduced,
                 Some(Enter::Drawn(..)) => true,
@@ -775,10 +835,11 @@ impl Tree {
                 (track.as_ref()).map_or(0.0, |t| t.adds(moves.none(), px))
             };
             let px = |moves, more| (adds(moves, k) + more * k) as f32;
-            let rise = (1.0 - card.travel) * ENTER_RISE + absent.y * off;
+            let rise = (1.0 - card.travel) * ENTER_RISE + absent.y * off + bent.y * left;
             let grown = ENTER_SCALE + (1.0 - ENTER_SCALE) * card.travel;
-            let grown = grown * (1.0 + (absent.scale - 1.0) * off);
-            let strength = card.fade * (1.0 + (absent.opacity - 1.0) * off);
+            let grown = grown * (1.0 + (absent.scale - 1.0) * off + bent.scale * left);
+            let strength = 1.0 + (absent.opacity - 1.0) * off + bent.opacity * left;
+            let strength = card.fade * strength;
             // A spring runs past its goal, and nothing is smaller than gone.
             let scale = |len: f32| {
                 let half = f64::from(len.max(1.0)) / 2.0;
@@ -788,7 +849,7 @@ impl Tree {
             let opacity = motion.now(Moves::Opacity).unwrap_or(1.0) * strength;
             n.moved = Moved {
                 by: (
-                    px(Moves::X, right + absent.x * off) + behind.0,
+                    px(Moves::X, right + absent.x * off + bent.x * left) + behind.0,
                     px(Moves::Y, rise + down) + behind.1,
                 ),
                 glides,

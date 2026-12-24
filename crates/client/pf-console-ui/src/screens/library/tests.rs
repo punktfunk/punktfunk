@@ -177,8 +177,10 @@ impl Bed {
 
     /// The titles whose cards the last frame drew.
     fn cards(&mut self) -> Vec<usize> {
-        let shows = self.screen.peek().shows();
-        let cards = shows.filter_map(|id| id.strip_prefix("title ")?.parse().ok());
+        let tree = self.screen.peek();
+        let cards = tree
+            .shows()
+            .filter_map(|id| id.strip_prefix("title ")?.parse().ok());
         let mut cards: Vec<usize> = cards.collect();
         cards.sort_unstable();
         cards

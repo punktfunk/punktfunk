@@ -570,6 +570,12 @@ impl Plate {
         self.fade_to = 0.0;
     }
 
+    /// What the plate lives in has this name for whoever gets it next.
+    #[cfg_attr(not(test), allow(dead_code))] // No plate goes from one scope to another yet.
+    pub(crate) fn stands_in(&mut self, space: super::Id) {
+        self.space = Some(space);
+    }
+
     /// The scroll the plate lives in.
     pub(crate) fn space(&self) -> Option<super::Id> {
         self.space

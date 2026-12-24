@@ -593,7 +593,8 @@ impl Tree {
         // A screen that opens under a modal node opens on its first target once that is gone.
         let first = self.targets().first().copied();
         let opens = first.filter(|_| focus.is_none() && self.behind.is_empty());
-        self.behind.extend(focus.or(opens).filter(covered));
+        let was = focus.or(opens).filter(covered);
+        self.behind.extend(was);
         let reach = self.reach();
         let back = self.behind.iter().rposition(|n| reach.contains(n));
         let back = back.map(|i| self.behind.split_off(i)[0]);
@@ -841,7 +842,8 @@ impl Tree {
         self.blur(was, fire);
         self.make_current(to);
         // Now and not with the next frame: a second step can come before it.
-        self.places.remember(self.focus.map(id));
+        let on = self.focus.map(id);
+        self.places.remember(on);
         self.fire(to, Event::Focus, fire);
     }
 

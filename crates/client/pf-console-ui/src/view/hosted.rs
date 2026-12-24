@@ -16,6 +16,7 @@ use crate::widgets::Tag;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Rect};
 use std::borrow::Cow;
+use std::cell::{Ref, RefMut};
 use std::ops::Deref;
 
 /// How a [`ScreenState`] looks: its component, and what that shows.
@@ -137,12 +138,12 @@ impl<S: Drawn> Hosted<S> {
     }
 
     /// The tree, for where something in it stands.
-    pub(crate) fn tree(&mut self) -> &mut Tree {
+    pub(crate) fn tree(&mut self) -> RefMut<'_, Tree> {
         self.host.tree()
     }
 
     /// [`Self::tree`], for one who changes nothing.
-    pub(crate) fn peek(&self) -> &Tree {
+    pub(crate) fn peek(&self) -> Ref<'_, Tree> {
         self.host.peek()
     }
 }
@@ -208,7 +209,8 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         let (ui, mut asked) = (ctx.ui, std::mem::take(&mut self.asked));
         let fx = &mut asked;
         self.tree().clock(ctx.t);
-        if let Some(msg) = self.state.on_frame(k, self.host.peek()) {
+        let msg = self.state.on_frame(k, &self.host.peek());
+        if let Some(msg) = msg {
             self.tell(msg, ctx, fx);
         }
         let props = self.now(ctx, fx);
@@ -244,8 +246,7 @@ impl<S: Drawn> ScreenView for Hosted<S> {
     }
 
     fn edit_field(&self) -> Option<EditField> {
-        let field = self.host.field()?;
-        Some(EditField {
+        self.host.field(|field| EditField {
             label: field.input.label.clone(),
             text: field.input.text.clone().unwrap_or_default(),
             digits: field.input.digits,
@@ -254,7 +255,7 @@ impl<S: Drawn> ScreenView for Hosted<S> {
     }
 
     fn announcement(&self, ctx: &Ctx) -> Option<String> {
-        let label = || self.host.spoken().map(str::to_owned);
+        let label = || self.host.spoken();
         self.state.announcement(ctx).or_else(label)
     }
 

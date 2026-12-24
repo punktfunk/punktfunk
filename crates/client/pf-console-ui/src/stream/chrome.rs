@@ -14,6 +14,7 @@ use crate::widgets::{Lead, Look, Mark, Pill, Size, Tag, Trail};
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::hud::{HudCorner, HudLine, Role};
 use skia_safe::{Canvas, Color4f, IRect, RRect, Rect};
+use std::cell::Ref;
 use std::rc::Rc;
 
 /// Chrome metrics in px at 100 % (96 dpi). Multiply by the display scale: the overlay
@@ -187,8 +188,8 @@ impl HudView {
 
     /// What it last drew on, in the pixels of its surface: a rectangle each for the scrim, the loss
     /// card, the stats panel and every pill, in that order.
-    pub(crate) fn painted(&mut self) -> &[IRect] {
-        self.host.tree().painted()
+    pub(crate) fn painted(&self) -> Ref<'_, [IRect]> {
+        self.host.painted()
     }
 
     /// The edits and the layouts of the last frame.

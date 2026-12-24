@@ -149,8 +149,8 @@ mod tests {
     fn state_reads_from_the_models_pinned_rows() {
         let mut bed = bed(&[host("aa", None), host("aa\0p1", Some("p1"))]);
         bed.frames(1);
-        let tree = bed.screen.tree();
-        assert!(tree.target_rect(0).is_some() && tree.target_rect(1).is_none());
+        let row = |i| bed.screen.peek().target_rect(i);
+        assert!(row(0).is_some() && row(1).is_none());
         bed.pad(MenuEvent::Confirm);
         assert_eq!(bed.fx.cmds, set_pin("aa", false));
     }

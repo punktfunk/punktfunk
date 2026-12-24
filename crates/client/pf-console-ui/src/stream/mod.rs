@@ -361,9 +361,9 @@ impl StreamUi {
             return Painted::Whole;
         }
         self.painted.clear();
-        self.painted.extend_from_slice(self.chrome.painted());
-        self.painted.extend_from_slice(self.ring.painted());
-        self.painted.extend_from_slice(self.keys.painted());
+        self.painted.extend_from_slice(&self.chrome.painted());
+        self.painted.extend_from_slice(&self.ring.painted());
+        self.painted.extend_from_slice(&self.keys.painted());
         Painted::Rects(&self.painted)
     }
 }

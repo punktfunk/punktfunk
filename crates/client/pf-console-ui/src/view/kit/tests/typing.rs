@@ -172,8 +172,7 @@ fn the_line_gives_way_before_the_keys_shrink() {
             bed.ok();
             bed.settle();
             let shows = line(&mut bed);
-            let tree = bed.screen.tree();
-            let slot = tree.field().expect("a field is open").rect.top;
+            let slot = bed.screen.tree().field().expect("a field is open").rect.top;
             let key = f64::from(bed.place(key).height()) / k;
             bed.pad(MenuEvent::Back);
             bed.settle();
@@ -328,9 +327,12 @@ fn the_devices_own_keyboard_has_the_field_in_its_row() {
     assert_eq!(bed.hints(), [HintKey::Confirm, HintKey::Back]);
     bed.device.platform = Platform::Desktop;
     assert_eq!(bed.hints()[0], HintKey::Key("STEAM + X"), "on a Steam Deck");
-    let field = bed.screen.tree().field().expect("open");
-    assert_eq!(field.rect, Rect::from_xywh(330.0, 0.0, 620.0, 50.0));
-    assert!(field.caret.is_some() && field.input.system);
+    {
+        let tree = bed.screen.tree();
+        let field = tree.field().expect("open");
+        assert_eq!(field.rect, Rect::from_xywh(330.0, 0.0, 620.0, 50.0));
+        assert!(field.caret.is_some() && field.input.system);
+    }
     for ev in [MenuEvent::Move(Down), MenuEvent::Tertiary, MenuEvent::Menu] {
         assert!(bed.pad(ev).is_none());
     }
@@ -394,7 +396,8 @@ fn the_shell_learns_what_is_open_and_where() {
     assert_eq!((&*field.label, &*field.text), ("Name", "Des"));
     assert!(!field.secure && !field.digits);
     let place = |bed: &mut Fields_| {
-        let field = bed.screen.tree().field().expect("open");
+        let tree = bed.screen.tree();
+        let field = tree.field().expect("open");
         (field.rect, field.rect.left + field.caret.expect("drawn"))
     };
     let (row, caret) = place(&mut bed);

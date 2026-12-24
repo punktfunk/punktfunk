@@ -994,7 +994,7 @@ impl Walk {
         let (ring, canvas) = (&mut self.ring, self.surface.canvas());
         FONTS.with(|f| ring.render(canvas, &self.ui, 1600, 1200, self.k, f, DT));
         self.ui = (self.ui).next(self.ui.ink, self.ui.reduce_motion, false, 0.0);
-        self.moves.frame(ring.host.tree());
+        self.moves.frame(&ring.host.tree());
     }
 
     fn act(&mut self, act: impl FnOnce(&mut Ring), ms: usize) {

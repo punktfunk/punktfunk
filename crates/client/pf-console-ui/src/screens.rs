@@ -970,7 +970,7 @@ impl Screen {
             Screen::Home(h) => h.peek(),
             _ => return Rect::new_empty(),
         };
-        let drawn = self.shelf().map(|lib| lib.tile_rect(id, tree));
+        let drawn = self.shelf().map(|lib| lib.tile_rect(id, &tree));
         drawn.unwrap_or_else(Rect::new_empty)
     }
 

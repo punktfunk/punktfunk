@@ -29,6 +29,7 @@ use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
 use skia_safe::{Canvas, IRect, Rect};
 pub(crate) use spec::Slots;
 use state::{Msg, Stage, State, CENTRE};
+use std::cell::Ref;
 use std::time::Instant;
 pub(crate) use view::{opens, Dial, Discs, Edit, LABEL_H};
 
@@ -255,8 +256,8 @@ impl Ring {
     }
 
     /// Where the last frame drew, in the pixels of its canvas's surface.
-    pub(crate) fn painted(&self) -> &[IRect] {
-        self.host.peek().painted()
+    pub(crate) fn painted(&self) -> Ref<'_, [IRect]> {
+        self.host.painted()
     }
 
     /// `scale` is the chrome scale.

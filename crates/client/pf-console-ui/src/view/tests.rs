@@ -454,7 +454,7 @@ fn a_view_leaves_as_a_whole() {
             }
         }
         assert!(back_at.is_some() || (host.tree().painted().is_empty() && !host.restless()));
-        host.come_back();
+        host.come(side);
         for _ in 0..60 {
             draw(&mut host, props.clone(), &canvas);
         }
@@ -792,4 +792,37 @@ fn a_component_lays_out_a_carousel() {
     let pulse = host.menu(props.clone(), right, &mut fx, |_: Msg, _| None);
     assert!(matches!(pulse, Some(MenuPulse::Move)));
     assert_eq!(left(&mut host, 1), 0.0);
+}
+
+/// Two screens in a console's one tree: each has its own focus and hears its own inputs, and one
+/// that goes takes its nodes along.
+#[test]
+fn two_hosts_share_one_tree() {
+    let (tree, canvas) = (
+        crate::view::dx::SharedTree::default(),
+        skia_safe::utils::new_null_canvas(),
+    );
+    let mut hosts = [Host::new(List), Host::new(List)];
+    let props = rows(&[(1, "One"), (2, "Two")]);
+    let mut fx = Outbox::default();
+    for host in &mut hosts {
+        host.join(&tree);
+        host.join(&tree);
+        draw(host, props.clone(), &canvas);
+    }
+    let [mut first, second] = hosts;
+    assert_ne!(first.scope(), second.scope());
+    assert!(first.focus("2", &mut fx, |_: Msg, _| None));
+    assert_eq!(first.spoken().as_deref(), Some("Two"));
+    assert_eq!(second.spoken().as_deref(), Some("One"));
+    let mut heard = Vec::new();
+    first.menu(props.clone(), MenuEvent::Confirm, &mut fx, |msg: Msg, _| {
+        heard.push(msg);
+        None
+    });
+    assert_eq!(heard, [Msg::Open(2)]);
+    let gone = second.scope();
+    drop(second);
+    assert!(!tree.borrow().holds(gone));
+    assert_eq!(frame(&mut first, &props), Work::default());
 }

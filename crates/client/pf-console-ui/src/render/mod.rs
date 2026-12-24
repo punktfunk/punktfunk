@@ -19,6 +19,8 @@ mod field;
 mod input;
 mod motion;
 mod paint;
+#[cfg_attr(not(test), allow(dead_code))] // No console draws its screens in one tree yet.
+mod scope;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -28,6 +30,8 @@ mod window;
 pub(crate) use field::{Field, Input};
 #[allow(unused_imports)] // As above.
 pub(crate) use motion::{Absent, Enter, Moves, Numbers, Recoil, Speed, To};
+#[allow(unused_imports)] // As above.
+pub(crate) use scope::{Mounted, ScopeKey};
 #[cfg(test)]
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.

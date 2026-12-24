@@ -14,6 +14,7 @@ use crate::view::Host;
 use crate::widgets::KeyMsg;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use skia_safe::{Canvas, IRect, Rect};
+use std::cell::Ref;
 use std::collections::VecDeque;
 
 /// Whether the keyboard is up, and what was typed on it that the host has yet to take.
@@ -164,12 +165,12 @@ impl Keys {
     }
 
     /// Where the last frame drew, in the pixels of its canvas's surface.
-    pub(super) fn painted(&self) -> &[IRect] {
-        self.tree().painted()
+    pub(super) fn painted(&self) -> Ref<'_, [IRect]> {
+        Ref::map(self.tree(), Tree::painted)
     }
 
     /// The tree as the last frame left it.
-    pub(super) fn tree(&self) -> &Tree {
+    pub(super) fn tree(&self) -> Ref<'_, Tree> {
         self.host.peek()
     }
 }

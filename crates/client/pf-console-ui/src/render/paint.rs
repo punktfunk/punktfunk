@@ -10,7 +10,8 @@
 //! drawn those over the rest.
 
 use super::motion::{stands, Recoil};
-use super::tree::{id, Carried, Follow, Kind, Node, Page, Scrolled, Surface, Tree};
+use super::scope::Mounted;
+use super::tree::{id, Carried, Follow, Kind, Node, Page, Scope, Scrolled, Seen, Surface, Tree};
 use super::{Fire, Look};
 use crate::anim::{approach, Spring, BUMP_C, BUMP_K, TRAY_C, TRAY_K};
 use crate::el::layout::{hand_off, take_over};
@@ -150,6 +151,7 @@ impl Tree {
 
     /// The second half of a frame: steps what moves by `dt` seconds and paints it all as
     /// [`Self::aim`] left it. `fire` hears what has come to rest.
+    #[cfg(test)]
     pub(crate) fn draw(
         &mut self,
         canvas: &Canvas,
@@ -159,12 +161,24 @@ impl Tree {
         dt: f64,
         fire: Fire,
     ) {
+        self.advance(k, dt);
+        self.paint(canvas, ui, fonts, k, dt);
+        self.rested(ui, fire);
+    }
+
+    /// The first part of [`Self::draw`]: steps what moves in this scope by `dt` seconds. Each scope
+    /// that this frame shows has to have this before the one around it is painted.
+    pub(crate) fn advance(&mut self, k: f64, dt: f64) {
         self.arrive();
         self.step(dt);
         self.run(k, dt, self.fresh);
         self.hang();
         self.lift();
-        self.paint(canvas, ui, fonts, k, dt, false);
+    }
+
+    /// The last part of [`Self::draw`], once this scope has been painted: `fire` hears what has come
+    /// to rest in it.
+    pub(crate) fn rested(&mut self, ui: &Frame, fire: Fire) {
         self.rest_current(fire);
         self.finish = Some(ui.finish());
         (self.fresh, self.steered) = (false, false);
@@ -181,7 +195,7 @@ impl Tree {
         k: f64,
         dt: f64,
     ) {
-        self.paint(canvas, ui, fonts, k, dt, true);
+        self.walk(canvas, ui, fonts, k, dt, true);
     }
 
     /// Where a frame in `rect` puts the root's corner.
@@ -409,74 +423,163 @@ impl Tree {
         }
     }
 
-    /// Walks the tree without what stands `over` the shell's trays, or that alone.
-    fn paint(&mut self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, k: f64, dt: f64, over: bool) {
-        if !over {
-            self.places.k = k as f32;
-            self.places.placed.clear();
-            self.places.groups.clear();
-            self.surfaces.clear();
-            self.painted.clear();
-            self.typing = None;
-            self.clock_shows = false;
+    /// Draws this scope and each one that is mounted in it, as they stand: the second part of
+    /// [`Self::draw`].
+    pub(crate) fn paint(&mut self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, k: f64, dt: f64) {
+        self.walk(canvas, ui, fonts, k, dt, false);
+    }
+
+    /// [`Self::paint`], or what stands `over` the shell's trays alone.
+    fn walk(&mut self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, k: f64, dt: f64, over: bool) {
+        let here = self.entered();
+        let mounts = self.order.as_ref().map_or(&[][..], |o| &o.mounts);
+        let of = |n: &NodeId| match self.node(*n).kind {
+            Kind::Mount(of) => of.map(Mounted::key),
+            _ => None,
+        };
+        let held = mounts.iter().filter_map(of).filter(|key| self.holds(*key));
+        let held: Vec<_> = held.collect();
+        for key in held.into_iter().chain([here]) {
+            self.enter(key).look_around();
         }
-        let root = self.root();
-        let (left, top) = self.origin;
-        self.canvas = (canvas.local_clip_bounds()).map(|c| c.with_offset((-left, -top)));
+        let light = ui.on_dark();
+        let pass = Pass {
+            canvas,
+            ui,
+            dark: light.as_ref().unwrap_or(ui),
+            fonts,
+            k,
+            dt,
+        };
+        let Tree {
+            nodes, now, others, ..
+        } = self;
+        pass.scope(nodes, now, others, over);
+        if let Some(caret) = light.and_then(|l| l.caret.get()) {
+            ui.caret.set(Some(caret));
+        }
+    }
+
+    /// Works out what the walk goes by, which has only the nodes ([`Seen`]).
+    fn look_around(&mut self) {
         // What leaves takes its plate along.
         let holds = |n: &NodeId| {
             let on = self.node(*n);
             let drawn = !self.up(*n).any(|n| self.node(n).gone());
             drawn && (on.dark || matches!(on.kind, Kind::Scroll(_)))
         };
-        let lost = self.under_plate().filter(holds).map(id);
         let place = |f: &NodeId| self.targets().iter().position(|t| t == f);
         let focus = self.shows_focus();
-        let focus = focus.zip(focus.as_ref().and_then(place));
-        let (covered, under_modal) = (self.covered() > 0.0, self.modal().is_some());
-        let apart = self.order.as_ref().map_or(&[][..], |o| &o.over);
-        let (all, gone) = (self.node(root).rect.with_offset(self.origin), self.gone());
-        let light = ui.on_dark();
-        let mut walk = Walk {
-            nodes: &self.nodes,
-            root,
-            placed: &mut self.places.placed,
-            groups: &mut self.places.groups,
-            surfaces: &mut self.surfaces,
-            painted: &mut self.painted,
-            typing: &mut self.typing,
-            clock_shows: &mut self.clock_shows,
-            age: self.age,
-            time: self.time.unwrap_or(self.age),
-            reduced: self.reduced,
-            all,
-            plate: &mut self.plate,
-            carried: &mut self.carried,
-            pressed: self.flash,
+        self.seen = Seen {
+            focus: focus.zip(focus.as_ref().and_then(place)),
+            lost: self.under_plate().filter(holds).map(id),
+            covered: self.covered() > 0.0,
+            modal: self.modal().is_some(),
+        };
+    }
+}
+
+/// What every scope of a frame is drawn with.
+#[derive(Clone, Copy)]
+struct Pass<'a> {
+    canvas: &'a Canvas,
+    ui: &'a Frame,
+    /// The frame for what stands on a dark plate ([`super::Attr::Dark`]).
+    dark: &'a Frame,
+    fonts: &'a Fonts,
+    k: f64,
+    dt: f64,
+}
+
+impl Pass<'_> {
+    /// Draws `scope` without what stands `over` the shell's trays, or that alone. A scope whose root
+    /// comes or leaves is one picture: it fades as a whole, and what is over the trays fades with it
+    /// and stays in its place.
+    fn scope(
+        self,
+        nodes: &TaffyTree<Node>,
+        scope: &mut Scope,
+        others: &mut [Option<Box<Scope>>],
+        over: bool,
+    ) {
+        let (canvas, k) = (self.canvas, self.k);
+        if !over {
+            scope.places.k = k as f32;
+            scope.places.placed.clear();
+            scope.places.groups.clear();
+            scope.surfaces.clear();
+            scope.painted.clear();
+            scope.typing = None;
+            scope.clock_shows = false;
+        }
+        let root = nodes.get_node_context(scope.root).expect("a live node");
+        if root.gone() {
+            return;
+        }
+        let (left, top) = scope.origin;
+        scope.canvas = (canvas.local_clip_bounds()).map(|c| c.with_offset((-left, -top)));
+        let all = root.rect.with_offset(scope.origin);
+        let place = root.moved.place(all).filter(|_| !over);
+        let faded = root.moved.opacity < 0.999;
+        let layered = faded || place.is_some();
+        if faded {
+            save_layer_alpha(canvas, None, root.moved.opacity);
+        } else {
+            canvas.save();
+        }
+        if let Some(m) = &place {
+            canvas.concat(m);
+        }
+        // What copies the surface finds none of this layer there.
+        let around = self.ui.in_layer.replace(layered || self.ui.in_layer.get());
+        let apart = scope.order.as_ref().map_or(&[][..], |o| &o.over);
+        let Seen {
             focus,
-            lifted: &self.lifted,
+            lost,
+            covered,
+            modal,
+        } = scope.seen;
+        let mut walk = Walk {
+            nodes,
+            others,
+            pass: self,
+            root: scope.root,
+            placed: &mut scope.places.placed,
+            groups: &mut scope.places.groups,
+            surfaces: &mut scope.surfaces,
+            painted: &mut scope.painted,
+            typing: &mut scope.typing,
+            clock_shows: &mut scope.clock_shows,
+            age: scope.age,
+            time: scope.time.unwrap_or(scope.age),
+            reduced: scope.reduced,
+            all,
+            plate: &mut scope.plate,
+            carried: &mut scope.carried,
+            rests: scope.rests,
+            pressed: scope.flash,
+            focus,
+            lifted: &scope.lifted,
             apart,
             covered,
             lost,
-            recoil: self.bump.pos,
-            recoiling: self.recoiling,
-            axis: self.bump_axis,
+            recoil: scope.bump.pos,
+            recoiling: scope.recoiling,
+            axis: scope.bump_axis,
             pushed: false,
             push: (0.0, 0.0),
             targets: 0,
             leaves: false,
             canvas,
-            ui,
-            whole: ui,
-            dark: light.as_ref().unwrap_or(ui),
-            fonts,
+            ui: self.ui,
+            fonts: self.fonts,
             k,
-            dt,
+            dt: self.dt,
         };
-        let view = View {
-            at: self.origin,
-            // Places count from the tree's corner, so the plate goes where that goes.
-            shift: (-self.origin.0, -self.origin.1),
+        let mut view = View {
+            at: scope.origin,
+            // Places count from the scope's corner, so the plate goes where that goes.
+            shift: (-left, -top),
             room: all,
             clip: None,
             scroll: None,
@@ -486,29 +589,30 @@ impl Tree {
             moved: Matrix::new_identity(),
             strength: 1.0,
         };
+        if let Some(m) = &place {
+            view = view.inside(m);
+        }
         match over {
-            _ if gone => {}
             false => {
                 walk.plate(&view);
-                walk.node(root, &view, Look::STILL);
+                walk.still(scope.root, all, &view, Look::STILL);
             }
             true => {
                 for (node, held) in apart {
                     let n = walk.get(*node);
                     if !n.gone() {
-                        (walk.targets, walk.leaves) = (held.start, under_modal || n.leaves());
+                        (walk.targets, walk.leaves) = (held.start, modal || n.leaves());
                         walk.node(*node, &view, Look::STILL);
                     }
                 }
             }
         }
         if !over {
-            ui.el.claim(walk.targets);
+            self.ui.el.claim(walk.targets);
         }
-        if let Some(caret) = light.and_then(|l| l.caret.get()) {
-            ui.caret.set(Some(caret));
-        }
-        self.places.remember(self.focus.map(id));
+        self.ui.in_layer.set(around);
+        canvas.restore();
+        scope.places.remember(scope.focus.map(id));
     }
 }
 
@@ -574,6 +678,11 @@ impl View {
 
 struct Walk<'a> {
     nodes: &'a TaffyTree<Node>,
+    /// The scopes that are not entered, for a [`Kind::Mount`].
+    others: &'a mut [Option<Box<Scope>>],
+    /// What another scope is drawn with, and the frame whose ledger hands a plate from one tree to
+    /// another.
+    pass: Pass<'a>,
     root: NodeId,
     placed: &'a mut Vec<Placed>,
     groups: &'a mut Vec<GroupBox>,
@@ -589,11 +698,13 @@ struct Walk<'a> {
     all: Rect,
     plate: &'a mut Plate,
     carried: &'a mut Carried,
-    /// [`Tree::flash`]
+    /// [`Scope::rests`]
+    rests: bool,
+    /// [`Scope::flash`]
     pressed: f64,
     /// The focused node, and its place among the targets.
     focus: Option<(NodeId, usize)>,
-    /// [`Tree::lifted`]
+    /// [`Scope::lifted`]
     lifted: &'a [(NodeId, NodeId)],
     /// What stands over the shell's trays, each with which of the targets are in it. The walk of the
     /// tree passes it by.
@@ -617,10 +728,6 @@ struct Walk<'a> {
     canvas: &'a Canvas,
     /// What the walk draws with here.
     ui: &'a Frame,
-    /// The owner's frame, whose ledger hands a plate from one tree to another.
-    whole: &'a Frame,
-    /// The frame for what stands on a dark plate ([`super::Attr::Dark`]).
-    dark: &'a Frame,
     fonts: &'a Fonts,
     k: f64,
     dt: f64,
@@ -767,7 +874,7 @@ impl<'a> Walk<'a> {
         });
         let view = on_plate.as_ref().unwrap_or(view);
         if n.dark {
-            self.ui = self.dark;
+            self.ui = self.pass.dark;
             self.plate(view);
         }
         // What is lifted looks and is typed into as where it stands in the tree.
@@ -825,6 +932,7 @@ impl<'a> Walk<'a> {
                 font.leading(self.canvas, words, ink, x, y, look.room.width().into());
             }
             Kind::Scroll(s) => self.scroll(node, s, rect, view, look),
+            Kind::Mount(Some(of)) => self.mount(*of),
             _ => self.children(node, view, look),
         }
         if own.input.is_some() && !lifted && !self.leaves && self.typing.is_none() {
@@ -847,6 +955,17 @@ impl<'a> Walk<'a> {
             self.canvas.restore();
         }
         self.pushed = was;
+    }
+
+    /// Draws another scope here. One that was dropped since shows nothing.
+    fn mount(&mut self, of: Mounted) {
+        let key = of.key();
+        let Some(mut scope) = self.others.get_mut(key.at()).and_then(Option::take) else {
+            return;
+        };
+        let over = matches!(of, Mounted::Over(_));
+        self.pass.scope(self.nodes, &mut scope, self.others, over);
+        self.others[key.at()] = Some(scope);
     }
 
     /// Where the target `n`, laid out at `rect`, lies ([`super::Painter::lies`]).
@@ -1039,11 +1158,9 @@ impl<'a> Walk<'a> {
     /// Steps and draws the focus plate in the view that the focused node stands in. With no focus
     /// it fades out in the view it was in, and goes where that one's content goes.
     fn plate(&mut self, view: &View) {
-        let on = self
-            .focus
-            .map(|(on, _)| on)
-            .filter(|on| !self.get(*on).bare);
-        let (canvas, ui, k) = (self.canvas, self.whole, self.k as f32);
+        let on = self.focus.filter(|_| !self.rests);
+        let on = on.map(|(on, _)| on).filter(|on| !self.get(*on).bare);
+        let (canvas, ui, k) = (self.canvas, self.pass.ui, self.k as f32);
         let space = view.ground.map(id);
         if space != on.map_or(self.lost, |on| self.ground(on).map(id)) {
             return;
@@ -1067,7 +1184,8 @@ impl<'a> Walk<'a> {
             Some(on) => {
                 let content = (view.at.0 + view.shift.0, view.at.1 + view.shift.1);
                 // On the node as drawn, so that it goes where the node's motion goes.
-                let (at, scale) = stands(self.nodes, on, view.ground);
+                let ground = view.ground.or(Some(self.root));
+                let (at, scale) = stands(self.nodes, on, ground);
                 let mut up = std::iter::successors(Some(on), |n| self.nodes.parent(*n));
                 let look = Look {
                     room: self.get(on).exact(at),
@@ -1081,7 +1199,7 @@ impl<'a> Walk<'a> {
                     self.get(on).focusable.unwrap_or(0.0) * k * scale,
                 );
                 let up = std::iter::successors(Some(on), |n| self.nodes.parent(*n));
-                let within = up.take_while(|n| Some(*n) != view.ground);
+                let within = up.take_while(|n| Some(*n) != ground);
                 let mut speed = (0.0, 0.0);
                 for n in within {
                     let moved = &self.get(n).moved;

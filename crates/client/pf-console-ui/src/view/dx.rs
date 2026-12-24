@@ -17,8 +17,8 @@
 
 use crate::el::Group;
 use crate::render::{
-    Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Most, Moves, Numbers,
-    Page, Painted, Pin, Recoil, Span, Tight, To, Touched, Tree,
+    Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Most, Mounted, Moves,
+    Numbers, Page, Painted, Pin, Recoil, ScopeKey, Span, Tight, To, Touched, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -26,9 +26,9 @@ use dioxus_core::{
     IntoAttributeValue, ListenerCallback, ScopeId, Template, TemplateAttribute, TemplateNode,
     VNode, VirtualDom, WriteMutations,
 };
-use skia_safe::{Canvas, Rect};
+use skia_safe::{Canvas, IRect, Rect};
 use std::any::Any;
-use std::cell::{Ref, RefCell};
+use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 use taffy::NodeId;
 
@@ -66,8 +66,14 @@ pub(crate) fn use_messages<M: 'static, N: 'static>(wrap: fn(M) -> N) {
     });
 }
 
-/// One component and the tree it is drawn in. `P` is the component's props.
+/// The one tree of a console, which its shell and each of its screens draw in.
+pub(crate) type SharedTree = Rc<RefCell<Tree>>;
+
+/// One component and the tree it is drawn in: one of its own, or a scope of a console's. `P` is the
+/// component's props.
 pub(crate) struct Host<P> {
+    #[cfg_attr(not(test), allow(dead_code))] // As [`Host::join`].
+    component: fn(P) -> Element,
     dom: VirtualDom,
     /// What the component is rendered from; `None` until it is first shown.
     props: Rc<RefCell<Option<P>>>,
@@ -80,7 +86,30 @@ pub(crate) struct Host<P> {
 }
 
 impl<P: Clone + PartialEq + 'static> Host<P> {
+    /// In a tree of its own.
     pub(crate) fn new(component: fn(P) -> Element) -> Host<P> {
+        let tree = SharedTree::default();
+        let scope = tree.borrow().entered();
+        Host::drawn_in(component, Applied::new(tree, scope))
+    }
+
+    /// From here on the component is drawn in a scope of `tree`. It starts anew there, so whoever has
+    /// a tree for it gives it that before its first input and its first frame.
+    #[cfg_attr(not(test), allow(dead_code))] // No console draws its screens in one tree yet.
+    pub(crate) fn join(&mut self, tree: &SharedTree) {
+        if !Rc::ptr_eq(&self.to.tree, tree) {
+            let scope = tree.borrow_mut().add_scope();
+            *self = Host::drawn_in(self.component, Applied::new(tree.clone(), scope));
+        }
+    }
+
+    /// What a [`Kind::Mount`] shows it by.
+    #[cfg_attr(not(test), allow(dead_code))] // As above.
+    pub(crate) fn scope(&self) -> ScopeKey {
+        self.to.scope
+    }
+
+    fn drawn_in(component: fn(P) -> Element, to: Applied) -> Host<P> {
         let props: Rc<RefCell<Option<P>>> = Rc::default();
         let shown = props.clone();
         let failed = ErrorContext::new(None);
@@ -98,9 +127,10 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         let sent = queue.clone();
         dom.provide_root_context(Post(Rc::new(move |msg| sent.borrow_mut().push(msg))));
         Host {
+            component,
             dom,
             props,
-            to: Applied::default(),
+            to,
             queue,
             failed,
             language: pf_l10n::language(),
@@ -155,7 +185,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         act: impl FnOnce(&mut Tree, Fire) -> T,
     ) -> (T, Vec<M>) {
         let (runtime, queue) = (self.dom.runtime(), &self.queue);
-        let did = act(&mut self.to.tree, &mut |name, ev| {
+        let did = act(&mut self.to.tree(), &mut |name, ev| {
             let before = queue.borrow().len();
             let event = ev.name();
             let data: Rc<dyn Any> = match ev {
@@ -193,12 +223,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
     }
 
     /// Draws the view that `of` finds in `owner`, a screen, in `rect`, `dt` seconds after its last
-    /// frame. A frame has messages of its own: focus landed, or a window needs other items. `step`
-    /// takes each one and answers with what the view shows then, and that is in this frame too: the
-    /// view settles before it is painted.
-    ///
-    /// It settles once nothing changes the tree, or after [`SETTLES`] rounds. A message that comes
-    /// later, as of something at rest, waits for the next frame to show.
+    /// frame: [`Self::lay`], then the tree, then [`Self::rested`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn frame<O, M: 'static>(
         owner: &mut O,
@@ -212,19 +237,44 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         dt: f64,
         mut step: impl FnMut(&mut O, M) -> P,
     ) {
+        Host::lay(owner, &of, props, ui, fonts, rect, k, dt, &mut step);
+        of(owner).tree().paint(canvas, ui, fonts, k, dt);
+        for msg in of(owner).rested(ui) {
+            step(owner, msg);
+        }
+    }
+
+    /// The first part of a frame, up to where the tree is painted. A frame has messages of its own:
+    /// focus landed, or a window needs other items. `step` takes each one and answers with what the
+    /// view shows then, and that is in this frame too: the view settles before it is painted.
+    ///
+    /// It settles once nothing changes the tree, or after [`SETTLES`] rounds. A message that comes
+    /// later, as of something at rest, waits for the next frame to show ([`Self::rested`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lay<O, M: 'static>(
+        owner: &mut O,
+        of: impl Fn(&mut O) -> &mut Host<P>,
+        props: P,
+        ui: &Frame,
+        fonts: &Fonts,
+        rect: Rect,
+        k: f64,
+        dt: f64,
+        mut step: impl FnMut(&mut O, M) -> P,
+    ) {
         of(owner).show(props);
-        let mut late = Vec::new();
         for round in 0..=SETTLES {
             // The time goes by once.
             let dt = if round == 0 { dt } else { 0.0 };
             let host = of(owner);
             let aim = |tree: &mut Tree, fire: Fire| tree.aim(ui, fonts, rect, k, dt, fire);
-            let sent = host.input(aim).1;
+            let sent = host.input::<_, M>(aim).1;
             if round == SETTLES {
-                late = sent;
+                let mut late = host.queue.borrow_mut();
+                sent.into_iter().for_each(|msg| late.push(Box::new(msg)));
                 break;
             }
-            let edits = host.to.tree.edits();
+            let edits = host.tree().edits();
             let mut next = None;
             for msg in sent {
                 next = Some(step(owner, msg));
@@ -234,77 +284,102 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 Some(props) => host.show(props),
                 None => host.run(),
             }
-            if host.to.tree.edits() == edits {
+            if host.tree().edits() == edits {
                 break;
             }
         }
-        let draw = |tree: &mut Tree, fire: Fire| tree.draw(canvas, ui, fonts, k, dt, fire);
-        late.extend(of(owner).input(draw).1);
-        for msg in late {
-            step(owner, msg);
-        }
+        of(owner).tree().advance(k, dt);
     }
 
-    /// The tree, for what no component hears of: a press that dips, and where a node stands.
-    pub(crate) fn tree(&mut self) -> &mut Tree {
-        &mut self.to.tree
+    /// The last part of a frame, once the tree is painted: the messages that came too late to show in
+    /// it.
+    pub(crate) fn rested<M: 'static>(&mut self, ui: &Frame) -> Vec<M> {
+        self.input(|tree, fire| tree.rested(ui, fire)).1
+    }
+
+    /// The tree in the scope of the component, for what no component hears of: a press that dips, and
+    /// where a node stands.
+    pub(crate) fn tree(&mut self) -> RefMut<'_, Tree> {
+        self.to.tree()
     }
 
     /// The tree as the last frame left it.
-    pub(crate) fn peek(&self) -> &Tree {
-        &self.to.tree
+    pub(crate) fn peek(&self) -> Ref<'_, Tree> {
+        drop(self.to.tree());
+        self.to.tree.borrow()
+    }
+
+    /// [`Tree::painted`]
+    pub(crate) fn painted(&self) -> Ref<'_, [IRect]> {
+        Ref::map(self.peek(), Tree::painted)
     }
 
     /// [`Tree::trays`]
     pub(crate) fn trays(&self) -> (f32, f32) {
-        self.to.tree.trays()
+        self.peek().trays()
     }
 
     /// Whether another frame would differ from the last though nobody acts ([`Tree::restless`]).
     pub(crate) fn restless(&self) -> bool {
-        self.to.tree.restless()
+        self.peek().restless()
     }
 
-    /// The text field that is open.
-    pub(super) fn field(&self) -> Option<Field<'_>> {
-        self.to.tree.field()
+    /// What `read` makes of the text field that is open.
+    pub(super) fn field<T>(&self, read: impl FnOnce(Field) -> T) -> Option<T> {
+        self.peek().field().map(read)
     }
 
     /// What a screen reader says for what has focus.
-    pub(crate) fn spoken(&self) -> Option<&str> {
-        self.to.tree.spoken()
+    pub(crate) fn spoken(&self) -> Option<String> {
+        self.peek().spoken().map(str::to_owned)
     }
 
     /// Where the `i`th focus target was drawn last frame.
     #[cfg(test)]
     pub(crate) fn row_rect(&self, i: usize) -> Option<Rect> {
-        self.to.tree.target_rect(i)
+        self.peek().target_rect(i)
     }
 }
 
 /// Applies the virtual DOM's edits to a tree. It is a stack machine: new nodes are pushed, and
 /// an edit places the topmost few.
 struct Applied {
-    tree: Tree,
+    tree: SharedTree,
+    /// The part of the tree that the component is drawn in.
+    scope: ScopeKey,
     /// By the virtual DOM's id for them.
     nodes: Vec<Option<NodeId>>,
     stack: Vec<NodeId>,
 }
 
-impl Default for Applied {
-    /// Id 0 is the tree's root, where the virtual DOM mounts.
-    fn default() -> Applied {
-        let tree = Tree::default();
-        let nodes = vec![Some(tree.root())];
-        Applied {
-            tree,
-            nodes,
-            stack: Vec::new(),
+impl Drop for Applied {
+    /// What stays of a tree that others hold too stands without this.
+    fn drop(&mut self) {
+        if Rc::strong_count(&self.tree) > 1 {
+            self.tree.borrow_mut().drop_scope(self.scope);
         }
     }
 }
 
 impl Applied {
+    /// Id 0 is the root of the scope, where the virtual DOM mounts.
+    fn new(tree: SharedTree, scope: ScopeKey) -> Applied {
+        let root = tree.borrow_mut().enter(scope).root();
+        Applied {
+            tree,
+            scope,
+            nodes: vec![Some(root)],
+            stack: Vec::new(),
+        }
+    }
+
+    /// The tree, in the scope of the component.
+    fn tree(&self) -> RefMut<'_, Tree> {
+        let mut tree = self.tree.borrow_mut();
+        tree.enter(self.scope);
+        tree
+    }
+
     fn node(&self, id: ElementId) -> NodeId {
         self.nodes[id.0].expect("a mounted id")
     }
@@ -314,11 +389,11 @@ impl Applied {
             self.nodes.resize(id.0 + 1, None);
         }
         self.nodes[id.0] = Some(node);
-        self.tree.name(node, id.0);
+        self.tree().name(node, id.0);
     }
 
     fn push(&mut self, kind: Kind, id: ElementId) {
-        let node = self.tree.create(kind);
+        let node = self.tree().create(kind);
         self.name(node, id);
         self.stack.push(node);
     }
@@ -326,7 +401,7 @@ impl Applied {
     /// The node at `path` under the topmost one.
     fn at(&self, path: &[u8]) -> NodeId {
         let top = *self.stack.last().expect("a node on the stack");
-        (path.iter()).fold(top, |node, i| self.tree.child(node, usize::from(*i)))
+        (path.iter()).fold(top, |node, i| self.tree().child(node, usize::from(*i)))
     }
 
     /// Takes the topmost `m` nodes, the oldest first.
@@ -336,16 +411,16 @@ impl Applied {
 
     fn replace(&mut self, old: NodeId, new: Vec<NodeId>) {
         for node in new {
-            self.tree.insert(old, node, false);
+            self.tree().insert(old, node, false);
         }
-        self.tree.remove(old);
+        self.tree().remove(old);
     }
 
     /// Makes a template's node with its fixed attributes and all it holds.
     fn build(&mut self, from: &TemplateNode) -> NodeId {
         let (tag, attrs, children) = match from {
-            TemplateNode::Text { text } => return self.tree.create(words(text)),
-            TemplateNode::Dynamic { .. } => return self.tree.create(Kind::Gap),
+            TemplateNode::Text { text } => return self.tree().create(words(text)),
+            TemplateNode::Dynamic { .. } => return self.tree().create(Kind::Gap),
             TemplateNode::Element {
                 tag,
                 attrs,
@@ -353,16 +428,16 @@ impl Applied {
                 ..
             } => (*tag, *attrs, *children),
         };
-        let node = self.tree.create(element(tag));
+        let node = self.tree().create(element(tag));
         for a in attrs {
             if let TemplateAttribute::Static { name, value, .. } = a {
                 let value = AttributeValue::Text((*value).to_owned());
-                self.tree.set(node, attribute(name, &value));
+                self.tree().set(node, attribute(name, &value));
             }
         }
         for child in children {
             let child = self.build(child);
-            self.tree.append(node, child);
+            self.tree().append(node, child);
         }
         node
     }
@@ -372,7 +447,7 @@ impl WriteMutations for Applied {
     fn append_children(&mut self, id: ElementId, m: usize) {
         let parent = self.node(id);
         for node in self.take(m) {
-            self.tree.append(parent, node);
+            self.tree().append(parent, node);
         }
     }
 
@@ -408,7 +483,7 @@ impl WriteMutations for Applied {
     fn insert_nodes_after(&mut self, id: ElementId, m: usize) {
         let mut at = self.node(id);
         for node in self.take(m) {
-            self.tree.insert(at, node, true);
+            self.tree().insert(at, node, true);
             at = node;
         }
     }
@@ -416,7 +491,7 @@ impl WriteMutations for Applied {
     fn insert_nodes_before(&mut self, id: ElementId, m: usize) {
         let at = self.node(id);
         for node in self.take(m) {
-            self.tree.insert(at, node, false);
+            self.tree().insert(at, node, false);
         }
     }
 
@@ -427,23 +502,23 @@ impl WriteMutations for Applied {
         value: &AttributeValue,
         id: ElementId,
     ) {
-        self.tree.set(self.node(id), attribute(name, value));
+        self.tree().set(self.node(id), attribute(name, value));
     }
 
     fn set_node_text(&mut self, value: &str, id: ElementId) {
-        self.tree.set_text(self.node(id), value);
+        self.tree().set_text(self.node(id), value);
     }
 
     fn create_event_listener(&mut self, name: &'static str, id: ElementId) {
-        self.tree.listen(self.node(id), name, true);
+        self.tree().listen(self.node(id), name, true);
     }
 
     fn remove_event_listener(&mut self, name: &'static str, id: ElementId) {
-        self.tree.listen(self.node(id), name, false);
+        self.tree().listen(self.node(id), name, false);
     }
 
     fn remove_node(&mut self, id: ElementId) {
-        self.tree.remove(self.node(id));
+        self.tree().remove(self.node(id));
     }
 
     fn push_root(&mut self, id: ElementId) {
@@ -465,6 +540,7 @@ fn element(tag: &str) -> Kind {
         "window" => Kind::Window(Default::default()),
         "paint" => Kind::Paint(None),
         "text" => Kind::Text(Type::BODY, Tone::TEXT),
+        "mount" => Kind::Mount(None),
         _ => unreachable!("an element without a node: {tag}"),
     }
 }
@@ -581,6 +657,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "at" => Attr::At(whole()),
         "pin" => Attr::Pin(own(name, value)),
         "clear" => Attr::Clear(length()),
+        "scope" => Attr::Scope(own(name, value)),
         "number" => Attr::Send(Moves::Number, own(name, value)),
         "numbers" => Attr::Numbers(own(name, value)),
         _ => unreachable!("an attribute without a meaning: {name}"),
@@ -597,7 +674,7 @@ macro_rules! values {
     };
 }
 
-values! { Painted Type Tone To Numbers Enter Absent Recoil Follow Tight Page Pin Most Group Input }
+values! { Painted Type Tone To Numbers Enter Absent Recoil Follow Tight Page Pin Most Group Input Mounted }
 
 /// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
@@ -649,6 +726,7 @@ pub(crate) mod dioxus_elements {
             label id at pin
             shift_x shift_y scale opacity number numbers enter exit shown lifts glides
         }
+        mount { scope grow }
         text { style tone width max_width grow yields shift_x shift_y scale opacity exit shown }
     }
 
@@ -707,8 +785,8 @@ pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send, use_messages};
     pub(crate) use crate::el::{Axis, Group};
     pub(crate) use crate::render::{
-        Absent, Align, Enter, Follow, Input, Most, Numbers, Page, Pin, Recoil, Span, Speed, Tight,
-        To, Touched,
+        Absent, Align, Enter, Follow, Input, Most, Mounted, Numbers, Page, Pin, Recoil, Span,
+        Speed, Tight, To, Touched,
     };
     pub(crate) use dioxus_core::{use_hook, Element, Event, EventHandler};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};

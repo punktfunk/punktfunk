@@ -11,6 +11,7 @@
 //! rectangle and needs no layout.
 
 use super::motion::{Absent, Enter, Motion, Moved, Moves, Numbers, Recoil, To};
+use super::scope::Mounted;
 use super::window::Windowed;
 use super::{Input, Painted};
 use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
@@ -20,7 +21,7 @@ use crate::el::{Axis, Group, Id, Plate};
 use crate::theme::{Finish, Fonts, Frame, Tone, Type};
 use crate::widgets::{PLATE_AIR, SOFT_EDGE};
 use skia_safe::{IRect, Rect};
-use std::ops::Range;
+use std::ops::{Deref, DerefMut, Range};
 use taffy::{
     AlignItems, AvailableSpace, Dimension, Display, FlexDirection, LengthPercentage,
     LengthPercentageAuto, NodeId, Overflow, Position, Size, Style, TaffyTree, TraversePartialTree,
@@ -43,6 +44,8 @@ pub(crate) enum Kind {
     Str(String, Type, Tone),
     /// Holds a place for nodes that may come. It takes no room.
     Gap,
+    /// Shows another scope of the tree ([`Attr::Scope`]) in the room it has.
+    Mount(Option<Mounted>),
 }
 
 impl Kind {
@@ -61,7 +64,7 @@ impl Kind {
             // A paragraph wraps where its parent ends.
             Kind::Text(..) | Kind::Str(..) => s.flex_shrink = 1.0,
             Kind::Gap => s.display = Display::None,
-            Kind::Column | Kind::Window(_) | Kind::Paint(_) => {}
+            Kind::Column | Kind::Window(_) | Kind::Paint(_) | Kind::Mount(_) => {}
         }
         s
     }
@@ -443,6 +446,8 @@ pub(crate) enum Attr {
     /// Keeps a pinned node this far from the pinned ones before it. Where a node it holds would
     /// come nearer to one, all it holds starts under that one.
     Clear(Option<f32>),
+    /// What a [`Kind::Mount`] shows. Without one it shows nothing.
+    Scope(Option<Mounted>),
 }
 
 pub(super) struct Node {
@@ -526,6 +531,10 @@ impl Node {
     /// It is on its way out or has left, and with it all it holds.
     pub(super) fn leaves(&self) -> bool {
         self.removed || self.motion.as_ref().is_some_and(|m| m.leaves)
+    }
+
+    pub(super) fn is_mount(&self, key: super::ScopeKey) -> bool {
+        matches!(self.kind, Kind::Mount(Some(Mounted::Whole(k))) if k == key)
     }
 
     /// It has left: nothing in it is drawn or steps.
@@ -680,9 +689,40 @@ pub(super) struct Carried {
     pub(super) shown: f32,
 }
 
+/// A console's nodes: those of the shell, and those of each of its screens. They stand in one store,
+/// each in a [`Scope`]. A tree starts with one, and one that is drawn alone has no other.
+///
+/// All a tree does it does in the scope that was entered last ([`Tree::enter`]). What crosses from
+/// one to another is a [`Kind::Mount`], which has another scope drawn in its place, and the focus
+/// plate ([`Tree::pass_plate`]).
 pub(crate) struct Tree {
     pub(super) nodes: TaffyTree<Node>,
-    root: NodeId,
+    pub(super) now: Box<Scope>,
+    /// Which one that is, and the others by their keys. Its own place is empty, and so is that of one
+    /// that was dropped.
+    pub(super) at: usize,
+    pub(super) others: Vec<Option<Box<Scope>>>,
+}
+
+impl Deref for Tree {
+    type Target = Scope;
+
+    fn deref(&self) -> &Scope {
+        &self.now
+    }
+}
+
+impl DerefMut for Tree {
+    fn deref_mut(&mut self) -> &mut Scope {
+        &mut self.now
+    }
+}
+
+/// A part of a tree with a root of its own, laid out for itself, and with what a view keeps from one
+/// frame to the next: its focus and the plate, how far it is scrolled, its clock. A screen that a
+/// second one covers is not drawn, and has all of that when it is back.
+pub(crate) struct Scope {
+    pub(super) root: NodeId,
     room: Option<Room>,
     /// An edit since the last layout may have changed a size.
     dirty: bool,
@@ -723,6 +763,10 @@ pub(crate) struct Tree {
     /// where it glides from there ([`Self::set_out`]), px.
     pub(super) plate_off: f32,
     pub(super) carried: Carried,
+    /// The console's focus is in another scope: this one keeps its own, and shows no plate.
+    pub(super) rests: bool,
+    /// What the walk that draws it goes by ([`super::paint`]).
+    pub(super) seen: Seen,
     /// What of the canvas the last frame could draw on, px, from the root's corner.
     pub(super) canvas: Option<Rect>,
     /// The removed nodes that still leave ([`Node::removed`]).
@@ -765,6 +809,18 @@ pub(crate) struct Tree {
     pub(super) done: Work,
 }
 
+/// What a scope has worked out for the walk that draws it.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Seen {
+    /// The focused node, and its place among the targets.
+    pub(super) focus: Option<(NodeId, usize)>,
+    /// The scroll in whose content a plate without a target fades out, or the root.
+    pub(super) lost: Option<Id>,
+    /// A modal node has some of the room ([`Tree::covered`]), and one is up.
+    pub(super) covered: bool,
+    pub(super) modal: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Order {
     pub(super) targets: Vec<NodeId>,
@@ -780,6 +836,7 @@ pub(super) struct Order {
     pub(super) moving: Vec<NodeId>,
     /// Those with [`Attr::Over`], each with which of the targets are in it.
     pub(super) over: Vec<(NodeId, Range<usize>)>,
+    pub(super) mounts: Vec<NodeId>,
     /// The platform's keyboard types into the open field ([`Input::system`]).
     pub(super) typed: bool,
 }
@@ -794,9 +851,18 @@ impl Default for Tree {
         let mut nodes = TaffyTree::new();
         // The tree rounds each side of a node on its own ([`Tree::settle`]).
         nodes.disable_rounding();
-        let root = leaf(&mut nodes, Kind::Column);
         Tree {
+            now: Box::new(Scope::new(leaf(&mut nodes, Kind::Column))),
             nodes,
+            at: 0,
+            others: vec![None],
+        }
+    }
+}
+
+impl Scope {
+    pub(super) fn new(root: NodeId) -> Scope {
+        Scope {
             root,
             room: None,
             dirty: true,
@@ -817,6 +883,8 @@ impl Default for Tree {
             behind: Vec::new(),
             plate: Plate::soft(),
             carried: Carried::default(),
+            rests: false,
+            seen: Seen::default(),
             canvas: None,
             plate_off: 0.0,
             leaving: Vec::new(),
@@ -843,7 +911,7 @@ impl Default for Tree {
     }
 }
 
-fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
+pub(super) fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
     let style = kind.style();
     let node = Node {
         kind,
@@ -1084,7 +1152,7 @@ impl Tree {
         !self.up(node).any(|n| self.node(n).gone()) && any(self, node, &way)
     }
 
-    fn forget(&mut self, node: NodeId) {
+    pub(super) fn forget(&mut self, node: NodeId) {
         for i in (0..self.nodes.child_count(node)).rev() {
             self.forget(self.child(node, i));
         }
@@ -1253,6 +1321,10 @@ impl Tree {
                 s.to = to;
                 s.scroll.glide = (to == Some(Follow::Start)).then_some((SPRING_K, SPRING_C));
             }),
+            Attr::Scope(of) => {
+                self.node_mut(node).kind = Kind::Mount(of);
+                self.order = None;
+            }
             Attr::Style(style) => self.reword(node, |s, _| *s = style),
             Attr::Tone(tone) => self.reword(node, |_, t| *t = tone),
         }
@@ -1351,7 +1423,7 @@ impl Tree {
     }
 
     /// What `node` does by itself, for an edit. From here on every frame steps it.
-    fn motion(&mut self, node: NodeId) -> &mut Motion {
+    pub(super) fn motion(&mut self, node: NodeId) -> &mut Motion {
         if self.node(node).motion.is_none() {
             self.order = None;
         }
@@ -2025,6 +2097,7 @@ impl Tree {
             Kind::Scroll(_) if leaves => order.coasting.push(node),
             Kind::Scroll(_) => order.scrolls.push(node),
             Kind::Window(_) if !leaves => order.windows.push(node),
+            Kind::Mount(Some(_)) => order.mounts.push(node),
             _ => {}
         }
         if n.motion.is_some() {

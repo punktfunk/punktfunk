@@ -342,8 +342,13 @@ what a slot holds: lifts it with a controller, or carries it with a pointer.
 
 **Card state**: how a card stands: live, held for someone who is away, resting, or offered.
 
-**Tree**: what the renderer keeps of a screen between frames: its nodes and where they stand, the
+**Tree**: what the renderer keeps of a console between frames: its nodes and where they stand, the
 focus, how far each list is scrolled, and what is moving.
+
+**Scope**: a part of the tree that is laid out for itself and has a focus of its own: the shell, and
+each screen. A screen that another one covers keeps its scope, with its focus, for when it is back.
+
+**Mount**: the node of the shell in whose room a screen's scope is drawn.
 
 **Painter**: data, with the two functions that measure and draw it on a canvas. It keeps nothing
 from one frame to the next.

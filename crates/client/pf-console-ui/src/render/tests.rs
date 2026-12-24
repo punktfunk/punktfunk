@@ -14,6 +14,7 @@ mod keys;
 mod modal;
 mod moving;
 mod page;
+mod scopes;
 mod sheet;
 mod trays;
 
@@ -33,6 +34,7 @@ impl Tree {
             Kind::Window(_) => "window",
             Kind::Paint(_) => "paint",
             Kind::Text(..) => "text",
+            Kind::Mount(_) => "mount",
         };
         let inside: Vec<_> = (self.stay(node)).filter_map(|n| self.outlined(n)).collect();
         Some(format!("{name}({})", inside.join(" ")))
@@ -59,6 +61,7 @@ impl Tree {
             Kind::Scroll(_) => write!(to, "scroll"),
             Kind::Window(_) => write!(to, "window"),
             Kind::Paint(_) => write!(to, "paint"),
+            Kind::Mount(_) => write!(to, "mount"),
         }
         .unwrap();
         let (l, style) = (&n.lengths, self.nodes.style(node).unwrap());
