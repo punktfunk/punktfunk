@@ -790,6 +790,31 @@ fn rumble_datagram(pad: u16, lv: RumbleLevels, seq: u8, ttl_ms: u16) -> Vec<u8> 
     punktfunk_core::quic::encode_rumble_datagram_v3(pad, low, high, seq, ttl_ms, lt, rt).to_vec()
 }
 
+/// Rumble on wire pad `pad`: into both hands when that pad is the VR controllers' (`vr`), else to
+/// the client.
+fn send_rumble(
+    conn: &super::link::SessionLink,
+    rumble: &mut RumbleLeases,
+    vr: Option<&super::stream::vr::VrPadFeel>,
+    pad: u16,
+    lv: RumbleLevels,
+) {
+    if !vr.is_some_and(|vr| vr.rumble(pad, lv.0, lv.1)) {
+        conn.send_datagram(rumble.on_level(pad, lv));
+    }
+}
+
+/// What a game wrote to a pad beside rumble. It goes where [`send_rumble`] sends the pad's rumble.
+fn send_output(
+    conn: &super::link::SessionLink,
+    vr: Option<&super::stream::vr::VrPadFeel>,
+    h: punktfunk_core::quic::HidOutput,
+) {
+    if !vr.is_some_and(|vr| vr.output(&h)) {
+        conn.send_datagram(h.encode());
+    }
+}
+
 /// Per-pad 0xCA rumble leases. Rumble is v3 (`[level][seq][ttl_ms][trigger levels]`):
 /// an active level renews every `ttl × 3/10` and an abandoned one expires client-side
 /// (`design/rumble-envelope-plan.md`, `design/trigger-rumble-plane.md`). Four motors
@@ -1091,9 +1116,10 @@ fn declare_pad(
 /// touchpad, 0xC8 input, magics disjoint. Each is tested against the live grant mask before it
 /// is offered, and a full queue drops rather than block the mic and this reader. The client's
 /// feedback goes to the control task, and its frame report to `record`. A VR session's state
-/// goes into the pose plane here, its hands and controllers only under the gamepad grant; any
-/// other session drops it. A 0xCC datagram no decoder takes warns once with its bytes and is
-/// counted at the end. Ends with the connection.
+/// goes into the pose plane here, its hands and controllers only under the gamepad grant, and
+/// what the controllers do as a gamepad goes into the input queue; any other session drops it. A
+/// 0xCC datagram no decoder takes warns once with its bytes and is counted at the end. Ends with
+/// the connection.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_datagram_reader(
     conn: super::link::SessionLink,
@@ -1143,7 +1169,12 @@ pub(super) fn spawn_datagram_reader(
                         let hands = state.has_hands()
                             && denied
                                 .permitted(grants.load(Ordering::Relaxed), GrantClass::Gamepad);
-                        poses.take(seq, if hands { *state } else { state.without_hands() });
+                        let pad =
+                            poses.take(seq, if hands { *state } else { state.without_hands() });
+                        let mut pad = pad.into_iter().map(ClientInput::Event);
+                        if !pad.all(|ev| offer(&input_tx, ev)) {
+                            break;
+                        }
                     }
                     continue;
                 }
@@ -1194,6 +1225,12 @@ pub(super) fn spawn_datagram_reader(
                     continue;
                 }
                 n.input_events.fetch_add(1, Ordering::Relaxed);
+                if let Some(poses) = poses
+                    .as_mut()
+                    .filter(|_| classify(ev.kind) == GrantClass::Gamepad)
+                {
+                    poses.heard(&ev);
+                }
                 if matches!(ev.kind, InputKind::MouseMove | InputKind::MouseMoveAbs) {
                     n.pointer_moves.fetch_add(1, Ordering::Relaxed);
                 }
@@ -1281,6 +1318,8 @@ struct InputLoop {
     out_seen: Option<u32>,
     /// Whether the pads play: false on macOS while another login session holds the console.
     desk: bool,
+    /// Both hands of a VR session, for the gamepad its controllers are. `None` outside VR.
+    vr_feel: Option<super::stream::vr::VrPadFeel>,
     #[cfg(target_os = "linux")]
     pad_wake: PadWakeup,
 }
@@ -1307,12 +1346,15 @@ impl InputLoop {
         }
         tracing::info!("gamepad: pads at rest while another login session holds the console");
         self.rest_pads();
-        for &idx in &attached {
-            let stop = self.rumble.on_level(idx as u16, (0, 0, 0, 0));
-            self.conn.send_datagram(stop);
-            for h in crate::inject::pad_buddy::BuddyHub::release_triggers() {
-                self.conn.send_datagram(h.with_pad(idx as u16).encode());
-            }
+        attached.iter().for_each(|&idx| self.let_go(idx));
+    }
+
+    /// Stops wire pad `idx`'s rumble and releases its trigger effects.
+    fn let_go(&mut self, idx: usize) {
+        let (vr, pad) = (self.vr_feel.as_ref(), idx as u16);
+        send_rumble(&self.conn, &mut self.rumble, vr, pad, (0, 0, 0, 0));
+        for h in crate::inject::pad_buddy::BuddyHub::release_triggers() {
+            send_output(&self.conn, vr, h.with_pad(pad));
         }
     }
 
@@ -1350,13 +1392,7 @@ impl InputLoop {
                 .buddy
                 .hub()
                 .withdraw(self.pads.router.buddy.id, None);
-            for &idx in &attached {
-                let stop = self.rumble.on_level(idx as u16, (0, 0, 0, 0));
-                self.conn.send_datagram(stop);
-                for h in crate::inject::pad_buddy::BuddyHub::release_triggers() {
-                    self.conn.send_datagram(h.with_pad(idx as u16).encode());
-                }
-            }
+            attached.iter().for_each(|&idx| self.let_go(idx));
             self.rumble_seen = None;
             self.out_seen = None;
         }
@@ -1434,8 +1470,8 @@ impl InputLoop {
             return;
         };
         for idx in self.wire.attached() {
-            self.conn
-                .send_datagram(self.rumble.on_level(idx as u16, lv));
+            let vr = self.vr_feel.as_ref();
+            send_rumble(&self.conn, &mut self.rumble, vr, idx as u16, lv);
         }
     }
 
@@ -1452,8 +1488,8 @@ impl InputLoop {
         };
         for idx in self.wire.attached() {
             for h in &out {
-                self.conn
-                    .send_datagram(h.clone().with_pad(idx as u16).encode());
+                let h = h.clone().with_pad(idx as u16);
+                send_output(&self.conn, self.vr_feel.as_ref(), h);
             }
         }
     }
@@ -1724,27 +1760,31 @@ impl InputLoop {
 
     /// Every tick (≤1 ms Steam Controller, ≤4 ms else, at once on a pad's wake, after every item
     /// off Linux): games block on EVIOCSFF and HID GET_REPORT. Rumble is 0xCA; rich HID-out is 0xCD, and a feature
-    /// report goes to the control task for a client that reads them there.
+    /// report goes to the control task for a client that reads them there. Both hands play what is
+    /// for the VR controllers' pad ([`send_rumble`]).
     /// While the pads rest off the console the backends pump and nothing goes out.
     fn pump_feedback(&mut self) {
-        let (conn, rumble) = (&self.conn, &mut self.rumble);
+        let (conn, rumble, vr) = (&self.conn, &mut self.rumble, self.vr_feel.as_ref());
         let (pad_tx, pad_writes) = (&self.pad_tx, self.pad_writes);
         self.pads.router.pump(
             self.desk,
-            |pad, low, high, lt, rt| {
-                conn.send_datagram(rumble.on_level(pad, (low, high, lt, rt)));
-            },
-            |h| match (h, pad_tx) {
-                (punktfunk_core::quic::HidOutput::HidRaw { pad, kind, data }, Some(tx))
-                    if pad_writes && kind == punktfunk_core::quic::HID_RAW_FEATURE =>
-                {
-                    let _ = tx.send(PadToClient::Feature(punktfunk_core::quic::PadFeature {
-                        pad,
-                        data,
-                    }));
+            |pad, low, high, lt, rt| send_rumble(conn, rumble, vr, pad, (low, high, lt, rt)),
+            |h| {
+                if vr.is_some_and(|vr| vr.output(&h)) {
+                    return;
                 }
-                (h, _) => {
-                    conn.send_datagram(h.encode());
+                match (h, pad_tx) {
+                    (punktfunk_core::quic::HidOutput::HidRaw { pad, kind, data }, Some(tx))
+                        if pad_writes && kind == punktfunk_core::quic::HID_RAW_FEATURE =>
+                    {
+                        let _ = tx.send(PadToClient::Feature(punktfunk_core::quic::PadFeature {
+                            pad,
+                            data,
+                        }));
+                    }
+                    (h, _) => {
+                        conn.send_datagram(h.encode());
+                    }
                 }
             },
         );
@@ -1862,6 +1902,8 @@ pub(super) fn input_thread(
     // per-pad `MotionCadence` histogram cannot be what the summary reads.
     counters: Arc<crate::session_status::SessionCounters>,
     knobs: super::SessionKnobs,
+    // Both hands of a VR session, for the pad its controllers are.
+    vr_feel: Option<super::stream::vr::VrPadFeel>,
 ) {
     crate::inject::raise_input_thread();
     let mut lp = InputLoop {
@@ -1896,6 +1938,7 @@ pub(super) fn input_thread(
         rumble_seen: None,
         out_seen: None,
         desk: true,
+        vr_feel,
         #[cfg(target_os = "linux")]
         pad_wake: PadWakeup::default(),
     };
@@ -2612,6 +2655,7 @@ mod tests {
                     stop,
                     Arc::new(crate::session_status::SessionCounters::default()),
                     crate::native::SessionKnobs::read(),
+                    None,
                 )
             })
         };
