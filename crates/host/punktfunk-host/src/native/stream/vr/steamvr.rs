@@ -108,9 +108,11 @@ pub(crate) trait Steamvr: Send + Sync {
     /// This account's reapers of SteamVR's app: Steam's process above the app's tree, which
     /// lives while any process of the app does.
     fn reapers(&self) -> Vec<ProcRef>;
-    /// Whether Steam runs a game of this account now, flat or VR. SteamVR is none. One read of
-    /// all of `/proc`.
-    fn game_runs(&self) -> bool;
+    /// The launch reaper of each game Steam runs for this account now, flat or VR. SteamVR is
+    /// none. One read of all of `/proc`.
+    fn games(&self) -> Vec<ProcRef>;
+    /// `(pid, parent)` for each process of this account. One read of all of `/proc`.
+    fn parents(&self) -> Vec<(u32, u32)>;
     /// Now, on the process-start clock ([`crate::procscan::launch_stamp`]).
     fn stamp(&self) -> Option<f64>;
     /// This account's SteamVR processes and reapers that started from `stamp` to `within` after
@@ -683,9 +685,12 @@ impl Steamvr for Real {
             .collect()
     }
 
-    fn game_runs(&self) -> bool {
-        let games = crate::procscan::Scanner::system().steam_games(Some(APP_ID));
-        !games.is_empty()
+    fn games(&self) -> Vec<ProcRef> {
+        crate::procscan::Scanner::system().steam_games(Some(APP_ID))
+    }
+
+    fn parents(&self) -> Vec<(u32, u32)> {
+        crate::procscan::Scanner::system().parents()
     }
 
     fn stamp(&self) -> Option<f64> {
@@ -1707,6 +1712,11 @@ pub(crate) mod fake {
     /// How long room setup takes to end once its launch client hands it `SIGTERM`: it aborts,
     /// and its core dump is written. 1 to 80 s on a box.
     const DUMP: Duration = Duration::from_secs(10);
+    /// The launch reaper of [`Fake::game`].
+    const GAME: ProcRef = ProcRef {
+        pid: 40_000,
+        start: 1,
+    };
 
     /// `real`'s home with a native Steam that holds SteamVR and no paths file, and a package with
     /// the driver.
@@ -2032,11 +2042,14 @@ pub(crate) mod fake {
         pub(crate) home_looks: AtomicU32,
         /// The number of the look for SteamVR Home that waits until this is another; 0 is none.
         pub(crate) home_held: AtomicU32,
-        /// Steam runs a game.
+        /// Steam runs the game [`GAME`].
         pub(crate) game: AtomicBool,
+        /// The launch reapers of the other games Steam runs. The process below each reaper has
+        /// the next pid.
+        pub(crate) games: Mutex<Vec<ProcRef>>,
         /// Looks for a game that Steam runs.
         pub(crate) game_looks: AtomicU32,
-        /// How many of the next looks miss the game.
+        /// How many of the next looks miss every game.
         pub(crate) game_misses: AtomicU32,
         /// Reads of Steam's folders that have begun: whether SteamVR is installed, and its
         /// launcher's capability.
@@ -2067,6 +2080,7 @@ pub(crate) mod fake {
                 home_looks: AtomicU32::new(0),
                 home_held: AtomicU32::new(0),
                 game: AtomicBool::new(false),
+                games: Mutex::default(),
                 game_looks: AtomicU32::new(0),
                 game_misses: AtomicU32::new(0),
                 disk_reads: AtomicU32::new(0),
@@ -2080,6 +2094,13 @@ pub(crate) mod fake {
 
         fn state(&self) -> std::sync::MutexGuard<'_, State> {
             self.state.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// The launch reaper of each game that runs.
+        fn running_games(&self) -> Vec<ProcRef> {
+            let mut games = self.games.lock().unwrap().clone();
+            games.extend(self.game.load(Ordering::SeqCst).then_some(GAME));
+            games
         }
 
         /// Read Steam's folders, for as long as they hang.
@@ -2398,12 +2419,20 @@ pub(crate) mod fake {
             current
         }
 
-        fn game_runs(&self) -> bool {
+        fn games(&self) -> Vec<ProcRef> {
             self.game_looks.fetch_add(1, Ordering::SeqCst);
             let missed = (self.game_misses)
                 .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                 .is_ok();
-            !missed && self.game.load(Ordering::SeqCst)
+            if missed {
+                return Vec::new();
+            }
+            self.running_games()
+        }
+
+        fn parents(&self) -> Vec<(u32, u32)> {
+            let games = self.running_games().into_iter();
+            games.map(|g| (g.pid + 1, g.pid)).collect()
         }
 
         fn stamp(&self) -> Option<f64> {
@@ -2465,7 +2494,8 @@ pub(crate) mod fake {
         }
 
         fn alive(&self, procs: &[ProcRef]) -> Vec<ProcRef> {
-            let current = self.state().some(|_| true);
+            let mut current = self.state().some(|_| true);
+            current.extend(self.running_games());
             procs
                 .iter()
                 .copied()

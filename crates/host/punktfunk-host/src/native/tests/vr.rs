@@ -5169,3 +5169,51 @@ fn the_room_screen_follows_its_desk_and_ends_with_the_session() {
     served.join().expect("the host").expect("it served");
     assert_eq!(fake_desk::CAPTURES.load(Ordering::SeqCst), 0);
 }
+
+/// A game of Steam's that drew in VR shows no desk while its launch reaper lives, however long ago
+/// it drew, and shows it until its first frame. A flat game beside it brings the desk, ten
+/// seconds after the VR game's last frame. A game with the VR game's pids and another start is a
+/// new one.
+#[test]
+fn a_game_that_drew_in_vr_never_shows_on_the_room_screen() {
+    let test = "a_game_that_drew_in_vr_never_shows_on_the_room_screen";
+    if child(test, true).is_some() {
+        return;
+    }
+    let fake = a_desk();
+    let served = host(19936, 1);
+    let (opts, _) = game(false);
+    let (vr_pid, stop) = (opts.vr_pid.clone(), opts.stop.clone());
+    let driver = drive(opts);
+    let client = dial_room(19936);
+    let vr_game = |start| crate::procscan::ProcRef { pid: 50_000, start };
+    let runs = |games: &[crate::procscan::ProcRef]| *fake.games.lock().unwrap() = games.to_vec();
+
+    runs(&[vr_game(1)]);
+    turns(&client, true);
+    vr_pid.store(50_001, Ordering::SeqCst);
+    turns(&client, false);
+    // A look a second finds the game while it draws.
+    stays(&client, false, Duration::from_secs(2));
+    vr_pid.store(0, Ordering::SeqCst);
+    stays(&client, false, Duration::from_secs(12));
+
+    fake.game.store(true, Ordering::SeqCst);
+    turns(&client, true);
+    vr_pid.store(50_001, Ordering::SeqCst);
+    turns(&client, false);
+    vr_pid.store(0, Ordering::SeqCst);
+    stays(&client, false, Duration::from_secs(8));
+    assert!(turns(&client, true) < Duration::from_secs(6));
+
+    fake.game.store(false, Ordering::SeqCst);
+    turns(&client, false);
+    runs(&[vr_game(2)]);
+    turns(&client, true);
+    runs(&[]);
+    turns(&client, false);
+    leaves(client);
+    stop.store(true, Ordering::SeqCst);
+    driver.join().expect("the driver");
+    served.join().expect("the host").expect("it served");
+}
