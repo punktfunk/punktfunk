@@ -52,6 +52,11 @@ install -Dm0644 scripts/punktfunk-web.service      "$STAGE/usr/lib/systemd/user/
 install -Dm0644 scripts/punktfunk-web-init.service "$STAGE/usr/lib/systemd/user/punktfunk-web-init.service"
 install -Dm0755 scripts/web-init.sh                "$SHAREDIR/web-init.sh"
 install -Dm0644 web/web.env.example                "$SHAREDIR/web.env.example"
+# Opens the web console signed in: a person's own inside their seat, the operator's elsewhere.
+# Here and not in the host package: the entry opens nothing on a box without the console. An
+# older host shipped this file and has no `console-url --open`: Breaks and Replaces below.
+install -Dm0644 packaging/linux/io.unom.punktfunk.webconsole.desktop \
+    "$STAGE/usr/share/applications/io.unom.punktfunk.webconsole.desktop"
 install -Dm0644 LICENSE-MIT                         "$DOCDIR/LICENSE-MIT"
 install -Dm0644 LICENSE-APACHE                      "$DOCDIR/LICENSE-APACHE"
 install -Dm0644 web/README.md                       "$DOCDIR/README.md"
@@ -83,6 +88,8 @@ Installed-Size: $INSTALLED_KB
 Section: net
 Priority: optional
 Depends: punktfunk-bun (= $VERSION)
+Breaks: punktfunk-host (<< $VERSION)
+Replaces: punktfunk-host (<< $VERSION)
 Homepage: https://git.unom.io/unom/punktfunk
 Description: punktfunk management web console (Nitro SSR on bun + React)
  The browser console for a punktfunk streaming host: status, paired devices, and the
