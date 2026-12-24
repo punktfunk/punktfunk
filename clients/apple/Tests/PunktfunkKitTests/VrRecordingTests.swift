@@ -179,13 +179,13 @@ final class VrRecordingTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
         disk.resume()
         disk.sync {}
-        write(r, .lights, lights, at: at(2))
+        for _ in 0..<2 { write(r, .lights, lights, at: at(2)) }
         r.end()
         let records = VrWrapperTests.records(try file()), kept = VrRecording.mostWaiting / (13 + lights.count)
-        XCTAssertEqual(of(.lights, records).count, kept + 1)
-        let tail = records.suffix(3)
-        XCTAssertEqual(tail.map(\.stream), [Stream.note, .lights, .note].map(\.rawValue))
-        XCTAssertEqual(tail.prefix(2).map(\.ns), [2 * ms, 2 * ms])
+        XCTAssertEqual(of(.lights, records).count, kept + 2)
+        let tail = records.suffix(4)
+        XCTAssertEqual(tail.map(\.stream), [Stream.note, .lights, .lights, .note].map(\.rawValue))
+        XCTAssertEqual(tail.prefix(3).map(\.ns), [2 * ms, 2 * ms, 2 * ms])
         XCTAssertEqual(notes(records).filter { $0.hasPrefix("dropped=") }, ["dropped=\(sent - kept)"])
         XCTAssertEqual(notes(records).last, "vr recording ended dropped=\(sent - kept) reason=end")
         let end = Date() + 60
@@ -384,10 +384,14 @@ final class VrRecordingTests: XCTestCase {
         sense!.play(output)
         while left.amplitudes.last == 0, Date() < end { Thread.sleep(forTimeInterval: 0.002) }
         core!.number.withLock { $0 = 2 }
-        let released = DispatchGroup()
+        let released = DispatchGroup(), write = DispatchSemaphore(value: 0)
+        left.stallNextWrite(until: write)
         sense!.close(in: released)
-        XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
+        bus.settle()
+        // Its release has begun and waits for the last report to go.
         left.report(at: t)
+        write.signal()
+        XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
         (sense, core, tracker) = (nil, nil, nil)
 
         let records = VrWrapperTests.records(try file())
@@ -416,12 +420,14 @@ final class VrRecordingTests: XCTestCase {
         XCTAssertEqual(of(.leftOut, records), lit.map { sent in
             sent.indices.map { $0 == 0 || (18..<37).contains($0) ? sent[$0] : 0 }
         })
+        let texts = notes(records)
+        let start = try XCTUnwrap(texts.first.flatMap { Int64($0.dropFirst("uptime_ns=".count)) })
+        let taken = try XCTUnwrap(records.first { $0.stream == Stream.leftOut.rawValue }).ns + start
+        XCTAssertGreaterThanOrEqual(taken, Int64(left.sent[0].ns), "not when it was refused")
         let shown = try XCTUnwrap(of(.shown, records).first)
         XCTAssertEqual(shown.count, 128)
         XCTAssertEqual(shown[8], UInt8(state.present))
         XCTAssertEqual([UInt8](shown[16..<72]), withUnsafeBytes(of: state.left_hand) { [UInt8]($0) })
-        let texts = notes(records)
-        let start = try XCTUnwrap(texts.first.flatMap { Int64($0.dropFirst("uptime_ns=".count)) })
         XCTAssertEqual(
             shown.withUnsafeBytes { UInt64(littleEndian: $0.load(as: UInt64.self)) }, UInt64(t + 35 * ms - start))
         XCTAssertTrue(texts.contains("sense controllers wanted"))
