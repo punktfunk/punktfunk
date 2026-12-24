@@ -884,6 +884,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pf-invite"
+version = "0.49.0"
+dependencies = [
+ "hmac 0.13.0",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "pf-v4l2dec"
 version = "0.49.0"
 dependencies = [
@@ -996,6 +1004,7 @@ dependencies = [
  "libfuzzer-sys",
  "pf-bitstream",
  "pf-dxvadec",
+ "pf-invite",
  "pf-v4l2dec",
  "pf-vaapi",
  "punktfunk-core",
