@@ -357,6 +357,10 @@ impl VrServer {
             last_pts: 0,
             delivered: 0,
         });
+        // No frame says what the dashboard did between two sessions.
+        self.hub
+            .dashboard
+            .store(dashboard::UNKNOWN, Ordering::Relaxed);
         start(&mut st);
         drop(st);
         self.hub.cond.notify_all();
@@ -414,7 +418,7 @@ impl VrServer {
     }
 
     /// SteamVR's dashboard, a [`dashboard`] code, as the driver's newest frame said it. `UNKNOWN`
-    /// before the first frame and once the driver has left. It waits for no lock.
+    /// before a session's first frame and once the driver has left. It waits for no lock.
     pub fn dashboard(&self) -> u16 {
         self.hub.dashboard.load(Ordering::Relaxed)
     }

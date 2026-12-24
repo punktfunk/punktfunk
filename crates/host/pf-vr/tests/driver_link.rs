@@ -749,7 +749,7 @@ fn the_dashboards_state_ends_with_its_driver() {
     assert_eq!(server.dashboard(), dashboard::UNKNOWN);
     let mut cap = server.open(spec(3)).unwrap();
     let control = cap.control();
-    let (opts, driver) = fake(&path, 2);
+    let (opts, driver) = fake(&path, 10);
     let deadline = Instant::now() + Duration::from_secs(30);
     for scene in [(dashboard::CLOSED, 0), (dashboard::OPEN, 883_031)] {
         opts.dashboard.store(scene.0, Ordering::Relaxed);
@@ -768,6 +768,30 @@ fn the_dashboards_state_ends_with_its_driver() {
     driver.join().unwrap().unwrap();
     until(|| !server.driver_connected());
     assert_eq!(server.dashboard(), dashboard::UNKNOWN);
+}
+
+/// A session does not begin with the dashboard's state of the last one: it may have changed while
+/// no frames came.
+#[test]
+fn a_session_begins_without_the_last_ones_dashboard() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut cap = server.open(spec(3)).unwrap();
+    let mut raw = Raw::welcomed(&path);
+    let g = raw.session();
+    raw.ready_scene(g, 0, 1, msg::range::SDR, (0, dashboard::OPEN, 0));
+    drop(cap.next_frame(within(5000)).unwrap());
+    assert!(matches!(raw.recv().unwrap().0, Msg::Free(_)));
+    assert_eq!(server.dashboard(), dashboard::OPEN);
+    drop(cap);
+    assert!(matches!(raw.recv().unwrap().0, Msg::SessionEnd(_)));
+
+    let mut cap = server.open(spec(3)).unwrap();
+    assert_eq!(server.dashboard(), dashboard::UNKNOWN);
+    let g = raw.session();
+    raw.ready_scene(g, 0, 2, msg::range::SDR, (0, dashboard::CLOSED, 0));
+    cap.next_frame(within(5000)).unwrap();
+    assert_eq!(server.dashboard(), dashboard::CLOSED);
 }
 
 /// The server's drop joins the thread that runs handshakes, so a connection mid-handshake is
