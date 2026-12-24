@@ -219,6 +219,8 @@ pub struct Ctx<'a> {
     pub pads: &'a [PadInfo],
     /// A session streams from this process. Player numbers hold still until it ends.
     pub streaming: bool,
+    /// This app's Bluetooth access is refused, as its host last said.
+    pub(crate) bluetooth_off: bool,
     pub device: &'a Device,
     /// Shell clock in seconds (spinners, pulses).
     pub t: f64,
@@ -276,6 +278,7 @@ impl<'a> Ctx<'a> {
             store: crate::store::file_store(),
             pads: &[],
             streaming: false,
+            bluetooth_off: false,
             device: &DESKTOP,
             t: 0.0,
             profiles: &profiles::NO_PROFILES,

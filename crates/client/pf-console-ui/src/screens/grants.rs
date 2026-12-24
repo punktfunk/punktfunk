@@ -20,21 +20,18 @@ use std::borrow::Cow;
 
 pub(crate) struct GrantsScreen {
     list: MenuList,
-    /// Set by the shell each frame: the host reports Bluetooth access refused.
-    pub(crate) bluetooth_off: bool,
 }
 
 impl GrantsScreen {
     pub(crate) fn new() -> GrantsScreen {
         GrantsScreen {
             list: MenuList::new(),
-            bluetooth_off: false,
         }
     }
 
     /// The switch is on and Bluetooth access is refused, so it reveals nothing.
     fn refused(&self, ctx: &Ctx) -> bool {
-        self.bluetooth_off && rows::sc2_on(ctx.settings)
+        ctx.bluetooth_off && rows::sc2_on(ctx.settings)
     }
 
     /// The device's rows; the Settings app's only where [`PadRow::AppSettings`] says.
@@ -315,7 +312,7 @@ mod tests {
             Some(pf_l10n::client::player_sc2_capture_hint())
         );
 
-        s.bluetooth_off = true;
+        ctx.bluetooth_off = true;
         s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
         assert_eq!(s.rows(&ctx), vec![PadRow::Sc2Switch, PadRow::AppSettings]);
         assert_eq!(

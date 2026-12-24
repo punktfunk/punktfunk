@@ -32,6 +32,8 @@ pub(crate) struct Testbed<S> {
     /// Its own, in memory: the presets, the saved hosts, what the screen saves.
     pub(crate) store: SnapshotStore,
     pub(crate) device: Device,
+    /// This app's Bluetooth access is refused.
+    pub(crate) bluetooth_off: bool,
     pub(crate) ui: Frame,
     /// What the screen asked for since a test last took it.
     pub(crate) fx: Outbox,
@@ -55,6 +57,7 @@ impl<S: ScreenView> Testbed<S> {
             library: LibraryShared::default(),
             store: SnapshotStore::new(Settings::default(), Vec::new()),
             device: Device::test(),
+            bluetooth_off: false,
             ui: Frame::default(),
             fx: Outbox::default(),
             t: 0.0,
@@ -71,6 +74,7 @@ impl<S: ScreenView> Testbed<S> {
         let mut ctx = Ctx {
             hosts: &self.hosts,
             device: &self.device,
+            bluetooth_off: self.bluetooth_off,
             t: self.t,
             ui: &self.ui,
             store: &self.store,
