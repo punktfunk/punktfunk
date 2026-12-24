@@ -1,6 +1,7 @@
 //! One UDP socket for QUIC and `punktfunk/2` media. A packet whose first byte has its two top
 //! bits clear is media; anything else is QUIC (RFC 9443). Neither endpoint offers QUIC bit
-//! greasing, so its peer never clears those bits on a QUIC packet toward it.
+//! greasing, so its peer never clears those bits on a QUIC packet toward it. An invite packet is
+//! neither: a client joins before it reads here, and drops the punches still to come.
 //!
 //! Client: [`client_socket`] starts a native thread that owns every read. QUIC packets go to
 //! quinn through the [`ClientSocket`] it returns; media from the host's address goes to the
@@ -345,7 +346,14 @@ impl ClientMedia {
 /// `quinn::Endpoint::new_with_abstract_socket`; the [`ClientMedia`] becomes the session's
 /// transport once the host speaks `punktfunk/2`.
 pub fn client_socket(bind: SocketAddr) -> std::io::Result<(Arc<ClientSocket>, ClientMedia)> {
-    let socket = Arc::new(UdpSocket::bind(bind)?);
+    client_socket_on(UdpSocket::bind(bind)?)
+}
+
+/// [`client_socket`] on a socket the caller bound, unconnected.
+pub(crate) fn client_socket_on(
+    socket: UdpSocket,
+) -> std::io::Result<(Arc<ClientSocket>, ClientMedia)> {
+    let socket = Arc::new(socket);
     let state = Arc::new(UdpSocketState::new((&*socket).into())?);
     super::grow_socket_buffers(&socket);
     let quic = Arc::new(Mutex::new(QuicQueue {
@@ -490,15 +498,17 @@ impl Reader {
     }
 
     /// Each datagram (each GRO segment) by its first byte. A buffer holding only the host's
-    /// media goes to the session whole, as read; QUIC and a mixed buffer's media are copied.
-    /// `read` is the socket read the buffers came from.
+    /// media goes to the session whole, as read; QUIC and a mixed buffer's media are copied. An
+    /// invite packet is dropped uncounted, whoever sent it: the host punches on for a moment
+    /// after the join. `read` is the socket read the buffers came from.
     fn route(&self, bufs: &mut [Vec<u8>], meta: &[RecvMeta], read: ReadStamp) {
+        let to_session = |s: &&[u8]| is_media(s[0]) && !pf_invite::is_invite(s);
         let mut to_quinn = Vec::new();
         for (buf, m) in bufs.iter_mut().zip(meta) {
             let stride = m.stride.max(1);
             let segs = &buf[..m.len];
             let total = segs.chunks(stride).count();
-            let media = segs.chunks(stride).filter(|s| is_media(s[0])).count();
+            let media = segs.chunks(stride).filter(to_session).count();
             for seg in segs.chunks(stride).filter(|s| !is_media(s[0])) {
                 to_quinn.push((
                     seg.to_vec(),
@@ -519,7 +529,7 @@ impl Reader {
                 continue;
             }
             if media < total {
-                for seg in segs.chunks(stride).filter(|s| is_media(s[0])) {
+                for seg in segs.chunks(stride).filter(to_session) {
                     self.hand_over(RecvBatch::single(seg.to_vec()), read, 1);
                 }
                 continue;
@@ -1246,6 +1256,57 @@ mod tests {
             assert_eq!(stats.connect_failures.total(), 0, "{host}");
             assert_eq!(socket.local_addr().unwrap().ip(), host.ip());
         }
+    }
+
+    /// An invite packet reaches neither the session nor quinn and counts as nothing, whoever
+    /// sent it, and the host's media in the same read still arrives.
+    #[test]
+    fn the_reader_drops_invite_packets() {
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
+        let (tx, rx) = sync_channel(8);
+        let quic = Arc::new(Mutex::new(QuicQueue {
+            packets: VecDeque::new(),
+            waker: None,
+        }));
+        let reader = Reader {
+            state: Arc::new(UdpSocketState::new((&*socket).into()).unwrap()),
+            socket,
+            quic: quic.clone(),
+            media: tx,
+            pool: BufPool::new(READ_BUF, 2 * BATCH),
+            stats: Arc::default(),
+            peer: Peer::default(),
+        };
+        let at = |a: &str| a.parse::<SocketAddr>().unwrap();
+        let (host, stranger) = (at("9.9.9.9:9777"), at("8.8.8.8:1"));
+        reader.stats.set_host(host);
+        let tag = [1; 8];
+        let answers = false;
+        let punch = pf_invite::Message::Punch { tag, answers }.encode();
+        let video = [0; 100];
+        let read = |from, segments: &[&[u8]]| {
+            let stride = segments[0].len();
+            let mut bufs = [segments.concat()];
+            let meta = [RecvMeta {
+                addr: from,
+                len: bufs[0].len(),
+                stride,
+                ..Default::default()
+            }];
+            reader.route(&mut bufs, &meta, ReadStamp::default());
+        };
+        read(stranger, &[&punch]);
+        read(host, &[&punch, &punch]);
+        read(host, &[&video, &video, &punch]);
+        let sizes: Vec<usize> = rx.try_iter().map(|b| b.remaining(0)).collect();
+        assert_eq!(sizes, [1, 1], "the two video packets, one each");
+        let counted = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        let stats = &reader.stats;
+        assert_eq!((counted(&stats.media), counted(&stats.foreign)), (2, 0));
+        assert_eq!(counted(&stats.quic) + counted(&stats.media_dropped), 0);
+        assert!(quic.lock().unwrap().packets.is_empty());
+        read(stranger, &[&video]);
+        assert_eq!(counted(&stats.foreign), 1);
     }
 
     /// Only Windows' `WSAENOBUFS` is a full queue; elsewhere that number is another error.

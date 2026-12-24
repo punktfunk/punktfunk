@@ -405,7 +405,12 @@ object SkiaConsole {
         if (codeSent) return
         val id = identity ?: return
         codeSent = true
-        id.deviceCode()?.let { NativeBridge.nativeConsolePush(handle, ConsolePush.DEVICE_CODE, JSONObject.quote(it)) }
+        pushDeviceCode(id, invited = false)
+    }
+
+    private fun pushDeviceCode(id: ClientIdentity, invited: Boolean) {
+        id.deviceCode(invited)
+            ?.let { NativeBridge.nativeConsolePush(handle, ConsolePush.DEVICE_CODE, JSONObject.quote(it)) }
     }
 
     private fun startEventThread() {
@@ -690,7 +695,7 @@ object SkiaConsole {
         val id = identity ?: return
         val now = android.os.SystemClock.elapsedRealtime()
         for (h in services.store.all()) {
-            if (!h.paired || h.fpHex.isEmpty()) continue
+            if (!h.answers) continue
             // Reachable means it answered the probe — an advert would say yes for a host that
             // is asleep, and this asks it a question only a live host can answer.
             if (h.id !in services.reachable) continue
@@ -941,6 +946,10 @@ object SkiaConsole {
         val entry = launchId?.let { id ->
             LibraryCache.standard(app.cacheDir).load(LibraryCache.keyFor(kh, fp), profile)?.games?.firstOrNull { it.id == id }
         }
+        // A saved host is joined through its invite ([HostServices.open]), on the ML-DSA-87
+        // identity alone, so an approval wait shows that one's code while the join runs.
+        val joins = kh?.invite != null
+        if (joins) pushDeviceCode(id, invited = true)
         val preset: StreamPreset? = presetStore.resolveFor(kh, presetId, launchId)
         val effective = settings.effectiveFor(preset)
         val ticket = HostServices.Ticket()
@@ -953,7 +962,8 @@ object SkiaConsole {
             timeoutMs = CONNECT_TIMEOUT_MS,
             preset = preset,
             profile = profile,
-            promptsUnlock = true,
+            // Its profiles list only at an address, so the prompt would have none to unlock.
+            promptsUnlock = !joins,
             overrides = entry?.overrides,
         )
         // A host the dial saves by what it presented is named by its advert, else its address.
@@ -970,6 +980,11 @@ object SkiaConsole {
                 unlock?.wipe()
             }
             watch.cancel()
+            if (joins) {
+                pushDeviceCode(id, invited = false)
+                // The join renewed the invite, or found it ended.
+                pushHosts(); pushKnownHosts()
+            }
             if (dialed is HostServices.Cancelled) return@launch
             dial = null
             if (dialed is HostServices.Connected) {
@@ -998,7 +1013,7 @@ object SkiaConsole {
                 }
             } else if (dialed is HostServices.Failed) {
                 // The console decides whether the pick goes: it reads the host's list first.
-                NativeBridge.nativeConsolePush(handle, ConsolePush.DIAL_END, dialEnd(dialed.token, dialed.said, app.resources))
+                NativeBridge.nativeConsolePush(handle, ConsolePush.DIAL_END, dialEnd(dialed.token, dialed.said, app.resources, joins))
                 resumeDiscovery()
             }
         }
@@ -1490,9 +1505,11 @@ internal fun seatWake(fp: String, id: String, reply: MgmtReply, res: Resources):
  * The console's `dial_end` push for a dial that failed with [token]: the host's own sentence
  * ([said], empty for none), else this app's words for the token. A `profile-locked` close keeps
  * the host's sentence as it is, so the prompt reopens under it or bare. The console reads a token
- * that names no refusal as a plain failure, and `crypto` as a pin that no longer matches.
+ * that names no refusal as a plain failure, and `crypto` as a pin that no longer matches. A
+ * [joins] dial names none: the console would go on to a password or a PIN, which need an address.
  */
-internal fun dialEnd(token: String, said: String, res: Resources): String {
+internal fun dialEnd(token: String, said: String, res: Resources, joins: Boolean = false): String {
+    if (joins) return JSONObject().put("msg", said.ifEmpty { res.getString(ConnectErrors.joinMessage(token)) }).toString()
     val msg = when (token) {
         PROFILE_LOCKED -> said
         else -> said.ifEmpty { res.getString(ConnectErrors.connectMessage(token, requestAccess = false)) }

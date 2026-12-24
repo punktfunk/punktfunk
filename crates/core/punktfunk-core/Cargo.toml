@@ -91,8 +91,9 @@ serde = { version = "1", features = ["derive"], optional = true }
 pf-l10n = { path = "../../../l10n", features = ["client"], optional = true }
 # The `Codec` type, re-exported from `quic`, shared with the encoder and the Windows driver.
 pf-video-codec = { path = "../pf-video-codec" }
-# `is_invite`: the host socket takes invite packets out of what quinn reads.
-pf-invite = { path = "../pf-invite", optional = true }
+# The packets a client joins an invite's host with (`client::join`), and `is_invite`: the host
+# socket takes invite packets out of what quinn reads.
+pf-invite = { path = "../pf-invite", features = ["seal"], optional = true }
 hmac = "0.13"
 spake2 = { version = "0.4", optional = true }
 # `io-util` for the `AsyncRead`/`AsyncWrite` extension traits the control framing is generic
@@ -145,6 +146,8 @@ windows-sys = { workspace = true, features = [
 if-addrs = { version = "0.15", features = ["link-local"] }
 
 [dev-dependencies]
+# The invite server the join's tests run on loopback.
+pf-invite = { path = "../pf-invite", features = ["relay"] }
 proptest = "1"
 # `hud`'s own tests read the overlay's words without the `l10n` feature.
 pf-l10n = { path = "../../../l10n", features = ["client"] }

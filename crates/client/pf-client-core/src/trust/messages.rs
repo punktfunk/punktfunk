@@ -55,6 +55,22 @@ pub fn connect_reject_message(reason: punktfunk_core::reject::RejectReason) -> S
     .into()
 }
 
+/// Why an invite led to no host, and what to do about it. It stands alone: no surface puts
+/// "Couldn't connect" before it. A device the host turned away gets [`reject_message`].
+pub fn invite_error_message(why: punktfunk_core::error::InviteError) -> &'static str {
+    use pf_l10n::client as m;
+    use punktfunk_core::error::InviteError as I;
+    match why {
+        I::ServerUnreachable => m::join_server_unreachable(),
+        I::Gone => m::join_host_away(),
+        I::Ended => m::join_ended(),
+        I::TooManyWaiting => m::join_too_many_waiting(),
+        I::AppOutdated => m::join_app_outdated(),
+        I::ServerOutdated => m::join_server_outdated(),
+        I::NoPath => m::join_no_path(),
+    }
+}
+
 /// User-facing sentence for a failed [`pair_and_save`](super::pair_and_save). Crypto is a
 /// wrong PIN; do not report a dead path or a disarmed host as one.
 pub fn pair_error_message(err: &punktfunk_core::PunktfunkError) -> String {
@@ -62,6 +78,7 @@ pub fn pair_error_message(err: &punktfunk_core::PunktfunkError) -> String {
     match err {
         E::Crypto => pf_l10n::client::pair_wrong_pin().into(),
         E::Rejected(reason, said) => reject_message(*reason, Some(said)),
+        E::Invite(why) => invite_error_message(*why).into(),
         E::Timeout => pf_l10n::client::error_host_timeout().into(),
         E::Io(_) => pf_l10n::client::error_host_unreachable().into(),
         other => {
@@ -99,6 +116,17 @@ mod tests {
             let msg = pf_l10n::get(&r.message_id()).unwrap_or_else(|| panic!("{}", r.message_id()));
             assert_eq!(connect_reject_message(r), msg.text(), "{r:?}");
         }
+    }
+
+    #[test]
+    fn every_invite_ending_has_its_own_sentence() {
+        use punktfunk_core::error::InviteError;
+        let mut seen = std::collections::HashSet::new();
+        for &(why, token) in InviteError::ALL {
+            assert!(seen.insert(invite_error_message(why)), "{token}");
+            assert_eq!(InviteError::from_token(token), Some(why));
+        }
+        assert_eq!(seen.len(), 7);
     }
 
     fn said(text: &str) -> punktfunk_core::quic::Refused {

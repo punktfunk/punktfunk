@@ -343,11 +343,24 @@ pub fn client_shared(
     remote: std::net::IpAddr,
     video: bool,
 ) -> SharedClient {
+    let socket = std::net::UdpSocket::bind(client_bind(remote));
+    client_shared_on(socket, pin, identity, alpns, remote, video)
+}
+
+/// [`client_shared`] on a socket the caller bound: one whose join opened the path to `remote`.
+pub(crate) fn client_shared_on(
+    socket: std::io::Result<std::net::UdpSocket>,
+    pin: Option<[u8; 32]>,
+    identity: Option<(&str, &str)>,
+    alpns: &[&[u8]],
+    remote: std::net::IpAddr,
+    video: bool,
+) -> SharedClient {
     let observed = Arc::new(Mutex::new(None));
     let ep = (|| {
         let verify = crate::tls::PinVerify::with_observed(pin, observed.clone());
         let client_cfg = client_config(verify, identity, alpns)?;
-        let (socket, media) = crate::transport::shared::client_socket(client_bind(remote))?;
+        let (socket, media) = crate::transport::shared::client_socket_on(socket?)?;
         let runtime = quinn::default_runtime()
             .ok_or_else(|| anyhow_result::Error::msg("no async runtime found".into()))?;
         let mut cfg = endpoint_config(video.then_some(remote));

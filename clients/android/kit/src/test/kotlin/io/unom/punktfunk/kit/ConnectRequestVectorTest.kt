@@ -2,6 +2,7 @@ package io.unom.punktfunk.kit
 
 import java.io.File
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -67,6 +68,9 @@ class ConnectRequestVectorTest {
         pqKeyPem = getString("pqKeyPem"),
         pqPinHex = getString("pqPinHex"),
         pqPinConfirmed = getBoolean("pqPinConfirmed"),
+        inviteServer = getString("inviteServer"),
+        inviteCode = getString("inviteCode"),
+        inviteRejoinHex = getString("inviteRejoinHex"),
     )
 
     /** One JSON value, whatever the key order or number spelling. */
@@ -83,8 +87,11 @@ class ConnectRequestVectorTest {
         for (i in 0 until cases.length()) {
             val case = cases.getJSONObject(i)
             val want = case.getJSONObject("json")
-            val got = JSONObject(case.getJSONObject("input").request().toJson())
+            val request = case.getJSONObject("input").request()
+            val got = JSONObject(request.toJson())
             assertTrue("${case.getString("name")}: wrote $got, not $want", same(want, got))
+            // Keys and an invite's secrets stay out of any log line that names the request.
+            assertEquals("ConnectRequest", request.toString())
         }
     }
 }

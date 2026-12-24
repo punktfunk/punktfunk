@@ -12,6 +12,7 @@ import io.unom.punktfunk.kit.discovery.WakeLoop
 import io.unom.punktfunk.kit.library.GameOverrides
 import io.unom.punktfunk.kit.library.RunningGame
 import io.unom.punktfunk.kit.security.ClientIdentity
+import io.unom.punktfunk.kit.security.HostInvite
 import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.kit.security.KnownHostStore
 import io.unom.punktfunk.kit.security.LearnedPin
@@ -21,13 +22,16 @@ import io.unom.punktfunk.models.ActiveSession
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /**
  * What one dial asks for. [pinHex] is the pinned fingerprint (empty ⇒ TOFU); [launch] a
@@ -38,7 +42,9 @@ import kotlinx.coroutines.withContext
  * the shell that dials shows the password prompt after a `profile-locked` refusal. [overrides]
  * are what the host sets for the [launch]ed game, applied over [settings] ([underHost]). [pqPin]
  * is the host's ML-DSA-87 pin and [pqConfirmed] whether a connect has run on it; [HostServices.open]
- * fills both from the saved record.
+ * fills both from the saved record. [invite] is the one to join through in place of [host],
+ * [port] and [pinHex]: a link's, or the saved record's, which [HostServices.open] fills in too.
+ * [inviteName] is the name a record made by that join starts with.
  */
 data class DialSpec(
     val settings: Settings,
@@ -57,6 +63,8 @@ data class DialSpec(
     val overrides: GameOverrides? = null,
     val pqPin: String = "",
     val pqConfirmed: Boolean = false,
+    val invite: HostInvite? = null,
+    val inviteName: String = "",
 )
 
 /** The calls [HostServices] makes below Kotlin: [JniHostNative] on device, a fake in the JVM tests. */
@@ -66,6 +74,12 @@ interface HostNative {
      * [unlock] rides this one dial and is wiped once the native call returns.
      */
     suspend fun connect(spec: DialSpec, unlock: Unlock?): Long
+
+    /** Ends the join [connect] waits on, if it waits on one. */
+    fun cancelJoin() {}
+
+    /** The rejoin token and the host's own name after a join; `null` for any other connect. */
+    fun joined(handle: Long): Pair<String, String>? = null
 
     /** The token of the last failed connect or pairing, cleared on read. */
     fun lastError(): String
@@ -113,6 +127,11 @@ interface HostNative {
 /** [HostNative] over the JNI bridge. [context] resolves the dial's mode, HDR and device name. */
 class JniHostNative(private val context: Context) : HostNative {
     override suspend fun connect(spec: DialSpec, unlock: Unlock?): Long = connectToHost(context, spec, unlock)
+    override fun cancelJoin() = NativeBridge.nativeCancelJoin()
+    override fun joined(handle: Long): Pair<String, String>? =
+        NativeBridge.nativeJoined(handle).ifEmpty { null }?.let(::JSONObject)
+            ?.let { it.getString("rejoin") to it.getString("host_name") }
+
     override fun lastError(): String = NativeBridge.nativeTakeLastError()
     override fun lastSaid(): String =
         HostText.message(NativeBridge.nativeTakeLastRefusal())?.words(context.resources).orEmpty()
@@ -184,8 +203,11 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
     /** What [dial] hands back. */
     sealed interface Dialed
 
-    /** [learned]: the ML-DSA-87 pin the connect ended on, `null` when it kept the saved one. */
-    data class Open(val handle: Long, val learned: LearnedPin? = null) : Opened
+    /**
+     * [learned]: the ML-DSA-87 pin the connect ended on, `null` when it kept the saved one.
+     * [joined]: the record a join saved, `null` for a connect at an address.
+     */
+    data class Open(val handle: Long, val learned: LearnedPin? = null, val joined: KnownHost? = null) : Opened
 
     /** [record] is the host's record after the dial; [pinned] when the dial saved it. */
     data class Connected(val session: ActiveSession, val record: KnownHost?, val pinned: Boolean) : Dialed
@@ -222,9 +244,27 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
      *
      * The ML-DSA-87 pin goes in from the record saved under [spec]'s fingerprint, and the pin the
      * connect ended on goes back to it: the rollover moves a record's pin without the shell's help.
+     * A spec or a record with an invite is joined through it. Nothing saved changes before that
+     * join got in, except that an invite the join finds ended is marked as such.
      */
     suspend fun open(spec: DialSpec, ticket: Ticket? = null, unlock: Unlock? = null): Opened {
+        if (spec.invite != null) {
+            return join(spec, withContext(Dispatchers.IO) { store.withRejoin(spec.invite) }, ticket)
+        }
         val saved = spec.pinHex.takeIf { it.isNotEmpty() }?.let(store::getByFp)
+        if (saved?.invite != null) {
+            val invite = try {
+                saved.takeUnless { it.inviteEnded }?.let { withContext(Dispatchers.IO) { store.inviteOf(it) } }
+            } catch (e: Exception) {
+                // The cause alone: a parse error's message quotes the text, which holds secrets.
+                Log.w(TAG, "saved invite not read: ${e.javaClass.simpleName}")
+                return Failed("")
+            }
+            if (invite != null) return join(spec, invite, ticket)
+            // Its secrets stayed on another phone, whose approval this device does not have.
+            store.endInvite(saved)
+            return Failed(INVITE_ENDED)
+        }
         val handle = connect(saved?.let { spec.copy(pqPin = it.pqPin, pqConfirmed = it.pqConfirmed) } ?: spec, unlock)
         if (ticket?.cancelled == true) {
             if (handle != 0L) withContext(Dispatchers.IO) { native.close(handle) }
@@ -237,12 +277,49 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
     }
 
     /**
+     * [open] through [invite], for which its pin is the whole identity of the host. A join waits
+     * for the host's operator, so a cancelled one is ended rather than left to finish: until it
+     * ends, no other dial starts.
+     */
+    private suspend fun join(spec: DialSpec, invite: HostInvite, ticket: Ticket?): Opened {
+        val asking = currentCoroutineContext()
+        val watch = CoroutineScope(Dispatchers.IO).launch {
+            while (true) {
+                // Asked again each time: the dial takes a moment to reach the join it ends.
+                if (ticket?.cancelled == true || !asking.isActive) native.cancelJoin()
+                delay(PENDING_POLL_MS)
+            }
+        }
+        val handle = try {
+            connect(spec.copy(invite = invite, pqPin = invite.pq, pqConfirmed = true, promptsUnlock = false), null)
+        } finally {
+            watch.cancel()
+        }
+        if (ticket?.cancelled == true) {
+            if (handle != 0L) withContext(Dispatchers.IO) { native.close(handle) }
+            return Cancelled
+        }
+        // NonCancellable: a session this drops would stay open with nobody to close it.
+        return withContext(Dispatchers.IO + NonCancellable) {
+            if (handle == 0L) {
+                val token = native.lastError()
+                if (token == INVITE_ENDED) store.inviteEnded(invite)
+                Failed(token, native.lastSaid())
+            } else {
+                val (rejoin, hostName) = native.joined(handle) ?: ("" to "")
+                Open(handle, joined = store.joined(invite, spec.inviteName, rejoin, hostName))
+            }
+        }
+    }
+
+    /**
      * Dials to stream. [record] is the host's saved record, or `null` for a host not saved yet;
      * [name] labels the record a first dial saves. A host with no record, or one a request-access
      * approval just let in ([requestAccess]), is saved with the identity it presented, paired
      * when it was approved or already paired, so the next dial is silent. A woken host that
      * refuses before it can stream is dialed again ([wakeRedial]) under the same overlay.
-     * [unlock] rides the first dial only; a redial sends none.
+     * [unlock] rides the first dial only; a redial sends none. A join saves its record itself
+     * ([open]) and wakes nothing.
      */
     suspend fun dial(
         spec: DialSpec,
@@ -254,7 +331,7 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
     ): Dialed {
         var dialing = spec
         var opened = open(dialing, ticket, unlock)
-        while (opened is Failed && !requestAccess) {
+        while (opened is Failed && !requestAccess && spec.invite == null && record?.invite == null) {
             val token = opened.token
             val (next, wait) = wakeRedial(dialing) { autoWake, since ->
                 native.wakeRedialDelayMs(autoWake, token, since)
@@ -271,9 +348,13 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
             Cancelled -> return Cancelled
         }
         val learned = (opened as Open).learned
-        var dialed = record
-        var pinned = false
-        if (record == null || (requestAccess && !record.paired)) {
+        val joined = opened.joined
+        var dialed = joined ?: record
+        var pinned = joined != null && record == null
+        if (joined != null) {
+            // The redial below finds the invite, with the token this join gave, by the record's key.
+            dialing = dialing.copy(invite = null, pinHex = joined.fpHex)
+        } else if (record == null || (requestAccess && !record.paired)) {
             native.fingerprint(handle).takeIf { it.isNotEmpty() }?.let { fp ->
                 val paired = requestAccess || record?.paired == true
                 val trusted = store.trust(spec.host, spec.port, record?.name ?: name, fp, paired)
@@ -285,7 +366,7 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
         // The record the dial leaves carries the pin it learned, not the one it started with.
         if (learned != null) dialed = dialed?.let { store.byId(it.id) ?: it }
         // A redial is pinned to the identity this session proved.
-        val redial = dialing.copy(pinHex = spec.pinHex.ifEmpty { native.fingerprint(handle) })
+        val redial = dialing.copy(pinHex = dialing.pinHex.ifEmpty { native.fingerprint(handle) })
         val session = SessionFactory.afterDial(
             handle, dialed, spec.settings.underHost(spec.overrides), spec.preset, store, native.mgmtPort(handle), redial,
         )
@@ -430,13 +511,15 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
     private val tracker = PresenceTracker()
 
     /**
-     * Probes every host in [saved] ([Presence.sweep]) at its address and at [liveFor]'s advert,
+     * Probes every host in [hosts] ([Presence.sweep]) at its address and at [liveFor]'s advert,
      * follows a pinned host that answered somewhere else (unless it keeps its address), and folds
-     * the answers into [reachable]. A card saved by address alone that a saved host's
-     * certificate answers is that host: it folds into the host's card
+     * the answers into [reachable]. A host with an invite is left out: it is reached through the
+     * invite, so an answer on this network says nothing. A card saved by address alone that a
+     * saved host's certificate answers is that host: it folds into the host's card
      * ([KnownHostStore.foldAnswered]). Blocking.
      */
-    fun sweep(saved: List<KnownHost>, liveFor: (KnownHost) -> DiscoveredHost?): Swept {
+    fun sweep(hosts: List<KnownHost>, liveFor: (KnownHost) -> DiscoveredHost?): Swept {
+        val saved = hosts.filter { it.invite == null }
         val up = Presence.sweep(saved, liveFor) { addr, port -> native.probe(addr, port, Presence.PROBE_MS) }
             .toMutableMap()
         var moved = false
@@ -478,5 +561,8 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
 
     private companion object {
         const val TAG = "punktfunk"
+
+        /** The one failure that says an invite is over; every other leaves it as it was. */
+        const val INVITE_ENDED = "invite-ended"
     }
 }

@@ -32,6 +32,10 @@ pub enum Status {
     /// Offline with a MAC and auto-wake on: a click wakes it first.
     OfflineWakes,
     Offline,
+    /// Joined through its invite. Nothing says beforehand whether the host answers.
+    ByInvite,
+    /// Its invite ended: only a new one gets there.
+    InviteEnded,
 }
 
 /// A host card's tile. It carries what a presence dot would: every client draws these three.
@@ -39,9 +43,9 @@ pub enum Status {
 pub enum Tile {
     /// The host answers and is paired: the brand fill.
     Lit,
-    /// The host doesn't answer: grey, its name in quieter ink.
+    /// The host doesn't answer, or its invite ended: grey, its name in quieter ink.
     Asleep,
-    /// Found on the network, or not paired yet: a tinted outline.
+    /// Found on the network, not paired yet, or joined by invite: a tinted outline.
     Outline,
 }
 
@@ -71,7 +75,8 @@ impl Found {
 
 impl Status {
     /// `host`'s card: this device's session with it first, else [`Self::from_parts`], pinned by
-    /// the record's fingerprint and woken where auto-wake is on and the record has a MAC.
+    /// the record's fingerprint and woken where auto-wake is on and the record has a MAC. A host
+    /// with an invite has no online state: its card says how it is reached.
     pub fn of(
         host: &KnownHost,
         online: bool,
@@ -84,10 +89,19 @@ impl Status {
             Some(Phase::Connecting) => Status::Connecting,
             Some(Phase::Starting(s)) => Status::Starting(s),
             Some(Phase::Streaming) => Status::Streaming,
+            None if host.invite.is_some() => Status::of_invite(!host.joins()),
             None => {
                 let wakes = auto_wake && !host.mac.is_empty();
                 Status::from_parts(online, !host.fp_hex.is_empty(), wakes, playing, here)
             }
+        }
+    }
+
+    /// The status of a card whose host is joined through an invite, `ended` or not.
+    pub fn of_invite(ended: bool) -> Status {
+        match ended {
+            true => Status::InviteEnded,
+            false => Status::ByInvite,
         }
     }
 
@@ -131,14 +145,16 @@ impl Status {
             Status::NotPaired => client::hostcard_status_not_paired().into(),
             Status::OfflineWakes => client::hostcard_status_offline_wakes().into(),
             Status::Offline => client::hostcard_status_offline().into(),
+            Status::ByInvite => client::hostcard_by_invite().into(),
+            Status::InviteEnded => client::join_ended().into(),
         }
     }
 
     /// What the card's tile says. `paired`: the record holds the host's fingerprint.
     pub fn tile(&self, paired: bool) -> Tile {
         match self {
-            Status::Offline | Status::OfflineWakes => Tile::Asleep,
-            Status::NotPaired => Tile::Outline,
+            Status::Offline | Status::OfflineWakes | Status::InviteEnded => Tile::Asleep,
+            Status::NotPaired | Status::ByInvite => Tile::Outline,
             _ if paired => Tile::Lit,
             _ => Tile::Outline,
         }
@@ -215,6 +231,34 @@ mod tests {
         );
         assert!(Status::NotPaired.live());
         assert!(!Status::OfflineWakes.live());
+    }
+
+    /// A host with an invite says how it is reached, whatever a wake or an advert would say, and
+    /// this device's session with it comes first.
+    #[test]
+    fn a_host_with_an_invite_has_no_online_state() {
+        let mut k = host("Desk", "", "ab");
+        k.mac = vec!["aa:bb:cc:dd:ee:ff".into()];
+        let invite = crate::trust::HostInvite {
+            server: "a.example".into(),
+            secret: [1; 10],
+            pq: [2; 32],
+            rejoin: None,
+            ended: false,
+        };
+        k.invite = Some(Box::new(invite));
+        for ended in [false, true] {
+            k.invite.as_mut().unwrap().ended = ended;
+            let line = k.invite.as_ref().unwrap().card_line();
+            for online in [false, true] {
+                let status = Status::of(&k, online, None, "Hades", true, false);
+                assert_eq!(status, Status::of_invite(ended));
+                assert_eq!(status.sentence(), line);
+                assert!(!status.live());
+            }
+        }
+        let streams = Status::of(&k, false, Some(Phase::Streaming), "", true, false);
+        assert_eq!(streams, Status::Streaming);
     }
 
     /// Each case of the ladder from its parts: asleep before anything, then unpinned, then

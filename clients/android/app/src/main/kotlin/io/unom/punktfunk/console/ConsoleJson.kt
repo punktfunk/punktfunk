@@ -119,7 +119,9 @@ internal object ConsoleJson {
             // suspending host sends no mDNS goodbye, so its record lingers for up to 75 minutes —
             // long enough to keep the pip green and, since `can_wake` reads `!online`, the Wake
             // row hidden.
-            val online = h.id in reachable
+            val online = h.invite == null && h.id in reachable
+            // What an address answered goes with it: a host with an invite is asked nothing.
+            val asked = h.fpHex.takeIf { h.invite == null }.orEmpty()
             val base = JSONObject()
                 .put("key", key)
                 .put("id", h.id)
@@ -131,27 +133,28 @@ internal object ConsoleJson {
                 .put("saved", true)
                 .put("online", online)
                 .put("mgmt_port", advert?.mgmtPort ?: h.mgmtPort ?: DEFAULT_MGMT_PORT)
-                .put("can_wake", !online && h.mac.isNotEmpty())
+                .put("can_wake", !online && h.invite == null && h.mac.isNotEmpty())
                 .put("auto_wake_off", !autoWake)
                 .put("clipboard_sync", h.clipboardSync)
                 .put("keep_addr", h.keepAddress)
                 .put("addrs", addressRows(h))
                 .put("last_used", h.lastUsed ?: JSONObject.NULL)
                 .put("os", advert?.os?.takeIf { it.isNotEmpty() } ?: h.os)
-                .put("actions", actionRows(hostActions[h.fpHex], res))
+                .put("actions", actionRows(hostActions[asked], res))
                 .put("pin", JSONObject.NULL)
                 .put(
                     "bound_preset",
                     h.presetId?.let { id -> presets.firstOrNull { it.id == id } }
                         ?.let(::presetChip) ?: JSONObject.NULL,
                 )
-                .put("running", running[h.fpHex]?.nowPlaying().orEmpty())
-                .put("resume", resumeJson(running[h.fpHex]?.toResume()))
+                .put("running", running[asked]?.nowPlaying().orEmpty())
+                .put("resume", resumeJson(running[asked]?.toResume()))
                 // Ids, not chips: the bind screen only compares them. Pinned copies below
                 // inherit the map — a card is the same host's shelf.
                 .put("game_presets", JSONObject(h.gamePresets))
                 .put("profile", profileJson(h))
-                .put("screens", screens[h.fpHex]?.json() ?: JSONObject.NULL)
+                .apply { h.invite?.let { put("invite_ended", it.ended) } }
+                .put("screens", screens[asked]?.json() ?: JSONObject.NULL)
             out.put(base)
             // A pinned card shares the primary tile's live state under its own key.
             for (pid in h.pinnedPresetIds.distinct()) {
@@ -233,6 +236,7 @@ internal object ConsoleJson {
             )
             .put("game_presets", JSONObject(h.gamePresets))
             .put("profile", profileJson(h))
+            .apply { h.invite?.let { put("invite_ended", it.ended) } }
     }
 
     /**

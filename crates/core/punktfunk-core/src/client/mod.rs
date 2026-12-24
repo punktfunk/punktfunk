@@ -36,6 +36,8 @@ pub use self::feedback::FeedbackOut;
 pub(crate) mod frame_channel;
 mod frame_report;
 pub mod health;
+mod join;
+pub use self::join::{Invite, Joined};
 pub mod library_watch;
 pub mod mgmt;
 mod pad_mouse;
@@ -276,6 +278,9 @@ pub struct NativeClient {
     /// What this connect changed of the host's ML-DSA-87 pin ([`ConnectParams::pq`]), for the
     /// embedder to keep. `None`: nothing.
     pub pq_pin: Option<PqPin>,
+    /// What the host told a connect that joined through [`ConnectParams::invite`], for the
+    /// embedder to keep. `None` without an invite.
+    pub joined: Option<Joined>,
     /// Host-resolved virtual pad. `Auto` = older host (assume Xbox 360, no DualSense feedback).
     pub resolved_gamepad: GamepadPref,
     /// Hello ask, kept beside the host's answer. `resolved` matches a pad only when that pad
@@ -536,6 +541,14 @@ pub struct ConnectParams {
     /// IP literal or resolvable hostname.
     pub host: String,
     pub port: u16,
+    /// Reach the host through this invite: join first, then dial the address the join found,
+    /// never `host` and `port`. Needs a host pin in `pq`, which names the host in
+    /// [`NativeClient::host_fingerprint`], and runs on the ML-DSA-87 certificates alone: `pin` is
+    /// not read. `on_pending` reports the operator's decision, which may take 10
+    /// minutes; `timeout` covers the way to the host's first answer, then the dial. A server
+    /// that doesn't know the invite has 30 s to learn it. [`NativeClient::joined`] has what to
+    /// keep.
+    pub invite: Option<Invite>,
     /// Asked-for size; the host answers in [`NativeClient::mode`].
     pub mode: Mode,
     /// The size this client shows the picture at, when smaller than `mode`
@@ -719,6 +732,7 @@ impl ConnectParams {
         ConnectParams {
             host: host.into(),
             port,
+            invite: None,
             mode,
             view: None,
             display_mm: None,
@@ -805,6 +819,10 @@ impl NativeClient {
         let (timeout, bitrate_kbps, requested_gamepad) =
             (params.timeout, params.bitrate_kbps, params.gamepad);
         let (preferred_codec, offered_codecs) = (params.preferred_codec, params.video_codecs);
+        let join_time = params
+            .invite
+            .as_ref()
+            .map_or(Duration::ZERO, |_| join::LONGEST + timeout);
         let asked_444 = params.video_caps & crate::quic::VIDEO_CAP_444 != 0;
         // RED is core-decided; HIRES is not. See `advertised_client_caps`.
         params.client_caps =
@@ -847,7 +865,7 @@ impl NativeClient {
 
         // Poll so `cancel` can abort; a parked request-access handshake has nothing to wake on.
         const READY_POLL: Duration = Duration::from_millis(50);
-        let mut deadline = std::time::Instant::now() + timeout;
+        let mut deadline = std::time::Instant::now() + timeout + join_time;
         let mut told_pending = false;
         let negotiated = loop {
             if !told_pending && shared.pending.load(Ordering::Relaxed) {
@@ -929,6 +947,7 @@ impl NativeClient {
             asked_444,
             host_fingerprint: negotiated.host_fingerprint,
             pq_pin: negotiated.pq_pin,
+            joined: negotiated.joined,
             resolved_gamepad: welcome.gamepad,
             requested_gamepad,
             resolved_bitrate_kbps: welcome.bitrate_kbps,

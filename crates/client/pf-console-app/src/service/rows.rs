@@ -109,7 +109,10 @@ impl Service {
     pub(super) fn saved_row(&self, h: &KnownHost) -> HostRow {
         let key = shared::known_host_key(h);
         let advert = self.adverts().find(|d| same_host(h, d));
-        let online = advert.is_some() || self.reachable.get(&key).copied().unwrap_or(false);
+        let invite_ended = h.invite.as_ref().map(|i| i.ended);
+        // A join goes through the invite server, so an answer on this network says nothing.
+        let online = invite_ended.is_none()
+            && (advert.is_some() || self.reachable.get(&key).copied().unwrap_or(false));
         HostRow {
             // The store record's own id, which is what the shell's default host names.
             id: h.id.clone(),
@@ -124,6 +127,7 @@ impl Service {
             paired: h.is_paired(),
             saved: true,
             online,
+            invite_ended,
             // The live advert first, then what was saved from an earlier one: reading only the
             // advert is how a host on a moved management port loses its library the moment
             // mDNS goes quiet.
@@ -131,7 +135,7 @@ impl Service {
                 .and_then(|d| d.mgmt_port)
                 .or(h.mgmt_port)
                 .unwrap_or(DEFAULT_MGMT_PORT),
-            can_wake: !online && !h.mac.is_empty(),
+            can_wake: !online && invite_ended.is_none() && !h.mac.is_empty(),
             // OK on a sleeping host wakes it only while Auto-wake is on.
             auto_wake_off: !self.store.with(|s| s.settings.auto_wake),
             // This client has no per-host clipboard flag; see `ConsoleCmd::SetClipboard`.
@@ -238,6 +242,7 @@ fn discovered_row(d: &DiscoveredHost) -> HostRow {
         saved: false,
         // It is answering mDNS right now, which is the whole of what "online" claims.
         online: true,
+        invite_ended: None,
         mgmt_port: d.mgmt_port.unwrap_or(DEFAULT_MGMT_PORT),
         can_wake: false,
         auto_wake_off: false,

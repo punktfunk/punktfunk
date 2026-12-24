@@ -318,7 +318,8 @@ internal fun endedLine(context: Context, handle: Long, end: SessionEndClass): St
 /**
  * The host's actions, fetched at session start and every five minutes, never when the ring opens:
  * two of these buttons shut a machine down, and buttons that appear under a moving finger are a
- * hazard. Empty toward an older host, an unreachable one, or without [host]'s record.
+ * hazard. Empty toward an older host, an unreachable one, one joined through an invite, or
+ * without [host]'s record.
  */
 @Composable
 internal fun rememberHostActions(handle: Long, host: KnownHost?): State<List<HostActions.Action>> {
@@ -326,7 +327,7 @@ internal fun rememberHostActions(handle: Long, host: KnownHost?): State<List<Hos
     val actions = remember(handle) { mutableStateOf<List<HostActions.Action>>(emptyList()) }
     LaunchedEffect(handle) {
         val kh = host ?: return@LaunchedEffect
-        if (kh.fpHex.isEmpty()) return@LaunchedEffect
+        if (kh.fpHex.isEmpty() || kh.invite != null) return@LaunchedEffect
         val identity = withContext(Dispatchers.IO) {
             (IdentityStore(context).load() as? IdentityLoad.Ok)?.identity
         } ?: return@LaunchedEffect
@@ -342,7 +343,8 @@ internal fun rememberHostActions(handle: Long, host: KnownHost?): State<List<Hos
 
 /**
  * The game this device launched that this stream plays: the ring's End game. Read when the stream
- * starts and each time the ring opens ([ringOpen]); a failed read offers no End game.
+ * starts and each time the ring opens ([ringOpen]); a failed read offers no End game, and
+ * neither does a host joined through an invite, which has no address to ask at.
  */
 @Composable
 internal fun rememberStreamedGame(handle: Long, host: KnownHost?, ringOpen: Boolean): State<RunningGame?> {
@@ -350,7 +352,7 @@ internal fun rememberStreamedGame(handle: Long, host: KnownHost?, ringOpen: Bool
     val game = remember(handle) { mutableStateOf<RunningGame?>(null) }
     LaunchedEffect(handle, ringOpen) {
         val kh = host ?: return@LaunchedEffect
-        if (kh.fpHex.isEmpty()) return@LaunchedEffect
+        if (kh.fpHex.isEmpty() || kh.invite != null) return@LaunchedEffect
         val identity = withContext(Dispatchers.IO) {
             (IdentityStore(context).load() as? IdentityLoad.Ok)?.identity
         } ?: return@LaunchedEffect

@@ -11,8 +11,10 @@
 //! Portable, so these tables run on every target, the Mac included. `orchestrate` builds the
 //! plans, spawns the session and re-exports every item here.
 
-use crate::trust::{same_pin, KnownHost, KnownHosts};
+use crate::deeplink::DeepLink;
+use crate::trust::{same_pin, HostInvite, KnownHost, KnownHosts};
 use punktfunk_core::discovery::DiscoveredHost;
+use punktfunk_core::error::InviteError;
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
 use std::time::Duration;
 
@@ -92,6 +94,8 @@ pub struct HostTarget {
     /// a plan-holder has no [`KnownHost`]. `None` = unknown, fall back to
     /// [`crate::library::DEFAULT_MGMT_PORT`].
     pub mgmt_port: Option<u16>,
+    /// The connect joins the host through this and dials no address.
+    pub invite: Option<Box<HostInvite>>,
 }
 
 /// What a target asks of the trust gate, by where it came from.
@@ -137,7 +141,30 @@ impl HostTarget {
             mac: d.mac.clone(),
             id: None,
             mgmt_port: d.mgmt_port,
+            invite: None,
         }
+    }
+
+    /// The host an invite link leads to, `None` for any other link. It goes by the name in the
+    /// link, else by the start of its pin, and never by a saved host's: the link is text from
+    /// whoever sent it. A saved host that holds the link's ML-DSA-87 pin
+    /// ([`KnownHosts::invited`]) lends its record and its rejoin token.
+    pub fn invited(link: &DeepLink, known: &KnownHosts) -> Option<HostTarget> {
+        let invite = link.invite.as_ref()?;
+        let saved = known.invited(invite).map(|i| &known.hosts[i]);
+        let new = || {
+            let port = crate::deeplink::DEFAULT_PORT;
+            HostTarget::typed(String::new(), String::new(), port).dialing(&invite.key())
+        };
+        let pin_start = || crate::trust::hex(&invite.pq)[..8].to_string();
+        Some(HostTarget {
+            name: link.name.clone().unwrap_or_else(pin_start),
+            invite: Some(Box::new(HostInvite {
+                rejoin: saved.and_then(|h| h.invite.as_ref()?.rejoin),
+                ..invite.clone()
+            })),
+            ..saved.map_or_else(new, HostTarget::from)
+        })
     }
 
     /// The host a link claims: its name as claimed, else its address, and the pin the link
@@ -172,7 +199,8 @@ impl HostTarget {
         }
     }
 
-    /// The pin to dial with. The session refuses to dial without one.
+    /// The pin to dial with. The session refuses to dial without one. For a host only ever
+    /// joined it is the key of its record ([`KnownHost::fp_hex`]), and its invite has the pin.
     pub fn pin(&self) -> Option<&str> {
         match &self.asked {
             Asked::Pin(fp) => Some(fp),
@@ -219,6 +247,7 @@ impl From<&KnownHost> for HostTarget {
             mac: h.mac.clone(),
             id: h.id.clone(),
             mgmt_port: h.mgmt_port,
+            invite: h.invite.clone(),
         }
     }
 }
@@ -329,6 +358,9 @@ pub enum ExitRoute {
     Silent,
     /// Back to the hosts with this sentence.
     Banner(String),
+    /// A join did not get in, and `msg` says why on its own. The host may have no card yet, so
+    /// a surface of its own says it. `again`: the same invite may still get in.
+    NotJoined { msg: String, again: bool },
     /// Pairing is the only way past a rejected pin: the pair screen or dialog, with this sentence.
     Repair(String),
     /// The host refused profile `id` as unknown. A seat host says so for a stale seat too, so
@@ -398,6 +430,7 @@ pub fn exit_route(
         ConnectOutcome::TrustRejected(_) => {
             ExitRoute::Repair(pf_l10n::client::dial_fingerprint_changed().into())
         }
+        ConnectOutcome::JoinFailed { msg, .. } => ExitRoute::Banner(msg.clone()),
         ConnectOutcome::ConnectFailed(msg) => {
             ExitRoute::Banner(pf_l10n::client::dial_connect_failed(msg))
         }
@@ -526,10 +559,11 @@ pub struct Connect {
 impl Connect {
     /// A click. `asleep`: the caller reads the host as asleep. `auto_wake` is the setting, read
     /// now. Asleep with a MAC and auto-wake on, the packet goes first and a failed dial wakes
-    /// the host. A host with no MAC has no packet to send, so its failed dial ends as one.
+    /// the host. A host with no MAC has no packet to send, so its failed dial ends as one, and
+    /// so does the join of a host with an invite.
     pub fn start(req: ConnectRequest, asleep: bool, auto_wake: bool) -> Connect {
         let mut attempt = ConnectAttempt::default();
-        if asleep && auto_wake && !req.host.mac.is_empty() {
+        if asleep && auto_wake && !req.host.mac.is_empty() && req.host.invite.is_none() {
             attempt.arm_wake(&req.host);
         }
         let dialed = req.host.clone();
@@ -550,9 +584,13 @@ impl Connect {
         &self.req
     }
 
-    /// The trust gate: [`trust_route`], and what its pairing surface may offer.
+    /// The trust gate: [`trust_route`], and what its pairing surface may offer. An invite brings
+    /// the host's ML-DSA-87 pin, and the host's operator decides, so its host needs no pairing here.
     pub fn gate(&self, known: &KnownHosts) -> Gate {
         let (host, optional) = (&self.req.host, self.req.pair_optional);
+        if let (Some(_), Some(fp)) = (&host.invite, host.pin()) {
+            return Gate::Dial { fp_hex: fp.into() };
+        }
         match trust_route(known, host.asked(), &host.addr, host.port, optional) {
             TrustRoute::Pinned(fp_hex) => Gate::Dial { fp_hex },
             TrustRoute::OfferTofu(fp_hex) => Gate::Tofu { fp_hex },
@@ -573,8 +611,10 @@ impl Connect {
         }
     }
 
-    /// A dial of `fp_hex`, the pin the gate settled on. `tofu`: it is an advertised pin.
+    /// A dial of `fp_hex`, the pin the gate settled on. `tofu`: it is an advertised pin, which
+    /// a join has none of.
     pub fn dial(&mut self, fp_hex: &str, tofu: bool, who: WhoPlays) -> DialSpec {
+        let tofu = tofu && self.req.host.invite.is_none();
         let profile = who.profile.as_ref().and_then(|p| p.as_deref());
         self.attempt
             .dial(tofu, profile, who.redial, who.unlock.is_some());
@@ -598,9 +638,30 @@ impl Connect {
         self.attempt.on_ready().then(|| self.dialed.clone())
     }
 
-    /// The session is gone: where its exit leads. The dial's facts and the wake go with it.
+    /// The session is gone: where its exit leads. The dial's facts and the wake go with it. A
+    /// join has no PIN to pair with, so where another connect pairs again it needs a new invite.
+    /// One that ended before its first picture is [`ExitRoute::NotJoined`].
     pub fn on_exit(&mut self, outcome: &ConnectOutcome, log: Option<&str>) -> ExitRoute {
-        self.attempt.on_exit(&self.dialed, outcome, log)
+        let ready = self.attempt.ready;
+        let route = self.attempt.on_exit(&self.dialed, outcome, log);
+        if self.req.host.invite.is_none() || matches!(outcome, ConnectOutcome::Ended(_)) {
+            return route;
+        }
+        let msg = match (route, outcome) {
+            (ExitRoute::Repair(_), _) => pf_l10n::client::join_identity_changed().into(),
+            // The host lists its profiles only at an address: no second look, no prompt.
+            (ExitRoute::RedialProfile { msg, .. }, _) => return ExitRoute::ForgetProfileThen(msg),
+            (ExitRoute::Unlock { .. }, ConnectOutcome::Refused { msg, .. }) => msg.clone(),
+            (ExitRoute::Banner(msg), _) => msg,
+            (route, _) => return route,
+        };
+        match ready {
+            true => ExitRoute::Banner(msg),
+            false => ExitRoute::NotJoined {
+                msg,
+                again: outcome.joins_again(),
+            },
+        }
     }
 
     /// The wake wait found the host at `at`: the next dial goes there, the request intact.
@@ -858,6 +919,11 @@ pub enum ConnectOutcome {
         msg: String,
         reason: punktfunk_core::reject::RejectReason,
     },
+    /// The invite led to no host. `msg` says what to do, so it stands alone.
+    JoinFailed {
+        msg: String,
+        why: InviteError,
+    },
     /// No pin, or the pin no longer matches. Never retried silently.
     TrustRejected(String),
     /// The session died without a contract line. `-1` = no exit code (a Unix signal).
@@ -879,6 +945,14 @@ impl ConnectOutcome {
         cancelled: bool,
     ) -> ConnectOutcome {
         match (code, error) {
+            (
+                _,
+                Some(SessionError {
+                    msg,
+                    invite: Some(why),
+                    ..
+                }),
+            ) => ConnectOutcome::JoinFailed { msg, why },
             (_, Some(e)) if e.trust_rejected => ConnectOutcome::TrustRejected(e.msg),
             (
                 _,
@@ -892,6 +966,23 @@ impl ConnectOutcome {
             (0, None) => ConnectOutcome::Ended(ended),
             _ if cancelled => ConnectOutcome::Cancelled,
             (code, None) => ConnectOutcome::RendererFailed { code },
+        }
+    }
+
+    /// Whether another join with the same invite, app and server can end differently.
+    fn joins_again(&self) -> bool {
+        use punktfunk_core::reject::RejectReason as R;
+        match self {
+            ConnectOutcome::JoinFailed { why, .. } => !matches!(
+                why,
+                InviteError::Ended | InviteError::AppOutdated | InviteError::ServerOutdated
+            ),
+            ConnectOutcome::Refused { reason, .. } => !matches!(
+                reason,
+                R::WireVersionMismatch | R::HostNeedsUpdate | R::AccessExpired | R::PairAgain
+            ),
+            ConnectOutcome::TrustRejected(_) => false,
+            _ => true,
         }
     }
 
@@ -914,6 +1005,7 @@ impl ConnectOutcome {
             ConnectOutcome::Ended(None) | ConnectOutcome::Cancelled => None,
             ConnectOutcome::TrustRejected(msg)
             | ConnectOutcome::ConnectFailed(msg)
+            | ConnectOutcome::JoinFailed { msg, .. }
             | ConnectOutcome::Refused { msg, .. }
             | ConnectOutcome::Ended(Some(msg)) => Some(msg.clone()),
             ConnectOutcome::RendererFailed { code: -1 } => {
@@ -973,6 +1065,8 @@ pub struct SessionError {
     /// The host's typed refusal (`"refused": "<token>"`). A token this build doesn't know
     /// reads as `None`, an untyped failure.
     pub refused: Option<punktfunk_core::reject::RejectReason>,
+    /// Why the invite led to no host (`"invite": "<token>"`), read as `refused` is.
+    pub invite: Option<InviteError>,
 }
 
 #[cfg(test)]
@@ -1729,12 +1823,22 @@ pub(crate) mod tests {
             msg: msg.into(),
             trust_rejected,
             refused,
+            invite: None,
         };
         let trust = O::from_exit(3, Some(err("pin", true, None)), None, false);
         assert_eq!(trust, O::TrustRejected("pin".into()));
         assert!(!trust.warrants_wake(), "the host answered");
         let failed = O::from_exit(2, Some(err("no route", false, None)), None, false);
         assert_eq!(failed, O::ConnectFailed("no route".into()));
+        let ended = SessionError {
+            invite: Some(InviteError::Ended),
+            ..err("Ask for a new one.", false, None)
+        };
+        let joined = O::from_exit(2, Some(ended), None, false);
+        let why = InviteError::Ended;
+        let msg = "Ask for a new one.".into();
+        assert_eq!(joined, O::JoinFailed { msg, why });
+        assert!(!joined.warrants_wake(), "a join has no address to wake");
         assert!(failed.warrants_wake());
         let busy = O::from_exit(2, Some(err("busy", false, Some(R::Busy))), None, false);
         assert_eq!(
@@ -1783,6 +1887,78 @@ pub(crate) mod tests {
             assert!(bare.ends_with("Check the app's log."), "{bare}");
             let console = ConnectOutcome::RendererFailed { code }.console_banner(None);
             assert!(console.unwrap().ends_with("Check the app's log."));
+        }
+    }
+
+    /// A join has no PIN to fall back on and no wake. One that never got in says so on a surface
+    /// of its own, with a retry where the same invite may still get in. Any later end is the
+    /// stream's.
+    #[test]
+    fn a_failed_join_says_so_and_never_pairs() {
+        use punktfunk_core::reject::RejectReason as R;
+        use ExitRoute::*;
+        let code = "abcdefghjkmnpqrs";
+        let url = format!(
+            "punktfunk://invite/{code}?server=a.example&pq={}",
+            "b1".repeat(32)
+        );
+        let link = crate::deeplink::parse(&url).unwrap();
+        let host = HostTarget::invited(&link, &KnownHosts::default()).unwrap();
+        let joined = |why| ConnectOutcome::JoinFailed {
+            msg: "no".into(),
+            why,
+        };
+        let refused = |reason| ConnectOutcome::Refused {
+            msg: "no".into(),
+            reason,
+        };
+        let not_joined = |again| NotJoined {
+            msg: "no".into(),
+            again,
+        };
+        let moved = NotJoined {
+            msg: pf_l10n::client::join_identity_changed().into(),
+            again: false,
+        };
+        let over = ConnectOutcome::Ended(Some("no".into()));
+        for (ready, outcome, want) in [
+            (false, joined(InviteError::Gone), not_joined(true)),
+            (false, joined(InviteError::NoPath), not_joined(true)),
+            (false, joined(InviteError::Ended), not_joined(false)),
+            (false, joined(InviteError::AppOutdated), not_joined(false)),
+            (false, refused(R::Denied), not_joined(true)),
+            (false, refused(R::WireVersionMismatch), not_joined(false)),
+            (false, refused(R::PairAgain), moved.clone()),
+            (false, ConnectOutcome::TrustRejected("no".into()), moved),
+            (false, refused(R::ProfileLocked), not_joined(true)),
+            (
+                false,
+                refused(R::ProfileUnknown),
+                ForgetProfileThen("no".into()),
+            ),
+            (false, ConnectOutcome::Cancelled, Silent),
+            (false, over.clone(), Banner("no".into())),
+            (true, joined(InviteError::Gone), Banner("no".into())),
+        ] {
+            let request = ConnectRequest {
+                host: host.clone(),
+                ..ConnectRequest::default()
+            };
+            let mut c = Connect::start(request, true, true);
+            let kid = WhoPlays {
+                profile: Some(Some("kid".into())),
+                ..WhoPlays::default()
+            };
+            let fp = host.pin().unwrap();
+            c.dial(fp, true, kid);
+            if ready {
+                assert_eq!(c.on_ready(), None, "no pin to trust on first use");
+            }
+            assert_eq!(
+                c.on_exit(&outcome, None),
+                want,
+                "{outcome:?}, ready {ready}"
+            );
         }
     }
 }

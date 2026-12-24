@@ -52,13 +52,14 @@ sealed interface StartScreen {
          * The host a bare launch opens on, and how it was chosen. The explicit [id] wins when it
          * names a paired record; else the sole paired record; else nothing.
          *
-         * Paired-only, because a launch cannot pair — an unpaired host would be a dead landing.
+         * Only hosts that answer ([KnownHost.answers]), because a launch cannot pair and a host
+         * joined through an invite has no library — either would be a dead landing.
          * A dangling id falls through to the derived rule, which is why forgetting a host needs
          * no write hook. Ids are compared case-insensitively: the Apple client stores an
          * uppercase `UUID.uuidString` under the same key name.
          */
         fun defaultHost(id: String?, hosts: List<KnownHost>): DefaultHost {
-            val paired = hosts.filter { it.paired && it.fpHex.isNotEmpty() }
+            val paired = hosts.filter { it.answers }
             val want = id?.lowercase()
             if (!want.isNullOrEmpty()) {
                 paired.firstOrNull { it.id.lowercase() == want }

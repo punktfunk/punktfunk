@@ -136,8 +136,12 @@ lets the other's packets in.
 **Knock**: an unpaired device asking for access. A knock through an invite reaches the host by way
 of the invite server, not over QUIC.
 
-**Rejoin token**: random bytes a host gives each device it lets in through an invite. A knock that
-carries them needs no operator, for as long as the device's pairing record is in force.
+**Join**: what a device with an invite does before it dials. It knocks through the invite server,
+waits for the host's answer, then punches. The stream runs on the socket that joined.
+
+**Rejoin token**: 16 random bytes the host gives each device it lets in through an invite. A later
+knock that proves the device holds them needs no operator, for as long as the device's pairing
+record is in force.
 
 ## Video
 

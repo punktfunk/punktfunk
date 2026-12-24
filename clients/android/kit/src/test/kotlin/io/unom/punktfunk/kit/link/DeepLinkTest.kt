@@ -68,6 +68,34 @@ class DeepLinkVectorTest {
     }
 
     @Test
+    fun everyInviteVectorAgrees() {
+        val cases = vectors.getJSONArray("invite").objects()
+        assertTrue("the invite cases are part of the contract", cases.size >= 33)
+        for (case in cases) {
+            val name = case.getString("name")
+            val result = DeepLinks.parse(case.getString("url"))
+            if (case.has("error")) {
+                val refusal = result as? DeepLinkResult.Refused ?: throw AssertionError("$name: parsed")
+                assertEquals(name, case.getString("error"), refusal.error.code)
+                assertTrue("$name: a refusal must be explainable", refusal.message() is Say.Msg)
+                continue
+            }
+            val link = (result as? DeepLinkResult.Parsed)?.link ?: throw AssertionError("$name: refused, $result")
+            val want = case.getJSONObject("expect")
+            assertEquals(name, want.getString("route"), link.route.word)
+            assertEquals("$name code", want.getString("code"), link.invite?.code)
+            assertEquals("$name server", want.getString("server"), link.invite?.server)
+            assertEquals("$name pq", want.getString("pq"), link.pq)
+            assertEquals("$name pq", want.getString("pq"), link.invite?.pq)
+            assertEquals("$name name", want.optStringOrNull("name"), link.name)
+            // A join doesn't prove a P-256 certificate, so no link files anything under one.
+            assertNull("$name fp", link.fp)
+            assertFalse("$name says the code", link.invite!!.code in "$result")
+            if (case.has("emit")) assertEquals("$name emit", case.getString("emit"), link.toUrl())
+        }
+    }
+
+    @Test
     fun everyForHostRowAgrees() {
         for (case in vectors.getJSONArray("for_host").objects()) {
             val h = case.getJSONObject("host")

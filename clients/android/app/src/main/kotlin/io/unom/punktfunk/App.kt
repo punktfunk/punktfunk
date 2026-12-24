@@ -115,7 +115,9 @@ fun App(forceGamepadUi: Boolean = false) {
     // …AND it actually came up: a console whose native create failed or whose render thread died
     // ([SkiaConsole.healthy], observable) would front a SurfaceView nothing ever paints — a gray
     // screen with a working pad probe, which is worse than the touch UI it replaced.
-    val gamepadUi = skiaConsole && SkiaConsole.healthy && gamepadUiActive(
+    // …AND no join is up: its prompts are Compose, which the console's surface would keep the pad from.
+    val joinFlow = remember { JoinFlow.shared(context) }
+    val gamepadUi = skiaConsole && SkiaConsole.healthy && joinFlow.stage == null && gamepadUiActive(
         settings.gamepadUiEnabled, settings.gamepadUiMode, controllerConnected || padHeldByStream, tv,
         forceGamepadUi,
     )
@@ -216,8 +218,18 @@ fun App(forceGamepadUi: Boolean = false) {
     // already being streamed is the one exception, and its right answer is to do nothing — the
     // intent has already brought the app forward, which is exactly what "focus it" means here.
     val pendingLink = activity?.pendingDeepLink
+    // An invite's join screen is above both shells, so neither sees such a link.
+    val invited = remember(pendingLink) {
+        pendingLink?.let(DeepLinks::parse)?.let { it as? DeepLinkResult.Parsed }?.link?.takeIf { it.invite != null }
+    }
+    val shellLink = pendingLink.takeIf { invited == null }
     LaunchedEffect(pendingLink, session) {
         val url = pendingLink ?: return@LaunchedEffect
+        if (invited != null && session == null) {
+            activity.pendingDeepLink = null
+            joinFlow.ask(invited)
+            return@LaunchedEffect
+        }
         // Not streaming: the Hosts tab routes it, so a link that finds another tab up shows it.
         val live = session ?: run {
             tab = Tab.Connect
@@ -357,6 +369,7 @@ fun App(forceGamepadUi: Boolean = false) {
         ConnectModal(ConnectPhase.Connecting(name), onCancel = { job.cancel(); redialing = null }, onRetry = {})
     }
     redialUnlock?.let { UnlockPromptDialog(it) }
+    if (session == null) JoinPrompts(joinFlow)
 
     AnimatedContent(
         targetState = session,
@@ -413,7 +426,7 @@ fun App(forceGamepadUi: Boolean = false) {
                 settings = settings,
                 onSettingsChange = { settings = it; settingsStore.save(it) },
                 onConnected = { padHeldByStream = true; owner.open(it) },
-                deepLink = pendingLink,
+                deepLink = shellLink,
                 onDeepLinkHandled = { activity?.pendingDeepLink = null },
                 reopenLibrary = reopenLibrary,
                 onReopenLibraryHandled = { reopenLibrary = null },
@@ -424,7 +437,7 @@ fun App(forceGamepadUi: Boolean = false) {
                         settings = settings,
                         onConnected = { owner.open(it) },
                         onSettingsChange = { settings = it; settingsStore.save(it) },
-                        deepLink = pendingLink,
+                        deepLink = shellLink,
                         onDeepLinkHandled = { activity?.pendingDeepLink = null },
                         // A card's Browse library: the Library tab, on that card's shelf.
                         onOpenLibrary = { kh, pinId -> showShelf(kh.id, pinId) },

@@ -307,13 +307,15 @@ pub enum Ask {
 }
 
 /// Whether a connect asks `record`'s host who plays. The host lists its profiles only to a
-/// device it has paired; a host trusted on first use refuses this device the list.
+/// device it has paired; a host trusted on first use refuses this device the list, and one
+/// with an invite has no address to ask at.
 pub fn asks(record: Option<&KnownHost>) -> bool {
-    record.is_some_and(|h| h.paired)
+    record.is_some_and(KnownHost::answers)
 }
 
-/// Who plays on `record`'s host for one connect, and the saved pick afterwards. A host the
-/// connect doesn't ask ([`asks`]) dials with `link` alone. `fetch` reads the host's list, on a
+/// Who plays on `record`'s host for one connect, and the saved pick afterwards. A host this
+/// device isn't paired with dials with `link` alone. One the connect doesn't ask ([`asks`])
+/// reads as one whose list failed. `fetch` reads the host's list, on a
 /// desktop shell [`fetch_within`] with [`ASK_BUDGET`]. A list that came late or failed (`None`)
 /// dials with `link`, else the saved pick, by its id. A list goes through [`picker_decision`].
 /// `link` is a link's `as=`, for this connect only.
@@ -323,11 +325,11 @@ pub fn ask(
     fetch: impl FnOnce() -> Option<Option<Vec<ListedProfile>>>,
 ) -> (Ask, Option<ProfilePick>) {
     let saved = record.and_then(|h| h.profile.as_ref());
-    if !asks(record) {
+    if !record.is_some_and(|h| h.paired) {
         let send = link.map(str::to_string);
         return (Ask::Dial { send, row: None }, saved.cloned());
     }
-    let Some(listed) = fetch() else {
+    let Some(listed) = asks(record).then(fetch).flatten() else {
         let send = link
             .map(str::to_string)
             .or_else(|| saved.map(|p| p.id.clone()));
@@ -1138,6 +1140,18 @@ mod tests {
             let (got, _) = ask(record, None, || None);
             assert_eq!(got, dial(None), "{case}, no link");
         }
+
+        // A host with an invite is not asked either, and still plays as the saved pick.
+        let link = "punktfunk://invite/abcdefghjkmnpqrs?server=a.example&pq=";
+        let link = format!("{link}{}", "d".repeat(64));
+        let link = crate::deeplink::parse(&link).unwrap();
+        let joined = KnownHost {
+            invite: link.invite.map(Box::new),
+            ..host(Some(&kid))
+        };
+        assert!(joined.invite.is_some() && !asks(Some(&joined)));
+        let (got, _) = ask(Some(&joined), None, || panic!("not asked"));
+        assert_eq!(got, dial(Some("kid")));
 
         // The list read again after the host refused `kid` as unknown.
         for (case, fetched, want) in [

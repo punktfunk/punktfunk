@@ -53,6 +53,8 @@ pub(crate) struct Negotiated {
     pub(crate) host_fingerprint: [u8; 32],
     /// [`super::NativeClient::pq_pin`].
     pub(crate) pq_pin: Option<super::PqPin>,
+    /// [`super::NativeClient::joined`].
+    pub(crate) joined: Option<super::Joined>,
     /// Host clock minus client clock (ns). `0` = no skew handshake (old host or synced clocks).
     pub(crate) clock_offset_ns: i64,
     /// Connect-time min RTT (ns). `None` = host never answered, so mid-stream re-sync stays off.

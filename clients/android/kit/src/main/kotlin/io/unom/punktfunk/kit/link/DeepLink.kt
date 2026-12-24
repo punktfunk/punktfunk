@@ -3,6 +3,7 @@ package io.unom.punktfunk.kit.link
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.Say
 import io.unom.punktfunk.kit.say
+import io.unom.punktfunk.kit.security.HostInvite
 import io.unom.punktfunk.kit.security.KnownHost
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
@@ -17,6 +18,7 @@ import java.nio.charset.StandardCharsets
  * ```text
  * punktfunk://connect/<host-ref>[?fp=<64-hex>][&pq=<64-hex>][&host=<addr[:port]>][&launch=<id>]
  *                               [&preset=<ref>][&as=<profile>][&name=<label>]
+ * punktfunk://invite/<code>?server=<host[:port]>&pq=<64-hex>&name=<label>
  * ```
  *
  * The invariant the grammar exists to keep: **a URL may only ever do what a click on an existing
@@ -24,7 +26,8 @@ import java.nio.charset.StandardCharsets
  * on this device — a host record, a settings preset, a library id — and never values: no
  * resolution, no bitrate, no codec. A web page must not be able to shape a session beyond picking
  * among the user's own configurations. `pair` is deliberately not a route and never will be;
- * pairing stays an interactive ceremony.
+ * pairing stays an interactive ceremony. `invite` is the one route that may name a host this
+ * device has not met: it opens the join screen, and the host's operator approves the device.
  *
  * `pf://` parses as an alias so a hand-typed or legacy link still works, but nothing ever *emits*
  * or registers it.
@@ -86,6 +89,7 @@ object DeepLinks {
             "connect" -> LinkRoute.CONNECT
             "wake" -> LinkRoute.WAKE
             "browse" -> LinkRoute.BROWSE
+            "invite" -> return parseInvite(hostRefRaw, query)
             "pair" -> return DeepLinkResult.Refused(LinkError.PAIR_REFUSED)
             else -> return DeepLinkResult.Refused(LinkError.UNKNOWN_ROUTE, routeWord)
         }
@@ -171,6 +175,58 @@ object DeepLinks {
         )
     }
 
+    /**
+     * The `invite` route. [code] is the invite's secret, so no refusal carries it. The first of a
+     * repeated parameter wins and one an invite has no use for is ignored, as on the other routes.
+     * `fp` is one of those: a join doesn't prove it, so nothing may be filed under it.
+     */
+    private fun parseInvite(code: String, query: String): DeepLinkResult {
+        val found = mutableMapOf<String, String>()
+        for (pair in query.split('&')) {
+            val key = when (val d = decode(pair.substringBefore('='))) {
+                is Decoded.Err -> return DeepLinkResult.Refused(d.error)
+                is Decoded.Ok -> d.text.lowercase()
+            }
+            val value = when (val d = decode(pair.substringAfter('=', ""))) {
+                is Decoded.Err -> return DeepLinkResult.Refused(d.error)
+                is Decoded.Ok -> d.text
+            }
+            if (value.isNotEmpty()) found.putIfAbsent(key, value)
+        }
+        val name = found["name"]
+        if (name != null && scalarCount(name) > MAX_NAME_LEN) {
+            return DeepLinkResult.Refused(LinkError.PARAM_TOO_LONG, "name")
+        }
+        val invite = HostInvite(
+            server = found["server"]?.takeIf(::isInviteServer) ?: return INCOMPLETE,
+            code = inviteCode(code) ?: return INCOMPLETE,
+            pq = found["pq"]?.let(::fingerprint) ?: return INCOMPLETE,
+        )
+        return DeepLinkResult.Parsed(
+            DeepLink(LinkRoute.INVITE, hostRef = "", pq = invite.pq, name = name, invite = invite),
+        )
+    }
+
+    private val INCOMPLETE = DeepLinkResult.Refused(LinkError.INCOMPLETE_INVITE)
+
+    /**
+     * An invite's code as it is kept: its 16 characters of Crockford's base32, in lower case, with
+     * the letters people mistake for a digit read as that digit. `pf_invite::parse_link_code` is
+     * the reference. Null for anything else.
+     */
+    private fun inviteCode(s: String): String? =
+        s.takeIf { it.length == 16 && it.all { c -> c.code < 128 } }?.lowercase()
+            ?.replace('i', '1')?.replace('l', '1')?.replace('o', '0')
+            ?.takeIf { it.all { c -> c in "0123456789abcdefghjkmnpqrstvwxyz" } }
+
+    /** `host[:port]` as a host's operator may write it. No IPv6 address: an invite runs over IPv4. */
+    private fun isInviteServer(s: String): Boolean {
+        val host = s.substringBefore(':')
+        return host.length in 1..253 &&
+            host.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "-._" } &&
+            (':' !in s || s.substringAfter(':').toUShortOrNull().let { it != null && it > 0u })
+    }
+
     /** A fingerprint as it is kept: 64 hex digits, lower case; null for anything else. */
     private fun fingerprint(value: String): String? =
         value.lowercase().takeIf { hex -> hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' } }
@@ -186,9 +242,10 @@ object DeepLinks {
      * label ("Gaming PC"), and an address is a LAN address: any zero-permission app or web page can
      * emit `punktfunk://connect/Gaming%20PC` and would otherwise start a stream (and launch a
      * title) on a guess. Those all resolve to [HostResolution.Confirm] — the same host, behind the
-     * user's OK.
+     * user's OK. An invite link names no host here: its join screen comes first.
      */
     fun resolveHost(link: DeepLink, hosts: List<KnownHost>): HostResolution {
+        if (link.invite != null) return HostResolution.Unresolvable
         hosts.firstOrNull { it.id == link.hostRef }?.let { return HostResolution.Known(it) }
         val byName = hosts.filter { it.name.equals(link.hostRef, ignoreCase = true) }
         when (byName.size) {
@@ -223,7 +280,7 @@ object DeepLinks {
     fun forHost(host: KnownHost, launch: String? = null, preset: String? = null) = DeepLink(
         route = LinkRoute.CONNECT,
         hostRef = host.id,
-        fp = host.fpHex.ifEmpty { null },
+        fp = host.p256Pin.ifEmpty { null },
         pq = host.pqPin.ifEmpty { null },
         host = host.address to host.port,
         launch = launch?.takeUnless { it == io.unom.punktfunk.kit.library.GameEntry.DESKTOP_ID },
@@ -231,7 +288,7 @@ object DeepLinks {
     )
 
     /** The reserved first path segments — plus `pair`, reserved precisely so it can be refused. */
-    private fun isRouteWord(s: String) = s.lowercase() in setOf("connect", "wake", "browse", "pair")
+    private fun isRouteWord(s: String) = s.lowercase() in setOf("connect", "wake", "browse", "invite", "pair")
 
     /**
      * Could this reference be a network address (an IP literal or a host name) rather than a record
@@ -354,13 +411,14 @@ object DeepLinks {
 
     /**
      * Percent-encode for emission: unreserved characters plus `:` (legal in a query value and left
-     * alone by Apple's `URLComponents`, so the three emitters agree on `steam:570`).
+     * alone by Apple's `URLComponents`, so the three emitters agree on `steam:570`). [plain] is
+     * what an invite's name leaves as written instead, as a web page's `encodeURIComponent` does.
      */
-    internal fun encode(s: String): String {
+    internal fun encode(s: String, plain: String = "-._~:"): String {
         val out = StringBuilder(s.length)
         for (b in s.toByteArray(StandardCharsets.UTF_8)) {
             val c = b.toInt().toChar()
-            if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c in "-._~:") {
+            if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c in plain) {
                 out.append(c)
             } else {
                 out.append('%').append("%02X".format(b.toInt() and 0xFF))
@@ -372,12 +430,15 @@ object DeepLinks {
 
 /**
  * What the URL asks for. `WAKE`/`BROWSE` are reserved in the grammar and parse; the shells only
- * act on `CONNECT`.
+ * act on `CONNECT` and `INVITE`.
  */
 enum class LinkRoute(val word: String) {
     CONNECT("connect"),
     WAKE("wake"),
     BROWSE("browse"),
+
+    /** Joins a host through an invite, after the join screen ([DeepLink.invite]). */
+    INVITE("invite"),
 }
 
 /**
@@ -403,6 +464,9 @@ enum class LinkError(val code: String) {
     BAD_FINGERPRINT("bad-fingerprint"),
     BAD_HOST_PARAM("bad-host-param"),
     BAD_LAUNCH_ID("bad-launch-id"),
+
+    /** An `invite` link without a part it needs, or with a cut or mistyped one. */
+    INCOMPLETE_INVITE("incomplete-invite"),
 }
 
 /**
@@ -411,7 +475,10 @@ enum class LinkError(val code: String) {
  */
 data class DeepLink(
     val route: LinkRoute = LinkRoute.CONNECT,
-    /** The host reference as written: a stable record id, a host name, or `addr[:port]`. */
+    /**
+     * The host reference as written: a stable record id, a host name, or `addr[:port]`. Empty on
+     * an `invite` link.
+     */
     val hostRef: String,
     /** Expected host certificate fingerprint, lowercase hex (64 chars). */
     val fp: String? = null,
@@ -427,9 +494,18 @@ data class DeepLink(
     val name: String? = null,
     /** The profile on the host to play as: an id or a name. Wins for this connect, never saved. */
     val asProfile: String? = null,
+    /** What an `invite` link carries; null on every other route. */
+    val invite: HostInvite? = null,
 ) {
-    /** The canonical URL for this link — always `punktfunk://`, never the `pf://` alias. */
+    /**
+     * The canonical URL for this link — always `punktfunk://`, never the `pf://` alias. An invite
+     * link has every part, in the order the invite web page reads.
+     */
     fun toUrl(): String {
+        if (invite != null) {
+            return "punktfunk://invite/${invite.code}?server=${invite.server}&pq=${invite.pq}" +
+                "&name=${DeepLinks.encode(name.orEmpty(), "-._~!'()*")}"
+        }
         val sb = StringBuilder("punktfunk://${route.word}/${DeepLinks.encode(hostRef)}")
         var sep = '?'
         fun push(key: String, value: String) {
@@ -463,7 +539,7 @@ data class DeepLink(
      * True when this link's `fp` or `pq` contradicts what we have pinned for that host — the link
      * is stale or lying, and the only safe answer is a hard refusal.
      */
-    fun pinConflict(host: KnownHost): Boolean = differs(fp, host.fpHex) || differs(pq, host.pqPin)
+    fun pinConflict(host: KnownHost): Boolean = differs(fp, host.p256Pin) || differs(pq, host.pqPin)
 
     private fun differs(link: String?, pinned: String): Boolean =
         link != null && pinned.isNotEmpty() && !link.equals(pinned, ignoreCase = true)
@@ -489,6 +565,7 @@ sealed interface DeepLinkResult {
             LinkError.BAD_FINGERPRINT -> say(R.string.link_error_bad_fingerprint)
             LinkError.BAD_HOST_PARAM -> say(R.string.link_error_bad_host_param)
             LinkError.BAD_LAUNCH_ID -> say(R.string.link_error_bad_launch_id)
+            LinkError.INCOMPLETE_INVITE -> say(R.string.link_error_incomplete_invite)
         }
     }
 }

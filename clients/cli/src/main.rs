@@ -30,10 +30,12 @@ mod cli {
     };
     use pf_client_core::presets::PresetsFile;
     use pf_client_core::profiles::{self, ListedProfile};
+    use pf_client_core::session::Join;
     use pf_client_core::trust::{self, AddOutcome, HostEdit, KnownHost, KnownHosts, Settings};
     use pf_client_core::{host_actions, library, start, wol};
     use punktfunk_core::client::health::{self, CleanRound, FindingId, HealthReport, LegShape};
-    use punktfunk_core::client::ProbeOutcome;
+    use punktfunk_core::client::{ConnectParams, ProbeOutcome};
+    use punktfunk_core::config::Mode;
     use std::time::Duration;
 
     pub const OK: u8 = 0;
@@ -46,6 +48,18 @@ mod cli {
 
     const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
 
+    /// For a connect that runs probes and never presents: every Hello field at its default.
+    const PROBE_MODE: Mode = Mode {
+        width: 1280,
+        height: 720,
+        refresh_hz: 60,
+        refresh_mhz: 0,
+    };
+
+    /// What `join` gives the way to the host's first answer, and then the connect. The host's
+    /// operator has ten minutes of their own.
+    const JOIN_TIMEOUT: Duration = Duration::from_secs(15);
+
     /// The handshake budget `--request-access` runs on: just over the host's
     /// `PENDING_APPROVAL_WAIT`. The connect is PARKED for that long while an operator decides, so
     /// anything shorter would give up while the approval prompt is still on their screen.
@@ -56,6 +70,7 @@ punktfunk — the Punktfunk client, headless
 
   punktfunk discover [--json] [--timeout SECS]
   punktfunk pair <host[:port]> [--pin -] [--name LABEL] [--json]
+  punktfunk join <-|--link-file FILE|punktfunk://invite/…> [--name LABEL] [--json]
   punktfunk hosts list [--probe] [--json]
   punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX]
   punktfunk hosts forget <host-ref>
@@ -131,6 +146,33 @@ Pairing verifies the host end-to-end and pins its fingerprint in the saved-hosts
 store, so every later connect — here, in the desktop client or the console — is
 silent. The port defaults to 9777. Prints `paired <addr>:<port> fp=<hex>` on
 success; exit 3 if the host refuses or the PIN is wrong."
+            }
+            "join" => {
+                "\
+punktfunk join <-|--link-file FILE|punktfunk://invite/…> [--json] — join a
+friend's host by the invite link they sent
+
+  -                 read the link from stdin (one line)
+  --link-file FILE  read the link from FILE. Either keeps the invite's secret
+                    out of the process list, where the link as an argument is
+  --name LABEL      the label the host files this device under
+                    (default: this machine's name)
+  --json            stdout is one object per line. While the host's operator
+                    decides: {\"waiting\":true,\"code\"}. Last, one of
+                    {\"ok\":true,\"host\",\"fp\"} and
+                    {\"ok\":false,\"kind\",\"reject\"}. kind is as `pair` has it,
+                    `incomplete-invite` or another link error, or how the join
+                    ended: `invite-server-unreachable`, `invite-gone` (the host
+                    may be off), `invite-ended`, `invite-too-many-waiting`,
+                    `invite-app-outdated`, `invite-server-outdated`,
+                    `invite-no-path`
+
+Prints this device's code while the person who sent the link decides, which
+may take ten minutes: they approve it when the two codes match. The host is
+then saved with its invite and `punktfunk launch` streams from it; this verb
+never streams. Prints `joined <name> fp=<hex>` on success, with the host's
+ML-DSA-87 fingerprint. Exit 2 when the invite leads to no host, 3 when the host
+turns this device away, 5 for a link that is no invite."
             }
             "hosts" => {
                 "\
@@ -418,6 +460,7 @@ from the config directory for a true factory reset."
         matches!(
             flag,
             "--pin"
+                | "--link-file"
                 | "--name"
                 | "--fp"
                 | "--game"
@@ -553,6 +596,7 @@ from the config directory for a true factory reset."
         match verb.as_str() {
             "discover" => discover(&rest),
             "pair" => pair(&rest),
+            "join" => join(&rest),
             "hosts" => hosts(&rest),
             "default-host" => default_host_cmd(&rest),
             "wake" => wake(&rest),
@@ -825,6 +869,7 @@ from the config directory for a true factory reset."
             use punktfunk_core::PunktfunkError as E;
             let (kind, reject) = match err {
                 E::Rejected(reason, _) => ("rejected", Some(reason.as_str())),
+                E::Invite(why) => (why.as_str(), None),
                 E::Crypto => ("crypto", None),
                 E::Timeout => ("timeout", None),
                 E::Io(_) => ("unreachable", None),
@@ -832,16 +877,118 @@ from the config directory for a true factory reset."
             };
             Self { msg, kind, reject }
         }
+
+        fn json(&self) -> String {
+            serde_json::json!({"ok": false, "kind": self.kind, "reject": self.reject}).to_string()
+        }
     }
 
     /// The `--json` answer of `pair`, printed in place of the `paired` line. The stderr lines
     /// and the exit code are the same with or without it.
     fn pair_json(addr: &str, port: u16, paired: &Result<trust::Paired, PairFailure>) -> String {
         match paired {
-            Ok(p) => serde_json::json!({"ok": true, "addr": addr, "port": port, "fp": p.fp_hex}),
-            Err(f) => serde_json::json!({"ok": false, "kind": f.kind, "reject": f.reject}),
+            Ok(p) => serde_json::json!({"ok": true, "addr": addr, "port": port, "fp": p.fp_hex})
+                .to_string(),
+            Err(f) => f.json(),
         }
-        .to_string()
+    }
+
+    /// The invite link `join` was given: on stdin for `-`, in `--link-file`, or as the argument.
+    /// `Err` is the exit code, its reason already printed.
+    fn link_arg(args: &[String]) -> Result<String, u8> {
+        let read = match (value(args, "--link-file"), positional(args, 0)) {
+            (Some(path), _) => std::fs::read_to_string(path),
+            (None, Some(dash)) if dash == "-" => {
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line).map(|_| line)
+            }
+            (None, Some(link)) => Ok(link),
+            (None, None) => {
+                eprintln!("usage: punktfunk join <-|--link-file FILE|punktfunk://invite/…>");
+                return Err(UNRESOLVED);
+            }
+        };
+        read.map(|link| link.trim().to_string()).map_err(|e| {
+            eprintln!("read the invite link: {e}");
+            UNRESOLVED
+        })
+    }
+
+    /// The host an invite link names, or why it names none: the sentence and its `kind`.
+    fn invited(link: &str, known: &KnownHosts) -> Result<HostTarget, (String, &'static str)> {
+        use orchestrate::LinkStep;
+        let link = deeplink::parse(link).map_err(|e| (e.message(), e.code()))?;
+        match orchestrate::link_step(&link, known, &PresetsFile::default(), &Settings::default()) {
+            Ok(LinkStep::Join(req)) => Ok(req.host),
+            _ => Err(("that is no invite link".into(), "not-an-invite")),
+        }
+    }
+
+    /// `join`: the whole of an invite but the stream. The connect runs probes only, so the host
+    /// opens no screen for it; it saves the host for `launch` to stream from.
+    fn join(args: &[String]) -> u8 {
+        let json = has(args, "--json");
+        let link = match link_arg(args) {
+            Ok(link) => link,
+            Err(code) => return code,
+        };
+        let refuse = |failure: PairFailure, code: u8| {
+            if json {
+                println!("{}", failure.json());
+            }
+            eprintln!("{}", shown(&failure.msg));
+            code
+        };
+        let host = match invited(&link, &KnownHosts::load()) {
+            Ok(host) => host,
+            Err((msg, kind)) => {
+                let reject = None;
+                return refuse(PairFailure { msg, kind, reject }, UNRESOLVED);
+            }
+        };
+        let Some(join) = Join::saved(host.clone()) else {
+            return UNRESOLVED;
+        };
+        let code = trust::invite_device_code().unwrap_or_default();
+        let waiting = move || match json {
+            true => println!("{}", serde_json::json!({ "waiting": true, "code": code })),
+            false => {
+                eprintln!("waiting for the person who invited you to approve this device…");
+                eprintln!("device code: {code}");
+            }
+        };
+        let params = ConnectParams {
+            name: Some(value(args, "--name").unwrap_or_else(trust::device_name)),
+            probe_only: true,
+            on_pending: Some(std::sync::Arc::new(waiting)),
+            ..ConnectParams::new("", 0, PROBE_MODE, JOIN_TIMEOUT)
+        };
+        match join.connect(params) {
+            Ok(client) => {
+                // The host's own name, saved with it. It may have none.
+                let told = client.joined.as_ref().map(|j| j.host_name.as_str());
+                let name = told.filter(|n| !n.is_empty()).unwrap_or(&host.name);
+                // The host's ML-DSA-87 fingerprint, the one a join proves.
+                let fp = trust::hex(&client.host_fingerprint);
+                match json {
+                    true => println!(
+                        "{}",
+                        serde_json::json!({"ok": true, "host": name, "fp": fp})
+                    ),
+                    false => println!("joined {} fp={fp}", shown(name)),
+                }
+                OK
+            }
+            Err(e) => {
+                use punktfunk_core::PunktfunkError as E;
+                let code = match e {
+                    E::Rejected(..) | E::Crypto => TRUST_REJECTED,
+                    _ => CONNECT_FAILED,
+                };
+                let failure = PairFailure::new(&e, trust::access_error_message(&e));
+                refuse(failure, code)
+            }
+        }
     }
 
     /// What an unknown verb prints on stdout under `--json`, beside the usage text on stderr.
@@ -1790,6 +1937,10 @@ from the config directory for a true factory reset."
                 );
                 NEEDS_INTERACTION
             }
+            Ok(PlanOutcome::Unsupported(deeplink::Route::Invite)) => {
+                eprintln!("that is an invite — join its host with punktfunk join");
+                UNRESOLVED
+            }
             Ok(PlanOutcome::Unsupported(route)) => {
                 eprintln!("punktfunk can't open \"{}\" links yet", route.as_str());
                 UNRESOLVED
@@ -1877,7 +2028,7 @@ from the config directory for a true factory reset."
                 SessionEvent::Error(e) => failure = Some(e),
                 SessionEvent::Ended(reason) => eprintln!("{}", shown(&reason)),
                 // The window size is persisted by the brain on the way past.
-                SessionEvent::Window { .. } | SessionEvent::Stats(_) => {}
+                SessionEvent::Window { .. } | SessionEvent::Joined(_) | SessionEvent::Stats(_) => {}
                 // `ended` is printed as it arrives; its absence changes no exit code.
                 SessionEvent::Exited(code) => {
                     return match ConnectOutcome::from_exit(code, failure.take(), None, false) {
@@ -1886,6 +2037,7 @@ from the config directory for a true factory reset."
                             TRUST_REJECTED
                         }
                         ConnectOutcome::ConnectFailed(msg)
+                        | ConnectOutcome::JoinFailed { msg, .. }
                         | ConnectOutcome::Refused { msg, .. } => {
                             eprintln!("{}", shown(&msg));
                             CONNECT_FAILED
@@ -1956,18 +2108,11 @@ from the config directory for a true factory reset."
                 return Err(CONNECT_FAILED);
             }
         };
-        // Every Hello field at its default: this connect only runs probes and never presents.
-        let mode = punktfunk_core::config::Mode {
-            width: 1280,
-            height: 720,
-            refresh_hz: 60,
-            refresh_mhz: 0,
-        };
         let pq = trust::pq_trust(&pin).map_err(|e| {
             eprintln!("connect: {e:?}");
             CONNECT_FAILED
         })?;
-        let params = punktfunk_core::client::ConnectParams {
+        let params = ConnectParams {
             name: Some(punktfunk_core::client::device_name()),
             pin: Some(pin),
             identity: Some(identity),
@@ -1975,14 +2120,13 @@ from the config directory for a true factory reset."
             pq,
             probe_only,
             on_pq_pin: Some(trust::pq_keep(pin)),
-            ..punktfunk_core::client::ConnectParams::new(
-                &host.addr,
-                host.port,
-                mode,
-                Duration::from_secs(15),
-            )
+            ..ConnectParams::new(&host.addr, host.port, PROBE_MODE, Duration::from_secs(15))
         };
-        punktfunk_core::client::NativeClient::connect(params)
+        let dialed = match Join::saved(host.into()) {
+            Some(join) => join.connect(params),
+            None => punktfunk_core::client::NativeClient::connect(params),
+        };
+        dialed
             .inspect(|c| {
                 if let Some(news) = c.pq_pin {
                     trust::keep_pq_pin(&pin, news);
@@ -2424,6 +2568,7 @@ from the config directory for a true factory reset."
             for verb in [
                 "discover",
                 "pair",
+                "join",
                 "hosts",
                 "default-host",
                 "wake",
@@ -2737,6 +2882,29 @@ from the config directory for a true factory reset."
                     ],
                 })
             );
+        }
+
+        #[test]
+        fn a_join_that_ends_names_how() {
+            use punktfunk_core::{error::InviteError, PunktfunkError};
+            let gone = PunktfunkError::Invite(InviteError::Gone);
+            let failure = PairFailure::new(&gone, trust::access_error_message(&gone));
+            let want = r#"{"kind":"invite-gone","ok":false,"reject":null}"#;
+            assert_eq!(failure.json(), want);
+            assert!(failure.msg.contains("may be off"));
+        }
+
+        /// The refusals a script branches on, and a link that names a host.
+        #[test]
+        fn join_takes_an_invite_link_alone() {
+            let known = KnownHosts::default();
+            let kind = |link: &str| invited(link, &known).map(|h| h.name).map_err(|e| e.1);
+            let pq = "b1".repeat(32);
+            let link =
+                format!("punktfunk://invite/abcdefghjkmnpqrs?server=a.example&pq={pq}&name=Desk");
+            assert_eq!(kind(&link), Ok("Desk".into()));
+            assert_eq!(kind(&link[..link.len() - 40]), Err("incomplete-invite"));
+            assert_eq!(kind("punktfunk://connect/desk"), Err("not-an-invite"));
         }
 
         /// `pair --json` names the kind of failure and the host's refusal by its token, never by

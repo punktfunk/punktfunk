@@ -926,12 +926,13 @@ impl LibraryPage {
         }
     }
 
-    /// A shelf per paired host, then one per preset it pins; a desktop per paired host. This
-    /// device's own host has its shelf alone: nothing streams it.
+    /// A shelf per host that lists its games ([`crate::trust::KnownHost::answers`]), then one per
+    /// preset it pins; a desktop per such host. This device's own host has its shelf alone:
+    /// nothing streams it.
     fn shelves(&self) -> (Vec<Shelf>, Vec<Desktop>) {
         let presets = self.store.presets();
         let (mut shelves, mut desktops) = (Vec::new(), Vec::new());
-        for k in self.store.hosts().hosts.iter().filter(|k| k.paired) {
+        for k in self.store.hosts().hosts.iter().filter(|k| k.answers()) {
             let local = pf_client_core::trust::local::is_this_device(&k.fp_hex);
             let req = ConnectRequest {
                 host: HostTarget::from(k),

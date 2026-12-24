@@ -25,17 +25,21 @@ static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
 static LAST_REFUSAL: Mutex<String> = Mutex::new(String::new());
 /// The dial `nativeConnect` is blocked on was parked by the host for its operator.
 static DIAL_PENDING: AtomicBool = AtomicBool::new(false);
+/// Ends the join `nativeConnect` is blocked on once set. `None` while it is blocked on none.
+static JOIN_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
 /// The stable token and what the host said for a failed pair or connect, matched by Kotlin
 /// (`ConnectErrors.kt`). A typed host rejection gives its `RejectReason::as_str()` token
 /// ("not-armed", "denied", "approval-timeout", …) and what the host said; transport causes give
-/// "crypto", "timeout" or "io", anything else "error", each with nothing said.
+/// "crypto", "timeout" or "io", an invite's ending its `InviteError::as_str()` token
+/// ("invite-gone", …), anything else "error", each with nothing said.
 fn error_token(
     e: &punktfunk_core::error::PunktfunkError,
 ) -> (&str, Option<&punktfunk_core::quic::Refused>) {
     use punktfunk_core::error::PunktfunkError as E;
     match e {
         E::Rejected(r, said) => (r.as_str(), Some(said)),
+        E::Invite(why) => (why.as_str(), None),
         E::Crypto => ("crypto", None),
         E::Timeout => ("timeout", None),
         E::Io(_) => ("io", None),
@@ -87,6 +91,18 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeDialPending
     _this: JObject,
 ) -> jboolean {
     DIAL_PENDING.load(Ordering::Relaxed)
+}
+
+/// `NativeBridge.nativeCancelJoin()` — end the join `nativeConnect` is blocked on, which then
+/// fails with the token "timeout". No effect on another dial, or with none in flight.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeCancelJoin(
+    _env: EnvUnowned,
+    _this: JObject,
+) {
+    if let Some(cancel) = &*lock_recover(&JOIN_CANCEL) {
+        cancel.store(true, Ordering::SeqCst);
+    }
 }
 
 /// `NativeBridge.nativeTakeLastError(): String` — the machine token of the most recent failed
@@ -566,6 +582,37 @@ struct ConnectRequest {
     monitor_width_mm: u16,
     #[serde(default)]
     monitor_height_mm: u16,
+    /// The invite server of an invite link, `host[:port]`: join the host through it and read
+    /// `host`, `port` and `pin_hex` for nothing. Needs `invite_code`, `pq_pin_hex` (the link's
+    /// `pq=`), which `nativeHostFingerprint` then reports as the host's fingerprint, and the
+    /// ML-DSA-87 identity. Empty dials `host`.
+    #[serde(default)]
+    invite_server: String,
+    /// The invite's secret as its link writes it, 16 characters. Never logged.
+    #[serde(default)]
+    invite_code: String,
+    /// The token `nativeJoined` gave at the last connect to this host, 32 hex, or empty.
+    #[serde(default)]
+    invite_rejoin_hex: String,
+}
+
+/// The invite a request joins its host through: `Some(None)` without a server. `None` for half
+/// an invite, a code no link holds, or a rejoin token that is not 32 hex.
+fn invite_of(
+    server: &str,
+    code: &str,
+    rejoin_hex: &str,
+) -> Option<Option<punktfunk_core::client::Invite>> {
+    if server.is_empty() {
+        return code.is_empty().then_some(None);
+    }
+    let whole = rejoin_hex.len() == 32 && rejoin_hex.bytes().all(|b| b.is_ascii_hexdigit());
+    let rejoin = match rejoin_hex {
+        "" => None,
+        _ if !whole => return None,
+        hex => Some(u128::from_str_radix(hex, 16).ok()?.to_be_bytes()),
+    };
+    punktfunk_core::client::Invite::from_link(server, code, rejoin).map(Some)
 }
 
 /// A `w`×`h` view, or `None` when either side is not positive.
@@ -787,6 +834,9 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
         display_height_mm,
         monitor_width_mm,
         monitor_height_mm,
+        invite_server,
+        invite_code,
+        invite_rejoin_hex,
     } = req;
     // Which shell asked, for the host's `handshake complete` line. Set before the dial: core reads
     // it once the host says it parses the block.
@@ -802,6 +852,11 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
         log::error!("nativeConnect: an ML-DSA-87 pin with no identity, or not 64 hex");
         // The saved pin can't be dialed, and a new pairing replaces it: say so, not "unreachable".
         note_error(&punktfunk_core::error::PunktfunkError::Crypto);
+        return 0;
+    };
+    let Some(invite) = invite_of(&invite_server, &invite_code, &invite_rejoin_hex) else {
+        log::error!("nativeConnect: an incomplete invite");
+        note_error(&punktfunk_core::error::PunktfunkError::InvalidArg("invite"));
         return 0;
     };
     // Slice-progressive parts, by decoder truth (Kotlin's FEATURE_PartialFrame probe), or forced
@@ -850,6 +905,7 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
     // playback.
     let (audio_rate_hz, audio_bits) =
         resolve_requested_audio_format(audio_rate_hz, audio_bits, audio_channels);
+    let cancel = invite.is_some().then(Arc::default);
     let params = ConnectParams {
         probe_only: delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PROBE_ONLY != 0,
         compositor: CompositorPref::from_u8(compositor_pref),
@@ -891,6 +947,7 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
         pin,    // Some → Crypto on host-fp mismatch
         identity, // owned (cert, key) PEM, or None (anonymous)
         pq,
+        invite,
         preset,
         profile,
         // An older Qualcomm display HAL (sm8150's `SelectCscType`) shows full-range BT.709 as
@@ -905,15 +962,18 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
             .then_some((monitor_width_mm, monitor_height_mm)),
         // Handshake budget from Kotlin: `CONNECT_TIMEOUT_MS`, or `REQUEST_ACCESS_TIMEOUT_MS` for
         // "request access" (the host parks the connection until the operator approves the device).
-        // No `cancel`: Kotlin drops the result (`HostServices.Ticket`) rather than abort the dial;
-        // its connect runs on a pool thread, so a parked one costs a thread, not a stuck UI.
+        // A join alone can be cancelled: its operator has ten minutes, and no other dial starts
+        // before it ends. Kotlin drops any other dial's result (`HostServices.Ticket`).
+        cancel: cancel.clone(),
         on_pending: Some(Arc::new(|| DIAL_PENDING.store(true, Ordering::Relaxed))),
         prompts_unlock,
         unlock,
         ..ConnectParams::new(&host, port, mode, Duration::from_millis(timeout_ms))
     };
     DIAL_PENDING.store(false, Ordering::Relaxed);
+    *lock_recover(&JOIN_CANCEL) = cancel;
     let dialed = NativeClient::connect(params);
+    *lock_recover(&JOIN_CANCEL) = None;
     DIAL_PENDING.store(false, Ordering::Relaxed);
     match dialed {
         Ok(client) => {
@@ -1071,6 +1131,29 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePqPin<'loca
         None => Ok(JByteArray::default()),
     })
     .resolve::<LogErrorAndDefault>()
+}
+
+/// What a join left to save beside the host, as Kotlin reads it: `{"rejoin": "<32 hex>",
+/// "host_name"}`.
+fn joined_json(joined: &punktfunk_core::client::Joined) -> String {
+    let rejoin = format!("{:032x}", u128::from_be_bytes(joined.rejoin));
+    serde_json::json!({ "rejoin": rejoin, "host_name": joined.host_name }).to_string()
+}
+
+/// `NativeBridge.nativeJoined(handle): String` — [`joined_json`] of a connect through an
+/// invite: the next connect's `invite_rejoin_hex`, and the host's own name, which may be empty.
+/// The token lets its holder in, so store it as the invite's code is stored. `""` for a connect
+/// without an invite.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeJoined<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+) -> JString<'local> {
+    let session = SESSIONS.get(handle);
+    let joined = session.and_then(|s| s.client.joined.as_ref().map(joined_json));
+    env.with_env(|env| env.new_string(joined.unwrap_or_default()))
+        .resolve::<LogErrorAndDefault>()
 }
 
 /// Report whether the keyed session started on a screen another device opened and sized.
@@ -1747,6 +1830,16 @@ mod decoder_tests {
         }
     }
 
+    #[test]
+    fn every_invite_ending_keeps_its_own_token() {
+        for &(why, want) in punktfunk_core::error::InviteError::ALL {
+            let err = PunktfunkError::Invite(why);
+            assert_eq!(error_token(&err).0, want);
+            let taken = RejectReason::ALL.iter().any(|r| r.as_str() == want);
+            assert!(!taken && !TRANSPORT_TOKENS.contains(&want), "{want}");
+        }
+    }
+
     /// The one test that writes `LAST_ERROR` and `LAST_REFUSAL`, so it cannot race another.
     #[test]
     fn a_later_failure_without_a_sentence_clears_the_earlier_sentence() {
@@ -1936,6 +2029,37 @@ mod decoder_tests {
         );
         assert_eq!(read("", &pin, false), None, "a pin with no identity");
         assert_eq!(read("pem", "abc", false), None, "not 64 hex");
+    }
+
+    /// The invite and the token cross in Kotlin's spelling, and the token comes back as it went.
+    #[test]
+    fn an_invite_is_whole_or_refused() {
+        let (code, token) = ("abcdefghjkmnpqrs", format!("0{}", "a5".repeat(15) + "b"));
+        assert!(matches!(invite_of("", "", ""), Some(None)), "none at all");
+        let whole = invite_of("a.example", code, &token).unwrap().unwrap();
+        let joined = punktfunk_core::client::Joined {
+            rejoin: whole.rejoin.unwrap(),
+            host_name: "Desk".into(),
+        };
+        let want = format!(r#"{{"host_name":"Desk","rejoin":"{token}"}}"#);
+        assert_eq!(joined_json(&joined), want);
+        assert!(invite_of("a.example", code, "")
+            .unwrap()
+            .unwrap()
+            .rejoin
+            .is_none());
+        let bad = [
+            ("", code, ""),
+            ("a.example", "", ""),
+            ("a.example", code, "a5"),
+        ];
+        let signed = format!("+{}", &token[1..]);
+        for (server, code, rejoin) in bad.into_iter().chain([("a.example", code, &*signed)]) {
+            assert!(
+                invite_of(server, code, rejoin).is_none(),
+                "{server} {rejoin}"
+            );
+        }
     }
 
     #[test]
