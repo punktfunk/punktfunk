@@ -86,6 +86,27 @@ typedef struct pf_hand
 } pf_hand;
 
 /*
+ * What the solver did for one hand since it was last asked. A search is one for a first pose: a hand that the lights
+ * of an exposure do not carry on from the exposure before is searched for in it, once more when the exposure is solved
+ * a second time. A candidate is a pose that a search holds against the lights. Those refused are counted for the
+ * searches that found nothing, each by one rule.
+ */
+typedef struct pf_counts
+{
+	uint32_t poses;          /* confirmed poses from the lights */
+	uint32_t matched;        /* the lights those poses explain, of all cameras together */
+	uint32_t searches;
+	uint32_t found;          /* searches that found the hand */
+	uint32_t out_of_budget;  /* searches that ended without it because an exposure's work was spent */
+	uint32_t no_candidate;   /* searches in which too few lights belonged together to try a pose */
+	uint32_t bad_fit;        /* candidates too far from the lights, or with fewer than five of them */
+	uint32_t low_coverage;   /* candidates that fit, but too many lights that should show are missing */
+	uint32_t rival;          /* candidates whose lights the other controller explains as well */
+	uint32_t unconfirmed;    /* times a found hand was lost before its third solve in a row */
+	uint32_t filter_refused; /* confirmed poses that the motion filter refused as too far from its own */
+} pf_counts;
+
+/*
  * Makes the tracker for one headset: cameras[0..3] in the camera order of the light lists, and the two
  * controllers. Returns NULL if an argument is unusable: a missing pointer, a number that is not finite, a focal
  * length or size not above zero, a quaternion or light normal more than 1 % from unit length, an end not above zero,
@@ -145,6 +166,13 @@ pf_hands_lights(pf_hands *hands,
  */
 bool
 pf_hands_pose(const pf_hands *hands, int side, int64_t at_ns, pf_hand *out);
+
+/*
+ * What the solver did for a hand since the last call for it, or since pf_hands_new. A hand that starts again keeps
+ * its counts.
+ */
+void
+pf_hands_take_counts(pf_hands *hands, int side, pf_counts *out);
 
 #ifdef __cplusplus
 }
