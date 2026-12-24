@@ -221,7 +221,7 @@ pub(super) fn pipewire_thread(
 
     // Blocks until capturer `Drop` fires the quit channel.
     mainloop.run();
-    pause_stream(loop_, &stream, &pausable);
+    pause_stream(&core, loop_, &stream, &pausable);
     drop(importer_exit);
     Ok(())
 }
@@ -229,13 +229,44 @@ pub(super) fn pipewire_thread(
 /// Pause a stream that still runs, and wait for the pause. A disconnect takes the producer's
 /// buffers away at once, and a gamescope without our patches that paints at that moment uses a
 /// freed one and aborts, which ends the desk's Game Mode. A paused gamescope starts no new paint.
-fn pause_stream(loop_: &pw::loop_::Loop, stream: &pw::stream::Stream, pausable: &Pausable) {
+///
+/// It also waits for one answer from the daemon: a stream that just started may not have
+/// read its own start, so its state alone says nothing. A stream whose daemon is gone gets none.
+fn pause_stream(
+    core: &pw::core::Core,
+    loop_: &pw::loop_::Loop,
+    stream: &pw::stream::Stream,
+    pausable: &Pausable,
+) {
     let until = std::time::Instant::now() + PAUSE_WAIT;
     pausable.follow(false);
-    while matches!(stream.state(), pw::stream::StreamState::Streaming) {
+    let asked = core.sync(0).ok();
+    let answered = Rc::new(Cell::new(asked.is_none()));
+    let _answer = core
+        .add_listener_local()
+        .done({
+            let answered = answered.clone();
+            move |_, seq| {
+                if Some(seq) == asked {
+                    answered.set(true);
+                }
+            }
+        })
+        .register();
+    loop {
+        match stream.state() {
+            pw::stream::StreamState::Streaming => {}
+            pw::stream::StreamState::Unconnected | pw::stream::StreamState::Error(_) => break,
+            _ if answered.get() => break,
+            _ => {}
+        }
         let left = until.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
-            tracing::warn!("pipewire: the stream did not pause before its disconnect");
+            let answered = answered.get();
+            tracing::warn!(
+                answered,
+                "pipewire: no pause before the stream's disconnect"
+            );
             break;
         }
         loop_.iterate(pw::loop_::Timeout::Finite(left));
@@ -1404,7 +1435,7 @@ mod tests {
     #[ignore = "needs a distribution's gamescope that repaints: its node in PF_GAMESCOPE_NODE"]
     fn a_gamescope_outlives_the_captures_that_end() {
         let node = std::env::var("PF_GAMESCOPE_NODE").unwrap().parse().unwrap();
-        for round in 0..200 {
+        let open = || {
             let opts = crate::VirtualOutputOpts {
                 allow_zerocopy: true,
                 producer: crate::Producer::Gamescope,
@@ -1417,11 +1448,36 @@ mod tests {
             let mut cap =
                 crate::open_virtual_output(None, node, None, Box::new(()), opts, policy).unwrap();
             cap.feed().unwrap().set_active(true);
-            for _ in 0..round % 4 {
-                let frame = cap.next_frame(crate::FirstFrame::Default);
-                assert!(frame.is_ok(), "round {round}: {:?}", frame.err());
+            cap
+        };
+        // Such a gamescope can also start a capture that gets no frame, so only the last counts.
+        let wait = crate::FirstFrame::Provisional(std::time::Duration::from_secs(1));
+        let mut frames = 0;
+        for round in 0..400u64 {
+            let mut cap = open();
+            match round % 4 {
+                // Ends while it starts, 1 to 60 ms after its open.
+                0 | 2 => std::thread::sleep(std::time::Duration::from_millis(1 + round / 2 % 60)),
+                asks => {
+                    for _ in 0..asks {
+                        match cap.next_frame(wait).map_err(|e| format!("{e:#}")) {
+                            Ok(_) => frames += 1,
+                            Err(e)
+                                if e.contains("thread ended")
+                                    || e.contains("no capture target") =>
+                            {
+                                panic!("round {round}: the gamescope is gone: {e}")
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
             }
         }
+        assert!(frames > 0, "no capture got a frame");
+        let fed = (0..3).any(|_| open().next_frame(wait).is_ok());
+        assert!(fed, "no capture gets a frame any more");
+        println!("{frames} frames");
     }
 
     /// Each param's id (EnumFormat, Buffers, Meta), in connect order.
