@@ -705,6 +705,7 @@ impl<'a> Walk<'a> {
         look.room = Rect::from_ltrb(exact.left, rect.top, exact.right, rect.bottom);
         look.view = view.room;
         look.number = n.moved.number.or(look.number);
+        look.numbers = n.motion.as_ref().map_or(&[], |m| m.numbers());
         let setting = n.motion.as_ref().and_then(|m| m.setting.as_ref());
         look.swap = setting.and_then(|s| s.swap());
         look.arrived = n.moved.arrived.unwrap_or(look.arrived);

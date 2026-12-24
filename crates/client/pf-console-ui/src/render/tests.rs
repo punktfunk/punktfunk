@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::fmt::Write;
 use taffy::{NodeId, TraversePartialTree};
 
+mod drawn;
 mod headed;
 mod keys;
 mod modal;
@@ -1161,7 +1162,7 @@ fn words_stand_in_a_text() {
 }
 
 impl Look<'_> {
-    /// The look without its swap, whose words are the tree's own.
+    /// The look without its swap and its numbers, which are the tree's own.
     fn kept(&self) -> Look<'static> {
         Look {
             room: self.room,
@@ -1172,6 +1173,7 @@ impl Look<'_> {
             arrived: self.arrived,
             recoil: self.recoil,
             number: self.number,
+            numbers: &[],
             swap: None,
             t: self.t,
             age: self.age,

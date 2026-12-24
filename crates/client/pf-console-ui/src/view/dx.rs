@@ -17,8 +17,8 @@
 
 use crate::el::Group;
 use crate::render::{
-    Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Most, Moves, Page,
-    Painted, Pin, Recoil, Span, Tight, To, Touched, Tree,
+    Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Most, Moves, Numbers,
+    Page, Painted, Pin, Recoil, Span, Tight, To, Touched, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -579,6 +579,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "pin" => Attr::Pin(own(name, value)),
         "clear" => Attr::Clear(length()),
         "number" => Attr::Send(Moves::Number, own(name, value)),
+        "numbers" => Attr::Numbers(own(name, value)),
         _ => unreachable!("an attribute without a meaning: {name}"),
     }
 }
@@ -593,7 +594,7 @@ macro_rules! values {
     };
 }
 
-values! { Painted Type Tone To Enter Absent Recoil Follow Tight Page Pin Most Group Input }
+values! { Painted Type Tone To Numbers Enter Absent Recoil Follow Tight Page Pin Most Group Input }
 
 /// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
@@ -643,7 +644,7 @@ pub(crate) mod dioxus_elements {
         paint {
             painter value width max_width most height fill grow least focusable bare flush autofocus current aims input
             label id at pin
-            shift_x shift_y scale opacity number enter exit shown lifts glides
+            shift_x shift_y scale opacity number numbers enter exit shown lifts glides
         }
         text { style tone width max_width grow yields shift_x shift_y scale opacity exit shown }
     }
@@ -702,8 +703,8 @@ pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send, use_messages};
     pub(crate) use crate::el::{Axis, Group};
     pub(crate) use crate::render::{
-        Absent, Align, Enter, Follow, Input, Most, Page, Pin, Recoil, Span, Speed, Tight, To,
-        Touched,
+        Absent, Align, Enter, Follow, Input, Most, Numbers, Page, Pin, Recoil, Span, Speed, Tight,
+        To, Touched,
     };
     pub(crate) use dioxus_core::{use_hook, Element, Event, EventHandler};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};

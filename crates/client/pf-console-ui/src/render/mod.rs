@@ -27,14 +27,14 @@ mod window;
 #[allow(unused_imports)] // A component names what it needs.
 pub(crate) use field::{Field, Input};
 #[allow(unused_imports)] // As above.
-pub(crate) use motion::{Absent, Enter, Moves, Recoil, Speed, To};
+pub(crate) use motion::{Absent, Enter, Moves, Numbers, Recoil, Speed, To};
 #[cfg(test)]
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.
 pub(crate) use tree::{Align, Attr, Follow, Kind, Most, Page, Pin, Tight, Tree};
 pub(crate) use window::Span;
 
-use crate::anim::EntranceAt;
+use crate::anim::{EntranceAt, Spring};
 use crate::input::Key;
 use crate::pointer::PointerKind;
 use crate::theme::{Fonts, Frame};
@@ -177,6 +177,8 @@ pub(crate) struct Look<'a> {
     /// The number it, or the nearest node around it with one, was given a goal for, on its way:
     /// where a knob or a cursor stands.
     pub(crate) number: Option<f64>,
+    /// Its own numbers, in the order of their goals ([`Numbers`]).
+    pub(crate) numbers: &'a [Spring],
     pub(crate) swap: Option<Swap<'a>>,
     /// The time, seconds ([`Tree::clock`]), and how long the node has been there: 0 in its first
     /// frame. Both stay 0 for a painter that does not say it reads them ([`Painter::reads_clock`]).
@@ -205,6 +207,7 @@ impl Look<'_> {
         arrived: EntranceAt::SETTLED,
         recoil: 0.0,
         number: None,
+        numbers: &[],
         swap: None,
         t: 0.0,
         age: 0.0,

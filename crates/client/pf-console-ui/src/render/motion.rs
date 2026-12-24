@@ -22,6 +22,11 @@ use taffy::{NodeId, TaffyTree};
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) struct To(pub(crate) f64, pub(crate) (f64, f64));
 
+/// Several numbers for one painter ([`super::Look::numbers`]), each on its way to its goal, all at one
+/// speed: how far each part of what it draws has lit up. As a value does, a number starts on its goal.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Numbers(pub(crate) Vec<f64>, pub(crate) Speed);
+
 /// How a node arrives, once, and for all but the last its place in the order at that time. Rows and
 /// cards arrive outward from the place of the focused one.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,7 +49,7 @@ pub(crate) enum Enter {
     From(Absent),
 }
 
-/// How fast a node comes or leaves.
+/// How fast a node comes or leaves, or a number of its painter goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) enum Speed {
@@ -54,6 +59,21 @@ pub(crate) enum Speed {
     Over(f64),
     /// Slower the nearer it is ([`approach`]): in so many seconds it goes 63 % of what is left.
     Eased(f64),
+}
+
+impl Speed {
+    /// Takes `now` a step of `dt` seconds toward `to`.
+    fn step(self, now: &mut Spring, to: f64, dt: f64) {
+        match self {
+            Speed::Spring(k, c) => now.step(to, k, c, dt),
+            Speed::Over(secs) => {
+                let most = if secs > 0.0 { dt / secs } else { 1.0 };
+                *now = Spring::rest(now.pos + (to - now.pos).clamp(-most, most));
+            }
+            Speed::Eased(tau) => *now = Spring::rest(approach(now.pos, to, dt, tau)),
+        }
+        now.settle(to, 0.001, 0.01);
+    }
 }
 
 /// How a node stands while it is not there: where it comes from or goes to, from its own place, in
@@ -263,9 +283,26 @@ pub(super) struct Motion {
     /// [`super::Attr::Lifts`]
     pub(super) lifts: Option<String>,
     pub(super) setting: Option<Setting>,
+    /// [`super::Attr::Numbers`], and where each of them is.
+    numbers: Option<(Numbers, Vec<Spring>)>,
 }
 
 impl Motion {
+    /// Gives its painter's numbers their goals. One more than there were starts on its own.
+    pub(super) fn count(&mut self, to: Option<Numbers>) {
+        let had = self.numbers.take().map_or_else(Vec::new, |n| n.1);
+        self.numbers = to.map(|to| {
+            let new = to.0.iter().skip(had.len()).map(|goal| Spring::rest(*goal));
+            let now = had.iter().copied().take(to.0.len()).chain(new).collect();
+            (to, now)
+        });
+    }
+
+    /// [`super::Look::numbers`]
+    pub(super) fn numbers(&self) -> &[Spring] {
+        self.numbers.as_ref().map_or(&[], |n| &n.1)
+    }
+
     /// Gives it a setting, or a new one. The first one stands at once.
     pub(super) fn value(&mut self, to: Option<String>, reduced: bool) {
         match (to, &mut self.setting) {
@@ -347,6 +384,20 @@ impl Motion {
         for t in self.tracks.iter_mut().flatten() {
             t.now = Spring::rest(t.to.0);
         }
+        self.reckon(0.0, true);
+    }
+
+    /// Takes each of its painter's numbers a step of `dt` seconds on, or with `snap` to its goal.
+    fn reckon(&mut self, dt: f64, snap: bool) {
+        let Some((Numbers(to, speed), now)) = &mut self.numbers else {
+            return;
+        };
+        for (now, to) in now.iter_mut().zip(to) {
+            match snap {
+                true => *now = Spring::rest(*to),
+                false => speed.step(now, *to, dt),
+            }
+        }
     }
 
     /// Goes on from where `was` is: the motion of the same thing, which left and is back.
@@ -359,26 +410,18 @@ impl Motion {
                 new.way = (new.now.pos - new.to.0).abs();
             }
         }
+        if let (Some(new), Some(old)) = (&mut self.numbers, &was.numbers) {
+            (new.1.iter_mut().zip(&old.1)).for_each(|(new, old)| *new = *old);
+        }
     }
 
     /// One step out or in. Answers how far it is from being there. It has left once it first gets
     /// there: nobody sees it swing.
     fn go(&mut self, age: f64, dt: f64) -> f64 {
         let to = f64::from(u8::from(self.leaves));
-        let mut late = false;
-        match self.way(self.leaves).unwrap_or(Absent::FADED).speed {
-            Speed::Spring(k, c) => {
-                self.off.step(to, k, c, dt);
-                late = age >= self.until;
-            }
-            Speed::Over(secs) => {
-                let most = if secs > 0.0 { dt / secs } else { 1.0 };
-                let step = (to - self.off.pos).clamp(-most, most);
-                self.off = Spring::rest(self.off.pos + step);
-            }
-            Speed::Eased(tau) => self.off = Spring::rest(approach(self.off.pos, to, dt, tau)),
-        }
-        self.off.settle(to, 0.001, 0.01);
+        let speed = self.way(self.leaves).unwrap_or(Absent::FADED).speed;
+        speed.step(&mut self.off, to, dt);
+        let late = matches!(speed, Speed::Spring(..)) && age >= self.until;
         if self.leaves && (self.off.pos > 0.999 || late) {
             self.vanish();
         }
@@ -392,6 +435,9 @@ impl Motion {
             && self.setting.as_ref().is_none_or(|s| s.was.is_none())
             && self.coming.is_none()
             && self.tracks.iter().flatten().all(Track::still)
+            && (self.numbers.iter()).all(|(to, now)| {
+                (now.iter().zip(&to.0)).all(|(now, to)| (now.pos, now.vel) == (*to, 0.0))
+            })
     }
 
     /// Each value has less than [`LEFT`] of its way to go.
@@ -659,6 +705,7 @@ impl Tree {
                     track.step(moves, dt, snap);
                 }
             }
+            motion.reckon(dt, snap);
             if let Some(setting) = &mut motion.setting {
                 setting.step(dt, fresh || reduced);
             }

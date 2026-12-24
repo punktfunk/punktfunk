@@ -10,7 +10,7 @@
 //! node's rectangle lies in the content of the scroll around it, so scrolling moves no
 //! rectangle and needs no layout.
 
-use super::motion::{Absent, Enter, Motion, Moved, Moves, Recoil, To};
+use super::motion::{Absent, Enter, Motion, Moved, Moves, Numbers, Recoil, To};
 use super::window::Windowed;
 use super::{Input, Painted};
 use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
@@ -366,6 +366,8 @@ pub(crate) enum Attr {
     Tone(Tone),
     /// Gives a value a goal. The tree moves it there from where it is.
     Send(Moves, Option<To>),
+    /// Several numbers for its painter, which reads them in [`super::Look::numbers`].
+    Numbers(Option<Numbers>),
     Enter(Option<Enter>),
     /// How it leaves once it is removed or not [`Attr::Shown`], where that is not back to where it
     /// came from ([`Enter`]).
@@ -1203,6 +1205,7 @@ impl Tree {
                 self.motion(node).value(value, reduced);
             }
             Attr::Send(moves, to) => self.motion(node).send(moves, to),
+            Attr::Numbers(to) => self.motion(node).count(to),
             Attr::Enter(enter) => self.motion(node).enter = enter,
             Attr::Exit(exit) => self.motion(node).exit = exit,
             Attr::Glides(on) => self.motion(node).glides = on,
