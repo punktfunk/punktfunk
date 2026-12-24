@@ -284,6 +284,7 @@ fn the_devices_own_keyboard_has_the_field_in_its_row() {
         bed.screen.tree().plate_rect().is_none(),
         "who types is not here"
     );
+    assert_eq!(bed.spoken(), None, "nor who says it");
     assert_eq!(bed.hints(), [HintKey::Confirm, HintKey::Back]);
     bed.device.platform = Platform::Desktop;
     assert_eq!(bed.hints()[0], HintKey::Key("STEAM + X"), "on a Steam Deck");
@@ -298,6 +299,7 @@ fn the_devices_own_keyboard_has_the_field_in_its_row() {
     assert!(confirmed(bed.pad(MenuEvent::Back)) && bed.fx.nav.is_none());
     bed.settle();
     assert!(bed.screen.open.is_none() && bed.screen.tree().plate_rect().is_some());
+    assert_eq!(bed.spoken().as_deref(), Some("Name, Des"));
 
     bed.ok();
     assert!(confirmed(bed.ok()), "OK is done");
