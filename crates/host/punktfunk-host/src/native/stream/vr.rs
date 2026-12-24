@@ -881,10 +881,9 @@ mod imp {
             self.steamvr.homes()
         }
 
-        /// Whether Steam runs a game now ([`steamvr::Steamvr::game_runs`]). It reads all of
-        /// `/proc`.
-        pub(super) fn game_runs(&self) -> bool {
-            self.steamvr.game_runs()
+        /// The account's SteamVR and Steam, for the looks at running games ([`flat::watch`]).
+        pub(super) fn steamvr(&self) -> &dyn steamvr::Steamvr {
+            &*self.steamvr
         }
 
         /// The compositor and the pool generation of the display kept for SteamVR. Waits for a
@@ -1718,13 +1717,13 @@ mod imp {
         /// Start looking for a flat game, for a client that can show one ([`flat::watch`]).
         /// `told` ends the look with the session. Called once a session.
         pub(in crate::native) fn look_for_flat_games(&self, told: crate::gamelease::OutcomeTx) {
-            let (wanted, runs) = (self.flat.wanted.clone(), self.flat.runs.clone());
-            tokio::spawn(flat::watch(self.host.clone(), wanted, runs, told));
+            let shared = self.flat.shared.clone();
+            tokio::spawn(flat::watch(self.host.clone(), shared, told));
         }
 
         /// Whether the room screen shows now. `wanted`: the client asks for one.
         pub(in crate::native::stream) fn room_screen_shows(&self, wanted: bool) -> bool {
-            self.flat.wanted.store(wanted, Ordering::Relaxed);
+            self.flat.shared.wanted.store(wanted, Ordering::Relaxed);
             self.flat.shows
         }
 
@@ -1913,8 +1912,8 @@ mod imp {
         ) {
             self.log_gone();
             let meta = self.control.frame(frame.pts_ns);
-            let vr_game = meta.is_some_and(|m| m.vr_pid != 0);
-            self.flat.on_frame(vr_game, Instant::now());
+            let vr_pid = meta.map_or(0, |m| m.vr_pid);
+            self.flat.on_frame(vr_pid, Instant::now());
             self.held = meta.and_then(|m| trailer(&m, &self.clock));
             if let Some(last) = last.filter(|last| last.format != frame.format) {
                 self.before = Some(CapturedFrame {
