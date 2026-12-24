@@ -41,6 +41,8 @@ pub(crate) fn List(
     onadjust: Option<EventHandler<(usize, i32)>>,
     /// A press on a slider's track, and how far along it, 0–1.
     onseek: Option<EventHandler<(usize, f32)>>,
+    /// X on a row. Without it the event goes on up.
+    ontertiary: Option<EventHandler<usize>>,
     /// Focus came to a row, also in a move whose pulse the screen's step then answers with. A row
     /// that focus stays on says nothing when its place changes: keep which one it is.
     onfocus: Option<EventHandler<usize>>,
@@ -64,7 +66,7 @@ pub(crate) fn List(
                 key: "{id}",
                 id, i, row, dots, card, input,
                 at: at == Some(i),
-                onpick, onadjust, onseek, onfocus, ontyped,
+                onpick, onadjust, onseek, ontertiary, onfocus, ontyped,
             }
         };
         heading.into_iter().chain([row])
@@ -96,6 +98,7 @@ fn Line(
     onpick: EventHandler<usize>,
     onadjust: Option<EventHandler<(usize, i32)>>,
     onseek: Option<EventHandler<(usize, f32)>>,
+    ontertiary: Option<EventHandler<usize>>,
     onfocus: Option<EventHandler<usize>>,
     ontyped: Option<EventHandler<Typed>>,
 ) -> Element {
@@ -131,6 +134,7 @@ fn Line(
             },
             onsecondary: tell(system, || Typed::Done),
             onback: tell(system, || Typed::Close),
+            ontertiary: move |_| ontertiary.iter().for_each(|f| f.call(i)),
             onactivate: move |_| onpick.call(i),
             onfocus: move |_| onfocus.iter().for_each(|f| f.call(i)),
             onmove: move |e: Event<MenuDir>| {
