@@ -100,7 +100,13 @@ pub(crate) fn Sheet(
     let left = if under { 1.0 - clear / screen } else { 1.0 };
     let card = rsx! {
         paint { pin: over(0.0), painter: Painted::new(Plate { shape, video }) }
-        column { dark: true, grow: true, least: 0.0, onback: back, onroom: move |e| hear(1, e),
+        column {
+            cut: shape.corner(),
+            dark: true,
+            grow: true,
+            least: 0.0,
+            onback: back,
+            onroom: move |e| hear(1, e),
             column { width, most: Most::Share(WIDTH_SHARE) }
             paint { most: Most::Margins, painter: Painted::new(Words(head.clone())) }
             // Only this part gives way to a low screen, so the hints stay on the card.

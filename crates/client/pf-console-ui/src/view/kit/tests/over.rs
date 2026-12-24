@@ -379,6 +379,24 @@ fn a_sheet_holds_the_plate_of_its_rows() {
     }
 }
 
+/// The shadow of the focus plate falls on the sheet alone: under its foot the screen looks the same
+/// with the focus on any row.
+#[test]
+fn a_sheet_keeps_the_shadow_of_the_plate() {
+    let mut bed = stage((390, 300), 1.0);
+    show(&mut bed, Show::Picker);
+    let card = card(&mut bed);
+    let under = Rect::from_ltrb(card.left, card.bottom + 1.0, card.right, card.bottom + 9.0);
+    while is_move(bed.go(Up)) {}
+    bed.settle();
+    let first = Shot::of(&mut bed);
+    while is_move(bed.go(Down)) {}
+    bed.settle();
+    let last = Shot::of(&mut bed);
+    assert!(first.brightest(under) > 0);
+    assert!(first.lines(under).eq(last.lines(under)));
+}
+
 /// The card on top.
 fn card(bed: &mut Stage_) -> Rect {
     bed.screen.tree().modal_rect().expect("a card")
