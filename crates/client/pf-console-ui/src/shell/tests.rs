@@ -1223,11 +1223,10 @@ fn the_input_test_turns_the_hosts_test_mode_on_and_off() {
     use punktfunk_core::config::GamepadPref;
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let deck = Some(("7", GamepadPref::SteamDeck));
-    let test = crate::screens::input_test::InputTestScreen::new(deck);
+    let test = crate::screens::input_test::InputTestScreen::new("7", GamepadPref::SteamDeck);
     let (mut s, console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::InputTest(test),
+        Screen::InputTest(Hosted::of(test)),
     ]);
     s.fake_clock = Some((100.0, 1.0 / 60.0));
     // Another controller drives the console: the test still draws the one it names.
@@ -1240,7 +1239,7 @@ fn the_input_test_turns_the_hosts_test_mode_on_and_off() {
         pad: Some("7".into()),
     }));
     let drawn = match s.stack.last() {
-        Some(Screen::InputTest(test)) => test.pref,
+        Some(Screen::InputTest(test)) => Some(test.drawn_as()),
         _ => None,
     };
     assert_eq!(drawn, Some(GamepadPref::SteamDeck));
@@ -2842,7 +2841,9 @@ fn every_screen_speaks_its_focus() {
             "Couch".into(),
             Default::default(),
         ))),
-        Screen::InputTest(sc::input_test::InputTestScreen::new(None)),
+        Screen::InputTest(Hosted::of(sc::input_test::InputTestScreen::new(
+            &pad.id, pad.pref,
+        ))),
         Screen::ChangeOrder(sc::change_order::ChangeOrderScreen::new()),
         Screen::Profiles(sc::profiles::ProfilesScreen::games(
             &host,

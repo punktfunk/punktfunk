@@ -921,7 +921,7 @@ impl Shell {
     /// without OK keeps the old order, and the worker's end closes the screen.
     fn feed_top(&mut self) {
         let (testing, pad) = match self.stack.last() {
-            Some(Screen::InputTest(test)) => (true, test.pad.clone()),
+            Some(Screen::InputTest(test)) => (true, Some(test.pad.clone())),
             Some(Screen::ShortcutRow(r)) => (r.recording(), None),
             _ => (false, None),
         };
@@ -955,15 +955,13 @@ impl Shell {
                 self.apply_nav(Nav::Pop);
             }
         }
-        let t = self.t();
-        if let Some(Screen::InputTest(test)) = self.stack.last_mut() {
-            if let Some(state) = self.console.take_pad_test() {
-                test.set_state(state, t);
+        if matches!(self.stack.last(), Some(Screen::InputTest(_))) {
+            let read = self.console.take_pad_test();
+            let mut fx = crate::screens::Outbox::default();
+            if let (mut ctx, Screen::InputTest(test)) = self.ctx_and_top() {
+                test.tell(crate::screens::input_test::Frame(read), &mut ctx, &mut fx);
             }
-            test.tick(t);
-            if test.done {
-                self.apply_nav(Nav::Pop);
-            }
+            self.apply(fx);
         }
         let scanning = match self.stack.last() {
             Some(Screen::Players(p)) => p.scan_wanted() && !self.in_stream,

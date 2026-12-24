@@ -717,7 +717,7 @@ screens! {
     /// A preset's settings over the global ones.
     PresetEdit(Hosted<preset::PresetEdit>),
     /// The live controller test. Raised from a pad's menu on the Controllers tab.
-    InputTest(input_test::InputTestScreen),
+    InputTest(Hosted<input_test::InputTestScreen>),
     /// Every controller presses in turn to take the next number. Raised from a pad's menu.
     ChangeOrder(change_order::ChangeOrderScreen),
     /// Who plays on a host. Raised by Switch profile, and by a connect that needs a pick.

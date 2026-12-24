@@ -791,7 +791,9 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "input test",
-            Screen::InputTest(crate::screens::input_test::InputTestScreen::new(None)),
+            Screen::InputTest(crate::view::Hosted::of(
+                crate::screens::input_test::InputTestScreen::new("7", GamepadPref::XboxOne),
+            )),
         ),
         (
             "change order",
