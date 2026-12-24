@@ -14062,7 +14062,7 @@
       },
       "CreateInvite": {
         "type": "object",
-        "description": "How long the invite is open and what it gives. With no access field a device gets a\ncontroller only, until the invite ends.",
+        "description": "How long the invite is open and what it gives. An empty body gives a controller only, for as\nlong as the invite.",
         "properties": {
           "expires_in_secs": {
             "type": [
@@ -14070,7 +14070,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Seconds a device keeps its access, counted from when it is let in. Omit it beside\n`grants` for access that stays.",
+            "description": "Seconds a device keeps its access, counted from when it is let in.",
             "minimum": 0
           },
           "grants": {
@@ -14079,7 +14079,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Grant mask for each device let in. Reserved bits are refused (400).",
+            "description": "Grant mask for each device let in. Default: a controller only. Reserved bits are refused\n(400).",
             "minimum": 0
           },
           "lifetime_secs": {
@@ -14099,6 +14099,13 @@
               "null"
             ],
             "description": "End a device's access once it disconnects. Needs `grants` or `expires_in_secs`."
+          },
+          "until_invite_ends": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "End a device's access with the invite. Default: true, unless `expires_in_secs` or\n`until_disconnect` ends it, and refused (400) beside those. `false` with neither is access\nwithout an end."
           }
         }
       },

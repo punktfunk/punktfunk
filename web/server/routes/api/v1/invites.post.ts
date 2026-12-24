@@ -17,6 +17,7 @@ export default defineEventHandler(async (event) => {
 		grants: body?.grants,
 		expires_in_secs: body?.expires_in_secs,
 		until_disconnect: body?.until_disconnect,
+		until_invite_ends: body?.until_invite_ends,
 	} satisfies AllFields<CreateInvite>;
 	return forwardJson(event, "/api/v1/invites", "POST", upstream);
 });

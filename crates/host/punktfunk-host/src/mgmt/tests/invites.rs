@@ -79,6 +79,33 @@ async fn an_invite_gives_the_access_that_was_picked() {
     assert_eq!(made["access_secs"], 7200);
     assert_eq!(made["until_invite_ends"], false);
     assert_eq!(made["until_disconnect"], true);
+
+    // Without a time the access lasts as long as the invite. Access without an end is asked for.
+    for (body, until_invite_ends, level) in [
+        (serde_json::json!({"grants": 0}), true, "view"),
+        (
+            serde_json::json!({"grants": 0, "until_disconnect": false}),
+            true,
+            "view",
+        ),
+        (
+            serde_json::json!({"grants": 0, "until_invite_ends": false}),
+            false,
+            "view",
+        ),
+        (
+            serde_json::json!({"until_invite_ends": false}),
+            false,
+            "controller",
+        ),
+    ] {
+        let (s, made) = make(&app, body.clone()).await;
+        assert_eq!(s, StatusCode::CREATED, "{body}: {made}");
+        assert_eq!(made["until_invite_ends"], until_invite_ends, "{body}");
+        assert_eq!(made["access_level"], level, "{body}");
+        assert!(made["access_secs"].is_null(), "{body}");
+        assert_eq!(made["until_disconnect"], false, "{body}");
+    }
 }
 
 #[tokio::test]
@@ -89,6 +116,8 @@ async fn an_invite_lasts_seven_days_at_most() {
         serde_json::json!({"lifetime_secs": 0}),
         serde_json::json!({"grants": 0x8000_0000_u32}),
         serde_json::json!({"until_disconnect": true}),
+        serde_json::json!({"until_invite_ends": true, "expires_in_secs": 60}),
+        serde_json::json!({"until_invite_ends": true, "grants": 0, "until_disconnect": true}),
     ] {
         let (s, b) = make(&app, body.clone()).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{body}: {b}");
