@@ -427,7 +427,7 @@ pub(super) fn focus_tile(s: &mut Shell, key: Option<&str>) {
         (k.and_then(|k| s.hosts.iter().position(|h| h.key == k))).unwrap_or(s.hosts.len())
     };
     let focused = match s.stack.last() {
-        Some(Screen::Home(h)) => h.focused_key().map(str::to_owned),
+        Some(Screen::Home(h)) => h.key.as_deref().map(str::to_owned),
         _ => None,
     };
     let dir = if place(s, key) > place(s, focused.as_deref()) {
@@ -438,7 +438,7 @@ pub(super) fn focus_tile(s: &mut Shell, key: Option<&str>) {
     let target = key.unwrap_or("the Add Host tile");
     press_until(s, MenuEvent::Move(dir), target, |s| match s.stack.last() {
         Some(Screen::Home(h)) => {
-            key.map_or(h.on_add_tile_for_test(), |k| h.focused_key() == Some(k))
+            key.map_or(h.on_add_tile_for_test(), |k| h.key.as_deref() == Some(k))
         }
         _ => false,
     });

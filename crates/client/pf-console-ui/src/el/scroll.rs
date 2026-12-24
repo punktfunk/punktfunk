@@ -89,10 +89,10 @@ impl Scroll {
         self.thrown = false;
     }
 
-    /// Glide to `target` on [`Scroll::glide`]; call it every frame. A finger or a fling holds it
-    /// off, and a scroll a finger parked waits for a target other than the one it left. Past an end
-    /// it springs back to `target` and not to that end. `snap` lands at once. Clamped to the content
-    /// of the last layout, once there is one.
+    /// Glide to `target` on [`Scroll::glide`]; call it every frame. A finger holds it off, and a
+    /// scroll a finger parked waits for a target other than the one it left. It takes over a fling at
+    /// its speed. Past an end it springs back to `target` and not to that end. `snap` lands at once.
+    /// Clamped to the content of the last layout, once there is one.
     pub(crate) fn follow(&mut self, target: f32, snap: bool) {
         if self.parked && self.asked == Some(target) {
             return;
@@ -103,9 +103,10 @@ impl Scroll {
             *to = target.clamp(0.0, self.max);
             return;
         }
-        if self.held || self.vel != 0.0 {
+        if self.held || self.vel != 0.0 && self.excess() != 0.0 {
             return;
         }
+        let thrown = std::mem::take(&mut self.vel);
         if snap || self.offset == target {
             // Past the end, the next tick would take it for a stretch and bounce it back.
             let laid_out = self.view > 0.0;
@@ -116,7 +117,7 @@ impl Scroll {
             };
             self.goal = None;
         } else {
-            self.goal = Some((target, self.goal.map_or(0.0, |(_, v)| v)));
+            self.goal = Some((target, self.goal.map_or(thrown, |(_, v)| v)));
         }
     }
 
@@ -158,6 +159,15 @@ impl Scroll {
     pub(crate) fn release(&mut self, vel: f32) {
         self.held = false;
         self.vel = vel;
+        if vel.abs() < FLING_STOP && self.excess() == 0.0 {
+            self.stop();
+        }
+    }
+
+    /// What a finger moved stands still, on a whole pixel: words between two are blurred.
+    fn stop(&mut self) {
+        self.vel = 0.0;
+        self.offset = self.offset.round().min(self.max);
     }
 
     /// Glides `by` px on from where it is headed, as far as it goes, and parks it there as a finger
@@ -226,7 +236,7 @@ impl Scroll {
             self.offset += self.vel * dt;
             self.vel *= (-dt / FLING_TAU).exp();
             if self.vel.abs() < FLING_STOP {
-                self.vel = 0.0;
+                self.stop();
             }
         } else if let Some((goal, v)) = self.goal {
             let goal = goal.clamp(0.0, self.max);

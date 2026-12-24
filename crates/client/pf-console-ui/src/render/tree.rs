@@ -10,7 +10,7 @@
 //! node's rectangle lies in the content of the scroll around it, so scrolling moves no
 //! rectangle and needs no layout.
 
-use super::motion::{Absent, Enter, Motion, Moved, Moves, Recoil, Slide, To};
+use super::motion::{Absent, Enter, Motion, Moved, Moves, Recoil, To};
 use super::window::Windowed;
 use super::{Input, Painted};
 use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
@@ -106,8 +106,6 @@ pub(crate) enum Page {
     Whole,
     /// Above its own top it fades out over this length, design units.
     Fades(f32),
-    /// Its own top cuts it: something else is drawn above.
-    Below,
 }
 
 /// How a sideways scroll of words makes room for what it holds, before it scrolls. The space between
@@ -193,6 +191,8 @@ pub(crate) struct Scrolled {
     pub(super) still: bool,
     /// [`Attr::Lines`]
     pub(super) lines: Option<f32>,
+    /// [`Attr::Led`]
+    pub(super) led: bool,
     /// [`Attr::Page`]
     pub(super) page: Option<Page>,
     /// [`Attr::Beyond`]
@@ -226,6 +226,7 @@ impl Default for Scrolled {
             hangs: false,
             still: false,
             lines: None,
+            led: false,
             page: None,
             beyond: None,
             under: None,
@@ -245,7 +246,7 @@ struct Held {
     all: Vec<(NodeId, f32)>,
 }
 
-/// Where a node that listens for a pointer was drawn, px on screen.
+/// Where a node that listens for a pointer or a wheel was drawn, px on screen.
 pub(super) struct Surface {
     pub(super) node: NodeId,
     pub(super) rect: Rect,
@@ -312,8 +313,6 @@ pub(crate) enum Attr {
     /// Keeps the margin every screen shares at its left and right ([`Frame::edge`]), in place of its
     /// padding there.
     Edge(bool),
-    /// Nothing it holds shows above or below it. Its sides cut nothing.
-    Cut(bool),
     /// It stands on a plate that is dark on every palette: what it holds is drawn with light ink
     /// ([`Frame::on_dark`]).
     Dark(bool),
@@ -385,9 +384,8 @@ pub(crate) enum Attr {
     Lifts(Option<String>),
     Recoil(Option<Recoil>),
     /// What it holds goes along as one row. A value given to it or to what it holds is on its way
-    /// under Reduce Motion too, and so is a scroll, as one that follows [`Follow::Start`].
+    /// under Reduce Motion too.
     Carousel(bool),
-    Slide(Option<Slide>),
     /// A scroll runs to the right.
     Sideways(bool),
     Follow(Option<Follow>),
@@ -409,6 +407,10 @@ pub(crate) enum Attr {
     /// It holds text to read, in lines this high, and nothing that takes focus: a step up or down
     /// scrolls three of them, and left or right as many as show but one.
     Lines(Option<f32>),
+    /// A finger leads in it, and focus follows: once the finger has let go and the scroll rests with
+    /// what has focus out of view, focus goes to what shows, and the scroll stays. A drag across it
+    /// is for it too and moves nothing, where another list takes that for a wheel.
+    Led(bool),
     /// Reaches this far past its parent's left side, for what hangs over that side to show.
     Bleed(Option<f32>),
     /// A list that runs on under the shell's trays, out to the top and the bottom of the canvas. They
@@ -458,8 +460,6 @@ pub(super) struct Node {
     pub(super) line: bool,
     /// [`Attr::Wheel`]
     pub(super) wheel: Option<f32>,
-    /// [`Attr::Cut`]
-    pub(super) cut: bool,
     /// [`Attr::Dark`]
     pub(super) dark: bool,
     /// [`Attr::Carousel`]
@@ -684,6 +684,9 @@ pub(crate) struct Tree {
     pub(super) focus: Option<NodeId>,
     /// Where the focused node stood when it went: the next focus is the nearest to it.
     pub(super) vacated: Option<Rect>,
+    /// Where a wheel or a drag scrolled last, px, until the pointer leaves that place or does something
+    /// else.
+    pub(super) turned: Option<(f64, f64)>,
     /// What took the place of a focused node that is gone, in its scroll.
     pub(super) heir: Option<NodeId>,
     /// The focused node is gone from a scroll that goes only as far as focus needs
@@ -692,8 +695,6 @@ pub(crate) struct Tree {
     pub(super) closes_up: bool,
     /// A target that came and asks for focus ([`Attr::Autofocus`]).
     pub(super) comes: Option<NodeId>,
-    /// Focus is outside the tree ([`Tree::leave`]).
-    pub(super) away: bool,
     /// Where focus was as each modal node came, the last one last.
     pub(super) behind: Vec<NodeId>,
     pub(super) plate: Plate,
@@ -790,10 +791,10 @@ impl Default for Tree {
             finish: None,
             focus: None,
             vacated: None,
+            turned: None,
             heir: None,
             closes_up: false,
             comes: None,
-            away: false,
             behind: Vec::new(),
             plate: Plate::soft(),
             carried: ((0.0, 0.0), (0.0, 0.0)),
@@ -839,7 +840,6 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         group: None,
         line: false,
         wheel: None,
-        cut: false,
         dark: false,
         carousel: false,
         over: false,
@@ -1123,6 +1123,7 @@ impl Tree {
             Attr::Hangs(on) => self.scrolling(node, |s| s.hangs = on),
             Attr::Still(on) => self.scrolling(node, |s| s.still = on),
             Attr::Lines(v) => self.scrolling(node, |s| s.lines = v),
+            Attr::Led(on) => self.scrolling(node, |s| s.led = on),
             Attr::Page(page) => self.scrolling(node, |s| s.page = page),
             Attr::Beyond(more) => self.scrolling(node, |s| s.beyond = more),
             Attr::Whole(more) => self.node_mut(node).whole = more,
@@ -1170,7 +1171,6 @@ impl Tree {
             Attr::Group(group) => self.node_mut(node).group = group,
             Attr::Line(on) => self.node_mut(node).line = on,
             Attr::Wheel(notch) => self.node_mut(node).wheel = notch,
-            Attr::Cut(on) => self.node_mut(node).cut = on,
             Attr::Dark(on) => self.node_mut(node).dark = on,
             Attr::Carousel(on) => self.node_mut(node).carousel = on,
             Attr::Over(on) => {
@@ -1209,7 +1209,6 @@ impl Tree {
             Attr::Shown(on) => self.show(node, on),
             Attr::Lifts(id) => self.motion(node).lifts = id,
             Attr::Recoil(recoil) => self.motion(node).recoil = recoil,
-            Attr::Slide(slide) => self.motion(node).slide(slide),
             Attr::Sideways(on) => {
                 let axis = if on { Axis::Horizontal } else { Axis::Vertical };
                 self.scrolling(node, |s| s.axis = axis);
@@ -1861,7 +1860,7 @@ impl Tree {
                 self.make_current(target);
             }
         }
-        self.comes = first.filter(|_| !self.away).or(self.comes);
+        self.comes = first.or(self.comes);
     }
 
     /// Finds each scroll's current target again among the ones it holds now. Where it is gone, the

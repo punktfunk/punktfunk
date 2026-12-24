@@ -94,7 +94,6 @@ impl<S: Drawn> Hosted<S> {
                 Focus::Nearest { or, .. } => drop(host.focus(&near.unwrap_or(or), fx, step)),
                 Focus::Refused(dir) => host.tree().refuse(dir),
                 Focus::On(id) => drop(host.focus(&id, fx, step)),
-                Focus::Away => host.blur(fx, step),
             }
         }
     }
@@ -117,11 +116,6 @@ impl<S: Drawn> Hosted<S> {
     /// it, or it holds a screen that takes its own input and frame. All else changes by a message.
     pub(crate) fn state_mut(&mut self) -> &mut S {
         &mut self.state
-    }
-
-    /// What its frames asked for, for a screen that it stands in.
-    pub(crate) fn outbox(&mut self) -> &mut Outbox {
-        &mut self.asked
     }
 
     /// How far the shell's trays are to reach in over the screen, px ([`Tree::trays`]).
@@ -238,7 +232,7 @@ impl<S: Drawn> ScreenView for Hosted<S> {
     }
 
     fn asked(&mut self) -> Option<&mut Outbox> {
-        Some(self.outbox())
+        Some(&mut self.asked)
     }
 
     fn moves(&self) -> bool {

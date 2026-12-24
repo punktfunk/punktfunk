@@ -18,7 +18,7 @@
 use crate::el::Group;
 use crate::render::{
     Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Most, Moves, Page,
-    Painted, Pin, Recoil, Slide, Span, Tight, To, Touched, Tree,
+    Painted, Pin, Recoil, Span, Tight, To, Touched, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -38,14 +38,32 @@ use taffy::NodeId;
 pub(super) const SETTLES: usize = 3;
 
 /// The messages sent and not yet taken, oldest first.
-#[derive(Clone, Default)]
-struct Queue(Rc<RefCell<Vec<Box<dyn Any>>>>);
+type Queue = Rc<RefCell<Vec<Box<dyn Any>>>>;
+
+/// Where a component's messages go: into the queue, past each [`use_messages`] around it.
+#[derive(Clone)]
+struct Post(Rc<dyn Fn(Box<dyn Any>)>);
 
 /// Sends `msg` to the screen this component is part of. Its `step` gets it once the input that
 /// raised it is dealt with.
 pub(crate) fn send<M: 'static>(msg: M) {
-    let queue: Queue = dioxus_core::consume_context();
-    queue.0.borrow_mut().push(Box::new(msg));
+    let post: Post = dioxus_core::consume_context();
+    (post.0)(Box::new(msg));
+}
+
+/// Has a screen show the component of another state that it holds: the messages `M` of that state,
+/// which the components under this one send, reach the screen as `wrap` makes them its own. Every
+/// other message passes.
+pub(crate) fn use_messages<M: 'static, N: 'static>(wrap: fn(M) -> N) {
+    use_hook(|| {
+        let around: Post = dioxus_core::consume_context();
+        provide_context(Post(Rc::new(move |msg| {
+            (around.0)(match msg.downcast::<M>() {
+                Ok(msg) => Box::new(wrap(*msg)),
+                Err(other) => other,
+            });
+        })))
+    });
 }
 
 /// One component and the tree it is drawn in. `P` is the component's props.
@@ -77,7 +95,8 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         };
         let dom = VirtualDom::new_with_props(root, ());
         let queue = Queue::default();
-        dom.provide_root_context(queue.clone());
+        let sent = queue.clone();
+        dom.provide_root_context(Post(Rc::new(move |msg| sent.borrow_mut().push(msg))));
         Host {
             dom,
             props,
@@ -135,7 +154,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         &mut self,
         act: impl FnOnce(&mut Tree, Fire) -> T,
     ) -> (T, Vec<M>) {
-        let (runtime, queue) = (self.dom.runtime(), &self.queue.0);
+        let (runtime, queue) = (self.dom.runtime(), &self.queue);
         let did = act(&mut self.to.tree, &mut |name, ev| {
             let before = queue.borrow().len();
             let event = ev.name();
@@ -516,7 +535,6 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "input" => Attr::Input(own(name, value)),
         "label" => Attr::Label(words()),
         "yields" => Attr::Yields(on()),
-        "cut" => Attr::Cut(on()),
         "dark" => Attr::Dark(on()),
         "aims" => Attr::Aims(on()),
         "bare" => Attr::Bare(on()),
@@ -541,7 +559,6 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "lifts" => Attr::Lifts(words()),
         "recoil" => Attr::Recoil(own(name, value)),
         "carousel" => Attr::Carousel(on()),
-        "slides" => Attr::Slide(own(name, value)),
         "sideways" => Attr::Sideways(on()),
         "follow" => Attr::Follow(own(name, value)),
         "tight" => Attr::Tight(own(name, value)),
@@ -551,6 +568,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "hangs" => Attr::Hangs(on()),
         "still" => Attr::Still(on()),
         "lines" => Attr::Lines(length()),
+        "led" => Attr::Led(on()),
         "bleed" => Attr::Bleed(length()),
         "under" => Attr::Under(length()),
         "soft" => Attr::Soft(length()),
@@ -575,7 +593,7 @@ macro_rules! values {
     };
 }
 
-values! { Painted Type Tone To Enter Absent Recoil Slide Follow Tight Page Pin Most Group Input }
+values! { Painted Type Tone To Enter Absent Recoil Follow Tight Page Pin Most Group Input }
 
 /// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
@@ -608,9 +626,9 @@ pub(crate) mod dioxus_elements {
 
     elements! {
         column {
-            width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
+            width max_width max_share most height fill grow least yields gap padding center edge dark focusable
             autofocus group line wheel modal label id pin clear whole over
-            shift_x shift_y scale opacity enter exit shown recoil slides glides
+            shift_x shift_y scale opacity enter exit shown recoil glides
         }
         row {
             width max_width height max_high fill grow least gap padding center edge focusable
@@ -619,7 +637,7 @@ pub(crate) mod dioxus_elements {
         }
         window { count extent gap }
         scroll {
-            width height grow least gap center edge sideways follow page beyond tight hangs still lines bleed under
+            width height grow least gap center edge sideways follow page beyond tight hangs still lines led bleed under
             soft hides_focus id shift_x shift_y scale opacity exit shown recoil carousel
         }
         paint {
@@ -681,11 +699,10 @@ pub(crate) mod dioxus_elements {
 /// What [`super::prelude`] hands on.
 #[allow(unused_imports)] // A component takes what it needs.
 pub(super) mod exports {
-    pub(crate) use super::{dioxus_elements, send};
+    pub(crate) use super::{dioxus_elements, send, use_messages};
     pub(crate) use crate::el::{Axis, Group};
     pub(crate) use crate::render::{
-        Absent, Align, Enter, Follow, Input, Most, Page, Pin, Recoil, Slide, Span, Tight, To,
-        Touched,
+        Absent, Align, Enter, Follow, Input, Most, Page, Pin, Recoil, Span, Tight, To, Touched,
     };
     pub(crate) use dioxus_core::{use_hook, Element, Event, EventHandler};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};

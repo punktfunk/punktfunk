@@ -1,7 +1,9 @@
 //! What Home knows between two inputs, and the one place it acts.
 //!
 //! Focus is the tree's. Home keeps what the tree says of it: the tile the row goes by, whether a
-//! verb or the games have focus instead, and the tile the row came to rest on.
+//! verb or the games have focus instead, and the tile the row came to rest on. The games are a
+//! state of their own that Home holds. Their messages come through Home, which takes the steps that
+//! lead from the hosts to the games and back.
 
 use super::{action_text, ActionTile};
 use super::{
@@ -12,12 +14,12 @@ use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow};
 use crate::screens::add_host::AddHost;
 use crate::screens::card_menu::CardMenu;
-use crate::screens::library::LibraryScreen;
+use crate::screens::library::{self, Library};
 use crate::screens::pair::{Offer, Pair};
-use crate::screens::{update, ConnectIntent, Ctx, Focus, Outbox, Screen, ScreenState, ScreenView};
+use crate::screens::{update, ConnectIntent, Ctx, Focus, Outbox, Screen, ScreenState};
 use crate::shell::Tab;
 use crate::view::Hosted;
-use pf_client_core::menu_nav::MenuPulse;
+use pf_client_core::menu_nav::{MenuDir, MenuPulse};
 use std::borrow::Cow;
 
 /// The keys of the actions after the hosts. Only a version on offer has the last one.
@@ -25,13 +27,13 @@ const ACTIONS: [&str; 3] = [ADD_KEY, SCAN_KEY, UPDATE_KEY];
 
 /// Where focus is on Home.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Spot {
+pub(crate) enum Spot {
     /// On the tile the row goes by.
     #[default]
     Tile,
     /// On that tile's verb `i`.
     Verb(usize),
-    /// In the games under the row, which are no part of the tree.
+    /// In the games under the row. Which title that is, they know.
     Games,
 }
 
@@ -48,21 +50,20 @@ pub(super) fn keys<'c>(ctx: &'c Ctx) -> impl Iterator<Item = String> + 'c {
 }
 
 #[derive(Default)]
-pub(super) struct Home {
-    /// The tile the row goes by. Hosts come and go around it, so its key says which it is.
-    pub(super) key: Option<String>,
+pub(crate) struct Home {
+    /// The tile the row goes by: a host's key, or an action's sentinel. Hosts come and go around it,
+    /// so its key says which it is.
+    pub(crate) key: Option<String>,
     pub(super) on: Spot,
     /// The tile the row came to rest on, while it is still the row's.
     rests: Option<String>,
     /// Browse games asked for the games; focus goes down once they have titles.
     browse: bool,
-    /// A finger drags the page up or down.
-    pub(super) held: bool,
-    /// The games of the host the row rested on last, a screen of their own.
-    pub(super) shelf: Option<Box<LibraryScreen>>,
+    /// The games of the host the row rested on last. Boxed: every other screen is small.
+    pub(super) games: Option<Box<Library>>,
 }
 
-pub(super) enum Msg {
+pub(crate) enum Msg {
     /// Focus is on the tile with this key.
     Reached(String),
     ReachedVerb(usize),
@@ -75,14 +76,17 @@ pub(super) enum Msg {
     /// The menu of the row's host.
     Options,
     Settings,
-    /// What Home shows is another thing now. The row's tile was the `at`th.
+    /// What Home shows is another thing now. The row's tile was the `at`th, and `games` is what the
+    /// games are to follow.
     Changed {
         at: usize,
+        games: Option<library::Msg>,
     },
-    /// A finger took the page or let go of it.
-    Held(bool),
-    /// The games of the host the row rests on.
-    Shelf(Box<LibraryScreen>),
+    /// The games' own.
+    Games(library::Msg),
+    /// Fetch the games of the host the row rests on, if they are to stand under it and do not. The
+    /// shell says so before each frame in which no connect is up.
+    Fetch,
     /// Down to the games of the row's host, once they are here. Refused where there will be none:
     /// at a host that is offline or not paired.
     Browse,
@@ -94,7 +98,7 @@ impl ScreenState for Home {
     fn step(&mut self, msg: Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         match msg {
             Msg::Reached(key) => {
-                self.on = Spot::Tile;
+                self.up(Spot::Tile, ctx);
                 // The row's own tile again: a jump from a verb found no tile further on.
                 if self.key.as_ref() == Some(&key) {
                     return Some(MenuPulse::Boundary);
@@ -104,7 +108,7 @@ impl ScreenState for Home {
                 Some(MenuPulse::Move)
             }
             Msg::ReachedVerb(i) => {
-                self.on = Spot::Verb(i);
+                self.up(Spot::Verb(i), ctx);
                 Some(MenuPulse::Move)
             }
             Msg::Rests(key) => {
@@ -136,7 +140,12 @@ impl ScreenState for Home {
                 fx.tab = Some(Tab::Settings);
                 Some(MenuPulse::Confirm)
             }
-            Msg::Changed { at } => {
+            Msg::Changed { at, games } => {
+                if let (Some(msg), Some(games)) = (games, self.games.as_mut()) {
+                    games.step(msg, ctx, fx);
+                }
+                // The games send focus to their own title, which is where it is only while it is there.
+                fx.focus = fx.focus.take().filter(|_| self.below());
                 self.keep(at, ctx);
                 if !self.has(self.on, ctx) {
                     self.go(Spot::Tile, ctx, fx);
@@ -144,12 +153,11 @@ impl ScreenState for Home {
                 self.browse_down(ctx, fx);
                 None
             }
-            Msg::Held(on) => {
-                self.held = on;
-                None
-            }
-            Msg::Shelf(shelf) => {
-                self.shelf = Some(shelf);
+            Msg::Games(msg) => self.in_games(msg, ctx, fx),
+            Msg::Fetch => {
+                let host = self.wants_shelf(ctx.hosts, &ctx.library.req().host)?;
+                self.games = Some(Box::new(Library::embedded(host)));
+                fx.cmds.push(ConsoleCmd::fetch_library(host));
                 if self.below() {
                     self.go(Spot::Tile, ctx, fx);
                 }
@@ -243,36 +251,88 @@ impl ScreenState for Home {
 }
 
 impl Home {
-    /// Focus goes to `to`, or to the row's tile where there is no such thing. The games show their
-    /// own focus only while they have it.
+    /// Focus goes to `to`, or to the row's tile where there is no such thing.
     fn go(&mut self, to: Spot, ctx: &Ctx, fx: &mut Outbox) {
         let to = if self.has(to, ctx) { to } else { Spot::Tile };
-        let below = to == Spot::Games;
-        let turns = self.below() != below;
         self.on = to;
-        self.browse &= !below;
-        if let Some(shelf) = self.shelf.as_mut().filter(|_| turns) {
-            shelf.set_quiet(!below);
-        }
+        self.browse &= to != Spot::Games;
         fx.focus = match to {
-            Spot::Tile => self.key.clone().map(Focus::On),
-            Spot::Verb(i) => Some(Focus::On(verb_id(i))),
-            Spot::Games => Some(Focus::Away),
-        };
+            Spot::Tile => self.key.clone(),
+            Spot::Verb(i) => Some(verb_id(i)),
+            Spot::Games => self.games.as_ref().map(|g| g.on(ctx)),
+        }
+        .map(Focus::On);
     }
 
-    /// Whether there is such a thing for focus to be on.
+    /// Focus is on `on`, over the games.
+    fn up(&mut self, on: Spot, ctx: &Ctx) {
+        self.on = on;
+        if let Some(games) = self.games.as_mut() {
+            games.rise(ctx);
+        }
+    }
+
+    /// Whether there is such a thing for focus to be on. Focus in the games stays while their titles
+    /// are on the way.
     fn has(&self, spot: Spot, ctx: &Ctx) -> bool {
         match spot {
             Spot::Tile => true,
             Spot::Verb(i) => i < verbs(&self.slot(ctx.hosts), ctx).len(),
-            Spot::Games => self.shelf_live(ctx.hosts),
+            Spot::Games => (self.live(ctx.hosts)).is_some_and(|g| g.has_titles() || g.loads()),
         }
+    }
+
+    /// A message of the games, which stand under the row's host. A step up out of their top row is
+    /// Home's. A wheel's notch on them while focus is on the hosts counts from that row too, so that
+    /// the page moves with it.
+    fn in_games(&mut self, msg: library::Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        use library::Msg as Its;
+        let titles = self.live(ctx.hosts)?.has_titles();
+        if let (Its::Wheel(by, _), false) = (&msg, self.below()) {
+            if *by <= 0 || !titles {
+                return None;
+            }
+            self.go(Spot::Games, ctx, fx);
+            let went = self.games.as_mut()?.step(msg, ctx, fx);
+            if matches!(went, Some(MenuPulse::Boundary)) {
+                // One row has no next: focus stays in it.
+                self.go(Spot::Games, ctx, fx);
+            }
+            return Some(MenuPulse::Move);
+        }
+        let games = self.games.as_mut()?;
+        let to = match msg {
+            Its::Reached(..) => {
+                (self.on, self.browse) = (Spot::Games, false);
+                None
+            }
+            Its::Go(MenuDir::Up, cols) if games.on_top(cols, ctx) => Some(Spot::Verb(0)),
+            Its::Wheel(by, cols) if by < 0 && games.on_top(cols, ctx) => Some(Spot::Tile),
+            _ => None,
+        };
+        let Some(to) = to else {
+            return games.step(msg, ctx, fx);
+        };
+        self.go(to, ctx, fx);
+        Some(MenuPulse::Move)
+    }
+
+    /// The host whose games the row wants now: the one it rests on, when paired, saved and online,
+    /// and when `library_host` (the host of the fetch the shared list answers) is not already
+    /// its. A sleeping host is left alone: a fetch wakes it.
+    pub(super) fn wants_shelf<'h>(
+        &self,
+        hosts: &'h [HostRow],
+        library_host: &str,
+    ) -> Option<&'h HostRow> {
+        let h = self.focused(hosts)?;
+        let current = self.live(hosts).is_some() && library_host == h.fp_hex;
+        (self.rests() && h.paired && h.saved && h.online && !current).then_some(h)
     }
 
     /// Down to the games, where that was asked for and they have titles by now.
     fn browse_down(&mut self, ctx: &Ctx, fx: &mut Outbox) {
-        if self.browse && self.games(ctx.hosts) {
+        if self.browse && self.live(ctx.hosts).is_some_and(|g| g.has_titles()) {
             self.go(Spot::Games, ctx, fx);
         }
     }
@@ -322,7 +382,7 @@ impl Home {
         keys.position(|k| k == key).unwrap_or(hosts.len())
     }
 
-    pub(super) fn focused<'h>(&self, hosts: &'h [HostRow]) -> Option<&'h HostRow> {
+    pub(crate) fn focused<'h>(&self, hosts: &'h [HostRow]) -> Option<&'h HostRow> {
         hosts.get(self.at(hosts))
     }
 
@@ -342,18 +402,18 @@ impl Home {
     }
 
     /// The games that focus is in.
-    pub(super) fn shelf(&self) -> Option<&LibraryScreen> {
-        self.shelf.as_deref().filter(|_| self.below())
+    pub(crate) fn shelf(&self) -> Option<&Library> {
+        self.games.as_deref().filter(|_| self.below())
     }
 
-    /// The games are the focused card's, and stand under the row.
-    pub(super) fn shelf_live(&self, hosts: &[HostRow]) -> bool {
-        let focused = self.focused(hosts);
-        (self.shelf.as_ref()).is_some_and(|s| focused.is_some_and(|h| s.shelf_of(h)))
+    /// The games, wherever focus is, for what the shell hands them: covers.
+    pub(crate) fn games_mut(&mut self) -> Option<&mut Library> {
+        self.games.as_deref_mut()
     }
 
-    /// The games have titles to walk, so focus can go down to them.
-    pub(super) fn games(&self, hosts: &[HostRow]) -> bool {
-        self.shelf_live(hosts) && self.shelf.as_ref().is_some_and(|s| s.has_titles())
+    /// The games, while they are the focused card's and stand under the row.
+    pub(super) fn live(&self, hosts: &[HostRow]) -> Option<&Library> {
+        let focused = self.focused(hosts)?;
+        self.games.as_deref().filter(|g| g.shelf_of(focused))
     }
 }

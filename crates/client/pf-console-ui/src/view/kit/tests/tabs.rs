@@ -273,27 +273,59 @@ fn a_strip_stands_as_a_tab_strip_does() {
 /// than the plate gets there, and the plate comes to rest on the current one.
 #[test]
 fn a_strip_moves_by_the_rules() {
-    for reduced in [false, true] {
-        let mut bed = sections(TABS);
-        (bed.dt, bed.rect) = (DT, Rect::from_wh(390.0, 200.0));
-        bed.ui = Frame::new(bed.ui.ink, reduced, false, 0.0);
-        let mut rules = Rules::new(1.0, reduced, 0.5);
-        crate::textprobe::set_bare(true);
-        (0..300).for_each(|_| bed.frame_by(&mut rules));
-        for dir in [[Right; 6], [Left; 6]].concat() {
-            rules.acted();
-            bed.go(dir);
-            (0..120).for_each(|_| bed.frame_by(&mut rules));
-        }
-        while bed.screen.moves() {
-            assert!(bed.t < 5.0, "it goes on and on");
-            bed.frame_by(&mut rules);
-        }
-        crate::textprobe::set_bare(false);
-        let on = bed.screen.tree().focused().unwrap().1;
-        let plate = crate::el::drawn()[0].rect;
-        assert!((plate.left - on.left).abs() < 0.01, "{plate:?} on {on:?}");
-        assert_eq!(bed.spoken().as_deref(), Some("Stream"));
+    let mut bed = sections(TABS);
+    (bed.dt, bed.rect) = (DT, Rect::from_wh(390.0, 200.0));
+    let mut rules = Rules::new(1.0, false, 0.5);
+    crate::textprobe::set_bare(true);
+    (0..300).for_each(|_| bed.frame_by(&mut rules));
+    for dir in [[Right; 6], [Left; 6]].concat() {
+        rules.acted();
+        bed.go(dir);
+        (0..120).for_each(|_| bed.frame_by(&mut rules));
+    }
+    while bed.screen.moves() {
+        assert!(bed.t < 5.0, "it goes on and on");
+        bed.frame_by(&mut rules);
+    }
+    crate::textprobe::set_bare(false);
+    let on = bed.screen.tree().focused().unwrap().1;
+    let plate = crate::el::drawn()[0].rect;
+    assert!((plate.left - on.left).abs() < 0.01, "{plate:?} on {on:?}");
+    assert_eq!(bed.spoken().as_deref(), Some("Stream"));
+}
+
+/// Under Reduce Motion the strip and its plate are where a [`TabStrip`] has them in the first frame
+/// after a change of the section, and stay there.
+#[test]
+fn a_strip_jumps_as_a_tab_strip_does_under_reduce_motion() {
+    let fonts = crate::theme::test_fonts(&[]);
+    let mut bed = sections(TABS);
+    bed.rect = Rect::from_wh(390.0, 200.0);
+    bed.ui = Frame::new(bed.ui.ink, true, false, 0.0);
+    bed.settle();
+    let band = Rect::from_wh(390.0, TAB_STRIP_H as f32);
+    let (mut was, ui) = (TabStrip::new(), Frame::new(bed.ui.ink, true, false, 0.0));
+    let mut other = above(band.right, band.bottom);
+    let mut strip = |at: usize| {
+        crate::el::frame_begins();
+        was.render(other.canvas(), &ui, band, &TABS, at, true, &fonts, 1.0, DT);
+        crate::el::drawn()[0].rect
+    };
+    strip(0);
+    for at in [1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0_usize] {
+        bed.go(if at > bed.screen.tab { Right } else { Left });
+        let plate = |bed: &mut Testbed<_>| {
+            crate::el::frame_begins();
+            bed.frames(1);
+            crate::el::drawn()[0].rect
+        };
+        let (first, stood) = (plate(&mut bed), strip(at));
+        assert!(
+            (first.left - stood.left).abs() < 0.51,
+            "{first:?} for {stood:?}"
+        );
+        bed.settle();
+        assert_eq!(plate(&mut bed), first, "{at}");
     }
 }
 

@@ -92,7 +92,7 @@ fn a_clock_out_of_sight_asks_for_no_frame() {
     fn send(tree: &mut Tree, node: NodeId, moves: Moves, to: f64) {
         tree.set(node, Attr::Send(moves, Some(To(to, KC))));
     }
-    let ways: [(&str, Hide); 4] = [
+    let ways: [(&str, Hide); 3] = [
         ("scrolled out", |t, _, out| {
             let dir = if out { MenuDir::Down } else { MenuDir::Up };
             for _ in 0..9 {
@@ -101,10 +101,6 @@ fn a_clock_out_of_sight_asks_for_no_frame() {
         }),
         ("past the surface", |t, [scroll, _], out| {
             send(t, scroll, Moves::Y, if out { -400.0 } else { 0.0 });
-        }),
-        ("cut away", |t, [scroll, _], out| {
-            t.set(t.root(), Attr::Cut(true));
-            send(t, scroll, Moves::Y, if out { 400.0 } else { 0.0 });
         }),
         ("at no strength", |t, [_, clock], out| {
             send(t, clock, Moves::Opacity, if out { 0.0 } else { 1.0 });
@@ -1347,15 +1343,14 @@ fn a_row_that_never_had_focus_stands_at_its_start() {
 }
 
 /// A step along a row that keeps its current item in the middle glides. Under Reduce Motion the row
-/// is there at once, unless it is a carousel.
+/// is there at once.
 #[test]
 fn a_row_jumps_to_its_current_item_under_reduce_motion() {
-    for (reduced, carousel) in [(false, false), (true, false), (true, true)] {
+    for reduced in [false, true] {
         let mut tree = Tree::default();
         let row = tree.create(Kind::Scroll(Default::default()));
         tree.set(row, Attr::Sideways(true));
         tree.set(row, Attr::Follow(Some(Follow::Current)));
-        tree.set(row, Attr::Carousel(carousel));
         for _ in 0..4 {
             let b = block(&mut tree, 20.0);
             tree.set(b, Attr::Width(Some(200.0)));
@@ -1370,7 +1365,7 @@ fn a_row_jumps_to_its_current_item_under_reduce_motion() {
         (0..2).for_each(|_| frame(&mut tree));
         let s = tree.scrolled(row).unwrap().scroll;
         assert_eq!(s.destination(), 300.0);
-        assert_eq!(s.offset == 300.0, reduced && !carousel, "{}", s.offset);
+        assert_eq!(s.offset == 300.0, reduced, "{}", s.offset);
     }
 }
 
@@ -1541,7 +1536,7 @@ fn the_first_plate_lands_in_place_where_the_tree_says_so() {
     let ui = Frame::default();
     let shown = |tree: &mut Tree| frame_with(tree, (400.0, 300.0), 1.0, &ui, &mut |_, _| false);
     for in_place in [false, true] {
-        let (mut old, _, _) = list(3);
+        let (mut old, _, rows) = list(3);
         for _ in 0..30 {
             crate::el::frame_begins();
             shown(&mut old);
@@ -1554,7 +1549,9 @@ fn the_first_plate_lands_in_place_where_the_tree_says_so() {
         if in_place {
             new.land_in_place();
         }
-        old.leave(&mut |_, _| false);
+        for row in rows {
+            old.set(row, Attr::Focusable(None));
+        }
         let firsts = [0; 2].map(|_| {
             crate::el::frame_begins();
             shown(&mut old);

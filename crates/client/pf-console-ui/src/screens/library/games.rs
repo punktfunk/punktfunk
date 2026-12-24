@@ -349,6 +349,17 @@ impl Library {
         kept.map_or_else(own, |c| c.0)
     }
 
+    /// The cursor is in the top row of a grid of `cols` columns, from which Up leaves it.
+    pub(crate) fn on_top(&self, cols: usize, ctx: &Ctx) -> bool {
+        self.stack(ctx).shape(cols).cell_of(self.cursor).0 == 0
+    }
+
+    /// What the node is called that has focus once the page has it.
+    pub(crate) fn on(&self, ctx: &Ctx) -> String {
+        let s = self.stack(ctx);
+        s.id(s.zone, self.cursor)
+    }
+
     /// The D-pad across the lines and in the field, whose grid has `cols` columns.
     pub(super) fn go(
         &mut self,

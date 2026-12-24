@@ -380,6 +380,10 @@ they come near.
 **Page**: a scroll that runs down and is drawn on past its own ends, to the ends of the canvas, under
 what the shell draws over it there. It goes only as far as it takes to show what has focus.
 
+**Led**: a page is led when focus follows a finger on it. The finger takes the page anywhere, and once
+that rests, focus that is out of view goes to something that shows, as on Home from the hosts to their
+games.
+
 **Carousel**: a row whose current item keeps its place while the row goes along under it, as the hosts
 do on Home and the covers on a shelf. It glides under Reduce Motion too: a jump would not say which
 way it went.
@@ -400,9 +404,6 @@ the line under it are.
 
 **Run-up**: how far a shell tray starts before the words over it, so that they stand where the blur is
 under way.
-
-**Slide**: how a node goes up out of the way of what stands under it, and comes down again. A finger
-takes it along and lets go of it toward one of its two ends, as Home's hosts make way for the games.
 
 **Tight**: how a row of words makes room for what does not fit: the space beside the words gives way
 first, evenly and down to a least share, and only then does the row scroll. Its ends fade.

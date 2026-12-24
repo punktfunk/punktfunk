@@ -11,9 +11,7 @@ use super::tree::{Follow, Kind, Node, Tree};
 use super::{Event, Fire, Swap};
 use crate::anim::{entrances, Entrance, EntranceAt, Spring};
 use crate::anim::{springs, BUMP_V, ENTER_RISE, ENTER_SCALE, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
-use crate::el::scroll::Scroll;
 use crate::el::Axis;
-use crate::pointer::PointerKind;
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Matrix, Point, Rect};
 use taffy::{NodeId, TaffyTree};
@@ -94,59 +92,6 @@ pub(crate) enum Recoil {
     Whole(Axis),
     /// All it holds is drawn pushed, either way. The plate and what a pointer hits stay.
     Drawn,
-}
-
-/// A node that slides up out of the way, by `way` design units while it is `up`, and down again. It
-/// moves as a scroll of that length does ([`Scroll`]), so a finger takes it along ([`Tree::pan`])
-/// and lets go of it toward one end. While one has it, `up` is not its owner's to say: `None`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Slide {
-    pub(crate) way: f64,
-    pub(crate) up: Option<bool>,
-}
-
-/// A [`Slide`] on its way, in design units.
-#[derive(Default)]
-pub(super) struct Sliding {
-    pub(super) up: bool,
-    pub(super) scroll: Scroll,
-}
-
-impl Sliding {
-    /// The share of its way that a slow drag has to take it from the end it was on.
-    const TURNS: f32 = 0.2;
-
-    /// One step toward its end, in a view `view` long. Answers how far up it is then.
-    fn step(&mut self, view: f32, dt: f64, snap: bool) -> f64 {
-        self.scroll.view = view;
-        let to = if self.up { self.scroll.max } else { 0.0 };
-        self.scroll.follow(to, snap);
-        self.scroll.tick(dt as f32);
-        f64::from(self.scroll.offset)
-    }
-
-    /// A finger's drag, `k` pixels to a design unit. A flick sends it the way it points, however
-    /// short it is. Let go of slowly it leaves its end from [`Sliding::TURNS`] of the way on.
-    pub(super) fn drag(&mut self, kind: PointerKind, k: f32) {
-        let s = &mut self.scroll;
-        match kind {
-            PointerKind::PanStart { .. } => s.pan(0.0),
-            PointerKind::Pan { dy, .. } => s.pan(-dy as f32 / k),
-            PointerKind::Fling { vy, .. } => {
-                let ((stiff, damp), vel) = (springs::FOCUS.kc(), -vy as f32 / k);
-                let by = vel * (damp / stiff) as f32;
-                let left = if self.up { s.max - s.offset } else { s.offset };
-                self.up = match by.abs() > LEFT as f32 * s.max {
-                    true => by > 0.0,
-                    false => self.up != (left > Self::TURNS * s.max),
-                };
-                s.release(vel);
-                s.land();
-                s.resume();
-            }
-            _ => {}
-        }
-    }
 }
 
 /// The furthest a held direction drives a setting from its place, in steps.
@@ -306,7 +251,6 @@ pub(super) struct Motion {
     pub(super) recoil: Option<Recoil>,
     /// [`super::Attr::Lifts`]
     pub(super) lifts: Option<String>,
-    pub(super) slide: Option<Sliding>,
     pub(super) setting: Option<Setting>,
 }
 
@@ -322,15 +266,6 @@ impl Motion {
                 });
             }
         }
-    }
-
-    pub(super) fn slide(&mut self, to: Option<Slide>) {
-        let was = self.slide.take().unwrap_or_default();
-        self.slide = to.map(|to| {
-            let (up, mut scroll) = (to.up.unwrap_or(was.up), was.scroll);
-            scroll.max = to.way as f32;
-            Sliding { up, scroll }
-        });
     }
 
     /// Sends `moves` to `to`. Without one the node stands as laid out again, at once.
@@ -425,9 +360,7 @@ impl Motion {
     fn still(&self) -> bool {
         let there = self.behind.pos == 0.0 && self.behind.vel == 0.0;
         let there = there && self.off.vel == 0.0 && (self.off.pos == 0.0 || self.gone());
-        let slides = |s: &Sliding| s.scroll.moving() || s.scroll.following();
         there
-            && !self.slide.as_ref().is_some_and(slides)
             && self.setting.as_ref().is_none_or(|s| s.was.is_none())
             && self.coming.is_none()
             && self.tracks.iter().flatten().all(Track::still)
@@ -685,7 +618,6 @@ impl Tree {
                 false => 0.0,
             };
             let (age, reduced) = (self.age, self.reduced);
-            let view = self.room_size().map_or(0.0, |size| f64::from(size.1) / k);
             let n = self.node_mut(node);
             let motion = n.motion.as_deref_mut().expect("listed as moving");
             for moves in [
@@ -709,15 +641,6 @@ impl Tree {
                 Axis::Vertical => (0.0, v as f32),
             };
             let (behind, glides) = (along(motion.behind.pos), along(motion.behind.vel));
-            let slid = motion.slide.as_mut().map_or(0.0, |s| {
-                let up = s.step(view as f32, dt, snap) * k;
-                // Whole pixels at its upper end, and on the way there the same share of them.
-                let way = f64::from(s.scroll.max) * k;
-                match way >= 0.5 {
-                    true => up * way.round() / way,
-                    false => up,
-                }
-            });
             let (mut row, mut card) = (None, EntranceAt::SETTLED);
             if let Some((entrance, i)) = motion.coming {
                 match motion.enter {
@@ -765,7 +688,7 @@ impl Tree {
             n.moved = Moved {
                 by: (
                     px(Moves::X, right + absent.x * off) + behind.0,
-                    px(Moves::Y, rise + down) + behind.1 - slid as f32,
+                    px(Moves::Y, rise + down) + behind.1,
                 ),
                 glides,
                 scale: (scale(n.rect.width()), scale(n.rect.height())),

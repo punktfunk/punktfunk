@@ -325,8 +325,9 @@ impl Shell {
                     l.flight.settle(1.0, 0.001, 0.01);
                 }
                 // A title a link launched may sit rows out of the shelf's view.
-                if let Some(crate::screens::Screen::Library(lib)) = self.stack.last_mut() {
-                    lib.keep_cover(&l.host.id);
+                let top = self.stack.last_mut();
+                if let Some(games) = top.and_then(crate::screens::Screen::games_mut) {
+                    games.keep_cover(&l.host.id);
                 }
             }
             _ => {}

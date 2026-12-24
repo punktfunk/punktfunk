@@ -233,6 +233,49 @@ fn a_handler_sends_and_the_screen_steps() {
     assert!(fx.nav.is_none(), "taken by the empty list");
 }
 
+/// A list that a view shows as part of its own.
+#[component]
+fn Part(rows: Vec<(u32, String)>) -> Element {
+    use_messages(Whole::Part);
+    rsx! {
+        column {
+            onsecondary: |_| send(Whole::Own),
+            List { rows }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Whole {
+    Part(Msg),
+    Own,
+}
+
+/// What a part of a view sends reaches the screen wrapped in the screen's own message, and what the
+/// view itself sends as it is.
+#[test]
+fn a_part_of_a_view_sends_through_the_view() {
+    let mut host = Host::new(Part);
+    let props = PartProps {
+        rows: rows(&[(1, "One")]).rows,
+    };
+    let mut got = Vec::new();
+    for ev in [MenuEvent::Confirm, MenuEvent::Secondary] {
+        host.menu(
+            props.clone(),
+            ev,
+            &mut Outbox::default(),
+            |msg: Whole, _| {
+                got.push(msg);
+                None
+            },
+        );
+    }
+    let sent = [Msg::Reached(1), Msg::Open(1)].map(Whole::Part);
+    assert_eq!(got[..2], sent);
+    assert_eq!(got[2..], [Whole::Own]);
+}
+
 #[test]
 fn a_landed_focus_sends_and_answers_no_input() {
     let mut host = Host::new(List);

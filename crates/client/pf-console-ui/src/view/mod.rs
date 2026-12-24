@@ -107,15 +107,6 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         self.give(|tree, fire| tree.focus_on(id, fire), fx, &mut step)
     }
 
-    /// Takes focus out of the tree, to something that is no node of it.
-    pub(crate) fn blur<M: 'static>(
-        &mut self,
-        fx: &mut Outbox,
-        mut step: impl FnMut(M, &mut Outbox) -> Option<MenuPulse>,
-    ) {
-        self.give(Tree::leave, fx, &mut step);
-    }
-
     /// Lets focus land on a target before an input asks for one. What comes of it is no answer
     /// to the input, so its pulse is dropped.
     fn land<M: 'static>(

@@ -128,6 +128,7 @@ impl Tree {
         for i in 0..self.coasting().len() {
             self.glide(self.coasting()[i], dt);
         }
+        self.catch_up(fire);
         self.follow(k, false);
         self.ask(fire);
     }
@@ -235,10 +236,8 @@ impl Tree {
             };
             let fresh = self.fresh || self.node(scroll).born == Some(self.age);
             let (reduced, to) = (self.reduced, to.round());
-            let carousel = self.node(scroll).carousel;
             let s = self.scrolled(scroll).expect("a scroll");
-            let glides = s.to == Some(Follow::Start) || carousel;
-            let snap = fresh || (reduced && !glides);
+            let snap = fresh || (reduced && s.to != Some(Follow::Start));
             if s.follow {
                 s.scroll.follow(to.clamp(0.0, s.scroll.max), snap);
             }
@@ -268,7 +267,7 @@ impl Tree {
 
     /// What `scroll` stops at for the target `node` in it: that itself, or the scroll in `scroll`
     /// that the target stands in.
-    fn stop(&self, node: NodeId, scroll: NodeId) -> Option<NodeId> {
+    pub(super) fn stop(&self, node: NodeId, scroll: NodeId) -> Option<NodeId> {
         let mut up = std::iter::successors(Some(node), |n| self.node(*n).scroll);
         up.find(|n| self.node(*n).scroll == Some(scroll))
     }
@@ -730,7 +729,8 @@ impl<'a> Walk<'a> {
                 group: view.group,
             });
         }
-        if n.listens.contains(&"pointer") && !self.leaves {
+        let hears = (n.listens.iter()).any(|ev| matches!(*ev, "pointer" | "wheel"));
+        if hears && !self.leaves {
             let shows = if shown { visible } else { Rect::new_empty() };
             self.surfaces.push(Surface {
                 node,
@@ -810,14 +810,6 @@ impl<'a> Walk<'a> {
                 font.leading(self.canvas, words, ink, x, y, look.room.width().into());
             }
             Kind::Scroll(s) => self.scroll(node, s, rect, view, look),
-            _ if n.cut => {
-                // Each scroll and painter in it cuts itself: a plate's shadow falls past the cut.
-                let inner = View {
-                    clip: Some(view.within(self.across(rect, view))),
-                    ..*view
-                };
-                self.children(node, &inner, look);
-            }
             _ => self.children(node, view, look),
         }
         if own.input.is_some() && !lifted && !self.leaves && self.typing.is_none() {
@@ -880,13 +872,6 @@ impl<'a> Walk<'a> {
         matches!(self.get(node).kind, Kind::Paint(_) | Kind::Str(..))
     }
 
-    /// `rect` with a screen's width more at each side: a push shows a screen smaller than it is.
-    fn across(&self, rect: Rect, view: &View) -> Rect {
-        let all = self.get(self.root).rect.with_offset(view.at);
-        let more = all.width();
-        Rect::from_ltrb(all.left - more, rect.top, all.right + more, rect.bottom)
-    }
-
     fn children(&mut self, node: NodeId, view: &View, look: Look<'a>) {
         for i in 0..self.nodes.child_count(node) {
             let child = self.nodes.child_at_index(node, i).expect("a child");
@@ -907,8 +892,9 @@ impl<'a> Walk<'a> {
     /// viewport holds the plate's outset around the focused node; past an end it does only while the
     /// scroll rests on that end. A sideways scroll is cut there, a list fades, and so does a sideways
     /// one of words ([`super::Tight`]). A list that runs on under the shell's trays
-    /// ([`super::Attr::Under`]) is cut where the canvas ends. At the tree's own side a sideways one is
-    /// not cut in view, and it cuts nothing above or below it: a plate's shadow falls there.
+    /// ([`super::Attr::Under`]) is cut where the canvas ends. At the tree's own side a page and a
+    /// sideways one are not cut in view: a push shows the whole screen smaller than it is. A sideways
+    /// one cuts nothing above or below it: a plate's shadow falls there.
     fn scroll(&mut self, node: NodeId, s: &Scrolled, mut rect: Rect, view: &View, look: Look<'a>) {
         rect.top += s.start.pos as f32;
         rect.bottom += s.end.pos as f32;
@@ -917,15 +903,19 @@ impl<'a> Walk<'a> {
         let past = |hidden: f32| if hidden > 0.5 { 0.0 } else { air };
         let blurs = crate::blur::active();
         let runs_on = s.under.is_some() && !self.covered;
+        let tree = self.get(self.root).rect.with_offset(view.at);
+        let more = |at_side: bool| if at_side { tree.width() * BESIDE } else { 0.0 };
+        let (left, right) = (rect.left <= tree.left, rect.right >= tree.right);
         let mut clip = match s.axis {
             Axis::Vertical if s.page.is_some() => {
                 let all = self.canvas.local_clip_bounds().unwrap_or(rect);
-                let top = match blurs && s.page != Some(Page::Below) {
+                let top = match blurs {
                     true => rect.top.min(all.top),
                     false => rect.top,
                 };
                 let bottom = rect.bottom.max(all.bottom);
-                Rect::from_ltrb(rect.left - air, top, rect.right + air, bottom)
+                let (left, right) = (air.max(more(left)), air.max(more(right)));
+                Rect::from_ltrb(rect.left - left, top, rect.right + right, bottom)
             }
             Axis::Vertical if runs_on => {
                 let all = self.canvas.local_clip_bounds().unwrap_or(rect);
@@ -946,16 +936,12 @@ impl<'a> Walk<'a> {
                 let more = s.beyond.unwrap_or(0.0) * self.k as f32;
                 rect.with_outset((more, air))
             }
-            Axis::Horizontal => {
-                let all = self.get(self.root).rect.with_offset(view.at);
-                let more = |at_side: bool| if at_side { all.width() * BESIDE } else { 0.0 };
-                Rect::from_ltrb(
-                    rect.left - past(offset).max(more(rect.left <= all.left)),
-                    rect.top - air,
-                    rect.right + past(max - offset).max(more(rect.right >= all.right)),
-                    rect.bottom + air,
-                )
-            }
+            Axis::Horizontal => Rect::from_ltrb(
+                rect.left - past(offset).max(more(left)),
+                rect.top - air,
+                rect.right + past(max - offset).max(more(right)),
+                rect.bottom + air,
+            ),
         };
         clip = view.within(clip);
         let sides = clip;
