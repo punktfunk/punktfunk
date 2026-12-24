@@ -557,9 +557,10 @@ class KnownHostStore(context: Context, secrets: SecretText = IdentityStore(conte
     }
 
     /**
-     * [invite] with the rejoin token it gave out, if a saved host holds this very invite. A link
-     * with another server or code gets none, though it names the same host's pin: the host takes
-     * a token only inside its own invite, and that link's server must not see a proof made of it.
+     * [invite] with the rejoin token it came with, if a saved host holds this very invite. A link
+     * with another server or code gets none, though it names the same host's pin: a proof of the
+     * token shown to another server could be shown again to the host's own. Through such a link
+     * the device asks as if for the first time.
      */
     fun withRejoin(invite: HostInvite): HostInvite =
         invite.copy(rejoin = invited(invite)?.takeIf { isSame(it, invite) }?.let(::secretOf)?.rejoin.orEmpty())

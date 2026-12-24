@@ -71,8 +71,8 @@ public struct HostInvite: Codable, Hashable, Sendable {
     }
 
     /// This link's invite as a join dials it: `held`, with its rejoin token, when that is the very
-    /// same invite. The host takes a token only inside the invite that gave it out, so any other
-    /// link joins as a first one, and its server sees no proof made from the token.
+    /// same invite. A proof of the token shown to another server could be shown again to the
+    /// host's own, so through any other link the device asks as if for the first time.
     public func following(_ held: HostInvite?) -> HostInvite {
         guard let held, held.sameLink(as: self) else { return self }
         return held
