@@ -9,7 +9,8 @@
 //! Quick actions) opens that page in the preset's [`Scope`]. [`view`] is what the screens look like.
 
 use super::settings::rows::{
-    adjust, advanced, hdr_asks_first, overrides_row, preset_field, preset_rows, row_spec, Section,
+    adjust, advanced, hdr_asks_first, overrides_row, preset_field, preset_rows, RowAction, RowId,
+    Section,
 };
 use crate::glyphs::{Hint, HintKey};
 use crate::model::ConsoleCmd;
@@ -17,6 +18,7 @@ use crate::pointer::Pointer;
 use crate::screens::{Admits, Ctx, EditField, Outbox, Screen, ScreenState, ScreenView, TextEntry};
 use crate::store::PresetEntry;
 use crate::theme::Fonts;
+use crate::view::Hosted;
 use crate::widgets::{blurb, type_text, Entry, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::presets::{SettingsOverlay, StreamPreset};
@@ -140,7 +142,7 @@ impl PresetMenu {
         match item {
             Item::Edit => {
                 let edit = PresetEdit::new(self.id.clone(), self.name.clone(), overlay());
-                fx.push(Screen::PresetEdit(edit));
+                fx.push(Screen::PresetEdit(Hosted::of(edit)));
             }
             Item::Rename => {
                 let name = PresetName::rename(self.id.clone(), self.name.clone(), overlay());
@@ -223,7 +225,7 @@ impl ScreenState for PresetStarter {
                     (presets.iter()).any(|other| other.name.eq_ignore_ascii_case(n))
                 });
                 fx.cmds.push(save(&p.id, &p.name, &p.overrides));
-                Screen::PresetEdit(PresetEdit::new(p.id, p.name, p.overrides))
+                Screen::PresetEdit(Hosted::of(PresetEdit::new(p.id, p.name, p.overrides)))
             }
         };
         fx.replace(next);
@@ -313,7 +315,7 @@ impl PresetName {
                 let id = pf_client_core::presets::new_preset_id();
                 fx.cmds.push(save(&id, &name, &self.overlay));
                 let edit = PresetEdit::new(id, name, self.overlay.clone());
-                fx.replace(Screen::PresetEdit(edit));
+                fx.replace(Screen::PresetEdit(Hosted::of(edit)));
             }
         }
         Some(MenuPulse::Confirm)
@@ -473,14 +475,22 @@ impl ScreenView for PresetName {
 
 pub(crate) struct PresetEdit {
     draft: Arc<Mutex<PresetDraft>>,
-    list: MenuList,
+}
+
+/// What a person did to a row, by its place in [`PresetEdit::rows`].
+pub(crate) enum EditMsg {
+    /// OK: the row's own page over this preset, or one step on that goes round past the last value.
+    Choose(usize),
+    /// A step left (−1) or right (1).
+    Change(usize, i32),
+    /// The row follows the global value again.
+    Clear(usize),
 }
 
 impl PresetEdit {
     pub(crate) fn new(id: String, name: String, overlay: SettingsOverlay) -> PresetEdit {
         PresetEdit {
             draft: Arc::new(Mutex::new(PresetDraft { id, name, overlay })),
-            list: MenuList::new(),
         }
     }
 
@@ -493,30 +503,19 @@ impl PresetEdit {
         save(&d.id, &d.name, &d.overlay)
     }
 
-    /// A row that is a page of its own opens that page over this preset. The editor lists no
-    /// preset of the Presets tab, so it hands that tab's catalogue as empty.
-    fn open(&self, id: super::settings::rows::RowId, ctx: &Ctx, fx: &mut Outbox) -> bool {
-        use super::settings::rows::RowAction;
-        let Some(RowAction::Open(page)) = id.action() else {
-            return false;
-        };
-        let screen = page.screen(Scope::Preset(self.draft.clone()), &[], ctx, fx);
-        fx.push(screen);
-        true
-    }
-
-    /// `f` sees `ctx.settings` as the preset streams them: the overlay over the global.
-    fn in_preset<R>(&self, ctx: &mut Ctx, f: impl FnOnce(&mut Ctx) -> R) -> R {
-        let preset = self.overlay().apply(ctx.settings);
-        let global = std::mem::replace(ctx.settings, preset);
-        let out = f(ctx);
-        *ctx.settings = global;
-        out
+    /// `f` sees `ctx.settings` as the preset streams them: a copy of the global ones, under the
+    /// overlay.
+    fn in_preset<R>(&self, ctx: &Ctx, f: impl FnOnce(&mut Ctx) -> R) -> R {
+        let mut settings = self.overlay().apply(ctx.settings);
+        f(&mut Ctx {
+            settings: &mut settings,
+            ..*ctx
+        })
     }
 
     /// The preset's rows. An advanced one shows under Show advanced, or while this preset
     /// overrides it, so no override is ever out of sight.
-    fn rows(&self, ctx: &mut Ctx) -> Vec<(Section, super::settings::rows::RowId)> {
+    fn rows(&self, ctx: &Ctx) -> Vec<(Section, RowId)> {
         let overlay = self.overlay();
         self.in_preset(ctx, |ctx| {
             let all = ctx.settings.show_advanced;
@@ -529,16 +528,16 @@ impl PresetEdit {
     /// Step the row at the preset's value and pin its field when the step moved it, even onto
     /// the global value. Android's safe-area mode is a device setting no preset holds: a
     /// Resolution step that moved only that steps on, or Native could never be left.
-    fn step(
-        &mut self,
-        id: super::settings::rows::RowId,
+    fn change(
+        &self,
+        id: RowId,
         delta: i32,
         wrap: bool,
-        ctx: &mut Ctx,
+        ctx: &Ctx,
         fx: &mut Outbox,
     ) -> Option<MenuPulse> {
         let field = preset_field(id)?;
-        if id == super::settings::rows::RowId::Hdr && delta > 0 && hdr_asks_first(ctx) {
+        if id == RowId::Hdr && delta > 0 && hdr_asks_first(ctx) {
             let scope = Scope::Preset(self.draft.clone());
             fx.push(Screen::Prompt(
                 super::prompt::PromptScreen::hdr_without_headroom(scope),
@@ -555,8 +554,7 @@ impl PresetEdit {
             if !adjust(id, delta, wrap, ctx) {
                 return None;
             }
-            let unheld = id == super::settings::rows::RowId::Resolution
-                && held(&before) == held(ctx.settings);
+            let unheld = id == RowId::Resolution && held(&before) == held(ctx.settings);
             if unheld && !adjust(id, delta, wrap, ctx) {
                 return None;
             }
@@ -571,103 +569,47 @@ impl PresetEdit {
         fx.cmds.push(self.save());
         Some(MenuPulse::Move)
     }
+
+    fn clear(&self, id: RowId, fx: &mut Outbox) -> Option<MenuPulse> {
+        if !lock(&self.draft).overlay.clear(preset_field(id)?) {
+            return Some(MenuPulse::Boundary);
+        }
+        fx.cmds.push(self.save());
+        Some(MenuPulse::Confirm)
+    }
 }
 
-impl ScreenView for PresetEdit {
+impl ScreenState for PresetEdit {
+    type Msg = EditMsg;
+
+    fn step(&mut self, msg: EditMsg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let (EditMsg::Choose(i) | EditMsg::Change(i, _) | EditMsg::Clear(i)) = msg;
+        let (_, id) = *self.rows(ctx).get(i)?;
+        match msg {
+            EditMsg::Choose(_) => {
+                let Some(RowAction::Open(page)) = id.action() else {
+                    return self.change(id, 1, true, ctx, fx);
+                };
+                // The editor lists no preset of the Presets tab, so that tab's catalogue is empty.
+                let page = page.screen(Scope::Preset(self.draft.clone()), &[], ctx, fx);
+                fx.push(page);
+                Some(MenuPulse::Confirm)
+            }
+            EditMsg::Change(_, by) => self.change(id, by, false, ctx, fx),
+            EditMsg::Clear(_) => self.clear(id, fx),
+        }
+    }
+
     fn title(&self) -> String {
         console::console_preset_title(&lock(&self.draft).name)
     }
 
-    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        if ev == MenuEvent::Back {
-            fx.pop();
-            return None;
-        }
-        let rows = self.rows(ctx);
-        let focused = rows.get(self.list.cursor).map(|(_, id)| *id);
-        if ev == MenuEvent::Tertiary {
-            let field = focused.and_then(preset_field)?;
-            if !lock(&self.draft).overlay.clear(field) {
-                return Some(MenuPulse::Boundary);
-            }
-            fx.cmds.push(self.save());
-            return Some(MenuPulse::Confirm);
-        }
-        let (msg, pulse) = self.list.menu(ev, rows.len());
-        let (delta, wrap) = match msg {
-            ListMsg::Adjust(delta) => (delta, false),
-            ListMsg::Activate => (1, true),
-            ListMsg::None => return pulse,
-        };
-        let Some(id) = focused else {
-            return pulse;
-        };
-        if msg == ListMsg::Activate && self.open(id, ctx, fx) {
-            return Some(MenuPulse::Confirm);
-        }
-        self.step(id, delta, wrap, ctx, fx)
-    }
-
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let rows = self.rows(ctx);
-        let Some((msg, _)) = self.list.taken(p, rows.len()) else {
-            return false;
-        };
-        if let (ListMsg::Activate, Some((_, id))) = (msg, rows.get(self.list.cursor)) {
-            if !self.open(*id, ctx, fx) {
-                self.step(*id, 1, true, ctx, fx);
-            }
-        }
-        true
-    }
-
-    fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
-        let _ = ctx;
+    fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
         vec![
             Hint::new(HintKey::Adjust, common::common_change()),
             Hint::new(HintKey::Tertiary, console::console_hint_use_global()),
             Hint::new(HintKey::Back, common::common_done()),
         ]
-    }
-
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        let ui = ctx.ui;
-        // The Tertiary button's name is data, in the frame's legend, never part of the message.
-        let hint = console::console_preset_editor_hint(crate::glyphs::button_name(
-            HintKey::Tertiary,
-            ui.glyphs,
-        ));
-        let below = blurb(canvas, ui, fonts, &hint, rect, k);
-        let overlay = self.overlay();
-        let listed = self.rows(ctx);
-        let rows: Vec<RowSpec> = self.in_preset(ctx, |ctx| {
-            let mut last = None;
-            (listed.into_iter())
-                .map(|(section, id)| {
-                    let mut spec = row_spec(id, ctx, &[]);
-                    spec.header = (Some(section) != last).then(|| section.name());
-                    last = Some(section);
-                    spec.dot = overrides_row(id, &overlay);
-                    spec
-                })
-                .collect()
-        });
-        self.list.cursor = self.list.cursor.min(rows.len().saturating_sub(1));
-        let list_rect = Rect::from_ltrb(rect.left, below.top, rect.right, rect.bottom);
-        self.list
-            .render(canvas, ui, list_rect, &rows, fonts, k, dt, true);
-    }
-
-    fn list(&self) -> Option<&MenuList> {
-        Some(&self.list)
     }
 }
 
@@ -676,11 +618,10 @@ mod tests {
     use super::*;
     use crate::motionprobe::{Rules, DT};
     use crate::pointer::PointerKind;
-    use crate::screens::settings::rows::RowId;
-    use crate::screens::Nav;
+    use crate::screens::{Focus, Nav};
     use crate::testbed::Testbed;
     use crate::theme::Frame;
-    use crate::view::{Drawn, Hosted};
+    use crate::view::Drawn;
     use pf_client_core::menu_nav::MenuDir;
 
     fn with_ctx<R>(f: impl FnOnce(&mut Ctx) -> R) -> R {
@@ -699,53 +640,62 @@ mod tests {
         }
     }
 
+    fn editor() -> Testbed<Hosted<PresetEdit>> {
+        let edit = PresetEdit::new("p1".into(), "Couch".into(), SettingsOverlay::default());
+        Testbed::new(Hosted::of(edit), &[])
+    }
+
+    /// The row called this gets focus.
+    fn on(bed: &mut Testbed<Hosted<PresetEdit>>, id: RowId) {
+        bed.with(|s, ctx, fx| {
+            s.catch_up(ctx, fx);
+            fx.focus = Some(Focus::On(format!("{id:?}")));
+            s.follow(ctx, fx);
+        });
+        assert_eq!(bed.focus(), Some(format!("{id:?}")), "a preset row");
+    }
+
     /// A step pins only its row's field and saves, even back on the global value; X puts it
     /// back on the global.
     #[test]
     fn a_step_overrides_and_x_clears() {
-        let mut s = PresetEdit::new("p1".into(), "Couch".into(), SettingsOverlay::default());
-        let hdr = with_ctx(|ctx| s.rows(ctx).iter().position(|(_, id)| *id == RowId::Hdr));
-        s.list.cursor = hdr.expect("HDR is a preset row");
+        let mut bed = editor();
+        bed.frames(1);
+        on(&mut bed, RowId::Hdr);
         let global = Settings::default().hdr_enabled;
-        let mut fx = Outbox::default();
-        with_ctx(|ctx| s.menu(MenuEvent::Confirm, ctx, &mut fx));
-        let o = saved(&fx);
+        bed.pad(MenuEvent::Confirm);
         let only_hdr = SettingsOverlay {
             hdr_enabled: Some(!global),
             ..Default::default()
         };
-        assert_eq!(o, only_hdr);
-        with_ctx(|ctx| s.menu(MenuEvent::Confirm, ctx, &mut fx));
+        assert_eq!(saved(&bed.fx), only_hdr);
+        bed.pad(MenuEvent::Confirm);
         assert_eq!(
-            saved(&fx).hdr_enabled,
+            saved(&bed.fx).hdr_enabled,
             Some(global),
             "equal to the global is still a pin"
         );
-        let mut fx = Outbox::default();
-        with_ctx(|ctx| s.menu(MenuEvent::Tertiary, ctx, &mut fx));
-        assert_eq!(saved(&fx).hdr_enabled, None, "back on the global value");
+        bed.fx = Outbox::default();
+        bed.pad(MenuEvent::Tertiary);
+        let cleared = saved(&bed.fx).hdr_enabled;
+        assert_eq!(cleared, None, "back on the global value");
     }
 
     /// On a phone the step from Native lands on the first size, not on the safe-area slot
     /// the preset cannot hold.
     #[test]
     fn a_preset_resolution_steps_past_the_safe_area_slot() {
-        let mut s = PresetEdit::new("p1".into(), "Couch".into(), SettingsOverlay::default());
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let phone = crate::screens::Device {
+        let mut bed = editor();
+        bed.device = crate::screens::Device {
             platform: crate::platform::Platform::Android,
             fallback_ui: true,
             ..crate::screens::Device::test()
         };
-        let mut ctx = Ctx {
-            device: &phone,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut fx = Outbox::default();
-        let pulse = s.step(RowId::Resolution, 1, false, &mut ctx, &mut fx);
+        bed.frames(1);
+        on(&mut bed, RowId::Resolution);
+        let pulse = bed.go(MenuDir::Right);
         assert!(matches!(pulse, Some(MenuPulse::Move)));
-        let o = saved(&fx);
+        let o = saved(&bed.fx);
         assert_eq!((o.width, o.height), (Some(1280), Some(720)));
     }
 
@@ -810,8 +760,8 @@ mod tests {
     #[test]
     fn the_host_screen_row_steps_through_the_roles_and_monitors() {
         use pf_client_core::display_targets::{Target, Targets};
-        let mut s = PresetEdit::new("p1".into(), "Couch".into(), SettingsOverlay::default());
-        let tower = crate::model::HostRow {
+        let mut bed = editor();
+        bed.hosts = vec![crate::model::HostRow {
             screens: Some(Targets {
                 targets: vec![Target {
                     id: "HDMI-A-1".into(),
@@ -821,40 +771,26 @@ mod tests {
                 ..Targets::default()
             }),
             ..crate::model::HostRow::fixture("aa", "Tower")
+        }];
+        bed.frames(1);
+        on(&mut bed, RowId::HostScreen);
+        let says = |bed: &mut Testbed<Hosted<PresetEdit>>, value: &str| {
+            let said = bed.spoken().expect("a row has focus");
+            assert!(said.ends_with(&format!(", {value}")), "{said}");
         };
-        let hosts = [tower];
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        fn value(s: &PresetEdit, ctx: &mut Ctx) -> Option<String> {
-            let spec = s.in_preset(ctx, |ctx| row_spec(RowId::HostScreen, ctx, &[]));
-            spec.value
-        }
-        let row = s
-            .rows(&mut ctx)
-            .iter()
-            .position(|(_, id)| *id == RowId::HostScreen);
-        s.list.cursor = row.expect("a preset row on the desktop");
-        assert_eq!(value(&s, &mut ctx).as_deref(), Some("As on the host card"));
-        let mut fx = Outbox::default();
+        says(&mut bed, "As on the host card");
         let mut picks = Vec::new();
         for _ in 0..4 {
-            s.menu(MenuEvent::Move(MenuDir::Right), &mut ctx, &mut fx);
-            picks.push(saved(&fx).host_screen.unwrap_or_default());
+            bed.go(MenuDir::Right);
+            picks.push(saved(&bed.fx).host_screen.unwrap_or_default());
         }
         assert_eq!(picks, ["only", "main", "second", "monitor:HDMI-A-1"]);
-        assert_eq!(
-            value(&s, &mut ctx).as_deref(),
-            Some("LG TV \u{b7} HDMI-A-1 \u{2014} Tower")
-        );
+        says(&mut bed, "LG TV \u{b7} HDMI-A-1 \u{2014} Tower");
         for _ in 0..4 {
-            s.menu(MenuEvent::Move(MenuDir::Left), &mut ctx, &mut fx);
+            bed.go(MenuDir::Left);
         }
         assert_eq!(
-            saved(&fx),
+            saved(&bed.fx),
             SettingsOverlay::default(),
             "the card's pick is no pin"
         );
@@ -959,5 +895,32 @@ mod tests {
     #[test]
     fn the_starter_moves_by_the_rules() {
         by_the_rules(|| PresetStarter, &[down, down]);
+    }
+
+    /// Down past what the screen holds and one value on. An advanced row that was there only for
+    /// its override goes with it.
+    #[test]
+    fn the_editor_moves_by_the_rules() {
+        let open = || {
+            let mut over = SettingsOverlay::default();
+            let rows = with_ctx(|ctx| preset_rows(ctx)).into_iter();
+            for field in rows
+                .filter(|r| advanced(r.1))
+                .filter_map(|r| preset_field(r.1))
+            {
+                over.pin(field, &Settings::default());
+            }
+            PresetEdit::new("p1".into(), "Couch".into(), over)
+        };
+        let right = |bed: &mut Testbed<Hosted<PresetEdit>>| {
+            bed.go(MenuDir::Right);
+        };
+        let clear = |bed: &mut Testbed<Hosted<PresetEdit>>| {
+            bed.pad(MenuEvent::Tertiary);
+        };
+        by_the_rules(
+            open,
+            &[down, right, down, down, down, down, down, clear, clear],
+        );
     }
 }

@@ -1295,7 +1295,7 @@ fn a_preset_editor_rasters_and_saves_over_the_global() {
         crate::screens::preset::PresetEdit::new("p1".into(), "Couch".into(), Default::default());
     let (mut s, _console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::PresetEdit(edit),
+        Screen::PresetEdit(Hosted::of(edit)),
     ]);
     let mut frame = |s: &mut Shell| s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
     frame(&mut s);
@@ -2809,11 +2809,11 @@ fn every_screen_speaks_its_focus() {
         ))),
         Screen::PresetStarter(Hosted::of(sc::preset::PresetStarter)),
         Screen::PresetName(sc::preset::PresetName::new()),
-        Screen::PresetEdit(sc::preset::PresetEdit::new(
+        Screen::PresetEdit(Hosted::of(sc::preset::PresetEdit::new(
             "p1".into(),
             "Couch".into(),
             Default::default(),
-        )),
+        ))),
         Screen::InputTest(sc::input_test::InputTestScreen::new(None)),
         Screen::ChangeOrder(sc::change_order::ChangeOrderScreen::new()),
         Screen::Profiles(sc::profiles::ProfilesScreen::games(

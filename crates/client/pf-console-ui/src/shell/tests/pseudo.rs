@@ -871,11 +871,11 @@ fn pushed(g: &mut Gate) {
         ("preset name", Screen::PresetName(PresetName::new())),
         (
             "preset",
-            Screen::PresetEdit(PresetEdit::new(
+            Screen::PresetEdit(Hosted::of(PresetEdit::new(
                 "p1".into(),
                 "Gaming rig".into(),
                 Default::default(),
-            )),
+            ))),
         ),
         (
             "unlock",

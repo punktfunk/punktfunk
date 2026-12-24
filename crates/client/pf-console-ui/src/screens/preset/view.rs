@@ -1,8 +1,10 @@
 //! What a preset's screens look like.
 
-use super::{Item, MenuMsg, PresetMenu, PresetStarter, Starter, ITEMS};
+use super::super::settings::rows::{overrides_row, row_spec, RowId, Section};
+use super::{EditMsg, Item, MenuMsg, PresetEdit, PresetMenu, PresetStarter, Starter, ITEMS};
+use crate::glyphs::{button_name, HintKey};
 use crate::screens::Ctx;
-use crate::view::kit::List;
+use crate::view::kit::{Blurb, List};
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::RowSpec;
 use pf_l10n::{client, console};
@@ -80,4 +82,51 @@ impl Drawn for PresetStarter {
     const COMPONENT: fn(()) -> Element = starters;
 
     fn props(&self, _: &Ctx) {}
+}
+
+// --- the settings ----------------------------------------------------------------------------
+
+/// A preset's settings, and over them which button gives one back to the global value.
+#[derive(Clone, PartialEq)]
+pub(crate) struct EditShows {
+    hint: String,
+    rows: Vec<RowSpec>,
+}
+
+fn edit(EditShows { hint, rows }: EditShows) -> Element {
+    rsx! {
+        Blurb { words: hint }
+        List {
+            rows,
+            onpick: |i| send(EditMsg::Choose(i)),
+            onadjust: |(i, by)| send(EditMsg::Change(i, by)),
+            ontertiary: |i| send(EditMsg::Clear(i)),
+        }
+    }
+}
+
+impl Drawn for PresetEdit {
+    type Props = EditShows;
+    const COMPONENT: fn(EditShows) -> Element = edit;
+
+    fn props(&self, ctx: &Ctx) -> EditShows {
+        let (overlay, listed) = (self.overlay(), self.rows(ctx));
+        let rows = self.in_preset(ctx, |ctx| {
+            let mut last = None;
+            let row = |(section, id): (Section, RowId)| {
+                let mut spec = row_spec(id, ctx, &[]);
+                spec.header = (Some(section) != last).then(|| section.name());
+                last = Some(section);
+                spec.dot = overrides_row(id, &overlay);
+                spec
+            };
+            listed.into_iter().map(row).collect()
+        });
+        // The button's name is data, in the frame's legend, never part of the message.
+        let clear = button_name(HintKey::Tertiary, ctx.ui.glyphs);
+        EditShows {
+            hint: console::console_preset_editor_hint(clear),
+            rows,
+        }
+    }
 }
