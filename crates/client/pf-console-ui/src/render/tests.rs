@@ -2628,6 +2628,20 @@ fn a_tree_says_whether_it_still_moves() {
     settle(&mut tree, "an arrival");
 }
 
+/// OK on a target that shows no plate dips it, and it springs back though there has been no plate.
+#[test]
+fn a_press_ends_where_there_is_no_plate() {
+    let (mut tree, _, blocks) = list(1);
+    tree.set(blocks[0], Attr::Bare(true));
+    frame(&mut tree);
+    tree.press();
+    for _ in 0..60 {
+        frame(&mut tree);
+    }
+    assert_eq!(tree.plate.press_scale(), 1.0);
+    assert!(!tree.animating());
+}
+
 /// What a tree is drawn with, for the tests that ask first whether to.
 struct Stage {
     rect: Rect,
