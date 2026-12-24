@@ -2296,3 +2296,27 @@ fn the_last_row_refuses_down() {
         assert_eq!(bed.card(last), rests, "and back");
     }
 }
+
+/// Up from the shelf to a row that a finger scrolled out of view goes to the row's first item: none
+/// of them was drawn, so none is nearest across, and the shelf's own place says nothing there.
+#[test]
+fn up_from_the_shelf_to_a_row_out_of_view_goes_to_its_start() {
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Shelf);
+    bed.rect = Rect::from_wh(1280.0, 540.0);
+    for i in 0..4 {
+        crate::library::toggle_favorite(&mut bed.settings, &host().fp_hex, &format!("g{i}"));
+    }
+    let mut bed = bed.list(many(12));
+    bed.go_to(5);
+    bed.settle();
+    let at = bed.rect.center();
+    bed.point(at, PointerKind::PanStart { horizontal: false });
+    let dy = -400.0;
+    bed.point(at, PointerKind::Pan { dx: 0.0, dy });
+    bed.point(at, PointerKind::Fling { vx: 0.0, vy: 0.0 });
+    bed.settle();
+    assert_eq!(bed.screen.peek().drawn("favorites 0"), None);
+    bed.press(go(Up));
+    bed.settle();
+    assert_eq!(bed.focus().as_deref(), Some("favorites 0"));
+}

@@ -390,8 +390,8 @@ impl Library {
         };
         let from = match s.zone {
             Zone::Chip(i) | Zone::Bar(i) | Zone::Band { item: i, .. } => i,
-            Zone::Grid => self.column_of(&s, cols),
-            Zone::State => 0,
+            Zone::Grid if !s.shelf => self.column_of(&s, cols),
+            Zone::Grid | Zone::State => 0,
         };
         self.enter(line, down, from, &s, cols, fx);
         Some(MenuPulse::Move)
