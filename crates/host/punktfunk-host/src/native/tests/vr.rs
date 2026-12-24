@@ -5193,10 +5193,15 @@ fn a_game_that_drew_in_vr_never_shows_on_the_room_screen() {
     turns(&client, true);
     vr_pid.store(50_001, Ordering::SeqCst);
     turns(&client, false);
-    // A look a second finds the game while it draws.
-    stays(&client, false, Duration::from_secs(2));
+    // The second look from here on starts while the game draws.
+    let looks = || fake.game_looks.load(Ordering::SeqCst);
+    let seen = looks() + 2;
+    trailed(&client, |_| looks() >= seen);
     vr_pid.store(0, Ordering::SeqCst);
-    stays(&client, false, Duration::from_secs(12));
+    // Past the ten seconds, in two reads: one read ends after 900 frames.
+    for _ in 0..2 {
+        stays(&client, false, Duration::from_secs(6));
+    }
 
     fake.game.store(true, Ordering::SeqCst);
     turns(&client, true);
