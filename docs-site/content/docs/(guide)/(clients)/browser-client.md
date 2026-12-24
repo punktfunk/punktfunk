@@ -20,7 +20,8 @@ installs as an app: [Samsung TV](/docs/samsung-tv).
 3. Click **Restart Punktfunk**.
 4. Open UDP 9778 on the host: the video goes straight from the host to the browser. The Linux
    `punktfunk-native` firewall profile includes it, and on Windows the host adds its **Punktfunk
-   Browser** firewall rule when it restarts ([Ports](/docs/ports)).
+   Browser** firewall rule when it restarts ([Ports](/docs/ports)). A profile with a desktop of its
+   own streams from a port of its own, UDP 9783–9786 or 9791–9794.
 
 ## 2. Run the page
 
@@ -150,7 +151,8 @@ If a reverse proxy with a certificate already runs on your network (Caddy, Traef
 
 Many office and guest networks block UDP, which the stream uses. When the page can't reach the host
 over UDP, it switches within a few seconds to a WebSocket connection through the machine that runs
-the page, which passes the stream on to the host. You don't need to set anything. This route adds
+the page, which passes the stream on to the host. You don't need to set anything. Only a profile on
+[someone's own account](/docs/own-account#who-can-open-it) doesn't open this way. This route adds
 latency, and on a network that loses packets the picture stutters more than over UDP. The machine
 that runs the page has to be reachable over HTTPS from the network you are on. Streaming this way
 is a preview, and a browser that pairs this way shows up in the console as

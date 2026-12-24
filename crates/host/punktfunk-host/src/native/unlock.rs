@@ -6,7 +6,9 @@
 //! `Left` once the device is off the seat.
 //!
 //! No log line, trace field or error carries anything of an unlock but its proof kind and the
-//! supervisor's answer code. A browser never opens such a profile.
+//! supervisor's answer code. A browser opens such a profile only on a direct connection, because
+//! the page server that relays one reads what it carries: [`refuse_relayed_hello`] ends a relayed
+//! dial before the page sends the password.
 
 use super::{link, Said};
 use crate::seats::hosts::Seats;
@@ -29,9 +31,9 @@ const PROOF_WAIT: Duration = Duration::from_secs(5);
 /// A refusal's message id and its English.
 type Words = (&'static str, &'static str);
 
-const FROM_A_BROWSER: Words = (
-    "close_unlock_from_browser",
-    "This profile can't be opened in a browser. Open it in the Punktfunk app.",
+const RELAYED: Words = (
+    "close_unlock_needs_direct",
+    "This profile opens only over a direct connection to the host, or in the Punktfunk app.",
 );
 const UPDATE: Words = (
     "close_unlock_update_app",
@@ -65,13 +67,14 @@ const PROMPT_CODES: &[&str] = &[
     "account_at_desk",
 ];
 
-/// The supervisor a connect from `fp` asks: the live one, or the fake a test armed for `fp`.
-pub(crate) fn seats_for(fp: Option<&str>) -> Arc<dyn Seats> {
+/// The supervisor a connect asks: the live one, or the fake a test armed for `who`, the device's
+/// fingerprint, or the profile it names while the device isn't known.
+pub(crate) fn seats_for(who: Option<&str>) -> Arc<dyn Seats> {
     #[cfg(test)]
-    if let Some(armed) = fp.and_then(fake::armed) {
+    if let Some(armed) = who.and_then(fake::armed) {
         return armed;
     }
-    let _ = fp;
+    let _ = who;
     Arc::new(crate::seats::hosts::LiveSeats)
 }
 
@@ -91,9 +94,95 @@ pub(crate) fn device(fp: &str, label: Option<&str>) -> Device {
     }
 }
 
+/// Whether this is a seat host on a person's own Linux account. On Windows the own-account marker
+/// names an existing Windows account, which opens with no password from the device.
+fn on_own_linux_account() -> bool {
+    cfg!(target_os = "linux") && pf_paths::seat::own_account()
+}
+
+/// Refuses a relayed browser at a person's own Linux account: the page server that relays it
+/// reads the stream and could take over the unlocked session.
+async fn refuse_relayed_browser(conn: &link::SessionLink) -> Result<()> {
+    if conn.is_web() && conn.via().relay.is_relayed() {
+        let reason = RejectReason::SeatUnavailable;
+        conn.refuse_said(reason.close_code(), &said(RELAYED)).await;
+        bail!("a relayed browser asked for a person's own account");
+    }
+    Ok(())
+}
+
+/// [`refuse_relayed_browser`] on the host of a person's own Linux account. Any other host lets
+/// every browser through.
+pub(super) async fn refuse_relayed_browser_here(conn: &link::SessionLink) -> Result<()> {
+    if on_own_linux_account() {
+        refuse_relayed_browser(conn).await?;
+    }
+    Ok(())
+}
+
+/// Refuses a relayed browser's hello that could bring an account password. The caller runs it
+/// before `AuthChallenge`, because the page sends its unlock only behind the answer to that.
+///
+/// This narrows what an honest page server carries. It doesn't defend against one that answers
+/// the page itself, nor against one that leaves out the relay mark.
+pub(crate) async fn refuse_relayed_hello(
+    conn: &link::SessionLink,
+    first: &ClientHello,
+    profiles: &crate::profiles::Profiles,
+) -> Result<()> {
+    if !conn.is_web() || !conn.via().relay.is_relayed() {
+        return Ok(());
+    }
+    let Some(words) = relayed_refusal(first, profiles).await else {
+        return Ok(());
+    };
+    let reason = RejectReason::SeatUnavailable;
+    conn.refuse_said(reason.close_code(), &said(words)).await;
+    bail!("a relayed browser's hello could bring an account password")
+}
+
+/// Why `first`, a relayed browser's hello, is refused before the challenge, `None` when it isn't.
+///
+/// A profile on a person's own Linux account always is. The hello says only that an unlock
+/// follows, and a profile's PIN is announced the same way. So an announced unlock is refused
+/// unless this host is sure its profile is on no such account: no profile named, an unknown one
+/// and a seat the supervisor doesn't list are refused.
+async fn relayed_refusal(
+    first: &ClientHello,
+    profiles: &crate::profiles::Profiles,
+) -> Option<Words> {
+    if on_own_linux_account() {
+        return Some(RELAYED);
+    }
+    let unsure = first.unlock_follows();
+    let picked = first
+        .profile
+        .as_deref()
+        .map(|id| profiles.pick(None, Some(id)));
+    let Some(Ok(profile)) = picked else {
+        return unsure.then_some(RELAYED);
+    };
+    let account = profile.os_account;
+    if crate::seats::placement::here(&account) {
+        return None;
+    }
+    // The device isn't known yet, so a test arms its supervisor under the profile's id.
+    let seats = seats_for(first.profile.as_deref());
+    let snap = tokio::task::spawn_blocking(move || seats.recent_ledger())
+        .await
+        .unwrap_or_default();
+    let row = snap.row_of(&account)?;
+    match snap.seat(row) {
+        Some((seat, _)) => seat.kind.starts_on_proof().then_some(RELAYED),
+        // Windows has no Linux account to protect, whatever its supervisor lists.
+        None => (unsure && !cfg!(windows)).then_some(SILENT),
+    }
+}
+
 /// The supervisor's yes for `device` onto `row`, a person's own Linux account, with the proof
-/// `first` announced: the row as it runs, and the device's claim on it. Any other answer closes
-/// the connect, typed, and errs.
+/// `first` announced: the row as it runs, the device's claim on it, and whether the unlock
+/// started a stopped seat. Any other answer closes the connect, typed, and errs. A relayed browser
+/// is refused with nothing read: one that names no profile gets this far.
 pub(super) async fn unlock(
     conn: &link::SessionLink,
     send: &mut link::CtlSend,
@@ -102,13 +191,8 @@ pub(super) async fn unlock(
     row: &Seat,
     device: Option<Device>,
     seats: &Arc<dyn Seats>,
-) -> Result<(Seat, Claim)> {
-    if conn.is_web() {
-        let reason = RejectReason::SeatUnavailable;
-        conn.refuse_said(reason.close_code(), &said(FROM_A_BROWSER))
-            .await;
-        bail!("a browser asked for a person's own account");
-    }
+) -> Result<(Seat, Claim, bool)> {
+    refuse_relayed_browser(conn).await?;
     let Some(device) = device else {
         super::close_rejected(conn, RejectReason::IdentityRequired).await;
         bail!("an anonymous client asked for a person's own account");
@@ -144,7 +228,7 @@ pub(super) async fn unlock(
     let error = match answer {
         Ok(CommandResult::Unlocked { seat, started }) => {
             tracing::info!(seat = %seat.id, outcome = "unlocked", started, "profile unlock answered");
-            return Ok((seat, claim));
+            return Ok((seat, claim, started));
         }
         Ok(_) => ApiError::new(ErrorCode::Transport, "unlock answered something else"),
         Err(error) => error,
@@ -389,7 +473,8 @@ fn on_seat(seats: &dyn Seats, id: &SeatId, fp: &str) -> Option<bool> {
     )
 }
 
-/// A supervisor a test scripts, armed per device fingerprint so no other test's connect meets it.
+/// A supervisor a test scripts, armed per device fingerprint or profile id so no other test's
+/// connect meets it.
 #[cfg(test)]
 pub(crate) mod fake {
     use super::*;
@@ -481,10 +566,10 @@ pub(crate) mod fake {
 
     static ARMED: Mutex<Vec<(String, Arc<dyn Seats>)>> = Mutex::new(Vec::new());
 
-    /// While the guard lives, a connect from `fp` asks `seats`.
-    pub(crate) fn arm(fp: &str, seats: Arc<dyn Seats>) -> Armed {
-        ARMED.lock().unwrap().push((fp.to_owned(), seats));
-        Armed(fp.to_owned())
+    /// While the guard lives, a connect from the device or for the profile `who` asks `seats`.
+    pub(crate) fn arm(who: &str, seats: Arc<dyn Seats>) -> Armed {
+        ARMED.lock().unwrap().push((who.to_owned(), seats));
+        Armed(who.to_owned())
     }
 
     pub(crate) struct Armed(String);
