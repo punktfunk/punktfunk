@@ -1,11 +1,15 @@
-//! The host's side of the talk with the invite server: every open invite stays registered there.
+//! The host's side of the talk with the invite server, and the punch: every open invite stays
+//! registered there, each knock it forwards gets an answer, and the host sends to a device that
+//! was let in until both routers let the other end's packets in.
 //!
 //! Packets leave from the socket the host serves QUIC on, so the server sees the address a
 //! friend's device can reach, and each Register keeps the router's mapping of it open. The host
 //! resolves the server's name and sends to it only while an invite is open, or for a moment
 //! after one closed.
 
+use super::knocks::Knocker;
 use super::{backoff, parse_server, Contact, InviteState, Invites, State};
+use pf_invite::seal::{Answer, Keys};
 use pf_invite::{Addrs, Message};
 use punktfunk_core::transport::shared::InvitePackets;
 use std::net::{SocketAddr, UdpSocket};
@@ -21,6 +25,19 @@ pub(crate) const REGISTER_EVERY: Duration = Duration::from_secs(20);
 const SILENT_AFTER: u32 = 3;
 /// How long after its Unregister a closed invite can still answer a new cookie with another.
 const CLOSING: Duration = Duration::from_secs(2);
+/// The gap between two punch packets to one address, and how long the host sends them.
+const PUNCH_EVERY: Duration = Duration::from_millis(40);
+pub(super) const PUNCH_FOR: Duration = Duration::from_secs(5);
+/// Devices punched to at once. The next knock of one that found no room starts its punch.
+pub(super) const MAX_PUNCHES: usize = 8;
+
+/// The packets that open this host's router for one device.
+struct Punch {
+    tag: [u8; 8],
+    to: Vec<SocketAddr>,
+    next: Instant,
+    until: Instant,
+}
 
 struct Client {
     invites: Arc<Invites>,
@@ -33,6 +50,7 @@ struct Client {
     addr: Option<SocketAddr>,
     cookie: Option<[u8; 16]>,
     lookup: Option<JoinHandle<Option<SocketAddr>>>,
+    punches: Vec<Punch>,
 }
 
 /// Keeps `invites` registered until the endpoint behind `packets` is gone. While the host takes
@@ -43,6 +61,7 @@ pub(crate) async fn run(
     mut packets: InvitePackets,
     every: Duration,
 ) {
+    invites.state().port = socket.local_addr().map_or(0, |a| a.port());
     let mut client = Client {
         invites: invites.clone(),
         socket,
@@ -51,6 +70,7 @@ pub(crate) async fn run(
         addr: None,
         cookie: None,
         lookup: None,
+        punches: Vec::new(),
     };
     loop {
         let wake = client.step();
@@ -122,14 +142,19 @@ impl Client {
             return None;
         }
         self.register(state, now);
+        self.reply(state, now);
+        self.punch(now);
 
-        let ends = state.invites.iter().map(|i| {
+        let ends = state.invites.iter().filter(|i| i.is_open()).map(|i| {
             let left = u64::try_from(i.expires_unix - unix).unwrap_or(0);
             now + Duration::from_secs(left)
         });
         let sends = state.invites.iter().filter_map(|i| i.contact.due);
         let forgets = state.closing.iter().filter_map(|c| c.until);
-        ends.chain(sends).chain(forgets).min()
+        let replies = state.replies.iter().map(|r| r.at);
+        let punches = self.punches.iter().map(|p| p.next);
+        let wakes = ends.chain(sends).chain(forgets);
+        wakes.chain(replies).chain(punches).min()
     }
 
     /// Ends contact with the server in use: every invite is unregistered there, and what was
@@ -143,6 +168,8 @@ impl Client {
             self.send_unregister(closing.wire_id, closing.token);
         }
         state.seen_at = Addrs::default();
+        state.replies.clear();
+        self.punches.clear();
         self.server = None;
         self.addr = None;
         self.cookie = None;
@@ -202,6 +229,88 @@ impl Client {
         }
     }
 
+    /// Sends each answer that is due. One that lets a device in starts the punch.
+    fn reply(&mut self, state: &mut State, now: Instant) {
+        let owed = std::mem::take(&mut state.replies).into_iter();
+        let (due, later): (Vec<_>, Vec<_>) = owed.partition(|r| r.at <= now);
+        state.replies = later;
+        let Some(cookie) = self.cookie else { return };
+        for reply in due {
+            let (invite_id, knock_id) = reply.knock;
+            let invite = state.invites.iter().find(|i| i.wire_id() == invite_id);
+            let Some(invite) = invite else { continue };
+            self.send(&Message::Answer {
+                cookie,
+                invite_id,
+                token: invite.token,
+                knock_id,
+                sealed: &Keys::new(&invite.secret).seal_answer(&knock_id, &reply.answer),
+            });
+            if let Answer::Go { seen_at, .. } = &reply.answer {
+                if let Some(knocker) = invite.knocks.iter().find(|k| k.id == knock_id) {
+                    self.start_punch(knocker, seen_at, now);
+                }
+            }
+        }
+    }
+
+    /// Begins to punch to a device, unless that runs already.
+    fn start_punch(&mut self, knocker: &Knocker, host: &Addrs, now: Instant) {
+        let running = self.punches.iter().any(|p| p.tag == knocker.tag);
+        let to = knocker.targets(host);
+        if running || to.is_empty() {
+            return;
+        }
+        if self.punches.len() >= MAX_PUNCHES {
+            tracing::debug!("punch not started while others run");
+            return;
+        }
+        self.punches.push(Punch {
+            tag: knocker.tag,
+            to,
+            next: now,
+            until: now + PUNCH_FOR,
+        });
+    }
+
+    fn punch(&mut self, now: Instant) {
+        self.punches.retain(|p| now < p.until);
+        for punch in self.punches.iter_mut().filter(|p| p.next <= now) {
+            punch.next = now + PUNCH_EVERY;
+            let packet = Message::Punch {
+                tag: punch.tag,
+                answers: false,
+            };
+            for to in &punch.to {
+                if let Err(e) = self.socket.send_to(&packet.encode(), to) {
+                    tracing::debug!(error = %e, "punch packet not sent");
+                }
+            }
+        }
+    }
+
+    /// Answers the punch of a device that was let in, at the address it came from. An answer
+    /// gets none, or the two ends would answer each other for ever.
+    fn punched(&self, from: SocketAddr, tag: [u8; 8], answers: bool) {
+        if self.invites.unavailable().is_some() {
+            return;
+        }
+        let mut state = self.invites.state();
+        let mut knocks = state.invites.iter().flat_map(|i| &i.knocks);
+        let let_in = |k: &&Knocker| k.tag == tag && k.standing.rejoin().is_some();
+        let Some(id) = knocks.find(let_in).map(|k| k.id) else {
+            return;
+        };
+        // The device has its answer.
+        state.replies.retain(|r| r.knock.1 != id);
+        if !answers {
+            let packet = Message::Punch { tag, answers: true };
+            if let Err(e) = self.socket.send_to(&packet.encode(), from) {
+                tracing::debug!(error = %e, "answer to a punch not sent");
+            }
+        }
+    }
+
     fn resolved(&mut self, addr: Option<SocketAddr>) {
         if addr.is_none() || addr == self.addr {
             return;
@@ -215,11 +324,16 @@ impl Client {
     }
 
     fn receive(&mut self, from: SocketAddr, datagram: &[u8]) {
+        let message = Message::decode(datagram);
+        if let Ok(Message::Punch { tag, answers }) = message {
+            return self.punched(from, tag, answers);
+        }
         if Some(from) != self.addr {
             return;
         }
-        let mut state = self.invites.state();
-        match Message::decode(datagram) {
+        let invites = self.invites.clone();
+        let mut state = invites.state();
+        match message {
             Ok(Message::Cookie { cookie, .. }) => {
                 self.cookie = Some(cookie);
                 for contact in state.invites.iter_mut().map(|i| &mut i.contact) {
@@ -245,8 +359,15 @@ impl Client {
                     };
                 }
             }
-            // A friend's device asks to be let in; `sealed` opens with the invite's keys.
-            Ok(Message::KnockFwd { .. }) => tracing::debug!("knock on an invite not answered"),
+            Ok(Message::KnockFwd {
+                invite_id,
+                knock_id,
+                addrs,
+                sealed,
+            }) if invites.unavailable().is_none() => {
+                let ids = (invite_id, knock_id);
+                invites.knocked(&mut state, ids, addrs, sealed, Instant::now());
+            }
             _ => {}
         }
     }

@@ -186,6 +186,7 @@
 	"activity_access_granted": "Accès accordé",
 	"activity_access_changed": "Accès modifié",
 	"activity_access_expired": "Accès expiré",
+	"activity_invite_knock": "Demande d’accès",
 	"activity_display_created": "Écran créé",
 	"activity_display_released": "Écran retiré",
 	"activity_library_changed": "Bibliothèque modifiée",

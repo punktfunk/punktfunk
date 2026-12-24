@@ -186,6 +186,7 @@
 	"activity_access_granted": "Acesso concedido",
 	"activity_access_changed": "Acesso alterado",
 	"activity_access_expired": "Acesso expirado",
+	"activity_invite_knock": "Pedido para entrar",
 	"activity_display_created": "Tela criada",
 	"activity_display_released": "Tela removida",
 	"activity_library_changed": "Biblioteca alterada",

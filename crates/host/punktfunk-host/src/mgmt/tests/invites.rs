@@ -1,8 +1,13 @@
 //! The friend invites: what they answer, and the reasons a host makes none.
 
 use super::*;
-use crate::invites::{Invites, LinkHost};
+use crate::invites::knock_tests::Friend;
+use crate::invites::tests::{eventually, FakeHost, FakeServer};
+use crate::invites::{InviteState, Invites, LinkHost};
 use crate::mgmt::shared::Code;
+use crate::native_pairing::NativePairing;
+use pf_invite::seal::{Answer, Denial};
+use std::time::Duration;
 
 /// A host whose invite server setting is `server`, with `refused` as `serve` works it out.
 fn state_with(server: &'static str, refused: Option<Code>) -> Arc<AppState> {
@@ -13,7 +18,9 @@ fn state_with(server: &'static str, refused: Option<Code>) -> Arc<AppState> {
         name: "test-host",
     };
     let path = crate::test_support::scratch().join("invites.json");
-    let invites = Invites::open(path, move || server.into(), move || refused, host);
+    let np = NativePairing::load_with(Some(path.with_file_name("paired.json")), None, false);
+    let np = Arc::new(np.unwrap());
+    let invites = Invites::open(path, move || server.into(), move || refused, host, np);
     assert!(state.invites.set(Arc::new(invites)).is_ok());
     state
 }
@@ -125,4 +132,71 @@ async fn a_setting_that_is_no_server_address_is_refused() {
     let (s, b) = send(&app, json_req(Method::PATCH, "/api/v1/host/settings", body)).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(b["code"], "invite_server_invalid");
+}
+
+/// From the knock of a friend's device over the invite server to the answer it gets there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_that_knocks_is_let_in_through_the_route() {
+    let server = FakeServer::start(true);
+    let host = FakeHost::start(&server, Duration::from_secs(20));
+    let state = test_state();
+    assert!(state.invites.set(host.invites.clone()).is_ok());
+    let app = test_app(state, None);
+    let (s, made) = make(&app, serde_json::json!({})).await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let invite = host.invites.list().remove(0);
+    let registered = || host.invites.list()[0].state() == InviteState::Registered;
+    eventually("registered", registered).await;
+
+    let friends = [
+        Friend::new(&server, &invite, 1),
+        Friend::new(&server, &invite, 2),
+    ];
+    for friend in &friends {
+        friend.knock();
+        assert_eq!(friend.answer(), Some(Answer::Waiting));
+    }
+    let (_, b) = send(&app, get_req("/api/v1/invites")).await;
+    let knocks = b["invites"][0]["knocks"].as_array().unwrap();
+    assert_eq!(knocks.len(), 2);
+    assert_eq!(knocks[0]["id"], "01".repeat(16));
+    assert_eq!(knocks[0]["name"], "Anna's phone");
+    assert_eq!(knocks[0]["platform"], "ios");
+    assert_eq!(knocks[0]["code"], "0101 0101 0101 0101");
+    assert_eq!(knocks[0]["state"], "waiting");
+    assert_eq!(b["invites"][0]["devices"], serde_json::json!([]));
+
+    let decide = |n: &str, what: &str| {
+        let path = format!(
+            "/api/v1/invites/{}/knocks/{}/{what}",
+            invite.id,
+            n.repeat(16)
+        );
+        axum::http::Request::post(path).body(Body::empty()).unwrap()
+    };
+    let (s, _) = send(&app, decide("01", "approve")).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let Some(Answer::Go {
+        host_name, seen_at, ..
+    }) = friends[0].answer()
+    else {
+        panic!("let in")
+    };
+    assert_eq!(host_name, "PC");
+    assert_eq!(seen_at.iter().collect::<Vec<_>>(), [host.addr]);
+    assert!(!friends[0].punches(Duration::from_millis(500)).is_empty());
+    let (_, b) = send(&app, get_req("/api/v1/invites")).await;
+    assert_eq!(b["invites"][0]["knocks"][0]["state"], "approved");
+
+    let (s, _) = send(&app, decide("02", "deny")).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let declined = Answer::Denied(Denial::Declined);
+    assert_eq!(friends[1].answer(), Some(declined));
+    for what in ["approve", "deny"] {
+        let (s, b) = send(&app, decide("02", what)).await;
+        assert_eq!(
+            (s, &b["code"]),
+            (StatusCode::NOT_FOUND, &"invite_knock_gone".into())
+        );
+    }
 }

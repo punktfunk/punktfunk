@@ -525,6 +525,8 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         .routes(routes!(native::deny_pending_device))
         .routes(routes!(invites::list_invites, invites::create_invite))
         .routes(routes!(invites::close_invite))
+        .routes(routes!(invites::approve_knock))
+        .routes(routes!(invites::deny_knock))
         .routes(routes!(session::stop_session))
         .routes(routes!(session::request_idr))
         // Per-session forms of stop and IDR; the id-less ones above stay host-wide.

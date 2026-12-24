@@ -30,6 +30,7 @@ import {
 	getGetHostSettingsQueryKey,
 	getGetStatusQueryKey,
 } from "@/api/gen/host/host";
+import { getListInvitesQueryKey } from "@/api/gen/invites/invites";
 import {
 	getGetDownloadsQueryKey,
 	getGetLibraryPageQueryKey,
@@ -105,6 +106,7 @@ const INVALIDATES = {
 	"access.granted": [getListNativeClientsQueryKey()],
 	"access.changed": [getListNativeClientsQueryKey()],
 	"access.expired": [getListNativeClientsQueryKey()],
+	"invite.knock": [getListInvitesQueryKey()],
 	// The live list, and the policy card's "in effect" values derived from the same state.
 	"display.created": [...STATUS, getGetDisplayStateQueryKey()],
 	"display.released": [...STATUS, getGetDisplayStateQueryKey()],

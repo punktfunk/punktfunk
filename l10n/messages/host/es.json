@@ -135,6 +135,7 @@
 	"apierr_host_restart_no_user_service": "El host no se ejecuta como su servicio de usuario, así que nada lo volvería a iniciar",
 	"apierr_host_settings_not_saved": "No se pudieron guardar los ajustes del host",
 	"apierr_invite_no_server": "Elige primero un servidor de invitaciones en los ajustes del host.",
+	"apierr_invite_knock_gone": "Este dispositivo ya no pide unirse. Tu amigo puede volver a abrir el enlace.",
 	"apierr_invite_pairing_off": "Este host acepta dispositivos sin emparejar, así que no puede crear invitaciones. Vuelve a activar primero el emparejamiento.",
 	"apierr_invite_seats": "Las invitaciones no funcionan en un host con puestos.",
 	"apierr_invite_server_invalid": "Eso no es la dirección de un servidor de invitaciones. Escribe su nombre y, si lo necesita, el puerto después de dos puntos.",

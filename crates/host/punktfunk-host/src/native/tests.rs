@@ -2432,16 +2432,18 @@ fn spawn_profile_host(
     np: Arc<NativePairing>,
     profiles: Arc<crate::profiles::Profiles>,
 ) -> std::thread::JoinHandle<Result<()>> {
-    spawn_logged_host(port, max_sessions, np, profiles, None)
+    spawn_logged_host(port, max_sessions, np, profiles, None, None)
 }
 
-/// [`spawn_profile_host`] whose every thread logs to `logs`, when given.
+/// [`spawn_profile_host`] whose every thread logs to `logs`, when given, and which lets in the
+/// devices approved through `invites`.
 fn spawn_logged_host(
     port: u16,
     max_sessions: u32,
     np: Arc<NativePairing>,
     profiles: Arc<crate::profiles::Profiles>,
     logs: Option<tracing::Dispatch>,
+    invites: Option<Arc<crate::invites::Invites>>,
 ) -> std::thread::JoinHandle<Result<()>> {
     std::thread::spawn(move || {
         let on_each = logs.clone();
@@ -2482,7 +2484,7 @@ fn spawn_logged_host(
             ),
             crate::identity::ephemeral().unwrap(),
             None,
-            None,
+            invites,
         ))
     })
 }
@@ -4515,7 +4517,7 @@ fn a_wrong_password_never_reaches_a_log_or_an_error() {
         Err(refused("credential_wrong", "That isn't jdoe's password."))
     }));
     let _armed = fake::arm(&fp, sup.clone());
-    let host = spawn_logged_host(19798, 1, np, person_profiles("logs"), Some(logs));
+    let host = spawn_logged_host(19798, 1, np, person_profiles("logs"), Some(logs), None);
     std::thread::sleep(std::time::Duration::from_millis(500));
     let features = FeatureSet::default()
         .with(FEATURE_PROFILES)
@@ -5150,4 +5152,82 @@ fn an_internet_request_is_listed_and_sent_to_its_pin() {
     let attempt = |fp| np.pin_for_attempt(fp, KnockSource::Wan);
     assert!(matches!(attempt("bb22"), PinAttempt::Pin(_)));
     assert!(matches!(attempt("cc33"), PinAttempt::BoundToOther));
+}
+
+/// The device the operator approved through a friend invite gets its pairing record from the
+/// ML-DSA-87 handshake, and comes back on that record alone. A device that only knocked waits
+/// for the operator as any unpaired device does.
+#[test]
+fn an_approved_invite_knock_is_paired_by_its_ml_dsa_87_handshake() {
+    use crate::invites::knock_tests::{ask, asking};
+    use crate::invites::tests::in_an_hour;
+    use crate::invites::{Grant, Invites, LinkHost};
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+
+    let store = access_store_path("invite-knock");
+    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
+    np.refuse_p256();
+    let label = LinkHost {
+        fp: "",
+        pq: "",
+        name: "PC",
+    };
+    let file = store.with_file_name("invites.json");
+    // Nothing answers there: the test hands in the knocks itself.
+    let server = || "127.0.0.1:9".to_string();
+    let invites = Arc::new(Invites::open(file, server, || None, label, np.clone()));
+    let grant = Grant {
+        grants: punktfunk_core::quic::GRANT_PRESET_VIEW_ONLY,
+        secs: Some(3600),
+        until_disconnect: false,
+        with_invite: false,
+    };
+    let invite = invites.create(in_an_hour(), grant).unwrap();
+    let identity = || {
+        let id = endpoint::generate_identity_mldsa87().unwrap();
+        let fp = endpoint::fingerprint_of_pem(&id.0).unwrap();
+        (id, fp)
+    };
+    let ((friend, friend_fp), (stranger, stranger_fp)) = (identity(), identity());
+    // Both knock through the invite, and the operator approves one.
+    ask(&invites, &invite, friend_fp);
+    let knock = asking(&invites, &invite).remove(0);
+    assert!(invites.approve(&invite.id, &knock));
+    ask(&invites, &invite, stranger_fp);
+
+    let logs = None;
+    let profiles = test_profiles();
+    let host = spawn_logged_host(19818, 3, np.clone(), profiles, logs, Some(invites.clone()));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let (conn, mut send, _recv, _media) = raw_dial(19818, (&stranger.0, &stranger.1)).await;
+        let hello = plain_hello(None, Default::default());
+        punktfunk_core::quic::v2::io::send(&mut send, &hello)
+            .await
+            .unwrap();
+        let waits = || np.pending_contains(&hex::encode(stranger_fp));
+        crate::invites::tests::eventually("the stranger knocks here too", waits).await;
+        assert!(np.list().is_empty());
+        conn.close(0u32.into(), b"");
+
+        for dial in ["the approval", "the record alone"] {
+            let id = (&*friend.0, &*friend.1);
+            let (conn, _send, _recv, welcome, _media) = raw_hello(raw_dial(19818, id).await).await;
+            assert_eq!(welcome.grants, grant.grants, "{dial}");
+            let [rec] = &np.list()[..] else {
+                panic!("one record")
+            };
+            assert_eq!(rec.fingerprint, hex::encode(friend_fp));
+            assert_eq!(rec.name, "Anna's phone");
+            assert_eq!(rec.grants, Some(grant.grants));
+            assert!(rec.expires_unix.is_some());
+            assert_eq!(rec.pin, None);
+            assert_eq!(rec.key_algorithm.as_deref(), Some("mldsa87"));
+            conn.close(0u32.into(), b"");
+            invites.close(&invite.id).unwrap();
+        }
+    });
+    host.join().unwrap().unwrap();
 }

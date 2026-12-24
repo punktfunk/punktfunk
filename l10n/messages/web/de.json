@@ -182,6 +182,7 @@
 	"activity_access_granted": "Zugriff erteilt",
 	"activity_access_changed": "Zugriff geändert",
 	"activity_access_expired": "Zugriff abgelaufen",
+	"activity_invite_knock": "Beitritt angefragt",
 	"activity_display_created": "Bildschirm erstellt",
 	"activity_display_released": "Bildschirm entfernt",
 	"activity_library_changed": "Bibliothek geändert",

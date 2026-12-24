@@ -135,6 +135,7 @@
 	"apierr_host_restart_no_user_service": "The host isn't running as its user service, so nothing would start it again",
 	"apierr_host_settings_not_saved": "Couldn't save the host settings",
 	"apierr_invite_no_server": "Choose an invite server in the host settings first.",
+	"apierr_invite_knock_gone": "This device isn't asking to join any more. Your friend can open the link again.",
 	"apierr_invite_pairing_off": "This host lets devices in without pairing, so it can't make invites. Turn pairing back on first.",
 	"apierr_invite_seats": "Invites don't work on a host that has seats.",
 	"apierr_invite_server_invalid": "That isn't an invite server's address. Enter its name, and its port after a colon if it needs one.",

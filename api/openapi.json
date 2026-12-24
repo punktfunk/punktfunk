@@ -3694,7 +3694,7 @@
           "invites"
         ],
         "summary": "Close a friend invite",
-        "description": "Its link stops working at once, and the invite server forgets it. A device it let in keeps\nits access.",
+        "description": "Its link stops working at once, the invite server forgets it, and no device comes back through\nit. A session goes on. Access that lasts as long as the invite ends with that session.",
         "operationId": "closeInvite",
         "parameters": [
           {
@@ -3723,6 +3723,158 @@
           },
           "404": {
             "description": "No open invite has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The invites file could not be written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/invites/{id}/knocks/{knock}/approve": {
+      "post": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Let a device in through its invite",
+        "description": "The device gets the access the invite gives, once it proves the certificate its code names.\nIt has ten minutes to connect.",
+        "operationId": "approveInviteKnock",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The invite's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "knock",
+            "in": "path",
+            "description": "The knock's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Approved"
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such device asks any more",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This host takes no part in invites now; `code` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/invites/{id}/knocks/{knock}/deny": {
+      "post": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Turn a device away from its invite",
+        "description": "It can't ask again through this invite.",
+        "operationId": "denyInviteKnock",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The invite's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "knock",
+            "in": "path",
+            "description": "The knock's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Turned away"
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such device asks any more",
             "content": {
               "application/json": {
                 "schema": {
@@ -15539,6 +15691,44 @@
           },
           {
             "type": "object",
+            "description": "A device asks to be let in through a friend invite, once per device and invite. Its name,\nits platform and its fingerprint are its own claims until a handshake proves them.",
+            "required": [
+              "device",
+              "code",
+              "platform",
+              "invite",
+              "knock",
+              "kind"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "The code the device shows its user, to compare before approving."
+              },
+              "device": {
+                "$ref": "#/components/schemas/DeviceRef"
+              },
+              "invite": {
+                "type": "string",
+                "description": "The invite's id."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "invite.knock"
+                ]
+              },
+              "knock": {
+                "type": "string",
+                "description": "The knock's id, which the approve and deny routes take."
+              },
+              "platform": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
             "required": [
               "backend",
               "mode",
@@ -17400,6 +17590,34 @@
           }
         }
       },
+      "InviteDevice": {
+        "type": "object",
+        "description": "A device an invite let in.",
+        "required": [
+          "name",
+          "fingerprint",
+          "code",
+          "admitted_unix"
+        ],
+        "properties": {
+          "admitted_unix": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was let in, in host unix seconds."
+          },
+          "code": {
+            "type": "string",
+            "description": "The code of the certificate the device proved."
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "The device's name in the native clients list."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "InviteInfo": {
         "type": "object",
         "description": "One open invite. Its links are as good as a key: whoever has one can ask to be let in.",
@@ -17413,7 +17631,9 @@
           "grants",
           "access_level",
           "until_disconnect",
-          "until_invite_ends"
+          "until_invite_ends",
+          "knocks",
+          "devices"
         ],
         "properties": {
           "access_level": {
@@ -17433,6 +17653,13 @@
             "type": "integer",
             "format": "int64"
           },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InviteDevice"
+            },
+            "description": "The devices that came through this invite and still have access."
+          },
           "expires_unix": {
             "type": "integer",
             "format": "int64",
@@ -17447,6 +17674,13 @@
           "id": {
             "type": "string",
             "example": "5f0c9a1e"
+          },
+          "knocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InviteKnock"
+            },
+            "description": "The devices that ask to be let in, oldest first."
           },
           "link": {
             "type": "string",
@@ -17467,6 +17701,44 @@
           "web_link": {
             "type": "string",
             "description": "The same invite as a web page, for a friend without the app."
+          }
+        }
+      },
+      "InviteKnock": {
+        "type": "object",
+        "description": "A device that asks to be let in through an invite. Its name and platform are its own claims.",
+        "required": [
+          "id",
+          "name",
+          "platform",
+          "code",
+          "state",
+          "first_unix"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The code the device shows its user. Approve only after your friend reads out the same.",
+            "example": "4F2A 91C3 07BE D512"
+          },
+          "first_unix": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it first knocked, in host unix seconds."
+          },
+          "id": {
+            "type": "string",
+            "example": "9b2c4d5e6f708192a3b4c5d6e7f80910"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string",
+            "example": "ios"
+          },
+          "state": {
+            "$ref": "#/components/schemas/KnockState"
           }
         }
       },
@@ -17685,6 +17957,13 @@
           }
         ],
         "description": "Linger after the last client detaches. Tagged on `mode` so the web form\nand OpenAPI stay `{\"mode\":\"off\"}` / `{\"mode\":\"duration\",\"seconds\":N}` /\n`{\"mode\":\"forever\"}`. On gamescope's bare spawn this also keeps the\nnested session and its game."
+      },
+      "KnockState": {
+        "type": "string",
+        "enum": [
+          "waiting",
+          "approved"
+        ]
       },
       "LaunchArg": {
         "type": "object",

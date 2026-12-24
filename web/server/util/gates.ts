@@ -84,6 +84,8 @@ const open = (method: Method, pattern: string, reason: string): Route => ({
 	open: reason,
 });
 
+const INVITED =
+	"gives only what the invite gives: making the invite asked for the password";
 const NARROWS = "only narrows what the host trusts or runs";
 const STEERS = "steers a session, seat or display that already exists";
 const WITHIN =
@@ -158,6 +160,8 @@ export const GATES: readonly Route[] = [
 	onlyWhen(touchesPlane, gated("PATCH", "host/settings", settingsPatch)),
 	gated("POST", "invites"),
 	open("DELETE", "invites/{id}", NARROWS),
+	open("POST", "invites/{id}/knocks/{knock}/approve", INVITED),
+	open("POST", "invites/{id}/knocks/{knock}/deny", NARROWS),
 	ownLane(gated("POST", "library/custom", customPost)),
 	ownLane(gated("PUT", "library/custom/{id}", customPut)),
 	open("DELETE", "library/custom/{id}", NARROWS),

@@ -210,6 +210,7 @@
 	"activity_access_granted": "Access granted",
 	"activity_access_changed": "Access changed",
 	"activity_access_expired": "Access expired",
+	"activity_invite_knock": "Join requested",
 	"activity_display_created": "Display created",
 	"activity_display_released": "Display removed",
 	"activity_library_changed": "Library changed",

@@ -136,6 +136,9 @@ lets the other's packets in.
 **Knock**: an unpaired device asking for access. A knock through an invite reaches the host by way
 of the invite server, not over QUIC.
 
+**Rejoin token**: random bytes a host gives each device it lets in through an invite. A knock that
+carries them needs no operator, for as long as the device's pairing record is in force.
+
 ## Video
 
 **Session GPU**: the graphics card one Linux stream captures and encodes on. It is the card whose

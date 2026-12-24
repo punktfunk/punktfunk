@@ -1,22 +1,30 @@
 //! The friend invites this host made: the file they are kept in, the link each one is sent as,
-//! and ([`server`]) their registration at the invite server.
+//! the devices that knock through them ([`knocks`]), and the talk with the invite server and the
+//! punch ([`server`]).
 //!
-//! An invite is open from its making until its end time or until it is closed. The file holds
-//! each invite's secret and its registration token, which reach no log line: [`Invite`] and
-//! [`Closing`] have no `Debug`.
+//! An invite is open from its making until its end time or until it is closed. One whose time
+//! ended stays registered while a device it let in is in a session, so that device can come
+//! back; it lets no new device in. The file holds each invite's secret, its registration token
+//! and the devices' rejoin tokens, which reach no log line: the types that hold one have no
+//! `Debug`.
 
 use crate::mgmt::shared::Code;
+use crate::native_pairing::{Access, NativePairing};
+use pf_invite::seal::Answer;
 use pf_invite::Addrs;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+#[cfg(test)]
+pub(crate) mod knock_tests;
+pub(crate) mod knocks;
 pub(crate) mod server;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Punktfunk's own invite server, offered to the operator and never used until chosen.
 pub(crate) const PUNKTFUNK_SERVER: &str = "invite.punktfunk.unom.io";
@@ -53,6 +61,20 @@ impl Grant {
         until_disconnect: false,
         with_invite: true,
     };
+
+    /// The access of a device that is let in at `unix`, through an invite that ends at
+    /// `invite_ends`.
+    fn access(&self, unix: i64, invite_ends: i64) -> Access {
+        let after = |secs| unix.saturating_add(i64::try_from(secs).unwrap_or(i64::MAX));
+        Access {
+            grants: self.grants,
+            expires_unix: match self.with_invite {
+                true => Some(invite_ends),
+                false => self.secs.map(after),
+            },
+            until_disconnect: self.until_disconnect,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -69,6 +91,10 @@ pub(crate) struct Invite {
     pub(crate) expires_unix: i64,
     /// What a device let in through this invite gets.
     pub(crate) grant: Grant,
+    /// Hex fingerprints of the devices the operator turned away.
+    denied: Vec<String>,
+    #[serde(skip)]
+    knocks: Vec<knocks::Knocker>,
     #[serde(skip)]
     contact: Contact,
 }
@@ -81,6 +107,11 @@ impl Invite {
 
     pub(crate) fn state(&self) -> InviteState {
         self.contact.state
+    }
+
+    /// The devices that wait for the operator or for their own handshake, oldest first.
+    pub(crate) fn asking(&self) -> impl Iterator<Item = &knocks::Knocker> {
+        self.knocks.iter().filter(|k| k.asks())
     }
 }
 
@@ -124,12 +155,32 @@ struct Closing {
     until: Option<Instant>,
 }
 
+/// An answer owed to a device that knocked.
+struct Reply {
+    at: Instant,
+    /// The invite's name at the server, and the knock.
+    knock: ([u8; 16], [u8; 16]),
+    answer: Answer,
+}
+
 #[derive(Default)]
 struct State {
     invites: Vec<Invite>,
+    /// The devices let in through any invite, one entry for each.
+    devices: Vec<knocks::Device>,
     closing: Vec<Closing>,
+    replies: Vec<Reply>,
     /// The host's own addresses as the invite server sees them.
     seen_at: Addrs,
+    /// The port of the socket this host serves QUIC on.
+    port: u16,
+}
+
+/// The file, as it is read. [`Invites::save`] writes the same two lists.
+#[derive(Default, Deserialize)]
+struct Kept {
+    invites: Vec<Invite>,
+    devices: Vec<knocks::Device>,
 }
 
 impl State {
@@ -167,6 +218,10 @@ pub(crate) struct Invites {
     refused: Box<dyn Fn() -> Option<Code> + Send + Sync>,
     /// `&fp=…&pq=…&name=…`, the end of every link.
     link_host: String,
+    /// The host's label, as a device that is let in reads it.
+    host_name: String,
+    /// The pairing records, which the devices let in get.
+    np: Arc<NativePairing>,
     state: Mutex<State>,
     /// Wakes [`server::run`]: an invite was made or closed, or the server setting changed.
     changed: Notify,
@@ -180,18 +235,23 @@ impl Invites {
         server: impl Fn() -> String + Send + Sync + 'static,
         refused: impl Fn() -> Option<Code> + Send + Sync + 'static,
         host: LinkHost,
+        np: Arc<NativePairing>,
     ) -> Self {
+        let kept = load(&path);
         let name: String = host.name.chars().take(MAX_NAME).collect();
         let link_host = format!("&fp={}&pq={}&name={}", host.fp, host.pq, query_value(&name));
         let invites = Invites {
             state: Mutex::new(State {
-                invites: load(&path),
+                invites: kept.invites,
+                devices: kept.devices,
                 ..State::default()
             }),
             path,
             server: Box::new(server),
             refused: Box::new(refused),
             link_host,
+            host_name: host.name.to_string(),
+            np,
             changed: Notify::new(),
         };
         invites.sweep(&mut invites.state());
@@ -226,33 +286,59 @@ impl Invites {
         self.changed.notify_one();
     }
 
-    /// Takes out every invite that ended, by its time or because the setting no longer names
-    /// the server its links name.
+    /// Takes out every invite that is over: its time ended and no device it let in is in a
+    /// session, or the setting no longer names the server its links name.
     fn sweep(&self, state: &mut State) {
         let server = self.server().unwrap_or_default();
-        let unix = crate::clock::unix_secs();
-        if state.end(|i| i.expires_unix <= unix || !same_server(&i.server, &server)) {
-            if let Err(e) = self.save(state) {
-                tracing::warn!(error = %e, "ended invites not removed from the file");
-            }
+        let is_over = |i: &&Invite| {
+            !same_server(&i.server, &server) || !(i.is_open() || self.in_use(state, &i.id))
+        };
+        let over: Vec<String> = state
+            .invites
+            .iter()
+            .filter(is_over)
+            .map(|i| i.id.clone())
+            .collect();
+        if !over.is_empty() {
+            state.end(|i| over.contains(&i.id));
+            self.end_access(state, &over);
+            self.keep(state);
+        }
+    }
+
+    /// Ends the access that lasts as long as one of the invites `over`. A session that is live
+    /// keeps running; its device can't come back through another invite.
+    fn end_access(&self, state: &mut State, over: &[String]) {
+        for id in over {
+            let ended = self.np.end_invite_access(id);
+            state.devices.retain(|d| {
+                let record = self.np.paired_as(&d.fingerprint);
+                record.is_some_and(|name| !ended.contains(&name))
+            });
+        }
+    }
+
+    /// Saves a change that already holds in memory.
+    fn keep(&self, state: &State) {
+        if let Err(e) = self.save(state) {
+            tracing::warn!(error = %e, "invites not saved");
         }
     }
 
     /// The host's own addresses as the invite server sees them.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the answer to a knock carries them")
-    )]
+    #[cfg(test)]
     pub(crate) fn seen_at(&self) -> Addrs {
         self.state().seen_at
     }
 
-    /// Every open invite, oldest first.
+    /// Every open invite, oldest first, and each ended one a device in a session still needs.
     pub(crate) fn list(&self) -> Vec<Invite> {
-        let now = crate::clock::unix_secs();
         let state = self.state();
-        let open = state.invites.iter().filter(|i| now < i.expires_unix);
-        open.cloned().collect()
+        let kept = |i: &&Invite| i.is_open() || self.in_use(&state, &i.id);
+        let mut invites: Vec<Invite> = state.invites.iter().filter(kept).cloned().collect();
+        let now = Instant::now();
+        invites.iter_mut().for_each(|i| i.tidy(now));
+        invites
     }
 
     /// Makes an invite at the chosen server that ends at `expires_unix`. The caller checked
@@ -273,6 +359,8 @@ impl Invites {
             created_unix: crate::clock::unix_secs(),
             expires_unix,
             grant,
+            denied: Vec::new(),
+            knocks: Vec::new(),
             contact: Contact::default(),
         };
         state.invites.push(invite.clone());
@@ -285,26 +373,29 @@ impl Invites {
         Ok(invite)
     }
 
-    /// Closes an invite, open or ended. `false` when there is none by that id. On `Err` it is
-    /// still there.
+    /// Closes an invite, open or ended. A session of a device it let in goes on. `false` when
+    /// there is none by that id. On `Err` it is still there.
     pub(crate) fn close(&self, id: &str) -> std::io::Result<bool> {
         let mut state = self.state();
+        let state = &mut *state;
         let before = state.invites.clone();
         if !state.end(|i| i.id == id) {
             return Ok(false);
         }
-        if let Err(e) = self.save(&state) {
+        if let Err(e) = self.save(state) {
             state.invites = before;
             state.closing.pop();
             return Err(e);
         }
-        drop(state);
+        self.end_access(state, &[id.to_string()]);
+        self.keep(state);
         self.changed.notify_one();
         Ok(true)
     }
 
     fn save(&self, state: &State) -> std::io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(&state.invites)?;
+        let kept = serde_json::json!({ "invites": &state.invites, "devices": &state.devices });
+        let bytes = serde_json::to_vec_pretty(&kept)?;
         pf_paths::replace_secret_file(&self.path, &bytes)
     }
 
@@ -316,17 +407,17 @@ impl Invites {
     }
 }
 
-fn load(path: &std::path::Path) -> Vec<Invite> {
+fn load(path: &std::path::Path) -> Kept {
     if crate::planted::quarantine_planted_secret(path) {
-        return Vec::new();
+        return Kept::default();
     }
     let read = std::fs::read(path).and_then(|bytes| Ok(serde_json::from_slice(&bytes)?));
     match read {
-        Ok(invites) => invites,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Ok(kept) => kept,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Kept::default(),
         Err(e) => {
             tracing::warn!(path = %path.display(), error = %e, "invites not read");
-            Vec::new()
+            Kept::default()
         }
     }
 }

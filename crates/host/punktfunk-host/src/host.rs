@@ -33,6 +33,7 @@ impl AppState {
 /// This host's friend invites. An invite opens the desktop of the host that made it, so a door
 /// and a seat's host make none. Neither does a host that lets devices in without pairing.
 fn open_invites(
+    np: Arc<crate::native_pairing::NativePairing>,
     identity: &crate::identity::NativeIdentity,
     host_name: &str,
     require_pairing: bool,
@@ -66,6 +67,7 @@ fn open_invites(
             pq: &pin(&identity.mldsa_cert_pem)?,
             name: host_name,
         },
+        np,
     ))
 }
 
@@ -151,6 +153,7 @@ pub fn serve(
     let _ = state.gs.profiles.set(profiles.clone());
     let _ = state.native_port.set(native.port);
     let invites = Arc::new(open_invites(
+        np.clone(),
         &native_ident,
         &state.host.hostname,
         native.require_pairing,

@@ -186,6 +186,7 @@
 	"activity_access_granted": "Acceso concedido",
 	"activity_access_changed": "Acceso modificado",
 	"activity_access_expired": "Acceso caducado",
+	"activity_invite_knock": "Solicitud para unirse",
 	"activity_display_created": "Pantalla creada",
 	"activity_display_released": "Pantalla eliminada",
 	"activity_library_changed": "Biblioteca actualizada",

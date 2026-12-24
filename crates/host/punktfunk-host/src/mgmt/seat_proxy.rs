@@ -267,6 +267,8 @@ mod tests {
             ("POST", "/api/v1/display/presets"),
             ("POST", "/api/v1/display/release"),
             ("POST", "/api/v1/invites"),
+            ("POST", "/api/v1/invites/{id}/knocks/{knock}/approve"),
+            ("POST", "/api/v1/invites/{id}/knocks/{knock}/deny"),
             ("PUT", "/api/v1/display/layout"),
             ("PUT", "/api/v1/display/presets/{id}"),
             ("PUT", "/api/v1/display/settings"),

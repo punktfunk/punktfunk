@@ -135,6 +135,7 @@
 	"apierr_host_restart_no_user_service": "O host não está em execução como o serviço de usuário dele, então nada o iniciaria novamente",
 	"apierr_host_settings_not_saved": "Não foi possível salvar as configurações do host",
 	"apierr_invite_no_server": "Primeiro, escolha um servidor de convites nas configurações do host.",
+	"apierr_invite_knock_gone": "Este dispositivo não está mais pedindo para entrar. Seu amigo pode abrir o link de novo.",
 	"apierr_invite_pairing_off": "Este host aceita dispositivos sem pareamento e, por isso, não pode criar convites. Primeiro, ative o pareamento novamente.",
 	"apierr_invite_seats": "Os convites não funcionam em um host com postos.",
 	"apierr_invite_server_invalid": "Esse não é o endereço de um servidor de convites. Digite o nome dele e, se necessário, a porta depois de dois-pontos.",

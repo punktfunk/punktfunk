@@ -579,6 +579,7 @@ pub(crate) async fn update_native_client_access(
                     expires_unix: access.expires_unix,
                     granted_unix: Some(crate::clock::unix_secs()),
                     until_disconnect: access.until_disconnect,
+                    invite: current.invite,
                     preferred_pad_slot: current.preferred_pad_slot,
                     origin: current.origin,
                     last_seen_unix: current.last_seen_unix,

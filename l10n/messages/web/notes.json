@@ -153,6 +153,7 @@
 	"activity_access_granted": "Event label (activity row badge, Hook 'When' list): an operator gave a device an access level, such as full or view only.",
 	"activity_access_changed": "Event label (activity row badge, Hook 'When' list): a paired device's access level or time limit was edited afterwards.",
 	"activity_access_expired": "Event label (activity row badge, Hook 'When' list): a device's time-limited access ran out while it was in a session.",
+	"activity_invite_knock": "Event label (activity row badge, Hook 'When' list): a device opened a friend invite, a link that lets it ask to join over the internet, and waits for approval.",
 	"activity_display_created": "Event label (activity row badge, Hook 'When' list): the host created a virtual display for a stream.",
 	"activity_display_released": "Event label (activity row badge, Hook 'When' list): kept virtual displays were removed.",
 	"activity_library_changed": "Event label (activity row badge, Hook 'When' list): the game library's contents changed.",

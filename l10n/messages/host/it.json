@@ -135,6 +135,7 @@
 	"apierr_host_restart_no_user_service": "L’host non è in esecuzione come servizio utente, quindi nulla lo riavvierebbe",
 	"apierr_host_settings_not_saved": "Impossibile salvare le impostazioni dell’host",
 	"apierr_invite_no_server": "Scegli prima un server degli inviti nelle impostazioni dell’host.",
+	"apierr_invite_knock_gone": "Questo dispositivo non chiede più di entrare. Il tuo amico può aprire di nuovo il link.",
 	"apierr_invite_pairing_off": "Questo host accetta dispositivi senza associazione, quindi non può creare inviti. Prima riattiva l’associazione.",
 	"apierr_invite_seats": "Gli inviti non funzionano su un host con postazioni.",
 	"apierr_invite_server_invalid": "Questo non è l’indirizzo di un server degli inviti. Inserisci il suo nome e, se serve, la porta dopo i due punti.",

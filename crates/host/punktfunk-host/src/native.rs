@@ -330,9 +330,9 @@ pub(crate) async fn serve(
     )
     .map_err(|e| anyhow!("QUIC server endpoint: {e}"))?;
     let media_socket = Arc::new(media_socket);
-    if let Some(invites) = invites {
+    if let Some(invites) = &invites {
         tokio::spawn(crate::invites::server::run(
-            invites,
+            invites.clone(),
             media_socket.clone(),
             invite_packets,
             crate::invites::server::REGISTER_EVERY,
@@ -473,6 +473,7 @@ pub(crate) async fn serve(
     let at = Arc::new(Accepting {
         fingerprint,
         pairing_clocks: PairingClocks::default(),
+        invites,
         sem,
         turns: accept::Turns::default(),
         accepted: std::sync::atomic::AtomicU32::new(0),
@@ -597,6 +598,8 @@ fn advertise(
 struct Accepting {
     fingerprint: [u8; 32],
     pairing_clocks: PairingClocks,
+    /// The friend invites, whose approved devices the pairing gate lets in.
+    invites: Option<Arc<crate::invites::Invites>>,
     /// The session slots, shared with the browser plane.
     sem: Arc<tokio::sync::Semaphore>,
     /// The plane's accepts, IPv4 and IPv6 together.
@@ -688,6 +691,7 @@ async fn serve_connection(
         &np,
         &profiles,
         &at.pairing_clocks,
+        at.invites.as_deref(),
         stats,
         vr,
         mgmt_port,
@@ -1233,6 +1237,7 @@ async fn serve_session(
     np_arc: &Arc<NativePairing>,
     profiles: &Arc<crate::profiles::Profiles>,
     pairing_clocks: &PairingClocks,
+    invites: Option<&crate::invites::Invites>,
     stats: Arc<StatsRecorder>,
     vr: Option<Arc<stream::vr::VrHost>>,
     mgmt_port: u16,
@@ -1295,13 +1300,22 @@ async fn serve_session(
         let fp = conn.peer_fingerprint();
         // `effective`, not `is_paired`: an expired record is listed but not authorized, so it
         // knocks like an unpaired device and re-approval is the re-grant.
-        let authorized = fp
+        let paired = fp
             .as_ref()
             .map(|fp| {
                 np.effective(&hex::encode(fp), crate::clock::unix_secs())
                     .is_some()
             })
             .unwrap_or(false);
+        // The operator may have approved this device's knock through an invite. That approval
+        // names a certificate, and this handshake proved the one `presented_fingerprint` names.
+        let authorized = match (invites, conn.presented_fingerprint(), &fp) {
+            (Some(invites), Some(proven), Some(record)) => invites.admit(&proven, record, paired),
+            _ => paired,
+        };
+        if let Some(fp) = fp.filter(|_| authorized && !paired) {
+            np.note_mldsa87(&conn, &hex::encode(fp));
+        }
         if !authorized {
             // A certificate its record's pin retired proves nothing. A device that offers that
             // pin lost its copy of the host's and is told to dial with it. One that offers

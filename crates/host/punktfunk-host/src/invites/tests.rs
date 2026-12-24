@@ -8,7 +8,7 @@ use pf_invite::Message;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 
-const GRANT: Grant = Grant {
+pub(super) const GRANT: Grant = Grant {
     grants: 0x3f,
     secs: Some(3600),
     until_disconnect: false,
@@ -24,11 +24,25 @@ fn named_host(name: &str) -> LinkHost<'_> {
 }
 
 fn open_at(path: PathBuf, server: impl Fn() -> String + Send + Sync + 'static) -> Invites {
-    Invites::open(path, server, || None, named_host("PC"))
+    open_with(path, server, no_devices())
+}
+
+pub(super) fn open_with(
+    path: PathBuf,
+    server: impl Fn() -> String + Send + Sync + 'static,
+    np: Arc<NativePairing>,
+) -> Invites {
+    Invites::open(path, server, || None, named_host("PC"), np)
+}
+
+/// An empty pairing store that saves nothing a test reads.
+fn no_devices() -> Arc<NativePairing> {
+    let path = crate::test_support::scratch().join("paired.json");
+    Arc::new(NativePairing::load_with(Some(path), None, false).unwrap())
 }
 
 /// The setting of a host whose operator chose a server.
-fn chosen() -> String {
+pub(crate) fn chosen() -> String {
     "invite.example.org".into()
 }
 
@@ -36,7 +50,13 @@ fn file() -> PathBuf {
     crate::test_support::scratch().join("invites.json")
 }
 
-fn in_an_hour() -> i64 {
+/// The invites in the file.
+fn kept(path: &std::path::Path) -> Vec<Invite> {
+    let kept: Kept = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    kept.invites
+}
+
+pub(crate) fn in_an_hour() -> i64 {
     crate::clock::unix_secs() + 3600
 }
 
@@ -88,7 +108,13 @@ fn a_failed_save_leaves_the_invites_as_they_were() {
 #[test]
 fn the_link_names_the_server_the_host_and_its_pins() {
     let server = || " invite.example.org:9000 ".into();
-    let invites = Invites::open(file(), server, || None, named_host("Anna's PC"));
+    let invites = Invites::open(
+        file(),
+        server,
+        || None,
+        named_host("Anna's PC"),
+        no_devices(),
+    );
     let mut invite = invites.create(in_an_hour(), GRANT).unwrap();
     invite.secret = *b"0123456789";
     let (link, web) = invites.links(&invite);
@@ -139,7 +165,7 @@ fn an_invite_closes_once_the_setting_names_another_server() {
     assert_eq!(open_at(path.clone(), chosen).list().len(), 1);
     let other = || "other.example.org".into();
     assert!(open_at(path.clone(), other).list().is_empty());
-    assert_eq!(std::fs::read(&path).unwrap(), b"[]");
+    assert!(kept(&path).is_empty());
 }
 
 #[test]
@@ -176,8 +202,8 @@ fn an_unanswered_packet_is_sent_again_after_a_growing_wait() {
 }
 
 /// An invite server on a loopback socket, with a clock the test can move on.
-struct FakeServer {
-    addr: SocketAddr,
+pub(crate) struct FakeServer {
+    pub(super) addr: SocketAddr,
     relay: Mutex<Relay>,
     start: std::time::Instant,
     skew: Mutex<Duration>,
@@ -187,7 +213,7 @@ struct FakeServer {
 
 impl FakeServer {
     /// `answers`: false for a server that only listens.
-    fn start(answers: bool) -> Arc<Self> {
+    pub(crate) fn start(answers: bool) -> Arc<Self> {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         // The test asks about a registration far more often than a device knocks.
         let mut config = Config::default();
@@ -257,16 +283,16 @@ fn kind(datagram: &[u8]) -> &'static str {
 }
 
 /// A host's invites and its running registration loop, on the socket of a real QUIC endpoint.
-struct FakeHost {
-    invites: Arc<Invites>,
+pub(crate) struct FakeHost {
+    pub(crate) invites: Arc<Invites>,
     setting: Arc<Mutex<String>>,
     refused: Arc<Mutex<Option<Code>>>,
-    addr: SocketAddr,
+    pub(crate) addr: SocketAddr,
     _endpoint: quinn::Endpoint,
 }
 
 impl FakeHost {
-    fn start(server: &FakeServer, every: Duration) -> Self {
+    pub(crate) fn start(server: &FakeServer, every: Duration) -> Self {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let certs = crate::identity::ephemeral().unwrap().certs().unwrap();
         let (endpoint, socket, packets) =
@@ -285,6 +311,7 @@ impl FakeHost {
             move || chosen.lock().unwrap().clone(),
             move || *why.lock().unwrap(),
             named_host("PC"),
+            no_devices(),
         ));
         let addr = socket.local_addr().unwrap();
         tokio::spawn(run(invites.clone(), Arc::new(socket), packets, every));
@@ -302,7 +329,7 @@ impl FakeHost {
     }
 }
 
-async fn eventually(what: &str, holds: impl Fn() -> bool) {
+pub(crate) async fn eventually(what: &str, holds: impl Fn() -> bool) {
     for _ in 0..500 {
         if holds() {
             return;
@@ -379,7 +406,7 @@ async fn an_invite_that_ends_is_unregistered_and_leaves_the_file() {
     let invite = host.invites.create(soon, GRANT).unwrap();
     eventually("registered", || server.knows(&invite)).await;
     eventually("forgotten", || !server.knows(&invite)).await;
-    assert_eq!(std::fs::read(&host.invites.path).unwrap(), b"[]");
+    assert!(kept(&host.invites.path).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
