@@ -190,6 +190,7 @@ final class Psvr2DeviceTests: XCTestCase {
         var slots: Set<ObjectIdentifier> { Set(queued.map { ObjectIdentifier($0.buffer) }) }
         /// A report comes to the read that waits longest.
         func report() { queued.removeFirst().done(kIOReturnSuccess, 4) }
+        func fail(_ status: IOReturn) { queued.removeFirst().done(status, 0) }
     }
 
     /// A device with a session that has heard of motion. `sent` gets each control request, with the
@@ -254,6 +255,34 @@ final class Psvr2DeviceTests: XCTestCase {
         reads.report()
         XCTAssertEqual(reports, [.gaze, .gaze])
         XCTAssertEqual(sent.map(\.packet), [1, 2, 1])
+        device.close()
+    }
+
+    /// The headset may end the reads that wait when it is told to stop. That is neither a lost stream
+    /// nor an unplugged headset. With gaze on it is one.
+    func testAReadThatFailsAfterOffCostsNothing() throws {
+        let reads = GazeReads()
+        var motions = 0, lost: [Psvr2Device.Stream] = [], ended = 0
+        let (device, motion) = try gazeDevice(
+            reads, onReport: { if $0 == .motion { motions += 1 } }, onLost: { lost.append($0) }, onEnd: { ended += 1 }
+        ) { _, _ in }
+        motion()
+        try device.send(.gazeOn)
+        XCTAssertTrue(try device.gazeOff())
+        reads.fail(kIOReturnAborted)
+        reads.fail(kIOReturnOverrun)
+        XCTAssertEqual(reads.queued.count, 2)
+        XCTAssertEqual(lost, [])
+        XCTAssertEqual(ended, 0)
+        motion()
+        XCTAssertEqual(motions, 2)
+
+        try device.send(.gazeOn)
+        XCTAssertEqual(reads.queued.count, 4)
+        XCTAssertEqual(reads.slots.count, 4, "each once")
+        reads.fail(kIOReturnOverrun)
+        XCTAssertEqual(lost, [.gaze])
+        XCTAssertEqual(ended, 0)
         device.close()
     }
 

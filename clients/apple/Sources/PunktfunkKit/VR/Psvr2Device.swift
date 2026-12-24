@@ -386,7 +386,12 @@ final class Psvr2Device {
             // A lost stream's other reads still complete, and are dropped. Its interface stays
             // claimed until the session ends.
             guard !lost.contains(stream) else { return }
-            if stream == .gaze { gazeSlots.remove(slot) }
+            if stream == .gaze {
+                gazeSlots.remove(slot)
+                // With gaze off the status says nothing: "off" itself may have ended the read. The
+                // motion reads notice an unplugged headset.
+                guard readsGaze else { return }
+            }
             let buffer = buffers[index(stream)][slot]
             switch gate.completed(stream, status: status, count: count, capacity: buffer.length) {
             case .drop:
@@ -395,7 +400,6 @@ final class Psvr2Device {
                 failed(stream, error)
                 return
             case .deliver(let n, let startOthers):
-                guard stream != .gaze || readsGaze else { return }
                 if n > 0 {
                     if stream == .gaze { rearm.heard(at: now) }
                     if stream == .gaze, dropsGaze { dropsGaze = false } else {
@@ -457,7 +461,7 @@ final class Psvr2Device {
             timer = t
         }
 
-        /// No gaze read is queued any more, and `.gazeOn` does not go out again.
+        /// No gaze read is queued again, and `.gazeOn` does not go out again.
         func stopGaze() {
             readsGaze = false
             rearm.stop()
