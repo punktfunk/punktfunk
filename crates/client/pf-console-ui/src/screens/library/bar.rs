@@ -141,6 +141,25 @@ impl Under {
         let left = (MARK + MARK_GAP) * k + before;
         (left, left + self.labels.get(i).map_or(0.0, wide))
     }
+
+    /// The capsule's left and right side `at` pills on from the first, as [`Self::span`] has them.
+    /// Each is a curve through the pills, so that no side jolts where a wider one begins.
+    fn capsule(&self, fonts: &Fonts, k: f64, at: f64) -> [f64; 2] {
+        let last = self.labels.len() - 1;
+        let sides: Vec<[f64; 2]> = (0..=last).map(|i| self.span(fonts, k, i).into()).collect();
+        let i = (at.max(0.0) as usize).min(last.saturating_sub(1));
+        let (next, w) = ((i + 1).min(last), at - i as f64);
+        [0, 1].map(|side| {
+            let p = |i: usize| sides[i][side];
+            let slope = |i: usize| {
+                let (a, b) = (i.saturating_sub(1), (i + 1).min(last));
+                (p(b) - p(a)) / (b - a).max(1) as f64
+            };
+            let way = p(next) - p(i);
+            let (bend, turn) = (slope(i), slope(i) + slope(next) - 2.0 * way);
+            p(i) + w * (bend + w * ((way - bend - turn) + w * turn))
+        })
+    }
 }
 
 impl Painter for Under {
@@ -161,22 +180,55 @@ impl Painter for Under {
             k as f32,
             ink,
         );
-        let last = self.labels.len() - 1;
-        let at = look.number.unwrap_or(0.0).clamp(0.0, last as f64);
-        let (from, way) = (at.floor() as usize, at.fract());
-        let (a, b) = (
-            self.span(fonts, k, from),
-            self.span(fonts, k, (from + 1).min(last)),
-        );
-        let mix = |a: f64, b: f64| (x + a + (b - a) * way) as f32;
+        let sides = self.capsule(fonts, k, look.number.unwrap_or(0.0));
+        let [left, right] = sides.map(|side| (x + side) as f32);
         let high = (Size::Filter.h() * k) as f32;
-        let (top, foot) = (cy - high / 2.0, cy + high / 2.0);
-        let capsule = Rect::from_ltrb(mix(a.0, b.0), top, mix(a.1, b.1), foot);
+        let capsule = Rect::from_xywh(left, cy - high / 2.0, right - left, high);
         Pill::new(
             Size::Filter,
             widgets::Look::Fill(ui.accent(ACCENT_FILL)),
             "",
         )
         .capsule(canvas, ui, capsule, k);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::anim::Spring;
+    use crate::motionprobe::{Rules, DT};
+
+    /// The capsule slides from pill to pill, past the ones between, and nothing on its way jolts.
+    /// It lands where a drawn pill stands, a little past it at first. A press on another pill on the
+    /// way takes it there from where it is.
+    #[test]
+    fn the_capsule_slides_to_the_pill_that_applies() {
+        let (fonts, k) = (crate::theme::test_fonts(&[]), 1.35);
+        let labels: Vec<_> = SortKey::ALL.iter().map(|s| s.label()).collect();
+        let last = labels.len() - 1;
+        let under = Under {
+            mark: Icon(lucide::EYE),
+            labels,
+        };
+        for i in 0..=last {
+            let (left, right) = under.span(&fonts, k, i);
+            let [a, b] = under.capsule(&fonts, k, i as f64);
+            assert!((a - left).abs() + (b - right).abs() < 0.001, "at pill {i}");
+        }
+        let (mut spring, mut rules) = (Spring::rest(0.0), Rules::new(k, false, 0.5));
+        let mut far = 0.0f64;
+        for (to, frames) in [(last, 60), (1, 40), (last, 700)] {
+            for _ in 0..frames {
+                spring.step_spec(to as f64, springs::FOCUS, DT);
+                let [left, right] = under.capsule(&fonts, k, spring.pos);
+                let at = Rect::from_ltrb(left as f32, 0.0, right as f32, 32.0);
+                let broken = rules.frame([("capsule".to_string(), at, 1.0)]);
+                assert!(broken.is_empty(), "{broken:?} at {}", spring.pos);
+                far = far.max(right);
+            }
+        }
+        let end = under.span(&fonts, k, last).1;
+        assert!(far > end + 1.0, "{far} px, and the last pill ends at {end}");
     }
 }
