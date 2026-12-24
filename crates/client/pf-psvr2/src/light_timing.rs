@@ -103,6 +103,9 @@ const FOUND: [u32; 2] = [2, 10];
 /// After a pause a controller's own clock went on by no more than the pause, and this for a report
 /// that was late before it. One that started anew reads anything.
 const PAUSE_LATE_NS: i64 = 300 * MS;
+/// A longer pause drops the delay: by then two clocks can have run 0.9 ms apart, and a flash has
+/// little light 1.1 ms beside its best place.
+const PAUSE_MOST_NS: i64 = 60_000 * MS;
 /// A controller's clock in thirds of a microsecond, about 52 days. One that counts further starts
 /// again, so that the sums on its time stay far from the ends of an `i64`.
 const FAR_TICKS: i64 = 3 * (1 << 52) / 1000;
@@ -436,7 +439,8 @@ impl Hand {
             return false;
         };
         let on_ns = i64::from(device_ticks.wrapping_sub(ticks as u32) as i32) * 1000 / 3;
-        (0..=arrival_ns - heard_ns + PAUSE_LATE_NS).contains(&on_ns)
+        let pause_ns = arrival_ns - heard_ns;
+        pause_ns <= PAUSE_MOST_NS && (0..=pause_ns + PAUSE_LATE_NS).contains(&on_ns)
     }
 
     /// Whether reports that arrive now show the last command.
@@ -891,6 +895,10 @@ impl Timing {
                     continue;
                 }
                 let aside = searched.is_some();
+                // It may take none of them while its reports pause, or all at once after it.
+                if self.hands[side as usize].paused && self.hands[side as usize].aside == aside {
+                    continue;
+                }
                 let delay = match aside {
                     true => delay + CYCLE_NS / 2,
                     false => self.hold(side, delay, now_ns),
@@ -2558,18 +2566,66 @@ mod tests {
         );
     }
 
-    /// A controller whose own clock started anew during the pause is searched for: its delay is of
-    /// the clock before. One whose clock went on keeps it.
+    /// What a report after a pause tells of the controller's clock: its time less the one it had if
+    /// it took no longer than the last one before the pause.
     #[test]
-    fn a_pause_with_a_new_clock_drops_the_delay() {
-        for (new_ticks, keeps) in [(0, true), (90_000_000, false), (-6_000_000, false)] {
+    fn a_pause_keeps_the_delay_only_of_a_clock_that_went_on() {
+        for (what, pause, ms, keeps) in [
+            ("on time", 1_000, 0, true),
+            ("the last one before the pause was late", 1_000, 200, true),
+            ("held up during the pause", 3_000, -2_900, true),
+            ("a new clock, ahead", 1_000, 30_000, false),
+            ("a new clock, behind", 1_000, -2_000, false),
+            ("a new clock, a little ahead", 1_000, 450, false),
+            ("a pause of 50 s", 50_000, 0, true),
+            ("a pause of 70 s", 70_000, 0, false),
+        ] {
             let mut w = World::new(KNOWN);
             w.held(10_000);
-            pause_of(&mut w, 1_000);
-            let ticks = w.ticks(0, w.now) + new_ticks;
+            pause_of(&mut w, pause);
+            let ticks = w.ticks(0, w.now) + ms * 3_000;
             w.timing.heard(Side::Left, ticks as u32, w.now + 2 * MS);
-            assert_eq!(w.timing.found(Side::Left), keeps, "{new_ticks}");
+            assert_eq!(w.timing.found(Side::Left), keeps, "{what}");
         }
+    }
+
+    /// A controller that leaves after its reports paused has no delay when it is back.
+    #[test]
+    fn a_controller_that_left_during_a_pause_is_searched_for() {
+        let mut w = World::new(KNOWN);
+        w.held(10_000);
+        pause_of(&mut w, 1_000);
+        w.timing.gone(Side::Left);
+        assert!(!w.timing.found(Side::Left) && !w.timing.hands[0].here);
+        w.run(100);
+        assert!(!w.timing.found(Side::Left));
+    }
+
+    /// The controller may take no command while its reports pause, and all of them at once later.
+    /// The one that makes room for a search of the other hand still goes.
+    #[test]
+    fn a_controller_whose_reports_pause_gets_no_commands() {
+        let mut w = World::new(KNOWN);
+        w.held(10_000);
+        w.quiet[0] = true;
+        w.run(500);
+        w.timing.silent(Side::Left);
+        let last = w.told[0];
+        w.run(20_000);
+        assert_eq!(w.told[0], last);
+        w.on[1] = false;
+        w.run(100);
+        w.timing.gone(Side::Right);
+        w.run(2_000);
+        assert_eq!(w.told[0], last);
+        w.switch_on(1);
+        w.run(3_000);
+        let after = w.told[0];
+        assert!(after > last && !w.timing.hands[0].aside);
+        w.run(5_000);
+        assert_eq!(w.told[0], after);
+        w.quiet[0] = false;
+        assert_eq!(w.run(3_000), [1.0; 2]);
     }
 
     /// The headset's clock starts anew. What was learnt by the one before says nothing.
