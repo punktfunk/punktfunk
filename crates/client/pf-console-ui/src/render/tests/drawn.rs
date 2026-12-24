@@ -200,3 +200,63 @@ fn a_gesture_holds_a_part_on_its_way_in() {
     frame(&mut tree);
     near(eye.arrived.get().0, 0.1);
 }
+
+/// What a node cuts ends at its sides and its round corners, wherever its motion has it. What stands
+/// beside it is whole.
+#[test]
+fn a_node_cuts_what_it_holds() {
+    let mut tree = Tree::default();
+    let row = tree.create(Kind::Row);
+    for cut in [Some(20.0), None] {
+        let node = tree.create(Kind::Column);
+        tree.set(node, Attr::Width(Some(100.0)));
+        tree.set(node, Attr::Height(Some(100.0)));
+        tree.set(node, Attr::Cut(cut));
+        let fill = tree.create(Kind::Paint(Some(Painted::new(Flood))));
+        tree.set(
+            fill,
+            Attr::Pin(Some(Pin {
+                x: Align::Fill,
+                y: Align::Fill,
+                air: 0.0,
+            })),
+        );
+        tree.append(node, fill);
+        tree.append(row, node);
+        let gap = tree.create(Kind::Column);
+        tree.set(gap, Attr::Width(Some(100.0)));
+        tree.append(row, gap);
+        tree.set(node, Attr::Send(Moves::Y, Some(To(50.0, (400.0, 40.0)))));
+    }
+    tree.append(tree.root(), row);
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+    let rect = Rect::from_wh(400.0, 300.0);
+    let ui = Frame::default();
+    FONTS.with(|f| tree.frame(surface.canvas(), &ui, f, rect, 1.0, 0.0, &mut |_, _| false));
+    let mut on = |x: i32, y: i32| {
+        let info = skia_safe::ImageInfo::new_n32_premul((1, 1), None);
+        let mut px = [0u8; 4];
+        assert!(surface.read_pixels(&info, &mut px, 4, (x, y)));
+        px[3] > 0
+    };
+    // The middle, 5 past the right side, 5 past the foot, and a corner.
+    let places = [(50, 100), (105, 100), (50, 155), (2, 52)];
+    let seen = |x: i32, on: &mut dyn FnMut(i32, i32) -> bool| places.map(|p| on(x + p.0, p.1));
+    assert_eq!(seen(0, &mut on), [true, false, false, false]);
+    assert_eq!(seen(200, &mut on), [true, true, true, true]);
+}
+
+/// Draws a little past its node on every side.
+#[derive(PartialEq)]
+struct Flood;
+
+impl Painter for Flood {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, _: f64, _: &Look) {
+        let ink = crate::theme::fill(ui.ink(Tone::FULL));
+        canvas.draw_rect(rect.with_outset((10.0, 10.0)), &ink);
+    }
+}

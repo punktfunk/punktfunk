@@ -313,6 +313,9 @@ pub(crate) enum Attr {
     /// Keeps the margin every screen shares at its left and right ([`Frame::edge`]), in place of its
     /// padding there.
     Edge(bool),
+    /// What it holds is cut to it, with corners of this radius, design units. A dark plate cuts only the
+    /// focus plate that lies on it, with its shadow.
+    Cut(Option<f64>),
     /// It stands on a plate that is dark on every palette: what it holds is drawn with light ink
     /// ([`Frame::on_dark`]).
     Dark(bool),
@@ -465,6 +468,8 @@ pub(super) struct Node {
     pub(super) line: bool,
     /// [`Attr::Wheel`]
     pub(super) wheel: Option<f32>,
+    /// [`Attr::Cut`]
+    pub(super) cut: Option<f64>,
     /// [`Attr::Dark`]
     pub(super) dark: bool,
     /// [`Attr::Carousel`]
@@ -854,6 +859,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         group: None,
         line: false,
         wheel: None,
+        cut: None,
         dark: false,
         carousel: false,
         over: false,
@@ -1192,6 +1198,7 @@ impl Tree {
             Attr::Group(group) => self.node_mut(node).group = group,
             Attr::Line(on) => self.node_mut(node).line = on,
             Attr::Wheel(notch) => self.node_mut(node).wheel = notch,
+            Attr::Cut(corner) => self.node_mut(node).cut = corner,
             Attr::Dark(on) => self.node_mut(node).dark = on,
             Attr::Carousel(on) => self.node_mut(node).carousel = on,
             Attr::Over(on) => {

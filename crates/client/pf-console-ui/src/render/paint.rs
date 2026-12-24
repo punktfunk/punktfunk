@@ -20,7 +20,7 @@ use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
 use crate::widgets::{
     fade_above, rest, soft_across, soft_inside, soft_scroll, soft_scroll_by, whip, PLATE_AIR,
 };
-use skia_safe::{Canvas, IRect, Matrix, Rect, RoundOut};
+use skia_safe::{Canvas, IRect, Matrix, RRect, Rect, RoundOut};
 use std::ops::Range;
 use taffy::{NodeId, TaffyTree, TraversePartialTree};
 
@@ -481,6 +481,7 @@ impl Tree {
             clip: None,
             scroll: None,
             ground: None,
+            round: None,
             group: None,
             moved: Matrix::new_identity(),
             strength: 1.0,
@@ -526,6 +527,8 @@ struct View {
     /// What the focus plate lies on here: the innermost scroll or dark plate ([`super::Attr::Dark`]),
     /// or the tree.
     ground: Option<NodeId>,
+    /// What cuts the focus plate: the dark plate around it ([`super::Attr::Cut`]).
+    round: Option<RRect>,
     /// The innermost group around it, in [`Places::groups`].
     group: Option<usize>,
     /// From here to where it is on screen.
@@ -545,6 +548,7 @@ impl View {
             clip: self.clip.map(|c| back.map_rect(c).0),
             scroll: self.scroll,
             ground: self.ground,
+            round: self.round.and_then(|r| r.transform(&back)),
             group: self.group,
             moved: self.moved * *by,
             strength: self.strength,
@@ -748,9 +752,17 @@ impl<'a> Walk<'a> {
             ..*view
         });
         let view = grouped.as_ref().unwrap_or(view);
+        let round = n.cut.map(|corner| (corner * self.k) as f32);
+        let round = round.map(|r| RRect::new_rect_xy(rect, r, r));
+        let cuts = round.filter(|_| !n.dark);
+        if let Some(round) = cuts {
+            self.canvas.save();
+            self.canvas.clip_rrect(round, None, true);
+        }
         let ink = self.ui;
         let on_plate = n.dark.then_some(View {
             ground: Some(node),
+            round: round.or(view.round),
             ..*view
         });
         let view = on_plate.as_ref().unwrap_or(view);
@@ -825,6 +837,9 @@ impl<'a> Walk<'a> {
         }
         self.push = stood;
         self.ui = ink;
+        if cuts.is_some() {
+            self.canvas.restore();
+        }
         if cut.is_some() {
             self.canvas.restore();
         }
@@ -976,6 +991,7 @@ impl<'a> Walk<'a> {
             clip: Some(clip),
             scroll: Some(node),
             ground: Some(node),
+            round: view.round,
             group,
             moved: view.moved,
             strength: view.strength,
@@ -1104,7 +1120,15 @@ impl<'a> Walk<'a> {
             strength,
             shown,
         };
+        let round = view.round.filter(|_| !self.plate.arriving());
+        if let Some(round) = round {
+            canvas.save();
+            canvas.clip_rrect(round, None, true);
+        }
         self.plate.draw(canvas, clip, k, ui.reduced_ui, ui);
+        if round.is_some() {
+            canvas.restore();
+        }
         self.drew_plate();
     }
 
