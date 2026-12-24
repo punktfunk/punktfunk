@@ -415,11 +415,14 @@ pub fn open_virtual_output(
             }
             Err((e, handed_back)) => {
                 keepalive = handed_back;
-                tracing::info!(
-                    output = %name,
-                    reason = %format!("{e:#}"),
-                    "no direct capture on this compositor — using the ScreenCast portal"
-                );
+                // With no node and no cast to start, the open fails below and carries the reason.
+                if node_id != 0 || remote_fd.is_some() || opts.deferred_cast.is_some() {
+                    tracing::info!(
+                        output = %name,
+                        reason = %format!("{e:#}"),
+                        "no direct capture on this compositor — using the ScreenCast portal"
+                    );
+                }
                 refused = e;
             }
         }

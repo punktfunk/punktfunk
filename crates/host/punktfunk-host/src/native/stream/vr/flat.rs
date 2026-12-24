@@ -1,7 +1,8 @@
 //! When the room screen shows: while a flat game runs and no VR game draws.
 //!
 //! Steam says that a game runs, not which kind it is. The driver says whether a VR game draws. A
-//! game that runs while none draws in VR is a flat one, or a VR game that is still starting.
+//! game that runs while none draws in VR is a flat one, or a VR game that starts or exits. A
+//! starting one shows its launcher; an exiting one shows nothing ([`VR_GAME_GONE`]).
 
 use super::VrHost;
 use crate::gamelease::OutcomeTx;
@@ -9,9 +10,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How long after a VR game's last frame the room screen shows again: a game that lets go of its
-/// textures between two levels does not flash the desk.
-const VR_GAME_GONE: Duration = Duration::from_secs(3);
+/// How long after a VR game's last frame the room screen shows again. A VR game that exits is
+/// still a game Steam runs: the host has seen its end up to 8 s after that frame. A game that
+/// lets go of its textures between two levels does not flash the desk either.
+// A guess by time. A VR game that takes longer to exit still flashes the desk, and a flat game
+// under a VR game waits all 10 s. Better: the driver names the process that drew, and the host
+// leaves that process's game out for its whole life.
+const VR_GAME_GONE: Duration = Duration::from_secs(10);
 /// How often the host looks for a game Steam runs.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
@@ -91,7 +96,7 @@ pub(super) async fn watch(
 mod tests {
     use super::*;
 
-    /// The room screen shows while a game runs and no VR game has drawn for three seconds.
+    /// The room screen shows while a game runs and no VR game has drawn for ten seconds.
     #[test]
     fn the_room_screen_shows_a_game_that_draws_in_no_headset() {
         let ago = |ms| Some(Duration::from_millis(ms));
@@ -99,9 +104,10 @@ mod tests {
             (false, None, false),
             (true, None, true),
             (true, ago(0), false),
-            (true, ago(2_999), false),
-            (true, ago(3_000), true),
-            (false, ago(3_000), false),
+            (true, ago(3_000), false),
+            (true, ago(9_999), false),
+            (true, ago(10_000), true),
+            (false, ago(10_000), false),
         ] {
             assert_eq!(shows(game_runs, since_vr), want, "{game_runs} {since_vr:?}");
         }
@@ -121,10 +127,36 @@ mod tests {
         assert_eq!(runs, want);
     }
 
-    /// One frame of a VR game hides the screen at once. A pause in its drawing shorter than three
-    /// seconds shows nothing, and each of its frames starts the three seconds anew.
+    /// Two VR games, one after the other, in milliseconds from the first one's launch. Each shows
+    /// its launcher until it draws, and its exit shows nothing: Steam still runs the first 7.8 s
+    /// after its last frame, and the second 3.1 s after.
     #[test]
-    fn a_vr_games_frame_hides_the_screen_until_three_seconds_after_its_last() {
+    fn the_exit_of_a_vr_game_never_shows_the_screen() {
+        let mut flat = FlatGame::default();
+        let start = Instant::now();
+        for (ms, runs, vr_game, want) in [
+            (0, true, false, true),
+            (24_594, true, true, false),
+            (530_645, true, true, false),
+            (533_645, true, false, false),
+            (538_422, true, false, false),
+            (538_423, false, false, false),
+            (550_490, true, false, true),
+            (572_160, true, true, false),
+            (1_144_500, true, true, false),
+            (1_147_500, true, false, false),
+            (1_147_590, false, false, false),
+        ] {
+            flat.runs.store(runs, Ordering::Relaxed);
+            flat.on_frame(vr_game, start + Duration::from_millis(ms));
+            assert_eq!(flat.shows, want, "at {ms} ms");
+        }
+    }
+
+    /// One frame of a VR game hides the screen at once. A pause in its drawing shorter than ten
+    /// seconds shows nothing, and each of its frames starts the ten seconds anew.
+    #[test]
+    fn a_vr_games_frame_hides_the_screen_until_ten_seconds_after_its_last() {
         let mut flat = FlatGame::default();
         let start = Instant::now();
         let mut at = |ms, vr_game| {
@@ -142,9 +174,9 @@ mod tests {
         assert!(!at(2_000, false));
         assert!(!at(2_010, true), "it draws again");
         assert!(
-            !at(5_000, false),
-            "3 s after its first frames, not its last"
+            !at(12_000, false),
+            "10 s after its first frames, not its last"
         );
-        assert!(at(5_010, false));
+        assert!(at(12_010, false));
     }
 }

@@ -143,7 +143,8 @@ pub enum Hdr {
     /// Our own build: 10-bit BT.2020 PQ, 10-bit SDR, and an HDR state that names what it shows.
     OwnBuild,
     /// Direct capture of a head lit in PQ. `headless_pq`: a headless output it makes is in PQ.
-    Direct { headless_pq: bool },
+    /// `plugin`: a capture is in the head's colour only for a host our capture plugin answers.
+    Direct { headless_pq: bool, plugin: bool },
     /// The capturer's own answer. `sdr10`: the capturer composes 10-bit SDR.
     Capturer { sdr10: bool },
 }
@@ -161,7 +162,18 @@ impl Hdr {
 
     /// A headless output the compositor makes is lit in PQ.
     pub fn headless_in_pq(self) -> bool {
-        matches!(self, Hdr::Direct { headless_pq: true })
+        matches!(
+            self,
+            Hdr::Direct {
+                headless_pq: true,
+                ..
+            }
+        )
+    }
+
+    /// A capture is in the head's colour only for a host our capture plugin answers.
+    pub fn needs_capture_plugin(self) -> bool {
+        matches!(self, Hdr::Direct { plugin: true, .. })
     }
 
     /// The capturer composes 10-bit SDR itself.
@@ -196,8 +208,9 @@ impl Reload {
 /// Where a game lease finds the game's window.
 #[derive(Clone, Copy)]
 pub enum WindowList {
-    /// The compositor's own list of toplevel windows.
-    Toplevels,
+    /// The compositor's own list of toplevel windows. `names_head`: it says which head each
+    /// window is on.
+    Toplevels { names_head: bool },
     /// The focused-app atom, which names a Steam title's app id.
     FocusAtom,
     /// Nowhere the host reads on this compositor.
@@ -284,7 +297,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
-                windows: WindowList::Toplevels,
+                windows: WindowList::Toplevels { names_head: true },
                 hdr: Hdr::Capturer { sdr10: false },
                 settles_env: true,
                 keep_monitors: true,
@@ -358,7 +371,7 @@ impl Compositor {
                 pointer: Pointer::Metadata,
                 pen: true,
                 own_clipboard: false,
-                windows: WindowList::Toplevels,
+                windows: WindowList::Toplevels { names_head: false },
                 hdr: Hdr::Capturer { sdr10: false },
                 settles_env: true,
                 // Mutter's sole-monitor config never reads the list.
@@ -392,8 +405,11 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
-                windows: WindowList::Toplevels,
-                hdr: Hdr::Direct { headless_pq: false },
+                windows: WindowList::Toplevels { names_head: true },
+                hdr: Hdr::Direct {
+                    headless_pq: false,
+                    plugin: false,
+                },
                 settles_env: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
@@ -429,8 +445,11 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
-                windows: WindowList::Toplevels,
-                hdr: Hdr::Direct { headless_pq: true },
+                windows: WindowList::Toplevels { names_head: true },
+                hdr: Hdr::Direct {
+                    headless_pq: true,
+                    plugin: true,
+                },
                 // Its portal restarts, but a switch never settles it.
                 settles_env: false,
                 keep_monitors: true,
@@ -463,7 +482,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
-                windows: WindowList::Toplevels,
+                windows: WindowList::Toplevels { names_head: true },
                 hdr: Hdr::Capturer { sdr10: false },
                 settles_env: false,
                 keep_monitors: true,
@@ -495,7 +514,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
-                windows: WindowList::Toplevels,
+                windows: WindowList::Toplevels { names_head: true },
                 // It captures directly but answers as the capturer does.
                 hdr: Hdr::Capturer { sdr10: false },
                 settles_env: false,
@@ -530,7 +549,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
-                windows: WindowList::Toplevels,
+                windows: WindowList::Toplevels { names_head: true },
                 // It captures directly but answers as the capturer does.
                 hdr: Hdr::Capturer { sdr10: false },
                 settles_env: false,
@@ -716,6 +735,11 @@ impl Compositor {
     /// Where a game lease finds the game's window on it.
     pub fn windows(self) -> WindowList {
         self.facts().windows
+    }
+
+    /// Its window list says which head each window is on.
+    pub fn names_window_heads(self) -> bool {
+        matches!(self.windows(), WindowList::Toplevels { names_head: true })
     }
 
     /// Where its HDR answer comes from, before a display exists.
@@ -1488,7 +1512,7 @@ mod tests {
         }
         enum Hdr {
             OwnBuild,
-            Direct { headless_pq: bool },
+            Direct { headless_pq: bool, plugin: bool },
             Capturer { sdr10: bool },
         }
         struct Row {
@@ -1546,7 +1570,10 @@ mod tests {
                 pen: true,
                 clipboard: Clip::Session,
                 windows: Win::Toplevels,
-                hdr: Hdr::Direct { headless_pq: false },
+                hdr: Hdr::Direct {
+                    headless_pq: false,
+                    plugin: false,
+                },
                 settles_env: false,
             },
             Row {
@@ -1557,7 +1584,10 @@ mod tests {
                 pen: true,
                 clipboard: Clip::Session,
                 windows: Win::Toplevels,
-                hdr: Hdr::Direct { headless_pq: true },
+                hdr: Hdr::Direct {
+                    headless_pq: true,
+                    plugin: true,
+                },
                 // accident: its row restarts Hyprland's portal, and a switch never settles it
                 settles_env: false,
             },
@@ -1644,9 +1674,12 @@ mod tests {
             Ptr::OwnSeat => [false, true, false],
         };
         let hdr_reads = |h: &Hdr| match *h {
-            Hdr::OwnBuild => [true, false, false, false, true],
-            Hdr::Direct { headless_pq } => [false, true, headless_pq, false, false],
-            Hdr::Capturer { sdr10 } => [false, false, false, sdr10, false],
+            Hdr::OwnBuild => [true, false, false, false, true, false],
+            Hdr::Direct {
+                headless_pq,
+                plugin,
+            } => [false, true, headless_pq, false, false, plugin],
+            Hdr::Capturer { sdr10 } => [false, false, false, sdr10, false, false],
         };
         for r in &rows {
             let c = r.compositor;
@@ -1675,19 +1708,23 @@ mod tests {
                 "{c:?} clipboard"
             );
             let windows = match c.windows() {
-                WindowList::Toplevels => Win::Toplevels,
+                WindowList::Toplevels { .. } => Win::Toplevels,
                 WindowList::FocusAtom => Win::FocusAtom,
                 WindowList::None => Win::None,
             };
             assert_eq!(windows, r.windows, "{c:?} windows");
+            // wanted: GNOME's extension tells no head
+            let names_heads = r.windows == Win::Toplevels && !matches!(c, Mutter);
+            assert_eq!(c.names_window_heads(), names_heads, "{c:?} window heads");
             // gamescope's own build; direct capture; a headless head made in PQ; 10-bit SDR
-            // from the capturer; HDR follows the content
+            // from the capturer; HDR follows the content; HDR needs our capture plugin
             let hdr = [
                 c.hdr().is_own_build(),
                 c.hdr().captured_directly(),
                 c.hdr().headless_in_pq(),
                 c.hdr().sdr10_from_capturer(),
                 c.hdr().follows_content(),
+                c.hdr().needs_capture_plugin(),
             ];
             assert_eq!(hdr, hdr_reads(&r.hdr), "{c:?} hdr");
             assert_eq!(c.settles_env(), r.settles_env, "{c:?} settles env");

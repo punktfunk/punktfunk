@@ -417,6 +417,11 @@ pub trait VirtualDisplay: Send {
     fn gives_way(&self) -> bool {
         false
     }
+    /// The next [`create`](Self::create) would show another source than the last one did: a room
+    /// screen's game moved to another monitor. Default `false`.
+    fn source_moved(&self) -> bool {
+        false
+    }
     /// The name it goes by ([`DisplayKind::name`]): a registry key, a journal and a log field.
     fn name(&self) -> &'static str {
         self.kind().name()

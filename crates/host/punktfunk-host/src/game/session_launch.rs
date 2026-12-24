@@ -595,7 +595,7 @@ pub(in crate::game) fn window_source(
         use crate::gamelease::WindowSource;
         use crate::vdisplay::WindowList;
         match compositor.windows() {
-            WindowList::Toplevels => Some(WindowSource::Toplevels {
+            WindowList::Toplevels { .. } => Some(WindowSource::Toplevels {
                 compositor,
                 stage: head.map(|head| crate::gamelease::WindowStage { head, on_window }),
             }),

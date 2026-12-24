@@ -967,6 +967,77 @@ fn a_vr_session_keeps_the_headsets_exact_rate() {
     host.join().unwrap().unwrap();
 }
 
+/// A cap stored for the client's device, large enough to leave the size alone: the driver and the
+/// client's own mode get the same rate, and it is one the panel shows evenly. A plain session of
+/// the same device gets the cap's own rate.
+#[test]
+fn a_capped_vr_session_runs_at_an_even_rate() {
+    const NAME: &str = "a_capped_vr_session_runs_at_an_even_rate";
+    if let Some(log) = child(NAME, true) {
+        for line in [
+            "vr rate under the cap cap_hz=90 granted_hz=89.910 even=true",
+            "vr rate under the cap cap_hz=60 granted_hz=59.940 even=true",
+            "vr rate under the cap cap_hz=20 granted_hz=20 even=false",
+        ] {
+            assert_eq!(log.matches(line).count(), 1, "{line}: {log}");
+        }
+        assert_eq!(log.matches("vr rate under the cap").count(), 3, "{log}");
+        return;
+    }
+    use crate::vdisplay::policy;
+    use pf_vr::proto::driver::{DriverLink, Event};
+    use pf_vr::proto::{msg::FormatModifier, XB24};
+    use punktfunk_core::quic::endpoint;
+    use punktfunk_core::Mode;
+    let (cert, key) = endpoint::generate_identity().unwrap();
+    let device = hex::encode(endpoint::fingerprint_of_pem(&cert).unwrap());
+    let host = host(19959, 5);
+    assert!(wait_for(listening), "the host never listened for a driver");
+    let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
+    let mut link = DriverLink::connect(&path, &[FormatModifier::new(XB24, 0)]).expect("connect");
+    let asked = Mode::exact(MODE.width, MODE.height, 119_880);
+    let dial = |cap: u32, vr: bool| {
+        let mut overlay = policy::ClientOverlay::default();
+        overlay.max_mode = Some(format!("5120x2160@{cap}"));
+        let displays = policy::DisplayPolicy {
+            clients: [(device.clone(), overlay)].into(),
+            ..Default::default()
+        };
+        policy::prefs().set(displays).expect("the cap is stored");
+        let client = NativeClient::connect(ConnectParams {
+            vr: vr.then(|| VrHeadset {
+                refresh_mhz: vec![119_880, 89_910],
+                ..headset()
+            }),
+            identity: Some((cert.clone(), key.clone())),
+            ..ConnectParams::new("127.0.0.1", 19959, asked, HANG)
+        })
+        .expect("the client connects");
+        assert_eq!(client.vr().is_some(), vr);
+        client
+    };
+    for (cap, mhz) in [(120, 119_880), (90, 89_910), (60, 59_940), (20, 20_000)] {
+        let client = dial(cap, true);
+        assert_eq!(client.mode(), asked.at_millihz(mhz), "a cap of {cap}");
+        let mut told = None;
+        let deadline = Instant::now() + HANG;
+        while told.is_none() && Instant::now() < deadline {
+            for event in link.poll().expect("the driver's link") {
+                if let Event::SessionStart(s) = event {
+                    told = Some(s.refresh_mhz);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(told, Some(mhz), "what the driver is told under {cap}");
+        leaves(client);
+    }
+    let plain = dial(90, false);
+    assert_eq!(plain.mode(), asked.at_millihz(90_000), "a plain session");
+    leaves(plain);
+    host.join().unwrap().unwrap();
+}
+
 /// A driver that connects and never draws leaves bring-up waiting for the first frame no
 /// longer than the return window, and the session ends. The limit tells that window's 3 s from
 /// the [`AIM_WITHIN`] of a start whose aim still runs.
@@ -1737,8 +1808,8 @@ fn a_doors_advert_follows_the_seats_offer() {
     assert!(!Arc::ptr_eq(&advert_offer(false, None), seats));
 }
 
-/// `/status` says VR once the host's read of the disk has found it, and leaves it out before. It
-/// reads no disk itself: the door asks for it every 10 s.
+/// What `/status` says of VR: yes once the host's read of the disk has found it, no before. The
+/// question reads no disk itself: the door asks for the status every 10 s.
 #[test]
 fn the_status_says_what_the_host_offers() {
     if child("the_status_says_what_the_host_offers", true).is_some() {
@@ -1751,15 +1822,10 @@ fn the_status_says_what_the_host_offers() {
     let vr = started_host().unwrap();
     assert!(Arc::ptr_eq(&advert_offer(false, Some(&vr)), &vr.offer()));
     drop(vr);
-    let status = || {
-        tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(crate::mgmt::tests::status())
-    };
-    assert_eq!(status().get("vr"), None);
+    assert!(!crate::native::offers_vr());
     fake.disk_hangs.store(false, Ordering::SeqCst);
-    assert!(wait_for(|| status()["vr"] == true));
-    status();
+    assert!(wait_for(crate::native::offers_vr));
+    assert!(crate::native::offers_vr());
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(fake.disk_reads.load(Ordering::SeqCst), 1);
 }
@@ -4952,7 +5018,7 @@ fn desk_words(client: &NativeClient) -> [u64; 5] {
 /// The desk of a flat game streams beside the VR stream, picture after picture, at the headset's
 /// rate and its share of the bitrate, from the game's start until it ends or a VR game draws. One
 /// look that misses the game changes nothing. The end of the VR game brings the desk back after
-/// three seconds. Before the flat game nothing looks for a desk.
+/// ten seconds. Before the flat game nothing looks for a desk.
 #[test]
 fn a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws() {
     let test = "a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws";
@@ -4962,7 +5028,7 @@ fn a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws() {
     let fake = a_desk();
     let served = host(19956, 1);
     let (opts, _) = game(false);
-    let (vr_game, stop) = (opts.vr_game.clone(), opts.stop.clone());
+    let (vr_pid, stop) = (opts.vr_pid.clone(), opts.stop.clone());
     let driver = drive(opts);
     let client = dial_room(19956);
     assert!(client.screens_on());
@@ -4993,12 +5059,12 @@ fn a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws() {
         "one look missed"
     );
 
-    vr_game.store(true, Ordering::SeqCst);
+    vr_pid.store(883_031, Ordering::SeqCst);
     assert!(turns(&client, false) < Duration::from_secs(1), "at once");
     assert!(wait_for(|| fake_desk::CAPTURES.load(Ordering::SeqCst) == 0));
     stays(&client, false, Duration::from_secs(4));
-    vr_game.store(false, Ordering::SeqCst);
-    stays(&client, false, Duration::from_millis(2_500));
+    vr_pid.store(0, Ordering::SeqCst);
+    stays(&client, false, Duration::from_secs(9));
     turns(&client, true);
     client.next_screen_frame(1, HANG).expect("the desk again");
 

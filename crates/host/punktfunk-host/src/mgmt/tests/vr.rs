@@ -1,7 +1,32 @@
-//! The development route behind `punktfunk-host vr-output-test`. What it plays in a session is
-//! tested in `native::tests::vr`; here no VR host runs.
+//! What `GET /status` says of VR, and the development route behind `punktfunk-host
+//! vr-output-test`. What that route plays in a session is tested in `native::tests::vr`; its
+//! tests here run no VR host.
 
 use super::*;
+
+/// Set on the child only.
+const CHILD: &str = "PF_STATUS_VR_TEST_CHILD";
+
+/// `/status` says `vr: true` on a host that offers VR, which is how a door learns of a seat's
+/// offer. A host whose SteamVR is missing leaves the field out. The body runs in a child on a
+/// seat host: the VR host is process-global, and its driver socket is in the home directory.
+#[tokio::test]
+async fn the_status_says_whether_the_host_offers_vr() {
+    if std::env::var_os(CHILD).is_none() {
+        let module = module_path!().split_once("::").expect("crate::module").1;
+        let test = format!("{module}::the_status_says_whether_the_host_offers_vr");
+        super::own_account::on_seat(&test, CHILD, false);
+        return;
+    }
+    let app = test_app(test_state(), None);
+    for offers in [false, true] {
+        let _host = crate::native::vr_host(offers);
+        let (status, json) = send(&app, get_req("/api/v1/status")).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        let vr = offers.then_some(serde_json::Value::Bool(true));
+        assert_eq!(json.get("vr"), vr.as_ref(), "{json}");
+    }
+}
 
 fn play(body: serde_json::Value) -> axum::http::Request<Body> {
     json_req(Method::POST, "/api/v1/vr/output", body)

@@ -141,8 +141,9 @@ final class VrRoomScreenFeedTests: XCTestCase {
     }
 
     /// The screen keeps its last picture. A new decoder comes 2 s later, three times in one layout; then
-    /// the screen goes, and the next layout starts the count again. One that can't start counts like one
-    /// that ended.
+    /// the screen goes, and the host is asked once for the eyes alone. Its answer starts nothing. A layout
+    /// that names the screen all the same starts the count again. One that can't start counts like one that
+    /// ended.
     func testADecoderThatEndsIsMadeAgainAFewTimes() {
         let c = Clocked(), link = c.link
         for retry in 1...3 {
@@ -150,14 +151,15 @@ final class VrRoomScreenFeedTests: XCTestCase {
             if retry < 3 { link.roomScreens[retry - 1].end() }
             c.control.sync {}
             XCTAssertEqual(c.screen, ["room.shown"])
+            XCTAssertEqual(c.count("room.eyesOnly"), 0, "a retry is left")
             c.look(after: 1.9)
             XCTAssertEqual(c.count("room.start"), retry, "too soon")
             c.look(after: 0.2)
             XCTAssertEqual(c.count("room.start"), retry + 1)
         }
-        XCTAssertEqual(c.events.all.suffix(2), ["room.hidden", "room.stop"], "given up")
+        XCTAssertEqual(c.events.all.suffix(3), ["room.hidden", "room.eyesOnly", "room.stop"], "given up")
         c.look(after: 60)
-        XCTAssertEqual(c.count("room.start"), 4, "in this layout")
+        XCTAssertEqual([c.count("room.start"), c.count("room.eyesOnly")], [4, 1], "for good")
         link.roomScreenFails = false
         link.tell(named: true)
         c.look()
@@ -183,6 +185,7 @@ final class VrRoomScreenFeedTests: XCTestCase {
         }
         XCTAssertEqual(c.count("room.picture"), 0)
         XCTAssertEqual(c.screen, ["room.shown", "room.hidden"])
+        XCTAssertEqual(c.count("room.eyesOnly"), 1)
         c.link.tell(named: true)
         c.look()
         c.link.roomScreens[4].picture(FakeVrLink.image())
@@ -211,6 +214,58 @@ final class VrRoomScreenFeedTests: XCTestCase {
         }
         XCTAssertEqual(c.count("room.start"), 5)
         XCTAssertEqual(c.screen, ["room.shown"])
+        XCTAssertEqual(c.count("room.eyesOnly"), 0, "every retry was left")
+    }
+
+    /// The game ends, and with it the last decoder left, before the next look at the layout. That is no
+    /// failure: the next flat game gets its screen.
+    func testTheEndOfAGameIsNoFailure() {
+        let c = Clocked()
+        for retry in 0..<3 {
+            c.link.roomScreens[retry].end()
+            c.look(after: 2.1)
+        }
+        c.link.roomScreens[3].picture(FakeVrLink.image())
+        c.link.tell(named: false)
+        c.link.roomScreens[3].end()
+        c.look()
+        XCTAssertEqual(c.screen, ["room.shown", "room.hidden"])
+        XCTAssertEqual(c.count("room.eyesOnly"), 0)
+        c.link.tell(named: true)
+        c.look()
+        XCTAssertEqual(c.count("room.start"), 5)
+        XCTAssertEqual(c.screen.last, "room.shown")
+    }
+
+    /// Ends far apart in one long game never use up the retries, as long as each decoder showed pictures
+    /// for a minute. One that showed a picture and ended sooner counts as a failure, whatever came before.
+    func testADecoderThatWorkedForAMinuteStartsTheCountAgain() {
+        for (lived, starts, asks) in [(60.1, 7, 0), (59.0, 4, 1)] {
+            let c = Clocked()
+            for decoder in 0..<6 where c.link.roomScreens.count > decoder {
+                c.link.roomScreens[decoder].picture(FakeVrLink.image())
+                c.look(after: lived)
+                c.link.roomScreens[decoder].end()
+                c.look(after: 2.1)
+            }
+            XCTAssertEqual([c.count("room.start"), c.count("room.eyesOnly")], [starts, asks], "\(lived) s each")
+        }
+        let c = Clocked()
+        for decoder in 0..<8 where c.link.roomScreens.count > decoder {
+            c.link.roomScreens[decoder].picture(FakeVrLink.image())
+            if decoder == 3 { c.look(after: 600) }
+            c.link.roomScreens[decoder].end()
+            c.look(after: 2.1)
+        }
+        XCTAssertEqual([c.count("room.start"), c.count("room.eyesOnly")], [7, 1], "three retries after the one that worked")
+    }
+
+    /// The ask for the eyes alone keeps the eyes' record: a list without it names no first screen.
+    func testTheAskForTheEyesAloneDropsTheRoomScreenOnly() {
+        let both = VrDial.screens(beside: (4000, 2040, 90)).records
+        let ask = VrConnectionLink.eyesOnly(both)
+        XCTAssertEqual(ask.map { [UInt32($0.index), $0.width, $0.height, $0.refresh_hz] }, [[0, 4000, 2040, 90]])
+        XCTAssertEqual(ask.map(\.primary), [1])
     }
 
     // MARK: The end and the redial

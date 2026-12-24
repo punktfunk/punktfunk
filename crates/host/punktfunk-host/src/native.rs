@@ -83,6 +83,8 @@ mod stream;
 pub(crate) use stream::fake_desk;
 #[cfg(target_os = "linux")]
 pub(crate) use stream::vr::running as running_vr;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use stream::vr::vr_host;
 use stream::{
     software_stream, synthetic_abr_stream, synthetic_stream, virtual_stream, SessionContext,
     StreamCommon, SynthAbrContext,
