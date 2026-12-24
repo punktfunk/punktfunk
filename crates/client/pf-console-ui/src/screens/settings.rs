@@ -84,7 +84,8 @@ impl Page {
                 super::ring_editor::RingEditorScreen::new(ctx, scope),
             )),
             Page::Shortcuts => {
-                Screen::Shortcuts(super::shortcuts::ShortcutsScreen::new(ctx, scope))
+                let page = super::shortcuts::ShortcutsScreen::new(ctx, scope);
+                Screen::Shortcuts(Hosted::of(page))
             }
             Page::ResetPrompt => Screen::Prompt(super::prompt::PromptScreen::reset_settings()),
             Page::Licenses => Screen::Licenses(super::licenses::LicensesScreen::new(fx)),

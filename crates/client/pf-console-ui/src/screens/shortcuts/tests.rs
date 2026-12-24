@@ -2,6 +2,8 @@ use super::*;
 use crate::library::LibraryShared;
 use crate::screens::Device as This;
 use crate::store::{SettingsStore, SnapshotStore};
+use crate::testbed::Testbed;
+use pf_client_core::menu_nav::MenuDir;
 
 fn bits(names: &[&str]) -> Vec<u32> {
     names.iter().map(|n| button_bit(n).unwrap()).collect()
@@ -30,6 +32,18 @@ fn with<R>(device: &This, store: &SnapshotStore, f: impl FnOnce(&mut Ctx) -> R) 
         ..Ctx::test(&mut settings, &library)
     };
     f(&mut ctx)
+}
+
+/// The page on its own, on a desktop.
+fn page(scope: Scope) -> Testbed<Hosted<ShortcutsScreen>> {
+    let page = with(&desktop(), &store(), |ctx| ShortcutsScreen::new(ctx, scope));
+    let mut bed = Testbed::new(Hosted::of(page), &[]);
+    bed.frames(1);
+    bed
+}
+
+fn to_the_end(bed: &mut Testbed<Hosted<ShortcutsScreen>>) {
+    while matches!(bed.go(MenuDir::Down), Some(MenuPulse::Move)) {}
 }
 
 fn store() -> SnapshotStore {
@@ -108,6 +122,51 @@ fn a_keyboard_with_nothing_bound_still_offers_add() {
     assert_eq!(*line, Line::Add(Device::Keyboard));
     assert_eq!(row.header, Some(c::controls_group_keyboard()));
     assert!(lines.iter().any(|(l, _)| *l == Line::Add(Device::Pad)));
+}
+
+/// An iPhone's keys come with a keyboard, over the rows that were there, and focus stays on its row.
+#[test]
+fn a_keyboard_brings_its_rows_and_moves_nothing_else() {
+    // A Mac's own build of this test would take the Mac for the client.
+    let phone = with(&desktop(), &store(), |ctx| ShortcutsScreen {
+        client: Client::Apple,
+        ..ShortcutsScreen::new(ctx, Scope::Global)
+    });
+    let mut bed = Testbed::new(Hosted::of(phone), &[]);
+    bed.frames(1);
+    bed.go(MenuDir::Down);
+    let (on, hints) = (bed.focus(), bed.hints());
+    let rows =
+        |bed: &mut Testbed<Hosted<ShortcutsScreen>>| bed.with(|s, ctx, _| s.lines(ctx).len());
+    let was = rows(&mut bed);
+    bed.screen.set_keyboard(true);
+    bed.settle();
+    assert!(rows(&mut bed) > was);
+    assert_eq!((bed.focus(), bed.hints()), (on, hints));
+}
+
+#[test]
+fn the_page_moves_by_the_rules() {
+    let make = || page(Scope::Global);
+    Testbed::walk(
+        make,
+        300,
+        &[
+            |s| {
+                s.go(MenuDir::Down);
+            },
+            |s| {
+                s.go(MenuDir::Down);
+                s.go(MenuDir::Down);
+            },
+            |s| {
+                s.go(MenuDir::Up);
+            },
+            |s| {
+                s.go(MenuDir::Up);
+            },
+        ],
+    );
 }
 
 /// The dial's own entry leads Input in the picker; the empty slot is the dial's alone.
@@ -245,39 +304,32 @@ fn a_subset_is_refused() {
 /// preset's scope it pins the empty blob on the preset instead.
 #[test]
 fn reset_writes_the_empty_blob() {
-    let store = SnapshotStore::new(
-        Settings {
-            shortcuts: r#"{"v":1,"bindings":[]}"#.into(),
-            ..Settings::default()
-        },
-        Vec::new(),
+    let mut bed = page(Scope::Global);
+    bed.settings.shortcuts = r#"{"v":1,"bindings":[]}"#.into();
+    bed.store.save(&bed.settings);
+    to_the_end(&mut bed);
+    bed.pad(MenuEvent::Confirm);
+    assert!(
+        !bed.store.load().shortcuts.is_empty(),
+        "the first press arms"
     );
-    let device = desktop();
-    let mut page = with(&device, &store, |ctx| {
-        ShortcutsScreen::new(ctx, Scope::Global)
-    });
-    let mut fx = Outbox::default();
-    with(&device, &store, |ctx| {
-        page.activate(Line::Reset, ctx, &mut fx)
-    });
-    assert!(!store.load().shortcuts.is_empty(), "the first press arms");
-    with(&device, &store, |ctx| {
-        page.activate(Line::Reset, ctx, &mut fx)
-    });
-    assert_eq!(store.load().shortcuts, "");
+    bed.go(MenuDir::Up);
+    bed.go(MenuDir::Down);
+    bed.pad(MenuEvent::Confirm);
+    assert!(!bed.store.load().shortcuts.is_empty(), "the row was left");
+    bed.pad(MenuEvent::Confirm);
+    assert_eq!(bed.store.load().shortcuts, "");
 
     let draft = super::super::preset::PresetDraft {
         id: "p1".into(),
         name: "Couch".into(),
         overlay: Default::default(),
     };
-    let scope = Scope::Preset(std::sync::Arc::new(Mutex::new(draft)));
-    let mut page = with(&device, &store, |ctx| ShortcutsScreen::new(ctx, scope));
-    let mut fx = Outbox::default();
-    with(&device, &store, |ctx| {
-        page.activate(Line::Reset, ctx, &mut fx);
-        page.activate(Line::Reset, ctx, &mut fx)
-    });
+    let mut bed = page(Scope::Preset(std::sync::Arc::new(Mutex::new(draft))));
+    to_the_end(&mut bed);
+    bed.pad(MenuEvent::Confirm);
+    bed.pad(MenuEvent::Confirm);
+    let fx = &bed.fx;
     let Some(crate::model::ConsoleCmd::SavePreset { overrides, .. }) = fx.cmds.last() else {
         panic!("a preset saves through the host");
     };
@@ -504,10 +556,10 @@ fn dump_shortcuts() {
         }
         dump.save(&mut surface, name);
     };
-    let mut page = with(&device, &store, |ctx| {
+    let page = with(&device, &store, |ctx| {
         ShortcutsScreen::new(ctx, Scope::Global)
     });
-    shoot("shortcuts", &mut page);
+    shoot("shortcuts", &mut Hosted::of(page));
     let mut row = with(&device, &store, |ctx| {
         ShortcutRowScreen::edit(ctx, Scope::Global, Client::Desktop, 1)
     });

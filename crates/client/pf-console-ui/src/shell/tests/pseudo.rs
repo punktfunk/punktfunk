@@ -795,10 +795,10 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "shortcuts",
-            Screen::Shortcuts(crate::screens::shortcuts::ShortcutsScreen::new(
+            Screen::Shortcuts(Hosted::of(crate::screens::shortcuts::ShortcutsScreen::new(
                 &ctx,
                 Default::default(),
-            )),
+            ))),
         ),
         (
             "shortcut",

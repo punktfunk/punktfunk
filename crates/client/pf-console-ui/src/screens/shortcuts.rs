@@ -18,8 +18,9 @@ use crate::glyphs::{self, GlyphStyle, Hint, HintKey};
 use crate::model::PadTestState;
 use crate::platform::Platform;
 use crate::pointer::Pointer;
-use crate::screens::{Ctx, Outbox, Screen, ScreenView};
+use crate::screens::{Ctx, Outbox, Screen, ScreenState, ScreenView};
 use crate::theme::Fonts;
+use crate::view::Hosted;
 use crate::widgets::picker::{Picked, Picker};
 use crate::widgets::sheet::{self, Look, Shape, Sheet};
 use crate::widgets::{blurb, KeyTray, ListMsg, MenuList, RowSpec, TrayMsg, LIST_FLOOR};
@@ -36,6 +37,8 @@ use pf_l10n::{client as c, common, console as con};
 use skia_safe::{Canvas, Rect};
 use std::collections::BTreeSet;
 use std::sync::Mutex;
+
+mod view;
 
 /// This build's bindings family.
 pub(crate) fn client(platform: Platform) -> Client {
@@ -174,32 +177,32 @@ enum Line {
 pub(crate) struct ShortcutsScreen {
     scope: Scope,
     client: Client,
-    list: MenuList,
-    /// An iPhone's or iPad's keys wait for a keyboard, which can arrive while the page is up.
-    keys_need_keyboard: bool,
+    /// Whether a keyboard is attached. An iPhone's or iPad's keys wait for one, and it can arrive
+    /// while the page is up.
     keyboard: bool,
+    /// The row that has focus.
+    on: Line,
+    /// Reset fires on the second press, with no other row between.
     reset_armed: bool,
+}
+
+/// What a player does on the page, by a row's place in it.
+pub(crate) enum PageMsg {
+    On(usize),
+    Choose(usize),
 }
 
 impl ShortcutsScreen {
     pub(crate) fn new(ctx: &Ctx, scope: Scope) -> ShortcutsScreen {
-        ShortcutsScreen::with_client(client(ctx.device.platform), scope)
-    }
-
-    fn with_client(client: Client, scope: Scope) -> ShortcutsScreen {
-        ShortcutsScreen {
+        let mut page = ShortcutsScreen {
             scope,
-            client,
-            list: MenuList::new(),
-            keys_need_keyboard: client == Client::Apple,
+            client: client(ctx.device.platform),
             keyboard: false,
+            on: Line::Reset,
             reset_armed: false,
-        }
-    }
-
-    /// Whether a keyboard is attached, from the shell each frame.
-    pub(crate) fn set_keyboard(&mut self, attached: bool) {
-        self.keyboard = attached;
+        };
+        page.on = page.lines(ctx)[0].0;
+        page
     }
 
     /// Every row: each device's group under its heading, each with its Add, then Reset.
@@ -209,7 +212,7 @@ impl ShortcutsScreen {
         let list = bindings(&s, self.client, platform);
         let cfg = ring_config(&s.overlay_actions, platform);
         let touchscreen = !ctx.device.tv;
-        let keys_shown = !self.keys_need_keyboard || self.keyboard;
+        let keys_shown = self.client != Client::Apple || self.keyboard;
         let add = |device| (Line::Add(device), RowSpec::action(c::shortcuts_add(), true));
         // A device with nothing bound has no group of its own; its Add keeps a heading.
         let mut keys_owed = keys_shown && has_keyboard(self.client, touchscreen);
@@ -259,18 +262,18 @@ impl ShortcutsScreen {
         out
     }
 
-    fn activate(&mut self, line: Line, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+    fn choose(&mut self, line: Line, ctx: &mut Ctx, fx: &mut Outbox) -> MenuPulse {
         let armed = std::mem::take(&mut self.reset_armed);
         let row = match line {
-            Line::Fixed => return Some(MenuPulse::Boundary),
+            Line::Fixed => return MenuPulse::Boundary,
             Line::Reset if !armed => {
                 self.reset_armed = true;
-                return Some(MenuPulse::Boundary);
+                return MenuPulse::Boundary;
             }
             Line::Reset => {
                 self.scope
                     .write("shortcuts", ctx, fx, |s| s.shortcuts.clear());
-                return Some(MenuPulse::Confirm);
+                return MenuPulse::Confirm;
             }
             Line::Binding(i) => ShortcutRowScreen::edit(ctx, self.scope.clone(), self.client, i),
             Line::Add(device) => {
@@ -278,81 +281,47 @@ impl ShortcutsScreen {
             }
         };
         fx.push(Screen::ShortcutRow(Box::new(row)));
-        Some(MenuPulse::Confirm)
+        MenuPulse::Confirm
     }
 }
 
-impl ScreenView for ShortcutsScreen {
+impl ScreenState for ShortcutsScreen {
+    type Msg = PageMsg;
+
+    fn step(&mut self, msg: PageMsg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let (PageMsg::On(i) | PageMsg::Choose(i)) = msg;
+        let line = self.lines(ctx).get(i)?.0;
+        Some(match msg {
+            PageMsg::On(_) => {
+                self.on = line;
+                self.reset_armed = false;
+                MenuPulse::Move
+            }
+            PageMsg::Choose(_) => self.choose(line, ctx, fx),
+        })
+    }
+
     fn title(&self) -> String {
         c::player_shortcuts().into()
     }
 
-    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        if ev == MenuEvent::Back {
-            fx.pop();
-            return None;
-        }
-        if matches!(ev, MenuEvent::Move(_)) {
-            self.reset_armed = false;
-        }
-        let lines = self.lines(ctx);
-        let (msg, pulse) = self.list.menu(ev, lines.len());
-        match (msg, lines.get(self.list.cursor)) {
-            (ListMsg::Activate, Some(&(line, _))) => self.activate(line, ctx, fx),
-            (ListMsg::Adjust(_), _) => Some(MenuPulse::Boundary),
-            _ => pulse,
-        }
-    }
-
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let lines = self.lines(ctx);
-        let (msg, pulse) = self.list.pointer(p, lines.len());
-        if let (ListMsg::Activate, Some(&(line, _))) = (&msg, lines.get(self.list.cursor)) {
-            self.activate(line, ctx, fx);
-            return true;
-        }
-        msg != ListMsg::None || pulse.is_some()
-    }
-
-    fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
-        let line = self.lines(ctx).get(self.list.cursor).map(|(l, _)| *l);
-        let confirm = match line {
-            Some(Line::Binding(_)) => Some(common::common_edit()),
-            Some(Line::Add(_)) => Some(common::common_add()),
-            Some(Line::Reset) => Some(common::common_reset()),
-            Some(Line::Fixed) | None => None,
+    fn hints(&self, _: &Ctx) -> Vec<Hint> {
+        let confirm = match self.on {
+            Line::Binding(_) => Some(common::common_edit()),
+            Line::Add(_) => Some(common::common_add()),
+            Line::Reset => Some(common::common_reset()),
+            Line::Fixed => None,
         };
         (confirm.map(|l| Hint::new(HintKey::Confirm, l)).into_iter())
             .chain([Hint::new(HintKey::Back, common::common_back())])
             .collect()
     }
+}
 
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        let ui = ctx.ui;
-        let below = blurb(canvas, ui, fonts, c::shortcuts_lead(), rect, k);
-        // A keyboard's group arrives above the rest with the keyboard: each line is its id.
-        let rows: Vec<RowSpec> = (self.lines(ctx).into_iter())
-            .map(|(line, r)| RowSpec {
-                id: Some(format!("{line:?}")),
-                ..r
-            })
-            .collect();
-        self.list.cursor = self.list.cursor.min(rows.len().saturating_sub(1));
-        let list_rect = Rect::from_ltrb(rect.left, below.top, rect.right, rect.bottom);
-        self.list
-            .render(canvas, ui, list_rect, &rows, fonts, k, dt, true);
-    }
-
-    fn list(&self) -> Option<&MenuList> {
-        Some(&self.list)
+impl Hosted<ShortcutsScreen> {
+    /// Whether a keyboard is attached, from the shell each frame.
+    pub(crate) fn set_keyboard(&mut self, attached: bool) {
+        self.state_mut().keyboard = attached;
     }
 }
 

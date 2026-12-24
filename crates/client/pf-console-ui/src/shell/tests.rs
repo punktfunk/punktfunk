@@ -1112,7 +1112,7 @@ fn the_shortcuts_page_draws_and_a_pad_leaves_it() {
     let page = crate::screens::shortcuts::ShortcutsScreen::new(&ctx, Default::default());
     let (mut s, _console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::Shortcuts(page),
+        Screen::Shortcuts(Hosted::of(page)),
     ]);
     s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
     let Some(Screen::Shortcuts(p)) = s.stack.last() else {
@@ -2790,10 +2790,10 @@ fn every_screen_speaks_its_focus() {
             sc::pad_menu::Row::ALL.to_vec(),
         )),
         Screen::Prompt(sc::prompt::PromptScreen::new(prompt)),
-        Screen::Shortcuts(sc::shortcuts::ShortcutsScreen::new(
+        Screen::Shortcuts(Hosted::of(sc::shortcuts::ShortcutsScreen::new(
             &ctx,
             Default::default(),
-        )),
+        ))),
         Screen::ShortcutRow(Box::new(sc::shortcuts::ShortcutRowScreen::edit(
             &ctx,
             Default::default(),
