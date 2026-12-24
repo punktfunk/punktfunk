@@ -3367,6 +3367,32 @@ mod tests {
         }
     }
 
+    /// Two looks have placed a lost hand, and it leaves the view for two seconds. The two places are
+    /// still compared when it is back, and its flash moves.
+    #[test]
+    fn a_glance_away_does_not_end_the_comparison_of_two_places() {
+        let mut w = World::new(KNOWN);
+        w.held(32_000);
+        let hand = &mut w.timing.hands[0];
+        let delay = hand.delay.unwrap() + 1_600_000;
+        hand.go_to(delay, PLACES);
+        hand.proof = None;
+        hand.ignore_flash();
+        let moves = |w: &World| w.timing.light(Side::Left).unwrap().steps_back;
+        let before = moves(&w);
+        for _ in 0..60 {
+            if !w.timing.hands[0].found.is_some_and(|f| f.2) {
+                w.run(500);
+            }
+        }
+        w.view[0] = 0.0;
+        w.run(2_000);
+        assert!(w.timing.hands[0].found.is_some() && moves(&w) == before);
+        w.view[0] = 1.0;
+        w.run(5_000);
+        assert_eq!(moves(&w), before + 1);
+    }
+
     /// The link's jumps do not make a hand out of view be looked for on one side only.
     #[test]
     fn a_hand_out_of_view_is_looked_for_on_both_sides() {
