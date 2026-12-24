@@ -1289,7 +1289,7 @@ final class VrStreamSessionTests: XCTestCase {
         let rig = VrRig([.success(FakeVrLink())], holdS: 600, gazeDefaults: try agreed())
         rig.headset.sensor = true
         _ = try gazing(rig)
-        rig.headset.gazeTakes = 0.3
+        rig.headset.gazeTakes = 0.1
         var atTheHold: [String] = []
         rig.onState = { [events = rig.events] in if $0 == .ending(.hostEnded) { atTheHold = events.all } }
         rig.link(0).onEnd?(.hostEnded)
@@ -1300,23 +1300,47 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("gaze") }.count, 2)
     }
 
-    /// The headset goes on reporting then. The end is told, held and over as with one that took it.
+    /// It gets one more, and may refuse that too. The end is told, held and over as with a headset that
+    /// took the first.
     func testARefusedOffDoesNotHoldUpTheEnd() throws {
         let mark = "begin \(UUID().uuidString)"
         ClientLogRing.note(mark)
         let rig = VrRig([.success(FakeVrLink())], holdS: 600, gazeDefaults: try agreed())
         rig.headset.sensor = true
         _ = try gazing(rig)
-        rig.headset.gazeRefusals = 1
+        try rig.waitFor { rig.headset.gaze != nil } // it took the "on"
+        rig.headset.gazeRefusals = 2
         rig.link(0).onEnd?(.hostEnded)
         try rig.waitFor { rig.states.last == .ending(.hostEnded) }
         rig.session.stop()
         try rig.waitForEnd()
         XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("gaze") || $0 == "headset.close" },
-                       ["gaze on", "gaze off", "headset.close"])
+                       ["gaze on", "gaze off", "gaze off", "headset.close"])
         let log = ClientLogRing.render(header: "").components(separatedBy: mark).last ?? ""
         XCTAssertTrue(log.contains("switch vr gaze off: refused"), log)
         XCTAssertTrue(log.contains("vr gaze on_s="), log)
+    }
+
+    /// Nothing asks the headset again while a lost link is dialed. Without a new link the end does,
+    /// before the player reads why.
+    func testARefusedOffGoesAgainWhenTheRedialsRunOut() throws {
+        let rig = VrRig([.success(FakeVrLink()), .failure(PunktfunkClientError.connectFailed)], waits: [.zero],
+                        holdS: 600, gazeDefaults: try agreed())
+        rig.headset.sensor = true
+        _ = try gazing(rig)
+        try rig.waitFor { rig.headset.gaze != nil } // it took the "on"
+        rig.headset.gazeRefusals = 1
+        let gate = DispatchSemaphore(value: 0)
+        rig.dialGate = gate
+        rig.link(0).onEnd?(.connectionLost)
+        try rig.waitFor { rig.events.all.contains("gaze off") }
+        XCTAssertNotNil(rig.headset.gaze, "it goes on reporting")
+        gate.signal()
+        try rig.waitFor { rig.states.last == .ending(.connectionLost) }
+        XCTAssertNil(rig.headset.gaze)
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("gaze") }, ["gaze on", "gaze off", "gaze off"])
     }
 
     // MARK: An end held in the headset

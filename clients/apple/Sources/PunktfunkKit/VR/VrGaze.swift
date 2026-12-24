@@ -160,11 +160,12 @@ final class VrGaze: @unchecked Sendable {
         look()
     }
 
-    /// After `linkLost`: waits until the headset was asked to stop, and switches nothing more, also
-    /// when it refused. The stream's end waits no longer than one request takes: with an "on" still
-    /// under way, "off" goes out after this returned.
+    /// After `linkLost`: waits until the headset was asked to stop, and switches nothing more. A
+    /// request that the headset refused gets one last try first. The stream's end waits no longer than
+    /// one request takes: with another still under way, "off" goes out after this returned.
     func end() {
         let last = DispatchWorkItem { [self] in
+            if told == nil { request() }
             over = true
             let s = state.withLock { $0 }
             gazeLog.info("vr gaze on_s=\(onNs / 1_000_000_000) states=\(s.states) with_gaze=\(s.withGaze)")
