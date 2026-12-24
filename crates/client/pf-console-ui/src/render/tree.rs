@@ -342,8 +342,8 @@ pub(crate) enum Attr {
     /// node and goes where that one goes. A wheel and a jump in it go along the row before it.
     Hangs(bool),
     /// It holds the keys of a tray, which all fit, and shows the focus plate over what lies behind it.
-    /// A finger does not drag it, and a wheel moves nothing while focus is on a key: over the tray it
-    /// is taken.
+    /// A finger does not drag it. While focus is on a key, a wheel and a hover move nothing: over the
+    /// tray they are taken.
     Still(bool),
     /// It holds text to read, in lines this high, and nothing that takes focus: a step up or down
     /// scrolls three of them, and left or right as many as show but one.

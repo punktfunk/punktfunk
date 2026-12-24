@@ -80,7 +80,7 @@ impl Tree {
         let hit = self.places.hit(p.x as f32, p.y as f32);
         let on = (self.targets().iter().copied()).find(|t| Some(id(*t)) == hit);
         match (p.kind, on) {
-            (PointerKind::Scroll { .. }, _) if self.on_keys() => {
+            (PointerKind::Scroll { .. } | PointerKind::Move, _) if self.on_keys() => {
                 (self.modal()).is_some_and(|m| p.hits(self.on_screen(m)))
             }
             (PointerKind::Scroll { up }, _) => {

@@ -182,7 +182,7 @@ fn at_rest_it_draws_what_the_old_keyboard_does() {
 /// what is taken, what the field holds, whether it is still open and the picture at rest are the same.
 #[test]
 fn a_pointer_does_what_it_does_on_the_old_keyboard() {
-    use PointerKind::Scroll;
+    use PointerKind::{Move, Scroll};
     let all = Rect::from_wh(393.0, 844.0);
     let (mut old, mut new) = both(NAME);
     for bed in [&mut old.rect, &mut new.rect] {
@@ -211,7 +211,7 @@ fn a_pointer_does_what_it_does_on_the_old_keyboard() {
         ("a row of the list", Point::new(200.0, 75.0)),
     ];
     for (place, at) in points {
-        for kind in [Scroll { up: true }, Scroll { up: false }] {
+        for kind in [Scroll { up: true }, Scroll { up: false }, Move] {
             let what = format!("{kind:?} on {place}");
             assert_eq!(old.point(at, kind), new.point(at, kind), "{what}");
             same(&mut old, &mut new, &what);
