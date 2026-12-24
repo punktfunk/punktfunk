@@ -39,9 +39,10 @@ use std::sync::Arc;
 
 pub(crate) mod bar;
 pub(crate) mod card;
+mod customize;
 mod games;
 use crate::art::{ArtBudget, Covers};
-pub(crate) use games::CustomizeScreen;
+pub(crate) use customize::Customize;
 use games::{Band, Line, Zone};
 
 /// The screen's scroll node, title `i`'s grid cell, the shelf strip and its cover `i`.

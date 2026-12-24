@@ -74,7 +74,9 @@ impl Page {
                 Screen::PresetMenu(super::preset::PresetMenu::new(p.id.clone(), p.name.clone()))
             }
             Page::PresetStarter => Screen::PresetStarter(super::preset::PresetStarter::new()),
-            Page::Customize => Screen::Customize(super::library::CustomizeScreen::new()),
+            Page::Customize => {
+                Screen::Customize(crate::view::Hosted::of(super::library::Customize::default()))
+            }
             Page::Palette => {
                 Screen::Palette(super::palette::PaletteScreen::new(&ctx.settings.ui_palette))
             }

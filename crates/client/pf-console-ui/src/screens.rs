@@ -698,7 +698,7 @@ screens! {
     KeyComboEditor(key_combo_editor::KeyComboEditorScreen),
     CardMenu(card_menu::CardMenu),
     /// The Games tab's sections: order and switches.
-    Customize(library::CustomizeScreen),
+    Customize(Hosted<library::Customize>),
     /// The Background row's cards. Raised by the Interface section.
     Palette(palette::PaletteScreen),
     /// Controller grants and tests. Raised by the Controllers tab's last card.

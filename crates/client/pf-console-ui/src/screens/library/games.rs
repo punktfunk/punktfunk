@@ -1,4 +1,4 @@
-//! The Games tab: the Apple library's rows over the shelf's field, and Customize.
+//! The Games tab: the Apple library's rows over the shelf's field.
 //!
 //! Focus walks lines top to bottom: the sort/view pills, the host pill and Customize, the
 //! enabled sections in `library_sections` order, and the Games field (grid or shelf) where
@@ -10,7 +10,7 @@
 
 use super::bar::{pill_id, Choice};
 use super::card::{self, Card, DESK_H, DESK_W};
-use super::{store_sort, store_view, LibraryScreen};
+use super::{store_sort, store_view, Customize, LibraryScreen};
 use crate::el::{Axis, El, Id};
 use crate::glyphs::{Hint, HintKey};
 use crate::grid::GRID_GAP;
@@ -19,14 +19,13 @@ use crate::model::HostRow;
 use crate::pointer::Pointer;
 use crate::screens::card_menu::CardMenu;
 use crate::screens::profiles::{paired_hosts, ProfileBook, ProfilesScreen};
-use crate::screens::{ConnectIntent, Ctx, Outbox, Screen, ScreenView};
+use crate::screens::{ConnectIntent, Ctx, Outbox, Screen};
 use crate::theme::{Fonts, Frame};
+use crate::view::Hosted;
 use crate::widgets::avatar::draw_pick;
 use crate::widgets::cover::{paint_tile, TILE_CORNER, TILE_H, TILE_W};
 use crate::widgets::heading;
-use crate::widgets::{
-    blurb, button, button_w, Lead, ListMsg, Look, MenuList, Pill, RowSpec, Size, Trail,
-};
+use crate::widgets::{button, button_w, Lead, Look, Pill, Size, Trail};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::profiles::ProfilePick;
 use skia_safe::{Canvas, Rect};
@@ -530,7 +529,7 @@ impl LibraryScreen {
             return Some(MenuPulse::Confirm);
         }
         if self.zone != Zone::Chip(0) {
-            fx.push(Screen::Customize(CustomizeScreen::new()));
+            fx.push(Screen::Customize(Hosted::of(Customize::default())));
             return Some(MenuPulse::Confirm);
         }
         let host = self.live_host(ctx.hosts);
@@ -954,164 +953,9 @@ fn item_pitch(band: &Band, cw: f64, k: f64) -> (f64, f64) {
     (w, w + GRID_GAP * k)
 }
 
-/// Customize: the sections' order and switches, stored as `library_sections`. OK picks a
-/// row up, Up and Down carry it, OK or Back sets it down; Left hides a section, Right
-/// shows it. A pointer press flips the switch.
-pub(crate) struct CustomizeScreen {
-    list: MenuList,
-    held: bool,
-}
-
-impl CustomizeScreen {
-    pub(crate) fn new() -> CustomizeScreen {
-        CustomizeScreen {
-            list: MenuList::new(),
-            held: false,
-        }
-    }
-
-    fn save(rows: &[(Section, bool)], ctx: &mut Ctx) {
-        ctx.write(|c| {
-            c.settings.library_sections = crate::library::stored_sections(rows);
-            true
-        });
-    }
-
-    fn set(&mut self, rows: &mut [(Section, bool)], on: bool, ctx: &mut Ctx) -> Option<MenuPulse> {
-        let i = self.list.cursor.min(rows.len() - 1);
-        if rows[i].1 == on {
-            return Some(MenuPulse::Boundary);
-        }
-        rows[i].1 = on;
-        Self::save(rows, ctx);
-        Some(MenuPulse::Move)
-    }
-}
-
-impl ScreenView for CustomizeScreen {
-    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        let mut rows = crate::library::sections(&ctx.settings.library_sections);
-        let i = self.list.cursor.min(rows.len() - 1);
-        match ev {
-            MenuEvent::Move(dir @ (MenuDir::Up | MenuDir::Down)) if self.held => {
-                let to = if dir == MenuDir::Up {
-                    i.checked_sub(1)
-                } else {
-                    Some(i + 1).filter(|&j| j < rows.len())
-                };
-                let Some(to) = to else {
-                    return Some(MenuPulse::Boundary);
-                };
-                rows.swap(i, to);
-                Self::save(&rows, ctx);
-                self.list.cursor = to;
-                return Some(MenuPulse::Move);
-            }
-            MenuEvent::Confirm | MenuEvent::Back if self.held => {
-                self.held = false;
-                return Some(MenuPulse::Confirm);
-            }
-            MenuEvent::Back => {
-                fx.pop();
-                return None;
-            }
-            _ => {}
-        }
-        let (msg, pulse) = self.list.menu(ev, rows.len());
-        match msg {
-            ListMsg::Activate => {
-                self.held = true;
-                pulse
-            }
-            ListMsg::Adjust(d) => self.set(&mut rows, d > 0, ctx),
-            ListMsg::None => pulse,
-        }
-    }
-
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, _fx: &mut Outbox) -> bool {
-        let mut rows = crate::library::sections(&ctx.settings.library_sections);
-        let (msg, pulse) = self.list.pointer(p, rows.len());
-        match msg {
-            ListMsg::Activate => {
-                let on = !rows[self.list.cursor.min(rows.len() - 1)].1;
-                self.set(&mut rows, on, ctx);
-                true
-            }
-            ListMsg::Adjust(_) => true,
-            ListMsg::None => pulse.is_some(),
-        }
-    }
-
-    fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
-        use pf_l10n::console as m;
-        if self.held {
-            return vec![
-                Hint::new(HintKey::Confirm, m::console_lib_sections_set_down()),
-                Hint::new(HintKey::Back, m::console_lib_sections_set_down()),
-            ];
-        }
-        vec![
-            Hint::new(HintKey::Confirm, m::console_lib_sections_move()),
-            Hint::new(HintKey::Adjust, m::console_lib_sections_toggle()),
-            Hint::new(HintKey::Back, pf_l10n::common::common_done()),
-        ]
-    }
-
-    /// A spoken list: the section, whether it shows, and whether it is held.
-    fn announcement(&self, ctx: &Ctx) -> Option<String> {
-        use pf_l10n::console as m;
-        let rows = crate::library::sections(&ctx.settings.library_sections);
-        let (s, on) = rows.get(self.list.cursor)?;
-        let state = match on {
-            true => m::console_lib_section_shown_a11y(),
-            false => m::console_lib_section_hidden_a11y(),
-        };
-        Some(match self.held {
-            true => format!(
-                "{}, {state}, {}",
-                s.label(),
-                m::console_lib_section_moving_a11y()
-            ),
-            false => format!("{}, {state}", s.label()),
-        })
-    }
-
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        let ui = ctx.ui;
-        let lead = pf_l10n::console::console_lib_sections_foot();
-        let list = blurb(canvas, ui, fonts, lead, rect, k);
-        let rows: Vec<RowSpec> = crate::library::sections(&ctx.settings.library_sections)
-            .iter()
-            .enumerate()
-            // A held section moves: its id goes with it.
-            .map(|(i, (s, on))| RowSpec {
-                id: Some(s.id().into()),
-                ..RowSpec::toggle(s.label(), *on).with_handle(self.held && i == self.list.cursor)
-            })
-            .collect();
-        self.list
-            .render(canvas, ui, list, &rows, fonts, k, dt, true);
-    }
-
-    fn title(&self) -> String {
-        pf_l10n::client::player_library_sections().into()
-    }
-
-    fn list(&self) -> Option<&MenuList> {
-        Some(&self.list)
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::customize::Msg;
     use super::*;
 
     /// Every poster band stands as tall as a grid card, Recently played's figure included.
@@ -1125,29 +969,6 @@ mod tests {
         for s in [Section::Recent, Section::Favorites, Section::Launchers] {
             assert_eq!(row_h(&band(s), ch, k), ch + card::text_h() * k, "{s:?}");
         }
-    }
-
-    /// OK picks a row up, Down carries it, OK sets it down; Left hides the section.
-    /// Each step lands in `library_sections` in the Mac's format.
-    #[test]
-    fn customize_reorders_and_hides_with_the_remotes_keys() {
-        crate::screens::settings::tests::fake_home();
-        let library = crate::library::LibraryShared::default();
-        let mut settings = pf_client_core::trust::Settings::default();
-        let mut ctx = Ctx::test(&mut settings, &library);
-        let mut s = CustomizeScreen::new();
-        let mut fx = Outbox::default();
-        let mut press = |s: &mut CustomizeScreen, ev| s.menu(ev, &mut ctx, &mut fx);
-        press(&mut s, MenuEvent::Confirm);
-        press(&mut s, MenuEvent::Move(MenuDir::Down));
-        press(&mut s, MenuEvent::Confirm);
-        press(&mut s, MenuEvent::Move(MenuDir::Left));
-        let pulse = press(&mut s, MenuEvent::Move(MenuDir::Left));
-        assert!(matches!(pulse, Some(MenuPulse::Boundary)), "already hidden");
-        assert_eq!(
-            ctx.settings.library_sections,
-            "recent,-desktops,favorites,launchers,collections,games"
-        );
     }
 
     /// Sort, view, and Customize rebase before they save: a value another writer stored
@@ -1165,8 +986,8 @@ mod tests {
             |c| store_sort(crate::collate::SortKey::Title, c),
             |c| store_view(LibraryView::Shelf, c),
             |c| {
-                let mut s = CustomizeScreen::new();
-                s.menu(MenuEvent::Move(MenuDir::Left), c, &mut Outbox::default());
+                let mut s = Hosted::of(Customize::default());
+                s.tell(Msg::Set(0, false), c, &mut Outbox::default());
             },
         ];
         for (i, write) in writes.into_iter().enumerate() {

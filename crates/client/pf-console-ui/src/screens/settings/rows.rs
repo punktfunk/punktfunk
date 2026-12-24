@@ -159,7 +159,7 @@ pub enum RowId {
     Controllers,
     /// Action row: opens `LicensesScreen`, which asks the host for its sections.
     Licenses,
-    /// Action row: the Games tab's sections, in `CustomizeScreen`.
+    /// Action row: the Games tab's sections, in `library::Customize`.
     LibrarySections,
     /// This build's version. Nothing to change.
     Version,
