@@ -60,6 +60,7 @@ pub(super) fn run(
     let store = Arc::new(ConsoleStore::new(state, writer));
     let handles = ConsoleHandles::new();
     let client = Client {
+        device_name: app.title.name.into(),
         build: format!("{} {}", app.title.app, app.title.build),
         notices: app.title.notices,
         // The speed test's dial offers no video caps.
@@ -274,6 +275,9 @@ pub(super) fn run(
             }
         }
 
+        if connect.as_ref().is_some_and(|(h, ..)| h.take_pending()) {
+            console.session_phase(SessionPhase::AwaitingApproval);
+        }
         if connect.as_ref().is_some_and(|(h, ..)| h.is_finished()) {
             let (handle, mut target, settings) = connect.take().expect("just checked");
             let (connected, pin) = handle.join();
