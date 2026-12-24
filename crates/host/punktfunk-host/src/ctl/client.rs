@@ -372,6 +372,12 @@ fn probe_socket(addr: std::net::SocketAddr) -> std::io::Result<std::net::TcpStre
     Ok(socket.into())
 }
 
+/// Whether anything accepts a connection at `addr`, the console's port.
+#[cfg(target_os = "linux")]
+pub fn console_listens(addr: std::net::SocketAddr) -> bool {
+    probe_socket(addr).is_ok()
+}
+
 /// Whether the console at `addr` is the one this host runs, before `ctl console-url` hands it a
 /// ticket. It must present one of `pins`, then answer `GET /_auth/peer` over that pinned
 /// connection with this connection's own address and port: a relay's answer names its own
