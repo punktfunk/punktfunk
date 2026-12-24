@@ -834,7 +834,7 @@
 	"player_wifi_lock_offer_confirm": "Stay on one access point",
 	"player_wifi_lock_offer_decline": "Not now",
 	"player_vr_share_gaze": "Share where you look with games",
-	"player_vr_share_gaze_hint": "A VR game can draw the part you look at more sharply. Programs on the host can read it.",
+	"player_vr_share_gaze_hint": "A VR game can draw the part you look at more sharply. Programs on the host can read where you look.",
 	"player_fullscreen_on_stream": "Start streams fullscreen",
 	"player_fullscreen_on_stream_hint": "Streams open fullscreen instead of windowed.",
 	"player_fullscreen": "Fullscreen",

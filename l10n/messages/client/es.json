@@ -790,7 +790,7 @@
 	"player_wifi_lock_offer_body": "El Wi-Fi de este dispositivo buscó redes durante la transmisión. Puede quedarse en un solo punto de acceso mientras transmites, y entonces iniciar una transmisión tarda unos ocho segundos más.",
 	"player_wifi_lock_offer_confirm": "Quedarse en un punto de acceso",
 	"player_wifi_lock_offer_decline": "Ahora no",
-	"player_vr_share_gaze": "Compartir hacia dónde miras con los juegos",
+	"player_vr_share_gaze": "Compartir con los juegos hacia dónde miras",
 	"player_vr_share_gaze_hint": "Un juego de RV puede mostrar con más nitidez la zona que miras. Los programas del host pueden leer hacia dónde miras.",
 	"player_fullscreen_on_stream": "Iniciar transmisiones a pantalla completa",
 	"player_fullscreen_on_stream_hint": "Las transmisiones se abren a pantalla completa en lugar de en ventana.",
