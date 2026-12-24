@@ -267,12 +267,18 @@ suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = nu
             NativeBridge.nativeLogCaps(caps)
             NativeBridge.nativeLogCaps("decoders at ${w}x$h@$hz: ${decoders.census}")
         }
+        // A join reaches the host through its invite, and its ML-DSA-87 pin is the only identity.
+        val invite = spec.invite
         val request = ConnectRequest(
-            host = spec.host, port = spec.port, width = w, height = h, refreshHz = hz,
+            host = if (invite == null) spec.host else "", port = if (invite == null) spec.port else 0,
+            width = w, height = h, refreshHz = hz,
             // Native's exact rate. Core drops it where an override moved the whole rate.
             refreshMilliHz = settings.effectiveRefreshMilliHz(context),
             viewWidth = view?.first ?: 0, viewHeight = view?.second ?: 0,
-            certPem = spec.identity.certPem, keyPem = spec.identity.privateKeyPem, pinHex = spec.pinHex,
+            certPem = spec.identity.certPem, keyPem = spec.identity.privateKeyPem,
+            pinHex = if (invite == null) spec.pinHex else "",
+            inviteServer = invite?.server.orEmpty(), inviteCode = invite?.code.orEmpty(),
+            inviteRejoinHex = invite?.rejoin.orEmpty(),
             // Always offered: core dials on the ML-DSA-87 pin once it is confirmed, else offers this.
             pqCertPem = spec.identity.pqCertPem, pqKeyPem = spec.identity.pqKeyPem,
             pqPinHex = spec.pqPin, pqPinConfirmed = spec.pqConfirmed,

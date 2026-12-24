@@ -32,7 +32,28 @@ object ConnectErrors {
             else -> R.string.android_error_connect_check_address
         }
 
-    /** The host's typed rejection reasons — identical wording across every punktfunk client. */
+    /**
+     * Message for a join that didn't get in. A join has no PIN to pair with, so where another
+     * connect pairs again it needs a new invite.
+     */
+    @StringRes
+    fun joinMessage(token: String): Int = when (token) {
+        "crypto", "pair-again" -> R.string.join_identity_changed
+        "timeout" -> transport(token)
+        // Nothing here has an address to check or a local network to be on.
+        else -> shared(token) ?: R.string.join_host_away
+    }
+
+    /** Whether another join with the same invite, app and server can end differently. */
+    fun joinsAgain(token: String): Boolean = token !in setOf(
+        "invite-ended", "invite-app-outdated", "invite-server-outdated",
+        "wire-version", "host-needs-update", "access-expired", "pair-again", "crypto",
+    )
+
+    /**
+     * The host's typed rejection reasons, and why an invite led to no host — identical wording
+     * across every punktfunk client.
+     */
     @StringRes
     private fun shared(token: String): Int? = when (token) {
         "not-armed" -> R.string.reject_not_armed
@@ -58,6 +79,13 @@ object ConnectErrors {
         "host-power" -> R.string.reject_host_power
         // The host accepted the connection, then could not bring the stream up: not a network fault.
         "setup-failed" -> R.string.reject_setup_failed
+        "invite-server-unreachable" -> R.string.join_server_unreachable
+        "invite-gone" -> R.string.join_host_away
+        "invite-ended" -> R.string.join_ended
+        "invite-too-many-waiting" -> R.string.join_too_many_waiting
+        "invite-app-outdated" -> R.string.join_app_outdated
+        "invite-server-outdated" -> R.string.join_server_outdated
+        "invite-no-path" -> R.string.join_no_path
         else -> null
     }
 
