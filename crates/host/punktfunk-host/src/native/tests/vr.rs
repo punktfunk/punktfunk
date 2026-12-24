@@ -5018,7 +5018,7 @@ fn desk_words(client: &NativeClient) -> [u64; 5] {
 /// The desk of a flat game streams beside the VR stream, picture after picture, at the headset's
 /// rate and its share of the bitrate, from the game's start until it ends or a VR game draws. One
 /// look that misses the game changes nothing. The end of the VR game brings the desk back after
-/// three seconds. Before the flat game nothing looks for a desk.
+/// ten seconds. Before the flat game nothing looks for a desk.
 #[test]
 fn a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws() {
     let test = "a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws";
@@ -5064,7 +5064,7 @@ fn a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws() {
     assert!(wait_for(|| fake_desk::CAPTURES.load(Ordering::SeqCst) == 0));
     stays(&client, false, Duration::from_secs(4));
     vr_game.store(false, Ordering::SeqCst);
-    stays(&client, false, Duration::from_millis(2_500));
+    stays(&client, false, Duration::from_secs(9));
     turns(&client, true);
     client.next_screen_frame(1, HANG).expect("the desk again");
 
