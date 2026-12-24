@@ -126,6 +126,15 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         self.give(Tree::reseat, fx, step);
     }
 
+    /// Lets focus land at the end of an input ([`Tree::reseat_early`]). `true` when it moved.
+    fn land_early<M: 'static>(
+        &mut self,
+        fx: &mut Outbox,
+        mut step: impl FnMut(M, &mut Outbox) -> Option<MenuPulse>,
+    ) -> bool {
+        self.give(Tree::reseat_early, fx, &mut step)
+    }
+
     /// Hands the tree something through `act`, and `step` each message that comes of it.
     fn give<T, M: 'static>(
         &mut self,

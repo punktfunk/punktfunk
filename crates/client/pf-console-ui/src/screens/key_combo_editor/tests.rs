@@ -104,7 +104,8 @@ fn saving_without_a_key_asks_for_one() {
         "the keys are up"
     );
     bed.pad(MenuEvent::Back);
-    bed.frames(1);
+    let hint = bed.with(|s, ctx, _| s.hints(ctx)).remove(0);
+    assert_eq!(hint.label, con::console_shortcut_hint_choose_key());
     assert_eq!(bed.focus(), Some(Field::Key.id()));
 }
 

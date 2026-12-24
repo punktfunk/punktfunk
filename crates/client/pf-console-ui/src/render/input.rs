@@ -441,6 +441,20 @@ impl Tree {
     /// had focus before a modal node came, the one that took its place in its scroll, or else the
     /// nearest to where it was. A new one hears of it, and so does one that lost it and still stands.
     pub(crate) fn reseat(&mut self, fire: Fire) {
+        self.seat(true, fire);
+    }
+
+    /// As [`Self::reseat`], once an input is dealt with and before the frame that shows what came of
+    /// it. Where the nearest target gets focus and some target has no place yet, that frame chooses.
+    /// `true` when focus moved.
+    pub(crate) fn reseat_early(&mut self, fire: Fire) -> bool {
+        let was = self.focus;
+        self.seat(false, fire);
+        self.focus != was
+    }
+
+    /// With `now` it waits for no frame.
+    fn seat(&mut self, now: bool, fire: Fire) {
         if self.deaf() || self.away {
             return;
         }
@@ -470,6 +484,10 @@ impl Tree {
         if let Some(to) = back {
             self.give(to, fire);
             self.follow_again(to, None);
+            return;
+        }
+        let placed = |t: &NodeId| self.node(*t).born.is_some();
+        if !now && self.heir.is_none() && !targets.iter().all(placed) {
             return;
         }
         let first = targets.first().copied();
