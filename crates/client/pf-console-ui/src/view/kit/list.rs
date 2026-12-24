@@ -6,7 +6,8 @@
 //! follows it, a finger drags and flings the rows, and a step past an end pushes them.
 //!
 //! A row's node is called by [`RowSpec::id`], so a step can take focus to it by that name. A row
-//! keeps its focus and its motion for as long as it keeps its id, wherever it goes in the list.
+//! keeps its focus and its motion for as long as it keeps its id, wherever it goes in the list. One
+//! with a handle is carried there; any other is at its new place at once.
 
 use super::row::{Heading, Row};
 use super::typing::{Typed, Typing};
@@ -115,7 +116,7 @@ fn Line(
         Control::Toggle(on) => Some(To(f64::from(u8::from(on)), springs::FOCUS.kc())),
         _ => None,
     };
-    let track = row.clone();
+    let (track, carried) = (row.clone(), row.handle);
     rsx! {
         paint {
             id,
@@ -126,6 +127,7 @@ fn Line(
             number: knob,
             painter: Painted::new(Row { spec: row, dots, card }),
             enter: Enter::Row(i),
+            glides: carried,
             input,
             ontext: move |e: Event<Zeroizing<String>>| {
                 typed.iter().for_each(|f| f.call(Typed::Text((*e.data()).clone())));

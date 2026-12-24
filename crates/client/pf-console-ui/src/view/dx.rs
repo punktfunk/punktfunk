@@ -516,6 +516,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "opacity" => Attr::Send(Moves::Opacity, own(name, value)),
         "enter" => Attr::Enter(own(name, value)),
         "exit" => Attr::Exit(own(name, value)),
+        "glides" => Attr::Glides(on()),
         "shown" => Attr::Shown(matches!(value, AttributeValue::None) || on()),
         "lifts" => Attr::Lifts(words()),
         "recoil" => Attr::Recoil(own(name, value)),
@@ -597,7 +598,7 @@ pub(crate) mod dioxus_elements {
         paint {
             painter value width max_width most height fill grow least focusable bare autofocus aims input
             label id at pin
-            shift_x shift_y scale opacity number enter exit shown lifts
+            shift_x shift_y scale opacity number enter exit shown lifts glides
         }
         text { style tone width max_width grow yields shift_x shift_y scale opacity exit shown }
     }

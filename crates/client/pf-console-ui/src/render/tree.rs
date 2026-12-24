@@ -313,6 +313,9 @@ pub(crate) enum Attr {
     /// How it leaves once it is removed or not [`Attr::Shown`], where that is not back to where it
     /// came from ([`Enter`]).
     Exit(Option<Absent>),
+    /// Where a layout gives it another place in what holds it, it sets out from the one it had. Under
+    /// Reduce Motion it is there at once, as every other node is.
+    Glides(bool),
     /// Without this it leaves, and with it it comes back. It keeps its room either way. While it
     /// leaves and once it has, neither focus nor a pointer finds it or what it holds, and nothing in
     /// it hears an event. One that is shown from its first frame on is there at once.
@@ -1043,6 +1046,7 @@ impl Tree {
             Attr::Send(moves, to) => self.motion(node).send(moves, to),
             Attr::Enter(enter) => self.motion(node).enter = enter,
             Attr::Exit(exit) => self.motion(node).exit = exit,
+            Attr::Glides(on) => self.motion(node).glides = on,
             Attr::Shown(on) => self.show(node, on),
             Attr::Lifts(id) => self.motion(node).lifts = id,
             Attr::Recoil(recoil) => self.motion(node).recoil = recoil,
@@ -1470,7 +1474,11 @@ impl Tree {
                 self.shift(child, by);
                 continue;
             }
+            let stood = moves.then(|| self.glider(child)).flatten();
             self.settle(child, rect, inner, k, glides);
+            if let Some(from) = stood {
+                self.glide_on(child, from, by, inner);
+            }
             if let Some(gap) = self.node(child).lengths.clear {
                 self.clear(child, node, i, ((f64::from(gap) * k) as f32).round());
             }
@@ -1478,6 +1486,24 @@ impl Tree {
         if let Some(held) = held {
             self.hold(node, held);
         }
+    }
+
+    /// Where the last layout put a node that glides.
+    fn glider(&self, node: NodeId) -> Option<Rect> {
+        let n = self.node(node);
+        let glides = n.motion.as_ref().is_some_and(|m| m.glides);
+        (glides && n.born.is_some()).then_some(n.rect)
+    }
+
+    /// Has `node`, laid out anew in a parent that went `by`, set out for its place along `scroll` from
+    /// the one it had.
+    fn glide_on(&mut self, node: NodeId, from: Rect, by: (f32, f32), scroll: Option<NodeId>) {
+        let to = self.node(node).rect;
+        let off = match scroll.map(|s| self.axis(s)) {
+            Some(Axis::Vertical) => to.top - from.top - by.1,
+            _ => to.left - from.left - by.0,
+        };
+        self.motion(node).behind.pos -= f64::from(off);
     }
 
     /// How far `node` stands from the start of `scroll` along it, px.

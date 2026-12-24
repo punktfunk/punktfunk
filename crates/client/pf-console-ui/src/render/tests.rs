@@ -1507,6 +1507,32 @@ fn a_carousel_keeps_the_focused_card_at_its_start_until_its_end_shows() {
     assert_eq!(tree.done, tree::Work::default());
 }
 
+/// Two rows that change places pass each other. One that does not glide is at its new place at
+/// once, and so are both under Reduce Motion.
+#[test]
+fn a_row_glides_to_another_place() {
+    for (glides, reduced) in [(true, false), (false, false), (true, true)] {
+        let (mut tree, _, rows) = list(3);
+        rows.iter().for_each(|r| tree.set(*r, Attr::Glides(glides)));
+        let draw = if reduced { frame_reduced } else { frame };
+        rest_after(&mut tree, &[]);
+        let top = |tree: &Tree, i: usize| tree.on_screen(rows[i]).top;
+        let was = [0, 1, 2].map(|i| top(&tree, i));
+        tree.insert(rows[0], rows[1], false);
+        draw(&mut tree);
+        let gone = [0, 1].map(|i| (top(&tree, i) - was[i]).abs());
+        match glides && !reduced {
+            true => assert!(gone.iter().all(|by| (0.1..20.0).contains(by)), "{gone:?}"),
+            false => assert_eq!(gone, [50.0; 2]),
+        }
+        assert_eq!(top(&tree, 2), was[2]);
+        for _ in 0..90 {
+            draw(&mut tree);
+        }
+        assert_eq!([1, 0, 2].map(|i| top(&tree, i)), was);
+    }
+}
+
 /// The cards glide on the spring the carousel's cursor chases on, under Reduce Motion too.
 #[test]
 fn a_carousel_glides_on_the_cursors_spring() {

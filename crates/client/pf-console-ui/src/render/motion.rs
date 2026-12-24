@@ -295,8 +295,10 @@ pub(super) struct Motion {
     absent: Option<Absent>,
     /// The tree's clock when it has left at the latest.
     until: f64,
-    /// How far it still is from where the last layout put it, px along the carousel it stands in.
+    /// How far it still is from where the last layout put it, px along the scroll it stands in.
     pub(super) behind: Spring,
+    /// [`super::Attr::Glides`]
+    pub(super) glides: bool,
     pub(super) recoil: Option<Recoil>,
     /// [`super::Attr::Lifts`]
     pub(super) lifts: Option<String>,
