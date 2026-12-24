@@ -618,17 +618,23 @@ pub struct Timing {
     news: Vec<String>,
 }
 
+/// So much further than the look that placed a hand is where its flash moves. The looks go outward
+/// by half steps, and the one before had too little light, so the best place is further out.
+const BEYOND_NS: i64 = TRY_NS * 3 / 8;
+
 /// Where to look for a hand that `lost` commands in a row did not place, in half steps of a search
 /// from its place. Every other command is for that place: a hand can be hard to place in its best
-/// light too. One and three to each side reach every place within 3.4 ms. In every fourth round it
-/// is one more distance instead of three, until the whole cycle had its turn.
+/// light too. A solver that needs most of a hand's light places it only at the nearest half step,
+/// so none is left out. The far ones have one round in four, until the whole cycle had its turn.
 fn beside(lost: u32) -> i64 {
     let Some(n) = lost.checked_sub(AWAY + 1) else {
         return 0;
     };
-    let far = match n / 8 {
-        round if round % 4 == 3 => 5 + 2 * i64::from(round / 4 % 4),
-        _ => 3,
+    let round = n / 8;
+    let far = match round % 4 {
+        0 | 2 => 2,
+        1 => 3,
+        _ => 4 + i64::from(round / 4 % 8),
     };
     [1, 0, -1, 0, far, 0, -far, 0][n as usize % 8]
 }
@@ -1206,7 +1212,8 @@ impl Timing {
                 (hand.look, hand.lost) = (0, 0);
             }
             // It lost its light, and has it here.
-            Some((_, new, true)) if placed && hand.look != 0 => {
+            Some((old, new, true)) if placed && hand.look != 0 => {
+                let new = new + (new - old).signum() * BEYOND_NS;
                 delay += new - linked;
                 (hand.delay, hand.linked) = (Some(delay), Some(new));
                 (hand.held, hand.look, hand.found) = (Some(new), 0, None);
@@ -2792,7 +2799,9 @@ mod tests {
     /// view for some seconds only.
     #[test]
     fn a_hand_that_lost_its_light_is_found_in_short_views() {
-        for (seed, us) in (0..).zip([1_700, -1_700, 1_700, -1_700]) {
+        let mut all = [0.0; 2];
+        for seed in 0..8 {
+            let us = if seed % 2 == 0 { 1_700 } else { -1_700 };
             let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919 + 3);
             w.held(32_000);
             w.dim = 2;
@@ -2802,8 +2811,9 @@ mod tests {
             w.run(60_000);
             let (light, dark, of) = views(&mut w, [2, 2], [4, 4], 300);
             println!("really off by {us} us: light {light:.2}, dark {dark} of {of} s");
-            assert!(dark < 30.0 && light > 0.8, "{us}: {light} {dark}");
+            all = [all[0] + light / 8.0, all[1] + dark / 8.0];
         }
+        assert!(all[0] > 0.85 && all[1] < 5.0, "{all:?}");
     }
 
     /// The link changed once and came back. From then on a glance away does not move the flash of a
@@ -3278,6 +3288,29 @@ mod tests {
         }
     }
 
+    /// The best place is seldom where a look is. The flash does not stay at the edge of the light
+    /// that a look found, be the solver one that places a dim hand or one that misses it.
+    #[test]
+    fn a_flash_that_moves_gets_nearly_its_whole_light() {
+        for dim in [0, 3] {
+            for us in [1_350, -1_350, 1_600, -1_600, 1_800, -1_800, 2_900, -2_900] {
+                let mut w = World::new(KNOWN);
+                w.held(32_000);
+                w.dim = dim;
+                let hand = &mut w.timing.hands[0];
+                let delay = hand.delay.unwrap() + us * 1_000;
+                hand.go_to(delay, PLACES);
+                hand.proof = None;
+                hand.ignore_flash();
+                w.run(1_100);
+                w.run(55_000);
+                w.run(10_000);
+                println!("{us} us away, dim {dim}: {:.2} of the light", w.light[0]);
+                assert!(w.light[0] > 0.8, "{us} {dim}: {:?}", w.light);
+            }
+        }
+    }
+
     /// The link's jumps do not make a hand out of view be looked for on one side only.
     #[test]
     fn a_hand_out_of_view_is_looked_for_on_both_sides() {
@@ -3289,7 +3322,7 @@ mod tests {
             let (_, looks) = shaken(&mut w, 24);
             println!("looks {looks:?}");
             let first = looks.iter().position(|&n| n != 0).unwrap();
-            assert_eq!(looks[first..first + 8], [1, 0, -1, 0, 3, 0, -3, 0]);
+            assert_eq!(looks[first..first + 8], [1, 0, -1, 0, 2, 0, -2, 0]);
         }
     }
 
@@ -3414,13 +3447,12 @@ mod tests {
     #[test]
     fn a_lost_hand_is_looked_for_near_first_and_then_everywhere() {
         assert!((0..=AWAY).all(|lost| super::beside(lost) == 0));
-        let all: Vec<i64> = (0..160).map(|n| super::beside(AWAY + 1 + n)).collect();
-        assert_eq!(all[..8], [1, 0, -1, 0, 3, 0, -3, 0]);
+        let all: Vec<i64> = (0..256).map(|n| super::beside(AWAY + 1 + n)).collect();
+        assert_eq!(all[..8], [1, 0, -1, 0, 2, 0, -2, 0]);
+        assert_eq!(all[8..16], [1, 0, -1, 0, 3, 0, -3, 0]);
         assert!(all.iter().skip(1).step_by(2).all(|&n| n == 0), "{all:?}");
-        for n in 0..TRIES {
-            let place = n - TRIES / 2;
-            let near = |&look: &i64| (look - 2 * place).abs() <= 1;
-            assert!(all.iter().any(near), "{place}: {all:?}");
+        for place in -TRIES..=TRIES {
+            assert!(all.contains(&place), "{place}: {all:?}");
         }
     }
 
