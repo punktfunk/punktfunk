@@ -14,7 +14,8 @@
         "launch": null, "deviceName": null, "padAudioOk": false, "keepHostAudio": false, "clientCursor": false,
         "videoFit": "fit", "dialer": "", "presetId": null, "presetName": null,
         "deliveryFlags": 0, "profile": null, "pyrowaveBppX100": 0, "studioRange": false, "viewWidth": 0, "viewHeight": 0,
-        "hostScreen": "", "displayWidthMm": 0, "displayHeightMm": 0, "monitorWidthMm": 0, "monitorHeightMm": 0
+        "hostScreen": "", "displayWidthMm": 0, "displayHeightMm": 0, "monitorWidthMm": 0, "monitorHeightMm": 0,
+        "inviteServer": "", "inviteCode": "", "inviteRejoinHex": ""
       },
       "json": {
         "host": "10.0.0.2", "port": 9777, "width": 1920, "height": 1080, "refresh_hz": 60, "refresh_mhz": 59940,
@@ -49,7 +50,8 @@
         "deliveryFlags": 2, "profile": "p1", "pyrowaveBppX100": 120, "studioRange": true,
         "viewWidth": 1280, "viewHeight": 720,
         "hostScreen": "second", "displayWidthMm": 401, "displayHeightMm": 402,
-        "monitorWidthMm": 403, "monitorHeightMm": 404
+        "monitorWidthMm": 403, "monitorHeightMm": 404,
+        "inviteServer": "", "inviteCode": "", "inviteRejoinHex": ""
       },
       "json": {
         "host": "host.example", "port": 9778, "width": 2560, "height": 1440, "refresh_hz": 120, "refresh_mhz": 0,
@@ -69,15 +71,38 @@
         "host_screen": "second", "display_width_mm": 401, "display_height_mm": 402,
         "monitor_width_mm": 403, "monitor_height_mm": 404
       }
-    }
-  ],
-  "invite": [
+    },
     {
-      "name": "an invite, not written by ConnectRequest.kt yet",
+      "name": "a join through an invite",
+      "input": {
+        "host": "", "port": 0, "width": 1920, "height": 1080, "refreshHz": 60, "refreshMilliHz": 0,
+        "certPem": "", "keyPem": "", "pinHex": "", "bitrateKbps": 0,
+        "pqCertPem": "pq cert", "pqKeyPem": "pq key", "pqPinConfirmed": true,
+        "pqPinHex": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+        "compositorPref": 0, "gamepadPref": 0,
+        "hdrEnabled": false, "tenBitSdr": false, "multiSliceOk": false, "framePartsOk": false,
+        "audioChannels": 2, "audioRateHz": 0, "audioBits": 0,
+        "videoCodecs": 0, "preferredCodec": 0, "timeoutMs": 15000,
+        "launch": null, "deviceName": null, "padAudioOk": false, "keepHostAudio": false, "clientCursor": false,
+        "videoFit": "fit", "dialer": "", "presetId": null, "presetName": null,
+        "deliveryFlags": 0, "profile": null, "pyrowaveBppX100": 0, "studioRange": false, "viewWidth": 0, "viewHeight": 0,
+        "hostScreen": "", "displayWidthMm": 0, "displayHeightMm": 0, "monitorWidthMm": 0, "monitorHeightMm": 0,
+        "inviteServer": "invite.example.net", "inviteCode": "abcdefghjkmnpqrs",
+        "inviteRejoinHex": "0123456789abcdef0123456789abcdef"
+      },
       "json": {
-        "host": "", "port": 0, "width": 1920, "height": 1080, "refresh_hz": 60, "timeout_ms": 15000,
+        "host": "", "port": 0, "width": 1920, "height": 1080, "refresh_hz": 60, "refresh_mhz": 0,
+        "cert_pem": "", "key_pem": "", "pin_hex": "", "bitrate_kbps": 0, "pyrowave_bpp_x100": 0,
         "pq_cert_pem": "pq cert", "pq_key_pem": "pq key", "pq_pin_confirmed": true,
         "pq_pin_hex": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+        "compositor_pref": 0, "gamepad_pref": 0,
+        "hdr_enabled": false, "ten_bit_sdr": false, "multi_slice_ok": false, "frame_parts_ok": false,
+        "audio_channels": 2, "audio_rate_hz": 0, "audio_bits": 0,
+        "video_codecs": 0, "preferred_codec": 0, "delivery_flags": 0, "timeout_ms": 15000,
+        "launch": null, "device_name": null, "pad_audio_ok": false, "keep_host_audio": false, "client_cursor": false,
+        "video_fit": "fit", "dialer": "", "preset_id": null, "preset_name": null, "profile": null,
+        "studio_range": false, "view_width": 0, "view_height": 0,
+        "host_screen": "",
         "invite_server": "invite.example.net", "invite_code": "abcdefghjkmnpqrs",
         "invite_rejoin_hex": "0123456789abcdef0123456789abcdef"
       }

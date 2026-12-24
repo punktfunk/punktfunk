@@ -25,6 +25,8 @@ static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
 static LAST_REFUSAL: Mutex<String> = Mutex::new(String::new());
 /// The dial `nativeConnect` is blocked on was parked by the host for its operator.
 static DIAL_PENDING: AtomicBool = AtomicBool::new(false);
+/// Ends the join `nativeConnect` is blocked on once set. `None` while it is blocked on none.
+static JOIN_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
 /// The stable token and what the host said for a failed pair or connect, matched by Kotlin
 /// (`ConnectErrors.kt`). A typed host rejection gives its `RejectReason::as_str()` token
@@ -89,6 +91,18 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeDialPending
     _this: JObject,
 ) -> jboolean {
     DIAL_PENDING.load(Ordering::Relaxed)
+}
+
+/// `NativeBridge.nativeCancelJoin()` — end the join `nativeConnect` is blocked on, which then
+/// fails with the token "timeout". No effect on another dial, or with none in flight.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeCancelJoin(
+    _env: EnvUnowned,
+    _this: JObject,
+) {
+    if let Some(cancel) = &*lock_recover(&JOIN_CANCEL) {
+        cancel.store(true, Ordering::SeqCst);
+    }
 }
 
 /// `NativeBridge.nativeTakeLastError(): String` — the machine token of the most recent failed
@@ -891,6 +905,7 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
     // playback.
     let (audio_rate_hz, audio_bits) =
         resolve_requested_audio_format(audio_rate_hz, audio_bits, audio_channels);
+    let cancel = invite.is_some().then(Arc::default);
     let params = ConnectParams {
         probe_only: delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PROBE_ONLY != 0,
         compositor: CompositorPref::from_u8(compositor_pref),
@@ -947,15 +962,18 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
             .then_some((monitor_width_mm, monitor_height_mm)),
         // Handshake budget from Kotlin: `CONNECT_TIMEOUT_MS`, or `REQUEST_ACCESS_TIMEOUT_MS` for
         // "request access" (the host parks the connection until the operator approves the device).
-        // No `cancel`: Kotlin drops the result (`HostServices.Ticket`) rather than abort the dial;
-        // its connect runs on a pool thread, so a parked one costs a thread, not a stuck UI.
+        // A join alone can be cancelled: its operator has ten minutes, and no other dial starts
+        // before it ends. Kotlin drops any other dial's result (`HostServices.Ticket`).
+        cancel: cancel.clone(),
         on_pending: Some(Arc::new(|| DIAL_PENDING.store(true, Ordering::Relaxed))),
         prompts_unlock,
         unlock,
         ..ConnectParams::new(&host, port, mode, Duration::from_millis(timeout_ms))
     };
     DIAL_PENDING.store(false, Ordering::Relaxed);
+    *lock_recover(&JOIN_CANCEL) = cancel;
     let dialed = NativeClient::connect(params);
+    *lock_recover(&JOIN_CANCEL) = None;
     DIAL_PENDING.store(false, Ordering::Relaxed);
     match dialed {
         Ok(client) => {
@@ -1676,8 +1694,7 @@ mod request_vectors {
             "../../../../shared/connect-request-vectors.json"
         ))
         .unwrap();
-        let list = |name: &str| file[name].as_array().expect(name).clone();
-        [list("cases"), list("invite")].concat()
+        file["cases"].as_array().expect("cases").clone()
     }
 
     #[test]
