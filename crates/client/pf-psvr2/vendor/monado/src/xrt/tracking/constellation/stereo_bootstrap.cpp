@@ -370,6 +370,7 @@ stereo_bootstrap(const std::vector<JointSolveCamera> &cameras,
 			out.ok = true;
 			return true;
 		}
+		out.refused.count(out.refined, params.refine);
 	}
 	return false;
 }

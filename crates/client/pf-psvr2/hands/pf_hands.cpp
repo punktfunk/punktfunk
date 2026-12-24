@@ -20,7 +20,9 @@
 #include <algorithm>
 #include <cmath>
 #include <new>
+#include <utility>
 
+using xrt::tracking::constellation::Refused;
 using xrt::tracking::constellation::WorkBudget;
 
 namespace {
@@ -157,6 +159,8 @@ struct Hand
 	//! A restart could not allocate: the hand answers nothing until a later call restarts it.
 	bool broken{false};
 
+	//! Since pf_hands_take_counts. A restart keeps them.
+	pf_counts counts{};
 };
 
 } // namespace
@@ -191,13 +195,16 @@ fuse(t_imu_optical_filter *f, const t_constellation_tracker_sample &s)
 }
 
 
-//! Takes the waiting poses a motion reading now covers into the filter, and makes shown afresh.
+//! Takes the waiting poses a motion reading now covers into the filter, and makes shown afresh. A pose is counted as
+//! refused by the filter alone: shown is given the waiting ones again each time.
 void
 settle(Hand &h)
 {
 	while (h.waiting_count > 0 &&
 	       t_imu_optical_filter_covered(h.filter) >= h.waiting[h.waiting_first].timestamp_ns) {
-		fuse(h.filter, h.waiting[h.waiting_first]);
+		if (fuse(h.filter, h.waiting[h.waiting_first]) == T_IMU_OPTICAL_FILTER_REJECTED) {
+			h.counts.filter_refused++;
+		}
 		h.waiting_first = (h.waiting_first + 1) % kWaiting;
 		h.waiting_count--;
 	}
@@ -488,7 +495,7 @@ joint_predict(void *owner, size_t device, int64_t when_ns, xrt_space_relation *o
 }
 
 // A confirmed pose: it waits for the motion reading that covers its exposure. A second solve of an exposure already
-// solved for this hand (1 us later) is dropped.
+// solved for this hand (1 us later) is dropped, uncounted.
 void
 joint_push(void *owner, size_t device, const t_constellation_tracker_sample &sample)
 {
@@ -498,6 +505,8 @@ joint_push(void *owner, size_t device, const t_constellation_tracker_sample &sam
 	}
 	h.last = sample;
 	h.have_last = true;
+	h.counts.poses++;
+	h.counts.matched += sample.metrics.matched_blob_count;
 	if (h.waiting_count == kWaiting) {
 		h.waiting_first = (h.waiting_first + 1) % kWaiting;
 		h.waiting_count--;
@@ -505,6 +514,28 @@ joint_push(void *owner, size_t device, const t_constellation_tracker_sample &sam
 	h.waiting[(h.waiting_first + h.waiting_count) % kWaiting] = sample;
 	h.waiting_count++;
 	settle(h);
+}
+
+void
+joint_searched(void *owner, size_t device, bool found, bool out_of_budget, const Refused &refused)
+{
+	pf_counts &n = static_cast<pf_hands *>(owner)->hand[device].counts;
+	n.searches++;
+	if (found) {
+		n.found++;
+		return;
+	}
+	n.out_of_budget += out_of_budget;
+	n.no_candidate += !out_of_budget && refused.fit + refused.coverage + refused.rival == 0;
+	n.bad_fit += refused.fit;
+	n.low_coverage += refused.coverage;
+	n.rival += refused.rival;
+}
+
+void
+joint_unconfirmed(void *owner, size_t device)
+{
+	static_cast<pf_hands *>(owner)->hand[device].counts.unconfirmed++;
 }
 
 namespace {
@@ -769,4 +800,13 @@ pf_hands_pose(const pf_hands *p, int side, int64_t at_ns, pf_hand *out)
 	}
 	*out = x;
 	return true;
+}
+
+extern "C" void
+pf_hands_take_counts(pf_hands *p, int side, pf_counts *out)
+{
+	if (p == nullptr || !valid_side(side) || out == nullptr) {
+		return;
+	}
+	*out = std::exchange(p->hand[side].counts, pf_counts{});
 }

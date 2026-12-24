@@ -27,10 +27,12 @@ mod light_table;
 mod of_headset;
 mod stored_rig;
 mod sys;
+mod tracking_log;
 
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 pub use calibration::{Calibration, CalibrationError};
 pub(crate) use learn::RecordingLearner;
@@ -398,6 +400,8 @@ struct HandState {
     /// The newest glide. It stays when it is over.
     glide: Option<Glide>,
     status: HandStatus,
+    /// For the log, since the light report before.
+    places: tracking_log::Places,
     /// An exposure placed it within reach of the head since the light report before.
     placed: bool,
 }
@@ -418,6 +422,7 @@ impl HandState {
             held: None,
             glide: None,
             status,
+            places: tracking_log::Places::default(),
             placed: false,
         }
     }
@@ -429,6 +434,8 @@ impl HandState {
             self.status.seen += 1;
             self.status.seen_ns = Some(h.seen_ns);
             self.placed |= is_hand(h, head);
+            self.places.seen += 1;
+            self.places.far += u32::from(placed(h) && head.is_some() && !is_hand(h, head));
         }
     }
 }
@@ -625,11 +632,12 @@ pub struct Hands {
     state: Mutex<State>,
 }
 
-/// The controllers' light timing, when each controller was heard, which one it was told is
-/// gone, and whether the app ended the placing.
+/// The controllers' light timing, what the log has of the lights and of the hands, when each
+/// controller was heard, which one it was told is gone, and whether the app ended the placing.
 struct Lights {
     timing: Timing,
     log: light_log::LightLog,
+    tracking: tracking_log::TrackingLog,
     heard_ns: [Option<i64>; 2],
     gone: [bool; 2],
     ended: bool,
@@ -757,8 +765,8 @@ impl State {
         out
     }
 
-    /// One controller starts over, with the calibration it had. The library starts its hand over
-    /// by itself: its next report lies over 500 ms from the one before.
+    /// One controller starts over, with the calibration and the counts it had. The library starts
+    /// its hand over by itself: its next report lies over 500 ms from the one before.
     fn restart_hand(&mut self, side: Side) {
         let hand = &mut self.hands[side as usize];
         let status = HandStatus {
@@ -766,16 +774,20 @@ impl State {
             seen_ns: None,
             ..hand.status
         };
-        *hand = HandState::new(side, hand.calibration, status);
+        *hand = HandState {
+            places: hand.places,
+            ..HandState::new(side, hand.calibration, status)
+        };
     }
 
-    /// Counts the exposures a hand was placed by. A time the library gives that is not one of
-    /// the exposures given to it is not taken.
+    /// Counts the exposures a hand was placed by, and what the library did for it. A time the library
+    /// gives that is not one of the exposures given to it is not taken.
     fn count_seen(&mut self) {
-        let (Some(t), Some((_, at))) = (&self.tracker, self.newest) else {
+        let (Some(t), Some((_, at))) = (&mut self.tracker, self.newest) else {
             return;
         };
         for (side, hand) in self.hands.iter_mut().enumerate() {
+            hand.places.solver += t.take_counts(side);
             if let Some(h) = t.pose(side, at) {
                 hand.count(&h, at, self.head);
             }
@@ -941,6 +953,12 @@ impl State {
         }
         let (own, _) = carried_turn(&hand.sense, from_arrival_ns);
         let grip = shown.orientation.rotate(self.rig.grip[i]);
+        // The same glide starts again until the app asks for the next moment.
+        if hand.glide.is_none_or(|glide| glide.from_ns != from_ns) {
+            let jump = crate::math::length(sub(now.place.position, shown.position));
+            hand.places.returns += 1;
+            hand.places.jump_m = hand.places.jump_m.max(jump);
+        }
         hand.glide = Some(Glide {
             from_ns,
             held: Held {
@@ -1040,6 +1058,7 @@ impl Hands {
             timing: Mutex::new(Lights {
                 timing: Timing::default(),
                 log: light_log::LightLog::default(),
+                tracking: tracking_log::TrackingLog::new(),
                 heard_ns: [None; 2],
                 gone: [false; 2],
                 ended: false,
@@ -1092,11 +1111,14 @@ impl Hands {
         // The learner needs no head pose.
         let wanted = solves && head.is_some() || learning.is_some();
         let lights = wanted.then(|| rig.lights(&report));
-        let (solved, placed, seen, of) = {
+        let given = (lights.as_ref()).map(|l| rig.for_tracker(l).map(|l| l.len() as u32));
+        let (solved, placed, places, seen, of) = {
             let mut guard = lock(&self.state);
             let exposures = guard.status.exposures;
             self.drain(&mut guard);
+            let from = Instant::now();
             let solved = self.solve(&mut guard, time_us, arrival_ns, head, lights.as_ref());
+            let took = from.elapsed();
             self.drain(&mut guard);
             self.refresh(&mut guard);
             let seen = guard.hands.each_ref().map(|h| h.status.seen);
@@ -1104,12 +1126,14 @@ impl Hands {
                 .hands
                 .each_mut()
                 .map(|h| std::mem::take(&mut h.placed));
+            let places = (guard.hands.each_mut()).map(|h| std::mem::take(&mut h.places));
             let moves = (guard.hands.each_ref())
                 .map(|h| crate::math::length(h.sense.angular_velocity()) > LIES_BELOW);
             let of = guard.status.exposures;
             (
                 solved,
-                (of > exposures).then_some((placed, moves)),
+                (of > exposures).then_some((placed, moves, took)),
+                places,
                 seen,
                 of,
             )
@@ -1126,11 +1150,15 @@ impl Hands {
                 stored,
             });
         }
-        if let Some((placed, moves)) = placed {
+        if let Some((placed, moves, _)) = placed {
             lock(&self.timing).timing.solved(placed, moves, arrival_ns);
         }
         for line in self.light_lines(arrival_ns, seen, of) {
             tracing::info!("vr hand light {line}");
+        }
+        let solve = placed.map(|(.., took)| took).zip(given);
+        for line in self.tracking_lines(arrival_ns, report.counter(), solve, places) {
+            tracing::info!("vr hand tracking {line}");
         }
         solved.map(|_| ())
     }
@@ -1144,6 +1172,23 @@ impl Hands {
         }
         let lights = [Side::Left, Side::Right].map(|side| timing.light(side));
         log.lines(now_ns, lights, seen, of)
+    }
+
+    /// The same about how the hands were tracked. Counts the light report with the headset's `number`:
+    /// how long its `solve` took and the lights of each camera in it, and what became of each hand.
+    fn tracking_lines(
+        &self,
+        now_ns: i64,
+        number: u32,
+        solve: Option<(Duration, [u32; CAMERAS])>,
+        places: [tracking_log::Places; 2],
+    ) -> Vec<tracking_log::Line> {
+        let mut guard = lock(&self.timing);
+        if guard.timing.finishing() {
+            return Vec::new();
+        }
+        guard.tracking.exposure(number, solve);
+        guard.tracking.lines(now_ns, places)
     }
 
     /// Gives the library one exposure, if it has a tracker and the head's pose is known. Answers
@@ -1299,6 +1344,7 @@ impl Hands {
         {
             let mut lights = lock(&self.timing);
             lights.timing.heard(side, input.device_ticks, arrival_ns);
+            lights.tracking.report(side, arrival_ns);
             lights.heard_ns[side as usize] = Some(arrival_ns);
             lights.gone[side as usize] = false;
         }
@@ -1388,6 +1434,7 @@ impl Hands {
     pub fn gone(&self, side: Side) {
         let mut lights = lock(&self.timing);
         lights.timing.gone(side);
+        lights.tracking.gone(side);
         lights.gone[side as usize] = true;
     }
 
@@ -1832,6 +1879,37 @@ pub(crate) mod tests {
         assert_eq!(h.light_lines(t + 200_000 * MS, [0; 2], of), []);
     }
 
+    /// `lights` itself takes each line that is due. One of a silent controller says so, one that
+    /// left has none, and the end of the placing ends them.
+    #[test]
+    fn the_log_tells_how_each_connected_hand_was_tracked() {
+        let h = hands();
+        let mut t = T0;
+        among_lamps(&h, &mut t, 25_000, 1);
+        let lines = |after_ms: i64| -> Vec<String> {
+            let due = h.tracking_lines(t + after_ms * MS, 0, None, Default::default());
+            due.iter().map(|line| line.to_string()).collect()
+        };
+        assert_eq!(lines(0), Vec::<String>::new());
+        let due = lines(10_000);
+        for (line, side) in due.iter().zip(["left", "right"]) {
+            assert!(
+                line.starts_with(&format!("hand={side} reports=3")),
+                "{line}"
+            );
+            assert!(line.contains(" gaps=0 seen=0 of=29"), "{line}");
+            let lights = " lights=1.0/0.0/0.0/0.0 matched=none ";
+            assert!(line.contains(lights), "{line}");
+        }
+        assert_eq!(due.len(), 2);
+        h.gone(Side::Left);
+        let due = lines(20_000);
+        assert_eq!(due.len(), 1);
+        assert!(due[0].starts_with("hand=right reports=0 "), "{}", due[0]);
+        h.finish();
+        assert_eq!(lines(40_000), Vec::<String>::new());
+    }
+
     /// Each search that sees nothing leaves a note. A session of them keeps none.
     #[test]
     fn the_light_timings_notes_do_not_pile_up() {
@@ -1935,6 +2013,7 @@ pub(crate) mod tests {
             ..hand(0.2)
         };
         assert_eq!(take(after, head), (4, false));
+        assert_eq!(state.places.far, 1);
     }
 
     #[test]
@@ -1946,8 +2025,10 @@ pub(crate) mod tests {
         assert_eq!(h.status().hands[0].restarts, 0);
         // The other hand goes on in the same library.
         lock(&h.state).hands[1].given_ns = Some(7);
+        lock(&h.state).hands[0].places.far = 3;
         reports(&h, Side::Left, t + SILENT_NS, 10);
         assert_eq!(h.status().hands.map(|s| s.restarts), [1, 0]);
+        assert_eq!(lock(&h.state).hands[0].places.far, 3, "the log counts on");
         assert_eq!(lock(&h.state).hands[1].given_ns, Some(7));
     }
 
@@ -2289,6 +2370,30 @@ pub(crate) mod tests {
         assert_eq!(newest(-27, 0.4), (8, 0.3));
         assert_eq!(newest(-43, 0.5), (-43, 0.5));
         assert!(asked.shown[0].is_none());
+    }
+
+    /// A glide that starts again for the same moment is one return. The jump kept is the furthest,
+    /// from where the hand was shown held.
+    #[test]
+    fn the_log_counts_each_return_once() {
+        let h = hands();
+        let st = &mut *lock(&h.state);
+        (st.hands[1].status.seen_ns, st.hands[1].given_ns) = (Some(T0), Some(T0));
+        let mut found_from = |ms: i64, x: f32, tracked: bool| {
+            let shown = (T0 + ms * MS, None, at(x, Quat::IDENTITY, tracked));
+            let now = Unglided {
+                place: at(0.5, Quat::IDENTITY, true),
+                held: None,
+            };
+            st.glide(1, Some(shown), None, now);
+            let places = st.hands[1].places;
+            (places.returns, (places.jump_m * 1e3).round())
+        };
+        assert_eq!(found_from(0, 0.0, true), (0, 0.0), "it was not lost");
+        assert_eq!(found_from(8, 0.4, false), (1, 100.0));
+        assert_eq!(found_from(8, 0.3, false), (1, 100.0));
+        assert_eq!(found_from(30, 0.1, false), (2, 400.0));
+        assert_eq!(found_from(60, 0.3, false), (3, 400.0));
     }
 
     /// The exposures' clock starts over: a glide's start on the one before is worth nothing.
