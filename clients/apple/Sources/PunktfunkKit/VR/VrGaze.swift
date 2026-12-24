@@ -1,7 +1,8 @@
 // Where the player looks (CONTEXT.md, *Gaze*), on its way from the headset to a VR game. It goes out
 // only while the player agreed and the host's newest frames ask for it (CONTEXT.md, *Gaze wanted*),
-// and the headset is asked to report it only about as long. `VrStreamSession` holds one `VrGaze` a
-// stream, `VrGazeTests` drives it with a fake headset. No direction reaches a log line.
+// and only about as long is the headset asked for it and its gaze stream read. `VrStreamSession`
+// holds one `VrGaze` a stream, `VrGazeTests` drives it with a fake headset. No direction reaches a
+// log line.
 
 #if os(macOS)
 import Foundation
@@ -70,8 +71,10 @@ final class VrGaze: @unchecked Sendable {
     static let keepNs: Int64 = 1_000_000_000
     /// A frame that asked, or a report, counts for a state no longer than this.
     static let freshNs: Int64 = 100_000_000
-    /// From a request "on" that the headset did not take to the next.
+    /// From a request that the headset did not take to the next: the first wait, and the longest one
+    /// after it doubled with each further refusal. Brightness and cameras share the control endpoint.
     static let retryNs: Int64 = 1_000_000_000
+    static let mostRetryNs: Int64 = 30_000_000_000
 
     private struct State {
         /// The newest render pose asked for gaze.
@@ -80,7 +83,7 @@ final class VrGaze: @unchecked Sendable {
         var askedNs: Int64?
         /// What the headset shall do.
         var on = false
-        /// When a request "on" that failed goes out again.
+        /// When a request that failed goes out again.
         var retryNs: Int64?
         /// The states that may hold a gaze, and those that had a direction.
         var states = 0, withGaze = 0
@@ -93,8 +96,10 @@ final class VrGaze: @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let requests: DispatchQueue
     // Touched on `requests`.
-    /// What the headset was told last; nil when it may have taken an "on" that failed.
+    /// What the headset was told last; nil after a request that failed, which it may have taken.
     private var told: Bool? = false
+    /// The refusals in a row of one request, and the wait after the newest.
+    private var refused: (on: Bool, waitNs: Int64)?
     private var over = false
     private var onSinceNs: Int64?
     private var onNs: Int64 = 0
@@ -117,13 +122,14 @@ final class VrGaze: @unchecked Sendable {
         }
     }
 
-    /// Has the headset report gaze or not, as the player's answer and the frames say now.
+    /// Has the headset report gaze or not, as the player's answer, the frames and its gaze stream say
+    /// now.
     func look() {
-        let now = now(), agreed = VrGazeConsent.isGiven(defaults)
+        let now = now(), may = VrGazeConsent.isGiven(defaults) && !headset.gazeLost
         let due = state.withLock { s -> Bool in
             let was = s.on
-            s.on = agreed && s.askedNs.map { now - $0 < Self.keepNs } ?? false
-            let again = s.on && s.retryNs.map { now >= $0 } ?? false
+            s.on = may && s.askedNs.map { now - $0 < Self.keepNs } ?? false
+            let again = s.retryNs.map { now >= $0 } ?? false
             if s.on != was || again { s.retryNs = nil }
             return s.on != was || again
         }
@@ -154,9 +160,9 @@ final class VrGaze: @unchecked Sendable {
         look()
     }
 
-    /// After `linkLost`: waits until the headset was asked to stop, and switches nothing more. The
-    /// stream's end waits no longer than one request takes: with an "on" still under way, "off"
-    /// goes out after this returned.
+    /// After `linkLost`: waits until the headset was asked to stop, and switches nothing more, also
+    /// when it refused. The stream's end waits no longer than one request takes: with an "on" still
+    /// under way, "off" goes out after this returned.
     func end() {
         let last = DispatchWorkItem { [self] in
             over = true
@@ -171,14 +177,15 @@ final class VrGaze: @unchecked Sendable {
         let on = state.withLock { $0.on }
         guard !over, told != on else { return }
         do {
-            try headset.setGaze(on)
-            told = on
-            gazeLog.info("vr gaze \(on ? "on" : "off")")
+            let sent = try headset.setGaze(on)
+            (told, refused) = (on, nil)
+            if sent { gazeLog.info("vr gaze \(on ? "on" : "off")") }
         } catch {
-            gazeLog.warning("switch vr gaze \(on ? "on" : "off"): \(error)")
-            // An "off" goes out once: the reports are read no more, and the repeat of "on" is over.
-            told = on ? nil : false
-            if on { state.withLock { $0.retryNs = now() + Self.retryNs } }
+            let before = refused.flatMap { $0.on == on ? $0.waitNs : nil }
+            if before == nil { gazeLog.warning("switch vr gaze \(on ? "on" : "off"): \(error)") }
+            let wait = before.map { min(2 * $0, Self.mostRetryNs) } ?? Self.retryNs
+            (told, refused) = (nil, (on, wait))
+            state.withLock { $0.retryNs = now() + wait }
         }
         if told == true { onSinceNs = now() } else if let since = onSinceNs {
             onNs += now() - since

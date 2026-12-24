@@ -1743,10 +1743,17 @@ final class FakeVrHeadset: VrHeadsetPort, @unchecked Sendable {
     var gazeRefusals = 0
     /// Signals `asked` for each gaze request, and holds it until `answer` or for a minute.
     var gazeGate: (asked: DispatchSemaphore, answer: DispatchSemaphore)?
-    private let reportsGaze = OSAllocatedUnfairLock(initialState: false)
-    var gaze: VrGazeReading? { reportsGaze.withLock { $0 } ? gazeReport?() : nil }
+    /// The USB session is over, so that no request goes out.
+    var gazeOver = false
+    private let gazeState = OSAllocatedUnfairLock(initialState: (reports: false, lost: false))
+    var gaze: VrGazeReading? { gazeState.withLock { $0.reports } ? gazeReport?() : nil }
+    var gazeLost: Bool {
+        get { gazeState.withLock { $0.lost } }
+        set { gazeState.withLock { $0.lost = newValue } }
+    }
 
-    func setGaze(_ on: Bool) throws {
+    @discardableResult
+    func setGaze(_ on: Bool) throws -> Bool {
         Thread.sleep(forTimeInterval: gazeTakes)
         gazeGate?.asked.signal()
         _ = gazeGate?.answer.wait(timeout: .now() + 60)
@@ -1755,7 +1762,8 @@ final class FakeVrHeadset: VrHeadsetPort, @unchecked Sendable {
             gazeRefusals -= 1
             throw Psvr2Error.io("refused")
         }
-        reportsGaze.withLock { $0 = on }
+        gazeState.withLock { $0.reports = on }
+        return !gazeOver
     }
 
     func close() {

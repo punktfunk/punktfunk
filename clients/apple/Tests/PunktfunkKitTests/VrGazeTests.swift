@@ -234,25 +234,103 @@ final class VrGazeTests: XCTestCase {
 
     // MARK: The requests
 
-    /// It goes again after a second. The headset may have taken one all the same, so "off" follows it.
-    func testARefusedRequestGoesAgain() {
-        headset.gazeRefusals = 2
-        let gaze = gaze()
-        for ask in 1...25 {
-            frame(gaze)
-            XCTAssertEqual(requests(gaze).count, ask <= 10 ? 1 : ask <= 20 ? 2 : 3)
+    /// Each tenth of a second at which the headset was asked, from now on until `seconds` passed.
+    private func asked(_ gaze: VrGaze, for seconds: Int, wanted: Bool = true) -> [Int] {
+        var at: [Int] = [], count = events.all.count
+        for tenth in 0..<seconds * 10 {
+            frame(gaze, wanted: wanted)
+            let asked = requests(gaze).count
+            if asked != count { at.append(tenth) }
+            count = asked
             pass(100)
         }
-        XCTAssertEqual(events.all, ["gaze on", "gaze on", "gaze on"])
+        return at
+    }
 
-        events.clear()
+    /// The first refusal of a row is logged, and the wait doubles up to 30 s.
+    func testARefusedRequestGoesAgainEverLaterAndIsLoggedOnce() {
+        let mark = "begin \(UUID().uuidString)"
+        ClientLogRing.note(mark)
+        headset.gazeRefusals = 7
+        let gaze = gaze()
+        XCTAssertEqual(asked(gaze, for: 100), [0, 10, 30, 70, 150, 310, 610, 910])
+        XCTAssertEqual(Set(events.all), ["gaze on"])
+        let log = { ClientLogRing.render(header: "").components(separatedBy: mark).last ?? "" }
+        XCTAssertEqual(log().components(separatedBy: "switch vr gaze on: ").count - 1, 1, log())
         headset.gazeRefusals = 1
-        let other = self.gaze()
-        frame(other)
-        XCTAssertEqual(requests(other), ["gaze on"])
-        other.linkLost()
+        defaults.set(false, forKey: DefaultsKey.vrShareGaze)
+        XCTAssertEqual(asked(gaze, for: 5), [0, 10], "a new row waits a second again")
+        XCTAssertEqual(log().components(separatedBy: "switch vr gaze off: ").count - 1, 1, log())
+    }
+
+    /// The headset of a player who took the answer back goes on reporting until it takes an "off".
+    func testARefusedOffGoesAgainAfterASecond() {
+        let gaze = gaze()
+        frame(gaze)
+        XCTAssertEqual(requests(gaze), ["gaze on"])
+        headset.gazeRefusals = 1
+        defaults.set(false, forKey: DefaultsKey.vrShareGaze)
+        XCTAssertEqual(asked(gaze, for: 5), [0, 10])
+        XCTAssertEqual(events.all, ["gaze on", "gaze off", "gaze off"])
+    }
+
+    /// The headset may have taken a request all the same.
+    func testOffFollowsARefusedOn() {
+        headset.gazeRefusals = 1
+        let gaze = gaze()
+        frame(gaze)
+        XCTAssertEqual(requests(gaze), ["gaze on"])
+        gaze.linkLost()
         queue.sync {}
         XCTAssertEqual(events.all, ["gaze on", "gaze off"])
+    }
+
+    /// Nobody gets a gaze any more, so the headset is told to stop, and is not asked again.
+    func testALostGazeStreamSwitchesTheHeadsetOff() {
+        let gaze = gaze()
+        frame(gaze)
+        XCTAssertEqual(requests(gaze), ["gaze on"])
+        headset.gazeLost = true
+        XCTAssertEqual(asked(gaze, for: 3), [0])
+        XCTAssertEqual(asked(gaze, for: 2, wanted: false), [])
+        XCTAssertEqual(asked(gaze, for: 3), [])
+        XCTAssertEqual(events.all, ["gaze on", "gaze off"])
+    }
+
+    /// With the USB session over, nothing told the headset to stop.
+    func testTheLogSaysOffOnlyWhenTheRequestWentOut() {
+        for over in [false, true] {
+            let mark = "begin \(UUID().uuidString)"
+            ClientLogRing.note(mark)
+            headset.gazeOver = false
+            let gaze = gaze()
+            frame(gaze)
+            _ = requests(gaze)
+            headset.gazeOver = over
+            gaze.linkLost()
+            gaze.end()
+            let log = ClientLogRing.render(header: "").components(separatedBy: mark).last ?? ""
+            XCTAssertTrue(log.contains("vr gaze on\n"), log)
+            XCTAssertEqual(log.contains("vr gaze off"), !over, log)
+        }
+    }
+
+    /// The headset's own gate. No USB session is open, so each request fails or is left out.
+    func testTheHeadsetTakesNoReportBeforeOnOrAfterOff() throws {
+        let real = try XCTUnwrap(Psvr2Headset())
+        var report = Data(count: 328)
+        report.replaceSubrange(0..<2, with: Data("GS".utf8))
+        let gazeNs = { (ns: Int64) -> Int64? in
+            report.withUnsafeBytes { real.take(gaze: $0, at: ns) }
+            return real.gaze?.ns
+        }
+        XCTAssertNil(gazeNs(1))
+        XCTAssertThrowsError(try real.setGaze(true)) { XCTAssertEqual($0 as? Psvr2Error, .notOpen) }
+        XCTAssertNil(real.gaze)
+        XCTAssertEqual(gazeNs(2), 2)
+        XCTAssertFalse(try real.setGaze(false))
+        XCTAssertNil(real.gaze)
+        XCTAssertNil(gazeNs(3))
     }
 
     /// Two requests that take their full time would hold up the end for twice that. "Off" still goes
