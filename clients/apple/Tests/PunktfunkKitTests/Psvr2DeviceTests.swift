@@ -59,7 +59,7 @@ final class Psvr2DeviceTests: XCTestCase {
         }
     }
 
-    func testPoseAndGazeStartAtTheFirstMotionReport() {
+    func testTheOtherStreamsStartAtTheFirstMotionReport() {
         var gate = Psvr2ReadGate()
         XCTAssertEqual(gate.completed(.motion, status: kIOReturnSuccess, count: 0, capacity: 1024),
                        .deliver(count: 0, startOthers: false), "an empty read holds no motion sample")
@@ -182,6 +182,100 @@ final class Psvr2DeviceTests: XCTestCase {
         }
     }
 
+    /// The reads of a session's gaze stream that wait for a report.
+    private final class GazeReads {
+        var queued: [(buffer: NSMutableData, done: (IOReturn, Int) -> Void)] = []
+        var fails = false
+        /// The buffer of each read under way, none twice.
+        var slots: Set<ObjectIdentifier> { Set(queued.map { ObjectIdentifier($0.buffer) }) }
+        /// A report comes to the read that waits longest.
+        func report() { queued.removeFirst().done(kIOReturnSuccess, 4) }
+    }
+
+    /// A device with a session that has heard of motion. `sent` gets each control request, with the
+    /// number of gaze reads under way then.
+    private func gazeDevice(
+        _ reads: GazeReads, onReport: @escaping (Psvr2Device.Stream) -> Void = { _ in },
+        onLost: @escaping (Psvr2Device.Stream) -> Void = { _ in }, onEnd: @escaping () -> Void = {},
+        sent: @escaping ([UInt8], Int) -> Void
+    ) throws -> (Psvr2Device, motion: () -> Void) {
+        let session = Psvr2Device.Session(
+            queue: DispatchQueue(label: "psvr2"), streams: [.motion, .gaze],
+            onReport: { stream, _, _ in onReport(stream) }, onLost: { stream, _ in onLost(stream) },
+            onEnd: { _ in onEnd() })
+        var motion: [(IOReturn, Int) -> Void] = []
+        let buffer = { (n: Int) in NSMutableData(length: n)! }
+        session.reads = [
+            .init(buffer: buffer) { _, done in motion.append(done) },
+            .init(buffer: buffer) {
+                if reads.fails { throw Psvr2Error.io("stalled") }
+                reads.queued.append(($0, $1))
+            },
+        ]
+        session.control = { _, data in
+            sent([UInt8](data as Data), reads.queued.count)
+            return data.length
+        }
+        try session.start(.motion)
+        let device = Psvr2Device { _ in }
+        device.sessionObject = session
+        return (device, { motion.removeFirst()(kIOReturnSuccess, 4) })
+    }
+
+    /// Nobody's eyes are read before gaze is switched on or after it is switched off. The reads wait
+    /// already when the headset is asked, and one that outlasted a pause is not queued twice.
+    func testGazeIsReadBetweenOnAndOffAlone() throws {
+        let reads = GazeReads()
+        var sent: [(packet: UInt8, reads: Int)] = [], reports: [Psvr2Device.Stream] = []
+        let (device, motion) = try gazeDevice(reads, onReport: { reports.append($0) }) { sent.append(($0[2], $1)) }
+        for _ in 0..<8 { motion() }
+        XCTAssertEqual(reads.queued.count, 0, "nobody switched gaze on")
+        XCTAssertEqual(reports, Array(repeating: .motion, count: 8))
+        reports = []
+
+        try device.send(.gazeOn)
+        XCTAssertEqual(sent.map(\.reads), [4], "before the request")
+        reads.report()
+        XCTAssertEqual(reports, [], "it may have waited in the headset")
+        reads.report()
+        XCTAssertEqual(reports, [.gaze])
+        XCTAssertEqual(reads.slots.count, 4)
+
+        XCTAssertTrue(try device.gazeOff())
+        reads.report()
+        XCTAssertEqual(reads.queued.count, 3, "not queued again")
+        XCTAssertEqual(reports, [.gaze])
+
+        try device.send(.gazeOn)
+        XCTAssertEqual(reads.queued.count, 4)
+        XCTAssertEqual(reads.slots.count, 4, "each once")
+        reads.report()
+        XCTAssertEqual(reports, [.gaze], "the first one after the pause too")
+        reads.report()
+        XCTAssertEqual(reports, [.gaze, .gaze])
+        XCTAssertEqual(sent.map(\.packet), [1, 2, 1])
+        device.close()
+    }
+
+    func testGazeReadsThatDoNotStartEndGazeAlone() throws {
+        let reads = GazeReads()
+        reads.fails = true
+        var sent = 0, reports = 0, lost: [Psvr2Device.Stream] = [], ended = 0
+        let (device, motion) = try gazeDevice(
+            reads, onReport: { _ in reports += 1 }, onLost: { lost.append($0) }, onEnd: { ended += 1 }
+        ) { _, _ in sent += 1 }
+        motion()
+        for _ in 0..<2 {
+            XCTAssertThrowsError(try device.send(.gazeOn)) { error in
+                XCTAssertTrue("\(error)".hasPrefix("start psvr2 gaze reads: "), "\(error)")
+            }
+        }
+        motion()
+        XCTAssertEqual(lost, [.gaze])
+        XCTAssertEqual([sent, ended, reports], [0, 0, 2], "the headset is not asked, and motion goes on")
+        device.close()
+    }
+
     /// A session that reads gaze, with the gaze reads that wait for their end. No time passes for its
     /// repeat, which would need a headset.
     private func gazeSession(_ lost: @escaping (Psvr2Device.Stream) -> Void, _ onEnd: @escaping () -> Void)
@@ -197,6 +291,7 @@ final class Psvr2DeviceTests: XCTestCase {
         ]
         try session.start(.motion)
         motion[0](kIOReturnSuccess, 4)
+        try session.startGaze()
         session.wantGaze(at: .max)
         XCTAssertNotNil(session.timer)
         return (session, { gaze[0](kIOReturnOverrun, 0) })
@@ -222,12 +317,12 @@ final class Psvr2DeviceTests: XCTestCase {
                     XCTAssertTrue("\(error)".hasPrefix("send psvr2 report 0xc: "), "\(error)")
                 }
             } else {
-                try device.gazeOff()
+                XCTAssertTrue(try device.gazeOff())
             }
             XCTAssertEqual(sent, [[0x0C, 0, 2, 0, 0, 0, 0, 0]])
             XCTAssertFalse(device.gazeRearmArmed)
             device.close()
-            XCTAssertNoThrow(try device.gazeOff())
+            XCTAssertFalse(try device.gazeOff())
             XCTAssertEqual(sent.count, 1)
         }
     }
@@ -323,7 +418,7 @@ final class Psvr2DeviceTests: XCTestCase {
         try device.send(.gazeOn)
         XCTAssertTrue(device.gazeRearmArmed, "gaze on arms the re-arm")
         Thread.sleep(forTimeInterval: max(seconds - 2, 1))
-        try device.gazeOff()
+        XCTAssertTrue(try device.gazeOff())
         XCTAssertFalse(device.gazeRearmArmed, "gaze off stops the re-arm")
         Thread.sleep(forTimeInterval: 1)
         device.close()
@@ -341,12 +436,13 @@ final class Psvr2DeviceTests: XCTestCase {
         }
         // A motion report is a 32-byte header and 24-byte samples (`protocol.rs`).
         let samples = Double(tally.bytes[0] - 32 * tally.count[0]) / 24
-        print(String(format: "psvr2: %.0f motion samples a second; gaze reports before the SET: %d; lens calibration %d bytes, version %d",
-                     samples / wall, gazeBeforeSet, calibration.count, calibration.first ?? 0))
+        print(String(format: "psvr2: %.0f motion samples a second; lens calibration %d bytes, version %d",
+                     samples / wall, calibration.count, calibration.first ?? 0))
         XCTAssertNil(tally.ended)
         XCTAssertGreaterThan(tally.count[0], 0)
         XCTAssertLessThan(tally.first[0], tally.first[1], "motion before pose")
-        XCTAssertGreaterThan(tally.count[2], gazeBeforeSet, "gaze after its SET")
+        XCTAssertEqual(gazeBeforeSet, 0, "gaze is not read before its SET")
+        XCTAssertGreaterThan(tally.count[2], 0, "gaze after its SET")
 
         // Close from inside a report, then open again from the same callback.
         let inside = Tally(), reopened = Tally()
