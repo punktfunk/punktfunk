@@ -33,7 +33,11 @@ pub(crate) enum Typed {
     Text(Zeroizing<String>),
     Delete,
     Done,
+    /// Back, or a press outside of the keyboard. Focus goes back to the field.
     Close,
+    /// Return or Escape on a hardware keyboard. It closes the field too, and there a screen may send
+    /// focus on to the row that acts, so that the next Return does.
+    Return,
     /// A step up or down goes to the key called this.
     Go(String),
 }
@@ -43,7 +47,7 @@ impl Typed {
     pub(super) fn of(key: Hard) -> Option<Typed> {
         match key {
             Hard::Backspace => Some(Typed::Delete),
-            Hard::Return | Hard::Escape => Some(Typed::Close),
+            Hard::Return | Hard::Escape => Some(Typed::Return),
             _ => None,
         }
     }
@@ -118,7 +122,7 @@ impl Typing {
             }
             Typed::Delete => stay(text.pop().is_some()),
             Typed::Done => done,
-            Typed::Close => (Entry::Close, Some(MenuPulse::Confirm)),
+            Typed::Close | Typed::Return => (Entry::Close, Some(MenuPulse::Confirm)),
             Typed::Go(key) => {
                 fx.focus = Some(Focus::On(key));
                 stay(true)
