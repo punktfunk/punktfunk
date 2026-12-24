@@ -672,7 +672,15 @@ pub struct ConnectParams {
     /// verdict, then `timeout` for a session slot; `cancel` still ends it. `None`: `timeout`
     /// stands.
     pub on_pending: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called with a host's ML-DSA-87 pin that this connect learned and can't hand back: the
+    /// connect failed after it, or the caller had given up when the session landed. A connect
+    /// that returns a client keeps the pin in [`NativeClient::pq_pin`] and never calls this.
+    /// Runs on the connect's own thread, and may run after `connect` returned.
+    pub on_pq_pin: Option<PqKeep>,
 }
+
+/// Saves a host's ML-DSA-87 pin for [`ConnectParams::on_pq_pin`].
+pub type PqKeep = Arc<dyn Fn(PqPin) + Send + Sync>;
 
 /// How long the host parks a knock for its operator (`PENDING_APPROVAL_WAIT` in punktfunk-host)
 /// before it refuses with its own timeout.
@@ -757,6 +765,7 @@ impl ConnectParams {
             timeout,
             cancel: None,
             on_pending: None,
+            on_pq_pin: None,
         }
     }
 }

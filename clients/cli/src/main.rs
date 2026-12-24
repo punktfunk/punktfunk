@@ -1974,6 +1974,7 @@ from the config directory for a true factory reset."
             // A host this device moved on takes only its ML-DSA-87 certificate.
             pq,
             probe_only,
+            on_pq_pin: Some(trust::pq_keep(pin)),
             ..punktfunk_core::client::ConnectParams::new(
                 &host.addr,
                 host.port,
