@@ -1088,6 +1088,8 @@ mod tests {
         one_camera: [bool; 2],
         /// Per hand: the solver puts it on the other one's ring whenever that one is lit.
         on_other: [bool; 2],
+        /// Per hand: its reports pause while its lights flash on.
+        quiet: [bool; 2],
         /// Lights of the room that the cameras count.
         room: f64,
         /// Per hand: it does not lie still.
@@ -1138,6 +1140,7 @@ mod tests {
                 view: [1.0; 2],
                 one_camera: [false; 2],
                 on_other: [false; 2],
+                quiet: [false; 2],
                 room: 3.0,
                 moves: [true; 2],
                 mute: false,
@@ -1215,7 +1218,8 @@ mod tests {
                             let seen = if self.one_camera[h] { 10.0 } else { 50.0 };
                             lights += seen * self.view[h] * part.max(0.0);
                             lit[h] += usize::from(part > 0.2);
-                            placed[h] = part * self.view[h] > 0.2 && !self.one_camera[h];
+                            placed[h] =
+                                part * self.view[h] > 0.2 && !self.one_camera[h] && !self.quiet[h];
                             self.worst[h] = self.worst[h].max(off.abs());
                         }
                         all += 1;
@@ -1241,7 +1245,7 @@ mod tests {
                         let (_, way) = self.ways[h][n];
                         let burst = self.burst.filter(|_| sent < self.burst_until[h]);
                         let way = burst.map_or(way, |faster| -faster);
-                        if self.on[h] {
+                        if self.on[h] && !self.quiet[h] {
                             let report = Arrival::Report(h, self.ticks(h, sent) as u32);
                             (self.arriving).push((sent + way + self.longer[h], report));
                         }
@@ -2179,6 +2183,148 @@ mod tests {
             n += 1;
         }
         assert_eq!(w.timing.news(), Vec::<String>::new());
+    }
+
+    /// The left controller's reports pause for `ms`, and the timing is told as in the app.
+    fn pause_of(w: &mut World, ms: i64) {
+        w.quiet[0] = true;
+        w.run(500);
+        w.timing.silent(Side::Left);
+        w.run(ms - 500);
+        w.quiet[0] = false;
+    }
+
+    /// The Bluetooth link of the left controller gets slower or faster while that hand is out of
+    /// view. The cameras go on seeing the right one, so the lights of all cameras tell nothing.
+    #[test]
+    fn a_hand_whose_link_changed_out_of_view_gets_its_light_back() {
+        let mut waits = Vec::new();
+        for (seed, us) in (0..).zip([-1_500, -1_000, -800, 800, 1_000, 1_500]) {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919 + 3);
+            w.held(32_000);
+            w.view[0] = 0.0;
+            w.longer[0] = us * 1_000;
+            let right = w.run(60_000)[1];
+            w.view[0] = 1.0;
+            let lit = until_lit(&mut w, 120).unwrap_or(999.0);
+            println!("link {us} us: right lit {right:.3}, left after {lit} s");
+            assert!(w.timing.found(Side::Left));
+            assert_eq!([right, w.run(5_000)[1]], [1.0; 2], "{us}");
+            waits.push(lit);
+        }
+        assert!(waits.iter().all(|&s| s < 6.0), "{waits:?}");
+    }
+
+    /// The link changes by steps too small to be told from noise, one after the other, while both
+    /// hands are in view.
+    #[test]
+    fn small_changes_of_the_link_do_not_add_up() {
+        for step in [-300_000, 300_000] {
+            let mut w = World::new(KNOWN);
+            w.held(32_000);
+            let mut lit = [0.0; 2];
+            for _ in 0..8 {
+                w.longer[0] += step;
+                let now = w.run(35_000);
+                lit = [0, 1].map(|h| lit[h] + now[h] / 8.0);
+            }
+            println!("steps of {step} ns: lit {lit:?}");
+            assert!(lit[0] > 0.95 && lit[1] > 0.999, "{lit:?}");
+        }
+    }
+
+    /// Ten minutes of play like those of a session's log: the right hand in view, the left one in
+    /// and out of it, and each link's fastest way another one, up to 2.5 ms longer, every 20 to
+    /// 60 s.
+    #[test]
+    fn a_hand_that_comes_and_goes_is_lit_when_it_is_in_view() {
+        let (mut away, mut longest) = ([0.0, 0.0], 0.0f64);
+        for seed in 0..4 {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919 + 1);
+            w.slower = [0.5, -1.5, 8.5];
+            w.held(32_000);
+            let (mut link, mut turn, mut dark) = ([w.now; 2], w.now, 0.0f64);
+            for minute in 0..10 {
+                let (mut lit, mut of) = ([0.0; 2], 0.0);
+                for _ in 0..240 {
+                    for (h, at) in link.iter_mut().enumerate() {
+                        if w.now >= *at {
+                            w.longer[h] = w.random(2_500_000);
+                            *at = w.now + (20_000 + w.random(40_000)) * MS;
+                        }
+                    }
+                    if w.now >= turn {
+                        w.view[0] = 1.0 - w.view[0];
+                        turn = w.now + (5_000 + w.random(35_000)) * MS;
+                        dark = 0.0;
+                    }
+                    let now = w.run(250);
+                    let seen = w.view[0];
+                    lit = [lit[0] + now[0] * seen, lit[1] + now[1]];
+                    of += seen;
+                    dark = if now[0] < 0.1 { dark + seen / 4.0 } else { 0.0 };
+                    longest = longest.max(dark);
+                }
+                let light = w.timing.light(Side::Left).unwrap();
+                println!(
+                    "seed {seed} minute {minute}: left lit {:.0} of {:.0} s in view, right {:.0} \
+                     of 60, delay {} us, steps back {}, way {} us",
+                    lit[0] / 4.0,
+                    of / 4.0,
+                    lit[1] / 4.0,
+                    light.delay_ns.unwrap() / 1000,
+                    light.steps_back,
+                    light.way_ns.unwrap() / 1000,
+                );
+                assert!(w.timing.found(Side::Left) && w.timing.search.is_none());
+                away = [away[0] + of - lit[0], away[1] + 240.0 - lit[1]];
+            }
+        }
+        println!(
+            "dark in view: {:?} s of 40 min, {longest} s at once",
+            away.map(|a| a / 4.0)
+        );
+        assert!(longest < 6.0 && away[0] < 160.0 && away[1] < 40.0);
+    }
+
+    /// The reports of the left controller pause, and its lights flash on in plain view. They are not
+    /// the room's, and the right hand loses none of its own.
+    #[test]
+    fn a_pause_in_the_reports_costs_neither_hand_its_light() {
+        let mut all = Vec::new();
+        for (seed, ms) in (0..).zip([500, 3_000, 3_800, 20_000, 21_000]) {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919);
+            w.held(10_000);
+            pause_of(&mut w, ms);
+            let lit = w.run(15_000);
+            println!("pause {ms} ms: lit {lit:?} in the 15 s after it");
+            all.extend(lit);
+        }
+        assert!(all.iter().all(|&l| l > 0.99), "{all:?}");
+    }
+
+    /// The same with a connection that is lost and made anew: the controller flashes on without
+    /// one, and the search that follows does not take its lights for the room's.
+    #[test]
+    fn a_new_connection_finds_the_lights_that_still_flash() {
+        let mut waits = Vec::new();
+        for seed in 0..24 {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919);
+            w.held(10_000 + i64::from(seed) * 7);
+            w.quiet[0] = true;
+            w.run(1_000);
+            w.timing.gone(Side::Left);
+            w.run(1_000);
+            w.quiet[0] = false;
+            let from = w.now;
+            while !w.timing.found(Side::Left) && w.now < from + 60_000 * MS {
+                w.run(100);
+            }
+            waits.push((w.now - from) / MS);
+        }
+        waits.sort_unstable();
+        println!("found after, ms: {waits:?}");
+        assert!(waits[23] < 7_000, "{waits:?}");
     }
 
     /// Without a solver, as in the recorder, nothing tells: the delay stays, for the next
