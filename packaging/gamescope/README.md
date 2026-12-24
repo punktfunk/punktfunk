@@ -14,7 +14,7 @@ The patches here add the missing half, and nothing else. See
 | `0001-pipewire-offer-10-bit-BT.2020-PQ-capture-formats-HDR.patch` | Offer SPA `xRGB_210LE`/`xBGR_210LE` with MANDATORY SMPTE ST.2084 + BT.2020 props, map them to `DRM_FORMAT_XRGB2101010`/`XBGR2101010`, and composite them with `g_ScreenshotColorMgmtLutsHDR` + `EOTF_PQ` | **Yes** — offered against [gamescope#2126](https://github.com/ValveSoftware/gamescope/issues/2126) |
 | `0002-pipewire-optionally-composite-the-cursor-into-the-ca.patch` | `--pipewire-composite-cursor` (off by default): paint the pointer into the capture stream, using the same `MouseCursor::paint` call the scanout composite uses. Folded in, `0027`: With `--pipewire-composite-cursor`, the capture repaints on a shape change without motion (a busy cursor, the I-beam over text) and erases a cursor that hides without moving: `MouseCursor` counts its image rebuilds and the repaint test compares the count, and a hidden or empty image counts as not drawn, as in `MouseCursor::paint` | **Yes** — independently useful to any consumer with no cursor of its own |
 | `0003-headless-advertise-the-virtual-display-s-mode-and-re.patch` | Give `CHeadlessConnector` a real `GetModes()` + `GetValidDynamicRefreshRates()` from the resolved `-W`/`-H`/`-r`, report `GAMESCOPE_SCREEN_TYPE_EXTERNAL` so `update_mode_atoms` publishes the list, and add `--custom-refresh-rates` | **Yes** — a headless session that cannot report its own mode is a plain bug |
-| `0004-pipewire-composite-external-overlays-into-the-captur.patch` | `--pipewire-composite-external-overlay` (off by default) gates the external overlays upstream paints into the capture since 3.17.3: mangoapp's fps and stats readout and layer-shell overlays. Without the flag the node carries none of them. With it every overlay commit pushes a frame, mangoapp's too, so the readout moves over a still picture | **No** — upstream paints them on every stream that follows no single app |
+| `0004-pipewire-composite-external-overlays-into-the-captur.patch` | `--pipewire-composite-external-overlay` (off by default) gates the external overlays upstream paints into the capture since 3.17.3: mangoapp's fps and stats readout and layer-shell overlays. Without the flag the node carries none of them. With it an X11 overlay such as mangoapp is repainted with the next game frame, and over a still picture after 100 ms: a frame for each redraw would double the game's rate | **No** — upstream paints them on every stream that follows no single app |
 | `0005-punktfunk-stamp-the-version-banner-with-pfhdrN.patch` | Append `+pfhdr<N>` to the `--version` banner. It is the one patch that stamps: a new level edits its stamp line and adds one comment line above it | **No** — ours only, retired when the functional patches above land upstream |
 | `0006-punktfunk-never-destroy-the-Vulkan-device-or-output-.patch` | Give `g_device` and `g_output` storage that is never destroyed, so their destructors cannot call a Vulkan driver glibc has already unloaded at `exit()` | **Yes** — a plain static-destruction-order bug, not punktfunk-specific |
 | `0007-pipewire-never-leave-pw_buffer-user_data-pointing-at.patch` | Associate `pw_buffer->user_data` with its `pipewire_buffer` for every path out of `add_buffer`, clear it in `remove_buffer` (the last point both halves are known), and null-check the consumers — killing the use-after-free that aborted the session on every capture renegotiation | **Yes** — a plain use-after-free in the PipeWire buffer lifecycle |
@@ -185,10 +185,11 @@ The number is a **monotonic patch-set revision**, so one probe answers every cap
 | `+pfhdr51` | …on upstream 3.17.3 in 43 patches. Upstream carries the `--framerate-limit` cap, the Steam overlay repaint, the popup capture and the commit import order of `0060` itself; with `--pipewire-composite-external-overlay` the capture shows layer-shell overlays too (no new capability) |
 | `+pfhdr52` | …and a no-op ConfigureRequest is answered with the window's size on the server; on `+pfhdr51` Steam's interface can stay at 1280x800 in the top left corner of a larger display, seen with Steam's system composer on NVIDIA (no new capability) |
 | `+pfhdr53` | …and on NVIDIA the GPU queues ask for high priority; `+pfhdr52` asks for realtime, and beside another realtime gamescope that can leave the GPU refusing every new session until a restart (no new capability) |
+| `+pfhdr54` | …and a shown mangoapp no longer adds frames to the capture; on `+pfhdr53` each game frame goes out twice, up to the client's refresh rate, and a VRR client cannot follow the game (no new capability) |
 
 Require `+pfhdr10` for headless `--adaptive-sync` with a CLI cap: `+pfhdr9` clears that cap
 on the first paint unless Steam or a control command supplies an override. The Arch package is
-`3.17.3.pfhdr53-1`; its build checks the complete upstream version and capability level.
+`3.17.3.pfhdr54-1`; its build checks the complete upstream version and capability level.
 
 Bump it whenever a patch adds or changes something the host must know about before it spawns.
 The stamp is in `0005` alone: edit its `version_tag` line and add the level's comment line there.
@@ -391,6 +392,17 @@ waiting, at 200 fps under a 120 Hz limit. It needs a C++ compiler and no GPU. A 
 
 ```sh
 sh "$PF/packaging/gamescope/check-present-pace.sh" /path/to/patched/gamescope
+```
+
+### Overlay capture rate regression
+
+`check-overlay-capture-rate.sh` captures a 40 fps game with mangoapp hidden, then shown, then stops
+the game. It fails when the shown overlay adds frames, or when the last readout never arrives.
+`+pfhdr53` captures 230 frames in 3 s where the game drew 120. Run it in a user session with
+PipeWire, a GPU, `vkcube`, MangoHud, bubblewrap and GStreamer's `pipewiresrc`:
+
+```sh
+bash "$PF/packaging/gamescope/check-overlay-capture-rate.sh" "$STAGE/usr/bin/punktfunk-gamescope"
 ```
 
 ### Injected modifiers regression
