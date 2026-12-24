@@ -93,6 +93,19 @@ fn an_invite_survives_a_restart_in_an_owner_only_file() {
 }
 
 #[test]
+fn a_joiner_is_expected_until_the_last_sharing_invite_ends() {
+    let invites = open_at(file(), chosen);
+    let until = || invites.state().sharing_until();
+    let now = crate::clock::unix_secs();
+    invites.create(now + 9000, GRANT).unwrap();
+    assert_eq!(until(), 0, "its devices get a screen of their own");
+    let made = [60, 3600].map(|secs| invites.create(now + secs, Grant::DEFAULT).unwrap());
+    assert_eq!(until(), now + 3600);
+    invites.close(&made[1].id).unwrap();
+    assert_eq!(until(), now + 60);
+}
+
+#[test]
 fn an_ended_invite_is_not_open() {
     let invites = open_at(file(), chosen);
     let now = crate::clock::unix_secs();

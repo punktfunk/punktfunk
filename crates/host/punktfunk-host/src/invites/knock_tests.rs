@@ -6,7 +6,7 @@ use super::server::{MAX_PUNCHES, PUNCH_FOR, REGISTER_EVERY};
 use super::tests::{chosen, eventually, in_an_hour, open_with, FakeHost, FakeServer, GRANT};
 use super::*;
 use crate::native_pairing::RECONNECT_GRACE;
-use crate::vdisplay::policy::{fp_hex, ClientOverlay, ModeConflict, Topology};
+use crate::vdisplay::policy::{fp_hex, ClientOverlay, DisplayTarget, ModeConflict, Topology};
 use pf_invite::seal::{Denial, Keys, Knock};
 use pf_invite::Message;
 use std::net::UdpSocket;
@@ -320,6 +320,24 @@ fn a_friend_joins_the_live_stream_unless_it_gets_a_screen_of_its_own() {
         let saved = invites.displays.configured().is_some();
         assert_eq!(saved, shares_screen);
     }
+}
+
+/// The operator set the host to stream a monitor. A friend who gets no part of it, because
+/// another device streams it, still leaves the monitors on.
+#[test]
+fn a_friend_streams_the_monitor_the_host_is_set_to() {
+    let (invites, _, invite) = host(Grant::DEFAULT);
+    let monitor = Some(DisplayTarget::Monitor("DP-1".into()));
+    let set = invites.displays.update(|p| {
+        p.screen = monitor.clone();
+        true
+    });
+    assert!(set.unwrap());
+    let_in(&invites, &invite, FRIEND);
+    let friend = fp_hex(Some(FRIEND));
+    let policy = invites.displays.get();
+    assert_eq!(policy.screen_for(friend.as_deref(), false), monitor);
+    assert_eq!(shown(&invites), (ModeConflict::Join, Topology::Extend));
 }
 
 #[test]

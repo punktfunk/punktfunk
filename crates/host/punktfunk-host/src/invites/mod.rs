@@ -15,6 +15,7 @@ use pf_invite::seal::Answer;
 use pf_invite::Addrs;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -39,6 +40,17 @@ pub(crate) const DEFAULT_LIFETIME: i64 = 24 * 3600;
 pub(crate) const MAX_LIFETIME: i64 = 7 * 24 * 3600;
 /// The longest host label a client reads from a link, in characters.
 const MAX_NAME: usize = 64;
+
+/// When the last open invite whose devices share the operator's screen ends, in unix seconds. The
+/// capture layer has no handle to the invites and asks [`sharing_invite_open`].
+static SHARING_UNTIL: AtomicI64 = AtomicI64::new(0);
+
+/// Whether a device may yet be let in that joins the stream that is live. It has no display
+/// settings until then, so the display policy says nothing of it.
+#[cfg(target_os = "linux")]
+pub(crate) fn sharing_invite_open() -> bool {
+    crate::clock::unix_secs() < SHARING_UNTIL.load(Ordering::Relaxed)
+}
 
 /// What the operator picked for the devices of an invite: their access, and the screen they see.
 /// The access runs from the moment a device is let in, so its end is worked out then.
@@ -189,6 +201,12 @@ struct Kept {
 }
 
 impl State {
+    /// What [`SHARING_UNTIL`] holds for these invites.
+    fn sharing_until(&self) -> i64 {
+        let sharing = self.invites.iter().filter(|i| i.grant.shares_screen);
+        sharing.map(|i| i.expires_unix).max().unwrap_or(0)
+    }
+
     /// Takes out every invite `ended` picks, to be unregistered. True if any went.
     fn end(&mut self, ended: impl Fn(&Invite) -> bool) -> bool {
         let (gone, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.invites)
@@ -264,6 +282,7 @@ impl Invites {
             changed: Notify::new(),
         };
         invites.sweep(&mut invites.state());
+        SHARING_UNTIL.store(invites.state().sharing_until(), Ordering::Relaxed);
         invites
     }
 
@@ -405,7 +424,9 @@ impl Invites {
     fn save(&self, state: &State) -> std::io::Result<()> {
         let kept = serde_json::json!({ "invites": &state.invites, "devices": &state.devices });
         let bytes = serde_json::to_vec_pretty(&kept)?;
-        pf_paths::replace_secret_file(&self.path, &bytes)
+        pf_paths::replace_secret_file(&self.path, &bytes)?;
+        SHARING_UNTIL.store(state.sharing_until(), Ordering::Relaxed);
+        Ok(())
     }
 
     /// The link that opens the app, and the same invite as a web address.

@@ -526,8 +526,12 @@ pub fn capture_virtual_output(
             render_request,
             on_silence,
             deferred_cast: vout.deferred_cast,
-            // gamescope has one stream for every session on its screen.
-            share: gamescope && !gives_way && crate::vdisplay::policy::prefs().get().any_join(),
+            // gamescope has one stream for every session on its screen. A capture opened without
+            // this can't be joined later.
+            share: gamescope
+                && !gives_way
+                && (crate::vdisplay::policy::prefs().get().any_join()
+                    || crate::invites::sharing_invite_open()),
             gives_way,
             ..Default::default()
         },
