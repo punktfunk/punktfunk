@@ -74,7 +74,7 @@ fn run(model: &mut dyn Model, events: &str) -> String {
     frames.join(" ")
 }
 
-/// `vulkan_video.rs` `invalidate_ref_frames`; `vk_record.rs` `record_submit`,
+/// `vulkan_video.rs` `answer_loss`; `vk_record.rs` `record_submit`,
 /// `post_submit_bookkeeping`.
 struct VulkanToday {
     intra_refresh: Option<u32>,
@@ -95,11 +95,13 @@ impl Model for VulkanToday {
             b'+' | b'-' => self.floor = e == b'+',
             b'a' | b'l' => {
                 self.empty |= e == b'l';
-                // A decline leaves an earlier arm standing, and so does a wave that sweeps
-                // the loss.
+                // A wave that sweeps the loss leaves an earlier arm standing; a decline drops
+                // it.
                 let swept = self.wave.is_some_and(|w| !spoils(w, self.next_wire, e));
                 if !self.empty || (self.intra_refresh.is_some() && !swept) {
                     self.pending_loss = true;
+                } else if self.intra_refresh.is_none() {
+                    self.pending_loss = false;
                 }
             }
             _ => return Some(self.frame()),
@@ -172,7 +174,7 @@ fn refs(idr: bool, anchor: bool, acked: bool) -> FrameRef {
 
 /// Vulkan Video through the planner: the loss stays armed and resolves at frame-build, where
 /// a confirmed reference is looked up only when no loss is armed. A loss the wave in flight
-/// sweeps is not armed.
+/// sweeps is not armed, and a declined one drops an earlier arm.
 struct VulkanPlanned {
     policy: RecoveryPolicy,
     state: Recovery,
@@ -193,7 +195,8 @@ impl Model for VulkanPlanned {
                 self.empty |= e == b'l';
                 let wave = self.state.wave;
                 let swept = wave.is_some_and(|w| !spoils(w, self.next_wire, e));
-                self.armed |= !self.empty || (self.policy.cycle.is_some() && !swept);
+                let waves = self.policy.cycle.is_some();
+                self.armed = !self.empty || (waves && (self.armed || !swept));
             }
             _ => {
                 let armed = std::mem::take(&mut self.armed);
@@ -607,7 +610,7 @@ const VULKAN: &[Row] = &[
 /// A session with no intra refresh.
 const VULKAN_NO_WAVE: &[Row] = &[
     ("flff", "I . .", "a fresh loss is declined"),
-    ("falff", "I I .", "a stale arm takes the IDR"),
+    ("falff", "I . .", "a decline drops the earlier arm"),
 ];
 
 const VAAPI: &[Row] = &[

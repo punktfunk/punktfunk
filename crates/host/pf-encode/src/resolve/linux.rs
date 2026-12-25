@@ -1661,6 +1661,19 @@ mod tests {
         assert_eq!(r.wire_caps() & (av1 | hevc), av1 | hevc);
     }
 
+    /// A box whose Vulkan lists no device for the GPU has not answered: once the driver is up,
+    /// AV1 is offered without a restart. No device owns the empty node, on any box.
+    #[cfg(feature = "vulkan-encode")]
+    #[test]
+    fn a_gpu_missing_from_vulkan_is_asked_again() {
+        let r = Resolved::new(inputs("vaapi", FULL));
+        assert!(!r.can_encode_10bit(Codec::Av1));
+        assert!(!r.vulkan_answered(Codec::Av1));
+        r.probes.vulkan[1].fill(vulkan(true, true));
+        assert!(r.can_encode_10bit(Codec::Av1));
+        assert_ne!(r.wire_caps() & punktfunk_core::quic::CODEC_AV1, 0);
+    }
+
     /// Which backend writes 10-bit from an 8-bit SDR surface.
     #[test]
     fn the_sdr10_carry_follows_the_backend() {
