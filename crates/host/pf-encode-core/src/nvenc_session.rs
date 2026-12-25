@@ -513,6 +513,9 @@ pub struct NvSession {
     /// [`session_wave_cycle`] as the session opened. The recovery policy reads it every frame,
     /// and the open and every reconfigure present the same `intraRefreshCnt`.
     cycle: u32,
+    /// `NV_ENC_CAPS_SUPPORT_INTRA_REFRESH`; assumed until `query_caps`. Without it the open
+    /// refuses the intra refresh config as a bad parameter at every bitrate.
+    intra_refresh: bool,
     /// Post-clamp target: the open ladder and reconfigure both write what the session runs at.
     pub bitrate_bps: u64,
     pub buffer_fmt: nv::NV_ENC_BUFFER_FORMAT,
@@ -614,6 +617,7 @@ impl NvSession {
             height,
             fps,
             cycle: session_wave_cycle(codec, height, fps),
+            intra_refresh: true,
             bitrate_bps,
             buffer_fmt: nv::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12,
             bit_depth: 8,
@@ -684,9 +688,13 @@ impl NvSession {
     }
 
     /// Frames a forced intra refresh wave takes on this session ([`session_wave_cycle`]),
-    /// latched when it opens.
+    /// latched when it opens. 0 on a GPU without intra refresh.
     pub fn wave_cycle(&self) -> u32 {
-        self.cycle
+        if self.intra_refresh {
+            self.cycle
+        } else {
+            0
+        }
     }
 
     /// How this session recovers. The driver owns the sweep: it ignores a re-force mid-sweep,
@@ -779,6 +787,7 @@ impl NvSession {
         // wider than the hardware and silently encodes narrower (`max_forced_split_mode`).
         let engines = cap(C::NV_ENC_CAPS_NUM_ENCODER_ENGINES);
         let max_ltr = cap(C::NV_ENC_CAPS_NUM_MAX_LTR_FRAMES);
+        let intra_refresh = cap(C::NV_ENC_CAPS_SUPPORT_INTRA_REFRESH) != 0;
         // SAFETY: the probe session opened above; this is its only destroy.
         let _ = unsafe { (self.api.destroy_encoder)(enc) };
 
@@ -800,6 +809,7 @@ impl NvSession {
         self.custom_vbv = custom_vbv != 0;
         self.subframe_cap = subframe != 0;
         self.encoder_engines = engines.max(0) as u32;
+        self.intra_refresh = intra_refresh;
         let ltr_codec = matches!(self.codec, Codec::H264 | Codec::H265);
         self.ltr_frames = if self.rfi_supported && ltr_codec {
             (max_ltr.max(0) as u32).min(super::nvenc_core::LTR_FRAMES)
@@ -2254,7 +2264,6 @@ mod recovery_tests {
         init(*mut c_void, *mut nv::NV_ENC_INITIALIZE_PARAMS);
         reconfigure(*mut c_void, *mut nv::NV_ENC_RECONFIGURE_PARAMS);
         destroy(*mut c_void);
-        caps(*mut c_void, nv::GUID, *mut nv::NV_ENC_CAPS_PARAM, *mut core::ffi::c_int);
         guid_count(*mut c_void, *mut u32);
         guids(*mut c_void, *mut nv::GUID, u32, *mut u32);
         preset(
@@ -2277,6 +2286,19 @@ mod recovery_tests {
         static BUSY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// Invalidations the stub driver took on this test's thread.
         static INVALIDATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// The one capability the stub GPU lacks; every other cap reads 8192.
+        static LACKS: std::cell::Cell<Option<nv::NV_ENC_CAPS>> = const { std::cell::Cell::new(None) };
+    }
+
+    unsafe extern "C" fn caps(
+        _: *mut c_void,
+        _: nv::GUID,
+        param: *mut nv::NV_ENC_CAPS_PARAM,
+        out: *mut core::ffi::c_int,
+    ) -> nv::NVENCSTATUS {
+        // SAFETY: the session passes a live, version-set param and a live value.
+        unsafe { *out = i32::from(Some((*param).capsToQuery) != LACKS.get()) * 8192 };
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
     }
 
     unsafe extern "C" fn invalidate(_: *mut c_void, _: u64) -> nv::NVENCSTATUS {
@@ -2530,6 +2552,37 @@ mod recovery_tests {
         assert_eq!(s.wave, None);
         s.wave_heals = true;
         assert!(s.invalidate_ref_frames(0, 0), "a wave is armed");
+    }
+
+    /// A GPU without intra refresh opens without it, and a loss with no anchor is the caller's
+    /// keyframe.
+    #[test]
+    fn a_gpu_without_intra_refresh_never_waves() {
+        for (lacks, waves) in [
+            (None, true),
+            (
+                Some(nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_INTRA_REFRESH),
+                false,
+            ),
+        ] {
+            LACKS.set(lacks);
+            let mut s = coded(1);
+            let target = OpenTarget {
+                device_type: nv::NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_CUDA,
+                device: std::ptr::null_mut(),
+            };
+            // SAFETY: the stub driver never looks at the device.
+            unsafe { s.query_caps(target) }.expect("probed");
+            assert!(s.rfi_supported);
+            // SAFETY: the stub driver never looks at the session.
+            let mut cfg = unsafe { s.build_config(s.encoder, 1_000_000) }.expect("a config");
+            // SAFETY: an HEVC session's union arm is `hevcConfig`.
+            let hevc = unsafe { &mut cfg.encodeCodecConfig.hevcConfig };
+            assert_eq!(hevc.enableIntraRefresh() != 0, waves);
+            assert_eq!(s.wave_cycle() != 0, waves);
+            assert_eq!(s.invalidate_ref_frames(0, 0), waves);
+        }
+        LACKS.set(None);
     }
 
     /// Distrusted references anchor nothing, so a wave answers a loss, or the caller's
