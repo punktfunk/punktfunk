@@ -552,21 +552,28 @@ pub(crate) struct Sdr10 {
 /// [`Sdr10`] for a `codec` session of `encoder` on `compositor` and `gamescope_route`. An 8-bit
 /// desktop's SDR-10 only widens: a colour pass per frame for no source detail, and the operator
 /// opts in (`widen`). Our gamescope composites 10-bit SDR, and Windows 11 24H2 composes the
-/// virtual display in SDR wide colour unless this host saw it refused, with no opt-in. A session
-/// that `joins` a Windows display captures through WGC, which reads an SDR display at 8 bits.
+/// virtual display in SDR wide colour unless this host saw it refused, with no opt-in. A capture
+/// that `reads_8_bits` of the display delivers none of that ([`captures_sdr_at_8_bits`]).
 pub(crate) fn sdr10_for(
     compositor: Option<crate::vdisplay::Compositor>,
     gamescope_route: Option<&pf_vdisplay::GamescopeRoute>,
-    joins: bool,
+    reads_8_bits: bool,
     widen: bool,
     codec: crate::encode::Codec,
     encoder: &crate::encode::Resolved,
 ) -> Sdr10 {
-    let source = crate::capture::capturer_delivers_sdr10_for(compositor, gamescope_route)
-        && !(cfg!(windows) && joins);
+    let source =
+        crate::capture::capturer_delivers_sdr10_for(compositor, gamescope_route) && !reads_8_bits;
     let chain_ok =
         (widen || source) && codec_carries_sdr10(codec, source) && encoder.carries_sdr10(codec);
     Sdr10 { source, chain_ok }
+}
+
+/// Whether the session's capture reads an SDR display at 8 bits, however that display composes.
+/// Windows captures the session's own display through the driver, and a monitor the session
+/// mirrors or a display it `joins` through Windows Graphics Capture, which hands over BGRA.
+fn captures_sdr_at_8_bits(windows: bool, joins: bool, source: &ColourSource) -> bool {
+    windows && (joins || source.mirrored.is_some())
 }
 
 /// Codecs that carry 10-bit SDR. PyroWave on Linux widens 8-bit RGB to 10-bit codes in the
@@ -757,7 +764,8 @@ impl ColourProbes for Live<'_> {
         codec: crate::encode::Codec,
     ) -> Sdr10 {
         let route = source.gamescope_route.as_ref();
-        sdr10_for(source.compositor, route, joins, widen, codec, self.0)
+        let reads_8_bits = captures_sdr_at_8_bits(cfg!(windows), joins, source);
+        sdr10_for(source.compositor, route, reads_8_bits, widen, codec, self.0)
     }
 
     /// Windows adverts HDR for its display alone; the GPU then answers for the client's codec.
@@ -1424,6 +1432,23 @@ pub(crate) mod tests {
             mirrored: None,
         };
         colour_with(facts, source, codec, host)
+    }
+
+    /// On Windows only the session's own display is a 10-bit SDR source. Elsewhere the capture
+    /// of a joined or mirrored display reads what the compositor hands over.
+    #[test]
+    fn windows_reads_a_mirrored_or_joined_sdr_display_at_8_bits() {
+        for (joins, mirrored) in [(false, false), (false, true), (true, false), (true, true)] {
+            let source = ColourSource {
+                kind: SourceKind::Display,
+                compositor: None,
+                gamescope_route: None,
+                mirrored: mirrored.then(|| "DP-1".to_owned()),
+            };
+            let at_8_bits = |windows| captures_sdr_at_8_bits(windows, joins, &source);
+            assert_eq!(at_8_bits(true), joins || mirrored, "{joins} {mirrored}");
+            assert!(!at_8_bits(false), "{joins} {mirrored}");
+        }
     }
 
     /// Every codec that asks 4:4:4 of a host that can do everything: the closed gate, and the

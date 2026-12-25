@@ -85,13 +85,17 @@ VkQueueGlobalPriority pyrowave_device_get_global_priority(pyrowave_device device
 	return device->device.get_device_features().global_compute_priority;
 }
 
-pyrowave_result pyrowave_create_device_by_compat(
+// PUNKTFUNK LOCAL PATCH (patches/0024-device-on-adapter.patch), not upstream: the body of
+// pyrowave_create_device_by_compat. With lenient_luid a GPU that reports no LUID passes the
+// device_luid test. The first `skip` GPUs that match are passed over.
+static pyrowave_result create_device_matching(
 		// If non-zero, needs to match VkPhysicalDeviceProperties::vendorID/deviceID.
 		// Risks picking the wrong device if there are multiple ICDs for the same GPU.
 		uint32_t vid, uint32_t pid,
 		const pyrowave_uuid *device_uuid, // If non-NULL, needs to match VkPhysicalDeviceIDProperties::deviceUUID
 		const pyrowave_uuid *driver_uuid, // If non-NULL, needs to match VkPhysicalDeviceIDProperties::driverUUID
 		const pyrowave_luid *device_luid, // If non-NULL, needs to match VkPhysicalDeviceIDProperties::deviceLUID
+		bool lenient_luid, uint32_t skip,
 		VkQueueGlobalPriority global_priority,
 		pyrowave_device *device)
 {
@@ -171,10 +175,15 @@ pyrowave_result pyrowave_create_device_by_compat(
 			continue;
 		if (driver_uuid && memcmp(driver_uuid, ids.driverUUID, VK_UUID_SIZE) != 0)
 			continue;
-		if (device_luid && !ids.deviceLUIDValid)
+		if (device_luid && !ids.deviceLUIDValid && !lenient_luid)
 			continue;
-		if (device_luid && memcmp(device_luid, ids.deviceLUID, VK_LUID_SIZE) != 0)
+		if (device_luid && ids.deviceLUIDValid && memcmp(device_luid, ids.deviceLUID, VK_LUID_SIZE) != 0)
 			continue;
+		if (skip)
+		{
+			skip--;
+			continue;
+		}
 
 		ContextCreationFlags flags = CONTEXT_CREATION_ENABLE_VIDEO_FEATURE_ONLY_BIT;
 		if (global_priority == VK_QUEUE_GLOBAL_PRIORITY_REALTIME)
@@ -208,6 +217,21 @@ pyrowave_result pyrowave_create_device_by_compat(
 		pyrowave_device_set_queue_type(dev, VK_QUEUE_COMPUTE_BIT);
 
 	return PYROWAVE_SUCCESS;
+}
+
+pyrowave_result pyrowave_create_device_by_compat(
+		uint32_t vid, uint32_t pid, const pyrowave_uuid *device_uuid, const pyrowave_uuid *driver_uuid,
+		const pyrowave_luid *device_luid, VkQueueGlobalPriority global_priority, pyrowave_device *device)
+{
+	return create_device_matching(vid, pid, device_uuid, driver_uuid, device_luid, false, 0, global_priority, device);
+}
+
+// PUNKTFUNK LOCAL EXTENSION (patches/0024-device-on-adapter.patch), not upstream.
+pyrowave_result pyrowave_create_device_on_adapter(
+		uint32_t vid, uint32_t pid, const pyrowave_luid *device_luid, uint32_t skip, pyrowave_device *device)
+{
+	return create_device_matching(vid, pid, nullptr, nullptr, device_luid, true, skip,
+	                              VK_QUEUE_GLOBAL_PRIORITY_MEDIUM, device);
 }
 
 pyrowave_result pyrowave_create_default_device(pyrowave_device *device)
@@ -941,18 +965,33 @@ void pyrowave_image_destroy(pyrowave_image image)
 	device->next_frame_context();
 }
 
+// PUNKTFUNK LOCAL PATCH (patches/0023-encoder-view-sets.patch), not upstream: plane views per
+// set of images the caller rotates through, wrapped once and kept. A set past the last slot
+// replaces the oldest. The owner holds the views, so the frame context never recycles one that a
+// later frame still binds.
+struct PlaneViewSets
+{
+	struct Set
+	{
+		ImageHandle images[3];
+		ImageViewHandle views[3];
+		pyrowave_image_view key[3] = {};
+	};
+	Set sets[4];
+	unsigned next = 0;
+
+	bool get(Device *device, const pyrowave_gpu_buffers *buffers, VkImageUsageFlags usage,
+	         ViewBuffers &views);
+};
+
 struct pyrowave_encoder_opaque
 {
 	Device *device = nullptr;
 	pyrowave_device pyro_device = nullptr;
 	Encoder encoder;
 
-	// PUNKTFUNK: the plane views, wrapped once and kept while the caller passes the same
-	// images. Otherwise every frame creates three views and defers three destroys.
-	ImageHandle view_images[3];
-	ImageViewHandle views[3];
-	pyrowave_image_view view_key[3] = {};
-	bool views_ready = false;
+	// PUNKTFUNK: the views of the caller's planes, kept across frames.
+	PlaneViewSets plane_views;
 	ChromaSubsampling chroma = {};
 	int width = 0;
 	int height = 0;
@@ -1080,30 +1119,33 @@ static bool same_plane(const pyrowave_image_view &a, const pyrowave_image_view &
 	       a.swizzle == b.swizzle && a.layout == b.layout;
 }
 
-// PUNKTFUNK: the encoder's plane views, wrapped on the first encode of these images and
-// reused until the caller passes different ones. Held on the encoder, so the frame
-// context never recycles a view the next encode still binds.
-static bool cached_plane_views(pyrowave_encoder encoder, const pyrowave_gpu_buffers *buffers,
-                               ViewBuffers &views)
+bool PlaneViewSets::get(Device *device, const pyrowave_gpu_buffers *buffers, VkImageUsageFlags usage,
+                        ViewBuffers &views)
 {
-	bool same = encoder->views_ready;
-	for (int i = 0; same && i < 3; i++)
-		same = same_plane(encoder->view_key[i], buffers->planes[i]);
-	if (!same)
+	Set *found = nullptr;
+	for (auto &set : sets)
+	{
+		bool same = bool(set.views[0]);
+		for (int i = 0; same && i < 3; i++)
+			same = same_plane(set.key[i], buffers->planes[i]);
+		if (same)
+			found = &set;
+	}
+	if (!found)
 	{
 		WrappedViewBuffers fresh = {};
-		if (!fresh.wrap(encoder->device, buffers, VK_IMAGE_USAGE_SAMPLED_BIT))
+		if (!fresh.wrap(device, buffers, usage))
 			return false;
+		found = &sets[next++ % 4];
 		for (int i = 0; i < 3; i++)
 		{
-			encoder->view_images[i] = std::move(fresh.wrapped_images[i]);
-			encoder->views[i] = std::move(fresh.image_views[i]);
-			encoder->view_key[i] = buffers->planes[i];
+			found->images[i] = std::move(fresh.wrapped_images[i]);
+			found->views[i] = std::move(fresh.image_views[i]);
+			found->key[i] = buffers->planes[i];
 		}
-		encoder->views_ready = true;
 	}
 	for (int i = 0; i < 3; i++)
-		views.planes[i] = encoder->views[i].get();
+		views.planes[i] = found->views[i].get();
 	return true;
 }
 
@@ -1138,6 +1180,25 @@ static void pyrowave_device_signal_semaphore(Device *device, CommandBuffer::Type
 		if (signal)
 			device->submit_empty(queue_type, nullptr, signal.get());
 	}
+}
+
+// PUNKTFUNK LOCAL PATCH (patches/0022-report-gpu-errors.patch), not upstream. How long a
+// packetize call waits for the GPU. Windows encodes on a session's own thread, whose watchdog
+// calls a stall after 2 s.
+#ifdef _WIN32
+static constexpr uint64_t encode_wait_ns = 1500ull * 1000 * 1000;
+#else
+static constexpr uint64_t encode_wait_ns = UINT64_MAX;
+#endif
+
+// Waits for the last encode. On an error the bitstream is not that encode's.
+static pyrowave_result wait_for_encode(pyrowave_encoder encoder)
+{
+	auto &fence = encoder->contexts[encoder->context].queued_fence;
+	VkResult waited = fence ? fence->wait(encode_wait_ns) : VK_SUCCESS;
+	if (waited == VK_TIMEOUT)
+		return PYROWAVE_TIMEOUT;
+	return waited == VK_SUCCESS ? PYROWAVE_SUCCESS : PYROWAVE_ERROR_GENERIC;
 }
 
 static pyrowave_result
@@ -1275,6 +1336,15 @@ pyrowave_encoder_encode_gpu_inner(pyrowave_encoder encoder,
 
 	pyrowave_device_signal_semaphore(device, encoder->pyro_device->queue_type, release);
 
+	// PUNKTFUNK (patch 0022): the buffers still hold the frame before. Without them the packetize
+	// calls fail; the fence stays, for pyrowave_encoder_encode_is_ready.
+	if (device->take_submit_error() != VK_SUCCESS)
+	{
+		context.queued_meta.reset();
+		context.queued_bitstream.reset();
+		return PYROWAVE_ERROR_GENERIC;
+	}
+
 	return PYROWAVE_SUCCESS;
 }
 
@@ -1287,7 +1357,7 @@ pyrowave_encoder_encode_gpu(pyrowave_encoder encoder,
 {
 	auto *device = encoder->device;
 	ViewBuffers views = {};
-	if (!cached_plane_views(encoder, buffers, views))
+	if (!encoder->plane_views.get(device, buffers, VK_IMAGE_USAGE_SAMPLED_BIT, views))
 		return PYROWAVE_ERROR_OUT_OF_HOST_MEMORY;
 	views.range_scale = encoder->ycbcr_scaling_factor;
 	device->next_frame_context();
@@ -1679,8 +1749,8 @@ pyrowave_encoder_compute_num_packets_with_padding(
 	Util::set_thread_logging_interface(&null_logger);
 
 	auto &context = encoder->contexts[encoder->context];
-	if (context.queued_fence)
-		context.queued_fence->wait();
+	if (auto waited = wait_for_encode(encoder))
+		return waited;
 
 	if (!context.queued_meta)
 		return PYROWAVE_ERROR_GENERIC;
@@ -1709,8 +1779,8 @@ pyrowave_encoder_compute_num_critical_packets(
 	if (bands < 0 || bands > 4)
 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
 
-	if (context.queued_fence)
-		context.queued_fence->wait();
+	if (auto waited = wait_for_encode(encoder))
+		return waited;
 
 	if (!context.queued_meta)
 		return PYROWAVE_ERROR_GENERIC;
@@ -1730,8 +1800,8 @@ pyrowave_encoder_packetize_with_padding(
 
 	auto &context = encoder->contexts[encoder->context];
 
-	if (context.queued_fence)
-		context.queued_fence->wait();
+	if (auto waited = wait_for_encode(encoder))
+		return waited;
 
 	if (!context.queued_meta || !context.queued_bitstream)
 		return PYROWAVE_ERROR_GENERIC;
@@ -1755,8 +1825,8 @@ pyrowave_encoder_get_mapped_raw_bitstream(
 
 	auto &context = encoder->contexts[encoder->context];
 
-	if (context.queued_fence)
-		context.queued_fence->wait();
+	if (auto waited = wait_for_encode(encoder))
+		return waited;
 
 	if (!context.queued_meta || !context.queued_bitstream)
 		return PYROWAVE_ERROR_GENERIC;
@@ -1790,8 +1860,8 @@ pyrowave_encoder_compute_block_active_words(pyrowave_encoder encoder,
 
 	auto &context = encoder->contexts[encoder->context];
 
-	if (context.queued_fence)
-		context.queued_fence->wait();
+	if (auto waited = wait_for_encode(encoder))
+		return waited;
 
 	if (!context.queued_meta)
 		return PYROWAVE_ERROR_GENERIC;
@@ -1812,6 +1882,13 @@ pyrowave_encoder_packetize(pyrowave_encoder encoder, pyrowave_packet *packets, s
 void pyrowave_encoder_set_ycbcr_scaling_factor(pyrowave_encoder encoder, float factor)
 {
 	encoder->ycbcr_scaling_factor = factor;
+}
+
+// PUNKTFUNK LOCAL EXTENSION (patches/0022-report-gpu-errors.patch), not upstream.
+bool pyrowave_encoder_encode_is_ready(pyrowave_encoder encoder)
+{
+	auto &fence = encoder->contexts[encoder->context].queued_fence;
+	return !fence || fence->wait(0) != VK_TIMEOUT;
 }
 
 // PUNKTFUNK LOCAL EXTENSION (patches/0007-encoder-sequence-override.patch), not upstream.
@@ -1852,17 +1929,9 @@ struct pyrowave_decoder_opaque
 		Fence fence;
 	} contexts[PYROWAVE_MAX_FRAME_CONTEXTS];
 
-	// PUNKTFUNK: plane views per output set the caller rotates through, wrapped once and
-	// kept. Stable views keep Granite's framebuffer cache hitting; fresh ones made and
-	// destroyed a framebuffer every frame. A set past the last slot replaces the oldest.
-	struct CachedViews
-	{
-		ImageHandle images[3];
-		ImageViewHandle views[3];
-		pyrowave_image_view key[3] = {};
-	};
-	CachedViews view_sets[4];
-	unsigned next_view_set = 0;
+	// PUNKTFUNK: the views of the caller's output sets, kept across frames: stable views keep
+	// Granite's framebuffer cache hitting.
+	PlaneViewSets plane_views;
 };
 
 bool pyrowave_decoder_device_prefers_fragment_path(pyrowave_device device)
@@ -1985,38 +2054,6 @@ bool pyrowave_decoder_decode_is_ready_with_sideband(pyrowave_decoder decoder, bo
 	                                        active_block_mask, word_count);
 }
 
-// PUNKTFUNK: the decoder's plane views for these planes, from the cache or wrapped now.
-static bool cached_decoder_views(pyrowave_decoder decoder, const pyrowave_gpu_buffers *buffers,
-                                 ViewBuffers &views)
-{
-	pyrowave_decoder_opaque::CachedViews *set = nullptr;
-	for (auto &cached : decoder->view_sets)
-	{
-		bool same = bool(cached.views[0]);
-		for (int i = 0; same && i < 3; i++)
-			same = same_plane(cached.key[i], buffers->planes[i]);
-		if (same)
-			set = &cached;
-	}
-	if (!set)
-	{
-		WrappedViewBuffers fresh = {};
-		if (!fresh.wrap(decoder->device, buffers,
-		                decoder->fragment_path ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_STORAGE_BIT))
-			return false;
-		set = &decoder->view_sets[decoder->next_view_set++ % 4];
-		for (int i = 0; i < 3; i++)
-		{
-			set->images[i] = std::move(fresh.wrapped_images[i]);
-			set->views[i] = std::move(fresh.image_views[i]);
-			set->key[i] = buffers->planes[i];
-		}
-	}
-	for (int i = 0; i < 3; i++)
-		views.planes[i] = set->views[i].get();
-	return true;
-}
-
 pyrowave_result
 pyrowave_decoder_decode_gpu_buffer(pyrowave_decoder decoder,
                                    const pyrowave_gpu_sync_operation *acquire,
@@ -2036,7 +2073,9 @@ pyrowave_decoder_decode_gpu_buffer(pyrowave_decoder decoder,
 	device->next_frame_context();
 
 	ViewBuffers views = {};
-	if (!cached_decoder_views(decoder, buffers, views))
+	if (!decoder->plane_views.get(device, buffers,
+	                              decoder->fragment_path ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_STORAGE_BIT,
+	                              views))
 		return PYROWAVE_ERROR_OUT_OF_HOST_MEMORY;
 	views.range_scale = decoder->ycbcr_scaling_factor;
 
@@ -2320,7 +2359,8 @@ pyrowave_decoder_decode_cpu_buffer_complete(pyrowave_decoder decoder, const pyro
 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
 
 	auto *device = decoder->device;
-	context.fence->wait();
+	if (context.fence->wait() != VK_SUCCESS)
+		return PYROWAVE_ERROR_GENERIC;
 
 	for (int plane = 0; plane < 3; plane++)
 	{
