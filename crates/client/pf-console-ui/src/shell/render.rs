@@ -374,7 +374,6 @@ impl Shell {
         let near = (mix - bg_target).abs() < 0.005;
         self.backdrop.borrow_mut().bg_mix = if near { bg_target } else { mix };
         self.step_cards(dt);
-        self.step_toast(t);
         self.ui.foot = (1.0 - self.toast_on_bar(t)) as f32;
 
         let tree = self.picture.tree().clone();

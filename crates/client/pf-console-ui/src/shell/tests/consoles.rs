@@ -725,6 +725,10 @@ fn a_closed_sides_controllers_are_told_where_they_land() {
     assert_eq!(toast(&streaming), None, "a stream side says nothing");
     let (t, step) = s.fake_clock.unwrap();
     s.fake_clock = Some((t + crate::theme::fade::NOTICE_LIFE, step));
+    s.in_stream = true;
+    s.sync();
+    assert_eq!(toast(&s), None, "over a stream the next one waits");
+    s.in_stream = false;
     frame(&mut s);
     assert_eq!(toast(&s), said(3), "the next controller's notice follows");
 }

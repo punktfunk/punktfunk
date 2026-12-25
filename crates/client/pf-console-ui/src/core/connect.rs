@@ -193,6 +193,8 @@ pub(crate) enum Event {
     CardOver,
     /// The host holds the dial: it asks its operator, or, with a line, starts a desktop.
     Held(Option<String>),
+    /// Everyone on this side moves to that one, and nothing dials here any more.
+    Join(SideId),
     /// The dial is over, however it went.
     Ended,
     /// The person takes the connect back.
@@ -238,6 +240,7 @@ pub(crate) fn step(connect: &mut Connect, event: Event, around: &Around) -> Vec<
             }
             Vec::new()
         }
+        Event::Join(side) => vec![join(connect, side)],
         // An ask or a seat wait comes before any dial and stays.
         Event::Ended => {
             drop_card(connect);
@@ -261,6 +264,11 @@ pub(crate) fn step(connect: &mut Connect, event: Event, around: &Around) -> Vec<
     }
 }
 
+fn join(connect: &mut Connect, side: SideId) -> Effect {
+    *connect = Connect::Idle;
+    Effect::Join(side)
+}
+
 /// An ask under the card goes on waiting.
 fn drop_card(connect: &mut Connect) {
     match connect {
@@ -282,7 +290,7 @@ fn press(
 ) -> Vec<Effect> {
     let Some(ask) = ask else {
         return vec![match around.others.first() {
-            Some((side, _)) if intent.seat.is_none() => Effect::Join(*side),
+            Some((side, _)) if intent.seat.is_none() => join(connect, *side),
             _ => Effect::Seat(Box::new(intent)),
         }];
     };
@@ -631,6 +639,22 @@ mod tests {
                 Connect::Idle,
                 press(None),
                 beside(None),
+                Connect::Idle,
+                vec![Effect::Join(side())],
+            ),
+            (
+                "the card of a connect that joins another side goes",
+                Connect::Connecting(card()),
+                press(None),
+                beside(None),
+                Connect::Idle,
+                vec![Effect::Join(side())],
+            ),
+            (
+                "a side joined from the question leaves no connect here",
+                Connect::Connecting(card()),
+                Event::Join(side()),
+                alone(),
                 Connect::Idle,
                 vec![Effect::Join(side())],
             ),

@@ -71,7 +71,7 @@ pub(crate) enum Event {
         bytes: Arc<[u8]>,
     },
     /// The hosts, or how far the console stands from its roots, are not what they were; or what shows
-    /// is unsettled ([`Now::unsettled`]).
+    /// is unsettled. It comes after everything else that is new.
     Stage,
     /// The title a connect dials for, now that its shelf lists it.
     TitleListed(Box<LibraryGame>),
@@ -98,7 +98,16 @@ pub(crate) struct Stage {
     pub games: bool,
     /// A connect or a stream is up.
     pub dialing: bool,
+    /// Home rests on a host whose games are not there, a root that can take focus has none or the
+    /// other way round, or a notice waits with no toast in front. The shell ends each as it hears
+    /// of it.
+    pub unsettled: bool,
 }
+
+/// How often one call says that the stage changed. A change takes one, and a second when the shell
+/// answers it with another root. Twice that is room enough; a stage that goes back and forth waits
+/// for the next call, so that no call runs for ever.
+const STAGES: u8 = 4;
 
 /// The shell as it stands: the slots to read, and which of them a screen on top waits for.
 pub(crate) struct Now<'a> {
@@ -109,10 +118,6 @@ pub(crate) struct Now<'a> {
     /// The raw test runs: for the controller named, else for whichever is pressed.
     pub testing: Option<Option<&'a str>>,
     pub ordering: bool,
-    pub stage: Stage,
-    /// Home rests on a host whose games are not there, or a root that can take focus has none, or
-    /// the other way round. The shell ends each as it hears of it.
-    pub unsettled: bool,
     /// A screen takes the test's readings.
     pub readings: bool,
     pub licenses: bool,
@@ -139,8 +144,11 @@ pub(crate) struct Events {
     speed: Option<SpeedStatus>,
     testing: bool,
     ordering: bool,
-    /// `None` before the first call, and once the roots are other ones.
+    /// As the shell last heard of it, and settled by then. `None` before the first call, and once
+    /// the hosts or the roots are other ones.
     stage: Option<Stage>,
+    /// How often this call has said so ([`STAGES`]).
+    stages: u8,
     scans: bool,
     shelf: bool,
     downloads: bool,
@@ -179,8 +187,10 @@ impl Events {
         let settings = fresh.as_ref().unwrap_or(now.settings);
         let look = self.look_moved(settings);
         let hosts = self.hosts_moved(now.console, settings);
-        let staged = hosts.is_some() || now.unsettled || self.stage != Some(now.stage);
-        self.stage = Some(now.stage);
+        if hosts.is_some() {
+            self.restage();
+        }
+        self.stages = 0;
         self.queue.extend(fresh.map(Box::new).map(Event::Settings));
         self.queue.extend(look.then_some(Event::Look));
         self.queue.extend(hosts.map(Event::Hosts));
@@ -219,9 +229,6 @@ impl Events {
         let pictures = now.console.take_avatars().into_iter();
         self.queue
             .extend(pictures.map(|(url, bytes)| Event::Avatar { url, bytes }));
-        if staged {
-            self.queue.push_back(Event::Stage);
-        }
         self.read_launch(now);
         if std::mem::replace(&mut self.shelf, now.shelf) != now.shelf {
             self.queue.push_back(Event::Shelf);
@@ -233,10 +240,20 @@ impl Events {
     }
 
     /// The next event at the time `t`, or `None` once the shell has acted on all of them. What a
-    /// slot held comes before a deadline: an answer that is there beats the wait for it.
-    pub(crate) fn next(&mut self, t: f64) -> Option<Event> {
+    /// slot held comes before a deadline: an answer that is there beats the wait for it. `stage` is
+    /// as the events before this one left it, so what they changed is said in the same call.
+    pub(crate) fn next(&mut self, t: f64, stage: Stage) -> Option<Event> {
         let held = self.queue.pop_front();
-        held.or_else(|| self.timers.tick(t).map(Event::Due))
+        let held = held.or_else(|| self.timers.tick(t).map(Event::Due));
+        if held.is_some() || self.stage == Some(stage) || self.stages == STAGES {
+            return held;
+        }
+        self.stages += 1;
+        self.stage = Some(Stage {
+            unsettled: false,
+            ..stage
+        });
+        Some(Event::Stage)
     }
 
     /// `timer` ends at the time `at`, whenever it was to end before.
@@ -252,7 +269,7 @@ impl Events {
         self.timers.armed(timer)
     }
 
-    /// The console has other roots now, which may look the same from here.
+    /// The hosts or the console's roots are other ones now, which may look the same from here.
     pub(crate) fn restage(&mut self) {
         self.stage = None;
     }
@@ -391,6 +408,7 @@ mod tests {
         settings: Settings,
         testing: Option<Option<&'static str>>,
         waits: bool,
+        stage: Stage,
         events: Events,
     }
 
@@ -405,6 +423,7 @@ mod tests {
             settings,
             testing: None,
             waits: false,
+            stage: Stage::default(),
             events: Events::new(seen),
         }
     }
@@ -425,12 +444,10 @@ mod tests {
                 title: self.waits.then_some(("steam:570", false)),
                 hidden: self.waits.then_some(("aa11", "kid")),
                 ordering: self.waits,
-                stage: Stage::default(),
-                unsettled: false,
             };
             let scans = |adapter| self.waits && adapter == BtAdapter::On;
             self.events.sync(&now, scans, |fp| fp == "aa11");
-            std::iter::from_fn(|| self.events.next(0.0))
+            std::iter::from_fn(|| self.events.next(0.0, self.stage))
                 .map(name)
                 .collect()
         }
@@ -685,6 +702,24 @@ mod tests {
         assert_eq!(b.sync(), ["Hosts", "Stage"]);
         b.events.restage();
         assert_eq!(b.sync(), ["Stage"], "other roots");
+    }
+
+    /// A stage is said once, after all else. One that no event settles ends the call all the same.
+    #[test]
+    fn a_stage_is_said_last_and_never_for_ever() {
+        let mut b = bed();
+        b.sync();
+        b.stage.home = true;
+        b.console.set_notice("Saved".into());
+        b.events.arm(Timer::OkHold, 0.0);
+        assert_eq!(b.sync(), ["Notice", "Due", "Stage"]);
+        assert!(b.sync().is_empty());
+        b.stage.unsettled = true;
+        for _ in 0..2 {
+            assert_eq!(b.sync(), ["Stage"; STAGES as usize]);
+        }
+        b.stage.unsettled = false;
+        assert!(b.sync().is_empty(), "settled");
     }
 
     /// A deadline waits for what the slots held to be acted on.
