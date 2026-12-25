@@ -228,6 +228,8 @@ mod tests {
         let from_host = args(&["--fd", "3", "--parent", "4711"]);
         assert!(host_lives(&from_host, 4711));
         assert!(!host_lives(&from_host, 1));
+        let convert = args(&["zerocopy-worker", "--fd", "3", "--parent", "4711"]);
+        assert!(host_lives(&convert, 4711) && !host_lives(&convert, 1));
         assert!(host_lives(&args(&["zerocopy-worker", "--fd", "3"]), 1));
     }
 
