@@ -18,6 +18,7 @@
     "management-api",
     "writing-plugins",
     "embedding",
+    "session-process",
     "---Internals---",
     "multi-seat-contract"
   ]

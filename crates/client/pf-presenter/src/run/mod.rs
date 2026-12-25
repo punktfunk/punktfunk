@@ -6,10 +6,9 @@
 //! exits when it ends. **browse** (`run_browse`) idles the console library between
 //! streams; overlay actions launch, session end returns to the library.
 //!
-//! Stdout is the machine interface. With `json_status`, `{"ready":true}` after the first
-//! presented frame; then once per window while the overlay tier is not Off: `stats: …`
-//! (the Advanced Detailed text, lines joined by ` | `) and `stats-json: …` (the snapshot).
-//! Logs go to stderr.
+//! Stdout is the machine interface ([`SessionLine`]). With `json_status`, `ready` after the
+//! first presented frame. Once per window, `stats` with the snapshot: while the overlay tier
+//! is not Off, and at every tier under [`SessionOpts::control`]. Logs go to stderr.
 //!
 //! Each pass runs the same phases in order: SDL events and the input ticks (`events.rs`),
 //! browse actions and the session drain (`stream.rs`), the overlay (`shell.rs`), then the
@@ -51,6 +50,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod aim;
+mod control;
 mod events;
 mod map;
 mod overlay_facts;
@@ -78,7 +78,8 @@ pub struct SessionOpts {
     /// Desktop top-left; `None` = primary-display center. Shells pass their own window so
     /// the stream opens on the same monitor (fullscreen follows that display).
     pub window_pos: Option<(i32, i32)>,
-    /// OSD tier at start; also gates stdout `stats:` lines. A shortcut cycles it live.
+    /// The overlay's tier at start; a shortcut cycles it live. Off writes no `stats` line,
+    /// unless [`Self::control`] is set.
     pub stats_verbosity: StatsVerbosity,
     /// Per stream. A mouse-only client leaves the default and never sees a finger.
     pub touch_mode: TouchMode,
@@ -98,6 +99,9 @@ pub struct SessionOpts {
     /// Prefer a present mode that drives VRR when the session starts fullscreen.
     pub allow_vrr: bool,
     pub json_status: bool,
+    /// The parent's commands for the first side's stream, and the `state` line that answers
+    /// them ([`pf_client_core::session_control`]).
+    pub control: Option<std::sync::mpsc::Receiver<pf_client_core::session_control::Received>>,
     /// Once on `Connected`: host fingerprint and Welcome's management-API port (`0` = none).
     /// This loop stays store-agnostic. The port is the one moment a client has it without mDNS.
     pub on_connected: Option<ConnectedFn>,
@@ -357,6 +361,7 @@ struct Shell {
     sdl_video: sdl3::VideoSubsystem,
     sdl: sdl3::Sdl,
     opts: SessionOpts,
+    control: control::Control,
     /// Browse mode: the console idles between streams.
     browse: bool,
     pad_absence: PadAbsence,
@@ -747,6 +752,9 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             sh.lean_tick(&sides);
             for side in sides.iter_mut() {
                 sh.ring_tick(side);
+            }
+            if let ControlFlow::Break(outcome) = sh.control_tick(&mut sides) {
+                break 'main outcome;
             }
             sh.overlay_tick(&mut sides)?;
 

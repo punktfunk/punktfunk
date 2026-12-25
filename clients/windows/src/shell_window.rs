@@ -82,7 +82,7 @@ fn set_icon(hwnd: HWND) {
 }
 
 /// Hide the shell while a spawned session window is up. Called on the child's
-/// `{"ready":true}` (its window has presented — never earlier, so a failed connect keeps
+/// `ready` line (its window has presented — never earlier, so a failed connect keeps
 /// the shell in view with its error banner).
 pub(crate) fn hide() {
     if let Some(h) = shell_hwnd() {

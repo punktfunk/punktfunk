@@ -208,6 +208,7 @@ impl Shell {
             sdl_video: video,
             sdl,
             opts,
+            control: control::Control::default(),
             browse,
             pad_absence: PadAbsence::default(),
             layout: Sides::new(1),

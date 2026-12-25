@@ -1,0 +1,151 @@
+---
+title: Embed the player (child process)
+description: Start punktfunk-session from your own app, follow it on stdout and steer it on stdin — the JSON lines in both directions, the exit codes and an example.
+---
+
+Start `punktfunk-session` as a child of your app and you get the whole player: the window, decode,
+audio and controllers. It reports on stdout, and with `--ctl-stdin` it takes commands on stdin
+while it streams. To write the player yourself, [link the core](/docs/developers/embedding)
+instead.
+
+```mermaid One JSON message a line, in both directions
+sequenceDiagram
+  participant App as Your app
+  participant Player as punktfunk-session
+  Player->>App: hello
+  Player->>App: ready
+  App->>Player: mute
+  Player->>App: state
+  App->>Player: quit
+```
+
+## Start it
+
+Pair the device with the host first: [`punktfunk pair`](/docs/clients#scripting-the-punktfunk-cli)
+does it without a window. The player never dials a host it holds no fingerprint for.
+
+```sh
+punktfunk-session --connect 192.168.1.20 --ctl-stdin
+```
+
+Pipe all three streams. Stdout carries only messages, stderr the log, and stdin your commands.
+`punktfunk-session` with no arguments prints its other flags.
+
+## One line, one message
+
+- A line is one JSON object with one key: `{"name":{…}}`. The key names the message, and its
+  value holds the fields.
+- Skip a name you don't know, and a field you don't know. Messages and fields get added; none
+  changes its meaning.
+- On stdin, a command with one value is written short, as `{"mute":true}`, and a command with
+  no value is its name, as `"quit"`.
+
+## What the player writes
+
+| Message | When | Fields |
+|---|---|---|
+| `hello` | First, before anything else | `version`, and `commands`: the commands this build reads on stdin, empty without `--ctl-stdin` |
+| `start` | The host is preparing the first picture | `stage`, and `percent` from 0 to 100 or `null` |
+| `awaiting_approval` | The host waits for its owner to approve this device | none |
+| `ready` | The first picture is on screen | none |
+| `state` | With `--ctl-stdin`: once connected, then on each change | [What the commands set](#what-you-write) |
+| `stats` | Once a second while the statistics overlay is on, and always with `--ctl-stdin` | Every figure of the [statistics overlay](/docs/stats) |
+| `rejected` | A line on stdin was not applied | [`line`, `reason`, `detail`](#when-a-line-is-not-applied) |
+| `error` | The session failed, and the process exits | `message`, and `trust_rejected`, `refused` or `invite` when one applies |
+| `ended` | The host ended the session, or the connection was lost | `message` |
+
+`start.stage` is a number: `0` starting, `1` closing Steam on the host's own screen, `2` starting
+Steam, `3` Steam downloads an update, `4` Steam installs it.
+
+`error.message` and `ended.message` are sentences for the person, in their language. Branch on
+the other fields: `trust_rejected` says the device must pair again, and `refused` is the host's
+reason as a word, such as `profile-locked` or `no-seat`.
+
+A person who closes the window gets no last message: stdout ends, and the exit code is `0`.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | The session ended: someone quit it, the host ended it, or the connection was lost |
+| `2` | The connection failed |
+| `3` | The host's identity did not match, or the device is not paired |
+| `4` | The window did not start |
+
+Punktfunk's own apps pass further flags and read two more messages, `window` and `joined`.
+
+## What you write
+
+| Line | Effect |
+|---|---|
+| `"quit"` | Ends the session as closing the window does. The host is told, and the exit code is `0`. |
+| `{"mode":{"w":1920,"h":1080,"hz":60}}` | Asks the host for another mode. `hz` takes a fraction, as `59.94`. |
+| `{"mute":true}` | Silences this device's speakers. The host keeps its sound. |
+| `{"stats":"off"}` | Sets the statistics overlay to `off`, `compact`, `normal` or `detailed`. The `stats` message keeps coming. |
+| `{"mouse":"desktop"}` | Sets the mouse to `capture` or `desktop`. |
+| `{"fullscreen":true}` | Enters or leaves fullscreen. |
+
+A value is a state, never a toggle: send what you want, whatever the player has. The player
+answers with `state`, which holds one field for each command, in the command's own form:
+
+```json
+{"state":{"mode":{"w":1920,"h":1080,"hz":60},"mute":false,"stats":"off","mouse":"capture","fullscreen":true}}
+```
+
+`state` also comes when the person changes one of these in the player, so your controls can show
+it without keeping count.
+
+A command sent before the session is connected waits and runs then. `"quit"` runs at once.
+
+<Callout type="warn">
+Closing stdin ends the session, as `"quit"` does, so a parent that crashes leaves no player
+behind. Keep the pipe open for as long as the stream should run.
+</Callout>
+
+### When a line is not applied
+
+```json
+{"rejected":{"line":"{\"volume\":3}","reason":"unknown","detail":"no command named volume in this build"}}
+```
+
+| `reason` | Meaning |
+|---|---|
+| `unknown` | This build has no such command. Read `hello.commands` before you offer a control. |
+| `invalid` | The line is not a command, or its value has the wrong form. |
+| `unavailable` | The session can't apply it: the mouse stays captured while the host is in Game Mode. |
+| `refused` | The host refused the mode. |
+
+`detail` is English, for your log. Branch on `reason`.
+
+## Example
+
+Starts a stream, turns the overlay off, asks for 720p, and quits after thirty seconds.
+
+```python
+import json
+import subprocess
+
+player = subprocess.Popen(
+    ["punktfunk-session", "--connect", "192.168.1.20", "--ctl-stdin"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
+)
+
+def send(command):
+    player.stdin.write(json.dumps(command) + "\n")
+    player.stdin.flush()
+
+seconds = 0
+for line in player.stdout:
+    (name, body), = json.loads(line).items()
+    if name == "ready":
+        send({"stats": "off"})
+        send({"mode": {"w": 1280, "h": 720, "hz": 60}})
+    elif name == "state":
+        print("mode", body["mode"], "muted", body["mute"])
+    elif name == "stats":
+        seconds += 1
+        if seconds == 30:
+            send("quit")
+    elif name in ("rejected", "error", "ended"):
+        print(name, body)
+
+print("exit code", player.wait())
+```

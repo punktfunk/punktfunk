@@ -10,7 +10,7 @@ use pf_l10n::{common, desktop};
 use std::sync::Arc;
 use windows_reactor::*;
 
-/// One HUD refresh: the session child's latest `stats-json:` window, mirrored into root state
+/// One HUD refresh: the session child's latest `stats` window, mirrored into root state
 /// by the poll thread (`pf-hud`) and passed down as a prop.
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct HudSample {

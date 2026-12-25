@@ -188,9 +188,10 @@ browser measures no offset, so it always shows the tag.
 
 ## Scripts and the client's stdout
 
-While the overlay isn't Off, the Linux and Windows clients' session process prints two lines per
-second: `stats:` carries the Advanced Detailed text with lines joined by ` | `, whichever view is on
-screen, and `stats-json:` carries every figure as JSON. Parse the JSON; the text is for people.
+While the overlay isn't Off, the Linux and Windows clients' session process writes one `stats`
+message a second to stdout, with every figure as JSON, whichever view is on screen. Its log
+carries the same figures as text. [Embed the player](/docs/developers/session-process) has the
+format.
 
 ## Recording a capture for a bug report
 

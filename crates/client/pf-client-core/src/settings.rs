@@ -124,7 +124,8 @@ impl AudioOutput {
 
 /// How a physical mouse drives the host (design/remote-desktop-sweep.md). Stored
 /// stringly in [`Settings::mouse_mode`]; parsed with [`MouseMode::from_name`].
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MouseMode {
     /// Pointer lock (relative deltas, hidden cursor). Default: the only cursor is the host's.
     Capture,

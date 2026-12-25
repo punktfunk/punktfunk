@@ -361,8 +361,14 @@ pub fn run(target: Option<&str>) -> u8 {
     });
 
     // `--json-status`: a shell parent is reading stdout (the WinUI shell hides itself on
-    // `{"ready":true}` and restores on exit) — plain CLI/gamescope runs stay silent.
+    // `ready` and restores on exit). A plain CLI or gamescope run writes no status.
     let json_status = arg_flag("--json-status");
+    if json_status {
+        emit(SessionLine::Hello {
+            version: crate::version::get(),
+            commands: &[],
+        });
+    }
     // Seeds the window only. Every launch re-resolves settings and the preset binding, and the
     // presenter adopts that launch's `SessionParams`: no setting waits for a console restart.
     let settings_at_start = trust::Settings::load();
@@ -383,6 +389,7 @@ pub fn run(target: Option<&str>) -> u8 {
         vsync: settings_at_start.vsync,
         allow_vrr: settings_at_start.allow_vrr,
         json_status,
+        control: None,
         on_connected: Some(Box::new(note_connected)),
         overlay: Some(Box::new(overlay)),
         window_size: crate::session_main::window_size(&settings_at_start),
