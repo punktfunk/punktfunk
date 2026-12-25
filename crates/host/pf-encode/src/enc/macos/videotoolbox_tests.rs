@@ -7,7 +7,7 @@ use crate::parameter_sets::parameter_set_prefix;
 use objc2_core_video::{
     kCVImageBufferColorPrimariesKey, kCVImageBufferTransferFunction_sRGB,
     kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4,
-    kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+    kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
 };
 use objc2_video_toolbox::{
     VTDecodeFrameFlags, VTDecodeInfoFlags, VTDecompressionOutputCallbackRecord,
@@ -452,21 +452,37 @@ fn request_keyframe_produces_one_where_asked() {
     }
 }
 
-/// Hard cuts and detail past the rate: one AU per frame, and no keyframe but the first. With
-/// `RealTime` on, VideoToolbox dropped frames here.
+/// The one AU `enc` owes, `None` when it dropped the frame.
+fn owed(enc: &mut VtEncoder) -> Option<EncodedFrame> {
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(3) {
+        match enc.poll() {
+            Ok(None) => continue,
+            Err(e) if e.is::<FrameDropped>() => return None,
+            au => return au.expect("poll"),
+        }
+    }
+    panic!("the frame never came");
+}
+
+/// Noise no quality fits into the rate: H.264 drops nothing and sends one keyframe. HEVC loses
+/// two frames at most, then goes on in the ordinary mode from a second keyframe.
 #[test]
 #[ignore = "needs the media engine"]
-fn hard_content_drops_no_frame_and_brings_no_keyframe() {
+fn hard_content_costs_two_frames_at_most() {
     for codec in CODECS {
         let mut enc = VtEncoder::open(&params(codec, 1920, 1080, 10_000_000)).unwrap();
-        let aus = run(
-            &mut enc,
-            (0..120).map(|n| hard_frame(1920, 1080, n, 16)),
-            |_, _| {},
-        );
-        assert_eq!(aus.len(), 120, "{codec:?}");
-        let keys = aus.iter().filter(|a| a.keyframe).count();
-        assert_eq!(keys, 1, "{codec:?}: only the first AU is a keyframe");
+        let aus: Vec<EncodedFrame> = (0..120)
+            .filter_map(|n| {
+                enc.submit(&hard_frame(1920, 1080, n, 16)).expect("submit");
+                owed(&mut enc)
+            })
+            .collect();
+        let (dropped, keys) = (120 - aus.len(), aus.iter().filter(|a| a.keyframe).count());
+        println!("{codec:?}: {dropped} dropped, {keys} keyframes");
+        let rebuilt = usize::from(codec == Codec::H265);
+        assert_eq!((dropped, keys), (2 * rebuilt, 1 + rebuilt), "{codec:?}");
+        assert!(!enc.caps().supports_rfi, "{codec:?}: the ordinary mode");
     }
 }
 
@@ -497,7 +513,11 @@ fn a_bitrate_change_takes_effect_without_a_keyframe() {
         };
         let (high, low) = (mean(60..120), mean(180..240));
         println!("{codec:?}: mean AU {high} B at 20 Mb/s, {low} B at 2 Mb/s");
-        assert!(low * 3 < high, "{codec:?}: {high} B → {low} B");
+        let budget = 2_000_000 / 8 / 60;
+        assert!(
+            low <= budget * 21 / 20 && low * 2 < high,
+            "{codec:?}: {high} B → {low} B, budget {budget} B"
+        );
     }
 }
 
@@ -613,8 +633,8 @@ fn the_stream_signals_the_buffer_range_and_session_colour() {
     }
 }
 
-/// One dropped frame costs that frame alone, and a dropped keyframe is made again. A second
-/// drop in a row is a failure.
+/// One dropped frame costs that frame alone, and a dropped keyframe is made again. After a
+/// second drop within a second the encoder goes on in the ordinary mode, where that is a failure.
 #[test]
 #[ignore = "needs the media engine"]
 fn one_dropped_frame_is_forgiven() {
@@ -629,14 +649,18 @@ fn one_dropped_frame_is_forgiven() {
     };
     assert!(drop_one(&mut enc, 0).is::<FrameDropped>());
     assert!(enc.force_kf, "the keyframe is owed again");
-    let aus = run(&mut enc, (1..3).map(|n| cpu_frame(640, 360, n)), |_, _| {});
-    assert_eq!(
-        aus.iter().map(|a| a.keyframe).collect::<Vec<_>>(),
-        [true, false]
-    );
-    assert!(drop_one(&mut enc, 3).is::<FrameDropped>());
+    let aus = run(&mut enc, (1..62).map(|n| cpu_frame(640, 360, n)), |_, _| {});
+    let keys = aus.iter().enumerate().filter(|(_, a)| a.keyframe);
+    assert_eq!(keys.map(|(i, _)| i).collect::<Vec<_>>(), [0]);
+    assert!(drop_one(&mut enc, 62).is::<FrameDropped>());
     assert!(!enc.force_kf, "nothing refers to a dropped frame");
-    assert!(!drop_one(&mut enc, 4).is::<FrameDropped>());
+    run(&mut enc, [cpu_frame(640, 360, 63)], |_, _| {});
+    assert!(enc.caps().supports_rfi);
+    assert!(drop_one(&mut enc, 64).is::<FrameDropped>());
+    assert!(run(&mut enc, [cpu_frame(640, 360, 65)], |_, _| {})[0].keyframe);
+    assert!(!enc.caps().supports_rfi, "the ordinary mode");
+    assert!(drop_one(&mut enc, 66).is::<FrameDropped>());
+    assert!(!drop_one(&mut enc, 67).is::<FrameDropped>());
     assert!(enc.force_kf);
 }
 
@@ -1181,7 +1205,7 @@ fn hdr_frames_against_the_frame_interval() {
                 f.pts_ns = u64::from(i) * 1_000_000_000 / u64::from(fps);
                 let t = Instant::now();
                 enc.submit(&f).unwrap();
-                while enc.poll().unwrap().is_none() {}
+                owed(&mut enc);
                 times.push(t.elapsed());
                 std::thread::sleep(interval.saturating_sub(t.elapsed()));
             }
@@ -1277,4 +1301,155 @@ fn hevc_reference_sets_stay_clean_across_poc_wraps() {
             assert_eq!(plan.picture.is_idr, i == 0);
         }
     }
+}
+
+/// Frames between a frame leaving and the host reading its confirmation.
+const LAG: u32 = 3;
+
+/// `count` frames of `make` through `enc`, to a client that loses `lost` and reports it, with the
+/// `[keyframe, anchor]` marks of each. The client confirms each frame it decodes clean.
+fn run_with_loss(
+    enc: &mut VtEncoder,
+    count: u32,
+    lost: std::ops::Range<u32>,
+    make: impl Fn(u32) -> CapturedFrame,
+) -> (Vec<EncodedFrame>, bool) {
+    let (mut aus, mut clean) = (Vec::<EncodedFrame>::new(), Vec::<i64>::new());
+    let mut repaired = false;
+    for n in 0..count {
+        let seen = i64::from(n) - i64::from(LAG);
+        let acked = clean.iter().rev().find(|&&w| w <= seen).map(|&last| Acked {
+            last,
+            mask: (0..16).fold(0, |m, i| {
+                m | u16::from(clean.contains(&(last - 1 - i))) << i
+            }),
+        });
+        enc.note_confirmed(acked);
+        if n == lost.end + LAG {
+            repaired = enc.invalidate_ref_frames(lost.start.into(), i64::from(lost.end) - 1);
+        }
+        enc.submit_indexed(&make(n), n).expect("submit");
+        let au = owed(enc).expect("an AU");
+        let follows = clean.last() == Some(&(i64::from(n) - 1));
+        if !lost.contains(&n) && (au.keyframe || au.recovery_anchor || follows) {
+            clean.push(n.into());
+        }
+        aus.push(au);
+    }
+    (aus, repaired)
+}
+
+/// After a loss one frame refers to a picture the client confirmed, and it and every later one
+/// decode without the lost frames, at each depth and chroma. No keyframe is sent.
+#[test]
+#[ignore = "needs the media engine"]
+fn a_loss_is_repaired_from_a_confirmed_picture() {
+    for (ten, chroma) in [
+        (false, ChromaFormat::Yuv420),
+        (true, ChromaFormat::Yuv420),
+        (false, ChromaFormat::Yuv444),
+        (true, ChromaFormat::Yuv444),
+    ] {
+        let what = format!("ten={ten} {chroma:?}");
+        let mut enc = VtEncoder::open(&OpenParams {
+            bit_depth: if ten { 10 } else { 8 },
+            hdr: ten,
+            chroma,
+            ..params(Codec::H265, 1920, 1080, 20_000_000)
+        })
+        .unwrap();
+        assert!(enc.caps().supports_rfi, "{what}");
+        assert!(
+            !enc.invalidate_ref_frames(0, 0),
+            "{what}: nothing confirmed"
+        );
+        let lost = 30..33;
+        let (aus, repaired) =
+            run_with_loss(&mut enc, 60, lost.clone(), |n| cpu_frame(1920, 1080, n));
+        assert!(repaired, "{what}");
+        let chroma_idc = if chroma.is_444() { 3 } else { 1 };
+        assert_eq!(reads(Codec::H265, &aus)[0].chroma_idc, chroma_idc, "{what}");
+        let at = |mark: fn(&EncodedFrame) -> bool| -> Vec<usize> {
+            (0..aus.len()).filter(|&i| mark(&aus[i])).collect()
+        };
+        assert_eq!(at(|a| a.keyframe), [0], "{what}");
+        assert_eq!(at(|a| a.recovery_anchor), [36], "{what}");
+        println!(
+            "{what}: anchor {} B, keyframe {} B",
+            aus[36].data.len(),
+            aus[0].data.len()
+        );
+        let mut client = H265Planner::new();
+        for (n, au) in aus.iter().enumerate() {
+            if lost.contains(&(n as u32)) {
+                continue;
+            }
+            let plan = client.plan_au(&au.data).unwrap();
+            let broken = (33..36).contains(&n);
+            assert_eq!(plan.picture.references_clean, !broken, "{what}: frame {n}");
+        }
+    }
+}
+
+/// A keyframe starts the confirmations over: a loss after it is repaired from a later picture. A
+/// client that confirms nothing gets no repair, and nor does an H.264 session.
+#[test]
+#[ignore = "needs the media engine"]
+fn a_keyframe_starts_the_confirmations_over() {
+    let p = params(Codec::H265, 1280, 720, 10_000_000);
+    let mut enc = VtEncoder::open(&p).unwrap();
+    let make = |n| cpu_frame(1280, 720, n);
+    let (aus, _) = run_with_loss(&mut enc, 20, 20..20, make);
+    assert!(enc.confirmed.ask_refresh());
+    enc.request_keyframe();
+    let submit = |enc: &mut VtEncoder, n: u32| {
+        enc.submit_indexed(&make(n), n).expect("submit");
+        owed(enc).expect("an AU")
+    };
+    assert_eq!(aus.iter().filter(|a| a.keyframe).count(), 1);
+    assert!(submit(&mut enc, 20).keyframe);
+    assert!(!submit(&mut enc, 21).keyframe, "the ask before it is gone");
+    assert!(
+        !enc.invalidate_ref_frames(21, 21),
+        "the keyframe is not confirmed"
+    );
+    enc.note_confirmed(Some(Acked { last: 20, mask: 0 }));
+    for n in 22..26 {
+        assert!(!submit(&mut enc, n).keyframe);
+    }
+    assert!(enc.invalidate_ref_frames(21, 21));
+    let anchor = submit(&mut enc, 26);
+    assert!(anchor.recovery_anchor && !anchor.keyframe);
+
+    let h264 = VtEncoder::open(&params(Codec::H264, 1280, 720, 10_000_000)).unwrap();
+    assert!(!h264.caps().supports_rfi);
+}
+
+/// Low latency encodes one frame at a time, so a session the host queues frames for leaves it
+/// once it owes none, on a keyframe, and stays in the ordinary mode.
+#[test]
+#[ignore = "needs the media engine"]
+fn a_queue_ends_low_latency() {
+    let mut enc = VtEncoder::open(&params(Codec::H265, 1280, 720, 10_000_000)).unwrap();
+    enc.set_au_wake(Some(Arc::new(|| {})));
+    enc.submit(&cpu_frame(1280, 720, 0)).expect("submit");
+    assert!(enc.set_pipelined(true));
+    assert!(!enc.can_submit(), "one frame is owed");
+    assert!(owed(&mut enc).expect("an AU").keyframe);
+    assert!(enc.can_submit() && enc.caps().supports_rfi);
+    enc.submit(&cpu_frame(1280, 720, 1)).expect("submit");
+    assert!(enc.can_submit() && !enc.caps().supports_rfi);
+    assert!(owed(&mut enc).expect("an AU").keyframe);
+    assert!(!enc.set_pipelined(false) && !enc.leaves_low_latency());
+    enc.submit(&cpu_frame(1280, 720, 2)).expect("submit");
+    assert!(!owed(&mut enc).expect("an AU").keyframe);
+}
+
+/// The modes a stream opens at in low latency.
+#[test]
+fn low_latency_stops_where_it_falls_behind() {
+    let hevc = |w, h, fps| low_latency(Codec::H265, w, h, fps);
+    assert!(hevc(1920, 1080, 240) && hevc(2560, 1440, 144) && hevc(3840, 2160, 60));
+    assert!(!hevc(2560, 1440, 240) && !hevc(3840, 2160, 120));
+    assert!(!low_latency(Codec::H264, 1280, 720, 60));
 }

@@ -14,7 +14,8 @@
 //!   `vk_av1_encode`, `vk_valve_rgb`, `vk_intra_refresh`.
 //! - `enc/linux/pyrowave` (shell), `pyrowave_open` (open plan), `pyrowave_remote` (host half),
 //!   `worker` (the `punktfunk-encode-worker` half). `enc/linux/vaapi_native`: native VAAPI.
-//! - `enc/macos/videotoolbox`: VideoToolbox, and `vt_au`, its access units as Annex-B.
+//! - `enc/macos/videotoolbox`: VideoToolbox; `vt_au`, its access units as Annex-B; `vt_ltr`,
+//!   the pictures the client confirmed.
 //!
 //! Model and shell: enum state, pure `step`, fix-named table rows; a model builds on every target.
 //! Resolve once: `resolve()` per host entry, `open_video(&Resolved, ..)`; ADR 0002 in `docs/adr/`.
@@ -227,6 +228,10 @@ mod videotoolbox;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[path = "enc/macos/vt_au.rs"]
 mod vt_au;
+// The pictures the client confirmed, as VideoToolbox is told them. Pure as well.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[path = "enc/macos/vt_ltr.rs"]
+mod vt_ltr;
 // Live tests pairing a `pf_encode_win` backend with the P010 converter's real output.
 #[cfg(all(test, target_os = "windows"))]
 #[path = "enc/windows/live_tests.rs"]
