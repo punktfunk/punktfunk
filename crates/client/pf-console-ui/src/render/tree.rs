@@ -1409,7 +1409,6 @@ impl Tree {
 
     /// The node called `id` is not [`Attr::Shown`], and none of it is drawn any more. Until then its
     /// owner keeps what stands beside it in place.
-    #[allow(dead_code)] // The stream's chrome asks.
     pub(crate) fn has_left(&self, id: &str) -> bool {
         let mut nodes = vec![self.root];
         while let Some(at) = nodes.pop() {
