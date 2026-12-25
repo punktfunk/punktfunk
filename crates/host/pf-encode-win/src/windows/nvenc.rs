@@ -195,9 +195,22 @@ fn retrieve_loop(enc: usize, work_rx: mpsc::Receiver<RetrieveJob>, done_tx: Done
     }
 }
 
+/// Encodes an input may sit unused before its registration goes. Far above any in-flight depth,
+/// so nothing in flight still reads it.
+const REG_IDLE: u64 = 600;
+
 /// How long a teardown waits for the encodes in flight. A stopping encode thread has 250 ms
 /// (`STOP_BOUND`) before the driver detaches it, and the driver calls after this wait need the rest.
 const TEARDOWN_WAIT: Duration = Duration::from_millis(150);
+
+/// An input texture registered with the session.
+struct RegisteredInput {
+    reg: nv::NV_ENC_REGISTERED_PTR,
+    /// Keeps the texture alive until its unregister: the capturer may drop its copy first.
+    _texture: ID3D11Texture2D,
+    /// [`NvencD3d11Encoder::encoded`] when it was last submitted.
+    last_used: u64,
+}
 
 pub struct NvencD3d11Encoder {
     /// The session state and per-frame logic shared with the Linux backend.
@@ -205,9 +218,10 @@ pub struct NvencD3d11Encoder {
     /// Negotiated 4:4:4, before per-init downgrade. `s.chroma_444` is the effective value and
     /// clears on subsampled YUV; keeping the request lets a later RGB re-init recover 4:4:4.
     chroma_444_requested: bool,
-    /// Capturer textures registered with NVENC, cached by pointer (in-place encode). The cloned
-    /// `ID3D11Texture2D` keeps each alive until unregister — the capturer may drop its copy first.
-    regs: HashMap<isize, (nv::NV_ENC_REGISTERED_PTR, ID3D11Texture2D)>,
+    /// Registered inputs by texture pointer; those idle for [`REG_IDLE`] encodes go.
+    regs: HashMap<isize, RegisteredInput>,
+    /// Frames submitted over this encoder's life: the clock [`Self::sweep_regs`] reads.
+    encoded: u64,
     /// Async: completion event per pool bitstream (`HANDLE` as `usize`); empty in sync. Closed in `teardown`.
     events: Vec<usize>,
     /// Caller asked for completion events without a retrieve thread
@@ -288,6 +302,7 @@ impl NvencD3d11Encoder {
             s,
             chroma_444_requested: want_444,
             regs: HashMap::new(),
+            encoded: 0,
             events: Vec::new(),
             want_events: false,
             input_ring_depth: None,
@@ -327,8 +342,8 @@ impl NvencD3d11Encoder {
             return false;
         }
         let enc = self.s.handle();
-        for (reg, _tex) in self.regs.values() {
-            let _ = (api().unregister_resource)(enc, *reg);
+        for input in self.regs.values() {
+            let _ = (api().unregister_resource)(enc, input.reg);
         }
         for &ev in &self.events {
             let mut ep = nv::NV_ENC_EVENT_PARAMS {
@@ -380,6 +395,21 @@ impl NvencD3d11Encoder {
         std::mem::forget(self.init_device_com.take());
         self.events.clear();
         LIVE_SESSIONS.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Unregister inputs no encode used for [`REG_IDLE`] frames. The compositor replaces its swap
+    /// chain at one size without a new session, and each entry holds a whole surface alive.
+    fn sweep_regs(&mut self) {
+        let (now, enc) = (self.encoded, self.s.handle());
+        self.regs.retain(|_, input| {
+            let idle = now.saturating_sub(input.last_used) >= REG_IDLE;
+            if idle {
+                // SAFETY: a registration on the open session that nothing in flight maps: its
+                // last use is further back than any pending encode.
+                let _ = unsafe { (api().unregister_resource)(enc, input.reg) };
+            }
+            !idle
+        });
     }
 
     /// Lazily create the session on the first frame's D3D11 device so capture and encode share it.
@@ -602,6 +632,7 @@ impl Encoder for NvencD3d11Encoder {
             None => async_inflight_cap().min(UNCONFIGURED_RING_DEPTH),
         };
         self.s.wait_below(cap)?;
+        self.sweep_regs();
         let enc = self.s.handle();
         let key = frame.texture.as_raw() as isize;
         if !self.regs.contains_key(&key) {
@@ -622,15 +653,21 @@ impl Encoder for NvencD3d11Encoder {
             unsafe { (api().register_resource)(enc, &mut rr) }
                 .nv_ok()
                 .map_err(|e| nvenc_status::call_err("register_resource", e))?;
-            self.regs
-                .insert(key, (rr.registeredResource, frame.texture.clone()));
+            let input = RegisteredInput {
+                reg: rr.registeredResource,
+                _texture: frame.texture.clone(),
+                last_used: self.encoded,
+            };
+            self.regs.insert(key, input);
         }
+        let registered = self.regs.get_mut(&key).expect("registered above");
+        registered.last_used = self.encoded;
         let event = self
             .events
             .get(self.s.slot())
             .map_or(ptr::null_mut(), |&e| e as *mut c_void);
         let input = EncodeInput {
-            reg: self.regs[&key].0,
+            reg: registered.reg,
             pitch: 0,
             event,
             pts_ns: captured.pts_ns,
@@ -640,6 +677,7 @@ impl Encoder for NvencD3d11Encoder {
         // capturer keeps that texture unwritten while the ring depth caps in-flight encodes
         // (above); `event` is the slot's registered completion event or null in sync.
         unsafe { self.s.encode(input) }?;
+        self.encoded += 1;
         Ok(())
     }
 
