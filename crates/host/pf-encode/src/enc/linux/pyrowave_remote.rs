@@ -37,8 +37,8 @@ use std::time::Duration;
 /// means the driver is wedged, which would wedge the in-process encoder too.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Budget for what rebuilds or idles inside the worker. Its reset waits 5 s for the frames in
-/// flight, so a worker silent for twice that is wedged inside a driver call, not slow.
+/// Budget for what builds, rebuilds or idles inside the worker. Its reset waits 5 s for the frames
+/// in flight, so a worker silent for twice that is wedged inside a driver call, not slow.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Budget for a frame and the messages between frames, which wait on nothing longer than the
@@ -49,8 +49,11 @@ const FRAME_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 // A frame that hangs on the GPU is the worker's answer to give: it keeps its device.
 const _: () = assert!(ENCODE_WAIT.as_millis() < FRAME_REPLY_TIMEOUT.as_millis());
 
-fn reply_timeout(msg: &ToWorker) -> Duration {
+/// How long the worker may take over `msg`. Its first frame compiles the wavelet's pipelines,
+/// which takes a slow CPU with a cold shader cache seconds; `encoded` says that is behind it.
+fn reply_timeout(msg: &ToWorker, encoded: bool) -> Duration {
     match msg {
+        ToWorker::Frame { .. } if !encoded => REPLY_TIMEOUT,
         ToWorker::Frame { .. }
         | ToWorker::SetWireChunking { .. }
         | ToWorker::Reconfigure { .. } => FRAME_REPLY_TIMEOUT,
@@ -110,6 +113,8 @@ struct Link {
     sent_keys: HashSet<u64>,
     /// The cursor bitmap the worker has pixels for. A moving pointer re-sends position only.
     cursor: CursorCache,
+    /// The worker has returned an AU ([`reply_timeout`]).
+    encoded: bool,
 }
 
 impl Drop for Link {
@@ -147,7 +152,7 @@ impl Link {
         let (reply, _) = worker::recv_eintr::<FromWorker>(
             self.sock.as_fd(),
             &mut self.rbuf,
-            Some(reply_timeout(msg)),
+            Some(reply_timeout(msg, self.encoded)),
         )
         .context("no reply from the encode worker")?;
         Ok(reply)
@@ -270,6 +275,7 @@ impl Link {
                 let data = read_au(au_buf, len).map_err(|e| {
                     Fail::Dead(anyhow::Error::from(e).context("read the AU return buffer"))
                 })?;
+                self.encoded = true;
                 tracing::trace!(len, encode_us, "pyrowave: AU from the encode worker");
                 Ok(EncodedFrame {
                     data,
@@ -356,6 +362,7 @@ fn spawn_link(exe: &Path, p: &Params, bitrate_bps: u64) -> Result<Handshake> {
             rbuf: Vec::new(),
             sent_keys: HashSet::new(),
             cursor: CursorCache::default(),
+            encoded: false,
         },
         p,
         bitrate_bps,
@@ -1128,6 +1135,7 @@ mod tests {
             rbuf: Vec::new(),
             sent_keys: HashSet::new(),
             cursor: CursorCache::default(),
+            encoded: true,
         }
     }
 
@@ -1686,6 +1694,20 @@ mod tests {
         assert!(format!("{err:#}").contains("no reply from the encode worker"));
         assert!(proxy.link.is_none(), "`reset` opens another one");
         assert!(err.downcast_ref::<crate::TerminalEncoderError>().is_none());
+    }
+
+    /// A worker's first frame compiles its pipelines and gets the time a build gets.
+    #[test]
+    fn a_workers_first_frame_has_the_longer_budget() {
+        let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        let server = scripted(peer, vec![an_au(&proxy)]);
+        proxy.link.as_mut().unwrap().encoded = false;
+        proxy.submit(&frame(memfd(), None)).unwrap();
+        assert!(proxy.link.as_ref().unwrap().encoded);
+        let asked = server.join().unwrap().remove(0);
+        assert_eq!(reply_timeout(&asked, false), REPLY_TIMEOUT);
+        assert_eq!(reply_timeout(&asked, true), FRAME_REPLY_TIMEOUT);
     }
 
     /// A live worker refusal stays an encode error and forwards its capture-rebuild verdict.
