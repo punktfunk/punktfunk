@@ -2505,7 +2505,7 @@ impl GsLoop<'_> {
         let Some(want_bps) = self.parity_waits else {
             return;
         };
-        let Some(fits) = settled_within(&*self.video.enc, want_bps) else {
+        let Some(fits) = settled_within(&*self.video.enc, self.cfg.codec, want_bps) else {
             return;
         };
         if fits {
@@ -3194,12 +3194,19 @@ mod tests {
         }
 
         /// Parity a lossy window raised goes out once the encoder runs the lower rate that makes
-        /// room for it. An encoder that stayed above that rate leaves parity where it was.
+        /// room for it. An encoder that stayed above that rate leaves parity where it was, unless
+        /// it is PyroWave at its smallest frame.
         #[test]
         fn parity_waits_for_an_encoder_that_lowers_its_rate_late() {
-            for (applied_bps, parity) in [(None, 30), (Some(20_000_000), 20)] {
+            use encode::Codec::{PyroWave, H265};
+            for (codec, applied_bps, parity) in [
+                (H265, None, 30),
+                (H265, Some(20_000_000), 20),
+                (PyroWave, Some(31_457_000), 30),
+            ] {
                 let mut rig = Rig::new();
                 let mut lp = rig.gs_loop(true, 0);
+                lp.cfg.codec = codec;
                 let settled = Arc::new(AtomicBool::new(false));
                 lp.video.enc = Box::new(Late {
                     settled: settled.clone(),
@@ -3212,7 +3219,11 @@ mod tests {
                 assert_eq!(wire.load(Ordering::Relaxed), 20, "before it settled");
                 settled.store(true, Ordering::SeqCst);
                 lp.settle_parity();
-                assert_eq!(wire.load(Ordering::Relaxed), parity, "{applied_bps:?}");
+                assert_eq!(
+                    wire.load(Ordering::Relaxed),
+                    parity,
+                    "{codec:?} {applied_bps:?}"
+                );
                 assert_eq!(lp.adapt.fec_pct, parity, "the next step starts there");
             }
         }
