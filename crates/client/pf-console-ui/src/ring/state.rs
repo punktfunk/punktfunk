@@ -112,7 +112,7 @@ pub(super) struct State {
     pub(super) stick: bool,
     pub(super) slots: Slots,
     /// The stream plays on a side of the console's screen: the sheet offers Split screen.
-    split: bool,
+    pub(super) split: bool,
     /// When the ring closes by itself, and when `armed` and `hint` go. `None` until the first
     /// [`Msg::Time`] after what they count from.
     closes: Option<Instant>,
@@ -182,18 +182,12 @@ impl State {
         self.stage != Stage::Shut
     }
 
-    /// Takes what the stream says of itself. `false`: it is no news.
-    pub(super) fn hear(&mut self, facts: &RingFacts) -> bool {
+    /// Takes what the stream says of itself.
+    pub(super) fn hear(&mut self, facts: &RingFacts) {
         let news = self.slots.set(facts);
         if let Some(slot) = self.toggled.clone().filter(|_| news && self.hint.is_some()) {
             self.hint = Some(self.toggle_hint(&slot));
         }
-        news
-    }
-
-    /// `false`: the sheet offers what it did.
-    pub(super) fn offer_split(&mut self, on: bool) -> bool {
-        std::mem::replace(&mut self.split, on) != on
     }
 
     fn input(&mut self, input: RingInput) {

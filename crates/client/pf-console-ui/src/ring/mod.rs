@@ -40,8 +40,6 @@ pub struct Ring {
     host: Host<view::ViewProps>,
     /// Of the last frame: the window's size, px, its scale, and whether motion is reduced.
     room: ((f32, f32), f32, bool),
-    /// Counts what changes the picture, for [`Self::damage`].
-    asks: u64,
 }
 
 impl Default for Ring {
@@ -51,7 +49,7 @@ impl Default for Ring {
 }
 
 impl Ring {
-    pub fn new() -> Ring {
+    pub(crate) fn new() -> Ring {
         let mut host = Host::new(view::View);
         // Nothing around the ring has a focus plate that its sheet's could come from.
         host.tree().land_in_place();
@@ -59,7 +57,6 @@ impl Ring {
             state: State::new(),
             host,
             room: ((0.0, 0.0), 1.0, false),
-            asks: 0,
         }
     }
 
@@ -67,8 +64,8 @@ impl Ring {
         self.state.open()
     }
 
-    /// Open, or closed and still winding in: what `render` and `damage` go by. The run loop
-    /// gathers the facts only then. Input uses [`Ring::open`]: a closing ring takes nothing.
+    /// Open, or closed and still winding in: what [`Self::render`] goes by. The run loop gathers the
+    /// facts only then. Input goes by [`Ring::open`]: a closing ring takes nothing.
     pub(crate) fn visible(&self) -> bool {
         self.open() || !self.painted().is_empty()
     }
@@ -76,7 +73,7 @@ impl Ring {
     /// Copied, and read into a toggle's hint, only when they changed; the overlay config is parsed
     /// again only when its blob did.
     pub fn set_facts(&mut self, facts: &RingFacts) {
-        self.asks += u64::from(self.state.hear(facts));
+        self.state.hear(facts);
     }
 
     pub fn input(&mut self, input: RingInput) {
@@ -84,28 +81,19 @@ impl Ring {
     }
 
     fn tell(&mut self, msg: Msg) -> Option<MenuPulse> {
-        self.asks += 1;
         self.state.step(msg)
     }
 
-    /// [`Self::tick_at`] the time it is.
-    pub fn tick(&mut self) {
-        self.tick_at(Instant::now());
-    }
-
     /// Closes the ring when it was idle for long, and takes back what it said. Once per frame, at its
-    /// time, before `damage` is read.
+    /// time, before [`Self::needs_frame`].
     pub(crate) fn tick_at(&mut self, now: Instant) {
-        let stands = |s: &State| (s.open(), s.armed.is_some(), s.hint.is_some());
-        let was = stands(&self.state);
         self.state.step(Msg::Time(now));
-        self.asks += u64::from(was != stands(&self.state) || self.host.restless());
     }
 
     /// Whether the stream plays on a side of the console's screen, so the sheet offers Split
     /// screen. A stream started outside the console has no split.
     pub fn offer_split(&mut self, on: bool) {
-        self.asks += u64::from(self.state.offer_split(on));
+        self.state.split = on;
     }
 
     /// Split screen was picked: the host opens the map for the controller that opened the ring.
@@ -119,16 +107,6 @@ impl Ring {
 
     pub fn take_cmds(&mut self) -> Vec<ConsoleCmd> {
         std::mem::take(&mut self.state.cmds)
-    }
-
-    /// 0 while nothing is drawn. Else another number wherever the next frame may differ from the
-    /// last.
-    pub fn damage(&self) -> u64 {
-        if self.visible() {
-            self.asks.max(1)
-        } else {
-            0
-        }
     }
 
     /// What the view shows now.
@@ -180,7 +158,6 @@ impl Ring {
             // A mouse that only crosses the sheet chooses no row.
             PointerKind::Move if self.state.sheet => {}
             _ => {
-                self.asks += 1;
                 let (props, state) = (self.props(), &mut self.state);
                 let step = |msg, _: &mut Outbox| state.step(msg);
                 self.host.pointer(props, p, &mut Outbox::default(), step);
@@ -231,7 +208,6 @@ impl Ring {
         if !self.state.sheet {
             return self.tell(Msg::Menu(ev));
         }
-        self.asks += 1;
         let (props, state) = (self.props(), &mut self.state);
         let step = |msg, _: &mut Outbox| state.step(msg);
         self.host.menu(props, ev, &mut Outbox::default(), step)

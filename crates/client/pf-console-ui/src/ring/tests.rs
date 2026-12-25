@@ -49,6 +49,11 @@ fn settle(r: &mut Ring) {
     }
 }
 
+/// Whether the next frame of a ring that [`settle`] or [`draw`] drew has to be drawn.
+fn redraws(r: &mut Ring) -> bool {
+    FONTS.with(|f| r.needs_frame(&Frame::default(), f, (1280, 800), 1.0))
+}
+
 /// Where the last frame drew each disc, the centre last.
 fn discs(r: &mut Ring) -> Vec<Rect> {
     r.host.tree().parts()
@@ -96,7 +101,6 @@ fn scroll_inversion_sheet_tracks_live_value_and_grants() {
     );
     r.tell(Msg::Pick(SheetRow::ScrollInvert));
     assert_eq!(r.take_command(), Some(RingCommand::ToggleScrollInvert));
-    let damage = r.damage();
     f.invert_scroll = true;
     r.set_facts(&f);
     assert_eq!(
@@ -106,7 +110,6 @@ fn scroll_inversion_sheet_tracks_live_value_and_grants() {
             .as_deref(),
         Some("On")
     );
-    assert_ne!(r.damage(), damage);
     f.pointer_granted = false;
     r.set_facts(&f);
     assert!(!r.state.sheet_row_spec(&SheetRow::ScrollInvert).enabled);
@@ -579,65 +582,59 @@ fn the_pad_steps_the_highlight_and_confirms_it() {
     assert!(!r.open(), "B closes the ring");
 }
 
+/// The ring is drawn again while it moves and for each input, and not once it has settled.
 #[test]
-fn the_damage_key_keeps_changing_until_the_ring_has_settled() {
+fn the_ring_asks_for_frames_until_it_has_settled() {
     let mut r = Ring::new();
     r.set_facts(&facts());
     r.input(RingInput::Toggle { x: 300.0, y: 300.0 });
     draw(&mut r, (1280, 800), 1.0, 1);
-    assert!(r.host.restless(), "the arrival is on the move");
-    r.tick();
-    let a = r.damage();
-    r.tick();
-    assert_ne!(a, r.damage(), "a tick is a new key while animating");
+    assert!(redraws(&mut r), "the arrival is on the move");
     settle(&mut r);
-    r.tick();
-    let b = r.damage();
-    r.tick();
-    assert_eq!(b, r.damage(), "settled: a tick changes nothing");
+    assert!(!redraws(&mut r), "settled");
     r.menu(MenuEvent::Move(MenuDir::Right));
-    assert_ne!(b, r.damage(), "the highlight moved");
+    assert!(redraws(&mut r), "the highlight moved");
     draw(&mut r, (1280, 800), 1.0, 1);
-    assert!(r.host.restless(), "the highlight's glow is on the move");
+    assert!(redraws(&mut r), "the highlight's glow is on the move");
     r.input(RingInput::Toggle { x: 0.0, y: 0.0 });
     assert!(!r.open(), "closed for input at once");
     draw(&mut r, (1280, 800), 1.0, 1);
-    assert!(
-        r.visible() && r.host.restless() && r.damage() != 0,
-        "still drawn while it winds in"
-    );
+    assert!(r.visible() && redraws(&mut r), "still drawn as it winds in");
     settle(&mut r);
-    assert!(!r.visible() && r.damage() == 0, "and then gone");
+    assert!(!r.visible() && !redraws(&mut r), "and then gone");
 }
 
-/// A settled ring redraws when the game it can end shows up.
+/// A settled sheet redraws when the game it can end shows up.
 #[test]
 fn a_settled_ring_redraws_when_end_game_becomes_available() {
     let mut r = Ring::new();
     r.set_facts(&facts());
     r.input(RingInput::Toggle { x: 300.0, y: 300.0 });
+    r.menu(MenuEvent::Confirm);
     settle(&mut r);
-    let before = r.damage();
+    assert!(!redraws(&mut r));
     r.set_facts(&RingFacts {
         streamed_game: Some(("steam:570".into(), "Dota 2".into())),
         ..facts()
     });
-    assert_ne!(r.damage(), before);
+    assert!(redraws(&mut r));
 }
 
 /// The Controller type slot draws the picked pad's silhouette.
 #[test]
 fn a_settled_ring_redraws_when_the_controller_type_changes() {
     let mut r = Ring::new();
-    r.set_facts(&facts());
+    let with = |pad_type| RingFacts {
+        overlay_actions: r#"{"v":2,"ring":["pad_type"]}"#.into(),
+        pad_type,
+        ..facts()
+    };
+    r.set_facts(&with(GamepadPref::Xbox360));
     r.input(RingInput::Toggle { x: 300.0, y: 300.0 });
     settle(&mut r);
-    let before = r.damage();
-    r.set_facts(&RingFacts {
-        pad_type: GamepadPref::DualSense,
-        ..facts()
-    });
-    assert_ne!(r.damage(), before);
+    assert!(!redraws(&mut r));
+    r.set_facts(&with(GamepadPref::DualSense));
+    assert!(redraws(&mut r));
 }
 
 #[test]
@@ -891,16 +888,16 @@ fn a_touch_swipe_scrolls_the_sheet_without_firing_a_row() {
 }
 
 #[test]
-fn closed_means_no_damage_and_no_pointer_consumption() {
+fn a_closed_ring_draws_nothing_and_takes_no_pointer() {
     let mut r = Ring::new();
-    assert_eq!(r.damage(), 0);
+    assert!(!redraws(&mut r));
     assert!(!r.pointer(Pointer {
         x: 1.0,
         y: 1.0,
         kind: PointerKind::Press
     }));
     r.input(RingInput::Toggle { x: 1.0, y: 1.0 });
-    assert_ne!(r.damage(), 0);
+    assert!(redraws(&mut r));
     assert!(r.pointer(Pointer {
         x: 1.0,
         y: 1.0,
