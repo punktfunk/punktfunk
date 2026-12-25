@@ -173,14 +173,21 @@ impl CodedSync {
 /// encode submits (`vaBeginPicture`..`vaEndPicture` / `vaMapBuffer`): Intel `iHD` and
 /// Mesa Gallium VA 25.0+.
 pub fn vendor_supports_concurrent_sync_buffer(vendor: &str) -> bool {
-    if vendor.starts_with("Intel iHD driver") {
-        return true;
-    }
-    let Some(rest) = vendor.strip_prefix("Mesa Gallium driver ") else {
-        return false;
-    };
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    digits > 0 && rest[..digits].parse::<u32>().is_ok_and(|major| major >= 25)
+    vendor.starts_with("Intel iHD driver") || mesa_version(vendor).is_some_and(|v| v >= (25, 0))
+}
+
+/// Whether the driver tells a picture still in the encoder from a finished one without waiting.
+/// Mesa before 24.3 calls every picture unfinished until somebody waits for it.
+fn vendor_answers_a_probe(vendor: &str) -> bool {
+    mesa_version(vendor).is_none_or(|v| v >= (24, 3))
+}
+
+/// The version in a Gallium driver's vendor string, as (major, minor); `None` for another
+/// driver or a string without one.
+fn mesa_version(vendor: &str) -> Option<(u32, u32)> {
+    let rest = vendor.strip_prefix("Mesa Gallium driver ")?;
+    let mut parts = rest.split(|c: char| !c.is_ascii_digit());
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
 /// A live encode session. Owns its config, context, surfaces and coded buffers,
@@ -256,6 +263,8 @@ pub struct Encoder {
     next_surface: usize,
     /// `vaSyncBuffer` probed supported at open and the driver is audited lock-free across waits.
     concurrent_sync_buffer: bool,
+    /// [`vendor_answers_a_probe`] of this driver.
+    answers_a_probe: bool,
 }
 
 impl Encoder {
@@ -392,10 +401,8 @@ impl Encoder {
             coded.push(buf);
         }
         let coded_free = coded.clone();
-        let vendor_allows_sync = display
-            .vendor_string()
-            .is_some_and(|v| vendor_supports_concurrent_sync_buffer(&v));
-        let concurrent_sync_buffer = vendor_allows_sync
+        let driver = display.vendor_string().unwrap_or_default();
+        let concurrent_sync_buffer = vendor_supports_concurrent_sync_buffer(&driver)
             && display.va.sync_buffer.is_some_and(|sync| {
                 // SAFETY: `coded[0]` is a live idle coded buffer on `display`; timeout 0
                 // probes `vaSyncBuffer` without blocking.
@@ -440,6 +447,7 @@ impl Encoder {
             idr_pic_id: 0,
             next_surface: 0,
             concurrent_sync_buffer,
+            answers_a_probe: vendor_answers_a_probe(&driver),
         })
     }
 
@@ -891,6 +899,11 @@ impl Encoder {
             display: self.display.display,
             sync_buffer: self.display.va.sync_buffer?,
         })
+    }
+
+    /// Whether [`Self::collect`] without `block` ever finds a picture finished on this driver.
+    pub fn answers_a_probe(&self) -> bool {
+        self.answers_a_probe
     }
 
     /// Coded buffer of the oldest pending picture.
@@ -2041,6 +2054,27 @@ mod sync_gate_tests {
                 want,
                 "{vendor:?}"
             );
+        }
+    }
+
+    #[test]
+    fn only_mesa_before_24_3_can_not_answer_a_probe() {
+        for (vendor, want) in [
+            (
+                "Mesa Gallium driver 23.2.1-1ubuntu3.1 for AMD Radeon",
+                false,
+            ),
+            ("Mesa Gallium driver 24.2.8 for AMD Radeon", false),
+            ("Mesa Gallium driver 24.3.0 for AMD Radeon", true),
+            ("Mesa Gallium driver 26.1.0-devel for AMD Radeon", true),
+            ("Mesa Gallium driver unknown", true),
+            (
+                "Intel iHD driver for Intel(R) Gen Graphics - 24.1.0 ()",
+                true,
+            ),
+            ("", true),
+        ] {
+            assert_eq!(vendor_answers_a_probe(vendor), want, "{vendor:?}");
         }
     }
 }

@@ -1368,9 +1368,11 @@ impl Encoder for NativeVaapiEncoder {
     }
 
     /// Probe instead of wait: under contention the AU rides a tick behind rather
-    /// than holding the loop on the driver's surface.
+    /// than holding the loop on the driver's surface. Refused on a driver that calls every
+    /// picture unfinished: there an AU would come only once the coded buffers run out.
     fn set_pipelined(&mut self, on: bool) -> bool {
-        self.pipelined = on;
+        let probes = |s: &Session| s.answers_a_probe();
+        self.pipelined = on && self.session.as_ref().is_none_or(probes);
         self.pipelined
     }
 
