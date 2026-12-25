@@ -1096,8 +1096,118 @@ impl Default for BsPtr {
     }
 }
 
-/// Trusted-reference view of `slot_wire` for [`crate::rfi`]: resident slots only. `-1` is empty
-/// or distrusted (taint sweep); excluding it is exact because the loss start is non-negative.
+/// What the DPB slots hold and which of their pictures may answer a loss. A slot is untrusted
+/// while it is empty or holds a picture the client may lack: one from a lost frame on, one coded
+/// on a damaged chain, or part of an unfinished wave. A picture never regains trust; the next
+/// one coded into its slot may have it. Pure, so tests run the recovery rules without a device.
+struct RefSlots {
+    /// Wire index per slot, -1 while untrusted: the loss domain.
+    wire: Vec<i64>,
+    /// HEVC POC or AV1 order hint per slot, -1 while empty: the reference-delta domain.
+    poc: Vec<i32>,
+    /// The wire after the newest coded one.
+    next: i64,
+    /// Wire of the newest wave's first frame.
+    wave_start: i64,
+    /// The chain is damaged from this wire on, and so is each picture coded on it, until
+    /// [`Self::store`] or [`Self::confirm`] sees a whole one.
+    distrusted: Option<i64>,
+}
+
+impl RefSlots {
+    fn new() -> Self {
+        Self {
+            wire: vec![-1; DPB_SLOTS as usize],
+            poc: vec![-1; DPB_SLOTS as usize],
+            next: 0,
+            wave_start: 0,
+            distrusted: None,
+        }
+    }
+
+    /// File the picture submitted as frame `wire` in `slot`. A frame that leaves the chain (an
+    /// IDR, an anchor, a confirmed reference) is whole, and so is the close of a wave begun
+    /// since the distrust. Any other frame is worth what the chain before it is.
+    fn store(&mut self, plan: &FramePlan, slot: usize, wire: i64, poc: i32) {
+        if plan.refs == FrameRef::Idr {
+            self.wire.fill(-1);
+            self.poc.fill(-1);
+        }
+        if plan.wave.is_some_and(|w| w.index == 0) {
+            self.wave_start = wire;
+        }
+        let swept = plan.wave.is_some_and(Wave::closes)
+            && self.distrusted.is_some_and(|at| self.wave_start >= at);
+        if plan.refs != FrameRef::Chain || swept {
+            self.distrusted = None;
+        }
+        let whole = !plan.dirty && self.distrusted.is_none();
+        self.wire[slot] = if whole { wire } else { -1 };
+        self.poc[slot] = poc;
+        self.next = wire + 1;
+    }
+
+    /// Withdraw trust from the slots in `mask`.
+    fn taint(&mut self, mask: u32) {
+        for (s, w) in self.wire.iter_mut().enumerate() {
+            if mask & (1 << s) != 0 {
+                *w = -1;
+            }
+        }
+    }
+
+    /// The next frame predicts from damage that nothing in flight repairs.
+    fn distrust_chain(&mut self) {
+        self.distrusted = Some(self.next);
+    }
+
+    /// The client decoded a frame coded since the distrust clean, so the chain is whole again.
+    fn confirm(&mut self, acked: Option<crate::Acked>) {
+        if acked
+            .zip(self.distrusted)
+            .is_some_and(|(a, at)| a.last >= at)
+        {
+            self.distrusted = None;
+        }
+    }
+
+    /// The anchor for a loss from `first`: with a `floor`, one the client confirmed.
+    fn anchor(
+        &self,
+        first: i64,
+        floor: Option<&crate::Acked>,
+        kept: &crate::rfi::Kept,
+    ) -> Option<(usize, i64)> {
+        let refs = trusted_refs(&self.wire);
+        crate::rfi::pick_recovery(&refs, first, floor)
+            .or_else(|| kept.confirmed_pin(&refs).filter(|&(_, w)| w < first))
+    }
+
+    /// The newest picture the client confirmed: what a frame coded under `floor` references.
+    fn confirmed(&self, floor: &crate::Acked, kept: &crate::rfi::Kept) -> Option<(usize, i64)> {
+        let refs = trusted_refs(&self.wire);
+        crate::rfi::pick_acked(&refs, floor).or_else(|| kept.confirmed_pin(&refs))
+    }
+
+    /// Whether the wave in flight repaints all that a loss up to `last` damaged: it began later.
+    fn swept_by(&self, wave: Option<Wave>, last: i64) -> bool {
+        wave.is_some_and(|w| !w.spoiled_by(Some(self.wave_start), self.next, last))
+    }
+
+    /// The POCs an HEVC slice header names, -1 for a slot it leaves out: the reference and every
+    /// trusted picture. A strict decoder refuses a frame whose set names a picture it never got.
+    fn listed_pocs(&self, ref_slot: usize) -> Vec<i32> {
+        let listed = |s: usize| s == ref_slot || self.wire[s] >= 0;
+        self.poc
+            .iter()
+            .enumerate()
+            .map(|(s, &poc)| if listed(s) { poc } else { -1 })
+            .collect()
+    }
+}
+
+/// The trusted `(slot, wire)` pairs of [`RefSlots::wire`], for [`crate::rfi`]. Leaving -1 out is
+/// exact because the loss start is non-negative.
 fn trusted_refs(slot_wire: &[i64]) -> Vec<(usize, i64)> {
     slot_wire
         .iter()
@@ -1121,10 +1231,10 @@ fn setup_slot(
         .expect("a DPB larger than the reference and the two kept pictures")
 }
 
-/// S0 (past-reference) half of an HEVC short-term RPS that retains every resident DPB picture,
-/// not just the active reference. HEVC 8.3.2: any DPB picture absent from the current RPS is
-/// marked unused and reclaimed — an RPS naming only the active ref lets the decoder evict the
-/// rest, so an RFI anchor then references a picture the client already discarded.
+/// S0 (past-reference) half of an HEVC short-term RPS that retains every picture in `slot_poc`
+/// ([`RefSlots::listed_pocs`]), not just the active reference. HEVC 8.3.2: any DPB picture absent
+/// from the current RPS is marked unused and reclaimed — an RPS naming only the active ref lets
+/// the decoder evict the rest, so an RFI anchor then references a picture it already discarded.
 /// `used_by_curr_pic` is set only for the real reference. `setup_idx` is excluded: its old
 /// occupant dies with this frame, which also keeps retained count at `DPB_SLOTS - 1` + current
 /// = the SPS `max_dec_pic_buffering` budget.
@@ -1280,8 +1390,7 @@ pub struct VulkanVideoEncoder {
     /// The DPB array image; its per-layer views are `dpb_views`, so `dpb.view` is null.
     dpb: VkImageAlloc,
     dpb_views: Vec<vk::ImageView>,
-    slot_wire: Vec<i64>, // wire index per slot (-1 = empty) — RFI/loss domain
-    slot_poc: Vec<i32>,  // HEVC POC per slot — reference-delta domain
+    slots: RefSlots,
     prev_slot: usize,
     /// The newest frame the client confirmed, while the host holds confirmed references.
     reference_floor: Option<crate::Acked>,
@@ -1312,6 +1421,8 @@ pub struct VulkanVideoEncoder {
     /// Waits each pipelined slot's fence and rings `au_wake`. Spawned by the first pipelined
     /// submit; `Drop` joins it before the device goes.
     fence_waiter: Option<crate::DoneWaiter<vk::Fence>>,
+    /// A fence outlived its bounded wait: `Drop` leaves the teardown to a thread.
+    wedged: bool,
     bs_size: u64,
     /// `nonCoherentAtomSize`: `read_slot` rounds a non-coherent invalidate up to it.
     bs_atom: u64,
@@ -1368,6 +1479,8 @@ pub struct VulkanVideoEncoder {
     h265_slices: Vec<u32>,
     /// The AV1 frame size the bitstream states ([`av1_coded_frame`]). Unused for HEVC.
     av1_frame: vk::Extent2D,
+    /// AV1 tile columns and rows ([`record::av1_tile_layout`]). Unused for HEVC.
+    av1_tiles: (u8, u8),
     poc: i32,          // HEVC POC; reused as AV1 order_hint
     enc_count: u64,    // DPB ring cursor
     auto_wire: i64,    // fallback when submit() (not submit_indexed) is used
@@ -2124,12 +2237,11 @@ impl VulkanVideoEncoder {
             hdr_meta: None,
             dpb,
             dpb_views,
-            slot_wire: vec![-1; DPB_SLOTS as usize],
+            slots: RefSlots::new(),
             reference_floor: None,
             wave_heals: true,
             confirmed: None,
             kept: crate::rfi::Kept::default(),
-            slot_poc: vec![-1; DPB_SLOTS as usize],
             prev_slot: 0,
             csc_pipe,
             csc_layout,
@@ -2164,6 +2276,7 @@ impl VulkanVideoEncoder {
             height: h,
             h265_slices,
             av1_frame,
+            av1_tiles: record::av1_tile_layout(av1_frame, av1_superblock128),
             poc: 0,
             enc_count: 0,
             auto_wire: 0,
@@ -2180,6 +2293,7 @@ impl VulkanVideoEncoder {
             pipelined: false,
             au_wake: Default::default(),
             fence_waiter: None,
+            wedged: false,
         })
     }
 }
@@ -2785,6 +2899,11 @@ impl VulkanVideoEncoder {
     }
 }
 
+/// Whether a ring of `depth` slots takes a frame without waiting on the GPU.
+fn has_room(ring: &Ring, depth: usize) -> bool {
+    ring.in_flight().len() < depth
+}
+
 /// A fence error as `enqueue` and `poll` report it: a timeout names the bound.
 fn fence_error(slot: usize, e: vk::Result, verb: &str) -> anyhow::Error {
     if e != vk::Result::TIMEOUT {
@@ -2807,11 +2926,65 @@ impl VulkanVideoEncoder {
         self.pending_loss = None;
         self.wave = None;
         self.poc = 0;
-        self.slot_wire.iter_mut().for_each(|s| *s = -1);
-        self.slot_poc.iter_mut().for_each(|s| *s = -1);
+        self.slots = RefSlots::new();
         if let Some(unspent) = &mut self.rate_unspent {
             unspent.restart();
         }
+    }
+
+    /// Waits every fence the ring still owes, for at most [`ENCODE_FENCE_TIMEOUT_NS`]. A timeout
+    /// marks the encoder wedged, and the next call answers at once.
+    fn settle(&mut self) -> Result<(), vk::Result> {
+        if self.wedged {
+            return Err(vk::Result::TIMEOUT);
+        }
+        for act in self.ring.step(Observation::Reset) {
+            let Action::WaitAll(slots) = act else {
+                unreachable!("vulkan-encode ring: {act:?} for a reset");
+            };
+            let fences: Vec<vk::Fence> = slots.iter().map(|&s| self.frames[s].fence).collect();
+            // SAFETY: every in-flight fence was submitted with its batch; we hold `&mut self`.
+            let answer = unsafe {
+                self.device
+                    .wait_for_fences(&fences, true, ENCODE_FENCE_TIMEOUT_NS)
+            };
+            self.wedged = answer == Err(vk::Result::TIMEOUT);
+            answer?;
+        }
+        Ok(())
+    }
+
+    /// Open this session again on a fresh device, once the old one is lost or wedged: a kernel
+    /// ring reset takes the device and leaves the card usable. The frames in flight are
+    /// forfeited and the next one is an IDR. `false`: the session has no encoder left.
+    fn replace_device(&mut self) -> bool {
+        if self.reframe.is_some() {
+            tracing::error!("vulkan-encode: a cropping session has no in-place rebuild");
+            return false;
+        }
+        let t0 = std::time::Instant::now();
+        let mut next = match Self::open_opts_inner(self.respec(self.rgb.is_some())) {
+            Ok(next) => next,
+            Err(e) => {
+                tracing::error!(
+                    error = %format!("{e:#}"),
+                    "vulkan-encode: no fresh device after the old one was lost"
+                );
+                return false;
+            }
+        };
+        next.auto_wire = self.auto_wire;
+        next.hdr_meta = self.hdr_meta.take();
+        next.wave_heals = self.wave_heals;
+        next.pipelined = self.pipelined;
+        next.au_wake = self.au_wake.clone();
+        next.cursor_switch = self.cursor_switch;
+        *self = next;
+        tracing::info!(
+            cost_ms = t0.elapsed().as_millis() as u64,
+            "vulkan-encode: session reopened on a fresh device"
+        );
+        true
     }
 }
 
@@ -2854,36 +3027,33 @@ impl Encoder for VulkanVideoEncoder {
         if first_frame < 0 || first_frame > last_frame {
             return false;
         }
-        // Distrust = blank `slot_wire` only. `slot_poc` must keep naming every physically
-        // resident DPB picture for `build_h265_rps_s0`, or a conforming decoder evicts them.
         // "Resident and older than this loss" is not "the client decoded it" — after an earlier
         // loss recovered at wire r, wires in [a, r-1] stay candidates until the ring rolls them.
-        let plan = crate::rfi::plan_slot_recovery(
-            &trusted_refs(&self.slot_wire),
-            first_frame,
-            self.reference_floor.as_ref(),
-        );
-        for (s, w) in self.slot_wire.iter_mut().enumerate() {
-            if plan.tainted & (1 << s) != 0 {
-                *w = -1;
-            }
-        }
-        match plan.anchor {
+        let floor = self.reference_floor.as_ref();
+        let refs = trusted_refs(&self.slots.wire);
+        let plan = crate::rfi::plan_slot_recovery(&refs, first_frame, floor);
+        self.slots.taint(plan.tainted);
+        match self.slots.anchor(first_frame, floor, &self.kept) {
             Some(_) => {
                 self.pending_loss = Some(first_frame);
                 true
             }
-            // No anchor, but a wave heals without one: frame-build starts it from this arm.
-            // `true` keeps the caller on its RFI bookkeeping instead of the keyframe path.
-            // A client no wave heals needs the keyframe, and the caller decides when.
+            // No anchor, but a wave heals without one: frame-build starts it from this arm. One
+            // in flight that began after the loss runs on. `true` keeps the caller on its RFI
+            // bookkeeping instead of the keyframe path. A client no wave heals needs the
+            // keyframe, and the caller decides when.
             None if self.intra_refresh.is_some() && self.wave_heals => {
-                self.pending_loss = Some(first_frame);
+                if !self.slots.swept_by(self.wave, last_frame) {
+                    self.pending_loss = Some(first_frame);
+                }
                 true
             }
             None => {
-                // Decline without arming IDR: caller owns the coalesced keyframe fallback.
-                // Leave `pending_loss` armed — a stale arm re-resolves at frame-build; clearing
-                // it would ship an untagged plain P during the caller's RFI-echo window.
+                // Decline without arming IDR: the caller owns the coalesced keyframe fallback,
+                // and until it comes the chain predicts from the loss. Leave `pending_loss`
+                // armed: a stale arm re-resolves at frame-build, and clearing it would ship an
+                // untagged plain P during the caller's RFI-echo window.
+                self.slots.distrust_chain();
                 tracing::debug!(
                     first_frame,
                     last_frame,
@@ -2905,22 +3075,26 @@ impl Encoder for VulkanVideoEncoder {
 
     fn note_confirmed(&mut self, acked: Option<crate::Acked>) {
         self.confirmed = acked;
+        self.slots.confirm(acked);
     }
 
-    /// Withdraw anchor trust from every resident reference. Blank `slot_wire` only;
-    /// `slot_poc` must keep naming every physically-resident DPB picture ([`build_h265_rps_s0`]).
-    /// Leave `pending_loss` armed: a stale arm re-resolves at frame-build and forces IDR.
+    /// Withdraw anchor trust from every resident reference and from the chain that goes on
+    /// from them. Prediction is unaffected. Leave `pending_loss` armed: a stale arm re-resolves
+    /// at frame-build, to a wave or the IDR.
     fn distrust_references(&mut self) {
-        let trusted = self.slot_wire.iter().filter(|&&w| w >= 0).count();
-        if trusted == 0 {
-            return;
-        }
-        self.slot_wire.iter_mut().for_each(|w| *w = -1);
+        self.slots.taint(u32::MAX);
+        self.slots.distrust_chain();
         tracing::debug!(
-            trusted,
+            from = self.slots.next,
             "vulkan-encode: client reported unrepaired damage — withdrawing RFI anchor trust from \
-             every resident reference (prediction and the RPS are unaffected)"
+             every resident reference and the chain after them"
         );
+    }
+
+    /// `false` while each slot holds an AU the GPU owes or `poll` has not taken: a submit would
+    /// block the encode thread on the oldest fence. The loop polls and asks again.
+    fn can_submit(&self) -> bool {
+        has_room(&self.ring, self.frames.len())
     }
 
     fn poll(&mut self) -> Result<Option<EncodedFrame>> {
@@ -2951,32 +3125,19 @@ impl Encoder for VulkanVideoEncoder {
     }
 
     fn reset(&mut self) -> bool {
-        // Bounded wait: `reset()` runs because something looks wedged; an untimed idle would
-        // park recovery. Timeout ⇒ no in-place rebuild. (`Drop` still waits unbounded.)
-        for act in self.ring.step(Observation::Reset) {
-            let Action::WaitAll(slots) = act else {
-                unreachable!("vulkan-encode ring: {act:?} for a reset");
-            };
-            let fences: Vec<vk::Fence> = slots.iter().map(|&s| self.frames[s].fence).collect();
-            // SAFETY: every in-flight fence was submitted with its batch; we hold `&mut self`.
-            if let Err(e) = unsafe {
-                self.device
-                    .wait_for_fences(&fences, true, ENCODE_FENCE_TIMEOUT_NS)
-            } {
-                tracing::error!(
-                    error = ?e,
-                    "vulkan-encode: in-flight work did not go idle within {} ms — GPU or \
-                     driver wedged; in-place rebuild abandoned",
-                    ENCODE_FENCE_TIMEOUT_NS / 1_000_000
-                );
-                return false;
-            }
-        }
-        // Fences cover encode; each encode waited `csc_sem`. Residual is a compute batch whose
-        // encode submit failed (never fenced). Error here is a lost device: no rebuild.
-        // SAFETY: waiting this encoder's own device idle under `&mut self`.
-        if unsafe { self.device.device_wait_idle() }.is_err() {
-            return false;
+        // Bounded first: `reset()` runs because something looks wedged, and an untimed idle
+        // would park recovery. Fences cover encode; each encode waited `csc_sem`. Residual is a
+        // compute batch whose encode submit failed (never fenced).
+        let idle = self.settle().and_then(|()| {
+            // SAFETY: waiting this encoder's own device idle under `&mut self`.
+            unsafe { self.device.device_wait_idle() }
+        });
+        if let Err(e) = idle {
+            tracing::error!(
+                error = ?e,
+                "vulkan-encode: the device is lost or wedged — opening a fresh one"
+            );
+            return self.replace_device();
         }
         // Only safe point outside teardown to drop the import cache (device idle).
         // SAFETY: device idle (waits above); each entry is owned by the cache, destroyed once.
@@ -3095,6 +3256,7 @@ struct VkTeardown {
     vq_dev: Option<ash::khr::video_queue::Device>,
     import_cache: ImportCache,
     words: WordsCache,
+    reframe: Option<Reframe>,
     frames: Vec<Frame>,
     compute_pool: vk::CommandPool,
     cmd_pool: vk::CommandPool,
@@ -3112,6 +3274,10 @@ struct VkTeardown {
     session_mem: Vec<vk::DeviceMemory>,
 }
 
+// SAFETY: a teardown owns every handle, mapping and source hold in it, and only `Drop` uses
+// them, once, on the thread that holds it by then. The holds are `Send`.
+unsafe impl Send for VkTeardown {}
+
 impl VkTeardown {
     /// Guard owning only the instance. Field-by-field: struct-update is not allowed on a `Drop` type.
     fn new(instance: ash::Instance) -> Self {
@@ -3121,6 +3287,7 @@ impl VkTeardown {
             vq_dev: None,
             import_cache: ImportCache::default(),
             words: WordsCache::default(),
+            reframe: None,
             frames: Vec::new(),
             compute_pool: vk::CommandPool::null(),
             cmd_pool: vk::CommandPool::null(),
@@ -3149,6 +3316,9 @@ impl Drop for VkTeardown {
                 let _ = device.device_wait_idle();
                 self.import_cache.clear(&device);
                 self.words.destroy(&device);
+                if let Some(mut stage) = self.reframe.take() {
+                    stage.destroy(&device);
+                }
                 for f in std::mem::take(&mut self.frames) {
                     device.destroy_semaphore(f.csc_sem, None);
                     device.destroy_fence(f.fence, None);
@@ -3208,20 +3378,14 @@ impl Drop for VulkanVideoEncoder {
     fn drop(&mut self) {
         // Joined first: its wait must not outlive the fences or the device.
         drop(self.fence_waiter.take());
-        if let Some(mut stage) = self.reframe.take() {
-            // SAFETY: the device is live until VkTeardown below; waiting out every submission
-            // first means no queued command still reads the stage's images.
-            unsafe {
-                let _ = self.device.device_wait_idle();
-                stage.destroy(&self.device);
-            }
-        }
-        drop(VkTeardown {
+        let wedged = self.settle() == Err(vk::Result::TIMEOUT);
+        let teardown = VkTeardown {
             instance: Some(self.instance.clone()),
             device: Some(self.device.clone()),
             vq_dev: Some(self.vq_dev.clone()),
             import_cache: std::mem::take(&mut self.import_cache),
             words: std::mem::take(&mut self.words),
+            reframe: self.reframe.take(),
             frames: std::mem::take(&mut self.frames),
             compute_pool: self.compute_pool,
             cmd_pool: self.cmd_pool,
@@ -3236,7 +3400,20 @@ impl Drop for VulkanVideoEncoder {
             params: self.params,
             session: self.session,
             session_mem: std::mem::take(&mut self.session_mem),
-        });
+        };
+        if !wedged {
+            return;
+        }
+        // The teardown idles the device first, which on a wedged one lasts as long as the driver
+        // does. The entry goes along and drops last: it keeps the loader's library mapped.
+        let owed = (teardown, self._entry.clone());
+        tracing::warn!("vulkan-encode: the device is wedged — a thread tears it down");
+        let reaper = std::thread::Builder::new()
+            .name("pf-vk-enc-reap".into())
+            .spawn(move || drop(owed));
+        if let Err(e) = reaper {
+            tracing::error!(error = %e, "vulkan-encode: teardown thread did not start");
+        }
     }
 }
 

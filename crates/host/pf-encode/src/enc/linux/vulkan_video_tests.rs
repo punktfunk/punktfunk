@@ -1,8 +1,139 @@
 use super::{
-    build_h265_rps_s0, intra_refresh_caps, setup_slot, trusted_refs, PhaseStats,
+    build_h265_rps_s0, intra_refresh_caps, setup_slot, trusted_refs, PhaseStats, RefSlots,
     VulkanVideoEncoder, PHASE_IMPORT, PHASE_REPORT_EVERY, PHASE_SPIKE, PHASE_SPIKE_EVERY,
     PHASE_WAIT,
 };
+use crate::rfi::{plan_frame, Kept, MidWave, Pending, Recovery, RecoveryPolicy};
+
+const CHAIN: Pending = Pending {
+    idr: false,
+    anchor: false,
+    acked: false,
+    loss: false,
+};
+const IDR: Pending = Pending { idr: true, ..CHAIN };
+const LOSS: Pending = Pending {
+    loss: true,
+    ..CHAIN
+};
+
+/// The encoder's DPB bookkeeping without a device: [`Self::code`] plans and files one frame as
+/// `plan_coding` and `post_submit_bookkeeping` do, on a four-frame wave.
+struct Dpb {
+    slots: RefSlots,
+    kept: Kept,
+    recovery: Recovery,
+    prev: usize,
+}
+
+impl Dpb {
+    /// Frames `0..n`, the first an IDR.
+    fn coded(n: i64) -> Self {
+        let mut dpb = Dpb {
+            slots: RefSlots::new(),
+            kept: Kept::default(),
+            recovery: Recovery::default(),
+            prev: 0,
+        };
+        for wire in 0..n {
+            dpb.code(wire, if wire == 0 { IDR } else { CHAIN });
+        }
+        dpb
+    }
+
+    fn code(&mut self, wire: i64, pending: Pending) {
+        let policy = RecoveryPolicy {
+            cycle: Some(4),
+            mid_wave: MidWave::Restart,
+            abandons: true,
+        };
+        let plan = plan_frame(self.recovery, pending, &policy);
+        let slot = if pending.idr {
+            wire as usize % self.slots.wire.len()
+        } else {
+            setup_slot(wire as u64, self.prev, &self.slots.wire, &self.kept)
+        };
+        self.slots.store(&plan, slot, wire, wire as i32);
+        (self.recovery, self.prev) = (plan.next, slot);
+    }
+
+    /// The anchor a loss from `first` finds, by wire.
+    fn anchor(&self, first: i64) -> Option<i64> {
+        crate::rfi::pick_anchor(&trusted_refs(&self.slots.wire), first).map(|(_, w)| w)
+    }
+}
+
+/// At 240 fps over 133 ms the confirmations trail by 32 frames. While the encoder holds
+/// confirmed references each frame finds one, and so does a loss of any frame since.
+#[test]
+fn a_long_round_trip_keeps_a_confirmed_reference() {
+    let mut dpb = Dpb::coded(1);
+    dpb.kept.step(0, true, None, |_| true);
+    for wire in 1..300 {
+        let floor = crate::Acked {
+            last: wire - 32,
+            mask: 0xffff,
+        };
+        if wire > 32 {
+            let (_, w) = dpb.slots.confirmed(&floor, &dpb.kept).expect("a reference");
+            assert!(w <= floor.last, "frame {wire} on unconfirmed {w}");
+            let anchor = dpb.slots.anchor(floor.last + 1, Some(&floor), &dpb.kept);
+            assert!(anchor.is_some(), "frame {wire}");
+        }
+        dpb.code(wire, CHAIN);
+        let held = dpb.slots.wire.clone();
+        dpb.kept
+            .step(wire, true, Some(&floor), |w| held.contains(&w));
+    }
+}
+
+/// A frame coded on a damaged chain is no anchor, however many came between. An IDR, a wave
+/// begun since the distrust or a later frame the client decoded clean ends the damage.
+#[test]
+fn distrust_holds_down_the_chain() {
+    let damaged = || {
+        let mut dpb = Dpb::coded(10);
+        dpb.slots.taint(u32::MAX);
+        dpb.slots.distrust_chain();
+        dpb.code(10, CHAIN);
+        dpb.code(11, CHAIN);
+        dpb
+    };
+    let confirmed = |last| Some(crate::Acked { last, mask: 0xffff });
+    assert_eq!(damaged().anchor(12), None, "both predict from the damage");
+
+    let mut dpb = damaged();
+    dpb.code(12, IDR);
+    assert_eq!(dpb.anchor(13), Some(12));
+
+    let mut dpb = damaged();
+    dpb.code(12, LOSS);
+    for wire in 13..15 {
+        dpb.code(wire, CHAIN);
+    }
+    assert_eq!(dpb.anchor(15), None, "the sweep is not done");
+    dpb.code(15, CHAIN);
+    assert_eq!(dpb.anchor(16), Some(15));
+
+    let mut dpb = damaged();
+    dpb.slots.confirm(confirmed(9));
+    dpb.code(12, CHAIN);
+    assert_eq!(dpb.anchor(13), None, "frame 9 predates the damage");
+    dpb.slots.confirm(confirmed(11));
+    dpb.code(13, CHAIN);
+    assert_eq!(dpb.anchor(14), Some(13));
+
+    // A wave that began before the distrust swept none of what came after.
+    let mut dpb = Dpb::coded(10);
+    dpb.code(10, LOSS);
+    dpb.code(11, CHAIN);
+    dpb.slots.taint(u32::MAX);
+    dpb.slots.distrust_chain();
+    for wire in 12..15 {
+        dpb.code(wire, CHAIN);
+    }
+    assert_eq!(dpb.anchor(15), None);
+}
 
 /// Frame 300 is lost at 120 fps; confirmations trail by 12 frames and the report lands 20
 /// frames later, when the 8-slot ring holds only frames after the loss. The kept pin is still
@@ -266,6 +397,106 @@ fn h265_rps_retains_all_residents() {
     assert_eq!(n, 3);
     assert_eq!(&deltas[..3], &[0, 2, 3]);
     assert_eq!(used, 1 << 1, "POC 6 is the 2nd-newest → S0 index 1");
+}
+
+/// A wave from frame 10 on sweeps a loss before frame 10, however late its report, and no loss
+/// from its own start on.
+#[test]
+fn a_wave_sweeps_only_a_loss_before_its_start() {
+    let mut dpb = Dpb::coded(10);
+    let swept = |dpb: &Dpb, last| dpb.slots.swept_by(dpb.recovery.wave, last);
+    assert!(!swept(&dpb, 9), "no wave yet");
+    dpb.code(10, LOSS);
+    dpb.code(11, CHAIN);
+    assert!(swept(&dpb, 9));
+    assert!(!swept(&dpb, 10) && !swept(&dpb, 11));
+    dpb.code(12, CHAIN);
+    dpb.code(13, CHAIN);
+    assert!(!swept(&dpb, 9), "the wave closed");
+}
+
+/// The encoder takes a frame exactly while the ring hands out a slot without a fence wait.
+#[test]
+fn a_full_ring_takes_no_frame() {
+    use super::{has_room, Action, Observation, Ring};
+    let mut ring = Ring::new(2);
+    for slot in 0..2 {
+        assert!(has_room(&ring, 2));
+        assert_eq!(ring.step(Observation::Acquire), [Action::Use(slot)]);
+        ring.step(Observation::Submitted(slot));
+    }
+    assert!(!has_room(&ring, 2));
+    assert_eq!(ring.step(Observation::Acquire), [Action::Wait(0)]);
+    ring.step(Observation::Signalled(0));
+    assert!(has_room(&ring, 2));
+}
+
+/// Frames 8 and 9 are lost: the anchor's slice header names frames 3 to 7 and neither lost one.
+/// With every picture distrusted the next frame still names the one it predicts from.
+#[test]
+fn h265_rps_drops_a_lost_picture() {
+    let mut dpb = Dpb::coded(10);
+    let refs = trusted_refs(&dpb.slots.wire);
+    let plan = crate::rfi::plan_slot_recovery(&refs, 8, None);
+    dpb.slots.taint(plan.tainted);
+    let (anchor, wire) = plan.anchor.expect("frame 7 is resident");
+    assert_eq!(wire, 7);
+    let setup = setup_slot(10, anchor, &dpb.slots.wire, &dpb.kept);
+    let rps = |dpb: &Dpb, ref_slot: usize, ref_poc| {
+        build_h265_rps_s0(&dpb.slots.listed_pocs(ref_slot), setup, ref_poc, 10)
+    };
+    let (n, deltas, used) = rps(&dpb, anchor, 7);
+    assert_eq!((n, used), (5, 1), "frame 2's slot takes the new picture");
+    assert_eq!(
+        deltas[..5],
+        [2, 0, 0, 0, 0],
+        "10 - 7 - 1, then one back each"
+    );
+
+    dpb.slots.taint(u32::MAX);
+    let (n, deltas, used) = rps(&dpb, dpb.prev, 9);
+    assert_eq!((n, deltas[0], used), (1, 0, 1), "frame 9 alone");
+}
+
+/// The tile counts at the format's limits, and the counts AV1 5.9.15 derives as the least for
+/// every size a session may take: a header coded in fewer cannot be parsed.
+#[test]
+fn av1_tiles_stay_within_the_format() {
+    let layout = |width, height, sb128| {
+        super::record::av1_tile_layout(ash::vk::Extent2D { width, height }, sb128)
+    };
+    for (w, h, want) in [
+        (1920, 1080, (1, 1)),
+        (3840, 2160, (1, 1)),
+        (4096, 2304, (1, 1)),
+        (4096, 2320, (1, 2)),
+        (4160, 1440, (2, 1)),
+        (5120, 1440, (2, 1)),
+        (7680, 2160, (2, 1)),
+        (7680, 4320, (2, 2)),
+        (8192, 8192, (2, 4)),
+    ] {
+        for sb128 in [false, true] {
+            assert_eq!(layout(w, h, sb128), want, "{w}x{h} sb128={sb128}");
+        }
+    }
+    let log2 = |unit: u32, n: u32| (0..).find(|k| unit << k >= n).unwrap();
+    for sb128 in [false, true] {
+        let sb = if sb128 { 128 } else { 64 };
+        for w in (64u32..=8192).step_by(64) {
+            for h in (64u32..=8192).step_by(16) {
+                let (sb_cols, sb_rows) = (w.div_ceil(sb), h.div_ceil(sb));
+                let (cols, rows) = layout(w, h, sb128);
+                let (cols, rows) = (log2(1, cols.into()), log2(1, rows.into()));
+                let min_cols = log2(4096 / sb, sb_cols);
+                let min_tiles = min_cols.max(log2(4096 * 2304 / (sb * sb), sb_cols * sb_rows));
+                assert!(
+                    cols >= min_cols && cols + rows >= min_tiles,
+                    "{w}x{h} sb128={sb128}"
+                );
+            }
+        }
+    }
 }
 
 /// BGRX frame of the shared moving texture at `frame` frames of motion
@@ -1359,6 +1590,33 @@ fn vulkan_reset_keeps_the_declared_rate_control_state() {
         while enc.poll().expect("poll").is_some() {}
     }
     eprintln!("done — under validation layers this run must report ZERO VUID errors");
+}
+
+/// A wedged device is left to a thread and the session goes on: the next frame is an IDR on a
+/// fresh device, on the wire index the host counts. The wedge is set by hand, so this runs on a
+/// healthy card.
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h265 device (run on the RADV host, not the build box)"]
+fn vulkan_reset_replaces_a_wedged_device() {
+    let (w, h) = (256u32, 256u32);
+    let mut enc =
+        VulkanVideoEncoder::open_opts(Codec::H265, w, h, 60, 10_000_000, false).expect("open");
+    let frame = |i: u32| cpu_frame(w, h, u64::from(i) * 16_666_667, [40, 40, 200, 255]);
+    for i in 0..3 {
+        enc.submit_indexed(&frame(i), i).expect("submit");
+        enc.poll().expect("poll").expect("one AU per frame");
+    }
+    enc.submit_indexed(&frame(3), 3).expect("submit");
+    let old = enc.device.handle();
+    enc.wedged = true;
+    assert!(enc.reset(), "a fresh device opens beside the wedged one");
+    assert!(!enc.wedged && enc.device.handle() != old);
+    for i in 4..8 {
+        enc.submit_indexed(&frame(i), i)
+            .expect("submit after reset");
+        let au = enc.poll().expect("poll").expect("one AU per frame");
+        assert_eq!(au.keyframe, i == 4, "frame {i}");
+    }
 }
 
 /// A stall warns once a second; the window reports its maxima, then starts over.
