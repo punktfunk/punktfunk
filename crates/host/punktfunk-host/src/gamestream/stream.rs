@@ -1555,8 +1555,6 @@ struct GsEncoder {
     /// Format and size it runs at. The source can change under the loop with nothing
     /// negotiating it.
     src: (capture::PixelFormat, u32, u32),
-    /// Fixed per encoder; one without RFI skips the always-false invalidate.
-    supports_rfi: bool,
     wire: GsWire,
     /// Submit/poll failure, a stall or a ladder rung rebuilds in place.
     watchdog: EncoderWatchdog,
@@ -1577,7 +1575,6 @@ impl GsEncoder {
         let enc = gs_open_encoder(plan, capturer, frame, cfg, enc_bps, au_seq)?;
         Ok(GsEncoder {
             src: (frame.format, frame.width, frame.height),
-            supports_rfi: enc.caps().supports_rfi,
             enc,
             wire: GsWire {
                 au_seq,
@@ -1600,7 +1597,6 @@ impl GsEncoder {
     ) -> Result<()> {
         self.enc = gs_open_encoder(plan, capturer, frame, cfg, enc_bps, self.wire.au_seq)?;
         self.src = (frame.format, frame.width, frame.height);
-        self.supports_rfi = self.enc.caps().supports_rfi;
         self.enc.request_keyframe();
         self.wire.after_reset();
         self.watchdog.on_au();
@@ -2241,7 +2237,8 @@ impl GsLoop<'_> {
     }
 
     /// Fold this tick's keyframe asks — a client RFI range, a forced IDR, a torn reference —
-    /// through the gate.
+    /// through the gate. Whether the encoder takes a range is asked at each loss: NVENC on Linux
+    /// knows it only once its first frame has opened the session.
     fn request_keyframes(&mut self) {
         let mut want_keyframe = false;
         if let Some((first, last)) = self
@@ -2253,7 +2250,8 @@ impl GsLoop<'_> {
             // Wider than RFI_MAX_RANGE is a phantom range — keyframe, never a force-reference.
             let width = (last as u32).wrapping_sub(first as u32);
             if width > punktfunk_core::packet::RFI_MAX_RANGE
-                || !(self.video.supports_rfi && self.video.enc.invalidate_ref_frames(first, last))
+                || !(self.video.enc.caps().supports_rfi
+                    && self.video.enc.invalidate_ref_frames(first, last))
             {
                 want_keyframe = true;
             }
@@ -3122,7 +3120,6 @@ mod tests {
                             asked: self.asked.clone(),
                         }),
                         src: (capture::PixelFormat::Bgrx, 4, 4),
-                        supports_rfi: false,
                         wire: GsWire {
                             au_seq: 1,
                             inflight: owed,
@@ -3327,6 +3324,73 @@ mod tests {
                 let keyframes = asked.lock().unwrap().keyframes;
                 assert_eq!(keyframes, forced, "queue full: {queue_full}");
                 assert_eq!(lp.video.wire.keyframes.owed, !queue_full, "held, not lost");
+            }
+        }
+
+        /// An encoder that learns with its first frame whether it can invalidate references, as
+        /// NVENC on Linux does. It logs each range it is given.
+        struct LearnsRfi {
+            can: Option<bool>,
+            supports_rfi: bool,
+            ranges: Arc<Mutex<Vec<(i64, i64)>>>,
+            asked: Arc<Mutex<Asked>>,
+        }
+
+        impl encode::Encoder for LearnsRfi {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> Result<()> {
+                self.can = Some(self.supports_rfi);
+                Ok(())
+            }
+            fn caps(&self) -> encode::EncoderCaps {
+                encode::EncoderCaps {
+                    supports_rfi: self.can == Some(true),
+                    ..Default::default()
+                }
+            }
+            fn invalidate_ref_frames(&mut self, first: i64, last: i64) -> bool {
+                self.ranges.lock().unwrap().push((first, last));
+                true
+            }
+            fn poll(&mut self) -> Result<Option<encode::EncodedFrame>> {
+                Ok(None)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn request_keyframe(&mut self) {
+                self.asked.lock().unwrap().keyframes += 1;
+            }
+        }
+
+        /// A lost range goes to an encoder that found out it takes one after it was opened. One
+        /// that takes none is asked for a keyframe.
+        #[test]
+        fn a_lost_range_goes_by_what_the_encoder_can_do_now() {
+            for (supports_rfi, taken, keyframes) in
+                [(true, vec![(5, 6)], 0), (false, Vec::new(), 1)]
+            {
+                let mut rig = Rig::new();
+                let asked = rig.asked.clone();
+                let ranges = Arc::<Mutex<Vec<_>>>::default();
+                let mut lp = rig.gs_loop(true, 0);
+                lp.video.wire.keyframes = KeyframeGate::new(Duration::from_millis(100));
+                lp.video.enc = Box::new(LearnsRfi {
+                    can: None,
+                    supports_rfi,
+                    ranges: ranges.clone(),
+                    asked: asked.clone(),
+                });
+                let tick = GsTick {
+                    start: Instant::now(),
+                    fresh: true,
+                    t_cap: Duration::ZERO,
+                    measure: false,
+                };
+                assert!(matches!(lp.encode_and_send(&tick), Ok(GsFlow::Next)));
+                *lp.rfi_range.lock().unwrap() = Some((5, 6));
+                lp.request_keyframes();
+                assert_eq!(*ranges.lock().unwrap(), taken, "supports: {supports_rfi}");
+                assert_eq!(asked.lock().unwrap().keyframes, keyframes);
             }
         }
 
