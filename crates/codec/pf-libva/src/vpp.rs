@@ -113,10 +113,7 @@ impl Vpp {
         display.destroy_buffers(&[buf]);
         rendered?;
         display.va.check("vaEndPicture(VideoProc)", ended)?;
-        // SAFETY: `target` is live; sync returns once the conversion has landed.
-        display.va.check("vaSyncSurface(VideoProc)", unsafe {
-            (display.va.sync_surface)(display.display, target)
-        })
+        display.sync_surface(target).context("wait for VideoProc")
     }
 
     /// Release the context and config; consuming `self` makes it run once. No `Drop`:

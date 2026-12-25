@@ -237,6 +237,12 @@ pub struct VaEncMiscParameterFrameRate {
     pub va_reserved: [u32; 4],
 }
 
+/// `VAConfigAttribEncIntraRefresh`: which ways a driver refreshes a picture in stripes.
+pub const VA_CONFIG_ATTRIB_ENC_INTRA_REFRESH: u32 = 23;
+/// `VA_ENC_INTRA_REFRESH_ROLLING_ROW`: an intra stripe of whole rows, at the row the
+/// application names.
+pub const VA_ENC_INTRA_REFRESH_ROLLING_ROW: u32 = 0x2;
+
 /// `VAEncMiscParameterTypeRIR`: rolling intra refresh, one stripe per picture.
 pub const VA_ENC_MISC_PARAMETER_TYPE_RIR: u32 = 7;
 /// `rir_flags.bits.enable_rir_row`.

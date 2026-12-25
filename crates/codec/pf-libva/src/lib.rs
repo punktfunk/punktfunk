@@ -53,6 +53,12 @@ pub type VaContextId = c_uint;
 pub type VaBufferId = c_uint;
 
 pub const VA_STATUS_SUCCESS: VaStatus = 0;
+/// libva has the call and the driver doesn't implement it.
+const VA_STATUS_ERROR_UNIMPLEMENTED: VaStatus = 0x0000_0014;
+/// The longest one wait for the GPU holds its thread, in nanoseconds. A frame takes
+/// milliseconds and a kernel resets a hung engine within a second or two, so a longer wait
+/// won't end, and the caller's watchdog has to get its thread back.
+const SYNC_LIMIT_NS: u64 = 5_000_000_000;
 /// Also the "no surface" sentinel in a slot table. 0 is a plausible `VASurfaceID`.
 pub const VA_INVALID_ID: c_uint = 0xffff_ffff;
 /// The picture structure every context here is created with.
@@ -184,6 +190,8 @@ pub struct Libva {
         unsafe extern "C" fn(VaDisplay, VaContextId, *mut VaBufferId, c_int) -> VaStatus,
     pub end_picture: unsafe extern "C" fn(VaDisplay, VaContextId) -> VaStatus,
     pub sync_surface: unsafe extern "C" fn(VaDisplay, VaSurfaceId) -> VaStatus,
+    /// `sync_surface` with a limit in nanoseconds (libva 2.9+).
+    pub sync_surface2: Option<unsafe extern "C" fn(VaDisplay, VaSurfaceId, u64) -> VaStatus>,
     /// Buffer-specific encode completion (VA-API 1.9, libva 2.9+); `None` keeps the
     /// surface fallback.
     pub sync_buffer: Option<unsafe extern "C" fn(VaDisplay, VaBufferId, u64) -> VaStatus>,
@@ -232,6 +240,14 @@ impl Libva {
                         .map_err(|e| anyhow!(concat!("dlsym ", $name, ": {}"), e))?
                 };
             }
+            // `None` on a libva older than the call.
+            macro_rules! get_newer {
+                ($lib:expr, $name:literal) => {
+                    $lib.get(concat!($name, "\0").as_bytes())
+                        .ok()
+                        .map(|symbol| *symbol)
+                };
+            }
             let get_display_drm = get!(drm, "vaGetDisplayDRM");
             let initialize = get!(va, "vaInitialize");
             let terminate = get!(va, "vaTerminate");
@@ -251,8 +267,8 @@ impl Libva {
             let render_picture = get!(va, "vaRenderPicture");
             let end_picture = get!(va, "vaEndPicture");
             let sync_surface = get!(va, "vaSyncSurface");
-            let sync_buffer: Option<unsafe extern "C" fn(VaDisplay, VaBufferId, u64) -> VaStatus> =
-                va.get(b"vaSyncBuffer\0").ok().map(|symbol| *symbol);
+            let sync_surface2 = get_newer!(va, "vaSyncSurface2");
+            let sync_buffer = get_newer!(va, "vaSyncBuffer");
             let query_surface_status = get!(va, "vaQuerySurfaceStatus");
             let export_surface_handle = get!(va, "vaExportSurfaceHandle");
             let map_buffer = get!(va, "vaMapBuffer");
@@ -281,6 +297,7 @@ impl Libva {
                 render_picture,
                 end_picture,
                 sync_surface,
+                sync_surface2,
                 sync_buffer,
                 query_surface_status,
                 export_surface_handle,
@@ -465,6 +482,26 @@ impl Display {
 }
 
 impl Display {
+    /// The driver's answer to each of `attributes` for `profile` on `entrypoint`, in place.
+    pub fn config_attributes(
+        &self,
+        profile: c_int,
+        entrypoint: c_int,
+        attributes: &mut [VaConfigAttrib],
+    ) -> Result<()> {
+        // SAFETY: `attributes` is a live array of exactly `len` entries the call fills in
+        // place; profile and entrypoint are plain enum values it answers an error for.
+        self.va.check("vaGetConfigAttributes", unsafe {
+            (self.va.get_config_attributes)(
+                self.display,
+                profile,
+                entrypoint,
+                attributes.as_mut_ptr().cast::<c_void>(),
+                attributes.len() as c_int,
+            )
+        })
+    }
+
     /// Driver identification string (`vaQueryVendorString`).
     pub fn vendor_string(&self) -> Option<String> {
         // SAFETY: `self.display` is live; libva owns the returned NUL-terminated string
@@ -665,6 +702,21 @@ impl Display {
             )
         })?;
         Ok(id)
+    }
+
+    /// Wait for the work on `surface`, [`SYNC_LIMIT_NS`] at most: a GPU that stopped answering
+    /// is an error. A driver without the limited call waits as long as it takes.
+    pub fn sync_surface(&self, surface: VaSurfaceId) -> Result<()> {
+        if let Some(sync) = self.va.sync_surface2 {
+            // SAFETY: `surface` is live on this display; the call only waits on it.
+            let status = unsafe { sync(self.display, surface, SYNC_LIMIT_NS) };
+            if status != VA_STATUS_ERROR_UNIMPLEMENTED {
+                return self.va.check("vaSyncSurface2", status);
+            }
+        }
+        // SAFETY: as above.
+        let status = unsafe { (self.va.sync_surface)(self.display, surface) };
+        self.va.check("vaSyncSurface", status)
     }
 
     pub fn destroy_surface(&self, surface: VaSurfaceId) {
