@@ -11,10 +11,7 @@ use crate::gamepad::PortState;
 use crate::haptics::{self, Feel};
 use crate::sc2_capture::Dev;
 use anyhow::{anyhow, bail, Context};
-use punktfunk_core::audio::pad_bt::{
-    media_state, speaker_block, HapticsDecimator, MediaReport, BT_BLOCK_FRAMES, BT_OPUS_BITRATE,
-    BT_OPUS_BYTES, BT_REPORT_PERIOD, BT_SPEAKER_FRAMES, MEDIA_REPORT_LEN,
-};
+use punktfunk_core::audio::pad_bt::{BtEncoder, BT_BLOCK_FRAMES, BT_REPORT_PERIOD};
 use punktfunk_core::audio::pad_mix::PAD_CHANNELS;
 use punktfunk_core::audio::SAMPLE_RATE_HZ;
 use punktfunk_core::quic::HID_RAW_OUTPUT;
@@ -176,14 +173,16 @@ fn play_bluetooth(
 ) -> anyhow::Result<()> {
     let dev = Dev::open(hid_path)
         .ok_or_else(|| anyhow!("open pad hid node {hid_path}: {}", sdl3::get_error()))?;
-    let mut reports = CueReports::new().context("pad speaker opus encoder")?;
+    let mut reports = BtEncoder::new().context("pad speaker opus encoder")?;
+    let mut quad = [0f32; BT_BLOCK_FRAMES * PAD_CHANNELS];
     set(state, PortState::Open);
     let mut refused = 0;
     while let Ok(cue) = rx.recv() {
         let mut playing = CuePcm::new(cue);
         let mut due = Instant::now();
         while !playing.over() {
-            let report = reports.next(&mut playing).context("encode pad speaker")?;
+            playing.fill(&mut quad);
+            let report = reports.report(&quad, None).context("encode pad speaker")?;
             refused = match dev.write(HID_RAW_OUTPUT, &report) < 0 {
                 true => refused + 1,
                 false => 0,
@@ -198,43 +197,6 @@ fn play_bluetooth(
         }
     }
     Ok(())
-}
-
-/// The Bluetooth reports of a port's cues, under one report count.
-struct CueReports {
-    enc: opus::Encoder,
-    coils: HapticsDecimator,
-    packer: MediaReport,
-}
-
-impl CueReports {
-    /// The encoder as [`punktfunk_core::audio::pad_bt::BtFramer`] sets it up.
-    fn new() -> opus::Result<CueReports> {
-        let mut enc = opus::Encoder::new(
-            SAMPLE_RATE_HZ,
-            opus::Channels::Stereo,
-            opus::Application::Audio,
-        )?;
-        enc.set_bitrate(opus::Bitrate::Bits(BT_OPUS_BITRATE))?;
-        enc.set_vbr(false)?;
-        enc.set_complexity(0)?;
-        Ok(CueReports {
-            enc,
-            coils: HapticsDecimator::default(),
-            packer: MediaReport::default(),
-        })
-    }
-
-    fn next(&mut self, playing: &mut CuePcm) -> opus::Result<[u8; MEDIA_REPORT_LEN]> {
-        let mut quad = [0f32; BT_BLOCK_FRAMES * PAD_CHANNELS];
-        playing.fill(&mut quad);
-        let mut sound = [0f32; BT_SPEAKER_FRAMES * 2];
-        speaker_block(&quad, &mut sound);
-        let mut packet = [0u8; BT_OPUS_BYTES];
-        self.enc.encode_float(&sound, &mut packet)?;
-        let coils = self.coils.block(&quad);
-        Ok(self.packer.pack(&media_state(None), &coils, &packet))
-    }
 }
 
 #[cfg(test)]
@@ -283,11 +245,13 @@ mod tests {
     /// A cue moves the coils in its first report and leaves them at rest in its last.
     #[test]
     fn bluetooth_reports_play_the_coils_then_rest() {
-        let mut reports = CueReports::new().expect("encoder");
+        let mut reports = BtEncoder::new().expect("encoder");
         let mut cue = CuePcm::new((Feel::pad(MenuPulse::Confirm), 0.0));
+        let mut quad = [0f32; BT_BLOCK_FRAMES * PAD_CHANNELS];
         let mut coils = Vec::new();
         while !cue.over() {
-            let report = reports.next(&mut cue).expect("report");
+            cue.fill(&mut quad);
+            let report = reports.report(&quad, None).expect("report");
             // After the header and the state block, each with its two-byte head.
             coils.push(report[78..142].to_vec());
         }
