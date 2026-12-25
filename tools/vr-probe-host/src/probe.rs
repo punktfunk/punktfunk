@@ -4,6 +4,7 @@ use pf_capture::{Capturer, Feed, FirstFrame};
 use pf_frame::FramePayload;
 use pf_vr::proto::msg::{range, SessionStart};
 use pf_vr::proto::pose::{present, tracking, BodyPose, PoseSample};
+use pf_vr::proto::shape::{is_shape, Shape, FLAT};
 use pf_vr::proto::{XB24, XB30};
 use pf_vr::{PoolKind, SessionSpec, VrServer};
 use std::path::{Path, PathBuf};
@@ -51,6 +52,8 @@ struct Options {
     poses: Poses,
     /// Where the head stays, in metres; it turns at standing height without it.
     head: Option<[f32; 3]>,
+    /// The strongest shape the driver may squeeze a frame with; flat without it.
+    shape: Shape,
     /// Seconds before the first session opens.
     wait: f64,
     /// Seconds after the start at which the probe asks SteamVR to quit; never without it.
@@ -70,6 +73,7 @@ fn options(args: Vec<String>) -> Result<Options> {
         report: 10.0,
         poses: Poses::Fresh,
         head: None,
+        shape: FLAT,
         wait: 0.0,
         quit: None,
     };
@@ -102,7 +106,11 @@ fn options(args: Vec<String>) -> Result<Options> {
                     _ => bail!("--poses fresh|mixed"),
                 }
             }
-            "--head" => o.head = Some(place(&value).context("--head X,Y,Z")?),
+            "--head" => o.head = Some(numbers(&value).context("--head X,Y,Z")?),
+            "--shape" => {
+                let shape = numbers(&value).filter(is_shape);
+                o.shape = shape.context("--shape X,Y, each from 0 to 1")?;
+            }
             "--eye" => {
                 let (w, h) = value.split_once('x').context("--eye WxH")?;
                 o.eye = (w.parse()?, h.parse()?);
@@ -113,8 +121,8 @@ fn options(args: Vec<String>) -> Result<Options> {
     Ok(o)
 }
 
-/// Three numbers with commas between them.
-fn place(text: &str) -> Option<[f32; 3]> {
+/// `N` numbers with commas between them.
+fn numbers<const N: usize>(text: &str) -> Option<[f32; N]> {
     let all: Result<Vec<f32>, _> = text.split(',').map(str::parse).collect();
     all.ok()?.try_into().ok()
 }
@@ -402,7 +410,7 @@ fn session(
             vsync_to_photons_ns: 11_000_000,
             ipd_m: 0.063,
             projection: [[-1.2, 1.0, -1.1, 1.1], [-1.0, 1.2, -1.1, 1.1]],
-            strongest_shape: pf_vr::proto::shape::FLAT,
+            strongest_shape: o.shape,
         },
         fourcc: o.fourcc,
         pool: PoolKind::Gbm {
@@ -448,14 +456,18 @@ fn session(
             };
         }
         let key = meta.map(|m| (m.generation, buffer_of(&frame)));
-        let marker = key.and_then(|k| read_marker(reader, &frame, k));
+        let marker = key
+            .filter(|_| o.shape == FLAT)
+            .and_then(|k| read_marker(reader, &frame, k));
         if let Some(Marker::Mixed(marks)) = marker
             && c.mixed < MIXED_SHOWN
         {
             let (t, last) = (start.elapsed().as_secs_f64(), c.last);
             println!("{t:6.1}s mixed: rows/eyes read {marks:04x?}, last frame {last:04x?}");
         }
-        c.add(marker);
+        if o.shape == FLAT {
+            c.add(marker);
+        }
         drop(frame);
         if Instant::now() >= report_at {
             report_at += Duration::from_secs_f64(o.report);
@@ -623,6 +635,17 @@ mod tests {
         assert_ne!(head_at(1.0, None), head_at(2.0, None));
         for bad in ["1.2", "0,1.2", "0,1.2,0,0", "0,x,0"] {
             assert!(options(vec!["--head".into(), bad.into()]).is_err(), "{bad}");
+        }
+    }
+
+    /// Without `--shape` a session is flat. Two numbers from 0 to 1 make a shape.
+    #[test]
+    fn a_shape_is_two_parts() {
+        assert_eq!(options(Vec::new()).expect("options").shape, FLAT);
+        let of = |text: &str| options(vec!["--shape".into(), text.into()]);
+        assert_eq!(of("0.8,1").expect("options").shape, [0.8, 1.0]);
+        for bad in ["0.8", "0.8,1,0", "1.1,0", "-0.1,0", "nan,0", "x,0"] {
+            assert!(of(bad).is_err(), "{bad}");
         }
     }
 
