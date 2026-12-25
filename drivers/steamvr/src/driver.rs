@@ -670,8 +670,7 @@ mod tests {
         }
     }
 
-    /// The headset is added once, at the first session; each later session shows its display
-    /// once, and a restarted host's session 1 is new although the last host had a session 1.
+    /// The log line of a session's display names the size games are told and the strongest shape.
     #[test]
     fn the_log_names_a_sessions_display() {
         let s = SessionStart {
@@ -687,6 +686,8 @@ mod tests {
         );
     }
 
+    /// The headset is added once, at the first session; each later session shows its display
+    /// once, and a restarted host's session 1 is new although the last host had a session 1.
     #[test]
     fn each_new_session_shows_its_display_once() {
         let mut dev = Device::default();

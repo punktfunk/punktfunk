@@ -128,7 +128,7 @@ pub fn named_size(eyes: [[f32; 4]; 2], stream: [u32; 2], strongest: Shape) -> [u
 /// `strongest`. The pixels then line up for the eye that picked, and for its mirror image.
 ///
 /// Up and down a window is even, so no k moves the grids. They lie on each other when the two
-/// heights differ by an even number.
+/// heights differ by an even number and the game's picture starts on a whole texel there too.
 pub fn frame_shape(
     eyes: [[f32; 4]; 2],
     stream: [f32; 2],
