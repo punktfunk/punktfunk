@@ -369,6 +369,7 @@ fn log_rgb_direct_source(
 /// borrow of them outlives the query.
 struct EncodeCaps {
     std_hdr: vk::ExtensionProperties,
+    max_dpb_slots: u32,
     min_bs_align: u64,
     max_quality_levels: u32,
     rate_control_modes: vk::VideoEncodeRateControlModeFlagsKHR,
@@ -386,7 +387,8 @@ struct EncodeCaps {
     intra_refresh: Option<IntraRefreshCaps>,
 }
 
-/// Query `profile`'s encode capabilities on `pd` and log the intra-refresh verdict.
+/// Query `profile`'s encode capabilities on `pd` and log the intra-refresh verdict. A `w`×`h`
+/// coded size the driver cannot code is an error.
 ///
 /// # Safety
 /// `instance`, `vq_inst` and `pd` are live and paired, and `profile` is wired
@@ -397,6 +399,7 @@ unsafe fn query_encode_caps(
     pd: vk::PhysicalDevice,
     profile: &vk::VideoProfileInfoKHR,
     av1: bool,
+    (w, h): (u32, u32),
     dev_ext_props: &[vk::ExtensionProperties],
 ) -> Result<EncodeCaps> {
     use super::vk_av1_encode as av1b;
@@ -425,6 +428,7 @@ unsafe fn query_encode_caps(
     if r != vk::Result::SUCCESS {
         bail!("get_physical_device_video_capabilities: {r:?}");
     }
+    ensure_within_caps(w, h, &caps)?;
     let ir_feature = ir_advertised && {
         let mut f = vir::PhysicalDeviceVideoEncodeIntraRefreshFeaturesKHR {
             s_type: vir::stype(vir::ST_PHYSICAL_DEVICE_FEATURES),
@@ -449,6 +453,7 @@ unsafe fn query_encode_caps(
     let intra_refresh = intra_refresh.ok();
     // Copy needed caps now: `caps` holds `&mut` borrows of the chained structs.
     let std_hdr = caps.std_header_version;
+    let max_dpb_slots = caps.max_dpb_slots;
     let min_bs_align = caps.min_bitstream_buffer_size_alignment.max(1);
     let max_quality_levels = enc_caps.max_quality_levels;
     let rate_control_modes = enc_caps.rate_control_modes;
@@ -464,6 +469,7 @@ unsafe fn query_encode_caps(
     let av1_superblock128 = av1 && (av1_caps.superblock_sizes & av1b::SUPERBLOCK_SIZE_128 != 0);
     Ok(EncodeCaps {
         std_hdr,
+        max_dpb_slots,
         min_bs_align,
         max_quality_levels,
         rate_control_modes,
@@ -1896,6 +1902,7 @@ impl VulkanVideoEncoder {
             .unwrap_or_default();
         let EncodeCaps {
             std_hdr,
+            max_dpb_slots,
             min_bs_align,
             max_quality_levels,
             rate_control_modes,
@@ -1907,7 +1914,15 @@ impl VulkanVideoEncoder {
             av1_max_level,
             av1_coded_align,
             intra_refresh,
-        } = query_encode_caps(&instance, &vq_inst, pd, &profile, av1, &dev_ext_props)?;
+        } = query_encode_caps(
+            &instance,
+            &vq_inst,
+            pd,
+            &profile,
+            av1,
+            (w, h),
+            &dev_ext_props,
+        )?;
         // Spec: valid levels are 0..maxQualityLevels, ordered fastest→best (`maxQualityLevels >= 1`).
         // RADV sends a VCN preset op only under an explicit level control, so the session
         // installs this level on its first frame.
@@ -2000,7 +2015,7 @@ impl VulkanVideoEncoder {
                 height: h,
             })
             .reference_picture_format(yuv_format(ten_bit))
-            .max_dpb_slots(DPB_SLOTS + 1)
+            .max_dpb_slots(max_dpb_slots.min(DPB_SLOTS + 1))
             .max_active_reference_pictures(1)
             .std_header_version(&std_hdr);
         if av1 {
@@ -3454,9 +3469,9 @@ mod record;
 mod build;
 use self::build::{
     align_up, av1_coded_frame, build_parameters_av1, build_parameters_h265, compute_family,
-    compute_priorities, h265_block_log2, h265_slice_cut, make_frame, make_video_image,
-    probe_rgb_direct, probe_yuv_storage_planes, rate_controlled, rc_plan, rgb_model_for,
-    rgb_range_for,
+    compute_priorities, ensure_within_caps, h265_block_log2, h265_slice_cut, make_frame,
+    make_video_image, probe_rgb_direct, probe_yuv_storage_planes, rate_controlled, rc_plan,
+    rgb_model_for, rgb_range_for,
 };
 
 #[cfg(test)]

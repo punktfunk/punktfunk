@@ -35,6 +35,31 @@ pub(super) fn av1_coded_frame(w: u32, h: u32, align: vk::Extent2D) -> vk::Extent
     }
 }
 
+/// Refuse a coded size or a reference setup outside `caps` with both numbers, so the caller opens
+/// another backend: Vulkan leaves a session past them undefined. A maximum of 0 is a driver that
+/// states none. `picture_access_granularity` is no limit on the size, only how far past it the
+/// driver may read.
+pub(super) fn ensure_within_caps(w: u32, h: u32, caps: &vk::VideoCapabilitiesKHR) -> Result<()> {
+    let min = caps.min_coded_extent;
+    let max = caps.max_coded_extent;
+    let fits = |v, least, most| v >= least && (most == 0 || v <= most);
+    ensure!(
+        fits(w, min.width, max.width) && fits(h, min.height, max.height),
+        "encode a {w}x{h} picture: the driver codes {}x{} to {}x{}",
+        min.width,
+        min.height,
+        max.width,
+        max.height
+    );
+    ensure!(
+        caps.max_dpb_slots >= DPB_SLOTS && caps.max_active_reference_pictures > 0,
+        "keep {DPB_SLOTS} reference pictures: the driver has {} slots and {} active references",
+        caps.max_dpb_slots,
+        caps.max_active_reference_pictures
+    );
+    Ok(())
+}
+
 /// The queue family the colour conversion runs on: compute without graphics where the device has
 /// one. A game that keeps the graphics queue busy makes a batch on that queue wait for its draws.
 pub(super) fn compute_family(families: &[vk::QueueFlags]) -> Option<usize> {
@@ -1450,6 +1475,31 @@ mod tests {
         assert_eq!(take(1), 0, "film_grain_params_present");
         assert_eq!(take(1), 1, "trailing_one_bit");
         (high_bitdepth, described, cp, tc, mc, range)
+    }
+
+    /// A mode the driver cannot code is refused at open, and the refusal names the limit.
+    #[test]
+    fn a_mode_past_the_driver_limits_is_refused() {
+        let at = |width, height| vk::Extent2D { width, height };
+        // VCN4 HEVC.
+        let caps = |slots, refs| {
+            vk::VideoCapabilitiesKHR::default()
+                .min_coded_extent(at(130, 128))
+                .max_coded_extent(at(8192, 4352))
+                .max_dpb_slots(slots)
+                .max_active_reference_pictures(refs)
+        };
+        let vcn = caps(17, 1);
+        assert!(ensure_within_caps(3840, 2160, &vcn).is_ok());
+        assert!(ensure_within_caps(8192, 4352, &vcn).is_ok());
+        let tall = ensure_within_caps(4352, 7680, &vcn).unwrap_err();
+        assert!(tall.to_string().contains("8192x4352"), "{tall}");
+        assert!(ensure_within_caps(64, 128, &vcn).is_err());
+        assert!(ensure_within_caps(1920, 1088, &caps(DPB_SLOTS, 1)).is_ok());
+        assert!(ensure_within_caps(1920, 1088, &caps(DPB_SLOTS - 1, 1)).is_err());
+        assert!(ensure_within_caps(1920, 1088, &caps(17, 0)).is_err());
+        let unstated = caps(17, 1).max_coded_extent(at(0, 0));
+        assert!(ensure_within_caps(3840, 2160, &unstated).is_ok());
     }
 
     /// The conversion leaves the graphics queue to the game wherever the device has a queue with
