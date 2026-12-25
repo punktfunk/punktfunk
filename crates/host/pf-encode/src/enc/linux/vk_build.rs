@@ -956,6 +956,8 @@ pub(super) unsafe fn build_parameters_h265(
     h: u32,
     rw: u32,
     rh: u32,
+    // [`level::h265`], at Main tier.
+    level_idc: vk::native::StdVideoH265LevelIdc,
     // `h265_block_log2` of the driver's caps.
     (ctb_log2, tb_log2): (u8, u8),
     quality_level: u32,
@@ -976,7 +978,7 @@ pub(super) unsafe fn build_parameters_h265(
     } else {
         hh::StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN
     };
-    ptl.general_level_idc = hh::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_6_0;
+    ptl.general_level_idc = level_idc;
 
     let mut dpbm: hh::StdVideoH265DecPicBufMgr = std::mem::zeroed();
     dpbm.max_dec_pic_buffering_minus1[0] = (DPB_SLOTS - 1) as u8;
@@ -1256,7 +1258,8 @@ fn av1_sequence_header_obu(
 /// AV1 session parameters + header framing. Vulkan AV1 encode emits only the per-frame OBU, so
 /// the return is app-owned prefixes: a temporal-delimiter OBU every temporal unit
 /// (`frame_prefix`), and TD + the bit-packed sequence-header OBU for keyframes (`header`).
-/// The Std header states `w`×`h`, the source size; the OBU states `frame`, the coded size.
+/// The Std header states `w`×`h`, the source size; the OBU states `frame`, the coded size. Both
+/// state `seq_level_idx` ([`level::av1`]) at Main tier.
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn build_parameters_av1(
     device: &ash::Device,
@@ -1265,7 +1268,7 @@ pub(super) unsafe fn build_parameters_av1(
     w: u32,
     h: u32,
     frame: vk::Extent2D,
-    max_level: ash::vk::native::StdVideoAV1Level,
+    seq_level_idx: ash::vk::native::StdVideoAV1Level,
     sb128: bool,
     quality_level: u32,
     // Depth. Must match the profile the session was created with (`open_inner`'s `ten_bit`)
@@ -1282,7 +1285,6 @@ pub(super) unsafe fn build_parameters_av1(
     let fwb = 31 - w.leading_zeros(); // bits for max_frame_width_minus_1 = w-1
     let fhb = 31 - h.leading_zeros();
     let order_hint_bits_minus_1: u32 = 7; // OrderHintBits = 8
-    let seq_level_idx = max_level; // StdVideoAV1Level's numeric value IS the AV1 seq_level_idx
 
     // Std sequence header must match the OBU packed below or driver frame OBUs parse
     // against a header we did not write, `color_range` included.

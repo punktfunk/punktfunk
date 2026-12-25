@@ -377,6 +377,8 @@ struct EncodeCaps {
     hw_max_bitrate: u64,
     /// HEVC CTB and largest transform, log2 ([`h265_block_log2`]).
     h265_blocks: (u8, u8),
+    /// `maxLevelIdc` as the driver gives it, which [`level::h265`] reads.
+    h265_max_level: u32,
     /// `maxSliceSegmentCount` and the flags [`h265_slice_cut`] reads.
     h265_max_slices: u32,
     h265_flags: vk::VideoEncodeH265CapabilityFlagsKHR,
@@ -475,6 +477,7 @@ unsafe fn query_encode_caps(
         rate_control_modes,
         hw_max_bitrate,
         h265_blocks: h265_block_log2(h265_caps.ctb_sizes, h265_caps.transform_block_sizes),
+        h265_max_level: h265_caps.max_level_idc,
         h265_max_slices: h265_caps.max_slice_segment_count,
         h265_flags: h265_caps.flags,
         av1_superblock128,
@@ -1908,6 +1911,7 @@ impl VulkanVideoEncoder {
             rate_control_modes,
             hw_max_bitrate,
             h265_blocks,
+            h265_max_level,
             h265_max_slices,
             h265_flags,
             av1_superblock128,
@@ -2090,6 +2094,11 @@ impl VulkanVideoEncoder {
         // The driver still codes AV1 on its own grid and pads the source to it, so the header
         // the client parses states that size and render_size carries `rw`×`rh`.
         let av1_frame = av1_coded_frame(hdr_w, hdr_h, av1_coded_align);
+        let stream = level::Stream {
+            width: w,
+            height: h,
+            fps,
+        };
         let (params, header, frame_prefix) = if av1 {
             build_parameters_av1(
                 &device,
@@ -2098,7 +2107,7 @@ impl VulkanVideoEncoder {
                 hdr_w,
                 hdr_h,
                 av1_frame,
-                av1_max_level,
+                level::av1(stream, bitrate, av1_max_level),
                 av1_superblock128,
                 quality_level,
                 ten_bit,
@@ -2115,6 +2124,7 @@ impl VulkanVideoEncoder {
                 hdr_h,
                 rw,
                 rh,
+                level::h265(stream, DPB_SLOTS, h265_max_level),
                 h265_blocks,
                 quality_level,
                 ten_bit,
@@ -3467,6 +3477,8 @@ mod record;
 // Construction + parameter-set builders. `#[path]` child sees this file's private items.
 #[path = "vk_build.rs"]
 mod build;
+#[path = "vk_level.rs"]
+mod level;
 use self::build::{
     align_up, av1_coded_frame, build_parameters_av1, build_parameters_h265, compute_family,
     compute_priorities, ensure_within_caps, h265_block_log2, h265_slice_cut, make_frame,
