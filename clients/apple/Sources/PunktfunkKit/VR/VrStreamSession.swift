@@ -157,7 +157,7 @@ public final class VrStreamSession: @unchecked Sendable {
     private let poseQueue = DispatchQueue(label: "io.unom.punktfunk.vr-pose", qos: .userInteractive)
     private let poseSignal: DispatchSourceUserDataAdd
     private let outputQueue = DispatchQueue(label: "io.unom.punktfunk.vr-output", qos: .userInteractive)
-    private let shared = OSAllocatedUnfairLock(uncheckedState: Shared())
+    private let shared: OSAllocatedUnfairLock<Shared>
     /// Calls `submit` from one thread at a time, as the presenter asks, and keeps a submit off a
     /// presenter the teardown is stopping. Taken before `shared`.
     private let submitLock = NSLock()
@@ -193,6 +193,7 @@ public final class VrStreamSession: @unchecked Sendable {
         var offsetNs: Int64 = 0
         var lead = VrLead()
         let leadLog = VrLeadLog()
+        var shapes: VrFrameShapes
         /// In decimetres: the bins then lie 5 mm apart and reach 10 m.
         let eyeHeightDm = VrTally.Histogram()
 
@@ -229,8 +230,11 @@ public final class VrStreamSession: @unchecked Sendable {
         dial: @escaping (VrHeadset) throws -> VrStreamLink, redial: VrRedialPolicy,
         releaseWaitS: Double = VrStreamSession.releaseWaitS, holdS: Double = VrStreamSession.holdS,
         hdr: VrHdr = .psvr2, gazeDefaults: UserDefaults = .standard,
+        strongestShape: SIMD2<Float> = VrFrameShapes.strongest(
+            asked: ProcessInfo.processInfo.environment["PUNKTFUNK_VR_SHAPE"]),
         onState: @escaping @MainActor (VrStreamState) -> Void
     ) {
+        shared = OSAllocatedUnfairLock(uncheckedState: Shared(shapes: VrFrameShapes(strongest: strongestShape)))
         panelRates = [refreshHz] + lowerHz
         self.releaseWaitS = releaseWaitS
         self.holdS = holdS
@@ -340,6 +344,7 @@ public final class VrStreamSession: @unchecked Sendable {
         ask = optics.headset(
             refreshMilliHz: panelRates.map { VrDisplay.milliHz[$0] ?? 0 },
             peakOverSdrWhite: takesLevels && presenter.drawsPanelCodes ? levels.hdr.peakOverSdrWhite : 1)
+        ask?.strongestShape = shared.withLockUnchecked { $0.shapes.strongest }
         dialHost(first: true)
     }
 
@@ -506,24 +511,25 @@ public final class VrStreamSession: @unchecked Sendable {
         return .connectFailed
     }
 
-    /// A decoder's callback thread: the frame goes to the presenter with its render pose and the
-    /// tracking generation in force at its predicted time.
+    /// A decoder's callback thread: the frame goes to the presenter with its render pose, the
+    /// tracking generation in force at its predicted time and the shape to draw it with.
     private func frame(_ image: ReadyImage, _ renderPose: VrRenderPose?, from link: VrStreamLink) {
         submitLock.withLock {
-            let (presenter, generation) = shared.withLockUnchecked { s -> (VrPresenting?, UInt64?) in
-                guard !s.ended, s.link === link else { return (nil, nil) }
+            let (presenter, generation, shape) = shared.withLockUnchecked { s -> (VrPresenting?, UInt64?, SIMD2<Float>) in
+                guard !s.ended, s.link === link else { return (nil, nil, VrShape.flat) }
                 gaze.frame(renderPose) // while the link is known to be the live one
                 s.stats.framesReceived += 1
+                let shape = s.shapes.next(renderPose?.shape)
                 guard let renderPose else {
                     s.stats.framesWithoutRenderPose += 1
-                    return (s.presenter, nil)
+                    return (s.presenter, nil, shape)
                 }
                 let predicted = VrClock.uptimeNs(hostNs: renderPose.predictedNs, offsetNs: s.offsetNs)
                 let generation = s.generations.generation(at: predicted, guardNs: Self.generationGuardNs)
                 if generation == nil { s.stats.framesHeldForGeneration += 1 }
-                return (s.presenter, generation)
+                return (s.presenter, generation, shape)
             }
-            presenter?.submit(image, renderPose: renderPose, trackingGeneration: generation)
+            presenter?.submit(image, renderPose: renderPose, trackingGeneration: generation, shape: shape)
         }
     }
 
@@ -781,6 +787,7 @@ public final class VrStreamSession: @unchecked Sendable {
                         eye_height_m=\(eyes.logged)
                         """)
                     sessionLog.info("vr lead \(shared.withLockUnchecked { $0.leadLog.line })")
+                    sessionLog.info("vr shape \(shared.withLockUnchecked { "frames=\($0.stats.framesReceived) \($0.shapes.line)" })")
                 }
             }
             levels.restore()
@@ -856,6 +863,47 @@ struct VrGenerationLog {
             if c.ns <= ns { found = c.generation }
         }
         return found
+    }
+}
+
+/// The shape each frame of one VR stream is drawn with (`CONTEXT.md`), and what the stream's last log
+/// line says of them. A redial goes on with the shape of the frame before it.
+struct VrFrameShapes {
+    /// What each connect of the stream names.
+    let strongest: SIMD2<Float>
+    private var last = VrShape.flat
+    /// Frames drawn with a shape, and frames drawn flat because the one they named is over the strongest.
+    /// A trailer's numbers that are no shape come from the library as flat, and count in neither.
+    private var shaped = 0, refused = 0
+
+    init(strongest: SIMD2<Float>) { self.strongest = strongest }
+
+    /// `asked` is `PUNKTFUNK_VR_SHAPE`, a diagnostic switch: one number from 0 to 1 for both axes. Anything
+    /// else names no shape, and the log says so: a flat picture must not be judged as a shaped one.
+    static func strongest(asked: String?) -> SIMD2<Float> {
+        guard let asked else { return VrShape.flat }
+        if let k = Float(asked), (0...1).contains(k) { return SIMD2(repeating: k) }
+        sessionLog.warning("no strongest shape from 0 to 1, every picture flat PUNKTFUNK_VR_SHAPE=\(asked)")
+        return VrShape.flat
+    }
+
+    /// The shape to draw the next frame with. `named` is the one in its trailer. Without a trailer the
+    /// frame is taken to have the shape of the frame before.
+    mutating func next(_ named: SIMD2<Float>?) -> SIMD2<Float> {
+        if let named {
+            // Also false for a number that is not finite.
+            let reads = (0...strongest.x).contains(named.x) && (0...strongest.y).contains(named.y)
+            if !reads { refused += 1 }
+            last = reads ? named : VrShape.flat
+        }
+        if last != VrShape.flat { shaped += 1 }
+        return last
+    }
+
+    /// Each shape as x,y.
+    var line: String {
+        func said(_ k: SIMD2<Float>) -> String { String(format: "%.3f,%.3f", k.x, k.y) }
+        return "strongest=\(said(strongest)) shaped=\(shaped) refused=\(refused) last=\(said(last))"
     }
 }
 

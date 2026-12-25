@@ -19,12 +19,15 @@ public struct VrHeadset: Sendable, Equatable {
     /// The panel's peak over SDR white.
     public var peakOverSdrWhite: Float
     public var gaze: Bool
+    /// The strongest shape this client reads (`CONTEXT.md`), along x and along y; zero asks for flat
+    /// pictures.
+    public var strongestShape: SIMD2<Float>
 
     public init(
         leftProjection: SIMD4<Float>, rightProjection: SIMD4<Float>,
         leftEyeOffset: SIMD3<Float>, rightEyeOffset: SIMD3<Float>,
         refreshMilliHz: [UInt32], peakOverSdrWhite: Float = 1,
-        gaze: Bool = false
+        gaze: Bool = false, strongestShape: SIMD2<Float> = .zero
     ) {
         self.leftProjection = leftProjection
         self.rightProjection = rightProjection
@@ -33,6 +36,7 @@ public struct VrHeadset: Sendable, Equatable {
         self.refreshMilliHz = refreshMilliHz
         self.peakOverSdrWhite = peakOverSdrWhite
         self.gaze = gaze
+        self.strongestShape = strongestShape
     }
 
     /// Writes this headset into the connect options' VR fields.
@@ -45,6 +49,7 @@ public struct VrHeadset: Sendable, Equatable {
         o.vr_refresh_mhz = (rate(0), rate(1), rate(2), rate(3), rate(4), rate(5), rate(6), rate(7))
         o.vr_peak_over_sdr_white = peakOverSdrWhite
         o.vr_devices = gaze ? UInt8(PUNKTFUNK_VR_GAZE) : 0
+        o.vr_strongest_shape = (strongestShape.x, strongestShape.y)
         o.vr_headset = 1
     }
 }
@@ -200,6 +205,8 @@ public struct VrRenderPose: Sendable, Equatable {
     public var pq: Bool
     /// The host asks for the player's gaze.
     public var gazeWanted: Bool
+    /// The shape of the frame's picture as the host names it. `VrFrameShapes` says how it is drawn.
+    public var shape: SIMD2<Float>
 
     init(_ c: PunktfunkVrRenderPose) {
         predictedNs = c.predicted_ns
@@ -207,6 +214,7 @@ public struct VrRenderPose: Sendable, Equatable {
         orientation = quat(c.orientation)
         pq = c.range == UInt8(PUNKTFUNK_VR_RANGE_PQ)
         gazeWanted = c.gaze_wanted != 0
+        shape = SIMD2(c.shape.0, c.shape.1)
     }
 }
 
