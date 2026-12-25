@@ -21,6 +21,22 @@ fn slice_counts_halve_down_to_two() {
     }
 }
 
+/// HEVC on the Polaris chips is due early. Their H.264, the chips whose ids sit next to theirs
+/// and the other vendors keep the VCN count.
+#[test]
+fn only_hevc_on_a_uvd_6_chip_is_due_early() {
+    const AMD: u32 = 0x1002;
+    for id in [0x67DF, 0x67EF, 0x67FF, 0x6FDF, 0x699F, 0x694C] {
+        assert_eq!(unspent_due_bits(Codec::H265, AMD, id), UVD_6_DUE_BITS);
+        assert_eq!(unspent_due_bits(Codec::H264, AMD, id), DUE_BITS);
+    }
+    // Hawaii, Vega 10, Vega 12, Navi 10 and Raphael's own GPU.
+    for id in [0x67B0, 0x687F, 0x69A0, 0x731F, 0x164E] {
+        assert_eq!(unspent_due_bits(Codec::H265, AMD, id), DUE_BITS, "{id:#x}");
+    }
+    assert_eq!(unspent_due_bits(Codec::H265, 0x10DE, 0x67DF), DUE_BITS);
+}
+
 /// A no is asked again and a yes is not, each for its own adapter.
 #[test]
 fn an_av1_yes_is_kept_and_a_no_is_not() {

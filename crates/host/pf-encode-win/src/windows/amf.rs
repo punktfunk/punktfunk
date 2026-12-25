@@ -17,7 +17,7 @@ use super::{ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps};
 use crate::ltr::{LtrMirror, LtrStep, NUM_LTR_SLOTS};
 use crate::retrieve::{AuQueue, RetrieveThread};
 use crate::stall::{poll_budget_ms, Rebuild, Stall};
-use crate::unspent::Unspent;
+use crate::unspent::{Unspent, DUE_BITS, UVD_6_DUE_BITS};
 use anyhow::{anyhow, bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use std::collections::VecDeque;
@@ -526,6 +526,22 @@ fn ltr_mark_interval(fps: u32) -> i64 {
 /// than one. Empty for one slice, which leaves the property as the usage preset set it.
 fn slice_counts(ask: u32) -> impl Iterator<Item = u32> {
     std::iter::successors(Some(ask), |n| Some(n / 2)).take_while(|&n| n > 1)
+}
+
+/// The unspent count at which the encoder for `codec` on this PCI device is due. The Polaris
+/// chips are UVD 6.3, the one UVD 6 with an HEVC encoder, and their firmware breaks at a fifth
+/// of a VCN's count. Their H.264 encoder is another block, VCE.
+fn unspent_due_bits(codec: Codec, vendor: u32, device: u32) -> u64 {
+    const VENDOR_AMD: u32 = 0x1002;
+    let polaris = matches!(
+        device,
+        0x67C0..=0x67FF | 0x6FDF | 0x6980..=0x699F | 0x694C..=0x694F
+    );
+    if codec == Codec::H265 && vendor == VENDOR_AMD && polaris {
+        UVD_6_DUE_BITS
+    } else {
+        DUE_BITS
+    }
 }
 
 /// The adapter `device` runs on.
@@ -1175,6 +1191,8 @@ pub struct AmfEncoder {
     /// rate control carries unspent budget ([`Unspent`]). AMF has no generation query. A probe
     /// that fails for another reason reads the same, and costs a keyframe every 20 minutes.
     carries_unspent: bool,
+    /// The count that adapter's re-`Init` is due at ([`unspent_due_bits`]).
+    due_bits: u64,
     frame_idx: i64,
     force_kf: bool,
     /// Static HDR mastering metadata; pushed as `*InHDRMetadata` when it changes.
@@ -1265,6 +1283,7 @@ impl AmfEncoder {
             inner: None,
             bound_device: 0,
             carries_unspent: false,
+            due_bits: DUE_BITS,
             frame_idx: 0,
             force_kf: false,
             hdr_meta: None,
@@ -1550,7 +1569,9 @@ impl AmfEncoder {
             ltr_keep,
             slices,
             ltr: LtrMirror::default(),
-            unspent: self.carries_unspent.then(|| Unspent::new(!lcvbr)),
+            unspent: self
+                .carries_unspent
+                .then(|| Unspent::with_due_bits(!lcvbr, self.due_bits)),
         })
     }
 
@@ -1591,6 +1612,9 @@ impl AmfEncoder {
             && !has_av1(adapter.map(|d| d.AdapterLuid), || {
                 probe_open_on(device, Codec::Av1, false)
             });
+        self.due_bits = adapter.map_or(DUE_BITS, |d| {
+            unspent_due_bits(self.codec, d.VendorId, d.DeviceId)
+        });
         let mut comp = lib.create_component(&ctx, self.props.component)?;
         let live = self.apply_static_props(&comp)?;
         let blocking = set_query_timeout(&comp, self.props.query_timeout);
