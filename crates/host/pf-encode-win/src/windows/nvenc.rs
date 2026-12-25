@@ -4,8 +4,8 @@
 //! safe `Encoder` stay unused: they are CUDA-only and their static entry points would
 //! import `nvEncodeAPI64.dll` at load on the all-vendor binary. The session itself is the
 //! shared [`NvSession`]; this file owns the DLL, the D3D11 device, texture registration, the
-//! completion events, and the session budget. Design: `design/linux-direct-nvenc.md`;
-//! recovery: `encoder-recovery-hardening.md`.
+//! completion events, and the sessions that did not close. Design:
+//! `design/linux-direct-nvenc.md`; recovery: `encoder-recovery-hardening.md`.
 //!
 //! The session binds the DXGI capturer's `ID3D11Device` and registers each input texture
 //! once (cached by pointer); `encode_picture` uses it in place. That holds while the host
@@ -36,6 +36,7 @@ use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID, WAIT_OBJECT_0};
@@ -92,48 +93,22 @@ fn load_api() -> std::result::Result<EncodeApi, String> {
     }
 }
 
-/// Live NVENC session units in this process (plain = 1; forced split = one per engine, 2–3).
-/// [`can_open_another_session`] and the parked-session reap read it; other processes'
-/// sessions are not counted.
-static LIVE_SESSION_UNITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// NVENC sessions this process holds, parked ones included. The parked-session reap reads it;
+/// other processes' sessions are not counted.
+static LIVE_SESSIONS: AtomicU32 = AtomicU32::new(0);
 
-/// Concurrent-session budget: 8, under the GeForce limit of 12 in NVIDIA's encode support
-/// matrix; pro cards have none. `PUNKTFUNK_NVENC_MAX_SESSIONS` overrides.
-fn session_cap() -> u32 {
-    match crate::knobs::get().nvenc_max_sessions {
-        0 => 8,
-        n => u32::from(n),
-    }
-}
-
-/// Whether one more plain (non-split) session fits. AMD/Intel never open NVENC so this passes.
-pub fn can_open_another_session() -> bool {
-    LIVE_SESSION_UNITS.load(std::sync::atomic::Ordering::Relaxed) < session_cap()
-}
-
-fn split_mode_units(split_mode: u32) -> u32 {
-    match split_mode {
-        m if m == nv::NV_ENC_SPLIT_ENCODE_MODE::NV_ENC_SPLIT_THREE_FORCED_MODE as u32 => 3,
-        m if m == nv::NV_ENC_SPLIT_ENCODE_MODE::NV_ENC_SPLIT_TWO_FORCED_MODE as u32
-            || m == nv::NV_ENC_SPLIT_ENCODE_MODE::NV_ENC_SPLIT_AUTO_FORCED_MODE as u32 =>
-        {
-            2
-        }
-        _ => 1,
-    }
-}
+/// Parked sessions kept for a retry; the oldest is given up past this.
+const MAX_PARKED: usize = 8;
 
 /// Serializes every `nvEncOpenEncodeSessionEx` against [`reap_parked_sessions`]. Overlapping a
 /// reap could recycle a zombie's address onto a new session, and the reap would destroy the live
-/// one. Held across `init_session` and the standalone probes; [`can_open_another_session`]
-/// never takes it.
+/// one. Held across `init_session` and the standalone probes.
 static DRIVER_SESSION_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Session whose `destroy_encoder` failed ambiguously ([`nvenc_status::destroy_proves_no_session`]).
-/// Units stay charged in [`LIVE_SESSION_UNITS`] until [`reap_parked_sessions`] proves the slot free.
+/// It stays counted in [`LIVE_SESSIONS`] until [`reap_parked_sessions`] proves the slot free.
 struct ParkedSession {
     enc: usize,
-    units: u32,
     /// Pins the D3D11 device the session opened against. Teardown drops the texture refs; without
     /// this, a later reap `destroy_encoder` could touch a freed device.
     _device: Option<ID3D11Device>,
@@ -147,73 +122,49 @@ unsafe impl Send for ParkedSession {}
 
 static PARKED: std::sync::Mutex<Vec<ParkedSession>> = std::sync::Mutex::new(Vec::new());
 
-/// Park a session whose destroy failed ambiguously. Units stay charged until a reap
-/// proves the slot free. Age out the oldest entry (and refund) if parked units would
-/// exceed the session cap.
-fn park_session(enc: usize, units: u32, device: Option<ID3D11Device>) {
+/// Park a session whose destroy failed ambiguously, for [`reap_parked_sessions`] to retry.
+/// Past [`MAX_PARKED`] the oldest entry goes, and is no longer counted.
+fn park_session(enc: usize, device: Option<ID3D11Device>) {
     let mut parked = PARKED.lock().unwrap_or_else(|p| p.into_inner());
-    while !parked.is_empty() && parked.iter().map(|z| z.units).sum::<u32>() + units > session_cap()
-    {
+    if parked.len() >= MAX_PARKED {
         let old = parked.remove(0);
-        LIVE_SESSION_UNITS.fetch_sub(old.units, std::sync::atomic::Ordering::Relaxed);
+        LIVE_SESSIONS.fetch_sub(1, Ordering::Relaxed);
         tracing::warn!(
             enc = old.enc,
-            units = old.units,
-            "NVENC parked-session graveyard full — aging out the oldest entry (units refunded)"
+            "too many parked NVENC sessions — the oldest is given up"
         );
     }
     parked.push(ParkedSession {
         enc,
-        units,
         _device: device,
     });
 }
 
-/// Retry `destroy_encoder` on parked sessions and refund units that now succeed (or prove gone).
-/// Runs from `init_session` on the encode thread; [`can_open_another_session`] only reads the
-/// counter, so a wedged driver never blocks it.
+/// Retry `destroy_encoder` on the parked sessions and drop those that now close or prove gone.
+/// Runs from `init_session` on the encode thread.
 ///
 /// # Safety
-/// Caller holds [`DRIVER_SESSION_GATE`] and no live NVENC session exists (checked: live units ==
-/// parked units), so a recycled handle cannot alias a live session mid-reap. Residual, unprovable
-/// from the SDK: a failed destroy leaves the handle intact for retry; NVENC documents neither way.
+/// Caller holds [`DRIVER_SESSION_GATE`] and no live NVENC session exists (checked: every counted
+/// session is parked), so a recycled handle cannot alias a live session mid-reap. Residual,
+/// unprovable from the SDK: a failed destroy leaves the handle intact for retry; NVENC documents
+/// neither way.
 unsafe fn reap_parked_sessions() {
     let mut parked = PARKED.lock().unwrap_or_else(|p| p.into_inner());
-    if parked.is_empty() {
+    if parked.is_empty() || LIVE_SESSIONS.load(Ordering::Relaxed) as usize != parked.len() {
         return;
     }
-    let parked_units: u32 = parked.iter().map(|z| z.units).sum();
-    if LIVE_SESSION_UNITS.load(std::sync::atomic::Ordering::Relaxed) != parked_units {
-        return; // a live session exists — its address space is off limits
-    }
-    parked.retain(
-        |z| match (api().destroy_encoder)(z.enc as *mut c_void).nv_ok() {
-            Ok(()) => {
-                tracing::info!(
-                    enc = z.enc,
-                    units = z.units,
-                    "NVENC parked session reclaimed — retry-destroy succeeded, budget refunded"
-                );
-                LIVE_SESSION_UNITS.fetch_sub(z.units, std::sync::atomic::Ordering::Relaxed);
-                false
-            }
-            Err(e) if nvenc_status::destroy_proves_no_session(e) => {
-                tracing::info!(
-                    enc = z.enc,
-                    units = z.units,
-                    status = ?e,
-                    "NVENC parked session gone on the driver side — budget refunded"
-                );
-                LIVE_SESSION_UNITS.fetch_sub(z.units, std::sync::atomic::Ordering::Relaxed);
-                false
-            }
-            Err(e) => {
-                tracing::debug!(enc = z.enc, status = ?e,
-                    "NVENC parked session still refuses destroy — units stay charged");
-                true
-            }
-        },
-    );
+    parked.retain(|z| {
+        let status = (api().destroy_encoder)(z.enc as *mut c_void).nv_ok();
+        let gone = match status {
+            Ok(()) => true,
+            Err(e) => nvenc_status::destroy_proves_no_session(e),
+        };
+        if gone {
+            LIVE_SESSIONS.fetch_sub(1, Ordering::Relaxed);
+        }
+        tracing::info!(enc = z.enc, ?status, gone, "NVENC parked session retried");
+        !gone
+    });
 }
 
 /// Retrieve thread: wait on each job's completion event, lock/copy/unlock, send back.
@@ -275,8 +226,6 @@ pub struct NvencD3d11Encoder {
     /// texture regs before destroy — a parked retry must not outlive the device. Moved into
     /// [`ParkedSession`] on that path.
     init_device_com: Option<ID3D11Device>,
-    /// Units this encoder holds against [`LIVE_SESSION_UNITS`] (1 plain, 2–3 if split). `0` while closed.
-    session_units: u32,
 }
 
 // SAFETY: the `!Send` fields are the session's NVENC handles and pointers, the device pointer,
@@ -345,7 +294,6 @@ impl NvencD3d11Encoder {
             input_ring_depth: None,
             init_device: ptr::null_mut(),
             init_device_com: None,
-            session_units: 0,
         })
     }
 
@@ -371,41 +319,33 @@ impl NvencD3d11Encoder {
             let _ = CloseHandle(HANDLE(ev as *mut c_void));
         }
         self.events.clear();
-        // Refund units only when the driver proves the slot free (success or a gone-session
-        // status). Ambiguous failures park the handle with units still charged;
-        // `reap_parked_sessions` retries once nothing is live.
+        // Only success or a gone-session status proves the slot free. Any other failure parks the
+        // handle, still counted; `reap_parked_sessions` retries once nothing is live.
         let dev_pin = self.init_device_com.take();
-        let units = self.session_units;
-        self.s.close(|enc| match (api().destroy_encoder)(enc).nv_ok() {
-            Ok(()) => {
-                LIVE_SESSION_UNITS.fetch_sub(units, std::sync::atomic::Ordering::Relaxed);
-            }
-            Err(e) if nvenc_status::destroy_proves_no_session(e) => {
-                tracing::warn!(
-                    status = ?e,
-                    "NVENC destroy_encoder failed, but the status proves the driver holds no \
-                     session (device gone/reset) — budget refunded"
-                );
-                LIVE_SESSION_UNITS.fetch_sub(units, std::sync::atomic::Ordering::Relaxed);
-            }
-            Err(e) => {
-                tracing::warn!(
-                    status = ?e,
-                    units,
-                    "NVENC destroy_encoder failed ambiguously — the driver may still hold this \
-                     session's slot; parking the handle (units stay charged until a reap-destroy \
-                     proves the slot free)"
-                );
-                park_session(enc as usize, units, dev_pin);
-            }
-        });
-        self.session_units = 0;
+        self.s
+            .close(|enc| match (api().destroy_encoder)(enc).nv_ok() {
+                Ok(()) => {
+                    LIVE_SESSIONS.fetch_sub(1, Ordering::Relaxed);
+                }
+                Err(e) if nvenc_status::destroy_proves_no_session(e) => {
+                    tracing::warn!(status = ?e, "NVENC session was already gone at its destroy");
+                    LIVE_SESSIONS.fetch_sub(1, Ordering::Relaxed);
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        status = ?e,
+                        "NVENC destroy_encoder failed and the driver may still hold the session — \
+                         parked for a retry"
+                    );
+                    park_session(enc as usize, dev_pin);
+                }
+            });
         self.regs.clear();
     }
 
     /// Lazily create the session on the first frame's D3D11 device so capture and encode share it.
     fn init_session(&mut self, device: &ID3D11Device) -> Result<()> {
-        // Serialize this open (caps + clamp + charge) against other opens and the zombie reap.
+        // Serialize this open (caps, clamp, count) against other opens and the parked reap.
         let _gate = DRIVER_SESSION_GATE
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -431,12 +371,9 @@ impl NvencD3d11Encoder {
             let split_mode = self.s.resolve_shape();
             self.s.open(target, split_mode)?;
             let enc = self.s.handle();
+            LIVE_SESSIONS.fetch_add(1, Ordering::Relaxed);
             // Pin the device for the session lifetime and a parked afterlife if destroy fails.
             self.init_device_com = Some(device.clone());
-            // Charge what this open holds against `LIVE_SESSION_UNITS`. Weighted by the final
-            // split mode (one hardware session per engine).
-            self.session_units = split_mode_units(self.s.split_mode);
-            LIVE_SESSION_UNITS.fetch_add(self.session_units, std::sync::atomic::Ordering::Relaxed);
             // No encoder-owned input pool: capturer textures are registered on demand in
             // `submit` and encoded in place.
             self.s.create_bitstreams()?;
@@ -584,7 +521,7 @@ impl NvencD3d11Encoder {
                 );
                 self.s.chroma_444 = false;
             }
-            // `init_session` publishes the handle (and charges units) before its last
+            // `init_session` publishes the handle (and counts it) before its last
             // fallible steps, so a failure leaves a live session with `inited` false.
             // Re-init guards key off `inited`; teardown here, keyed off the handle,
             // so the next submit does not overwrite a live handle.
