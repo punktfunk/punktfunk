@@ -2183,7 +2183,12 @@ impl Encoder for PyroWaveEncoder {
         // SAFETY: device idle for this encoder's work; pyrowave device outlives the encoder
         // being swapped.
         unsafe {
-            self.device.device_wait_idle().ok();
+            // Encoders rebuilt on a lost device would each fail their first frame.
+            if let Err(e) = self.device.device_wait_idle() {
+                tracing::error!(error = %e, "pyrowave: Vulkan device lost, in-place rebuild abandoned");
+                self.pending.clear();
+                return false;
+            }
             let einfo = pw::pyrowave_encoder_create_info {
                 device: self.pw_dev,
                 width: self.width as i32,

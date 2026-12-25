@@ -8,9 +8,9 @@
 //!
 //! A PyroWave open is only reached after the codec was negotiated, so a hard error here is a
 //! dead stream. Every rung therefore falls back to the in-process encoder at default GPU
-//! priority: env-off, missing binary, spawn, handshake, version skew, and encoder-init return
-//! the bare in-process encoder; a non-dmabuf frame, a worker that refuses frame after frame, or
-//! socket EOF mid-session pin a live proxy in-process (EOF gets one respawn first).
+//! priority: env-off, missing binary, spawn, handshake, version skew, and encoder-init open the
+//! proxy in-process; a non-dmabuf frame, a worker that refuses frame after frame, a lost device,
+//! or socket EOF mid-session pin a live proxy there (the last two get one respawn first).
 //!
 //! Fallback logs share the clause *"encoding in-process at default GPU priority"* so one
 //! `grep` finds every rung.
@@ -409,37 +409,35 @@ pub(crate) fn open_preferring_worker(
     hdr: bool,
     knobs: &Knobs,
 ) -> Result<Box<dyn Encoder>> {
-    let params = Params {
-        node: node.to_path_buf(),
-        width,
-        height,
-        fps,
-        chroma,
-        bit_depth,
-        hdr,
-        knobs: knobs.clone(),
-        crop: None,
-    };
-    let inline = || -> Result<Box<dyn Encoder>> {
-        super::pyrowave::PyroWaveEncoder::open(
-            node,
+    // In-process until a worker is up; a worker that never came up has no respawn to spend.
+    let mut session = RemotePyroWave {
+        link: None,
+        inline: None,
+        params: Params {
+            node: node.to_path_buf(),
             width,
             height,
             fps,
-            bitrate_bps,
             chroma,
             bit_depth,
             hdr,
-            knobs,
-        )
-        .map(|e| Box::new(e) as Box<dyn Encoder>)
+            knobs: knobs.clone(),
+            crop: None,
+        },
+        bitrate_bps,
+        worker_path: PathBuf::new(),
+        caps: EncoderCaps::default(),
+        stream: AuStream::default(),
+        pending: VecDeque::new(),
+        respawn_used: true,
+        refused: 0,
     };
     let path = match resolve_worker_path() {
         WorkerPath::Off => {
             tracing::info!(
                 "pyrowave: PUNKTFUNK_ENCODE_WORKER=off — encoding in-process at default GPU priority"
             );
-            return inline();
+            return session.in_process();
         }
         WorkerPath::Missing => {
             tracing::warn!(
@@ -448,11 +446,11 @@ pub(crate) fn open_preferring_worker(
                  encoding in-process at default GPU priority (the GPU-preemption lever needs the \
                  capability-carrying worker; set PUNKTFUNK_ENCODE_WORKER to its path)"
             );
-            return inline();
+            return session.in_process();
         }
         WorkerPath::Found(p) => p,
     };
-    let hs = match spawn_link(&path, &params, bitrate_bps) {
+    let hs = match spawn_link(&path, &session.params, bitrate_bps) {
         Ok(hs) => hs,
         Err(e) => {
             // A group the account joined while logged in counts only from its next login.
@@ -467,7 +465,7 @@ pub(crate) fn open_preferring_worker(
                 "pyrowave: the encode worker did not come up — encoding in-process at default \
                  GPU priority"
             );
-            return inline();
+            return session.in_process();
         }
     };
     match hs.priority {
@@ -491,27 +489,28 @@ pub(crate) fn open_preferring_worker(
             "pyrowave: encoding in the capability-carrying worker, no queue priority requested"
         ),
     }
-    Ok(Box::new(RemotePyroWave {
-        link: Some(hs.link),
-        inline: None,
-        params,
-        bitrate_bps,
-        worker_path: path,
-        caps: hs.caps,
-        stream: AuStream::default(),
-        pending: VecDeque::new(),
-        respawn_used: false,
-        refused: 0,
-    }))
+    session.link = Some(hs.link);
+    session.caps = hs.caps;
+    session.worker_path = path;
+    session.respawn_used = false;
+    Ok(Box::new(session))
+}
+
+/// Drop an encoder whose device did not come back. Its `Drop` waits for the device to go idle,
+/// which a hung GPU never does, so it waits on a thread of its own.
+fn retire(dead: super::pyrowave::PyroWaveEncoder) {
+    let _ = std::thread::Builder::new()
+        .name("pf-pyro-retire".into())
+        .spawn(move || drop(dead));
 }
 
 /// A PyroWave session encoded in `punktfunk-encode-worker`, with the in-process encoder as the
-/// floor. See the module docs for the ladder.
+/// floor, also where there is no worker. See the module docs for the ladder.
 pub(crate) struct RemotePyroWave {
     /// Live worker, or `None` once this session is pinned in-process.
     link: Option<Link>,
-    /// In-process encoder, opened lazily on any mid-session rung. Once open it serves the rest of
-    /// the session — the worker is not re-attempted per frame.
+    /// In-process encoder, opened lazily on any mid-session rung. Once open, this process encodes
+    /// the rest of the session — the worker is not re-attempted per frame.
     inline: Option<super::pyrowave::PyroWaveEncoder>,
     params: Params,
     /// Live rate, so a fallback opens at the bitrate ABR last set, not the session start rate.
@@ -545,6 +544,12 @@ impl RemotePyroWave {
         }
     }
 
+    /// This session with its in-process encoder open, for a host that has no worker.
+    fn in_process(mut self) -> Result<Box<dyn Encoder>> {
+        self.inline_mut()?;
+        Ok(Box::new(self))
+    }
+
     /// In-process encoder, opened on demand at the session's current parameters with trait-set
     /// state replayed onto it.
     fn inline_mut(&mut self) -> Result<&mut super::pyrowave::PyroWaveEncoder> {
@@ -560,7 +565,7 @@ impl RemotePyroWave {
                 self.params.hdr,
                 &self.params.knobs,
             )
-            .context("open the in-process PyroWave encoder after leaving the worker")?;
+            .context("open the in-process PyroWave encoder")?;
             // Replay: the boundary changes the AU bytes, so a fallback that forgot it would ship
             // dense AUs flagged as datagram-aligned. (Bitrate needs no replay — it is an open
             // parameter above.)
@@ -793,11 +798,11 @@ impl Encoder for RemotePyroWave {
             // A Reset message, not a respawn: the expensive thing is the priority-elevated
             // device. A respawn would re-run the global-priority ladder and could land on a
             // different class than this session was measured at. A wedged worker times this
-            // out and falls through to the one-respawn rung below.
+            // out, a lost device answers `false`: both fall through to the one-respawn rung.
             match link.request(&ToWorker::Reset, &[]) {
-                Ok(FromWorker::Ack { ok }) => return ok,
+                Ok(FromWorker::Ack { ok: true }) => return true,
                 Ok(other) => {
-                    tracing::warn!(?other, "pyrowave: unexpected encode worker reply to Reset");
+                    tracing::warn!(?other, "pyrowave: no rebuild in the encode worker");
                     self.link = None;
                 }
                 Err(e) => {
@@ -843,16 +848,17 @@ impl Encoder for RemotePyroWave {
                 ),
             }
         }
-        let already_open = self.inline.is_some();
+        if let Some(mut open) = self.inline.take() {
+            if open.reset() {
+                self.inline = Some(open);
+                return true;
+            }
+            // Its device is lost or hung, and an encoder on that device stays so.
+            retire(open);
+        }
         match self.inline_mut() {
             // A freshly opened in-process encoder is the rebuild the caller asked for.
-            Ok(e) => {
-                if already_open {
-                    e.reset()
-                } else {
-                    true
-                }
-            }
+            Ok(_) => true,
             Err(e) => {
                 tracing::error!(
                     error = %format!("{e:#}"),
@@ -1241,6 +1247,23 @@ mod tests {
         let _ = proxy.reset();
         assert!(proxy.respawn_used);
         assert!(proxy.link.is_none());
+    }
+
+    /// A worker whose device is lost stays alive and answers every reset with `false`. It is
+    /// replaced: another worker opens another device.
+    #[test]
+    fn a_worker_that_lost_its_device_is_replaced() {
+        let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+        let server = scripted(peer, vec![FromWorker::Ack { ok: false }]);
+        let mut proxy = RemotePyroWave {
+            worker_path: PathBuf::from("/bin/false"),
+            ..proxy(host)
+        };
+        // Without a GPU the encoder that follows does not open: only the replacing is asserted.
+        let _ = proxy.reset();
+        assert!(proxy.link.is_none(), "the worker with the lost device");
+        assert!(proxy.respawn_used, "another worker was asked for");
+        assert_eq!(server.join().unwrap(), [ToWorker::Reset]);
     }
 
     /// Ladder rung: a CPU-backed frame. It reaches this encoder (4:4:4 with zero-copy off, or

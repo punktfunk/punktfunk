@@ -204,7 +204,8 @@ pub(crate) enum ToWorker {
         hdr: bool,
         bitrate_bps: u64,
     },
-    /// `Encoder::reset` inside the worker so the priority-elevated device survives.
+    /// `Encoder::reset` inside the worker so the priority-elevated device survives. `ok: false`
+    /// is a device that did not: the host replaces the worker.
     /// Why a message, not a respawn: [`super::pyrowave_remote::RemotePyroWave::reset`].
     Reset,
 }
