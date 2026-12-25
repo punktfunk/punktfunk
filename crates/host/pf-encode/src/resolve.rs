@@ -220,9 +220,6 @@ pub struct Resolved {
     probes: imp::Probes,
     /// [`Resolved::can_encode_444`]'s verdict, so its line logs once per inputs.
     hevc_444: OnceLock<bool>,
-    /// [`Resolved::can_encode_444_at_depth`]'s 10-bit verdict.
-    #[cfg(target_os = "macos")]
-    hevc_444_10: OnceLock<bool>,
     /// [`Resolved::can_encode_10bit`]'s, HEVC then AV1.
     ten_bit: [OnceLock<bool>; 2],
 }
@@ -243,8 +240,6 @@ impl Resolved {
             inputs,
             probes: Default::default(),
             hevc_444: OnceLock::new(),
-            #[cfg(target_os = "macos")]
-            hevc_444_10: OnceLock::new(),
             ten_bit: Default::default(),
         }
     }
@@ -303,16 +298,12 @@ impl Resolved {
     }
 
     /// Whether the backend can emit 4:4:4 for `codec` at `bit_depth`. VideoToolbox asks its
-    /// 10-bit profile on its own; elsewhere [`Self::can_encode_444`] answers for both depths.
+    /// 10-bit profile on its own; elsewhere [`Self::can_encode_444`] answers for both depths. A
+    /// probe that could not ask is `false` for this call.
     pub fn can_encode_444_at_depth(&self, codec: Codec, bit_depth: u8) -> bool {
         #[cfg(target_os = "macos")]
         if bit_depth == 10 {
-            return codec == Codec::H265
-                && *self.hevc_444_10.get_or_init(|| {
-                    let supported = macos::hevc_444_10();
-                    tracing::info!(supported, "HEVC 10-bit 4:4:4 encode capability probed");
-                    supported
-                });
+            return codec == Codec::H265 && imp::hevc_444_10(self).unwrap_or(false);
         }
         let _ = bit_depth;
         self.can_encode_444(codec)

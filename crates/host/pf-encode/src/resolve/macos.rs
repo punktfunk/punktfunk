@@ -1,6 +1,7 @@
 //! macOS backend selection: VideoToolbox is the one encoder, whatever the Encoder row says. Each
 //! answer comes from asking VideoToolbox once and keeping it: the codec set from its hardware
-//! encoder list, 10-bit and 4:4:4 from whether it opens a session at that profile.
+//! encoder list, 10-bit and 4:4:4 from whether it opens a session at that profile. A busy
+//! encoder service has not answered; it is asked again after [`RETRY_AFTER`].
 
 use super::*;
 use crate::env_knobs::Knobs;
@@ -13,6 +14,10 @@ pub(crate) struct Probes {
     codecs: Probed<CodecSupport>,
     /// Set when the `codecs` probe found nothing, so the miss warns once.
     codecs_missed: OnceLock<()>,
+    /// HEVC Main 10, 4:4:4 and 4:4:4 10. Empty while the encoder service cannot answer.
+    ten_bit: Probed<bool>,
+    hevc_444: Probed<bool>,
+    hevc_444_10: Probed<bool>,
 }
 
 pub(crate) fn open(
@@ -35,22 +40,27 @@ pub(crate) fn advertised(r: &Resolved) -> Option<CodecSupport> {
 }
 
 /// Whether a hardware HEVC session opens at the 8-bit 4:4:4 profile.
-pub(crate) fn hevc_444(_: &Resolved) -> Option<bool> {
-    Some(videotoolbox::opens(
-        Codec::H265,
-        false,
-        ChromaFormat::Yuv444,
-    ))
+pub(crate) fn hevc_444(r: &Resolved) -> Option<bool> {
+    let cell = &r.probes.hevc_444;
+    cell.ask(|| videotoolbox::opens(Codec::H265, false, ChromaFormat::Yuv444))
 }
 
 /// Whether hardware accepts the separate HDR HEVC Main 4:4:4 10 profile.
-pub(crate) fn hevc_444_10() -> bool {
-    videotoolbox::opens(Codec::H265, true, ChromaFormat::Yuv444)
+pub(crate) fn hevc_444_10(r: &Resolved) -> Option<bool> {
+    r.probes.hevc_444_10.ask(|| {
+        let supported = videotoolbox::opens(Codec::H265, true, ChromaFormat::Yuv444)?;
+        tracing::info!(supported, "HEVC 10-bit 4:4:4 encode capability probed");
+        Some(supported)
+    })
 }
 
 /// Whether a hardware HEVC session opens at Main 10. H.264 is 8-bit; AV1 is not wired.
-pub(crate) fn ten_bit(_: &Resolved, codec: Codec) -> Option<bool> {
-    Some(codec == Codec::H265 && videotoolbox::opens(Codec::H265, true, ChromaFormat::Yuv420))
+pub(crate) fn ten_bit(r: &Resolved, codec: Codec) -> Option<bool> {
+    if codec != Codec::H265 {
+        return Some(false);
+    }
+    let cell = &r.probes.ten_bit;
+    cell.ask(|| videotoolbox::opens(Codec::H265, true, ChromaFormat::Yuv420))
 }
 
 /// HEVC Main 10 from the 10-bit 4:2:0 buffer ScreenCaptureKit writes for an SDR display.
@@ -150,12 +160,12 @@ mod tests {
     fn the_8_bit_444_probe_cannot_answer_for_10_bit() {
         let r = resolved();
         r.hevc_444.set(true).unwrap();
-        r.hevc_444_10.set(false).unwrap();
+        r.probes.hevc_444_10.fill(false);
         assert!(r.can_encode_444_at_depth(Codec::H265, 8));
         assert!(!r.can_encode_444_at_depth(Codec::H265, 10));
         let r = resolved();
         r.hevc_444.set(false).unwrap();
-        r.hevc_444_10.set(true).unwrap();
+        r.probes.hevc_444_10.fill(true);
         assert!(!r.can_encode_444_at_depth(Codec::H265, 8));
         assert!(r.can_encode_444_at_depth(Codec::H265, 10));
     }
