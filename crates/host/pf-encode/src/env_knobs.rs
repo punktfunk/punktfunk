@@ -42,7 +42,8 @@ pub(crate) struct Knobs {
     pub(crate) vaapi_dump: Option<String>,
     /// `PUNKTFUNK_OH264_GOP`: openh264's intra period in frames (0 = encoder-auto).
     pub(crate) oh264_gop: Option<u32>,
-    /// `PUNKTFUNK_OH264_THREADS`: openh264 encode threads.
+    /// `PUNKTFUNK_OH264_THREADS`: openh264 encode threads. It has no effect while a picture is
+    /// one slice, since openh264 runs at most one thread per slice.
     pub(crate) oh264_threads: Option<u16>,
     /// `PUNKTFUNK_NVENC_STREAM_ORDERED`, default on: stream-ordered NVENC submit. Off is
     /// blocking copies.

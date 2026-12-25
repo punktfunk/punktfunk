@@ -108,7 +108,9 @@ impl OpenH264Encoder {
                 knobs.oh264_gop,
             )))
             .sps_pps_strategy(SpsPpsStrategy::ConstantId) // SPS/PPS in-band on every IDR
-            .num_threads(knobs.oh264_threads.unwrap_or(2)) // latency over throughput
+            // openh264 runs at most one thread per slice and a picture is one slice, so this
+            // changes nothing. More slices blur scrolled text and save a desktop no time.
+            .num_threads(knobs.oh264_threads.unwrap_or(2))
             // Screen mode runs with these three whatever it is asked. A picture that changes in
             // four fifths of its blocks is an IDR: there is no way to switch that off here.
             .scene_change_detect(true)
