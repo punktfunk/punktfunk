@@ -1,5 +1,6 @@
 // A title's details (design/apple-touch-ui-overhaul.md §2.5): cover, what it is, what the host
-// recorded about playing it, and its acts: Play / Resume, a favorite heart, Copy Link, End Game.
+// recorded about playing it, its acts (Play / Resume, a favorite heart, Copy Link, End Game) and,
+// except on a TV, the preset it always streams with.
 // Opened from the title menu's Details…; a tap on the poster still just plays. A TV shows it
 // full screen, its facts in a labelled grid.
 
@@ -19,6 +20,12 @@ struct TitleDetailSheet: View {
     var onCopyLink: (() -> Void)?
     /// Set while the host runs a launch of this device's: End Game (the caller confirms).
     var onEndGame: (() -> Void)?
+    #if !os(tvOS)
+    /// The presets "Always stream with" offers; empty hides the row.
+    var presets: [StreamPreset] = []
+    /// The id of the preset the title is bound to, "" for the host's own.
+    var presetID: Binding<String> = .constant("")
+    #endif
     /// The host the title is on, among a TV page's facts.
     var host: StoredHost?
     @Environment(\.dismiss) private var dismiss
@@ -40,8 +47,8 @@ struct TitleDetailSheet: View {
     private let actionSpacing: CGFloat = 10
     #endif
 
-    /// The cover and what the title is, its acts right under them, then its description and
-    /// play stats. A TV's page is `tvPage`. Copy Link's done line shows over either.
+    /// The cover and what the title is, its acts and its preset right under them, then its
+    /// description and play stats. A TV's page is `tvPage`. Copy Link's done line shows over either.
     var body: some View {
         #if os(tvOS)
         tvPage
@@ -55,6 +62,7 @@ struct TitleDetailSheet: View {
                         info
                     }
                     actions
+                    if !presets.isEmpty { presetRow }
                     if let about = game.description, !about.isEmpty {
                         Text(about)
                             .font(.geist(14, relativeTo: .body))
@@ -227,6 +235,31 @@ struct TitleDetailSheet: View {
         }
     }
     #else
+    /// "Always stream with": a launch of the title uses the pick instead of the host's preset,
+    /// unless the launch names its own, as a pinned card or a link with `preset=` does.
+    private var presetRow: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L10n.libTitlePresetRow)
+                    .font(.geist(14, relativeTo: .body))
+                Text(L10n.libTitlePresetRowHint)
+                    .font(.geist(factSize, relativeTo: .subheadline))
+                    .foregroundStyle(.secondary)
+            }
+            // The picker carries the same label for VoiceOver.
+            .accessibilityHidden(true)
+            Spacer(minLength: 8)
+            Picker(L10n.libTitlePresetRow, selection: presetID) {
+                Text(L10n.libTitlePresetSame).tag("")
+                ForEach(presets) { preset in
+                    Text(preset.name).tag(preset.id)
+                }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+        }
+    }
+
     private var info: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(game.title)

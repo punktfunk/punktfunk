@@ -53,8 +53,9 @@ Settings that describe this device rather than the stream don't show in a preset
 - **Bind it to a host.** Set **Connect with** on the host page (Linux, Windows, Apple) or
   **Preset** on the host page (Android). In the controller interface, use **Default preset…** in
   **Host details…**. A plain click on the host's card then uses that preset.
-- **Bind it to a game.** Set **Always stream with** in the game's details (Linux, Windows). In the
-  controller interface, press **Y** on a game, then choose **Details…** → **Settings preset…**.
+- **Bind it to a game.** Set **Always stream with** in the game's details (Linux, Windows, Mac,
+  iPhone, iPad, Vision Pro). In the controller interface, press **Y** on a game, then choose
+  **Details…** → **Settings preset…**.
   Launching that game uses this preset instead of the host's.
 - **Use it once.** In the host card's menu, choose **Connect with** (on Android, **Connect with:
   …**). **Default settings** there streams without the host's preset.

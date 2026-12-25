@@ -643,13 +643,14 @@ struct SettingsView: View {
         }
     }
 
-    /// What a delete would change, said before anyone asks: bound hosts and pinned cards.
+    /// What a delete would change, said before anyone asks: bound hosts and pinned cards. Empty for
+    /// a preset only games use: they are not counted, and it is not unused.
     private func tvUsage(of preset: StreamPreset) -> String {
         let (bound, pinned) = presets.usage(of: preset.id)
         var parts: [String] = []
         if bound > 0 { parts.append(L10n.applePresetUsageHosts(count: bound)) }
         if pinned > 0 { parts.append(L10n.applePresetUsageCards(count: pinned)) }
-        return parts.isEmpty
+        return parts.isEmpty && !presets.usedByGame(preset.id)
             ? String(localized: L10n.applePresetUsageNone) : parts.joined(separator: " · ")
     }
     #endif
