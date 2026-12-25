@@ -45,7 +45,9 @@ public:
 	friend class WSI;
 
 	~FenceHolder();
-	void wait();
+	// PUNKTFUNK LOCAL PATCH (patches/0022-report-gpu-errors.patch), not upstream: the driver's
+	// answer, VK_TIMEOUT included.
+	VkResult wait(uint64_t timeout = UINT64_MAX);
 	bool wait_timeout(uint64_t nsec);
 
 private:

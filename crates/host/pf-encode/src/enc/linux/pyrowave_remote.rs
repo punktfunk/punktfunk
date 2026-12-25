@@ -19,7 +19,7 @@ use super::pyrowave::ENCODE_WAIT;
 use super::worker::{self, FromWorker, PriorityOutcome, ToWorker, WireCursor};
 use crate::cursor_cache::{CursorCache, Key, Verdict};
 use crate::env_knobs::Knobs;
-use crate::pyrowave_wire::{wire_sequence, AuStream, WINDOW_PREFIX};
+use crate::pyrowave_wire::{wire_sequence, AuStream, FrameBudget, WINDOW_PREFIX};
 use crate::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, OpenParams};
 use anyhow::{bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload};
@@ -720,6 +720,11 @@ impl Encoder for RemotePyroWave {
         None
     }
 
+    /// The loop numbers what it submits. Written out for the same reason as `ready_aus`.
+    fn wire_index(&self) -> Option<u32> {
+        None
+    }
+
     /// Submit-driven, so the loop's own access-unit watch catches this backend's stalls; there is
     /// no driver-side clock to report. Written out for the same reason as `ready_aus`.
     fn telemetry(&self) -> Option<pf_frame::health::EncoderTelemetry> {
@@ -832,6 +837,12 @@ impl Encoder for RemotePyroWave {
     fn can_submit(&self) -> bool {
         // The worker finishes each submission synchronously.
         true
+    }
+
+    fn complete_at_submit(&self) -> bool {
+        // The worker answers a frame with its access unit. The in-process encoder only queues the
+        // GPU work, and `poll` waits for it.
+        self.link.is_some()
     }
 
     fn set_au_wake(&mut self, _wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
@@ -952,12 +963,16 @@ impl Encoder for RemotePyroWave {
     }
 
     fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
-        // Kept regardless of which half is live: a later fallback opens at the rate ABR settled
-        // on, not the session start rate.
-        self.bitrate_bps = bps;
+        // Kept once an encoder has it: a respawn or a fallback opens at the rate ABR settled on.
+        // A refused rate is dropped: the host stays at the old one, or opens another proxy.
         if let Some(link) = self.link.as_mut() {
             match link.request(&ToWorker::Reconfigure { bitrate_bps: bps }, &[]) {
-                Ok(FromWorker::Ack { ok }) => return ok,
+                Ok(FromWorker::Ack { ok }) => {
+                    if ok {
+                        self.bitrate_bps = bps;
+                    }
+                    return ok;
+                }
                 Ok(other) => {
                     tracing::warn!(
                         ?other,
@@ -976,6 +991,7 @@ impl Encoder for RemotePyroWave {
             // Report failure and let ABR use its rebuild path, which lands on `reset`.
             return false;
         }
+        self.bitrate_bps = bps;
         match self.inline.as_mut() {
             Some(e) => e.reconfigure_bitrate(bps),
             // Nothing is open yet; the new rate is now the one the open will use.
@@ -995,9 +1011,8 @@ impl Encoder for RemotePyroWave {
     }
 
     fn applied_bitrate_bps(&self) -> Option<u64> {
-        // PyroWave applies the requested rate as a per-frame byte budget with no internal clamp
-        // to report.
-        None
+        // Both halves size a frame from this rate and frame rate, so the worker need not be asked.
+        Some(FrameBudget::new(self.bitrate_bps, self.params.fps).applied_bitrate_bps())
     }
 
     fn set_wire_chunking(&mut self, shard_payload: usize) {
@@ -1387,6 +1402,54 @@ mod tests {
             assert!(format!("{err:#}").contains("went away"), "{err:#}");
             assert!(proxy.inline.is_none() && !proxy.respawn_used);
         }
+    }
+
+    /// Only the worker has the access unit ready when `submit` returns.
+    #[test]
+    fn an_access_unit_is_complete_at_submit_only_from_the_worker() {
+        let (host, _peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        assert!(proxy.complete_at_submit());
+        proxy.pin_inline("test");
+        assert!(!proxy.complete_at_submit());
+    }
+
+    /// A worker that refuses a rate, answers out of step or is gone leaves the proxy at the old
+    /// one, where a respawn opens.
+    #[test]
+    fn a_refused_rate_leaves_the_old_one() {
+        let replies = [
+            Some(FromWorker::Ack { ok: false }),
+            Some(FromWorker::NeedFd),
+            None,
+        ];
+        for reply in replies {
+            let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+            // The peer stays open past the ask only where it answers.
+            let _peer = reply.as_ref().map(|reply| {
+                worker::send_eintr(peer.as_fd(), reply, &[]).unwrap();
+                peer
+            });
+            let mut proxy = proxy(host);
+            assert!(!proxy.reconfigure_bitrate(20_000_000), "{reply:?}");
+            let refused = matches!(reply, Some(FromWorker::Ack { .. }));
+            assert_eq!(proxy.link.is_some(), refused, "{reply:?}");
+            assert_eq!(proxy.bitrate_bps, 40_000_000, "{reply:?}");
+        }
+    }
+
+    /// A frame never gets less than 64 KiB, so the proxy reports what that costs at its frame
+    /// rate once the rate asked for is lower. Another frame rate opens another proxy.
+    #[test]
+    fn the_proxy_reports_the_rate_the_frame_floor_produces() {
+        let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        assert_eq!(proxy.applied_bitrate_bps(), Some(40_000_000));
+        worker::send_eintr(peer.as_fd(), &FromWorker::Ack { ok: true }, &[]).unwrap();
+        assert!(proxy.reconfigure_bitrate(20_000_000));
+        assert_eq!(proxy.applied_bitrate_bps(), Some(31_457_280));
+        proxy.params.fps = 120;
+        assert_eq!(proxy.applied_bitrate_bps(), Some(62_914_560));
     }
 
     /// A new worker numbers its first frame after the last one the client got, dense or in
@@ -1903,6 +1966,12 @@ mod tests {
         let mut next = old.recoloured(&hdr()).expect("the encoder took the colour");
         assert!(old.inline.is_none() && next.inline.is_some());
         assert_eq!((next.params.bit_depth, next.params.hdr), (10, true));
+        assert!(next.reconfigure_bitrate(20_000_000));
+        let inline = next.inline.as_ref().unwrap().applied_bitrate_bps();
+        assert_eq!(
+            (inline, next.applied_bitrate_bps()),
+            (Some(31_457_280), inline)
+        );
         let f = crate::test_frames::cpu_frame(1920, 1080, 1, [90, 60, 30, 255]);
         next.submit(&f).expect("submit");
         assert!(next.poll().expect("poll").is_some());

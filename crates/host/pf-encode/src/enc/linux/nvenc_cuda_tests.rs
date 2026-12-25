@@ -100,7 +100,11 @@ mod stub {
         enc
     }
 
-    pub(super) fn close(mut enc: NvencCudaEncoder) {
+    pub(super) fn close(enc: &mut NvencCudaEncoder) {
+        assert!(
+            enc.s.stop_within(RETRIEVE_STOP_LIMIT),
+            "the retrieve thread left"
+        );
         enc.s.close(|_| {});
     }
 
@@ -133,7 +137,7 @@ fn a_full_pipeline_refuses_the_next_submit() {
         std::thread::yield_now();
     }
     assert!(enc.can_submit(), "an access unit left");
-    stub::close(enc);
+    stub::close(&mut enc);
 }
 
 /// Each worker start that fails counts once against the capture, however many frames pass before
@@ -251,7 +255,7 @@ fn a_rebuild_keeps_the_encodes_in_flight() {
         stub::encode(&mut enc, 8);
         enc.finish_in_flight().expect("finish on the stub");
         assert!(enc.s.pending().is_empty(), "nothing is in flight");
-        enc.s.close(|_| {});
+        stub::close(&mut enc);
         if reset {
             assert!(enc.reset());
         }
@@ -316,7 +320,7 @@ fn a_pipelined_poll_never_waits_for_a_pass() {
         let rejected = rebuild.load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!(rejected, !ok, "only a lost pass counts against the capture");
     }
-    stub::close(enc);
+    stub::close(&mut enc);
 }
 
 #[test]

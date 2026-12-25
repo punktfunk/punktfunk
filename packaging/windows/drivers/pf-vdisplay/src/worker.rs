@@ -185,6 +185,15 @@ impl Worker {
         }
     }
 
+    /// Signal the stop event and return: for a caller with something of its own to wait for
+    /// before [`Self::stop_within`].
+    pub fn signal(&self) {
+        // SAFETY: our own manual-reset event, alive until `self` drops.
+        unsafe {
+            let _ = SetEvent(self.stop.as_raw());
+        }
+    }
+
     /// Signal the stop event and wait at most `bound` for the thread. `true` = joined. `false`
     /// = the thread is still inside something; it is DETACHED — this value is leaked whole, so
     /// the stop event it may still wait on stays open and signalled, and nothing here ever
@@ -192,13 +201,10 @@ impl Worker {
     #[must_use]
     pub fn stop_within(mut self, bound: Duration) -> bool {
         use std::os::windows::io::AsRawHandle;
+        self.signal();
         let Some(join) = self.join.take() else {
             return true;
         };
-        // SAFETY: our own manual-reset event, alive until `self` drops or leaks.
-        unsafe {
-            let _ = SetEvent(self.stop.as_raw());
-        }
         let thread = HANDLE(join.as_raw_handle());
         // SAFETY: `thread` is the live native handle `join` owns for the duration of the wait.
         let waited = unsafe { WaitForSingleObject(thread, bound.as_millis() as u32) };

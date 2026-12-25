@@ -133,7 +133,7 @@ fn qsv_live_hdr_converter_e2e_1080_dump() {
     let luid = unsafe { adapter.GetDesc1() }
         .expect("adapter desc")
         .AdapterLuid;
-    if !qsv::probe_can_encode_10bit(Codec::H265, Some(luid)) {
+    if qsv::probe_can_encode_10bit(Codec::H265, Some(luid)) != Some(true) {
         eprintln!("skipping: this GPU declines 10-bit HEVC");
         return;
     }

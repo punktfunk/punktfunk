@@ -26,8 +26,8 @@ pub use pf_driver_proto::encode::backend::NAMES as BACKEND_NAMES;
 /// environment, the capture worker from its own.
 pub type Knob<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// The adapter a session's device sits on, as the backends want it named: the LUID for
-/// NVENC/AMF/QSV/Media Foundation, the PCI ids for PyroWave (LUIDs are invalid in session 0).
+/// The adapter a session's device sits on. NVENC, AMF, QSV and Media Foundation open by its
+/// LUID; PyroWave reads the device itself.
 #[derive(Clone, Copy, Debug)]
 pub struct AdapterId {
     pub luid: LUID,
@@ -113,6 +113,7 @@ pub fn spec_for(req: &SetEncodeRequest, backend: u32, knob: Knob<'_>) -> Result<
         },
         slices: req.slices,
         full_range: req.flags & wire::SET_ENCODE_FLAG_STUDIO_RANGE == 0,
+        hdr_meta: hdr.then(|| hdr_meta(&req.hdr_meta)).flatten(),
     })
 }
 
@@ -127,12 +128,40 @@ fn caps_wire(c: EncoderCaps) -> EncoderCapsWire {
     }
 }
 
-/// Walk the request's backend list in order; the first that opens wins. A backend that
-/// refuses its input is tried down its [`InputKind::fallback`] chain before the next one.
+/// Each vendor's own backend and its PCI vendor id: NVIDIA, AMD, Intel.
+const OWN_BACKENDS: [(u32, u32); 3] = [
+    (backend::NVENC, 0x10DE),
+    (backend::AMF, 0x1002),
+    (backend::QSV, 0x8086),
+];
+
+/// The backends to try on an adapter of `vendor_id`, for the `listed` ones. A vendor's backend
+/// opens on that vendor's cards alone, and a monitor can move to another card after the host
+/// wrote its list: another vendor's backend gives its place to the adapter's own, or drops out
+/// where the vendor has none.
+fn backends_on(listed: &[u32], vendor_id: u32) -> Vec<u32> {
+    let own = OWN_BACKENDS.iter().find(|(_, v)| *v == vendor_id);
+    let mut tried = Vec::new();
+    for &backend in listed.iter().take_while(|&&b| b != 0) {
+        let foreign = OWN_BACKENDS
+            .iter()
+            .any(|&(b, v)| b == backend && v != vendor_id);
+        let fit = if foreign {
+            own.map(|&(b, _)| b)
+        } else {
+            Some(backend)
+        };
+        tried.extend(fit.filter(|b| !tried.contains(b)));
+    }
+    tried
+}
+
+/// Walk the request's backend list in order, as [`backends_on`] fits it to `adapter`; the first
+/// that opens wins. A backend that refuses its input is tried down its [`InputKind::fallback`]
+/// chain before the next one.
 /// `Err` is the last failure as the wire reply — no silent fallback past the list.
-/// `open_backend` returns every backend but Media Foundation, whose caps are fixed, with its
-/// session open, so `reply.caps` describes the live encoder rather than its defaults — the host
-/// reads those caps once.
+/// `open_backend` returns a backend with its session open, so `reply.caps` describes the live
+/// encoder rather than its defaults — the host reads those caps once.
 pub fn open_listed(
     req: &SetEncodeRequest,
     adapter: &AdapterId,
@@ -140,7 +169,7 @@ pub fn open_listed(
     knob: Knob<'_>,
 ) -> Result<(Box<dyn Encoder>, OpenSpec, SetEncodeReply), SetEncodeReply> {
     let mut last: Fail = (-1, "nobackend");
-    for &backend in req.backends.iter().take_while(|&&b| b != 0) {
+    for backend in backends_on(&req.backends, adapter.vendor_id) {
         let first = match spec_for(req, backend, knob) {
             Ok(s) => s,
             Err(f) => {
@@ -156,9 +185,6 @@ pub fn open_listed(
                 Ok(mut enc) => {
                     if req.wire_chunk_bytes != 0 {
                         enc.set_wire_chunking(req.wire_chunk_bytes as usize);
-                    }
-                    if req.hdr == 1 {
-                        enc.set_hdr_meta(hdr_meta(&req.hdr_meta));
                     }
                     let applied = enc.applied_bitrate_bps().unwrap_or(spec.bitrate_bps);
                     let mut reply = fail_reply(
@@ -190,13 +216,15 @@ pub struct OpenSpec {
     pub bitrate_bps: u64,
     pub bit_depth: u8,
     pub chroma: ChromaFormat,
-    /// H.264/HEVC slices per frame the client takes; `0` and `1` are single-slice. NVENC, AMF
-    /// and QSV are asked for this count, and the encoder sets the final one.
+    /// H.264/HEVC slices per frame the client takes; `0` and `1` are single-slice. Every backend
+    /// but PyroWave is asked for this count, and the encoder sets the final one.
     pub slices: u32,
     /// The range the host advertised: full, or studio under
     /// [`wire::SET_ENCODE_FLAG_STUDIO_RANGE`]. Every backend but PyroWave and every converter
     /// on this side follow it.
     pub full_range: bool,
+    /// The display's mastering volume. `None` outside HDR.
+    pub hdr_meta: Option<HdrMeta>,
 }
 
 /// A [`wire::codec`] id as the backends name the codec.
@@ -210,10 +238,23 @@ pub fn codec_from_wire(codec: u32) -> Option<Codec> {
     })
 }
 
+/// The depth of the planes [`Targets`](crate::targets::Targets) makes for PyroWave: 16-bit
+/// codes for HDR and for SDR from an FP16 desktop. A 10-bit session of an 8-bit desktop gets
+/// 8-bit planes.
+#[cfg(any(feature = "pyrowave", test))]
+fn plane_depth(kind: InputKind) -> u8 {
+    if pixel_format(kind) == pf_frame::PixelFormat::P010 {
+        10
+    } else {
+        8
+    }
+}
+
 /// One backend open on `adapter`, signalling the range of `spec`. `Err` carries the stage tag;
 /// the backend's message is logged.
-/// `device` is the one the source's frames carry: NVENC, AMF and QSV open their sessions against
-/// it here so the caller's caps read describes the hardware.
+/// `device` is the one the source's frames carry: every backend opens on it here, so a refusal
+/// reaches the caller's list and the caps read describes the hardware. NVENC, AMF and QSV get the
+/// HDR metadata first: a session takes some of it only when it is created.
 pub fn open_backend(
     spec: &OpenSpec,
     adapter: &AdapterId,
@@ -222,7 +263,7 @@ pub fn open_backend(
 ) -> Result<Box<dyn Encoder>, Fail> {
     // NVENC is the only arm that reads a knob.
     #[cfg(not(feature = "nvenc"))]
-    let _ = (device, knob);
+    let _ = knob;
     let (w, h, fps, bps) = (spec.width, spec.height, spec.fps, spec.bitrate_bps);
     let (depth, chroma) = (spec.bit_depth, spec.chroma);
     let format = pixel_format(spec.kind);
@@ -257,6 +298,7 @@ pub fn open_backend(
             // than its sync one.
             e.use_completion_events(knob("PFVD_NVENC_EVENTS").as_deref() != Some("0"));
             e.set_full_range(spec.full_range);
+            e.set_hdr_meta(spec.hdr_meta);
             // All three of these defer their session to the first frame, and the host reads the
             // caps in our reply once per session: open it here or it caches the defaults.
             e.prepare_d3d11(device, format, w, h)?;
@@ -268,6 +310,7 @@ pub fn open_backend(
         .and_then(|mut e| {
             e.set_full_range(spec.full_range);
             e.set_slices(spec.slices);
+            e.set_hdr_meta(spec.hdr_meta);
             e.prepare(device)?;
             Ok(Box::new(e) as Box<dyn Encoder>)
         }),
@@ -278,6 +321,7 @@ pub fn open_backend(
         .and_then(|mut e| {
             e.set_full_range(spec.full_range);
             e.set_slices(spec.slices);
+            e.set_hdr_meta(spec.hdr_meta);
             e.prepare(device)?;
             Ok(Box::new(e) as Box<dyn Encoder>)
         }),
@@ -285,24 +329,25 @@ pub fn open_backend(
         backend::PYROWAVE => {
             // The process environment carries `VULKAN_LAYER_SWITCHES` (module doc).
             pf_encode_win::pyrowave::PyroWaveEncoder::open(
+                device,
                 w,
                 h,
                 fps,
                 bps,
                 chroma,
-                depth,
+                plane_depth(spec.kind),
                 hdr,
-                adapter.vendor_id,
-                adapter.device_id,
             )
             .map(|e| Box::new(e) as Box<dyn Encoder>)
         }
         backend::MEDIA_FOUNDATION => pf_encode_win::mf::MfEncoder::open(
             spec.codec, format, w, h, fps, bps, depth, chroma, luid,
         )
-        .map(|mut e| {
+        .and_then(|mut e| {
             e.set_full_range(spec.full_range);
-            Box::new(e) as Box<dyn Encoder>
+            e.set_slices(spec.slices);
+            e.prepare(device)?;
+            Ok(Box::new(e) as Box<dyn Encoder>)
         }),
         _ => return Err((-1, "backend")),
     };
@@ -333,7 +378,39 @@ pub fn qpc_to_ns(qpc: u64, hz: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::targets::Targets;
     use bytemuck::Zeroable;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11DeviceContext,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R16_UNORM,
+        DXGI_FORMAT_R16G16_UNORM,
+    };
+
+    /// The adapter's own backend takes the place of another vendor's; Media Foundation and
+    /// PyroWave open on any card and keep theirs, and a fitting list is untouched.
+    #[test]
+    fn another_vendors_backend_gives_way_to_the_adapters_own() {
+        use backend::{AMF, MEDIA_FOUNDATION as MF, NVENC, PYROWAVE, QSV};
+        const QUALCOMM: u32 = 0x4D4F_4351;
+        for (listed, vendor, want) in [
+            ([NVENC, MF, 0, 0], 0x10DE, vec![NVENC, MF]),
+            ([NVENC, MF, 0, 0], 0x8086, vec![QSV, MF]),
+            ([QSV, 0, 0, 0], 0x1002, vec![AMF]),
+            ([NVENC, AMF, 0, 0], 0x1002, vec![AMF]),
+            ([AMF, MF, 0, 0], QUALCOMM, vec![MF]),
+            ([PYROWAVE, 0, 0, 0], QUALCOMM, vec![PYROWAVE]),
+            ([MF, 0, 0, 0], 0x10DE, vec![MF]),
+        ] {
+            assert_eq!(
+                backends_on(&listed, vendor),
+                want,
+                "{listed:?} on {vendor:#x}"
+            );
+        }
+    }
 
     /// The request's slice count reaches the spec the backend opens with.
     #[test]
@@ -353,6 +430,36 @@ mod tests {
         }
     }
 
+    /// An HDR request's metadata reaches the spec the backend opens with. An SDR request's
+    /// bytes are not read, and all zero is no metadata.
+    #[test]
+    fn the_spec_takes_the_hdr_metadata() {
+        let meta = HdrMeta {
+            max_cll: 1000,
+            ..HdrMeta::default()
+        };
+        for (hdr, sent, want) in [
+            (1, Some(meta), Some(meta)),
+            (1, None, None),
+            (0, Some(meta), None),
+        ] {
+            let mut req = SetEncodeRequest {
+                codec: wire::codec::HEVC,
+                bit_depth: 10,
+                hdr,
+                width: 1920,
+                height: 1080,
+                fps: 60,
+                ..SetEncodeRequest::zeroed()
+            };
+            if let Some(m) = sent {
+                req.hdr_meta.copy_from_slice(bytemuck::bytes_of(&m));
+            }
+            let spec = spec_for(&req, backend::AMF, &|_| None).expect("an AMF spec");
+            assert_eq!(spec.hdr_meta, want, "hdr {hdr}, sent {sent:?}");
+        }
+    }
+
     /// The studio flag reaches the spec; an older host that sends none gets full range.
     #[test]
     fn the_spec_takes_the_advertised_range() {
@@ -369,5 +476,112 @@ mod tests {
             let spec = spec_for(&req, backend::AMF, &|_| None).expect("an AMF spec");
             assert_eq!(spec.full_range, full, "flags {flags}");
         }
+    }
+
+    /// An MFT refuses a device made without video support, and the open reports it instead of
+    /// answering "opened" for an encoder that fails every submit.
+    #[test]
+    #[ignore = "needs a hardware Media Foundation encoder"]
+    fn a_media_foundation_refusal_is_no_backend() {
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+        };
+        let mut device = None;
+        // SAFETY: plain device creation; the out-param is a live local checked below.
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )
+        }
+        .expect("a GPU");
+        let device = device.expect("device");
+        let adapter = AdapterId::of(&device).expect("adapter");
+        let req = SetEncodeRequest {
+            codec: wire::codec::H264,
+            bit_depth: 8,
+            width: 1280,
+            height: 720,
+            fps: 60,
+            bitrate_kbps: 20_000,
+            backends: [backend::MEDIA_FOUNDATION, 0, 0, 0],
+            ..SetEncodeRequest::zeroed()
+        };
+        let Err(reply) = open_listed(&req, &adapter, &device, &|_| None) else {
+            panic!("the open answered before the MFT did");
+        };
+        assert_eq!(reply.status, wire::SET_ENCODE_NO_BACKEND);
+    }
+
+    /// PyroWave opens at the depth of the planes it is handed, whatever depth the session has.
+    #[test]
+    fn pyrowave_opens_at_the_depth_of_its_planes() {
+        let (dev, ctx) = warp();
+        for bits in 0..16u32 {
+            let [hdr, ten_bit, fp16, chroma444] = [0, 1, 2, 3].map(|bit| bits >> bit & 1);
+            let req = SetEncodeRequest {
+                codec: wire::codec::PYROWAVE,
+                bit_depth: if ten_bit == 1 { 10 } else { 8 },
+                hdr,
+                chroma: chroma444,
+                flags: fp16 * wire::SET_ENCODE_FLAG_SDR_FP16,
+                width: 256,
+                height: 256,
+                fps: 60,
+                ..SetEncodeRequest::zeroed()
+            };
+            let spec = spec_for(&req, backend::PYROWAVE, &|_| None).expect("a PyroWave spec");
+            let mut targets =
+                Targets::new(spec.kind, &dev, &ctx, (256, 256), 1, true).expect("the planes");
+            let frame = targets.frame(0, 0, None).expect("slot 0");
+            let pf_frame::FramePayload::D3d11(frame) = &frame.payload else {
+                panic!("a D3D11 frame")
+            };
+            let planes = [&frame.texture, &frame.pyro.as_ref().expect("CbCr").cbcr];
+            let formats = planes.map(|plane| {
+                let mut desc = Default::default();
+                // SAFETY: a live texture and a live out-param.
+                unsafe { plane.GetDesc(&mut desc) };
+                desc.Format
+            });
+            let opened = match plane_depth(spec.kind) {
+                10 => [DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_UNORM],
+                _ => [DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM],
+            };
+            assert_eq!(
+                formats, opened,
+                "hdr {hdr}, ten_bit {ten_bit}, fp16 {fp16}, 4:4:4 {chroma444}"
+            );
+        }
+    }
+
+    /// Windows' software device, which every runner has.
+    fn warp() -> (ID3D11Device, ID3D11DeviceContext) {
+        let (mut dev, mut ctx) = (None, None);
+        // SAFETY: plain device creation into live locals.
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                Default::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut dev),
+                None,
+                Some(&mut ctx),
+            )
+        }
+        .expect("a WARP device");
+        (dev.expect("device"), ctx.expect("context"))
     }
 }

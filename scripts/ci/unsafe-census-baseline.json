@@ -22,7 +22,7 @@
     "crates/host/pf-encode": 49,
     "crates/host/pf-encode-core": 14,
     "crates/host/pf-encode-session": 4,
-    "crates/host/pf-encode-win": 101,
+    "crates/host/pf-encode-win": 110,
     "crates/host/pf-frame": 4,
     "crates/host/pf-inject": 26,
     "crates/host/pf-paths-win": 7,

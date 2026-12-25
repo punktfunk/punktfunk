@@ -1384,8 +1384,8 @@ fn sendmmsg_all(sock: &UdpSocket, pkts: &[Vec<u8>], _: &mut SendScratch) -> std:
 /// One encoded frame handed to the packetizer: AUs plus the 90 kHz RTP timestamp.
 /// FEC runs on that thread so it never serializes behind encode.
 struct RawFrame {
-    /// The stream loop owns numbering (`au_seq`) so RFI stays 1:1 with Moonlight across
-    /// mid-stream encoder rebuilds.
+    /// Each unit with its wire frameIndex: the encoder's own where it numbers its units, else
+    /// the stream loop's count ([`GsWire::au_seq`]).
     aus: AuBatch,
     ts: u32,
 }
@@ -1532,8 +1532,9 @@ fn instant_of(pts_ns: u64) -> Option<Instant> {
 /// The access units' side of the Moonlight wire: frame numbering, units in flight and the IDR
 /// gate. Apart from the encoder, so a reset hook can borrow it while the encoder is borrowed.
 struct GsWire {
-    /// Wire frameIndex of the next batch. The loop owns it, so RFI stays 1:1 with Moonlight
-    /// across encoder rebuilds.
+    /// Wire frameIndex after the last unit's, which the next one takes unless its encoder
+    /// numbers its own and skipped some. Kept across encoder rebuilds, so RFI stays 1:1 with
+    /// Moonlight.
     au_seq: u32,
     /// Submitted, not yet polled; the next submit is numbered `au_seq + inflight`.
     inflight: u32,
@@ -1556,8 +1557,6 @@ struct GsEncoder {
     /// Format and size it runs at. The source can change under the loop with nothing
     /// negotiating it.
     src: (capture::PixelFormat, u32, u32),
-    /// Fixed per encoder; one without RFI skips the always-false invalidate.
-    supports_rfi: bool,
     wire: GsWire,
     /// Submit/poll failure, a stall or a ladder rung rebuilds in place.
     watchdog: EncoderWatchdog,
@@ -1578,7 +1577,6 @@ impl GsEncoder {
         let enc = gs_open_encoder(plan, capturer, frame, cfg, enc_bps, au_seq)?;
         Ok(GsEncoder {
             src: (frame.format, frame.width, frame.height),
-            supports_rfi: enc.caps().supports_rfi,
             enc,
             wire: GsWire {
                 au_seq,
@@ -1601,7 +1599,6 @@ impl GsEncoder {
     ) -> Result<()> {
         self.enc = gs_open_encoder(plan, capturer, frame, cfg, enc_bps, self.wire.au_seq)?;
         self.src = (frame.format, frame.width, frame.height);
-        self.supports_rfi = self.enc.caps().supports_rfi;
         self.enc.request_keyframe();
         self.wire.after_reset();
         self.watchdog.on_au();
@@ -1778,6 +1775,7 @@ fn stream_body(
         next_frame: now,
         cap_credit: crate::send_pacing::CaptureCredit::new(now),
         rebuilds: 0,
+        delivered: false,
         published_hdr: None,
         asks: SourceAsks::default(),
         health_published_at: now,
@@ -1849,8 +1847,11 @@ struct GsLoop<'a> {
     next_frame: Instant,
     /// Loop-local so a mid-stream rebuild cannot reopen the overshoot.
     cap_credit: crate::send_pacing::CaptureCredit,
-    /// A delivered frame clears this; a permanently dead source ends the stream after the cap.
+    /// Capture losses since a source frame was last delivered and encoded. A source that stays
+    /// dead, or whose encoder stays silent, ends the stream after the cap.
     rebuilds: u32,
+    /// The live source has delivered a frame past the one its pipeline was built on.
+    delivered: bool,
     published_hdr: Option<pf_frame::HdrMeta>,
     /// What the source raised: the parked rung after the grab, the torn reference at the
     /// keyframe fold.
@@ -2029,9 +2030,9 @@ impl GsLoop<'_> {
         );
         let fresh = match cap_result {
             Ok(Some(f)) => {
+                self.delivered |= f.provenance.origin == pf_frame::FrameOrigin::Source;
                 self.frame = f;
                 self.win.uniq += 1;
-                self.rebuilds = 0;
                 true
             }
             Ok(None) => false,
@@ -2089,6 +2090,7 @@ impl GsLoop<'_> {
         let (new_cap, blend, frame) = rebuild_after_capture_loss(&mut loss, keepalive, &budget)?;
         self.plan = gs_session_plan(&self.cfg, blend);
         *self.capturer = new_cap;
+        self.delivered = false;
         self.asks = SourceAsks::default();
         if let Some(feed) = self.capturer.feed() {
             feed.set_active(true);
@@ -2237,7 +2239,8 @@ impl GsLoop<'_> {
     }
 
     /// Fold this tick's keyframe asks — a client RFI range, a forced IDR, a torn reference —
-    /// through the gate.
+    /// through the gate. Whether the encoder takes a range is asked at each loss: NVENC on Linux
+    /// knows it only once its first frame has opened the session.
     fn request_keyframes(&mut self) {
         let mut want_keyframe = false;
         if let Some((first, last)) = self
@@ -2248,8 +2251,13 @@ impl GsLoop<'_> {
         {
             // Wider than RFI_MAX_RANGE is a phantom range — keyframe, never a force-reference.
             let width = (last as u32).wrapping_sub(first as u32);
+            // The client gets no mark for the end of a refresh wave, so no wave ends its freeze:
+            // a loss with no anchor is a keyframe. Said at each loss, because a reset encoder
+            // starts waves again.
+            self.video.enc.set_wave_heals(false);
             if width > punktfunk_core::packet::RFI_MAX_RANGE
-                || !(self.video.supports_rfi && self.video.enc.invalidate_ref_frames(first, last))
+                || !(self.video.enc.caps().supports_rfi
+                    && self.video.enc.invalidate_ref_frames(first, last))
             {
                 want_keyframe = true;
             }
@@ -2284,11 +2292,12 @@ impl GsLoop<'_> {
         }
     }
 
-    /// Drain every access unit the encoder has ready, numbered on from `au_seq`. A poll error
-    /// comes back beside the units drained before it, for the stall recovery. A frame the
-    /// encoder dropped is no longer owed. A unit's
-    /// processing clock starts at `tick_start`, or at its OS present when the `driver`
-    /// encoded it, since that encode ran before the tick began.
+    /// Drain every access unit the encoder has ready. A unit goes out under the index its
+    /// encoder pinned to it, or numbered on from `au_seq` where the encoder numbers none. A poll
+    /// error comes back beside the units drained before it, for the stall recovery. A frame the
+    /// encoder dropped is no longer owed. A unit's processing clock starts at `tick_start`, or
+    /// at its OS present when the `driver` encoded it, since that encode ran before the tick
+    /// began.
     fn poll_aus(&mut self, tick_start: Instant, driver: bool) -> (AuBatch, Option<anyhow::Error>) {
         let mut aus = Vec::new();
         loop {
@@ -2301,12 +2310,13 @@ impl GsLoop<'_> {
                 }
                 Err(e) => return (aus, Some(e)),
             };
+            let counted = self.video.wire.au_seq.wrapping_add(aus.len() as u32);
+            let idx = self.video.enc.wire_index().unwrap_or(counted);
             let ft = if au.keyframe {
                 FrameType::Idr
             } else {
                 FrameType::P
             };
-            let idx = self.video.wire.au_seq.wrapping_add(aus.len() as u32);
             let from = match driver.then(|| instant_of(au.pts_ns)).flatten() {
                 Some(present) => present.min(tick_start),
                 None => tick_start,
@@ -2314,6 +2324,9 @@ impl GsLoop<'_> {
             aus.push((au.data, ft, idx, from));
             self.video.wire.inflight = self.video.wire.inflight.saturating_sub(1);
             self.video.watchdog.on_au();
+            if self.delivered {
+                self.rebuilds = 0;
+            }
         }
     }
 
@@ -2322,10 +2335,10 @@ impl GsLoop<'_> {
     /// keyframe window, asked for or made by the encoder itself. `false` once the packetizer
     /// is gone.
     fn enqueue(&mut self, aus: AuBatch, ts: u32) -> bool {
-        if aus.is_empty() {
+        let Some(&(_, _, last, _)) = aus.last() else {
             return true;
-        }
-        let batch_len = aus.len() as u32;
+        };
+        let next = last.wrapping_add(1);
         let has_idr = aus.iter().any(|(_, ft, ..)| *ft == FrameType::Idr);
         match self.raw_tx.try_send(RawFrame { aus, ts }) {
             Ok(()) => {
@@ -2333,14 +2346,14 @@ impl GsLoop<'_> {
                 if has_idr {
                     self.video.wire.keyframes.emitted(Instant::now());
                 }
-                self.video.wire.au_seq = self.video.wire.au_seq.wrapping_add(batch_len);
+                self.video.wire.au_seq = next;
             }
             Err(std::sync::mpsc::TrySendError::Full(_)) => {
                 self.dropped_batches += 1;
                 self.video.wire.keyframes.owe();
                 // Spend the indexes: the encoder numbered these frames, and the gap is how
                 // Moonlight learns they are lost instead of decoding past a missing reference.
-                self.video.wire.au_seq = self.video.wire.au_seq.wrapping_add(batch_len);
+                self.video.wire.au_seq = next;
                 if self.dropped_batches.is_power_of_two() {
                     tracing::warn!(
                         dropped_batches = self.dropped_batches,
@@ -2496,7 +2509,7 @@ impl GsLoop<'_> {
         let Some(want_bps) = self.parity_waits else {
             return;
         };
-        let Some(fits) = settled_within(&*self.video.enc, want_bps) else {
+        let Some(fits) = settled_within(&*self.video.enc, self.cfg.codec, want_bps) else {
             return;
         };
         if fits {
@@ -3113,7 +3126,6 @@ mod tests {
                             asked: self.asked.clone(),
                         }),
                         src: (capture::PixelFormat::Bgrx, 4, 4),
-                        supports_rfi: false,
                         wire: GsWire {
                             au_seq: 1,
                             inflight: owed,
@@ -3125,6 +3137,7 @@ mod tests {
                     next_frame: now,
                     cap_credit: crate::send_pacing::CaptureCredit::new(now),
                     rebuilds: 0,
+                    delivered: false,
                     published_hdr: None,
                     asks: SourceAsks::default(),
                     health_published_at: now,
@@ -3184,12 +3197,19 @@ mod tests {
         }
 
         /// Parity a lossy window raised goes out once the encoder runs the lower rate that makes
-        /// room for it. An encoder that stayed above that rate leaves parity where it was.
+        /// room for it. An encoder that stayed above that rate leaves parity where it was, unless
+        /// it is PyroWave at its smallest frame.
         #[test]
         fn parity_waits_for_an_encoder_that_lowers_its_rate_late() {
-            for (applied_bps, parity) in [(None, 30), (Some(20_000_000), 20)] {
+            use encode::Codec::{PyroWave, H265};
+            for (codec, applied_bps, parity) in [
+                (H265, None, 30),
+                (H265, Some(20_000_000), 20),
+                (PyroWave, Some(31_457_000), 30),
+            ] {
                 let mut rig = Rig::new();
                 let mut lp = rig.gs_loop(true, 0);
+                lp.cfg.codec = codec;
                 let settled = Arc::new(AtomicBool::new(false));
                 lp.video.enc = Box::new(Late {
                     settled: settled.clone(),
@@ -3202,7 +3222,11 @@ mod tests {
                 assert_eq!(wire.load(Ordering::Relaxed), 20, "before it settled");
                 settled.store(true, Ordering::SeqCst);
                 lp.settle_parity();
-                assert_eq!(wire.load(Ordering::Relaxed), parity, "{applied_bps:?}");
+                assert_eq!(
+                    wire.load(Ordering::Relaxed),
+                    parity,
+                    "{codec:?} {applied_bps:?}"
+                );
                 assert_eq!(lp.adapt.fec_pct, parity, "the next step starts there");
             }
         }
@@ -3320,6 +3344,125 @@ mod tests {
             }
         }
 
+        /// An encoder that learns with its first frame whether it can invalidate references, as
+        /// NVENC on Linux does. It logs each range it is given.
+        struct LearnsRfi {
+            can: Option<bool>,
+            supports_rfi: bool,
+            ranges: Arc<Mutex<Vec<(i64, i64)>>>,
+            asked: Arc<Mutex<Asked>>,
+        }
+
+        impl encode::Encoder for LearnsRfi {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> Result<()> {
+                self.can = Some(self.supports_rfi);
+                Ok(())
+            }
+            fn caps(&self) -> encode::EncoderCaps {
+                encode::EncoderCaps {
+                    supports_rfi: self.can == Some(true),
+                    ..Default::default()
+                }
+            }
+            fn invalidate_ref_frames(&mut self, first: i64, last: i64) -> bool {
+                self.ranges.lock().unwrap().push((first, last));
+                true
+            }
+            fn poll(&mut self) -> Result<Option<encode::EncodedFrame>> {
+                Ok(None)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn request_keyframe(&mut self) {
+                self.asked.lock().unwrap().keyframes += 1;
+            }
+        }
+
+        /// A lost range goes to an encoder that found out it takes one after it was opened. One
+        /// that takes none is asked for a keyframe.
+        #[test]
+        fn a_lost_range_goes_by_what_the_encoder_can_do_now() {
+            for (supports_rfi, taken, keyframes) in
+                [(true, vec![(5, 6)], 0), (false, Vec::new(), 1)]
+            {
+                let mut rig = Rig::new();
+                let asked = rig.asked.clone();
+                let ranges = Arc::<Mutex<Vec<_>>>::default();
+                let mut lp = rig.gs_loop(true, 0);
+                lp.video.wire.keyframes = KeyframeGate::new(Duration::from_millis(100));
+                lp.video.enc = Box::new(LearnsRfi {
+                    can: None,
+                    supports_rfi,
+                    ranges: ranges.clone(),
+                    asked: asked.clone(),
+                });
+                let tick = GsTick {
+                    start: Instant::now(),
+                    fresh: true,
+                    t_cap: Duration::ZERO,
+                    measure: false,
+                };
+                assert!(matches!(lp.encode_and_send(&tick), Ok(GsFlow::Next)));
+                *lp.rfi_range.lock().unwrap() = Some((5, 6));
+                lp.request_keyframes();
+                assert_eq!(*ranges.lock().unwrap(), taken, "supports: {supports_rfi}");
+                assert_eq!(asked.lock().unwrap().keyframes, keyframes);
+            }
+        }
+
+        /// An encoder with no anchor for any loss. It answers with a refresh wave until it is
+        /// told that none heals, and again after a reset, as the Windows driver's encoder does.
+        struct Waves(bool, Arc<Mutex<Asked>>);
+
+        impl encode::Encoder for Waves {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> Result<()> {
+                Ok(())
+            }
+            fn caps(&self) -> encode::EncoderCaps {
+                encode::EncoderCaps {
+                    supports_rfi: true,
+                    ..Default::default()
+                }
+            }
+            fn set_wave_heals(&mut self, heals: bool) {
+                self.0 = heals;
+            }
+            fn invalidate_ref_frames(&mut self, _first: i64, _last: i64) -> bool {
+                self.0
+            }
+            fn poll(&mut self) -> Result<Option<encode::EncodedFrame>> {
+                Ok(None)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn reset(&mut self) -> bool {
+                self.0 = true;
+                true
+            }
+            fn request_keyframe(&mut self) {
+                self.1.lock().unwrap().keyframes += 1;
+            }
+        }
+
+        /// A Moonlight client gets a keyframe for a loss no anchor covers, never a wave it can't
+        /// see the end of, on an encoder just opened and on one just reset.
+        #[test]
+        fn a_loss_with_no_anchor_is_a_keyframe() {
+            let mut rig = Rig::new();
+            let asked = rig.asked.clone();
+            let mut lp = rig.gs_loop(true, 0);
+            lp.video.enc = Box::new(Waves(true, asked.clone()));
+            for keyframes in 1..=2 {
+                lp.video.wire.keyframes = KeyframeGate::new(Duration::from_millis(100));
+                *lp.rfi_range.lock().unwrap() = Some((5, 6));
+                lp.request_keyframes();
+                assert_eq!(asked.lock().unwrap().keyframes, keyframes);
+                assert!(lp.video.enc.reset());
+            }
+        }
+
         /// A full encoder is polled before it gets a frame and gets none while it stays full. A
         /// frame it dropped is forgotten, with no reset and no keyframe.
         #[test]
@@ -3352,6 +3495,92 @@ mod tests {
             let asks = asks.lock().unwrap();
             assert_eq!(asks.submits, [0, 1, 1, 2, 3]);
             assert_eq!((asks.resets, asks.keyframes), (0, 0));
+        }
+
+        /// An encoder that numbers its own units left out the indexes of frames it dropped. Its
+        /// units are queued under its indexes, and a full queue spends them the same way, so
+        /// Moonlight sees every gap.
+        #[test]
+        fn a_unit_keeps_the_index_its_encoder_gave_it() {
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 3);
+            lp.video.enc = Box::new(Numbered([3, 6].into(), 0));
+            let (raw_tx, raw_rx) = std::sync::mpsc::sync_channel(1);
+            lp.raw_tx = raw_tx;
+            let (aus, err) = lp.poll_aus(Instant::now(), true);
+            assert!(err.is_none());
+            assert!(lp.enqueue(aus, 0));
+            assert_eq!(lp.video.wire.au_seq, 7, "one past the last");
+
+            lp.video.enc = Box::new(Numbered([9].into(), 0));
+            let (aus, _) = lp.poll_aus(Instant::now(), true);
+            assert!(lp.enqueue(aus, 0));
+            assert_eq!(lp.dropped_batches, 1, "the queue was full");
+            assert_eq!(lp.video.wire.au_seq, 10, "a dropped batch spends its own");
+
+            let queued: Vec<u32> = (raw_rx.try_iter())
+                .flat_map(|raw| raw.aus.into_iter().map(|(_, _, idx, _)| idx))
+                .collect();
+            assert_eq!(queued, [3, 6]);
+        }
+
+        /// A delivered frame and an access unit together refill the rebuild budget; either one
+        /// alone does not.
+        #[test]
+        fn a_frame_that_was_encoded_refills_the_rebuild_budget() {
+            for (delivered, encoded, rebuilds) in
+                [(true, false, 3), (false, true, 3), (true, true, 0)]
+            {
+                let mut rig = Rig::new();
+                let mut lp = rig.gs_loop(true, 1);
+                if delivered {
+                    let frame = Rig::new().gs_loop(true, 0).frame;
+                    *lp.capturer = Box::new(pf_capture::FakeCapturer {
+                        frames: [Ok(Some(frame))].into(),
+                        ..Default::default()
+                    });
+                }
+                lp.rebuilds = 3;
+                assert!(lp.capture_tick().unwrap().is_some());
+                let units = if encoded { [1].into() } else { [].into() };
+                lp.video.enc = Box::new(Numbered(units, 0));
+                lp.poll_aus(Instant::now(), false);
+                assert_eq!(
+                    lp.rebuilds, rebuilds,
+                    "delivered: {delivered}, encoded: {encoded}"
+                );
+            }
+        }
+
+        /// An encoder that numbers its own units: the indexes to come, then the last one it
+        /// handed out.
+        struct Numbered(std::collections::VecDeque<u32>, u32);
+
+        impl encode::Encoder for Numbered {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> anyhow::Result<Option<encode::EncodedFrame>> {
+                let Some(index) = self.0.pop_front() else {
+                    return Ok(None);
+                };
+                self.1 = index;
+                Ok(Some(encode::EncodedFrame {
+                    data: vec![0; 8],
+                    pts_ns: 0,
+                    keyframe: false,
+                    recovery_anchor: false,
+                    recovery_point: false,
+                    recovery_close: false,
+                    chunk_aligned: false,
+                }))
+            }
+            fn wire_index(&self) -> Option<u32> {
+                Some(self.1)
+            }
+            fn flush(&mut self) -> anyhow::Result<()> {
+                Ok(())
+            }
         }
 
         /// A rung the capture ladder parked resets the encoder in the tick's grab, and the wire

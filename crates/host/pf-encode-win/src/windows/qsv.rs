@@ -2176,20 +2176,22 @@ impl Encoder for QsvEncoder {
 
 /// Can the selected Intel GPU encode `codec`? Query on a tiny block; no device handle.
 pub fn probe_can_encode(codec: Codec, adapter_luid: Option<LUID>) -> bool {
-    probe_query(codec, false, adapter_luid)
+    probe_query(codec, false, adapter_luid) == Some(true)
 }
 
 /// 10-bit encode (HEVC Main10 / AV1, P010). H.264 is always false — High10 is never negotiated.
-pub fn probe_can_encode_10bit(codec: Codec, adapter_luid: Option<LUID>) -> bool {
+/// `None` when no VPL session could be created to ask.
+pub fn probe_can_encode_10bit(codec: Codec, adapter_luid: Option<LUID>) -> Option<bool> {
     if !super::supports_10bit(codec) {
-        return false;
+        return Some(false);
     }
     probe_query(codec, true, adapter_luid)
 }
 
-fn probe_query(codec: Codec, ten_bit: bool, adapter_luid: Option<LUID>) -> bool {
+/// VPL's `Query` for `codec` on a tiny picture. `None` when no session could be created.
+fn probe_query(codec: Codec, ten_bit: bool, adapter_luid: Option<LUID>) -> Option<bool> {
     if codec == Codec::PyroWave {
-        return false;
+        return Some(false);
     }
     let selected = adapter_luid.map(|l| {
         let mut b = [0u8; 8];
@@ -2203,11 +2205,9 @@ fn probe_query(codec: Codec, ten_bit: bool, adapter_luid: Option<LUID>) -> bool 
         Some(want) => create_session(Some(want)).or_else(|_| create_session(None)),
         None => create_session(None),
     };
-    let Ok((_loader, session, _api)) = opened else {
-        return false;
-    };
+    let (_loader, session, _api) = opened.ok()?;
     // With VDEnc or without, as `init_encode` opens it.
-    [true, false].into_iter().any(|low_power| {
+    let taken = [true, false].into_iter().any(|low_power| {
         let cfg = EncodeConfig {
             codec,
             input: if ten_bit {
@@ -2232,7 +2232,8 @@ fn probe_query(codec: Codec, ten_bit: bool, adapter_luid: Option<LUID>) -> bool 
         // SAFETY: session is live; both param blocks + ext chains outlive the synchronous call.
         let sts = unsafe { vpl::MFXVideoENCODE_Query(session.0, &mut q_in.par, &mut q_out.par) };
         sts >= vpl::MFX_ERR_NONE
-    })
+    });
+    Some(taken)
 }
 
 #[cfg(test)]
@@ -2258,8 +2259,8 @@ mod tests {
         for codec in [Codec::H264, Codec::H265, Codec::Av1] {
             let can = probe_can_encode(codec, None);
             let can10 = probe_can_encode_10bit(codec, None);
-            tracing::debug!(?codec, can, can10, "QSV probe");
-            if can10 {
+            tracing::debug!(?codec, can, ?can10, "QSV probe");
+            if can10 == Some(true) {
                 assert!(can, "10-bit implies base codec support");
             }
         }
@@ -2570,7 +2571,7 @@ mod tests {
             eprintln!("skipping: this GPU declines {codec:?} encode");
             return None;
         }
-        if ten_bit && !probe_can_encode_10bit(codec, None) {
+        if ten_bit && probe_can_encode_10bit(codec, None) != Some(true) {
             eprintln!("skipping: this GPU declines 10-bit {codec:?}");
             return None;
         }
@@ -3124,7 +3125,7 @@ mod tests {
             eprintln!("skipping: no Intel VPL implementation on this box");
             return;
         };
-        if !probe_can_encode_10bit(Codec::H265, None) {
+        if probe_can_encode_10bit(Codec::H265, None) != Some(true) {
             eprintln!("skipping: this GPU declines 10-bit HEVC");
             return;
         }

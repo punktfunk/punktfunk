@@ -289,6 +289,10 @@ public:
 	void wait_idle();
 	void end_frame_context();
 
+	// PUNKTFUNK LOCAL PATCH (patches/0022-report-gpu-errors.patch), not upstream: the first
+	// vkQueueSubmit2 error since the last call, VK_SUCCESS when there was none.
+	VkResult take_submit_error();
+
 	// RenderDoc integration API for app-guided captures.
 	static bool init_renderdoc_capture();
 	// Calls next_frame_context() and begins a renderdoc capture.
@@ -787,6 +791,7 @@ private:
 	}
 
 	unsigned frame_context_index = 0;
+	VkResult submit_error = VK_SUCCESS;
 
 	uint32_t find_memory_type(BufferDomain domain, uint32_t mask) const;
 	uint32_t find_memory_type(ImageDomain domain, uint32_t mask) const;

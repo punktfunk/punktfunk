@@ -739,20 +739,19 @@ impl Component {
         v.as_i64().or_else(|| v.as_bool().map(i64::from))
     }
 
-    /// One BOOL of the component's capabilities. `None` when it reports none or has no such one.
-    fn get_cap_bool(&self, name: &HSTRING) -> Option<bool> {
-        let mut caps: *mut sys::AmfData = ptr::null_mut();
+    /// The component's capabilities. `None` when it reports none.
+    fn caps(&self) -> Option<Caps> {
+        let mut caps: *mut sys::AmfCaps = ptr::null_mut();
         // SAFETY: live component; `caps` is a local out-param that holds one owned reference
         // whenever AMF fills it.
         let r = unsafe { ((*(*self.0).vtbl).get_caps)(self.0, &mut caps) };
-        if caps.is_null() {
-            return None;
-        }
-        // The guard only releases, and `get_property` is the other slot the two tables share.
-        let caps = OwnedData(caps);
-        (r == sys::AMF_OK)
-            .then(|| caps.get_property(name))??
-            .as_bool()
+        let caps = (!caps.is_null()).then(|| Caps(caps))?;
+        (r == sys::AMF_OK).then_some(caps)
+    }
+
+    /// One BOOL of the component's capabilities. `None` when it reports none or has no such one.
+    fn get_cap_bool(&self, name: &HSTRING) -> Option<bool> {
+        self.caps()?.get_property(name)?.as_bool()
     }
 
     /// `Init` at `format` (`AMF_SURFACE_*`) and `width`×`height`.
@@ -887,7 +886,50 @@ impl Drop for Ctx {
     }
 }
 
-/// Owned `AMFData*` (a surface, a component's output, or its capabilities) — `Release` on drop.
+/// Owned `AMFCaps*`, a component's capabilities — `Release` on drop.
+struct Caps(*mut sys::AmfCaps);
+
+impl Caps {
+    /// `GetProperty`; `None` when the component has no such capability.
+    fn get_property(&self, name: &HSTRING) -> Option<AmfVariant> {
+        let mut v = AmfVariant::zeroed();
+        // SAFETY: live caps object; `v` is a local out-param AMF fills.
+        let r = unsafe { ((*(*self.0).vtbl).get_property)(self.0, name.as_ptr(), &mut v) };
+        (r == sys::AMF_OK).then_some(v)
+    }
+
+    /// The largest picture the input caps name, as `(width, height)`. `None` when there are no
+    /// input caps or they name no size.
+    fn max_input_size(&self) -> Option<(u32, u32)> {
+        let mut input: *mut sys::AmfIoCaps = ptr::null_mut();
+        let (mut least, mut w, mut h) = (0i32, 0i32, 0i32);
+        // SAFETY: live caps object. AMF fills `input` with one owned reference, which is
+        // released once, after its last use; AMF's vtables are static. Every other out-param is
+        // a local AMF writes during the call.
+        unsafe {
+            let r = ((*(*self.0).vtbl).get_input_caps)(self.0, &mut input);
+            if input.is_null() {
+                return None;
+            }
+            let input_fns = &*(*input).vtbl;
+            if r == sys::AMF_OK {
+                (input_fns.get_width_range)(input, &mut least, &mut w);
+                (input_fns.get_height_range)(input, &mut least, &mut h);
+            }
+            (input_fns.release)(input);
+        }
+        (w > 0 && h > 0).then_some((w as u32, h as u32))
+    }
+}
+
+impl Drop for Caps {
+    fn drop(&mut self) {
+        // SAFETY: the guard holds the one reference `GetCaps` returned.
+        unsafe { ((*(*self.0).vtbl).release)(self.0) };
+    }
+}
+
+/// Owned `AMFData*` (a surface or a component's output) — `Release` on drop.
 struct OwnedData(*mut sys::AmfData);
 
 impl OwnedData {
@@ -1770,7 +1812,7 @@ impl AmfEncoder {
         let adapter = adapter_desc(device);
         self.carries_unspent = self.codec != Codec::Av1
             && !has_av1(adapter.map(|d| d.AdapterLuid), || {
-                probe_open_on(device, Codec::Av1, false)
+                probe_can_encode_on(device, Codec::Av1)
             });
         self.due_bits = adapter.map_or(DUE_BITS, |d| {
             unspent_due_bits(self.codec, d.VendorId, d.DeviceId)
@@ -1940,39 +1982,51 @@ pub fn probe_can_encode(codec: Codec, adapter_luid: Option<LUID>) -> bool {
 
 /// [`probe_can_encode`] on an explicit device (live tests pin the AMD adapter on a hybrid box).
 fn probe_can_encode_on(device: &ID3D11Device, codec: Codec) -> bool {
-    probe_open_on(device, codec, false)
+    probe_open_on(device, codec, false) == Some(true)
 }
 
 /// Can this GPU `Init` `codec` at 10-bit (Main10 / `*ColorBitDepth` 10, P010)? H.264 is always
-/// false (High10 is not a VCN mode).
-pub fn probe_can_encode_10bit(codec: Codec, adapter_luid: Option<LUID>) -> bool {
+/// false (High10 is not a VCN mode). `None` when AMF could not be asked: no device, no runtime
+/// or no context.
+pub fn probe_can_encode_10bit(codec: Codec, adapter_luid: Option<LUID>) -> Option<bool> {
     if !super::supports_10bit(codec) {
-        return false;
+        return Some(false);
     }
-    let Some(device) = pf_frame::dxgi::probe_device(adapter_luid, Default::default()) else {
-        return false;
-    };
+    let device = pf_frame::dxgi::probe_device(adapter_luid, Default::default())?;
     probe_open_on(&device, codec, true)
 }
 
-/// Probe body: context + component + usage + optional 10-bit props + tiny `Init`. `false` on fail.
-fn probe_open_on(device: &ID3D11Device, codec: Codec, ten_bit: bool) -> bool {
-    let Ok(lib) = try_factory() else { return false };
+/// The largest `codec` picture this GPU's encoder takes, as `(width, height)`: the component's
+/// own input caps, which need no `Init`. `None` when AMF could not be asked or names no size.
+pub fn probe_max_size(codec: Codec, adapter_luid: Option<LUID>) -> Option<(u32, u32)> {
+    let device = pf_frame::dxgi::probe_device(adapter_luid, Default::default())?;
+    let lib = try_factory().ok()?;
+    let ctx = lib.create_context().ok()?;
+    // SAFETY: `device` lives to the end of this call, and `ctx`, declared after it, drops first.
+    if unsafe { ctx.init_dx11(Some(&device)) } != sys::AMF_OK {
+        return None;
+    }
+    let comp = lib.create_component(&ctx, codec_props(codec).component);
+    comp.ok()?.caps()?.max_input_size()
+}
+
+/// Probe body: context + component + usage + optional 10-bit props + tiny `Init`. `None` before
+/// AMF's context is up on `device`; from there every refusal is the GPU's answer.
+fn probe_open_on(device: &ID3D11Device, codec: Codec, ten_bit: bool) -> Option<bool> {
+    let lib = try_factory().ok()?;
     let props = codec_props(codec);
-    let Ok(ctx) = lib.create_context() else {
-        return false;
-    };
+    let ctx = lib.create_context().ok()?;
     // SAFETY: `device` is borrowed for this whole call, and `ctx` drops before it returns.
     if unsafe { ctx.init_dx11(Some(device)) } != sys::AMF_OK {
-        return false;
+        return None;
     }
     let Ok(mut comp) = lib.create_component(&ctx, props.component) else {
-        return false;
+        return Some(false);
     };
     // Usage must be set before `Init` (header default is N/A).
     if comp.set_property(props.usage, AmfVariant::from_i64(usage_from_knobs(codec))) != sys::AMF_OK
     {
-        return false;
+        return Some(false);
     }
     if ten_bit {
         // Same required 10-bit props as a real session — reject here is the probe's answer.
@@ -1982,11 +2036,11 @@ fn probe_open_on(device: &ID3D11Device, codec: Codec, ten_bit: bool) -> bool {
                 (h!("HevcColorBitDepth"), COLOR_BIT_DEPTH_10),
             ],
             Codec::Av1 => &[(h!("Av1ColorBitDepth"), COLOR_BIT_DEPTH_10)],
-            Codec::H264 | Codec::PyroWave => return false,
+            Codec::H264 | Codec::PyroWave => return Some(false),
         };
         for (name, value) in depth_props {
             if comp.set_property(name, AmfVariant::from_i64(*value)) != sys::AMF_OK {
-                return false;
+                return Some(false);
             }
         }
     }
@@ -1995,7 +2049,7 @@ fn probe_open_on(device: &ID3D11Device, codec: Codec, ten_bit: bool) -> bool {
     } else {
         sys::AMF_SURFACE_NV12
     };
-    comp.init(surface, 640, 480) == sys::AMF_OK
+    Some(comp.init(surface, 640, 480) == sys::AMF_OK)
 }
 
 /// The luma of `au`, an HEVC Main10 keyframe of `w`×`h`, decoded on `device`'s own GPU: the top

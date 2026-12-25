@@ -2,8 +2,8 @@
 //! pyrowave's own compat device (`design/pyrowave-windows-host-zerocopy.md`).
 //! Intra-only wavelet; Windows twin of `enc/linux/pyrowave.rs`.
 //!
-//! Pyrowave owns the Vulkan device, selected by the render GPU's vendor/device-id
-//! (`pyrowave_create_device_by_compat`). Capture CSC writes two shareable D3D11
+//! Pyrowave owns the Vulkan device, on the GPU of the session's D3D11 device
+//! ([`Gpu::open`]). Capture CSC writes two shareable D3D11
 //! planes — full-res Y + CbCr (half-res at 4:2:0), R8/R8G8 or R16/R16G16 at 10-bit,
 //! full range — imported as NT handles. Separate single/two-component textures import at
 //! any size; a planar NV12 does not. A shared D3D11 fence imported as a Vulkan timeline orders the
@@ -29,8 +29,14 @@ use pyrowave_sys as pw;
 use std::collections::VecDeque;
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
-use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
-use windows::Win32::Graphics::Dxgi::IDXGIResource1;
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11Device, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_RESOURCE_MISC_SHARED,
+    D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIResource1};
 use windows::Win32::System::Threading::GetCurrentProcess;
 
 /// Headroom over the per-frame rate budget for block headers + meta.
@@ -68,54 +74,107 @@ fn plane_formats(ten_bit: bool) -> (pw::VkFormat, pw::VkFormat) {
     }
 }
 
-/// The first import `encode` makes that `pw_dev` refuses, named for the error line.
-///
-/// Asks for exactly those imports: both planes as D3D11 textures with [`PLANE_USAGE`], and
-/// the fence as a D3D12 fence. Upstream's `pyrowave_device_confirm_interop_support` also
-/// wants handle types and STORAGE usage this path never uses.
+/// A plane like the ones a session hands over: `picture`'s luma, shareable, on `d3d`.
+fn trial_plane(d3d: &ID3D11Device, picture: Picture) -> Result<ID3D11Texture2D> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: picture.width,
+        Height: picture.height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: if picture.ten_bit {
+            DXGI_FORMAT_R16_UNORM
+        } else {
+            DXGI_FORMAT_R8_UNORM
+        },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: (D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0 | D3D11_RESOURCE_MISC_SHARED.0) as u32,
+    };
+    let mut plane = None;
+    // SAFETY: `desc` is fully initialized and `plane` a live out-param.
+    unsafe { d3d.CreateTexture2D(&desc, None, Some(&mut plane)) }
+        .context("create a shareable PyroWave plane")?;
+    plane.context("CreateTexture2D returned no texture")
+}
+
+/// Whether `pw_dev` takes the imports a frame makes: `plane` itself, the CbCr format as a D3D11
+/// texture with [`PLANE_USAGE`], and the fence as a D3D12 fence. Upstream's
+/// `pyrowave_device_confirm_interop_support` also wants handle types and STORAGE usage this path
+/// never uses.
 ///
 /// # Safety
-/// `pw_dev` is a live pyrowave device.
-unsafe fn refused_import(pw_dev: pw::pyrowave_device, ten_bit: bool) -> Option<String> {
-    let bits = if ten_bit { 16 } else { 8 };
-    let (yf, cf) = plane_formats(ten_bit);
-    for (format, plane) in [(yf, "Y"), (cf, "CbCr")] {
-        if !pw::pyrowave_device_confirm_image_import_support(
-            pw_dev,
-            pw::VkExternalMemoryHandleTypeFlagBits_VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT,
-            format,
-            PLANE_USAGE,
-        ) {
-            return Some(format!("the {bits}-bit {plane} plane as a D3D11 texture"));
-        }
-    }
+/// `pw_dev` is a live pyrowave device and `plane` a [`trial_plane`] of `picture`.
+unsafe fn try_imports(
+    pw_dev: pw::pyrowave_device,
+    plane: &ID3D11Texture2D,
+    picture: Picture,
+) -> Result<()> {
+    let (yf, cf) = plane_formats(picture.ten_bit);
+    let bits = if picture.ten_bit { 16 } else { 8 };
+    let y = Gpu::import_plane(pw_dev, plane, yf, picture.width, picture.height)
+        .with_context(|| format!("import the {bits}-bit Y plane as a D3D11 texture"))?;
+    pw::pyrowave_image_destroy(y);
+    let cbcr = pw::pyrowave_device_confirm_image_import_support(
+        pw_dev,
+        pw::VkExternalMemoryHandleTypeFlagBits_VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT,
+        cf,
+        PLANE_USAGE,
+    );
+    anyhow::ensure!(
+        cbcr,
+        "the device can't import the {bits}-bit CbCr plane as a D3D11 texture"
+    );
     let fence = pw::pyrowave_device_confirm_semaphore_import_support(
         pw_dev,
         pw::VkExternalSemaphoreHandleTypeFlagBits_VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT,
     );
-    (!fence).then(|| "the capture fence as a D3D12 fence".to_owned())
+    anyhow::ensure!(
+        fence,
+        "the device can't import the capture fence as a D3D12 fence"
+    );
+    Ok(())
 }
 
 // Do not raise GPU scheduling here. `pf-frame`'s `dxgi::elevate_gpu_priority_of` owns
 // that process-wide (`PUNKTFUNK_GPU_PRIORITY_CLASS`); a second owner races it.
 
-pub struct PyroWaveEncoder {
-    pw_dev: pw::pyrowave_device,
-    pw_enc: pw::pyrowave_encoder,
-    // Vulkan timeline alias of the capturer's D3D11 fence; null until first-frame import.
-    sync: pw::pyrowave_sync_object,
-    // Plane imports and the fence above belong to one ring: the one this encoder drains
-    // for its whole life. A second ring needs a new encoder.
-    y_images: Vec<(PlaneKey, pw::pyrowave_image)>,
-    cbcr_images: Vec<(PlaneKey, pw::pyrowave_image)>,
-
+/// What a [`Gpu`] is opened for: the planes' extent, chroma and depth.
+#[derive(Clone, Copy)]
+struct Picture {
     width: u32,
     height: u32,
     /// 4:4:4 = full-res CbCr plane + `Chroma444` pyrowave objects.
     chroma444: bool,
     /// Depth ≥10: the FP16 CSC writes P010-style full-range codes into 16-bit UNORM planes.
     ten_bit: bool,
-    /// The sequence header says BT.2020/PQ; otherwise BT.709. Implies `ten_bit`.
+}
+
+/// Everything Vulkan: pyrowave's device on the session's GPU, its encoder, and its imports of
+/// the capture ring. [`Encoder::reset`] replaces it as one.
+struct Gpu {
+    dev: pw::pyrowave_device,
+    // Null only inside `Gpu::open`.
+    enc: pw::pyrowave_encoder,
+    // Vulkan timeline alias of the capturer's D3D11 fence; null until first-frame import.
+    sync: pw::pyrowave_sync_object,
+    // Plane imports and the fence above belong to one ring: the one this encoder drains
+    // for its whole life. A second ring needs a new encoder.
+    y_images: Vec<(PlaneKey, pw::pyrowave_image)>,
+    cbcr_images: Vec<(PlaneKey, pw::pyrowave_image)>,
+}
+
+pub struct PyroWaveEncoder {
+    /// The device the session's planes live on. A reset opens [`Gpu`] on it again.
+    d3d: ID3D11Device,
+    /// `None` from a frame that failed until the next reset.
+    gpu: Option<Gpu>,
+    picture: Picture,
+    /// The sequence header says BT.2020/PQ; otherwise BT.709. Implies `Picture::ten_bit`.
     pq: bool,
     budget: FrameBudget,
     /// Boundary and streamed-AU cursor. Encode is synchronous, so an AU is complete before
@@ -130,126 +189,76 @@ pub struct PyroWaveEncoder {
 
 // SAFETY: encode thread only; pyrowave handles are owned and only touched from
 // that thread. Pyrowave submits GPU work only inside the API calls we make.
-// D3D11 texture pointers travel as `isize` cache keys, never dereferenced here.
+// D3D11 texture pointers travel as `isize` cache keys, never dereferenced here, and
+// `ID3D11Device` is free-threaded.
 unsafe impl Send for PyroWaveEncoder {}
 
-impl PyroWaveEncoder {
-    // The adapter hint adds two ids to the mode tuple; a struct for one caller buys nothing.
-    #[allow(clippy::too_many_arguments)]
-    pub fn open(
-        width: u32,
-        height: u32,
-        fps: u32,
-        bitrate_bps: u64,
-        chroma: crate::ChromaFormat,
-        bit_depth: u8,
-        // BT.2020 PQ; a 10-bit session without it is SDR wide colour, BT.709.
-        hdr: bool,
-        // PCI ids of the selected render adapter; `(0, 0)` lets pyrowave pick.
-        vendor_id: u32,
-        device_id: u32,
-    ) -> Result<Self> {
-        let chroma444 = chroma.is_444();
-        let ten_bit = bit_depth >= 10;
-        let pq = hdr && ten_bit;
-        if !chroma444 && (width % 2 != 0 || height % 2 != 0) {
-            bail!("pyrowave 4:2:0 needs even dimensions (got {width}x{height})");
+impl Gpu {
+    /// Open pyrowave's Vulkan device on the GPU of `d3d`, and an encoder on it.
+    ///
+    /// That GPU has the adapter's PCI ids, and its LUID where the driver reports one. In
+    /// session 0 none does, and two cards of one model share their ids, so the GPU is the first
+    /// one that imports a plane made on `d3d`.
+    fn open(d3d: &ID3D11Device, picture: Picture) -> Result<Self> {
+        // SAFETY: plain queries on a live device.
+        let adapter = unsafe {
+            d3d.cast::<IDXGIDevice>()
+                .and_then(|d| d.GetAdapter())
+                .and_then(|a| a.GetDesc())
         }
-        // Against the chroma actually being opened, not hardcoded 4:4:4. A 4:4:4 →
-        // 4:2:0 downgrade hands oversized modes here as 4:2:0.
-        if !crate::pyrowave_mode_fits_rdo(width, height, chroma444) {
-            bail!(
-                "pyrowave {} at {width}x{height} exceeds the rate controller's 16-bit block \
-                 index (see pyrowave-sys patches/0002 note) — lower the resolution",
-                if chroma444 { "4:4:4" } else { "4:2:0" }
-            );
-        }
-        let fps = fps.max(1);
-        // Vendor/device-id of the selected render adapter, not LUID: Session 0
-        // Vulkan ICDs report `deviceLUIDValid = false`, so a LUID match finds nothing.
-        let (vid, pid) = (vendor_id, device_id);
+        .context("read the session device's adapter")?;
+        let (vid, pid) = (adapter.VendorId, adapter.DeviceId);
+        let gpu = format!("{vid:04x}:{pid:04x}");
+        let mut luid = pw::pyrowave_luid { luid: [0; 8] };
+        luid.luid[..4].copy_from_slice(&adapter.AdapterLuid.LowPart.to_le_bytes());
+        luid.luid[4..].copy_from_slice(&adapter.AdapterLuid.HighPart.to_le_bytes());
+        let plane = trial_plane(d3d, picture)?;
         // A failed device open names its step in the log, ahead of the bare result code below.
         forward_log();
-        // SAFETY: `create_device_by_compat` builds pyrowave's instance/device from
-        // vendor/device-id (null uuids/luid = unconstrained); out-param is a live
-        // local. Later calls take that non-null device; failure destroys it first.
-        // Pointers are owned by the returned struct or freed on the error path.
-        unsafe {
-            let mut pw_dev: pw::pyrowave_device = std::ptr::null_mut();
-            pw_check(
-                pw::pyrowave_create_device_by_compat(
-                    vid,
-                    pid,
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    // MEDIUM asks nothing: patch 0005 raises the queue. HIGH or REALTIME
-                    // here would move the encode to the async compute queue.
-                    pw::VkQueueGlobalPriority_VK_QUEUE_GLOBAL_PRIORITY_MEDIUM,
-                    &mut pw_dev,
-                ),
-                "create_device_by_compat",
-            )
-            .with_context(|| {
-                format!(
-                    "open a PyroWave Vulkan device for GPU {vid:04x}:{pid:04x} (render adapter)"
-                )
-            })?;
 
-            // Refuse at open, not at the first frame's import.
-            if let Some(what) = refused_import(pw_dev, ten_bit) {
-                pw::pyrowave_device_destroy(pw_dev);
-                bail!("PyroWave Vulkan device on GPU {vid:04x}:{pid:04x} can't import {what}");
+        let mut refused = None;
+        let mut skip = 0;
+        loop {
+            let mut dev: pw::pyrowave_device = std::ptr::null_mut();
+            // The device asks for MEDIUM queue priority, which patch 0005 raises. HIGH or REALTIME
+            // would move the encode to the async compute queue.
+            // SAFETY: `luid` and the out-param are live locals.
+            let made =
+                unsafe { pw::pyrowave_create_device_on_adapter(vid, pid, &luid, skip, &mut dev) };
+            if let Err(none_left) = pw_check(made, "create_device_on_adapter") {
+                return Err(refused.unwrap_or(none_left)).with_context(|| {
+                    format!("open a PyroWave Vulkan device for GPU {gpu} (render adapter)")
+                });
             }
-
+            let mut opened = Self {
+                dev,
+                enc: std::ptr::null_mut(),
+                sync: std::ptr::null_mut(),
+                y_images: Vec::new(),
+                cbcr_images: Vec::new(),
+            };
+            // SAFETY: `dev` is the live device just created, and `plane` a shareable texture of
+            // `picture`'s luma format and size.
+            if let Err(e) = unsafe { try_imports(dev, &plane, picture) } {
+                refused = Some(e);
+                skip += 1;
+                continue;
+            }
             let einfo = pw::pyrowave_encoder_create_info {
-                device: pw_dev,
-                width: width as i32,
-                height: height as i32,
-                chroma: if chroma444 {
+                device: dev,
+                width: picture.width as i32,
+                height: picture.height as i32,
+                chroma: if picture.chroma444 {
                     pw::pyrowave_chroma_subsampling_PYROWAVE_CHROMA_SUBSAMPLING_444
                 } else {
                     pw::pyrowave_chroma_subsampling_PYROWAVE_CHROMA_SUBSAMPLING_420
                 },
             };
-            let mut pw_enc: pw::pyrowave_encoder = std::ptr::null_mut();
-            if let Err(e) = pw_check(
-                pw::pyrowave_encoder_create(&einfo, &mut pw_enc),
-                "encoder_create",
-            ) {
-                pw::pyrowave_device_destroy(pw_dev);
-                return Err(e);
-            }
-
-            let budget = FrameBudget::new(bitrate_bps, fps);
-            tracing::info!(
-                gpu = format!("{vid:04x}:{pid:04x}"),
-                mode = %format!("{width}x{height}@{fps}"),
-                budget_kib = budget.bytes / 1024,
-                chroma = if chroma444 { "4:4:4" } else { "4:2:0" },
-                ten_bit,
-                hdr = pq,
-                "PyroWave encoder open (Windows separate-plane zero-copy, intra-only wavelet)"
-            );
-
-            Ok(Self {
-                pw_dev,
-                pw_enc,
-                sync: std::ptr::null_mut(),
-                y_images: Vec::new(),
-                cbcr_images: Vec::new(),
-                width,
-                height,
-                chroma444,
-                ten_bit,
-                pq,
-                budget,
-                stream: AuStream::default(),
-                bitstream: Vec::new(),
-                packets: Packets::default(),
-                layout: AuLayout::default(),
-                pending: VecDeque::new(),
-            })
+            // SAFETY: `einfo` names the live device; the out-param is a field of a live local.
+            let made = unsafe { pw::pyrowave_encoder_create(&einfo, &mut opened.enc) };
+            pw_check(made, "encoder_create")?;
+            tracing::info!(gpu, "PyroWave Vulkan device open");
+            return Ok(opened);
         }
     }
 
@@ -341,7 +350,7 @@ impl PyroWaveEncoder {
     ///
     /// # Safety
     /// `handle` is the capturer's live shared D3D11/D3D12 fence NT handle on
-    /// `self.pw_dev`'s GPU.
+    /// `self.dev`'s GPU.
     unsafe fn import_fence(&mut self, handle: isize) -> Result<()> {
         let mut dup = HANDLE::default();
         DuplicateHandle(
@@ -355,7 +364,7 @@ impl PyroWaveEncoder {
         )
         .context("DuplicateHandle(shared fence for pyrowave import)")?;
         let info = pw::pyrowave_sync_object_create_info {
-            device: self.pw_dev,
+            device: self.dev,
             external_handle: dup.0 as usize as pw::pyrowave_os_handle,
             // D3D11 fence == D3D12 fence on Windows 10+; import as TIMELINE.
             handle_type:
@@ -375,28 +384,126 @@ impl PyroWaveEncoder {
         self.sync = sync;
         Ok(())
     }
+}
+
+impl Drop for Gpu {
+    /// Destroys the device, or leaves it open when the GPU never finished the last encode:
+    /// Vulkan may not free what a running encode reads, and Granite's teardown waits for it
+    /// without a bound.
+    fn drop(&mut self) {
+        // SAFETY: owned handles, destroyed once; encoder/images/sync go before the device they
+        // borrow (pyrowave.h). `enc` is null only when `open` failed before it was made.
+        unsafe {
+            if !self.enc.is_null() {
+                if !pw::pyrowave_encoder_encode_is_ready(self.enc) {
+                    tracing::warn!(
+                        "pyrowave: the GPU never finished the last encode; its Vulkan device \
+                         stays open"
+                    );
+                    return;
+                }
+                pw::pyrowave_encoder_destroy(self.enc);
+            }
+            for (_, img) in self.y_images.drain(..).chain(self.cbcr_images.drain(..)) {
+                pw::pyrowave_image_destroy(img);
+            }
+            if !self.sync.is_null() {
+                pw::pyrowave_sync_object_destroy(self.sync);
+            }
+            pw::pyrowave_device_destroy(self.dev);
+        }
+    }
+}
+
+impl PyroWaveEncoder {
+    // The device adds one to the mode tuple; a struct for one caller buys nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(
+        // The device the session's planes are made on: its GPU encodes them.
+        device: &ID3D11Device,
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_bps: u64,
+        chroma: crate::ChromaFormat,
+        // The depth of the planes, not the session's: an 8-bit desktop is 8-bit planes in both.
+        bit_depth: u8,
+        // BT.2020 PQ; a 10-bit session without it is SDR wide colour, BT.709.
+        hdr: bool,
+    ) -> Result<Self> {
+        let picture = Picture {
+            width,
+            height,
+            chroma444: chroma.is_444(),
+            ten_bit: bit_depth >= 10,
+        };
+        let pq = hdr && picture.ten_bit;
+        if !picture.chroma444 && (width % 2 != 0 || height % 2 != 0) {
+            bail!("pyrowave 4:2:0 needs even dimensions (got {width}x{height})");
+        }
+        let chroma = if picture.chroma444 { "4:4:4" } else { "4:2:0" };
+        // Against the chroma actually being opened, not hardcoded 4:4:4. A 4:4:4 →
+        // 4:2:0 downgrade hands oversized modes here as 4:2:0.
+        if !crate::pyrowave_mode_fits_rdo(width, height, picture.chroma444) {
+            bail!(
+                "pyrowave {chroma} at {width}x{height} exceeds the rate controller's 16-bit block \
+                 index (see pyrowave-sys patches/0002 note) — lower the resolution"
+            );
+        }
+        let gpu = Gpu::open(device, picture)?;
+        let budget = FrameBudget::new(bitrate_bps, fps.max(1));
+        tracing::info!(
+            mode = %format!("{width}x{height}@{}", budget.fps),
+            budget_kib = budget.bytes / 1024,
+            chroma,
+            ten_bit = picture.ten_bit,
+            hdr = pq,
+            "PyroWave encoder open (Windows separate-plane zero-copy, intra-only wavelet)"
+        );
+        Ok(Self {
+            d3d: device.clone(),
+            gpu: Some(gpu),
+            picture,
+            pq,
+            budget,
+            stream: AuStream::default(),
+            bitstream: Vec::new(),
+            packets: Packets::default(),
+            layout: AuLayout::default(),
+            pending: VecDeque::new(),
+        })
+    }
 
     /// One synchronous frame: cache-import planes + fence, encode, packetize. The packets, the
-    /// layout and the AU buffer reuse the last frame's memory.
+    /// layout and the AU buffer reuse the last frame's memory. An error drops the Vulkan side:
+    /// only [`Encoder::reset`] makes the encoder usable again.
+    ///
+    /// The decoder takes a unit 4 to 7 sequence numbers past the last one it saw, modulo 8, for
+    /// an old one. Stamped from `wire_index`, an encoder opened mid-stream goes on from the one
+    /// before it. `None` counts this encoder's own frames.
     ///
     /// # Safety
     /// Encode thread only; every pyrowave call takes handles this struct owns.
-    unsafe fn encode_frame(&mut self, frame: &CapturedFrame) -> Result<()> {
-        anyhow::ensure!(
-            !self.pw_enc.is_null(),
-            "pyrowave: encode after a failed reset (encoder was destroyed and not rebuilt)"
-        );
+    unsafe fn encode_frame(
+        &mut self,
+        frame: &CapturedFrame,
+        wire_index: Option<u32>,
+    ) -> Result<()> {
+        let Picture {
+            width: w,
+            height: h,
+            chroma444,
+            ten_bit,
+        } = self.picture;
         // Planes are imported at the encoder's configured extent. A capturer ring
         // recreate at a new mode would be read under a stale `VkImageCreateInfo`;
         // refuse — the session must reopen the encoder.
         anyhow::ensure!(
-            frame.width == self.width && frame.height == self.height,
-            "pyrowave: captured frame {}x{} != encoder {}x{} (the capturer recreated its ring at a \
-             new mode — the encoder must be reopened)",
+            frame.width == w && frame.height == h,
+            "pyrowave: captured frame {}x{} != encoder {w}x{h} (the capturer recreated its ring at \
+             a new mode — the encoder must be reopened)",
             frame.width,
             frame.height,
-            self.width,
-            self.height
         );
         let FramePayload::D3d11(d3d) = &frame.payload else {
             bail!("pyrowave (Windows) needs a D3D11 frame (the capturer must be in pyrowave mode)")
@@ -406,40 +513,40 @@ impl PyroWaveEncoder {
              in pyrowave mode (session_plan::output_format must set OutputFormat::pyrowave)",
         )?;
 
+        let mut gpu = self
+            .gpu
+            .take()
+            .context("pyrowave: encode after an error, before a reset")?;
+
         // First frame, or a rebuilt encoder: the capturer repeats the persistent
         // handle every frame so a fresh encoder can re-import it.
-        if self.sync.is_null() {
+        if gpu.sync.is_null() {
             let h = share
                 .fence_handle
                 .context("pyrowave (Windows): frame carried no shared fence handle")?;
-            self.import_fence(h)?;
+            gpu.import_fence(h)?;
         }
 
-        // `pw_dev` is Copy so the cache closures do not borrow `self` alongside
-        // `&mut self.*_images`.
-        let (w, h) = (self.width, self.height);
-        let (cw, ch) = if self.chroma444 {
-            (w, h)
-        } else {
-            (w / 2, h / 2)
-        };
-        let (yf, cf) = plane_formats(self.ten_bit);
-        let pw_dev = self.pw_dev;
+        // `pw_dev` is Copy so the cache closures do not borrow `gpu` alongside
+        // `&mut gpu.*_images`.
+        let (cw, ch) = if chroma444 { (w, h) } else { (w / 2, h / 2) };
+        let (yf, cf) = plane_formats(ten_bit);
+        let pw_dev = gpu.dev;
         let y_img = {
             let key = (d3d.texture.as_raw() as isize, w, h);
             let tex = &d3d.texture;
-            Self::cached_plane(
-                &mut self.y_images,
-                || Self::import_plane(pw_dev, tex, yf, w, h),
+            Gpu::cached_plane(
+                &mut gpu.y_images,
+                || Gpu::import_plane(pw_dev, tex, yf, w, h),
                 key,
             )?
         };
         let cbcr_img = {
             let key = (share.cbcr.as_raw() as isize, cw, ch);
             let tex = &share.cbcr;
-            Self::cached_plane(
-                &mut self.cbcr_images,
-                || Self::import_plane(pw_dev, tex, cf, cw, ch),
+            Gpu::cached_plane(
+                &mut gpu.cbcr_images,
+                || Gpu::import_plane(pw_dev, tex, cf, cw, ch),
                 key,
             )?
         };
@@ -502,7 +609,7 @@ impl PyroWaveEncoder {
             images: refs.as_ptr(),
             num_images: refs.len(),
             sync: pw::pyrowave_sync_point {
-                semaphore: pw::pyrowave_sync_object_get_semaphore(self.sync),
+                semaphore: pw::pyrowave_sync_object_get_semaphore(gpu.sync),
                 value: share.fence_value,
             },
         };
@@ -516,8 +623,14 @@ impl PyroWaveEncoder {
         let rc = pw::pyrowave_rate_control {
             maximum_bitstream_size: self.budget.rate_control(self.stream.wire_chunk.is_some()),
         };
+        if let Some(index) = wire_index {
+            pw_check(
+                pw::pyrowave_encoder_set_next_sequence(gpu.enc, index & pw::PYROWAVE_SEQUENCE_MASK),
+                "set_next_sequence",
+            )?;
+        }
         pw_check(
-            pw::pyrowave_encoder_encode_gpu(self.pw_enc, &acquire, &release, &buffers, &rc),
+            pw::pyrowave_encoder_encode_gpu(gpu.enc, &acquire, &release, &buffers, &rc),
             "encode_gpu",
         )?;
 
@@ -525,13 +638,14 @@ impl PyroWaveEncoder {
         let cap = self.budget.bytes + BS_SLACK;
         self.bitstream.resize(cap, 0);
         packetize_to(
-            self.pw_enc,
+            gpu.enc,
             &mut self.bitstream,
             cap,
             wire_chunk,
             self.pq,
             &mut self.packets,
         )?;
+        self.gpu = Some(gpu);
         let (pkts, head) = (&self.packets.spans, self.packets.head);
         let au =
             pyrowave_wire::build_au_with(&mut self.layout, pkts, &self.bitstream, wire_chunk, head);
@@ -555,7 +669,12 @@ impl Encoder for PyroWaveEncoder {
     fn submit(&mut self, frame: &CapturedFrame) -> Result<()> {
         // SAFETY: encode thread only; `encode_frame` uses handles this struct owns
         // and pyrowave waits its own fence before packetize returns.
-        unsafe { self.encode_frame(frame) }
+        unsafe { self.encode_frame(frame, None) }
+    }
+
+    fn submit_indexed(&mut self, frame: &CapturedFrame, wire_index: u32) -> Result<()> {
+        // SAFETY: as in `submit`.
+        unsafe { self.encode_frame(frame, Some(wire_index)) }
     }
 
     fn caps(&self) -> EncoderCaps {
@@ -564,7 +683,7 @@ impl Encoder for PyroWaveEncoder {
         EncoderCaps {
             // The Windows capturer composites the pointer; this backend never reads it.
             blends_cursor: false,
-            chroma_444: self.chroma444,
+            chroma_444: self.picture.chroma444,
             ..EncoderCaps::default()
         }
     }
@@ -572,6 +691,10 @@ impl Encoder for PyroWaveEncoder {
     fn poll(&mut self) -> Result<Option<EncodedFrame>> {
         self.stream.check_whole_poll()?;
         Ok(self.pending.pop_front())
+    }
+
+    fn complete_at_submit(&self) -> bool {
+        true
     }
 
     // Cutting lives in [`AuStream`] (compiles on every platform). This file cannot be built
@@ -592,41 +715,28 @@ impl Encoder for PyroWaveEncoder {
         // Drop the cursor before `pending.clear()` so the next `poll_chunk` cannot
         // splice a dead AU's tail onto a fresh one.
         self.stream.reset();
-        // Recreate only the encoder object; device, imported textures and fence survive.
-        // SAFETY: encode is synchronous (no work in flight); the device outlives the swapped encoder.
-        unsafe {
-            pw::pyrowave_encoder_destroy(self.pw_enc);
-            // Null immediately: create below is fallible and destroy is not
-            // null-safe, so a leftover freed pointer is a `Drop` double-free.
-            self.pw_enc = std::ptr::null_mut();
-            let einfo = pw::pyrowave_encoder_create_info {
-                device: self.pw_dev,
-                width: self.width as i32,
-                height: self.height as i32,
-                // Session chroma, not hardcoded 420: a 4:4:4 CSC must not feed a 4:2:0 encoder.
-                chroma: if self.chroma444 {
-                    pw::pyrowave_chroma_subsampling_PYROWAVE_CHROMA_SUBSAMPLING_444
-                } else {
-                    pw::pyrowave_chroma_subsampling_PYROWAVE_CHROMA_SUBSAMPLING_420
-                },
-            };
-            let mut enc: pw::pyrowave_encoder = std::ptr::null_mut();
-            let r = pw::pyrowave_encoder_create(&einfo, &mut enc);
-            if r != pw::pyrowave_result_PYROWAVE_SUCCESS {
-                tracing::error!(result = ?r, "pyrowave: encoder rebuild failed");
-                // `pw_enc` stays null; `Drop` and `encode_frame` both guard on it.
-                self.pending.clear();
-                return false;
-            }
-            self.pw_enc = enc;
-        }
         self.pending.clear();
-        true
+        // The old device goes first: its buffers and imports hold video memory the new one needs.
+        self.gpu = None;
+        match Gpu::open(&self.d3d, self.picture) {
+            Ok(gpu) => {
+                self.gpu = Some(gpu);
+                true
+            }
+            Err(e) => {
+                tracing::error!(error = %format!("{e:#}"), "PyroWave device did not reopen");
+                false
+            }
+        }
     }
 
     fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
         self.budget.retarget(bps);
         true
+    }
+
+    fn applied_bitrate_bps(&self) -> Option<u64> {
+        Some(self.budget.applied_bitrate_bps())
     }
 
     fn set_wire_chunking(&mut self, shard_payload: usize) {
@@ -643,26 +753,6 @@ impl Encoder for PyroWaveEncoder {
     }
 }
 
-impl Drop for PyroWaveEncoder {
-    fn drop(&mut self) {
-        // SAFETY: owned handles, destroyed once; encoder/images/sync go before
-        // the device they borrow (pyrowave.h).
-        unsafe {
-            // Null after a failed `reset()`; `pyrowave_encoder_destroy` is not null-safe.
-            if !self.pw_enc.is_null() {
-                pw::pyrowave_encoder_destroy(self.pw_enc);
-            }
-            for (_, img) in self.y_images.drain(..).chain(self.cbcr_images.drain(..)) {
-                pw::pyrowave_image_destroy(img);
-            }
-            if !self.sync.is_null() {
-                pw::pyrowave_sync_object_destroy(self.sync);
-            }
-            pw::pyrowave_device_destroy(self.pw_dev);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,19 +761,17 @@ mod tests {
     use pf_frame::dxgi::{D3d11Frame, PyroFrameShare};
     use pf_frame::PixelFormat;
     use windows::Win32::Foundation::HMODULE;
-    use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_1};
+    use windows::Win32::Graphics::Direct3D::{
+        D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_1,
+    };
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11CreateDevice, ID3D11Device, ID3D11Device5, ID3D11DeviceContext, ID3D11DeviceContext4,
-        ID3D11Fence, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_WRITE,
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_FENCE_FLAG_SHARED, D3D11_MAP_WRITE,
-        D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION,
-        D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+        D3D11CreateDevice, ID3D11Device5, ID3D11DeviceContext, ID3D11DeviceContext4, ID3D11Fence,
+        D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_FENCE_FLAG_SHARED,
+        D3D11_MAP_WRITE, D3D11_SDK_VERSION, D3D11_USAGE_STAGING,
     };
     use windows::Win32::Graphics::Dxgi::Common::{
-        DXGI_FORMAT, DXGI_FORMAT_R16G16_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R8G8_UNORM,
-        DXGI_FORMAT_R8_UNORM, DXGI_SAMPLE_DESC,
+        DXGI_FORMAT, DXGI_FORMAT_R16G16_UNORM, DXGI_FORMAT_R8G8_UNORM,
     };
-    use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 
     /// Shareable plane texture (`bpp` bytes/texel) filled with `bytes` via staging.
     /// Same SHARED|SHARED_NTHANDLE + RENDER_TARGET flags as the capturer out-ring.
@@ -743,81 +831,62 @@ mod tests {
         tex
     }
 
-    /// Zero-copy smoke: solid Y≠Cb≠Cr in separate shareable planes → encode →
-    /// decode. Distinct fills so a plane swap cannot hide. Returns plane means.
-    /// PyroWave opens on the D3D11 device's GPU by its PCI ids, as the host does.
-    ///
-    /// # Safety
-    /// Real D3D11 + Vulkan 1.3 GPU; all COM/FFI handles are locally owned.
-    unsafe fn run_case(w: u32, h: u32, hdr: bool, chroma444: bool) -> (f64, f64, f64) {
+    /// A device of `kind`; a hardware one on [`live_adapter`](crate::smoke_d3d11::live_adapter).
+    fn d3d11(kind: D3D_DRIVER_TYPE) -> (ID3D11Device, ID3D11DeviceContext) {
         let mut device: Option<ID3D11Device> = None;
         let mut context: Option<ID3D11DeviceContext> = None;
-        D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            Some(&[D3D_FEATURE_LEVEL_11_1]),
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )
+        let (adapter, kind) = match kind {
+            D3D_DRIVER_TYPE_HARDWARE => crate::smoke_d3d11::live_adapter(),
+            software => (None, software),
+        };
+        // SAFETY: plain device creation into live locals.
+        unsafe {
+            D3D11CreateDevice(
+                adapter.as_ref(),
+                kind,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_1]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        }
         .expect("D3D11CreateDevice");
-        let device = device.unwrap();
-        let context = context.unwrap();
-        let adapter = device
-            .cast::<IDXGIDevice>()
-            .expect("IDXGIDevice")
-            .GetAdapter()
-            .expect("GetAdapter")
-            .GetDesc()
-            .expect("adapter GetDesc");
-        eprintln!(
-            "{w}x{h} on GPU {:04x}:{:04x}",
-            adapter.VendorId, adapter.DeviceId
-        );
+        (device.unwrap(), context.unwrap())
+    }
 
-        // 16-bit fills are v8 * 257 (0xVV,0xVV LE); UNORM equals v8/255 exactly,
-        // so 8-bit decode means stay 100/180/60 in every mode.
+    /// A captured frame of solid `[y, cb, cr]` in separate shareable planes, with its fence
+    /// signalled after the fills (capturer convert→signal order).
+    ///
+    /// # Safety
+    /// `context` is `device`'s immediate context, on a real D3D11 GPU.
+    unsafe fn solid_frame(
+        (device, context): &(ID3D11Device, ID3D11DeviceContext),
+        w: u32,
+        h: u32,
+        hdr: bool,
+        chroma444: bool,
+        [y, cb, cr]: [u8; 3],
+    ) -> CapturedFrame {
+        // 16-bit fills are v8 * 257 (0xVV,0xVV LE); UNORM equals v8/255 exactly, so the 8-bit
+        // decode means equal the fills in every mode.
         let (cw, ch) = if chroma444 { (w, h) } else { (w / 2, h / 2) };
+        let plane = |w, h, format, bytes: &[u8]| {
+            make_plane(device, context, w, h, format, bytes.len(), bytes)
+        };
         let (y_tex, cbcr_tex) = if hdr {
             (
-                make_plane(
-                    &device,
-                    &context,
-                    w,
-                    h,
-                    DXGI_FORMAT_R16_UNORM,
-                    2,
-                    &[0x64, 0x64],
-                ),
-                make_plane(
-                    &device,
-                    &context,
-                    cw,
-                    ch,
-                    DXGI_FORMAT_R16G16_UNORM,
-                    4,
-                    &[0xB4, 0xB4, 0x3C, 0x3C],
-                ),
+                plane(w, h, DXGI_FORMAT_R16_UNORM, &[y, y]),
+                plane(cw, ch, DXGI_FORMAT_R16G16_UNORM, &[cb, cb, cr, cr]),
             )
         } else {
             (
-                make_plane(&device, &context, w, h, DXGI_FORMAT_R8_UNORM, 1, &[100]),
-                make_plane(
-                    &device,
-                    &context,
-                    cw,
-                    ch,
-                    DXGI_FORMAT_R8G8_UNORM,
-                    2,
-                    &[180, 60],
-                ),
+                plane(w, h, DXGI_FORMAT_R8_UNORM, &[y]),
+                plane(cw, ch, DXGI_FORMAT_R8G8_UNORM, &[cb, cr]),
             )
         };
-
-        // Signalled after the fills (capturer convert→signal order).
         let dev5: ID3D11Device5 = device.cast().expect("ID3D11Device5");
         let mut fence: Option<ID3D11Fence> = None;
         dev5.CreateFence(0, D3D11_FENCE_FLAG_SHARED, &mut fence)
@@ -829,8 +898,39 @@ mod tests {
         let ctx4: ID3D11DeviceContext4 = context.cast().expect("ID3D11DeviceContext4");
         ctx4.Signal(&fence, 1).expect("Signal");
         context.Flush();
+        CapturedFrame {
+            provenance: Default::default(),
+            width: w,
+            height: h,
+            pts_ns: 0,
+            format: if hdr {
+                PixelFormat::P010
+            } else {
+                PixelFormat::Nv12
+            },
+            payload: FramePayload::D3d11(D3d11Frame {
+                texture: y_tex,
+                device: device.clone(),
+                pyro: Some(PyroFrameShare {
+                    cbcr: cbcr_tex,
+                    fence_handle: Some(fence_handle.0 as isize),
+                    fence_value: 1,
+                }),
+            }),
+            cursor: None,
+        }
+    }
 
+    /// Zero-copy smoke: solid Y≠Cb≠Cr in separate shareable planes → encode →
+    /// decode. Distinct fills so a plane swap cannot hide. Returns plane means.
+    /// PyroWave opens on the D3D11 device's GPU, as the host does.
+    ///
+    /// # Safety
+    /// Real D3D11 + Vulkan 1.3 GPU; all COM/FFI handles are locally owned.
+    unsafe fn run_case(w: u32, h: u32, hdr: bool, chroma444: bool) -> (f64, f64, f64) {
+        let d3d = d3d11(D3D_DRIVER_TYPE_HARDWARE);
         let mut enc = PyroWaveEncoder::open(
+            &d3d.0,
             w,
             h,
             60,
@@ -842,27 +942,9 @@ mod tests {
             },
             if hdr { 10 } else { 8 },
             hdr,
-            adapter.VendorId,
-            adapter.DeviceId,
         )
         .expect("PyroWaveEncoder::open");
-        let frame = CapturedFrame {
-            provenance: Default::default(),
-            width: w,
-            height: h,
-            pts_ns: 0,
-            format: PixelFormat::Nv12,
-            payload: FramePayload::D3d11(D3d11Frame {
-                texture: y_tex,
-                device: device.clone(),
-                pyro: Some(PyroFrameShare {
-                    cbcr: cbcr_tex,
-                    fence_handle: Some(fence_handle.0 as isize),
-                    fence_value: 1,
-                }),
-            }),
-            cursor: None,
-        };
+        let frame = solid_frame(&d3d, w, h, hdr, chroma444, [100, 180, 60]);
         enc.submit(&frame).expect("submit");
         let au = enc.poll().expect("poll").expect("one AU per frame");
         assert!(au.keyframe, "every pyrowave AU is a keyframe");
@@ -883,6 +965,40 @@ mod tests {
         }
         let planes = oracle::decode_planes(w, h, &[&au.data], chroma444);
         oracle::plane_means(&planes[0])
+    }
+
+    /// A stream goes on over a rebuilt encoder: the client's decoder shows the first unit after
+    /// it. A new encoder counts from 0, which after index 3 reads as an old unit.
+    #[test]
+    #[ignore = "needs a real D3D11 + Vulkan-1.3 GPU (run on the Windows host, not the build box)"]
+    fn the_first_unit_after_a_reset_decodes() {
+        let d3d = d3d11(D3D_DRIVER_TYPE_HARDWARE);
+        let (w, h) = (1280, 720);
+        let mut enc = PyroWaveEncoder::open(
+            &d3d.0,
+            w,
+            h,
+            60,
+            100_000_000,
+            crate::ChromaFormat::Yuv420,
+            8,
+            false,
+        )
+        .expect("PyroWaveEncoder::open");
+        let mut aus = Vec::new();
+        for (index, luma) in [(3, 60), (4, 200)] {
+            // SAFETY: the context is the device's own, both made above on the real GPU.
+            let frame = unsafe { solid_frame(&d3d, w, h, false, false, [luma, 128, 128]) };
+            enc.submit_indexed(&frame, index).expect("submit_indexed");
+            aus.push(enc.poll().expect("poll").expect("one AU per frame").data);
+            assert!(enc.reset(), "the encoder rebuilds in place");
+        }
+        // SAFETY: both AUs are whole dense units of this mode.
+        let planes = unsafe { oracle::decode_planes(w, h, &[&aus[0], &aus[1]], false) };
+        for (planes, luma) in planes.iter().zip([60.0, 200.0]) {
+            let (y, ..) = oracle::plane_means(planes);
+            assert!((y - luma).abs() < 6.0, "luma {y:.1}, filled {luma}");
+        }
     }
 
     /// End-to-end on a real GPU. `#[ignore]`d; build anywhere, run on the GPU host:
@@ -934,9 +1050,10 @@ mod tests {
         }
     }
 
-    /// A GPU id no machine has: the open fails, and the log names the GPUs Vulkan lists.
+    /// Windows' software device, which Vulkan does not list: the open fails, and the log names
+    /// the GPUs Vulkan does list.
     #[test]
-    #[ignore = "needs a Vulkan loader (run on the Windows host, not the build box)"]
+    #[ignore = "needs a Vulkan driver (run on the Windows host, not the build box)"]
     fn a_gpu_that_does_not_open_logs_the_gpus_vulkan_lists() {
         let captured = Captured::default();
         let writer = captured.clone();
@@ -946,6 +1063,7 @@ mod tests {
             .finish();
         let opened = tracing::subscriber::with_default(subscriber, || {
             PyroWaveEncoder::open(
+                &d3d11(D3D_DRIVER_TYPE_WARP).0,
                 1280,
                 720,
                 60,
@@ -953,15 +1071,13 @@ mod tests {
                 crate::ChromaFormat::Yuv420,
                 8,
                 false,
-                0xffff,
-                0xffff,
             )
         });
         let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
         eprintln!("{log}");
         assert!(opened.is_err());
         assert!(
-            log.contains("no Vulkan GPU matching ffff:ffff opened. The loader lists:"),
+            log.contains("no Vulkan GPU matching 1414:008c opened. The loader lists:"),
             "the failed open logged no GPU list"
         );
     }

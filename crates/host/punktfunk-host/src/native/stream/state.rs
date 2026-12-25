@@ -328,6 +328,7 @@ pub(super) struct StreamState {
     /// Survives in-loop rebuilds: a rebuild must not reopen the overshoot.
     pub(super) pace: CaptureCredit,
     pub(super) clock: AuClock,
+    /// Capture losses since a source frame was last delivered and encoded.
     pub(super) capture_rebuilds: u32,
     /// Topology re-assert generation this loop last saw. Only Windows IDD-push moves it.
     pub(super) seen_reassert_gen: u64,
@@ -376,6 +377,8 @@ pub(super) struct StreamState {
     /// This encoder has ended a tick wait with a finished access unit. Until it has, a wait
     /// counts on no ring.
     pub(super) au_rings: bool,
+    /// When the live capture last delivered a source frame. `None` until it delivers one past
+    /// the frame its pipeline was built on.
     pub(super) last_real_cap: Option<std::time::Instant>,
 
     // ---- teardown order, which is field order: the send thread before the registration, so
@@ -729,7 +732,9 @@ impl StreamState {
             (Some(pipe), _) => pipe,
             (None, Some(vr)) => {
                 let asked = ctx.screens.as_deref().unwrap_or_default();
-                if let Some(room) = super::screens::room_mode(asked, intent.mode(), plan.codec) {
+                let room =
+                    super::screens::room_mode(asked, intent.mode(), &ctx.terms.encoder, plan.codec);
+                if let Some(room) = room {
                     vr.size_kept_display(room);
                 }
                 let req = first_request(

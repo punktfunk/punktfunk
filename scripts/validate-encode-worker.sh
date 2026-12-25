@@ -361,7 +361,10 @@ resolve_binaries() {
 strip_ansi() { LC_ALL=C sed -E $'s/\x1b\\[[0-9;]*[a-zA-Z]//g'; }
 log_cat()    { [ -r "$1" ] && LC_ALL=C strip_ansi <"$1"; }
 
-logs_have()    { log_cat "$1" | LC_ALL=C grep -qF -- "$2"; }
+# A check on a log reads it to the end. Under `pipefail` a reader that stops at the first match, as
+# `grep -q` does, kills `sed` with SIGPIPE, and a line that is there counts as missing.
+logs_have()    { [ "$(logs_count "$1" "$2")" -gt 0 ]; }
+# Use the output, not the status: this one does stop at the first match.
 logs_first()   { log_cat "$1" | LC_ALL=C grep -m1 -F -- "$2"; }
 # Always a number, even for a log that does not exist — a bare `grep -c` prints nothing on a missing
 # file and `[ "" -ge 1 ]` is a bash syntax error, not a failed assertion. (The default has to be
@@ -395,7 +398,7 @@ assert_worker_arm() {
   if logs_have "$log" "$L_LEAVING"; then
     info "$tag: the session LEFT the worker mid-run: $(logs_first "$log" "$L_LEAVING" | sed 's/^.*pyrowave: /pyrowave: /')"; rc=1
   fi
-  if logs_have "$log" "$L_CAPTURE" && ! log_cat "$log" | LC_ALL=C grep -F -- "$L_CAPTURE" | grep -q 'dmabuf-passthrough'; then
+  if logs_have "$log" "$L_CAPTURE" && [[ "$(log_cat "$log" | LC_ALL=C grep -F -- "$L_CAPTURE")" != *dmabuf-passthrough* ]]; then
     info "$tag: capture arm is not dmabuf-passthrough — $(logs_first "$log" "$L_CAPTURE" | sed 's/^.*capture pipeline/capture pipeline/')"
     info "$tag: a non-dmabuf frame pins the session in-process, so this arm is NOT the worker."
     rc=1
@@ -1321,6 +1324,13 @@ leg_selftest() {
   printf 'log matchers:\n'
   _t 'the shared fallback clause is found'      ok logs_have "$il" "$L_FALLBACK"
   _t 'the INERT wordings are distinguishable'   no logs_have "$wl" "$L_INERT_WORKER"
+  # Longer than a pipe holds, with every match at the top or repeated: a reader that stops early
+  # kills its writer here.
+  local ll="$d/long.log"
+  { cat "$wl"; awk -v l="  INFO x: $L_CAPTURE dmabuf-passthrough → pyrowave" \
+      'BEGIN{for(i=0;i<4000;i++) print l}'; } > "$ll"
+  _t 'a line at the top of a long log is found' ok logs_have "$ll" "$L_GRANTED"
+  _t 'a long worker log IS the worker arm'      ok assert_worker_arm "$ll" st
 
   # v5's leak verdict. The series below are the shapes that matter: a bounded oscillation (which a
   # max-min verdict would call a leak) and a real leak. A trend reader has to get BOTH right or it

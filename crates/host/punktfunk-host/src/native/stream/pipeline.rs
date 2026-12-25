@@ -11,6 +11,14 @@ use crate::native::bitrate::EncDerive;
 use crate::native::geometry::{Geometry, Intent};
 use crate::session_plan::open_session_encoder_with;
 
+/// Opens a pipeline's encoder in this process. A test on Linux can put the fake desk's in its
+/// place.
+#[cfg(not(all(test, target_os = "linux")))]
+pub(super) use crate::encode::open_video;
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use super::fake_desk::open_video;
+
 /// One built pipeline. `bitrate_kbps` is the rate the encoder actually opened at.
 pub(in crate::native) struct Pipeline {
     pub(super) capturer: Box<dyn crate::capture::Capturer>,
@@ -540,10 +548,6 @@ fn attach_pipeline(
         t.mark("first_frame");
     }
     let price = |g: &Geometry| g.rate_kbps(bitrate_kbps, bitrate_auto, &plan, pyrowave_max_kbps);
-    #[cfg(all(test, target_os = "linux"))]
-    let open_video = super::fake_desk::open_video;
-    #[cfg(not(all(test, target_os = "linux")))]
-    let open_video = crate::encode::open_video;
     let (enc, reframe) = open_session_encoder_with(
         encoder,
         &plan,
@@ -574,14 +578,7 @@ fn attach_pipeline(
     if let Some(t) = trace {
         t.mark("encoder_open");
     }
-    let opened_444 = enc.caps().chroma_444;
-    if opened_444 != plan.chroma.is_444() {
-        tracing::warn!(
-            negotiated_444 = plan.chroma.is_444(),
-            opened_444,
-            "encoder chroma disagrees with the negotiated Welcome — the client was told the other value"
-        );
-    }
+    check_chroma(&*enc, &plan);
     Ok(Pipeline {
         capturer,
         enc,
@@ -593,6 +590,23 @@ fn attach_pipeline(
         #[cfg(target_os = "linux")]
         lease,
     })
+}
+
+/// Logs an encoder that runs another chroma than the client was told. It is asked at the open, and
+/// again with the session's first access unit: NVENC on Linux settles its chroma with its first
+/// frame.
+pub(super) fn check_chroma(
+    enc: &dyn crate::encode::Encoder,
+    plan: &crate::session_plan::SessionPlan,
+) {
+    let opened_444 = enc.caps().chroma_444;
+    if opened_444 != plan.chroma.is_444() {
+        tracing::warn!(
+            negotiated_444 = plan.chroma.is_444(),
+            opened_444,
+            "encoder chroma disagrees with the negotiated Welcome — the client was told the other value"
+        );
+    }
 }
 
 #[cfg(test)]

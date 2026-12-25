@@ -533,7 +533,7 @@ fn qsv_live_p010_sdr_signals_bt709() {
         return;
     };
     for (codec, want_profile) in [(Codec::H265, 2), (Codec::Av1, 0)] {
-        if !probe_can_encode_10bit(codec, None) {
+        if probe_can_encode_10bit(codec, None) != Some(true) {
             eprintln!("skipping {codec:?}: this GPU declines it at 10-bit");
             continue;
         }

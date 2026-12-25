@@ -1146,6 +1146,17 @@ impl Said {
     }
 }
 
+/// No GPU encoder for the session: a pipeline that did not build on a GPU whose probe found
+/// none, or a host that offers no codec. A client reads `close_gpu_no_encoder` for it.
+#[derive(Debug)]
+pub(crate) struct NoEncoder;
+
+impl std::fmt::Display for NoEncoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the session GPU has no video encoder")
+    }
+}
+
 /// The words a person reads when setup fails, or `None` where the host has no
 /// wording better than the client's own generic one. Every close that carries text
 /// goes through here: the reason bytes reach a user, and an `anyhow` chain is
@@ -1221,8 +1232,7 @@ pub(crate) fn setup_failed_sentence(e: &anyhow::Error) -> Option<Said> {
         return Some(Said::new("close_display_asleep", &d.user_message()));
     }
     // Last: a build on a GPU with no encoder can fail earlier, for a cause with its own words.
-    #[cfg(target_os = "linux")]
-    if e.downcast_ref::<crate::session_gpu::NoEncoder>().is_some() {
+    if e.downcast_ref::<NoEncoder>().is_some() {
         return Some(Said::new(
             "close_gpu_no_encoder",
             "The graphics card that draws the host's picture has no video encoder the host can \

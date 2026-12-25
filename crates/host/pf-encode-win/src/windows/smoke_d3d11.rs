@@ -1,6 +1,22 @@
 //! The D3D11 frames the Windows wave smokes feed their encoders: the
 //! [`crate::smoke_pattern`] texture as the capturer hands one over.
 
+/// The adapter a live test opens its device on, with the driver type to pass beside it: the first
+/// one of the PCI vendor `PF_TEST_VENDOR` names in hex (`1002`), or the default one when unset. A
+/// box with two GPUs answers for both that way.
+pub fn live_adapter() -> (
+    Option<windows::Win32::Graphics::Dxgi::IDXGIAdapter>,
+    windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE,
+) {
+    use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
+    let Ok(hex) = std::env::var("PF_TEST_VENDOR") else {
+        return (None, D3D_DRIVER_TYPE_HARDWARE);
+    };
+    let vendor = u32::from_str_radix(&hex, 16).expect("PF_TEST_VENDOR in hex");
+    let adapter = crate::convert::selftest::vendor_adapter(vendor).expect("PF_TEST_VENDOR's GPU");
+    (Some(adapter), D3D_DRIVER_TYPE_UNKNOWN)
+}
+
 /// An NV12 D3D11 texture on `device` with `bind` flags, holding `nv12` (Y then UV, pitch `w`)
 /// or left undefined.
 pub fn nv12_texture(

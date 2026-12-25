@@ -213,9 +213,9 @@ if ($all) { Say ("whole run n={0}  min={1}  median={2}" -f $all.Count, $all[0], 
 # --- 7. the ladder: per-rung wall clock ---------------------------------------------------------
 Say '--- recovery ladder ---'
 $marks = @(
-    'capture health changed', 'IDD push: recovery stage', 'recovery: encoder reset applied',
+    'capture health changed', 'recovery stage', 'recovery: encoder reset applied',
     'forced same-mode reset applied', 'IDD push: same-mode presentation restart',
-    'recovery: driver cycle', 'IDD push: recovery episode closed', 'IDD push: recovery ladder exhausted',
+    'recovery: driver cycle', 'recovery episode closed', 'recovery ladder exhausted',
     'same-mode recovery refused', 'IDD push: the pf-vdisplay WUDFHost is gone'
 )
 $rx = ($marks | ForEach-Object { [regex]::Escape($_) }) -join '|'
@@ -225,7 +225,7 @@ $tail = (New-Object IO.StreamReader($fs)).ReadToEnd()
 $fs.Dispose()
 $hits = $tail -split "`n" | ForEach-Object { $_ -replace "`e\[[0-9;]*m", '' } | Where-Object { $_ -match $rx }
 $hits | ForEach-Object { Say "  $_" }
-# Rung wall clock: each actuator's own line to the next one. `IDD push: recovery stage` is written
+# Rung wall clock: each actuator's own line to the next one. `recovery stage` is written
 # AFTER the actuator returned, so consecutive stage lines bracket the rung plus its proof wait.
 $stamped = $hits | ForEach-Object {
     if ($_ -match '^(?<ts>[0-9T:\.\-]{19,})') { [pscustomobject]@{ t = [datetime]$Matches.ts; line = $_ } }

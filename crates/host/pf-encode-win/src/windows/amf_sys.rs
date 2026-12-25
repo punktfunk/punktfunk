@@ -324,10 +324,46 @@ pub struct AmfComponentVtbl {
     pub query_output: unsafe extern "system" fn(*mut AmfComponent, *mut *mut AmfData) -> AmfResult,
     pub get_context: Slot,
     pub set_output_data_allocator_cb: Slot,
-    /// Header out-param is `AMFCaps**`, an `AMFPropertyStorage`. Mirrored as `AmfData`, whose
-    /// table starts with the same slots: only `release` and `get_property` may be called on it.
-    pub get_caps: unsafe extern "system" fn(*mut AmfComponent, *mut *mut AmfData) -> AmfResult,
+    pub get_caps: unsafe extern "system" fn(*mut AmfComponent, *mut *mut AmfCaps) -> AmfResult,
     pub optimize: Slot,
+}
+
+// AMFCaps and AMFIOCaps (components/ComponentCaps.h).
+#[repr(C)]
+pub struct AmfCaps {
+    pub vtbl: *const AmfCapsVtbl,
+}
+#[repr(C)]
+pub struct AmfCapsVtbl {
+    // AMFInterface
+    pub acquire: Slot,
+    pub release: unsafe extern "system" fn(*mut AmfCaps) -> i32,
+    pub query_interface: Slot,
+    // AMFPropertyStorage
+    pub set_property: Slot,
+    pub get_property:
+        unsafe extern "system" fn(*mut AmfCaps, *const u16, *mut AmfVariant) -> AmfResult,
+    pub other_properties: [Slot; 8],
+    // AMFCaps
+    pub get_acceleration_type: Slot,
+    pub get_input_caps: unsafe extern "system" fn(*mut AmfCaps, *mut *mut AmfIoCaps) -> AmfResult,
+    pub get_output_caps: Slot,
+}
+
+#[repr(C)]
+pub struct AmfIoCaps {
+    pub vtbl: *const AmfIoCapsVtbl,
+}
+/// The usable prefix; the alignment, format and memory-type slots after it are never called.
+#[repr(C)]
+pub struct AmfIoCapsVtbl {
+    // AMFInterface
+    pub acquire: Slot,
+    pub release: unsafe extern "system" fn(*mut AmfIoCaps) -> i32,
+    pub query_interface: Slot,
+    // AMFIOCaps: least and most, in pixels and lines.
+    pub get_width_range: unsafe extern "system" fn(*mut AmfIoCaps, *mut i32, *mut i32),
+    pub get_height_range: unsafe extern "system" fn(*mut AmfIoCaps, *mut i32, *mut i32),
 }
 
 // AMFData — usable prefix of AMFSurface (same object pointer).
@@ -442,7 +478,7 @@ pub struct AmfPlaneVtbl {
 // Hand-written C mirror: a POD size miss or a shifted vtable slot is silent UB
 // (`amf.rs` dispatches by position). `AMF_MIN_VERSION` is a version number, not
 // a layout check. These `const` asserts (not `#[cfg(test)]`) are the defence; they
-// cover each whole table's size and every slot `amf.rs` calls.
+// cover each table's total size, `AmfIoCapsVtbl`'s prefix aside, and every slot `amf.rs` calls.
 
 const SLOT: usize = core::mem::size_of::<Slot>();
 
@@ -489,6 +525,14 @@ const _: () = assert!(core::mem::offset_of!(AmfComponentVtbl, flush) == slot(21)
 const _: () = assert!(core::mem::offset_of!(AmfComponentVtbl, submit_input) == slot(22));
 const _: () = assert!(core::mem::offset_of!(AmfComponentVtbl, query_output) == slot(23));
 const _: () = assert!(core::mem::offset_of!(AmfComponentVtbl, get_caps) == slot(26));
+
+const _: () = assert!(core::mem::size_of::<AmfCapsVtbl>() == slot(16));
+const _: () = assert!(core::mem::offset_of!(AmfCapsVtbl, release) == slot(1));
+const _: () = assert!(core::mem::offset_of!(AmfCapsVtbl, get_property) == slot(4));
+const _: () = assert!(core::mem::offset_of!(AmfCapsVtbl, get_input_caps) == slot(14));
+const _: () = assert!(core::mem::offset_of!(AmfIoCapsVtbl, release) == slot(1));
+const _: () = assert!(core::mem::offset_of!(AmfIoCapsVtbl, get_width_range) == slot(3));
+const _: () = assert!(core::mem::offset_of!(AmfIoCapsVtbl, get_height_range) == slot(4));
 
 const _: () = assert!(core::mem::size_of::<AmfDataVtbl>() == slot(23));
 const _: () = assert!(core::mem::offset_of!(AmfDataVtbl, release) == slot(1));

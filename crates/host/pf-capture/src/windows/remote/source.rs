@@ -5,8 +5,8 @@
 //! off the encoder's own counter. One tick runs, in order, a decided fault, the far side's
 //! news, the supervisor, the delivery gate and the delivery; IDD-push's wrapper composes the
 //! same phases around its display, cursor and stall shells. The supervisor walks the recovery
-//! ladder for the driver and only classifies the worker's mirror. Evidence:
-//! `design/pf-capture-overhaul.md` §4.4.
+//! ladder for the driver; the worker's encoder gets a reset, then the source ends and the
+//! host's rebuild starts another worker. Evidence: `design/pf-capture-overhaul.md` §4.4.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -83,8 +83,8 @@ pub(crate) struct RemoteSource<T: Transport> {
     /// The last delivery's sequence, and when.
     seq: u64,
     last_fresh: Instant,
-    /// Frames the pool took plus dropped, and when that last moved: the ladder's source clock,
-    /// since takes alone freeze while the driver's worker is healthy.
+    /// Frames the pool took plus dropped, and when that last moved: the supervisor's source
+    /// clock, since takes alone freeze behind a wedged encoder.
     drain_seq: u64,
     last_drain: Instant,
     /// What the loop has not taken yet: a rung, a closed episode's outage, a typed end.
@@ -174,7 +174,7 @@ impl<T: Transport> RemoteSource<T> {
     /// coordinator walks the ladder from that class, one rung at a time under a deadline, and
     /// proves each rung with NEW source frames (access units for an encoder stall). No
     /// evidence = plain idle = no recovery. An exhausted ladder ends the plane with the typed
-    /// `CaptureFault::SourceStalled`.
+    /// `CaptureFault::SourceStalled`; a worker's source ends once its encoder reset failed.
     pub(crate) fn supervise(&mut self, local: Local, rungs: &mut dyn Rungs) -> Result<()> {
         let now = (self.clocks.now)();
         let drain = self.telemetry.map_or(0, |t| t.drain_progress());
@@ -184,12 +184,7 @@ impl<T: Transport> RemoteSource<T> {
         }
         let inputs = Inputs {
             now,
-            // The ladder reads the drain clock; the classify-only mirror its own deliveries.
-            last_source: if self.supervisor.ladder() {
-                self.last_drain
-            } else {
-                self.last_fresh
-            },
+            last_source: self.last_drain,
             source_seq: self.drain_seq,
             heartbeat_age: self.heartbeat_age(),
             cursor_gap_px: local.cursor_gap_px,
@@ -222,7 +217,7 @@ impl<T: Transport> RemoteSource<T> {
                 target = %self.transport.name(),
                 ?summary,
                 outage_ms = outage.as_millis() as u64,
-                "IDD push: recovery episode closed"
+                "recovery episode closed"
             );
             self.recovered_outage = Some(outage);
         }
@@ -300,6 +295,14 @@ impl<T: Transport> RemoteSource<T> {
                     }
                     return Ok(());
                 }
+                // The worker is this source's own process: ending the source ends the worker,
+                // and the host's bounded rebuild starts another.
+                Step::Run(stage) if stage != Stage::EncoderReset && !self.supervisor.ladder() => {
+                    return Err(anyhow!(
+                        "the capture worker's encoder for {} is down and a reset did not bring it back",
+                        self.transport.name()
+                    ));
+                }
                 Step::Run(stage @ (Stage::EncoderReset | Stage::DriverCycle)) => {
                     self.pending_stage = Some(stage);
                     return Ok(());
@@ -313,7 +316,7 @@ impl<T: Transport> RemoteSource<T> {
                         target = %self.transport.name(),
                         ?summary,
                         outage_ms = outage.as_millis() as u64,
-                        "IDD push: recovery episode closed"
+                        "recovery episode closed"
                     );
                     self.recovered_outage = Some(outage);
                     return Ok(());
@@ -326,7 +329,7 @@ impl<T: Transport> RemoteSource<T> {
                         target = %self.transport.name(),
                         %fault,
                         ?summary,
-                        "IDD push: recovery ladder exhausted"
+                        "recovery ladder exhausted"
                     );
                     return Err(anyhow::Error::new(fault).context(
                         "IDD-push: a known-active display delivered no source frame through the \
@@ -343,7 +346,7 @@ impl<T: Transport> RemoteSource<T> {
             target = %self.transport.name(),
             ?stage,
             ?outcome,
-            "IDD push: recovery stage"
+            "recovery stage"
         );
         self.supervisor
             .stage_done((self.clocks.now)(), stage, outcome)

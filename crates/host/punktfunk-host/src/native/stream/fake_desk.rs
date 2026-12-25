@@ -32,6 +32,12 @@ thread_local! {
     static CAPTURED: Cell<bool> = const { Cell::new(false) };
 }
 
+/// The next encoder this thread opens is the desk's, for a test that hands its loop a pipeline
+/// and captures nothing.
+pub(super) fn captured() {
+    CAPTURED.set(true);
+}
+
 /// The desk now, in place of [`pf_vdisplay::open_desk`].
 pub(super) fn open() -> Option<Box<dyn VirtualDisplay>> {
     LOOKS.fetch_add(1, Ordering::SeqCst);
