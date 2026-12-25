@@ -288,6 +288,10 @@ impl Shell {
             canvas.restore();
         }
         self.take_asked();
+        let past_end = self.picture.tree().borrow_mut().take_past_end();
+        if past_end {
+            self.cue_end();
+        }
     }
 
     /// The screen that is in front once the transition is over. A push that turns round goes back to

@@ -823,6 +823,56 @@ fn a_pointer_focuses_what_it_is_over_and_a_press_acts() {
     assert!(!past, "below the last block");
 }
 
+/// A pointer has the pulse of the pad's event that does the same, and none where a node took it or
+/// nothing came of it.
+#[test]
+fn a_pointers_pulse_is_what_the_tree_did() {
+    let (mut tree, _, blocks) = list(3);
+    frame(&mut tree);
+    let mut did = |y, kind| tree.point(at(100.0, y, kind), &mut |_, _| false).1;
+    assert_eq!(did(75.0, PointerKind::Move), Some(MenuPulse::Move));
+    assert_eq!(did(75.0, PointerKind::Move), None);
+    assert_eq!(did(110.0, PointerKind::Press), Some(MenuPulse::Confirm));
+    assert_eq!(did(290.0, PointerKind::Press), None, "beside the list");
+    let down = PointerKind::Scroll { up: false };
+    assert_eq!(did(75.0, down), Some(MenuPulse::Boundary));
+    let up = PointerKind::Scroll { up: true };
+    assert_eq!(did(75.0, up), Some(MenuPulse::Move));
+    tree.set(blocks[2], Attr::Aims(true));
+    let press = at(100.0, 110.0, PointerKind::Press);
+    assert_eq!(
+        tree.point(press, &mut |_, _| false).1,
+        Some(MenuPulse::Move)
+    );
+    tree.listen(blocks[2], "pointer", true);
+    frame(&mut tree);
+    assert_eq!(tree.point(press, &mut |_, _| true).1, None);
+}
+
+/// A frame says that a finger has a scroll past its end, by its throw as by its drag. In range and
+/// at a step it says nothing.
+#[test]
+fn a_scroll_that_a_finger_took_past_its_end_says_so() {
+    use PointerKind::{Fling, Pan, PanStart};
+    let (mut tree, _, _) = list(30);
+    rest_after(&mut tree, &[MenuDir::Up]);
+    assert!(!tree.take_past_end(), "a refused step");
+    let mut go = |kinds: &[PointerKind]| {
+        for kind in kinds {
+            tree.pan(at(200.0, 150.0, *kind), &mut |_, _| false);
+        }
+        rest_after(&mut tree, &[]);
+        (tree.take_past_end(), tree.take_past_end())
+    };
+    let start = PanStart { horizontal: false };
+    let fling = |vy| Fling { vx: 0.0, vy };
+    let pan = |dy| Pan { dx: 0.0, dy };
+    assert_eq!(go(&[start, fling(-1000.0)]), (false, false), "in range");
+    assert_eq!(go(&[start, fling(9000.0)]), (true, false));
+    assert_eq!(go(&[start, pan(-60.0)]), (false, false));
+    assert_eq!(go(&[pan(90.0), fling(0.0)]), (true, false));
+}
+
 /// A node tells a click from OK where its listener acts on one. The plate dips for both.
 #[test]
 fn a_press_is_an_activation_where_nobody_takes_it() {

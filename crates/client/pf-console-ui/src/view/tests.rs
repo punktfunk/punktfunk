@@ -234,6 +234,35 @@ fn a_handler_sends_and_the_screen_steps() {
     assert!(fx.nav.is_none(), "taken by the empty list");
 }
 
+/// A tap that moves focus and acts plays the act, in either order, and one that only moves focus
+/// that step. The step's word stands where the tree has one of its own.
+#[test]
+fn a_taps_act_outranks_the_focus_it_moved() {
+    use MenuPulse::{Boundary, Move, Open};
+    let props = rows(&[(1, "One"), (2, "Two")]);
+    for (focus, open, want) in [
+        (Some(Move), Some(Open), Some(Open)),
+        (None, Some(Boundary), Some(Boundary)),
+        (Some(Move), None, Some(Move)),
+        (None, None, None),
+    ] {
+        let mut host = Host::new(List);
+        frame(&mut host, &props);
+        let mut fx = Outbox::default();
+        let mut press = |y| {
+            let kind = PointerKind::Press;
+            let press = Pointer { x: 100.0, y, kind };
+            host.pointer(props.clone(), press, &mut fx, |msg: Msg, _| match msg {
+                Msg::Open(_) => open,
+                _ => focus,
+            });
+            std::mem::take(&mut fx.cue)
+        };
+        assert_eq!(press(90.0), want);
+        assert_eq!(press(90.0), open, "focus is there already");
+    }
+}
+
 /// A list that a view shows as part of its own.
 #[component]
 fn Part(rows: Vec<(u32, String)>) -> Element {

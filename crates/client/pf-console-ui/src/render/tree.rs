@@ -710,6 +710,8 @@ pub(crate) struct Tree {
     /// that was dropped.
     pub(super) at: usize,
     pub(super) others: Vec<Option<Box<Scope>>>,
+    /// [`Tree::take_past_end`]
+    pub(super) past_end: bool,
 }
 
 impl Deref for Tree {
@@ -864,6 +866,7 @@ impl Default for Tree {
             nodes,
             at: 0,
             others: vec![None],
+            past_end: false,
         }
     }
 }

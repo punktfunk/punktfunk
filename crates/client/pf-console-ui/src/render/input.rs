@@ -81,8 +81,16 @@ impl Tree {
     /// Takes the mouse or a tap. `true` when it moved focus or was for a node; `false` leaves
     /// it to what lies behind.
     pub(crate) fn pointer(&mut self, p: Pointer, fire: Fire) -> bool {
+        self.point(p, fire).0
+    }
+
+    /// [`Self::pointer`], with the pulse of what the tree did on its own, as [`Self::menu`] has it: a
+    /// press on a target is OK there, or a step to it where the press only aims, and a wheel is a
+    /// step.
+    pub(crate) fn point(&mut self, p: Pointer, fire: Fire) -> (bool, Option<MenuPulse>) {
+        let nobody = (false, None);
         if self.deaf() {
-            return false;
+            return nobody;
         }
         self.reseat(fire);
         let near = |(x, y): (f64, f64)| (p.x - x).hypot(p.y - y) < STAYS * f64::from(self.places.k);
@@ -92,7 +100,7 @@ impl Tree {
             _ => None,
         };
         if self.touch(p, fire) {
-            return true;
+            return (true, None);
         }
         let hit = self.places.hit(p.x as f32, p.y as f32);
         let on = (self.targets().iter().copied()).find(|t| Some(id(*t)) == hit);
@@ -101,29 +109,30 @@ impl Tree {
         let on = on.filter(|t| !self.on_keys() || within(t));
         match (p.kind, on) {
             (PointerKind::Scroll { .. } | PointerKind::Move, _) if self.on_keys() => {
-                (self.modal()).is_some_and(|m| p.hits(self.on_screen(m)))
+                let over = (self.modal()).is_some_and(|m| p.hits(self.on_screen(m)));
+                (over, None)
             }
             (PointerKind::Scroll { up }, _) => {
                 let turn = Event::Wheel(if up { -1 } else { 1 });
                 let under = self.turns(p);
-                if !self.climb(under, turn.clone(), fire) && !self.offer(turn, fire) {
-                    self.wheel(p, up, fire);
-                }
-                true
+                let heard = self.climb(under, turn.clone(), fire) || self.offer(turn, fire);
+                (true, (!heard).then(|| self.wheel(p, up, fire)))
             }
             // A pointer at rest sends a move every frame; only a new node takes focus, and none that a
             // wheel or a trackpad brought under it.
             (PointerKind::Move, Some(on)) if self.focus != Some(on) && self.turned.is_none() => {
                 self.give(on, fire);
-                true
+                (true, Some(MenuPulse::Move))
             }
             (PointerKind::Press, Some(on)) => {
                 let current = match self.around(on) {
                     Some(scroll) => self.current(scroll),
                     None => self.focus,
                 } == Some(on);
+                let mut did = None;
                 if self.focus != Some(on) {
                     self.give(on, fire);
+                    did = Some(MenuPulse::Move);
                 }
                 // A tap on a row that still flies catches it.
                 let flies =
@@ -131,16 +140,18 @@ impl Tree {
                 let caught = self.around(on).is_some_and(flies);
                 if current && !caught || !self.node(on).aims {
                     self.activate(on, true, fire);
+                    did = Some(MenuPulse::Confirm);
                 }
-                true
+                (true, did)
             }
-            (PointerKind::Press, None) => self.modal().is_some_and(|modal| {
-                if !p.hits(self.on_screen(modal)) {
+            (PointerKind::Press, None) => {
+                let modal = self.modal();
+                if let Some(modal) = modal.filter(|m| !p.hits(self.on_screen(*m))) {
                     self.fire(modal, Event::Back, fire);
                 }
-                true
-            }),
-            _ => false,
+                (modal.is_some(), None)
+            }
+            _ => nobody,
         }
     }
 
@@ -225,18 +236,21 @@ impl Tree {
     /// A wheel goes from node to node along the list that focus is in, and never out of it. With focus
     /// in none it brings focus to the list under it first, to the one that had it last there. It goes
     /// along a row instead where a jump does ([`Self::sideways`]). On a screen that says so
-    /// ([`super::Attr::Wheel`]) it scrolls.
-    fn wheel(&mut self, p: Pointer, up: bool, fire: Fire) {
+    /// ([`super::Attr::Wheel`]) it scrolls. The pulse is a step's, or that of the end.
+    fn wheel(&mut self, p: Pointer, up: bool, fire: Fire) -> MenuPulse {
         if let Some(on) = self.find(self.root(), &|n| n.wheel.is_some()) {
             let notch = (self.node(on).wheel.unwrap_or(0.0) * self.places.k).round();
             let turned =
                 |s: &NodeId| self.axis(*s) == Axis::Vertical && self.up(*s).any(|n| n == on);
             let turned = self.scrolls().iter().copied().find(turned);
-            let reduced = self.reduced;
-            if let Some(s) = turned.and_then(|s| self.scrolled(s)) {
-                self.steered |= s.scroll.turn(if up { -notch } else { notch }, reduced);
-            }
-            return;
+            let (reduced, by) = (self.reduced, if up { -notch } else { notch });
+            let turned = turned.and_then(|s| self.scrolled(s));
+            let went = turned.is_some_and(|s| s.scroll.turn(by, reduced));
+            self.steered |= went;
+            return match went {
+                true => MenuPulse::Move,
+                false => MenuPulse::Boundary,
+            };
         }
         let list = |tree: &Tree| tree.focus.and_then(|f| tree.list_around(f));
         if list(self).is_none() {
@@ -247,11 +261,10 @@ impl Tree {
             }
         }
         if self.sideways() {
-            self.skip(if up { -1 } else { 1 }, fire);
-            return;
+            return self.skip(if up { -1 } else { 1 }, fire);
         }
         let dir = if up { MenuDir::Up } else { MenuDir::Down };
-        self.travel(dir, list(self), fire);
+        self.travel(dir, list(self), fire)
     }
 
     /// The list `node` stands in: the innermost scroll around it that runs down.

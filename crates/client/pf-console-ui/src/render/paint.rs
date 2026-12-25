@@ -132,9 +132,11 @@ impl Tree {
         self.ask(fire);
     }
 
-    /// Steps `scroll` by `dt` seconds.
+    /// Steps `scroll` by `dt` seconds, and says so where a finger took it past an end
+    /// ([`Tree::take_past_end`]).
     fn glide(&mut self, scroll: NodeId, dt: f64) {
         let s = self.scrolled(scroll).expect("a scroll");
+        let out = s.scroll.pulled_out();
         s.scroll.tick(dt as f32);
         s.scroll.clamp();
         for side in [&mut s.start, &mut s.end] {
@@ -145,6 +147,13 @@ impl Tree {
             // A fling stops anywhere, and a finger lets go anywhere.
             s.scroll.offset = s.scroll.offset.round();
         }
+        self.past_end |= out;
+    }
+
+    /// Whether a frame since the last call showed a scroll of any scope past the end that a finger
+    /// took it to.
+    pub(crate) fn take_past_end(&mut self) -> bool {
+        std::mem::take(&mut self.past_end)
     }
 
     /// The second half of a frame: steps what moves by `dt` seconds and paints it all as

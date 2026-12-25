@@ -59,6 +59,11 @@ impl Scroll {
         self.offset - self.offset.clamp(0.0, self.max)
     }
 
+    /// A finger took it past an end, by its drag or by its throw, and it is not back yet.
+    pub(crate) fn pulled_out(&self) -> bool {
+        self.parked && self.excess() != 0.0
+    }
+
     /// The axis it runs on, its viewport's length and its furthest offset, as just laid out. A glide
     /// can meet an end that came nearer than its goal at any speed: it runs over that end and springs
     /// back, as a fling does.

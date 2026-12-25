@@ -51,7 +51,9 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         pulse
     }
 
-    /// The mouse or a tap on the view of `props`. `true` when it was for something there.
+    /// The mouse or a tap on the view of `props`. `true` when it was for something there. The pulse
+    /// goes to [`Outbox::cue`], as [`Self::menu`] has it. A tap can move focus as well as act, and
+    /// then the act has the say.
     pub(crate) fn pointer<M: 'static>(
         &mut self,
         props: P,
@@ -59,7 +61,20 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         fx: &mut Outbox,
         mut step: impl FnMut(M, &mut Outbox) -> Option<MenuPulse>,
     ) -> bool {
-        self.act(props, |tree, fire| tree.pointer(p, fire), fx, &mut step)
+        self.show(props);
+        self.land(fx, &mut step);
+        let ((taken, mut pulse), sent) = self.input(|tree, fire| tree.point(p, fire));
+        if !sent.is_empty() {
+            pulse = None;
+        }
+        for msg in sent {
+            let next = step(msg, fx);
+            if matches!(pulse, None | Some(MenuPulse::Move)) {
+                pulse = next.or(pulse);
+            }
+        }
+        fx.cue = pulse;
+        taken
     }
 
     /// Any other input, which the view of `props` gets through `act`. Answers with what that does.
