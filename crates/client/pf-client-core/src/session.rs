@@ -1631,8 +1631,9 @@ struct Pump {
 
 impl Pump {
     /// Pull, decode and hand on frames until the session ends. `Some` is the reason the
-    /// user reads. Each pass ends with the host-timing drain and the 1-second window,
-    /// unless its AU was dropped before decode. Loss recovery ticks in core's own pump.
+    /// user reads. Each pass tells the connector whether a wave heals the decoder, and ends
+    /// with the host-timing drain and the 1-second window, unless its AU was dropped before
+    /// decode. Loss recovery ticks in core's own pump.
     fn run(&mut self) -> Option<String> {
         let wake = self.connector.clone();
         self.decoder
@@ -1665,6 +1666,8 @@ impl Pump {
             if self.codec_ask_settled() || self.hdr_ask_settled() {
                 return None;
             }
+            // Each pass, for the decoder in use: a demotion or a new format can change it.
+            self.connector.set_wave_heals(self.decoder.wave_heals());
             // A decode still on the GPU is handed on the moment its pixels are done: its
             // waiter kicks `next_frame`, so no poll runs here. 50 ms bounds a wedged one.
             let decoder = &mut self.decoder;
