@@ -41,6 +41,7 @@ mod dial_end;
 mod dump_sides_board;
 mod dump_sides_map;
 mod dump_sides_window;
+mod guards;
 mod launch_hold;
 mod legend;
 mod moving;
@@ -2400,13 +2401,11 @@ fn a_shaded_paint_is_opaque_enough_to_draw() {
 }
 
 /// Code lines in the crate's source, files whose path ends in an entry of `skip` aside, that
-/// carry one of `needles`. Comments are not code.
+/// carry one of `needles`, each after its file's path in `src/`. Comments are not code.
 fn source_offenders(needles: &[&str], skip: &[&str]) -> Vec<String> {
     let mut offenders = Vec::new();
-    let mut stack = vec![std::path::PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src"
-    ))];
+    let src = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+    let mut stack = vec![src.to_path_buf()];
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).expect("the crate's own src is readable") {
             let path = entry.expect("dir entry").path();
@@ -2427,7 +2426,7 @@ fn source_offenders(needles: &[&str], skip: &[&str]) -> Vec<String> {
                     continue;
                 }
                 if needles.iter().any(|needle| code.contains(needle)) {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let name = path.strip_prefix(src).expect("a file of src").display();
                     offenders.push(format!("{name}:{}: {code}", n + 1));
                 }
             }

@@ -585,7 +585,7 @@ impl Plate {
         #[cfg(test)]
         record(
             self.id,
-            Some(Drawn::of(
+            Some(PlateDrawn::of(
                 canvas,
                 (self.id, alpha * ui.opacity),
                 (r, corner),
@@ -661,7 +661,7 @@ fn held(canvas: &Canvas, r: Rect, (bx, by): (f32, f32), reach: f32) -> [f32; 4] 
 /// and rim, the clip it was drawn under and the canvas. The plate's soft shadow is not in it.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Drawn {
+pub(crate) struct PlateDrawn {
     /// The plate's name ([`Plate::id`]) and its opacity.
     pub id: u64,
     pub shown: f32,
@@ -673,17 +673,17 @@ pub(crate) struct Drawn {
 }
 
 #[cfg(test)]
-impl Drawn {
+impl PlateDrawn {
     /// `rect` with its `corner`, and `plate`, local to `canvas`, as they draw now.
     fn of(
         canvas: &Canvas,
         (id, shown): (u64, f32),
         (rect, corner): (Rect, f32),
         plate: Rect,
-    ) -> Drawn {
+    ) -> PlateDrawn {
         let m = canvas.local_to_device_as_3x3();
         let size = canvas.base_layer_size();
-        Drawn {
+        PlateDrawn {
             id,
             shown,
             rect: m.map_rect(rect).0,
@@ -709,12 +709,12 @@ impl Drawn {
 #[cfg(test)]
 thread_local! {
     /// Each plate's last draw on this thread since the window frame began, by the plate's id.
-    static DRAWN: std::cell::RefCell<Vec<(u64, Drawn)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static DRAWN: std::cell::RefCell<Vec<(u64, PlateDrawn)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Plate `id` drew as `d` this frame; `None`, it drew nothing.
 #[cfg(test)]
-fn record(id: u64, d: Option<Drawn>) {
+fn record(id: u64, d: Option<PlateDrawn>) {
     DRAWN.with_borrow_mut(|all| {
         all.retain(|e| id == 0 || e.0 != id);
         all.extend(d.map(|d| (id, d)));
@@ -723,14 +723,14 @@ fn record(id: u64, d: Option<Drawn>) {
 
 /// The plates drawn on this thread since the window frame began, each as it last drew.
 #[cfg(test)]
-pub(crate) fn drawn() -> Vec<Drawn> {
+pub(crate) fn drawn() -> Vec<PlateDrawn> {
     DRAWN.with_borrow(|all| all.iter().map(|e| e.1).collect())
 }
 
 /// The plates of [`drawn`] that their clip or the canvas cuts.
 #[cfg(test)]
-pub(crate) fn cut_plates() -> Vec<Drawn> {
-    drawn().into_iter().filter(Drawn::cut).collect()
+pub(crate) fn cut_plates() -> Vec<PlateDrawn> {
+    drawn().into_iter().filter(PlateDrawn::cut).collect()
 }
 
 /// A window frame begins: the plates drawn before it are forgotten.

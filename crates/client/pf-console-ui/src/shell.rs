@@ -1564,7 +1564,7 @@ impl Shell {
             kind: p.kind,
         };
         if let Some(map) = &mut self.map {
-            let action = map.pointer(p);
+            let action = map.point(p);
             self.map_did(action);
             return true;
         }

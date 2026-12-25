@@ -539,9 +539,9 @@ fn a_press_picks_a_side_or_leaves() {
         y: f64::from(y),
         kind: PointerKind::Press,
     };
-    let picked = map.pointer(press(r.center_x(), r.center_y()));
+    let picked = map.point(press(r.center_x(), r.center_y()));
     assert_eq!(picked, Some(MapAction::Move(Who::Pad(1), w.b)));
-    assert_eq!(map.pointer(press(2.0, 2.0)), Some(MapAction::Cancel));
+    assert_eq!(map.point(press(2.0, 2.0)), Some(MapAction::Cancel));
 }
 
 /// A press on a hint is its button. A mouse that rests on the side armed to close is no input, and
@@ -572,7 +572,7 @@ fn a_press_on_a_hint_is_its_button() {
             None => spot(map, Spot::Side(w.a)).expect("the cell"),
         };
         let (x, y) = (f64::from(on.center_x()), f64::from(on.center_y()));
-        map.pointer(Pointer { x, y, kind })
+        map.point(Pointer { x, y, kind })
     };
     let press = PointerKind::Press;
     assert_eq!(
