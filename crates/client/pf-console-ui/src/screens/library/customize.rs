@@ -40,9 +40,9 @@ impl Customize {
         rows.iter().position(|(s, _)| self.on == Some(*s))
     }
 
-    /// Does what `msg` asks to `rows`. `None` where it asks for what is so already, or for a place
-    /// past an end.
-    fn change(&self, rows: &mut [(Section, bool)], msg: &Msg) -> Option<()> {
+    /// Does what `msg` asks to `rows`, with its pulse. `None` where it asks for what is so already, or
+    /// for a place past an end.
+    fn change(&self, rows: &mut [(Section, bool)], msg: &Msg) -> Option<MenuPulse> {
         match *msg {
             Msg::Carry(by) => {
                 let from = self.place(rows)?;
@@ -52,14 +52,16 @@ impl Customize {
             Msg::Set(i, on) => {
                 let row = rows.get_mut(i).filter(|r| r.1 != on)?;
                 row.1 = on;
+                return Some(MenuPulse::Toggle(on));
             }
             Msg::Flip(i) => {
                 let row = rows.get_mut(i)?;
                 row.1 = !row.1;
+                return Some(MenuPulse::Toggle(row.1));
             }
             Msg::On(_) | Msg::Hold => {}
         }
-        Some(())
+        Some(MenuPulse::Move)
     }
 }
 
@@ -69,20 +71,25 @@ impl ScreenState for Customize {
     fn step(&mut self, msg: Msg, ctx: &mut Ctx, _: &mut Outbox) -> Option<MenuPulse> {
         let mut rows = sections(&ctx.settings.library_sections);
         match msg {
-            Msg::On(i) => self.on = rows.get(i).map(|(s, _)| *s),
+            Msg::On(i) => {
+                self.on = rows.get(i).map(|(s, _)| *s);
+                Some(MenuPulse::Move)
+            }
             Msg::Hold => {
                 self.held = !self.held;
-                return Some(MenuPulse::Confirm);
+                Some(MenuPulse::Confirm)
             }
-            _ if self.change(&mut rows, &msg).is_none() => return Some(MenuPulse::Boundary),
             _ => {
+                let Some(pulse) = self.change(&mut rows, &msg) else {
+                    return Some(MenuPulse::Boundary);
+                };
                 ctx.write(|c| {
                     c.settings.library_sections = stored_sections(&rows);
                     true
                 });
+                Some(pulse)
             }
         }
-        Some(MenuPulse::Move)
     }
 
     fn title(&self) -> String {

@@ -95,7 +95,8 @@ impl Typing {
     }
 
     /// Does what `typed` asks to `text`, which takes in a character where `admits` it. The answer is
-    /// what the screen has left to do, and the pulse.
+    /// what the screen has left to do, and the pulse: a struck key, or the end where the text stays as
+    /// it was, then the way the field closes.
     pub(crate) fn step(
         &self,
         typed: Typed,
@@ -103,31 +104,30 @@ impl Typing {
         admits: impl Fn(&str, char) -> bool,
         fx: &mut Outbox,
     ) -> (Entry, Option<MenuPulse>) {
-        let stay = |ok: bool| {
+        let struck = |ok: bool| {
             let pulse = match ok {
-                true => MenuPulse::Move,
+                true => MenuPulse::Key,
                 false => MenuPulse::Boundary,
             };
             (Entry::Stay, Some(pulse))
         };
-        let done = (Entry::Done, Some(MenuPulse::Confirm));
         match typed {
             Typed::Key(c) => {
                 let was = text.len();
                 type_text(text, c.encode_utf8(&mut [0; 4]), admits);
-                stay(text.len() > was)
+                struck(text.len() > was)
             }
-            Typed::Modifier => stay(true),
+            Typed::Modifier => struck(true),
             Typed::Text(typed) => {
                 type_text(text, &typed, admits);
                 (Entry::Stay, None)
             }
-            Typed::Delete => stay(text.pop().is_some()),
-            Typed::Done => done,
-            Typed::Close | Typed::Return => (Entry::Close, Some(MenuPulse::Confirm)),
+            Typed::Delete => struck(text.pop().is_some()),
+            Typed::Done => (Entry::Done, Some(MenuPulse::Confirm)),
+            Typed::Close | Typed::Return => (Entry::Close, Some(MenuPulse::Back)),
             Typed::Go(key) => {
                 fx.focus = Some(Focus::On(key));
-                stay(true)
+                (Entry::Stay, Some(MenuPulse::Move))
             }
         }
     }

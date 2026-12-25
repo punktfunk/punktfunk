@@ -63,6 +63,14 @@ fn grant_text(action: PadAction) -> (Text, Text) {
         .map_or((|| "", || ""), |(_, label, verb)| (*label, *verb))
 }
 
+/// A step on the switch, or past its last choice with `wrap`.
+fn switch(by: i32, wrap: bool, ctx: &mut Ctx) -> MenuPulse {
+    match ctx.write(|c| rows::adjust(RowId::Sc2Passthrough, by, wrap, c)) {
+        true => rows::step_cue(RowId::Sc2Passthrough, ctx),
+        false => MenuPulse::Boundary,
+    }
+}
+
 impl ScreenState for Grants {
     type Msg = Msg;
 
@@ -74,18 +82,13 @@ impl ScreenState for Grants {
                 return Some(MenuPulse::Move);
             }
             Msg::Step(i, by) => {
-                let stepped = *all.get(i)? == PadRow::Sc2Switch
-                    && ctx.write(|c| rows::adjust(RowId::Sc2Passthrough, by, false, c));
-                return Some(match stepped {
-                    true => MenuPulse::Move,
-                    false => MenuPulse::Boundary,
+                return Some(match *all.get(i)? {
+                    PadRow::Sc2Switch => switch(by, false, ctx),
+                    _ => MenuPulse::Boundary,
                 });
             }
             Msg::Pick(i) => match *all.get(i)? {
-                PadRow::Sc2Switch => {
-                    ctx.write(|c| rows::adjust(RowId::Sc2Passthrough, 1, true, c));
-                    return Some(MenuPulse::Confirm);
-                }
+                PadRow::Sc2Switch => return Some(switch(1, true, ctx)),
                 PadRow::Grant(action) => action,
                 PadRow::AppSettings => PadAction::AppSettings,
             },

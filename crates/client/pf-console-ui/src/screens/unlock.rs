@@ -112,7 +112,7 @@ impl Unlock {
         };
         if let Some(line) = problem {
             self.error = Some(line.into());
-            return MenuPulse::Boundary;
+            return MenuPulse::Fail;
         }
         // The buffer itself moves into the unlock, which wipes it; no copy is made.
         let typed = std::mem::replace(
@@ -133,7 +133,7 @@ impl Unlock {
             }
             Err(line) => {
                 self.error = Some(line.into());
-                MenuPulse::Boundary
+                MenuPulse::Fail
             }
         }
     }
@@ -167,7 +167,10 @@ impl ScreenState for Unlock {
                 return Some(MenuPulse::Move);
             }
             Msg::Typed(typed) => return self.typed(typed, fx),
-            Msg::Pick(STAY) => self.stay = !self.stay,
+            Msg::Pick(STAY) => {
+                self.stay = !self.stay;
+                return Some(MenuPulse::Toggle(self.stay));
+            }
             Msg::Pick(SIGN_IN) if !self.password.is_empty() => return Some(self.submit(fx)),
             // The field, or Sign In with nothing typed: type first.
             Msg::Pick(_) => {

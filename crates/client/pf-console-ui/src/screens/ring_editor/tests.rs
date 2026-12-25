@@ -73,7 +73,7 @@ fn the_picker_marks_the_current_pick_and_empty_empties_the_slot() {
 fn the_editor_picks_lifts_and_swaps_without_ever_firing() {
     let mut bed = page(COMBO);
     assert_eq!(bed.screen.slot, 0, "a pad has somewhere to start");
-    bed.pad(Confirm);
+    assert_eq!(bed.pad(Confirm), Some(MenuPulse::Open));
     assert_eq!(bed.screen.picking, Some(0));
     assert!(bed.fx.cmds.is_empty() && bed.fx.nav.is_none());
     bed.pad(Back);
@@ -92,7 +92,7 @@ fn the_editor_picks_lifts_and_swaps_without_ever_firing() {
     assert!(!bed.screen.carries());
     bed.pad(Secondary);
     assert!(
-        matches!(bed.pad(Back), Some(MenuPulse::Confirm)),
+        matches!(bed.pad(Back), Some(MenuPulse::Back)),
         "B puts it down"
     );
     assert!(!bed.screen.carries() && bed.fx.nav.is_none());
@@ -112,7 +112,9 @@ fn the_editor_takes_a_click_as_a_pick_and_a_carry_as_a_swap() {
     let beside = near(from, 60.0, -10.0);
     assert!(!bed.point(beside, Press), "between the discs");
     assert!(bed.point(from, Press));
+    assert_eq!(bed.fx.cue, None, "a disc may go along");
     assert!(bed.point(near(from, 2.0, 1.0), Release));
+    assert_eq!(bed.fx.cue, Some(MenuPulse::Open));
     assert_eq!(bed.screen.picking, Some(0));
     bed.pad(Back);
     bed.settle();

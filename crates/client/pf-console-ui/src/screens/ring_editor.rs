@@ -241,29 +241,46 @@ impl ScreenState for RingEditorScreen {
                     self.write(ctx, fx, |cfg| cfg.ring.swap(from, to));
                 }
                 Some(_) => {}
-                None => self.picking = Some(self.slot),
+                None => {
+                    self.picking = Some(self.slot);
+                    return Some(MenuPulse::Open);
+                }
             },
             Msg::Lift => {
                 self.lifted = Some(self.slot).filter(|slot| self.lifted != Some(*slot));
             }
-            Msg::PutDown => self.lifted = None,
+            Msg::PutDown => {
+                self.lifted = None;
+                return Some(MenuPulse::Back);
+            }
             Msg::Take(slot, from) => {
                 let by = (0.0, 0.0);
                 self.carried = Some(Carry { slot, from, by });
                 (self.slot, self.lifted) = (slot, None);
                 fx.focus = Some(Focus::On(RING.into()));
+                return None;
             }
             Msg::Carry(x, y) => {
-                if let Some(c) = &mut self.carried {
-                    c.by = (x - c.from.0, y - c.from.1);
-                }
+                let c = self.carried.as_mut()?;
+                c.by = (x - c.from.0, y - c.from.1);
+                return None;
             }
-            Msg::Drop(to) => match (self.carried.take(), to) {
-                (Some(c), _) if !c.moved() => self.picking = Some(c.slot),
-                (Some(c), Some(to)) => self.write(ctx, fx, |cfg| cfg.ring.swap(c.slot, to)),
-                _ => {}
-            },
-            Msg::Lost => self.carried = None,
+            // The pointer that carries a disc plays nothing until its press turns out to be a pick.
+            Msg::Drop(to) => {
+                match (self.carried.take(), to) {
+                    (Some(c), _) if !c.moved() => {
+                        self.picking = Some(c.slot);
+                        return Some(MenuPulse::Open);
+                    }
+                    (Some(c), Some(to)) => self.write(ctx, fx, |cfg| cfg.ring.swap(c.slot, to)),
+                    _ => {}
+                }
+                return None;
+            }
+            Msg::Lost => {
+                self.carried = None;
+                return None;
+            }
             Msg::On(row) => {
                 self.on = row.map(|i| lines(&self.cfg(ctx)).swap_remove(i));
                 self.reset_armed = false;
@@ -289,7 +306,10 @@ impl ScreenState for RingEditorScreen {
                     self.write(ctx, fx, |cfg| cfg.ring[slot] = SlotId::parse(&id));
                 }
             }
-            Msg::Close => self.picking = None,
+            Msg::Close => {
+                self.picking = None;
+                return Some(MenuPulse::Back);
+            }
         }
         Some(MenuPulse::Confirm)
     }

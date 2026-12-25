@@ -1115,6 +1115,7 @@ impl ScreenState for CardMenu {
             Msg::Tab(tab) => {
                 (self.tab, self.armed) = (tab, None);
                 fx.focus = first(self).filter(|_| !self.on_tabs);
+                return Some(MenuPulse::Tab);
             }
             Msg::Rows => fx.focus = first(self),
             Msg::Choose(i) => {

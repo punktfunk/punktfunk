@@ -289,7 +289,8 @@ impl SettingsScreen {
     }
 
     /// OK on `row`, or a step `by` on its value. An action row acts on OK and is a boundary to a step;
-    /// any other row steps its value, and OK steps on past the last one.
+    /// any other row steps its value and plays where it now stands ([`step_cue`]), and OK steps on
+    /// past the last one.
     fn act(
         &mut self,
         row: RowId,
@@ -341,15 +342,13 @@ impl SettingsScreen {
             }
             _ => {}
         }
-        let Some(by) = by else {
-            ctx.write(|c| adjust(row, 1, true, c));
-            return confirm;
-        };
-        if ctx.write(|c| adjust(row, by, false, c)) {
-            Some(MenuPulse::Move)
-        } else {
-            Some(MenuPulse::Boundary)
+        if ctx.write(|c| adjust(row, by.unwrap_or(1), by.is_none(), c)) {
+            return Some(step_cue(row, ctx));
         }
+        Some(match by {
+            Some(_) => MenuPulse::Boundary,
+            None => MenuPulse::Confirm,
+        })
     }
 
     /// Opens a field, empty.
@@ -375,7 +374,7 @@ fn update_row(id: RowId, by: Option<i32>, ctx: &Ctx, fx: &mut Outbox) -> Option<
             }
             fx.cmds
                 .push(ConsoleCmd::AppUpdate(UpdateAsk::AutoCheck(on)));
-            Some(MenuPulse::Move)
+            Some(MenuPulse::Toggle(on))
         }
         (RowId::Update, None) => match row_press(u) {
             RowPress::Open => {
@@ -406,14 +405,22 @@ impl ScreenState for SettingsScreen {
             Msg::Turn(by) => {
                 let count = TABS.len() as isize;
                 self.tab = (self.tab as isize + by).rem_euclid(count) as usize;
+                return Some(MenuPulse::Tab);
             }
-            Msg::Show(tab) => self.tab = tab,
+            Msg::Show(tab) => {
+                self.tab = tab;
+                return Some(MenuPulse::Tab);
+            }
             Msg::Rows => (self.row(ctx).into_iter()).for_each(|row| Self::stand(row, fx)),
             Msg::Back if self.strip => {
                 fx.pop();
                 return None;
             }
-            Msg::Back | Msg::Enter => fx.focus = Some(Focus::On(STRIP.into())),
+            Msg::Back => {
+                fx.focus = Some(Focus::On(STRIP.into()));
+                return Some(MenuPulse::Back);
+            }
+            Msg::Enter => fx.focus = Some(Focus::On(STRIP.into())),
             Msg::Choose(i) => return self.act(row(self, i, ctx)?, None, ctx, fx),
             Msg::Change(i, by) => return self.act(row(self, i, ctx)?, Some(by), ctx, fx),
             Msg::Seek(i, to) => {
@@ -424,6 +431,7 @@ impl ScreenState for SettingsScreen {
                         c.settings.ui_scale_pct = UI_SCALE_PCTS[at];
                         true
                     });
+                    return Some(step_cue(RowId::UiSize, ctx));
                 }
             }
             Msg::Type if self.strip => return None,

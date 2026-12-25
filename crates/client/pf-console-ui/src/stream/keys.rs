@@ -25,8 +25,14 @@ struct State {
 }
 
 impl State {
+    /// What was picked goes to the host. The pulse is that of a struck key, or of a keyboard put away.
     fn step(&mut self, typed: Typed, fx: &mut Outbox) -> Option<MenuPulse> {
         self.up &= !matches!(typed, Typed::Done | Typed::Close | Typed::Return);
+        let pulse = match typed {
+            Typed::Go(_) => MenuPulse::Move,
+            _ if self.up => MenuPulse::Key,
+            _ => MenuPulse::Confirm,
+        };
         match typed {
             Typed::Key(c) => self.typed.push_back(KeyMsg::Type(c)),
             Typed::Delete => self.typed.push_back(KeyMsg::Backspace),
@@ -34,10 +40,7 @@ impl State {
             Typed::Go(key) => fx.focus = Some(Focus::On(key)),
             Typed::Modifier | Typed::Close | Typed::Return | Typed::Text(_) => {}
         }
-        Some(match self.up {
-            true => MenuPulse::Move,
-            false => MenuPulse::Confirm,
-        })
+        Some(pulse)
     }
 }
 

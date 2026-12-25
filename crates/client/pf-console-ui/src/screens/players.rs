@@ -345,7 +345,10 @@ impl PlayersScreen {
         let (pairs, adapter) = (ctx.device.pairs, ctx.console.bluetooth().adapter);
         let search = Some(Adding::open(adapter, ctx.t));
         match self.mode(adapter, ctx.t) {
-            None if pairs == Pairs::Here => self.adding = search,
+            None if pairs == Pairs::Here => {
+                self.adding = search;
+                return Some(MenuPulse::Open);
+            }
             None => {
                 fx.toast = add::where_text(pairs, ctx.device.platform).map(Into::into);
                 if pairs == Pairs::Elsewhere && ctx.device.platform.facts().pair_opens_settings {
@@ -403,7 +406,10 @@ impl ScreenState for PlayersScreen {
                 let (_, t) = self.cards(ctx).into_iter().find(|(own, _)| *own == id)?;
                 return self.activate(t, ctx, fx);
             }
-            Msg::CloseAdd => self.close_add(),
+            Msg::CloseAdd => {
+                self.close_add();
+                return Some(MenuPulse::Back);
+            }
             Msg::Reported {
                 searching,
                 regrouped,

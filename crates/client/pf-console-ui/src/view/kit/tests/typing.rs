@@ -263,6 +263,14 @@ fn confirmed(pulse: Option<MenuPulse>) -> bool {
     matches!(pulse, Some(MenuPulse::Confirm))
 }
 
+fn struck(pulse: Option<MenuPulse>) -> bool {
+    matches!(pulse, Some(MenuPulse::Key))
+}
+
+fn left(pulse: Option<MenuPulse>) -> bool {
+    matches!(pulse, Some(MenuPulse::Back))
+}
+
 /// OK on a field opens it with focus on q. OK types, and is refused where the field takes no more
 /// of it. X deletes. Y and the Done key are done and Back closes: focus goes where the screen says,
 /// or back to the field.
@@ -272,14 +280,14 @@ fn an_open_field_takes_ok_delete_done_and_back() {
     assert_eq!(bed.focus().as_deref(), Some("key 1 0"));
     let refuses = |bed: &mut Fields_| refused(bed.pad(MenuEvent::Tertiary));
     assert!(refuses(&mut bed), "nothing to delete");
-    assert!(is_move(bed.ok()) && is_move(bed.ok()));
+    assert!(struck(bed.ok()) && struck(bed.ok()));
     assert_eq!(bed.holds(NAME), "qq");
-    assert!(is_move(bed.pad(MenuEvent::Tertiary)));
+    assert!(struck(bed.pad(MenuEvent::Tertiary)));
     assert_eq!(bed.holds(NAME), "q");
     for ev in [MenuEvent::Menu, MenuEvent::JumpForward, MenuEvent::JumpBack] {
         assert!(bed.pad(ev).is_none(), "{ev:?} is for nobody");
     }
-    assert!(confirmed(bed.pad(MenuEvent::Back)));
+    assert!(left(bed.pad(MenuEvent::Back)));
     assert!(bed.screen.open.is_none() && bed.fx.nav.is_none());
     bed.frames(1);
     assert_eq!(bed.focus().as_deref(), Some("name"));
@@ -293,7 +301,7 @@ fn an_open_field_takes_ok_delete_done_and_back() {
     assert_eq!(bed.focus().as_deref(), Some("save"));
     bed.go(Up);
     bed.ok();
-    assert!(is_move(bed.ok()));
+    assert!(struck(bed.ok()));
     assert_eq!(bed.holds(ADDRESS), "q");
     bed.to(4, 2);
     assert!(refused(bed.ok()), "no space in an address");
@@ -336,7 +344,7 @@ fn the_devices_own_keyboard_has_the_field_in_its_row() {
     }
     assert!(bed.text("Desk") && bed.key(Hard::Backspace));
     assert_eq!(bed.holds(NAME), "Des");
-    assert!(confirmed(bed.pad(MenuEvent::Back)) && bed.fx.nav.is_none());
+    assert!(left(bed.pad(MenuEvent::Back)) && bed.fx.nav.is_none());
     bed.settle();
     assert!(bed.screen.open.is_none() && bed.screen.tree().plate_rect().is_some());
     assert_eq!(bed.spoken().as_deref(), Some("Name, Des"));
@@ -494,7 +502,7 @@ fn the_pad_types_every_printable_ascii_character() {
         };
         let there = place(layer).or_else(|| {
             bed.to(4, 0);
-            assert!(is_move(bed.ok()));
+            assert!(struck(bed.ok()));
             assert_eq!(bed.focus().as_deref(), Some("key 4 0"), "focus stays put");
             bed.frames(1);
             layer = match layer {
@@ -505,11 +513,11 @@ fn the_pad_types_every_printable_ascii_character() {
         });
         if shift {
             bed.to(4, 1);
-            assert!(is_move(bed.ok()));
+            assert!(struck(bed.ok()));
         }
         let (row, col) = there.unwrap_or_else(|| panic!("no key types {ch:?}"));
         bed.to(row, col);
-        assert!(is_move(bed.ok()), "{ch:?}");
+        assert!(struck(bed.ok()), "{ch:?}");
     }
     assert_eq!(bed.holds(NAME), all);
 }

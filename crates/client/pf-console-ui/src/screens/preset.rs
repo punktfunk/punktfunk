@@ -9,8 +9,8 @@
 //! Quick actions) opens that page in the preset's [`Scope`]. [`view`] is what the screens look like.
 
 use super::settings::rows::{
-    adjust, advanced, hdr_asks_first, overrides_row, preset_field, preset_rows, RowAction, RowId,
-    Section,
+    adjust, advanced, hdr_asks_first, overrides_row, preset_field, preset_rows, step_cue,
+    RowAction, RowId, Section,
 };
 use crate::glyphs::{Hint, HintKey};
 use crate::model::ConsoleCmd;
@@ -340,7 +340,7 @@ impl PresetName {
         if taken {
             self.error = Some(client::preset_name_taken(&name));
             self.close(NAME, fx);
-            return Some(MenuPulse::Boundary);
+            return Some(MenuPulse::Fail);
         }
         match &self.id {
             Some(id) => {
@@ -477,16 +477,16 @@ impl PresetEdit {
             if unheld && !adjust(id, delta, wrap, ctx) {
                 return None;
             }
-            Some(ctx.settings.clone())
+            Some((ctx.settings.clone(), step_cue(id, ctx)))
         });
-        let Some(after) = after else {
+        let Some((after, cue)) = after else {
             return Some(MenuPulse::Boundary);
         };
         if held(&before) != held(&after) {
             lock(&self.draft).overlay.pin(field, &after);
         }
         fx.cmds.push(self.save());
-        Some(MenuPulse::Move)
+        Some(cue)
     }
 
     fn clear(&self, id: RowId, fx: &mut Outbox) -> Option<MenuPulse> {
@@ -612,7 +612,7 @@ mod tests {
         bed.frames(1);
         on(&mut bed, RowId::Resolution);
         let pulse = bed.go(MenuDir::Right);
-        assert!(matches!(pulse, Some(MenuPulse::Move)));
+        assert!(matches!(pulse, Some(MenuPulse::Adjust(1..))));
         let o = saved(&bed.fx);
         assert_eq!((o.width, o.height), (Some(1280), Some(720)));
     }

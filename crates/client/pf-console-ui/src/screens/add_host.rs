@@ -207,25 +207,29 @@ impl AddHost {
         pulse
     }
 
-    fn pick(&mut self, i: usize, ctx: &Ctx, fx: &mut Outbox) {
+    /// OK on row `i`. The pulse is OK's own where nothing else comes of it.
+    fn pick(&mut self, i: usize, ctx: &Ctx, fx: &mut Outbox) -> MenuPulse {
         match self.items(ctx.hosts).get(i) {
             Some(Item::Field(f)) => self.open(*f, ctx, fx),
             Some(Item::Addr(i)) => {
                 self.picked = self.addrs(ctx.hosts).get(*i).cloned();
-                if self.menu_of(ctx.hosts).is_none() {
-                    self.picked = None;
+                if self.menu_of(ctx.hosts).is_some() {
+                    return MenuPulse::Open;
                 }
+                self.picked = None;
             }
-            Some(Item::Commit) => self.commit(ctx, fx),
+            Some(Item::Commit) => return self.commit(ctx, fx),
             None => {}
         }
+        MenuPulse::Confirm
     }
 
-    fn commit(&mut self, ctx: &Ctx, fx: &mut Outbox) {
+    /// Adds or saves the host and leaves, or opens the field that is in the way.
+    fn commit(&mut self, ctx: &Ctx, fx: &mut Outbox) -> MenuPulse {
         if !self.can_add(ctx.hosts) {
             // Incomplete: jump to address instead of a dead press.
             self.open(Field::Address, ctx, fx);
-            return;
+            return MenuPulse::Open;
         }
         let name = self.name.trim().to_string();
         let Some(key) = self.edits.clone() else {
@@ -234,7 +238,7 @@ impl AddHost {
             fx.toast = Some(pf_l10n::console::console_hosts_added(&addr));
             fx.cmds.push(ConsoleCmd::SaveHost { name, addr, port });
             fx.pop();
-            return;
+            return MenuPulse::Confirm;
         };
         // A host listed by its addresses stays at the one in use: Save renames it and sends
         // the address typed for it.
@@ -245,7 +249,7 @@ impl AddHost {
                 Err(why) => {
                     fx.toast = Some(why);
                     self.open(Field::Add, ctx, fx);
-                    return;
+                    return MenuPulse::Fail;
                 }
             },
             None => None,
@@ -276,6 +280,7 @@ impl AddHost {
         }
         fx.toast = Some(pf_l10n::console::console_hosts_saved(label));
         fx.pop();
+        MenuPulse::Confirm
     }
 
     /// Does what row `i` of the menu says to the address the menu is up for, and closes it.
@@ -306,9 +311,9 @@ impl ScreenState for AddHost {
             Msg::Typed(typed) => return self.typed(typed, fx),
             Msg::Shut => {
                 self.shut(fx);
-                return None;
+                return Some(MenuPulse::Back);
             }
-            Msg::Pick(i) => self.pick(i, ctx, fx),
+            Msg::Pick(i) => return Some(self.pick(i, ctx, fx)),
             Msg::Act(i) => self.act(i, ctx.hosts, fx),
         }
         Some(MenuPulse::Confirm)

@@ -126,7 +126,7 @@ pub(crate) fn View(
                             MenuDir::Down if titles => send(Msg::Go(Spot::Games)),
                             _ => {}
                         },
-                        onback: |_| send(Msg::Go(Spot::Tile)),
+                        onback: |_| send(Msg::Back),
                         for (i, (verb, label)) in verbs.into_iter().enumerate() {
                             paint {
                                 key: "{i}",
@@ -144,7 +144,7 @@ pub(crate) fn View(
             if let Some(games) = games {
                 column {
                     id: GAMES,
-                    onback: |_| send(Msg::Go(Spot::Tile)),
+                    onback: |_| send(Msg::Back),
                     Games { games, room }
                 }
             } else {

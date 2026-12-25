@@ -697,14 +697,15 @@ impl ShortcutRowScreen {
         Some(c::shortcuts_identical_replace(keys, action))
     }
 
-    fn toggle_modifier(&mut self, i: usize, on: Option<bool>) -> bool {
+    /// The modifier's new state. `None` where it stays.
+    fn toggle_modifier(&mut self, i: usize, on: Option<bool>) -> Option<bool> {
         let Trigger::Key { modifiers, .. } = &mut self.draft.trigger else {
-            return false;
+            return None;
         };
         let was = modifiers.iter().any(|m| m == MODIFIERS[i]);
         let want = on.unwrap_or(!was);
         if want == was {
-            return false;
+            return None;
         }
         let mut set: Vec<&str> = modifiers.iter().map(String::as_str).collect();
         if want {
@@ -716,37 +717,30 @@ impl ShortcutRowScreen {
             .filter(|m| set.contains(m))
             .map(|m| m.to_string())
             .collect();
-        true
+        Some(want)
     }
 
-    /// Press or Hold. One button is always a hold, and a key always a press.
-    fn set_hold(&mut self, hold: Option<bool>) -> bool {
+    /// Press or Hold, the first and the last of two choices. `None` where it stays: one button is
+    /// always a hold, and a key always a press.
+    fn set_hold(&mut self, hold: Option<bool>) -> Option<bool> {
         let Trigger::Pad { buttons, hold: was } = &mut self.draft.trigger else {
-            return false;
+            return None;
         };
         let want = hold.unwrap_or(!*was);
         if buttons.len() == 1 || want == *was {
-            return false;
+            return None;
         }
         *was = want;
-        true
+        Some(want)
     }
 
+    /// OK on `field`. What it opens has a pulse of its own.
     fn choose(&mut self, field: Field, ctx: &mut Ctx, fx: &mut Outbox) -> MenuPulse {
         match field {
             Field::Does => self.over = Some(Over::Actions),
             Field::Press => self.ask_trigger(ctx),
             Field::Choose => self.over = Some(Over::Buttons),
-            Field::Modifier(i) => {
-                self.toggle_modifier(i, None);
-                self.commit(None, ctx, fx);
-            }
-            Field::FiresOn => {
-                if !self.set_hold(None) {
-                    return MenuPulse::Boundary;
-                }
-                self.commit(None, ctx, fx);
-            }
+            Field::Modifier(_) | Field::FiresOn => return self.turn(field, None, ctx, fx),
             Field::Remove => self.remove(ctx, fx),
             Field::Replace => {
                 self.commit(self.replace, ctx, fx);
@@ -756,7 +750,15 @@ impl ShortcutRowScreen {
             }
             Field::Cancel => self.revert(ctx, fx),
         }
-        MenuPulse::Confirm
+        self.went_on()
+    }
+
+    /// The pulse of a pick: another thing to pick from came up, or it was the last.
+    fn went_on(&self) -> MenuPulse {
+        match self.over {
+            Some(_) => MenuPulse::Open,
+            None => MenuPulse::Confirm,
+        }
     }
 
     /// Leaves the question on the trigger the list holds for this row, at Press.
@@ -771,17 +773,26 @@ impl ShortcutRowScreen {
         }
     }
 
-    fn change(&mut self, field: Field, by: i32, ctx: &mut Ctx, fx: &mut Outbox) -> MenuPulse {
-        let moved = match field {
-            Field::Modifier(i) => self.toggle_modifier(i, Some(by > 0)),
-            Field::FiresOn => self.set_hold(Some(by > 0)),
-            _ => false,
+    /// Turns `field` to `on`, or over, and saves the draft. The pulse says where it now stands.
+    fn turn(
+        &mut self,
+        field: Field,
+        on: Option<bool>,
+        ctx: &mut Ctx,
+        fx: &mut Outbox,
+    ) -> MenuPulse {
+        let pulse = match field {
+            Field::Modifier(i) => self.toggle_modifier(i, on).map(MenuPulse::Toggle),
+            Field::FiresOn => {
+                (self.set_hold(on)).map(|hold| MenuPulse::Adjust(100 * u8::from(hold)))
+            }
+            _ => None,
         };
-        if !moved {
+        let Some(pulse) = pulse else {
             return MenuPulse::Boundary;
-        }
+        };
         self.commit(None, ctx, fx);
-        MenuPulse::Move
+        pulse
     }
 
     /// The first pick of a new binding goes on to its buttons or keys.
@@ -854,12 +865,18 @@ impl ScreenState for ShortcutRowScreen {
             }
             RowMsg::Change(i, by) => {
                 let field = field(self, i, ctx)?;
-                return Some(self.change(field, by, ctx, fx));
+                return Some(self.turn(field, Some(by > 0), ctx, fx));
             }
             RowMsg::Held(held) => return self.held(&held, ctx, fx),
-            RowMsg::Action(id) => self.pick_action(&id, ctx, fx),
+            RowMsg::Action(id) => {
+                self.pick_action(&id, ctx, fx);
+                return Some(self.went_on());
+            }
             RowMsg::Key(name) => self.pick_key(name, ctx, fx),
-            RowMsg::Close => self.close(ctx, fx),
+            RowMsg::Close => {
+                self.close(ctx, fx);
+                return Some(MenuPulse::Back);
+            }
         }
         Some(MenuPulse::Confirm)
     }

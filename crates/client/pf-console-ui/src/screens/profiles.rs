@@ -509,7 +509,7 @@ impl ScreenState for ProfilesScreen {
             Msg::Pick(i) => self.pick(i, ctx, fx).or(Some(MenuPulse::Boundary)),
             Msg::Remember => {
                 self.remember = !self.remember;
-                Some(MenuPulse::Confirm)
+                Some(MenuPulse::Toggle(self.remember))
             }
             Msg::Retry => {
                 let Some(h) = ctx.hosts.iter().find(|h| h.host_key() == self.ask.key) else {

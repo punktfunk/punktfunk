@@ -324,7 +324,7 @@ impl State {
         if self.sheet {
             let back = ev == MenuEvent::Back;
             self.sheet = !back;
-            return back.then_some(MenuPulse::Confirm);
+            return back.then_some(MenuPulse::Back);
         }
         let h = self.highlight.unwrap_or(CENTRE);
         let to = match ev {
@@ -352,6 +352,7 @@ impl State {
             MenuEvent::Confirm => {
                 if h == CENTRE {
                     self.sheet = true;
+                    return Some(MenuPulse::Open);
                 } else if let Some(slot) = self.slots.cfg.ring[h].clone() {
                     self.fire(&slot);
                 } else {
@@ -361,7 +362,7 @@ impl State {
             }
             MenuEvent::Back => {
                 self.close();
-                return Some(MenuPulse::Confirm);
+                return Some(MenuPulse::Back);
             }
             _ => return None,
         };

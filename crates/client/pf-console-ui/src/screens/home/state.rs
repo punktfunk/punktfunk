@@ -70,6 +70,8 @@ pub(crate) enum Msg {
     /// The row stands on the tile with this key.
     Rests(String),
     Go(Spot),
+    /// Back from the verbs or the games, to the row.
+    Back,
     /// OK on the row's tile.
     Open,
     Run(Verb),
@@ -118,6 +120,10 @@ impl ScreenState for Home {
             Msg::Go(to) => {
                 self.go(to, ctx, fx);
                 Some(MenuPulse::Move)
+            }
+            Msg::Back => {
+                self.go(Spot::Tile, ctx, fx);
+                Some(MenuPulse::Back)
             }
             Msg::Open => {
                 self.open(ctx, fx);

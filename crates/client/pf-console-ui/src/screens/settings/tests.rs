@@ -2835,3 +2835,33 @@ fn it_moves_by_the_rules() {
         Testbed::walk(start(RowId::Bitrate), ms, &field);
     }
 }
+
+/// A switch plays the state it now has. A stepped row plays how far along its choices it
+/// stands, and its end is a boundary.
+#[test]
+fn a_step_plays_where_the_row_now_stands() {
+    use pf_client_core::menu_nav::MenuDir::{Left, Right};
+    let settings = Settings {
+        bitrate_kbps: BITRATES[0],
+        ..Settings::default()
+    };
+    let mut bed = drawn(at(RowId::PadRumble, Vec::new()), settings.clone());
+    assert_eq!(bed.go(Left), Some(MenuPulse::Toggle(false)));
+    assert_eq!(bed.go(Left), Some(MenuPulse::Boundary));
+    assert_eq!(bed.go(Right), Some(MenuPulse::Toggle(true)));
+    let mut bed = drawn(at(RowId::Bitrate, Vec::new()), settings);
+    let mut last = 0;
+    loop {
+        match bed.go(Right) {
+            Some(MenuPulse::Adjust(at)) => {
+                assert!(at > last, "{at} after {last}");
+                last = at;
+            }
+            end => {
+                assert_eq!(end, Some(MenuPulse::Boundary));
+                break;
+            }
+        }
+    }
+    assert_eq!(last, 100, "the last rung is the end of the range");
+}

@@ -4,7 +4,7 @@ use crate::screens::Nav;
 use crate::store::SnapshotStore;
 use crate::testbed::Testbed;
 use crate::view::Hosted;
-use pf_client_core::menu_nav::{MenuDir, MenuEvent};
+use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{chord_chip, key_legend, RingPlatform, SlotId};
 use skia_safe::Rect;
 
@@ -34,7 +34,12 @@ fn tell(bed: &mut Bed, msg: Msg) {
 
 fn ok(bed: &mut Bed) {
     let pulse = bed.pad(MenuEvent::Confirm);
-    assert!(matches!(pulse, Some(MenuPulse::Confirm)));
+    let up = bed.screen.picking;
+    assert!(match pulse {
+        Some(MenuPulse::Open) => up,
+        Some(MenuPulse::Toggle(_) | MenuPulse::Confirm) => !up,
+        _ => false,
+    });
     bed.frames(1);
 }
 
@@ -103,7 +108,7 @@ fn saving_without_a_key_asks_for_one() {
         Some("key escape"),
         "the keys are up"
     );
-    bed.pad(MenuEvent::Back);
+    assert_eq!(bed.pad(MenuEvent::Back), Some(MenuPulse::Back));
     let hint = bed.with(|s, ctx, _| s.hints(ctx)).remove(0);
     assert_eq!(hint.label, con::console_shortcut_hint_choose_key());
     assert_eq!(bed.focus(), Some(Field::Key.id()));

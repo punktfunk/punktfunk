@@ -73,7 +73,7 @@ impl ScreenState for PinHosts {
             preset_id: self.preset_id.clone(),
             pin,
         });
-        Some(MenuPulse::Move)
+        Some(MenuPulse::Toggle(pin))
     }
 
     fn title(&self) -> String {
@@ -134,7 +134,8 @@ mod tests {
     #[test]
     fn toggling_sends_set_pin_for_the_focused_host() {
         let mut bed = bed(&[host("aa", None), host("bb", None)]);
-        bed.pad(MenuEvent::Confirm);
+        let pulse = bed.pad(MenuEvent::Confirm);
+        assert_eq!(pulse, Some(MenuPulse::Toggle(true)));
         assert_eq!(bed.fx.cmds, set_pin("aa", true));
 
         // Left on an unpinned host is already off: boundary, no command.

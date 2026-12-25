@@ -341,7 +341,7 @@ fn player_steps_by_id_and_follows_the_pad_list() {
     };
     let (cmds, pulse) = step(MenuDir::Left, &mut bed);
     assert_eq!(cmds, [on_pad("step", "9", Some(1))]);
-    assert!(matches!(pulse, Some(MenuPulse::Move)));
+    assert_eq!(pulse, Some(MenuPulse::Adjust(0)), "the first number");
     let (cmds, _) = step(MenuDir::Right, &mut bed);
     assert_eq!(cmds, [on_pad("step", "9", Some(3))]);
     assert_eq!(bed.spoken().as_deref(), Some("Player, 2"));
@@ -440,7 +440,7 @@ fn the_volume_row_steps_the_pads_stored_volume() {
     assert!(bed.fx.nav.is_none() && bed.fx.cmds.is_empty());
 
     let left = bed.go(MenuDir::Left);
-    assert!(matches!(left, Some(MenuPulse::Move)));
+    assert_eq!(left, Some(MenuPulse::Adjust(90)));
     assert_eq!(bed.settings.pad_speaker_volume(&pad().key), 90);
     assert_eq!(bed.settings.pads[&pad().key].speaker_volume, Some(90));
     bed.frames(1);

@@ -214,7 +214,8 @@ impl PadMenuScreen {
     }
 
     /// One Left or Right on the Player row: ask for the number beside this one. The rules swap
-    /// it with whoever holds it, and the row shows the new number from the next pad list.
+    /// it with whoever holds it, and the row shows the new number from the next pad list. The pulse
+    /// says how far along the numbers that is.
     fn renumber(&self, dir: i32, ctx: &Ctx, fx: &mut Outbox) -> MenuPulse {
         let top = ctx.pads.iter().filter(|p| p.number.is_some()).count() as i32;
         let to = (self.number(ctx))
@@ -224,11 +225,11 @@ impl PadMenuScreen {
             return MenuPulse::Boundary;
         };
         fx.cmds.push(self.command(PadAction::Step, Some(to as u8)));
-        MenuPulse::Move
+        MenuPulse::Adjust((100 * (to - 1) / (top - 1).max(1)) as u8)
     }
 
     /// Saves this pad's speaker volume as `f` maps the stored one, rebased on the store like
-    /// every write. Refused where that is what it was.
+    /// every write. The pulse has the volume it moved to, or is a refusal where that is what it was.
     fn set_volume(&self, ctx: &mut Ctx, f: impl FnOnce(i32) -> i32) -> MenuPulse {
         let mut moved = false;
         ctx.write(|c| {
@@ -241,7 +242,7 @@ impl PadMenuScreen {
             moved
         });
         match moved {
-            true => MenuPulse::Move,
+            true => MenuPulse::Adjust(ctx.settings.pad_speaker_volume(&self.key)),
             false => MenuPulse::Boundary,
         }
     }

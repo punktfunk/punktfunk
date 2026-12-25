@@ -117,11 +117,12 @@ impl KeyComboEditorScreen {
         fx.pop();
     }
 
-    fn choose(&mut self, field: Field, ctx: &mut Ctx, fx: &mut Outbox) {
+    /// OK on `field`. Save with no key yet opens the keys first.
+    fn choose(&mut self, field: Field, ctx: &mut Ctx, fx: &mut Outbox) -> MenuPulse {
         match field {
             Field::Name => self.typing = Some(Typing::new(ctx.device)),
             Field::Key => self.picking = true,
-            Field::Modifier(i) => self.draft.chord.mods[i] ^= true,
+            Field::Modifier(i) => return self.turn(field, !self.draft.chord.mods[i]),
             Field::Save if self.is_empty() => {
                 fx.toast = Some(c::ring_shortcut_pick_key_first().into());
                 fx.focus = Some(Focus::On(Field::Key.id()));
@@ -140,6 +141,10 @@ impl KeyComboEditorScreen {
                 });
             }
         }
+        match self.picking {
+            true => MenuPulse::Open,
+            false => MenuPulse::Confirm,
+        }
     }
 
     /// A step past the side a modifier is on is refused, as on every settings row.
@@ -147,7 +152,7 @@ impl KeyComboEditorScreen {
         match field {
             Field::Modifier(i) if self.draft.chord.mods[i] != on => {
                 self.draft.chord.mods[i] = on;
-                MenuPulse::Move
+                MenuPulse::Toggle(on)
             }
             _ => MenuPulse::Boundary,
         }
@@ -174,12 +179,15 @@ impl ScreenState for KeyComboEditorScreen {
             }
             Msg::Turn(field, on) => return Some(self.turn(field, on)),
             Msg::Typed(typed) => return self.typed(typed, fx),
-            Msg::Choose(field) => self.choose(field, ctx, fx),
+            Msg::Choose(field) => return Some(self.choose(field, ctx, fx)),
             Msg::Key(name) => {
                 self.draft.chord.key = Some(name.into());
                 self.picking = false;
             }
-            Msg::Close => self.picking = false,
+            Msg::Close => {
+                self.picking = false;
+                return Some(MenuPulse::Back);
+            }
         }
         Some(MenuPulse::Confirm)
     }
