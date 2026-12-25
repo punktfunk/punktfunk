@@ -284,9 +284,8 @@ fn apply_bitrate(api: &ICodecAPI, cfg: &EncodeConfig) -> bool {
     mean
 }
 
-/// The static property block, set before the media types (MS documents rate-control mode
-/// and low latency as pre-type). Colour attributes are deliberately absent: no MFT writes
-/// VUI from them and setting them crashes AMD's (Chromium `4c2d1fdf61`).
+/// The static property block, set before the media types: MS documents rate-control mode and
+/// low latency as pre-type.
 fn apply_static_properties(api: &ICodecAPI, cfg: &EncodeConfig, force_idr_ok: bool) {
     set_advisory(
         api,
@@ -343,6 +342,11 @@ const fn pack2(hi: u32, lo: u32) -> u64 {
 
 /// The capture video processor's NV12 is BT.709 at `cfg.full_range`. Tagged on both types so
 /// the MFT writes it into the SPS colour description.
+///
+/// AMD's MFT gets the tags too. A client reads a stream without them as studio range, so a
+/// full-range stream would show crushed blacks and clipped whites. Chromium leaves the tags out
+/// because they crashed AMD's MFT (its commit `4c2d1fdf61`); whether they still do is open until
+/// `mf_live_colour_description` runs on an AMD GPU.
 fn tag_bt709(t: &IMFMediaType, cfg: &EncodeConfig) -> Result<()> {
     let range = if cfg.full_range {
         MFNominalRange_0_255
@@ -839,10 +843,7 @@ impl MfEncoder {
         // Depth follows delivered pixels, not negotiated depth ([`crate::ten_bit_input`]),
         // so a 10-bit-negotiated session over 8-bit capture encodes 8-bit rather than bailing.
         if crate::ten_bit_input(format, bit_depth) {
-            bail!(
-                "Media Foundation encode is 8-bit 4:2:0 only — no vendor's MFT accepts P010 \
-                 (capturer delivered {format:?})"
-            );
+            bail!("Media Foundation encode is 8-bit 4:2:0 only (capturer delivered {format:?})");
         }
         if format != PixelFormat::Nv12 {
             bail!(
