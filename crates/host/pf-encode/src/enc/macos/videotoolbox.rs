@@ -33,15 +33,16 @@ use objc2_core_media::{
     CMVideoFormatDescriptionGetHEVCParameterSetAtIndex,
 };
 use objc2_core_video::{
-    kCVImageBufferColorPrimaries_ITU_R_2020, kCVImageBufferColorPrimaries_ITU_R_709_2,
+    kCVImageBufferCGColorSpaceKey, kCVImageBufferColorPrimaries_ITU_R_2020,
+    kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunctionKey,
     kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
     kCVImageBufferYCbCrMatrix_ITU_R_2020, kCVImageBufferYCbCrMatrix_ITU_R_709_2,
     kCVPixelBufferIOSurfacePropertiesKey, kCVPixelFormatType_32BGRA,
     kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, CVPixelBuffer, CVPixelBufferCreate,
-    CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight,
-    CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
-    CVPixelBufferUnlockBaseAddress,
+    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, CVAttachmentMode, CVPixelBuffer,
+    CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
+    CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
+    CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
 };
 use objc2_video_toolbox::{
     kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
@@ -779,6 +780,21 @@ fn copy_into(buffer: &CVPixelBuffer, planes: &[(&[u8], usize, usize)]) -> Result
     // source plane and the destination's bytes-per-row times its height.
     unsafe {
         let status = CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags(0));
+        /// Tag an RGB buffer with the curve an SDR session signals. VideoToolbox converts between the
+        /// two when they differ: an sRGB tag darkens mid grey by 10 codes. Every host sends the desktop's
+        /// own codes.
+        fn tag_bt709_curve(buffer: &CVPixelBuffer) {
+            // SAFETY: a live buffer the encoder has not been given yet; static keys and values.
+            unsafe {
+                buffer.remove_attachment(kCVImageBufferCGColorSpaceKey);
+                buffer.set_attachment(
+                    kCVImageBufferTransferFunctionKey,
+                    kCVImageBufferTransferFunction_ITU_R_709_2,
+                    CVAttachmentMode::ShouldPropagate,
+                );
+            }
+        }
+
         ensure!(
             status == 0,
             "CVPixelBufferLockBaseAddress: CVReturn {status}"
@@ -820,7 +836,12 @@ impl Encoder for VtEncoder {
         );
         let staged;
         let buffer: &CVPixelBuffer = match &frame.payload {
-            FramePayload::PixelBuffer(b) => &b.0,
+            FramePayload::PixelBuffer(b) => {
+                if CVPixelBufferGetPixelFormatType(&b.0) == kCVPixelFormatType_32BGRA {
+                    tag_bt709_curve(&b.0);
+                }
+                &b.0
+            }
             FramePayload::Cpu(_) => {
                 staged = self.stage_cpu(frame)?;
                 &staged
