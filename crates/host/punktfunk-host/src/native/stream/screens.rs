@@ -68,14 +68,15 @@ pub(super) type Desk =
 const ROOM_SCREEN: u8 = 1;
 
 /// The mode of the room screen that a VR session's client asks for in `asked`, at the rate of the
-/// session's own `mode` at most. `None` when it asks for none that `codec` can encode.
+/// session's own `mode` at most. `None` when it asks for none that `encoder` takes as `codec`.
 pub(super) fn room_mode(
     asked: &[Screen],
     mode: punktfunk_core::Mode,
+    encoder: &crate::encode::Resolved,
     codec: crate::encode::Codec,
 ) -> Option<punktfunk_core::Mode> {
     let room = asked.iter().find(|s| s.index == ROOM_SCREEN)?;
-    screen_fits(room, codec).then(|| rate_capped(room.mode, mode.refresh_hz))
+    screen_fits(room, encoder, codec).then(|| rate_capped(room.mode, mode.refresh_hz))
 }
 
 /// `mode` at `hz` at most.
@@ -274,19 +275,21 @@ impl ScreenSet {
         self.tell_layout(first_mode, asked);
     }
 
-    /// What `want` asks of the loops `running`: a further screen that fits `codec`, the first
-    /// of its index in the list, keeps the loop at its index, mode and view or starts one; every
-    /// other loop stops. A start waits while its index has a loop `retiring` or stopping.
-    /// Starts go outward from screen 0, so each screen's neighbour toward it stands first.
+    /// What `want` asks of the loops `running`: a further screen that `encoder` takes as `codec`,
+    /// the first of its index in the list, keeps the loop at its index, mode and view or starts
+    /// one; every other loop stops. A start waits while its index has a loop `retiring` or
+    /// stopping. Starts go outward from screen 0, so each screen's neighbour toward it stands
+    /// first.
     fn plan(
         want: &[Screen],
         running: &[Screen],
         retiring: &[u8],
+        encoder: &crate::encode::Resolved,
         codec: crate::encode::Codec,
     ) -> ScreenPlan {
         let mut fits: Vec<Screen> = Vec::new();
         for s in want {
-            if screen_fits(s, codec) && !fits.iter().any(|w| w.index == s.index) {
+            if screen_fits(s, encoder, codec) && !fits.iter().any(|w| w.index == s.index) {
                 fits.push(*s);
             }
         }
@@ -348,7 +351,7 @@ impl ScreenSet {
         let Some(base) = self.base.clone() else {
             return;
         };
-        let codec = base.plan.codec;
+        let (encoder, codec) = (&base.terms.encoder, base.plan.codec);
         let list: Vec<Screen> = list
             .into_iter()
             .filter(|s| base.desk.is_none() || s.index <= ROOM_SCREEN)
@@ -364,11 +367,11 @@ impl ScreenSet {
             .collect();
         let running: Vec<Screen> = self.loops.iter().map(|h| h.ask).collect();
         let retiring: Vec<u8> = self.retiring.iter().map(|h| h.ask.index).collect();
-        let mut plan = Self::plan(&list, &running, &retiring, codec);
+        let mut plan = Self::plan(&list, &running, &retiring, encoder, codec);
         if self.held(&base) {
             if base.desk.is_some() {
                 // The running room screen stops too, and waits with its ask.
-                plan = Self::plan(&list, &[], &retiring, codec);
+                plan = Self::plan(&list, &[], &retiring, encoder, codec);
                 plan.stop = running.iter().map(|r| r.index).collect();
             }
             plan.wait.append(&mut plan.start);
@@ -1031,10 +1034,12 @@ fn run_pipelines(
 /// A further screen the client may ask for: a slot past the first, at a mode the handshake
 /// and a Reconfigure would accept for the first screen. The size reaches the compositor as a
 /// virtual output before any encoder can refuse it.
-fn screen_fits(s: &Screen, codec: crate::encode::Codec) -> bool {
+fn screen_fits(s: &Screen, encoder: &crate::encode::Resolved, codec: crate::encode::Codec) -> bool {
     s.index > 0
         && usize::from(s.index) < SCREENS_MAX
-        && crate::encode::validate_dimensions(codec, s.mode.width, s.mode.height).is_ok()
+        && encoder
+            .validate_dimensions(codec, s.mode.width, s.mode.height)
+            .is_ok()
         && crate::encode::validate_refresh(s.mode.refresh_hz).is_ok()
 }
 
@@ -1369,16 +1374,14 @@ mod tests {
             },
             ..Default::default()
         };
-        let hevc = crate::encode::Codec::H265;
-        assert!(screen_fits(&screen(1, 1920, 1080, 60), hevc));
-        assert!(
-            !screen_fits(&screen(0, 1920, 1080, 60), hevc),
-            "the first screen"
-        );
-        assert!(!screen_fits(&screen(1, 65_535, 65_535, 60), hevc));
-        assert!(!screen_fits(&screen(1, 1921, 1080, 60), hevc), "odd width");
-        assert!(!screen_fits(&screen(1, 1920, 0, 60), hevc));
-        assert!(!screen_fits(&screen(1, 1920, 1080, 0), hevc));
+        let encoder = crate::encode::resolve();
+        let fits = |s: &Screen| screen_fits(s, &encoder, crate::encode::Codec::H265);
+        assert!(fits(&screen(1, 1920, 1080, 60)));
+        assert!(!fits(&screen(0, 1920, 1080, 60)), "the first screen");
+        assert!(!fits(&screen(1, 65_535, 65_535, 60)));
+        assert!(!fits(&screen(1, 1921, 1080, 60)), "odd width");
+        assert!(!fits(&screen(1, 1920, 0, 60)));
+        assert!(!fits(&screen(1, 1920, 1080, 0)));
     }
 
     fn mode(width: u32, height: u32, refresh_hz: u32) -> punktfunk_core::Mode {
@@ -1658,7 +1661,8 @@ mod tests {
     fn the_room_screens_mode_is_the_ask_at_the_headsets_rate() {
         let hevc = crate::encode::Codec::H265;
         let eyes = mode(4000, 2040, 90);
-        let room = |asks: &[Screen]| room_mode(asks, eyes, hevc);
+        let encoder = crate::encode::resolve();
+        let room = |asks: &[Screen]| room_mode(asks, eyes, &encoder, hevc);
         let ask = |hz| [asked(0, eyes), asked(1, mode(2560, 1440, hz))];
         assert_eq!(room(&ask(120)), Some(mode(2560, 1440, 90)));
         assert_eq!(room(&ask(60)), Some(mode(2560, 1440, 60)));
@@ -1911,11 +1915,13 @@ mod tests {
     /// Every row, as the plan decides it for an HEVC session.
     #[test]
     fn each_list_plans_as_its_row_says() {
+        let encoder = crate::encode::resolve();
         for row in plan_rows() {
             let plan = ScreenSet::plan(
                 &row.want,
                 &row.running,
                 &row.retiring,
+                &encoder,
                 crate::encode::Codec::H265,
             );
             let expect = ScreenPlan {
@@ -1941,7 +1947,8 @@ mod tests {
             at(1, 5120, mode(3024, 1964, 60)),
             at(2, 2560, mode(3840, 2160, 60)),
         ];
-        let plan = ScreenSet::plan(&want, &[], &[], crate::encode::Codec::H265);
+        let encoder = crate::encode::resolve();
+        let plan = ScreenSet::plan(&want, &[], &[], &encoder, crate::encode::Codec::H265);
         let order: Vec<u8> = plan.start.iter().map(|s| s.index).collect();
         assert_eq!(order, [2, 1]);
     }
