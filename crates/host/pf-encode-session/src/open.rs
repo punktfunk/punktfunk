@@ -187,8 +187,8 @@ pub struct OpenSpec {
     pub bitrate_bps: u64,
     pub bit_depth: u8,
     pub chroma: ChromaFormat,
-    /// H.264/HEVC slices per frame the client takes; `0` and `1` are single-slice. NVENC, AMF
-    /// and QSV are asked for this count, and the encoder sets the final one.
+    /// H.264/HEVC slices per frame the client takes; `0` and `1` are single-slice. Every backend
+    /// but PyroWave is asked for this count, and the encoder sets the final one.
     pub slices: u32,
     /// The range the host advertised: full, or studio under
     /// [`wire::SET_ENCODE_FLAG_STUDIO_RANGE`]. Every backend but PyroWave and every converter
@@ -305,6 +305,7 @@ pub fn open_backend(
         )
         .and_then(|mut e| {
             e.set_full_range(spec.full_range);
+            e.set_slices(spec.slices);
             e.prepare(device)?;
             Ok(Box::new(e) as Box<dyn Encoder>)
         }),

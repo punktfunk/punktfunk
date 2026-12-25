@@ -39,6 +39,7 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonMaxBitRate,
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
     CODECAPI_AVEncH264CABACEnable, CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
+    CODECAPI_AVEncSliceControlMode, CODECAPI_AVEncSliceControlSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, CODECAPI_AVScenarioInfo,
     ICodecAPI, IMF2DBuffer, IMFActivate, IMFAsyncCallback, IMFAsyncCallback_Impl, IMFAsyncResult,
     IMFAttributes, IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFMediaType, IMFSample,
@@ -79,6 +80,9 @@ const BUSY_BUDGET: Duration = Duration::from_millis(200);
 /// Queued into the MFT's own event queue between two streams: whatever that queue still held of
 /// the old stream has been handled once the event sink sees it.
 const OLD_STREAM_OVER: GUID = GUID::from_u128(0x9d3f5c1e_7a52_4b0e_8f64_2c1b7e0a93d5);
+
+/// `AVEncSliceControlMode`: `AVEncSliceControlSize` counts rows of 16 pixels per slice.
+const SLICE_SIZE_IN_ROWS: u32 = 2;
 
 /// 100-ns ticks per second — MF's sample-time unit.
 const HNS_PER_SEC: i64 = 10_000_000;
@@ -222,6 +226,8 @@ struct EncodeConfig {
     bitrate_bps: u64,
     /// The range the capture video processor writes, and the stream signals.
     full_range: bool,
+    /// Slices per frame the client takes ([`MfEncoder::set_slices`]).
+    slices: u32,
     /// The rate-control buffer in frame intervals ([`crate::vbv_frames_env`]).
     vbv_frames: f64,
 }
@@ -237,6 +243,13 @@ impl EncodeConfig {
     fn vbv_bits(&self) -> u32 {
         (self.bitrate_bps as f64 / f64::from(self.fps.max(1)) * self.vbv_frames)
             .clamp(1.0, f64::from(u32::MAX)) as u32
+    }
+
+    /// `AVEncSliceControlSize` for at most `slices` slices, in rows of 16 pixels. An HEVC
+    /// encoder that counts larger blocks cuts fewer slices, never more.
+    fn rows_per_slice(&self) -> u32 {
+        let rows = self.height.div_ceil(16);
+        rows.div_ceil(self.slices.max(1)).max(1)
     }
 }
 
@@ -284,8 +297,8 @@ fn apply_bitrate(api: &ICodecAPI, cfg: &EncodeConfig) -> bool {
     mean
 }
 
-/// The static property block, set before the media types: MS documents rate-control mode and
-/// low latency as pre-type.
+/// The static property block, set before the media types: MS documents rate-control mode, low
+/// latency and slice control as pre-type.
 fn apply_static_properties(api: &ICodecAPI, cfg: &EncodeConfig, force_idr_ok: bool) {
     set_advisory(
         api,
@@ -312,6 +325,23 @@ fn apply_static_properties(api: &ICodecAPI, cfg: &EncodeConfig, force_idr_ok: bo
     );
     if cfg.codec == Codec::H264 {
         set_advisory(api, &CODECAPI_AVEncH264CABACEnable, "CABAC", true);
+    }
+    // Set for one slice too: some TV decoders hang on several, and an MFT left alone picks its
+    // own count.
+    if is_supported(api, &CODECAPI_AVEncSliceControlMode)
+        && set_advisory(
+            api,
+            &CODECAPI_AVEncSliceControlMode,
+            "SliceControlMode",
+            SLICE_SIZE_IN_ROWS,
+        )
+    {
+        set_advisory(
+            api,
+            &CODECAPI_AVEncSliceControlSize,
+            "SliceControlSize",
+            cfg.rows_per_slice(),
+        );
     }
     // Infinite GOP is the tree's contract: IDR on demand only. An MFT that cannot force an
     // IDR gets a periodic one instead, or a lost frame freezes the client forever.
@@ -803,6 +833,8 @@ pub struct MfEncoder {
     adapter_luid: Option<LUID>,
     /// The NV12's range, as the capture video processor writes it ([`Self::set_full_range`]).
     full_range: bool,
+    /// Slices per frame the client asked for ([`Self::set_slices`]).
+    slices: u32,
     vbv_frames: f64,
     /// Built by [`Self::prepare`]; rebuilt on a capturer-device change.
     inner: Option<Inner>,
@@ -862,6 +894,7 @@ impl MfEncoder {
             bitrate_bps,
             adapter_luid,
             full_range: true,
+            slices: 1,
             vbv_frames: crate::vbv_frames_env(),
             inner: None,
             bound_device: 0,
@@ -878,6 +911,12 @@ impl MfEncoder {
         self.full_range = full;
     }
 
+    /// Ask for `slices` per frame, before the first frame. An MFT without slice control keeps
+    /// its own count, which the first-AU log line names.
+    pub fn set_slices(&mut self, slices: u32) {
+        self.slices = slices.clamp(1, 32);
+    }
+
     fn encode_config(&self) -> EncodeConfig {
         EncodeConfig {
             codec: self.codec,
@@ -886,6 +925,7 @@ impl MfEncoder {
             fps: self.fps,
             bitrate_bps: self.bitrate_bps,
             full_range: self.full_range,
+            slices: self.slices,
             vbv_frames: self.vbv_frames,
         }
     }
@@ -1707,6 +1747,7 @@ mod tests {
             fps: 60,
             bitrate_bps: 60_000_000,
             full_range: true,
+            slices: 1,
             vbv_frames: 1.0,
         }
     }
@@ -1721,6 +1762,26 @@ mod tests {
         assert_eq!(cfg(2.5).vbv_bits(), 2_500_000);
         assert_eq!(cfg(0.0).vbv_bits(), 1);
         assert_eq!(cfg(1e9).vbv_bits(), u32::MAX);
+    }
+
+    #[test]
+    fn a_picture_is_never_cut_into_more_slices_than_asked() {
+        let rows = |height, slices| {
+            let cfg = EncodeConfig {
+                height,
+                slices,
+                ..config()
+            };
+            cfg.rows_per_slice()
+        };
+        // 1080 lines are 68 rows; a size over that is refused.
+        assert_eq!(rows(1080, 1), 68);
+        assert_eq!(rows(1080, 0), 68);
+        assert_eq!(rows(1080, 4), 17);
+        for (height, slices) in [(1080, 8), (1440, 7), (480, 32), (16, 4)] {
+            let cut = u32::div_ceil(height, 16).div_ceil(rows(height, slices));
+            assert!((1..=slices).contains(&cut), "{height}/{slices}: {cut}");
+        }
     }
 
     #[test]
