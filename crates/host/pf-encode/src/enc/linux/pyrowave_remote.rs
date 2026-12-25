@@ -858,7 +858,10 @@ impl Encoder for RemotePyroWave {
             // different class than this session was measured at. A wedged worker times this
             // out, a lost device answers `false`: both fall through to the one-respawn rung.
             match link.request(&ToWorker::Reset, &[]) {
-                Ok(FromWorker::Ack { ok: true }) => return true,
+                Ok(FromWorker::Ack { ok: true }) => {
+                    link.sent_keys.clear();
+                    return true;
+                }
                 Ok(other) => {
                     tracing::warn!(?other, "pyrowave: no rebuild in the encode worker");
                     self.link = None;
@@ -1728,6 +1731,26 @@ mod tests {
         assert_eq!(proxy.refused, 0, "an AU ends the run of refusals");
         assert_eq!(proxy.poll().unwrap().unwrap().data, [1]);
         assert_eq!(server.join().unwrap()[1], ToWorker::Reset);
+    }
+
+    /// A reset worker holds no buffer, so the next frame brings its descriptor again.
+    #[test]
+    fn a_reset_worker_gets_the_descriptors_again() {
+        let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        let au = || an_au(&proxy);
+        let server = scripted(peer, vec![au(), au(), FromWorker::Ack { ok: true }, au()]);
+        let f = frame(memfd(), None);
+        proxy.submit(&f).unwrap();
+        proxy.submit(&f).unwrap();
+        assert!(proxy.reset());
+        proxy.submit(&f).unwrap();
+        let asked = server.join().unwrap().into_iter().map(|m| match m {
+            ToWorker::Frame { has_fd, .. } => Some(has_fd),
+            _ => None,
+        });
+        let want = [Some(true), Some(false), None, Some(true)];
+        assert_eq!(asked.collect::<Vec<_>>(), want);
     }
 
     /// A worker that refuses every frame is left, so the session goes on in this process.

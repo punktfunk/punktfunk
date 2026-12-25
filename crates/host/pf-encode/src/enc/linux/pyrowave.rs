@@ -2203,6 +2203,10 @@ impl Encoder for PyroWaveEncoder {
                 self.pending.clear();
                 return false;
             }
+            // A buffer whose first frame failed before its submit is imported and was never
+            // acquired, and a replaced pool's buffers are of no more use.
+            self.import_cache.clear(&self.device);
+            self.words.clear(&self.device);
             let einfo = pw::pyrowave_encoder_create_info {
                 device: self.pw_dev,
                 width: self.width as i32,

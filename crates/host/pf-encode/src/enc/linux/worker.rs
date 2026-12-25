@@ -209,7 +209,7 @@ pub(crate) enum ToWorker {
         bitrate_bps: u64,
     },
     /// `Encoder::reset` inside the worker so the priority-elevated device survives. `ok: false`
-    /// is a device that did not: the host replaces the worker.
+    /// is a device that did not: the host replaces the worker. This side holds no dmabuf then.
     /// Why a message, not a respawn: [`super::pyrowave_remote::RemotePyroWave::reset`].
     Reset,
 }
@@ -467,7 +467,12 @@ fn serve(sock: &OwnedFd, mut enc: super::pyrowave::PyroWaveEncoder, au_buf: &Fil
             ToWorker::Reconfigure { bitrate_bps } => FromWorker::Ack {
                 ok: enc.reconfigure_bitrate(bitrate_bps),
             },
-            ToWorker::Reset => FromWorker::Ack { ok: enc.reset() },
+            ToWorker::Reset => {
+                // The encoder drops its imports: a replaced pool's memory goes with these.
+                fds.clear();
+                fd_order.clear();
+                FromWorker::Ack { ok: enc.reset() }
+            }
             ToWorker::Recolour {
                 bit_depth,
                 hdr,
