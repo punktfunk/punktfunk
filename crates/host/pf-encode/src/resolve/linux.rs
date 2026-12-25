@@ -530,15 +530,16 @@ impl Resolved {
         vaapi_native::planar_capture_modifiers(&self.inputs.node, codec, ten_bit)
     }
 
-    /// True if the Linux GPU backend is VAAPI rather than NVENC — so capture picks dmabuf
-    /// passthrough vs EGL→CUDA. Mirrors [`crate::open_video`].
+    /// True if the backend takes raw dmabufs (Vulkan Video or VAAPI) rather than NVENC's CUDA
+    /// buffers — so capture picks dmabuf passthrough vs EGL→CUDA, and the capability answers
+    /// read the probes of the backend that opens. A `vulkan` pin opens Vulkan Video on NVIDIA
+    /// too. Mirrors [`crate::open_video`].
     pub fn zero_copy_is_vaapi(&self) -> bool {
         match self.backend() {
             LinuxBackend::Nvenc => false,
-            LinuxBackend::AmdIntel => true,
-            // Follows `auto`, not endorsed. Vulkan-on-NVIDIA is a known mismatch
-            // (EGL→CUDA for a dmabuf importer); software is latent (H.264).
-            LinuxBackend::Vulkan | LinuxBackend::Software => self.auto_is_vaapi(),
+            LinuxBackend::AmdIntel | LinuxBackend::Vulkan => true,
+            // Software takes CPU frames; this follows `auto` and nothing opens on it.
+            LinuxBackend::Software => self.auto_is_vaapi(),
         }
     }
 
@@ -1348,6 +1349,26 @@ mod tests {
             with_pyrowave.wire_caps(),
             punktfunk_core::quic::CODEC_PYROWAVE
         );
+    }
+
+    /// A `vulkan` pin on NVIDIA answers from Vulkan Video, which opens there, not from NVENC:
+    /// no 4:4:4, the codecs and the depth its own probe found, dmabufs instead of CUDA.
+    #[test]
+    fn a_vulkan_pin_on_nvidia_answers_from_vulkan() {
+        use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+        let r = Resolved::new(ResolveInputs {
+            nvidia: true,
+            ..inputs("vulkan", FULL)
+        });
+        r.probes.nvenc.fill(nvenc(true, true));
+        r.probes.vulkan[0].fill(vulkan(true, false));
+        r.probes.vulkan[1].fill(vulkan(false, false));
+        r.probes.vaapi_ten_bit[0].fill(false);
+        let codecs = CODEC_H264 | CODEC_HEVC | CODEC_AV1;
+        assert_eq!(r.wire_caps() & codecs, CODEC_HEVC);
+        assert!(!r.can_encode_444(Codec::H265));
+        assert!(!r.can_encode_10bit(Codec::H265) && !r.can_encode_10bit(Codec::Av1));
+        assert!(r.zero_copy_is_vaapi() && !r.hdr_cuda_ok() && !r.nvenc_raw_dmabuf_ok());
     }
 
     /// A `software` pin is H.264 on the CPU, and never offers PyroWave.
