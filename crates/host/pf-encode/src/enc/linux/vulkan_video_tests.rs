@@ -815,6 +815,13 @@ fn vulkan_planned_restart() {
     assert_eq!(keys, [true, false, true]);
 }
 
+/// H.264 smoke; the anchor names a long-term picture.
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h264 device"]
+fn vulkan_smoke_h264() {
+    dump_smoke(&run_smoke(Codec::H264, false), "h264");
+}
+
 /// HEVC smoke. `#[ignore]`d: needs a real `VK_KHR_video_encode_h265` device.
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_h265 device (run on the RADV host, not the build box)"]
@@ -823,13 +830,24 @@ fn vulkan_smoke() {
 }
 
 /// Every picture carries the slices the session recorded, for each ask at each size. Writes
-/// `$HOME/vkenc-slices-<W>x<H>-<asked>.h265`, which must decode without an error.
+/// `$HOME/vkenc-slices-<W>x<H>-<asked>.<codec>`, which must decode without an error.
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_h265 device"]
 fn vulkan_slice_count_table() {
+    slice_count_table(Codec::H265);
+}
+
+/// H.264 twin of [`vulkan_slice_count_table`].
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h264 device"]
+fn vulkan_slice_count_table_h264() {
+    slice_count_table(Codec::H264);
+}
+
+fn slice_count_table(codec: Codec) {
     for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
         for asked in [1, 4, 8, 16, 32] {
-            slice_count_row("", PixelFormat::Bgrx, (w, h), asked, |i| {
+            slice_count_row(codec, "", PixelFormat::Bgrx, (w, h), asked, |i| {
                 cpu_frame_scroll(w, h, u64::from(i) * 16_666_667, i)
             });
         }
@@ -840,6 +858,18 @@ fn vulkan_slice_count_table() {
 #[test]
 #[ignore = "needs an AMD GPU whose driver encodes HEVC through Vulkan"]
 fn vulkan_slice_count_native_nv12() {
+    slice_count_native_nv12(Codec::H265);
+}
+
+/// H.264 twin of [`vulkan_slice_count_native_nv12`]: the headers state whole macroblocks and the
+/// crop, and the driver pads the source to them.
+#[test]
+#[ignore = "needs an AMD GPU whose driver encodes H.264 through Vulkan"]
+fn vulkan_slice_count_native_nv12_h264() {
+    slice_count_native_nv12(Codec::H264);
+}
+
+fn slice_count_native_nv12(codec: Codec) {
     let (w, h, stride) = (1920u32, 1080u32, 2048u32);
     let bufs = [0u32, 1].map(|n| {
         let texel = |i: u32| (((i % stride) / 8 + i / stride / 8 + n * 5) % 200 + 20) as u8;
@@ -849,7 +879,7 @@ fn vulkan_slice_count_native_nv12() {
         )
     });
     for asked in [1, 8, 32] {
-        slice_count_row("nv12-", PixelFormat::Nv12, (w, h), asked, |i| {
+        slice_count_row(codec, "nv12-", PixelFormat::Nv12, (w, h), asked, |i| {
             let buf = &bufs[i as usize % 2];
             let mut frame =
                 buf.planar_frame(PixelFormat::Nv12, b"NV12", (w, h), stride, stride * h);
@@ -860,6 +890,7 @@ fn vulkan_slice_count_native_nv12() {
 }
 
 fn slice_count_row(
+    codec: Codec,
     label: &str,
     format: PixelFormat,
     (w, h): (u32, u32),
@@ -868,7 +899,7 @@ fn slice_count_row(
 ) {
     let mut enc = VulkanVideoEncoder::open(
         &crate::vk_util::box_node(),
-        Codec::H265,
+        codec,
         format,
         w,
         h,
@@ -890,13 +921,14 @@ fn slice_count_row(
             enc.flush().expect("flush");
         }
         while let Some(au) = enc.poll().expect("poll") {
-            counts.push(crate::parameter_sets::slice_count(Codec::H265, &au.data));
+            counts.push(crate::parameter_sets::slice_count(codec, &au.data));
             stream.extend_from_slice(&au.data);
         }
     }
     eprintln!("{label}{w}x{h} asked {asked}: {counts:?}");
     if let Ok(home) = std::env::var("HOME") {
-        let p = format!("{home}/vkenc-slices-{label}{w}x{h}-{asked}.h265");
+        let ext = if codec == Codec::H264 { "h264" } else { "h265" };
+        let p = format!("{home}/vkenc-slices-{label}{w}x{h}-{asked}.{ext}");
         std::fs::write(p, &stream).expect("write the stream");
     }
     assert_eq!(counts, [enc.slices.len() as u32; 12]);
@@ -916,6 +948,13 @@ fn vulkan_smoke_rgb() {
     dump_smoke(&run_smoke(Codec::H265, true), "rgb.h265");
 }
 
+/// RGB-direct H.264 twin of [`vulkan_smoke_rgb`].
+#[test]
+#[ignore = "needs VK_VALVE_video_encode_rgb_conversion (RADV >= Mesa 26.0 on EFC hardware)"]
+fn vulkan_smoke_rgb_h264() {
+    dump_smoke(&run_smoke(Codec::H264, true), "rgb.h264");
+}
+
 /// RGB-direct AV1 twin of [`vulkan_smoke_rgb`].
 #[test]
 #[ignore = "needs VK_VALVE_video_encode_rgb_conversion (RADV >= Mesa 26.0 on EFC hardware)"]
@@ -925,6 +964,7 @@ fn vulkan_smoke_rgb_av1() {
 
 /// Wave smoke frame plan: IDR + 2 P, then an RFI with every reference tainted, which starts a
 /// wave, not an IDR. 256×256 is 4 CTB rows, so a cycle of 4; 1080p at 60 fps is a cycle of 9.
+/// H.264's rows are macroblocks: cycles of 8 and 14.
 const WAVE_START: usize = 3;
 
 /// The wave replaces the IDR: start mark, plain wave frames, close mark, no IDR, no anchor.
@@ -937,7 +977,8 @@ fn run_wave_smoke(codec: Codec, ext: &str) {
         let wants = "row-based VK_KHR_video_encode_intra_refresh";
         cannot_run(wants, codec, "the session opened without a wave");
     };
-    let cycle = crate::rfi::wave_cycle(h.div_ceil(64), 60, caps.max_cycle, caps.pinned);
+    let rows = super::wave_rows(codec, h);
+    let cycle = crate::rfi::wave_cycle(rows, 60, caps.max_cycle, caps.pinned);
     // `PF_WAVE_RESTART=1`: two frames into the wave a frame inside its sweep is lost, so
     // it restarts there with a fresh start mark; only the restarted close may lift.
     let restart = std::env::var("PF_WAVE_RESTART").is_ok_and(|v| v == "1");
@@ -1045,6 +1086,14 @@ fn run_wave_smoke(codec: Codec, ext: &str) {
 #[ignore = "needs VK_KHR_video_encode_intra_refresh (RADV >= Mesa 25.3 on VCN hardware)"]
 fn vulkan_wave_smoke() {
     run_wave_smoke(Codec::H265, "h265");
+}
+
+/// H.264 twin of [`vulkan_wave_smoke`]. On RADV the wave runs without the deblocking filter: a
+/// close that decodes apart from the full stream means dirty rows crossed a stripe's edge.
+#[test]
+#[ignore = "needs VK_KHR_video_encode_intra_refresh (RADV >= Mesa 25.3 on VCN hardware)"]
+fn vulkan_wave_smoke_h264() {
+    run_wave_smoke(Codec::H264, "h264");
 }
 
 /// AV1 twin of [`vulkan_wave_smoke`]; the wave start is error-resilient.
