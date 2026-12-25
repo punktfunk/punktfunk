@@ -149,6 +149,7 @@ public final class VrStreamSession: @unchecked Sendable {
     private let controllers: VrControllersPort?
     private let makePresenter: (Psvr2Optics) -> VrPresenting?
     private let levels: VrLevels
+    private let gaze: VrGaze
     private let dial: (VrHeadset) throws -> VrStreamLink
     private let redial: VrRedialPolicy
     private let onState: @MainActor (VrStreamState) -> Void
@@ -227,7 +228,7 @@ public final class VrStreamSession: @unchecked Sendable {
         makePresenter: @escaping (Psvr2Optics) -> VrPresenting?,
         dial: @escaping (VrHeadset) throws -> VrStreamLink, redial: VrRedialPolicy,
         releaseWaitS: Double = VrStreamSession.releaseWaitS, holdS: Double = VrStreamSession.holdS,
-        hdr: VrHdr = .psvr2,
+        hdr: VrHdr = .psvr2, gazeDefaults: UserDefaults = .standard,
         onState: @escaping @MainActor (VrStreamState) -> Void
     ) {
         panelRates = [refreshHz] + lowerHz
@@ -237,6 +238,7 @@ public final class VrStreamSession: @unchecked Sendable {
         self.controllers = controllers
         self.makePresenter = makePresenter
         levels = VrLevels(hdr, headset: headset)
+        gaze = VrGaze(headset: headset, defaults: gazeDefaults)
         self.dial = dial
         self.redial = redial
         self.onState = onState
@@ -510,6 +512,7 @@ public final class VrStreamSession: @unchecked Sendable {
         submitLock.withLock {
             let (presenter, generation) = shared.withLockUnchecked { s -> (VrPresenting?, UInt64?) in
                 guard !s.ended, s.link === link else { return (nil, nil) }
+                gaze.frame(renderPose) // while the link is known to be the live one
                 s.stats.framesReceived += 1
                 guard let renderPose else {
                     s.stats.framesWithoutRenderPose += 1
@@ -553,6 +556,7 @@ public final class VrStreamSession: @unchecked Sendable {
             Self.state($0.pose, hostNs: hostNs &- lead, photonLatencyUs: photonLatencyUs, ipdMM: headset.ipdMM).c
         } ?? .empty
         controllers?.add(to: &state, at: ns, toHostNs: hostNs &- ns)
+        gaze.add(to: &state, toHostNs: hostNs &- ns)
         if link.send(state), fresh, refresh?.pose != nil {
             shared.withLockUnchecked { $0.stats.posesSent += 1 }
         }
@@ -601,10 +605,12 @@ public final class VrStreamSession: @unchecked Sendable {
         }
     }
 
-    /// Looks at the host's screen layout every `VrRoomScreenFeed.lookS`, until the link is gone.
+    /// Looks at the player's gaze and the host's screen layout every `VrRoomScreenFeed.lookS`, until
+    /// the link is gone. The gaze first: a room screen's start blocks.
     private func followLayout(of link: VrStreamLink) {
         control.asyncAfter(deadline: .now() + VrRoomScreenFeed.lookS) { [weak self, weak link] in
             guard let self, let link, shared.withLockUnchecked({ !$0.ended && $0.link === link }) else { return }
+            gaze.look()
             roomScreen.look(at: link)
             followLayout(of: link)
         }
@@ -658,8 +664,8 @@ public final class VrStreamSession: @unchecked Sendable {
 
     private var parts: Parts {
         Parts(shared: shared, control: control, poseSignal: poseSignal, poseQueue: poseQueue,
-              submitLock: submitLock, roomScreen: roomScreen, headset: headset, levels: levels, controllers: controllers,
-              released: released, releaseWaitS: releaseWaitS, holdS: holdS, onState: onState)
+              submitLock: submitLock, roomScreen: roomScreen, headset: headset, levels: levels, gaze: gaze,
+              controllers: controllers, released: released, releaseWaitS: releaseWaitS, holdS: holdS, onState: onState)
     }
 
     /// What the teardown needs, without the session, so a session released unstopped ends too.
@@ -675,6 +681,7 @@ public final class VrStreamSession: @unchecked Sendable {
         let roomScreen: VrRoomScreenFeed
         let headset: VrHeadsetPort
         let levels: VrLevels
+        let gaze: VrGaze
         let controllers: VrControllersPort?
         let released: DispatchGroup
         let releaseWaitS: Double
@@ -684,7 +691,7 @@ public final class VrStreamSession: @unchecked Sendable {
         var placesHands: Bool { shared.withLockUnchecked { $0.hands } }
 
         /// Takes the link out of `shared`, so no state goes to it, and waits out a send under way.
-        /// Nil when `link` is given and is not the live one.
+        /// The gaze goes off. Nil when `link` is given and is not the live one.
         func detachLink(if link: VrStreamLink? = nil) -> VrStreamLink? {
             let detached = shared.withLockUnchecked { s -> VrStreamLink? in
                 guard let live = s.link, link == nil || live === link else { return nil }
@@ -692,6 +699,7 @@ public final class VrStreamSession: @unchecked Sendable {
                 return live
             }
             poseQueue.sync {}
+            if detached != nil { gaze.linkLost() }
             return detached
         }
 
@@ -709,6 +717,7 @@ public final class VrStreamSession: @unchecked Sendable {
             let placesHands = placesHands
             let releaseEnd = DispatchTime.now() + releaseWaitS + (placesHands ? VrStreamSession.handsWaitS : 0)
             link?.close(quit: true)
+            gaze.end() // before the hold, so no gaze is read while the player reads the end
             let worn = headset.worn
             let holds = shared.withLockUnchecked { s -> Bool in
                 guard worn, !s.holdsNothing else { return false }

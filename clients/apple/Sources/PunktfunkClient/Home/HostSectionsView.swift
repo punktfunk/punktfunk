@@ -38,6 +38,8 @@ struct HostSectionsView: View {
     @State private var outcome: (title: String, message: String)?
     /// "Link copied", a moment over the page's foot (`DoneLine`).
     @State private var linkCopied: String?
+    /// A VR start that waits for the answer about gaze (`VrGazeQuestion`).
+    @State private var vrGazeAsk: VrGazeAsk?
     #if os(tvOS)
     @FocusState private var focusedSection: HostSection?
     #endif
@@ -106,6 +108,7 @@ struct HostSectionsView: View {
             Text(outcome?.message ?? "")
         }
         .modifier(DoneLine(line: $linkCopied))
+        .modifier(VrGazeQuestion(ask: $vrGazeAsk))
         .onAppear {
             if let host = store.hosts.first(where: { $0.id == hostID }) {
                 hostPower.refresh(host)
@@ -192,7 +195,7 @@ struct HostSectionsView: View {
                     outcome = (String(localized: L10n.appleHostcardActionFailedTitle), $0)
                 },
                 linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) }
-            ).startingVr(host))
+            ).startingVr(host, asking: $vrGazeAsk))
     }
 
     /// A power action on its `HostOffers.route`, as the grid runs it.

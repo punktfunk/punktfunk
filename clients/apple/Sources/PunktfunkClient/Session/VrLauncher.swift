@@ -2,16 +2,21 @@
 // which waits for the headset, shows the stream's window and ends it on every way out.
 
 #if os(macOS)
-import Foundation
 import PunktfunkKit
+import SwiftUI
 
 @MainActor
 enum VrLauncher {
     /// Dials with this Mac's identity and the host's pins, on the settings a normal connect with
     /// `preset` resolves; `VrDial.offer` says which of them a VR stream takes. A host a window
-    /// already streams is left alone: the host would end that stream for this one.
-    static func start(_ host: StoredHost, preset: PresetSelection) {
+    /// already streams is left alone: the host would end that stream for this one. The first start
+    /// on this Mac waits in `asking` for the player's answer about gaze.
+    static func start(_ host: StoredHost, preset: PresetSelection, asking: Binding<VrGazeAsk?>) {
         guard !SessionModel.isStreaming(host.id) else { return }
+        guard VrGazeConsent.isAsked() else {
+            asking.wrappedValue = VrGazeAsk { start(host, preset: preset, asking: asking) }
+            return
+        }
         let settings = EffectiveSettings.resolve(
             host: host, selection: preset, catalog: PresetStore.shared.catalog)
         let advanced = UserDefaults.standard.bool(forKey: DefaultsKey.advancedStats)

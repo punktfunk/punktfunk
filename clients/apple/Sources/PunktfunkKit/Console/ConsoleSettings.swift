@@ -35,10 +35,12 @@ public enum ConsoleSettings {
         return j
     }
 
-    /// The console saved a document: keep it whole as the next base, and fold every key this
-    /// app owns back into its own defaults. An unknown value is left alone rather than stored.
+    /// The console saved a document: keep it as the next base, whole but for the consent to share
+    /// gaze, and fold every key this app owns back into its own defaults. An unknown value is left
+    /// alone rather than stored.
     public static func apply(_ j: [String: Any], _ defaults: UserDefaults = .standard) {
-        defaults.set(j.compactMapValues(plist), forKey: documentKey)
+        let base = j.filter { $0.key != "vr_share_gaze" }
+        defaults.set(base.compactMapValues(plist), forKey: documentKey)
         for field in fields { field.read(j, defaults) }
         if let name = j["compositor"] as? String, let tag = compositorTag(name) {
             defaults.set(tag, forKey: DefaultsKey.compositor)
@@ -195,6 +197,14 @@ public enum ConsoleSettings {
         .bool("android.sc2_capture", DefaultsKey.sc2Capture, SettingDefault.sc2Capture),
         .bool("visionos.spatial_audio", DefaultsKey.spatialAudio, SettingDefault.spatialAudio),
         .string("visionos.screen", DefaultsKey.screen, SettingDefault.screen),
+        // Never read back: a document the console was handed before the player took the consent
+        // back would give it again, and one from before the question would answer it.
+        Field(
+            write: { j, d in
+                j["vr_share_gaze"] = d.object(forKey: DefaultsKey.vrShareGaze) as? Bool
+                    ?? SettingDefault.vrShareGaze
+            },
+            read: { _, _ in }),
     ]
 
     // MARK: - the two that differ
