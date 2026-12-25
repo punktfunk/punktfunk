@@ -239,8 +239,9 @@ impl EncodeConfig {
         self.bitrate_bps.min(u64::from(u32::MAX)) as u32
     }
 
-    /// `AVEncCommonBufferSize`, in bits as FFmpeg passes it. Microsoft's encoder pages say
-    /// bytes; `mf_live_buffer_size_unit` shows which one an MFT reads.
+    /// `AVEncCommonBufferSize`, in bits as FFmpeg passes it. Intel's MFTs read bytes, so theirs
+    /// is eight frames; NVIDIA's ignore it. Bytes are no option: Intel's HEVC MFT fails the next
+    /// input when a frame does not fit (`mf_live_buffer_size_unit`).
     fn vbv_bits(&self) -> u32 {
         (self.bitrate_bps as f64 / f64::from(self.fps.max(1)) * self.vbv_frames)
             .clamp(1.0, f64::from(u32::MAX)) as u32
@@ -374,10 +375,9 @@ const fn pack2(hi: u32, lo: u32) -> u64 {
 /// The capture video processor's NV12 is BT.709 at `cfg.full_range`. Tagged on both types so
 /// the MFT writes it into the SPS colour description.
 ///
-/// AMD's MFT gets the tags too. A client reads a stream without them as studio range, so a
-/// full-range stream would show crushed blacks and clipped whites. Chromium leaves the tags out
-/// because they crashed AMD's MFT (its commit `4c2d1fdf61`); whether they still do is open until
-/// `mf_live_colour_description` runs on an AMD GPU.
+/// AMD's MFT gets the tags too, though Chromium leaves them out for it. A client reads a stream
+/// without them as studio range, so a full-range stream would show crushed blacks and clipped
+/// whites. NVIDIA's HEVC MFT ignores the range tag: `mf_live_colour_description` fails there.
 fn tag_bt709(t: &IMFMediaType, cfg: &EncodeConfig) -> Result<()> {
     let range = if cfg.full_range {
         MFNominalRange_0_255

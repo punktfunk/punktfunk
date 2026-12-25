@@ -452,26 +452,25 @@ pub fn hdr_p010_selftest_at(w: u32, h: u32, vendor: Option<u32>) -> Result<()> {
     }
 }
 
-/// The first adapter with PCI vendor `want`; an error when none has it.
+/// The adapter with PCI vendor `want`; an error when none has it. The lowest LUID wins: a running
+/// virtual display lists its render GPU a second time, under a LUID made after the GPU's own.
 #[cfg(target_os = "windows")]
 pub(crate) fn vendor_adapter(want: u32) -> Result<windows::Win32::Graphics::Dxgi::IDXGIAdapter> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
     // SAFETY: `?`-checked DXGI calls; each adapter is owned by this function until returned.
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().context("dxgi factory")?;
-        for i in 0.. {
-            let Ok(adapter) = factory.EnumAdapters(i) else {
-                break;
-            };
-            if adapter.GetDesc().context("adapter desc")?.VendorId == want {
-                return Ok(adapter);
-            }
-        }
+        (0..)
+            .map_while(|i| factory.EnumAdapters(i).ok())
+            .filter_map(|a| a.GetDesc().ok().map(|d| (d, a)))
+            .filter(|(d, _)| d.VendorId == want)
+            .min_by_key(|(d, _)| (d.AdapterLuid.HighPart, d.AdapterLuid.LowPart))
+            .map(|(_, a)| a)
+            .with_context(|| format!("no adapter with vendor id {want:#x}"))
     }
-    bail!("no adapter with vendor id {want:#x}")
 }
 
-/// A hardware device for a self-test: the first adapter with PCI vendor `vendor` (an error when
+/// A hardware device for a self-test: the adapter with PCI vendor `vendor` (an error when
 /// none has it), or the default one when `vendor` is `None`. Prints which adapter it got, since
 /// a PASS speaks only for that GPU.
 #[cfg(target_os = "windows")]

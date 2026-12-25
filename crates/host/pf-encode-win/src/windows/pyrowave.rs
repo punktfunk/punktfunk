@@ -833,6 +833,8 @@ mod tests {
 
     /// A device of `kind`; a hardware one on [`live_adapter`](crate::smoke_d3d11::live_adapter).
     fn d3d11(kind: D3D_DRIVER_TYPE) -> (ID3D11Device, ID3D11DeviceContext) {
+        // A refused open names its step in PyroWave's own log.
+        let _ = tracing_subscriber::fmt().with_test_writer().try_init();
         let mut device: Option<ID3D11Device> = None;
         let mut context: Option<ID3D11DeviceContext> = None;
         let (adapter, kind) = match kind {

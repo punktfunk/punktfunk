@@ -478,15 +478,15 @@ mod tests {
         }
     }
 
-    /// An MFT refuses a device made without video support, and the open reports it instead of
-    /// answering "opened" for an encoder that fails every submit.
+    /// An MFT that refuses the size is a refused open, not an "opened" encoder that fails every
+    /// submit.
     #[test]
     #[ignore = "needs a hardware Media Foundation encoder"]
     fn a_media_foundation_refusal_is_no_backend() {
         use windows::Win32::Foundation::HMODULE;
         use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
         use windows::Win32::Graphics::Direct3D11::{
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
         };
         let mut device = None;
         // SAFETY: plain device creation; the out-param is a live local checked below.
@@ -495,7 +495,7 @@ mod tests {
                 None,
                 D3D_DRIVER_TYPE_HARDWARE,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                 None,
                 D3D11_SDK_VERSION,
                 Some(&mut device),
@@ -506,17 +506,21 @@ mod tests {
         .expect("a GPU");
         let device = device.expect("device");
         let adapter = AdapterId::of(&device).expect("adapter");
-        let req = SetEncodeRequest {
-            codec: wire::codec::H264,
-            bit_depth: 8,
-            width: 1280,
-            height: 720,
-            fps: 60,
-            bitrate_kbps: 20_000,
-            backends: [backend::MEDIA_FOUNDATION, 0, 0, 0],
-            ..SetEncodeRequest::zeroed()
+        let open = |width, height| {
+            let req = SetEncodeRequest {
+                codec: wire::codec::H264,
+                bit_depth: 8,
+                width,
+                height,
+                fps: 60,
+                bitrate_kbps: 20_000,
+                backends: [backend::MEDIA_FOUNDATION, 0, 0, 0],
+                ..SetEncodeRequest::zeroed()
+            };
+            open_listed(&req, &adapter, &device, &|_| None).map(|_| ())
         };
-        let Err(reply) = open_listed(&req, &adapter, &device, &|_| None) else {
+        assert!(open(1280, 720).is_ok(), "the MFT takes 720p");
+        let Err(reply) = open(16_384, 16_384) else {
             panic!("the open answered before the MFT did");
         };
         assert_eq!(reply.status, wire::SET_ENCODE_NO_BACKEND);
