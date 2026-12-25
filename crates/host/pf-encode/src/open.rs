@@ -125,6 +125,9 @@ impl Encoder for TrackedEncoder {
     fn can_submit(&self) -> bool {
         self.inner.can_submit()
     }
+    fn complete_at_submit(&self) -> bool {
+        self.inner.complete_at_submit()
+    }
     fn set_au_wake(&mut self, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
         self.inner.set_au_wake(wake)
     }

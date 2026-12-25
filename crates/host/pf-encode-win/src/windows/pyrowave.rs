@@ -574,6 +574,10 @@ impl Encoder for PyroWaveEncoder {
         Ok(self.pending.pop_front())
     }
 
+    fn complete_at_submit(&self) -> bool {
+        true
+    }
+
     // Cutting lives in [`AuStream`] (compiles on every platform). This file cannot be built
     // off Windows, so the helper is the verified path.
     fn supports_chunked_poll(&self) -> bool {

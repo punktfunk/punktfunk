@@ -347,6 +347,8 @@ struct Scripted {
     huge_poll: u32,
     /// Gives out no access unit until it is reset.
     silent: bool,
+    at_submit: bool,
+    full: bool,
 }
 
 fn scripted() -> (Scripted, Arc<Mutex<String>>) {
@@ -358,6 +360,8 @@ fn scripted() -> (Scripted, Arc<Mutex<String>>) {
         bad_poll: |_| false,
         huge_poll: 0,
         silent: false,
+        at_submit: false,
+        full: false,
     };
     (enc, log)
 }
@@ -370,6 +374,14 @@ impl Encoder for Scripted {
     fn submit_indexed(&mut self, frame: &CapturedFrame, wire_index: u32) -> anyhow::Result<()> {
         lock(&self.log).push('s');
         self.inner.submit_indexed(frame, wire_index)
+    }
+
+    fn can_submit(&self) -> bool {
+        !self.full
+    }
+
+    fn complete_at_submit(&self) -> bool {
+        self.at_submit
     }
 
     fn request_keyframe(&mut self) {
@@ -680,6 +692,24 @@ fn a_dropped_access_unit_spends_its_index() {
     enc.huge_poll = 1;
     let (aus, _) = run(&mem, &session, enc, frames(4), true);
     assert_eq!(aus, [(101, WHOLE), (102, KEY), (103, WHOLE)]);
+}
+
+/// A finished access unit leaves before the next submit where that submit would block: on a
+/// backend that encodes inside `submit`, or on one with no room. Every other backend is kept fed.
+#[test]
+fn a_submit_that_blocks_waits_for_the_publish() {
+    for (at_submit, full, calls) in [
+        (false, false, "sspp"),
+        (true, false, "spsp"),
+        (false, true, "spsp"),
+    ] {
+        let mem = Mem::new();
+        let session = session(&mem, 100);
+        let (mut enc, log) = scripted();
+        (enc.at_submit, enc.full) = (at_submit, full);
+        run(&mem, &session, enc, frames(2), true);
+        assert_eq!(*lock(&log), calls, "at submit: {at_submit}, full: {full}");
+    }
 }
 
 /// A frame taken for a recovery ask and then lost leaves the ask standing, whether the section

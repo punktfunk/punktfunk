@@ -367,6 +367,14 @@ impl Drive<'_> {
                 break;
             }
             self.drain_ctl();
+            // The next submit would block with a finished AU in hand: for a whole encode, or
+            // until the encoder's input has room.
+            if !self.inflight.is_empty()
+                && (self.enc.complete_at_submit() || !self.enc.can_submit())
+                && self.publish_ready()
+            {
+                continue;
+            }
             // Room and a frame: submit it. Publishing comes second so a burst keeps the encoder
             // fed, and the AU of the frame before it is retrieved on the very next turn.
             if self.inflight.len() < MAX_INFLIGHT

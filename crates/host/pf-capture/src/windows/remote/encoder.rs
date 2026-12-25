@@ -593,6 +593,11 @@ impl Encoder for EncoderProxy {
         true
     }
 
+    fn complete_at_submit(&self) -> bool {
+        // The host submits nothing here.
+        false
+    }
+
     fn set_au_wake(&mut self, _wake: Option<Arc<dyn Fn() + Send + Sync>>) {
         // `ready_aus` waits on the section's own event.
     }

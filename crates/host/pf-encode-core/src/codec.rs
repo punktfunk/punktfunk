@@ -317,6 +317,12 @@ pub trait Encoder: Send {
     fn can_submit(&self) -> bool {
         true
     }
+    /// Whether an access unit is complete once [`submit`](Self::submit) returns. The Windows
+    /// session loop then publishes it before the next submit, which blocks for a whole encode.
+    /// Default `false`: a submit only queues, and the loop keeps the encoder fed first.
+    fn complete_at_submit(&self) -> bool {
+        false
+    }
     /// The loop's wake for a pipelined access unit: the backend calls it, from any thread,
     /// once [`poll`](Self::poll) would return that AU, so the loop collects it between ticks.
     /// Kept across rebuilds; `None` clears it. Default: ignored, the AU waits for the next tick.
