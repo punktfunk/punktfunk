@@ -84,6 +84,21 @@ impl std::fmt::Display for TerminalEncoderError {
 
 impl std::error::Error for TerminalEncoderError {}
 
+/// Marker in a `poll` error's `anyhow` chain: the encoder dropped the oldest frame it owes. No
+/// later frame refers to it, so the loop forgets it and rebuilds nothing. Frames already
+/// submitted then go out one wire index lower than `submit_indexed` named, so an encoder that
+/// invalidates references by index never returns it.
+#[derive(Clone, Copy, Debug)]
+pub struct FrameDropped;
+
+impl std::fmt::Display for FrameDropped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the encoder dropped a frame")
+    }
+}
+
+impl std::error::Error for FrameDropped {}
+
 /// Codecs the active GPU can encode. AV1 encode is narrow — probe, don't assume.
 /// All-`false` means the probe found nothing (GPU unusable at probe time), not
 /// "zero codecs"; `pf_encode` maps that to the static superset.

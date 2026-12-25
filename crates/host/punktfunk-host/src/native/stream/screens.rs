@@ -1200,6 +1200,10 @@ fn stream_screen(
             let au = match enc.poll() {
                 Ok(Some(au)) => au,
                 Ok(None) => break,
+                Err(e) if e.is::<crate::encode::FrameDropped>() => {
+                    inflight.pop_front();
+                    continue;
+                }
                 Err(e) => {
                     poll_err = Some(e);
                     break;

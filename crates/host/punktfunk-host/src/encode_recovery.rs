@@ -816,6 +816,99 @@ pub(crate) mod tests {
         }
     }
 
+    /// What a [`TwoSlots`] poll answers.
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) enum Answer {
+        Unit,
+        Nothing,
+        Dropped,
+    }
+
+    /// What a [`TwoSlots`] was asked.
+    #[derive(Default)]
+    pub(crate) struct SlotAsks {
+        /// The wire index of each submit.
+        pub(crate) submits: Vec<u32>,
+        pub(crate) resets: u32,
+        pub(crate) keyframes: u32,
+    }
+
+    /// An encoder with room for two frames, whose polls answer from `script` and nothing after
+    /// it. A submit without room panics. The last answer sets `done`.
+    pub(crate) struct TwoSlots {
+        script: std::collections::VecDeque<Answer>,
+        owed: usize,
+        asks: std::sync::Arc<std::sync::Mutex<SlotAsks>>,
+        done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl TwoSlots {
+        pub(crate) fn new(
+            script: &[Answer],
+            done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        ) -> (Self, std::sync::Arc<std::sync::Mutex<SlotAsks>>) {
+            let asks = std::sync::Arc::<std::sync::Mutex<SlotAsks>>::default();
+            let enc = TwoSlots {
+                script: script.iter().copied().collect(),
+                owed: 0,
+                asks: asks.clone(),
+                done,
+            };
+            (enc, asks)
+        }
+    }
+
+    impl crate::encode::Encoder for TwoSlots {
+        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> anyhow::Result<()> {
+            unreachable!("the loop numbers every submit")
+        }
+        fn submit_indexed(
+            &mut self,
+            _frame: &crate::capture::CapturedFrame,
+            wire_index: u32,
+        ) -> anyhow::Result<()> {
+            assert!(self.can_submit(), "submitted to a full encoder");
+            self.asks.lock().unwrap().submits.push(wire_index);
+            self.owed += 1;
+            Ok(())
+        }
+        fn can_submit(&self) -> bool {
+            self.owed < 2
+        }
+        fn poll(&mut self) -> anyhow::Result<Option<crate::encode::EncodedFrame>> {
+            let answer = self.script.pop_front().unwrap_or(Answer::Nothing);
+            if self.script.is_empty() {
+                self.done.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            if matches!(answer, Answer::Nothing) {
+                return Ok(None);
+            }
+            self.owed -= 1;
+            if matches!(answer, Answer::Dropped) {
+                return Err(anyhow::Error::new(crate::encode::FrameDropped).context("frame 0"));
+            }
+            Ok(Some(crate::encode::EncodedFrame {
+                data: vec![0; 8],
+                pts_ns: 0,
+                keyframe: false,
+                recovery_anchor: false,
+                recovery_point: false,
+                recovery_close: false,
+                chunk_aligned: false,
+            }))
+        }
+        fn flush(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn reset(&mut self) -> bool {
+            self.asks.lock().unwrap().resets += 1;
+            true
+        }
+        fn request_keyframe(&mut self) {
+            self.asks.lock().unwrap().keyframes += 1;
+        }
+    }
+
     /// A quiet tick costs nothing. A stall rebuilds the encoder, runs the caller's hook between
     /// the rebuild and the keyframe ask, and hands back the backoff.
     #[test]

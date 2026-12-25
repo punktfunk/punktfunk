@@ -613,6 +613,33 @@ fn the_stream_signals_the_buffer_range_and_session_colour() {
     }
 }
 
+/// One dropped frame costs that frame alone, and a dropped keyframe is made again. A second
+/// drop in a row is a failure.
+#[test]
+#[ignore = "needs the media engine"]
+fn one_dropped_frame_is_forgiven() {
+    let mut enc = VtEncoder::open(&params(Codec::H265, 640, 360, 4_000_000)).unwrap();
+    // The frame is encoded; its output is replaced by a drop.
+    let drop_one = |enc: &mut VtEncoder, n: u32| {
+        enc.submit(&cpu_frame(640, 360, n)).expect("submit");
+        let mut out = (enc.session.shared.take(Duration::from_secs(3))).expect("an output");
+        (out.dropped, out.sample) = (true, None);
+        enc.session.shared.push(out);
+        enc.poll().err().expect("dropped")
+    };
+    assert!(drop_one(&mut enc, 0).is::<FrameDropped>());
+    assert!(enc.force_kf, "the keyframe is owed again");
+    let aus = run(&mut enc, (1..3).map(|n| cpu_frame(640, 360, n)), |_, _| {});
+    assert_eq!(
+        aus.iter().map(|a| a.keyframe).collect::<Vec<_>>(),
+        [true, false]
+    );
+    assert!(drop_one(&mut enc, 3).is::<FrameDropped>());
+    assert!(!enc.force_kf, "nothing refers to a dropped frame");
+    assert!(!drop_one(&mut enc, 4).is::<FrameDropped>());
+    assert!(enc.force_kf);
+}
+
 /// A 10-bit HDR session over P010 buffers: Main 10, BT.2020 PQ, and the mastering volume on
 /// each keyframe once the capturer hands one over.
 #[test]

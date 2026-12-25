@@ -2266,7 +2266,8 @@ impl GsLoop<'_> {
     }
 
     /// Drain every access unit the encoder has ready, numbered on from `au_seq`. A poll error
-    /// comes back beside the units drained before it, for the stall recovery. A unit's
+    /// comes back beside the units drained before it, for the stall recovery. A frame the
+    /// encoder dropped is no longer owed. A unit's
     /// processing clock starts at `tick_start`, or at its OS present when the `driver`
     /// encoded it, since that encode ran before the tick began.
     fn poll_aus(&mut self, tick_start: Instant, driver: bool) -> (AuBatch, Option<anyhow::Error>) {
@@ -2275,6 +2276,10 @@ impl GsLoop<'_> {
             let au = match self.video.enc.poll() {
                 Ok(Some(au)) => au,
                 Ok(None) => return (aus, None),
+                Err(e) if e.is::<encode::FrameDropped>() => {
+                    self.video.wire.inflight = self.video.wire.inflight.saturating_sub(1);
+                    continue;
+                }
                 Err(e) => return (aus, Some(e)),
             };
             let ft = if au.keyframe {
