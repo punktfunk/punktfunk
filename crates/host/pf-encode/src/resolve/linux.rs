@@ -1084,6 +1084,7 @@ mod tests {
         Resolved::new(ResolveInputs {
             pref: pref.into(),
             gpu: String::new(),
+            adapter: None,
             node: std::path::PathBuf::new(),
             vulkan_row: true,
             nvidia: false,
@@ -1333,6 +1334,7 @@ mod tests {
         ResolveInputs {
             pref: pref.into(),
             gpu: "card0".into(),
+            adapter: None,
             node: std::path::PathBuf::new(),
             vulkan_row: true,
             nvidia: false,
