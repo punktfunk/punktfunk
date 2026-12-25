@@ -26,7 +26,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use windows::core::{implement, Interface, GUID};
+use windows::core::{implement, w, Interface, GUID};
 use windows::Win32::Foundation::{E_NOTIMPL, LUID, S_OK};
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Resource, ID3D11Texture2D,
@@ -44,21 +44,21 @@ use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFMediaType, IMFSample,
     IMFShutdown, IMFTransform, MEExtendedType, METransformHaveOutput, METransformNeedInput,
     MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType,
-    MFCreateSample, MFMediaType_Video, MFNominalRange_0_255, MFNominalRange_16_235,
-    MFSampleExtension_CleanPoint, MFStartup, MFTEnum2, MFT_FRIENDLY_NAME_Attribute,
-    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-    MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709, MFSTARTUP_LITE,
-    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG_HARDWARE,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
-    MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
-    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MF_E_NOTACCEPTING,
-    MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE,
-    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC,
-    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
+    MFCreateSample, MFLockSharedWorkQueue, MFMediaType_Video, MFNominalRange_0_255,
+    MFNominalRange_16_235, MFSampleExtension_CleanPoint, MFStartup, MFTEnum2,
+    MFT_FRIENDLY_NAME_Attribute, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+    MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
+    MFVideoTransferMatrix_BT709, MFSTARTUP_LITE, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID,
+    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_MESSAGE_COMMAND_DRAIN,
+    MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_REGISTER_TYPE_INFO, MF_E_NOTACCEPTING, MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AVG_BITRATE,
+    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
+    MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
+    MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 use windows::Win32::System::Variant::VARIANT;
@@ -108,6 +108,23 @@ pub(crate) fn mf_startup() -> Result<()> {
     })
     .clone()
     .map_err(|e| anyhow!(e))
+}
+
+/// The multithreaded work queue the event sink runs on, in the MMCSS class of the driver's encode
+/// thread, so a finished AU does not wait behind a game. `None` when MMCSS refuses this process.
+/// Never unlocked: the process has one queue per class, and every session shares it.
+fn sink_queue() -> Option<u32> {
+    static QUEUE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *QUEUE.get_or_init(|| {
+        let (mut task, mut queue) = (0u32, 0u32);
+        // SAFETY: a static class name and two live locals as out-params. The caller holds a
+        // generator from an activated MFT, so `MFStartup` has run.
+        let locked = unsafe { MFLockSharedWorkQueue(w!("Distribution"), 0, &mut task, &mut queue) };
+        if let Err(e) = &locked {
+            tracing::warn!(error = %e, "no media-class work queue for encoder output");
+        }
+        locked.is_ok().then_some(queue)
+    })
 }
 
 /// Join the MTA on this thread. A hardware MFT must be created in a multi-threaded
@@ -452,9 +469,17 @@ unsafe impl Sync for Shared {}
 struct EventSink(Arc<Shared>);
 
 impl IMFAsyncCallback_Impl for EventSink_Impl {
-    fn GetParameters(&self, _flags: *mut u32, _queue: *mut u32) -> windows::core::Result<()> {
-        // "Use the defaults" — the documented answer for a callback with no queue preference.
-        Err(E_NOTIMPL.into())
+    /// Run `Invoke` on [`sink_queue`]. The queue is multithreaded, and events still arrive one at
+    /// a time: `Invoke` asks for the next one as its last step.
+    fn GetParameters(&self, flags: *mut u32, queue: *mut u32) -> windows::core::Result<()> {
+        // The documented answer for a callback with no queue preference.
+        let id = sink_queue().ok_or(E_NOTIMPL)?;
+        // SAFETY: MF passes two valid out-params for the length of this call.
+        unsafe {
+            flags.write(0);
+            queue.write(id);
+        }
+        Ok(())
     }
 
     fn Invoke(&self, result: windows::core::Ref<IMFAsyncResult>) -> windows::core::Result<()> {
