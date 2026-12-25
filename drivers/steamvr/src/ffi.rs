@@ -32,6 +32,10 @@ pub struct PfPose {
 pub struct PfDisplay {
     pub eye_width: u32,
     pub eye_height: u32,
+    /// The size SteamVR gives a game for an eye's picture. The stream's is `eye_width` by
+    /// `eye_height`, which the window and the viewports keep.
+    pub named_width: u32,
+    pub named_height: u32,
     /// Per eye: left, right, top, bottom tangents.
     pub projection: [[f32; 4]; 2],
 }
@@ -87,7 +91,7 @@ pub struct LayerEye {
     pub prediction_s: f32,
 }
 
-const _: () = assert!(size_of::<PfPose>() == 120 && size_of::<PfDisplay>() == 40);
+const _: () = assert!(size_of::<PfPose>() == 120 && size_of::<PfDisplay>() == 48);
 const _: () = assert!(size_of::<SwapDesc>() == 16 && size_of::<SwapSet>() == 32);
 const _: () = assert!(size_of::<LayerEye>() == 152 && std::mem::offset_of!(LayerEye, pose) == 96);
 
@@ -431,6 +435,8 @@ mod tests {
         eyes: Vec<(u64, String)>,
         /// Each update of such a component: its handle, the data and the offset.
         gazes: Vec<(u64, EyeData, f64)>,
+        /// The device and the size of each `SetRecommendedRenderTargetSize`.
+        sizes: Vec<(u32, [u32; 2])>,
     }
 
     thread_local! {
@@ -464,6 +470,7 @@ mod tests {
         heard: Vec::new(),
         eyes: Vec::new(),
         gazes: Vec::new(),
+        sizes: Vec::new(),
     });
 
     /// No panic, since vrserver's functions call it: one that unwinds out of them ends the process.
@@ -480,6 +487,7 @@ mod tests {
                 (0, device_added as *const c_void),
                 (1, pose_told as *const c_void),
                 (5, next_event as *const c_void),
+                (11, size_told as *const c_void),
             ]),
             object(&[
                 (1, write_props as *const c_void),
@@ -573,6 +581,11 @@ mod tests {
     /// `TrackedDevicePoseUpdated`.
     extern "C" fn pose_told(_: usize, id: u32, _: *const c_void, _: u32) {
         seen().poses.push(id);
+    }
+
+    /// `SetRecommendedRenderTargetSize`.
+    extern "C" fn size_told(_: usize, id: u32, width: u32, height: u32) {
+        seen().sizes.push((id, [width, height]));
     }
 
     /// `PollNextEvent`. The event carries zeroes for its data.
@@ -719,6 +732,21 @@ mod tests {
             .collect();
         assert_eq!(shim, ours);
         assert_eq!(ours.len() * size_of::<usize>(), size_of::<Calls>());
+    }
+
+    /// A session's display tells SteamVR the size a game is to draw, not the stream's.
+    #[test]
+    fn vrserver_hears_the_size_a_game_is_to_draw() {
+        let _ = *PROVIDER;
+        let display = PfDisplay {
+            eye_width: 2000,
+            eye_height: 2040,
+            named_width: 2546,
+            named_height: 2430,
+            ..PfDisplay::default()
+        };
+        display_changed(9, &display);
+        assert_eq!(seen().sizes, [(9, [2546, 2430])]);
     }
 
     /// Through the shim, each hand's device of each kind is its own: the serial number it is added

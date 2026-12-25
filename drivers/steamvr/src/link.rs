@@ -10,6 +10,7 @@
 use crate::ffi::log;
 use pf_vr_proto::driver::{DriverLink, Event, Lent, LinkError};
 use pf_vr_proto::msg::{dashboard, FormatModifier, Haptic, Health, Pool, SessionStart};
+use pf_vr_proto::shape::{is_window, FLAT};
 use pf_vr_proto::shm::PoseReader;
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
@@ -278,7 +279,7 @@ fn serve(shared: &Shared, events: &mut impl Events) -> Option<LinkError> {
                         s.session, s.eye_width, s.eye_height, s.refresh_mhz
                     ));
                     events.gone();
-                    shared.state().session = Some(s);
+                    shared.state().session = Some(squeezable(s));
                 }
                 Event::Pool(_) => {}
                 Event::SessionEnd => {
@@ -298,6 +299,15 @@ fn serve(shared: &Shared, events: &mut impl Events) -> Option<LinkError> {
         }
     }
     None
+}
+
+/// `s`, flat when the curve can't squeeze a window of its headset. The link takes any finite one.
+fn squeezable(mut s: SessionStart) -> SessionStart {
+    if s.strongest_shape != FLAT && !s.projection.into_iter().all(is_window) {
+        log("a window of this headset can't be squeezed: its pictures stay flat");
+        s.strongest_shape = FLAT;
+    }
+    s
 }
 
 fn copy(lent: &Lent) -> std::io::Result<(Pool, Vec<OwnedFd>)> {
@@ -464,6 +474,22 @@ mod tests {
         shared.stop();
         thread.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One bad window, of either eye, keeps the whole session flat.
+    #[test]
+    fn a_session_with_a_bad_window_stays_flat() {
+        let mut s = spec().headset;
+        s.strongest_shape = [0.8, 1.0];
+        assert_eq!(squeezable(s), s);
+        for eye in 0..2 {
+            for bad in [[0.0; 4], [1.0, -1.0, -1.0, 1.0], [-1.0, 1.0, -1e38, 1e38]] {
+                let mut s = s;
+                s.projection[eye] = bad;
+                let got = squeezable(s);
+                assert_eq!((got.strongest_shape, got.projection), (FLAT, s.projection));
+            }
+        }
     }
 
     /// The dashboard's state is unknown until SteamVR's first event, whichever it is, then follows

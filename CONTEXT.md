@@ -256,6 +256,10 @@ picture follows the headset's lens. Both eyes share one shape.
 In the middle each of the game's pixels can keep a stream pixel of its own. At the rim many of
 them share one.
 
+**Named size**: the size of an eye's picture that the VR driver tells SteamVR, which tells games. It
+is larger than the stream's where a shape can keep more of a game's pixels, and the stream's own in
+a flat session.
+
 **Strongest shape**: the largest number the client reads on each axis. The client takes a frame
 whose shape is over it as flat. A client that names none gets flat pictures.
 

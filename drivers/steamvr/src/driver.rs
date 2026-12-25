@@ -21,6 +21,7 @@ use crate::pose;
 use crate::present::{FrameEvents, Frames};
 use pf_vr_proto::msg::SessionStart;
 use pf_vr_proto::pose::PoseSample;
+use pf_vr_proto::shape::named_size;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -36,6 +37,8 @@ const INIT_WAIT: Duration = Duration::from_millis(500);
 pub const FALLBACK_DISPLAY: PfDisplay = PfDisplay {
     eye_width: 1920,
     eye_height: 1920,
+    named_width: 1920,
+    named_height: 1920,
     projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
 };
 
@@ -259,12 +262,13 @@ impl Driver {
         match (step, session) {
             (Step::Add, _) if !ffi::add_hmd(SERIAL) => ffi::log("headset add refused by vrserver"),
             (Step::Show(container), Some(s)) => {
+                let display = display_of(&s);
                 ffi::log(&format!(
-                    "headset display for session {}: {}x{} per eye",
-                    s.session, s.eye_width, s.eye_height
+                    "headset display for session {}: {}x{} per eye, games are told {}x{}",
+                    s.session, s.eye_width, s.eye_height, display.named_width, display.named_height
                 ));
                 set_session_props(container, &s);
-                ffi::display_changed(self.id.load(Ordering::Relaxed), &display_of(&s));
+                ffi::display_changed(self.id.load(Ordering::Relaxed), &display);
             }
             _ => {}
         }
@@ -517,9 +521,13 @@ pub fn display() -> PfDisplay {
 }
 
 fn display_of(s: &SessionStart) -> PfDisplay {
+    let stream = [s.eye_width, s.eye_height];
+    let [named_width, named_height] = named_size(s.projection, stream, s.strongest_shape);
     PfDisplay {
         eye_width: s.eye_width,
         eye_height: s.eye_height,
+        named_width,
+        named_height,
         projection: s.projection,
     }
 }
@@ -578,6 +586,20 @@ mod tests {
             projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
             strongest_shape: pf_vr_proto::shape::FLAT,
         }
+    }
+
+    /// The stream keeps its size. A game is told it too in a flat session, and a larger one where
+    /// the client reads a shape.
+    #[test]
+    fn a_games_size_follows_the_strongest_shape() {
+        let mut s = session(1);
+        let sizes = |s: &SessionStart| {
+            let d = display_of(s);
+            [d.eye_width, d.eye_height, d.named_width, d.named_height]
+        };
+        assert_eq!(sizes(&s), [64, 32, 64, 32]);
+        s.strongest_shape = [1.0, 0.0];
+        assert_eq!(sizes(&s), [64, 32, 74, 32]);
     }
 
     /// A headset counts by its class, and ours by its serial never does.
