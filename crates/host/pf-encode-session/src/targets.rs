@@ -12,8 +12,9 @@
 //! [`Targets::framed`] scales: the scale pass runs where the converter would, before it, so a
 //! composed slot is no longer its own scratch and the pointer lands at source size first.
 
+use std::marker::PhantomData;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use pf_driver_proto::encode::{EncodeInput, Framing};
 use pf_encode_win::convert::{
@@ -26,12 +27,31 @@ use windows::Win32::Graphics::Direct3D11 as d3d;
 use windows::Win32::Graphics::Dxgi::Common as dxgi;
 use windows::core::{Interface as _, PCWSTR};
 
-use crate::{Fail, lock};
+use crate::Fail;
 
-/// Sources on one adapter can share a device's immediate context, and
-/// `SetMultithreadProtected` serialises single calls, not the draw sequences a pass issues.
-/// Held for each pass, always after the source's own state lock.
-static CTX: Mutex<()> = Mutex::new(());
+/// The device's own multithread lock, held for one pass. The immediate context is shared with the
+/// other sources on the device and with the vendor runtimes' threads, whose single calls would
+/// otherwise land between the pass's draws.
+///
+/// Order: the source's state lock, then this one. A runtime takes this lock while it holds locks
+/// of its own, so no encoder call and no wait runs under a `PassLock`.
+struct PassLock(d3d::ID3D11Multithread, PhantomData<*const ()>);
+
+impl PassLock {
+    fn enter(mt: &d3d::ID3D11Multithread) -> Self {
+        // SAFETY: a plain call on a live interface; `drop` leaves on this same thread, since the
+        // raw-pointer marker keeps the guard from being sent to another.
+        unsafe { mt.Enter() };
+        Self(mt.clone(), PhantomData)
+    }
+}
+
+impl Drop for PassLock {
+    fn drop(&mut self) {
+        // SAFETY: pairs the `Enter` in `enter`, on the thread that made it.
+        unsafe { self.0.Leave() };
+    }
+}
 
 /// The pointer a source blends: straight-alpha RGBA at its frame-relative top-left, negative
 /// past the frame's own. `serial` is the OS shape id.
@@ -245,6 +265,8 @@ pub struct Targets {
     kind: InputKind,
     dev: d3d::ID3D11Device,
     ctx: d3d::ID3D11DeviceContext,
+    /// `ctx`'s multithread lock, switched on in [`Self::new`]. See [`PassLock`].
+    mt: d3d::ID3D11Multithread,
     width: u32,
     height: u32,
     planes: Planes,
@@ -287,6 +309,13 @@ impl Targets {
             tracing::warn!("encode: converter build failed: {e:#}");
             (-2, "convert")
         };
+        let mt: d3d::ID3D11Multithread = ctx.cast().map_err(|e| {
+            tracing::warn!("encode: ID3D11Multithread failed: {e:?}");
+            (-2, "multithread")
+        })?;
+        // SAFETY: a device-wide flag on a live context. With it on, every other thread's call on
+        // the context waits for a `PassLock`.
+        let _ = unsafe { mt.SetMultithreadProtected(true) };
         let rt = d3d::D3D11_BIND_RENDER_TARGET.0 as u32;
         let planes = match kind {
             InputKind::Bgra | InputKind::Fp16 => {
@@ -383,6 +412,7 @@ impl Targets {
             kind,
             dev: dev.clone(),
             ctx: ctx.clone(),
+            mt,
             width: w,
             height: h,
             planes,
@@ -470,7 +500,7 @@ impl Targets {
         if converter && !self.scratch_holds_frame[i] {
             return Err((-2, "scratch"));
         }
-        let _ctx = lock(&CTX);
+        let _pass = PassLock::enter(&self.mt);
         if let Some((owner, (x, y, w, h))) = self.under
             && owner == i
         {
@@ -486,7 +516,7 @@ impl Targets {
             };
             // SAFETY: `dst` is this slot's live RGB image and `patch` holds exactly `w`×`h` of
             // it, saved at `(x, y)` from the same texture in `save_under`. Same device, whose
-            // immediate context is multithread-protected by whoever made it.
+            // immediate context `_pass` holds.
             unsafe {
                 self.ctx
                     .CopySubresourceRegion(&dst, 0, x, y, 0, patch, 0, Some(&region));
@@ -508,7 +538,7 @@ impl Targets {
     /// blend. `src` needs no bind flags beyond what the shader passes read through an SRV
     /// created per call.
     pub fn pass(&mut self, src: &Tex, i: usize, defer: bool) -> Result<(), Fail> {
-        let _ctx = lock(&CTX);
+        let _pass = PassLock::enter(&self.mt);
         self.deferred[i] = false;
         self.scratch_holds_frame[i] = false;
         // Fresh pixels: whatever the last blend on this slot covered is gone with them.
@@ -517,7 +547,7 @@ impl Targets {
         }
         if let (Planes::Composed(slots), None) = (&self.planes, &self.scale) {
             // SAFETY: `src` and the slot are live same-size textures on the same device, whose
-            // immediate context is multithread-protected by whoever made it.
+            // immediate context `_pass` holds.
             unsafe { self.ctx.CopyResource(&slots[i], src) };
             return Ok(());
         }
@@ -584,8 +614,8 @@ impl Targets {
             back: 1,
         };
         // SAFETY: `dst` is the slot's live RGB image at this target's size and format; `region`
-        // is clipped to it and no wider than the patch. Same device, whose immediate context is
-        // multithread-protected by whoever made it.
+        // is clipped to it and no wider than the patch. Same device, whose immediate context the
+        // caller's `PassLock` holds.
         unsafe {
             self.ctx
                 .CopySubresourceRegion(patch, 0, 0, 0, 0, dst, 0, Some(&region));
@@ -728,7 +758,7 @@ impl Targets {
         pts_ns: u64,
         cursor: Option<(CursorImage, f32)>,
     ) -> Result<CapturedFrame, Fail> {
-        let _ctx = lock(&CTX);
+        let _pass = PassLock::enter(&self.mt);
         if let Some((image, scale)) = cursor {
             self.blend(i, &image, scale);
         }
@@ -793,7 +823,6 @@ impl Drop for Targets {
         self.patch = None;
         self.blend = None;
         self.scale = None;
-        let _ctx = lock(&CTX);
         // SAFETY: a single call on the device's multithread-protected context.
         unsafe { self.ctx.Flush() };
     }
@@ -1013,6 +1042,31 @@ mod tests {
         t.blend(0, &pointer(200, 200), 0.0);
         t.restore_under(0).expect("restore");
         assert_eq!(read_back(&t, &ctx, w, h), clean);
+    }
+
+    /// Another thread's call on the context waits for the whole pass, not for one draw.
+    #[test]
+    fn a_pass_keeps_other_threads_off_the_context() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let Some((dev, ctx)) = device() else {
+            eprintln!("no D3D11 device (not even WARP) — skipping");
+            return;
+        };
+        let t = Targets::new(InputKind::Bgra, &dev, &ctx, (64, 64), 1, true).expect("targets");
+        let done = Arc::new(AtomicBool::new(false));
+        let pass = PassLock::enter(&t.mt);
+        let other = std::thread::spawn({
+            let done = done.clone();
+            move || {
+                // SAFETY: a single call on the live, multithread-protected context.
+                unsafe { ctx.Flush() };
+                done.store(true, Ordering::SeqCst);
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!done.load(Ordering::SeqCst), "a call landed inside a pass");
+        drop(pass);
+        other.join().expect("join");
     }
 
     /// A framed slot holds the source scaled to the encode size, and a pointer blended at
