@@ -770,7 +770,8 @@ impl StreamState {
     }
 
     /// Put back what prepare changed, a joiner's tenure among it, then announce the stall and
-    /// tell what still runs, as the plan's rollback says.
+    /// tell what still runs, as the plan's rollback says. The kept encoder was not polled while
+    /// the build ran, so its stall watch starts again; the frames it owes stay owed.
     fn roll_back(&mut self, plan: &RebuildPlan, prep: Prepared, t0: std::time::Instant) {
         let Before {
             plan: old_plan,
@@ -793,6 +794,7 @@ impl StreamState {
             d.vd.set_join_live(params.join_live);
         }
         (d.vd_params, d.tenure) = (params, tenure);
+        self.clock.watchdog.restart();
         if plan.rollback.gap {
             announce_gap_since(&self.ends.gap_tx, t0);
         }
@@ -2887,6 +2889,31 @@ pub(crate) mod tests {
                 "{codec:?} ({verdict:?})"
             );
         }
+    }
+
+    /// A failed build can outlast the stall window, and nothing polls the encoder meanwhile. The
+    /// kept encoder still owes its frames and is judged by the time after the build alone.
+    #[test]
+    fn a_kept_encoder_is_not_stalled_by_the_failed_builds_time() {
+        let mut f = super::super::swap::tests::fake();
+        let owed = f.st.clock.inflight.len();
+        assert!(owed > 0);
+        let (interval, long) = (
+            f.st.live.geometry.interval(),
+            std::time::Duration::from_secs(3),
+        );
+        let ask = RebuildAsk::Mode(ask(mode(WIDE, 60), None));
+        let plan = rebuild_plan::plan(&ask, &f.st.rebuild_facts()).expect("a rebuild");
+        let kept = f.st.perform(plan, ask, |st, _, _, _| {
+            st.clock.watchdog.age(long);
+            Err(anyhow::anyhow!("no output came up"))
+        });
+        assert!(matches!(kept, Ok(Rebuilt::Kept(_))));
+        let clock = &mut f.st.clock;
+        assert_eq!(clock.inflight.len(), owed);
+        assert_eq!(clock.watchdog.stalled(owed, 1, interval), None);
+        clock.watchdog.age(long);
+        assert!(clock.watchdog.stalled(owed, 1, interval).is_some());
     }
 
     /// U17: a mode build that loses its capture keeps the mode and view that ran and corrects

@@ -231,9 +231,12 @@ pub struct OpenParams {
 
 /// Hardware encoder. One per session, on the encode thread.
 pub trait Encoder: Send {
-    /// Submit one captured frame. Keep `frame` and its GPU payload alive until
-    /// this frame's AU returns from [`poll`](Self::poll): a stream-ordered
-    /// backend may still read the payload after `submit` returns.
+    /// Submit one captured frame. The caller may drop or reuse `frame` once this
+    /// returns, although the GPU may still read its payload. The backend covers
+    /// that read: it keeps its own hold on the buffer (`pf_frame::FrameHold`)
+    /// until the read is done, stays within the depth of
+    /// [`set_input_ring_depth`](Self::set_input_ring_depth), or copies the
+    /// payload.
     fn submit(&mut self, frame: &CapturedFrame) -> Result<()>;
     /// [`submit`](Self::submit) plus the wire frame index this AU will carry
     /// (packetizer stamp; client's loss reports / RFI name). Predicted as

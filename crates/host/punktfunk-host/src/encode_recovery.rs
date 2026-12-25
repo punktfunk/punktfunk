@@ -50,9 +50,16 @@ impl EncoderWatchdog {
         self.last_au_at = Instant::now();
     }
 
-    /// Restart the watch without refilling the budget: nothing is owed yet.
+    /// Restart the watch without refilling the budget: nothing is owed yet, or nothing polled
+    /// for what is.
     pub(crate) fn restart(&mut self) {
         self.last_au_at = Instant::now();
+    }
+
+    /// A fixture: the last AU came `by` longer ago.
+    #[cfg(test)]
+    pub(crate) fn age(&mut self, by: Duration) {
+        self.last_au_at = self.last_au_at.checked_sub(by).expect("the clock is older");
     }
 
     /// Why the loop should reset its encoder, or `None` while AUs keep coming: no AU for the
