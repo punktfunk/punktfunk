@@ -163,20 +163,27 @@ pub fn open_portal_monitor(
     // RemoteDesktop-capable desktops (KWin/GNOME) inherit that grant headlessly.
     // wlroots/Sway has no RemoteDesktop portal, so use a plain ScreenCast session.
     let anchored = crate::inject::default_backend() == crate::inject::Backend::Libei;
+    let policy = portal_policy(encoder, want_hdr, full_range);
+    pf_capture::open_portal_monitor(anchored, want_hdr, want_metadata_cursor, full_range, policy)
+}
+
+/// The zero-copy facts of a portal monitor mirror. The mirrored head is the box compositor's: on
+/// another GPU than the encoder's its frames are copied. For a software encoder, which reads CPU
+/// frames only, they always are.
+#[cfg(target_os = "linux")]
+fn portal_policy(
+    encoder: &crate::encode::Resolved,
+    want_hdr: bool,
+    full_range: bool,
+) -> pf_capture::ZeroCopyPolicy {
+    let off_gpu = crate::session_gpu::cpu_copy_reason(None, encoder).is_some();
     // Monitor mirrors never carry the native PyroWave plane (GameStream protocol).
     // Native NV12 stays off: this path does not resolve the codec, and GNOME/KWin
     // do not produce NV12 anyway.
-    pf_capture::open_portal_monitor(
-        anchored,
-        want_hdr,
-        want_metadata_cursor,
-        full_range,
-        pf_capture::ZeroCopyPolicy {
-            // The mirrored head is the box compositor's.
-            cpu_copy: crate::session_gpu::cpu_copy_reason(None, encoder).is_some(),
-            ..zero_copy_policy(encoder, false, false, None, 8, want_hdr, full_range)
-        },
-    )
+    pf_capture::ZeroCopyPolicy {
+        cpu_copy: off_gpu || !encoder.is_gpu(),
+        ..zero_copy_policy(encoder, false, false, None, 8, want_hdr, full_range)
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -738,6 +745,19 @@ fn capture_size(
 mod tests {
     use super::capture_size;
     use punktfunk_core::video_fit::{Reframe, VideoFit};
+
+    /// A software encoder reads CPU frames only, so a portal mirror hands it no GPU frame.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_portal_mirror_copies_for_a_software_encoder() {
+        use crate::session_launch::launch_rows::in_scratch_child_with;
+        const TEST: &str = "a_portal_mirror_copies_for_a_software_encoder";
+        if in_scratch_child_with(module_path!(), TEST, &[("PUNKTFUNK_ENCODER", "software")]) {
+            let encoder = crate::encode::resolve();
+            assert!(!encoder.is_gpu(), "the child runs on the software row");
+            assert!(super::portal_policy(&encoder, false, false).cpu_copy);
+        }
+    }
 
     /// A mirror of a 1080p head is captured at the picture the encoder sends, the head whole
     /// and unstretched, so the encoder frames nothing more; a view wider or taller than the
