@@ -1005,7 +1005,8 @@ impl NvSession {
         }
     }
 
-    /// Identity in the split-verdict cache: the ceiling key minus the split being decided.
+    /// Identity in the split-verdict cache: the ceiling key minus the split being decided, plus
+    /// the widest split this client takes.
     pub fn split_key(&self) -> SplitKey {
         SplitKey {
             gpu: self.gpu,
@@ -1015,6 +1016,7 @@ impl NvSession {
             fps: self.fps,
             bit_depth: self.bit_depth,
             chroma_444: self.chroma_444,
+            widest: widest_split(self.codec, self.encoder_engines, self.client_slices),
         }
     }
 
@@ -3372,6 +3374,21 @@ mod recovery_tests {
         assert_eq!(challenger(Codec::H265, 2), Some(crate::SPLIT_TWO_FORCED));
         assert_eq!(challenger(Codec::H265, 3), Some(crate::SPLIT_THREE_FORCED));
         assert_eq!(challenger(Codec::Av1, 2), Some(crate::SPLIT_THREE_FORCED));
+    }
+
+    /// A three-way split measured for a four-slice client serves the next one, and not a client
+    /// that takes two slices.
+    #[test]
+    fn a_split_verdict_stays_within_its_slice_limit() {
+        let session = |client| {
+            let mut s = NvSession::new(&API, Codec::H265, 1920, 1080, 60, 20_000_000, client);
+            (s.gpu, s.encoder_engines) = (0x5B_01, 3);
+            s
+        };
+        let three = crate::SPLIT_THREE_FORCED;
+        store_split_verdict(session(4).split_key(), three);
+        assert_eq!(session(2).resolve_shape(), crate::SPLIT_AUTO);
+        assert_eq!(session(4).resolve_shape(), three);
     }
 
     /// A session with completion events never arms sub-frame, so its log and its split say what

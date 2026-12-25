@@ -851,6 +851,8 @@ pub struct SplitKey {
     pub fps: u32,
     pub bit_depth: u8,
     pub chroma_444: bool,
+    /// [`crate::widest_split`]: a verdict serves only sessions measured under the same limit.
+    pub widest: u32,
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -932,6 +934,7 @@ mod tests {
             fps: 89,
             bit_depth: 8,
             chroma_444: false,
+            widest: M::NV_ENC_SPLIT_TWO_FORCED_MODE as u32,
         };
         let auto = M::NV_ENC_SPLIT_AUTO_MODE as u32;
         let two = M::NV_ENC_SPLIT_TWO_FORCED_MODE as u32;
