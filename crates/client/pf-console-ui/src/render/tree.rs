@@ -1701,7 +1701,7 @@ impl Tree {
         let held = self.held(node).filter(|_| glides);
         let l = *self.nodes.layout(node).expect("a laid-out node");
         // A scroll's viewport holds the plate's air at its left. Places are summed from the
-        // viewport's corner, as `MenuList` sums them, so that both round to the same float.
+        // viewport's corner: summed from the row's own, the last bit of the float differs.
         let air = match scroll.is_some() && self.nodes.parent(node) == scroll {
             true => (PLATE_AIR * k) as f32,
             false => 0.0,

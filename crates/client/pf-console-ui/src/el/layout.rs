@@ -336,11 +336,6 @@ impl Tree {
         self.scrolls.entry(scroll).or_default().follow(target, snap);
     }
 
-    /// Focus moved: `scroll` follows again after a finger's drag ([`Scroll::resume`]).
-    pub(crate) fn resume(&mut self, scroll: Id) {
-        self.scrolls.entry(scroll).or_default().resume();
-    }
-
     /// [`Self::follow`] on a sideways `row`: take it to centre `item` in its viewport, as far
     /// as its ends allow, by `frame`'s layout. Nothing when `frame` lacks either.
     pub fn centre_sideways(&mut self, frame: &Frame<'_>, row: Id, item: Id, snap: bool) {

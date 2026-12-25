@@ -132,7 +132,7 @@ impl TabStrip {
     /// A run wider than its margins first tightens its air, as the console's tabs do, down to
     /// the mark gap between two labels; past that it scrolls sideways to keep the current tab
     /// in view and ends in soft edges.
-    #[allow(clippy::too_many_arguments)] // shaped like MenuList::render
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         canvas: &Canvas,

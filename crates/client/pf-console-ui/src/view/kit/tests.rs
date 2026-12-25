@@ -15,7 +15,6 @@ use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Color4f, Point, Rect};
 use MenuDir::{Down, Left, Right, Up};
 
-mod against;
 mod blurb;
 mod foot;
 mod key_tray;
@@ -834,4 +833,31 @@ fn no_row_rests_further_than_half_a_pixel_off() {
         assert_eq!(bed.place("row 59").bottom, bed.rect.bottom, "at {k}");
         assert!(far <= 0.501, "{far} px at {k}");
     }
+}
+
+/// A step and a fling through 200 rows edit nothing and lay nothing out.
+#[test]
+fn a_step_down_a_long_list_edits_nothing() {
+    let mut bed = bed(values(&["Native"; 200]));
+    bed.rect = Rect::from_wh(900.0, 640.0);
+    bed.settle();
+    let frame = |bed: &mut Bed| {
+        bed.frames(1);
+        assert_eq!(bed.screen.tree().last(), Default::default());
+    };
+    for _ in 0..60 {
+        bed.go(Down);
+        frame(&mut bed);
+    }
+    for kind in [
+        PointerKind::PanStart { horizontal: false },
+        PointerKind::Pan { dx: 0.0, dy: -30.0 },
+        PointerKind::Fling {
+            vx: 0.0,
+            vy: -3000.0,
+        },
+    ] {
+        assert!(bed.point(Point::new(450.0, 320.0), kind));
+    }
+    (0..60).for_each(|_| frame(&mut bed));
 }

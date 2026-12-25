@@ -8,8 +8,6 @@ use crate::screens::Focus;
 use crate::view::kit::{Blurb, Keyboard, Typed, Typing};
 use crate::widgets::{key_rows, permits, Charset, Entry, Key, Layer};
 
-mod against;
-
 #[derive(Debug)]
 enum Msg {
     Pick(usize),
@@ -578,6 +576,28 @@ fn a_step_keeps_its_place_along_the_row() {
         refused(bed.go(Right)),
         "a longer row under it is no way right"
     );
+}
+
+/// A step from key to key edits nothing and lays nothing out. A typed character edits the few nodes
+/// that show it and lays nothing out.
+#[test]
+fn a_step_from_key_to_key_edits_nothing() {
+    let mut bed = open(NAME);
+    let work = |bed: &mut Fields_, ev: MenuEvent| {
+        bed.pad(ev);
+        bed.frames(1);
+        bed.screen.tree().last()
+    };
+    for i in 1..60 {
+        let dir = if i % 18 < 9 { Right } else { Left };
+        let work = work(&mut bed, MenuEvent::Move(dir));
+        assert_eq!(work, Default::default(), "step {i}");
+    }
+    for i in 1..60 {
+        let work = work(&mut bed, MenuEvent::Confirm);
+        assert!(work.layouts == 0 && work.edits < 8, "{work:?}");
+        assert_eq!(bed.holds(NAME).len(), i);
+    }
 }
 
 /// A PIN is typed on a pad of digits, with Delete and Done, which opens on 1.

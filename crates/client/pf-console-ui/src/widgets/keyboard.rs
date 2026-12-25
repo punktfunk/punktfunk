@@ -390,33 +390,6 @@ impl Keyboard {
         }
     }
 
-    /// A pointer while the tray is up over `text`. The tray is modal: a press outside it
-    /// closes the field rather than reaching the row underneath. `None` for a hover
-    /// outside, which nothing takes.
-    #[cfg(test)]
-    pub(crate) fn edit_pointer(
-        &mut self,
-        p: Pointer,
-        text: &mut String,
-        admits: impl Fn(&str, char) -> bool,
-    ) -> Option<Entry> {
-        if !self.covers(p) {
-            return p.press().then_some(Entry::Close);
-        }
-        Some(match self.pointer(p).0 {
-            KeyMsg::Type(c) => {
-                type_into(text, c, admits);
-                Entry::Stay
-            }
-            KeyMsg::Backspace => {
-                text.pop();
-                Entry::Stay
-            }
-            KeyMsg::Done => Entry::Done,
-            KeyMsg::None => Entry::Stay,
-        })
-    }
-
     /// Tray height in design units (pre-`k`), for layout above it: its rows of keys with their
     /// gaps, inside the tray's padding.
     pub fn tray_height(&self) -> f64 {
@@ -431,12 +404,6 @@ impl Keyboard {
         self.fit = 1.0;
         let rest = self.tray_height() - self.keys_height();
         self.fit = ((room - rest) / self.keys_height()).clamp(FIT_FLOOR, 1.0);
-    }
-
-    /// Whether the keys stand at their full height.
-    #[cfg(test)]
-    pub(crate) fn is_full(&self) -> bool {
-        self.fit >= 1.0
     }
 
     /// The keys' own height at full size, without the gaps and the padding, dp.

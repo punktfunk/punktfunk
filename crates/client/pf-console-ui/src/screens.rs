@@ -37,12 +37,8 @@ use crate::library::LibraryShared;
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::Pointer;
 use crate::theme::Fonts;
-#[cfg(test)]
-use crate::theme::Frame;
 use crate::view::shell::Foot;
 use crate::view::Hosted;
-#[cfg(test)]
-use crate::widgets::{Entry, Keyboard, ROW_H};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::{menu_nav::PadInfo, trust};
@@ -330,16 +326,11 @@ pub struct EditField {
 /// Whether a text field takes a character after the text it holds.
 pub(crate) type Admits = fn(&str, char) -> bool;
 
-/// The keyboard of a screen's text field. Where the device's own keyboard types
-/// ([`Device::system_keyboard`]) the tray never rises and the pad only confirms or closes.
-/// A password always types on the tray ([`TextEntry::secret`]).
+/// Which keyboard types into a screen's text field, and what the legend says of it: the device's own
+/// ([`Device::system_keyboard`]), beside which the pad only confirms or closes, or the console's. A
+/// password always has the console's ([`TextEntry::secret`]).
 #[derive(Default)]
 pub(crate) struct TextEntry {
-    #[cfg(test)]
-    keyboard: Keyboard,
-    /// How far the tray is up, 0..1, as the last frame left it.
-    #[cfg(test)]
-    seat: f64,
     secret: bool,
 }
 
@@ -347,13 +338,7 @@ impl TextEntry {
     /// The keyboard of a password field. Steam's keyboard has no password mode, and the tray
     /// types into the screen's one wiping buffer, with no copy in the host's text widget.
     pub(crate) fn secret() -> TextEntry {
-        TextEntry {
-            #[cfg(test)]
-            keyboard: Keyboard::new(),
-            #[cfg(test)]
-            seat: 0.0,
-            secret: true,
-        }
+        TextEntry { secret: true }
     }
 
     /// The device's own keyboard types into this field.
@@ -383,93 +368,6 @@ impl TextEntry {
             );
         }
         hints
-    }
-}
-
-/// The tray that the kit's keyboard is tested beside.
-#[cfg(test)]
-impl TextEntry {
-    /// [`Self::secret`] for a PIN: the tray is a number pad.
-    pub(crate) fn secret_digits() -> TextEntry {
-        TextEntry {
-            keyboard: Keyboard::pad(),
-            ..TextEntry::secret()
-        }
-    }
-
-    /// A pad or remote event for the open field over `text`, typing through `admits`.
-    pub(crate) fn menu(
-        &mut self,
-        ev: MenuEvent,
-        device: &Device,
-        text: &mut String,
-        admits: impl Fn(&str, char) -> bool,
-    ) -> (Entry, Option<MenuPulse>) {
-        let system = self.system(device);
-        (self.keyboard).edit_menu(ev, system, text, admits)
-    }
-
-    /// A pointer while a field is open over `text`. `None` when the device's keyboard types:
-    /// no tray, so the screen's rows take it. The raised tray is modal: a press outside it
-    /// closes the field, and a hover outside is `Some(None)`, which nothing takes.
-    pub(crate) fn pointer(
-        &mut self,
-        p: Pointer,
-        device: &Device,
-        text: &mut String,
-        admits: impl Fn(&str, char) -> bool,
-    ) -> Option<Option<Entry>> {
-        (!self.system(device)).then(|| self.keyboard.edit_pointer(p, text, admits))
-    }
-
-    /// Steps the tray toward up while a field is `open`, down otherwise. Once a frame.
-    pub(crate) fn seat(&mut self, open: bool, ctx: &Ctx, dt: f64) {
-        let shown = open && !self.system(ctx.device);
-        self.seat = self.keyboard.seat(shown, ctx.ui.reduce_motion, dt);
-    }
-
-    /// The height the tray takes from the bottom of the screen: the keys, and the open
-    /// field's slot over them, each with its gap.
-    pub(crate) fn reserve(&self, k: f64) -> f64 {
-        (self.keyboard.tray_height() + 12.0 + ROW_H + 12.0) * k * self.seat
-    }
-
-    /// Seats the tray and the open field's slot over it in `rect`, with the screen's line
-    /// over them ending at `line`, px. Where the whole tray misses the room under the line,
-    /// the line gives way first and the keys shrink only by what is still missing. Returns how
-    /// much of the line shows, 0–1: it fades as the tray rises.
-    pub(crate) fn fit_under(&mut self, line: f32, rect: Rect, k: f64) -> f64 {
-        let slot = 12.0 + ROW_H + 12.0;
-        let room = |top: f32| f64::from(rect.bottom - top) / k - slot;
-        self.keyboard.fit(room(line));
-        if self.keyboard.is_full() {
-            return 1.0;
-        }
-        self.keyboard.fit(room(rect.top));
-        1.0 - self.seat.min(1.0)
-    }
-
-    /// The open field's slot for [`crate::widgets::MenuList::lift`]: its top, riding the
-    /// tray just over the keys, and how far the tray is up. `None` while it is down.
-    pub(crate) fn lift(&self, rect: Rect, k: f64) -> Option<(f32, f64)> {
-        let tray = self.keyboard.tray_height();
-        let top = f64::from(rect.bottom) - (tray + 12.0 + ROW_H) * k * self.seat;
-        (self.seat > 0.0).then_some((top as f32, self.seat.min(1.0)))
-    }
-
-    /// Draws the tray rising from the bottom of `rect`, while it is up at all.
-    pub(crate) fn render(
-        &mut self,
-        canvas: &Canvas,
-        ui: &Frame,
-        fonts: &Fonts,
-        rect: Rect,
-        k: f64,
-    ) {
-        if self.seat > 0.0 {
-            let (w, bottom) = (f64::from(rect.width()), f64::from(rect.bottom));
-            (self.keyboard).render(canvas, ui, fonts, w, bottom, self.seat, k);
-        }
     }
 }
 
@@ -987,39 +885,6 @@ mod tests {
     use super::*;
     use crate::glyphs::HintKey;
     use crate::platform::Platform;
-
-    /// In a side too short for the whole tray under the screen's line, the line gives way first
-    /// and the keys shrink only by what is still missing: the open field stands under the
-    /// title. Where the tray fits under the line, the line stays and the keys keep their height.
-    #[test]
-    fn the_line_gives_way_before_the_keys_shrink() {
-        let k = 0.9;
-        for mut entry in [TextEntry::default(), TextEntry::secret_digits()] {
-            entry.seat = 1.0;
-            let full = entry.keyboard.tray_height();
-            // The Deck's quartered side: content 270 dp under the bands, a line on top.
-            let rect = Rect::from_ltrb(0.0, (88.0 * k) as f32, 711.0, (358.0 * k) as f32);
-            let line = rect.top + (38.0 * k) as f32;
-            assert_eq!(entry.fit_under(line, rect, k), 0.0, "the line gives way");
-            let (top, _) = entry.lift(rect, k).expect("the tray is up");
-            assert!(top >= rect.top, "the field rises over the title: {top}");
-            // The field's slot keeps its 12 dp of air under the title.
-            let air = f64::from(top - rect.top) / k;
-            assert!((air - 12.0).abs() < 0.01, "and takes all the room: {air}");
-            assert!(entry.keyboard.tray_height() < full);
-            let tall = Rect::from_ltrb(0.0, 88.0, 1280.0, 714.0);
-            assert_eq!(
-                entry.fit_under(tall.top + 38.0, tall, 1.0),
-                1.0,
-                "the line stays"
-            );
-            assert_eq!(
-                entry.keyboard.tray_height(),
-                full,
-                "room for the whole tray"
-            );
-        }
-    }
 
     /// A field's legend names Steam's chord on a Steam Deck only: an Apple TV's own
     /// keyboard is not Steam's, and the tray's legend types and deletes.

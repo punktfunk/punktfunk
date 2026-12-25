@@ -119,7 +119,7 @@ impl Tree {
         }
         self.land(fire);
         // A carousel hears of a step before it moves, so that it starts in the step's own frame,
-        // with the lift of the card. A list starts in the next, as `MenuList` does.
+        // with the lift of the card. A list starts in the next.
         self.follow(k, true);
         for i in 0..self.listed().scrolls.len() {
             self.glide(self.scrolls()[i], dt);
