@@ -580,7 +580,7 @@ fn how_long_a_copy_takes() {
         .query_type(vk::QueryType::TIMESTAMP)
         .query_count(2);
     // SAFETY: the device is live. Slots 1 and 2 are idle through the test, so their command buffers
-    // are its own; the pool stays for the process.
+    // are its own.
     let (queries, period, [before, after]) = unsafe {
         let queries = dev.create_query_pool(&info, None).unwrap();
         let limits = rig.gpu.instance.get_physical_device_properties(pdev).limits;
@@ -662,5 +662,11 @@ fn how_long_a_copy_takes() {
                 );
             }
         }
+    }
+    // SAFETY: the device is idle, so no command buffer that names the pool is still running, and
+    // nothing reads the pool after this line.
+    unsafe {
+        dev.device_wait_idle().unwrap();
+        dev.destroy_query_pool(queries, None);
     }
 }
