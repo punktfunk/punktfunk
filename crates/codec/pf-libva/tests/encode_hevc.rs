@@ -105,6 +105,84 @@ fn the_hevc_stream_decodes() {
     write_out(&stream);
 }
 
+/// A 4K session holds eight pictures beside the one in coding. Level 5.x holds six of that size,
+/// so the stream states 6.0, and the client plans every picture from the pool the SPS states.
+#[test]
+#[ignore = "needs a VAAPI encode device"]
+fn a_4k_hevc_stream_states_the_level_that_holds_its_pool() {
+    let p = SessionParams {
+        width: 3840,
+        height: 2160,
+        bitrate_bps: 40_000_000,
+        slots: 8,
+        ..params()
+    };
+    assert!(p.slots <= p.hevc_max_slots());
+    let mut enc = open(p, hevc(false)).expect("an HEVC encoder");
+    let mut planner = pf_bitstream::h265::H265Planner::new();
+    let mut stream = Vec::new();
+    for i in 0..12 {
+        let (y, uv) = frame(p.width as usize, p.height as usize, i);
+        enc.write_nv12(&y, &uv).expect("fill");
+        enc.encode(i == 0).expect("encode");
+        let pic = enc
+            .collect(true)
+            .expect("collect")
+            .expect("a picture per encode");
+        let plan = planner
+            .plan_au(&pic.bytes)
+            .unwrap_or_else(|e| panic!("AU {i} did not plan: {e}"));
+        assert!(plan.warnings.is_empty(), "AU {i}: {:?}", plan.warnings);
+        assert_eq!(plan.sps.profile_tier_level.general_level_idc as u8, 180);
+        assert_eq!(plan.sps.max_dec_pic_buffering_minus1[0], 8);
+        stream.extend_from_slice(&pic.bytes);
+    }
+    write_out(&stream);
+}
+
+/// Noise at 720p60 and 400 Mbit/s: pictures twice the size level 4.0 allows. The stream states
+/// 4.0 and the driver codes at the session's rate.
+#[test]
+#[ignore = "needs a VAAPI encode device"]
+fn the_stated_hevc_level_does_not_limit_the_rate() {
+    let p = SessionParams {
+        width: 1280,
+        height: 720,
+        bitrate_bps: 400_000_000,
+        ..params()
+    };
+    assert_eq!(p.hevc_level_idc(), 120);
+    let mut enc = open(p, hevc(false)).expect("an HEVC encoder");
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let mut noise = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect()
+    };
+    let mut last = 0;
+    for i in 0..24 {
+        let (y, uv) = (noise(1280 * 720), noise(1280 * 360));
+        enc.write_nv12(&y, &uv).expect("fill");
+        enc.encode(i == 0).expect("encode");
+        let pic = enc
+            .collect(true)
+            .expect("collect")
+            .expect("a picture per encode");
+        last = pic.bytes.len();
+    }
+    // 4.0's limit: MaxLumaSr / 60 * 1.5 bytes a sample / MinCr 4.
+    assert!(
+        last > 417_792 * 5 / 4,
+        "{last} B, asked {}",
+        400_000_000 / 8 / 60
+    );
+}
+
 /// A picture cut into slices, read by the client's planner and by ffmpeg.
 #[test]
 #[ignore = "needs a VAAPI encode device and ffmpeg"]

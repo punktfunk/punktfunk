@@ -14,55 +14,28 @@ pub(super) struct Stream {
 }
 
 impl Stream {
-    fn luma(self) -> u64 {
-        u64::from(self.width) * u64::from(self.height)
-    }
-
-    /// `picture` is HEVC's `MaxLumaPs` or AV1's `MaxPicSize`, `rate` is `MaxLumaSr` or
-    /// `MaxDisplayRate`.
+    /// `picture` is AV1's `MaxPicSize`, `rate` its `MaxDisplayRate`.
     fn fits(self, picture: u64, rate: u64) -> bool {
-        self.luma() <= picture && self.luma() * u64::from(self.fps) <= rate
+        let luma = u64::from(self.width) * u64::from(self.height);
+        luma <= picture && luma * u64::from(self.fps) <= rate
     }
 }
 
-/// The HEVC level (Tables A.8 and A.9), 4.0 to 6.0. `pictures` is the size of the reference
-/// pool. No level holds 8 pictures of an 8K stream, so that stream takes the smallest level that
-/// holds the rest. The bitrate is no part of the choice: decoders do not enforce the level's
-/// limit on it, and a higher level is one that fewer of them accept. A stream past 6.0's frame
-/// rate states 6.0 for the same reason.
+/// The HEVC level [`pf_vaapi::enc_params::hevc_level`] picks for a pool of `pictures`, as the
+/// VAAPI encoder states it for the same session.
 ///
 /// `driver_max` bounds the answer. RADV passes amdgpu's own number through, which is 0 or 186,
 /// so a value that names no level bounds nothing.
 pub(super) fn h265(s: Stream, pictures: u32, driver_max: u32) -> hh::StdVideoH265LevelIdc {
-    use hh::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_4_0 as L4_0;
-    use hh::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_4_1 as L4_1;
-    use hh::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_5_0 as L5_0;
-    use hh::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_5_1 as L5_1;
-    use hh::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_5_2 as L5_2;
     use hh::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_6_0 as L6_0;
-    const LEVELS: [(u32, u64, u64); 6] = [
-        (L4_0, 2_228_224, 66_846_720),
-        (L4_1, 2_228_224, 133_693_440),
-        (L5_0, 8_912_896, 267_386_880),
-        (L5_1, 8_912_896, 534_773_760),
-        (L5_2, 8_912_896, 1_069_547_520),
-        (L6_0, 35_651_584, 1_069_547_520),
-    ];
-    // `MaxDpbSize` (A.4.2): how many pictures of this size the level's pool holds.
-    let pool = |max: u64| match s.luma() {
-        n if n <= max / 4 => 16,
-        n if n <= max / 2 => 12,
-        n if n <= max / 4 * 3 => 8,
-        _ => 6,
+    let level = match pf_vaapi::enc_params::hevc_level(s.width, s.height, s.fps, 1, pictures).0 {
+        120 => hh::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_4_0,
+        123 => hh::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_4_1,
+        150 => hh::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_5_0,
+        153 => hh::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_5_1,
+        156 => hh::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_5_2,
+        _ => L6_0,
     };
-    // No side is longer than the square root of eight times `MaxLumaPs`.
-    let side = u64::from(s.width.max(s.height));
-    let fits = |l: &&(u32, u64, u64)| s.fits(l.1, l.2) && side * side <= 8 * l.1;
-    let level = LEVELS
-        .iter()
-        .find(|l| fits(l) && pictures <= pool(l.1))
-        .or_else(|| LEVELS.iter().find(fits))
-        .map_or(L6_0, |l| l.0);
     match driver_max {
         1..=L6_0 => level.min(driver_max),
         _ => level,
@@ -113,6 +86,7 @@ pub(super) fn av1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pf_vaapi::enc_params::SessionParams;
 
     fn stream(width: u32, height: u32, fps: u32) -> Stream {
         Stream { width, height, fps }
@@ -125,10 +99,11 @@ mod tests {
     /// Level numbers as `general_level_idc / 3`, the way the specification writes them.
     fn h265_at(s: Stream, driver_max: u32) -> u32 {
         const NAMES: [u32; 13] = [10, 20, 21, 30, 31, 40, 41, 50, 51, 52, 60, 61, 62];
-        NAMES[h265(s, 8, driver_max) as usize]
+        NAMES[h265(s, super::super::DPB_SLOTS, driver_max) as usize]
     }
 
-    /// Eight reference pictures set the level at 1080p and at 4K, the frame rate above.
+    /// Eight reference pictures set the level at 1080p and at 4K, the frame rate above. The
+    /// VAAPI encoder states the same level for the same stream.
     #[test]
     fn an_hevc_stream_states_the_level_it_needs() {
         let rows = [
@@ -149,6 +124,20 @@ mod tests {
         for ((w, h, fps), want) in rows {
             let got = h265_at(stream(w, h, fps), 0);
             assert_eq!(got, want, "{w}x{h}@{fps}");
+            let vaapi = SessionParams {
+                width: w,
+                height: h,
+                fps_num: fps,
+                fps_den: 1,
+                bitrate_bps: 20_000_000,
+                slots: 8,
+                max_num_reorder_frames: 0,
+                initial_qp: 26,
+                vbv_frames: 1.0,
+                full_range: false,
+                slices: 1,
+            };
+            assert_eq!(u32::from(vaapi.hevc_level_idc()) / 3, want, "VAAPI");
         }
     }
 
