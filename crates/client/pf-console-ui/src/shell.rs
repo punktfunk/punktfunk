@@ -11,9 +11,10 @@ use crate::anim::{springs, Spring};
 use crate::core::connect::Connect;
 use crate::core::hold::{self, Launching};
 use crate::core::order::{self, Order};
+use crate::core::pair::{self, Pair};
 use crate::core::status::{self, Status};
 use crate::core::wake::{self, Wake};
-use crate::core::{seat, Effect, Event, Events, Now, Timer};
+use crate::core::{seat, Effect, Event, Events, Now, Stage, Timer};
 pub(crate) use crate::core::{Takeover, ToastKind};
 use crate::glyphs::GlyphStyle;
 use crate::library::LibraryShared;
@@ -26,9 +27,8 @@ use crate::platform::Platform;
 use crate::pointer::DRAG_TICK_DP;
 use crate::pointer::{Pointer, PointerKind, Touch};
 use crate::screens::home::{self, HomeScreen};
-use crate::screens::pair;
 use crate::screens::players::PadAction;
-use crate::screens::{Bg, ConnectIntent, Ctx, Device, Nav, Outbox, Raw, Screen};
+use crate::screens::{self, Bg, ConnectIntent, Ctx, Device, Nav, Outbox, Raw, Screen};
 use crate::store::SettingsStore;
 use crate::view::shell::{Hit, Picture};
 use anyhow::Result;
@@ -356,9 +356,7 @@ pub(crate) struct Shell {
     toast: Option<Toast>,
     /// Notices about controllers that wait for the toast in front to go: text and number.
     pad_toasts: VecDeque<(String, u8)>,
-    /// Fingerprint of a first pairing whose shelf has not opened yet. See
-    /// [`Self::open_first_paired_library`].
-    first_pair: Option<String>,
+    pair: Pair,
     /// The field behind every screen and takeover.
     backdrop: Rc<RefCell<Backdrop>>,
     /// The console's tree, and how far the trays reach in it past the shell's bands, px.
@@ -480,7 +478,7 @@ impl Shell {
             speed_view: Default::default(),
             toast: None,
             pad_toasts: VecDeque::new(),
-            first_pair: None,
+            pair: Pair::default(),
             backdrop: Rc::new(RefCell::new(backdrop)),
             picture: Picture::default(),
             reach: Rc::default(),
@@ -534,6 +532,7 @@ impl Shell {
         self.strip_focus = false;
         self.root_targets = None;
         self.stack = stack;
+        self.events.restage();
         self.motion = Motion::None;
         self.backdrop.borrow_mut().bg_mix = match self.stack.last().expect("non-empty").background()
         {
@@ -753,8 +752,6 @@ impl Shell {
         while let Some(event) = self.events.next(self.t()) {
             self.on(event);
         }
-        self.sync_pair();
-        self.open_first_paired_library();
         self.home_shelf();
         self.games_follow_pick();
         self.settle_focus();
@@ -783,6 +780,9 @@ impl Shell {
             readings: testing.is_some(),
             licenses: matches!(top, Some(Screen::Licenses(l)) if l.waiting()),
             shelf: top.is_some_and(|s| s.shelf().is_some()) && !self.launch_asks(),
+            stage: Stage {
+                home: matches!(self.stack.as_slice(), [Screen::Home(_)]),
+            },
             unlisted: match &self.connect {
                 Connect::Connecting(c) => c.unlisted.as_ref().map(|host| host.id.as_str()),
                 _ => None,
@@ -801,6 +801,7 @@ impl Shell {
                 home::arrange(&mut self.hosts, &self.settings);
                 self.catch_up();
                 self.ask_pictures();
+                self.pair_moved();
             }
             Event::Notice(text) => self.show_toast(text),
             Event::DeviceCode(code) => self.device.code = Some(code),
@@ -830,12 +831,14 @@ impl Shell {
             }
             Event::Hide(answer) => self.apply_hide(answer),
             Event::Avatar { url, bytes } => crate::widgets::avatar::offer_picture(url, bytes),
+            Event::Pair(answer) => self.paired(answer),
             Event::Wake(card) => self.wake_step(wake::Event::Slot(card)),
             Event::Speed(speed) => self.speed = speed,
             Event::Woken { fp, id, answer } => {
                 self.seat_step(seat::Event::Woken { fp, id, answer });
             }
             Event::Profiles { fp, answer } => self.learn_profiles(&fp, answer),
+            Event::Stage => self.pair_moved(),
             Event::TitleListed(game) => self.hold_listed(&game),
             Event::LaunchRefused(why) => self.hold_step(hold::Event::Refused(why)),
             Event::LocalLaunch(answer) => self.hold_step(hold::Event::Local(answer)),
@@ -876,6 +879,17 @@ impl Shell {
                 Effect::Send(cmd) => self.send_cmd(cmd),
                 Effect::After(timer, secs) => self.events.arm(timer, self.t() + secs),
                 Effect::Toast(kind, text) => self.show_toast_kind(text, kind),
+                Effect::ClosePair => self.apply_nav(Nav::Pop),
+                Effect::PairFailed(why) => {
+                    if let (mut ctx, Screen::Pair(p)) = self.ctx_and_top() {
+                        let failed = screens::pair::Msg::Failed(why);
+                        p.tell(failed, &mut ctx, &mut Outbox::default());
+                    }
+                }
+                Effect::OpenShelf(host) => {
+                    let root = self.shelf_root(&host);
+                    self.mount(Tab::Games, root);
+                }
                 Effect::PutWake(card) => self.console.put_wake(card),
                 Effect::Connect(intent) => self.start_connect(*intent),
                 Effect::Join(side) => self.join_side(side),
@@ -1034,38 +1048,36 @@ impl Shell {
         }
     }
 
-    /// A pairing phase reaches the Pair screen on top only when that screen sent its request.
-    /// A success toasts wherever the player is and closes only the screen that asked.
-    fn sync_pair(&mut self) {
-        let PairStatus { req, phase } = self.console.pair();
-        let top_is_ours = matches!(self.stack.last(), Some(Screen::Pair(p)) if p.sent(&req));
-        match &phase {
-            PairPhase::Idle | PairPhase::Busy => {}
-            PairPhase::Paired { key } => {
-                let toast = self.hosts.iter().find(|h| &h.key == key).map_or_else(
-                    || pf_l10n::console::console_pair_paired_unnamed().into(),
-                    |h| pf_l10n::client::pair_paired(&h.name),
-                );
-                self.show_toast_kind(toast, ToastKind::Success);
-                self.console.settle_pair(&req);
-                if top_is_ours {
-                    self.apply_nav(Nav::Pop);
-                }
-                // The first pairing is where the default host comes into being, so show
-                // the user where the next launch will land. A later pairing resolves to
-                // no default and leaves the toast and the list exactly as they are.
-                if self.pairing_made_the_default(key) {
-                    self.first_pair = Some(key.clone());
-                }
-            }
-            PairPhase::Failed(why) => {
-                if let (true, (mut ctx, Screen::Pair(p))) = (top_is_ours, self.ctx_and_top()) {
-                    let failed = pair::Msg::Failed(why.clone());
-                    p.tell(failed, &mut ctx, &mut Outbox::default());
-                }
-                self.console.settle_pair(&req);
-            }
-        }
+    /// A pairing ended. Its answer reaches the Pair screen on top only when that screen sent the
+    /// request.
+    fn paired(&mut self, answer: PairStatus) {
+        let req = &answer.req;
+        let asked = matches!(self.stack.last(), Some(Screen::Pair(p)) if p.sent(req));
+        self.pair_step(match answer.phase {
+            PairPhase::Idle | PairPhase::Busy => return,
+            PairPhase::Failed(why) => pair::Event::Failed { why, asked },
+            PairPhase::Paired { key } => pair::Event::Paired {
+                name: (self.hosts.iter())
+                    .find(|h| h.key == key)
+                    .map(|h| h.name.clone()),
+                default: self.pairing_made_the_default(&key),
+                key,
+                asked,
+            },
+        });
+        self.pair_moved();
+    }
+
+    fn pair_moved(&mut self) {
+        let row = (self.pair.opening()).and_then(|key| self.hosts.iter().find(|h| h.key == key));
+        let row = row.cloned().map(Box::new);
+        let home = matches!(self.stack.as_slice(), [Screen::Home(_)]);
+        self.pair_step(pair::Event::Moved { home, row });
+    }
+
+    fn pair_step(&mut self, event: pair::Event) {
+        let effects = pair::step(&mut self.pair, event);
+        self.carry_out(effects);
     }
 
     fn wake_step(&mut self, event: wake::Event) {
@@ -1139,24 +1151,6 @@ impl Shell {
         let known = self.store.known_hosts();
         let paired = known.hosts.iter().position(|h| h.fp_hex == key);
         paired.is_some() && start::default_host(&self.settings, &known) == paired
-    }
-
-    /// Hand a completed first pairing to that host's shelf. Deferred by a frame or two:
-    /// the carousel row keyed by the new fingerprint arrives after the pairing does.
-    /// Dropped once the user navigates — this is a handoff, not a queued action.
-    fn open_first_paired_library(&mut self) {
-        let Some(key) = self.first_pair.take() else {
-            return;
-        };
-        if !matches!(self.stack.as_slice(), [Screen::Home(_)]) {
-            return;
-        }
-        let Some(row) = self.hosts.iter().find(|h| h.key == key).cloned() else {
-            self.first_pair = Some(key);
-            return;
-        };
-        let root = self.shelf_root(&row);
-        self.mount(Tab::Games, root);
     }
 
     /// The strip's share of a menu event: L1/R1 from anywhere but a text field, every

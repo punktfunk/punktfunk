@@ -731,12 +731,15 @@ impl ConsoleShared {
         self.own.lock().unwrap().pair.clone()
     }
 
-    /// The shell has shown `req`'s answer. A newer ceremony's phase stays.
-    pub(crate) fn settle_pair(&self, req: &RequestKey) {
-        let mut s = self.own.lock().unwrap();
-        if s.pair.req == *req {
-            s.pair.phase = PairPhase::Idle;
+    /// The answer to the last pairing, once: its phase is `Idle` from now on.
+    pub(crate) fn take_pair_answer(&self) -> Option<PairStatus> {
+        let pair = &mut self.own.lock().unwrap().pair;
+        if matches!(pair.phase, PairPhase::Idle | PairPhase::Busy) {
+            return None;
         }
+        let req = pair.req.clone();
+        let phase = std::mem::take(&mut pair.phase);
+        Some(PairStatus { req, phase })
     }
 
     /// A producer's wake status, or `None` when its wake ended. A status lands on its own

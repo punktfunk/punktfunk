@@ -13,7 +13,7 @@ use super::timers::{Timer, Timers};
 use crate::library::{LibraryGame, LibraryShared};
 use crate::model::{
     AppUpdate, BtAdapter, ConsoleShared, HiddenAnswer, HideAnswer, HostRow, LicenseSection,
-    PadTestState, ProfilesAnswer, SeatWake, SpeedStatus, WakeStatus,
+    PadTestState, PairStatus, ProfilesAnswer, SeatWake, SpeedStatus, WakeStatus,
 };
 use crate::screens::home::{HOST_GROUPING_KEY, HOST_SORT_KEY};
 use crate::store::{Seen, SettingsStore};
@@ -48,6 +48,8 @@ pub(crate) enum Event {
     /// What the profile of the hidden shelf on top hides.
     HiddenList(HiddenAnswer),
     Hide(HideAnswer),
+    /// How a pairing ended.
+    Pair(PairStatus),
     /// The wake under way moved, or there is none any more.
     Wake(Option<WakeStatus>),
     /// So did the speed test.
@@ -68,6 +70,8 @@ pub(crate) enum Event {
         url: String,
         bytes: Arc<[u8]>,
     },
+    /// The hosts, or how far the console stands from its roots, are not what they were.
+    Stage,
     /// The title a connect dials for, now that its shelf lists it.
     TitleListed(Box<LibraryGame>),
     /// The host's own sentence for not starting the title of a stream.
@@ -84,6 +88,13 @@ pub(crate) enum Event {
     Due(Timer),
 }
 
+/// How far the console stands from its roots: what some steps wait for the person to come back to.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Stage {
+    /// Home shows, with no screen over it.
+    pub home: bool,
+}
+
 /// The shell as it stands: the slots to read, and which of them a screen on top waits for.
 pub(crate) struct Now<'a> {
     pub console: &'a ConsoleShared,
@@ -93,6 +104,7 @@ pub(crate) struct Now<'a> {
     /// The raw test runs: for the controller named, else for whichever is pressed.
     pub testing: Option<Option<&'a str>>,
     pub ordering: bool,
+    pub stage: Stage,
     /// A screen takes the test's readings.
     pub readings: bool,
     pub licenses: bool,
@@ -119,6 +131,8 @@ pub(crate) struct Events {
     speed: Option<SpeedStatus>,
     testing: bool,
     ordering: bool,
+    /// `None` before the first call, and once the roots are other ones.
+    stage: Option<Stage>,
     scans: bool,
     shelf: bool,
     downloads: bool,
@@ -157,6 +171,8 @@ impl Events {
         let settings = fresh.as_ref().unwrap_or(now.settings);
         let look = self.look_moved(settings);
         let hosts = self.hosts_moved(now.console, settings);
+        let staged = hosts.is_some() || self.stage != Some(now.stage);
+        self.stage = Some(now.stage);
         self.queue.extend(fresh.map(Box::new).map(Event::Settings));
         self.queue.extend(look.then_some(Event::Look));
         self.queue.extend(hosts.map(Event::Hosts));
@@ -173,6 +189,8 @@ impl Events {
         }
         let hides = now.console.take_hide_answers();
         self.queue.extend(hides.into_iter().map(Event::Hide));
+        let paired = now.console.take_pair_answer().map(Event::Pair);
+        self.queue.extend(paired);
         if let Some(wake) = now.console.wake_unless(&self.wake) {
             self.wake.clone_from(&wake);
             self.queue.push_back(Event::Wake(wake));
@@ -193,6 +211,9 @@ impl Events {
         let pictures = now.console.take_avatars().into_iter();
         self.queue
             .extend(pictures.map(|(url, bytes)| Event::Avatar { url, bytes }));
+        if staged {
+            self.queue.push_back(Event::Stage);
+        }
         self.read_launch(now);
         if std::mem::replace(&mut self.shelf, now.shelf) != now.shelf {
             self.queue.push_back(Event::Shelf);
@@ -221,6 +242,11 @@ impl Events {
 
     pub(crate) fn armed(&self, timer: Timer) -> bool {
         self.timers.armed(timer)
+    }
+
+    /// The console has other roots now, which may look the same from here.
+    pub(crate) fn restage(&mut self) {
+        self.stage = None;
     }
 
     /// The title `id` as the shelf lists it.
@@ -341,6 +367,7 @@ impl Events {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::PairPhase;
     use crate::store::SnapshotStore;
 
     /// A console with nobody drawing it.
@@ -385,6 +412,7 @@ mod tests {
                 title: self.waits.then_some(("steam:570", false)),
                 hidden: self.waits.then_some(("aa11", "kid")),
                 ordering: self.waits,
+                stage: Stage::default(),
             };
             let scans = |adapter| self.waits && adapter == BtAdapter::On;
             self.events.sync(&now, scans, |fp| fp == "aa11");
@@ -409,11 +437,13 @@ mod tests {
             Event::Licenses(_) => "Licenses",
             Event::HiddenList(_) => "HiddenList",
             Event::Hide(_) => "Hide",
+            Event::Pair(_) => "Pair",
             Event::Wake(_) => "Wake",
             Event::Speed(_) => "Speed",
             Event::Woken { .. } => "Woken",
             Event::Profiles { .. } => "Profiles",
             Event::Avatar { .. } => "Avatar",
+            Event::Stage => "Stage",
             Event::TitleListed(_) => "TitleListed",
             Event::LaunchRefused(_) => "LaunchRefused",
             Event::LocalLaunch(_) => "LocalLaunch",
@@ -428,12 +458,12 @@ mod tests {
     #[test]
     fn a_slot_is_an_event_only_when_it_holds_something_new() {
         type Write = fn(&mut Bed);
-        let rows: [(&str, Write, &[&str]); 20] = [
+        let rows: [(&str, Write, &[&str]); 22] = [
             ("nothing new", |_| {}, &[]),
             (
                 "another host list",
                 |b| b.console.set_hosts(vec![HostRow::fixture("a", "Desk")]),
-                &["Hosts"],
+                &["Hosts", "Stage"],
             ),
             (
                 "the same host list again",
@@ -443,7 +473,7 @@ mod tests {
             (
                 "another order of the hosts",
                 |b| drop(b.settings.extra.insert(HOST_SORT_KEY.into(), "name".into())),
-                &["Hosts"],
+                &["Hosts", "Stage"],
             ),
             (
                 "another palette",
@@ -482,6 +512,26 @@ mod tests {
                     b.console.set_avatar("/b", vec![2]);
                 },
                 &["Avatar", "Avatar"],
+            ),
+            (
+                "a pairing under way",
+                |b| {
+                    b.console.set_pair(PairStatus {
+                        phase: PairPhase::Busy,
+                        ..PairStatus::default()
+                    })
+                },
+                &[],
+            ),
+            (
+                "a pairing that failed",
+                |b| {
+                    b.console.set_pair(PairStatus {
+                        phase: PairPhase::Failed("Wrong PIN".into()),
+                        ..PairStatus::default()
+                    })
+                },
+                &["Pair"],
             ),
             (
                 "a wake of the service's own",
@@ -559,7 +609,11 @@ mod tests {
         ];
         for (name, write, want) in rows {
             let mut b = bed();
-            assert_eq!(b.sync(), ["Look", "Hosts"], "{name}: the first call");
+            assert_eq!(
+                b.sync(),
+                ["Look", "Hosts", "Stage"],
+                "{name}: the first call"
+            );
             write(&mut b);
             assert_eq!(b.sync(), want, "{name}");
             if want.first() == Some(&"Settings") {
@@ -573,7 +627,7 @@ mod tests {
     #[test]
     fn an_answer_waits_in_its_slot_for_the_screen_that_takes_it() {
         let mut b = bed();
-        assert_eq!(b.sync(), ["Look", "Hosts"]);
+        assert_eq!(b.sync(), ["Look", "Hosts", "Stage"]);
         b.console.set_pad_test(PadTestState::default());
         b.console.set_licenses(Vec::new());
         let hidden = || HiddenAnswer::Failed("busy".into());
@@ -612,9 +666,11 @@ mod tests {
         let mut b = bed();
         b.console.set_hosts(vec![HostRow::fixture("a", "Desk")]);
         let seen = b.events.skip_hosts(&b.console);
-        assert_eq!(b.sync(), ["Look"]);
+        assert_eq!(b.sync(), ["Look", "Stage"]);
         b.events.resume_hosts(seen);
-        assert_eq!(b.sync(), ["Hosts"]);
+        assert_eq!(b.sync(), ["Hosts", "Stage"]);
+        b.events.restage();
+        assert_eq!(b.sync(), ["Stage"], "other roots");
     }
 
     /// A deadline waits for what the slots held to be acted on.

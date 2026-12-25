@@ -14,17 +14,18 @@
 pub(crate) mod connect;
 pub(crate) mod hold;
 pub(crate) mod order;
+pub(crate) mod pair;
 pub(crate) mod seat;
 pub(crate) mod status;
 mod sync;
 mod timers;
 pub(crate) mod wake;
 
-use crate::model::{ConsoleCmd, WakeStatus};
+use crate::model::{ConsoleCmd, HostRow, WakeStatus};
 use crate::screens::ConnectIntent;
 use pf_client_core::sides::SideId;
 
-pub(crate) use sync::{Event, Events, Now};
+pub(crate) use sync::{Event, Events, Now, Stage};
 pub(crate) use timers::Timer;
 
 /// What a step has the shell do.
@@ -37,6 +38,11 @@ pub(crate) enum Effect {
     /// Change order's screen opens over what shows, or closes.
     ShowOrder,
     CloseOrder,
+    /// The Pair screen on top closes, or says why its pairing failed.
+    ClosePair,
+    PairFailed(String),
+    /// The Games tab comes to the front with this host's shelf.
+    OpenShelf(Box<HostRow>),
     /// The shared slot holds this wake card now, or none.
     PutWake(Option<WakeStatus>),
     /// A connect begins.
