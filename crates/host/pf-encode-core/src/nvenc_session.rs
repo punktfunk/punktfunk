@@ -1320,8 +1320,8 @@ impl NvSession {
             }
         }
 
-        // The wave's start frame: the driver sweeps the picture over `cycle` frames from here,
-        // one union arm per codec. Zero on every other frame. Union-arm writes are safe.
+        // The wave's start frame: the driver sweeps the picture over `cycle` frames from here.
+        // Zero on every other frame. AV1 never waves. Union-arm writes are safe.
         let force_cnt = wave.filter(|w| w.index == 0).map_or(0, |w| w.cycle);
         match self.codec {
             Codec::H265 => {
@@ -1334,11 +1334,7 @@ impl NvSession {
                     .h264PicParams
                     .forceIntraRefreshWithFrameCnt = force_cnt;
             }
-            Codec::Av1 => {
-                pic.codecPicParams
-                    .av1PicParams
-                    .forceIntraRefreshWithFrameCnt = force_cnt;
-            }
+            Codec::Av1 => {}
             Codec::PyroWave => unreachable!("PyroWave never opens the direct-NVENC backend"),
         }
         if let Some((mark, force)) = ltr {

@@ -1814,13 +1814,8 @@ pub fn apply_low_latency_config(cfg: &mut nv::NV_ENC_CONFIG, c: LowLatencyConfig
                 h.intraRefreshCnt = cnt;
                 h.set_outputRecoveryPointSEI(1);
             },
-            // SAFETY: AV1 session: `av1Config` is the active arm.
-            Codec::Av1 => unsafe {
-                let a = &mut cfg.encodeCodecConfig.av1Config;
-                a.set_enableIntraRefresh(1);
-                a.intraRefreshPeriod = INTRA_REFRESH_NEVER;
-                a.intraRefreshCnt = cnt;
-            },
+            // No AV1 session waves ([`session_wave_cycle`]).
+            Codec::Av1 => {}
             Codec::PyroWave => unreachable!("PyroWave never opens the direct-NVENC backend"),
         }
     }
