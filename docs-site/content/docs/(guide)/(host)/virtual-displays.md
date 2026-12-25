@@ -118,9 +118,11 @@ start.
 
 ### Remember display settings
 
-**Per device**, **Per device and resolution**, or **Shared**. This decides when your desktop
-recognises a streamed screen as one it has seen before, so it can restore settings such as
-scaling: see [Persistent scaling](#persistent-scaling).
+**Per device** (the default), **Per device and resolution**, or **Shared**. This decides when your
+desktop recognises a streamed screen as one it has seen before, so it can restore settings such as
+scaling: see [Persistent scaling](#persistent-scaling). On Hyprland, niri, Umbriel and mango it also
+decides the screen's name: `PF-1`, `PF-2` and so on, one for each device, or `PF-0` for all of them
+under **Shared**.
 
 ### Up to this many screens at once
 

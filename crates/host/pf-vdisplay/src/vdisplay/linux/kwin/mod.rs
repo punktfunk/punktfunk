@@ -176,8 +176,7 @@ impl VirtualDisplay for KwinDisplay {
     /// `per-client-mode` keys on a mode only `create` has; the 0x0 peek finds none there.
     fn set_client_identity(&mut self, fingerprint: Option<[u8; 32]>) {
         self.client_fp = fingerprint;
-        let default = crate::policy::Identity::Shared;
-        self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
+        self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0));
     }
 
     fn client_identity(&self) -> Option<[u8; 32]> {
@@ -284,11 +283,7 @@ impl VirtualDisplay for KwinDisplay {
         // `punktfunk` for screen 0 and `punktfunk-s<index>` for a further screen, so the
         // arrangement tells a device's screens apart. Two concurrent sessions must not share
         // one name.
-        let slot = crate::identity::resolve_slot(
-            self.client_fp,
-            (mode.width, mode.height),
-            crate::policy::Identity::Shared,
-        );
+        let slot = crate::identity::resolve_slot(self.client_fp, (mode.width, mode.height));
         self.last_slot = slot;
         let name = match (
             slot,
