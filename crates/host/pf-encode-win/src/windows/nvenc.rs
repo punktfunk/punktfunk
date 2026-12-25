@@ -811,51 +811,65 @@ impl Drop for NvencD3d11Encoder {
 
 /// Probe HEVC 4:4:4 (`NV_ENC_CAPS_SUPPORT_YUV444_ENCODE`). Cached by pf-encode's
 /// `Resolved::can_encode_444` and read before Welcome so the host advertises the chroma it can
-/// really encode.
-pub fn probe_can_encode_444(codec: Codec, adapter_luid: Option<LUID>) -> bool {
+/// really encode. `None` when no session could be opened to ask.
+pub fn probe_can_encode_444(codec: Codec, adapter_luid: Option<LUID>) -> Option<bool> {
     if codec != Codec::H265 {
-        return false;
+        return Some(false);
     }
-    probe_encode_cap(
-        codec,
-        nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_YUV444_ENCODE,
-        adapter_luid,
-    )
+    with_probe_session(adapter_luid, |enc| {
+        encode_cap(
+            enc,
+            codec,
+            nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_YUV444_ENCODE,
+        ) != 0
+    })
 }
 
 /// Probe 10-bit encode (`NV_ENC_CAPS_SUPPORT_10BIT_ENCODE` on the codec GUID). Cached by
 /// pf-encode's `Resolved::can_encode_10bit` and read before Welcome so negotiated depth matches
-/// NVENC.
-pub fn probe_can_encode_10bit(codec: Codec, adapter_luid: Option<LUID>) -> bool {
+/// NVENC. `None` when no session could be opened to ask.
+pub fn probe_can_encode_10bit(codec: Codec, adapter_luid: Option<LUID>) -> Option<bool> {
     if !super::supports_10bit(codec) {
-        return false;
+        return Some(false);
     }
-    probe_encode_cap(
-        codec,
-        nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE,
-        adapter_luid,
-    )
+    with_probe_session(adapter_luid, |enc| {
+        encode_cap(
+            enc,
+            codec,
+            nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE,
+        ) != 0
+    })
 }
 
-/// One NVENC cap for `codec` on a throwaway session. `false` on any failure — unconfirmed = no.
-fn probe_encode_cap(codec: Codec, cap: nv::NV_ENC_CAPS, adapter_luid: Option<LUID>) -> bool {
-    with_probe_session(adapter_luid, |enc| {
-        let mut param = nv::NV_ENC_CAPS_PARAM {
-            version: nv::NV_ENC_CAPS_PARAM_VER,
-            capsToQuery: cap,
-            reserved: [0; 62],
-        };
-        let mut val: i32 = 0;
-        // SAFETY: `get_encode_caps` reads one scalar cap into `val` (live locals) for live
-        // session `enc` via the loaded API table (`with_probe_session` sits past `try_api`).
-        unsafe {
-            (api().get_encode_caps)(enc, codec_guid(codec), &mut param, &mut val)
-                .nv_ok()
-                .is_ok()
-                && val != 0
-        }
-    })
-    .unwrap_or(false)
+/// The largest `codec` picture this GPU's NVENC takes, as `(width, height)`. `None` when no
+/// session could be opened to ask, or the driver names no size.
+pub fn probe_max_size(codec: Codec, adapter_luid: Option<LUID>) -> Option<(u32, u32)> {
+    let (w, h) = with_probe_session(adapter_luid, |enc| {
+        (
+            encode_cap(enc, codec, nv::NV_ENC_CAPS::NV_ENC_CAPS_WIDTH_MAX),
+            encode_cap(enc, codec, nv::NV_ENC_CAPS::NV_ENC_CAPS_HEIGHT_MAX),
+        )
+    })?;
+    (w > 0 && h > 0).then_some((w as u32, h as u32))
+}
+
+/// One NVENC cap of `codec` on the session [`with_probe_session`] hands out. `0` when the driver
+/// refuses the question, as it does for a codec the GPU does not encode.
+fn encode_cap(enc: *mut c_void, codec: Codec, cap: nv::NV_ENC_CAPS) -> i32 {
+    let mut param = nv::NV_ENC_CAPS_PARAM {
+        version: nv::NV_ENC_CAPS_PARAM_VER,
+        capsToQuery: cap,
+        reserved: [0; 62],
+    };
+    let mut val: i32 = 0;
+    // SAFETY: `get_encode_caps` reads one scalar cap into `val` (live locals) for live
+    // session `enc` via the loaded API table (`with_probe_session` sits past `try_api`).
+    let asked = unsafe { (api().get_encode_caps)(enc, codec_guid(codec), &mut param, &mut val) };
+    if asked.nv_ok().is_ok() {
+        val
+    } else {
+        0
+    }
 }
 
 /// Codecs this GPU's NVENC can encode (`nvEncGetEncodeGUIDs`) on a throwaway session,
@@ -904,8 +918,7 @@ pub fn probe_codec_support(adapter_luid: Option<LUID>) -> crate::CodecSupport {
 }
 
 /// Open a throwaway NVENC session on a fresh hardware D3D11 device, hand it to `f`, tear down.
-/// `None` = no loadable NVENC / no device / failed open. Shared by [`probe_encode_cap`] and
-/// [`probe_codec_support`].
+/// `None` = no loadable NVENC / no device / failed open: nothing was asked.
 fn with_probe_session<T>(
     adapter_luid: Option<LUID>,
     f: impl FnOnce(*mut c_void) -> T,

@@ -732,7 +732,9 @@ impl StreamState {
             (Some(pipe), _) => pipe,
             (None, Some(vr)) => {
                 let asked = ctx.screens.as_deref().unwrap_or_default();
-                if let Some(room) = super::screens::room_mode(asked, intent.mode(), plan.codec) {
+                let room =
+                    super::screens::room_mode(asked, intent.mode(), &ctx.terms.encoder, plan.codec);
+                if let Some(room) = room {
                     vr.size_kept_display(room);
                 }
                 let req = first_request(

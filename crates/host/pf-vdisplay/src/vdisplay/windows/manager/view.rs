@@ -14,6 +14,7 @@ struct Committed {
     life: lifecycle::State,
     joined: u32,
     client_fp: Option<[u8; 32]>,
+    render_pin: Option<LUID>,
 }
 
 /// The committed slots, in slot order, and whether their group keeps the host's monitors off
@@ -34,6 +35,7 @@ impl View {
                 life: *life,
                 joined: *joined,
                 client_fp: mon.client_fp,
+                render_pin: mon.render_pin,
             });
         View(slots.collect(), inner.group.ccd_exclusive)
     }
@@ -76,6 +78,19 @@ impl View {
     pub(super) fn dark(&self) -> Vec<Option<[u8; 32]>> {
         let slots = self.0.iter().filter(|_| self.1);
         slots.map(|c| c.client_fp).collect()
+    }
+
+    /// The render GPU of the monitor a joiner at `mode` shares, picked as
+    /// [`VirtualDisplayManager::join`] picks it. `own` is the joiner's own slot.
+    pub(super) fn joined_gpu(&self, own: Option<u32>, mode: Mode) -> Option<LUID> {
+        self.0
+            .iter()
+            .filter(|c| matches!(c.life, lifecycle::State::Active { .. }) && Some(c.slot) != own)
+            .min_by_key(|c| {
+                let other_mode = (c.mode.width, c.mode.height) != (mode.width, mode.height);
+                (other_mode, c.generation)
+            })?
+            .render_pin
     }
 
     /// Some slot lingers: the linger timer has a deadline to watch.

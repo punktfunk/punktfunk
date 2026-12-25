@@ -128,8 +128,37 @@ fn caps_wire(c: EncoderCaps) -> EncoderCapsWire {
     }
 }
 
-/// Walk the request's backend list in order; the first that opens wins. A backend that
-/// refuses its input is tried down its [`InputKind::fallback`] chain before the next one.
+/// Each vendor's own backend and its PCI vendor id: NVIDIA, AMD, Intel.
+const OWN_BACKENDS: [(u32, u32); 3] = [
+    (backend::NVENC, 0x10DE),
+    (backend::AMF, 0x1002),
+    (backend::QSV, 0x8086),
+];
+
+/// The backends to try on an adapter of `vendor_id`, for the `listed` ones. A vendor's backend
+/// opens on that vendor's cards alone, and a monitor can move to another card after the host
+/// wrote its list: another vendor's backend gives its place to the adapter's own, or drops out
+/// where the vendor has none.
+fn backends_on(listed: &[u32], vendor_id: u32) -> Vec<u32> {
+    let own = OWN_BACKENDS.iter().find(|(_, v)| *v == vendor_id);
+    let mut tried = Vec::new();
+    for &backend in listed.iter().take_while(|&&b| b != 0) {
+        let foreign = OWN_BACKENDS
+            .iter()
+            .any(|&(b, v)| b == backend && v != vendor_id);
+        let fit = if foreign {
+            own.map(|&(b, _)| b)
+        } else {
+            Some(backend)
+        };
+        tried.extend(fit.filter(|b| !tried.contains(b)));
+    }
+    tried
+}
+
+/// Walk the request's backend list in order, as [`backends_on`] fits it to `adapter`; the first
+/// that opens wins. A backend that refuses its input is tried down its [`InputKind::fallback`]
+/// chain before the next one.
 /// `Err` is the last failure as the wire reply — no silent fallback past the list.
 /// `open_backend` returns a backend with its session open, so `reply.caps` describes the live
 /// encoder rather than its defaults — the host reads those caps once.
@@ -140,7 +169,7 @@ pub fn open_listed(
     knob: Knob<'_>,
 ) -> Result<(Box<dyn Encoder>, OpenSpec, SetEncodeReply), SetEncodeReply> {
     let mut last: Fail = (-1, "nobackend");
-    for &backend in req.backends.iter().take_while(|&&b| b != 0) {
+    for backend in backends_on(&req.backends, adapter.vendor_id) {
         let first = match spec_for(req, backend, knob) {
             Ok(s) => s,
             Err(f) => {
@@ -359,6 +388,29 @@ mod tests {
         DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R16_UNORM,
         DXGI_FORMAT_R16G16_UNORM,
     };
+
+    /// The adapter's own backend takes the place of another vendor's; Media Foundation and
+    /// PyroWave open on any card and keep theirs, and a fitting list is untouched.
+    #[test]
+    fn another_vendors_backend_gives_way_to_the_adapters_own() {
+        use backend::{AMF, MEDIA_FOUNDATION as MF, NVENC, PYROWAVE, QSV};
+        const QUALCOMM: u32 = 0x4D4F_4351;
+        for (listed, vendor, want) in [
+            ([NVENC, MF, 0, 0], 0x10DE, vec![NVENC, MF]),
+            ([NVENC, MF, 0, 0], 0x8086, vec![QSV, MF]),
+            ([QSV, 0, 0, 0], 0x1002, vec![AMF]),
+            ([NVENC, AMF, 0, 0], 0x1002, vec![AMF]),
+            ([AMF, MF, 0, 0], QUALCOMM, vec![MF]),
+            ([PYROWAVE, 0, 0, 0], QUALCOMM, vec![PYROWAVE]),
+            ([MF, 0, 0, 0], 0x10DE, vec![MF]),
+        ] {
+            assert_eq!(
+                backends_on(&listed, vendor),
+                want,
+                "{listed:?} on {vendor:#x}"
+            );
+        }
+    }
 
     /// The request's slice count reaches the spec the backend opens with.
     #[test]

@@ -161,7 +161,8 @@ impl ControlTask {
         };
         let t = &self.task;
         let live = resizes && !t.held();
-        let accepted = match reconfigure_ask(&req, &self.held, t.codec, live, too_soon) {
+        let takes = |w, h| t.terms.encoder.validate_dimensions(t.codec, w, h).is_ok();
+        let accepted = match reconfigure_ask(&req, &self.held, t.codec, takes, live, too_soon) {
             Ask::Codec(exclude) => return self.on_codec_ask(exclude).await,
             Ask::Hdr(hdr) => return self.on_hdr_ask(hdr).await,
             Ask::Mode(asked) => Some(asked),
@@ -453,12 +454,14 @@ enum Ask {
 }
 
 /// What `req` asks of a session that holds `held` and encodes `codec`. A mode switch is
-/// refused when the backend cannot `live_reconfig`, the mode cannot land, or the last switch
-/// was `too_soon` ([`MIN_SWITCH_INTERVAL`]).
+/// refused when the backend cannot `live_reconfig`, the session's encoder doesn't take the size
+/// (`takes`, asked of width and height), the rate is out of range, or the last switch was
+/// `too_soon` ([`MIN_SWITCH_INTERVAL`]).
 fn reconfigure_ask(
     req: &Reconfigure,
     held: &crate::native::geometry::Intent,
     codec: crate::encode::Codec,
+    takes: impl Fn(u32, u32) -> bool,
     live_reconfig: bool,
     too_soon: bool,
 ) -> Ask {
@@ -470,8 +473,8 @@ fn reconfigure_ask(
         return Ask::Hdr(hdr);
     }
     // Same bound as the handshake.
-    let valid = crate::encode::validate_refresh(mode.refresh_hz).is_ok()
-        && crate::encode::validate_dimensions(codec, mode.width, mode.height).is_ok();
+    let valid =
+        crate::encode::validate_refresh(mode.refresh_hz).is_ok() && takes(mode.width, mode.height);
     if !live_reconfig {
         // Gamescope, a mirror, per-client-mode identity or a held display: the client scales.
         tracing::info!(
@@ -618,7 +621,8 @@ pub(crate) mod tests {
             mode: crate::native::handshake::deliverable_rate(req.mode, exact),
             ..req
         };
-        match reconfigure_ask(&req, &held, codec, live, false) {
+        let takes = |w, h| crate::encode::validate_dimensions(codec, w, h).is_ok();
+        match reconfigure_ask(&req, &held, codec, takes, live, false) {
             Ask::Mode(asked) => (Some(asked), asked),
             Ask::Codec(_) | Ask::Hdr(_) | Ask::Refused => (None, held),
         }
@@ -745,7 +749,8 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let held = asked(mode, None);
-        let ask = |req: Reconfigure| reconfigure_ask(&req, &held, H265, true, false);
+        let takes = |w, h| crate::encode::validate_dimensions(H265, w, h).is_ok();
+        let ask = |req: Reconfigure| reconfigure_ask(&req, &held, H265, takes, true, false);
         assert_eq!(
             ask(req(Some((1366, 768)), 0)),
             Ask::Mode(asked(mode, Some((1366, 768))))
@@ -765,7 +770,7 @@ pub(crate) mod tests {
         }
         let viewed = req(Some((1366, 768)), 0);
         let refused = |live, too_soon, r: &Reconfigure| {
-            reconfigure_ask(r, &held, H265, live, too_soon) == Ask::Refused
+            reconfigure_ask(r, &held, H265, takes, live, too_soon) == Ask::Refused
         };
         assert!(refused(false, false, &viewed), "no live reconfigure");
         assert!(refused(true, true, &viewed), "too soon");
@@ -777,6 +782,24 @@ pub(crate) mod tests {
             ..viewed
         };
         assert!(refused(true, false, &odd), "a mode that cannot land");
+    }
+
+    /// A resize meets the encoder's own limit, which can lie below the codec's.
+    #[test]
+    fn a_resize_past_the_encoders_limit_is_refused() {
+        use crate::encode::{validate_dimensions, Codec::H265};
+        let held = asked(mode(1920, 1080, 60), None);
+        let takes = |w, h| w <= 4096 && h <= 2304;
+        let to = |w, h| {
+            let req = Reconfigure {
+                mode: mode(w, h, 60),
+                ..Default::default()
+            };
+            reconfigure_ask(&req, &held, H265, takes, true, false)
+        };
+        assert!(validate_dimensions(H265, 5120, 1440).is_ok());
+        assert_eq!(to(5120, 1440), Ask::Refused);
+        assert_eq!(to(3840, 2160), Ask::Mode(asked(mode(3840, 2160, 60), None)));
     }
 
     /// The host reads a frame type exactly when the frame table's reader column names the host.

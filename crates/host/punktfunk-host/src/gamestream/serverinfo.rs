@@ -165,6 +165,11 @@ fn apply_hdr(base: u32, hevc_10bit: bool, av1_10bit: bool) -> u32 {
 /// codec the encoder cannot open; fail open to [`SERVER_CODEC_MODE_SUPPORT`].
 /// HDR bits are layered by [`codec_mode_support`].
 fn base_codec_mode_support() -> u32 {
+    // No codec at all is a Windows box with no GPU encoder, which has no software one either.
+    // A launch is then refused for want of a codec; the reason is in the host's log.
+    if crate::encode::offer_caps() == 0 {
+        return 0;
+    }
     // Software encodes H.264 only, before any probe.
     if matches!(
         pf_host_config::config().encoder_pref.as_str(),
@@ -276,7 +281,8 @@ mod tests {
         let xml = serverinfo_xml(&host, false, false, 0, None);
         // Pin the XML to `codec_mode_support()`, not a literal: the mask is GPU-probed.
         let mask = codec_mode_support();
-        assert!(mask != 0, "must advertise at least one codec");
+        let encodes = crate::encode::offer_caps() != 0;
+        assert_eq!(mask != 0, encodes, "no codec only where nothing encodes");
         assert!(xml.contains(&format!(
             "<ServerCodecModeSupport>{mask}</ServerCodecModeSupport>"
         )));
