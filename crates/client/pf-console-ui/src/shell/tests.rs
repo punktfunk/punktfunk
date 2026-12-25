@@ -2453,7 +2453,8 @@ fn a_shaded_paint_is_opaque_enough_to_draw() {
 }
 
 /// Code lines in the crate's source, files whose path ends in an entry of `skip` aside, that
-/// carry one of `needles`, each after its file's path in `src/`. Comments are not code.
+/// carry one of `needles`, each after its file's path in `src/`, with `/` on every OS. Comments
+/// are not code.
 fn source_offenders(needles: &[&str], skip: &[&str]) -> Vec<String> {
     let mut offenders = Vec::new();
     let src = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
@@ -2479,6 +2480,7 @@ fn source_offenders(needles: &[&str], skip: &[&str]) -> Vec<String> {
                 }
                 if needles.iter().any(|needle| code.contains(needle)) {
                     let name = path.strip_prefix(src).expect("a file of src").display();
+                    let name = name.to_string().replace('\\', "/");
                     offenders.push(format!("{name}:{}: {code}", n + 1));
                 }
             }

@@ -70,7 +70,8 @@
 #                Published to the generic registry + the stable `latest/` alias + attached to the
 #                unified Gitea Release alongside every other platform's artifact.
 #   main push / dispatch -> <major>.<next-minor>.<run_number>.0  (canary; base is one minor ahead
-#                of the latest stable tag via scripts/ci/pf-version.ps1, run number climbs).
+#                of the latest stable tag via scripts/ci/pf-version.ps1, run number climbs). Above
+#                run 65535 pack-msix.ps1 writes another version into the package identity.
 # Both arches share the version; artifacts are arch-suffixed (..._x64.msix / ..._arm64.msix).
 #
 # Signing (clients/windows/packaging/pack-msix.ps1), first match wins:
