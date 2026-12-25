@@ -170,6 +170,8 @@ number is never reused.
     submit and the packetize calls the error of a failed wait, which upstream
     only logs. On Windows the packetize wait ends after 1.5 s.
     pyrowave_encoder_encode_is_ready says whether a teardown can return.
+  0023-encoder-view-sets.patch — the encoder keeps the plane views of the four
+    sets a caller rotates through, in the cache 0012 gave the decoder.
 
 Retired (upstream carries the fix):
   0003 devel-encode-16bit-read — pyrowave a62f374 (2026-10-03) sizes the devel
