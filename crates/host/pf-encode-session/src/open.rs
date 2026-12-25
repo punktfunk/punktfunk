@@ -131,9 +131,8 @@ fn caps_wire(c: EncoderCaps) -> EncoderCapsWire {
 /// Walk the request's backend list in order; the first that opens wins. A backend that
 /// refuses its input is tried down its [`InputKind::fallback`] chain before the next one.
 /// `Err` is the last failure as the wire reply — no silent fallback past the list.
-/// `open_backend` returns every backend but Media Foundation, whose caps are fixed, with its
-/// session open, so `reply.caps` describes the live encoder rather than its defaults — the host
-/// reads those caps once.
+/// `open_backend` returns a backend with its session open, so `reply.caps` describes the live
+/// encoder rather than its defaults — the host reads those caps once.
 pub fn open_listed(
     req: &SetEncodeRequest,
     adapter: &AdapterId,
@@ -188,8 +187,8 @@ pub struct OpenSpec {
     pub bitrate_bps: u64,
     pub bit_depth: u8,
     pub chroma: ChromaFormat,
-    /// H.264/HEVC slices per frame the client takes; `0` and `1` are single-slice. NVENC, AMF
-    /// and QSV are asked for this count, and the encoder sets the final one.
+    /// H.264/HEVC slices per frame the client takes; `0` and `1` are single-slice. Every backend
+    /// but PyroWave is asked for this count, and the encoder sets the final one.
     pub slices: u32,
     /// The range the host advertised: full, or studio under
     /// [`wire::SET_ENCODE_FLAG_STUDIO_RANGE`]. Every backend but PyroWave and every converter
@@ -212,9 +211,9 @@ pub fn codec_from_wire(codec: u32) -> Option<Codec> {
 
 /// One backend open on `adapter`, signalling the range of `spec`. `Err` carries the stage tag;
 /// the backend's message is logged.
-/// `device` is the one the source's frames carry: NVENC, AMF and QSV open their sessions against
-/// it here so the caller's caps read describes the hardware. Those three get the HDR metadata
-/// first: a session takes some of it only when it is created.
+/// `device` is the one the source's frames carry: every backend opens on it here, so a refusal
+/// reaches the caller's list and the caps read describes the hardware. NVENC, AMF and QSV get the
+/// HDR metadata first: a session takes some of it only when it is created.
 pub fn open_backend(
     spec: &OpenSpec,
     adapter: &AdapterId,
@@ -223,7 +222,7 @@ pub fn open_backend(
 ) -> Result<Box<dyn Encoder>, Fail> {
     // NVENC is the only arm that reads a knob.
     #[cfg(not(feature = "nvenc"))]
-    let _ = (device, knob);
+    let _ = knob;
     let (w, h, fps, bps) = (spec.width, spec.height, spec.fps, spec.bitrate_bps);
     let (depth, chroma) = (spec.bit_depth, spec.chroma);
     let format = pixel_format(spec.kind);
@@ -304,9 +303,11 @@ pub fn open_backend(
         backend::MEDIA_FOUNDATION => pf_encode_win::mf::MfEncoder::open(
             spec.codec, format, w, h, fps, bps, depth, chroma, luid,
         )
-        .map(|mut e| {
+        .and_then(|mut e| {
             e.set_full_range(spec.full_range);
-            Box::new(e) as Box<dyn Encoder>
+            e.set_slices(spec.slices);
+            e.prepare(device)?;
+            Ok(Box::new(e) as Box<dyn Encoder>)
         }),
         _ => return Err((-1, "backend")),
     };
@@ -403,5 +404,49 @@ mod tests {
             let spec = spec_for(&req, backend::AMF, &|_| None).expect("an AMF spec");
             assert_eq!(spec.full_range, full, "flags {flags}");
         }
+    }
+
+    /// An MFT refuses a device made without video support, and the open reports it instead of
+    /// answering "opened" for an encoder that fails every submit.
+    #[test]
+    #[ignore = "needs a hardware Media Foundation encoder"]
+    fn a_media_foundation_refusal_is_no_backend() {
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+        };
+        let mut device = None;
+        // SAFETY: plain device creation; the out-param is a live local checked below.
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )
+        }
+        .expect("a GPU");
+        let device = device.expect("device");
+        let adapter = AdapterId::of(&device).expect("adapter");
+        let req = SetEncodeRequest {
+            codec: wire::codec::H264,
+            bit_depth: 8,
+            width: 1280,
+            height: 720,
+            fps: 60,
+            bitrate_kbps: 20_000,
+            backends: [backend::MEDIA_FOUNDATION, 0, 0, 0],
+            ..SetEncodeRequest::zeroed()
+        };
+        let Err(reply) = open_listed(&req, &adapter, &device, &|_| None) else {
+            panic!("the open answered before the MFT did");
+        };
+        assert_eq!(reply.status, wire::SET_ENCODE_NO_BACKEND);
     }
 }

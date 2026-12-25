@@ -10,7 +10,7 @@ mod cursor_blend;
 pub use cursor_blend::CursorBlendPass;
 mod reframe;
 pub use reframe::ReframePass;
-mod selftest;
+pub(crate) mod selftest;
 pub use selftest::{hdr_p010_convert_bars_on_luid, hdr_p010_selftest_at, reframe_selftest_at};
 
 use anyhow::{bail, ensure, Context, Result};
