@@ -53,6 +53,21 @@ enum RumbleTuning {
         let b = UInt8(wire >> 8)
         return wire != 0 && b == 0 ? 1 : b
     }
+    /// A level 0...1 → wire amplitude.
+    static func wire(_ level: Float) -> UInt16 { UInt16((min(max(level, 0), 1) * 65535).rounded()) }
+    /// The level writes that play `steps`, which are in time order: one at 0, one as each step
+    /// starts, and a stop where a step ends before the next has started. The last is a stop.
+    static func writes(_ steps: [MotorStep]) -> [MotorWrite] {
+        var out = steps.first?.at == 0 ? [] : [MotorWrite(at: 0, low: 0, high: 0)]
+        for (i, step) in steps.enumerated() {
+            out.append(MotorWrite(at: step.at, low: wire(step.low), high: wire(step.high)))
+            let end = step.at + step.length
+            if i + 1 == steps.count || steps[i + 1].at > end {
+                out.append(MotorWrite(at: end, low: 0, high: 0))
+            }
+        }
+        return out
+    }
     /// Single-actuator pads render whichever motor is stronger.
     static func combined(low: UInt16, high: UInt16) -> UInt16 { max(low, high) }
     /// Are two baked levels the same (skip the rebuild)?
@@ -66,6 +81,21 @@ enum RumbleTuning {
     static func handoffStart(endsAt: TimeInterval, now: TimeInterval) -> TimeInterval {
         max(endsAt, now)
     }
+}
+
+/// Two motors' levels, 0...1, for a stretch of a menu cue. Times are in seconds.
+struct MotorStep: Equatable {
+    let at: TimeInterval
+    let length: TimeInterval
+    let low: Float
+    let high: Float
+}
+
+/// The motors' wire amplitudes from `at` seconds into a menu cue.
+struct MotorWrite: Equatable {
+    let at: TimeInterval
+    let low: UInt16
+    let high: UInt16
 }
 
 /// A pad whose motors take this app's own reports instead of CoreHaptics: a DualSense on macOS
@@ -163,6 +193,8 @@ final class RumbleRenderer: @unchecked Sendable {
     /// evdev's `FF_RUMBLE` each carry exactly two magnitudes).
     private var target: (low: UInt16, high: UInt16, leftTrigger: UInt16, rightTrigger: UInt16) =
         (0, 0, 0, 0)
+    /// Counts the menu cues (`play`): the writes of any but the newest are dropped.
+    private var cue = 0
     /// When `target` last changed.
     private var targetChangedAt: ContinuousClock.Instant?
     /// Runs while anything is (or should be) audible: segment re-arm, throttled-level catch-up,
@@ -284,9 +316,30 @@ final class RumbleRenderer: @unchecked Sendable {
         }
     }
 
+    /// Play a menu cue in place of one still playing; no steps silence it.
+    func play(_ steps: [MotorStep]) {
+        queue.async {
+            self.cue &+= 1
+            self.write(RumbleTuning.writes(steps)[...], from: .now(), cue: self.cue)
+        }
+    }
+
+    /// Apply the first of `writes`, and the rest each at its time after `start`, until another
+    /// cue or `stop()`.
+    private func write(_ writes: ArraySlice<MotorWrite>, from start: DispatchTime, cue: Int) {
+        guard cue == self.cue, let first = writes.first else { return }
+        apply(low: first.low, high: first.high)
+        let rest = writes.dropFirst()
+        guard let next = rest.first else { return }
+        queue.asyncAfter(deadline: start + next.at) { [weak self] in
+            self?.write(rest, from: start, cue: cue)
+        }
+    }
+
     /// Silence the motors and drop the engines. Blocks until done — call off the main actor.
     func stop() {
         queue.sync {
+            self.cue &+= 1
             self.ticker?.cancel()
             self.ticker = nil
             self.target = (0, 0, 0, 0)
@@ -708,6 +761,17 @@ final class RumbleRenderer: @unchecked Sendable {
         hid.enableSpeaker()
     }
     #endif
+
+    /// The motors of `c` take reports, and this build can send them.
+    static func takesReports(_ c: GCController) -> Bool {
+        #if os(macOS)
+        return c.extendedGamepad is GCDualSenseGamepad
+        #elseif os(iOS)
+        return AccessoryRumble.pad(for: c) != nil
+        #else
+        return false
+        #endif
+    }
 
     private func openReportPad(_ c: GCController?) {
         guard actuator == .controller else { return }

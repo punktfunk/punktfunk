@@ -91,15 +91,19 @@ final class AccessoryRumble: NSObject, ReportRumblePad, StreamDelegate {
     private var loggedMissing = false
     private var resign: NSObjectProtocol?
 
-    /// A link for `c`, or nil when `c` is no accessory pad or this build does not declare its
-    /// protocol.
+    /// A link for `c`, or nil when `pad(for:)` has none.
     static func open(for c: GCController?) -> AccessoryRumble? {
+        pad(for: c).map(AccessoryRumble.init)
+    }
+
+    /// Which accessory pad `c` is; nil when it is none or this build does not declare its
+    /// protocol.
+    static func pad(for c: GCController?) -> (any AccessoryPad.Type)? {
         let declared =
             Bundle.main.object(forInfoDictionaryKey: "UISupportedExternalAccessoryProtocols")
             as? [String] ?? []
         let pads: [any AccessoryPad.Type] = [GameSirG8.self, RazerKishi.self]
         return pads.first { $0.matches(vendorName: c?.vendorName, declared: declared) }
-            .map(AccessoryRumble.init)
     }
 
     private init(_ pad: any AccessoryPad.Type) {

@@ -1,7 +1,9 @@
-// The console's haptic cues, played with Core Haptics. The console decides what a cue feels
-// like and who acted; this file only plays it. No cue plays on a controller a stream holds:
-// `GamepadFeedback` drives that one.
+// The console's haptic cues, played with Core Haptics, or as motor reports on a controller whose
+// motors Core Haptics does not reach. The console decides what a cue feels like and who acted;
+// this file only plays it. No cue plays on a controller a stream holds: `GamepadFeedback` drives
+// that one.
 
+import Combine
 import CoreHaptics
 import Foundation
 import GameController
@@ -14,6 +16,8 @@ public struct MenuFeel {
     /// -1 plays in the left hand, 1 in the right, 0 in both.
     let pan: Double
     let events: [CHHapticEvent]
+    /// The same cue for two motors.
+    let steps: [MotorStep]
 
     /// Nil for a cue with no known place or no beat to play.
     public init?(_ feel: [String: Any]) {
@@ -24,6 +28,7 @@ public struct MenuFeel {
         }
         pan = feel["pan"] as? Double ?? 0
         events = (feel["beats"] as? [[String: Any]] ?? []).compactMap(Self.event)
+        steps = (feel["motors"] as? [[String: Any]] ?? []).compactMap(Self.step)
         if events.isEmpty { return nil }
     }
 
@@ -44,6 +49,13 @@ public struct MenuFeel {
             eventType: .hapticContinuous, parameters: parameters, relativeTime: at / 1000,
             duration: length / 1000)
     }
+
+    private static func step(_ motors: [String: Any]) -> MotorStep? {
+        guard let at = motors["at"] as? Double, let length = motors["ms"] as? Double,
+            let low = motors["low"] as? Double, let high = motors["high"] as? Double
+        else { return nil }
+        return MotorStep(at: at / 1000, length: length / 1000, low: Float(low), high: Float(high))
+    }
 }
 
 /// Plays each cue on the controller that acted or on this device. An actuator that is missing
@@ -62,22 +74,56 @@ public final class MenuHaptics {
         .dualSense, .dualSenseEdge, .switchPro, .joyConPair,
     ]
 
+    /// Seconds after the last cue until the motors' controller is let go.
+    private static let motorsIdle = 5.0
+
     private let manager: GamepadManager
     /// The started engines. Those of a controller are `boundController`'s.
     private var engines: [Place: CHHapticEngine] = [:]
     private weak var boundController: GCController?
     /// The last cue, which may still play.
     private var playing: CHHapticPatternPlayer?
+    /// Plays the motor steps, as a session's renderer plays rumble. Made for the first controller
+    /// that needs it.
+    private var motors: RumbleRenderer?
+    /// The controller `motors` holds open.
+    private weak var motorsOn: GCController?
+    /// Lets go of `motorsOn` once `motorsIdle` has passed.
+    private var motorsRest: Task<Void, Never>?
+    /// The controller of the last cue, by the player rules' handle.
+    private var lastPad: Int32?
+    private var moved: AnyCancellable?
 
     public init(manager: GamepadManager) {
         self.manager = manager
+        // `letGo` comes before a stream's renderer opens the controller, so the two never write
+        // to it at once.
+        moved = manager.sidesMoved.sink { [weak self] move in
+            MainActor.assumeIsolated { if move == .letGo { self?.yieldPad() } }
+        }
     }
 
     /// Plays `feel` in place of a cue still playing. `pad` is the controller that acted, by the
     /// player rules' handle.
     public func play(_ feel: MenuFeel, pad: Int32?) {
-        guard let engine = feel.onBody ? bodyEngine() : padEngine(pad, pan: feel.pan) else { return }
         try? playing?.stop(atTime: CHHapticTimeImmediate)
+        playing = nil
+        motors?.play([])
+        if feel.onBody {
+            bodyEngine().map { play(feel, on: $0) }
+        } else if let pad, manager.sides.stream(holding: pad) == nil,
+            let found = manager.controller(pad)
+        {
+            if RumbleRenderer.takesReports(found.controller) {
+                drive(feel, on: found.controller)
+            } else {
+                padEngine(found, pan: feel.pan).map { play(feel, on: $0) }
+            }
+            lastPad = pad
+        }
+    }
+
+    private func play(_ feel: MenuFeel, on engine: CHHapticEngine) {
         do {
             let player = try engine.makePlayer(
                 with: CHHapticPattern(events: feel.events, parameters: []))
@@ -88,12 +134,41 @@ public final class MenuHaptics {
         }
     }
 
-    /// Silences the last cue and lets go of every engine. The next cue starts its own.
+    /// Plays the motor steps on `controller`, whose reports stay open until `motorsIdle` passes
+    /// with no cue.
+    private func drive(_ feel: MenuFeel, on controller: GCController) {
+        let motors = self.motors ?? RumbleRenderer()
+        self.motors = motors
+        if motorsOn !== controller {
+            motorsOn = controller
+            motors.retarget(controller)
+        }
+        motors.play(feel.steps)
+        motorsRest?.cancel()
+        motorsRest = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.motorsIdle))
+            guard !Task.isCancelled else { return }
+            self?.motorsOn = nil
+            motors.retarget(nil)
+        }
+    }
+
+    /// A stream took the last cue's controller: let go of it.
+    private func yieldPad() {
+        if let lastPad, manager.sides.stream(holding: lastPad) != nil { stop() }
+    }
+
+    /// Silences the last cue and lets go of every engine and controller; the next cue starts its
+    /// own. Blocks for the last motor report, so that a stream's renderer writes after it.
     public func stop() {
         for engine in engines.values { engine.stop(completionHandler: nil) }
         engines = [:]
         boundController = nil
         playing = nil
+        motorsRest?.cancel()
+        motorsOn = nil
+        motors?.stop()
+        lastPad = nil
     }
 
     /// The part of a controller that plays a cue panned to `pan`, given the parts it `offers`.
@@ -104,12 +179,12 @@ public final class MenuHaptics {
         return pan != 0 && twinHandles.contains(kind) && offers.contains(handle) ? handle : .default
     }
 
-    /// Nil for a controller that left, has no haptics, or is held by a stream. A handle whose
-    /// engine does not start leaves the cue to the whole controller.
-    private func padEngine(_ pad: Int32?, pan: Double) -> CHHapticEngine? {
-        guard let pad, manager.sides.stream(holding: pad) == nil,
-            let found = manager.controller(pad), let haptics = found.controller.haptics
-        else { return nil }
+    /// Nil for a controller with no haptics. A handle whose engine does not start leaves the cue
+    /// to the whole controller.
+    private func padEngine(
+        _ found: GamepadManager.DiscoveredController, pan: Double
+    ) -> CHHapticEngine? {
+        guard let haptics = found.controller.haptics else { return nil }
         if boundController !== found.controller {
             stop()
             boundController = found.controller
