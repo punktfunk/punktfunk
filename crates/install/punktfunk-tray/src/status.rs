@@ -580,24 +580,57 @@ pub const UNITS: [(&str, Unit); 3] = [
     ("punktfunk-scripting.service", Unit::Runner),
 ];
 
-/// The host's state, its companions' and its log-in start, from one `systemctl show` over
-/// [`UNITS`] and the system unit folders.
+/// The web console of a host reachable without login: a system unit that serves the port
+/// while the user's own console stands down.
 #[cfg(target_os = "linux")]
-fn probe_services() -> (ServiceState, Vec<ServiceState>, AtLogin) {
-    let out = std::process::Command::new("systemctl")
+pub const WEB_DOOR: &str = "punktfunk-web-door.service";
+
+/// `systemctl show` over `units`, in the user manager with `--user` in `scope`. Empty without
+/// systemctl: nothing to watch.
+#[cfg(target_os = "linux")]
+fn show(scope: &[&str], units: &[&str]) -> String {
+    std::process::Command::new("systemctl")
+        .args(scope)
         .args([
-            "--user",
             "show",
             "--property=LoadState,ActiveState,SubState,UnitFileState",
         ])
-        .args(UNITS.map(|(unit, _)| unit))
-        .output();
-    // No systemctl → nothing to watch.
-    let text = out
+        .args(units)
+        .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// [`WEB_DOOR`]'s state while it stands in for the user's own console, else `None`.
+#[cfg(target_os = "linux")]
+pub fn web_door() -> Option<ServiceState> {
+    // The seat supervisor writes this file for the owner, and `punktfunk-web.service` refuses
+    // to start while it exists. A stopped door still holds the user's own console back then.
+    let held = std::env::var("USER").is_ok_and(|user| {
+        std::path::Path::new("/run/punktfunk/seats")
+            .join(user + ".env")
+            .exists()
+    });
+    door_in_charge(parse_show(&show(&[], &[WEB_DOOR])).swap_remove(0), held)
+}
+
+#[cfg(target_os = "linux")]
+fn door_in_charge(door: ServiceState, held: bool) -> Option<ServiceState> {
+    let serves = matches!(door, ServiceState::Running | ServiceState::StartPending);
+    (serves || (held && door != ServiceState::NotInstalled)).then_some(door)
+}
+
+/// The host's state, its companions' and its log-in start, from one `systemctl show` over
+/// [`UNITS`] and the system unit folders. [`WEB_DOOR`]'s state replaces the user's own console's
+/// while it is in charge.
+#[cfg(target_os = "linux")]
+fn probe_services() -> (ServiceState, Vec<ServiceState>, AtLogin) {
+    let text = show(&["--user"], &UNITS.map(|(unit, _)| unit));
     let mut states = parse_show(&text);
     let host = states.remove(0);
+    if let Some(door) = web_door() {
+        states[0] = door;
+    }
     let at_login = if wanted_system_wide(&SYSTEM_UNIT_DIRS.map(std::path::Path::new)) {
         AtLogin::System
     } else if starts_at_login(&text) {
@@ -842,6 +875,23 @@ mod tests {
             parse_show("LoadState=loaded\nActiveState=activating\n"),
             [S::StartPending, S::NotInstalled, S::NotInstalled]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_door_console_is_in_charge_while_it_serves_or_holds_the_users_own_back() {
+        use ServiceState as S;
+        for (door, held, in_charge) in [
+            (S::Running, false, true),
+            (S::StartPending, false, true),
+            // Packages install the unit on every host: stopped, it means nothing by itself.
+            (S::Stopped, false, false),
+            (S::Stopped, true, true),
+            (S::NotInstalled, true, false),
+        ] {
+            let got = door_in_charge(door.clone(), held);
+            assert_eq!(got, in_charge.then_some(door.clone()), "{door:?} {held}");
+        }
     }
 
     #[cfg(target_os = "linux")]

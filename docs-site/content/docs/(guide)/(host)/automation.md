@@ -51,6 +51,7 @@ skips any that the person didn't set up themselves.
 | Field | Meaning |
 |---|---|
 | `on` | An [event kind](/docs/host-events#the-events) (`stream.started`) or a domain (`pairing.*`). Required, with `run`, `webhook` or both. |
+| `disabled` | `true` switches the hook off and keeps it in the list. Default `false`. |
 | `run` | A shell command. |
 | `webhook` | A URL the event JSON is POSTed to. |
 | `filter` | Optional exact matches, all of which must hold: `fingerprint` (the device), `client` (its name), `plane` (`native`, `gamestream`, `web`, `local`), `app`, `preset` (its name or id), `profile` (its id). |
