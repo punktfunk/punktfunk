@@ -39,6 +39,19 @@ pub(crate) fn emit_display_event(ev: DisplayEvent) {
     }
 }
 
+/// What the display pool asks the host about games. Unset, keep-alive alone keeps a display.
+#[cfg(target_os = "linux")]
+pub static GAME_HOOKS: std::sync::OnceLock<GameHooks> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "linux")]
+pub struct GameHooks {
+    /// The settings leave a game running after its stream: one the client stopped (`true`), or one
+    /// whose connection dropped. Asked under no lock.
+    pub leaves: fn(stopped: bool) -> bool,
+    /// A game the host can follow runs in this compositor process. Reads processes.
+    pub runs_in: fn(u32) -> bool,
+}
+
 /// Backend contract: [`DisplayOwnership`], [`VirtualOutput`], [`VirtualDisplay`].
 /// Re-exported so `crate::VirtualDisplay` stays the public name.
 #[path = "vdisplay/backend.rs"]
@@ -475,7 +488,7 @@ mod macos_virtual;
 // Pure lifecycle state machine (refcount + linger + pin). Registry executes the transitions.
 #[path = "vdisplay/lifecycle.rs"]
 pub(crate) mod lifecycle;
-pub use lifecycle::QuitFlag;
+pub use lifecycle::{Access, QuitFlag};
 
 // What a suspend did to the keep-alive windows. Read by the lifecycle owners' linger ticks.
 #[path = "vdisplay/suspend.rs"]

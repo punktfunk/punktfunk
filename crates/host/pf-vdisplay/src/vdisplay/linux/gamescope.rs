@@ -61,11 +61,13 @@ pub(crate) use splash::run as splash_run;
 pub(crate) use steam_launch::{
     flatpak_with_args, home_steam_pid, is_steam_launch, launch_into_session,
 };
+#[cfg(test)]
+pub(crate) use takeover::hold_box_session;
 pub(crate) use takeover::{
-    box_left_idled_session, cancel_pending_restore, cancel_restore_unless, held_takeover,
-    preflight_takeover_privilege, release_autologin_mask, release_takeover, restore_takeover_now,
-    restore_takeover_on_startup, schedule_restore_tv_session, start_restore_worker,
-    takeover_privilege_verdict, HeldTakeover,
+    box_left_idled_session, box_session_waits, cancel_pending_restore, cancel_restore_unless,
+    held_takeover, preflight_takeover_privilege, release_autologin_mask, release_takeover,
+    restore_takeover_now, restore_takeover_on_startup, schedule_restore_tv_session,
+    start_restore_worker, takeover_privilege_verdict, HeldTakeover,
 };
 use {argv::*, bind::*, discovery::*, dropins::*, spawn::*, steam_launch::*, takeover::*, wsi::*};
 
@@ -238,6 +240,20 @@ impl VirtualDisplay for GamescopeDisplay {
         self.pending_restore.take()
     }
 
+    fn retopology(
+        &mut self,
+        held: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        match (self.exclusive(), held) {
+            (true, None) => Some(darken_for_stream()),
+            (true, held) => held,
+            (false, held) => {
+                held.into_iter().for_each(|restore| restore());
+                None
+            }
+        }
+    }
+
     /// A dead host's takeover step, from `topology_journal::reclaim`: adopted, not run here.
     /// Never reached through `apply`: the takeover hands the registry no seqs.
     fn undo(&mut self, undo: &crate::topology_journal::Undo) -> Result<()> {
@@ -361,8 +377,7 @@ impl VirtualDisplay for GamescopeDisplay {
     fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
         let (mode, mm) = (screen.mode(), screen.glass().picture);
         // Sampled once so managed hold, exclusive session-free, and spawn darken cannot disagree.
-        let exclusive = crate::create_topology(self.topology, self.client_fp)
-            == crate::policy::Topology::Exclusive;
+        let exclusive = self.exclusive();
         // This session's route — never the process env, or a second connect retargets this one.
         let route = self.route.clone();
         launch_tracked(|| match route {
@@ -408,7 +423,17 @@ fn keepalive(proc: GamescopeProc, audio: Option<crate::DisplayAudio>) -> Box<dyn
     Box::new((proc, audio))
 }
 
+/// Hold the box's monitors dark for one spawned display, until the returned release runs.
+fn darken_for_stream() -> Box<dyn FnOnce() + Send> {
+    crate::panel_dpms::acquire_stream_darken();
+    Box::new(crate::panel_dpms::release_stream_darken)
+}
+
 impl GamescopeDisplay {
+    fn exclusive(&self) -> bool {
+        crate::create_topology(self.topology, self.client_fp) == crate::policy::Topology::Exclusive
+    }
+
     /// Bare headless gamescope at `mode`, running [`VirtualDisplay::set_launch_command`], told
     /// the picture is `mm` large on the client's glass. The output owns the process.
     /// `exclusive` is the topology `create` sampled. Our held managed session stops first
@@ -437,6 +462,9 @@ impl GamescopeDisplay {
                 .context("dedicated Steam launch needs the box's gaming session freed")?;
             idle_steamos_steam(None)
                 .context("dedicated Steam launch needs SteamOS's Game Mode Steam freed")?;
+            // A gamescope kept for another profile's game holds the instance too. It ends first,
+            // so that any Steam left is the desktop's.
+            end_kept_steam();
             // Desktop Steam holds the instance too; autologin stop cannot see it.
             desktop_steam = if free_desktop_steam()? {
                 Some(DesktopSteamAway::begin())
@@ -516,8 +544,7 @@ impl GamescopeDisplay {
         // `panel_dpms`: every spawn is its own group, so a group-float would re-light when the
         // first of two concurrent spawns ends. KWin refuses zero enabled outputs, so DPMS-off.
         if exclusive {
-            crate::panel_dpms::acquire_stream_darken();
-            self.pending_restore = Some(Box::new(crate::panel_dpms::release_stream_darken));
+            self.pending_restore = Some(darken_for_stream());
         }
         self.spawned_nested_launch = true;
         let pid = proc.child.id();

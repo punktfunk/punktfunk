@@ -1670,6 +1670,12 @@ pub(crate) async fn run_admitted(
     };
     // Born before the handshake, so a Welcome-time display prep aborts if the client vanishes.
     let life = crate::lifecycle::Lifecycle::new();
+    life.plays_while(access::device_access(
+        (&host.np, &host.profiles),
+        who.fp_hex.clone(),
+        resolved.id.clone(),
+        who.access_watch.is_some(),
+    ));
     let mut scope = SessionScope::new(life, conn);
     // Held first, so the slot comes back last.
     scope.hold(permit);

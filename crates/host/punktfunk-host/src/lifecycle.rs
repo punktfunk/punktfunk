@@ -58,6 +58,8 @@ pub struct Lifecycle {
     /// [`SessionEndReason`] as `u8`; 0 until `end`. The first writer wins.
     reason: Arc<AtomicU8>,
     phase: Arc<AtomicU8>,
+    /// Whether the session's device may still play here ([`Self::plays_while`]).
+    access: Arc<std::sync::OnceLock<crate::vdisplay::Access>>,
 }
 
 impl Default for Lifecycle {
@@ -81,6 +83,7 @@ impl Lifecycle {
             sure: Arc::new(AtomicBool::new(false)),
             reason: Arc::new(AtomicU8::new(0)),
             phase: Arc::new(AtomicU8::new(Phase::Admitted as u8)),
+            access: Arc::default(),
         }
     }
 
@@ -135,10 +138,17 @@ impl Lifecycle {
         &self.quit
     }
 
+    /// What says whether this session's device may still play here. Every display lease carries
+    /// it, so it is set before the first one is taken. Unset, the device always may.
+    pub fn plays_while(&self, access: crate::vdisplay::Access) {
+        let _ = self.access.set(access);
+    }
+
     /// The quit flag a display lease or a game lease reads when it drops. A quit that may
     /// come from a failed connect stops only what this session made, never what it took over.
     pub fn lease_quit(&self) -> crate::vdisplay::QuitFlag {
-        crate::vdisplay::QuitFlag::new(self.quit.clone(), self.sure.clone())
+        let access = self.access.get().cloned().unwrap_or_default();
+        crate::vdisplay::QuitFlag::new(self.quit.clone(), self.sure.clone()).with_access(access)
     }
 
     /// Someone stopped this stream on purpose. A title that exited is deliberate too, but nobody

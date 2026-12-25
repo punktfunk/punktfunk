@@ -584,6 +584,15 @@ pub trait VirtualDisplay: Send {
     fn take_topology_restore(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
         None
     }
+    /// This session takes back a display that was left to its game, whose own
+    /// [restore](Self::take_topology_restore) is `held`, or is spent because the monitors came back
+    /// on. Put the monitors under this session's topology and return the restore that now holds.
+    fn retopology(
+        &mut self,
+        held: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        held
+    }
     /// Journal seqs of the [`Undo`](crate::topology_journal::Undo)s this [`create`](Self::create)
     /// pushed for the desk it changed. The registry keeps them with the display group and runs
     /// them, newest first, when the group empties. Taken once; default none.

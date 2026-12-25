@@ -1150,7 +1150,6 @@
 	"session_game_grace": "Finestra di riconnessione",
 	"session_game_grace_help": "Quanto tempo ha un dispositivo per riconnettersi dopo una disconnessione, prima che il suo gioco venga chiuso.",
 	"session_game_saved": "Impostazioni di sessione e gioco salvate",
-	"session_game_nested_note": "Con gamescope il gioco dura quanto il suo schermo. Si imposta in Schermi → Dopo la disconnessione di un dispositivo.",
 	"display_monitor_env_locked": "La variabile d’ambiente PUNKTFUNK_CAPTURE_MONITOR stabilisce quale monitor trasmette questo host. Rimuovila per scegliere qui.",
 	"display_monitor_primary": "principale",
 	"display_monitor_disabled": "spento",

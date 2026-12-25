@@ -77,8 +77,8 @@ every time.
 - Click a host's card to stream its desktop, or open **Library** and pick a game. A game you left
   running from this browser stands at the top, under **Running**; pick it to go back into it.
 - **Menu** in the bar at the top, **Ctrl+Alt+Shift+O**, or **Back+A** on a controller opens the
-  quick menu. **End stream** closes the game; **Disconnect, keep the game running** leaves it
-  running. The browser's other shortcuts are on
+  quick menu. **End stream** closes the game if the host [is set to](/docs/when-a-game-ends);
+  **Disconnect, keep the game running** leaves it running. The browser's other shortcuts are on
   [Shortcuts](/docs/shortcuts#getting-your-input-back).
 - The gear button opens **Settings**: stream size, frame rate, the mouse and the statistics overlay.
   The bitrate follows your connection unless you turn **Automatic bitrate** off.

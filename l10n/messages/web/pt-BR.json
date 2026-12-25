@@ -1150,7 +1150,6 @@
 	"session_game_grace": "Janela de reconexão",
 	"session_game_grace_help": "Quanto tempo um dispositivo tem para se reconectar após uma queda de conexão antes que o jogo seja fechado.",
 	"session_game_saved": "Configurações de sessão e jogo salvas",
-	"session_game_nested_note": "Com o gamescope, o jogo dura tanto quanto a tela. Defina isso em Telas → Depois que um dispositivo se desconectar.",
 	"display_monitor_env_locked": "A variável de ambiente PUNKTFUNK_CAPTURE_MONITOR define o monitor que este host transmite. Remova-a para escolher aqui.",
 	"display_monitor_primary": "principal",
 	"display_monitor_disabled": "desligado",

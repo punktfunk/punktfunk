@@ -964,7 +964,6 @@
 	"session_game_grace": "Label and screen-reader label of a number field in seconds, shown only with 'Always close it'. Time a dropped client has to come back.",
 	"session_game_grace_help": "Hint under the 'Reconnect window' row.",
 	"session_game_saved": "Toast after any change in the Session game rows is saved.",
-	"session_game_nested_note": "Note under 'When the stream ends'. 'Keep alive' is a display setting: how long a virtual display outlives a disconnect. gamescope is never translated.",
 	"display_monitor_env_locked": "Amber notice at the top of 'Screens'. PUNKTFUNK_CAPTURE_MONITOR is an environment variable name; keep it as is.",
 	"display_monitor_primary": "Small badge on a monitor row in 'Screens', and screen-reader label of a star on the map: the main monitor.",
 	"display_monitor_disabled": "Small badge on a monitor row in 'Screens': the monitor is switched off. Keep it very short.",

@@ -376,14 +376,18 @@ pub(super) fn spawned_steam_pid() -> Option<u32> {
         .find(|&pid| descends_from(pid, std::process::id()))
 }
 
-/// Free [`spawned_steam_pid`] for a Game Mode start. A game kept for a device that left ends; one
-/// that still streams refuses the start.
+/// End the kept gamescope that holds [`spawned_steam_pid`], with the game a device left in it.
+/// One that still streams stays.
+pub(super) fn end_kept_steam() {
+    if let Some(spawn) = spawned_steam_pid().and_then(live_spawn_of) {
+        crate::registry::retire_kept_compositor(|pid| pid == spawn);
+    }
+}
+
+/// Free [`spawned_steam_pid`] for a Game Mode start ([`end_kept_steam`]). A game that still
+/// streams refuses the start.
 pub(super) fn free_spawned_steam() -> Result<()> {
-    let Some(steam) = spawned_steam_pid() else {
-        return Ok(());
-    };
-    let spawn = live_spawn_of(steam);
-    crate::registry::retire_kept_compositor(|pid| Some(pid) == spawn);
+    end_kept_steam();
     if let Some(pid) = spawned_steam_pid() {
         bail!("start Game Mode: a game this host still streams holds Steam (pid {pid})");
     }

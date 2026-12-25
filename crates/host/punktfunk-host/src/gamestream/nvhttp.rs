@@ -126,6 +126,28 @@ pub(super) fn owner_opens(st: &GsState, fp: Option<&str>) -> bool {
     profiles.opens(&owner, fp) == crate::profiles::Opens::Yes
 }
 
+/// Whether the client of certificate `fp` may still play here, asked for as long as a game it left
+/// runs: paired, its time not up, and the owner's profile open to it. An access record it had at
+/// launch has to stand. A client with no certificate read always may.
+pub(super) fn owner_access(st: &Arc<GsState>, fp: Option<[u8; 32]>) -> crate::vdisplay::Access {
+    let Some(fp) = fp else {
+        return Default::default();
+    };
+    let (st, hex) = (Arc::clone(st), hex::encode(fp));
+    let now = crate::clock::unix_secs();
+    let governed = (st.access.get()).is_some_and(|np| np.effective(&hex, now).is_some());
+    crate::vdisplay::Access::new(move || {
+        let paired = st.paired.lock().unwrap_or_else(|e| e.into_inner());
+        let listed = paired.iter().any(|der| crate::https::sha256(der) == fp);
+        drop(paired);
+        let in_time = st.access.get().is_none_or(|np| {
+            let now = crate::clock::unix_secs();
+            np.moonlight_effective(&hex, now).is_some() && (!governed || np.still_admits(&hex))
+        });
+        listed && in_time && owner_opens(&st, Some(&hex))
+    })
+}
+
 /// The owner's profile as events and play time name it. `None` with no profile store or no owner
 /// in it.
 pub(super) fn owner_profile(st: &GsState) -> Option<crate::events::ProfileRef> {
@@ -1109,6 +1131,54 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&body), error_xml(LOCKED));
+    }
+
+    /// A Moonlight device's game may outlive none of what ends its live session: its pairing, an
+    /// access record it had at launch, the owner's profile.
+    #[test]
+    fn a_left_game_asks_for_its_moonlight_devices_access() {
+        use crate::native_pairing::Access;
+        let st = test_state();
+        let der = b"left-game-client".to_vec();
+        let (hex, fp) = (fp_of(&der), crate::https::sha256(&der));
+        st.paired.lock().unwrap().push(der);
+        let (np, _) = test_registry("left-game");
+        assert!(st.access.set(np.clone()).is_ok());
+        let profiles = crate::profiles::Profiles::load_with(
+            Some(crate::test_support::scratch().join("profiles.json")),
+            None,
+        );
+        profiles.ensure_owner("box").unwrap();
+        let owner = profiles.owner_id().unwrap();
+        let profiles = Arc::new(profiles);
+        assert!(st.profiles.set(profiles.clone()).is_ok());
+
+        let ungoverned = owner_access(&st, Some(fp));
+        assert!(ungoverned.open(), "its certificate is all it needs");
+        let until = |expires_unix| Access {
+            grants: 0,
+            expires_unix,
+            until_disconnect: false,
+        };
+        let now = crate::clock::unix_secs();
+        let limited = Some(until(Some(now + 3600)));
+        np.add_with_access("Guest", &hex, limited).unwrap();
+        let governed = owner_access(&st, Some(fp));
+        assert!(governed.open());
+        np.set_access(&hex, until(Some(now - 1))).unwrap();
+        assert!(!governed.open() && !ungoverned.open(), "its time is up");
+        np.remove(&hex).unwrap();
+        assert!(!governed.open() && ungoverned.open(), "its record is gone");
+
+        let locked = profiles.locks().edit(&owner, |lock, _| lock.locked = true);
+        locked.unwrap();
+        assert!(!ungoverned.open(), "the owner's profile is locked to it");
+        let locked = profiles.locks().edit(&owner, |lock, _| lock.locked = false);
+        locked.unwrap();
+        assert!(ungoverned.open());
+        st.paired.lock().unwrap().clear();
+        assert!(!ungoverned.open(), "unpaired");
+        assert!(owner_access(&st, None).open(), "no certificate to ask for");
     }
 
     #[test]

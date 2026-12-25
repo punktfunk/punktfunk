@@ -138,6 +138,8 @@ pub struct GameLifetime {
     pub fingerprint: Option<String>,
     /// The profile the session plays as ([`super::nvhttp::owner_profile`]).
     pub profile: Option<crate::events::ProfileRef>,
+    /// The client may still play here ([`super::nvhttp::owner_access`]).
+    pub access: crate::vdisplay::Access,
     /// Launching peer's source IP ([`super::LaunchSession::peer_ip`]). Bound when the video
     /// thread learns its UDP endpoint so an off-path LAN peer cannot win the race. `None` = open.
     pub owner_ip: Option<std::net::IpAddr>,
@@ -1169,7 +1171,7 @@ fn open_gs_source_on(
         hw_cursor: host_composites_metadata_cursor(compositor, cfg, device.pointer_painted.get()),
         join_live: cfg.joined.is_some(),
         // Quit App / management stop / game exit skip linger; only a real drop lingers.
-        quit: life.quit.clone().into(),
+        quit: crate::vdisplay::QuitFlag::from(life.quit.clone()).with_access(life.access.clone()),
         launch: command.map(str::to_owned),
         game_kept,
         route: gamescope_route.clone(),
@@ -4229,6 +4231,7 @@ mod tests {
                     hold: Default::default(),
                     fingerprint: Some(FP.into()),
                     profile: Some(profile()),
+                    access: Default::default(),
                     owner_ip: launch_rows::PEER.parse().ok(),
                     av_ping: [0; crate::gamestream::AV_PING_LEN],
                     pads: SessionKind::of_game(GamepadPref::Auto),
@@ -4790,6 +4793,7 @@ mod tests {
                 hold: Default::default(),
                 fingerprint: Some(hex::encode(DEVICE)),
                 profile: None,
+                access: Default::default(),
                 owner_ip: None,
                 av_ping: [0; crate::gamestream::AV_PING_LEN],
                 pads: SessionKind::of_game(Default::default()),

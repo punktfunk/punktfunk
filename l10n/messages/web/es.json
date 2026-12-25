@@ -1156,7 +1156,6 @@
 	"session_game_grace": "Margen de reconexión",
 	"session_game_grace_help": "Tiempo que tiene un dispositivo para reconectarse tras perder la conexión antes de que se cierre su juego.",
 	"session_game_saved": "Ajustes de sesión y juegos guardados",
-	"session_game_nested_note": "Con gamescope, el juego sigue mientras exista su pantalla. Configúralo en Pantallas → Tras desconectarse un dispositivo.",
 	"display_monitor_env_locked": "La variable de entorno PUNKTFUNK_CAPTURE_MONITOR fija el monitor que transmite este host. Elimínala para elegirlo aquí.",
 	"display_monitor_primary": "principal",
 	"display_monitor_disabled": "apagado",

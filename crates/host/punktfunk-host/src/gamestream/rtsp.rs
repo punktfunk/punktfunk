@@ -380,6 +380,7 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
                             ),
                             fingerprint: ls.owner_fp.map(hex::encode),
                             profile: super::nvhttp::owner_profile(state),
+                            access: super::nvhttp::owner_access(state, ls.owner_fp),
                             owner_ip: ls.peer_ip,
                             av_ping: state.av_ping_payload(),
                             pads: SessionKind::of_game(ls.gamepad),

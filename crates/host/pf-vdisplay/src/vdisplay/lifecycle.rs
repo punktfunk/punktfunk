@@ -5,7 +5,8 @@
 //! Linux, the Windows manager's slots on Windows.
 //!
 //! Contract: `Idle → Active{refs} → Lingering{until} | Pinned → Idle`.
-//! `Pinned` never expires here; only [`State::force_release`] drops it.
+//! `Pinned` never expires here; [`State::force_release`] drops it. One left to its game turns
+//! into `Lingering` when that game is over, and back when it returns ([`State::follow_game`]).
 //!
 //! Pin with the property test below. Design: `design/display-management.md`.
 
@@ -21,13 +22,50 @@ use super::policy::Linger;
 pub struct QuitFlag {
     quit: Arc<AtomicBool>,
     sure: Arc<AtomicBool>,
+    access: Access,
+}
+
+/// Whether a session's device may still play on this host. A display keeps it with the game the
+/// session leaves in it, and closes both once it answers no. The default always answers yes.
+#[derive(Clone, Default)]
+pub struct Access(Option<Arc<dyn Fn() -> bool + Send + Sync>>);
+
+impl Access {
+    pub fn new(open: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(open)))
+    }
+
+    /// Asks the host's stores: never under a lock they take.
+    pub fn open(&self) -> bool {
+        self.0.as_ref().is_none_or(|open| open())
+    }
+}
+
+impl std::fmt::Debug for Access {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Access(asks)"
+        } else {
+            "Access(open)"
+        })
+    }
 }
 
 impl QuitFlag {
     /// `quit` is raised when the session ends on purpose. `sure` is raised once that end can't
     /// be a failed connect: the session sent a frame, or the host ended it.
     pub fn new(quit: Arc<AtomicBool>, sure: Arc<AtomicBool>) -> Self {
-        Self { quit, sure }
+        let access = Access::default();
+        Self { quit, sure, access }
+    }
+
+    /// This flag for a session whose device plays while `access` is open.
+    pub fn with_access(self, access: Access) -> Self {
+        Self { access, ..self }
+    }
+
+    pub fn access(&self) -> &Access {
+        &self.access
     }
 
     /// A flag that is sure whenever it is raised: only a person's stop raises it.
@@ -173,6 +211,16 @@ impl State {
             },
             // Gen-stamped leases already no-op a stale drop; this is the backstop.
             State::Idle | State::Lingering { .. } | State::Pinned => Release::Noop,
+        }
+    }
+
+    /// A kept display left to its game: pinned while the game `runs`, else lingering until
+    /// `until`. A window that already runs keeps its deadline.
+    pub fn follow_game(&mut self, runs: bool, until: Instant) {
+        match (*self, runs) {
+            (State::Pinned, false) => *self = State::Lingering { until },
+            (State::Lingering { .. }, true) => *self = State::Pinned,
+            _ => {}
         }
     }
 

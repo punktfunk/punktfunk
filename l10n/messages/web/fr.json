@@ -1150,7 +1150,6 @@
 	"session_game_grace": "Fenêtre de reconnexion",
 	"session_game_grace_help": "Délai accordé à un appareil pour se reconnecter après une coupure, avant la fermeture de son jeu.",
 	"session_game_saved": "Paramètres de session et de jeu enregistrés",
-	"session_game_nested_note": "Avec gamescope, le jeu tourne tant que son écran existe. Réglez ce délai dans Écrans → Après la déconnexion d’un appareil.",
 	"display_monitor_env_locked": "La variable d’environnement PUNKTFUNK_CAPTURE_MONITOR définit le moniteur que diffuse cet hôte. Supprimez-la pour choisir ici.",
 	"display_monitor_primary": "principal",
 	"display_monitor_disabled": "éteint",

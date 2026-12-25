@@ -335,7 +335,7 @@ pub fn admit(
     if matches!(decision, Admission::Separate) {
         // Lingering displays are not counted: `acquire` reuses the requester's or evicts one.
         // Pinned ones count with nobody live, since nothing evicts them, except the requester's
-        // own: its create takes that one back.
+        // own, which its create takes back, and the ones kept for a game.
         let max = policy::prefs().get().effective().max_displays;
         let held = super::registry::budget_display_count(req_identity);
         if held >= max {

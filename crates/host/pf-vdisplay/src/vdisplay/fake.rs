@@ -43,6 +43,8 @@ pub(crate) enum Call {
     /// The heads `scale_heads` set, by name.
     ScaleHeads(Vec<String>),
     TakeTopologyRestore,
+    /// `retopology`, and whether the display still held a restore.
+    Retopology(bool),
     Undo(crate::topology_journal::Undo),
     SleepHeads(Vec<String>),
     WakeHeads(Vec<String>),
@@ -520,6 +522,27 @@ impl VirtualDisplay for FakeDisplay {
         let mut s = self.shared();
         s.calls.push(Call::TakeTopologyRestore);
         s.restore.take()
+    }
+
+    /// As gamescope does: dark under an exclusive topology, lit under any other. The restore of
+    /// a second darken logs node 0.
+    fn retopology(
+        &mut self,
+        held: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        self.log(Call::Retopology(held.is_some()));
+        let dark = self.shared().script.topology == Some(crate::policy::Topology::Exclusive);
+        match held {
+            Some(restore) if !dark => {
+                restore();
+                None
+            }
+            None if dark => {
+                let fake = self.clone();
+                Some(Box::new(move || fake.log(Call::RestoreRan(0))))
+            }
+            held => held,
+        }
     }
 
     fn take_undo_seqs(&mut self) -> Vec<u64> {

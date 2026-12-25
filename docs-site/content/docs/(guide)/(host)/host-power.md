@@ -23,8 +23,9 @@ Put the host to sleep from the couch when you're done, and [wake it](/docs/wake-
 
 The host ends every stream first, and the clients say that the host is going to sleep or shutting
 down. It also removes its virtual displays, so the next wake starts clean. A display you chose to
-keep until you release it stays up, so a game running in gamescope survives the sleep. If the
-screen is black after a wake, click **Release** in **Displays**.
+keep until you release it stays up, and so does a gamescope whose game you
+[leave running](/docs/when-a-game-ends). If the screen is black after a wake, click **Release** in
+**Displays**.
 
 ## While someone streams
 

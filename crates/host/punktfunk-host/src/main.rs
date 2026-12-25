@@ -522,6 +522,13 @@ fn startup(args: &[String]) {
         }
     }));
 
+    // Once: the display pool keeps a dedicated gamescope for the game a stream leaves running.
+    #[cfg(target_os = "linux")]
+    let _ = pf_vdisplay::GAME_HOOKS.set(pf_vdisplay::GameHooks {
+        leaves: |stopped| session_settings::get().game_on_session_end.leaves(stopped),
+        runs_in: session_launch::game_runs_in,
+    });
+
     // Once: the voice-chat pin reaches processes and the console user through the host.
     #[cfg(target_os = "windows")]
     let _ = audio::voice_route::HOST_HOOKS.set(audio::voice_route::HostHooks {
