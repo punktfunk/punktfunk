@@ -406,7 +406,8 @@ fn pin_on(pref: &str, vendor: u32) -> &str {
 }
 
 /// Whether NVENC's CUDA context, which runs on CUDA device 0, runs on the GPU behind `node`.
-/// Asked only where two NVIDIA GPUs make it a question; device 0 is kept for the process.
+/// Asked only where two NVIDIA GPUs make it a question. Device 0 is kept for the process once
+/// CUDA names it.
 #[cfg(target_os = "linux")]
 pub(crate) fn cuda_runs_on(node: &std::path::Path) -> bool {
     let nvidia = pf_gpu::enumerate()
@@ -416,8 +417,8 @@ pub(crate) fn cuda_runs_on(node: &std::path::Path) -> bool {
     if nvidia < 2 {
         return true;
     }
-    static DEVICE0: OnceLock<Option<String>> = OnceLock::new();
-    let device0 = DEVICE0.get_or_init(|| pf_zerocopy::cuda::device_pci_bus_id().ok());
+    static DEVICE0: LazyLock<Probed<String>> = LazyLock::new(Default::default);
+    let device0 = DEVICE0.ask(|| pf_zerocopy::cuda::device_pci_bus_id().ok());
     let slot = pf_gpu::session::pci_slot(node);
     matches!((device0, slot), (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b))
 }
@@ -530,10 +531,10 @@ impl<T> Default for Probed<T> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-impl<T: Copy> Probed<T> {
+impl<T: Clone> Probed<T> {
     /// The kept answer; `None` until a probe has answered.
     pub(crate) fn get(&self) -> Option<T> {
-        self.answer.get().copied()
+        self.answer.get().cloned()
     }
 
     /// The kept answer, else what `probe` finds, unless one missed inside [`RETRY_AFTER`]. A
@@ -556,7 +557,7 @@ impl<T: Copy> Probed<T> {
             return None;
         }
         match probe() {
-            Some(v) => Some(*self.answer.get_or_init(|| v)),
+            Some(v) => Some(self.answer.get_or_init(|| v).clone()),
             None => {
                 *missed_at = Some(now);
                 None
