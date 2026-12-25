@@ -733,6 +733,10 @@ impl Encoder for PyroWaveEncoder {
         true
     }
 
+    fn applied_bitrate_bps(&self) -> Option<u64> {
+        Some(self.budget.applied_bitrate_bps())
+    }
+
     fn set_wire_chunking(&mut self, shard_payload: usize) {
         if self.stream.set_chunking(shard_payload) {
             tracing::info!(
