@@ -220,6 +220,8 @@ impl Gpu {
         let mut skip = 0;
         loop {
             let mut dev: pw::pyrowave_device = std::ptr::null_mut();
+            // The device asks for MEDIUM queue priority, which patch 0005 raises. HIGH or REALTIME
+            // would move the encode to the async compute queue.
             // SAFETY: `luid` and the out-param are live locals.
             let made =
                 unsafe { pw::pyrowave_create_device_on_adapter(vid, pid, &luid, skip, &mut dev) };
