@@ -268,116 +268,21 @@ impl Encoder {
     pub fn new(display: Display, params: SessionParams, codec: CodecParams) -> Result<Self> {
         let coded_w = i32::from(params.width_in_mbs()) * 16;
         let coded_h = i32::from(params.height_in_mbs()) * 16;
-        let (profile, rt_format) = match codec {
-            CodecParams::H264 => (VA_PROFILE_H264_HIGH, VA_RT_FORMAT_YUV420),
-            CodecParams::Hevc { ten_bit: false, .. } => {
-                (vahevc::VA_PROFILE_HEVC_MAIN, VA_RT_FORMAT_YUV420)
-            }
-            CodecParams::Hevc { ten_bit: true, .. } => {
-                (vahevc::VA_PROFILE_HEVC_MAIN10, VA_RT_FORMAT_YUV420_10)
-            }
-        };
-        // Low power where it exists and rate-controls, unless
-        // `PUNKTFUNK_VAAPI_LOW_POWER=0`. VDEnc's bitrate control is HuC firmware; a
-        // box without it offers CQP only there.
-        let entrypoints = display.entrypoints(profile)?;
-        let allow_lp = std::env::var("PUNKTFUNK_VAAPI_LOW_POWER")
-            .ok()
-            .is_none_or(|v| v != "0");
-        let lp_has_cbr = || {
-            let mut rc = [VaConfigAttrib {
-                kind: VA_CONFIG_ATTRIB_RATE_CONTROL,
-                value: 0,
-            }];
-            // SAFETY: `rc` is a live array of one entry the call fills in place.
-            let status = unsafe {
-                (display.va.get_config_attributes)(
-                    display.display,
-                    profile,
-                    vah::VA_ENTRYPOINT_ENC_SLICE_LP,
-                    rc.as_mut_ptr().cast::<c_void>(),
-                    1,
-                )
-            };
-            status == crate::VA_STATUS_SUCCESS && rc[0].value & vah::VA_RC_CBR != 0
-        };
-        let entrypoint =
-            if allow_lp && entrypoints.contains(&vah::VA_ENTRYPOINT_ENC_SLICE_LP) && lp_has_cbr() {
-                vah::VA_ENTRYPOINT_ENC_SLICE_LP
-            } else if entrypoints.contains(&vah::VA_ENTRYPOINT_ENC_SLICE) {
-                vah::VA_ENTRYPOINT_ENC_SLICE
-            } else {
-                bail!("no encode entrypoint for profile {profile} ({entrypoints:?})");
-            };
+        let Offer {
+            profile,
+            rt_format,
+            entrypoint,
+            vendor,
+            rate_control,
+            packed,
+            probe,
+        } = offer(&display, codec)?;
         tracing::info!(profile, entrypoint, "VAAPI encode entrypoint");
-
-        // Ask the driver what it supports before telling it what we want.
-        // `vaCreateConfig` does not reject an attribute it dislikes — it drops it and
-        // returns success, and a dropped packed-header attribute means every header
-        // the app later supplies is discarded while the encode still reports fine.
-        // The only way to know is to query, then pass back what came out.
-        let mut probe = [
-            VaConfigAttrib {
-                kind: VA_CONFIG_ATTRIB_RT_FORMAT,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: VA_CONFIG_ATTRIB_RATE_CONTROL,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: VA_CONFIG_ATTRIB_ENC_PACKED_HEADERS,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: vahevc::VA_CONFIG_ATTRIB_ENC_HEVC_FEATURES,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: vahevc::VA_CONFIG_ATTRIB_ENC_HEVC_BLOCK_SIZES,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: vahevc::VA_CONFIG_ATTRIB_PREDICTION_DIRECTION,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: VA_CONFIG_ATTRIB_ENC_QUALITY_RANGE,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: VA_CONFIG_ATTRIB_ENC_MAX_SLICES,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: VA_CONFIG_ATTRIB_ENC_SLICE_STRUCTURE,
-                value: 0,
-            },
-        ];
-        // SAFETY: `probe` is a live array of exactly `probe.len()` entries the call
-        // fills in place; profile and entrypoint are libva enum values.
-        let status = unsafe {
-            (display.va.get_config_attributes)(
-                display.display,
-                profile,
-                entrypoint,
-                probe.as_mut_ptr().cast::<c_void>(),
-                probe.len() as c_int,
-            )
-        };
-        display.va.check("vaGetConfigAttributes", status)?;
-
-        let supported_rc = probe[1].value;
-        let supported_packed = probe[2].value;
-        let vendor = crate::node_vendor_id(std::path::Path::new(&display.path));
         let hevc = matches!(codec, CodecParams::Hevc { .. });
         let quality_level = preset(hevc, entrypoint, vendor, probe[6].value);
         if let Some(level) = quality_level {
             tracing::info!(level, "VAAPI: Intel's encoder runs its fastest preset");
         }
-        let Some(rate_control) = rate_control_mode(hevc, vendor, supported_rc) else {
-            bail!("this driver offers no CBR rate control for profile {profile}");
-        };
         tracing::info!(
             vbr = rate_control == vah::VA_RC_VBR,
             "VAAPI rate control (VBR peaked at the target on Intel H.264, CBR elsewhere)"
@@ -421,19 +326,6 @@ impl Encoder {
                 "VAAPI slices per picture"
             );
         }
-        // Both kinds are required: the session writes every header itself, and
-        // radeonsi drops the packed SPS and PPS of a picture that brings no slice
-        // header.
-        let want_packed =
-            vah::VA_ENC_PACKED_HEADER_FLAG_SEQUENCE | vah::VA_ENC_PACKED_HEADER_FLAG_SLICE;
-        let packed = supported_packed & want_packed;
-        if packed & vah::VA_ENC_PACKED_HEADER_FLAG_SEQUENCE == 0 {
-            bail!("this driver will not take a packed sequence header ({supported_packed:#x})");
-        }
-        if packed & vah::VA_ENC_PACKED_HEADER_FLAG_SLICE == 0 {
-            bail!("this driver will not take a packed slice header ({supported_packed:#x})");
-        }
-
         let attribs = [
             VaConfigAttrib {
                 kind: VA_CONFIG_ATTRIB_RT_FORMAT,
@@ -1581,6 +1473,114 @@ impl Drop for Encoder {
     }
 }
 
+/// What a driver offers a session of one codec and depth: the choices an open makes before it
+/// creates anything.
+struct Offer {
+    profile: c_int,
+    rt_format: u32,
+    entrypoint: c_int,
+    vendor: Option<u32>,
+    rate_control: u32,
+    packed: u32,
+    /// The driver's answers, in the order [`offer`] asks.
+    probe: [VaConfigAttrib; 9],
+}
+
+/// Whether a session for `codec` opens on `display`, or why the driver can't serve one. It asks
+/// what [`Encoder::new`] asks, so an advertised codec is one the open takes.
+pub fn can_encode(display: &Display, codec: CodecParams) -> Result<()> {
+    offer(display, codec).map(|_| ())
+}
+
+/// Settle the entrypoint, the rate control and the packed headers of a session for `codec`, or
+/// say what the driver lacks. The one source for an open and for [`can_encode`].
+fn offer(display: &Display, codec: CodecParams) -> Result<Offer> {
+    let (profile, rt_format) = match codec {
+        CodecParams::H264 => (VA_PROFILE_H264_HIGH, VA_RT_FORMAT_YUV420),
+        CodecParams::Hevc { ten_bit: false, .. } => {
+            (vahevc::VA_PROFILE_HEVC_MAIN, VA_RT_FORMAT_YUV420)
+        }
+        CodecParams::Hevc { ten_bit: true, .. } => {
+            (vahevc::VA_PROFILE_HEVC_MAIN10, VA_RT_FORMAT_YUV420_10)
+        }
+    };
+    let entrypoints = display.entrypoints(profile)?;
+    let lp_rate_controls = || {
+        let allowed = std::env::var("PUNKTFUNK_VAAPI_LOW_POWER").map_or(true, |v| v != "0");
+        let lp = vah::VA_ENTRYPOINT_ENC_SLICE_LP;
+        let mut rc = [attribute(VA_CONFIG_ATTRIB_RATE_CONTROL)];
+        allowed
+            && display.config_attributes(profile, lp, &mut rc).is_ok()
+            && rc[0].value & vah::VA_RC_CBR != 0
+    };
+    let Some(entrypoint) = pick_entrypoint(&entrypoints, lp_rate_controls) else {
+        bail!("no rate-controlled encode entrypoint for profile {profile} ({entrypoints:?})");
+    };
+
+    // Ask the driver what it supports before telling it what we want. `vaCreateConfig` drops an
+    // attribute it dislikes and returns success, and without the packed-header attribute every
+    // header the session supplies is discarded while the encode still reports fine.
+    let mut probe = [
+        VA_CONFIG_ATTRIB_RT_FORMAT,
+        VA_CONFIG_ATTRIB_RATE_CONTROL,
+        VA_CONFIG_ATTRIB_ENC_PACKED_HEADERS,
+        vahevc::VA_CONFIG_ATTRIB_ENC_HEVC_FEATURES,
+        vahevc::VA_CONFIG_ATTRIB_ENC_HEVC_BLOCK_SIZES,
+        vahevc::VA_CONFIG_ATTRIB_PREDICTION_DIRECTION,
+        VA_CONFIG_ATTRIB_ENC_QUALITY_RANGE,
+        VA_CONFIG_ATTRIB_ENC_MAX_SLICES,
+        VA_CONFIG_ATTRIB_ENC_SLICE_STRUCTURE,
+    ]
+    .map(attribute);
+    display.config_attributes(profile, entrypoint, &mut probe)?;
+
+    let vendor = crate::node_vendor_id(std::path::Path::new(&display.path));
+    let hevc = matches!(codec, CodecParams::Hevc { .. });
+    let Some(rate_control) = rate_control_mode(hevc, vendor, probe[1].value) else {
+        bail!("this driver offers no CBR rate control for profile {profile}");
+    };
+    // Both kinds are required: the session writes every header itself, and radeonsi drops the
+    // packed SPS and PPS of a picture that brings no slice header.
+    let supported = probe[2].value;
+    let packed = supported
+        & (vah::VA_ENC_PACKED_HEADER_FLAG_SEQUENCE | vah::VA_ENC_PACKED_HEADER_FLAG_SLICE);
+    if packed & vah::VA_ENC_PACKED_HEADER_FLAG_SEQUENCE == 0 {
+        bail!("this driver will not take a packed sequence header ({supported:#x})");
+    }
+    if packed & vah::VA_ENC_PACKED_HEADER_FLAG_SLICE == 0 {
+        bail!("this driver will not take a packed slice header ({supported:#x})");
+    }
+    Ok(Offer {
+        profile,
+        rt_format,
+        entrypoint,
+        vendor,
+        rate_control,
+        packed,
+        probe,
+    })
+}
+
+/// An attribute to ask a driver for.
+fn attribute(kind: u32) -> VaConfigAttrib {
+    VaConfigAttrib { kind, value: 0 }
+}
+
+/// The entrypoint a session opens on, from those the profile has: low power where
+/// `lp_rate_controls`, else the full one, else none. VDEnc's bitrate control is HuC firmware; a
+/// box without it offers CQP only there.
+fn pick_entrypoint(offered: &[c_int], lp_rate_controls: impl FnOnce() -> bool) -> Option<c_int> {
+    let (lp, full) = (
+        vah::VA_ENTRYPOINT_ENC_SLICE_LP,
+        vah::VA_ENTRYPOINT_ENC_SLICE,
+    );
+    if offered.contains(&lp) && lp_rate_controls() {
+        Some(lp)
+    } else {
+        offered.contains(&full).then_some(full)
+    }
+}
+
 /// The preset a session asks for, given the driver's `range`: the fastest, on Intel's full HEVC
 /// entrypoint and its low-power H.264 one. Full HEVC searches motion in render-engine kernels,
 /// and its fastest preset halves them at the same PSNR. Low-power H.264 takes a sixth to a fifth
@@ -1699,6 +1699,22 @@ fn direct_ingest(
 #[cfg(test)]
 mod direct_ingest_tests {
     use super::*;
+
+    /// A low-power entrypoint without rate control serves no session: alone it is no encoder,
+    /// beside a full one the session opens there.
+    #[test]
+    fn an_entrypoint_without_rate_control_is_not_an_encoder() {
+        let (lp, full, decode) = (
+            vah::VA_ENTRYPOINT_ENC_SLICE_LP,
+            vah::VA_ENTRYPOINT_ENC_SLICE,
+            1,
+        );
+        assert_eq!(pick_entrypoint(&[decode, lp], || false), None);
+        assert_eq!(pick_entrypoint(&[decode, lp, full], || false), Some(full));
+        assert_eq!(pick_entrypoint(&[decode, full, lp], || true), Some(lp));
+        assert_eq!(pick_entrypoint(&[decode, full], || true), Some(full));
+        assert_eq!(pick_entrypoint(&[decode], || true), None);
+    }
 
     #[test]
     fn only_intels_full_hevc_and_low_power_h264_run_the_fastest_preset() {

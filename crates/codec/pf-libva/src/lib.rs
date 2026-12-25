@@ -465,6 +465,26 @@ impl Display {
 }
 
 impl Display {
+    /// The driver's answer to each of `attributes` for `profile` on `entrypoint`, in place.
+    pub fn config_attributes(
+        &self,
+        profile: c_int,
+        entrypoint: c_int,
+        attributes: &mut [VaConfigAttrib],
+    ) -> Result<()> {
+        // SAFETY: `attributes` is a live array of exactly `len` entries the call fills in
+        // place; profile and entrypoint are plain enum values it answers an error for.
+        self.va.check("vaGetConfigAttributes", unsafe {
+            (self.va.get_config_attributes)(
+                self.display,
+                profile,
+                entrypoint,
+                attributes.as_mut_ptr().cast::<c_void>(),
+                attributes.len() as c_int,
+            )
+        })
+    }
+
     /// Driver identification string (`vaQueryVendorString`).
     pub fn vendor_string(&self) -> Option<String> {
         // SAFETY: `self.display` is live; libva owns the returned NUL-terminated string

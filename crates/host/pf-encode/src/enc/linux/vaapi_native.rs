@@ -949,31 +949,26 @@ fn probe_planar_modifier(
     }
 }
 
-/// Whether `node` offers an encode entrypoint for `codec` at this depth — what a native open
-/// needs. AV1 is not a native path.
+/// Whether a native session for `codec` at this depth opens on `node`, by the questions the
+/// open itself asks. AV1 is not a native path.
 pub fn probe_can_encode(node: &std::path::Path, codec: Codec, ten_bit: bool) -> bool {
     probe_entrypoint(node, codec, ten_bit).unwrap_or(false)
 }
 
 /// [`probe_can_encode`] with a probe that could not ask told apart: `None` when no VAAPI
-/// display opened, `Some(false)` when libva answered without an encode entrypoint.
+/// display opened, `Some(false)` when the driver lacks what an open needs.
 pub(crate) fn probe_entrypoint(
     node: &std::path::Path,
     codec: Codec,
     ten_bit: bool,
 ) -> Option<bool> {
-    use pf_vaapi::config::{VA_PROFILE_H264_HIGH, VA_PROFILE_HEVC_MAIN, VA_PROFILE_HEVC_MAIN10};
-    use pf_vaapi::enc_h264::{VA_ENTRYPOINT_ENC_SLICE, VA_ENTRYPOINT_ENC_SLICE_LP};
-    let profile = match codec {
-        Codec::H264 => match ten_bit {
-            false => VA_PROFILE_H264_HIGH,
-            true => return Some(false),
+    let params = match codec {
+        Codec::H264 if !ten_bit => CodecParams::H264,
+        Codec::H265 => CodecParams::Hevc {
+            ten_bit,
+            colour: COLOUR_BT709,
         },
-        Codec::H265 => match ten_bit {
-            false => VA_PROFILE_HEVC_MAIN,
-            true => VA_PROFILE_HEVC_MAIN10,
-        },
-        Codec::Av1 | Codec::PyroWave => return Some(false),
+        Codec::H264 | Codec::Av1 | Codec::PyroWave => return Some(false),
     };
     let display = match Libva::load().and_then(|va| Display::open_path(va, &node.to_string_lossy()))
     {
@@ -985,15 +980,11 @@ pub(crate) fn probe_entrypoint(
             return None;
         }
     };
-    Some(
-        display
-            .entrypoints(profile)
-            .map(|e| {
-                e.iter()
-                    .any(|&p| p == VA_ENTRYPOINT_ENC_SLICE || p == VA_ENTRYPOINT_ENC_SLICE_LP)
-            })
-            .unwrap_or(false),
-    )
+    let answer = pf_libva::encode::can_encode(&display, params);
+    if let Err(e) = &answer {
+        tracing::debug!(?codec, ten_bit, error = %format!("{e:#}"), "VAAPI serves no session");
+    }
+    Some(answer.is_ok())
 }
 
 /// How a session recovers, on the knobs read at open. iHD tracks each reference's refreshed
@@ -2177,16 +2168,27 @@ mod tests {
         );
     }
 
-    /// The probe agrees with an open: H.264 and both HEVC depths yes, AV1 and
-    /// ten-bit H.264 no.
+    /// The probe says yes to a codec and depth exactly when a session opens for it: H.264 and
+    /// both HEVC depths yes, AV1 and ten-bit H.264 no.
     #[test]
     #[ignore = "needs a real VAAPI device"]
     fn native_probe_matches_open() {
-        assert!(probe_can_encode(&box_node(), Codec::H264, false));
-        assert!(probe_can_encode(&box_node(), Codec::H265, false));
-        assert!(probe_can_encode(&box_node(), Codec::H265, true));
-        assert!(!probe_can_encode(&box_node(), Codec::Av1, false));
-        assert!(!probe_can_encode(&box_node(), Codec::H264, true));
+        for (codec, ten_bit, want) in [
+            (Codec::H264, false, true),
+            (Codec::H265, false, true),
+            (Codec::H265, true, true),
+            (Codec::Av1, false, false),
+            (Codec::H264, true, false),
+        ] {
+            let opened = probe_session(&box_node(), codec, ten_bit);
+            let name = format!("{codec:?} ten_bit={ten_bit}: {:?}", opened.as_ref().err());
+            assert_eq!(opened.is_ok(), want, "{name}");
+            assert_eq!(
+                probe_can_encode(&box_node(), codec, ten_bit),
+                want,
+                "{name}"
+            );
+        }
     }
 
     /// A producer's planar picture in tight rows: luma, then chroma. Dark left half, bright
