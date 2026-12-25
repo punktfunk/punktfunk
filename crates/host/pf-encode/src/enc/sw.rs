@@ -27,6 +27,8 @@ use std::collections::VecDeque;
 
 pub struct OpenH264Encoder {
     enc: Oh264,
+    /// The session's bitrate after the open's ceiling, which [`library_bitrate`] scales.
+    bitrate_bps: u64,
     width: u32,
     height: u32,
     src_format: PixelFormat,
@@ -124,6 +126,7 @@ impl OpenH264Encoder {
         );
         Ok(Self {
             enc,
+            bitrate_bps,
             width,
             height,
             src_format: format,
@@ -253,6 +256,10 @@ impl Encoder for OpenH264Encoder {
 
     fn flush(&mut self) -> Result<()> {
         Ok(()) // synchronous: nothing buffered
+    }
+
+    fn applied_bitrate_bps(&self) -> Option<u64> {
+        Some(self.bitrate_bps)
     }
 }
 

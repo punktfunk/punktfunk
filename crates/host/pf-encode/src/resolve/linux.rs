@@ -1171,6 +1171,24 @@ mod tests {
         }
     }
 
+    /// The software open's ceiling is reported, so the host paces and shows the rate that runs.
+    /// Above 60 fps that is still the session's rate, not the smaller one openh264 is given.
+    #[test]
+    fn the_software_ceiling_is_the_applied_bitrate() {
+        let applied = |bitrate_bps, fps| {
+            let p = OpenParams {
+                bitrate_bps,
+                fps,
+                ..params(Codec::H264)
+            };
+            let (enc, _) = open(&resolved("software"), &p, &Knobs::from_env()).expect("open");
+            enc.applied_bitrate_bps()
+        };
+        assert_eq!(applied(500_000_000, 60), Some(SW_BITRATE_CEIL));
+        assert_eq!(applied(20_000_000, 60), Some(20_000_000));
+        assert_eq!(applied(20_000_000, 120), Some(20_000_000));
+    }
+
     /// Linux dispatch through the resolver, GPU-free via the software arm.
     #[test]
     fn open_video_backend_dispatches_software() {
