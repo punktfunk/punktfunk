@@ -119,6 +119,7 @@ pub fn spec_for(req: &SetEncodeRequest, backend: u32, knob: Knob<'_>) -> Result<
         },
         slices: req.slices,
         full_range: req.flags & wire::SET_ENCODE_FLAG_STUDIO_RANGE == 0,
+        hdr_meta: hdr.then(|| hdr_meta(&req.hdr_meta)).flatten(),
     })
 }
 
@@ -163,9 +164,6 @@ pub fn open_listed(
                     if req.wire_chunk_bytes != 0 {
                         enc.set_wire_chunking(req.wire_chunk_bytes as usize);
                     }
-                    if req.hdr == 1 {
-                        enc.set_hdr_meta(hdr_meta(&req.hdr_meta));
-                    }
                     let applied = enc.applied_bitrate_bps().unwrap_or(spec.bitrate_bps);
                     let mut reply = fail_reply(
                         wire::SET_ENCODE_OK,
@@ -203,6 +201,8 @@ pub struct OpenSpec {
     /// [`wire::SET_ENCODE_FLAG_STUDIO_RANGE`]. Every backend but PyroWave and every converter
     /// on this side follow it.
     pub full_range: bool,
+    /// The display's mastering volume. `None` outside HDR.
+    pub hdr_meta: Option<HdrMeta>,
 }
 
 /// A [`wire::codec`] id as the backends name the codec.
@@ -219,7 +219,8 @@ pub fn codec_from_wire(codec: u32) -> Option<Codec> {
 /// One backend open on `adapter`, signalling the range of `spec`. `Err` carries the stage tag;
 /// the backend's message is logged.
 /// `device` is the one the source's frames carry: NVENC, AMF and QSV open their sessions against
-/// it here so the caller's caps read describes the hardware.
+/// it here so the caller's caps read describes the hardware. Those three get the HDR metadata
+/// first: a session takes some of it only when it is created.
 pub fn open_backend(
     spec: &OpenSpec,
     adapter: &AdapterId,
@@ -263,6 +264,7 @@ pub fn open_backend(
             // than its sync one.
             e.use_completion_events(knob("PFVD_NVENC_EVENTS").as_deref() != Some("0"));
             e.set_full_range(spec.full_range);
+            e.set_hdr_meta(spec.hdr_meta);
             // All three of these defer their session to the first frame, and the host reads the
             // caps in our reply once per session: open it here or it caches the defaults.
             e.prepare_d3d11(device, format, w, h)?;
@@ -274,6 +276,7 @@ pub fn open_backend(
         .and_then(|mut e| {
             e.set_full_range(spec.full_range);
             e.set_slices(spec.slices);
+            e.set_hdr_meta(spec.hdr_meta);
             e.prepare(device)?;
             Ok(Box::new(e) as Box<dyn Encoder>)
         }),
@@ -284,6 +287,7 @@ pub fn open_backend(
         .and_then(|mut e| {
             e.set_full_range(spec.full_range);
             e.set_slices(spec.slices);
+            e.set_hdr_meta(spec.hdr_meta);
             e.prepare(device)?;
             Ok(Box::new(e) as Box<dyn Encoder>)
         }),
@@ -356,6 +360,36 @@ mod tests {
             };
             let spec = spec_for(&req, backend::NVENC, &|_| None).expect("an NVENC spec");
             assert_eq!(spec.slices, slices);
+        }
+    }
+
+    /// An HDR request's metadata reaches the spec the backend opens with. An SDR request's
+    /// bytes are not read, and all zero is no metadata.
+    #[test]
+    fn the_spec_takes_the_hdr_metadata() {
+        let meta = HdrMeta {
+            max_cll: 1000,
+            ..HdrMeta::default()
+        };
+        for (hdr, sent, want) in [
+            (1, Some(meta), Some(meta)),
+            (1, None, None),
+            (0, Some(meta), None),
+        ] {
+            let mut req = SetEncodeRequest {
+                codec: wire::codec::HEVC,
+                bit_depth: 10,
+                hdr,
+                width: 1920,
+                height: 1080,
+                fps: 60,
+                ..SetEncodeRequest::zeroed()
+            };
+            if let Some(m) = sent {
+                req.hdr_meta.copy_from_slice(bytemuck::bytes_of(&m));
+            }
+            let spec = spec_for(&req, backend::AMF, &|_| None).expect("an AMF spec");
+            assert_eq!(spec.hdr_meta, want, "hdr {hdr}, sent {sent:?}");
         }
     }
 
