@@ -16,8 +16,9 @@ use super::nvenc_core::{
     force_frame_mode, open_split_mode, plan_range_recovery, preset_guid, resolve_slices,
     resolve_split_subframe, resolve_subframe, sample_complete, seed_config, seed_pic_params,
     seed_preset_config, session_wave_cycle, slice_offsets_len, slice_ready, store_ceiling,
-    store_split_verdict, subframe_env_forced, unsent_tail, ArbAction, BitstreamLock, CeilingKey,
-    EncodeApi, LowLatencyConfig, NvStatusExt, RangePlan, SplitArbiter, SplitKey,
+    store_split_verdict, subframe_env_forced, try_encode_cap, unsent_tail, ArbAction,
+    BitstreamLock, CeilingKey, EncodeApi, LowLatencyConfig, NvStatusExt, RangePlan, SplitArbiter,
+    SplitKey, HW_ENCODE_DONE,
 };
 use super::nvenc_status;
 use super::parameter_sets::slice_count;
@@ -27,9 +28,9 @@ use crate::rfi::{
 };
 use anyhow::{anyhow, bail, Context, Result};
 use nvidia_video_codec_sdk::sys::nvEncodeAPI as nv;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Bitstream pool per session. Stays above [`async_inflight_cap`] so a bitstream is never
@@ -191,27 +192,24 @@ struct AsyncRetrieve {
 }
 
 impl AsyncRetrieve {
-    /// Close the job channel so the thread finishes queued jobs against the live session, join
-    /// it, and drop completions nobody absorbed. With a `limit`, first wait that long for the
-    /// thread to leave its loop: it owns the done sender, so `Disconnected` is that moment.
-    /// `false` = still inside the driver; dropping the handle detaches the thread.
-    fn stop(mut self, limit: Option<Duration>) -> bool {
+    /// Close the job channel so the thread finishes queued jobs against the live session, drop
+    /// completions nobody absorbed, and join it once it left its loop: it owns the done sender,
+    /// so `Disconnected` is that moment. `false` = still inside the driver after `limit`;
+    /// dropping the handle detaches the thread.
+    fn stop(mut self, limit: Duration) -> bool {
         drop(self.work_tx.take());
-        if let Some(limit) = limit {
-            let deadline = Instant::now() + limit;
-            loop {
-                let left = deadline.saturating_duration_since(Instant::now());
-                match self.done_rx.recv_timeout(left) {
-                    Ok(_) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(mpsc::RecvTimeoutError::Timeout) => return false,
-                }
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.done_rx.recv_timeout(left) {
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => return false,
             }
         }
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }
-        while self.done_rx.try_recv().is_ok() {}
         true
     }
 }
@@ -260,10 +258,30 @@ impl ChunkState {
     }
 }
 
-/// Caps the backends act on beyond what [`NvSession::query_caps`] stores.
+/// What the driver reports for one codec on one GPU.
+#[derive(Clone, Copy, Debug)]
 pub struct NvCaps {
+    pub max_width: i32,
+    pub max_height: i32,
     pub ten_bit: bool,
+    pub yuv444: bool,
+    pub rfi: bool,
+    pub custom_vbv: bool,
     pub async_encode: bool,
+    pub subframe: bool,
+    pub dynamic_slice: bool,
+    /// Probed, never inferred from a rejection: the driver accepts a split wider than the
+    /// hardware and silently encodes narrower (`max_forced_split_mode`).
+    pub engines: u32,
+    pub max_ltr: u32,
+    pub intra_refresh: bool,
+}
+
+/// Capabilities by GPU and codec, for the process. The driver is part of the GPU's identity: one
+/// installed later brings its adapter back under a new LUID.
+fn known_caps() -> &'static Mutex<HashMap<(u64, Codec), NvCaps>> {
+    static CAPS: OnceLock<Mutex<HashMap<(u64, Codec), NvCaps>>> = OnceLock::new();
+    CAPS.get_or_init(Default::default)
 }
 
 /// One filled input for [`NvSession::encode`].
@@ -759,38 +777,73 @@ impl NvSession {
         unsafe { encode_cap(self.api, enc, self.codec_guid, which) }
     }
 
-    /// Probe caps on a throwaway session before the open ladder: an over-range mode fails
-    /// here with a reason, not later as an opaque `InvalidParam` the ladder reads as "bitrate
-    /// too high". Stores the caps every backend uses; returns the rest.
+    /// Every cap in [`NvCaps`] from a throwaway session on `target`, and whether the driver
+    /// answered them all. A cap it did not answer reads as unsupported.
+    ///
+    /// # Safety
+    /// `target.device` is a live device of `target.device_type` for the call.
+    unsafe fn probe_caps(&self, target: OpenTarget) -> Result<(NvCaps, bool)> {
+        // SAFETY: per the contract.
+        let enc = unsafe { open_session(self.api, target) }
+            .map_err(|e| nvenc_status::call_err("open_encode_session_ex (caps probe)", e))?;
+        let mut complete = true;
+        let mut cap = |which| {
+            // SAFETY: `enc` is the live probe session opened above, destroyed right after.
+            match unsafe { try_encode_cap(self.api, enc, self.codec_guid, which) } {
+                Ok(v) => v,
+                Err(_) => {
+                    complete = false;
+                    0
+                }
+            }
+        };
+        use nv::NV_ENC_CAPS as C;
+        let caps = NvCaps {
+            max_width: cap(C::NV_ENC_CAPS_WIDTH_MAX),
+            max_height: cap(C::NV_ENC_CAPS_HEIGHT_MAX),
+            ten_bit: cap(C::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) != 0,
+            yuv444: cap(C::NV_ENC_CAPS_SUPPORT_YUV444_ENCODE) != 0,
+            rfi: cap(C::NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION) != 0,
+            custom_vbv: cap(C::NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE) != 0,
+            async_encode: cap(C::NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT) != 0,
+            subframe: cap(C::NV_ENC_CAPS_SUPPORT_SUBFRAME_READBACK) != 0,
+            dynamic_slice: cap(C::NV_ENC_CAPS_SUPPORT_DYNAMIC_SLICE_MODE) != 0,
+            engines: cap(C::NV_ENC_CAPS_NUM_ENCODER_ENGINES).max(0) as u32,
+            max_ltr: cap(C::NV_ENC_CAPS_NUM_MAX_LTR_FRAMES).max(0) as u32,
+            intra_refresh: cap(C::NV_ENC_CAPS_SUPPORT_INTRA_REFRESH) != 0,
+        };
+        // SAFETY: the probe session opened above; this is its only destroy.
+        let _ = unsafe { (self.api.destroy_encoder)(enc) };
+        Ok((caps, complete))
+    }
+
+    /// The caps for the open ladder: an over-range mode fails here with a reason, not later as an
+    /// opaque `InvalidParam` the ladder reads as "bitrate too high". Stores the caps every backend
+    /// uses; returns them all. A D3D11 session on a known GPU reuses the first complete answer,
+    /// so its open makes one driver session. The CUDA backend asks every time: a probe that
+    /// fails there is how it finds a broken context.
     ///
     /// # Safety
     /// `target.device` is a live device of `target.device_type` for the call.
     pub unsafe fn query_caps(&mut self, target: OpenTarget) -> Result<NvCaps> {
-        // SAFETY: per the contract.
-        let enc = unsafe { open_session(self.api, target) }
-            .map_err(|e| nvenc_status::call_err("open_encode_session_ex (caps probe)", e))?;
-        let cap = |which| {
-            // SAFETY: `enc` is the live probe session opened above, destroyed right after.
-            unsafe { self.get_cap(enc, which) }
+        let directx = nv::NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_DIRECTX;
+        let key = (self.gpu, self.codec);
+        // `0` is an unresolved adapter, not an identity.
+        let keep = target.device_type == directx && self.gpu != 0;
+        let lock = || known_caps().lock().unwrap_or_else(|e| e.into_inner());
+        let known = lock().get(&key).copied().filter(|_| keep);
+        let caps = match known {
+            Some(caps) => caps,
+            None => {
+                // SAFETY: per the contract.
+                let (caps, complete) = unsafe { self.probe_caps(target) }?;
+                if keep && complete {
+                    lock().insert(key, caps);
+                }
+                caps
+            }
         };
-        use nv::NV_ENC_CAPS as C;
-        let wmax = cap(C::NV_ENC_CAPS_WIDTH_MAX);
-        let hmax = cap(C::NV_ENC_CAPS_HEIGHT_MAX);
-        let ten_bit = cap(C::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) != 0;
-        let yuv444 = cap(C::NV_ENC_CAPS_SUPPORT_YUV444_ENCODE);
-        let rfi = cap(C::NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION);
-        let custom_vbv = cap(C::NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE);
-        let async_encode = cap(C::NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT) != 0;
-        let subframe = cap(C::NV_ENC_CAPS_SUPPORT_SUBFRAME_READBACK);
-        let dyn_slice = cap(C::NV_ENC_CAPS_SUPPORT_DYNAMIC_SLICE_MODE);
-        // Probe the split ceiling, don't infer it from rejection: the driver accepts a split
-        // wider than the hardware and silently encodes narrower (`max_forced_split_mode`).
-        let engines = cap(C::NV_ENC_CAPS_NUM_ENCODER_ENGINES);
-        let max_ltr = cap(C::NV_ENC_CAPS_NUM_MAX_LTR_FRAMES);
-        let intra_refresh = cap(C::NV_ENC_CAPS_SUPPORT_INTRA_REFRESH) != 0;
-        // SAFETY: the probe session opened above; this is its only destroy.
-        let _ = unsafe { (self.api.destroy_encoder)(enc) };
-
+        let (wmax, hmax) = (caps.max_width, caps.max_height);
         if wmax > 0 && hmax > 0 && (self.width as i32 > wmax || self.height as i32 > hmax) {
             bail!(
                 "this GPU's NVENC max encode size for {:?} is {wmax}x{hmax}; client requested \
@@ -800,19 +853,19 @@ impl NvSession {
                 self.height
             );
         }
-        self.yuv444_supported = yuv444 != 0;
+        self.yuv444_supported = caps.yuv444;
         if self.chroma_444 && !self.yuv444_supported {
             tracing::warn!("NVENC: this GPU can't 4:4:4 encode — falling back to 4:2:0");
             self.chroma_444 = false;
         }
-        self.rfi_supported = rfi != 0;
-        self.custom_vbv = custom_vbv != 0;
-        self.subframe_cap = subframe != 0;
-        self.encoder_engines = engines.max(0) as u32;
-        self.intra_refresh = intra_refresh;
+        self.rfi_supported = caps.rfi;
+        self.custom_vbv = caps.custom_vbv;
+        self.subframe_cap = caps.subframe;
+        self.encoder_engines = caps.engines;
+        self.intra_refresh = caps.intra_refresh;
         let ltr_codec = matches!(self.codec, Codec::H264 | Codec::H265);
         self.ltr_frames = if self.rfi_supported && ltr_codec {
-            (max_ltr.max(0) as u32).min(super::nvenc_core::LTR_FRAMES)
+            caps.max_ltr.min(super::nvenc_core::LTR_FRAMES)
         } else {
             0
         };
@@ -821,26 +874,34 @@ impl NvSession {
             ltr_frames = self.ltr_frames,
             custom_vbv = self.custom_vbv,
             yuv444 = self.yuv444_supported,
-            async_encode,
+            async_encode = caps.async_encode,
             subframe_readback = self.subframe_cap,
-            dynamic_slice = dyn_slice != 0,
+            dynamic_slice = caps.dynamic_slice,
             engines = self.encoder_engines,
             client_slices = self.client_slices,
             max = %format!("{wmax}x{hmax}"),
-            ten_bit,
-            "NVENC capabilities probed"
+            ten_bit = caps.ten_bit,
+            probed = known.is_none(),
+            "NVENC capabilities"
         );
-        Ok(NvCaps {
-            ten_bit,
-            async_encode,
-        })
+        Ok(caps)
+    }
+
+    /// Refuse a 10-bit stream this GPU can't encode. An 8-bit stream in its place would mislabel the
+    /// input's colours, and nothing would tell the host.
+    pub fn check_depth(&self, caps: &NvCaps) -> Result<()> {
+        if self.bit_depth >= 10 && !caps.ten_bit {
+            bail!("this GPU's NVENC has no 10-bit {:?} encode", self.codec);
+        }
+        Ok(())
     }
 
     /// Split mode, slice count and sub-frame for the next open, from the probed caps.
     /// The slice count is the client's, unless `PUNKTFUNK_NVENC_SLICES` overrides it.
     /// A measured split verdict beats the static rule ([`open_split_mode`]), except on a
     /// single-slice client: a verdict cached for a sliced session must not turn split on.
-    /// `subframe_broken` beats the operator's force.
+    /// A session with completion events (`session_async`, set before this) has no sub-frame
+    /// readback; that and `subframe_broken` beat the operator's force.
     pub fn resolve_shape(&mut self) -> u32 {
         let pixel_rate = self.width as u64 * self.height as u64 * self.fps.max(1) as u64;
         let static_mode = resolve_split_mode(
@@ -856,8 +917,19 @@ impl NvSession {
             open_split_mode(static_mode, &self.split_key())
         };
         self.slices = resolve_slices(self.codec, self.client_slices);
-        let subframe = resolve_subframe(self.slices, self.subframe_cap) && !self.subframe_broken;
+        let subframe = resolve_subframe(self.slices, self.subframe_cap)
+            && !self.subframe_broken
+            && !self.session_async;
         self.subframe_forced = subframe_env_forced();
+        if self.subframe_forced && !subframe {
+            tracing::warn!(
+                slices = self.slices,
+                completion_events = self.session_async,
+                broken_readback = self.subframe_broken,
+                "PUNKTFUNK_NVENC_SUBFRAME=1 has no effect: sub-frame readback needs two slices, no \
+                 completion events and a driver whose early slices are right"
+            );
+        }
         // Before the ladder, the ceiling key and the chunked-poll latch: a drop inside
         // `build_init_params` would leave `poll_chunk` busy-polling.
         let (split_mode, subframe) =
@@ -933,7 +1005,8 @@ impl NvSession {
         }
     }
 
-    /// Identity in the split-verdict cache: the ceiling key minus the split being decided.
+    /// Identity in the split-verdict cache: the ceiling key minus the split being decided, plus
+    /// the widest split this client takes.
     pub fn split_key(&self) -> SplitKey {
         SplitKey {
             gpu: self.gpu,
@@ -943,6 +1016,7 @@ impl NvSession {
             fps: self.fps,
             bit_depth: self.bit_depth,
             chroma_444: self.chroma_444,
+            widest: widest_split(self.codec, self.encoder_engines, self.client_slices),
         }
     }
 
@@ -969,7 +1043,6 @@ impl NvSession {
                 return Err(e);
             }
         };
-        // `build_init_params` refuses sub-frame on an async session.
         let mut init = build_init_params(
             self.codec_guid,
             preset_guid(self.preset),
@@ -983,7 +1056,17 @@ impl NvSession {
         );
         // SAFETY: `enc` is live; `init` and the `cfg` it points at outlive the sync call.
         match unsafe { (self.api.initialize_encoder)(enc, &mut init) }.nv_ok() {
-            Ok(()) => Ok(enc),
+            Ok(()) => {
+                // The preset picks both. A first pass costs encode time on every frame, and
+                // look-ahead holds frames back.
+                tracing::info!(
+                    two_pass = ?cfg.rcParams.multiPass,
+                    look_ahead = cfg.rcParams.enableLookahead() != 0,
+                    mbps = bitrate / 1_000_000,
+                    "NVENC rate control"
+                );
+                Ok(enc)
+            }
             Err(e) => {
                 // SAFETY: the session opened above; nothing else holds it.
                 let _ = unsafe { (self.api.destroy_encoder)(enc) };
@@ -1949,9 +2032,9 @@ impl NvSession {
         }
     }
 
-    /// Retarget the live session in place: no reset, no IDR, same init params but the rate.
-    /// Clamps to the cached codec-level ceiling first, so an overshoot does not bounce into a
-    /// rebuild. `false` = the caller rebuilds, which owns the clamp search.
+    /// Retarget the live session in place, within the known codec-level ceiling. A raise the driver
+    /// refuses ends at the highest rate it takes ([`Self::settle_below`]); `bitrate_bps` is what
+    /// runs. `false` = any other failure: the rate is unchanged and the caller may rebuild.
     pub fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
         if !self.inited {
             // No live session yet: the lazy open runs at the new rate.
@@ -1962,15 +2045,30 @@ impl NvSession {
             Some(ceiling) => bps.min(ceiling),
             None => bps,
         };
-        // SAFETY: `inited` ⟹ the live session, on the encode thread between submit and poll.
-        let mut cfg = match unsafe { self.build_config(self.encoder, bps) } {
-            Ok(cfg) => cfg,
-            Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"),
-                    "NVENC reconfigure: config re-author failed — falling back to a rebuild");
-                return false;
+        let refusal = match self.try_rate(bps) {
+            Ok(()) => {
+                self.bitrate_bps = bps;
+                return true;
             }
+            Err(e) => e,
         };
+        let raise = bps > self.bitrate_bps && nvenc_status::is_param_rejection(&refusal);
+        if raise && self.settle_below(bps) {
+            return true;
+        }
+        tracing::warn!(
+            error = %format!("{refusal:#}"),
+            mbps = bps / 1_000_000,
+            "NVENC refused the in-place rate"
+        );
+        false
+    }
+
+    /// One in-place retarget to `bps`: no reset, no IDR, same init params but the rate.
+    fn try_rate(&self, bps: u64) -> Result<()> {
+        ensure_open(self.encoder)?;
+        // SAFETY: the live session (checked), on the encode thread between submit and poll.
+        let mut cfg = unsafe { self.build_config(self.encoder, bps) }?;
         let mut params = nv::NV_ENC_RECONFIGURE_PARAMS {
             version: nv::NV_ENC_RECONFIGURE_PARAMS_VER,
             // The session's recorded state, never a fresh env read: an env re-read could flip
@@ -1993,40 +2091,91 @@ impl NvSession {
         params.set_forceIDR(0);
         // SAFETY: the live session (above); `params` and the `cfg` it points at outlive this
         // sync call. A submit-side call: the retrieve thread only locks bitstreams.
-        match unsafe { (self.api.reconfigure_encoder)(self.encoder, &mut params) }.nv_ok() {
-            Ok(()) => {
-                self.bitrate_bps = bps;
-                true
-            }
-            Err(e) => {
-                tracing::warn!(status = ?e, mbps = bps / 1_000_000,
-                    "nvEncReconfigureEncoder rejected — falling back to a rebuild");
-                false
+        unsafe { (self.api.reconfigure_encoder)(self.encoder, &mut params) }
+            .nv_ok()
+            .map_err(|e| nvenc_status::call_err("reconfigure_encoder", e))
+    }
+
+    /// The driver refused `refused`, above the running rate: search between the two in place and
+    /// run at the highest rate it takes, to within 20 Mbps. That rate is the codec-level ceiling
+    /// later asks and opens clamp to. `false` = the search found nothing out: the running rate is
+    /// refused as well, or a failure that is not about the rate came first.
+    fn settle_below(&mut self, refused: u64) -> bool {
+        const TOL_BPS: u64 = 20_000_000;
+        let from = self.bitrate_bps;
+        let mut hi = refused;
+        while hi > self.bitrate_bps + TOL_BPS {
+            let mid = self.bitrate_bps + (hi - self.bitrate_bps) / 2;
+            match self.try_rate(mid) {
+                Ok(()) => self.bitrate_bps = mid,
+                Err(e) if nvenc_status::is_param_rejection(&e) => hi = mid,
+                // Unproven: keep what the search reached, and no ceiling.
+                Err(_) => return self.bitrate_bps > from,
             }
         }
+        if self.bitrate_bps == from && self.try_rate(from).is_err() {
+            return false;
+        }
+        store_ceiling(self.ceiling_key(self.split_mode), self.bitrate_bps);
+        tracing::warn!(
+            asked_mbps = refused / 1_000_000,
+            applied_mbps = self.bitrate_bps / 1_000_000,
+            "NVENC takes no higher rate for this codec and mode — running at the most it accepts"
+        );
+        true
+    }
+
+    /// Wait for every encode in flight, oldest first: NVENC reads an input until the lock on its
+    /// bitstream returned, so only then may it be unmapped. `signalled(slot, wait)` waits at most
+    /// `wait` for the slot's completion event. `false` = one still runs at `deadline`. The
+    /// two-thread retrieve drains itself in [`Self::stop_within`].
+    pub fn finish_pending(
+        &self,
+        deadline: Instant,
+        signalled: impl Fn(usize, Duration) -> bool,
+    ) -> bool {
+        // The caller may have consumed an auto-reset signal and stopped before its poll, so the
+        // driver is asked too, this often.
+        const STEP: Duration = Duration::from_millis(5);
+        let lock = |bs, do_not_wait| {
+            // SAFETY: a `pending` entry implies the live session and a submitted encode on `bs`.
+            unsafe { BitstreamLock::new(self.api, self.encoder, bs, do_not_wait, None) }
+        };
+        let finished = |bs| {
+            let slot = self.bitstreams.iter().position(|&b| b == bs);
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if slot.is_some_and(|s| signalled(s, left.min(STEP))) {
+                    // Done, so this returns at once.
+                    drop(lock(bs, false));
+                    return true;
+                }
+                if lock(bs, true).is_ok_and(|l| l.info().hwEncodeStatus == HW_ENCODE_DONE) {
+                    return true;
+                }
+                if left.is_zero() {
+                    return false;
+                }
+            }
+        };
+        self.async_rt.is_some() || self.pending.iter().all(|p| finished(p.bs))
+    }
+
+    /// Drop the open session without closing it: its handle, its pool and what is in flight leak.
+    pub fn forget(&mut self) {
+        self.live = Live::default();
     }
 
     /// First half of a teardown: join the retrieve thread (it finishes queued jobs against the
     /// still-live session), then unmap every in-flight input. The session stays open for the
-    /// backend to unregister its inputs. Idempotent. The join is untimed: for a retrieve loop
-    /// that bounds its own waits (Windows completion events).
-    pub fn stop(&mut self) {
-        if let Some(rt) = self.async_rt.take() {
-            rt.stop(None);
-        }
-        self.unmap_pending();
-    }
-
-    /// [`Self::stop`] for a retrieve loop that blocks in the driver with no timeout of its own
-    /// (Linux: `nvEncLockBitstream` returns only when the driver completes or fails the
-    /// encode). `false` = the thread did not leave the lock within `limit`. It still holds the
-    /// session and a pool bitstream, so nothing is unmapped or destroyed: the session is
-    /// forgotten as it stands, and its handle, its pool and the thread leak. The backend
-    /// leaks the inputs it registered with them.
+    /// backend to unregister its inputs. Idempotent. `false` = the thread did not leave the
+    /// driver within `limit`. It still holds the session and a pool bitstream, so nothing is
+    /// unmapped or destroyed: the session is forgotten ([`Self::forget`]) and the thread leaks.
+    /// The backend leaks the inputs it registered with them.
     pub fn stop_within(&mut self, limit: Duration) -> bool {
         if let Some(rt) = self.async_rt.take() {
-            if !rt.stop(Some(limit)) {
-                self.live = Live::default();
+            if !rt.stop(limit) {
+                self.forget();
                 return false;
             }
         }
@@ -2047,16 +2196,18 @@ impl NvSession {
         }
     }
 
-    /// Second half, after the backend's unregisters: [`Self::stop`] (a no-op if the backend
-    /// ran it), destroy the bitstream pool, hand the session to `destroy`, and drop everything
+    /// Second half, once [`Self::stop_within`] returned `true` and the backend unregistered its
+    /// inputs: destroy the bitstream pool, hand the session to `destroy`, and drop everything
     /// the session owned ([`Live`]). The next open starts with an IDR and an empty DPB, so
     /// RFI range, anchor, distrust and wave state go too.
     pub fn close(&mut self, destroy: impl FnOnce(*mut c_void)) {
         if self.encoder.is_null() {
             return;
         }
-        // The retrieve thread locks pool bitstreams: joined before any of them is destroyed.
-        self.stop();
+        debug_assert!(
+            self.async_rt.is_none(),
+            "a retrieve thread still locks the pool"
+        );
         for &bs in &self.bitstreams {
             // SAFETY: a pool bitstream of the live session, destroyed once: dropped below.
             let _ = unsafe { (self.api.destroy_bitstream_buffer)(self.encoder, bs) };
@@ -2256,9 +2407,7 @@ mod recovery_tests {
         )*};
     }
     accept! {
-        open(*mut nv::NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, *mut *mut c_void);
         init(*mut c_void, *mut nv::NV_ENC_INITIALIZE_PARAMS);
-        reconfigure(*mut c_void, *mut nv::NV_ENC_RECONFIGURE_PARAMS);
         destroy(*mut c_void);
         guid_count(*mut c_void, *mut u32);
         guids(*mut c_void, *mut nv::GUID, u32, *mut u32);
@@ -2284,6 +2433,12 @@ mod recovery_tests {
         static INVALIDATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// The one capability the stub GPU lacks; every other cap reads 8192.
         static LACKS: std::cell::Cell<Option<nv::NV_ENC_CAPS>> = const { std::cell::Cell::new(None) };
+        /// The one capability query the stub driver fails.
+        static UNANSWERED: std::cell::Cell<Option<nv::NV_ENC_CAPS>> = const { std::cell::Cell::new(None) };
+        /// Driver sessions opened on this test's thread.
+        static OPENS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// The highest rate a reconfigure takes, and how many were asked.
+        static RATES: std::cell::Cell<(u64, u32)> = const { std::cell::Cell::new((u64::MAX, 0)) };
     }
 
     unsafe extern "C" fn caps(
@@ -2293,7 +2448,12 @@ mod recovery_tests {
         out: *mut core::ffi::c_int,
     ) -> nv::NVENCSTATUS {
         // SAFETY: the session passes a live, version-set param and a live value.
-        unsafe { *out = i32::from(Some((*param).capsToQuery) != LACKS.get()) * 8192 };
+        let which = Some(unsafe { (*param).capsToQuery });
+        if which == UNANSWERED.get() {
+            return nv::NVENCSTATUS::NV_ENC_ERR_GENERIC;
+        }
+        // SAFETY: as above.
+        unsafe { *out = i32::from(which != LACKS.get()) * 8192 };
         nv::NVENCSTATUS::NV_ENC_SUCCESS
     }
 
@@ -2314,6 +2474,32 @@ mod recovery_tests {
                 nv::NVENCSTATUS::NV_ENC_ERR_GENERIC
             }
         }
+    }
+
+    unsafe extern "C" fn open(
+        _: *mut nv::NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS,
+        _: *mut *mut c_void,
+    ) -> nv::NVENCSTATUS {
+        OPENS.set(OPENS.get() + 1);
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
+    }
+
+    unsafe extern "C" fn reconfigure(
+        _: *mut c_void,
+        params: *mut nv::NV_ENC_RECONFIGURE_PARAMS,
+    ) -> nv::NVENCSTATUS {
+        // SAFETY: the session passes live params whose config outlives the call.
+        let bps = unsafe {
+            (*(*params).reInitEncodeParams.encodeConfig)
+                .rcParams
+                .averageBitRate
+        };
+        let (most, asked) = RATES.get();
+        RATES.set((most, asked + 1));
+        if u64::from(bps) > most {
+            return nv::NVENCSTATUS::NV_ENC_ERR_INVALID_PARAM;
+        }
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
     }
 
     /// What a sample answers: `(hwEncodeStatus, numSlices, bytes)`.
@@ -2871,6 +3057,144 @@ mod recovery_tests {
         }
     }
 
+    /// A D3D11 session on a known GPU asks the driver for its caps once. An answer with a failed
+    /// query in it, an unresolved adapter and a CUDA session are asked again.
+    #[test]
+    fn a_complete_caps_answer_is_kept() {
+        use nv::NV_ENC_DEVICE_TYPE as D;
+        const WAVES: Option<nv::NV_ENC_CAPS> =
+            Some(nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_INTRA_REFRESH);
+        // Driver sessions two opens take, and whether the second can wave.
+        let opens = |gpu, codec, device_type| {
+            let mut s = stub_session(codec, 128);
+            s.gpu = gpu;
+            let target = OpenTarget {
+                device_type,
+                device: std::ptr::null_mut(),
+            };
+            let before = OPENS.get();
+            for _ in 0..2 {
+                // SAFETY: the stub driver never looks at the device.
+                unsafe { s.query_caps(target) }.expect("probed");
+            }
+            (OPENS.get() - before, s.wave_cycle() != 0)
+        };
+        let (dx, cuda) = (D::NV_ENC_DEVICE_TYPE_DIRECTX, D::NV_ENC_DEVICE_TYPE_CUDA);
+        UNANSWERED.set(WAVES);
+        assert_eq!(opens(0xCA_01, Codec::H265, dx), (2, false));
+        UNANSWERED.set(None);
+        assert_eq!(opens(0xCA_01, Codec::H265, dx), (1, true), "not kept as no");
+        assert_eq!(opens(0xCA_01, Codec::H265, dx), (0, true));
+        assert_eq!(opens(0xCA_01, Codec::H264, dx), (1, true), "another codec");
+        assert_eq!(opens(0, Codec::H265, dx), (2, true));
+        assert_eq!(opens(0xCA_01, Codec::H265, cuda), (2, true));
+        LACKS.set(WAVES);
+        assert_eq!(opens(0xCA_02, Codec::H265, dx), (1, false), "another GPU");
+        LACKS.set(None);
+        assert_eq!(opens(0xCA_02, Codec::H265, dx), (0, false), "a no is kept");
+    }
+
+    /// A 10-bit stream on a GPU without 10-bit encode is refused, an 8-bit one is not.
+    #[test]
+    fn a_gpu_without_ten_bit_refuses_a_ten_bit_stream() {
+        let ten_bit = nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE;
+        for (lacks, depth, taken) in [
+            (None, 10, true),
+            (Some(ten_bit), 10, false),
+            (Some(ten_bit), 8, true),
+        ] {
+            LACKS.set(lacks);
+            let mut s = stub_session(Codec::H265, 128);
+            s.bit_depth = depth;
+            let target = OpenTarget {
+                device_type: nv::NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_CUDA,
+                device: std::ptr::null_mut(),
+            };
+            // SAFETY: the stub driver never looks at the device.
+            let caps = unsafe { s.query_caps(target) }.expect("probed");
+            assert_eq!(s.check_depth(&caps).is_ok(), taken, "{lacks:?} at {depth}");
+            assert_eq!(s.bit_depth, depth, "never quietly 8-bit");
+        }
+        LACKS.set(None);
+    }
+
+    /// An open session at 500 Mbps on a driver that takes at most `most`. `gpu` keys its ceiling.
+    fn session_at_500(gpu: u64, most: u64) -> NvSession {
+        let mut s = stub_session(Codec::H265, 128);
+        (s.gpu, s.inited, s.bitrate_bps) = (gpu, true, 500_000_000);
+        RATES.set((most, 0));
+        s
+    }
+
+    /// A raise past the codec's ceiling ends at the most the driver takes, in place, and the next
+    /// ask clamps there without a search.
+    #[test]
+    fn a_refused_raise_settles_at_the_ceiling() {
+        let mut s = session_at_500(0xCE_01, 789_000_000);
+        assert!(s.reconfigure_bitrate(1_500_000_000));
+        let settled = s.bitrate_bps;
+        assert!((769_000_000..=789_000_000).contains(&settled), "{settled}");
+        RATES.set((789_000_000, 0));
+        assert!(s.reconfigure_bitrate(1_500_000_000));
+        assert_eq!((s.bitrate_bps, RATES.get().1), (settled, 1), "no search");
+        assert!(s.reconfigure_bitrate(300_000_000));
+        assert_eq!(s.bitrate_bps, 300_000_000, "a ceiling, not a pin");
+
+        // Already at the most it takes: that is the ceiling too.
+        let mut s = session_at_500(0xCE_02, 500_000_000);
+        assert!(s.reconfigure_bitrate(510_000_000));
+        assert_eq!(s.bitrate_bps, 500_000_000);
+        assert_eq!(
+            cached_ceiling(&s.ceiling_key(s.split_mode)),
+            Some(500_000_000)
+        );
+    }
+
+    /// A driver that refuses the running rate as well refused something else: no ceiling, and the
+    /// caller hears the refusal. So does a refused cut.
+    #[test]
+    fn a_refusal_that_is_not_about_the_rate_caches_no_ceiling() {
+        for ask in [900_000_000, 400_000_000] {
+            let mut s = session_at_500(0xCE_03, 0);
+            assert!(!s.reconfigure_bitrate(ask));
+            assert_eq!(s.bitrate_bps, 500_000_000);
+            assert_eq!(cached_ceiling(&s.ceiling_key(s.split_mode)), None);
+        }
+    }
+
+    /// Two encodes in flight, `status` in every doNotWait lock and `event` for each slot's
+    /// completion event: what the drain says after 30 ms at most, and the slots it waited on.
+    fn drain(status: u32, event: bool) -> (bool, Vec<usize>) {
+        let mut s = stub_session(Codec::H265, 128);
+        s.bitstreams = (1..=POOL).map(|i| i as nv::NV_ENC_OUTPUT_PTR).collect();
+        for _ in 0..2 {
+            encode(&mut s).expect("queued");
+        }
+        SAMPLES.set([(status, 0, &[][..])].into());
+        let waited = std::cell::RefCell::new(Vec::new());
+        let done = s.finish_pending(Instant::now() + Duration::from_millis(30), |slot, wait| {
+            waited.borrow_mut().push(slot);
+            if !event {
+                std::thread::sleep(wait);
+            }
+            event
+        });
+        let mut waited = waited.into_inner();
+        waited.dedup();
+        (done, waited)
+    }
+
+    /// A drain waits for the frames in flight in order. A signal the caller consumed is replaced
+    /// by the driver's own answer, and an encode that never ends ends the drain at its deadline.
+    #[test]
+    fn a_drain_waits_for_each_encode_in_flight() {
+        assert_eq!(drain(1, true), (true, vec![0, 1]));
+        assert_eq!(drain(HW_ENCODE_DONE, false), (true, vec![0, 1]));
+        let t0 = Instant::now();
+        assert_eq!(drain(1, false), (false, vec![0]));
+        assert!(t0.elapsed() < Duration::from_secs(5));
+    }
+
     /// Two HEVC slices, as an AU grows.
     const TWO: &[u8] = &[0, 0, 1, 2, 1, 9, 0, 0, 1, 2, 1, 9];
     const ONE: &[u8] = TWO.split_at(6).0;
@@ -2984,23 +3308,29 @@ mod recovery_tests {
         assert!(!s.handle().is_null() && !s.retrieving());
     }
 
-    /// `close` drops what the session owned and keeps what the next open needs: the wire
-    /// index, an owed IDR, the confirmed floor and the sub-frame verdict.
+    /// [`NvSession::close`] and [`NvSession::forget`] drop what the session owned and keep what
+    /// the next open needs: the wire index, an owed IDR, the confirmed floor and the sub-frame
+    /// verdict.
     #[test]
-    fn close_drops_the_session_and_keeps_the_settings() {
-        let mut s = stub_session(Codec::H265, 128);
-        encode(&mut s).expect("the opening IDR");
-        assert!(s.invalidate_ref_frames(0, 0), "a wave is armed");
-        encode(&mut s).expect("the wave's start");
-        (s.pending_anchor, s.distrusted, s.session_async) = (true, Some(1), true);
-        (s.force_kf, s.subframe_broken) = (true, true);
-        s.close(|_| ());
-        assert!(s.handle().is_null() && !s.inited() && s.opening());
-        assert!(s.pending().is_empty() && s.bitstreams().is_empty());
-        assert!(s.wave.is_none() && s.wave_span.is_none() && s.ltr_slots.is_empty());
-        assert!(!s.pending_anchor && s.distrusted.is_none() && !s.session_async);
-        assert_eq!(s.frame_idx, 2, "the next open continues the wire index");
-        assert!(s.force_kf && s.subframe_broken);
+    fn both_ends_drop_the_session_and_keep_the_settings() {
+        let close: fn(&mut NvSession) = |s| s.close(|_| ());
+        for end in [close, NvSession::forget] {
+            let mut s = stub_session(Codec::H265, 128);
+            encode(&mut s).expect("the opening IDR");
+            assert!(s.invalidate_ref_frames(0, 0), "a wave is armed");
+            encode(&mut s).expect("the wave's start");
+            (s.pending_anchor, s.distrusted, s.session_async) = (true, Some(1), true);
+            (s.live.last_idr, s.live.anchor_floor) = (1, 1);
+            (s.force_kf, s.subframe_broken) = (true, true);
+            end(&mut s);
+            assert!(s.handle().is_null() && !s.inited() && s.opening());
+            assert!(s.pending().is_empty() && s.bitstreams().is_empty());
+            assert!(s.wave.is_none() && s.wave_span.is_none() && s.ltr_slots.is_empty());
+            assert!(!s.pending_anchor && s.distrusted.is_none() && !s.session_async);
+            assert_eq!((s.last_idr, s.anchor_floor), (0, 0));
+            assert_eq!(s.frame_idx, 2, "the next open continues the wire index");
+            assert!(s.force_kf && s.subframe_broken);
+        }
     }
 
     /// The client's slice count is the encoded count; AV1 has tiles, not slices. A
@@ -3044,6 +3374,33 @@ mod recovery_tests {
         assert_eq!(challenger(Codec::H265, 2), Some(crate::SPLIT_TWO_FORCED));
         assert_eq!(challenger(Codec::H265, 3), Some(crate::SPLIT_THREE_FORCED));
         assert_eq!(challenger(Codec::Av1, 2), Some(crate::SPLIT_THREE_FORCED));
+    }
+
+    /// A three-way split measured for a four-slice client serves the next one, and not a client
+    /// that takes two slices.
+    #[test]
+    fn a_split_verdict_stays_within_its_slice_limit() {
+        let session = |client| {
+            let mut s = NvSession::new(&API, Codec::H265, 1920, 1080, 60, 20_000_000, client);
+            (s.gpu, s.encoder_engines) = (0x5B_01, 3);
+            s
+        };
+        let three = crate::SPLIT_THREE_FORCED;
+        store_split_verdict(session(4).split_key(), three);
+        assert_eq!(session(2).resolve_shape(), crate::SPLIT_AUTO);
+        assert_eq!(session(4).resolve_shape(), three);
+    }
+
+    /// A session with completion events never arms sub-frame, so its log and its split say what
+    /// the driver runs.
+    #[test]
+    fn completion_events_keep_subframe_off() {
+        for (events, subframe) in [(false, true), (true, false)] {
+            let mut s = NvSession::new(&API, Codec::H265, 1920, 1080, 60, 20_000_000, 4);
+            (s.subframe_cap, s.session_async) = (true, events);
+            s.resolve_shape();
+            assert_eq!((s.slices, s.subframe_on), (4, subframe));
+        }
     }
 
     #[test]

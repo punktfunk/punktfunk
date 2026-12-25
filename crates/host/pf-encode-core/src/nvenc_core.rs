@@ -240,6 +240,20 @@ pub unsafe fn encode_cap(
     codec: nv::GUID,
     which: nv::NV_ENC_CAPS,
 ) -> i32 {
+    // SAFETY: per the contract.
+    unsafe { try_encode_cap(api, enc, codec, which) }.unwrap_or(0)
+}
+
+/// [`encode_cap`] for a caller that tells a refused query from an unsupported cap.
+///
+/// # Safety
+/// `enc` is a live session.
+pub unsafe fn try_encode_cap(
+    api: &EncodeApi,
+    enc: *mut c_void,
+    codec: nv::GUID,
+    which: nv::NV_ENC_CAPS,
+) -> Result<i32, nv::NVENCSTATUS> {
     let mut param = nv::NV_ENC_CAPS_PARAM {
         version: nv::NV_ENC_CAPS_PARAM_VER,
         capsToQuery: which,
@@ -247,10 +261,8 @@ pub unsafe fn encode_cap(
     };
     let mut val: i32 = 0;
     // SAFETY: per the contract; `param` (version set) and `val` are live locals.
-    match unsafe { (api.get_encode_caps)(enc, codec, &mut param, &mut val) }.nv_ok() {
-        Ok(()) => val,
-        Err(_) => 0,
-    }
+    unsafe { (api.get_encode_caps)(enc, codec, &mut param, &mut val) }.nv_ok()?;
+    Ok(val)
 }
 
 /// `sliceOffsets` entries for a `width`×`height` session: one per 16×16 macroblock
@@ -839,6 +851,8 @@ pub struct SplitKey {
     pub fps: u32,
     pub bit_depth: u8,
     pub chroma_444: bool,
+    /// [`crate::widest_split`]: a verdict serves only sessions measured under the same limit.
+    pub widest: u32,
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -920,6 +934,7 @@ mod tests {
             fps: 89,
             bit_depth: 8,
             chroma_444: false,
+            widest: M::NV_ENC_SPLIT_TWO_FORCED_MODE as u32,
         };
         let auto = M::NV_ENC_SPLIT_AUTO_MODE as u32;
         let two = M::NV_ENC_SPLIT_TWO_FORCED_MODE as u32;
@@ -1492,8 +1507,8 @@ mod range_policy_tests {
 }
 
 /// Per-session knobs both backends feed [`apply_low_latency_config`].
-/// `full_chroma_input` / `av1_input_depth_minus8` are the CUDA vs D3D11
-/// input-format divergence; everything else is identical across platforms.
+/// `full_chroma_input` is where CUDA and D3D11 input differ; everything else is identical across
+/// platforms.
 #[derive(Clone, Copy)]
 pub struct LowLatencyConfig {
     pub codec: Codec,

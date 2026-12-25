@@ -23,27 +23,40 @@ pub fn note_session_opened() {
     SESSION_OPENED.store(true, Ordering::Relaxed);
 }
 
-/// Split `NV_ENC_ERR_INVALID_VERSION` on whether a session already opened.
-/// Pure so both halves are testable without the process-wide latch.
-fn invalid_version(session_opened: bool) -> String {
+/// Split `NV_ENC_ERR_INVALID_VERSION` on whether a session already opened. Skew cannot appear
+/// after a successful open, so the rest is this process's driver state: an unreturned resource or
+/// a lost device. On Windows that process is not the host service.
+/// Pure so every branch is testable without the process-wide latch.
+fn invalid_version(session_opened: bool, windows: bool) -> String {
     if session_opened {
-        // Skew cannot recur after a successful open; this is per-process
-        // driver state (unreturned resource or a lost device).
-        return "this process already opened an NVENC session successfully, so this is NOT a driver \
-                version mismatch — that cannot come and go within a process, and a reboot is not \
-                the fix. The NVIDIA driver state in THIS process is exhausted or wedged: restart \
-                the Punktfunk host service to clear it, and please report this with the host log \
-                so it can be fixed properly"
-            .to_string();
+        let cure = if windows {
+            "reboot, because the encoder runs in the virtual display driver's process or the \
+             capture worker, not in the host service"
+        } else {
+            "restart the Punktfunk host service"
+        };
+        return format!(
+            "this process already opened an NVENC session, so this is NOT a driver version \
+             mismatch. The NVIDIA driver state in this process is exhausted or wedged: {cure}, and \
+             report this with the host log"
+        );
     }
     format!(
         "the NVIDIA driver is older than this build's NVENC headers (needs NVENC API {}.{} or \
-         newer), or the userspace and kernel-module driver versions are mismatched — common right \
-         after a driver update without a reboot. Update the NVIDIA driver, or reboot if you just \
-         updated it (a host restart is the usual fix).",
+         newer), or its user-mode and kernel-mode halves are different versions, common right \
+         after a driver update. Update the NVIDIA driver, or reboot if you just updated it",
         nv::NVENCAPI_MAJOR_VERSION,
         nv::NVENCAPI_MINOR_VERSION,
     )
+}
+
+/// Where the NVIDIA kernel driver logs.
+fn driver_log(windows: bool) -> &'static str {
+    if windows {
+        "the nvlddmkm entries in the System event log"
+    } else {
+        "dmesg"
+    }
 }
 
 /// Operator-actionable cause for an NVENC status. Does not repeat the raw
@@ -51,7 +64,7 @@ fn invalid_version(session_opened: bool) -> String {
 pub fn explain(status: nv::NVENCSTATUS) -> String {
     match status {
         nv::NVENCSTATUS::NV_ENC_ERR_INVALID_VERSION => {
-            invalid_version(SESSION_OPENED.load(Ordering::Relaxed))
+            invalid_version(SESSION_OPENED.load(Ordering::Relaxed), cfg!(windows))
         }
         nv::NVENCSTATUS::NV_ENC_ERR_NO_ENCODE_DEVICE => {
             "this GPU exposes no usable NVENC engine — it has no hardware video encoder, or NVENC is \
@@ -71,7 +84,11 @@ pub fn explain(status: nv::NVENCSTATUS) -> String {
             "the NVENC device no longer exists — the driver reset, or the GPU fell off the bus"
                 .to_string()
         }
-        nv::NVENCSTATUS::NV_ENC_ERR_OUT_OF_MEMORY => "the GPU is out of memory".to_string(),
+        // The driver answers this at the GeForce session limit as well.
+        nv::NVENCSTATUS::NV_ENC_ERR_OUT_OF_MEMORY => {
+            "the GPU is out of memory, or its limit of concurrent NVENC sessions is reached"
+                .to_string()
+        }
         nv::NVENCSTATUS::NV_ENC_ERR_INCOMPATIBLE_CLIENT_KEY => {
             "NVENC rejected the client key — the GeForce concurrent-NVENC-session limit was reached, \
              or the driver is unlicensed for this many encoders"
@@ -88,10 +105,10 @@ pub fn explain(status: nv::NVENCSTATUS) -> String {
             "the NVENC engine is busy — retry, or reduce the number of concurrent encode sessions"
                 .to_string()
         }
-        nv::NVENCSTATUS::NV_ENC_ERR_GENERIC => {
-            "the NVIDIA driver returned a generic NVENC failure — check dmesg and the driver install"
-                .to_string()
-        }
+        nv::NVENCSTATUS::NV_ENC_ERR_GENERIC => format!(
+            "the NVIDIA driver returned a generic NVENC failure — check {} and the driver install",
+            driver_log(cfg!(windows))
+        ),
         other => format!("unexpected NVENC status ({other:?})"),
     }
 }
@@ -131,12 +148,10 @@ pub fn call_err(call: &str, status: nv::NVENCSTATUS) -> anyhow::Error {
     anyhow::Error::new(NvCallError(status)).context(format!("NVENC {call} failed"))
 }
 
-/// Failed `nvEncDestroyEncoder` statuses that prove the driver holds no
-/// session for the handle — refund the concurrent-session slot now. These
-/// mean the session or its device is gone (TDR reclaims with the context).
-/// Anything else is ambiguous: the slot may still be held. Park fail-closed
-/// and retry destroy. A wrong `true` over-admits; a wrong `false` defers the
-/// refund. Windows D3D11 teardown; Linux has no session budget.
+/// Failed `nvEncDestroyEncoder` statuses that prove the driver holds no session for the handle:
+/// the session or its device is gone. Anything else is ambiguous, so the Windows backend parks
+/// the handle and retries its destroy. A wrong `true` leaks a session; a wrong `false` costs a
+/// retry.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn destroy_proves_no_session(status: nv::NVENCSTATUS) -> bool {
     matches!(
@@ -154,27 +169,34 @@ mod tests {
 
     #[test]
     fn invalid_version_before_any_session_blames_the_driver_version() {
-        let msg = invalid_version(false);
-        assert!(
-            msg.contains("older than this build's NVENC headers"),
-            "{msg}"
-        );
-        assert!(msg.contains("reboot if you just updated it"), "{msg}");
+        for windows in [false, true] {
+            let msg = invalid_version(false, windows);
+            assert!(
+                msg.contains("older than this build's NVENC headers"),
+                "{msg}"
+            );
+            assert!(msg.contains("reboot if you just updated it"), "{msg}");
+        }
     }
 
+    /// The advice names the process that holds the state, and never a driver that just worked.
     #[test]
     fn invalid_version_after_a_session_blames_process_state_not_the_driver() {
-        let msg = invalid_version(true);
-        assert!(msg.contains("NOT a driver version mismatch"), "{msg}");
-        assert!(msg.contains("restart the Punktfunk host service"), "{msg}");
-        assert!(
-            !msg.contains("older than this build's NVENC headers"),
-            "must not repeat the version-skew advice: {msg}"
-        );
-        assert!(
-            !msg.contains("Update the NVIDIA driver"),
-            "must not tell the operator to update a driver that just worked: {msg}"
-        );
+        for (windows, cure) in [
+            (false, "restart the Punktfunk host service"),
+            (true, "virtual display driver's process"),
+        ] {
+            let msg = invalid_version(true, windows);
+            assert!(msg.contains("NOT a driver version mismatch"), "{msg}");
+            assert!(msg.contains(cure), "{msg}");
+            assert_eq!(msg.contains("restart the"), !windows, "{msg}");
+            assert!(
+                !msg.contains("older than this build's NVENC headers"),
+                "{msg}"
+            );
+            assert!(!msg.contains("Update the NVIDIA driver"), "{msg}");
+        }
+        assert!(!driver_log(true).contains("dmesg"));
     }
 
     /// One-way latch; other statuses must keep their own text.
@@ -184,14 +206,15 @@ mod tests {
         assert!(SESSION_OPENED.load(Ordering::Relaxed));
         note_session_opened();
         assert!(SESSION_OPENED.load(Ordering::Relaxed));
-        assert_eq!(
-            explain(nv::NVENCSTATUS::NV_ENC_ERR_OUT_OF_MEMORY),
-            "the GPU is out of memory"
+        let full = explain(nv::NVENCSTATUS::NV_ENC_ERR_OUT_OF_MEMORY);
+        assert!(
+            full.contains("out of memory") && full.contains("concurrent NVENC sessions"),
+            "{full}"
         );
     }
 
     #[test]
-    fn destroy_classification_refunds_only_on_proof() {
+    fn destroy_classification_drops_only_on_proof() {
         for gone in [
             nv::NVENCSTATUS::NV_ENC_ERR_DEVICE_NOT_EXIST,
             nv::NVENCSTATUS::NV_ENC_ERR_INVALID_ENCODERDEVICE,
@@ -209,7 +232,6 @@ mod tests {
             nv::NVENCSTATUS::NV_ENC_ERR_OUT_OF_MEMORY,
             nv::NVENCSTATUS::NV_ENC_ERR_INVALID_PARAM,
             // INVALID_DEVICE sounds gone but a confused driver also returns it.
-            // Fail-closed: park and retry, do not refund.
             nv::NVENCSTATUS::NV_ENC_ERR_INVALID_DEVICE,
         ] {
             assert!(
