@@ -194,9 +194,6 @@ pub(crate) fn anchors_a_loss(r: &Resolved, codec: Codec) -> bool {
     })
 }
 
-/// openh264 rate-control misconfigures if handed a hardware-session bitrate.
-const SW_BITRATE_CEIL: u64 = 100_000_000;
-
 /// [`crate::open_video`]'s backend half: the resolver over `resolved`'s pref and `auto` answer,
 /// so a CUDA frame still opens NVENC under `auto` and an unknown pref still fails here. Shared
 /// dim/fps/chroma checks stay in the caller. Every backend writes and signals `p.full_range`;
@@ -339,7 +336,7 @@ pub(crate) fn open(
                 width,
                 height,
                 fps,
-                bitrate_bps.min(SW_BITRATE_CEIL),
+                bitrate_bps,
                 full_range,
                 knobs,
             )
@@ -1115,7 +1112,7 @@ pub fn open_software_h264(
         width,
         height,
         fps,
-        bitrate_bps.min(SW_BITRATE_CEIL),
+        bitrate_bps,
         true,
         &Knobs::from_env(),
     )
@@ -1338,7 +1335,7 @@ mod tests {
             let (enc, _) = open(&resolved("software"), &p, &Knobs::from_env()).expect("open");
             enc.applied_bitrate_bps()
         };
-        assert_eq!(applied(500_000_000, 60), Some(SW_BITRATE_CEIL));
+        assert_eq!(applied(500_000_000, 60), Some(sw::BITRATE_CEIL));
         assert_eq!(applied(20_000_000, 60), Some(20_000_000));
         assert_eq!(applied(20_000_000, 120), Some(20_000_000));
     }
