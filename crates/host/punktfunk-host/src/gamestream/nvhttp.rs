@@ -243,13 +243,20 @@ async fn h_serverinfo(
     } else {
         0
     };
-    xml(serverinfo::serverinfo_xml(
-        &st.host,
-        https,
-        paired,
-        current_game,
-        local.map(|Extension(LocalAddr(a))| a.ip()),
-    ))
+    let reached = local.map(|Extension(LocalAddr(a))| a.ip());
+    xml_off_runtime(move || {
+        serverinfo::serverinfo_xml(&st.host, https, paired, current_game, reached)
+    })
+    .await
+}
+
+/// The document `build` writes, on a blocking thread: it names what the GPU encodes, and the
+/// first such question opens the driver.
+async fn xml_off_runtime(build: impl FnOnce() -> String + Send + 'static) -> impl IntoResponse {
+    let built = tokio::task::spawn_blocking(build).await;
+    built
+        .map(xml)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// `currentgame` for this caller: the live appid only when both fingerprints are known and
@@ -263,7 +270,8 @@ fn owner_current_game(launch: &Option<LaunchSession>, caller: Option<[u8; 32]>) 
 }
 
 async fn h_applist(peer: Option<Extension<PeerCertFingerprint>>) -> impl IntoResponse {
-    xml(super::apps::applist_xml(peer_fp(&peer)))
+    let device = peer_fp(&peer);
+    xml_off_runtime(move || super::apps::applist_xml(device)).await
 }
 
 /// Cover or mark tile for `appid`. Fetch is disk+network, so `spawn_blocking`. 404 (no art, no
@@ -330,7 +338,10 @@ async fn launch_under(
         }
     }
 
-    match launch(&q, req_fp) {
+    let hdr = hdr_asked(&q);
+    // Off the runtime: checking the mode asks what the GPU encodes, which may open the driver.
+    let made = tokio::task::spawn_blocking(move || launch(&q, req_fp)).await;
+    match made.context("launch task").and_then(|made| made) {
         Ok(mut session) => {
             let mode = (session.width, session.height, session.fps);
             // Before admission ends anybody's session. Held across the steal below, so a native
@@ -339,8 +350,7 @@ async fn launch_under(
                 tracing::warn!("GameStream launch rejected — every session slot is taken");
                 return (StatusCode::SERVICE_UNAVAILABLE, xml(error_xml(BUSY))).into_response();
             };
-            let (reservation, joined) = match admit_native(&st, conflict, mode, hdr_asked(&q)).await
-            {
+            let (reservation, joined) = match admit_native(&st, conflict, mode, hdr).await {
                 Ok(admitted) => admitted,
                 Err(busy) => return busy,
             };

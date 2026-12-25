@@ -679,6 +679,13 @@ impl SessionTerms {
     }
 }
 
+/// `encoder` once it knows its codecs. The first question opens the driver, so a blocking thread
+/// calls this. The answer is kept, and every later read of it is quick.
+fn probed(encoder: Arc<crate::encode::Resolved>) -> Arc<crate::encode::Resolved> {
+    encoder.wire_caps();
+    encoder
+}
+
 /// `ClientHello` → `ServerHello` → `Ready`. Borrows the control streams; the caller keeps them
 /// for mid-stream renegotiation. A joiner that can't stream the owner's HDR display, or the
 /// format of a capture it shares, is refused before `ServerHello`.
@@ -697,7 +704,7 @@ pub(super) async fn negotiate(
         tokio::task::spawn_blocking(move || {
             use crate::session_gpu::{encoder_on, observe_live, takes_over_game_mode};
             observe_live();
-            encoder_on(spawns || (routed && takes_over_game_mode()))
+            probed(encoder_on(spawns || (routed && takes_over_game_mode())))
         })
         .await
         .context("session GPU task")?
@@ -705,7 +712,9 @@ pub(super) async fn negotiate(
     #[cfg(target_os = "windows")]
     let mut encoder = wanted_encoder(&n).await?;
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    let encoder = crate::encode::resolve();
+    let encoder = tokio::task::spawn_blocking(|| probed(crate::encode::resolve()))
+        .await
+        .context("GPU task")?;
     // A test source or a network check encodes nothing on a GPU, so a box with no encoder serves
     // it, as H.264.
     let encodes = matches!(n.source, Punktfunk1Source::Virtual) && !n.first.probe_only;
@@ -761,7 +770,12 @@ pub(super) async fn negotiate(
     // The route's GPU encodes when it can encode the codec picked; else the guard copies.
     #[cfg(target_os = "linux")]
     if compositor.is_some() {
-        let routed = crate::session_gpu::encoder_for(compositor, gamescope_route.as_ref());
+        let route = gamescope_route.clone();
+        let routed = tokio::task::spawn_blocking(move || {
+            probed(crate::session_gpu::encoder_for(compositor, route.as_ref()))
+        })
+        .await
+        .context("session GPU task")?;
         if routed.wire_caps() & codec.bit() != 0 {
             encoder = routed;
         } else {
@@ -784,7 +798,7 @@ pub(super) async fn negotiate(
     // mirrored or the session joined a display, so the codec is picked again where it lacks it.
     #[cfg(target_os = "windows")]
     if joined.is_some() || screen.is_some() {
-        encoder = screen_encoder(&n, joined.is_some(), hello.mode, screen.as_ref());
+        encoder = screen_encoder(&n, joined.is_some(), hello.mode, screen.as_ref()).await?;
         if offered(&encoder) & codec.bit() == 0 {
             codec = pick_codec(&hello, offered(&encoder), encoder.pinned_codec())?;
             settle_bitrate(&mut hello, codec);
@@ -1072,18 +1086,20 @@ async fn session_screen(
 #[cfg(target_os = "windows")]
 async fn wanted_encoder(n: &Negotiation<'_>) -> Result<Arc<crate::encode::Resolved>> {
     let vr = n.vr.is_some() && n.first.vr.is_some();
-    if vr || !matches!(n.source, Punktfunk1Source::Virtual) {
-        return Ok(crate::encode::resolve());
-    }
+    let no_screen = vr || !matches!(n.source, Punktfunk1Source::Virtual);
     let client = n.conn.peer_fingerprint();
     let may_choose = n.grants & punktfunk_core::quic::GRANT_DISPLAY != 0;
     let wish = n.first.screen_wish.clone();
     tokio::task::spawn_blocking(move || {
+        if no_screen {
+            return probed(crate::encode::resolve());
+        }
         let fp = crate::vdisplay::policy::fp_hex(client);
         let desk = crate::vdisplay::desk(None, wish.is_some());
         let (row, pinned) = crate::vdisplay::screen_target(fp.as_deref(), may_choose);
         let wished = asked(wish.as_ref(), may_choose, desk, pinned, true);
-        crate::windows::idd::encoder_on(&wished.map_or(row, |(screen, _)| screen))
+        let screen = wished.map_or(row, |(screen, _)| screen);
+        probed(crate::windows::idd::encoder_on(&screen))
     })
     .await
     .context("screen GPU task")
@@ -1092,20 +1108,27 @@ async fn wanted_encoder(n: &Negotiation<'_>) -> Result<Arc<crate::encode::Resolv
 /// The resolution of the GPU that encodes a settled session: the shared display's for a joiner
 /// at the owner's `mode`, the monitor's for a mirror, else the selected GPU.
 #[cfg(target_os = "windows")]
-fn screen_encoder(
+async fn screen_encoder(
     n: &Negotiation<'_>,
     joined: bool,
     mode: punktfunk_core::Mode,
     screen: Option<&ScreenEcho>,
-) -> Arc<crate::encode::Resolved> {
+) -> Result<Arc<crate::encode::Resolved>> {
     use crate::windows::idd::{encoder_on, encoder_on_joined};
-    if joined {
-        return encoder_on_joined(n.conn.peer_fingerprint(), mode);
-    }
-    match screen {
-        Some(ScreenEcho::Monitor(c)) => encoder_on(&DisplayTarget::Monitor(c.clone())),
-        _ => crate::encode::resolve(),
-    }
+    let client = n.conn.peer_fingerprint();
+    let monitor = match screen {
+        Some(ScreenEcho::Monitor(c)) => Some(DisplayTarget::Monitor(c.clone())),
+        _ => None,
+    };
+    tokio::task::spawn_blocking(move || {
+        probed(match monitor {
+            _ if joined => encoder_on_joined(client, mode),
+            Some(monitor) => encoder_on(&monitor),
+            None => crate::encode::resolve(),
+        })
+    })
+    .await
+    .context("screen GPU task")
 }
 
 /// [`session_screen`] for a virtual display. The Hello's `wish` comes first while it counts
