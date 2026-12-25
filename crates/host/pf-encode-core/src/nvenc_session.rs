@@ -21,7 +21,7 @@ use super::nvenc_core::{
 };
 use super::nvenc_status;
 use super::parameter_sets::slice_count;
-use super::{max_forced_split_mode, resolve_split_mode, AuChunk, Codec, EncodedFrame};
+use super::{resolve_split_mode, widest_split, AuChunk, Codec, EncodedFrame};
 use crate::rfi::{
     plan_frame, FramePlan, FrameRef, MidWave, Pending, Recovery, RecoveryPolicy, Wave, WaveMark,
 };
@@ -1117,9 +1117,9 @@ impl NvSession {
         } else {
             0
         };
-        // Challenge with the widest forced split unless already there (then DISABLE). Do not
-        // challenge AUTO with DISABLE: that parks the session on the slow arm.
-        let widest = max_forced_split_mode(self.encoder_engines);
+        // Challenge with the widest split the client takes unless already there (then DISABLE).
+        // Do not challenge AUTO with DISABLE: that parks the session on the slow arm.
+        let widest = widest_split(self.codec, self.encoder_engines, self.client_slices);
         let challenger = if self.split_mode == widest {
             DISABLE
         } else {
@@ -3018,6 +3018,32 @@ mod recovery_tests {
         assert_eq!(shape(Codec::Av1, 8).0, 1);
         assert_eq!(shape(Codec::H265, 0), (1, DISABLE));
         assert_eq!(shape(Codec::H265, 64).0, 32);
+    }
+
+    /// The arbiter tries no HEVC split that cuts more slices than the client takes, and runs
+    /// no experiment for a single-slice client. AV1 cuts tiles.
+    #[test]
+    fn the_split_arbiter_stays_within_the_client_slices() {
+        // Only `arm_split_arbiter` reads this knob.
+        crate::knobs::set(crate::knobs::EncodeKnobs {
+            nvenc_split_arbitrate: 1,
+            ..Default::default()
+        });
+        let challenger = |codec, client| {
+            let mut s = NvSession::new(&API, codec, 1920, 1080, 60, 20_000_000, client);
+            s.encoder_engines = 3;
+            s.split_mode = s.resolve_shape();
+            s.arm_split_arbiter();
+            let mut arb = s.arbiter.take()?;
+            (0..64).find_map(|_| match arb.on_frame(1_000)? {
+                ArbAction::SwitchTo(mode) => Some(mode),
+                ArbAction::Settled(_) => None,
+            })
+        };
+        assert_eq!(challenger(Codec::H265, 1), None);
+        assert_eq!(challenger(Codec::H265, 2), Some(crate::SPLIT_TWO_FORCED));
+        assert_eq!(challenger(Codec::H265, 3), Some(crate::SPLIT_THREE_FORCED));
+        assert_eq!(challenger(Codec::Av1, 2), Some(crate::SPLIT_THREE_FORCED));
     }
 
     #[test]
