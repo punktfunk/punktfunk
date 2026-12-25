@@ -333,7 +333,13 @@ impl HevcParams {
         let f = &self.features;
         VaEncSequenceParameterBufferHEVC {
             general_profile_idc: self.profile_idc(),
-            general_level_idc: self.level_idc(),
+            // The SPS states the stream's level. A driver that limits a picture by the level
+            // gets 6.2, whose limit no rate here reaches: 4.0's is 200 Mbit/s at 8 bits.
+            general_level_idc: if f.level_limits_size {
+                186
+            } else {
+                self.level_idc()
+            },
             general_tier_flag: 0,
             // Not 0: VDEnc's HuC rate control budgets a GOP from this and fails
             // the first picture on an empty one. Picture types stay ours — the
@@ -508,6 +514,27 @@ mod tests {
                 bottom.unwrap_or(0),
                 "in chroma rows"
             );
+        }
+    }
+
+    /// The SPS states the stream's level on every driver. iHD, which holds a picture to the
+    /// level's limit on its size, is told the level with the largest one.
+    #[test]
+    fn a_driver_that_limits_by_level_is_told_the_highest() {
+        for (intel, told) in [(false, 150), (true, 186)] {
+            let mut p = params(false);
+            p.features = HevcFeatures::for_driver(0x0190_0464, 0x88c7, 0, intel);
+            assert_eq!(p.va_sequence().general_level_idc, told);
+            let mut parser = Parser::default();
+            let vps = p.vps();
+            parser
+                .parse_vps(&Nalu::next(&mut Cursor::new(&vps[..])).unwrap())
+                .unwrap();
+            let bytes = p.sps();
+            let sps = parser
+                .parse_sps(&Nalu::next(&mut Cursor::new(&bytes[..])).unwrap())
+                .unwrap();
+            assert_eq!(sps.profile_tier_level.general_level_idc as u8, 150);
         }
     }
 

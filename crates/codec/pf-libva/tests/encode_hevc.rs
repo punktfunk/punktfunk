@@ -140,6 +140,49 @@ fn a_4k_hevc_stream_states_the_level_that_holds_its_pool() {
     write_out(&stream);
 }
 
+/// Noise at 720p60 and 400 Mbit/s: pictures twice the size level 4.0 allows. The stream states
+/// 4.0 and the driver codes at the session's rate.
+#[test]
+#[ignore = "needs a VAAPI encode device"]
+fn the_stated_hevc_level_does_not_limit_the_rate() {
+    let p = SessionParams {
+        width: 1280,
+        height: 720,
+        bitrate_bps: 400_000_000,
+        ..params()
+    };
+    assert_eq!(p.hevc_level_idc(), 120);
+    let mut enc = open(p, hevc(false)).expect("an HEVC encoder");
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let mut noise = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect()
+    };
+    let mut last = 0;
+    for i in 0..24 {
+        let (y, uv) = (noise(1280 * 720), noise(1280 * 360));
+        enc.write_nv12(&y, &uv).expect("fill");
+        enc.encode(i == 0).expect("encode");
+        let pic = enc
+            .collect(true)
+            .expect("collect")
+            .expect("a picture per encode");
+        last = pic.bytes.len();
+    }
+    // 4.0's limit: MaxLumaSr / 60 * 1.5 bytes a sample / MinCr 4.
+    assert!(
+        last > 417_792 * 5 / 4,
+        "{last} B, asked {}",
+        400_000_000 / 8 / 60
+    );
+}
+
 /// A picture cut into slices, read by the client's planner and by ffmpeg.
 #[test]
 #[ignore = "needs a VAAPI encode device and ffmpeg"]
