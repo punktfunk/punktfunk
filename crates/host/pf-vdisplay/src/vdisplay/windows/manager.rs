@@ -1066,10 +1066,9 @@ pub fn hw_cursor_capable() -> bool {
     m.driver_proto.load(Ordering::Relaxed) != 0
 }
 
-/// Live control device for IDD-push sealed-channel delivery. The caller
-/// (and every closure it builds) holds the `Arc` for as long as it may
-/// issue IOCTLs; the handle closes when the last holder drains. `None`
-/// before the first backend open.
+/// Live control device for IDD-push sealed-channel delivery. `None` before
+/// the first backend open. A caller that outlives one IOCTL keeps a `Weak`:
+/// a held `Arc` keeps a retired handle open (see [`DeviceSlot`]).
 pub fn control_device_handle() -> Option<Arc<ControlDevice>> {
     VDM.get().and_then(VirtualDisplayManager::device_handle)
 }
