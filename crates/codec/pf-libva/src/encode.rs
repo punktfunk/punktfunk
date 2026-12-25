@@ -383,9 +383,9 @@ impl Encoder {
         let (w, h) = (coded_w as u32, coded_h as u32);
         let context = display.create_context(config.id(), w, h, &mut surfaces.ids)?;
 
-        // A coded buffer must hold the largest picture the session can emit. An IDR
-        // at a low QP is far bigger than the average rate suggests; the uncompressed
-        // frame is the bound that cannot be exceeded.
+        // A coded buffer must hold the largest picture the session can emit. 1.5 bytes a
+        // pixel is an uncompressed eight-bit picture and half a ten-bit one. The rate control
+        // holds every picture, an IDR too, to about one frame's budget, far below either.
         let coded_size = (coded_w as u32 * coded_h as u32 * 3 / 2).max(1 << 20);
         let mut coded = Vec::with_capacity(Self::CODED_BUFS);
         for _ in 0..Self::CODED_BUFS {
