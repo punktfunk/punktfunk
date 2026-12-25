@@ -58,10 +58,9 @@ pub struct CursorShm {
     pub _reserved: u32,
 }
 
-/// Straight-alpha RGBA for a pixel that XORs (inverts) the screen, where only an alpha blend
-/// draws the shape: a client's own pointer, and a target whose values go past white. Translucent
-/// mid-gray stays visible over dark and light content. An 8-bit target draws
-/// [`ShapeRgba::invert`] instead.
+/// Straight-alpha RGBA for a pixel that XORs (inverts) the screen, for a client that draws the
+/// pointer with an alpha blend. Translucent mid-gray stays visible over dark and light content.
+/// The driver's own draw reads [`ShapeRgba::invert`] instead.
 pub const INVERT_RGBA: [u8; 4] = [0x80, 0x80, 0x80, 0xB4];
 
 /// One shape as straight-alpha RGBA, `w * h * 4` bytes.

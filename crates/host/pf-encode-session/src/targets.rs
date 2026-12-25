@@ -19,7 +19,7 @@ use std::sync::Arc;
 use pf_driver_proto::cursor::{CURSOR_SHAPE_MAX, clip_rect};
 use pf_driver_proto::encode::{EncodeInput, Framing};
 use pf_encode_win::convert::{
-    BgraToYuvPlanes, CursorBlendPass, HdrP010Converter, HdrRgb10Converter, ReframePass,
+    BgraToYuvPlanes, CursorBlendPass, HdrP010Converter, HdrRgb10Converter, Inversion, ReframePass,
     VideoConverter,
 };
 use pf_frame::dxgi::{D3d11Frame, PyroFrameShare};
@@ -55,8 +55,8 @@ impl Drop for PassLock {
 }
 
 /// The pointer a source blends: straight-alpha RGBA at its frame-relative top-left, negative
-/// past the frame's own. `invert` is what an SDR picture draws for the pixels that invert the
-/// screen ([`pf_driver_proto::cursor::ShapeRgba`]). `serial` is the OS shape id.
+/// past the frame's own. `invert` is the colour the inverting pixels XOR the screen with
+/// ([`pf_driver_proto::cursor::ShapeRgba`]). `serial` is the OS shape id.
 #[derive(Clone)]
 pub struct CursorImage {
     pub x: i32,
@@ -289,9 +289,10 @@ pub struct Targets {
     /// cursor-only re-encode restore and re-blend without a compose.
     scratch_holds_frame: Vec<bool>,
     /// The cursor quad and the patch: what the last blend covered, before it drew,
-    /// `CURSOR_SHAPE_MAX` square, source format, copies only. One option, so no pointer is drawn
-    /// that could not be lifted off again. `None` when either did not build: no pointer at all.
-    pointer: Option<(CursorBlendPass, Tex)>,
+    /// `CURSOR_SHAPE_MAX` square, source format, and its view, which an inverting pointer reads.
+    /// One option, so no pointer is drawn that could not be lifted off again. `None` when either
+    /// did not build: no pointer at all.
+    pointer: Option<(CursorBlendPass, Tex, Srv)>,
     /// A cursor draw did not work, and the log has said so.
     blend_failed: bool,
     /// Which slot the patch belongs to and the clipped rectangle it holds. One patch, one
@@ -423,16 +424,13 @@ impl Targets {
         let pointer = CursorBlendPass::new(dev)
             .map_err(|e| tracing::warn!("encode: cursor blend pass did not build: {e:#}"))
             .ok()
-            .zip(
-                make_tex(
-                    dev,
-                    (CURSOR_SHAPE_MAX, CURSOR_SHAPE_MAX),
-                    source_format(kind),
-                    0,
-                    0,
-                )
-                .ok(),
-            );
+            .and_then(|pass| {
+                let size = (CURSOR_SHAPE_MAX, CURSOR_SHAPE_MAX);
+                let read = d3d::D3D11_BIND_SHADER_RESOURCE.0 as u32;
+                let patch = make_tex(dev, size, source_format(kind), read, 0).ok()?;
+                let view = srv(dev, &patch).ok()?;
+                Some((pass, patch, view))
+            });
         Ok(Self {
             kind,
             dev: dev.clone(),
@@ -549,7 +547,7 @@ impl Targets {
             && owner == i
         {
             let (dst, _) = self.blend_target(i).ok_or((-2, "scratch"))?;
-            let (_, patch) = self.pointer.as_ref().ok_or((-2, "patch"))?;
+            let (_, patch, _) = self.pointer.as_ref().ok_or((-2, "patch"))?;
             let region = d3d::D3D11_BOX {
                 left: 0,
                 top: 0,
@@ -632,7 +630,7 @@ impl Targets {
             cursor.h.min(CURSOR_SHAPE_MAX),
         );
         let (sw, sh) = self.source_size();
-        let Some((_, patch)) = &self.pointer else {
+        let Some((_, patch, _)) = &self.pointer else {
             return;
         };
         let Some(rect) = clip_rect(cursor.x, cursor.y, w, h, sw, sh) else {
@@ -710,7 +708,7 @@ impl Targets {
         };
         // Before the draw: what the quad covers is only recoverable now.
         self.save_under(i, &dst, cursor);
-        let Some((pass, _)) = &mut self.pointer else {
+        let Some((pass, _, under)) = &mut self.pointer else {
             return;
         };
         let overlay = CursorOverlay {
@@ -725,9 +723,19 @@ impl Targets {
             visible: true,
         };
         let linear_scale = if fp16 { scale } else { 0.0 };
-        let (dev, ctx, invert) = (&self.dev, &self.ctx, &cursor.invert);
-        if let Err(e) = pass.blend(dev, ctx, &target, &overlay, invert, linear_scale)
-            && !self.blend_failed
+        let invert = Inversion {
+            xor: &cursor.invert,
+            under,
+            at: self.under.map_or((0, 0), |(_, (x, y, ..))| (x, y)),
+        };
+        if let Err(e) = pass.blend(
+            &self.dev,
+            &self.ctx,
+            &target,
+            &overlay,
+            &invert,
+            linear_scale,
+        ) && !self.blend_failed
         {
             self.blend_failed = true;
             tracing::warn!("encode: cursor blend draw failed: {e:#}");
@@ -1018,8 +1026,21 @@ mod tests {
         assert_eq!(read_back(&t, &ctx, w, h), clean, "restore left the pointer");
     }
 
+    /// A pointer whose left half inverts and whose right half is the transparent field.
+    fn beam(x: i32, y: i32) -> CursorImage {
+        let layer = |inverted: [u8; 4]| -> Arc<Vec<u8>> {
+            let px = |i| if i % 16 < 8 { inverted } else { [0; 4] };
+            Arc::new((0..256).flat_map(px).collect())
+        };
+        CursorImage {
+            rgba: layer(pf_driver_proto::cursor::INVERT_RGBA),
+            invert: layer([0xFF; 4]),
+            ..pointer(x, y)
+        }
+    }
+
     /// An I-beam's pixels show as the opposite of what is under them, on any background, and its
-    /// other pixels leave the picture alone. The restore lifts both draws off.
+    /// other pixels leave the picture alone, also where it hangs off an edge.
     #[test]
     fn an_inverting_pointer_shows_the_opposite_of_the_picture() {
         let Some((dev, ctx)) = device() else {
@@ -1031,30 +1052,78 @@ mod tests {
         t.pass(&source(&dev, w, h), 0, true).expect("pass");
         let clean = read_back(&t, &ctx, w, h);
 
-        // The left half inverts, the right half is the transparent field.
-        let layer = |inverted: [u8; 4]| -> Arc<Vec<u8>> {
-            let px = |i| if i % 16 < 8 { inverted } else { [0; 4] };
-            Arc::new((0..256).flat_map(px).collect())
-        };
-        let beam = CursorImage {
-            rgba: layer(pf_driver_proto::cursor::INVERT_RGBA),
-            invert: layer([0xFF; 4]),
-            ..pointer(8, 8)
-        };
-        t.blend(0, &beam, 0.0);
-        let drawn = read_back(&t, &ctx, w, h);
-        for (i, (was, is)) in clean.chunks(4).zip(drawn.chunks(4)).enumerate() {
-            let (x, y) = (i as u32 % w, i as u32 / w);
-            let want = if (8..16).contains(&x) && (8..24).contains(&y) {
-                [255 - was[0], 255 - was[1], 255 - was[2]]
-            } else {
-                [was[0], was[1], was[2]]
-            };
-            let off = (0..3).map(|c| want[c].abs_diff(is[c])).max();
-            assert!(off <= Some(1), "({x},{y}): {was:?} became {is:?}");
+        for (left, top) in [(8, 8), (-4, 56)] {
+            t.blend(0, &beam(left, top), 0.0);
+            let drawn = read_back(&t, &ctx, w, h);
+            for (i, (was, is)) in clean.chunks(4).zip(drawn.chunks(4)).enumerate() {
+                let (x, y) = (i as i32 % w as i32, i as i32 / w as i32);
+                let want = if (left..left + 8).contains(&x) && (top..top + 16).contains(&y) {
+                    [255 - was[0], 255 - was[1], 255 - was[2]]
+                } else {
+                    [was[0], was[1], was[2]]
+                };
+                let off = (0..3).map(|c| want[c].abs_diff(is[c])).max();
+                assert!(off <= Some(1), "({x},{y}): {was:?} became {is:?}");
+            }
+            t.restore_under(0).expect("restore");
+            assert_eq!(read_back(&t, &ctx, w, h), clean, "restore left the pointer");
         }
-        t.restore_under(0).expect("restore");
-        assert_eq!(read_back(&t, &ctx, w, h), clean, "restore left the pointer");
+    }
+
+    /// On an HDR desktop SDR content ends at the desktop's SDR white, not at 1.0, and that is
+    /// what a pixel inverts against. Content brighter than that turns black.
+    #[test]
+    fn an_inverting_pointer_on_an_hdr_desktop_uses_its_sdr_white() {
+        const WHITE: f32 = 3.0;
+        let Some((dev, ctx)) = device() else {
+            eprintln!("no D3D11 device (not even WARP) — skipping");
+            return;
+        };
+        let linear = |code: f32| match code / 255.0 {
+            v if v <= 0.04045 => v / 12.92,
+            v => ((v + 0.055) / 1.055).powf(2.4),
+        };
+        // Zero and positive normal values are all this holds.
+        let half = |v: f32| match v.to_bits() {
+            0 => 0u16,
+            b => ((b >> 13) - (112 << 10)) as u16,
+        };
+        let float = |h: u16| match h {
+            0 => 0.0,
+            h => f32::from_bits((u32::from(h) + (112 << 10)) << 13),
+        };
+        // One gray per row; the last two are HDR highlights.
+        let rows: Vec<f32> = (0..16)
+            .map(|y| match y {
+                14.. => WHITE * (y - 12) as f32,
+                y => WHITE * linear(y as f32 * 255.0 / 13.0),
+            })
+            .collect();
+        let px: Vec<u8> = (rows.iter())
+            .flat_map(|&v| [half(v), half(v), half(v), half(1.0)].repeat(16))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let (kind, size) = (InputKind::Rgb10, (16u32, 16u32));
+        let mut t = Targets::new(kind, &dev, &ctx, size, 1, true).expect("targets");
+        let src = upload(&dev, size, source_format(kind), &px);
+        t.pass(&src, 0, true).expect("pass");
+        t.blend(0, &beam(0, 0), WHITE);
+
+        let scratch = t.rgb[0].as_ref().expect("scratch").0.clone();
+        let (bytes, pitch) = staged(&dev, &ctx, &scratch, size, source_format(kind));
+        for (y, &was) in rows.iter().enumerate() {
+            let red = |x: usize| {
+                let at = y * pitch + x * 8;
+                float(u16::from_le_bytes([bytes[at], bytes[at + 1]]))
+            };
+            let want = WHITE * linear((13 - y.min(13)) as f32 * 255.0 / 13.0);
+            assert!(
+                (red(3) - want).abs() < 0.02,
+                "row {y}: {was} became {}",
+                red(3)
+            );
+            assert!((red(12) - was).abs() < 0.02, "row {y}: the field changed");
+        }
     }
 
     /// A pass with no pointer to draw keeps no copy, and the slot says so.
