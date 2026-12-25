@@ -504,6 +504,44 @@ fn cap_log_while_it_exists(log: std::path::PathBuf) {
     }
 }
 
+/// Ended spawns whose logs stay in [`ended_logs_dir`], for a bug report made after the session.
+const ENDED_LOGS: usize = 5;
+
+fn ended_logs_dir() -> std::path::PathBuf {
+    pf_paths::config_dir().join("logs").join("gamescope")
+}
+
+/// Copy an ended spawn's `log` from the runtime tmpfs into `dir`, and drop the oldest there past
+/// [`ENDED_LOGS`]. The names sort by age.
+fn keep_log(log: &std::path::Path, dir: &std::path::Path) -> std::io::Result<()> {
+    pf_paths::create_private_dir(dir)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let ended_ms = now.map_or(0, |d| d.as_millis());
+    let name = log.file_name().unwrap_or_default().to_string_lossy();
+    std::fs::copy(log, dir.join(format!("{ended_ms:013}-{name}")))?;
+    let kept = logs_in(dir);
+    for old in kept.iter().take(kept.len().saturating_sub(ENDED_LOGS)) {
+        std::fs::remove_file(old)?;
+    }
+    Ok(())
+}
+
+/// The files in `dir`, oldest first.
+fn logs_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut files: Vec<_> = files.map(|f| f.path()).collect();
+    files.sort();
+    files
+}
+
+/// The logs of the last spawns that ended, then those of the live ones.
+pub fn logs() -> Vec<std::path::PathBuf> {
+    let mut logs = logs_in(&ended_logs_dir());
+    let live = LIVE_SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+    logs.extend(live.iter().map(|spawn| spawn.log.clone()));
+    logs
+}
+
 /// Builds the nested wrapper. Its first remaining argument is one shell command,
 /// kept intact until the inner shell parses quoting and operators. `steam_dir` gives the launch
 /// alone a runtime dir without Wayland ([`steam_runtime_dir_script`]); the splash and the relay
@@ -825,7 +863,7 @@ fn kill_tree(root: u32) {
 
 impl Drop for GamescopeProc {
     fn drop(&mut self) {
-        // The log is about to go, and a launch that died at once left its reason only there.
+        // A launch that died at once left its reason only in this log.
         if self.started.elapsed() < EARLY_END {
             tracing::warn!(
                 exited = ?self.child.try_wait().ok().flatten(),
@@ -865,6 +903,9 @@ impl Drop for GamescopeProc {
         // Clear the relayed EIS socket name so an injector can't reconnect to this now-dead
         // session's socket between sessions (the stale path is the "Connection refused").
         let _ = std::fs::remove_file(&self.relay);
+        if let Err(error) = keep_log(&self.log, &ended_logs_dir()) {
+            tracing::warn!(%error, "gamescope log not kept");
+        }
         // Drop this spawn's per-instance log and mangoapp file so `$XDG_RUNTIME_DIR` doesn't
         // accumulate them.
         let _ = std::fs::remove_file(&self.log);
@@ -958,6 +999,28 @@ mod tests {
         for other in ["/usr/bin/bazzite-steam", "/usr/bin/bazzite-steam-bpm --x"] {
             assert_eq!(resolved_spawn_app(Some(other)).as_deref(), Some(other));
         }
+    }
+
+    #[test]
+    fn only_the_last_ended_spawns_keep_their_logs() {
+        let root = std::env::temp_dir().join(format!("pf-gs-logs-{}", std::process::id()));
+        let kept = root.join("kept");
+        std::fs::create_dir_all(&root).unwrap();
+        for i in 0..ENDED_LOGS + 2 {
+            let log = root.join(format!("punktfunk-gamescope-{i}.log"));
+            std::fs::write(&log, format!("spawn {i}")).unwrap();
+            keep_log(&log, &kept).unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let texts: Vec<_> = logs_in(&kept)
+            .iter()
+            .map(|log| std::fs::read_to_string(log).unwrap())
+            .collect();
+        assert_eq!(
+            texts,
+            ["spawn 2", "spawn 3", "spawn 4", "spawn 5", "spawn 6"]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// Steam counts as in a spawned gamescope only below one that still lives: a Steam this host

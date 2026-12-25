@@ -113,11 +113,83 @@ async fn diagnostics_require_the_operator_token() {
         axum::http::Request::post("/api/v1/diagnostics/refresh")
             .body(Body::empty())
             .unwrap(),
+        get_req("/api/v1/diagnostics/export"),
     ] {
         let (status, body) = send(&app, req).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(body["error"].as_str().unwrap().contains("bearer"));
     }
+}
+
+/// The export names its session, holds that device's log alone, and refuses an unknown session.
+#[tokio::test]
+async fn an_export_is_one_zip_about_the_session() {
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
+    let live = fake_session_with_flags("aabbccddeeff").0;
+    let id = live.id;
+    drop(live);
+    let dir = test_client_logs_dir();
+    let logs = crate::client_logs::ClientLogStore::new(dir.clone());
+    logs.save("aabbccddeeff0011", "Deck", b"the deck's lines")
+        .unwrap();
+    logs.save("ffeeddccbbaa0011", "TV", b"the tv's lines")
+        .unwrap();
+    let app = from_loopback(crate::mgmt::app(
+        test_state(),
+        Some("test-secret".to_string()),
+        None,
+        shared_plugin_tokens(test_plugin_tokens()),
+        None,
+        DEFAULT_PORT,
+        None,
+        test_stats(),
+        dir,
+        test_access_dir(),
+        false,
+        None,
+        false,
+        false,
+        None,
+        None,
+    ));
+
+    let (status, zip) = send_raw(
+        &app,
+        get_req(&format!("/api/v1/diagnostics/export?session={id}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+    let names = zip.file_names().map(|name| name.unwrap().into_owned());
+    let names: Vec<String> = names.collect();
+    for name in [
+        "about.txt",
+        "host.json",
+        "session.json",
+        "sessions.json",
+        "host-debug.log",
+    ] {
+        assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
+    }
+    let sent: Vec<_> = names
+        .iter()
+        .filter(|n| n.starts_with("device-logs/"))
+        .collect();
+    assert!(
+        sent.len() == 1 && sent[0].ends_with("_Deck.log"),
+        "{sent:?}"
+    );
+    let host: serde_json::Value =
+        serde_json::from_reader(zip.by_name("host.json").unwrap()).unwrap();
+    for (route, answer) in host.as_object().unwrap() {
+        assert!(
+            !answer.is_null() && answer.get("error").is_none(),
+            "{route}: {answer}"
+        );
+    }
+
+    let gone = get_req("/api/v1/diagnostics/export?session=18446744073709551615");
+    assert_eq!(send(&app, gone).await.0, StatusCode::NOT_FOUND);
 }
 
 /// Worst-first list; every registered check appears, including `ok` and `inapplicable`.

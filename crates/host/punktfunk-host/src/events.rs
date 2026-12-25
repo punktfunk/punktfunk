@@ -247,8 +247,8 @@ pub struct BitrateSpan {
 
 /// Everything the host knows about one finished session.
 ///
-/// The `session.ended` payload AND the body of `GET /api/v1/session/last`: one struct,
-/// so a screenshot of the console card is the API answer a bug report would have carried.
+/// The `session.ended` payload, a row of `GET /api/v1/session/last` and the `session.json` of
+/// a diagnostics export.
 /// A number the host does not accumulate per session is absent rather than zero.
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
 pub struct SessionSummary {

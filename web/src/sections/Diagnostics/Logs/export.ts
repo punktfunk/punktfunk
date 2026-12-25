@@ -1,6 +1,4 @@
-import type { ClientLogMeta } from "@/api/gen/model/clientLogMeta";
-import type { HostCheck } from "@/api/gen/model/hostCheck";
-import { checkTitle, statusLabel, worstFirst } from "@/lib/diagnostics";
+import { downloadBlob, stampedName } from "@/lib/download";
 import type { Row } from "./rows";
 
 /**
@@ -29,103 +27,12 @@ export const logsToText = (rows: Row[]): string =>
 		)
 		.join("\n");
 
-/** `punktfunk-logs-20260730-142231.log` — sorts chronologically in a downloads folder. */
+/** `punktfunk-logs-20260730-142231.log` */
 export const logFilename = (now: Date): string =>
-	`punktfunk-logs-${p(now.getFullYear(), 4)}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}.log`;
+	stampedName("logs", "log", now);
 
-/** `punktfunk-diagnostics-20260730-142231.txt` — the combined export's sibling name. */
-export const diagnosticsFilename = (now: Date): string =>
-	`punktfunk-diagnostics-${p(now.getFullYear(), 4)}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}.txt`;
-
-const banner = (title: string): string =>
-	`\n${"=".repeat(72)}\n== ${title}\n${"=".repeat(72)}\n`;
-
-/**
- * Everything this page knows, as one file: the host's health checks, the host + plugin log, and
- * every uploaded device bundle verbatim.
- *
- * **Plain text, assembled in the browser** — two deliberate calls.
- *
- * Text rather than an archive because the artifact's job is to be pasted into a bug report or
- * scrolled by the person who asked for it; a zip makes both a two-step operation and buys
- * compression nobody was short of.
- *
- * In the browser rather than from a host endpoint because the console holds *more* host log than
- * the host does: the ring is 4096 entries (`log_capture.rs`), while an open console accumulates up
- * to 5000 and keeps lines the ring has already evicted. A host-side export would quietly ship less
- * history than the page it was launched from — and it would cost a new authenticated route, a
- * regenerated OpenAPI document in both of its checked-in copies, and a row in the mgmt lane matrix.
- *
- * Device bundles go in verbatim, not re-rendered from parsed rows: a leg whose format this build
- * cannot parse must still export intact, and the raw bytes are the only version guaranteed to.
- */
-export const diagnosticsText = (parts: {
-	generatedAt: Date;
-	checks: HostCheck[];
-	checksUnavailable?: boolean;
-	rows: Row[];
-	bundles: { meta: ClientLogMeta; text: string }[];
-}): string => {
-	const { generatedAt, checks, checksUnavailable, rows, bundles } = parts;
-	const out: string[] = [
-		`punktfunk diagnostics export`,
-		`generated: ${stamp(generatedAt.getTime())}`,
-		`host log lines: ${rows.length}`,
-		`device bundles: ${bundles.length}`,
-	];
-
-	out.push(banner("HEALTH CHECKS"));
-	if (checksUnavailable) {
-		out.push(
-			"This host has no diagnostics route (it predates the checks API).",
-		);
-	} else if (checks.length === 0) {
-		out.push("No checks reported.");
-	} else {
-		for (const c of worstFirst(checks)) {
-			out.push(`[${statusLabel(c)}] ${checkTitle(c)} (${c.id})`);
-			if (c.summary) out.push(`  summary: ${c.summary}`);
-			if (c.impact) out.push(`  impact:  ${c.impact}`);
-			if (c.remedy?.text) out.push(`  remedy:  ${c.remedy.text}`);
-			if (c.remedy?.command) out.push(`  command: ${c.remedy.command}`);
-		}
-	}
-
-	out.push(banner("HOST AND PLUGIN LOG"));
-	out.push(rows.length ? logsToText(rows) : "No entries.");
-
-	for (const { meta, text } of bundles) {
-		out.push(
-			banner(
-				`DEVICE BUNDLE — ${meta.device_name} (${meta.fingerprint_prefix}), received ${stamp(meta.received_ms)}`,
-			),
-		);
-		out.push(text.trimEnd());
-	}
-
-	// A device's clock is its own, and a bundle that looks minutes off from the host log is a
-	// property of the machines, not of this file. Saying so at the bottom costs one line and saves
-	// the reader from "correcting" a correlation that was never wrong.
-	if (bundles.length > 0) {
-		out.push(
-			banner("NOTE"),
-			"Device timestamps come from each device's own clock and may differ from the host's.",
-		);
-	}
-
-	return `${out.join("\n")}\n`;
-};
-
-export const downloadText = (text: string, filename: string): void => {
-	const url = URL.createObjectURL(new Blob([text], { type: MIME }));
-	const a = document.createElement("a");
-	a.href = url;
-	a.download = filename;
-	document.body.appendChild(a);
-	a.click();
-	a.remove();
-	URL.revokeObjectURL(url);
-};
+export const downloadText = (text: string, filename: string): void =>
+	downloadBlob(new Blob([text], { type: MIME }), filename);
 
 export const detectShareMode = (): ShareMode | null => {
 	if (typeof navigator === "undefined") return null; // server render

@@ -64,6 +64,7 @@ pub(crate) const SCOPES: &[(&str, &str, Scope)] = &[
     ("GET", "/api/v1/compositors", Scope::Host),
     ("GET", "/api/v1/diagnostics", Scope::Host),
     ("POST", "/api/v1/diagnostics/refresh", Scope::Host),
+    ("GET", "/api/v1/diagnostics/export", Scope::Host),
     // A device's own row on the host it streams from.
     (
         "GET",

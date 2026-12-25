@@ -1,6 +1,9 @@
+import { ApiError } from "@/api/fetcher";
+import { getExportDiagnosticsUrl } from "@/api/gen/diagnostics/diagnostics";
 import type { AvailableCompositor } from "@/api/gen/model/availableCompositor";
 import type { GpuState } from "@/api/gen/model/gpuState";
 import type { HostInfo } from "@/api/gen/model/hostInfo";
+import { downloadBlob, stampedName } from "./download";
 
 /** The bug form on the improve unom board; it puts `host` into its "Host" line. */
 const BUG_FORM = "https://improve.unom.io/p/punktfunk/new";
@@ -27,4 +30,16 @@ export function reportUrl(
 	url.searchParams.set("kind", "bug");
 	if (facts.length) url.searchParams.set("host", facts.join(" · "));
 	return url.href;
+}
+
+/**
+ * Saves the host's diagnostics as one zip, about the finished `session` or about the host. Not
+ * through `apiFetch`, which reads every answer as text.
+ */
+export async function downloadDiagnostics(session?: number): Promise<void> {
+	const res = await fetch(getExportDiagnosticsUrl({ session }), {
+		credentials: "same-origin",
+	});
+	if (!res.ok) throw new ApiError(res.status, undefined, res.statusText);
+	downloadBlob(await res.blob(), stampedName("diagnostics", "zip", new Date()));
 }

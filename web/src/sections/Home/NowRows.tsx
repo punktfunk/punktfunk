@@ -1,8 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import {
-	Check,
 	ChevronRight,
-	Clipboard,
 	Gamepad2,
 	LineChart,
 	Loader2,
@@ -11,7 +9,7 @@ import {
 	ZapOff,
 } from "lucide-react";
 import { motion } from "motion/react";
-import { type FC, type ReactNode, useState } from "react";
+import type { FC, ReactNode } from "react";
 import type { ActiveGame } from "@/api/gen/model/activeGame";
 import type { CaptureMeta } from "@/api/gen/model/captureMeta";
 import type { SessionInfo } from "@/api/gen/model/sessionInfo";
@@ -19,6 +17,7 @@ import type { SessionRow } from "@/api/gen/model/sessionRow";
 import type { SessionSummary } from "@/api/gen/model/sessionSummary";
 import type { StreamInfo } from "@/api/gen/model/streamInfo";
 import { type AvatarProfile, ProfileAvatar } from "@/components/profile-avatar";
+import { ReportButton } from "@/components/report-dialog";
 import { ROW } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,6 +30,7 @@ import {
 	fmtSpan,
 } from "@/lib/format";
 import { hostText } from "@/lib/host-messages";
+import { personBrowser } from "@/lib/person";
 import { m } from "@/paraglide/messages";
 import { levelLabel } from "@/sections/Devices/access";
 
@@ -532,15 +532,13 @@ export function recordingOf(
 
 /**
  * One past session: the device, how long, when, and its performance recording when it left one;
- * its numbers fold under it. Copy hands over the API's own answer, so what is pasted into an
- * issue is what the host said.
+ * its numbers fold under it, with the way to report a problem it had.
  */
 export const RecentSessionRow: FC<{
 	session: SessionSummary;
 	/** Its recording's id, when it left one. */
 	recording?: string;
 }> = ({ session, recording }) => {
-	const [copied, setCopied] = useState(false);
 	const span = session.bitrate;
 	const facts = [
 		session.mode,
@@ -561,15 +559,6 @@ export const RecentSessionRow: FC<{
 		session.join && m.status_last_join(),
 		m.status_last_ended({ reason: endedLabel(session) }),
 	].filter(Boolean) as string[];
-	const copy = () => {
-		try {
-			navigator.clipboard.writeText(JSON.stringify(session, null, 2));
-			setCopied(true);
-			setTimeout(() => setCopied(false), 1500);
-		} catch {
-			// Clipboard denied: the numbers are on screen, nothing worth interrupting for.
-		}
-	};
 	return (
 		<motion.li variants={ROW} className="py-3 first:pt-0 last:pb-0">
 			<div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm">
@@ -596,14 +585,10 @@ export const RecentSessionRow: FC<{
 				<p className="text-xs text-muted-foreground tabular-nums">
 					{facts.join(" · ")}
 				</p>
-				<Button variant="outline" size="sm" className="mt-2" onClick={copy}>
-					{copied ? (
-						<Check className="size-3.5 text-[var(--success)]" />
-					) : (
-						<Clipboard className="size-3.5" />
-					)}
-					{copied ? m.status_last_copied() : m.status_last_copy()}
-				</Button>
+				{/* A person's console can't read the host's logs. */}
+				{!personBrowser() && (
+					<ReportButton session={session} size="sm" className="mt-2" />
+				)}
 			</Details>
 		</motion.li>
 	);

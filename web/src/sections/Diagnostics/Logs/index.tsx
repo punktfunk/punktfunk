@@ -1,12 +1,13 @@
 import { toast } from "@unom/ui/toast";
-import { ArrowUpRight, Download, MessageSquareWarning } from "lucide-react";
+import { Download } from "lucide-react";
 import { type FC, useEffect, useMemo, useState } from "react";
-import { ApiError } from "@/api/fetcher";
-import { useGetDiagnostics } from "@/api/gen/diagnostics/diagnostics";
-import { useListGpus } from "@/api/gen/gpu/gpu";
-import { useGetHostInfo, useListCompositors } from "@/api/gen/host/host";
+import { useGetHostInfo } from "@/api/gen/host/host";
 import { useListProfiles } from "@/api/gen/profiles/profiles";
 import { isFullSeat } from "@/api/seat";
+import {
+	ReportButton,
+	useDiagnosticsDownload,
+} from "@/components/report-dialog";
 import { Button } from "@/components/ui/button";
 import { useLocale } from "@/lib/i18n";
 import { m } from "@/paraglide/messages";
@@ -14,8 +15,6 @@ import { ChecksSection } from "./ChecksCard";
 import { ClientLogsSection } from "./ClientLogsCard";
 import {
 	detectShareMode,
-	diagnosticsFilename,
-	diagnosticsText,
 	downloadText,
 	logFilename,
 	logsToText,
@@ -23,7 +22,6 @@ import {
 	shareLogs,
 } from "./export";
 import { LogsCard, type SourceChoice } from "./LogsCard";
-import { reportUrl } from "./report";
 import {
 	deviceSource,
 	HOST_SOURCE,
@@ -51,8 +49,7 @@ const fmtClock = (ms: number): string => {
  * Troubleshooting: the host's health checks over one viewer that holds every log this host can
  * reach — its own, the plugin runner's, and whatever paired devices have uploaded.
  *
- * The page owns the log state rather than the viewer card, because two consumers read it: the
- * viewer, and the "export everything" action in the heading.
+ * "Export all" and the report are the host's own file, whatever the viewer shows.
  */
 export const SectionLogs: FC = () => {
 	useLocale();
@@ -62,14 +59,6 @@ export const SectionLogs: FC = () => {
 	// Every seat with a host of its own: its log is a source like the box's, one chip each.
 	const profiles = useListProfiles({ query: { retry: false } });
 	const info = useGetHostInfo();
-	// The compositor and GPU the report link names. A door forwards these to the owner's host and
-	// would start a stopped one, so a door's report names the version and system only. A host
-	// that refuses either still gets the link, so neither query retries.
-	const plain = info.data?.door === false;
-	const compositors = useListCompositors({
-		query: { enabled: plain, retry: false },
-	});
-	const gpus = useListGpus({ query: { enabled: plain, retry: false } });
 	const seats = useMemo<SeatSource[]>(
 		() =>
 			(profiles.data ?? [])
@@ -100,7 +89,7 @@ export const SectionLogs: FC = () => {
 		if (ownerSeat) setSelected((s) => new Set(s).add(seatSource(ownerSeat)));
 	}, [ownerSeat]);
 	const [shareMode, setShareMode] = useState<ShareMode | null>(null);
-	const [exporting, setExporting] = useState(false);
+	const { working, onDownload } = useDiagnosticsDownload();
 
 	// Probed after mount: the server render has no `navigator`, and guessing there would mismatch
 	// on hydration. Until then the share button is simply absent.
@@ -108,20 +97,10 @@ export const SectionLogs: FC = () => {
 		setShareMode(detectShareMode());
 	}, []);
 
-	// The checks are already on this page; the export reads the same cached entry rather than
-	// asking the host to run every probe a second time.
-	const diagnostics = useGetDiagnostics({
-		query: { staleTime: 5 * 60_000, retry: false },
-	});
-	const checksUnsupported =
-		diagnostics.error instanceof ApiError && diagnostics.error.status === 404;
-
 	const fromHost = useMemo(() => hostRows(host.entries), [host.entries]);
 	const { rows: fromSeats, shown: shownSeats } = useSeatLogs(seats, selected);
 
-	// Only SELECTED device bundles reach the merge. An export loads every bundle as a side effect,
-	// and without this the pool would silently grow by a few thousand rows per device that nobody
-	// asked to see — sorted on every poll, for nothing.
+	// Only SELECTED device bundles reach the merge: a bundle switched off again keeps its rows.
 	const rows = useMemo(
 		() =>
 			mergeRows([
@@ -184,29 +163,6 @@ export const SectionLogs: FC = () => {
 		}
 	};
 
-	const onExportAll = async () => {
-		setExporting(true);
-		try {
-			const bundles = await devices.loadAll();
-			downloadText(
-				diagnosticsText({
-					generatedAt: new Date(),
-					checks: diagnostics.data?.checks ?? [],
-					checksUnavailable: checksUnsupported,
-					// The full host buffer and each selected seat's, not `rows` — the export is
-					// "everything", and what the viewer is filtered to has no bearing on that.
-					rows: mergeRows([fromHost, fromSeats]),
-					bundles,
-				}),
-				diagnosticsFilename(new Date()),
-			);
-		} catch {
-			toast.error(m.logs_export_all_failed());
-		} finally {
-			setExporting(false);
-		}
-	};
-
 	const devicesEmpty =
 		!devices.list.isLoading &&
 		!devices.list.error &&
@@ -217,20 +173,14 @@ export const SectionLogs: FC = () => {
 			checks={<ChecksSection />}
 			actions={
 				<div className="flex flex-wrap gap-2">
-					<Button asChild variant="outline">
-						<a
-							href={reportUrl(info.data, compositors.data, gpus.data)}
-							target="_blank"
-							rel="noreferrer"
-						>
-							<MessageSquareWarning className="size-4" />
-							{m.logs_report_problem()}
-							<ArrowUpRight className="size-3 shrink-0" aria-hidden />
-						</a>
-					</Button>
-					<Button variant="outline" onClick={onExportAll} disabled={exporting}>
+					<ReportButton />
+					<Button
+						variant="outline"
+						onClick={() => onDownload()}
+						disabled={working}
+					>
 						<Download className="size-4" />
-						{exporting ? m.logs_export_all_working() : m.logs_export_all()}
+						{working ? m.logs_export_all_working() : m.logs_export_all()}
 					</Button>
 				</div>
 			}

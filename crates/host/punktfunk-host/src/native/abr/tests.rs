@@ -459,6 +459,37 @@ fn the_oldest_records_go_and_no_other_file() {
     assert!(others.iter().all(|f| left(f)) && outside.exists());
 }
 
+/// An export finds the parts of one session, newest first, and never another session's.
+#[test]
+fn a_session_s_files_are_found_by_its_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store {
+        root: tmp.path().join("abr"),
+        limits: Store::host().limits,
+    };
+    let open = |device, started, part| drop(store.open(device, started, part).unwrap());
+    open("abc", 1_000_000, 0);
+    open("abc", 2_000_000, 0);
+    open("abc", 2_000_000, 1);
+    open("def", 2_000_000, 0);
+    open("unpaired", 2_000_000, 0);
+    let parts = |session| -> Vec<(u64, u16)> {
+        let files = store.find(session).into_iter();
+        files
+            .map(|f| read(&std::fs::read(f).unwrap()).unwrap())
+            .map(|r| (r.started_unix_ms, r.part))
+            .collect()
+    };
+    assert_eq!(
+        parts(Some(("abc", 2_004_000))),
+        [(2_000_000, 1), (2_000_000, 0)]
+    );
+    assert_eq!(parts(Some(("abc", 990_000))), [(1_000_000, 0)]);
+    assert!(parts(Some(("abc", 1_500_000))).is_empty());
+    assert_eq!(parts(Some(("192.168.1.7", 2_000_000))).len(), 1);
+    assert_eq!(parts(None).len(), 5);
+}
+
 /// What an hour takes: each frame as one run, its report over three datagrams.
 #[test]
 fn a_frame_a_second_sixty_times() {

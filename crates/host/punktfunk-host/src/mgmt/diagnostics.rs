@@ -4,9 +4,14 @@
 //! probes. Both are absent from `auth::plugin_may_access` and `cert_may_access`:
 //! the body names users, groups, and device nodes. Pin: `mgmt::tests` lane matrix.
 //! On a door both carry the owner's host's verdicts too ([`with_owner`]).
+//! `GET /diagnostics/export` is the same lane: a zip of every log the host can read.
 
+use super::auth::AuthLane;
 use super::shared::*;
 use crate::diagnostics::{CheckSource, DiagnosticsReport};
+use crate::seats::hosts::Answer;
+use crate::telemetry::export::{self, Export};
+use axum::Extension;
 
 /// Last cached health report
 ///
@@ -68,4 +73,109 @@ async fn with_owner(
         Some(owner) => own.merged(owner),
         None => own,
     }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ExportQuery {
+    session: Option<u64>,
+}
+
+/// Export a session's diagnostics
+///
+/// One zip to attach to a bug report, under 10 MB: the host's debug log, its log files and the
+/// system's, gamescope's, the logs the device sent since the session began, the session's
+/// bitrate record and performance recording, the checks and the settings. `about.txt` in it says
+/// what was cut or unreadable. The file names devices, addresses and games.
+///
+/// `session` is an `id` from `GET /session/last`. Without one the zip is about the host.
+#[utoipa::path(
+    get,
+    path = "/diagnostics/export",
+    tag = "diagnostics",
+    operation_id = "exportDiagnostics",
+    params(("session" = Option<u64>, Query, description = "A finished session's id")),
+    responses(
+        (status = OK, description = "The zip", content_type = "application/zip"),
+        (status = NOT_FOUND, description = "No finished session with that id", body = ApiError),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = INTERNAL_SERVER_ERROR, description = "Couldn't put the export together", body = ApiError),
+    )
+)]
+pub(crate) async fn export_diagnostics(
+    State(st): State<Arc<MgmtState>>,
+    Query(q): Query<ExportQuery>,
+) -> Response {
+    if st.door.is_some() {
+        return door_export(&st, q.session).await;
+    }
+    let of = q.session.map(|id| {
+        let mut recent = crate::session_status::recent().into_iter();
+        recent.find(|s| s.id == id)
+    });
+    let of = match of {
+        Some(None) => return api_error(StatusCode::NOT_FOUND, "no finished session with that id"),
+        of => of.flatten(),
+    };
+    let host = host_facts(&st).await;
+    let system = export::read_system_logs(of.as_ref()).await;
+    zip_answer(move || export::build(of.as_ref(), &host, system, &st.stats, &st.client_logs)).await
+}
+
+/// The owner's host's export with the door's log and the device logs, which the door keeps. The
+/// door's alone while that host is down.
+async fn door_export(st: &Arc<MgmtState>, session: Option<u64>) -> Response {
+    let query = session.map_or(String::new(), |id| format!("?session={id}"));
+    let target = format!("diagnostics/export{query}");
+    let owners = match st.owner_call("GET", &target, None, false).await {
+        Answer::Reply(200, _, zip) => Some(zip),
+        answer if session.is_some() => return answer.into_response(),
+        _ => None,
+    };
+    let st = st.clone();
+    zip_answer(move || {
+        let of = owners.as_deref().and_then(export::session_of);
+        let mut export = owners.map_or_else(|| Ok(Export::new()), Export::reopen)?;
+        let ring = crate::log_capture::ring().text();
+        export.add("door-debug.log", ring.as_bytes())?;
+        export.add_client_logs(&st.client_logs, of.as_ref())?;
+        export.finish()
+    })
+    .await
+}
+
+async fn zip_answer(build: impl FnOnce() -> std::io::Result<Vec<u8>> + Send + 'static) -> Response {
+    match blocking("diagnostics_export", build).await {
+        Ok(Ok(zip)) => {
+            ([(axum::http::header::CONTENT_TYPE, "application/zip")], zip).into_response()
+        }
+        Ok(Err(e)) => api_error_logged(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "diagnostics_not_exported",
+            &e,
+        ),
+        Err(stopped) => stopped,
+    }
+}
+
+/// What this API answers about the host right now, by route.
+async fn host_facts(st: &Arc<MgmtState>) -> serde_json::Value {
+    let state = || State(st.clone());
+    let admin = || Extension(AuthLane::Admin);
+    serde_json::json!({
+        "host": json_of(super::host::get_host_info(state(), admin()).await).await,
+        "status": json_of(super::host::get_status(state(), admin(), None, None).await).await,
+        "diagnostics": json_of(get_diagnostics(state()).await).await,
+        "host/settings": json_of(super::settings::get_host_settings(state()).await).await,
+        "gpus": json_of(super::gpu::list_gpus().await).await,
+        "compositors": json_of(super::host::list_compositors().await).await,
+        "display/settings": json_of(super::display::get_display_settings().await).await,
+        "display/state": json_of(super::display::get_display_state().await).await,
+    })
+}
+
+async fn json_of(answer: impl IntoResponse) -> serde_json::Value {
+    let body = answer.into_response().into_body();
+    let bytes = axum::body::to_bytes(body, usize::MAX).await;
+    let json = bytes.ok().and_then(|b| serde_json::from_slice(&b).ok());
+    json.unwrap_or_default()
 }

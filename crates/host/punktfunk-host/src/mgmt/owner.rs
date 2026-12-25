@@ -38,6 +38,7 @@ pub(crate) const DOOR: &[(&str, &str)] = &[
     ("GET", "status"),
     ("GET", "diagnostics"),
     ("POST", "diagnostics/refresh"),
+    ("GET", "diagnostics/export"),
     // Pairing, placement and the box's files.
     ("*", "native/*"),
     ("*", "invites"),

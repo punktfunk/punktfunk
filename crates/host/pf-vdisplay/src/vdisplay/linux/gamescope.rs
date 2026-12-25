@@ -56,7 +56,7 @@ pub(crate) use discovery::{
 };
 pub(crate) use heads::list_monitors;
 pub(crate) use spawn::log_silent_spawn;
-pub use spawn::{GpuNeedsReset, NoVulkanDriver};
+pub use spawn::{logs, GpuNeedsReset, NoVulkanDriver};
 pub(crate) use splash::run as splash_run;
 pub(crate) use steam_launch::{
     flatpak_with_args, home_steam_pid, is_steam_launch, launch_into_session,

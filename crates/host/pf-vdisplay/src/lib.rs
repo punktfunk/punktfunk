@@ -625,7 +625,7 @@ fn unconfigured_topology() -> policy::Topology {
 #[path = "vdisplay/linux/gamescope.rs"]
 mod gamescope;
 #[cfg(target_os = "linux")]
-pub use gamescope::{GpuNeedsReset, NoVulkanDriver};
+pub use gamescope::{logs as gamescope_logs, GpuNeedsReset, NoVulkanDriver};
 
 /// The SteamOS takeover's restart verdict. Unconditional so its table runs without systemd.
 #[path = "vdisplay/linux/gamescope/launch.rs"]

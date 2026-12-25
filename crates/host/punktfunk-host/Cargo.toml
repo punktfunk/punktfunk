@@ -84,6 +84,8 @@ tracing-log = "0.2"
 # `log::LevelFilter` for the bridge's max-level in `log_capture::install_global` (which inits the
 # tracing-log bridge with `ignore_crate("wasapi")`). Already in the tree transitively.
 log = "0.4"
+# The diagnostics export (telemetry/export.rs). Already in the tree through hermir.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 axum = "0.8"
 mdns-sd = "0.22"
 # Wake-on-LAN: report the host's wake-capable NIC MAC(s) to clients via the mDNS `mac` TXT record.

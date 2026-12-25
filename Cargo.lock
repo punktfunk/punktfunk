@@ -5080,6 +5080,7 @@ dependencies = [
  "wtransport",
  "x509-parser",
  "zbus",
+ "zip",
 ]
 
 [[package]]
