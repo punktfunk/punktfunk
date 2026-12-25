@@ -278,6 +278,18 @@ fn mac_240_large() {
     rests_where_it_keeps_up(sc, [340.0, 700.0], 14.0, 30.0);
 }
 
+/// The same encoder applies 874 Mbit/s of any rate. A burst of motion on the desktop lifts the
+/// limit to the most of the mode, and the game's frames fill the encoder under half of that.
+#[test]
+fn mac_240_large_at_the_rate_it_applies() {
+    let p = profile!("macos-5120x1440-240-hevc-large");
+    let mut sc = on_devices("D-mac-240-large-applied", &p, f64::INFINITY);
+    (sc.applied_mbps, sc.sigma) = (874.0, 0.03);
+    sc.content = vec![(9.0, sc.secs, 800.0)];
+    sc.calm = vec![(0.0, 9.0, 0.0), (9.6, 12.0, 0.0), (40.0, 43.0, 0.0)];
+    rests_where_it_keeps_up(sc, [340.0, 700.0], 14.0, 30.0);
+}
+
 /// The encoder takes longer under a game than under a desktop. Few of its frames between 100 and
 /// 400 KB went in close together, so the model is slower there than the encoder was.
 #[test]
