@@ -52,6 +52,7 @@ use crate::DmabufSource;
 use crate::VaBufferId;
 use crate::VaConfigAttrib;
 use crate::VaContextId;
+use crate::VaObject;
 use crate::VaSurfaceId;
 use crate::SYNC_LIMIT_NS;
 use crate::VA_INVALID_ID;
@@ -276,8 +277,8 @@ impl Encoder {
     /// Four lets VideoProc for the next frame overlap prior encode work under contention.
     const CODED_BUFS: usize = 4;
 
-    /// Open a session on `display`. An error destroys the config and context made
-    /// here; the surfaces and coded buffers go with the display, which this owns.
+    /// Open a session on `display`. An error destroys everything made here, in libva's
+    /// teardown order: Mesa's `vaTerminate` frees no surface and no buffer.
     pub fn new(display: Display, params: SessionParams, codec: CodecParams) -> Result<Self> {
         let coded_w = i32::from(params.width_in_mbs()) * 16;
         let coded_h = i32::from(params.height_in_mbs()) * 16;
@@ -358,8 +359,12 @@ impl Encoder {
 
         let slot_count = usize::from(params.slots.max(1));
         let surface_count = Self::SURFACES + slot_count + 1;
-        let mut surfaces = vec![VA_INVALID_ID; surface_count];
-        // SAFETY: `surfaces` is a live array of exactly `surface_count` ids the call
+        let mut surfaces = NewSurfaces {
+            display: &display,
+            ids: Vec::new(),
+        };
+        let mut ids = vec![VA_INVALID_ID; surface_count];
+        // SAFETY: `ids` is a live array of exactly `surface_count` ids the call
         // writes through; no surface attributes are passed, so the null is correct.
         let status = unsafe {
             (display.va.create_surfaces)(
@@ -367,15 +372,16 @@ impl Encoder {
                 rt_format,
                 coded_w as u32,
                 coded_h as u32,
-                surfaces.as_mut_ptr(),
+                ids.as_mut_ptr(),
                 surface_count as u32,
                 std::ptr::null_mut(),
                 0,
             )
         };
         display.va.check("vaCreateSurfaces", status)?;
-        let context =
-            display.create_context(config.id(), coded_w as u32, coded_h as u32, &mut surfaces)?;
+        surfaces.ids = ids;
+        let (w, h) = (coded_w as u32, coded_h as u32);
+        let context = display.create_context(config.id(), w, h, &mut surfaces.ids)?;
 
         // A coded buffer must hold the largest picture the session can emit. An IDR
         // at a low QP is far bigger than the average rate suggests; the uncompressed
@@ -398,21 +404,26 @@ impl Encoder {
                 )
             };
             display.va.check("vaCreateBuffer(coded)", status)?;
-            coded.push(buf);
+            coded.push(VaObject {
+                display: &display,
+                id: buf,
+                destroy: display.va.destroy_buffer,
+            });
         }
-        let coded_free = coded.clone();
         let driver = display.vendor_string().unwrap_or_default();
         let concurrent_sync_buffer = vendor_supports_concurrent_sync_buffer(&driver)
             && display.va.sync_buffer.is_some_and(|sync| {
                 // SAFETY: `coded[0]` is a live idle coded buffer on `display`; timeout 0
                 // probes `vaSyncBuffer` without blocking.
-                let status = unsafe { sync(display.display, coded[0], 0) };
+                let status = unsafe { sync(display.display, coded[0].id(), 0) };
                 matches!(status, crate::VA_STATUS_SUCCESS | VA_STATUS_ERROR_TIMEDOUT)
             });
 
         let vpp = Vpp::new(&display, params.width, params.height, params.full_range)?;
 
-        let recon = surfaces.split_off(Self::SURFACES);
+        let mut input = surfaces.keep();
+        let recon = input.split_off(Self::SURFACES);
+        let coded: Vec<VaBufferId> = coded.into_iter().map(VaObject::keep).collect();
         let (config, context) = (config.keep(), context.keep());
         Ok(Self {
             display,
@@ -425,14 +436,14 @@ impl Encoder {
             poc: 0,
             config,
             context,
-            input: surfaces,
+            input,
             free: recon.clone(),
             recon,
             slots: vec![None; slot_count],
             kept: [None; 2],
             wire: 0,
+            coded_free: coded.clone(),
             coded,
-            coded_free,
             pending: VecDeque::new(),
             ready: VecDeque::new(),
             vpp: Some(vpp),
@@ -1494,6 +1505,26 @@ impl Drop for Encoder {
                 self.recon.len() as c_int,
             );
             (self.display.va.destroy_config)(self.display.display, self.config);
+        }
+    }
+}
+
+/// The surfaces of a session still opening: destroyed on drop, the session's own after `keep`.
+struct NewSurfaces<'d> {
+    display: &'d Display,
+    ids: Vec<VaSurfaceId>,
+}
+
+impl NewSurfaces<'_> {
+    fn keep(mut self) -> Vec<VaSurfaceId> {
+        std::mem::take(&mut self.ids)
+    }
+}
+
+impl Drop for NewSurfaces<'_> {
+    fn drop(&mut self) {
+        for &id in &self.ids {
+            self.display.destroy_surface(id);
         }
     }
 }
