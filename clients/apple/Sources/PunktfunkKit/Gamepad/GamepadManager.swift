@@ -52,7 +52,8 @@ public final class GamepadManager: ObservableObject {
         public var hasTouchpadAndMotion: Bool {
             kind == .dualSense || kind == .dualSenseEdge || kind == .dualShock4
         }
-        /// 0...1, nil when the controller doesn't report a battery (e.g. wired).
+        /// Above 0 to 1, nil when the controller has no battery or no reading. GameController's
+        /// level defaults to 0, and a DualSense at its emptiest reads 0.05.
         public let batteryLevel: Float?
         public let isCharging: Bool
         public let controller: GCController
@@ -465,6 +466,7 @@ public final class GamepadManager: ObservableObject {
         if kind == .xbox360, extended != nil, let named = padKind(name: c.vendorName ?? "") {
             kind = named
         }
+        let battery = inventsBattery(name: c.vendorName, kind: kind) ? nil : c.battery
         return DiscoveredController(
             id: id,
             name: c.vendorName ?? c.productCategory,
@@ -480,9 +482,18 @@ public final class GamepadManager: ObservableObject {
             // GCDualSenseGamepad's triggers are GCDualSenseAdaptiveTrigger by declaration (the
             // Edge included); the DualShock 4 has none.
             hasAdaptiveTriggers: kind == .dualSense || kind == .dualSenseEdge,
-            batteryLevel: c.battery.flatMap { $0.batteryLevel >= 0 ? $0.batteryLevel : nil },
-            isCharging: c.battery?.batteryState == .charging,
+            batteryLevel: battery.flatMap { $0.batteryLevel > 0 ? $0.batteryLevel : nil },
+            isCharging: battery?.batteryState == .charging,
             controller: c)
+    }
+
+    /// A wired GameSir G8 has no battery. It poses as a DualSense and reports 100 %, then 5 % and
+    /// charging, which a real DualSense on a cable can report too, so its name decides. The G8+
+    /// with a battery poses as a DualShock 4.
+    nonisolated static func inventsBattery(
+        name: String?, kind: PunktfunkConnection.GamepadType
+    ) -> Bool {
+        name == "GameSir-G8" && kind == .dualSense
     }
 
     /// Resolve a physical controller's matching virtual-pad type from its GameController
