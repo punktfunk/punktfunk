@@ -504,8 +504,8 @@ public final class GamepadCapture {
     /// close any slot no longer wanted (flushing its held wire state, then a remove, or a hold
     /// for a controller that left), and with `opening`, open each numbered controller on its
     /// number's index. A controller that keeps its number keeps its slot untouched, so a second
-    /// pad connecting never disturbs the first. A resting one is only listened to. Mirrors
-    /// pf-client-core's `reconcile_slots`.
+    /// pad connecting never disturbs the first. A resting one is only listened to, and one that
+    /// `waitsForSc2` opens with the next `forwarded`. Mirrors pf-client-core's `reconcile_slots`.
     ///
     /// A slot whose index moved is closed and opened on the new one: the host's rumble and HID
     /// output are routed by index. A controller that moved to another side is no leaver, so it
@@ -523,7 +523,8 @@ public final class GamepadCapture {
             closeSlot(slot, leaves: !present.contains(ObjectIdentifier(slot.controller)))
         }
         if opening {
-            for dc in mine where !slots.contains(where: { $0.controller === dc.controller }) {
+            for dc in mine where !slots.contains(where: { $0.controller === dc.controller })
+                && !manager.waitsForSc2(dc) {
                 openSlot(dc)
             }
             for index in held.settle(manager.board, sides: manager.sides, side: side) {

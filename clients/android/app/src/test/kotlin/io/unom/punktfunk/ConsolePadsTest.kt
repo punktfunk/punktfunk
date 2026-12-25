@@ -98,6 +98,26 @@ class ConsolePadsTest {
         assertFalse(ConsoleJson.numbered(JSONObject(), board, null, "7").getBoolean("left_out"))
     }
 
+    /** The menu's Steam Controller shows its own card's number, and none until it has a card. */
+    @Test
+    fun `a captured steam controller's row reads its card`() {
+        val steam = ConsoleJson.ExtraPad(
+            name = "Steam Controller 2", key = "sc2:10462:4866", pref = Gamepad.PREF_STEAMCONTROLLER2,
+            detail = "", forwarded = true, rumble = true,
+        )
+        val row = { cards: String ->
+            val board = PlayerNumbers.Board.parse("""{"controllers": [$cards], "removed": [], "waits_on": 2}""")
+            JSONObject(ConsoleJson.pads(emptyList(), null, listOf(steam), board = board))
+                .getJSONArray("pads").getJSONObject(0)
+        }
+        val counted = row("""{"pad": ${PlayerNumbers.MENU_STEAM_PAD}, "id": "-1", "name": "", "number": 1, "placed": true}""")
+        assertEquals("sc2:10462:4866", counted.getString("id"))
+        assertEquals(1, counted.getInt("number"))
+        assertTrue(counted.getBoolean("placed"))
+        assertEquals(2, counted.getInt("waits_on"))
+        assertTrue(row("""{"pad": 4, "id": "4", "name": "A", "number": 1}""").isNull("number"))
+    }
+
     @Test
     fun noExtrasLeavesTheChipEmpty() {
         val j = JSONObject(ConsoleJson.pads(emptyList(), null))

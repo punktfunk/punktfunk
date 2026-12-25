@@ -4,9 +4,10 @@
 // a controller plays on wire pad index number − 1.
 //
 // The rules name a controller by a handle this process gives it: positive for a GameController
-// pad, negative for a pad with no GameController device (the Steam Controller 2 passthrough, the
-// on-screen pad). GameController reports no serial, so the rules know a controller by
-// `vendorName|productCategory` and its place among connected twins.
+// pad, negative for a pad with no GameController device (a Steam Controller on iOS, visionOS and
+// tvOS, the on-screen pad). GameController reports no serial, so the rules know a controller by
+// `vendorName|productCategory` and its place among connected twins. A Steam Controller keeps its
+// handle from the menus into the stream that captures it.
 //
 // With the console up, no stream and the app in front, each numbered controller shows its number:
 // the number's colour on its light and the number on its player lights (1 to 4). Otherwise the
@@ -259,12 +260,19 @@ extension GamepadManager {
     /// stored "Use controller" pin places its controller first, once, and is cleared.
     func count(_ counted: [DiscoveredController]) {
         let live = Set(counted.map { ObjectIdentifier($0.controller) })
+        let present = Set(controllers.map { ObjectIdentifier($0.controller) })
+        sc2Lent = sc2Lent.filter { present.contains($0.key) }
         for (key, pad) in handles where !live.contains(key) {
             handles[key] = nil
             pressedAt[pad] = nil
             feed(["event": "gone", "pad": pad])
         }
         for dc in counted where handles[ObjectIdentifier(dc.controller)] == nil {
+            if let lent = sc2Lent.removeValue(forKey: ObjectIdentifier(dc.controller)),
+               board.card(lent) != nil {
+                handles[ObjectIdentifier(dc.controller)] = lent
+                continue
+            }
             let pad = nextHandle
             nextHandle += 1
             handles[ObjectIdentifier(dc.controller)] = pad
@@ -345,6 +353,7 @@ extension GamepadManager {
 
     func pressed(handle pad: Int32) {
         guard pad != 0 else { return }
+        if pad == sc2Pad { sc2Used = true }
         let now = Date()
         if let c = board.card(pad), c.number != nil, !c.awaits,
            let last = pressedAt[pad], now.timeIntervalSince(last) < 1 { return }
@@ -378,6 +387,7 @@ extension GamepadManager {
         let first = streams == 0
         moveSides { $0.streamStarts(side) }
         guard first else { return }
+        countSc2Pad()
         lights.removeAll()
         if feed(["event": "playing", "on": true]).board { publishNumbers() }
     }
@@ -395,6 +405,7 @@ extension GamepadManager {
             return
         }
         feed(["event": "playing", "on": false])
+        countSc2Pad()
         publishNumbers()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             MainActor.assumeIsolated {
@@ -497,18 +508,37 @@ extension GamepadManager {
     /// A pad with no GameController device joins the rules, in use at once. Its handle and wire
     /// index; nil when every number is taken.
     public func reserveExternalPad(key: String) -> (handle: Int32, index: UInt32)? {
-        let pad = nextExternal
-        nextExternal -= 1
-        guard let index = feed(["event": "connected", "pad": pad, "key": key, "name": ""]).index(pad)
-        else {
+        let pad = connectExternal(key: key)
+        guard let index = board.index(pad) else {
             feed(["event": "gone", "pad": pad])
             return nil
         }
         return (pad, index)
     }
 
-    /// The external pad left; its owner sends the remove.
+    /// A pad with no GameController device joins the rules, in use at once or, `atStart`, at
+    /// rest until its first press.
+    func connectExternal(key: String, atStart: Bool = false) -> Int32 {
+        let pad = nextExternal
+        nextExternal -= 1
+        feed(["event": "connected", "pad": pad, "key": key, "name": "", "at_start": atStart])
+        return pad
+    }
+
+    /// `controller` plays after a placed Steam Controller that a capture is still opening. The
+    /// host builds the pads as they are declared and a game counts them in that order, so this
+    /// one is declared after it.
+    func waitsForSc2(_ controller: DiscoveredController) -> Bool {
+        guard let number = card(for: controller)?.number else { return false }
+        return awaitedSc2.contains { pad in
+            board.card(pad).map { $0.placed && ($0.number ?? .max) < number } ?? false
+        }
+    }
+
+    /// The external pad left; its owner sends the remove. A Steam Controller's card that its
+    /// GameController twin took back stays.
     public func releaseExternalPad(_ handle: Int32) {
+        guard !handles.values.contains(handle) else { return }
         feed(["event": "gone", "pad": handle])
     }
 }

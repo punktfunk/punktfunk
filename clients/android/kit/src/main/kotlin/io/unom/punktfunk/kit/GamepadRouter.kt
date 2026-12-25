@@ -755,7 +755,7 @@ class GamepadRouter(
         // Synthetic ids live below any real InputDevice id (those are positive), so they can't
         // collide and InputDevice.getDevice(id) resolves them to null for the feedback path.
         val syntheticId = EXTERNAL_ID_BASE - externals.getAndIncrement()
-        val card = PlayerNumbers.connectedExternal(syntheticId, "external:$pref").card(syntheticId) ?: return null
+        val card = PlayerNumbers.connectedExternal(syntheticId, pref).card(syntheticId) ?: return null
         val index = (card.number ?: return null) - 1
         // The link declares its own kind, a held index included: its reports are that pad's.
         held.remove(index)

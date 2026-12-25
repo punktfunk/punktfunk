@@ -517,7 +517,7 @@ internal fun padShaped(code: Int): Boolean =
  * A `ConsoleCmd::PadAction` from the console's Controllers tab — the handful of things only the
  * platform can do: a rumble pulse on the real [InputDevice], the USB/Bluetooth grant dialogs, the
  * DualSense pad-audio self test, the system's Bluetooth settings — and the player-number commands,
- * which name a controller by its `InputDevice` id ([PlayerNumbers]). The touch Controllers screen
+ * which name a controller by its [PlayerNumbers] id. The touch Controllers screen
  * keeps its own buttons for the same actions; both routes end in the same helpers ([testRumble],
  * the grant intents, `nativePadAudioSelfTest`), so the support answer cannot drift between
  * interfaces. Runs on the main thread, where every console command runs; results ride
@@ -527,7 +527,8 @@ private fun padAction(activity: MainActivity?, cmd: JSONObject) {
     if (activity == null) return
     val action = cmd.optString("action")
     val padKey = cmd.optString("pad_key")
-    val pad = cmd.optString("pad").toIntOrNull()
+    val steam = padKey.startsWith(SC2_PAD_KEY)
+    val pad = if (steam) PlayerNumbers.MENU_STEAM_PAD else cmd.optString("pad").toIntOrNull()
     val settings = SettingsStore(activity).load()
     val usb = activity.getSystemService(Context.USB_SERVICE) as UsbManager
     when (action) {
@@ -536,7 +537,9 @@ private fun padAction(activity: MainActivity?, cmd: JSONObject) {
         "order_start" -> PlayerNumbers.order("start")
         "order_done" -> PlayerNumbers.order("done")
         "order_back" -> PlayerNumbers.order("back")
-        "identify" -> if (pad != null) {
+        "identify" -> if (steam) {
+            activity.testSc2Rumble()
+        } else if (pad != null) {
             InputDevice.getDevice(pad)?.let { testRumble(it, null) }
             PlayerNumbers.flash(pad)
         }
@@ -549,7 +552,7 @@ private fun padAction(activity: MainActivity?, cmd: JSONObject) {
         "rumble" -> {
             // A captured SC2 left the input stack, so it has no vibrator to pulse: its buzz rides
             // the capture's own HID output instead. Every other pad keeps the vibrator path.
-            val pulsed = if (padKey.startsWith(SC2_PAD_KEY)) {
+            val pulsed = if (steam) {
                 activity.testSc2Rumble()
             } else {
                 Gamepad.pads()

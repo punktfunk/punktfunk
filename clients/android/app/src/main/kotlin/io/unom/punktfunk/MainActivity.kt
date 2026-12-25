@@ -48,6 +48,7 @@ import io.unom.punktfunk.kit.PlayerNumbers
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.RingNav
 import io.unom.punktfunk.kit.Sc2BleLink
+import io.unom.punktfunk.kit.Sc2Capture
 import io.unom.punktfunk.kit.Sc2Device
 import io.unom.punktfunk.kit.SessionAccess
 import io.unom.punktfunk.kit.Shortcuts
@@ -317,7 +318,7 @@ class MainActivity : FragmentActivity() {
 
     /** The captured Steam Controller while it is the pad driving the menu, else null. */
     internal val menuSteam: io.unom.punktfunk.kit.Sc2Capture?
-        get() = sc2Menu?.takeIf { it.isActive && lastPadDeviceId == KeyCharacterMap.VIRTUAL_KEYBOARD }
+        get() = sc2Menu?.takeIf { it.isActive && lastPadDeviceId == PlayerNumbers.MENU_STEAM_PAD }
 
     /**
      * The touch Controllers screen's input test, while it is on: the menu SC2's whole reading
@@ -662,10 +663,21 @@ class MainActivity : FragmentActivity() {
      */
     fun testSc2Rumble(): Boolean = sc2Menu?.testRumble() == true
 
-    /** Release the menu-time SC2 capture (backgrounded / stream taking over). Idempotent. */
+    /** Release the menu-time SC2 capture (backgrounded / no stream takes it). Idempotent. */
     fun stopSc2MenuNav() {
         sc2Menu?.stop()
         sc2MenuActive = false
+    }
+
+    /**
+     * Give up the live menu-time capture for a stream to go on with ([Sc2Capture.streamTo]); the
+     * caller stops it. Null, and stopped, when none is live or a new one would pick another link.
+     */
+    fun takeSc2Menu(): Sc2Capture? {
+        val cap = sc2Menu?.takeIf { it.isPreferredLink } ?: return null.also { stopSc2MenuNav() }
+        sc2Menu = null
+        sc2MenuActive = false
+        return cap
     }
 
     /**
@@ -722,7 +734,7 @@ class MainActivity : FragmentActivity() {
         // An input test reads the pad whole (sc2TestState); its menu keys would fight that.
         if (sc2TestSink != null || io.unom.punktfunk.console.SkiaConsole.padTesting()) return
         val action = if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
-        if (down) lastPadDeviceId = KeyCharacterMap.VIRTUAL_KEYBOARD
+        if (down) lastPadDeviceId = PlayerNumbers.MENU_STEAM_PAD
         // The console UI navigates through padKeyProbe, not the focus system, so a synthesized
         // key has to reach it exactly like a real one. The Skia probe asks the event's source,
         // and a 2-arg KeyEvent is the virtual keyboard — a captured pad read as a TV remote.
@@ -750,7 +762,7 @@ class MainActivity : FragmentActivity() {
         val now = SystemClock.uptimeMillis()
         return KeyEvent(
             now, now, action, keyCode, 0, 0,
-            KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_GAMEPAD,
+            PlayerNumbers.MENU_STEAM_PAD, 0, 0, InputDevice.SOURCE_GAMEPAD,
         )
     }
 
