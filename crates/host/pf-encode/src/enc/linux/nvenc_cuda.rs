@@ -27,8 +27,8 @@
 use super::nvenc_core::{CreateInstance, EncodeApi, GetMaxSupportedVersion, NvStatusExt};
 use super::nvenc_session::{
     async_inflight_cap, async_retrieve_requested, async_retrieve_vetoed, full_chroma_input,
-    lock_copy, open_session, DoneTx, EncodeInput, NvSession, OpenTarget, RetrieveDone, RetrieveJob,
-    POOL,
+    lock_copy, open_session, DoneTx, EncodeInput, EncodeTimes, NvSession, OpenTarget, RetrieveDone,
+    RetrieveJob, POOL,
 };
 use super::nvenc_status;
 use super::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, OpenParams};
@@ -771,7 +771,8 @@ pub struct NvencCudaEncoder {
     starting: Option<std::thread::JoinHandle<Result<pf_zerocopy::Importer>>>,
     worker_slots: HashSet<usize>,
     worker_cursor: CursorCache,
-    /// The last raw frame the fused pass converted, and where it landed.
+    /// The last raw frame the worker converted, and the slot that holds the last picture. `None`
+    /// once a frame was encoded past it.
     last_raw: Option<LastRaw>,
     /// The worker's convert timeline in CUDA: each pass's value is waited on the copy stream
     /// before NVENC maps the slot.
@@ -1436,11 +1437,23 @@ impl NvencCudaEncoder {
         )
     }
 
+    /// Copy ring slot `from` over ring slot `to`. Unsynced only when the encode that reads `to`
+    /// is ordered behind the copy stream.
+    fn clone_slot(&self, from: usize, to: usize, sync: bool) -> Result<()> {
+        let rows = slot_fmt_of(self.s.buffer_fmt).rows(self.s.height) as usize;
+        let (src, dst) = (&self.ring[from].surface, &self.ring[to].surface);
+        // SAFETY: both are this session's ring slots, live with the encoder and laid out for its
+        // format; `submit_device` made the context current. The caller orders an unsynced clone
+        // ahead of the encode that reads it.
+        unsafe { cuda::copy_surface_to_surface(src.ptr(), dst.ptr(), dst.pitch(), rows, sync) }
+            .context("NVENC (Linux): clone the repeat slot")
+    }
+
     /// The worker lane: the convert worker writes the held dmabuf into ring slot `slot`, or into
     /// the staging slot a reframing session's Lanczos pass scales into the ring. One GPU pass,
     /// no copy; it burns the pointer in when `worker_cursor`. `ordered`: the copy stream
-    /// carries the hand-off to NVENC; otherwise the CPU waits it here. A failure rejects the
-    /// dmabuf, so capture rebuilds on its safe offer.
+    /// carries the hand-off to NVENC; otherwise the CPU waits it here. Every failure rejects the
+    /// dmabuf, so a capture whose frames keep failing rebuilds on its safe offer.
     fn convert_raw(
         &mut self,
         captured: &CapturedFrame,
@@ -1480,21 +1493,8 @@ impl NvencCudaEncoder {
                 && last.slot != slot
                 && last.slot < self.ring.len()
             {
-                let rows = fmt.rows(self.s.height) as usize;
-                let (src, dst_s) = (&self.ring[last.slot].surface, &self.ring[slot].surface);
-                // SAFETY: both are this session's ring slots, live with the encoder and laid out
-                // for `fmt`; `submit_device` made the context current. An unsynced clone is
-                // stream-ordered ahead of the encode that reads it.
-                unsafe {
-                    cuda::copy_surface_to_surface(
-                        src.ptr(),
-                        dst_s.ptr(),
-                        dst_s.pitch(),
-                        rows,
-                        !ordered,
-                    )
-                }
-                .context("NVENC (Linux): clone the repeat slot")?;
+                self.clone_slot(last.slot, slot, !ordered)
+                    .inspect_err(|_| super::vk_util::reject_dmabuf(d, "nvenc clone"))?;
                 self.last_raw = Some(mark);
                 return Ok(());
             }
@@ -1526,6 +1526,7 @@ impl NvencCudaEncoder {
             .as_ref()
             .ok_or_else(|| anyhow!("convert timeline not imported"))?
             .wait(value)
+            .inspect_err(|_| super::vk_util::reject_dmabuf(d, "nvenc pass wait"))
             .context("NVENC (Linux): wait the fused pass")?;
         self.convert_waited = value;
         if !ordered || self.reframe.is_some() {
@@ -1534,7 +1535,9 @@ impl NvencCudaEncoder {
                 return Err(e).context("NVENC (Linux): sync the fused pass");
             }
         } else {
-            cuda::copy_stream_mark().context("NVENC (Linux): mark the fused pass")?;
+            cuda::copy_stream_mark()
+                .inspect_err(|_| super::vk_util::reject_dmabuf(d, "nvenc pass wait"))
+                .context("NVENC (Linux): mark the fused pass")?;
             self.pass_due = Some(Latch::of(d));
         }
         if let Some(r) = &self.reframe {
@@ -1543,6 +1546,7 @@ impl NvencCudaEncoder {
                 .as_mut()
                 .expect("a Vk ring implies the slot device")
                 .reframe(&target, &dst, fmt, crop, out)
+                .inspect_err(|_| super::vk_util::reject_dmabuf(d, "nvenc reframe"))
                 .context("NVENC (Linux): reframe")?;
         }
         self.last_raw = Some(mark);
@@ -1853,7 +1857,7 @@ impl NvencCudaEncoder {
             bail!("NVENC (Linux): a raw dmabuf submit needs Vulkan input slots");
         }
         let (Lane::InPlace, Source::Dmabuf(d), Some((span, _))) = (lane, src, input) else {
-            return self.encode_slot(captured, src, blend, sample);
+            return self.encode_slot(captured, src, frame, blend, sample);
         };
         let Err(e) = self.encode_direct(captured, d, span, sample) else {
             return Ok(());
@@ -1867,24 +1871,44 @@ impl NvencCudaEncoder {
         self.submit_device(captured, src)
     }
 
-    /// The slot lanes: fill ring slot `slot` by a device copy or the worker's pass, draw the
+    /// The slot lanes: fill the next ring slot by a device copy or the worker's pass, draw the
     /// pointer where the lane model put it, encode from the slot.
     fn encode_slot(
         &mut self,
         captured: &CapturedFrame,
         src: Source<'_>,
+        frame: nvenc_lane::Frame,
         blend: Option<Where>,
         sample: bool,
     ) -> Result<()> {
         let slot = self.s.slot();
         let (ordered, cursor_ordered) = self.ordering(captured, slot);
         let t0 = std::time::Instant::now();
-        self.fill_slot(captured, src, slot, ordered, blend == Some(Where::Worker))?;
+        if let Err(e) = self.fill_slot(captured, src, slot, ordered, blend == Some(Where::Worker)) {
+            return self.encode_unfilled(captured, src, frame, sample, e);
+        }
         let t_copy = t0.elapsed();
         if let (Some(Where::Slot), Some(ov)) = (blend, &captured.cursor) {
             self.blend_cursor(captured, ov, slot, cursor_ordered);
         }
         let t_blend = t0.elapsed() - t_copy;
+        let times = self.encode_ring(captured, slot)?;
+        if sample {
+            tracing::info!(
+                copy_us = t_copy.as_micros() as u64,
+                rpc_us = self.rpc_us,
+                blend_us = t_blend.as_micros() as u64,
+                map_us = times.map.as_micros() as u64,
+                pic_us = times.pic.as_micros() as u64,
+                "NVENC submit split (sampled): copy=input D2D copy rpc=worker round trip \
+                 blend=cursor map=map_input pic=encode_picture launch"
+            );
+        }
+        Ok(())
+    }
+
+    /// Encode ring slot `slot`, which the caller has just filled.
+    fn encode_ring(&mut self, captured: &CapturedFrame, slot: usize) -> Result<EncodeTimes> {
         let input = EncodeInput {
             reg: self.ring[slot].reg,
             pitch: self.ring[slot].surface.pitch() as u32,
@@ -1898,18 +1922,49 @@ impl NvencCudaEncoder {
         // this encode was polled.
         let times = unsafe { self.s.encode(input) }?;
         self.encoded += 1;
-        if sample {
-            tracing::info!(
-                copy_us = t_copy.as_micros() as u64,
-                rpc_us = self.rpc_us,
-                blend_us = t_blend.as_micros() as u64,
-                map_us = times.map.as_micros() as u64,
-                pic_us = times.pic.as_micros() as u64,
-                "NVENC submit split (sampled): copy=input D2D copy rpc=worker round trip \
-                 blend=cursor map=map_input pic=encode_picture launch"
-            );
+        Ok(times)
+    }
+
+    /// A raw frame did not reach its slot. NVENC has not seen it, so the session is healthy:
+    /// encode what the lane model has instead, the frame in place without its pointer or the last
+    /// picture again. The failure already counts against the capture, which decides from there
+    /// when to rebuild. With neither picture to encode, `e` is the host's.
+    fn encode_unfilled(
+        &mut self,
+        captured: &CapturedFrame,
+        src: Source<'_>,
+        frame: nvenc_lane::Frame,
+        sample: bool,
+        e: anyhow::Error,
+    ) -> Result<()> {
+        let Source::Dmabuf(d) = src else {
+            return Err(e);
+        };
+        // A wait left on the copy stream would hold the next encode as well.
+        if cuda::copy_stream_sync_deadline(std::time::Duration::from_millis(100)).is_err() {
+            return Err(e);
         }
-        Ok(())
+        let slot = self.s.slot();
+        for action in self.step(Observation::SlotFailed(frame)) {
+            match (action, self.last_raw) {
+                (Action::Encode(Lane::InPlace), _) => {
+                    let Some((span, _)) = self.direct_input(captured, d) else {
+                        return Err(e);
+                    };
+                    tracing::warn!(error = %format!("{e:#}"), "frame encoded without its pointer");
+                    return self.encode_direct(captured, d, span, sample);
+                }
+                (Action::Encode(Lane::Repeat), Some(last)) if last.slot != slot => {
+                    tracing::warn!(error = %format!("{e:#}"), "raw frame lost, last one repeated");
+                    self.clone_slot(last.slot, slot, true)?;
+                    // Still the last frame's picture: this frame converts if it comes again.
+                    self.last_raw = Some(LastRaw { slot, ..last });
+                    return self.encode_ring(captured, slot).map(drop);
+                }
+                _ => {}
+            }
+        }
+        Err(e)
     }
 
     /// Where and as what NVENC reads this raw frame in place, or `None` for the worker's lane:
@@ -1935,7 +1990,8 @@ impl NvencCudaEncoder {
     }
 
     /// Encode a LINEAR producer buffer in place: NVENC reads the compositor's memory through
-    /// this buffer's registration. No copy, no worker round trip. `sample`: log the submit split.
+    /// this buffer's registration. No copy, no worker round trip. No slot holds the last picture
+    /// from then on. `sample`: log the submit split.
     fn encode_direct(
         &mut self,
         captured: &CapturedFrame,
@@ -1958,6 +2014,7 @@ impl NvencCudaEncoder {
         // and no in-flight encode maps `reg` (`direct_reg`).
         let times = unsafe { self.s.encode(input) }?;
         self.encoded += 1;
+        self.last_raw = None;
         if sample {
             tracing::info!(
                 reg_us = t_reg.as_micros() as u64,
@@ -2181,6 +2238,7 @@ impl NvencCudaEncoder {
             }
             Source::Cuda(buf) => buf,
         };
+        self.last_raw = None;
         match &self.reframe {
             // A reframe reads the staging slot on the Vulkan queue: the copy must have landed.
             Some(r) => {

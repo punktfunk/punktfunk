@@ -40,6 +40,8 @@ pub(crate) enum Lane {
     /// A raw dmabuf the convert worker writes into a Vulkan slot: converted with the pointer
     /// burnt in when `fused`, else a producer's NV12 or P010 copied as is.
     Worker { fused: bool },
+    /// The last converted picture again, cloned from the slot that holds it.
+    Repeat,
 }
 
 /// Whether LINEAR raw frames still try the in-place lane.
@@ -194,6 +196,8 @@ pub(crate) enum Observation {
     Frame(Frame),
     /// This frame's in-place encode failed.
     InPlaceFailed(Frame),
+    /// This frame did not reach its slot, so NVENC has not seen it.
+    SlotFailed(Frame),
     /// The fused pass did not land within its bound.
     Stalled,
     /// A slot blend ran.
@@ -293,6 +297,14 @@ pub(crate) fn step(state: &mut State, facts: &Facts, obs: Observation) -> Vec<Ac
                 to: Lane::Worker { fused: !planar },
                 reason: FALLBACK,
             }]
+        }
+        Observation::SlotFailed(frame) => {
+            let open = state.in_place != InPlace::Closed;
+            match frame.payload {
+                Payload::Dmabuf { fits: true, .. } if open => vec![Action::Encode(Lane::InPlace)],
+                Payload::Dmabuf { .. } => vec![Action::Encode(Lane::Repeat)],
+                Payload::Cuda | Payload::Cpu => Vec::new(),
+            }
         }
         Observation::Stalled => vec![Action::Reject("fused pass stalled"), Action::ReleaseConvert],
         Observation::Blended(Outcome::Landed) => {
@@ -577,6 +589,10 @@ mod tests {
     fn lane_table() {
         let linear = raw(true, true, false, false);
         let tiled = raw(false, false, false, false);
+        let copied = super::Frame {
+            payload: Payload::Cuda,
+            ..linear
+        };
         let starting = |fits| super::Frame {
             worker: false,
             ..raw(fits, fits, false, true)
@@ -659,6 +675,25 @@ mod tests {
                 state(OPEN, Down, SYNC),
                 vec![(Frame(raw(true, true, false, true)), vec![IN_PLACE])],
                 state(OPEN, Down, SYNC),
+            ),
+            (
+                "keep the session when a raw frame does not reach its slot",
+                RAW,
+                state(OPEN, Up, SYNC),
+                vec![
+                    (
+                        SlotFailed(raw(true, true, false, true)),
+                        vec![Encode(Lane::InPlace)],
+                    ),
+                    (SlotFailed(tiled), vec![Encode(Lane::Repeat)]),
+                    (SlotFailed(copied), vec![]),
+                    (InPlaceFailed(linear), vec![FALL]),
+                    (
+                        SlotFailed(raw(true, true, false, true)),
+                        vec![Encode(Lane::Repeat)],
+                    ),
+                ],
+                state(SHUT, Up, SYNC),
             ),
             (
                 "warn once for pointers no slot blend can draw",

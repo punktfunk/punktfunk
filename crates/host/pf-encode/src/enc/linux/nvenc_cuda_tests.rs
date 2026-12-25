@@ -4088,6 +4088,57 @@ fn nvenc_cuda_convert_lane_unaligned_pitch() {
     assert_edge_is_straight(&stream, "convert-lane-unaligned.h265", ODD_W, ODD_H);
 }
 
+/// Hardware: a raw frame the worker refuses costs that frame alone. The session stays open, the
+/// last picture goes out again with no IDR, and the next frame converts. Run alone: it sets
+/// process env.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver"]
+fn nvenc_cuda_a_refused_frame_keeps_the_session() {
+    const W: u32 = 1280;
+    const H: u32 = 720;
+    let env = env_guard(&[
+        ("PUNKTFUNK_ZEROCOPY_INPROC", "1"),
+        ("PUNKTFUNK_NVENC_DIRECT", "0"),
+    ]);
+    pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
+    let buf = LinearDmabuf::new(&red_blue_columns(W, H));
+    let mut enc = NvencCudaEncoder::open(
+        Codec::H265,
+        PixelFormat::Bgrx,
+        W,
+        H,
+        60,
+        20_000_000,
+        false,
+        8,
+        false,
+        ChromaFormat::Yuv420,
+        false,
+        1,
+        true,
+        &Knobs::from_env(),
+    )
+    .expect("open NVENC CUDA session");
+    let mut session = None;
+    for i in 0..6u32 {
+        let mut frame = buf.frame(PixelFormat::Bgrx, b"XR24", W, H, W * 4, i);
+        if let (3, FramePayload::Dmabuf(d)) = (i, &mut frame.payload) {
+            // A plain file is no dma-buf: the import refuses it.
+            d.fd = std::fs::File::open("/proc/self/exe")
+                .expect("a file")
+                .into();
+        }
+        enc.submit_indexed(&frame, i).expect("submit");
+        let au = enc.poll().expect("poll").expect("an access unit");
+        assert_eq!(au.keyframe, i == 0, "AU {i}");
+        let open = *session.get_or_insert(enc.s.handle());
+        assert_eq!(enc.s.handle(), open, "frame {i} rebuilt the session");
+        let last = enc.last_raw.expect("a slot holds the last picture");
+        assert_eq!(last.pts_ns != frame.pts_ns, i == 3, "frame {i}");
+    }
+    drop(env);
+}
+
 /// Hardware: 8-bit RGB through the worker's convert at 4:4:4, the lane gamescope's 8-bit
 /// fallback takes. An 8-bit session converts it to planar YUV444; a 10-bit SDR session keeps it
 /// packed so NVENC widens it and the stream stays at the depth the client was told. Run alone:
