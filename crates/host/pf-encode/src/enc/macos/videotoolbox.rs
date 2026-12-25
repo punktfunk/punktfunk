@@ -20,7 +20,8 @@ use crate::cpu_ingest::{CpuIngest, Target};
 use crate::stall::poll_budget_ms;
 use crate::vt_au::{annex_b, no_reorder_unit};
 use crate::{
-    AuWake, ChromaFormat, Codec, CodecSupport, EncodedFrame, Encoder, EncoderCaps, OpenParams,
+    AuWake, ChromaFormat, Codec, CodecSupport, EncodedFrame, Encoder, EncoderCaps, FrameDropped,
+    OpenParams,
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use objc2_core_foundation::{
@@ -476,6 +477,8 @@ fn encode_time(pts_ns: u64, last: Option<(i64, Duration)>) -> i64 {
 struct Pending {
     seq: u64,
     pts_ns: u64,
+    /// It was submitted as a keyframe.
+    forced: bool,
 }
 
 pub(crate) struct VtEncoder {
@@ -486,6 +489,8 @@ pub(crate) struct VtEncoder {
     /// The last [`encode_time`], and when it was handed over.
     last_time: Option<(i64, Instant)>,
     force_kf: bool,
+    /// The last output was a dropped frame.
+    dropped: bool,
     hdr_meta: Option<HdrMeta>,
     /// Leaves out each HEVC reference the decoder no longer holds. A keyframe starts a new
     /// one; `None` before the first keyframe and after a unit it could not parse.
@@ -547,6 +552,7 @@ impl VtEncoder {
             seq: 0,
             last_time: None,
             force_kf: true,
+            dropped: false,
             hdr_meta: None,
             hevc_refs: None,
             cpu: CpuIngest::default(),
@@ -596,7 +602,9 @@ impl VtEncoder {
     }
 
     /// Assemble the wire AU. H.264 states a zero reorder bound. HEVC leaves out each
-    /// reference the decoder no longer holds ([`PocWidener::repairing_missing`]).
+    /// reference the decoder no longer holds ([`PocWidener::repairing_missing`]). A dropped
+    /// frame is [`FrameDropped`]; a second one in a row is a failure, so an encoder that drops
+    /// everything is rebuilt.
     fn assemble(&mut self, meta: Pending, out: Output) -> Result<EncodedFrame> {
         ensure!(
             out.seq == meta.seq,
@@ -610,8 +618,13 @@ impl VtEncoder {
             out.status
         );
         let Some(Sample(sample)) = out.sample.filter(|_| !out.dropped) else {
-            bail!("VideoToolbox dropped frame {}", meta.seq);
+            let what = format!("VideoToolbox dropped frame {}", meta.seq);
+            if std::mem::replace(&mut self.dropped, true) {
+                bail!("{what}, the second in a row");
+            }
+            return Err(anyhow::Error::new(FrameDropped).context(what));
         };
+        self.dropped = false;
         // SAFETY: a complete sample buffer VideoToolbox handed over; each getter returns a
         // retained object or `None`.
         let (data, keyframe, format) = unsafe {
@@ -916,6 +929,7 @@ impl Encoder for VtEncoder {
         self.pending.push_back(Pending {
             seq,
             pts_ns: frame.pts_ns,
+            forced: props.is_some(),
         });
         Ok(())
     }
@@ -939,7 +953,8 @@ impl Encoder for VtEncoder {
     }
 
     /// The oldest frame's output, waited for as long as [`retrieve_bounds`] allows. Expiry
-    /// is `Ok(None)`.
+    /// is `Ok(None)`. A failure makes the next frame a keyframe; a drop does only when the
+    /// dropped frame was to be one.
     fn poll(&mut self) -> Result<Option<EncodedFrame>> {
         let Some(&meta) = self.pending.front() else {
             return Ok(None);
@@ -955,7 +970,7 @@ impl Encoder for VtEncoder {
         };
         self.pending.pop_front();
         self.assemble(meta, out)
-            .inspect_err(|_| self.force_kf = true)
+            .inspect_err(|e| self.force_kf |= meta.forced || !e.is::<FrameDropped>())
             .map(Some)
     }
 

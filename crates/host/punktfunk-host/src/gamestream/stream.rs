@@ -2149,10 +2149,16 @@ impl GsLoop<'_> {
     }
 
     /// Submit this tick's frame, hand the ready access units to the packetizer and rebuild a
-    /// stalled encoder in place.
+    /// stalled encoder in place. A full encoder is polled first; one still full gets no frame.
     fn encode_and_send(&mut self, tick: &GsTick) -> Result<GsFlow> {
         self.request_keyframes();
         self.apply_hdr_meta();
+        if !self.video.enc.can_submit() {
+            let (polled, _) = self.poll_and_recover(tick.start, false)?;
+            if !matches!(polled, GsFlow::Next) || !self.video.enc.can_submit() {
+                return Ok(polled);
+            }
+        }
         // A pixel-less frame's encoder (the Windows driver) already holds the access units it
         // owes — waited for after a fresh frame, never on a repeat; every other backend takes
         // this tick's frame.
@@ -2188,21 +2194,32 @@ impl GsLoop<'_> {
             .inflight
             .wrapping_add(owed.map_or(1, |n| n as u32));
         let t_enc = tick.start.elapsed();
-
-        // 90 kHz RTP from wall-clock so a variable capture rate stays correct.
-        let ts = (self.stream_start.elapsed().as_secs_f64() * 90_000.0) as u32;
-        let (aus, poll_err) = self.poll_aus(tick.start, owed.is_some());
-        let t_pkt = tick.start.elapsed();
-        if !self.enqueue(aus, ts) {
-            return Ok(GsFlow::End);
-        }
-        if self.recover_stall(poll_err)? {
-            return Ok(GsFlow::Retry);
-        }
-        if tick.measure {
+        let (polled, t_pkt) = self.poll_and_recover(tick.start, owed.is_some())?;
+        if matches!(polled, GsFlow::Next) && tick.measure {
             self.note_stages(tick, t_enc, t_pkt, owed.is_some());
         }
-        Ok(GsFlow::Next)
+        Ok(polled)
+    }
+
+    /// Hand every ready access unit to the packetizer, then run the stall rule. With the flow
+    /// comes the time from the tick's start to the end of the poll.
+    fn poll_and_recover(
+        &mut self,
+        tick_start: Instant,
+        driver: bool,
+    ) -> Result<(GsFlow, Duration)> {
+        // 90 kHz RTP from wall-clock so a variable capture rate stays correct.
+        let ts = (self.stream_start.elapsed().as_secs_f64() * 90_000.0) as u32;
+        let (aus, poll_err) = self.poll_aus(tick_start, driver);
+        let t_pkt = tick_start.elapsed();
+        let flow = if !self.enqueue(aus, ts) {
+            GsFlow::End
+        } else if self.recover_stall(poll_err)? {
+            GsFlow::Retry
+        } else {
+            GsFlow::Next
+        };
+        Ok((flow, t_pkt))
     }
 
     /// One tick's stage timings into the window, and the driver's own stages when it encodes.
@@ -2266,7 +2283,8 @@ impl GsLoop<'_> {
     }
 
     /// Drain every access unit the encoder has ready, numbered on from `au_seq`. A poll error
-    /// comes back beside the units drained before it, for the stall recovery. A unit's
+    /// comes back beside the units drained before it, for the stall recovery. A frame the
+    /// encoder dropped is no longer owed. A unit's
     /// processing clock starts at `tick_start`, or at its OS present when the `driver`
     /// encoded it, since that encode ran before the tick began.
     fn poll_aus(&mut self, tick_start: Instant, driver: bool) -> (AuBatch, Option<anyhow::Error>) {
@@ -2275,6 +2293,10 @@ impl GsLoop<'_> {
             let au = match self.video.enc.poll() {
                 Ok(Some(au)) => au,
                 Ok(None) => return (aus, None),
+                Err(e) if e.is::<encode::FrameDropped>() => {
+                    self.video.wire.inflight = self.video.wire.inflight.saturating_sub(1);
+                    continue;
+                }
                 Err(e) => return (aus, Some(e)),
             };
             let ft = if au.keyframe {
@@ -3294,6 +3316,40 @@ mod tests {
                 assert_eq!(keyframes, forced, "queue full: {queue_full}");
                 assert_eq!(lp.video.wire.keyframes.owed, !queue_full, "held, not lost");
             }
+        }
+
+        /// A full encoder is polled before it gets a frame and gets none while it stays full. A
+        /// frame it dropped is forgotten, with no reset and no keyframe.
+        #[test]
+        fn a_full_encoder_is_polled_before_it_gets_a_frame() {
+            use crate::encode_recovery::tests::{TwoSlots, FULL_THEN_DROPPED};
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 0);
+            lp.video.wire = GsWire {
+                au_seq: 0,
+                inflight: 0,
+                keyframes: KeyframeGate::new(Duration::from_millis(100)),
+            };
+            let (enc, asks) = TwoSlots::new(&FULL_THEN_DROPPED, Default::default());
+            lp.video.enc = Box::new(enc);
+            let (raw_tx, raw_rx) = std::sync::mpsc::sync_channel(2);
+            lp.raw_tx = raw_tx;
+            let mut owed = Vec::new();
+            for _ in 0..6 {
+                let tick = GsTick {
+                    start: Instant::now(),
+                    fresh: true,
+                    t_cap: Duration::ZERO,
+                    measure: false,
+                };
+                assert!(matches!(lp.encode_and_send(&tick), Ok(GsFlow::Next)));
+                owed.push(lp.video.wire.inflight);
+            }
+            assert_eq!(owed, [1, 2, 2, 2, 2, 2]);
+            assert_eq!(raw_rx.try_iter().count(), 2, "units sent");
+            let asks = asks.lock().unwrap();
+            assert_eq!(asks.submits, [0, 1, 1, 2, 3]);
+            assert_eq!((asks.resets, asks.keyframes), (0, 0));
         }
 
         /// A rung the capture ladder parked resets the encoder in the tick's grab, and the wire
