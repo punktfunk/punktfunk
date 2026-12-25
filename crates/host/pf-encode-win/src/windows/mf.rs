@@ -55,9 +55,10 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
     MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MF_E_NOTACCEPTING,
     MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
-    MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES,
-    MF_MT_YUV_MATRIX, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE,
+    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC,
+    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 use windows::Win32::System::Variant::VARIANT;
@@ -412,8 +413,8 @@ impl ForcedKeys {
 struct MfState {
     /// `METransformNeedInput` events not yet spent on a `ProcessInput`.
     need_input: u32,
-    /// VPS/SPS/PPS from the first IDR that carried them, prepended to any later IDR that
-    /// does not. Empty until such an IDR is seen.
+    /// VPS/SPS/PPS from the first IDR that carried them, or else from the MFT's output type,
+    /// prepended to any IDR without them. Empty until either had some.
     param_sets: Vec<u8>,
     headers_warned: bool,
     keys: ForcedKeys,
@@ -698,31 +699,57 @@ fn accept_stream_change(shared: &Shared) -> Result<()> {
     Ok(())
 }
 
-/// Cache the first IDR's parameter-set run and re-attach it to any later IDR that arrives
-/// without one. A no-op on every MFT that already repeats them (all three x64 vendors).
+/// The parameter sets the MFT published on its output type, empty when it has none there.
+fn sequence_header(shared: &Shared) -> Vec<u8> {
+    // SAFETY: attribute reads on the type the live MFT hands back; the buffer is sized from the
+    // length that same type just reported.
+    let blob = unsafe {
+        shared.mft.GetOutputCurrentType(0).and_then(|t| {
+            let mut blob = vec![0u8; t.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER)? as usize];
+            t.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut blob, None)?;
+            Ok(blob)
+        })
+    };
+    let blob = blob.unwrap_or_default();
+    parameter_set_prefix(shared.cfg.codec, &blob).map_or(Vec::new(), <[u8]>::to_vec)
+}
+
+/// Attach parameter sets to an IDR that arrives without them: the run an earlier IDR carried, or
+/// else the MFT's own [`sequence_header`]. A no-op on every MFT that repeats them itself (all
+/// three x64 vendors).
 fn repeat_parameter_sets(shared: &Shared, au: Vec<u8>) -> Vec<u8> {
     let mut g = shared.q.lock();
-    let g = &mut g.extra;
     if let Some(prefix) = parameter_set_prefix(shared.cfg.codec, &au) {
-        if g.param_sets != prefix {
-            g.param_sets = prefix.to_vec();
+        if g.extra.param_sets != prefix {
+            g.extra.param_sets = prefix.to_vec();
         }
         return au;
     }
-    if g.param_sets.is_empty() {
+    if g.extra.param_sets.is_empty() {
+        // Never call the MFT under the lock its own callback takes.
+        drop(g);
+        let header = sequence_header(shared);
+        g = shared.q.lock();
+        g.extra.param_sets = header;
+    }
+    let first = !std::mem::replace(&mut g.extra.headers_warned, true);
+    let sets = &g.extra.param_sets;
+    if sets.is_empty() {
+        if first {
+            tracing::warn!(
+                "this MFT gave no VPS/SPS/PPS, in the stream or on its output type — no client \
+                 can decode this key frame"
+            );
+        }
         return au;
     }
-    if !g.headers_warned {
-        g.headers_warned = true;
+    if first {
         tracing::warn!(
-            "this MFT does not repeat VPS/SPS/PPS on every IDR — prepending the cached \
-             sequence header so a client that joins late can decode"
+            "this MFT does not repeat VPS/SPS/PPS on every IDR — prepending them so a client \
+             that joins late can decode"
         );
     }
-    let mut out = Vec::with_capacity(g.param_sets.len() + au.len());
-    out.extend_from_slice(&g.param_sets);
-    out.extend_from_slice(&au);
-    out
+    [sets.as_slice(), au.as_slice()].concat()
 }
 
 pub struct MfEncoder {
@@ -1613,6 +1640,8 @@ mod tests {
         no_keys: bool,
         /// Frame size and range of the output type as last set.
         output: Option<(u64, u32)>,
+        /// What the output type publishes as its sequence header.
+        header: Vec<u8>,
     }
 
     /// An async MFT that keeps Microsoft's event rules: a request for input at the start of a
@@ -1748,7 +1777,15 @@ mod tests {
             Ok(())
         }
         fn GetOutputCurrentType(&self, _: u32) -> windows::core::Result<IMFMediaType> {
-            Err(E_NOTIMPL.into())
+            // SAFETY: an attribute write on a new type.
+            unsafe {
+                let t = MFCreateMediaType()?;
+                t.SetBlob(
+                    &MF_MT_MPEG_SEQUENCE_HEADER,
+                    &self.script.lock().unwrap().header,
+                )?;
+                Ok(t)
+            }
         }
         fn GetStreamLimits(
             &self,
@@ -1819,8 +1856,9 @@ mod tests {
         }
     }
 
-    /// An H.264 IDR slice with no parameter sets.
+    /// An H.264 IDR slice with no parameter sets, and the sets.
     const IDR: [u8; 6] = [0, 0, 0, 1, 0x65, 9];
+    const SETS: [u8; 12] = [0, 0, 0, 1, 0x67, 0xAA, 0, 0, 0, 1, 0x68, 0xBB];
 
     /// An encoder that runs on [`FakeMft`] and the software D3D11 device.
     struct Rig {
@@ -1966,6 +2004,7 @@ mod tests {
     fn a_restart_shuts_the_old_stream_out() {
         let mut rig = Rig::new(Script {
             hold_output: true,
+            header: SETS.to_vec(),
             ..Script::default()
         });
         rig.submit(1).expect("submit");
@@ -1978,6 +2017,7 @@ mod tests {
             rig.submit(pts).expect("submit");
             let au = rig.next().expect("unit");
             assert_eq!((au.pts_ns, au.keyframe), (pts, keyframe));
+            assert_eq!(au.data.starts_with(&SETS), keyframe);
         }
         rig.wait("one request for input is open", |e| e.can_submit());
         assert_eq!(rig.credit(), 1);
@@ -1995,6 +2035,19 @@ mod tests {
             assert_eq!(rig.credit(), credit, "{refused:?}");
             assert_eq!(rig.enc.can_submit(), credit > 0);
             assert!(rig.enc.force_kf, "the key frame is still owed");
+        }
+    }
+
+    #[test]
+    fn a_key_frame_never_leaves_without_parameter_sets_the_mft_has() {
+        for header in [SETS.to_vec(), Vec::new()] {
+            let mut rig = Rig::new(Script {
+                header: header.clone(),
+                ..Script::default()
+            });
+            rig.submit(1).expect("submit");
+            let au = rig.next().expect("unit");
+            assert_eq!(au.data, [header.as_slice(), &IDR].concat());
         }
     }
 
