@@ -1,118 +1,148 @@
-// Controller-side haptic feedback for the console's menus. The couch case is the whole point: the user is holding a game controller, not the
-// iPhone/iPad, so a device-only `.sensoryFeedback` tick never reaches their hands — this plays a
-// short CoreHaptics transient on the ACTIVE controller instead, so a dpad move / launch / end-stop
-// is felt on the pad. (The views pair this with `.sensoryFeedback` so a touch/handheld user still
-// gets the device Taptic tick; the two are independent channels, and both firing is intended.)
-//
-// This is menu-only — it never runs during a stream (the session's own GamepadFeedback owns the
-// controller then), so there's no contention over the pad's haptic engine. Like GamepadMenuInput,
-// it reads `GamepadManager.shared.active` fresh and rebuilds its engine when the controller
-// changes, so a hot-swapped pad just starts buzzing on the next tick. Everything is best-effort:
-// a pad with no haptics (many Xbox pads on iOS, a Siri Remote) silently no-ops.
+// The console's haptic cues, played with Core Haptics. The console decides what a cue feels
+// like and who acted; this file only plays it. No cue plays on a controller a stream holds:
+// `GamepadFeedback` drives that one.
 
 import CoreHaptics
 import Foundation
 import GameController
 
+/// One cue as the console raises it: the object under `feel`, which `feel_json` in
+/// `pf-console-ui`'s `bridge.rs` writes. Its beats are in Core Haptics' own terms.
+public struct MenuFeel {
+    /// The cue plays on this device, which a finger touched, not on a controller.
+    let onBody: Bool
+    /// -1 plays in the left hand, 1 in the right, 0 in both.
+    let pan: Double
+    let events: [CHHapticEvent]
+
+    /// Nil for a cue with no known place or no beat to play.
+    public init?(_ feel: [String: Any]) {
+        switch feel["hands"] as? String {
+        case "pad": onBody = false
+        case "body": onBody = true
+        default: return nil
+        }
+        pan = feel["pan"] as? Double ?? 0
+        events = (feel["beats"] as? [[String: Any]] ?? []).compactMap(Self.event)
+        if events.isEmpty { return nil }
+    }
+
+    /// A beat with no length is one click; any other is held for its length. Times are ms.
+    private static func event(_ beat: [String: Any]) -> CHHapticEvent? {
+        guard let at = beat["at"] as? Double, let length = beat["len"] as? Double,
+            let intensity = beat["i"] as? Double, let sharpness = beat["s"] as? Double
+        else { return nil }
+        let parameters = [
+            CHHapticEventParameter(parameterID: .hapticIntensity, value: Float(intensity)),
+            CHHapticEventParameter(parameterID: .hapticSharpness, value: Float(sharpness)),
+        ]
+        guard length > 0 else {
+            return CHHapticEvent(
+                eventType: .hapticTransient, parameters: parameters, relativeTime: at / 1000)
+        }
+        return CHHapticEvent(
+            eventType: .hapticContinuous, parameters: parameters, relativeTime: at / 1000,
+            duration: length / 1000)
+    }
+}
+
+/// Plays each cue on the controller that acted or on this device. An actuator that is missing
+/// or fails plays nothing, and the next cue tries again.
 @MainActor
 public final class MenuHaptics {
+    /// Where an engine plays: a part of the bound controller, or this device.
+    private enum Place: Hashable {
+        case pad(GCHapticsLocality)
+        case body
+    }
+
+    /// The controllers with the same actuator in both handles. In any other pad one handle has a
+    /// heavy motor and the other a light one, so one handle alone would change the cue.
+    private nonisolated static let twinHandles: Set<PunktfunkConnection.GamepadType> = [
+        .dualSense, .dualSenseEdge, .switchPro, .joyConPair,
+    ]
+
     private let manager: GamepadManager
-    /// The engine for the controller it was built against — dropped and rebuilt when `active`
-    /// changes (identity compare) or after a stop/reset handler fires.
-    private var engine: CHHapticEngine?
+    /// The started engines. Those of a controller are `boundController`'s.
+    private var engines: [Place: CHHapticEngine] = [:]
     private weak var boundController: GCController?
+    /// The last cue, which may still play.
+    private var playing: CHHapticPatternPlayer?
 
     public init(manager: GamepadManager) {
         self.manager = manager
     }
 
-    /// A light, crisp detent — one per menu step. Deliberately tiny so a held direction repeating
-    /// at `GamepadMenuInput.repeatInterval` reads as a smooth ratchet rather than a jackhammer.
-    public func move() {
-        play(intensity: 0.45, sharpness: 0.75, duration: 0.02)
-    }
-
-    /// A fuller, rounder pulse on confirm/launch — the "you did the thing" thunk.
-    public func confirm() {
-        play(intensity: 1.0, sharpness: 0.55, duration: 0.055)
-    }
-
-    /// A soft, dull bump when a move is refused at the end of a non-wrapping list — low sharpness so
-    /// it feels like hitting a wall, distinct from the crisp `move()` detent.
-    public func boundary() {
-        play(intensity: 0.7, sharpness: 0.18, duration: 0.06)
-    }
-
-    /// Release the engine and forget the controller — call on the menu screen's disappear so the
-    /// pad's haptic engine isn't held open while streaming or on the touch UI.
-    public func stop() {
-        engine?.stop(completionHandler: nil)
-        engine = nil
-        boundController = nil
-    }
-
-    /// Fire a single transient. Rebuilds the engine against the current active controller if it
-    /// changed; swallows every failure (a pad without a haptics engine, a transient XPC hiccup) —
-    /// menu haptics are a nicety, never a correctness path.
-    private func play(intensity: Float, sharpness: Float, duration: TimeInterval) {
-        guard let controller = manager.active?.controller else {
-            // No pad (or a non-forwardable one): nothing to buzz. Drop any stale engine.
-            if boundController != nil { stop() }
-            return
-        }
-        guard let engine = engine(for: controller) else { return }
-        let event = CHHapticEvent(
-            eventType: .hapticTransient,
-            parameters: [
-                CHHapticEventParameter(parameterID: .hapticIntensity, value: intensity),
-                CHHapticEventParameter(parameterID: .hapticSharpness, value: sharpness),
-            ],
-            relativeTime: 0,
-            duration: duration)
+    /// Plays `feel` in place of a cue still playing. `pad` is the controller that acted, by the
+    /// player rules' handle.
+    public func play(_ feel: MenuFeel, pad: Int32?) {
+        guard let engine = feel.onBody ? bodyEngine() : padEngine(pad, pan: feel.pan) else { return }
+        try? playing?.stop(atTime: CHHapticTimeImmediate)
         do {
-            let player = try engine.makePlayer(with: CHHapticPattern(events: [event], parameters: []))
+            let player = try engine.makePlayer(
+                with: CHHapticPattern(events: feel.events, parameters: []))
             try player.start(atTime: CHHapticTimeImmediate)
+            playing = player
         } catch {
-            // The engine went stale between builds (stopped/reset). Drop it; the next tick rebuilds.
-            self.engine = nil
-            boundController = nil
+            stop()
         }
     }
 
-    /// The started engine for `controller`, (re)built on first use or after a controller swap.
-    private func engine(for controller: GCController) -> CHHapticEngine? {
-        if let engine, boundController === controller { return engine }
-        engine?.stop(completionHandler: nil)
-        engine = nil
+    /// Silences the last cue and lets go of every engine. The next cue starts its own.
+    public func stop() {
+        for engine in engines.values { engine.stop(completionHandler: nil) }
+        engines = [:]
         boundController = nil
-        guard let built = controller.haptics?.createEngine(withLocality: .default) else { return nil }
-        // Menu ticks carry no audio — keep the engine out of the app's audio session (the same
-        // discipline the session RumbleRenderer uses).
+        playing = nil
+    }
+
+    /// The part of a controller that plays a cue panned to `pan`, given the parts it `offers`.
+    nonisolated static func locality(
+        pan: Double, kind: PunktfunkConnection.GamepadType, offers: Set<GCHapticsLocality>
+    ) -> GCHapticsLocality {
+        let handle: GCHapticsLocality = pan < 0 ? .leftHandle : .rightHandle
+        return pan != 0 && twinHandles.contains(kind) && offers.contains(handle) ? handle : .default
+    }
+
+    /// Nil for a controller that left, has no haptics, or is held by a stream. A handle whose
+    /// engine does not start leaves the cue to the whole controller.
+    private func padEngine(_ pad: Int32?, pan: Double) -> CHHapticEngine? {
+        guard let pad, manager.sides.stream(holding: pad) == nil,
+            let found = manager.controller(pad), let haptics = found.controller.haptics
+        else { return nil }
+        if boundController !== found.controller {
+            stop()
+            boundController = found.controller
+        }
+        let part = Self.locality(pan: pan, kind: found.kind, offers: haptics.supportedLocalities)
+        return engine(.pad(part)) { haptics.createEngine(withLocality: part) }
+            ?? engine(.pad(.default)) { haptics.createEngine(withLocality: .default) }
+    }
+
+    /// This device's Taptic Engine. Only an iPhone has one.
+    private func bodyEngine() -> CHHapticEngine? {
+        guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return nil }
+        return engine(.body) { try? CHHapticEngine() }
+    }
+
+    /// The engine for `place`, made and started on first use. The system may stop or reset an
+    /// engine at any time; it is dropped then, and the next cue makes a new one.
+    private func engine(_ place: Place, make: () -> CHHapticEngine?) -> CHHapticEngine? {
+        if let engine = engines[place] { return engine }
+        guard let built = make() else { return nil }
+        // A cue has no sound, so the engine stays out of the app's audio session.
         built.playsHapticsOnly = true
-        // The haptic server can pull the engine out from under us (backgrounding, an audio
-        // interruption, a controller drop); drop our reference so the next tick lazily rebuilds
-        // rather than throwing forever.
-        built.stoppedHandler = { [weak self] _ in
-            Task { @MainActor in self?.dropEngine(if: controller) }
-        }
-        built.resetHandler = { [weak self] in
-            Task { @MainActor in self?.dropEngine(if: controller) }
-        }
-        do {
-            try built.start()
-        } catch {
-            return nil
-        }
-        engine = built
-        boundController = controller
+        // The system stops the phone's idle engine.
+        built.isAutoShutdownEnabled = place == .body
+        let id = ObjectIdentifier(built)
+        built.stoppedHandler = { [weak self] _ in Task { @MainActor in self?.drop(id) } }
+        built.resetHandler = { [weak self] in Task { @MainActor in self?.drop(id) } }
+        guard (try? built.start()) != nil else { return nil }
+        engines[place] = built
         return built
     }
 
-    /// Drop the cached engine only if it's still the one for `controller` — a handler firing after a
-    /// swap must not clobber the freshly built engine for the new pad.
-    private func dropEngine(if controller: GCController) {
-        guard boundController === controller else { return }
-        engine = nil
-        boundController = nil
+    private func drop(_ id: ObjectIdentifier) {
+        engines = engines.filter { ObjectIdentifier($0.value) != id }
     }
 }

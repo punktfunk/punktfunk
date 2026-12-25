@@ -1038,8 +1038,9 @@ pub unsafe extern "C" fn punktfunk_console_avatar(
 }
 
 /// The next event the shell raised, or NULL when there is none: `{"action": OverlayAction}`,
-/// `{"pulse": "move"|"confirm"|"boundary"}`, `{"editing": bool}`, `{"announce": "…"}` or
-/// `{"settings": Settings}` (persist it). Free with `punktfunk_console_string_free`.
+/// `{"feel": …}` (a haptic cue, as `bridge::Event::to_json` writes it), `{"editing": bool}`,
+/// `{"edit_text": EditField}`, `{"announce": "…"}` or `{"settings": Settings}` (persist it).
+/// Free with `punktfunk_console_string_free`.
 ///
 /// # Safety
 /// `c` is live.

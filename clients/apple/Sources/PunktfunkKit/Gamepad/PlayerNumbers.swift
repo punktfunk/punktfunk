@@ -303,6 +303,11 @@ extension GamepadManager {
         handles[ObjectIdentifier(controller.controller)]
     }
 
+    /// The controller with the table's handle `pad`, while it is counted.
+    func controller(_ pad: Int32) -> DiscoveredController? {
+        controllers.first { handles[ObjectIdentifier($0.controller)] == pad }
+    }
+
     /// The controller's card on the board.
     public func card(for controller: DiscoveredController) -> PlayerBoard.Card? {
         handle(for: controller).flatMap(board.card)
@@ -444,9 +449,7 @@ extension GamepadManager {
     /// The console's Identify: a rumble, and with no stream three white flashes over about a
     /// second, then the number's light again.
     public func identify(_ id: String) {
-        guard let pad = Int32(id),
-              let dc = controllers.first(where: { handles[ObjectIdentifier($0.controller)] == pad })
-        else { return }
+        guard let dc = Int32(id).flatMap(controller) else { return }
         try? Self.pulse(dc.controller)
         guard streams == 0, let light = dc.controller.light else { return }
         let before = light.color
