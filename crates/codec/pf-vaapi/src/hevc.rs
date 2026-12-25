@@ -705,6 +705,33 @@ mod tests {
         );
     }
 
+    /// Losses leave the eight held pictures far apart, and naming them takes a picture's only
+    /// slice header past the 15 bytes a driver takes escaped.
+    #[test]
+    fn held_pictures_far_apart_make_a_long_header() {
+        let mut p = params(false);
+        p.features.gpb = true;
+        p.common.slots = 8;
+        (p.common.width, p.common.height) = (1280, 720);
+        let held = [365, 363, 361, 360, 358, 342, 326, 306];
+        let rps = held.map(|poc| (poc, poc == held[0]));
+        let slice = HevcSlice {
+            is_idr: false,
+            poc: 366,
+            rps: &rps,
+        };
+        let header = p.slice_header(slice, 0);
+        assert_eq!(header.len(), 16);
+        // It holds no emulation byte to strip; the driver is still told it is unescaped.
+        assert_eq!(
+            crate::enc_params::unescaped_long_header(&header, 128),
+            Some((header.clone(), 128))
+        );
+        let parsed = parse(&p, &header).short_term_ref_pic_set;
+        assert_eq!(parsed.num_negative_pics, 8);
+        assert_eq!(parsed.delta_poc_s0[7], 306 - 366);
+    }
+
     /// Slice k of a picture differs from the first in its address and nothing else: the client's
     /// parser reads the same type and reference picture set. 510 CTUs take a 9-bit address and
     /// 512 take 9 too, 513 would take 10.

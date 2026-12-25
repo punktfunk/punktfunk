@@ -1365,8 +1365,8 @@ impl Encoder {
     /// `bit_length` is exact, not `bytes.len() * 8`: a slice header ends mid-byte
     /// and the driver writes slice data from the very next bit.
     ///
-    /// The bytes carry their emulation prevention, except a cut picture's slice header that is
-    /// too long for the driver to take escaped ([`unescaped_long_header`]).
+    /// The bytes carry their emulation prevention, except a slice header too long for the
+    /// driver to take escaped ([`unescaped_long_header`]).
     fn render_packed(
         &self,
         owned: &mut Vec<VaBufferId>,
@@ -1375,7 +1375,7 @@ impl Encoder {
         bit_length: u32,
     ) -> Result<()> {
         let raw = (kind == vah::VA_ENC_PACKED_HEADER_TYPE_SLICE)
-            .then(|| unescaped_long_header(self.slices.len(), bytes, bit_length))
+            .then(|| unescaped_long_header(bytes, bit_length))
             .flatten();
         let desc = vah::VaEncPackedHeaderParameterBuffer {
             kind,
