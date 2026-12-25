@@ -46,6 +46,7 @@ on:
       - 'crates/client/pf-client-video/**'
       - 'crates/client/pf-console-ui/**'
       - 'crates/client/pf-presenter/**'
+      - 'crates/client/subsecond-stub/**'
       - 'crates/codec/pf-bitstream/**'
       - 'crates/codec/pf-libva/**'
       - 'crates/codec/pf-v4l2/**'
