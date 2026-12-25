@@ -490,6 +490,7 @@ impl Shell {
         };
         let surface = Rect::from_xywh(-insets[0], -insets[1], safe.full.0, safe.full.1);
         // What a screen says of itself can change as it is laid out, and is right in the same frame.
+        let mut over_foot = Vec::new();
         for round in 0..2 {
             let mut shows = shown.clone();
             for (key, screen) in &on {
@@ -509,6 +510,7 @@ impl Shell {
             if round == 1 && picture.shows(&shows) {
                 break;
             }
+            over_foot = shows.screens.iter().map(|s| gauge.over_foot(s)).collect();
             let dt = if round == 0 { dt } else { 0.0 };
             picture.lay(shows, ctx.ui, fonts, surface, k, (t, dt));
             for (key, screen) in on.iter_mut().filter(|_| round == 0) {
@@ -516,12 +518,9 @@ impl Shell {
                 screen.view_mut().lay(room, k, dt, fonts, &mut ctx);
             }
         }
-        let asks = on.iter().map(|(key, screen)| {
+        let asks = on.iter().zip(over_foot).map(|((key, screen), over)| {
             let (top, foot) = screen.trays();
-            let words = screen.foot(&ctx).map_or(0.0, |f| f.high * k);
-            let rise = gauge.rise(screen, roots.contains(key), &ctx);
-            let reach = (top, foot + (words + rise) as f32);
-            (reach, picture.strength(*key))
+            ((top, foot + over), picture.strength(*key))
         });
         self.reach.set(tray_reach(asks));
         canvas.save();
@@ -688,16 +687,13 @@ impl Gauge<'_> {
                 line,
             });
         }
-        let foot = match self.style {
-            GlyphStyle::Remote => EDGE_INSET,
-            _ => BOTTOM_BAND,
-        };
+        let hints = self.hints(screen, root, ctx);
         let shown = Shown {
             key,
             top: top / k,
-            bottom: foot + self.rise(screen, root, ctx) / k,
+            bottom: self.foot() + self.rise(&hints, ctx.ui.edge(k)) / k,
             title,
-            hints: self.hints(screen, root, ctx),
+            hints,
             foot: screen.foot(ctx),
         };
         (shown, chip)
@@ -713,12 +709,25 @@ impl Gauge<'_> {
         shortcuts(view.hints(ctx), self.style, root, back, split, every)
     }
 
-    /// How far `screen`'s hint bar rises over the bar's band, px: the height its hints take past one
-    /// row where they wrap. The content ends above its top row.
-    fn rise(&self, screen: &Screen, root: bool, ctx: &Ctx) -> f64 {
-        let (k, hints) = (self.k, self.hints(screen, root, ctx));
-        let high = |room| hint_bar_size(self.fonts, &hints, self.style, room, k).1;
-        high(self.size.0 - 2.0 * ctx.ui.edge(k)) - high(f64::INFINITY)
+    /// The height of the hint bar's band, design units.
+    fn foot(&self) -> f64 {
+        match self.style {
+            GlyphStyle::Remote => EDGE_INSET,
+            _ => BOTTOM_BAND,
+        }
+    }
+
+    /// How far a bar of `hints` rises over its band, px, `edge` px from the screen's sides: the height
+    /// the hints take past one row where they wrap. The content ends above the top row.
+    fn rise(&self, hints: &[Hint], edge: f64) -> f64 {
+        let high = |room| hint_bar_size(self.fonts, hints, self.style, room, self.k).1;
+        high(self.size.0 - 2.0 * edge) - high(f64::INFINITY)
+    }
+
+    /// What `shown` has over the band at its foot, px: more rows of hints, and words.
+    fn over_foot(&self, shown: &Shown) -> f32 {
+        let words = shown.foot.as_ref().map_or(0.0, |f| f.high);
+        ((shown.bottom - self.foot() + words) * self.k) as f32
     }
 }
 
