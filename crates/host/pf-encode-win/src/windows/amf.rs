@@ -929,13 +929,58 @@ static AMF_CONTEXTS_OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// on an idle encoder.
 const QUERY_TIMEOUT_MS: i64 = 50;
 
-/// What the retrieve thread and the encode thread share: `(pts_ns, forced-IDR, recovery-anchor)`
-/// per submitted frame. The component is deliberately not in here: AMF documents `SubmitInput` and
-/// `QueryOutput` as a thread pair, so only the queue needs a lock, and it is never held across a
-/// `QueryOutput`. The extra `bool` keeps the retrieve thread querying with nothing pending: a
-/// Drain still waits for its EOF, or owed AUs went stale. `flush` sets it before a Drain, clears
-/// it if the Drain is refused, and sets it again if AUs went stale; an EOF clears it.
-type OutQueue = AuQueue<(u64, bool, bool), bool>;
+/// A submitted frame that still owes its AU.
+struct Owed {
+    pts_ns: u64,
+    /// The frame's wire index, as the LTR mirror counts.
+    wire: i64,
+    forced_idr: bool,
+    recovery_anchor: bool,
+}
+
+/// What both threads change under the queue's lock.
+#[derive(Default)]
+struct Shared {
+    /// Keeps the retrieve thread querying with nothing pending: a Drain still waits for its EOF,
+    /// or owed AUs went stale. `flush` sets it before a Drain, clears it if the Drain is
+    /// refused, and sets it again if AUs went stale; an EOF clears it.
+    draining: bool,
+    /// Wire index of the newest IDR the driver coded unasked, until the encode thread has told
+    /// the LTR mirror ([`Inner::note_own_idr`]).
+    own_idr: Option<i64>,
+}
+
+/// What the retrieve thread and the encode thread share. The component is deliberately not in
+/// here: AMF documents `SubmitInput` and `QueryOutput` as a thread pair, so only the queue needs
+/// a lock, and it is never held across a `QueryOutput`.
+type OutQueue = AuQueue<Owed, Shared>;
+
+/// Pair a finished AU with the oldest submit and publish it. `false` when no submit owes one:
+/// the AU would pair every later one with the wrong pts, keyframe flag and anchor. The queue
+/// then fails, and the caller resets.
+fn deliver(q: &OutQueue, data: Vec<u8>, key_prop: bool) -> bool {
+    let mut g = q.lock();
+    let Some(owed) = g.pending.pop_front() else {
+        q.fail(&mut g, || {
+            "AMF produced an AU with no submit pending".into()
+        });
+        return false;
+    };
+    if key_prop && !owed.forced_idr {
+        g.extra.own_idr = Some(owed.wire);
+    }
+    let au = EncodedFrame {
+        data,
+        pts_ns: owed.pts_ns,
+        keyframe: key_prop || owed.forced_idr,
+        recovery_anchor: owed.recovery_anchor,
+        recovery_point: false,
+        recovery_close: false,
+        chunk_aligned: false,
+    };
+    q.publish(&mut g, au);
+    true
+}
 
 /// The retrieve thread and its queue. The thread owns every `QueryOutput` on the component, so
 /// the encode thread never waits on VCN — it takes finished AUs off the queue, and a caller that
@@ -964,7 +1009,7 @@ impl Retrieve {
 }
 
 /// Block in `QueryOutput` and hand finished AUs to the encode thread. With no submit pending and
-/// the queue's flag ([`OutQueue`]) clear, the thread parks until `try_submit` or `flush` wakes it. `QueryOutput` is the
+/// no Drain open the thread parks until `try_submit` or `flush` wakes it. `QueryOutput` is the
 /// only call this thread makes on `comp`; its clone drops when the loop exits.
 fn retrieve_loop(
     comp: Arc<Component>,
@@ -981,7 +1026,7 @@ fn retrieve_loop(
     while !stop.load(Ordering::Acquire) {
         let idle = {
             let g = q.lock();
-            g.pending.is_empty() && !g.extra
+            g.pending.is_empty() && !g.extra.draining
         };
         // A wake between the check and the park leaves the token set, so the park returns at once.
         if idle {
@@ -996,33 +1041,15 @@ fn retrieve_loop(
         };
         match drain_one_output(&comp, output_data_type, output_key_max) {
             Ok(DrainOutcome::Frame { data, key_prop }) => {
-                let mut g = q.lock();
-                // An AU with no submit behind it would pair every later AU with the wrong
-                // pts, keyframe flag and anchor; that is a reset, never a renumbering.
-                let Some((pts_ns, forced, recovery_anchor)) = g.pending.pop_front() else {
-                    q.fail(&mut g, || {
-                        "AMF produced an AU with no submit pending".into()
-                    });
+                if !deliver(q, data, key_prop) {
                     return;
-                };
-                q.publish(
-                    &mut g,
-                    EncodedFrame {
-                        data,
-                        pts_ns,
-                        keyframe: key_prop || forced,
-                        recovery_anchor,
-                        recovery_point: false,
-                        recovery_close: false,
-                        chunk_aligned: false,
-                    },
-                );
+                }
             }
             // `flush` owns the queue across a drain; a clear here could land on a frame queued
             // behind the Drain. EOF repeats on every call while the component sits drained, so
             // pace it like NotReady until the loop parks.
             Ok(DrainOutcome::Eof) => {
-                q.lock().extra = false;
+                q.lock().extra.draining = false;
                 pace();
             }
             // Without `QueryTimeout` the call is a poll, sampled at this interval.
@@ -1060,6 +1087,16 @@ struct Inner {
     ring: Vec<ID3D11Texture2D>,
     /// Last, so the textures it holds outlive Terminate.
     live: Live,
+}
+
+impl Inner {
+    /// Pass an IDR the driver coded unasked on to the LTR mirror. Runs before the mirror is
+    /// asked for an anchor, so a loss never re-references a slot that IDR emptied.
+    fn note_own_idr(&mut self) {
+        if let Some(wire) = self.retrieve.q.lock().extra.own_idr.take() {
+            self.live.ltr.unforced_idr(wire);
+        }
+    }
 }
 
 /// What one `Init` of the component owns and the next `Init` derives again.
@@ -1845,6 +1882,7 @@ impl AmfEncoder {
         }
         let in_place = self.in_place();
         let inner = self.inner.as_mut().expect("ensure_inner succeeded");
+        inner.note_own_idr();
         let live = &mut inner.live;
         // An RFI force leaves only its own slot trusted, in either `LTRMode`.
         let LtrStep {
@@ -1994,12 +2032,12 @@ impl AmfEncoder {
         // Queued before the component takes the frame: the retrieve thread can pop for it the
         // moment SubmitInput returns, so a push after that races an empty queue. A refusal
         // below takes the entry back off.
-        inner
-            .retrieve
-            .q
-            .lock()
-            .pending
-            .push_back((captured.pts_ns, forced, recovery_anchor));
+        inner.retrieve.q.lock().pending.push_back(Owed {
+            pts_ns: captured.pts_ns,
+            wire: cur_idx,
+            forced_idr: forced,
+            recovery_anchor,
+        });
         inner.retrieve.thread.wake();
         let mut r = inner.comp.submit_input(&surf);
         // AMF_INPUT_FULL is "busy, drain and retry", not a wedge. Re-submit the same surface.
@@ -2121,7 +2159,10 @@ impl Encoder for AmfEncoder {
     /// LTR (caller must not also IDR); `false` = fall back to keyframe, as with no component.
     fn invalidate_ref_frames(&mut self, first: i64, last: i64) -> bool {
         // No live LTR or a nonsense range → caller IDRs.
-        let ltr = self.inner.as_mut().map(|i| &mut i.live);
+        let ltr = self.inner.as_mut().map(|i| {
+            i.note_own_idr();
+            &mut i.live
+        });
         let Some(live) = ltr.filter(|l| l.ltr_active && first >= 0 && first <= last) else {
             return false;
         };
@@ -2304,10 +2345,10 @@ impl Encoder for AmfEncoder {
         };
         // Drain = EOS; remaining AUs surface until AMF_EOF. Set before the Drain so its EOF
         // cannot land first; a refused Drain owes no EOF.
-        inner.retrieve.q.lock().extra = true;
+        inner.retrieve.q.lock().extra.draining = true;
         let r = inner.comp.drain();
         if r != sys::AMF_OK {
-            inner.retrieve.q.lock().extra = false;
+            inner.retrieve.q.lock().extra.draining = false;
             tracing::debug!(
                 result = result_name(r),
                 amf_code = r,
@@ -2322,7 +2363,7 @@ impl Encoder for AmfEncoder {
         let deadline = std::time::Instant::now() + INPUT_DRAIN_BUDGET;
         let draining = |q: &OutQueue| {
             let g = q.lock();
-            !g.pending.is_empty() || g.extra
+            !g.pending.is_empty() || g.extra.draining
         };
         while draining(&inner.retrieve.q) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_micros(250));
@@ -2332,7 +2373,7 @@ impl Encoder for AmfEncoder {
             let stale = std::mem::take(&mut g.pending).len();
             // A stale AU that surfaces after all must meet an empty queue on an awake thread,
             // which fails the queue, never pair with the next submit.
-            g.extra |= stale > 0;
+            g.extra.draining |= stale > 0;
             stale
         };
         if stale > 0 {

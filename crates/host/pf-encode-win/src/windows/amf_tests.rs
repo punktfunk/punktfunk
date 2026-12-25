@@ -21,6 +21,34 @@ fn slice_counts_halve_down_to_two() {
     }
 }
 
+fn owed(pts_ns: u64, wire: i64, forced_idr: bool) -> Owed {
+    Owed {
+        pts_ns,
+        wire,
+        forced_idr,
+        recovery_anchor: false,
+    }
+}
+
+/// Only a key frame nobody forced is reported to the LTR mirror, and an AU without a submit
+/// fails the queue.
+#[test]
+fn an_unforced_key_frame_leaves_its_wire_index() {
+    let q = OutQueue::new("test").expect("queue");
+    q.lock()
+        .pending
+        .extend([owed(1, 40, true), owed(2, 41, false), owed(3, 42, false)]);
+    assert!(deliver(&q, vec![1], true));
+    assert!(deliver(&q, vec![1], false));
+    assert_eq!(q.lock().extra.own_idr, None);
+    assert!(deliver(&q, vec![1], true));
+    assert_eq!(q.lock().extra.own_idr, Some(42));
+    let keys: Vec<_> = q.lock().ready.iter().map(|a| a.keyframe).collect();
+    assert_eq!(keys, [true, false, true]);
+    assert!(!deliver(&q, vec![1], true));
+    assert!(q.lock().err.is_some());
+}
+
 /// HDR10 grade for live tests: BT.2020, 1000-nit, ST.2086 wire order (primaries G, B, R).
 fn sample_hdr_meta() -> pf_frame::HdrMeta {
     pf_frame::HdrMeta {

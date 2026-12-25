@@ -191,6 +191,15 @@ impl LtrMirror {
         plan.anchor
     }
 
+    /// The driver coded an IDR of its own at wire index `idr`: the hardware dropped every slot
+    /// marked before it, and marks from it on stand. A force queued for a dropped slot goes with
+    /// it, because the IDR has healed the loss behind that force.
+    pub fn unforced_idr(&mut self, idr: i64) {
+        for slot in &mut self.slots {
+            *slot = slot.filter(|&w| w >= idr);
+        }
+    }
+
     /// Taint every slot and drop a queued force, which would otherwise re-reference a slot
     /// this just distrusted. Returns how many slots were trusted.
     pub fn distrust(&mut self) -> usize {
@@ -418,6 +427,26 @@ mod tests {
         assert_eq!(m.invalidate(4, None), None);
         assert_eq!((m.trusted(0), m.trusted(1)), (false, false));
         assert_eq!(m.pending_force, None);
+    }
+
+    /// An IDR nobody forced drops the slots marked before it, with a force queued for one: the
+    /// next loss finds no anchor there. A mark on that frame or after it still answers.
+    #[test]
+    fn an_unforced_idr_drops_the_slots_before_it() {
+        let marked = |slots| LtrMirror {
+            slots,
+            pending_force: Some(0),
+            ..LtrMirror::default()
+        };
+        let mut m = marked([Some(8), Some(16)]);
+        m.unforced_idr(20);
+        assert_eq!(m.slots, [None, None]);
+        assert_eq!(amf(&mut m, 21, None, false), LtrStep::default());
+        assert_eq!(m.invalidate(22, None), None);
+
+        let mut m = marked([Some(8), Some(24)]);
+        m.unforced_idr(20);
+        assert_eq!(m.invalidate(25, None), Some((1, 24)));
     }
 
     /// Distrust taints every slot and drops a queued force; it counts the trusted slots.
