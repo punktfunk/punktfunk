@@ -6,12 +6,11 @@
 //! driver fails session creation and open falls through — same degrade as NVENC/AMF.
 //! Feature `qsv` (cmake + libclang).
 //!
-//! Input is a same-adapter D3D11 texture: NV12/P010, or BGRA that the encoder converts to
-//! BT.709 limited 4:2:0 itself. Our frame allocator hands the runtime the caller's
-//! texture where it lies once the caller declares a ring depth, else a copy at the coded
-//! size; a runtime that refuses the allocator gets a copy into one of its own surfaces
-//! (`MFXMemory_GetSurfaceForEncode`). No readback: CPU frames fail submit. HRD off so
-//! `reconfigure_bitrate` is a no-IDR Reset. LTR-RFI is Query-gated per codec.
+//! Input is a same-adapter D3D11 texture, NV12 or P010. Our frame allocator hands the
+//! runtime the caller's texture where it lies once the caller declares a ring depth, else a
+//! copy at the coded size; a runtime that refuses the allocator gets a copy into one of its
+//! own surfaces (`MFXMemory_GetSurfaceForEncode`). No readback: CPU frames fail submit. HRD
+//! off so `reconfigure_bitrate` is a no-IDR Reset. LTR-RFI is Query-gated per codec.
 //! Evidence: `design/native-qsv-encoder.md`, `design/intel-windows-zero-copy-conversion.md`.
 
 use super::policy::{intra_refresh_requested, ltr_test_force_at};
@@ -149,14 +148,13 @@ const fn align16(v: u32) -> u16 {
     (v.div_ceil(16) * 16) as u16
 }
 
-/// The runtime's FourCC for an input format; `None` for one QSV does not read. BGRA is
-/// converted to BT.709 limited 4:2:0 inside the encoder. A2RGB10 is left out: the UHD 750
-/// reads it with red and blue swapped and the BT.709 matrix. FP16 does not Init.
+/// The runtime's FourCC for an input format; `None` for one QSV does not read. RGB is left
+/// out: the runtime converts BGRA to studio range whatever is signalled, and the UHD 750
+/// reads A2RGB10 with red and blue swapped. FP16 does not Init.
 fn fourcc(format: PixelFormat) -> Option<u32> {
     Some(match format {
         PixelFormat::Nv12 => vpl::MFX_FOURCC_NV12,
         PixelFormat::P010 => vpl::MFX_FOURCC_P010,
-        PixelFormat::Bgra => vpl::MFX_FOURCC_RGB4,
         _ => return None,
     } as u32)
 }
@@ -327,7 +325,6 @@ struct ParamSet {
     par: vpl::mfxVideoParam,
     co: Box<vpl::mfxExtCodingOption>,
     co2: Option<Box<vpl::mfxExtCodingOption2>>,
-    co3: Option<Box<vpl::mfxExtCodingOption3>>,
     vsi: Option<Box<vpl::mfxExtVideoSignalInfo>>,
     mastering: Option<Box<vpl::mfxExtMasteringDisplayColourVolume>>,
     cll: Option<Box<vpl::mfxExtContentLightLevelInfo>>,
@@ -341,9 +338,6 @@ impl ParamSet {
         self.ptrs
             .push(&mut self.co.Header as *mut vpl::mfxExtBuffer);
         if let Some(b) = self.co2.as_mut() {
-            self.ptrs.push(&mut b.Header as *mut vpl::mfxExtBuffer);
-        }
-        if let Some(b) = self.co3.as_mut() {
             self.ptrs.push(&mut b.Header as *mut vpl::mfxExtBuffer);
         }
         if let Some(b) = self.vsi.as_mut() {
@@ -440,21 +434,12 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
     }
     let info = &mut mfx.FrameInfo;
     info.FourCC = fourcc(cfg.input).expect("open admits only inputs with a FourCC");
-    let rgb = cfg.input == PixelFormat::Bgra;
     if cfg.ten_bit {
         info.BitDepthLuma = 10;
         info.BitDepthChroma = 10;
         info.Shift = 1; // P010 is MSB-aligned
-    } else if rgb {
-        info.BitDepthLuma = 8;
-        info.BitDepthChroma = 8;
     }
-    // BGRA is 4:4:4 as described; `co3` below asks for a 4:2:0 stream.
-    info.ChromaFormat = if rgb {
-        vpl::MFX_CHROMAFORMAT_YUV444
-    } else {
-        vpl::MFX_CHROMAFORMAT_YUV420
-    } as u16;
+    info.ChromaFormat = vpl::MFX_CHROMAFORMAT_YUV420 as u16;
     info.PicStruct = vpl::MFX_PICSTRUCT_PROGRESSIVE as u16;
     info.FrameRateExtN = cfg.fps.max(1);
     info.FrameRateExtD = 1;
@@ -489,24 +474,8 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
         b
     });
 
-    // BGRA in, 8-bit 4:2:0 out. The runtime defaults RGB4 to 4:2:0 already; asking keeps a
-    // runtime that defaults otherwise from emitting a 4:4:4 stream.
-    let co3 = rgb.then(|| {
-        // SAFETY: all-zero is a valid `mfxExtCodingOption3`; header stamped below. Not
-        // `Default`, for the padding reason `co2` gives.
-        let mut b: Box<vpl::mfxExtCodingOption3> = Box::new(unsafe { std::mem::zeroed() });
-        b.Header.BufferId = vpl::MFX_EXTBUFF_CODING_OPTION3 as u32;
-        b.Header.BufferSz = std::mem::size_of::<vpl::mfxExtCodingOption3>() as u32;
-        b.TargetChromaFormatPlus1 = vpl::MFX_CHROMAFORMAT_YUV420 as u16 + 1;
-        b.TargetBitDepthLuma = 8;
-        b.TargetBitDepthChroma = 8;
-        b
-    });
-
     // Colour signalling is unconditional: BT.709 or BT.2020 PQ, at the range the host's NV12
-    // and P010 carry. The runtime's own RGB4 conversion is studio range whatever this says
-    // (measured), so `EncodeInput::choose` never opens QSV on BGRA. "Unspecified" lets decoders
-    // pick 601 at sub-HD.
+    // and P010 carry. "Unspecified" lets decoders pick 601 at sub-HD.
     let hdr = cfg.hdr && cfg.codec != Codec::H264;
     let vsi = {
         let mut b = Box::new(vpl::mfxExtVideoSignalInfo::default());
@@ -572,7 +541,6 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
         par,
         co,
         co2,
-        co3,
         vsi,
         mastering,
         cll,
@@ -798,8 +766,8 @@ const IN_FLIGHT_MAX: usize = 4;
 /// under the session watchdog's ~2 s floor.
 const BUSY_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// [`BUSY_BUDGET`] before the session's first AU, while the runtime warms up. H.265 from BGRA
-/// stays busy 240 ms on its first frame on a UHD 750; this is four times that, under the floor.
+/// [`BUSY_BUDGET`] before the session's first AU, while the runtime warms up. A UHD 750 stayed
+/// busy up to 240 ms on a first H.265 frame; this is four times that, under the floor.
 const WARMUP_BUDGET: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// Recycled bitstream boxes, under the queue lock beside the in-flight FIFO.
@@ -1062,7 +1030,7 @@ impl QsvEncoder {
         }
         if fourcc(format).is_none() {
             bail!(
-                "native QSV reads NV12, P010 or BGRA frames; the capturer delivered {format:?} \
+                "native QSV reads NV12 or P010 frames; the capturer delivered {format:?} \
                  (no readback path by design — zero-copy invariant)"
             );
         }

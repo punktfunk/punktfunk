@@ -489,13 +489,12 @@ fn survey_one(
     );
 }
 
-/// What G1 to G3 found, held: BGRA read in place at the display size (1080 rows, swap-chain
-/// binds) encodes 8-bit 4:2:0 with BT.709 signalled, on H.264 and HEVC. A runtime that
-/// answers RGB with a 4:4:4 stream, or copies instead of reading in place, fails here. The
-/// decoded levels are the rig's (`qsv-levels.py`).
+/// NV12 read in place at the display size (1080 rows, shader-resource binds only) encodes
+/// 8-bit 4:2:0 with BT.709 signalled, on H.264 and HEVC. A runtime that copies instead of
+/// reading in place fails here. The decoded levels are the rig's (`qsv-levels.py`).
 #[test]
 #[ignore = "needs an Intel GPU with QSV"]
-fn qsv_live_bgra_reads_in_place_as_bt709_420() {
+fn qsv_live_nv12_reads_in_place_as_bt709_420() {
     let Some(device) = intel_device() else {
         eprintln!("skipping: no Intel adapter");
         return;
@@ -504,7 +503,7 @@ fn qsv_live_bgra_reads_in_place_as_bt709_420() {
         let (aus, own) = encode(
             &device,
             codec,
-            Src::Plain(PixelFormat::Bgra),
+            Src::Plain(PixelFormat::Nv12),
             (1920, 1080),
             Feed::Swapchain,
             1,
@@ -610,13 +609,13 @@ fn gate_slices_live() {
     assert!(bad.is_empty(), "not sliced as asked: {bad:?}");
 }
 
-/// G1 and G2 at 640×480, G3 at 1080 and 1800 rows, and the video processor's BT.709 P010 for
-/// 10-bit SDR. Streams land in `%TEMP%\pf_qsv_gates` for `qsv-levels.py`. A2RGB10 (G4) and
-/// FP16 (G6) are out of `fourcc` since their first run; the plan holds those results.
+/// NV12, HDR P010 and the video processor's BT.709 P010 through every feed at 640×480, then
+/// HEVC at 1080 and 1800 rows. Streams land in `%TEMP%\pf_qsv_gates` for `qsv-levels.py`.
+/// `fourcc` names the inputs left out; the plan holds what they measured.
 #[test]
 #[ignore = "gate probe: needs an Intel GPU, prints, writes streams"]
 fn gate_input_survey_live() {
-    use PixelFormat::{Bgra, Nv12, P010};
+    use PixelFormat::{Nv12, P010};
     init_tracing();
     let Some(device) = intel_device() else {
         eprintln!("skipping: no Intel adapter");
@@ -627,12 +626,7 @@ fn gate_input_survey_live() {
     std::fs::create_dir_all(&dir).expect("stream dir");
     let vga = (640, 480);
     for codec in [Codec::H264, Codec::H265, Codec::Av1] {
-        for src in [
-            Src::Plain(Nv12),
-            Src::Plain(Bgra),
-            Src::Plain(P010),
-            Src::VpSdr10(true),
-        ] {
+        for src in [Src::Plain(Nv12), Src::Plain(P010), Src::VpSdr10(true)] {
             if codec == Codec::H264 && matches!(src, Src::Plain(P010) | Src::VpSdr10(_)) {
                 continue;
             }
@@ -642,12 +636,7 @@ fn gate_input_survey_live() {
         }
     }
     for size in [(1920, 1080), (2880, 1800)] {
-        for src in [
-            Src::Plain(Nv12),
-            Src::Plain(Bgra),
-            Src::Plain(P010),
-            Src::VpSdr10(true),
-        ] {
+        for src in [Src::Plain(Nv12), Src::Plain(P010), Src::VpSdr10(true)] {
             for feed in [Feed::Copy, Feed::Swapchain] {
                 // A video-processor output is a render target, never a swap-chain surface.
                 if matches!(src, Src::VpSdr10(_)) && feed == Feed::Swapchain {
@@ -769,7 +758,7 @@ fn gate_vp_hdr10_live() {
     println!("gate G5 cost: {n} VP converts at 4K");
 }
 
-/// Per-frame cost at 4K60 HEVC for one input and feed (`PF_GATE_FMT` nv12|p010|bgra,
+/// Per-frame cost at 4K60 HEVC for one input and feed (`PF_GATE_FMT` nv12|p010,
 /// `PF_GATE_FEED` runtime|copy|inplace, `PF_GATE_SECS`): submit-to-AU p50/p99 while the rig
 /// samples each engine's load by process.
 #[test]
@@ -783,7 +772,6 @@ fn gate_cost_live() {
     let var = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
     let (format, depth) = match var("PF_GATE_FMT", "nv12").as_str() {
         "p010" => (PixelFormat::P010, 10),
-        "bgra" => (PixelFormat::Bgra, 8),
         _ => (PixelFormat::Nv12, 8),
     };
     let feed = match var("PF_GATE_FEED", "runtime").as_str() {
