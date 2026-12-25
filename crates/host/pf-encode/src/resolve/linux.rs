@@ -30,6 +30,9 @@ pub(crate) struct Probes {
     pub(crate) vaapi_ten_bit: [Probed<bool>; 2],
     /// libva's 8-bit HEVC entrypoint, kept once a display answered.
     pub(crate) vaapi_hevc: Probed<bool>,
+    /// The VAAPI conversion draws a pointer: 8-bit, 10-bit SDR, HDR. Kept once a display
+    /// answered.
+    pub(crate) vaapi_blend: [Probed<bool>; 3],
     /// Vulkan Video encode caps, HEVC then AV1, kept once the probe could ask.
     pub(crate) vulkan: [Probed<VulkanFacts>; 2],
     /// `PUNKTFUNK_VULKAN_RGB_DIRECT` leaves the EFC in use.
@@ -293,6 +296,7 @@ pub(crate) fn open(
             chroma,
             hdr,
             full_range,
+            p.cursor_blend && resolved.vaapi_blends(bit_depth == 10, hdr),
             p.slices,
             knobs,
         )
@@ -479,7 +483,8 @@ impl Resolved {
     /// `ten_bit` the negotiated depth and `hdr` the colour verdict. NVENC blends any
     /// payload while its Vulkan slot device is up, the rule its `caps()` states; the slot
     /// device is predicted up. The AMD/Intel arm asks the rule the open takes, so the
-    /// prediction names the encoder the session gets.
+    /// prediction names the encoder the session gets, and a session VAAPI serves asks its
+    /// driver ([`Self::vaapi_blends`]).
     ///
     /// [`CapturedFrame::cursor`]: pf_frame::CapturedFrame::cursor
     pub fn cursor_blend_capable(
@@ -505,7 +510,32 @@ impl Resolved {
                     && self.inputs.vulkan_row
                     && self.vulkan_encode_available_at(codec, ten_bit)
             };
-        cursor_blend_capable_for(backend, self.inputs.features.nvenc, vulkan_csc)
+        // Any other AMD/Intel session is native VAAPI's, a failed `vulkan` pin included.
+        let gpu_blends = vulkan_csc
+            || (matches!(backend, Some(LinuxBackend::AmdIntel | LinuxBackend::Vulkan))
+                && matches!(codec, Codec::H264 | Codec::H265)
+                && self.vaapi_blends(ten_bit, hdr));
+        cursor_blend_capable_for(backend, self.inputs.features.nvenc, gpu_blends)
+    }
+
+    /// The native VAAPI session draws a pointer at this depth and colour. `false` while no
+    /// display opened to ask; it is asked again after [`RETRY_AFTER`].
+    fn vaapi_blends(&self, ten_bit: bool, hdr: bool) -> bool {
+        self.probes.vaapi_blend[usize::from(ten_bit) + usize::from(ten_bit && hdr)]
+            .ask(|| vaapi_native::blends_pointer(&self.inputs.node, ten_bit, hdr))
+            .unwrap_or(false)
+    }
+
+    /// Ask what [`Self::cursor_blend_capable`] reads on AMD and Intel, for every shape a session
+    /// can have. The first question runs GPU work, so a blocking thread calls this.
+    pub fn warm_cursor_blend(&self) {
+        if !self.zero_copy_is_vaapi() {
+            return;
+        }
+        self.cursor_blend_capable(Codec::H264, false, false, false);
+        for (ten_bit, hdr) in [(false, false), (true, false), (true, true)] {
+            self.cursor_blend_capable(Codec::H265, false, ten_bit, hdr);
+        }
     }
 
     /// Tiled dmabuf modifiers the session's encoder lane proved it can import for
@@ -943,20 +973,20 @@ fn probe_vulkan_encode_caps(node: &std::path::Path, codec: Codec) -> Option<Vulk
 }
 
 /// Dispatch-mirroring core of [`Resolved::cursor_blend_capable`], device-free for tests.
-/// `direct_nvenc` / `vulkan_csc` are the blend-capable arms, already gated.
+/// `direct_nvenc` / `gpu_blends` are the blend-capable arms, already gated.
 fn cursor_blend_capable_for(
     backend: Option<LinuxBackend>,
     direct_nvenc: bool,
-    vulkan_csc: bool,
+    gpu_blends: bool,
 ) -> bool {
     match backend {
         // Direct-SDK only (VkSlotBlend). A CUDA buffer and an uploaded CPU frame land in
         // the same slot, and the blend runs on the slot.
         Some(LinuxBackend::Nvenc) => direct_nvenc,
-        // The compute CSC blends at either depth. A cursor session takes no producer NV12 and
-        // runs RGB-direct only while no pointer is visible, so CSC eligibility (already
-        // carrying depth) is the answer.
-        Some(LinuxBackend::AmdIntel) | Some(LinuxBackend::Vulkan) => vulkan_csc,
+        // Vulkan's compute CSC blends at either depth, VAAPI's conversion where its driver was
+        // seen to. A cursor session takes no producer NV12 and runs RGB-direct only while no
+        // pointer is visible, so one of the two passes always runs.
+        Some(LinuxBackend::AmdIntel) | Some(LinuxBackend::Vulkan) => gpu_blends,
         // Capturer may composite inline; the encoder does not. Report encoder truth.
         Some(LinuxBackend::Software) | None => false,
     }
@@ -1170,8 +1200,8 @@ mod tests {
         assert!(cursor_blend_capable_for(Some(AmdIntel), false, true));
         assert!(
             !cursor_blend_capable_for(Some(AmdIntel), false, false),
-            "no eligible Vulkan CSC arm (H.264, PUNKTFUNK_VULKAN_ENCODE=0, unsupported \
-             device) resolves to native VAAPI, which cannot blend"
+            "no Vulkan CSC arm (H.264, PUNKTFUNK_VULKAN_ENCODE=0, unsupported device), and \
+             a VA driver that does not blend"
         );
         assert!(cursor_blend_capable_for(Some(Vulkan), false, true));
         assert!(!cursor_blend_capable_for(Some(Software), true, true));
@@ -1711,6 +1741,39 @@ mod tests {
         assert!(amd.amd_intel_opens_vulkan(Codec::H265, false, false));
         let pinned = at_pref("vulkan", true, true, true);
         assert!(pinned.amd_intel_opens_vulkan(Codec::H265, false, false));
+    }
+
+    /// A session VAAPI serves draws a pointer where its driver was seen to, per depth and colour:
+    /// H.264, and HEVC under a `vulkan` pin whose GPU has no Vulkan encode. AV1 has no VAAPI
+    /// session, and NVENC's answer asks neither.
+    #[test]
+    fn a_vaapi_session_blends_where_its_driver_does() {
+        let at = |pref: &str, vulkan_encodes: bool, blends: [bool; 3]| {
+            let r = Resolved::new(inputs(pref, FULL));
+            for cell in &r.probes.vulkan {
+                cell.fill(vulkan(vulkan_encodes, vulkan_encodes));
+            }
+            for (cell, blends) in r.probes.vaapi_blend.iter().zip(blends) {
+                cell.fill(blends);
+            }
+            move |codec, ten_bit, hdr| r.cursor_blend_capable(codec, false, ten_bit, hdr)
+        };
+        let yes = at("vaapi", false, [true, true, false]);
+        assert!(yes(Codec::H264, false, false) && yes(Codec::H265, false, false));
+        assert!(yes(Codec::H265, true, false) && !yes(Codec::H265, true, true));
+        assert!(!yes(Codec::Av1, false, false));
+        let box_drawn = at("vaapi", true, [false; 3]);
+        assert!(!box_drawn(Codec::H264, false, false));
+        assert!(
+            box_drawn(Codec::H265, true, true),
+            "Vulkan opens and blends"
+        );
+        let fell_back = at("vulkan", false, [true; 3]);
+        assert!(fell_back(Codec::H265, false, false));
+        let nvenc = Resolved::new(inputs("nvenc", FULL));
+        nvenc.warm_cursor_blend();
+        assert!(nvenc.cursor_blend_capable(Codec::H264, true, false, false));
+        assert!(nvenc.probes.vaapi_blend.iter().all(|c| c.get().is_none()));
     }
 
     /// A codec set found while Vulkan or libva had not answered is not kept: AV1 joins it once
