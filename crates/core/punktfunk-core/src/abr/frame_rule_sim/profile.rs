@@ -10,8 +10,8 @@ use crate::abr::record::{Decision, Entry, Record, Sent};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
-/// A reader refuses a file of a later format.
-pub(crate) const VERSION: u32 = 1;
+/// A reader refuses a file of another format.
+pub(crate) const VERSION: u32 = 2;
 /// Bins to each doubling: a bin is 4.4 % wide.
 const BINS: f64 = 16.0;
 /// The first read of a frame this much later than usual is a stall of the link: one interval at
@@ -146,8 +146,6 @@ pub(crate) struct Stage {
     pub(crate) hitches_us: Sketch,
     /// The whole stay while the frame rate holds.
     pub(crate) stay_us: Sketch,
-    /// From one way out to the next, of frames that went in under half an interval apart.
-    pub(crate) close_us: Sketch,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -162,6 +160,9 @@ pub(crate) struct Size {
     pub(crate) several_us: Sketch,
     /// Frames inside once one of this size is in, while the frame rate holds.
     pub(crate) inside: BTreeMap<u32, u64>,
+    /// From the way out of the frame before to this one's, where both went in under half an
+    /// interval apart.
+    pub(crate) close_us: Sketch,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -256,7 +257,7 @@ impl Profile {
     pub(crate) fn read(text: &str) -> Result<Profile, String> {
         let profile: Profile = serde_json::from_str(text).map_err(|e| e.to_string())?;
         match profile.version {
-            1..=VERSION => Ok(profile),
+            VERSION => Ok(profile),
             v => Err(format!("profile format {v}, this reader knows {VERSION}")),
         }
     }
@@ -344,7 +345,8 @@ impl Stage {
                 *of.inside.entry(inside.len() as u32 + 1).or_default() += 1;
             }
             if is_behind && apart_us < 0.5 * interval_us {
-                stage.close_us.add(p.out_us - free_us);
+                let of = stage.sizes.entry(size(p.bytes)).or_default();
+                of.close_us.add(p.out_us - free_us);
             }
             inside.push_back(p.out_us);
             (before_us, free_us) = (p.into_us, free_us.max(p.out_us));
@@ -405,13 +407,13 @@ impl Stage {
             of.single_us.merge(&other.single_us);
             of.several_us.merge(&other.several_us);
             sum(&mut of.inside, &other.inside);
+            of.close_us.merge(&other.close_us);
         }
         self.largest_bytes = self.largest_bytes.max(from.largest_bytes);
         let (down, up) = from.drift_us;
         self.drift_us = (self.drift_us.0.min(down), self.drift_us.1.max(up));
         self.hitches_us.merge(&from.hitches_us);
         self.stay_us.merge(&from.stay_us);
-        self.close_us.merge(&from.close_us);
     }
 
     /// Frames of every size inside at once, reached by one in a hundred.

@@ -16,12 +16,12 @@ fn model(stage: &Times, steep_kb: f64) -> Model {
     });
     let sizes: Vec<_> = sizes.collect();
     assert!(!sizes.is_empty(), "too few frames in the profile");
-    let gap_us = stage.close_us.quantile(0.5);
-    let gap_us = gap_us.filter(|_| stage.close_us.count() >= CLOSE_ENOUGH);
+    let close = (stage.sizes.values()).filter(|of| of.close_us.count() >= CLOSE_ENOUGH);
+    let gap_us = close.filter_map(|of| Some((of.kb(), of.close_us.quantile(0.5)?)));
     let at_once = sizes.iter().map(|of| of.1).max();
     Model {
         takes: stage.holds().max(at_once.unwrap_or(1)),
-        gap_us: gap_us.unwrap_or(0.0),
+        gap_us: gap_us.collect(),
         sizes,
         drift_us: stage.drift_us,
         hitches: stage.hitches_us.count() as f64 / stage.frames as f64,
