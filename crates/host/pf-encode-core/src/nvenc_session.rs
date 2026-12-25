@@ -431,8 +431,11 @@ pub struct Live {
     /// on the frame after it (`wave_queued`).
     pub wave_spoiled: bool,
     pub wave_queued: bool,
-    /// Last invalidated ref range. Dedupes the client's resends of one loss.
+    /// The range the last anchor answered. Dedupes the client's resends of one loss.
     pub last_rfi_range: Option<(i64, i64)>,
+    /// Nothing before this wire index is a short-term anchor. An anchor on a kept long-term
+    /// picture sets it: the driver still counts the damaged pictures before it as valid.
+    anchor_floor: i64,
     /// `distrust_references` latched, at this wire index: a resident reference may predict
     /// from a hole the client decoded against. No picture anchors a loss until an IDR
     /// flushes the DPB or the client confirms a frame from that index on.
@@ -473,6 +476,7 @@ impl Default for Live {
             wave_spoiled: false,
             wave_queued: false,
             last_rfi_range: None,
+            anchor_floor: 0,
             distrusted: None,
             ltr_slots: Vec::new(),
             ltr_next: 0,
@@ -1497,7 +1501,8 @@ impl NvSession {
     /// A loss the short-term window no longer reaches: the newest long-term picture before it
     /// becomes the next frame's only reference, which the client holds however late the report
     /// came. Under confirmed references only a confirmed one qualifies. `None` when none
-    /// predates the loss, or `first` is not yet coded.
+    /// predates the loss, or `first` is not yet coded. The driver is not told about the damaged
+    /// pictures, so the range and [`Live::anchor_floor`] keep the planner off them.
     fn force_kept(&mut self, first: i64) -> Option<bool> {
         if first < 0 || first >= self.frame_idx {
             return None;
@@ -1512,6 +1517,8 @@ impl NvSession {
             .max_by_key(|&(_, w)| w)?;
         self.live.ltr_force = Some(slot);
         self.pending_anchor = true;
+        self.last_rfi_range = Some((first, self.frame_idx - 1));
+        self.anchor_floor = self.frame_idx;
         tracing::debug!(
             first,
             slot,
@@ -1849,11 +1856,16 @@ impl NvSession {
             return self.start_wave(first, last);
         }
         let short_term = super::nvenc_core::RFI_DPB.saturating_sub(self.ltr_held.count_ones());
+        let since_floor = (self.frame_idx - self.anchor_floor).max(0);
+        let short_term = i64::from(short_term).min(since_floor) as u32;
         match plan_range_recovery(first, last, self.frame_idx, self.last_rfi_range, short_term) {
-            // Already invalidated. Re-arm the anchor: the previous recovery AU may itself have
-            // been lost, and the next frame is equally clean.
+            // Answered. An anchor still armed is that answer. Past it, the next frame is clean
+            // only on a kept picture; with none it goes untagged, and an anchor the client lost
+            // comes back as its own ask.
             RangePlan::Covered => {
-                self.pending_anchor = true;
+                if !self.pending_anchor {
+                    self.force_kept(first);
+                }
                 true
             }
             RangePlan::Decline => self
@@ -2186,7 +2198,6 @@ mod recovery_tests {
         release(*mut c_void, *mut c_void);
         register(*mut c_void, *mut nv::NV_ENC_REGISTER_RESOURCE);
         map(*mut c_void, *mut nv::NV_ENC_MAP_INPUT_RESOURCE);
-        invalidate(*mut c_void, u64);
     }
     #[cfg(windows)]
     accept! { event(*mut c_void, *mut nv::NV_ENC_EVENT_PARAMS); }
@@ -2196,6 +2207,13 @@ mod recovery_tests {
     thread_local! {
         /// Pictures the stub driver refuses before it takes one, on this test's thread.
         static REFUSE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// Invalidations the stub driver took on this test's thread.
+        static INVALIDATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    unsafe extern "C" fn invalidate(_: *mut c_void, _: u64) -> nv::NVENCSTATUS {
+        INVALIDATED.set(INVALIDATED.get() + 1);
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
     }
 
     unsafe extern "C" fn picture(_: *mut c_void, _: *mut nv::NV_ENC_PIC_PARAMS) -> nv::NVENCSTATUS {
@@ -2277,6 +2295,15 @@ mod recovery_tests {
         s.bitstreams = vec![std::ptr::null_mut(); POOL];
         s.rfi_supported = true;
         s.ltr_frames = 2;
+        s
+    }
+
+    /// [`stub_session`] on HEVC with `n` frames coded, the opening IDR first.
+    fn coded(n: usize) -> NvSession {
+        let mut s = stub_session(Codec::H265, 128);
+        for _ in 0..n {
+            encode(&mut s).expect("the stub driver accepts every picture");
+        }
         s
     }
 
@@ -2526,6 +2553,51 @@ mod recovery_tests {
         assert!(s.wave.is_none(), "the IDR answers, not a wave");
         assert_eq!(s.live.ltr_force, Some(0));
         assert!(encode(&mut s).expect("the anchor").anchor);
+    }
+
+    /// An ask repeated after its anchor shipped: the next frame predicts from that anchor, so
+    /// it is tagged only when it is forced onto a long-term picture older than the loss.
+    #[test]
+    fn a_covered_ask_tags_only_a_kept_anchor() {
+        for ltr_frames in [0, 2] {
+            let mut s = stub_session(Codec::H265, 128);
+            s.ltr_frames = ltr_frames;
+            for _ in 0..4 {
+                encode(&mut s).expect("the stub driver accepts every picture");
+            }
+            assert!(s.invalidate_ref_frames(2, 2));
+            assert!(s.invalidate_ref_frames(2, 2), "the same tick");
+            assert_eq!(s.live.ltr_force, None, "the armed anchor stands");
+            assert!(encode(&mut s).expect("the anchor").anchor);
+            assert!(s.invalidate_ref_frames(3, 3), "answered already");
+            let kept = s.live.ltr_force;
+            assert_eq!(kept, (ltr_frames > 0).then_some(0), "the IDR's slot");
+            assert_eq!(encode(&mut s).expect("a frame").anchor, kept.is_some());
+        }
+    }
+
+    /// The driver was never told about the pictures before a kept anchor. When that anchor is
+    /// lost, the picture before it is damaged and must not anchor the next frame: past the
+    /// short-term window, or right behind a wave whose close was lost.
+    #[test]
+    fn a_lost_kept_anchor_is_answered_from_a_kept_picture() {
+        for (lost, wave_span) in [(1, None), (6, Some((2, 6)))] {
+            let mut s = coded(7);
+            s.wave_span = wave_span;
+            assert!(s.invalidate_ref_frames(lost, lost));
+            assert!(encode(&mut s).expect("the anchor").anchor);
+            INVALIDATED.set(0);
+            assert!(s.invalidate_ref_frames(7, 7), "the anchor was lost");
+            assert_eq!((s.live.ltr_force, INVALIDATED.get()), (Some(0), 0));
+            encode(&mut s).expect("the second anchor");
+            encode(&mut s).expect("a frame on it");
+            assert!(s.invalidate_ref_frames(9, 9));
+            assert_eq!(
+                (s.live.ltr_force, INVALIDATED.get()),
+                (None, 1),
+                "the second anchor is a clean picture"
+            );
+        }
     }
 
     /// Confirmations trail by six frames, and a loss is reported past the short-term window:
