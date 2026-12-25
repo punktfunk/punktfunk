@@ -222,6 +222,9 @@ pub const UPDATE_PAGE: &str = "host";
 /// The console page that lists the devices that ask to join.
 pub const DEVICES_PAGE: &str = "devices";
 
+/// The console page that opens the friend invite dialog.
+pub const INVITE_PAGE: &str = "devices?invite";
+
 /// Always shown: a dead console changes the label, never hides the row.
 pub fn console_label(responding: bool) -> &'static str {
     if responding {

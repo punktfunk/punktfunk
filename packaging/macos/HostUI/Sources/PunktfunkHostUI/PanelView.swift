@@ -167,10 +167,17 @@ private struct PairingSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let pin = store.pairing?.pin, store.pairing?.armed == true {
-                PinBox(store: store, pin: pin)
-            } else if store.pairing?.enabled != false {
-                MenuRow(icon: "plus.circle", title: String(localized: L10n.trayMacPair)) { store.pair() }
+            VStack(alignment: .leading, spacing: 2) {
+                if let pin = store.pairing?.pin, store.pairing?.armed == true {
+                    PinBox(store: store, pin: pin)
+                } else if store.pairing?.enabled != false {
+                    MenuRow(icon: "plus.circle", title: String(localized: L10n.trayMacPair)) { store.pair() }
+                }
+                if store.consoleUp {
+                    MenuRow(icon: "person.badge.plus", title: String(localized: L10n.trayMacInvite)) {
+                        store.openConsole(invite: true)
+                    }
+                }
             }
             ForEach(store.pending) { device in
                 PendingRow(store: store, device: device)

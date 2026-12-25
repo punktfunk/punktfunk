@@ -208,11 +208,11 @@ public final class HostStore {
 
     /// Signed in, through the host's `ctl console-url --open`, which opens nothing when it finds
     /// no console or one that isn't this host's.
-    func openConsole(devices: Bool = false) {
+    func openConsole(devices: Bool = false, invite: Bool = false) {
         guard let exe = context.hostExecutable else { return }
         let ctl = Process()
         ctl.executableURL = exe
-        ctl.arguments = ["ctl", "console-url", "--open"] + (devices ? ["--devices"] : [])
+        ctl.arguments = ["ctl", "console-url", "--open"] + (devices ? ["--devices"] : []) + (invite ? ["--invite"] : [])
         ctl.terminationHandler = { [weak self] done in
             let status = done.terminationStatus
             Task { @MainActor in self?.consoleOpenEnded(status) }
