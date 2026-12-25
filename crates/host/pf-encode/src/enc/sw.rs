@@ -87,7 +87,7 @@ struct Coded {
 /// What the stream has done since its last change of mode, counted in frames.
 #[derive(Clone, Copy, Debug, Default)]
 struct Run {
-    /// IDRs nobody asked for, each at most [`CUT_GAP`] after the IDR before it.
+    /// IDRs nobody asked for in a row, as [`cuts`] counts them.
     cuts: u32,
     /// Since the last IDR. `None` before the encoder's first.
     since_idr: Option<u32>,
@@ -97,6 +97,8 @@ struct Run {
     still: u32,
     /// Since the last change of mode, or the last [`Step::Try`] that kept the mode.
     settled: u32,
+    /// Camera mode was left on a jump within half a second: it gains nothing on this content.
+    futile: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +117,18 @@ const CUTS: u32 = 3;
 const CUT_GAP: u32 = 4;
 /// A P frame of this many frames' bits has met a jump or a cut. Steady motion stays under 2.5.
 const BIG_FRAMES: u64 = 3;
+
+/// The IDRs in a row with one more nobody asked for, `gap` frames after the last. Once camera mode
+/// was futile, only those at most two frames apart count. Unrelated pictures further apart cost as
+/// much in camera mode, and would go there and back again.
+fn cuts(run: Run, gap: u32) -> u32 {
+    let near = if run.futile { CUT_GAP / 2 } else { CUT_GAP };
+    if gap <= near {
+        run.cuts + 1
+    } else {
+        1
+    }
+}
 
 /// The mode for the frame just coded, `asked` when it answers a keyframe request and `big` when
 /// it is over [`BIG_FRAMES`]. Motion of the whole picture belongs in camera mode, all else in
@@ -216,7 +230,7 @@ fn encode(enc: &mut Oh264, planes: (&[u8], &[u8], &[u8]), (w, h): (u32, u32)) ->
 
 impl OpenH264Encoder {
     /// A session writing and signalling BT.709 at `full_range` (`false` is studio), in screen
-    /// mode and at no more than [`BITRATE_CEIL`].
+    /// mode.
     pub fn open(
         format: PixelFormat,
         width: u32,
@@ -225,6 +239,22 @@ impl OpenH264Encoder {
         bitrate_bps: u64,
         full_range: bool,
         knobs: &Knobs,
+    ) -> Result<Self> {
+        let spec = Spec {
+            fps,
+            bitrate_bps,
+            intra_period: intra_period_frames(fps, knobs.oh264_gop),
+            full_range,
+        };
+        Self::start(Mode::Screen, spec, format, (width, height))
+    }
+
+    /// A session of `spec` in `mode`, at no more than [`BITRATE_CEIL`].
+    fn start(
+        mode: Mode,
+        spec: Spec,
+        format: PixelFormat,
+        (width, height): (u32, u32),
     ) -> Result<Self> {
         // `validate_dimensions` already passed (even, ≤ 4096). Refuse here, at
         // `open`, the 4096-wide modes this encoder cannot serve.
@@ -236,16 +266,14 @@ impl OpenH264Encoder {
              resolution, or use a host with a hardware encoder"
         );
         let spec = Spec {
-            fps,
-            bitrate_bps: bitrate_bps.min(BITRATE_CEIL),
-            intra_period: intra_period_frames(fps, knobs.oh264_gop),
-            full_range,
+            bitrate_bps: spec.bitrate_bps.min(BITRATE_CEIL),
+            ..spec
         };
-        let mode = Mode::Screen;
         let enc = library(mode, spec)?;
         let (w, h) = (width as usize, height as usize);
         tracing::info!(
-            "openh264 software encoder: {width}x{height}@{fps} {} Mbps (Baseline)",
+            "openh264 software encoder: {width}x{height}@{} {} Mbps (Baseline)",
+            spec.fps,
             spec.bitrate_bps / 1_000_000
         );
         Ok(Self {
@@ -270,6 +298,8 @@ impl OpenH264Encoder {
     fn follow(&mut self, coded: Coded, asked: bool) -> Coded {
         let (spec, run) = (self.spec, &mut self.run);
         run.settled += 1;
+        // Four seconds in a mode are long enough for other content.
+        run.futile &= run.settled < 4 * spec.fps;
         if self.mode == Mode::Camera {
             let changed = changed_percent(&self.y_plane, self.width as usize, &mut self.seen);
             // Screen mode codes an IDR from four fifths up.
@@ -280,13 +310,7 @@ impl OpenH264Encoder {
         run.since_idr = if coded.idr { Some(0) } else { gap };
         if let (true, false, Some(gap)) = (coded.idr, asked, gap) {
             let due = spec.intra_period != 0 && gap >= spec.intra_period;
-            run.cuts = if due {
-                0
-            } else if gap <= CUT_GAP {
-                run.cuts + 1
-            } else {
-                1
-            };
+            run.cuts = if due { 0 } else { cuts(*run, gap) };
         }
         let frame_bytes = spec.bitrate_bps / 8 / u64::from(spec.fps.max(1));
         let big = !coded.idr && coded.data.len() as u64 >= frame_bytes * BIG_FRAMES;
@@ -294,6 +318,7 @@ impl OpenH264Encoder {
         if step == Step::Stay {
             return coded;
         }
+        let futile = step == Step::Try && run.settled < spec.fps / 2;
         run.settled = 0;
         run.cuts = 0;
         let to = match self.mode {
@@ -313,6 +338,7 @@ impl OpenH264Encoder {
                 self.mode = to;
                 self.run = Run {
                     since_idr: Some(0),
+                    futile,
                     ..Run::default()
                 };
                 idr
@@ -438,21 +464,17 @@ impl Encoder for OpenH264Encoder {
         Ok(()) // synchronous: nothing buffered
     }
 
-    /// The next encoder opens in the mode this one has reached, so a new bitrate in the middle of
-    /// motion does not start with screen mode's IDRs.
+    /// The next encoder goes on in this one's mode, run of frames and intra period, so a new bitrate
+    /// in the middle of motion does not start with screen mode's IDRs.
     fn hand_over(&mut self, p: &OpenParams) -> Option<Box<dyn Encoder>> {
-        let mut next = Self::open(
-            p.format,
-            p.width,
-            p.height,
-            p.fps,
-            p.bitrate_bps,
-            p.full_range,
-            &Knobs::from_env(),
-        )
-        .ok()?;
-        next.enc = library(self.mode, next.spec).ok()?;
-        next.mode = self.mode;
+        let spec = Spec {
+            fps: p.fps,
+            bitrate_bps: p.bitrate_bps,
+            full_range: p.full_range,
+            ..self.spec
+        };
+        let mut next = Self::start(self.mode, spec, p.format, (p.width, p.height)).ok()?;
+        next.run = self.run;
         Some(Box::new(next))
     }
 
@@ -891,6 +913,7 @@ mod tests {
             still,
             settled,
             since_idr: Some(9),
+            ..Run::default()
         };
         for (mode, run, asked, big, want) in [
             // A cut or two stay, a run of them moves.
@@ -926,6 +949,22 @@ mod tests {
                 "{mode:?} {run:?} asked={asked} big={big}"
             );
         }
+        // The IDRs in a row with one more, `gap` frames after the last.
+        for (futile, gap, want) in [
+            (false, 1, CUTS),
+            (false, CUT_GAP, CUTS),
+            (false, CUT_GAP + 1, 1),
+            // Camera mode gained nothing: only faster motion than that tries it again.
+            (true, CUT_GAP / 2, CUTS),
+            (true, CUT_GAP / 2 + 1, 1),
+        ] {
+            let run = Run {
+                cuts: CUTS - 1,
+                futile,
+                ..Run::default()
+            };
+            assert_eq!(cuts(run, gap), want, "futile={futile} gap={gap}");
+        }
     }
 
     const PAN: (u32, u32) = (640, 360);
@@ -936,13 +975,14 @@ mod tests {
     }
 
     /// A field of 8-pixel squares, `shift` pixels along: every block of it changes with `shift`.
-    /// `seed` is the field.
+    /// `seed` is the field; two of them half a million apart have nothing in common.
     fn squares(seed: u32, shift: u32) -> CapturedFrame {
         let (w, h) = PAN;
         let mut px = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h {
             for x in 0..w {
                 let cell = (y / 8 * 977 + (x + shift) / 8 + seed).wrapping_mul(0x9e37_79b1);
+                let cell = (cell ^ cell >> 15).wrapping_mul(0x85eb_ca6b);
                 px.extend_from_slice(&[(cell >> 25) as u8 + 64; 4]);
             }
         }
@@ -954,6 +994,26 @@ mod tests {
             format: PixelFormat::Bgrx,
             payload: FramePayload::Cpu(px),
             cursor: None,
+        }
+    }
+
+    /// What the host asks of the next encoder at a new rate.
+    fn at_rate(bitrate_bps: u64) -> OpenParams {
+        let (width, height) = PAN;
+        OpenParams {
+            codec: crate::Codec::H264,
+            format: PixelFormat::Bgrx,
+            width,
+            height,
+            fps: 60,
+            bitrate_bps,
+            cuda: false,
+            bit_depth: 8,
+            hdr: false,
+            chroma: crate::ChromaFormat::Yuv420,
+            cursor_blend: false,
+            slices: 1,
+            full_range: true,
         }
     }
 
@@ -998,21 +1058,70 @@ mod tests {
             }
         }
         assert!(sets.iter().all(|s| *s == sets[0]), "{sets:?}");
+        assert!(!enc.run.futile, "camera mode lasted over half a second");
     }
 
     #[test]
     fn a_requested_keyframe_leaves_camera_mode_unless_the_pan_goes_on() {
         let mut enc = session(&Knobs::from_env());
-        assert_eq!(pan(&mut enc, 0, 40), [0, 1, 2, 3]);
+        assert_eq!(pan(&mut enc, 0, 10), [0, 1, 2, 3]);
         enc.request_keyframe();
-        assert_eq!(pan(&mut enc, 40, 10), [40]);
+        assert_eq!(pan(&mut enc, 10, 5), [10]);
         assert_eq!(enc.mode, Mode::Camera);
         for _ in 0..10 {
-            assert!(!au(&mut enc, &squares(1, 245)).keyframe);
+            assert!(!au(&mut enc, &squares(1, 70)).keyframe);
         }
         enc.request_keyframe();
-        assert!(au(&mut enc, &squares(1, 245)).keyframe);
+        assert!(au(&mut enc, &squares(1, 70)).keyframe);
         assert_eq!(enc.mode, Mode::Screen);
+        assert!(!enc.run.futile, "no jump ended this short stay");
+    }
+
+    /// Unrelated pictures at a low rate are keyframes in one mode and as large in the other. They
+    /// try camera mode once, also over a new bitrate, and a pan after them gets there at once.
+    #[test]
+    fn unrelated_pictures_try_camera_mode_once() {
+        for every in [3, 4, 5, 6] {
+            let picture = |i: usize| squares(i as u32 / every * 500_000, 0);
+            let mut enc = session(&Knobs::from_env());
+            let (mut moves, mut mode) = (0, enc.mode);
+            for i in 0..231 {
+                au(&mut enc, &picture(i));
+                moves += u32::from(std::mem::replace(&mut mode, enc.mode) != enc.mode);
+            }
+            assert!(moves <= 2, "every {every}: {moves} moves");
+            assert_eq!(enc.mode, Mode::Screen, "every {every}");
+            let mut next = enc.hand_over(&at_rate(1_000_000)).expect("hand over");
+            let keyframes: Vec<usize> = (0..36)
+                .filter(|&i| au(&mut *next, &picture(i)).keyframe)
+                .collect();
+            let new: Vec<usize> = (0..36).step_by(every as usize).collect();
+            assert_eq!(keyframes, new, "every {every}: the next encoder");
+            pan(&mut enc, 0, 6);
+            assert_eq!(enc.mode, Mode::Camera, "every {every}: the pan");
+        }
+    }
+
+    /// The next encoder goes on counting them: a pan at a third of the rate gets to camera mode.
+    #[test]
+    fn four_seconds_in_a_mode_forget_a_futile_try() {
+        let mut enc = session(&Knobs::from_env());
+        let tried = Run {
+            futile: true,
+            settled: 4 * 60 - 2,
+            ..Run::default()
+        };
+        enc.run = tried;
+        for futile in [true, false] {
+            au(&mut enc, &squares(1, 0));
+            assert_eq!(enc.run.futile, futile);
+        }
+        enc.run = tried;
+        let mut next = enc.hand_over(&at_rate(1_000_000)).expect("hand over");
+        let last = (0..36)
+            .filter(|&i| au(&mut *next, &squares(1, i / 3 * 5)).keyframe)
+            .max();
+        assert!(last < Some(15), "keyframes up to frame {last:?}");
     }
 
     /// A second of rest costs one keyframe.
@@ -1037,30 +1146,17 @@ mod tests {
         assert_eq!((keyframes, enc.mode), (10, Mode::Screen));
     }
 
-    /// The next encoder runs at the new rate and starts the pan with its opening IDR alone.
+    /// The next encoder runs at the new rate and starts the pan with its opening IDR alone. The
+    /// one after it is due by the intra period the first was opened with.
     #[test]
     fn a_new_bitrate_keeps_the_mode() {
-        let mut enc = session(&Knobs::from_env());
+        let mut enc = session(&Knobs {
+            oh264_gop: Some(25),
+            ..Knobs::from_env()
+        });
         pan(&mut enc, 0, 20);
-        let (width, height) = PAN;
-        let mut next = enc
-            .hand_over(&OpenParams {
-                codec: crate::Codec::H264,
-                format: PixelFormat::Bgrx,
-                width,
-                height,
-                fps: 60,
-                bitrate_bps: 6_000_000,
-                cuda: false,
-                bit_depth: 8,
-                hdr: false,
-                chroma: crate::ChromaFormat::Yuv420,
-                cursor_blend: false,
-                slices: 1,
-                full_range: true,
-            })
-            .expect("hand over");
+        let mut next = enc.hand_over(&at_rate(6_000_000)).expect("hand over");
         assert_eq!(next.applied_bitrate_bps(), Some(6_000_000));
-        assert_eq!(pan(&mut *next, 20, 20), [20]);
+        assert_eq!(pan(&mut *next, 20, 40), [20, 45]);
     }
 }
