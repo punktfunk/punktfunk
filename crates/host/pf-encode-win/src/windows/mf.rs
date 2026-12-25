@@ -17,7 +17,7 @@
 
 use super::{ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps};
 use crate::parameter_sets::parameter_set_prefix;
-use crate::retrieve::AuQueue;
+use crate::retrieve::{AuQueue, Ready};
 use crate::stall::{poll_budget_ms, Rebuild, Stall};
 use anyhow::{anyhow, bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
@@ -41,21 +41,22 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, CODECAPI_AVScenarioInfo,
     ICodecAPI, IMF2DBuffer, IMFActivate, IMFAsyncCallback, IMFAsyncCallback_Impl, IMFAsyncResult,
     IMFAttributes, IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFMediaType, IMFSample,
-    IMFShutdown, IMFTransform, METransformHaveOutput, METransformNeedInput, MFCreateAttributes,
-    MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateSample,
-    MFMediaType_Video, MFNominalRange_0_255, MFNominalRange_16_235, MFSampleExtension_CleanPoint,
-    MFStartup, MFTEnum2, MFT_FRIENDLY_NAME_Attribute, MFVideoFormat_H264, MFVideoFormat_HEVC,
-    MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
-    MFVideoTransferMatrix_BT709, MFSTARTUP_LITE, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_MESSAGE_COMMAND_DRAIN,
-    MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
-    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_REGISTER_TYPE_INFO, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
-    MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES,
-    MF_MT_YUV_MATRIX, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
+    IMFShutdown, IMFTransform, MEExtendedType, METransformHaveOutput, METransformNeedInput,
+    MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType,
+    MFCreateSample, MFMediaType_Video, MFNominalRange_0_255, MFNominalRange_16_235,
+    MFSampleExtension_CleanPoint, MFStartup, MFTEnum2, MFT_FRIENDLY_NAME_Attribute,
+    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
+    MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709, MFSTARTUP_LITE,
+    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG_HARDWARE,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
+    MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
+    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MF_E_NOTACCEPTING,
+    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
+    MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_SA_D3D11_AWARE,
+    MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 use windows::Win32::System::Variant::VARIANT;
@@ -72,6 +73,10 @@ const IN_FLIGHT_MAX: usize = 4;
 /// Drain budget for a starved event pump. One frame's encode time over, far under the
 /// session watchdog's ~2 s floor.
 const BUSY_BUDGET: Duration = Duration::from_millis(200);
+
+/// Queued into the MFT's own event queue between two streams: whatever that queue still held of
+/// the old stream has been handled once the event sink sees it.
+const OLD_STREAM_OVER: GUID = GUID::from_u128(0x9d3f5c1e_7a52_4b0e_8f64_2c1b7e0a93d5);
 
 /// 100-ns ticks per second — MF's sample-time unit.
 const HNS_PER_SEC: i64 = 10_000_000;
@@ -389,14 +394,16 @@ struct Shared {
     mft: IMFTransform,
     events: IMFMediaEventGenerator,
     codec: Codec,
+    /// Set once the sink has seen [`OLD_STREAM_OVER`].
+    old_stream_over: Ready,
     q: AuQueue<PendingMeta, MfState>,
 }
 
 // SAFETY: the MFT and its event generator are the free-threaded objects the async MFT model
 // requires — that model is precisely "ProcessInput on the caller's thread, ProcessOutput from the
-// event callback". Everything mutable is behind `q`.
+// event callback". Everything mutable is behind `q` or an OS event.
 unsafe impl Send for Shared {}
-// SAFETY: as above — every field is either immutable or behind the mutex.
+// SAFETY: as above — every field is immutable, behind the mutex, or synchronized by itself.
 unsafe impl Sync for Shared {}
 
 /// The event sink an async MFT calls back on. Re-arms itself until the generator says the MFT is
@@ -431,6 +438,11 @@ impl IMFAsyncCallback_Impl for EventSink_Impl {
                 Ok(au) => shared.q.publish(&mut shared.q.lock(), au),
                 Err(e) => shared.q.fail(&mut shared.q.lock(), || format!("{e:#}")),
             }
+        } else if kind == MEExtendedType.0 {
+            // SAFETY: plain accessor on the owned event.
+            if unsafe { event.GetExtendedType() }.is_ok_and(|id| id == OLD_STREAM_OVER) {
+                shared.old_stream_over.set();
+            }
         }
         // SAFETY: re-arming with the same callback is the documented loop; a shut-down generator
         // refuses, which is how the chain ends.
@@ -441,6 +453,28 @@ impl IMFAsyncCallback_Impl for EventSink_Impl {
         }
         Ok(())
     }
+}
+
+/// Arm the event sink on a configured MFT. From here the callback is the only reader of the
+/// generator, so every `NeedInput` and `HaveOutput` lands in [`Shared::q`].
+fn arm(
+    mft: IMFTransform,
+    events: IMFMediaEventGenerator,
+    codec: Codec,
+) -> Result<(Arc<Shared>, IMFAsyncCallback)> {
+    let shared = Arc::new(Shared {
+        mft,
+        events,
+        codec,
+        old_stream_over: Ready::new().context("CreateEvent (stream restart)")?,
+        q: AuQueue::new("Media Foundation")?,
+    });
+    let sink = IMFAsyncCallback::from(EventSink(shared.clone()));
+    // SAFETY: `shared.events` is the live MFT's generator and `sink` is a callback that outlives
+    // the request: the caller keeps one reference and the generator the other.
+    unsafe { shared.events.BeginGetEvent(&sink, None) }
+        .context("IMFMediaEventGenerator::BeginGetEvent")?;
+    Ok((shared, sink))
 }
 
 struct Inner {
@@ -465,6 +499,49 @@ struct Inner {
     frames_submitted: u64,
 }
 
+impl Inner {
+    /// Restart the stream in place. The MFT drops the frames it holds, what is owed or finished
+    /// is forfeited, and the next frame opens a new stream. An error leaves the MFT unusable:
+    /// drop it.
+    fn restart(&mut self) -> Result<()> {
+        let s = &self.shared;
+        s.old_stream_over.clear();
+        // SAFETY: the MFT and its generator are live on this thread. Flush, then the end of
+        // streaming, is the documented order; the event takes a static GUID and no value.
+        unsafe {
+            self.mft
+                .ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0)
+                .context("MFT_MESSAGE_COMMAND_FLUSH")?;
+            self.mft
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0)
+                .context("MFT_MESSAGE_NOTIFY_END_STREAMING")?;
+            s.events
+                .QueueEvent(MEExtendedType.0 as u32, &OLD_STREAM_OVER, S_OK, ptr::null())
+                .context("IMFMediaEventGenerator::QueueEvent")?;
+        }
+        // The sink takes events in order and one at a time, so past this one no callback is
+        // still inside the old stream, and what it left behind is cleared here. The MFT asks for
+        // no input between a flush and the next start, so the count is zero until then.
+        anyhow::ensure!(
+            s.old_stream_over.wait(BUSY_BUDGET.as_millis() as u32),
+            "the old stream's events did not end within {} ms",
+            BUSY_BUDGET.as_millis()
+        );
+        s.q.lock().extra.need_input = 0;
+        s.q.reset();
+        self.frames_submitted = 0;
+        // SAFETY: as above, two synchronous no-argument messages.
+        unsafe {
+            self.mft
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+                .context("MFT_MESSAGE_NOTIFY_BEGIN_STREAMING")?;
+            self.mft
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+                .context("MFT_MESSAGE_NOTIFY_START_OF_STREAM")
+        }
+    }
+}
+
 impl Drop for Inner {
     /// An async MFT must be shut down before its last release, and an activation object
     /// shuts down what it created. Releasing without either leaks the vendor MFT's worker
@@ -485,28 +562,27 @@ impl Drop for Inner {
 /// Drain one `METransformHaveOutput`: `ProcessOutput`, copy the bitstream out, pair it with
 /// the oldest submitted frame.
 fn process_output(shared: &Shared) -> Result<EncodedFrame> {
+    let mut out = [MFT_OUTPUT_DATA_BUFFER {
+        dwStreamID: 0,
+        pSample: ManuallyDrop::new(None),
+        dwStatus: 0,
+        pEvents: ManuallyDrop::new(None),
+    }];
+    let mut status = 0u32;
+    // SAFETY: the MFT is live on this thread and owes exactly one output per HaveOutput event;
+    // both out-params are live locals.
+    let call = unsafe { shared.mft.ProcessOutput(0, &mut out, &mut status) };
+    // The sample and the event collection are the MFT's allocations: take both out of their
+    // `ManuallyDrop` whatever the call answered, so each is released once.
+    let [out] = out;
+    let sample: Option<IMFSample> = ManuallyDrop::into_inner(out.pSample);
+    drop(ManuallyDrop::into_inner(out.pEvents));
     // The MFT has handed this frame over, so its entry is spent whatever the payload turns
     // out to be — a failed ProcessOutput included. Popping only on the success path would pair
     // every later AU with the wrong frame's timestamp for the rest of the session.
     let meta = shared.q.lock().pending.pop_front();
-    // SAFETY: the MFT is live on this thread and owes exactly one output per HaveOutput
-    // event. `MFT_OUTPUT_DATA_BUFFER`'s `ManuallyDrop` members are reclaimed with
-    // `ManuallyDrop::take` on every path, so the sample and the event collection the MFT
-    // allocated are released exactly once.
-    let sample = unsafe {
-        let mut out = [MFT_OUTPUT_DATA_BUFFER {
-            dwStreamID: 0,
-            pSample: ManuallyDrop::new(None),
-            dwStatus: 0,
-            pEvents: ManuallyDrop::new(None),
-        }];
-        let mut status = 0u32;
-        let call = shared.mft.ProcessOutput(0, &mut out, &mut status);
-        let sample: Option<IMFSample> = ManuallyDrop::take(&mut out[0].pSample);
-        let _events = ManuallyDrop::take(&mut out[0].pEvents);
-        call.context("IMFTransform::ProcessOutput")?;
-        sample.ok_or_else(|| anyhow!("MFT signalled HaveOutput with no sample"))?
-    };
+    call.context("IMFTransform::ProcessOutput")?;
+    let sample = sample.ok_or_else(|| anyhow!("MFT signalled HaveOutput with no sample"))?;
     // SAFETY: `sample` is owned here. The `Lock`ed pointer is read only for the length the
     // same call reported, and the buffer is unlocked before it drops.
     let (data, keyframe) = unsafe {
@@ -822,28 +898,9 @@ impl MfEncoder {
             device = %format_args!("{:#x}", dev_raw as usize),
             "Media Foundation encode active (async MFT, zero-copy D3D11 NV12)"
         );
-        // Everything from here to the `Inner` below can still fail, and until that value exists
-        // `Inner::drop` — the only thing that shuts the MFT down — is not armed. Bind the
-        // prelude so a failure gets the same `ShutdownObject` the activation arm above does;
-        // releasing an activated MFT without it leaks the vendor's worker threads and GPU
-        // allocations for the life of the process.
-        let armed = (|| -> Result<(Arc<Shared>, IMFAsyncCallback)> {
-            let shared = Arc::new(Shared {
-                mft: mft.clone(),
-                events,
-                codec: self.codec,
-                q: AuQueue::new("Media Foundation")?,
-            });
-            // Arm the event sink. From here the callback is the only reader of the generator, so
-            // every `NeedInput` and `HaveOutput` lands in `shared.q` rather than in a pump.
-            let sink = IMFAsyncCallback::from(EventSink(shared.clone()));
-            // SAFETY: `shared.events` is the live MFT's generator and `sink` is a callback that
-            // outlives the request (both this `Inner` and the generator hold a reference).
-            unsafe { shared.events.BeginGetEvent(&sink, None) }
-                .context("IMFMediaEventGenerator::BeginGetEvent")?;
-            Ok((shared, sink))
-        })();
-        let (shared, sink) = match armed {
+        // Until the `Inner` below exists nothing shuts the MFT down, so a failure here gets the
+        // same `ShutdownObject` the activation arm above does.
+        let (shared, sink) = match arm(mft.clone(), events, self.codec) {
             Ok(pair) => pair,
             Err(e) => {
                 // SAFETY: the activation object is live; this is its last use on this path.
@@ -870,8 +927,8 @@ impl MfEncoder {
     }
 }
 
-impl Encoder for MfEncoder {
-    fn submit(&mut self, captured: &CapturedFrame) -> Result<()> {
+impl MfEncoder {
+    fn try_submit(&mut self, captured: &CapturedFrame) -> Result<()> {
         anyhow::ensure!(
             captured.width == self.width && captured.height == self.height,
             "captured frame {}x{} != encoder {}x{}",
@@ -905,12 +962,10 @@ impl Encoder for MfEncoder {
         let q = &inner.shared.q;
         q.wait_until(BUSY_BUDGET, "Media Foundation output", |o| {
             o.pending.len() < IN_FLIGHT_MAX
-        })
-        .inspect_err(|_| self.force_kf = true)?;
+        })?;
         q.wait_until(BUSY_BUDGET, "Media Foundation input credit", |o| {
             o.extra.need_input > 0
-        })
-        .inspect_err(|_| self.force_kf = true)?;
+        })?;
         let slot = inner.next;
         inner.next = (inner.next + 1) % RING;
         // SAFETY: single encode thread against the live MFT. The ring texture is owned
@@ -963,17 +1018,41 @@ impl Encoder for MfEncoder {
             inner.mft.ProcessInput(0, &sample, 0)
         };
         if let Err(e) = submitted {
-            // The MFT never took it, so take the entry back off.
-            inner.shared.q.lock().pending.pop_back();
-            self.force_kf = true;
+            // The MFT never took the frame, so take its entry back off. An async MFT answers
+            // MF_E_NOTACCEPTING to a call no METransformNeedInput asked for: that credit was
+            // stale and stays spent. After any other refusal the MFT still wants a frame.
+            let mut g = inner.shared.q.lock();
+            g.pending.pop_back();
+            g.extra.need_input += u32::from(e.code() != MF_E_NOTACCEPTING);
             bail!("IMFTransform::ProcessInput: {e}");
         }
         inner.frames_submitted += 1;
         Ok(())
     }
+}
+
+impl Encoder for MfEncoder {
+    /// A frame the MFT did not take leaves the next one forced, so a keyframe asked for here is
+    /// never lost.
+    fn submit(&mut self, captured: &CapturedFrame) -> Result<()> {
+        let submitted = self.try_submit(captured);
+        if submitted.is_err() {
+            self.force_kf = true;
+        }
+        submitted
+    }
 
     fn request_keyframe(&mut self) {
         self.force_kf = true;
+    }
+
+    /// The MFT asked for a frame and has room for its unit, so `submit` would not wait. True
+    /// before the MFT exists: the first submit builds it.
+    fn can_submit(&self) -> bool {
+        self.inner.as_ref().is_none_or(|i| {
+            let g = i.shared.q.lock();
+            g.extra.need_input > 0 && g.pending.len() < IN_FLIGHT_MAX
+        })
     }
 
     fn caps(&self) -> EncoderCaps {
@@ -1014,8 +1093,9 @@ impl Encoder for MfEncoder {
         self.inner.as_ref().map(|i| i.shared.q.raw())
     }
 
-    /// Stall recovery: flush and restart streaming in place, or drop the MFT when
-    /// [`Stall::reset`] says reopen, so the next submit activates a fresh one.
+    /// Start over after a failed submit or poll, or a stall, with every owed frame forfeited:
+    /// [`Inner::restart`], or a fresh MFT at the next submit when a restart is not enough. The
+    /// next AU is a key frame either way.
     fn reset(&mut self) -> bool {
         self.force_kf = true;
         let (stall, rebuild) = self.stall.reset();
@@ -1023,51 +1103,21 @@ impl Encoder for MfEncoder {
         let Some(inner) = self.inner.as_mut() else {
             return true;
         };
-        if rebuild == Rebuild::Reopen {
-            tracing::warn!(
-                "Media Foundation stall persisted across an in-place restart — dropping the MFT, \
-                 reopening lazily (next submit)"
-            );
-            self.inner = None;
-            self.bound_device = 0;
-            return true;
-        }
-        // SAFETY: the MFT is live on this thread; flush + stream restart is the documented
-        // recovery order, and each message is a synchronous no-argument call.
-        let stopped = unsafe {
-            inner
-                .mft
-                .ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0)
-                .and_then(|()| {
-                    inner
-                        .mft
-                        .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0)
-                })
-        };
-        // The flush voided every in-flight frame and the queued events that named them. The
-        // callback stays armed across it (the generator is the MFT's), so clear BETWEEN the stop
-        // and the restart: the restart issues fresh METransformNeedInput on the MFT's thread,
-        // and a clear after it would drop that credit.
-        inner.shared.q.lock().extra.need_input = 0;
-        inner.shared.q.reset();
-        // SAFETY: as above — synchronous no-argument messages on a live MFT.
-        let restarted = stopped.and_then(|()| unsafe {
-            inner
-                .mft
-                .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
-                .and_then(|()| {
-                    inner
-                        .mft
-                        .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
-                })
-        });
-        inner.frames_submitted = 0;
-        if let Err(e) = restarted {
-            tracing::warn!(error = %e, "Media Foundation in-place restart failed — dropping the MFT");
-            self.inner = None;
-            self.bound_device = 0;
+        let restarted = if rebuild == Rebuild::Reopen {
+            Err(anyhow!("no access unit since the last restart"))
         } else {
-            tracing::info!("Media Foundation encoder restarted in place (flush + begin streaming)");
+            inner.restart()
+        };
+        match restarted {
+            Ok(()) => tracing::info!("Media Foundation encoder restarted in place"),
+            Err(e) => {
+                tracing::warn!(
+                    reason = %format!("{e:#}"),
+                    "Media Foundation encoder dropped — the next frame opens a fresh one"
+                );
+                self.inner = None;
+                self.bound_device = 0;
+            }
         }
         true
     }
@@ -1151,6 +1201,17 @@ pub fn probe_has_hardware_encoder(adapter_luid: Option<LUID>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::smoke_d3d11::nv12_texture;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use windows::core::{Ref, HRESULT};
+    use windows::Win32::Foundation::{E_FAIL, E_UNEXPECTED};
+    use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11CreateDevice, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+        D3D11_SDK_VERSION,
+    };
+    use windows::Win32::Media::MediaFoundation::*;
 
     /// Enumeration must not crash; no MFT → empty list or a clean error.
     #[test]
@@ -1202,6 +1263,8 @@ mod tests {
         data: Vec<u8>,
     }
 
+    const INPUT_BIND: u32 = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
+
     /// Live encode on whatever MFT this box has. `None` = skip. `on_frame` runs before
     /// each submit, so a test can retarget or force mid-stream.
     fn drive_live(
@@ -1209,11 +1272,6 @@ mod tests {
         frames: u32,
         mut on_frame: impl FnMut(&mut MfEncoder, u32),
     ) -> Option<Vec<AuMeta>> {
-        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
-        use windows::Win32::Graphics::Direct3D11::{
-            D3D11CreateDevice, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
-        };
-
         init_tracing();
         // SAFETY: self-contained harness owning every COM handle it creates;
         // `D3D11CreateDevice` fills `device` only on success, and the NV12 texture is
@@ -1425,5 +1483,362 @@ mod tests {
             "no IDR near the forced frame (keyframes at {forced:?}) — this MFT ignores \
              AVEncVideoForceKeyFrame; loss recovery must fall back to a periodic GOP"
         );
+    }
+
+    /// How [`FakeMft`] behaves, and what it holds.
+    #[derive(Default)]
+    struct Script {
+        /// Whether each frame taken becomes a key frame, for the units not collected yet.
+        units: VecDeque<bool>,
+        opening: bool,
+        /// Answer the next `ProcessInput` with this.
+        refuse: Option<HRESULT>,
+        /// Keep every `ProcessOutput` inside the call until a flush.
+        hold_output: bool,
+    }
+
+    /// An async MFT that keeps Microsoft's event rules: a request for input at the start of a
+    /// stream and after each frame taken, and one `HaveOutput` per unit.
+    #[implement(IMFTransform, IMFMediaEventGenerator)]
+    struct FakeMft {
+        events: IMFMediaEventQueue,
+        script: Arc<Mutex<Script>>,
+    }
+
+    impl FakeMft {
+        fn announce(&self, kind: MF_EVENT_TYPE) -> windows::core::Result<()> {
+            // SAFETY: a plain event without a value on the fake's own live queue.
+            unsafe {
+                self.events
+                    .QueueEventParamVar(kind.0 as u32, &GUID::zeroed(), S_OK, ptr::null())
+            }
+        }
+    }
+
+    impl IMFMediaEventGenerator_Impl for FakeMft_Impl {
+        fn GetEvent(
+            &self,
+            _: MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS,
+        ) -> windows::core::Result<IMFMediaEvent> {
+            Err(E_NOTIMPL.into())
+        }
+        fn BeginGetEvent(
+            &self,
+            callback: Ref<IMFAsyncCallback>,
+            state: Ref<windows::core::IUnknown>,
+        ) -> windows::core::Result<()> {
+            // SAFETY: forwards the caller's own arguments to the live queue.
+            unsafe { self.events.BeginGetEvent(callback.as_ref(), state.as_ref()) }
+        }
+        fn EndGetEvent(&self, result: Ref<IMFAsyncResult>) -> windows::core::Result<IMFMediaEvent> {
+            // SAFETY: as above.
+            unsafe { self.events.EndGetEvent(result.as_ref()) }
+        }
+        fn QueueEvent(
+            &self,
+            kind: u32,
+            extended: *const GUID,
+            status: HRESULT,
+            value: *const windows::Win32::System::Com::StructuredStorage::PROPVARIANT,
+        ) -> windows::core::Result<()> {
+            // SAFETY: as above.
+            unsafe {
+                self.events
+                    .QueueEventParamVar(kind, extended, status, value)
+            }
+        }
+    }
+
+    impl IMFTransform_Impl for FakeMft_Impl {
+        fn ProcessMessage(&self, message: MFT_MESSAGE_TYPE, _: usize) -> windows::core::Result<()> {
+            let mut s = self.script.lock().unwrap();
+            if message == MFT_MESSAGE_COMMAND_FLUSH {
+                s.units.clear();
+                s.hold_output = false;
+            }
+            if message == MFT_MESSAGE_NOTIFY_START_OF_STREAM {
+                s.opening = true;
+                self.announce(METransformNeedInput)?;
+            }
+            Ok(())
+        }
+        fn ProcessInput(&self, _: u32, _: Ref<IMFSample>, _: u32) -> windows::core::Result<()> {
+            let mut s = self.script.lock().unwrap();
+            if let Some(refused) = s.refuse.take() {
+                return Err(refused.into());
+            }
+            let key = std::mem::take(&mut s.opening);
+            s.units.push_back(key);
+            self.announce(METransformNeedInput)?;
+            self.announce(METransformHaveOutput)
+        }
+        fn ProcessOutput(
+            &self,
+            _: u32,
+            _: u32,
+            out: *mut MFT_OUTPUT_DATA_BUFFER,
+            _: *mut u32,
+        ) -> windows::core::Result<()> {
+            let unit = self.script.lock().unwrap().units.pop_front();
+            let key = unit.ok_or(E_UNEXPECTED)?;
+            while self.script.lock().unwrap().hold_output {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let au: &[u8] = if key { &IDR } else { &[0, 0, 0, 1, 0x41, 9] };
+            // SAFETY: the buffer holds `au.len()` bytes and is written while locked; `out` is the
+            // caller's one buffer, whose empty `pSample` this replaces.
+            unsafe {
+                let buffer = MFCreateMemoryBuffer(au.len() as u32)?;
+                let mut p = ptr::null_mut();
+                buffer.Lock(&mut p, None, None)?;
+                p.copy_from_nonoverlapping(au.as_ptr(), au.len());
+                buffer.Unlock()?;
+                buffer.SetCurrentLength(au.len() as u32)?;
+                let sample = MFCreateSample()?;
+                sample.AddBuffer(&buffer)?;
+                sample.SetUINT32(&MFSampleExtension_CleanPoint, u32::from(key))?;
+                (*out).pSample = ManuallyDrop::new(Some(sample));
+            }
+            Ok(())
+        }
+        fn GetOutputAvailableType(&self, _: u32, _: u32) -> windows::core::Result<IMFMediaType> {
+            Err(E_NOTIMPL.into())
+        }
+        fn SetOutputType(&self, _: u32, _: Ref<IMFMediaType>, _: u32) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetOutputCurrentType(&self, _: u32) -> windows::core::Result<IMFMediaType> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetStreamLimits(
+            &self,
+            _: *mut u32,
+            _: *mut u32,
+            _: *mut u32,
+            _: *mut u32,
+        ) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetStreamCount(&self, _: *mut u32, _: *mut u32) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetStreamIDs(
+            &self,
+            _: u32,
+            _: *mut u32,
+            _: u32,
+            _: *mut u32,
+        ) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetInputStreamInfo(
+            &self,
+            _: u32,
+            _: *mut MFT_INPUT_STREAM_INFO,
+        ) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetOutputStreamInfo(&self, _: u32) -> windows::core::Result<MFT_OUTPUT_STREAM_INFO> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetAttributes(&self) -> windows::core::Result<IMFAttributes> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetInputStreamAttributes(&self, _: u32) -> windows::core::Result<IMFAttributes> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetOutputStreamAttributes(&self, _: u32) -> windows::core::Result<IMFAttributes> {
+            Err(E_NOTIMPL.into())
+        }
+        fn DeleteInputStream(&self, _: u32) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn AddInputStreams(&self, _: u32, _: *const u32) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetInputAvailableType(&self, _: u32, _: u32) -> windows::core::Result<IMFMediaType> {
+            Err(E_NOTIMPL.into())
+        }
+        fn SetInputType(&self, _: u32, _: Ref<IMFMediaType>, _: u32) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetInputCurrentType(&self, _: u32) -> windows::core::Result<IMFMediaType> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetInputStatus(&self, _: u32) -> windows::core::Result<u32> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetOutputStatus(&self) -> windows::core::Result<u32> {
+            Err(E_NOTIMPL.into())
+        }
+        fn SetOutputBounds(&self, _: i64, _: i64) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn ProcessEvent(&self, _: u32, _: Ref<IMFMediaEvent>) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    /// An H.264 IDR slice with no parameter sets.
+    const IDR: [u8; 6] = [0, 0, 0, 1, 0x65, 9];
+
+    /// An encoder that runs on [`FakeMft`] and the software D3D11 device.
+    struct Rig {
+        enc: MfEncoder,
+        script: Arc<Mutex<Script>>,
+        texture: ID3D11Texture2D,
+        device: ID3D11Device,
+    }
+
+    impl Rig {
+        fn new(script: Script) -> Rig {
+            init_tracing();
+            mf_startup().expect("MFStartup");
+            com_init_mta();
+            let mut device = None;
+            // SAFETY: the out-param fills only on success.
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_WARP,
+                    windows::Win32::Foundation::HMODULE::default(),
+                    D3D11_CREATE_DEVICE_FLAG::default(),
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    None,
+                )
+            }
+            .expect("WARP device");
+            let device: ID3D11Device = device.expect("device");
+            let texture = || nv12_texture(&device, 64, 64, None, INPUT_BIND);
+            let mut enc = MfEncoder::open(
+                Codec::H264,
+                PixelFormat::Nv12,
+                64,
+                64,
+                60,
+                2_000_000,
+                8,
+                ChromaFormat::Yuv420,
+                None,
+            )
+            .expect("open");
+            let script = Arc::new(Mutex::new(script));
+            // SAFETY: MF is started; the queue, the activation object and the fake are owned.
+            let (mft, activate, dctx) = unsafe {
+                let mft = IMFTransform::from(FakeMft {
+                    events: MFCreateEventQueue().expect("event queue"),
+                    script: script.clone(),
+                });
+                mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+                    .expect("start");
+                let activate = MFCreateTransformActivate().expect("activate");
+                (mft, activate, device.GetImmediateContext().expect("dctx"))
+            };
+            let events = mft.cast().expect("generator");
+            let (shared, sink) = arm(mft.clone(), events, enc.codec).expect("arm the sink");
+            enc.bound_device = device.as_raw() as isize;
+            enc.inner = Some(Inner {
+                shared,
+                _sink: sink,
+                mft,
+                activate,
+                codec_api: None,
+                _manager: None,
+                _device: device.clone(),
+                dctx,
+                ring: (0..RING).map(|_| texture()).collect(),
+                next: 0,
+                frames_submitted: 0,
+            });
+            let texture = texture();
+            Rig {
+                enc,
+                script,
+                texture,
+                device,
+            }
+        }
+
+        fn submit(&mut self, pts_ns: u64) -> Result<()> {
+            self.enc.submit(&CapturedFrame {
+                provenance: Default::default(),
+                width: 64,
+                height: 64,
+                pts_ns,
+                format: PixelFormat::Nv12,
+                payload: FramePayload::D3d11(pf_frame::dxgi::D3d11Frame {
+                    texture: self.texture.clone(),
+                    device: self.device.clone(),
+                    pyro: None,
+                }),
+                cursor: None,
+            })
+        }
+
+        /// The next AU or failure `poll` reports.
+        fn next(&mut self) -> Result<EncodedFrame> {
+            for _ in 0..500 {
+                if let Some(au) = self.enc.poll()? {
+                    return Ok(au);
+                }
+            }
+            panic!("no access unit and no failure");
+        }
+
+        fn wait(&self, what: &str, ready: impl Fn(&MfEncoder) -> bool) {
+            for _ in 0..5000 {
+                if ready(&self.enc) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            panic!("{what}");
+        }
+
+        fn credit(&self) -> u32 {
+            let shared = &self.enc.inner.as_ref().expect("a live MFT").shared;
+            shared.q.lock().extra.need_input
+        }
+    }
+
+    /// Two frames are in flight at the reset: the sink is inside `ProcessOutput` for the first,
+    /// and the second frame's events wait behind it.
+    #[test]
+    fn a_restart_shuts_the_old_stream_out() {
+        let mut rig = Rig::new(Script {
+            hold_output: true,
+            ..Script::default()
+        });
+        rig.submit(1).expect("submit");
+        rig.submit(2).expect("submit");
+        let event = rig.enc.ready_event();
+        assert!(rig.enc.reset());
+        assert!(rig.enc.inner.is_some(), "restarted in place");
+        assert_eq!(rig.enc.ready_event(), event);
+        for (pts, keyframe) in [(3, true), (4, false)] {
+            rig.submit(pts).expect("submit");
+            let au = rig.next().expect("unit");
+            assert_eq!((au.pts_ns, au.keyframe), (pts, keyframe));
+        }
+        rig.wait("one request for input is open", |e| e.can_submit());
+        assert_eq!(rig.credit(), 1);
+    }
+
+    #[test]
+    fn a_refused_frame_spends_only_a_stale_credit() {
+        for (refused, credit) in [(E_FAIL, 1), (MF_E_NOTACCEPTING, 0)] {
+            let mut rig = Rig::new(Script {
+                refuse: Some(refused),
+                ..Script::default()
+            });
+            rig.wait("the first request for input", |e| e.can_submit());
+            rig.submit(1).expect_err("refused");
+            assert_eq!(rig.credit(), credit, "{refused:?}");
+            assert_eq!(rig.enc.can_submit(), credit > 0);
+            assert!(rig.enc.force_kf, "the key frame is still owed");
+        }
     }
 }
