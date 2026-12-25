@@ -305,6 +305,23 @@ impl SteamStep {
         r[8..10].copy_from_slice(&self.count.to_le_bytes());
         r
     }
+
+    /// The output report that plays it on a Steam Controller 2, SDL's `MsgHapticPulse`: the id,
+    /// a bit per trackpad with the left one lowest, then the fields as in [`Self::report`]
+    /// without a gain.
+    pub fn output_report(&self) -> [u8; 8] {
+        let mut r = [0u8; 8];
+        r[0] = 0x81;
+        r[1] = match self.side {
+            0 => 0b01,
+            1 => 0b10,
+            _ => 0b11,
+        };
+        r[2..4].copy_from_slice(&self.on_us.to_le_bytes());
+        r[4..6].copy_from_slice(&self.off_us.to_le_bytes());
+        r[6..8].copy_from_slice(&self.count.to_le_bytes());
+        r
+    }
 }
 
 /// `feel` for a Steam Deck's trackpads or a Steam Controller. One pulse is a tick; a duller
@@ -546,6 +563,9 @@ mod tests {
             [0, 0x8F, 8, 1, 0x90, 1, 0, 0, 1, 0, 0]
         );
         assert!(click.report()[11..].iter().all(|&b| b == 0));
+        let sides = [0, 1, 2].map(|side| SteamStep { side, ..click }.output_report());
+        assert_eq!(sides[0], [0x81, 1, 0x90, 1, 0, 0, 1, 0]);
+        assert_eq!([sides[1][1], sides[2][1]], [2, 3], "right, then both");
         assert_eq!(steam(&left(MenuPulse::Move))[0].side, 0);
         let both = steam(&Feel::pad(MenuPulse::Move))[0];
         assert_eq!((both.side, both.count, both.off_us), (2, 1, 0));

@@ -3,9 +3,14 @@
 //! [`super::cue`] decides what each pad plays. A DualSense's coils play through a
 //! [`CuePort`], which has a thread of its own, so the worker never waits for an audio device.
 //!
+//! SDL passes no output report to a Steam Controller 2, and a Deck's pad in the menu is Steam's.
+//! Their cues go to a HID node opened beside SDL.
+//!
 //! A pad that refuses its own actuator plays its cues on the motors for as long as it is open.
 
-use super::cue::{actuator, port_over, port_plan, Actuator, CuePad, CueWrite, CueWrites, PortPlan};
+use super::cue::{
+    actuator, port_over, port_plan, Actuator, CuePad, CueWrite, CueWrites, PortPlan, PortState,
+};
 use super::feedback::is_dualsense;
 use super::worker::speaker_route_packet;
 use crate::ds5::Ds5Feedback;
@@ -15,7 +20,8 @@ use crate::sc2_capture::Dev;
 use crate::settings::Settings;
 use crate::switch_rumble::Pacer;
 use crate::trust::FileStamp;
-use punktfunk_core::quic::HID_RAW_FEATURE;
+use punktfunk_core::config::GamepadPref;
+use punktfunk_core::quic::{HID_RAW_FEATURE, HID_RAW_OUTPUT};
 use sdl3::gamepad::Gamepad;
 use sdl3::joystick::ConnectionState;
 use std::time::{Duration, Instant};
@@ -46,8 +52,9 @@ struct PadCue {
     /// What the pad's coils and speaker are set up for; `None` once a rumble muted the coils.
     armed: Option<bool>,
     pacer: Pacer,
-    /// A Deck's own controller, beside Steam's handle on it.
-    deck: Option<Dev>,
+    /// The node of a Steam Controller 2, or a Deck's own controller beside Steam's pad, opened
+    /// by a cue, and when a cue last started on it.
+    own: Option<(Dev, Instant)>,
     /// The pad refused its own actuator.
     refused: bool,
     /// When SDL's last rumble on the pad is over.
@@ -92,6 +99,9 @@ impl CuePlayer {
             }
         };
         let cue = &mut self.pads[i].1;
+        if let Some((_, used)) = &mut cue.own {
+            *used = now;
+        }
         cue.pad = what;
         cue.speaker = match speaker_active(&self.settings.pad_speaker) {
             true => f32::from(self.settings.pad_speaker_volume(key)) / 100.0,
@@ -122,11 +132,13 @@ impl CuePlayer {
         }
     }
 
-    /// The writes due on `open`, the menu pads. A pad that is no longer among them lets go of
-    /// its handles.
+    /// Ends the cues of the pads `ids` and lets go of every handle opened for them.
+    pub(super) fn close(&mut self, ids: &[u32]) {
+        self.pads.retain(|(id, _)| !ids.contains(id));
+    }
+
+    /// The writes due on `open`, the menu pads.
     pub(super) fn poll(&mut self, open: &mut [(u32, Gamepad)], now: Instant) {
-        self.pads
-            .retain(|(id, _)| open.iter().any(|(o, _)| o == id));
         for (id, cue) in &mut self.pads {
             if let Some((_, pad)) = open.iter_mut().find(|(o, _)| o == id) {
                 cue.play(pad, now);
@@ -145,7 +157,7 @@ impl PadCue {
             speaker: 0.0,
             armed: None,
             pacer: Pacer::default(),
-            deck: None,
+            own: None,
             refused: false,
             rumble_until: None,
         }
@@ -156,6 +168,10 @@ impl PadCue {
     fn play(&mut self, pad: &mut Gamepad, now: Instant) {
         self.port
             .take_if(|p| port_over(p.audio.state(), now.saturating_duration_since(p.used)));
+        self.own.take_if(|(_, used)| {
+            let since = now.saturating_duration_since(*used);
+            port_over(PortState::Open, since)
+        });
         if self.port_first && !self.try_port(pad, now) {
             return;
         }
@@ -165,7 +181,8 @@ impl PadCue {
                 self.rumble(pad, low, high, ms, now);
                 true
             }
-            Some(CueWrite::Pulse(report)) => self.pulse(pad, &report),
+            Some(CueWrite::Pulse(report)) => self.pulse(pad, HID_RAW_FEATURE, &report, now),
+            Some(CueWrite::PulseOut(report)) => self.pulse(pad, HID_RAW_OUTPUT, &report, now),
             Some(CueWrite::Switch(report)) => {
                 self.take_switch(pad, now);
                 self.pacer.take(report, now);
@@ -180,6 +197,7 @@ impl PadCue {
         if !(sent && paced) {
             tracing::info!(pref = ?self.pad.pref, error = %sdl3::get_error(), "pad refused its haptics — cues play on its motors");
             self.refused = true;
+            self.own = None;
             self.pacer = Pacer::default();
             self.writes = self.writes.take().map(|s| s.on_motors(&self.pad));
             return self.play(pad, now);
@@ -259,15 +277,20 @@ impl PadCue {
         }
     }
 
-    /// SDL's driver takes the frame for a 2015 Steam Controller. A Deck's goes to the Deck's
-    /// own controller, since the pad in the menu is Steam's.
-    fn pulse(&mut self, pad: &mut Gamepad, report: &[u8; 65]) -> bool {
-        if !self.pad.deck {
+    /// SDL's driver takes the frame for a 2015 Steam Controller. A Deck's goes to the Deck's own
+    /// controller, since the pad in the menu is Steam's. A Steam Controller 2's goes to the pad's
+    /// node, since SDL's driver takes feature reports only.
+    fn pulse(&mut self, pad: &mut Gamepad, kind: u8, report: &[u8], now: Instant) -> bool {
+        if !self.pad.deck && self.pad.pref == GamepadPref::SteamController {
             return pad.send_effect(report).is_ok();
         }
-        if self.deck.is_none() {
-            self.deck = Dev::open_deck();
+        if self.own.is_none() {
+            let dev = match self.pad.deck {
+                true => Dev::open_deck(),
+                false => pad.path().and_then(|path| Dev::open(&path)),
+            };
+            self.own = dev.map(|dev| (dev, now));
         }
-        (self.deck.as_ref()).is_some_and(|d| d.write(HID_RAW_FEATURE, report) >= 0)
+        (self.own.as_ref()).is_some_and(|(dev, _)| dev.write(kind, report) >= 0)
     }
 }

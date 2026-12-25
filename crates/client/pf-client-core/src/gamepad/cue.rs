@@ -23,7 +23,7 @@ const SWITCH_FLOOR_MS: u16 = 35;
 /// How long a Bluetooth pad's first cue waits for its port before the motors play it. The
 /// port is one open HID handle, so it is there within a few ms.
 const BT_OPEN_WAIT: Duration = Duration::from_millis(15);
-/// An audio port with no cue for this long closes.
+/// An audio port or a HID node with no cue for this long closes.
 const PORT_IDLE: Duration = Duration::from_secs(5);
 /// A port that failed is tried again by the first cue after this long.
 const PORT_RETRY: Duration = Duration::from_secs(30);
@@ -35,7 +35,7 @@ pub(super) enum Actuator {
     Coils,
     /// A Switch pad's two frequency bands, as rumble reports.
     Bands,
-    /// The trackpads of a Steam Deck or a 2015 Steam Controller, as pulse trains.
+    /// The trackpads of a Steam Deck or a Steam Controller, as pulse trains.
     Pulses,
     /// Two motors, through SDL's rumble.
     Motors,
@@ -68,7 +68,7 @@ pub(super) fn actuator(pad: &CuePad) -> Actuator {
         _ if pad.coils => Actuator::Coils,
         _ if lone_joycon(pad.usb) => Actuator::Bands,
         P::SwitchPro => Actuator::Bands,
-        P::SteamController => Actuator::Pulses,
+        P::SteamController | P::SteamController2 | P::SteamController2Puck => Actuator::Pulses,
         _ => Actuator::Motors,
     }
 }
@@ -93,6 +93,8 @@ pub(super) enum CueWrite {
     Switch([u8; switch_rumble::REPORT_LEN]),
     /// A trackpad pulse train, as the feature report that starts it.
     Pulse([u8; 65]),
+    /// A Steam Controller 2's trackpad pulse train, as the output report that starts it.
+    PulseOut([u8; 8]),
 }
 
 /// One cue's writes on one pad, each at its time after `start`.
@@ -109,7 +111,7 @@ impl CueWrites {
     pub(super) fn new(feel: Feel, how: Actuator, pad: &CuePad, start: Instant) -> CueWrites {
         let writes = match how {
             Actuator::Bands => bands(&feel, pad),
-            Actuator::Pulses => pulses(&feel),
+            Actuator::Pulses => pulses(&feel, pad),
             Actuator::Coils | Actuator::Motors => motors(&feel, pad),
         };
         CueWrites {
@@ -177,10 +179,16 @@ fn bands(feel: &Feel, pad: &CuePad) -> Vec<(u16, CueWrite)> {
     writes
 }
 
-fn pulses(feel: &Feel) -> Vec<(u16, CueWrite)> {
+fn pulses(feel: &Feel, pad: &CuePad) -> Vec<(u16, CueWrite)> {
+    use GamepadPref as P;
     let steps = haptics::steam(feel).into_iter();
     steps
-        .map(|s| (s.at_ms, CueWrite::Pulse(s.report())))
+        .map(|s| match pad.pref {
+            P::SteamController2 | P::SteamController2Puck => {
+                (s.at_ms, CueWrite::PulseOut(s.output_report()))
+            }
+            _ => (s.at_ms, CueWrite::Pulse(s.report())),
+        })
         .collect()
 }
 
@@ -260,6 +268,10 @@ mod tests {
             steam_virtual: true,
             ..of(P::SteamDeck)
         };
+        let steam_sc2 = CuePad {
+            steam_virtual: true,
+            ..of(P::SteamController2)
+        };
         let ds = CuePad {
             coils: true,
             ..of(P::DualSense)
@@ -277,7 +289,8 @@ mod tests {
             (of(P::JoyConPair), Actuator::Motors),
             (of(P::Switch2Pro), Actuator::Motors),
             (of(P::SteamController), Actuator::Pulses),
-            (of(P::SteamController2), Actuator::Motors),
+            (of(P::SteamController2), Actuator::Pulses),
+            (of(P::SteamController2Puck), Actuator::Pulses),
             (
                 CuePad {
                     deck: true,
@@ -287,6 +300,7 @@ mod tests {
             ),
             // Steam's pad for another controller, and a raw Deck with Steam not running.
             (steam_pad, Actuator::Motors),
+            (steam_sc2, Actuator::Motors),
             (of(P::SteamDeck), Actuator::Motors),
             (XBOX, Actuator::Motors),
             (of(P::DualShock4), Actuator::Motors),
@@ -370,10 +384,37 @@ mod tests {
                 pan,
                 ..Feel::pad(MenuPulse::Move)
             };
-            let CueWrite::Pulse(report) = pulses(&feel)[0].1 else {
+            let CueWrite::Pulse(report) = pulses(&feel, &of(P::SteamController))[0].1 else {
                 panic!("not a pulse");
             };
             assert_eq!(report[..4], [0, 0x8F, 8, side], "{pan}");
+        }
+    }
+
+    /// Every beat of a cue starts a train on a Steam Controller 2, on a cable and on its Puck,
+    /// and a panned one starts it under one thumb.
+    #[test]
+    fn a_steam_controller_2_pulses_in_output_reports() {
+        for pref in [P::SteamController2, P::SteamController2Puck] {
+            for cue in MenuPulse::ALL {
+                let writes = played(cue, &of(pref));
+                assert_eq!(
+                    writes.len(),
+                    haptics::beats(&Feel::pad(cue)).len(),
+                    "{cue:?}"
+                );
+                for (_, w) in writes {
+                    assert!(matches!(w, CueWrite::PulseOut([0x81, 3, ..])), "{w:?}");
+                }
+            }
+            for (pan, side) in [(-1.0, 1), (1.0, 2)] {
+                let feel = Feel {
+                    pan,
+                    ..Feel::pad(MenuPulse::Move)
+                };
+                let first = &pulses(&feel, &of(pref))[0].1;
+                assert!(matches!(first, CueWrite::PulseOut([0x81, s, ..]) if *s == side));
+            }
         }
     }
 
