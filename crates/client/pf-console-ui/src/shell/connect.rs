@@ -1,127 +1,24 @@
 //! The connect pipeline: a press on a host or a game, the profile and seat checks before
 //! the dial, the connecting card, and the launch hold until the game is up.
 
-use super::{Shell, Takeover, ToastKind};
+use super::{Shell, ToastKind};
 use crate::anim::Spring;
-use crate::core::seat::{self, SeatWait};
-use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
-use crate::screens::{ConnectIntent, Nav, ProfileAsk, Screen, Seated};
+pub(super) use crate::core::connect::{Connect, Connecting, Event};
+use crate::core::{connect, seat};
+use crate::model::{ConsoleCmd, HostRow};
+use crate::screens::{ConnectIntent, Nav, ProfileAsk, Screen};
 use pf_client_core::connect::{ConnectAttempt, ConnectOutcome, ExitRoute, HostTarget};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::library::LocalLaunch;
-use pf_client_core::profiles::{self, Ask, ListedProfile, ProfilePick, Relisted, UnlockNeed};
-use pf_client_core::trust::KnownHost;
+use pf_client_core::profiles::{ListedProfile, UnlockNeed};
 use pf_client_core::unlock::{self, Gate, Pending};
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
 use skia_safe::Rect;
 
-/// One connect from the press to the stream, one phase at a time.
-#[derive(Default)]
-pub(crate) enum Connect {
-    #[default]
-    Idle,
-    /// Waiting on the box's profile list; `card` is the connect card a slow list puts up.
-    Asking {
-        ask: Box<Asking>,
-        card: Option<Connecting>,
-    },
-    SeatWait(SeatWait),
-    /// Dialed, until the stream or a failure.
-    Connecting(Connecting),
-    /// Dialed for a title: the hold stays up over the stream until the game is. On this
-    /// device's own host nothing dials: the host's answer stands in for the dial.
-    Launching(Launching),
-    /// A launch on this device whose hold Back took down: still asked after, with nothing on
-    /// screen, until the title is up, refused or gone.
-    Watching(Launching),
-    /// A title this device's own host started is up.
-    PlayingHere(PlayingHere),
-}
-
 impl Connect {
-    /// The takeover this phase raises.
-    pub(super) fn takeover(&self) -> Option<Takeover> {
-        match self {
-            Connect::Idle | Connect::Watching(_) => None,
-            Connect::Asking { .. } => Some(Takeover::Asking),
-            Connect::SeatWait(_) => Some(Takeover::SeatWait),
-            Connect::Connecting(_) => Some(Takeover::Connecting),
-            Connect::Launching(_) => Some(Takeover::Launching),
-            Connect::PlayingHere(_) => Some(Takeover::PlayingHere),
-        }
-    }
-
-    /// The connect card on screen: the dial's, or a slow ask's.
-    pub(super) fn card(&self) -> Option<&Connecting> {
-        match self {
-            Connect::Connecting(c) | Connect::Asking { card: Some(c), .. } => Some(c),
-            _ => None,
-        }
-    }
-
-    pub(super) fn card_mut(&mut self) -> Option<&mut Connecting> {
-        match self {
-            Connect::Connecting(c) | Connect::Asking { card: Some(c), .. } => Some(c),
-            _ => None,
-        }
-    }
-
-    /// Up over an ask, else in place of whatever phase there was.
-    fn show_card(&mut self, c: Connecting) {
-        match self {
-            Connect::Asking { card, .. } => *card = Some(c),
-            _ => *self = Connect::Connecting(c),
-        }
-    }
-
-    /// The card goes; an ask under it keeps waiting.
-    fn drop_card(&mut self) {
-        match self {
-            Connect::Connecting(_) => *self = Connect::Idle,
-            Connect::Asking { card, .. } => *card = None,
-            _ => {}
-        }
-    }
-
-    /// The dial's takeovers go. An ask or a seat wait comes before any dial and stays.
-    fn end_dial(&mut self) {
-        self.drop_card();
-        if matches!(self, Connect::Launching(_)) {
-            *self = Connect::Idle;
-        }
-    }
-
-    pub(super) fn asking(&self) -> Option<&Asking> {
-        match self {
-            Connect::Asking { ask, .. } => Some(ask),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn seat_wait(&self) -> Option<&SeatWait> {
-        match self {
-            Connect::SeatWait(w) => Some(w),
-            _ => None,
-        }
-    }
-
-    pub(super) fn launching(&self) -> Option<&Launching> {
-        match self {
-            Connect::Launching(l) => Some(l),
-            _ => None,
-        }
-    }
-
     pub(super) fn launching_mut(&mut self) -> Option<&mut Launching> {
         match self {
             Connect::Launching(l) => Some(l),
-            _ => None,
-        }
-    }
-
-    pub(super) fn playing_here(&self) -> Option<&PlayingHere> {
-        match self {
-            Connect::PlayingHere(p) => Some(p),
             _ => None,
         }
     }
@@ -169,40 +66,9 @@ pub(super) struct Dialed {
     streamed: bool,
 }
 
-/// A connect waiting on its box's profile list (§10.1) before it dials.
-pub(crate) struct Asking {
-    pub(super) intent: ConnectIntent,
-    pub(super) ask: ProfileAsk,
-    pub(super) since: f64,
-    /// The ask reads the list again for the profile the host just refused as unknown; this
-    /// is the refusal's line, said when the list can't settle it.
-    pub(super) relist: Option<String>,
-}
-
-/// Seconds a connect waits for the profile list before it dials with the remembered pick.
-/// Long enough for a slow box to answer, short enough that a dead one does not hold the press.
-pub(super) const PROFILES_WAIT: f64 = 3.0;
-/// A list slower than this puts the connect card up; a fast one shows nothing.
-pub(super) const ASKING_CARD_AFTER: f64 = 0.25;
-
-pub(crate) struct Connecting {
-    /// The host's name; `None` for a redial no connect raised, which the card words without it.
-    pub(super) title: Option<String>,
-    pub(super) appear: f64,
-    /// The host is asking its operator about this device, and the connect waits on that
-    /// answer: the card says "Waiting for approval", not "Connecting".
-    pub(super) approval: bool,
-    /// The host holds a dial that carries an unlock while the profile's desktop starts: this
-    /// progress line instead of the approval wait.
-    pub(super) starting: Option<String>,
-    /// The title this card dials for while its shelf does not list it, and the catalog
-    /// generation last read: once listed, the title's hold takes the card's place.
-    pub(super) unlisted: Option<(LaunchHost, u64)>,
-}
-
 /// Where the launch hold asks after its title: the shelf's host, on the
 /// management lane the shelf already reads `/status` from.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct LaunchHost {
     pub(super) id: String,
     pub(super) addr: String,
@@ -338,22 +204,41 @@ pub(super) const LAUNCH_HOLD_MAX: f64 = 120.0;
 pub(super) const LOCAL_GONE: f64 = 3.0;
 
 impl Shell {
+    pub(super) fn connect_step(&mut self, event: connect::Event) {
+        let asking = self.connect.asking();
+        let to = match &event {
+            connect::Event::Press { intent, .. } => Some(&**intent),
+            _ => asking.map(|a| &a.intent),
+        };
+        let (fp, local) = to.map_or_else(Default::default, |i| (i.fp_hex.clone(), i.local));
+        let key = asking.map(|a| a.ask.key.clone());
+        let split = self.split.as_ref().filter(|_| !local);
+        let around = connect::Around {
+            row: self
+                .hosts
+                .iter()
+                .find(|h| Some(h.host_key()) == key.as_deref()),
+            others: split.map_or_else(Vec::new, |s| s.others_on(&fp).collect()),
+            last: self.profiles.last_pick(&fp),
+            field_up: self.field_up,
+        };
+        let effects = connect::step(&mut self.connect, event, &around);
+        if let Some(title) = self.connect.card().and_then(|c| c.title.as_ref()) {
+            self.last_connect_title = Some(title.clone());
+        }
+        self.carry_out(effects);
+    }
+
     /// The connect card for `title`, over an ask still waiting; `None` takes the card down.
     /// It starts as far up as the takeover it follows.
+    #[cfg(test)]
     pub(crate) fn set_connecting(&mut self, title: Option<String>) {
-        match title {
+        self.connect_step(match title {
             Some(title) => {
-                self.last_connect_title = Some(title.clone());
-                self.connect.show_card(Connecting {
-                    title: Some(title),
-                    appear: self.field_up,
-                    approval: false,
-                    starting: None,
-                    unlisted: None,
-                })
+                connect::Event::Card(Box::new(Connecting::new(Some(title), self.field_up)))
             }
-            None => self.connect.drop_card(),
-        }
+            None => connect::Event::CardOver,
+        });
     }
 
     /// The session is gone: the dial's takeovers go, and its end goes where core's
@@ -364,7 +249,7 @@ impl Shell {
     /// sides play offers, in place of the toast, to join one of them
     /// ([`Self::offer_playing_sides`]).
     pub(crate) fn session_ended(&mut self, outcome: ConnectOutcome) {
-        self.connect.end_dial();
+        self.connect_step(connect::Event::Ended);
         let started = std::mem::take(&mut self.in_stream);
         let failed = matches!(outcome, ConnectOutcome::ConnectFailed(_));
         let (intent, mut attempt, streamed) = match self.dialed.take() {
@@ -383,13 +268,13 @@ impl Shell {
         let line = pf_l10n::client::dial_connect_failed(said.unwrap_or_default());
         match (route, intent) {
             (ExitRoute::RedialProfile { .. }, Some(intent)) if !streamed => {
+                // The profile the host refused as unknown is read against its list again.
                 if let Some(ask) = self.ask_of(&intent) {
-                    let intent = ConnectIntent {
+                    let intent = Box::new(ConnectIntent {
                         seat: None,
-                        ask: Some(ask),
                         ..intent
-                    };
-                    return self.ask_again(intent, line);
+                    });
+                    return self.press(intent, Some(ask), Some(line));
                 }
             }
             (ExitRoute::ForgetProfileThen(_), Some(intent)) => {
@@ -468,16 +353,6 @@ impl Shell {
             .filter(|_| self.profiles.asks())
     }
 
-    /// Read `intent`'s list again for the profile the host refused as unknown, `line` the
-    /// refusal's. The dial that follows is the one retry.
-    fn ask_again(&mut self, intent: ConnectIntent, line: String) {
-        self.start_connect(intent);
-        self.retry = true;
-        if let Connect::Asking { ask, .. } = &mut self.connect {
-            ask.relist = Some(line);
-        }
-    }
-
     /// The connect card is up over a stream the host answered, before its first picture.
     pub(super) fn card_over_stream(&self) -> bool {
         self.connect.card().is_some() && self.dialed.as_ref().is_some_and(|d| d.streamed)
@@ -507,16 +382,9 @@ impl Shell {
         })
     }
 
-    /// The first other side that streams from `intent`'s host. A launch on this device's own
-    /// host dials nothing, so it has none.
-    fn side_on(&self, intent: &ConnectIntent) -> Option<pf_client_core::sides::SideId> {
-        let mut on = self.split.as_ref()?.others_on(&intent.fp_hex);
-        on.next().map(|(side, _)| side).filter(|_| !intent.local)
-    }
-
     /// Instead of dialing a host another side plays on, everyone on this side moves to `side`:
     /// the run loop carries each move out as the map's.
-    fn join_side(&mut self, side: pf_client_core::sides::SideId) {
+    pub(super) fn join_side(&mut self, side: pf_client_core::sides::SideId) {
         use pf_client_core::sides::{MapAction, Who};
         self.connect = Connect::Idle;
         let Some(split) = &self.split else {
@@ -547,7 +415,7 @@ impl Shell {
     pub(crate) fn first_picture(&mut self) {
         self.start = None;
         if self.pictures && self.connect.card().is_some() {
-            self.connect.drop_card();
+            self.connect_step(connect::Event::CardOver);
             self.in_stream = true;
         }
     }
@@ -562,7 +430,7 @@ impl Shell {
         if self.pictures && self.connect.card().is_some() {
             return;
         }
-        self.connect.drop_card();
+        self.connect_step(connect::Event::CardOver);
         let t = self.t();
         let reads = self.library.status_gen();
         let Some(l) = self.connect.launching_mut() else {
@@ -898,7 +766,7 @@ impl Shell {
     /// The stream ended without a failure. The shelf re-reads the running set
     /// (`core/status.rs`), because the host may still be closing the title they quit. The catalog is left alone: a re-fetch would swap the shelf for a spinner.
     fn session_over(&mut self, reason: Option<&str>) {
-        self.connect.end_dial();
+        self.connect_step(connect::Event::Ended);
         self.in_stream = false;
         self.status_step(crate::core::status::Event::StreamEnded);
         if let Some(reason) = reason {
@@ -917,13 +785,7 @@ impl Shell {
         let starting = (self.dialed.as_ref())
             .filter(|d| d.attempt.on_pending() == Pending::Starting)
             .map(|d| unlock::starting_line(&self.host_name(&d.intent)));
-        let Some(c) = self.connect.card_mut() else {
-            return;
-        };
-        match starting {
-            Some(line) => c.starting = Some(line),
-            None => c.approval = true,
-        }
+        self.connect_step(connect::Event::Held(starting));
     }
 
     /// Client is redialing on its own (codec fallback). Raise the connecting
@@ -934,16 +796,11 @@ impl Shell {
     /// `appear = 1.0`: the retry follows a live stream; fading in is a flash.
     pub(crate) fn session_reconnecting(&mut self, msg: &str) {
         self.in_stream = false;
-        self.connect.end_dial();
-        self.connect.show_card(Connecting {
-            // The last connect card's title: `None` before the first, and an older connect's
-            // after a launch that took the hold, which raises no card. `--connect` has no console.
-            title: self.last_connect_title.clone(),
-            appear: 1.0,
-            approval: false,
-            starting: None,
-            unlisted: None,
-        });
+        self.connect_step(connect::Event::Ended);
+        // The last connect card's title: `None` before the first, and an earlier connect's after a
+        // launch that took the hold, which raises no card. `--connect` has no console.
+        let card = Connecting::new(self.last_connect_title.clone(), 1.0);
+        self.connect_step(connect::Event::Card(Box::new(card)));
         self.show_toast(msg.to_string());
     }
 
@@ -954,175 +811,32 @@ impl Shell {
         self.start_connect(intent);
     }
 
-    /// Every connect starts here. One that asks first waits for the box's profile list
-    /// ([`Self::tick_asking`]), under any connect card already up. One that can't ask, to a
-    /// host another side plays on, joins that side; the rest dial now. After another takeover
-    /// the ask's card is up at once. An ask starts a connect whose dial is no retry, unless
-    /// [`Self::ask_again`] says so.
+    /// Every connect starts here (`core/connect.rs`). One whose host's profiles this console reads
+    /// asks first; an ask starts a connect whose dial is no retry.
     pub(crate) fn start_connect(&mut self, mut intent: ConnectIntent) {
-        let Some(ask) = intent.ask.take().filter(|_| self.profiles.asks()) else {
-            // A host whose profiles this console can't read offers no second seat.
-            if let Some(side) = self.side_on(&intent).filter(|_| intent.seat.is_none()) {
-                return self.join_side(side);
-            }
-            return self.dial_when_seated(intent);
-        };
-        self.retry = false;
-        if self.field_up > 0.0 && self.connect.card().is_none() {
-            self.set_connecting(Some(intent.title.clone()));
-        }
-        // An answer left from an earlier ask is not this one's.
-        self.events.drop_profiles(&self.console, &intent.fp_hex);
-        self.send_cmd(ConsoleCmd::FetchProfiles {
-            addr: intent.addr.clone(),
-            mgmt: ask.mgmt,
-            fp_hex: intent.fp_hex.clone(),
-        });
-        let since = self.t();
-        let card = match std::mem::take(&mut self.connect) {
-            Connect::Connecting(c) | Connect::Asking { card: Some(c), .. } => Some(c),
-            _ => None,
-        };
-        let ask = Box::new(Asking {
+        let ask = intent.ask.take().filter(|_| self.profiles.asks());
+        self.press(Box::new(intent), ask, None);
+    }
+
+    fn press(
+        &mut self,
+        intent: Box<ConnectIntent>,
+        ask: Option<ProfileAsk>,
+        relist: Option<String>,
+    ) {
+        self.retry &= ask.is_none();
+        self.connect_step(connect::Event::Press {
             intent,
             ask,
-            since,
-            relist: None,
-        });
-        self.connect = Connect::Asking { ask, card };
-    }
-
-    /// While a connect asks: its card after [`ASKING_CARD_AFTER`], and [`PROFILES_WAIT`] at most.
-    pub(super) fn tick_asking(&mut self) {
-        let t = self.t();
-        let Connect::Asking { ask: a, card } = &self.connect else {
-            return;
-        };
-        let waited = t - a.since;
-        if waited < PROFILES_WAIT {
-            if waited >= ASKING_CARD_AFTER && card.is_none() {
-                let title = a.intent.title.clone();
-                self.set_connecting(Some(title));
-            }
-            return;
-        }
-        self.asked(None);
-    }
-
-    /// The asking connect, once its list is there or its time is over. A refused pick being
-    /// retried is read against the list first ([`profiles::relist`]). A host another side plays
-    /// on is joined unless the list offers a second seat ([`profiles::second_seat`]), and then
-    /// the picker opens with no pick applied. Otherwise who plays is core's [`profiles::ask`]
-    /// over the card's remembered pick: a late or failed list dials as that pick, and the picker
-    /// opens where the list leaves the choice open.
-    pub(super) fn asked(&mut self, answer: Option<ProfilesAnswer>) {
-        let Connect::Asking { ask: a, .. } = std::mem::take(&mut self.connect) else {
-            return;
-        };
-        let Asking {
-            mut intent,
-            ask,
             relist,
-            ..
-        } = *a;
-        let fetched = match answer {
-            Some(ProfilesAnswer::Listed(l)) => Some(Some(l)),
-            Some(ProfilesAnswer::NoProfiles) => Some(None),
-            Some(ProfilesAnswer::Failed(_)) | None => None,
-        };
-        // Core's reading of a refused pick: dial it once more while listed, forget it once gone.
-        if let Some(line) = relist {
-            let id = intent.profile.take().unwrap_or_default();
-            match profiles::relist(&id, || fetched.clone()) {
-                Relisted::Listed(row) => {
-                    intent.profile = Some(row.id.clone());
-                    intent.seat = Some(Seated {
-                        row: *row,
-                        mgmt: ask.mgmt,
-                    });
-                    return self.dial_when_seated(intent);
-                }
-                Relisted::Gone => self.send_cmd(ConsoleCmd::SetProfile {
-                    key: ask.key.clone(),
-                    profile: None,
-                }),
-                Relisted::Unknown => {
-                    self.retry = false;
-                    return self.show_toast_kind(line, ToastKind::Error);
-                }
-            }
-        }
-        // Another side plays on this host: join it, or ask who plays with no pick applied.
-        if let Some(side) = self.side_on(&intent) {
-            let split = self.split.as_ref();
-            let in_use: Vec<Option<&str>> = (split.into_iter())
-                .flat_map(|s| s.others_on(&intent.fp_hex).map(|(_, p)| p))
-                .collect();
-            let listed = fetched.flatten();
-            if !profiles::second_seat(listed.as_deref(), &in_use) {
-                return self.join_side(side);
-            }
-            let listed = listed.unwrap_or_default();
-            let lead = (listed.iter())
-                .find(|p| !in_use.contains(&Some(p.id.as_str())))
-                .map(|p| p.id.clone());
-            let ask = ProfileAsk { saved: None, ..ask };
-            let screen =
-                crate::screens::profiles::ProfilesScreen::before(intent, ask, listed, None, lead);
-            return self.apply_nav(Nav::Push(Box::new(Screen::Profiles(
-                crate::view::Hosted::of(screen),
-            ))));
-        }
-        // The row as it stands now: a shelf's copy predates a pick made since it opened.
-        let saved = self
-            .hosts
-            .iter()
-            .find(|h| h.host_key() == ask.key)
-            .map_or_else(|| ask.saved.clone(), |h| h.profile.clone());
-        // Only a remembered pick plays unasked here. An ask exists only for a paired card.
-        let record = KnownHost {
-            paired: true,
-            profile: saved.clone().filter(|p| p.remember),
-            ..KnownHost::default()
-        };
-        match profiles::ask(Some(&record), None, || fetched) {
-            // The picker writes the saved pick once the player picks.
-            (Ask::Pick { listed, gone }, _) => {
-                // An unremembered pick, else this run's last, leads the circles.
-                let lead = (saved.as_ref().map(|p| p.id.as_str()))
-                    .or_else(|| self.profiles.last_pick(&intent.fp_hex))
-                    .map(str::to_string);
-                let screen = crate::screens::profiles::ProfilesScreen::before(
-                    intent,
-                    ProfileAsk { saved, ..ask },
-                    listed,
-                    gone,
-                    lead,
-                );
-                self.apply_nav(Nav::Push(Box::new(Screen::Profiles(
-                    crate::view::Hosted::of(screen),
-                ))));
-            }
-            (Ask::Dial { send, row }, after) => {
-                // The old seat's profile is the host's word for this device: it stays remembered.
-                let keep = after.map(|p| ProfilePick {
-                    remember: true,
-                    ..p
-                });
-                if keep != record.profile {
-                    self.send_cmd(ConsoleCmd::SetProfile {
-                        key: ask.key,
-                        profile: keep,
-                    });
-                }
-                intent.profile = send;
-                intent.seat = row.map(|row| Seated {
-                    row,
-                    mgmt: ask.mgmt,
-                });
-                self.dial_when_seated(intent);
-            }
-        }
+        });
+    }
+
+    pub(super) fn open_picker(&mut self, p: connect::Pick) {
+        use crate::screens::profiles::ProfilesScreen;
+        let screen = ProfilesScreen::before(p.intent, p.ask, p.listed, p.gone, p.lead);
+        let screen = Screen::Profiles(crate::view::Hosted::of(screen));
+        self.apply_nav(Nav::Push(Box::new(screen)));
     }
 
     /// Ask `host` for its profiles on the shell's own account, so its card and its shelf can
@@ -1160,16 +874,12 @@ impl Shell {
 
     /// A connect, a seat wait or the screen on top takes `fp`'s next answer.
     pub(super) fn waits_on_profiles(&self, fp: &str) -> bool {
-        self.connect.asking().is_some_and(|a| a.intent.fp_hex == fp)
-            || self
-                .connect
-                .seat_wait()
-                .is_some_and(|w| w.intent.fp_hex == fp)
+        self.connect.waits_on_profiles(fp)
             || matches!(self.stack.last(), Some(Screen::Profiles(p)) if p.waiting() && p.fp_hex() == fp)
     }
 
     /// Who plays is settled: the picked profile's seat decides the dial (`core/seat.rs`).
-    fn dial_when_seated(&mut self, intent: ConnectIntent) {
+    pub(super) fn dial_when_seated(&mut self, intent: ConnectIntent) {
         self.seat_step(seat::Event::Picked {
             intent: Box::new(intent),
             field_up: self.field_up,
@@ -1236,11 +946,10 @@ impl Shell {
         match (at.clone()).and_then(|(host, from)| self.launch_hold(host, from)) {
             Some(hold) => self.connect = Connect::Launching(hold),
             None => {
-                self.set_connecting(Some(intent.title.clone()));
                 let read = self.library.generation();
-                if let Some(c) = self.connect.card_mut() {
-                    c.unlisted = at.map(|(host, _)| (host, read));
-                }
+                let mut card = Connecting::new(Some(intent.title.clone()), self.field_up);
+                card.unlisted = at.map(|(host, _)| (host, read));
+                self.connect_step(connect::Event::Card(Box::new(card)));
             }
         }
         self.actions.push_back(OverlayAction::Launch {
@@ -1304,57 +1013,5 @@ impl Shell {
             }),
             None => Connect::Idle,
         };
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn asking(card: Option<Connecting>) -> Connect {
-        let host = HostRow::default();
-        let ask = Box::new(Asking {
-            intent: ConnectIntent::to_host(&host, None),
-            ask: ProfileAsk {
-                key: String::new(),
-                name: String::new(),
-                mgmt: 0,
-                saved: None,
-            },
-            since: 0.0,
-            relist: None,
-        });
-        Connect::Asking { ask, card }
-    }
-
-    /// Each phase raises its own takeover. The card rides an ask and goes without it; the
-    /// end of a dial leaves an ask waiting.
-    #[test]
-    fn a_connect_phase_owns_its_takeover_and_its_card() {
-        let card = |title: &str| Connecting {
-            title: Some(title.into()),
-            appear: 0.0,
-            approval: false,
-            starting: None,
-            unlisted: None,
-        };
-        let mut c = asking(None);
-        assert_eq!(c.takeover(), Some(Takeover::Asking));
-        c.show_card(card("Den"));
-        assert_eq!(c.card().and_then(|c| c.title.as_deref()), Some("Den"));
-        assert_eq!(
-            c.takeover(),
-            Some(Takeover::Asking),
-            "the card waits on the ask"
-        );
-        c.end_dial();
-        assert!(c.card().is_none() && c.asking().is_some());
-
-        let mut c = Connect::Idle;
-        c.show_card(card("Den"));
-        assert_eq!(c.takeover(), Some(Takeover::Connecting));
-        c.drop_card();
-        assert!(matches!(c, Connect::Idle));
-        assert_eq!(c.takeover(), None);
     }
 }

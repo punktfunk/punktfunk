@@ -3,10 +3,10 @@
 
 use super::launch_hold::{intent, on_shelf};
 use super::*;
+use crate::core::connect::Asking;
 use crate::core::seat::SeatWait;
 use crate::glyphs::HintKey;
 use crate::pointer::{Pointer, PointerKind};
-use crate::shell::connect::Asking;
 use crate::theme::Fonts;
 use pf_client_core::library::{DownloadProgress, LaunchVerdict, LocalLaunch, RunningGame};
 
@@ -45,7 +45,6 @@ fn asking(s: &mut Shell) {
     let ask = Box::new(Asking {
         intent: ConnectIntent::to_host(h, None),
         ask: crate::screens::ProfileAsk::of(h).expect("a paired card asks"),
-        since: s.t(),
         relist: None,
     });
     s.connect = Connect::Asking { ask, card: None };

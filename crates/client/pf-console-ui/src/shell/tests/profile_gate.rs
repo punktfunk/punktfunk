@@ -1,9 +1,9 @@
 //! The profile check before a dial (`profiles-and-seats.md` §10.1), through the shell.
 
 use super::*;
+use crate::core::connect::{ASKING_CARD_AFTER, PROFILES_WAIT};
 use crate::core::seat::SEAT_POLL;
 use crate::model::ProfilesAnswer;
-use crate::shell::connect::{ASKING_CARD_AFTER, PROFILES_WAIT};
 use pf_client_core::profiles::{ListedProfile, ProfilePick, Seat, SeatState};
 
 pub(super) fn listed(ids: &[(&str, &str)]) -> ProfilesAnswer {

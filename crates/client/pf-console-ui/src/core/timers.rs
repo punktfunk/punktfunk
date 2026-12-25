@@ -17,6 +17,10 @@ pub(crate) enum Timer {
     StatusPoll,
     /// The host has had time to close what the last stream played.
     StatusEnd,
+    /// A list of profiles this slow puts the connect card up.
+    AskCard,
+    /// A connect waits no longer for the list of profiles.
+    AskLimit,
     /// The profiles are read again for a seat that comes up.
     SeatPoll,
 }

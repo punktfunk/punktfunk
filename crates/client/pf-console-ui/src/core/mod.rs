@@ -11,6 +11,7 @@
 //! Nothing here names Skia, the component library, the renderer or a view:
 //! `scripts/ci/check-console-layers.sh` fails on one that does.
 
+pub(crate) mod connect;
 pub(crate) mod order;
 pub(crate) mod seat;
 pub(crate) mod status;
@@ -19,6 +20,7 @@ mod timers;
 
 use crate::model::ConsoleCmd;
 use crate::screens::ConnectIntent;
+use pf_client_core::sides::SideId;
 
 pub(crate) use sync::{Event, Events, Now};
 pub(crate) use timers::Timer;
@@ -33,6 +35,16 @@ pub(crate) enum Effect {
     /// Change order's screen opens over what shows, or closes.
     ShowOrder,
     CloseOrder,
+    /// Everyone on this side moves to that one, which plays on the connect's host.
+    Join(SideId),
+    /// The picker opens, to say who plays.
+    Pick(Box<connect::Pick>),
+    /// Who plays is settled: the profile's seat decides the dial.
+    Seat(Box<ConnectIntent>),
+    /// The next dial is the one retry of a refused profile.
+    LastTry,
+    /// A dial that is out is taken back.
+    CancelDial,
     /// The connect dials as it stands.
     Dial(Box<ConnectIntent>),
     /// The password or PIN prompt for the connect's profile, with a line under its field.
@@ -64,4 +76,18 @@ pub(crate) enum ToastKind {
     Success,
     /// Failure. Colour is fixed: a pale field's accent can be mint or orange.
     Error,
+}
+
+/// The full-screen card that owns input: the connect's phase, else the wake card, else the
+/// speed test. A woken host goes on to connect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Takeover {
+    Launching,
+    /// A title plays on this device: nothing to press until the card is up.
+    PlayingHere,
+    Asking,
+    SeatWait,
+    Connecting,
+    Wake,
+    Speed,
 }

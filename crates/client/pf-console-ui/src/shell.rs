@@ -8,10 +8,11 @@
 //! the layers disagree (aurora ↔ form). Paint recipes live in `render.rs`.
 
 use crate::anim::{springs, Spring};
+use crate::core::connect::Connect;
 use crate::core::order::{self, Order};
 use crate::core::status::{self, Status};
-pub(crate) use crate::core::ToastKind;
 use crate::core::{seat, Effect, Event, Events, Now, Timer};
+pub(crate) use crate::core::{Takeover, ToastKind};
 use crate::glyphs::GlyphStyle;
 use crate::library::LibraryShared;
 use crate::model::{
@@ -46,7 +47,7 @@ mod overlays;
 mod render;
 
 use backdrop::Backdrop;
-use connect::{Connect, Launching};
+use connect::Launching;
 
 /// Reduced-motion nav: 0.22 s, critically damped. `render.rs` draws it as a
 /// crossfade (no slide, no scale). Instant swap would drop the only spatial cue.
@@ -285,20 +286,6 @@ pub(crate) fn gpu_cache_budget(base: usize, ks: impl IntoIterator<Item = f64>) -
     ks.into_iter()
         .map(|k| (base as f64 * grow(k)) as usize)
         .sum()
-}
-
-/// The full-screen card that owns input: the connect's phase, else the wake card, else the
-/// speed test. A woken host goes on to connect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Takeover {
-    Launching,
-    /// A title plays on this device: nothing to press until the card is up.
-    PlayingHere,
-    Asking,
-    SeatWait,
-    Connecting,
-    Wake,
-    Speed,
 }
 
 pub(crate) struct Shell {
@@ -777,7 +764,6 @@ impl Shell {
         self.sync_pair();
         self.open_first_paired_library();
         self.sync_wake();
-        self.tick_asking();
         self.home_shelf();
         self.games_follow_pick();
         self.hold_once_listed();
@@ -869,6 +855,8 @@ impl Shell {
             }
             Timer::TestLeave => self.tell_test(None),
             Timer::OwnOrder => self.order_step(order::Event::OwnOver),
+            Timer::AskCard => self.connect_step(connect::Event::CardDue),
+            Timer::AskLimit => self.connect_step(connect::Event::Listed(None)),
             Timer::SeatPoll => self.seat_step(seat::Event::PollDue),
             Timer::StatusPoll => self.status_step(status::Event::RestOver),
             Timer::StatusEnd => self.status_step(status::Event::EndOver),
@@ -883,6 +871,11 @@ impl Shell {
                 Effect::Send(cmd) => self.send_cmd(cmd),
                 Effect::After(timer, secs) => self.events.arm(timer, self.t() + secs),
                 Effect::Toast(kind, text) => self.show_toast_kind(text, kind),
+                Effect::Join(side) => self.join_side(side),
+                Effect::Pick(pick) => self.open_picker(*pick),
+                Effect::Seat(intent) => self.dial_when_seated(*intent),
+                Effect::LastTry => self.retry = true,
+                Effect::CancelDial => self.actions.push_back(OverlayAction::CancelConnect),
                 Effect::Dial(intent) => self.dial(*intent, None),
                 Effect::Prompt(intent, error) => self.prompt_unlock(*intent, error),
                 Effect::DropSeatWake => self.events.drop_seat_wake(&self.console),
@@ -999,7 +992,9 @@ impl Shell {
                 self.apply(fx);
             }
             _ if !self.waits_on_profiles(fp) => {}
-            _ if self.connect.asking().is_some() => self.asked(Some(answer)),
+            _ if self.connect.asking().is_some() => {
+                self.connect_step(connect::Event::Listed(Some(answer)));
+            }
             _ => self.seat_step(seat::Event::Listed(answer)),
         }
     }
@@ -1548,17 +1543,12 @@ impl Shell {
             {
                 self.reveal_stream();
             }
-            // Dropped here, not on the next `session_phase`: a dial blocked on the host
-            // never sends one. Hosts handle a dial that lands after the cancel.
-            (Takeover::Launching | Takeover::Connecting, MenuEvent::Back) => {
-                self.connect = Connect::Idle;
+            (
+                Takeover::Launching | Takeover::Connecting | Takeover::Asking | Takeover::SeatWait,
+                MenuEvent::Back,
+            ) => {
                 (self.dialed, self.retry) = (None, false);
-                self.actions.push_back(OverlayAction::CancelConnect);
-            }
-            // Nothing has dialed yet: no cancel to send.
-            (Takeover::Asking | Takeover::SeatWait, MenuEvent::Back) => {
-                self.connect = Connect::Idle;
-                (self.dialed, self.retry) = (None, false);
+                self.connect_step(connect::Event::Back);
             }
             (Takeover::Wake, MenuEvent::Back) => {
                 self.bus.send(ConsoleCmd::CancelWake);

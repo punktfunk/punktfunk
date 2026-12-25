@@ -1,10 +1,10 @@
 //! The seat of the profile a connect plays as: dial it now, or have the host bring its desktop up
 //! first and wait. There is no limit to that wait: Back is the way out.
 
+use super::connect::Connect;
 use super::{Effect, Timer};
 use crate::model::{ConsoleCmd, ProfilesAnswer, SeatWake};
 use crate::screens::{ConnectIntent, Seated};
-use crate::shell::connect::Connect;
 use pf_client_core::profiles::{self, seat_gate, ListedProfile, SeatGate};
 use pf_client_core::unlock::{self, Gate};
 
