@@ -326,8 +326,7 @@ struct ParamSet {
     co: Box<vpl::mfxExtCodingOption>,
     co2: Option<Box<vpl::mfxExtCodingOption2>>,
     vsi: Option<Box<vpl::mfxExtVideoSignalInfo>>,
-    mastering: Option<Box<vpl::mfxExtMasteringDisplayColourVolume>>,
-    cll: Option<Box<vpl::mfxExtContentLightLevelInfo>>,
+    hdr: Option<HdrBufs>,
     ptrs: Vec<*mut vpl::mfxExtBuffer>,
 }
 
@@ -343,14 +342,66 @@ impl ParamSet {
         if let Some(b) = self.vsi.as_mut() {
             self.ptrs.push(&mut b.Header as *mut vpl::mfxExtBuffer);
         }
-        if let Some(b) = self.mastering.as_mut() {
-            self.ptrs.push(&mut b.Header as *mut vpl::mfxExtBuffer);
-        }
-        if let Some(b) = self.cll.as_mut() {
-            self.ptrs.push(&mut b.Header as *mut vpl::mfxExtBuffer);
+        if let Some(b) = self.hdr.as_mut() {
+            b.push_to(&mut self.ptrs);
         }
         self.par.ExtParam = self.ptrs.as_mut_ptr();
         self.par.NumExtParam = self.ptrs.len() as u16;
+    }
+}
+
+/// The static HDR metadata as the runtime's ext buffers. At Init every IDR repeats them; on a
+/// frame's `mfxEncodeCtrl` that frame carries them instead.
+struct HdrBufs {
+    mastering: Box<vpl::mfxExtMasteringDisplayColourVolume>,
+    /// Absent when the source states no light level.
+    cll: Option<Box<vpl::mfxExtContentLightLevelInfo>>,
+}
+
+impl HdrBufs {
+    /// The runtime copies the fields into the bitstream in the codec's own units: HEVC Annex D
+    /// (G,B,R, 1/50000, both luminances 0.0001 cd/m², as [`pf_frame::HdrMeta`]) or AV1 6.7.4.
+    fn new(codec: Codec, m: &pf_frame::HdrMeta) -> Self {
+        let mut b = Box::new(vpl::mfxExtMasteringDisplayColourVolume::default());
+        b.Header.BufferId = vpl::MFX_EXTBUFF_MASTERING_DISPLAY_COLOUR_VOLUME as u32;
+        b.Header.BufferSz = std::mem::size_of::<vpl::mfxExtMasteringDisplayColourVolume>() as u32;
+        b.InsertPayloadToggle = vpl::MFX_PAYLOAD_IDR as u16;
+        if codec == Codec::Av1 {
+            let a = pf_frame::hdr::av1_mdcv(m);
+            for (i, [x, y]) in a.primaries.into_iter().enumerate() {
+                b.DisplayPrimariesX[i] = x;
+                b.DisplayPrimariesY[i] = y;
+            }
+            [b.WhitePointX, b.WhitePointY] = a.white_point;
+            b.MaxDisplayMasteringLuminance = a.luminance_max;
+            b.MinDisplayMasteringLuminance = a.luminance_min;
+        } else {
+            for (i, p) in m.display_primaries.iter().enumerate() {
+                b.DisplayPrimariesX[i] = p[0];
+                b.DisplayPrimariesY[i] = p[1];
+            }
+            b.WhitePointX = m.white_point[0];
+            b.WhitePointY = m.white_point[1];
+            b.MaxDisplayMasteringLuminance = m.max_display_mastering_luminance;
+            b.MinDisplayMasteringLuminance = m.min_display_mastering_luminance;
+        }
+        let cll = (m.max_cll != 0 || m.max_fall != 0).then(|| {
+            let mut b = Box::new(vpl::mfxExtContentLightLevelInfo::default());
+            b.Header.BufferId = vpl::MFX_EXTBUFF_CONTENT_LIGHT_LEVEL_INFO as u32;
+            b.Header.BufferSz = std::mem::size_of::<vpl::mfxExtContentLightLevelInfo>() as u32;
+            b.InsertPayloadToggle = vpl::MFX_PAYLOAD_IDR as u16;
+            b.MaxContentLightLevel = m.max_cll;
+            b.MaxPicAverageLightLevel = m.max_fall;
+            b
+        });
+        Self { mastering: b, cll }
+    }
+
+    fn push_to(&mut self, ptrs: &mut Vec<*mut vpl::mfxExtBuffer>) {
+        ptrs.push(&mut self.mastering.Header);
+        if let Some(b) = self.cll.as_mut() {
+            ptrs.push(&mut b.Header);
+        }
     }
 }
 
@@ -495,55 +546,15 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
         }
         Some(b)
     };
-    let mastering = cfg.hdr_meta.filter(|_| hdr).map(|m| {
-        let mut b = Box::new(vpl::mfxExtMasteringDisplayColourVolume::default());
-        b.Header.BufferId = vpl::MFX_EXTBUFF_MASTERING_DISPLAY_COLOUR_VOLUME as u32;
-        b.Header.BufferSz = std::mem::size_of::<vpl::mfxExtMasteringDisplayColourVolume>() as u32;
-        b.InsertPayloadToggle = vpl::MFX_PAYLOAD_IDR as u16;
-        // Encode copies the fields into the bitstream in that codec's semantics: HEVC Annex D
-        // (G,B,R, 1/50000, both luminances 0.0001 cd/m², as HdrMeta) or AV1 6.7.4.
-        if cfg.codec == Codec::Av1 {
-            let a = pf_frame::hdr::av1_mdcv(&m);
-            for (i, [x, y]) in a.primaries.into_iter().enumerate() {
-                b.DisplayPrimariesX[i] = x;
-                b.DisplayPrimariesY[i] = y;
-            }
-            [b.WhitePointX, b.WhitePointY] = a.white_point;
-            b.MaxDisplayMasteringLuminance = a.luminance_max;
-            b.MinDisplayMasteringLuminance = a.luminance_min;
-        } else {
-            for (i, p) in m.display_primaries.iter().enumerate() {
-                b.DisplayPrimariesX[i] = p[0];
-                b.DisplayPrimariesY[i] = p[1];
-            }
-            b.WhitePointX = m.white_point[0];
-            b.WhitePointY = m.white_point[1];
-            b.MaxDisplayMasteringLuminance = m.max_display_mastering_luminance;
-            b.MinDisplayMasteringLuminance = m.min_display_mastering_luminance;
-        }
-        b
-    });
-    let cll = cfg
-        .hdr_meta
-        .filter(|_| hdr)
-        .filter(|m| m.max_cll != 0 || m.max_fall != 0)
-        .map(|m| {
-            let mut b = Box::new(vpl::mfxExtContentLightLevelInfo::default());
-            b.Header.BufferId = vpl::MFX_EXTBUFF_CONTENT_LIGHT_LEVEL_INFO as u32;
-            b.Header.BufferSz = std::mem::size_of::<vpl::mfxExtContentLightLevelInfo>() as u32;
-            b.InsertPayloadToggle = vpl::MFX_PAYLOAD_IDR as u16;
-            b.MaxContentLightLevel = m.max_cll;
-            b.MaxPicAverageLightLevel = m.max_fall;
-            b
-        });
+    let hdr = cfg.hdr_meta.filter(|_| hdr);
+    let hdr = hdr.map(|m| HdrBufs::new(cfg.codec, &m));
 
     let mut set = ParamSet {
         par,
         co,
         co2,
         vsi,
-        mastering,
-        cll,
+        hdr,
         ptrs: Vec::new(),
     };
     set.seal();
@@ -606,26 +617,33 @@ fn empty_reflist() -> vpl::mfxExtRefListCtrl {
 struct FrameCtrl {
     ctrl: vpl::mfxEncodeCtrl,
     reflist: vpl::mfxExtRefListCtrl,
-    ptrs: [*mut vpl::mfxExtBuffer; 1],
+    hdr: Option<HdrBufs>,
+    ptrs: Vec<*mut vpl::mfxExtBuffer>,
 }
 
 impl FrameCtrl {
-    fn new() -> Box<Self> {
-        // All-zero: no ext buffers attached, no forced type. The pointer array is wired only
-        // when the reflist is actually used.
-        let ctrl = vpl::mfxEncodeCtrl::default();
-        let mut b = Box::new(FrameCtrl {
-            ctrl,
+    /// All-zero ctrl: no forced type, and no ext buffers until [`Self::seal`].
+    fn new(hdr: Option<HdrBufs>) -> Box<Self> {
+        Box::new(FrameCtrl {
+            ctrl: vpl::mfxEncodeCtrl::default(),
             reflist: empty_reflist(),
-            ptrs: [ptr::null_mut()],
-        });
-        b.ptrs[0] = &mut b.reflist.Header as *mut vpl::mfxExtBuffer;
-        b
+            hdr,
+            ptrs: Vec::new(),
+        })
     }
 
-    fn attach_reflist(&mut self) {
-        self.ctrl.ExtParam = self.ptrs.as_mut_ptr();
-        self.ctrl.NumExtParam = 1;
+    /// Attach the metadata, and the reference lists when `reflist`. Call once, last.
+    fn seal(&mut self, reflist: bool) {
+        if reflist {
+            self.ptrs.push(&mut self.reflist.Header);
+        }
+        if let Some(b) = self.hdr.as_mut() {
+            b.push_to(&mut self.ptrs);
+        }
+        if !self.ptrs.is_empty() {
+            self.ctrl.ExtParam = self.ptrs.as_mut_ptr();
+            self.ctrl.NumExtParam = self.ptrs.len() as u16;
+        }
     }
 }
 
@@ -982,8 +1000,9 @@ pub struct QsvEncoder {
     frames: SessionFrames,
     force_kf: bool,
     hdr_meta: Option<pf_frame::HdrMeta>,
-    /// HDR metadata baked at Init. A post-Init change re-Inits so in-band SEI/OBU refreshes.
-    hdr_applied: Option<pf_frame::HdrMeta>,
+    /// What the live session took at Init and repeats on each IDR. Once [`Self::hdr_meta`]
+    /// differs, each IDR carries the new metadata itself.
+    hdr_at_init: Option<pf_frame::HdrMeta>,
     /// Driver accepted intra-refresh — gates [`EncoderCaps::intra_refresh`].
     ir_active: bool,
     /// `mfxExtRefListCtrl` passed the per-codec Query gate — gates [`EncoderCaps::supports_rfi`].
@@ -1074,7 +1093,7 @@ impl QsvEncoder {
             frames: SessionFrames::default(),
             force_kf: false,
             hdr_meta: None,
-            hdr_applied: None,
+            hdr_at_init: None,
             ir_active: false,
             ltr_active: false,
             ltr: LtrMirror::default(),
@@ -1142,7 +1161,7 @@ impl QsvEncoder {
         self.ir_active = ir;
         self.ltr = LtrMirror::default();
         self.frames = SessionFrames::default();
-        self.hdr_applied = self.hdr_meta;
+        self.hdr_at_init = self.hdr_meta;
     }
 
     /// Drop the session and what it negotiated. The next submit opens another.
@@ -1422,13 +1441,6 @@ impl QsvEncoder {
             self.input
         );
         self.ensure_inner(&frame.device)?;
-        // Mid-stream HDR regrade re-Inits so the new mastering SEI/OBU rides the fresh IDR.
-        if self.ten_bit && self.hdr_meta != self.hdr_applied && self.hdr_meta.is_some() {
-            tracing::info!("QSV HDR metadata changed — re-initialising the encoder");
-            self.inner = None;
-            self.bound_device = 0;
-            self.ensure_inner(&frame.device)?;
-        }
         let cur_idx = self.frame_idx;
         let opening = self.frames.taken == 0;
         let forced = std::mem::take(&mut self.force_kf) || opening;
@@ -1447,7 +1459,9 @@ impl QsvEncoder {
             bail!("test hook: frame {cur_idx} refused after the LTR decision");
         }
         let order = self.frames.taken;
-        let mut ctrl = frame_ctrl(forced, ltr, &self.frames);
+        let hdr = self.regraded().filter(|_| forced);
+        let hdr = hdr.map(|m| HdrBufs::new(self.codec, &m));
+        let mut ctrl = frame_ctrl(forced, ltr, &self.frames, hdr);
         let in_place = self.in_place();
         let inner = self.inner.as_mut().expect("ensure_inner succeeded");
         // Wait for the sync thread to free a slot before submitting: the runtime keeps writing a
@@ -1511,17 +1525,28 @@ impl QsvEncoder {
         }
         step
     }
+
+    /// The metadata an IDR must carry itself, because Init did not take it.
+    fn regraded(&self) -> Option<pf_frame::HdrMeta> {
+        self.hdr_meta
+            .filter(|_| self.hdr && self.hdr_meta != self.hdr_at_init)
+    }
 }
 
 /// The encode control for an IDR, an LTR mark or an LTR force; `None` for a plain P. A force
 /// names the slot's picture as the frame's one reference and rejects the two frames before.
-/// `ltr` holds slots, and `frames` this frame's number and each slot's.
-fn frame_ctrl(forced: bool, ltr: LtrStep, frames: &SessionFrames) -> Option<Box<FrameCtrl>> {
+/// `ltr` holds slots, and `frames` this frame's number and each slot's; `hdr` rides an IDR.
+fn frame_ctrl(
+    forced: bool,
+    ltr: LtrStep,
+    frames: &SessionFrames,
+    hdr: Option<HdrBufs>,
+) -> Option<Box<FrameCtrl>> {
     if !forced && ltr.mark_slot.is_none() && ltr.force.is_none() {
         return None;
     }
     let cur = frames.taken;
-    let mut c = FrameCtrl::new();
+    let mut c = FrameCtrl::new(hdr);
     if forced {
         c.ctrl.FrameType =
             (vpl::MFX_FRAMETYPE_IDR | vpl::MFX_FRAMETYPE_I | vpl::MFX_FRAMETYPE_REF) as u16;
@@ -1556,9 +1581,7 @@ fn frame_ctrl(forced: bool, ltr: LtrStep, frames: &SessionFrames) -> Option<Box<
             );
         }
     }
-    if ltr.mark_slot.is_some() || ltr.force.is_some() {
-        c.attach_reflist();
-    }
+    c.seal(ltr.mark_slot.is_some() || ltr.force.is_some());
     Some(c)
 }
 
@@ -1829,8 +1852,12 @@ impl Encoder for QsvEncoder {
         self.force_kf = true;
     }
 
+    /// Before the session opens, Init takes the metadata. A change on a live session asks for
+    /// an IDR, which carries it ([`Self::regraded`]); the frames in flight are kept.
     fn set_hdr_meta(&mut self, meta: Option<pf_frame::HdrMeta>) {
+        let changed = self.hdr && meta.is_some() && meta != self.hdr_meta;
         self.hdr_meta = meta;
+        self.force_kf |= changed && self.inner.is_some();
     }
 
     /// Force-reference the newest LTR marked before `[first, last]` ([`LtrMirror::invalidate`]).
@@ -2019,7 +2046,11 @@ impl Encoder for QsvEncoder {
         };
         let old = self.bitrate_bps;
         self.bitrate_bps = bps;
-        let cfg = self.encode_config();
+        // The metadata Init took: a change of it goes on the IDRs, not through Reset.
+        let cfg = EncodeConfig {
+            hdr_meta: self.hdr_at_init,
+            ..self.encode_config()
+        };
         let mut set = build_params(&cfg);
         // Header stamped below; outlives the synchronous Reset call.
         let mut reset_opt = Box::new(vpl::mfxExtEncoderResetOption::default());
@@ -2328,7 +2359,7 @@ mod tests {
     fn decide(enc: &mut QsvEncoder, wire: i64) -> Option<Box<FrameCtrl>> {
         let forced = enc.frames.taken == 0;
         let step = enc.ltr_step(forced, wire);
-        let ctrl = frame_ctrl(forced, step, &enc.frames);
+        let ctrl = frame_ctrl(forced, step, &enc.frames, None);
         enc.frames.taken += 1;
         ctrl
     }
@@ -2399,13 +2430,50 @@ mod tests {
         };
         for (slots, rejects) in [([4, 8], vec![19, 18]), ([4, 19], vec![18])] {
             let frames = SessionFrames { taken: 20, slots };
-            let c = frame_ctrl(false, ltr, &frames).expect("ctrl");
+            let c = frame_ctrl(false, ltr, &frames, None).expect("ctrl");
             assert_eq!(rejected(&c), rejects);
             assert_eq!(c.reflist.PreferredRefList[0].FrameOrder, 4);
             assert_eq!(c.reflist.NumRefIdxL0Active, 1);
             assert_eq!(c.ctrl.NumExtParam, 1);
-            assert!(frame_ctrl(false, LtrStep::default(), &frames).is_none());
+            assert!(frame_ctrl(false, LtrStep::default(), &frames, None).is_none());
         }
+    }
+
+    /// Init takes the metadata it opens with. Metadata that changed since rides the IDRs.
+    #[test]
+    fn changed_hdr_metadata_rides_the_idr() {
+        let mut enc = ltr_encoder();
+        enc.hdr = true;
+        enc.set_hdr_meta(Some(test_hdr_meta()));
+        enc.begin_session(true, false);
+        assert_eq!(enc.regraded(), None, "Init took it");
+        let changed = pf_frame::HdrMeta {
+            max_cll: 0,
+            max_fall: 0,
+            ..test_hdr_meta()
+        };
+        enc.set_hdr_meta(Some(changed));
+        assert_eq!(enc.regraded(), Some(changed));
+        let hdr = |m| Some(HdrBufs::new(Codec::H265, &m));
+        let idr = |h| frame_ctrl(true, LtrStep::default(), &enc.frames, h).expect("an IDR");
+        assert_eq!(idr(None).ctrl.NumExtParam, 0);
+        assert_eq!(idr(hdr(changed)).ctrl.NumExtParam, 1, "no light level");
+        let c = idr(hdr(test_hdr_meta()));
+        assert_eq!(c.ctrl.NumExtParam, 2);
+        // SAFETY: `c` owns the pointer array and the boxes it names.
+        let ids = unsafe {
+            [
+                (**c.ctrl.ExtParam).BufferId,
+                (**c.ctrl.ExtParam.add(1)).BufferId,
+            ]
+        };
+        assert_eq!(
+            ids,
+            [
+                vpl::MFX_EXTBUFF_MASTERING_DISPLAY_COLOUR_VOLUME as u32,
+                vpl::MFX_EXTBUFF_CONTENT_LIGHT_LEVEL_INFO as u32
+            ]
+        );
     }
 
     fn init_tracing() {
@@ -2537,10 +2605,10 @@ mod tests {
         .expect("open");
         // What the driver's encode thread does, so the harness reads the caps the host would:
         // the session is opened here rather than at the first submit.
-        enc.prepare(&device).expect("prepare");
         if ten_bit {
             enc.set_hdr_meta(Some(test_hdr_meta()));
         }
+        enc.prepare(&device).expect("prepare");
         let mut aus = Vec::new();
         let mut push = |au: EncodedFrame| {
             aus.push(AuMeta {
@@ -2730,13 +2798,30 @@ mod tests {
         assert_stream_shape(&aus, 30, true);
     }
 
+    /// One session carries the whole HDR stream: the first IDR states the metadata Init took,
+    /// and a change at frame 15 costs an IDR that states the new one, never a frame.
     #[test]
     #[ignore = "needs an Intel GPU with QSV"]
     fn qsv_live_hevc10_hdr() {
-        let Some(aus) = drive_live(Codec::H265, true, 30, |_, _| {}) else {
+        let mut changed = test_hdr_meta();
+        changed.display_primaries[0] = [13000, 34000];
+        let Some(aus) = drive_live(Codec::H265, true, 30, |enc, i| {
+            assert_eq!(enc.frames.taken, i, "a second session restarts the count");
+            if i == 15 {
+                enc.set_hdr_meta(Some(changed));
+            }
+        }) else {
             return;
         };
         assert_stream_shape(&aus, 30, true);
+        assert_eq!(aus.len(), 30, "one AU per frame");
+        for (i, meta) in [(0, test_hdr_meta()), (15, changed)] {
+            // SEI payload 137, 24 bytes, the green primary first.
+            let [x, y] = meta.display_primaries[0].map(u16::to_be_bytes);
+            let sei = [137, 24, x[0], x[1], y[0], y[1]];
+            assert!(aus[i].keyframe, "AU {i}");
+            assert!(aus[i].data.windows(6).any(|w| w == sei), "AU {i}: no SEI");
+        }
     }
 
     /// AV1 output is an OBU stream, not Annex-B.
