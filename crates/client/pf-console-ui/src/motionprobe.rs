@@ -46,12 +46,12 @@ impl Rules {
     }
 
     /// Takes what the next frame drew. The plates it adds itself: they are the ones drawn since
-    /// [`crate::el::frame_begins`].
+    /// [`crate::render::frame_begins`].
     pub(crate) fn frame(&mut self, drew: impl IntoIterator<Item = Drew>) -> Vec<Broken> {
         let mut now: BTreeMap<_, _> = (drew.into_iter())
             .map(|(name, rect, opacity)| (name, (rect, opacity)))
             .collect();
-        for p in crate::el::drawn().iter().filter(|p| p.shown > 0.0) {
+        for p in crate::render::drawn().iter().filter(|p| p.shown > 0.0) {
             now.insert(format!("plate {}", p.id), (p.rect, p.shown));
         }
         let mut broken = Vec::new();
@@ -102,7 +102,7 @@ impl Rules {
             return None;
         };
         let rested = self.rests.take().is_some_and(|r| r == name);
-        let plates = crate::el::drawn();
+        let plates = crate::render::drawn();
         let off = plates.iter().map(|p| apart(p.rect, at));
         let off = off.fold(f32::MAX, f32::min);
         self.rests = (rested || !busy).then_some(name);

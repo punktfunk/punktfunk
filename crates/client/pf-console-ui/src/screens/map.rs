@@ -270,7 +270,7 @@ impl Facts {
         let spots = (self.cells.iter().map(|c| Spot::Side(c.facts.side))).chain(new);
         spots
             .filter(|s| *s != from)
-            .filter_map(|s| crate::el::score(at, self.place(s)?, dir).map(|rank| (rank, s)))
+            .filter_map(|s| crate::render::score(at, self.place(s)?, dir).map(|rank| (rank, s)))
             .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
             .map(|(_, s)| s)
     }

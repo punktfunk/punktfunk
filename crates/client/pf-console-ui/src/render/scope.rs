@@ -7,8 +7,7 @@
 //! [`Tree::advance`]) and then paints the one around them all ([`Tree::paint`]).
 
 use super::tree::{id, leaf, Attr, Kind, Node, Scope, Tree};
-use super::Absent;
-use crate::el::Plate;
+use super::{Absent, Plate};
 use skia_safe::Rect;
 
 /// What a [`Kind::Mount`] shows.

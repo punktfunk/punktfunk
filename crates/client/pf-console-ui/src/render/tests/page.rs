@@ -216,9 +216,9 @@ fn a_plate_leaves_a_row_that_scrolled_the_way_it_goes() {
         assert_eq!(tree.on_screen(cards[right.len()]).left, 0.0);
         tree.focus_on("below", &mut |_, _| false);
         let plate = |_| {
-            crate::el::frame_begins();
+            crate::render::frame_begins();
             frame(&mut tree);
-            crate::el::drawn()[0].rect
+            crate::render::drawn()[0].rect
         };
         (0..60).map(plate).collect()
     };

@@ -15,40 +15,14 @@
 //! container, and [`Tree::move_focus`] answers a direction from last frame's rects. A
 //! target answers a pointer ([`Tree::hit`]) on at least 44 dp each way.
 
-mod focus;
 pub(crate) mod layout;
-pub(crate) mod places;
-pub(crate) mod scroll;
 
-#[cfg(test)]
-pub(crate) use focus::{cut_plates, drawn, frame_begins};
-pub(crate) use focus::{score, OUTSET as PLATE_OUTSET, SHADOW_REACH as PLATE_SHADOW_REACH};
-pub use focus::{Group, Plate};
+pub use crate::render::{Axis, Group, Id, Plate};
 pub use layout::{Frame, Tree};
 
 use skia_safe::{Canvas, Rect};
 pub use taffy::Style;
 use taffy::{Dimension, FlexDirection, LengthPercentage, Overflow, Point, Size};
-
-/// A node's identity across frames: a name and an index, hashed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Id(pub(crate) u64);
-
-impl Id {
-    pub fn new(name: &str, index: usize) -> Id {
-        use std::hash::{Hash, Hasher};
-        // `DefaultHasher::new` has fixed keys, so an id is stable across frames and runs.
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        (name, index).hash(&mut h);
-        Id(h.finish())
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Axis {
-    Vertical,
-    Horizontal,
-}
 
 /// Draws a node at its laid-out rect, device pixels.
 pub type Painter<'a> = Box<dyn Fn(&Canvas, Rect) + 'a>;

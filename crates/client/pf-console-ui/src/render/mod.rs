@@ -16,10 +16,13 @@
 
 #[allow(dead_code)] // The console asks a screen that has a text field.
 mod field;
+mod focus;
 mod input;
 mod motion;
 mod paint;
+pub(crate) mod places;
 mod scope;
+pub(crate) mod scroll;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -27,10 +30,16 @@ mod window;
 
 #[allow(unused_imports)] // A component names what it needs.
 pub(crate) use field::{Field, Input};
+#[cfg(test)]
+pub(crate) use focus::{cut_plates, drawn, frame_begins};
+pub(crate) use focus::{score, OUTSET as PLATE_OUTSET, SHADOW_REACH as PLATE_SHADOW_REACH};
+pub use focus::{Group, Plate};
 #[allow(unused_imports)] // As above.
 pub(crate) use motion::{Absent, Enter, Moves, Numbers, Recoil, Speed, To};
+pub use places::Id;
 #[allow(unused_imports)] // As above.
 pub(crate) use scope::{FadesAs, Mounted, ScopeKey};
+pub use scroll::Axis;
 #[cfg(test)]
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.

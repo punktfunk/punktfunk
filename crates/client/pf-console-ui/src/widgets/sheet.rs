@@ -16,8 +16,8 @@
 //! The plate is dark on every ground, so the sheet's ink is light on every ground: on a pale
 //! one its edge, title, hints and content paint with the dark look's ink.
 
-use crate::el::PLATE_OUTSET;
 use crate::glyphs::{hint_places, hint_row, hint_row_size, GlyphStyle, Hint, HintKey};
+use crate::render::PLATE_OUTSET;
 use crate::theme::{
     corner, fill, panel, soft_shadow, space, stroke, Fonts, Frame, PanelStroke, Tone, Type, EDGE,
     HALF_CAP, SHEET_FILL,
@@ -450,7 +450,7 @@ mod tests {
             };
             let mut tree = Tree::new();
             let frame = |tree: &mut Tree, split: bool| {
-                crate::el::frame_begins();
+                crate::render::frame_begins();
                 let (card, _) = draw(c, &ui, &fonts, area, &s, k, |ui, content| {
                     let (w, h) = (content.width(), content.height());
                     let corner = (corner::BLOCK * k) as f32;
@@ -467,7 +467,7 @@ mod tests {
                     let laid = tree.layout(root, content);
                     tree.paint_focus(c, ui, laid, k as f32, 1.0 / 60.0);
                 });
-                (crate::el::drawn(), card)
+                (crate::render::drawn(), card)
             };
             tree.set_focus(Some(whole));
             let (mut drawn, mut card) = (Vec::new(), Rect::new_empty());

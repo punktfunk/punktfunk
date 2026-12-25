@@ -1,15 +1,29 @@
 //! Where a tree's nodes were painted, and what is found from that: the target a direction
-//! reaches, the node under a pointer, the child a group hands focus back to. Both trees of the
-//! console fill one [`Places`] a paint and ask it.
+//! reaches, the node under a pointer, the child a group hands focus back to. A paint fills one
+//! [`Places`], and the next input asks it.
 
 use super::focus::{score, Group};
-use super::{Axis, Id};
+use super::scroll::Axis;
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::Rect;
 use std::collections::HashMap;
 
 /// A focus target answers a pointer on at least this many dp on each axis, a finger's width.
 const HIT_MIN: f32 = 44.0;
+
+/// What a node goes by here: its number in the tree, or its name, hashed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Id(pub(crate) u64);
+
+impl Id {
+    pub fn new(name: &str, index: usize) -> Id {
+        use std::hash::{Hash, Hasher};
+        // `DefaultHasher::new` has fixed keys, so an id is stable across frames and runs.
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (name, index).hash(&mut h);
+        Id(h.finish())
+    }
+}
 
 /// The nodes as last painted, in paint order.
 pub(crate) struct Places {
@@ -238,5 +252,197 @@ impl Places {
                 x >= v.left && x < v.right && y >= v.top && y < v.bottom
             })
             .map(|p| p.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use MenuDir::{Down, Left, Right, Up};
+
+    /// `x, y, w, h` in dp at `k` px per dp.
+    fn dp(k: f32, x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect::from_xywh(x * k, y * k, w * k, h * k)
+    }
+
+    /// A node that takes no focus, outside of any scroll.
+    fn node(name: &str, i: usize, rect: Rect) -> Placed {
+        Placed {
+            id: Id::new(name, i),
+            name: Id::new(name, i),
+            rect,
+            visible: rect,
+            clip: None,
+            axis: None,
+            focus: None,
+            group: None,
+        }
+    }
+
+    fn target(name: &str, i: usize, rect: Rect) -> Placed {
+        Placed {
+            focus: Some(8.0),
+            ..node(name, i, rect)
+        }
+    }
+
+    fn at(k: f32, placed: Vec<Placed>) -> Places {
+        Places {
+            placed,
+            k,
+            ..Places::default()
+        }
+    }
+
+    /// A row of three over a lone target under the third, and one far below the first.
+    fn shelf() -> Places {
+        let card = |i| Placed {
+            group: Some(0),
+            ..target("card", i, dp(1.0, i as f32 * 120.0, 0.0, 100.0, 60.0))
+        };
+        let mut all: Vec<_> = (0..3).map(card).collect();
+        all.push(target("below", 0, dp(1.0, 240.0, 120.0, 100.0, 60.0)));
+        all.push(target("far", 0, dp(1.0, 0.0, 400.0, 100.0, 60.0)));
+        let mut places = at(1.0, all);
+        places.groups.push(GroupBox {
+            id: Some(Id::new("row", 0)),
+            kind: Group::Row,
+            parent: None,
+        });
+        places
+    }
+
+    #[test]
+    fn focus_moves_by_geometry_overlap_first() {
+        let (places, card) = (shelf(), |i| Id::new("card", i));
+        assert_eq!(places.step(card(0), Right), Some(card(1)));
+        assert_eq!(places.step(card(1), Left), Some(card(0)));
+        assert_eq!(places.step(card(0), Left), None, "nothing is left of it");
+        assert_eq!(places.step(card(1), Up), None, "nor over the top row");
+        // "below" is nearer, but only "far" shares the first card's columns.
+        assert_eq!(places.step(card(0), Down), Some(Id::new("far", 0)));
+    }
+
+    #[test]
+    fn a_group_hands_focus_back_to_the_child_it_left() {
+        let (mut places, below) = (shelf(), Id::new("below", 0));
+        places.remember(Some(Id::new("card", 0)));
+        // Straight up is card 2; the row remembers card 0.
+        assert_eq!(places.step(below, Up), Some(Id::new("card", 0)));
+        assert_eq!(places.step(Id::new("card", 2), Down), Some(below));
+    }
+
+    /// A focus target grows to 44 dp each way where nothing else is near; a node that takes no
+    /// focus answers on its painted rect alone, and a container under the target gives way.
+    #[test]
+    fn a_lone_chip_answers_on_44_dp() {
+        for k in [0.75, 3.0] {
+            let places = at(
+                k,
+                vec![
+                    node("bar", 0, dp(k, 0.0, 100.0, 600.0, 24.0)),
+                    target("chip", 0, dp(k, 100.0, 100.0, 24.0, 24.0)),
+                    node("label", 0, dp(k, 300.0, 300.0, 24.0, 24.0)),
+                ],
+            );
+            let hit = |x: f32, y: f32| places.hit(x * k, y * k);
+            let (bar, chip) = (Some(Id::new("bar", 0)), Some(Id::new("chip", 0)));
+            // 24 dp grows by 10 each side: 90..134 on both axes, half-open.
+            for (x, y) in [(90.5, 112.0), (133.5, 112.0), (112.0, 90.5), (112.0, 133.5)] {
+                assert_eq!(hit(x, y), chip, "inside the 44 dp at k {k}: {x}, {y}");
+            }
+            assert_eq!(hit(89.5, 112.0), bar, "past it, the bar, at k {k}");
+            assert_eq!(hit(112.0, 134.5), None, "past it, at k {k}");
+            assert_eq!(hit(134.5, 112.0), bar, "the bar beyond the chip's reach");
+            assert_eq!(hit(312.0, 312.0), Some(Id::new("label", 0)));
+            assert_eq!(hit(312.0, 325.0), None, "a label does not grow");
+        }
+    }
+
+    /// Two 32 dp pills 6 dp apart split the gap at its middle; each still grows to 44 dp across.
+    #[test]
+    fn two_pills_split_the_gap_between_them() {
+        for k in [0.75, 3.0] {
+            let pill = |i, x| target("pill", i, dp(k, x, 40.0, 32.0, 32.0));
+            let places = at(k, vec![pill(0, 40.0), pill(1, 78.0)]);
+            let hit = |x: f32, y: f32| places.hit(x * k, y * k);
+            let (a, b) = (Some(Id::new("pill", 0)), Some(Id::new("pill", 1)));
+            assert_eq!(hit(75.0, 56.0), b, "the middle, half-open, at k {k}");
+            assert_eq!(hit(74.9, 56.0), a, "just short of the middle, at k {k}");
+            assert_eq!(hit(56.0, 34.5), a, "6 dp above, at k {k}");
+            assert_eq!(hit(56.0, 33.5), None, "past 44 dp, at k {k}");
+            assert_eq!(hit(115.5, 56.0), b, "the far side grows 6 dp, at k {k}");
+        }
+    }
+
+    /// A chip laid over a card's edge takes the card's points only where it is painted, and the
+    /// points around it that neither covers.
+    #[test]
+    fn a_small_target_over_a_large_one_takes_only_what_neither_covers() {
+        for k in [0.75, 3.0] {
+            let places = at(
+                k,
+                vec![
+                    target("card", 0, dp(k, 0.0, 0.0, 200.0, 100.0)),
+                    target("chip", 0, dp(k, 190.0, 40.0, 24.0, 24.0)),
+                ],
+            );
+            let hit = |x: f32, y: f32| places.hit(x * k, y * k);
+            let (card, chip) = (Some(Id::new("card", 0)), Some(Id::new("chip", 0)));
+            assert_eq!(hit(185.0, 50.0), card, "the card's own point, at k {k}");
+            assert_eq!(hit(195.0, 50.0), chip, "painted last, on top, at k {k}");
+            assert_eq!(hit(220.0, 50.0), chip, "beside both, at k {k}");
+            assert_eq!(hit(205.0, 35.0), chip, "over it, off the card, at k {k}");
+            assert_eq!(hit(100.0, 101.0), None, "past 44 dp nothing grows");
+        }
+    }
+
+    /// A chip at the start of a sideways row grows into the row but never past its viewport,
+    /// scrolled or not; where nothing reaches, the viewport answers.
+    #[test]
+    fn a_target_reaches_no_further_than_its_scroll_viewport() {
+        for k in [0.75, 3.0] {
+            let view = dp(k, 100.0, 50.0, 200.0, 24.0);
+            let scrolled = |by: f32| {
+                let row = Placed {
+                    axis: Some(Axis::Horizontal),
+                    ..node("row", 0, view)
+                };
+                let chip = |i: usize| {
+                    let left = 100.0 - by + i as f32 * 84.0;
+                    let rect = dp(k, left, 50.0, 24.0, 24.0);
+                    let mut visible = rect;
+                    if !visible.intersect(view) {
+                        visible = Rect::new_empty();
+                    }
+                    Placed {
+                        visible,
+                        clip: Some(view),
+                        ..target("chip", i, rect)
+                    }
+                };
+                at(k, std::iter::once(row).chain((0..20).map(chip)).collect())
+            };
+            let hit = |places: &Places, x: f32, y: f32| places.hit(x * k, y * k);
+            let (row, chip) = (Some(Id::new("row", 0)), Some(Id::new("chip", 0)));
+            let still = scrolled(0.0);
+            assert_eq!(hit(&still, 130.0, 62.0), chip, "grown into the row at {k}");
+            assert_eq!(hit(&still, 95.0, 62.0), None, "not past its edge at {k}");
+            assert_eq!(hit(&still, 112.0, 45.0), None, "nor above it at {k}");
+            assert_eq!(hit(&still, 160.0, 62.0), row, "nothing reaches there");
+            let find = |axis| still.scroll_at(160.0 * k, 62.0 * k, axis);
+            assert_eq!((find(Axis::Horizontal), find(Axis::Vertical)), (row, None));
+            // Half the chip scrolled out: it still answers in the row, and only there.
+            let half = scrolled(12.0);
+            assert_eq!(hit(&half, 118.0, 62.0), chip, "the shown half grows at {k}");
+            assert_eq!(hit(&half, 95.0, 62.0), None, "and stops at the edge at {k}");
+        }
+    }
+
+    #[test]
+    fn ids_are_stable_and_distinct() {
+        assert_eq!(Id::new("row", 3), Id::new("row", 3));
+        assert_ne!(Id::new("row", 3), Id::new("row", 4));
+        assert_ne!(Id::new("row", 3), Id::new("tab", 3));
     }
 }

@@ -159,11 +159,11 @@ impl Seen {
     /// What `frame` draws on `surface`.
     fn of(surface: &mut skia_safe::Surface, frame: impl FnOnce(&mut skia_safe::Surface)) -> Seen {
         surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 0.0));
-        crate::el::frame_begins();
+        crate::render::frame_begins();
         crate::textprobe::begin();
         frame(surface);
         let words = crate::textprobe::end();
-        let plate = crate::el::drawn().first().map(|p| p.rect);
+        let plate = crate::render::drawn().first().map(|p| p.rect);
         Seen(Shot::read(surface), words, plate)
     }
 }
@@ -289,7 +289,7 @@ fn a_strip_moves_by_the_rules() {
     }
     crate::textprobe::set_bare(false);
     let on = bed.screen.tree().focused().unwrap().1;
-    let plate = crate::el::drawn()[0].rect;
+    let plate = crate::render::drawn()[0].rect;
     assert!((plate.left - on.left).abs() < 0.01, "{plate:?} on {on:?}");
     assert_eq!(bed.spoken().as_deref(), Some("Stream"));
 }
@@ -307,17 +307,17 @@ fn a_strip_jumps_as_a_tab_strip_does_under_reduce_motion() {
     let (mut was, ui) = (TabStrip::new(), Frame::new(bed.ui.ink, true, false, 0.0));
     let mut other = above(band.right, band.bottom);
     let mut strip = |at: usize| {
-        crate::el::frame_begins();
+        crate::render::frame_begins();
         was.render(other.canvas(), &ui, band, &TABS, at, true, &fonts, 1.0, DT);
-        crate::el::drawn()[0].rect
+        crate::render::drawn()[0].rect
     };
     strip(0);
     for at in [1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0_usize] {
         bed.go(if at > bed.screen.tab { Right } else { Left });
         let plate = |bed: &mut Testbed<_>| {
-            crate::el::frame_begins();
+            crate::render::frame_begins();
             bed.frames(1);
-            crate::el::drawn()[0].rect
+            crate::render::drawn()[0].rect
         };
         let (first, stood) = (plate(&mut bed), strip(at));
         assert!(

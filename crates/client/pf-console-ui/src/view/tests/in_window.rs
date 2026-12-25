@@ -1,4 +1,4 @@
-//! Every screen built as an element tree keeps its focused element in the window. A pad walks
+//! Every screen keeps its focused element in the window. A pad walks
 //! focus over each one at four of the sizes the console is judged at, and once a move has
 //! settled, the focus plate, which rests on the focused element, lies inside the window.
 
@@ -243,7 +243,7 @@ impl<'a> Walk<'a> {
         };
         let canvas = self.surface.canvas();
         (self.s).render_in(canvas, &viewport, self.fonts, None, None, &self.pads);
-        crate::el::drawn().iter().map(|d| d.rect).collect()
+        crate::render::drawn().iter().map(|d| d.rect).collect()
     }
 
     /// Frames until the plates hold still, then each must lie in the window.

@@ -13,11 +13,10 @@
 //! What leaves takes no input and hears nothing. A tree that leaves as a whole answers none.
 
 use super::motion::{along, stands, LEFT};
+use super::places::{nearest, Placed};
 use super::tree::{id, Kind, Node, Scrolled, Surface, Tree};
-use super::{Event, Fire, Follow, Touched};
+use super::{Axis, Event, Fire, Follow, Touched};
 use crate::anim::{SPRING_C, SPRING_K};
-use crate::el::places::{nearest, Placed};
-use crate::el::Axis;
 use crate::pointer::{Pointer, PointerKind};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Contains, Point, Rect};

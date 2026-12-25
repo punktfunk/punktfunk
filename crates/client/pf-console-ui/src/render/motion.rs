@@ -8,10 +8,9 @@
 //! read that.
 
 use super::tree::{Follow, Kind, Node, Tree};
-use super::{Event, Fire, Swap};
+use super::{Axis, Event, Fire, Swap};
 use crate::anim::{approach, entrances, Entrance, EntranceAt, Spring};
 use crate::anim::{springs, BUMP_V, ENTER_RISE, ENTER_SCALE, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
-use crate::el::Axis;
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Matrix, Point, Rect};
 use taffy::{NodeId, TaffyTree};

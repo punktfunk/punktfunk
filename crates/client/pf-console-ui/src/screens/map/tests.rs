@@ -607,7 +607,7 @@ fn an_opened_map_shows_its_focus_at_once() {
             reduce_motion: reduce,
             ..Frame::default()
         };
-        crate::el::frame_begins();
+        crate::render::frame_begins();
         let area = Rect::from_wh(1280.0, 800.0);
         map.draw(
             surface.canvas(),
@@ -623,7 +623,7 @@ fn an_opened_map_shows_its_focus_at_once() {
             panic!("the map opens on a cell: {:?}", map.state);
         };
         let cell = spot(&mut map, focus).expect("the focused cell");
-        let drawn = crate::el::drawn();
+        let drawn = crate::render::drawn();
         let on = drawn
             .iter()
             .any(|d| (d.rect.left - cell.left).abs() < 1.0 && (d.rect.top - cell.top).abs() < 1.0);
@@ -862,7 +862,7 @@ fn the_map_moves_by_the_rules() {
             let mut go = |map: &mut Map, rules: &mut Rules, ms: usize| {
                 rules.acted();
                 for i in 0..ms {
-                    crate::el::frame_begins();
+                    crate::render::frame_begins();
                     map.draw(surface.canvas(), &ui, &fonts, area, top, &pads, k, DT);
                     let tree = map.host.tree();
                     let named = |(node, id, rect, shown)| (format!("{id} {node}"), rect, shown);

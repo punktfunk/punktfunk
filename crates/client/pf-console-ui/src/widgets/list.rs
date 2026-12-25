@@ -588,7 +588,7 @@ pub(crate) fn soft_scroll_by(
     let below = ((max - offset) / soft).clamp(0.0, 1.0);
     let edged = above > 0.0 || below > 0.0;
     // The layer holds a focus plate's shadow past the viewport, as an unscrolled list shows it.
-    let reach = crate::el::PLATE_SHADOW_REACH * k as f32;
+    let reach = crate::render::PLATE_SHADOW_REACH * k as f32;
     let layer = view.with_outset((reach, reach));
     if edged {
         canvas.save_layer(

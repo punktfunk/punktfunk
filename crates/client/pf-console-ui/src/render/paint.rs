@@ -10,12 +10,11 @@
 //! drawn those over the rest.
 
 use super::motion::{stands, Recoil};
+use super::places::{GroupBox, Placed};
 use super::scope::{FadesAs, Mounted, ScopeKey};
 use super::tree::{id, Carried, Follow, Kind, Node, Page, Scope, Scrolled, Seen, Surface, Tree};
-use super::{Fire, Look};
+use super::{Axis, Fire, Group, Id, Look, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
 use crate::anim::{approach, Spring, BUMP_C, BUMP_K, TRAY_C, TRAY_K};
-use crate::el::places::{GroupBox, Placed};
-use crate::el::{Axis, Group, Id, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
 use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
 use crate::widgets::{
     fade_above, rest, soft_across, soft_inside, soft_scroll, soft_scroll_by, whip, PLATE_AIR,

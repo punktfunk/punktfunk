@@ -213,7 +213,7 @@ impl<S: Drawn> Testbed<Hosted<S>> {
 
     /// A frame that has to keep the rules of motion. Its `dt` is theirs ([`crate::motionprobe::DT`]).
     pub(crate) fn frame_by(&mut self, rules: &mut Rules) {
-        crate::el::frame_begins();
+        crate::render::frame_begins();
         self.frames(1);
         let (ink, reduced) = (self.ui.ink, self.ui.reduce_motion);
         self.ui = Frame::new(ink, reduced, false, 0.0);

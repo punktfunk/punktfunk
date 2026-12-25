@@ -2,8 +2,8 @@
 //! buttons.
 
 use super::*;
-use crate::el::PLATE_OUTSET;
 use crate::icons;
+use crate::render::PLATE_OUTSET;
 use crate::theme::Type;
 use crate::view::kit::{pill, Notice, Picker, Pill, Sheet};
 use crate::widgets::notice::{self, Lead, Stand};

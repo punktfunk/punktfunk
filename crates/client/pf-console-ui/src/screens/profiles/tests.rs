@@ -792,7 +792,7 @@ fn the_grid_rests_with_the_focused_cell_whole() {
             let mut bed = side(w, h, n, gone);
             let k = bed.k;
             // Remember's plate: its outset, and its shadow's reach above it (blur less offset).
-            let plate = (crate::el::PLATE_OUTSET + 14.0) * k as f32;
+            let plate = (crate::render::PLATE_OUTSET + 14.0) * k as f32;
             // A cell's ink: its circle, then its name and its note, whose baseline lies 42 dp
             // down the caption and whose descent is under a third of its 14 dp.
             let cell = |f: Rect| {

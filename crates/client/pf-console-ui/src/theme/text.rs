@@ -540,7 +540,7 @@ impl Fonts {
     pub fn begin_frame(&self) {
         self.frame.set(self.frame.get().wrapping_add(1));
         #[cfg(test)]
-        crate::el::frame_begins();
+        crate::render::frame_begins();
     }
 
     #[cfg(test)]

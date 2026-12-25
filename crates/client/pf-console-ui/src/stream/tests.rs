@@ -334,7 +334,7 @@ fn the_chrome_fades_by_the_rules() {
     crate::textprobe::set_bare(true);
     let lines = [line("120 fps"), line("lost 0.1 %")];
     let step = |rig: &mut Rig, rules: &mut Rules, (stats, says): (bool, bool), k: f32| {
-        crate::el::frame_begins();
+        crate::render::frame_begins();
         rig.now += Duration::from_secs_f64(DT);
         let facts = StreamFacts {
             stats: stats.then_some(&lines),
@@ -615,7 +615,7 @@ fn the_keyboard_moves_by_the_rules() {
     use MenuDir::{Down, Left, Right, Up};
     crate::textprobe::set_bare(true);
     let step = |rig: &mut Rig, rules: &mut Rules, k: f32| {
-        crate::el::frame_begins();
+        crate::render::frame_begins();
         rig.now += Duration::from_secs_f64(DT);
         let facts = StreamFacts::new(SIZE, k, rig.now);
         if !rig.stream.set(&facts, None, &rig.ui, &rig.fonts) {

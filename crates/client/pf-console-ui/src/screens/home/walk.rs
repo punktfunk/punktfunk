@@ -356,7 +356,7 @@ fn walk(s: &mut HomeScreen, room: Room, acts: &[(Act, f64)]) -> Broken {
                     _ => s.pointer(p, &mut ctx, &mut fx),
                 });
             }
-            crate::el::frame_begins();
+            crate::render::frame_begins();
             s.render(&canvas, rect, k, DT, &fonts, &mut ctx);
             let mut say = |what: String, by: f32| broken.push((i, what, f as f64 * DT, by));
             let mut now = s.drew();

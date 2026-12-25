@@ -76,7 +76,7 @@ fn nesting(outer: &Shape, inner: &Shape) -> Option<Option<String>> {
 /// with its corner.
 fn drawn() -> Vec<Shape> {
     let mut all = shapes::end();
-    let targets = crate::el::drawn().into_iter().map(|d| Shape {
+    let targets = crate::render::drawn().into_iter().map(|d| Shape {
         rect: d.rect,
         corner: d.corner,
     });

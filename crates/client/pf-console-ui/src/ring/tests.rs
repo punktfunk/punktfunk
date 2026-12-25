@@ -932,7 +932,7 @@ impl Moves {
         self.all.acted();
     }
 
-    /// Before a frame [`crate::el::frame_begins`], and after it this looks at what it drew.
+    /// Before a frame [`crate::render::frame_begins`], and after it this looks at what it drew.
     pub(crate) fn frame(&mut self, tree: &Tree) {
         let middle = |r: Rect| r.with_inset((r.width() / 2.0, 0.0));
         // The label is as wide as its words, at once and from its middle.
@@ -988,7 +988,7 @@ impl Walk {
     }
 
     fn frame(&mut self) {
-        crate::el::frame_begins();
+        crate::render::frame_begins();
         self.now += std::time::Duration::from_secs_f64(DT);
         self.ring.tick_at(self.now);
         let (ring, canvas) = (&mut self.ring, self.surface.canvas());

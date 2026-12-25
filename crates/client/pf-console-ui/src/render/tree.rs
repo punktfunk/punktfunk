@@ -11,13 +11,12 @@
 //! rectangle and needs no layout.
 
 use super::motion::{Absent, Enter, Motion, Moved, Moves, Numbers, Recoil, To};
+use super::places::Places;
 use super::scope::{FadesAs, Mounted};
+use super::scroll::Scroll;
 use super::window::Windowed;
-use super::{Input, Painted};
+use super::{Axis, Group, Id, Input, Painted, Plate};
 use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
-use crate::el::places::Places;
-use crate::el::scroll::Scroll;
-use crate::el::{Axis, Group, Id, Plate};
 use crate::theme::{Finish, Fonts, Frame, Tone, Type};
 use crate::widgets::{PLATE_AIR, SOFT_EDGE};
 use skia_safe::{IRect, Rect};
@@ -850,7 +849,7 @@ pub(super) struct Order {
     pub(super) typed: bool,
 }
 
-/// The name a node has in the parts shared with [`crate::el`].
+/// What a node goes by among the places.
 pub(super) fn id(node: NodeId) -> Id {
     Id(node.into())
 }

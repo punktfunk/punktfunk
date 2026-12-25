@@ -50,7 +50,7 @@ impl Walk {
     }
 
     fn frame(&mut self, k: f64) -> Vec<Broken> {
-        crate::el::frame_begins();
+        crate::render::frame_begins();
         let vp = crate::console::Viewport {
             scale: Some(k),
             ..crate::console::Viewport::plain(SIZE.0, SIZE.1)

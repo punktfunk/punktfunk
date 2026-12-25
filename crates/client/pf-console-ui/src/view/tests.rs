@@ -10,6 +10,7 @@ use skia_safe::Rect;
 use std::cell::Cell;
 
 mod conformance;
+mod in_window;
 mod steps;
 
 #[derive(Debug, PartialEq)]

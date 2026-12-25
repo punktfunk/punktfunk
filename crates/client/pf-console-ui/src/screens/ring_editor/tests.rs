@@ -288,7 +288,7 @@ fn the_editor_moves_by_the_rules() {
                     moves.acted();
                     act(bed);
                 }
-                crate::el::frame_begins();
+                crate::render::frame_begins();
                 bed.frames(1);
                 bed.ui = crate::theme::Frame::new(bed.ui.ink, reduced, false, 0.0);
                 moves.frame(&bed.screen.tree());

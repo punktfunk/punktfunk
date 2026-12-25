@@ -3346,7 +3346,7 @@ fn a_pinned_plate_lands_in_device_space_under_an_inset() {
         for _ in 0..frames {
             s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
         }
-        let drawn: Vec<skia_safe::Rect> = crate::el::drawn().iter().map(|d| d.rect).collect();
+        let drawn: Vec<skia_safe::Rect> = crate::render::drawn().iter().map(|d| d.rect).collect();
         assert_eq!(drawn.len(), 1, "one plate at rest: {drawn:?}");
         drawn[0]
     };

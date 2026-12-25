@@ -1,6 +1,6 @@
 use super::*;
-use crate::el::{Axis, Group};
 use crate::pointer::{Pointer, PointerKind};
+use crate::render::{Axis, Group};
 use crate::theme::{test_fonts, Tone, Type};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use skia_safe::{AlphaType, ColorType, Contains, IPoint, IRect, ImageInfo};
@@ -3211,9 +3211,9 @@ fn a_node_takes_its_plate_along() {
 #[test]
 fn a_plate_fades_with_its_node_unless_it_comes_from_elsewhere() {
     let shown = |tree: &mut Tree| {
-        crate::el::frame_begins();
+        crate::render::frame_begins();
         frame(tree);
-        crate::el::drawn().first().map_or(0.0, |p| p.shown)
+        crate::render::drawn().first().map_or(0.0, |p| p.shown)
     };
     let mut tree = Tree::default();
     let row = tree.create(Kind::Scroll(Default::default()));
@@ -3257,7 +3257,7 @@ fn what_rests_stands_on_whole_pixels() {
     let (ui, fonts) = (Frame::default(), test_fonts(&[]));
     let mut surface = skia_safe::surfaces::raster_n32_premul((600, 500)).unwrap();
     for k in [1.0, 1.1, 1.35] {
-        crate::el::frame_begins();
+        crate::render::frame_begins();
         let (mut tree, _, cards) = page(8, Follow::Start);
         let mut run = |tree: &mut Tree, frames: usize| {
             for _ in 0..frames {
@@ -3292,7 +3292,7 @@ fn what_rests_stands_on_whole_pixels() {
             let at = tree.on_screen(*card);
             assert!(whole(at), "{at:?} at {k}");
         }
-        let plate = crate::el::drawn()[0].rect;
+        let plate = crate::render::drawn()[0].rect;
         assert!(whole(plate), "the plate on {plate:?} at {k}");
     }
 }

@@ -583,7 +583,7 @@ fn nothing_stands_beside_a_title() {
                     r.y1
                 );
             }
-            for d in crate::el::drawn() {
+            for d in crate::render::drawn() {
                 assert!(
                     d.plate.top >= foot,
                     "{}: a plate starts at {} against the title, which ends at {foot}",

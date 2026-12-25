@@ -1,4 +1,4 @@
-//! Focus on the element tree: which target a direction reaches, and the plate behind it.
+//! Focus in the tree: which target a direction reaches, and the plate behind it.
 //!
 //! Search, modelled on the tvOS focus engine: of the targets ahead in the direction, one
 //! that overlaps the current target across the axis wins, then the nearest, then the most
@@ -8,8 +8,9 @@
 //! [`Plate`] is one sprung rounded rect that morphs from target to target behind the
 //! focused node. Its leading edge runs ahead and its trailing edge overshoots into it, so
 //! one motion stretches it on the way and squashes it on arrival. With no target it fades
-//! out. Under Reduce Motion it jumps and fades. Pinned by `el::tests`.
+//! out. Under Reduce Motion it jumps and fades.
 
+use super::places::Id;
 use crate::anim::{Spring, SpringSpec};
 use crate::theme::{fade, fill, stroke, Frame};
 use pf_client_core::menu_nav::MenuDir;
@@ -97,7 +98,7 @@ const SHADOW_DROP: f32 = 10.0;
 const SHADOW_BLUR: f32 = 12.0;
 pub(crate) const SHADOW_REACH: f32 = SHADOW_DROP + 3.0 * SHADOW_BLUR;
 /// The plate's rim, design units: centred on the plate's edge, or inside the edge of a flush
-/// target ([`super::El::flush`]).
+/// target ([`super::Attr::Flush`]).
 const RIM: f32 = 1.5;
 /// A flush plate's rim strength: one bright line in place of the lit glass.
 const FLUSH_RIM: f32 = 0.9;
@@ -134,9 +135,9 @@ pub struct Plate {
     /// Where the edges are springing to: the last target's rect and corner.
     goal: [f64; 5],
     /// Target the plate is travelling to or resting on.
-    to: Option<super::Id>,
+    to: Option<Id>,
     /// Scroll whose content the plate lives in, and that scroll's shift this frame.
-    space: Option<super::Id>,
+    space: Option<Id>,
     shift: (f32, f32),
     /// Seconds on the plate's own clock.
     t: f64,
@@ -154,7 +155,7 @@ pub struct Plate {
     id: u64,
     /// Reduce Motion as of the last frame that stepped the plate: a press reads it.
     reduced: bool,
-    /// The target takes its focus flush ([`super::El::flush`]), and how far the plate has
+    /// The target takes its focus flush ([`super::Attr::Flush`]), and how far the plate has
     /// gone there, 0 to 1 on [`TRAVEL`]: the outset, wash and shadow give way to a rim.
     flush: bool,
     flat: Spring,
@@ -210,11 +211,11 @@ impl Plate {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn step(
         &mut self,
-        id: super::Id,
+        id: Id,
         target: Rect,
         corner: f32,
         dt: f64,
-        space: Option<super::Id>,
+        space: Option<Id>,
         shift: (f32, f32),
         ui: &Frame,
     ) {
@@ -265,7 +266,7 @@ impl Plate {
     /// The target `id` stands on `target` now and glides `speed` px a second: a plate that is on it
     /// or on its way there goes along, and what it has left to travel stays the same. One that has
     /// just set out for it gives up that speed of its own, and so goes on as fast as it went.
-    pub(crate) fn ride(&mut self, id: super::Id, target: Rect, corner: f32, speed: (f32, f32)) {
+    pub(crate) fn ride(&mut self, id: Id, target: Rect, corner: f32, speed: (f32, f32)) {
         let (Some(edges), true) = (self.edges.as_mut(), self.to == Some(id)) else {
             return;
         };
@@ -310,7 +311,7 @@ impl Plate {
         by: (f32, f32),
         speed: (f32, f32),
         strength: f32,
-        space: Option<super::Id>,
+        space: Option<Id>,
         shift: (f32, f32),
     ) {
         let Some(edges) = self.edges.as_mut() else {
@@ -413,12 +414,12 @@ impl Plate {
     }
 
     /// What the plate lives in has this name for whoever gets it next.
-    pub(crate) fn stands_in(&mut self, space: super::Id) {
+    pub(crate) fn stands_in(&mut self, space: Id) {
         self.space = Some(space);
     }
 
     /// The scroll the plate lives in.
-    pub(crate) fn space(&self) -> Option<super::Id> {
+    pub(crate) fn space(&self) -> Option<Id> {
         self.space
     }
 
@@ -828,7 +829,7 @@ mod tests {
     fn a_press_dips_the_plate_and_it_springs_back() {
         let ui = Frame::default();
         let mut p = Plate::default();
-        let id = super::super::Id::new("t", 0);
+        let id = Id::new("t", 0);
         let r = Rect::from_xywh(0.0, 0.0, 100.0, 50.0);
         let frame = |p: &mut Plate| p.step(id, r, 8.0, 1.0 / 60.0, None, (0.0, 0.0), &ui);
         frame(&mut p);
@@ -849,7 +850,7 @@ mod tests {
     fn a_plate_is_busy_until_it_has_caught_up_with_its_target() {
         let ui = Frame::default();
         let mut p = Plate::default();
-        let id = super::super::Id::new("t", 0);
+        let id = Id::new("t", 0);
         let mut r = Rect::from_xywh(0.0, 0.0, 100.0, 50.0);
         let frame = |p: &mut Plate, r| p.step(id, r, 8.0, 1.0 / 60.0, None, (0.0, 0.0), &ui);
         for _ in 0..120 {
@@ -874,7 +875,7 @@ mod tests {
     #[test]
     fn the_plate_stretches_then_squashes_in_one_motion() {
         let ui = Frame::default();
-        let (a, b) = (super::super::Id::new("t", 0), super::super::Id::new("t", 1));
+        let (a, b) = (Id::new("t", 0), Id::new("t", 1));
         for dist in [120.0_f32, 1000.0] {
             let mut p = Plate::default();
             let from = Rect::from_xywh(0.0, 0.0, 100.0, 60.0);
@@ -908,7 +909,7 @@ mod tests {
     #[test]
     fn a_mostly_sideways_hop_runs_straight() {
         let ui = Frame::default();
-        let (a, b) = (super::super::Id::new("t", 0), super::super::Id::new("t", 1));
+        let (a, b) = (Id::new("t", 0), Id::new("t", 1));
         let mut p = Plate::default();
         let from = Rect::from_xywh(460.0, 40.0, 140.0, 50.0);
         let to = Rect::from_xywh(40.0, 120.0, 100.0, 40.0);
@@ -929,7 +930,7 @@ mod tests {
     #[test]
     fn a_handed_over_plate_arrives_then_lands() {
         let ui = Frame::default();
-        let id = super::super::Id::new("t", 0);
+        let id = Id::new("t", 0);
         let (from, still) = (Rect::from_xywh(0.0, -80.0, 60.0, 30.0), (0.0, 0.0));
         let mut p = Plate::default();
         p.step(id, from, 8.0, 1.0 / 60.0, None, still, &ui);
@@ -945,5 +946,95 @@ mod tests {
         }
         assert!(!p.arriving());
         assert_eq!(p.rect().unwrap().0, to);
+    }
+
+    fn card(i: usize) -> Rect {
+        Rect::from_xywh(i as f32 * 120.0, 0.0, 100.0, 60.0)
+    }
+
+    /// It starts on its target, sets out in the frame that focus moves, and overshoots a little.
+    /// Under Reduce Motion it jumps and fades in.
+    #[test]
+    fn the_plate_travels_lands_and_settles() {
+        let (ui, still) = (Frame::default(), (0.0, 0.0));
+        let to = |p: &mut Plate, i: usize, ui: &Frame| {
+            p.step(
+                Id::new("card", i),
+                card(i),
+                8.0,
+                1.0 / 120.0,
+                None,
+                still,
+                ui,
+            );
+            p.rect().unwrap().0.left
+        };
+        let mut p = Plate::default();
+        assert_eq!(to(&mut p, 0, &ui), 0.0);
+        let left = to(&mut p, 1, &ui);
+        assert!(left > 0.0 && left < 120.0, "it moves at once: {left}");
+        let peak = (0..240).map(|_| to(&mut p, 1, &ui)).fold(0.0, f32::max);
+        assert!(peak > 120.0, "overshoots a little: {peak}");
+        assert_eq!(to(&mut p, 1, &ui), 120.0);
+        assert!(!p.busy(), "the landing wobble has settled");
+
+        let reduced = Frame {
+            reduce_motion: true,
+            ..Frame::default()
+        };
+        assert_eq!(to(&mut p, 2, &reduced), 240.0);
+        assert!(p.busy(), "and fades in");
+    }
+
+    /// A plate whose target goes glides on and fades out. The next target finds it there at once,
+    /// not on its way from where it vanished.
+    #[test]
+    fn a_plate_that_faded_out_starts_over_on_its_next_target() {
+        let (ui, still) = (Frame::default(), (0.0, 0.0));
+        let mut p = Plate::default();
+        let to = |p: &mut Plate, i: usize| {
+            p.step(
+                Id::new("card", i),
+                card(i),
+                8.0,
+                1.0 / 60.0,
+                None,
+                still,
+                &ui,
+            );
+        };
+        to(&mut p, 2);
+        (0..60).for_each(|_| p.lose(1.0 / 60.0, None, &ui));
+        assert!(!p.visible() && !p.busy(), "gone, and the frames stop");
+        to(&mut p, 0);
+        assert_eq!(p.rect().unwrap().0, card(0));
+        assert!(p.busy(), "fading in");
+    }
+
+    /// A plate sent back while it is still stretched turns round where it is drawn: over the turn no
+    /// side of it jumps, or changes its speed by more than a spring can.
+    #[test]
+    fn a_plate_turns_round_where_it_is_drawn() {
+        const DT: f64 = 0.001;
+        let ui = Frame::default();
+        let mut plate = Plate::default();
+        let mut to = |i: usize, frames: usize| -> Vec<[f32; 4]> {
+            let mut step = |_| {
+                plate.step(Id::new("card", i), card(i), 14.0, DT, None, (0.0, 0.0), &ui);
+                let r = plate.rect().expect("a plate").0;
+                [r.left, r.top, r.right, r.bottom]
+            };
+            (0..frames).map(&mut step).collect()
+        };
+        to(0, 2);
+        let mut sides = to(2, 60);
+        sides.extend(to(0, 60));
+        // 240 px at the stiffest edge's 1200 per second squared is 0.3 px a frame for each frame.
+        for s in sides.windows(3) {
+            for (a, (b, c)) in s[0].iter().zip(s[1].iter().zip(s[2])) {
+                let jolt = ((c - b) - (b - a)).abs();
+                assert!(jolt < 1.0, "{jolt} px in {s:?}");
+            }
+        }
     }
 }

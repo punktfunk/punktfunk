@@ -5,9 +5,7 @@
 //!
 //! A finger wins over a follow: a scroll it panned stays parked where the finger left it until
 //! focus asks for somewhere new, or its owner says that focus moved ([`Scroll::resume`]).
-//! Pinned by `el::tests`.
 
-use super::Axis;
 use crate::anim::{springs, Spring};
 
 /// A released fling's speed falls to 1/e every this many seconds.
@@ -18,6 +16,13 @@ const FLING_STOP: f32 = 20.0;
 const RUBBER: f32 = 0.5;
 /// ...halving again once the stretch reaches this fraction of the viewport.
 const RUBBER_SPAN: f32 = 0.25;
+
+/// The way a scroll runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    Vertical,
+    Horizontal,
+}
 
 /// A scroll's offset, and the one motion that has it now.
 #[derive(Clone, Copy, Default)]
@@ -261,5 +266,172 @@ impl Scroll {
     /// Held, flinging or bouncing: not the moment for a widget to move it.
     pub(crate) fn moving(&self) -> bool {
         self.held || self.vel != 0.0 || self.bounce.is_some() || self.excess() != 0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1,990 px of content in a viewport of 300.
+    fn list() -> Scroll {
+        let mut s = Scroll::default();
+        s.lay_out(Axis::Vertical, 300.0, 1690.0);
+        s
+    }
+
+    /// One frame of `dt` seconds, as the tree has it.
+    fn frame(s: &mut Scroll, dt: f32) {
+        s.tick(dt);
+        s.lay_out(Axis::Vertical, s.view, s.max);
+    }
+
+    fn run(s: &mut Scroll, seconds: f32) {
+        (0..(seconds * 120.0) as usize).for_each(|_| frame(s, 1.0 / 120.0));
+    }
+
+    #[test]
+    fn a_pan_follows_the_finger_and_rubber_bands_past_an_end() {
+        let mut s = list();
+        s.pan(100.0);
+        assert_eq!(s.offset, 100.0);
+        s.pan(-150.0);
+        assert_eq!(s.offset, -50.0, "in range, one to one");
+        s.pan(-50.0);
+        let stretched = s.offset;
+        assert!(
+            (-70.0..-55.0).contains(&stretched),
+            "past the top it lags: {stretched}"
+        );
+        frame(&mut s, 1.0 / 120.0);
+        assert_eq!(s.offset, stretched, "held there, a layout leaves it");
+        assert!(s.moving());
+
+        s.release(0.0);
+        run(&mut s, 1.0);
+        assert_eq!(s.offset, 0.0, "springs back to the top");
+        assert!(!s.moving());
+    }
+
+    #[test]
+    fn a_fling_decays_to_a_stop_and_bounces_off_an_end() {
+        let mut s = list();
+        s.release(1000.0);
+        run(&mut s, 3.0);
+        // ∫ 1000·e^(−t/0.4) until it drops under 20 px/s: 0.4 × 1000 × 0.98.
+        assert!((370.0..400.0).contains(&s.offset), "{}", s.offset);
+        assert!(!s.moving());
+
+        s.jump(1600.0);
+        s.release(3000.0);
+        let mut furthest = 0.0f32;
+        for _ in 0..360 {
+            frame(&mut s, 1.0 / 120.0);
+            furthest = furthest.max(s.offset);
+        }
+        assert!(furthest > 1690.0, "overshoots the end: {furthest}");
+        assert!(furthest < 1690.0 + 150.0, "but not by a screen: {furthest}");
+        assert_eq!((s.offset, s.moving()), (1690.0, false));
+    }
+
+    #[test]
+    fn a_follow_glides_to_its_target_and_lands() {
+        let mut s = list();
+        s.follow(500.0, false);
+        assert!(s.following());
+        frame(&mut s, 1.0 / 120.0);
+        let first = s.offset;
+        assert!(first > 0.0 && first < 500.0, "one frame in: {first}");
+        run(&mut s, 2.0);
+        assert_eq!(s.offset, 500.0);
+        assert!(!s.following() && !s.moving());
+        // A snap lands at once; a target past the end stops at the end.
+        s.follow(100.0, true);
+        assert_eq!(s.offset, 100.0);
+        s.follow(5000.0, false);
+        run(&mut s, 2.0);
+        assert_eq!(s.offset, 1690.0);
+    }
+
+    /// An owner under Reduce Motion snaps every frame, and its own sum for the end may lie past the
+    /// laid-out one: the scroll rests at the end and does not bounce.
+    #[test]
+    fn a_snap_past_the_end_rests_at_the_end() {
+        let mut s = list();
+        for _ in 0..5 {
+            s.follow(1698.0, true);
+            frame(&mut s, 1.0 / 60.0);
+            assert_eq!((s.offset, s.moving()), (1690.0, false));
+        }
+    }
+
+    /// A finger leaves the scroll where it let go; the follow resumes once focus asks for
+    /// somewhere new.
+    #[test]
+    fn a_finger_parks_a_follow_until_focus_moves() {
+        let mut s = list();
+        s.follow(500.0, true);
+        s.pan(200.0);
+        s.release(0.0);
+        run(&mut s, 1.0);
+        assert_eq!(s.offset, 700.0, "in range, it stays put");
+        s.follow(500.0, false);
+        run(&mut s, 1.0);
+        assert_eq!(s.offset, 700.0, "the same target does not pull it back");
+        s.follow(300.0, false);
+        run(&mut s, 2.0);
+        assert_eq!(s.offset, 300.0, "a new target does");
+    }
+
+    /// Content that gets shorter while a scroll glides over what goes takes the scroll back with it, to
+    /// where the content ends at last.
+    #[test]
+    fn an_end_that_moves_in_springs_a_glide_back() {
+        let mut s = Scroll::default();
+        s.lay_out(Axis::Horizontal, 100.0, 200.0);
+        let (mut was, mut step) = (0.0, 0.0);
+        for f in 0..1000 {
+            s.follow(150.0_f32.min(s.max), false);
+            s.tick(0.001);
+            s.clamp();
+            s.max = (200.0 - f as f32).max(0.0);
+            let now = s.offset - was;
+            assert!((now - step).abs() < 0.5, "{f}: {step} to {now}");
+            (was, step) = (s.offset, now);
+        }
+        assert_eq!((s.offset, s.moving()), (0.0, false));
+    }
+
+    /// Past an end that came nearer it goes to where focus has it, and does not stop at that end first.
+    #[test]
+    fn a_scroll_past_its_end_goes_where_it_is_asked() {
+        let mut s = Scroll::default();
+        s.lay_out(Axis::Horizontal, 100.0, 200.0);
+        s.follow(200.0, true);
+        s.max = 120.0;
+        for f in 0..1000 {
+            let was = s.offset;
+            s.tick(0.001);
+            s.clamp();
+            s.follow(40.0, false);
+            assert_eq!(s.destination(), 40.0);
+            let stands = s.offset >= was && (60.0..190.0).contains(&was);
+            assert!(!stands, "{f}: at {was}");
+        }
+        assert_eq!((s.offset, s.moving()), (40.0, false));
+    }
+
+    /// What a finger left stands on a whole pixel, thrown or not.
+    #[test]
+    fn a_scroll_that_a_finger_left_rests_on_a_whole_pixel() {
+        for speed in [0.0, 12.0, 700.0] {
+            let mut s = Scroll::default();
+            s.lay_out(Axis::Vertical, 100.0, 1_000.0);
+            s.pan(100.4);
+            s.release(speed);
+            (0..200).for_each(|_| s.tick(1.0 / 60.0));
+            assert!(!s.moving() && s.offset >= 100.0, "{speed}");
+            assert_eq!(s.offset.fract(), 0.0, "{speed}");
+        }
     }
 }

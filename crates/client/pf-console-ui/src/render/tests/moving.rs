@@ -634,7 +634,7 @@ impl Walk {
         let mut picture = skia_safe::PictureRecorder::new();
         for _ in 0..ms {
             self.ms += 1;
-            crate::el::frame_begins();
+            crate::render::frame_begins();
             let (tree, ui, k) = (&mut self.tree, &self.ui, self.k);
             let canvas = match self.edges {
                 true => picture.begin_recording(all, false),
@@ -898,7 +898,7 @@ fn a_plate_lands_softly() {
             (0..rows).for_each(|_| w.go(MenuDir::Down));
             for _ in 0..ms {
                 w.run(1);
-                lefts.push(crate::el::drawn()[0].rect.left);
+                lefts.push(crate::render::drawn()[0].rect.left);
             }
         }
         assert_eq!(w.tree.focus, Some(blocks[to]));
@@ -1701,10 +1701,10 @@ fn a_plate_lies_on_the_edge_of_a_node_that_asks_for_it() {
         frame(&mut tree);
         assert!(tree.focus_on(name, &mut |_, _| false));
         for _ in 0..60 {
-            crate::el::frame_begins();
+            crate::render::frame_begins();
             frame(&mut tree);
         }
-        (crate::el::drawn()[0].plate, tree.rect(name).unwrap())
+        (crate::render::drawn()[0].plate, tree.rect(name).unwrap())
     };
     for tile in ["first", "second"] {
         let (plate, tile) = on(tile);
@@ -1753,9 +1753,9 @@ fn the_first_plate_lands_in_place_where_the_tree_says_so() {
         if in_place {
             tree.land_in_place();
         }
-        crate::el::frame_begins();
+        crate::render::frame_begins();
         frame_with(&mut tree, (400.0, 300.0), 1.0, &ui, &mut |_, _| false);
-        let drawn = crate::el::drawn().pop().expect("a plate");
+        let drawn = crate::render::drawn().pop().expect("a plate");
         assert_eq!(drawn.rect, tree.on_screen(node));
         assert_eq!(drawn.shown == 1.0, in_place || !reduced);
     }

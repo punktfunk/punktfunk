@@ -15,10 +15,9 @@
 //! removes and reuses the ids of what was under it, so an entry of [`Applied::nodes`] is good
 //! only for as long as the virtual DOM still uses that id.
 
-use crate::el::Group;
 use crate::render::{
-    Absent, Attr, Enter, Event as Did, FadesAs, Field, Fire, Follow, Input, Kind, Most, Mounted,
-    Moves, Numbers, Page, Painted, Pin, Recoil, ScopeKey, Span, Tight, To, Touched, Tree,
+    Absent, Attr, Enter, Event as Did, FadesAs, Field, Fire, Follow, Group, Input, Kind, Most,
+    Mounted, Moves, Numbers, Page, Painted, Pin, Recoil, ScopeKey, Span, Tight, To, Touched, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -782,10 +781,9 @@ pub(crate) mod dioxus_elements {
 #[allow(unused_imports)] // A component takes what it needs.
 pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send, use_messages};
-    pub(crate) use crate::el::{Axis, Group};
     pub(crate) use crate::render::{
-        Absent, Align, Enter, FadesAs, Follow, Input, Most, Mounted, Numbers, Page, Pin, Recoil,
-        Span, Speed, Tight, To, Touched,
+        Absent, Align, Axis, Enter, FadesAs, Follow, Group, Input, Most, Mounted, Numbers, Page,
+        Pin, Recoil, Span, Speed, Tight, To, Touched,
     };
     pub(crate) use dioxus_core::{use_hook, Element, Event, EventHandler};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};

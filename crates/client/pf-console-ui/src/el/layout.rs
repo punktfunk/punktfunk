@@ -1,10 +1,9 @@
 //! Layout, paint and hit-test for an [`El`] tree.
 
-use super::focus::Plate;
-use super::places::{nearest, GroupBox, Placed, Places};
-use super::scroll::Scroll;
-use super::{Axis, El, Id, Kind, Painter, Virtual};
+use super::{Axis, El, Id, Kind, Painter, Plate, Virtual};
 use crate::pointer::{Pointer, PointerKind};
+use crate::render::places::{nearest, GroupBox, Placed, Places};
+use crate::render::scroll::Scroll;
 use crate::theme::Frame as Ui;
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Canvas, Rect};
