@@ -6,7 +6,8 @@
     "encoder": "nvenc",
     "width": 2800,
     "height": 1260,
-    "refresh_hz": 121
+    "refresh_hz": 121,
+    "encoder_pipelined": false
   },
   "sessions": 2,
   "length_ms": 475710,

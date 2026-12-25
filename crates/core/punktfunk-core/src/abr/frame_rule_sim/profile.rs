@@ -4,7 +4,7 @@
 //!
 //! Every part is a sum, a least, a most or a [`Sketch`], so the order of merges changes nothing.
 //! A merge keeps how often each time was seen. It loses the order of the times, the session each
-//! came from, and with it whether the stage took frames singly or several at once that day.
+//! came from, and with it whether the decoder took frames singly or several at once that day.
 
 use crate::abr::record::{Decision, Entry, Record, Sent};
 use serde::{Deserialize, Serialize};
@@ -108,6 +108,9 @@ pub(crate) struct Context {
     pub(crate) width: u16,
     pub(crate) height: u16,
     pub(crate) refresh_hz: u32,
+    /// Whether the encoder worked on several frames at once. A frame's time means another thing
+    /// then.
+    pub(crate) encoder_pipelined: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -211,6 +214,7 @@ impl Profile {
                 width: c.width,
                 height: c.height,
                 refresh_hz: (c.refresh_mhz + 500) / 1000,
+                encoder_pipelined: encoder.sizes.values().any(|of| of.several_us.count() > 0),
             },
             sessions: u32::from(record.part == 0),
             length_ms: record.entries.last().map_or(0, |(at, _)| at / 1000),
@@ -567,7 +571,7 @@ mod tests {
                 profiles.push(of);
             }
         }
-        for p in profiles {
+        for (i, p) in profiles.iter().enumerate() {
             let c = &p.context;
             let system = if c.system.is_empty() {
                 "unknown"
@@ -576,7 +580,7 @@ mod tests {
             };
             let (w, h, hz, codec) = (c.width, c.height, c.refresh_hz, &c.codec);
             let path =
-                std::path::Path::new(&dir).join(format!("{system}-{w}x{h}-{hz}-{codec}.json"));
+                std::path::Path::new(&dir).join(format!("{i}-{system}-{w}x{h}-{hz}-{codec}.json"));
             std::fs::write(path, p.write()).expect("write profile");
         }
     }
@@ -585,21 +589,22 @@ mod tests {
     #[test]
     fn merges_and_reads_back() {
         let read = |text| Profile::read(text).expect("parse profile");
-        let long = read(include_str!(
-            "../../../testdata/stage-profiles/macos-5120x1440-240-hevc-long.json"
+        let small = read(include_str!(
+            "../../../testdata/stage-profiles/macos-5120x1440-240-hevc.json"
         ));
         let large = read(include_str!(
             "../../../testdata/stage-profiles/macos-5120x1440-240-hevc-large.json"
         ));
-        let (mut both, mut other) = (long.clone(), large.clone());
-        assert!(both.merge(&large) && other.merge(&long));
+        let pipelined = read(include_str!(
+            "../../../testdata/stage-profiles/macos-5120x1440-240-hevc-long.json"
+        ));
+        let (mut both, mut other) = (small.clone(), large.clone());
+        assert!(both.merge(&large) && other.merge(&small));
         assert_eq!(both, other);
         assert_eq!(read(&both.write()), both);
         assert_eq!(both.sessions, 2);
-        assert_eq!(
-            both.encoder.frames,
-            long.encoder.frames + large.encoder.frames
-        );
+        let frames = small.encoder.frames + large.encoder.frames;
+        assert_eq!(both.encoder.frames, frames);
         // Frames that only one session had keep their times.
         let largest = |p: &Profile| {
             p.decoder
@@ -609,15 +614,9 @@ mod tests {
         };
         assert_eq!(largest(&both), largest(&large));
 
-        let of_other = Profile {
-            context: Context::default(),
-            ..large
-        };
-        assert!(!both.merge(&of_other));
-        let later = Profile {
-            version: VERSION + 1,
-            ..long
-        };
+        assert!(!both.merge(&pipelined), "the encoder worked another way");
+        let version = VERSION + 1;
+        let later = Profile { version, ..small };
         assert!(Profile::read(&later.write()).is_err());
     }
 }
