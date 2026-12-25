@@ -245,6 +245,8 @@ const HEVC_HEADER_IDR_ALIGNED: i64 = 2;
 const AV1_HEADER_KEY_ALIGNED: i64 = 2;
 /// `AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN_10`.
 const HEVC_PROFILE_MAIN_10: i64 = 2;
+/// `AMF_VIDEO_ENCODER_PROFILE_HIGH`.
+const H264_PROFILE_HIGH: i64 = 100;
 /// `AMF_COLOR_BIT_DEPTH_10` (components/ColorSpace.h).
 const COLOR_BIT_DEPTH_10: i64 = 10;
 /// `AMF_VIDEO_ENCODER_AV1_ALIGNMENT_MODE_NO_RESTRICTIONS` / `_64X16_1080P_CODED_1082`.
@@ -526,6 +528,29 @@ fn ltr_mark_interval(fps: u32) -> i64 {
 /// than one. Empty for one slice, which leaves the property as the usage preset set it.
 fn slice_counts(ask: u32) -> impl Iterator<Item = u32> {
     std::iter::successors(Some(ask), |n| Some(n / 2)).take_while(|&n| n > 1)
+}
+
+/// The H.264 level a `w`×`h` picture at `fps` needs (Table A-1), as `ProfileLevel` counts it:
+/// ten times the level, and never under 4.2, the driver's own default. The bit rate is left
+/// out: a level raised for it alone makes an older decoder refuse a picture it can show.
+fn h264_level(w: u32, h: u32, fps: u32) -> i64 {
+    /// Level, macroblocks per second, macroblocks per picture.
+    const LEVELS: [(i64, u64, u64); 6] = [
+        (42, 522_240, 8_704),
+        (50, 589_824, 22_080),
+        (51, 983_040, 36_864),
+        (52, 2_073_600, 36_864),
+        (60, 4_177_920, 139_264),
+        (61, 8_355_840, 139_264),
+    ];
+    let (mb_w, mb_h) = (u64::from(w.div_ceil(16)), u64::from(h.div_ceil(16)));
+    let picture = mb_w * mb_h;
+    let fits = |&&(_, per_second, per_picture): &&(i64, u64, u64)| {
+        picture <= per_picture
+            && picture * u64::from(fps) <= per_second
+            && mb_w.max(mb_h).pow(2) <= 8 * per_picture
+    };
+    LEVELS.iter().find(fits).map_or(62, |l| l.0)
 }
 
 /// The unspent count at which the encoder for `codec` on this PCI device is due. The Polaris
@@ -1451,6 +1476,11 @@ impl AmfEncoder {
                 // The range out and signalled, whichever input the ring holds.
                 let full = AmfVariant::from_bool(self.full_range);
                 comp.set_prop(h!("FullRangeColor"), full, false)?;
+                // The defaults are Main, without the 8x8 transform, and level 4.2 at any size.
+                let profile = AmfVariant::from_i64(H264_PROFILE_HIGH);
+                comp.set_prop(h!("Profile"), profile, false)?;
+                let level = h264_level(self.width, self.height, self.fps);
+                comp.set_prop(h!("ProfileLevel"), AmfVariant::from_i64(level), false)?;
             }
             Codec::H265 => {
                 // In-band VPS/SPS/PPS on every IDR. Forced-IDR surfaces also set `HevcInsertHeader`.

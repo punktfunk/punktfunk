@@ -21,6 +21,28 @@ fn slice_counts_halve_down_to_two() {
     }
 }
 
+/// The smallest level whose macroblock rate, picture size and side length hold the mode, and
+/// the driver's own 4.2 below that.
+#[test]
+fn the_h264_level_follows_size_and_rate() {
+    for ((w, h, fps), level) in [
+        ((640, 480, 60), 42),
+        ((1920, 1080, 60), 42),
+        ((1920, 1080, 120), 51),
+        ((2560, 1440, 30), 50),
+        ((2560, 1440, 120), 52),
+        ((3840, 2160, 30), 51),
+        ((3840, 2160, 60), 52),
+        ((3840, 2160, 120), 60),
+        ((5120, 1440, 240), 61),
+        ((7680, 4320, 120), 62),
+        // Small enough for 4.2, too wide for it.
+        ((4320, 64, 30), 50),
+    ] {
+        assert_eq!(h264_level(w, h, fps), level, "{w}x{h}@{fps}");
+    }
+}
+
 /// HEVC on the Polaris chips is due early. Their H.264, the chips whose ids sit next to theirs
 /// and the other vendors keep the VCN count.
 #[test]
