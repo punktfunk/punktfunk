@@ -63,7 +63,8 @@ With **My screen**, it depends on what the host streams when your friend connect
   monitor**. Then your friend disconnects and connects again.
 - **Your stream is in HDR?** Your friend needs HDR on in their app to join it.
 - **On a gamescope or Game Mode host**, a stream that was already running when you made the invite
-  can't be joined: connect your own device again, then your friend can join.
+  can't be joined: connect your own device again, then your friend can join. With seats on, that
+  goes for a stream that was running when your friend was first let in.
 
 **My screen** is saved in the device's **Display settings…** when you first let it in, and holds for
 later visits until you change it there. A device that already has display settings keeps them.
