@@ -271,6 +271,8 @@ pub(super) fn run_async(
     let mut floor = begin_memory(&mut memory, &client, &opts);
     // The failed codec's layer, still showing the last good frame until a rebuilt one presents.
     let mut stale: Option<Layer> = None;
+    // A SurfaceView run's last frame is in the window's own buffers.
+    let mut window_frame = false;
     // Monotonic ns of the feeder's last loss gap (each one fires an RFI ask); 0 = none yet.
     let last_gap_ns = Arc::new(AtomicI64::new(0));
     let (mut rebuilds, mut after_gap) = (0u32, 0u32);
@@ -284,6 +286,7 @@ pub(super) fn run_async(
             &opts,
             rebuilt && carry.is_none(),
             &mut stale,
+            &mut window_frame,
             &last_gap_ns,
             floor.rung(),
             &mut memory,
@@ -365,8 +368,9 @@ pub(super) fn run_async(
 /// Each run owns its event channel, so a dead codec's late callbacks cannot hand this run a
 /// stale buffer index. `rebuilt`: a previous codec failed, so this one waits for a keyframe.
 /// `stale`: a failed run's layer, hidden at this run's first present; a failed run that
-/// presented leaves its own layer there. `last_gap_ns`: where the feeder stamps each loss gap,
-/// for the rebuild log. `floor`: the ladder rung bring-up starts at. `memory`: told of every
+/// presented leaves its own layer there. `window_frame`: a SurfaceView run's last frame is in
+/// the window's own buffers; such a run sets it and [`bring_up`] clears it. `last_gap_ns`:
+/// where the feeder stamps each loss gap, for the rebuild log. `floor`: the ladder rung bring-up starts at. `memory`: told of every
 /// presented frame, so a settled floor is written mid-run. `carry`: the first frame of a new
 /// format, which ended the last run and is fed first. `stats` learns of each decoder output and
 /// of a bring-up with no codec ([`crate::stats::VideoStats::no_picture`]).
@@ -379,6 +383,7 @@ fn run_codec(
     opts: &DecodeOptions,
     rebuilt: bool,
     stale: &mut Option<Layer>,
+    window_frame: &mut bool,
     last_gap_ns: &Arc<AtomicI64>,
     floor: usize,
     memory: &mut Memory,
@@ -394,7 +399,7 @@ fn run_codec(
         lower_rung,
         rung,
         backend,
-    }) = bring_up(client, window, opts, &ev_tx, stats, floor)
+    }) = bring_up(client, window, opts, &ev_tx, stats, floor, window_frame)
     else {
         // Only a first codec's refusal says the size: a rebuild's can be the hung codec still
         // holding the decoder hardware ([`no_codec`]).
@@ -586,6 +591,7 @@ fn run_codec(
         );
         TAILS_BLOCKED.fetch_or(tail.bit(), Ordering::Relaxed);
     }
+    *window_frame |= !state.sink.is_asc() && state.rendered > 0;
     let end = teardown(state, ctx, aux, render_cb, feeder, shutdown, stale);
     // The codec and its feeder are gone, so nothing reports: with the freeze left up, core
     // would re-ask for a keyframe every `REANCHOR_FREEZE_MAX` through a rebuild or a drain.
@@ -849,6 +855,7 @@ fn bring_up(
     ev_tx: &mpsc::Sender<DecodeEvent>,
     stats: &crate::stats::VideoStats,
     floor: usize,
+    window_frame: &mut bool,
 ) -> Option<Started> {
     let mode = client.mode();
     let mime = codec_mime(client.video_format().codec);
@@ -922,6 +929,15 @@ fn bring_up(
                 rung += 1;
             }
         };
+        // Below API 31 the compositor scales a child layer by the window's size over the size of
+        // the buffer the window shows. A decoder's frame left there (4K on a 1080p window) halves
+        // the layer and stays visible beside it. A black frame of the window's size ends both.
+        if backend.is_some() && std::mem::take(window_frame) && crate::sys::sdk_int() < 31 {
+            match crate::console::post_black_frame(window) {
+                Ok(()) => log::info!("decode: cleared the last decoder's frame off the window"),
+                Err(e) => log::warn!("decode: the last decoder's frame stays on the window: {e:#}"),
+            }
+        }
         // The present backend. ASurfaceControl (default) drives its own `AImageReader` output
         // surface + compositor layer, scheduling against the panel's real present clock; the
         // SurfaceView presenter covers API < 29, ChromeOS, an ASC init failure, the sysprop, or a

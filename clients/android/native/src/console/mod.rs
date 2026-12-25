@@ -12,6 +12,9 @@ mod egl;
 mod gpu;
 mod host;
 
+// The decode loop draws one frame through the console's EGL bindings.
+pub(crate) use egl::post_black_frame;
+
 use host::{Cmd, ConsoleHost};
 use jni::errors::LogErrorAndDefault;
 use jni::objects::{JBooleanArray, JByteArray, JIntArray, JObject, JShortArray, JString};
