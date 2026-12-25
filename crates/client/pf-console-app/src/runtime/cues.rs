@@ -143,6 +143,7 @@ fn coil_loop(audio: &dyn AudioOut, slot: u8, cues: &Receiver<Vec<f32>>, open: &A
     };
     open.store(true, Ordering::Relaxed);
     let grain = port.grain_frames() * 2;
+    let still = vec![0.0; grain];
     let mut next = cues.recv();
     while let Ok(mut pcm) = next {
         pcm.resize(pcm.len().next_multiple_of(grain), 0.0);
@@ -156,6 +157,11 @@ fn coil_loop(audio: &dyn AudioOut, slot: u8, cues: &Receiver<Vec<f32>>, open: &A
             if newer != Err(TryRecvError::Empty) {
                 break;
             }
+        }
+        // One silent grain ends a cue that no newer one follows, so the port's last samples are
+        // zero whatever cut the cue off.
+        if newer.is_err() && port.write(&still).is_err() {
+            return;
         }
         next = newer.or_else(|_| cues.recv());
     }
@@ -475,7 +481,13 @@ mod tests {
         r.cues.stop(&mut r.pads);
         assert_eq!(given(&r.pads), [(0, PadFeedback::Haptics(false))]);
         want.resize(whole * 512, 0.0);
-        assert_eq!(grains.lock().unwrap().concat(), want);
+        let played = grains.lock().unwrap().concat();
+        assert_eq!(played[..want.len()], want);
+        let tail = &played[want.len()..];
+        assert!(
+            !tail.is_empty() && tail.iter().all(|s| *s == 0.0),
+            "a silent grain ends it"
+        );
     }
 
     /// An unused port closes, which gives the pad back to its motors, and the next cue opens
