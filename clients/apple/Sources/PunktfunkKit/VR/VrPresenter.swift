@@ -80,6 +80,8 @@ public final class VrPresenter: @unchecked Sendable {
         let arrival: CFTimeInterval
         /// Counts the submits, from 1: a refresh tells a frame's first drawing by it.
         let number: UInt64
+        /// How its picture is squeezed.
+        var shape = VrShape.flat
     }
 
     private struct RoomScreen {
@@ -491,9 +493,9 @@ public final class VrPresenter: @unchecked Sendable {
         switch use {
         case .turned(let w):
             let m = VrReprojection.toFrame(render: f.renderPose!.orientation, now: head)
-            return (VrFrameDraw(texture: f.texture, toFrame: m, weight: w), use)
+            return (VrFrameDraw(texture: f.texture, toFrame: m, weight: w, shape: f.shape), use)
         case .held(let w):
-            return (VrFrameDraw(texture: f.texture, toFrame: matrix_identity_float3x3, weight: w), use)
+            return (VrFrameDraw(texture: f.texture, toFrame: matrix_identity_float3x3, weight: w, shape: f.shape), use)
         case .room:
             return (nil, use)
         }

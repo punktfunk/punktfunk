@@ -4,6 +4,8 @@
 //
 // Rotation only. Turning a frame for the head's movement as well needs each pixel's depth, which
 // the stream does not carry: without it, a near object and the horizon would move alike.
+//
+// A frame may be squeezed towards its rim. `VrShape` holds that curve, which is undone after the turn.
 
 #if os(macOS)
 import simd
@@ -20,13 +22,35 @@ enum VrReprojection {
         simd_normalize(SIMD3(t.x + uv.x * (t.y - t.x), -(t.z + uv.y * (t.w - t.z)), -1))
     }
 
-    /// Where the frame's picture of this eye shows what the eye sees at `uv` now. Outside 0...1
-    /// the frame does not reach; nil is behind the frame's eye.
-    static func frameUV(_ uv: SIMD2<Float>, tangents t: SIMD4<Float>, toFrame m: simd_float3x3) -> SIMD2<Float>? {
+    /// Where the picture of this eye in a frame of shape `k` shows what the eye sees at `uv` now.
+    /// Outside 0...1 the frame does not reach; nil is behind the frame's eye.
+    static func frameUV(_ uv: SIMD2<Float>, tangents t: SIMD4<Float>, toFrame m: simd_float3x3,
+                        shape k: SIMD2<Float> = VrShape.flat) -> SIMD2<Float>? {
         let f = m * ray(uv, tangents: t)
         guard f.z < -1e-4 else { return nil }
-        let tan = SIMD2(f.x, -f.y) / -f.z
-        return (tan - SIMD2(t.x, t.z)) / (SIMD2(t.y, t.w) - SIMD2(t.x, t.z))
+        let window = VrShape.window(t, k)
+        return (VrShape.squeeze(SIMD2(f.x, -f.y) / -f.z, k) - window.lowHalf) / window.highHalf
+    }
+}
+
+/// A frame's shape (`CONTEXT.md`): how strongly its picture is squeezed towards its rim, one number k
+/// for x and one for y. The curve works on tangents from straight ahead, each axis by itself. At k = 1
+/// it is the sine law the PS VR2's lens follows, so the picture is about as dense as the panel; at 0
+/// nothing changes.
+enum VrShape {
+    static let flat = SIMD2<Float>.zero
+
+    /// The curve: where the tangents `x` lie in a picture of shape `k`.
+    static func squeeze(_ x: SIMD2<Float>, _ k: SIMD2<Float>) -> SIMD2<Float> { x / (1 + k * k * x * x).squareRoot() }
+
+    /// The way back through the curve.
+    static func unsqueeze(_ p: SIMD2<Float>, _ k: SIMD2<Float>) -> SIMD2<Float> { p / (1 - k * k * p * p).squareRoot() }
+
+    /// Where the picture of an eye with tangents `t` lies on the curve: its left and top, its width
+    /// and height.
+    static func window(_ t: SIMD4<Float>, _ k: SIMD2<Float>) -> SIMD4<Float> {
+        let from = squeeze(SIMD2(t.x, t.z), k)
+        return SIMD4(lowHalf: from, highHalf: squeeze(SIMD2(t.y, t.w), k) - from)
     }
 }
 
