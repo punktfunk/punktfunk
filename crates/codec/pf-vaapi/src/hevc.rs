@@ -603,7 +603,7 @@ mod tests {
         assert_eq!(pps.diff_cu_qp_delta_depth, 3);
         assert!(pps.deblocking_filter_control_present_flag);
         assert!(pps.loop_filter_across_slices_enabled_flag);
-        assert_eq!(p.level_idc(), 123, "1080p60 is level 4.1");
+        assert_eq!(p.level_idc(), 150, "1080p60 is level 5.0");
         assert_eq!(p.ctu_grid(), (30, 17));
 
         let ten = params(true);
