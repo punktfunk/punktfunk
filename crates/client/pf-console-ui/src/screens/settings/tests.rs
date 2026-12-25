@@ -2836,6 +2836,25 @@ fn the_update_rows_need_an_updater() {
     assert_eq!(s.row_ids(&ctx), [RowId::Version, RowId::Licenses]);
 }
 
+/// Y on the version opens the developer's Feel screen, and no hint says so.
+#[test]
+fn y_on_the_version_opens_the_feel_screen() {
+    let library = crate::library::LibraryShared::default();
+    let mut settings = Settings::default();
+    let mut ctx = Ctx::test(&mut settings, &library);
+    let mut s = SettingsScreen::with_presets(Vec::new());
+    s.tab = (TABS.iter())
+        .position(|(s, _)| *s == Section::About)
+        .expect("the About section");
+    assert_eq!(s.row_ids(&ctx)[s.list.cursor], RowId::Version);
+    let quiet = s.hints(&ctx);
+    assert!(quiet.iter().all(|h| h.key != HintKey::Secondary));
+    let mut fx = Outbox::default();
+    s.menu(MenuEvent::Secondary, &mut ctx, &mut fx);
+    assert!(matches!(fx.nav, Some(crate::screens::Nav::Push(b))
+        if matches!(*b, Screen::Feel(_))));
+}
+
 /// A switch plays the state it now has. A stepped row plays how far along its choices it
 /// stands, and its end is a boundary.
 #[test]

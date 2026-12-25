@@ -9,6 +9,7 @@ pub(crate) mod add_host;
 pub(crate) mod bind_preset;
 pub(crate) mod card_menu;
 pub(crate) mod change_order;
+pub(crate) mod feel;
 pub(crate) mod grants;
 pub(crate) mod home;
 pub(crate) mod input_test;
@@ -671,6 +672,8 @@ pub(crate) enum Screen {
     Customize(library::CustomizeScreen),
     /// The Background row's cards. Raised by the Interface section.
     Palette(palette::PaletteScreen),
+    /// Every cue by name, for a developer. Raised by Secondary on About's version row.
+    Feel(feel::FeelScreen),
     /// Controller grants and tests. Raised by the Controllers tab's last card.
     Grants(grants::GrantsScreen),
     /// A pad's test and rumble rows. Raised by OK or a hold on its Controllers card.
@@ -833,6 +836,7 @@ impl Screen {
             Screen::CardMenu(s) => s,
             Screen::Customize(s) => s,
             Screen::Palette(s) => s,
+            Screen::Feel(s) => s,
             Screen::Grants(s) => s,
             Screen::PadMenu(s) => s,
             Screen::Prompt(s) => s,
@@ -867,6 +871,7 @@ impl Screen {
             Screen::CardMenu(s) => s,
             Screen::Customize(s) => s,
             Screen::Palette(s) => s,
+            Screen::Feel(s) => s,
             Screen::Grants(s) => s,
             Screen::PadMenu(s) => s,
             Screen::Prompt(s) => s,

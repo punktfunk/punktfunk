@@ -662,9 +662,14 @@ impl ScreenView for SettingsScreen {
         }
         let ids = self.row_ids(ctx);
         self.clamp_cursor(ids.len());
-        // Y opens the typed bitrate, size or scale.
+        // Y opens the typed bitrate, size or scale. On the version it opens the developer's
+        // Feel screen, which no hint offers.
         if ev == MenuEvent::Secondary {
             let typing = match ids.get(self.list.cursor) {
+                Some(RowId::Version) => {
+                    fx.push(Screen::Feel(super::feel::FeelScreen::new()));
+                    return Some(MenuPulse::Open);
+                }
                 Some(RowId::Bitrate) if !pyrowave_rate(ctx) => Typing::Bitrate,
                 Some(RowId::Resolution) => Typing::Width,
                 Some(RowId::RenderScale) => Typing::Scale,
