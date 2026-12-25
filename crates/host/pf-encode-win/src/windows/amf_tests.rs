@@ -21,6 +21,21 @@ fn slice_counts_halve_down_to_two() {
     }
 }
 
+/// A no is asked again and a yes is not, each for its own adapter.
+#[test]
+fn an_av1_yes_is_kept_and_a_no_is_not() {
+    let adapter = |low| {
+        Some(LUID {
+            LowPart: low,
+            HighPart: -1,
+        })
+    };
+    assert!(!has_av1(adapter(1), || false));
+    assert!(has_av1(adapter(1), || true));
+    assert!(has_av1(adapter(1), || panic!("asked again")));
+    assert!(!has_av1(adapter(2), || false));
+}
+
 fn owed(pts_ns: u64, wire: i64, forced_idr: bool) -> Owed {
     Owed {
         pts_ns,

@@ -24,7 +24,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use windows::core::{h, w, Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D11::{
@@ -36,6 +36,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_FORMAT_P010,
     DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
 };
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice, DXGI_ADAPTER_DESC};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
 };
@@ -525,6 +526,13 @@ fn ltr_mark_interval(fps: u32) -> i64 {
 /// than one. Empty for one slice, which leaves the property as the usage preset set it.
 fn slice_counts(ask: u32) -> impl Iterator<Item = u32> {
     std::iter::successors(Some(ask), |n| Some(n / 2)).take_while(|&n| n > 1)
+}
+
+/// The adapter `device` runs on.
+fn adapter_desc(device: &ID3D11Device) -> Option<DXGI_ADAPTER_DESC> {
+    let dxgi: IDXGIDevice = device.cast().ok()?;
+    // SAFETY: both calls only read a live DXGI object and return owned values.
+    unsafe { dxgi.GetAdapter().ok()?.GetDesc().ok() }
 }
 
 // Owned-pointer guards: Terminate before Release (amfenc.c teardown order). Each holds one
@@ -1578,8 +1586,11 @@ impl AmfEncoder {
         let r = unsafe { ctx.init_dx11(Some(device)) };
         amf_ok(r, "AMF InitDX11 (capturer device)")?;
         // Before the component, so the probe's own encoder is gone when this one opens.
-        self.carries_unspent =
-            self.codec != Codec::Av1 && !probe_open_on(device, Codec::Av1, false);
+        let adapter = adapter_desc(device);
+        self.carries_unspent = self.codec != Codec::Av1
+            && !has_av1(adapter.map(|d| d.AdapterLuid), || {
+                probe_open_on(device, Codec::Av1, false)
+            });
         let mut comp = lib.create_component(&ctx, self.props.component)?;
         let live = self.apply_static_props(&comp)?;
         let blocking = set_query_timeout(&comp, self.props.query_timeout);
@@ -1685,13 +1696,35 @@ fn push_hdr_metadata(
     amf_ok(r, "AMF SetProperty(InHDRMetadata)")
 }
 
+/// Whether the adapter encodes AV1, by `probe`. The chip does not change, so a yes is kept for
+/// the process. A no is asked again: the driver may be starting or out of sessions.
+fn has_av1(adapter: Option<LUID>, probe: impl FnOnce() -> bool) -> bool {
+    static YES: Mutex<Vec<Option<(u32, i32)>>> = Mutex::new(Vec::new());
+    // Not held across `probe`: a wedged driver would then block every later open.
+    let yes = || YES.lock().unwrap_or_else(|e| e.into_inner());
+    let key = adapter.map(|l| (l.LowPart, l.HighPart));
+    if yes().contains(&key) {
+        return true;
+    }
+    let found = probe();
+    if found {
+        yes().push(key);
+    }
+    found
+}
+
 /// Can this GPU's AMF runtime `Init` a `codec` encoder on the selected render adapter?
 /// Tears down before return. `false` on any failure, including no runtime.
 pub fn probe_can_encode(codec: Codec, adapter_luid: Option<LUID>) -> bool {
-    let Some(device) = pf_frame::dxgi::probe_device(adapter_luid, Default::default()) else {
-        return false;
+    let probe = || {
+        pf_frame::dxgi::probe_device(adapter_luid, Default::default())
+            .is_some_and(|device| probe_can_encode_on(&device, codec))
     };
-    probe_can_encode_on(&device, codec)
+    if codec == Codec::Av1 {
+        has_av1(adapter_luid, probe)
+    } else {
+        probe()
+    }
 }
 
 /// [`probe_can_encode`] on an explicit device (live tests pin the AMD adapter on a hybrid box).
