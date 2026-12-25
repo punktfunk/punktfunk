@@ -358,11 +358,16 @@ impl SessionPlan {
     }
 
     /// `gpu` from the plan's backend (no second probe); `hdr` from the plan; the Linux NVENC and
-    /// native-NV12 gates from `encoder`, the session's resolution.
-    pub fn output_format(&self, encoder: &crate::encode::Resolved) -> crate::capture::OutputFormat {
+    /// native-NV12 gates from `encoder`, the session's resolution, and from whether it `reframes`
+    /// the picture ([`crate::capture::reframes`]).
+    pub fn output_format(
+        &self,
+        encoder: &crate::encode::Resolved,
+        reframes: bool,
+    ) -> crate::capture::OutputFormat {
         let gpu = self.encoder.is_gpu();
         #[cfg(not(target_os = "linux"))]
-        let _ = encoder;
+        let _ = (encoder, reframes);
         // Linux NVENC 4:4:4: zero-copy hands the encoder a GPU surface, planar YUV444 at
         // 8 bits and packed RGB at 10. Without zero-copy the encoder takes CPU RGB and CSCs
         // itself, so force GPU capture off here only. (VAAPI 4:4:4 keeps dmabuf;
@@ -420,6 +425,7 @@ impl SessionPlan {
                 self.hdr,
                 self.cursor_blend,
                 self.sdr10_native,
+                reframes,
             ),
             #[cfg(not(target_os = "linux"))]
             nv12_native: false,

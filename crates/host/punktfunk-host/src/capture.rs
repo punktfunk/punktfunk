@@ -228,6 +228,38 @@ pub(crate) struct VirtualCaptureRequest {
     framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
 }
 
+/// Whether the capture of `out`, a display of kind `shown`, is planned for an encoder that cuts
+/// or scales its picture as `framing` says. An output that names no mode counts as reframed. A
+/// capture others may join never does: its viewers share one stream only when they ask for the
+/// same frames, whatever each of them scales. An encoder that can't scale those frames has the
+/// stream rebuilt for all of them.
+pub(crate) fn reframes(
+    framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
+    out: &crate::vdisplay::VirtualOutput,
+    shown: crate::vdisplay::DisplayKind,
+) -> bool {
+    #[cfg(target_os = "linux")]
+    if joinable(producer_of(shown)) {
+        return false;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = shown;
+    framing.is_some_and(|(fit, view)| {
+        out.preferred_mode.is_none_or(|(w, h, _)| {
+            !punktfunk_core::video_fit::Reframe::plan(fit, (w, h), view).is_full()
+        })
+    })
+}
+
+/// Whether a capture of `producer` that opens now takes a second viewer: gamescope has one stream
+/// for every session on its screen. A capture opened without this can't be joined later.
+#[cfg(target_os = "linux")]
+fn joinable(producer: pf_capture::Producer) -> bool {
+    producer == pf_capture::Producer::Gamescope
+        && (crate::vdisplay::policy::prefs().get().any_join()
+            || crate::invites::sharing_invite_open())
+}
+
 impl VirtualCaptureRequest {
     /// This request for a display that is another's when `yes`
     /// ([`VirtualDisplay::gives_way`](crate::vdisplay::VirtualDisplay::gives_way)).
@@ -247,7 +279,8 @@ impl VirtualCaptureRequest {
 
     /// The request of a session's display of kind `shown`: the format, codec, capture, pointer
     /// source and mirroring `plan` names, on `encoder`, the session's resolution, at the wire
-    /// rate `stream_hz`, for the session's screen `screen`, framed as `framing`.
+    /// rate `stream_hz`, for the session's screen `screen`, framed as `framing`. `reframes` is
+    /// [`reframes`]' answer for that display.
     pub(crate) fn for_session(
         plan: &crate::session_plan::SessionPlan,
         encoder: &std::sync::Arc<crate::encode::Resolved>,
@@ -255,13 +288,14 @@ impl VirtualCaptureRequest {
         stream_hz: u32,
         screen: u8,
         framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
+        reframes: bool,
     ) -> Self {
         #[cfg(not(target_os = "linux"))]
         let _ = shown;
         #[cfg(not(target_os = "macos"))]
         let _ = framing;
         VirtualCaptureRequest {
-            output: plan.output_format(encoder),
+            output: plan.output_format(encoder, reframes),
             codec: Some(plan.codec),
             encoder: encoder.clone(),
             capture: plan.capture,
@@ -549,12 +583,7 @@ pub fn capture_virtual_output(
             render_request,
             on_silence,
             deferred_cast: vout.deferred_cast,
-            // gamescope has one stream for every session on its screen. A capture opened without
-            // this can't be joined later.
-            share: gamescope
-                && !gives_way
-                && (crate::vdisplay::policy::prefs().get().any_join()
-                    || crate::invites::sharing_invite_open()),
+            share: !gives_way && joinable(producer),
             gives_way,
             joins,
             ..Default::default()
@@ -775,6 +804,57 @@ mod tests {
             assert!(!encoder.is_gpu(), "the child runs on the software row");
             assert!(super::portal_policy(&encoder, false, false).cpu_copy);
         }
+    }
+
+    /// A view the display's picture fits in unscaled leaves the capture its planar frames. An
+    /// output that names no mode is not trusted to.
+    #[test]
+    fn a_view_of_the_displays_own_size_reframes_nothing() {
+        let out = |mode| crate::vdisplay::VirtualOutput::owned(1, mode, Box::new(()));
+        let fhd = Some((1920, 1080, 60));
+        let view = |w, h| Some((VideoFit::Fit, (w, h)));
+        for (framing, mode, want) in [
+            (None, fhd, false),
+            (None, None, false),
+            (view(1920, 1080), fhd, false),
+            (view(3840, 2160), fhd, false),
+            (view(1280, 720), fhd, true),
+            (Some((VideoFit::Crop, (1080, 1080))), fhd, true),
+            (view(1920, 1080), None, true),
+        ] {
+            let got = super::reframes(
+                framing,
+                &out(mode),
+                crate::vdisplay::Compositor::Kwin.into(),
+            );
+            assert_eq!(got, want, "{framing:?} on {mode:?}");
+        }
+    }
+
+    /// Two viewers of one gamescope stream ask for the same frames whatever size each has, or
+    /// the second one is refused. A compositor with a cast per session is asked for each.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_capture_others_may_join_is_planned_alike_at_every_size() {
+        use crate::vdisplay::policy::{prefs, ClientOverlay, ModeConflict};
+        use crate::vdisplay::{Compositor, VirtualOutput};
+        const TEST: &str = "a_capture_others_may_join_is_planned_alike_at_every_size";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let out = VirtualOutput::owned(1, Some((1920, 1080, 60)), Box::new(()));
+        let small = Some((VideoFit::Fit, (1280, 720)));
+        let reframes = |c: Compositor| super::reframes(small, &out, c.into());
+        assert!(reframes(Compositor::Gamescope), "nobody may join");
+        let mut joins = ClientOverlay::default();
+        joins.mode_conflict = Some(ModeConflict::Join);
+        let stored = prefs().update(|p| {
+            p.clients.insert("ab".repeat(32), joins.clone());
+            true
+        });
+        stored.expect("the console's write");
+        assert!(!reframes(Compositor::Gamescope));
+        assert!(reframes(Compositor::Kwin));
     }
 
     /// A mirror of a 1080p head is captured at the picture the encoder sends, the head whole

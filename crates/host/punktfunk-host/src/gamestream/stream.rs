@@ -840,6 +840,7 @@ fn open_gs_mirror_source(
         cfg.fps,
         0,
         None,
+        crate::capture::reframes(gs_framing(cfg), &vout, shown),
     );
     crate::capture::capture_virtual_output(vout, request)
         .context("attach a capturer to the mirrored monitor")
@@ -1186,8 +1187,15 @@ fn gs_capture_output(
         crate::session_plan::gamescope_cursor_for(compositor.pointer().has_own_seat(), route);
     plan.sdr10_native = crate::session_plan::sdr10_native_for(&plan, compositor, route);
     let shown = compositor.into();
-    let request =
-        capture::VirtualCaptureRequest::for_session(&plan, &cfg.encoder, shown, cfg.fps, 0, None);
+    let request = capture::VirtualCaptureRequest::for_session(
+        &plan,
+        &cfg.encoder,
+        shown,
+        cfg.fps,
+        0,
+        None,
+        capture::reframes(gs_framing(cfg), &vout, shown),
+    );
     #[cfg(target_os = "linux")]
     let request = request.joining(cfg.joined.is_some());
     let mut capturer =
@@ -2889,7 +2897,7 @@ mod tests {
         };
         let plan = gs_session_plan(&sdr10, false);
         assert_eq!((plan.bit_depth, plan.hdr), (10, false));
-        assert!(plan.output_format(&sdr10.encoder).ten_bit_sdr);
+        assert!(plan.output_format(&sdr10.encoder, false).ten_bit_sdr);
         assert_eq!(gs_open_depth(&plan, Bgrx), 10);
         assert_eq!(
             gs_open_depth(&gs_session_plan(&cfg(1, true), false), Bgrx),
@@ -4573,7 +4581,7 @@ mod tests {
             let output = |blend| {
                 format!(
                     "{:?}",
-                    gs_session_plan(&cfg, blend).output_format(&cfg.encoder)
+                    gs_session_plan(&cfg, blend).output_format(&cfg.encoder, false)
                 )
             };
             assert_eq!(
