@@ -10,6 +10,7 @@ use std::process::Stdio;
 /// over its pipe). A Steam launch closes the desktop's Steam first ([`make_way_for_steam`]). The
 /// program starts unraised ([`pf_frame::thread_qos::unraised`]).
 pub fn launch_into_session(cmd: &str, seat: Option<&str>) -> Result<std::process::Child> {
+    let cmd = without_steam_restart(cmd);
     let steam_seat = match seat {
         Some(seat) if make_way_for_steam(cmd, seat)? => Some(seat),
         _ => None,
@@ -375,9 +376,25 @@ fn cgroup_is_punktfunk_owned(cgroup: &str) -> bool {
     cgroup.contains("punktfunk-host.service") || cgroup.contains(&format!("{SESSION_UNIT}.service"))
 }
 
-/// First token, not a `steam://` URI: a bare `steam -gamepadui` needs the instance free more, not less.
+/// First token, not a `steam://` URI: a bare `steam -gamepadui` needs the instance free more, not
+/// less. [`BAZZITE_BIG_PICTURE`] starts Steam too.
 pub(crate) fn is_steam_launch(cmd: &str) -> bool {
-    cmd.split_whitespace().next() == Some("steam")
+    without_steam_restart(cmd).split_whitespace().next() == Some("steam")
+}
+
+/// What Bazzite's "Steam Big Picture Mode" desktop entry runs: a script that quits the account's
+/// Steam, waits up to 30 s for it, then starts one in Big Picture.
+const BAZZITE_BIG_PICTURE: &str = "/usr/bin/bazzite-steam-bpm";
+
+/// `cmd`, or for [`BAZZITE_BIG_PICTURE`] the command of the library's own Big Picture tile: in a
+/// gamescope the host itself frees Steam. One started around Steam ends when that Steam quits, and
+/// the script starts the next one on its dead display.
+pub(super) fn without_steam_restart(cmd: &str) -> &str {
+    if cmd.trim() == BAZZITE_BIG_PICTURE {
+        "steam -gamepadui steam://open/bigpicture"
+    } else {
+        cmd
+    }
 }
 
 /// Pins Pulse apps to an isolated session's sink and mic. A pinned stream ignores the default
@@ -968,6 +985,35 @@ printf '%s\n' LoadState=loaded ActiveState=inactive ExecMainStartTimestampMonoto
         }
     }
 
+    /// Bazzite's Big Picture shortcut asks the Steam of the session it is launched into, and quits
+    /// none. `steam` is a fake on the child's PATH.
+    #[test]
+    fn bazzites_big_picture_keeps_the_sessions_steam() {
+        let name = "bazzites_big_picture_keeps_the_sessions_steam";
+        let script = r#"
+[ $# = 0 ] && { read -r _; exit; }
+echo "$*" >>"$HOME/steam-calls"
+"#;
+        let (fake, path) = crate::fake::fake_tool(name, "steam", script);
+        crate::fake::in_child(module_path!(), name, &[("PATH", &path)], || {
+            let seat = "pf-test-bazzite-seat";
+            let mut own = Command::new("steam")
+                .env("DISPLAY", ":77")
+                .env("GAMESCOPE_WAYLAND_DISPLAY", seat)
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut launch = launch_into_session(BAZZITE_BIG_PICTURE, Some(seat)).unwrap();
+            launch.wait().unwrap();
+            let calls = crate::fake::home_lines("steam-calls");
+            assert_eq!(calls, ["-gamepadui steam://open/bigpicture"]);
+            assert!(crate::proc::pid_alive(own.id()), "Steam was quit");
+            own.kill().unwrap();
+            own.wait().unwrap();
+        });
+        let _ = std::fs::remove_dir_all(&fake);
+    }
+
     /// Steam's console log is not UTF-8 throughout. One such byte before the marker must not
     /// hold a shortcut launch for the whole wait.
     #[test]
@@ -1025,6 +1071,9 @@ printf '%s\n' LoadState=loaded ActiveState=inactive ExecMainStartTimestampMonoto
         // for the one launch that is Big Picture itself.
         assert!(is_steam_launch("steam -gamepadui"));
         assert!(is_steam_launch("steam"));
+        // Everything that asks sees the script as what it ends in, not only the launch.
+        assert!(is_steam_launch(BAZZITE_BIG_PICTURE));
+        assert!(!is_steam_launch("/usr/bin/bazzite-steam-bpm --x"));
         // A command that merely mentions steam elsewhere is not a Steam client launch.
         assert!(!is_steam_launch("mygame --steam-overlay"));
     }

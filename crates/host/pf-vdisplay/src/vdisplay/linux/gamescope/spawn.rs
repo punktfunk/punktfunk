@@ -314,6 +314,8 @@ pub(super) fn resolved_spawn_app(cmd: Option<&str>) -> Option<String> {
         // `set_var` of the same key.
         .or_else(|| crate::with_env_lock(|| std::env::var("PUNKTFUNK_GAMESCOPE_APP").ok()))
         .filter(|s| !s.trim().is_empty())
+        // Bazzite's Big Picture shortcut is a Steam launch too, and `create` frees the box's Steam.
+        .map(|s| without_steam_restart(&s).to_string())
 }
 
 /// `None` app is `sleep infinity`. A Steam app gets [`shape_dedicated_command`]'s Game Mode form on
@@ -944,6 +946,18 @@ mod tests {
         launch.wait().unwrap();
         second.kill().unwrap();
         second.wait().unwrap();
+    }
+
+    /// Bazzite's Big Picture shortcut spawns as the Steam launch its script ends in, so the
+    /// desktop's Steam is freed first. Any other command stays as written.
+    #[test]
+    fn bazzites_big_picture_spawns_as_a_steam_launch() {
+        let app = resolved_spawn_app(Some("/usr/bin/bazzite-steam-bpm")).unwrap();
+        assert_eq!(app, "steam -gamepadui steam://open/bigpicture");
+        assert!(is_steam_launch(&app));
+        for other in ["/usr/bin/bazzite-steam", "/usr/bin/bazzite-steam-bpm --x"] {
+            assert_eq!(resolved_spawn_app(Some(other)).as_deref(), Some(other));
+        }
     }
 
     /// Steam counts as in a spawned gamescope only below one that still lives: a Steam this host
