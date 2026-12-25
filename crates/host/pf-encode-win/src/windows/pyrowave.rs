@@ -1046,7 +1046,7 @@ mod tests {
     /// Windows' software device, which Vulkan does not list: the open fails, and the log names
     /// the GPUs Vulkan does list.
     #[test]
-    #[ignore = "needs a Vulkan loader (run on the Windows host, not the build box)"]
+    #[ignore = "needs a Vulkan driver (run on the Windows host, not the build box)"]
     fn a_gpu_that_does_not_open_logs_the_gpus_vulkan_lists() {
         let captured = Captured::default();
         let writer = captured.clone();
