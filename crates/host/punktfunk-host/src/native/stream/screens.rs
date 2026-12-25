@@ -1221,6 +1221,9 @@ fn stream_screen(
                     }
                 };
                 watchdog.on_au();
+                // An encoder that numbers its own units leaves out a frame it dropped, and the
+                // client reads that gap as the loss it is.
+                *au_seq = enc.wire_index().unwrap_or(*au_seq);
                 if delivered {
                     *rebuilds = 0;
                 }
@@ -2301,6 +2304,9 @@ mod tests {
         asks: Arc<std::sync::Mutex<EncAsks>>,
         encodes: bool,
         owed: usize,
+        /// The index of its last unit, from an encoder that numbers its own and leaves out every
+        /// second one.
+        own: Option<u32>,
         until: F,
         wire: Arc<ScreenWire>,
         stop: Arc<AtomicBool>,
@@ -2328,6 +2334,7 @@ mod tests {
                 return Ok(None);
             }
             self.owed -= 1;
+            self.own = self.own.map(|i| i + 2);
             Ok(Some(crate::encode::EncodedFrame {
                 data: vec![0; 8],
                 pts_ns: 0,
@@ -2337,6 +2344,9 @@ mod tests {
                 recovery_close: false,
                 chunk_aligned: false,
             }))
+        }
+        fn wire_index(&self) -> Option<u32> {
+            self.own
         }
         fn flush(&mut self) -> Result<()> {
             Ok(())
@@ -2425,11 +2435,14 @@ mod tests {
         encodes: bool,
         until: impl Fn(&EncAsks, &ScreenWire) -> bool + Send + 'static,
     ) -> EncAsks {
-        streamed_after(&mut 0, capturer, encodes, until)
+        streamed_after(&mut 0, None, &mut 0, capturer, encodes, until)
     }
 
-    /// [`streamed`] on the pipeline built after `rebuilds` losses.
+    /// [`streamed`] from unit `au_seq`, on the pipeline built after `rebuilds` losses. `own` is
+    /// [`LoggedEnc::own`].
     fn streamed_after(
+        au_seq: &mut u32,
+        own: Option<u32>,
         rebuilds: &mut u32,
         capturer: impl crate::capture::Capturer + 'static,
         encodes: bool,
@@ -2444,13 +2457,14 @@ mod tests {
             asks: asks.clone(),
             encodes,
             owed: 0,
+            own,
             until,
             wire,
             stop: run.stop.clone(),
         };
         let mut pipe = pipeline(capturer, enc);
         let mut vd = DownDisplay::default();
-        stream_screen(&base, &mut run, &mut vd, &mut pipe, 0, &mut 0, rebuilds);
+        stream_screen(&base, &mut run, &mut vd, &mut pipe, 0, au_seq, rebuilds);
         std::mem::take(&mut *asks.lock().unwrap())
     }
 
@@ -2460,6 +2474,16 @@ mod tests {
             feed: Some(Default::default()),
             ..Default::default()
         }
+    }
+
+    /// A unit from an encoder that numbers its own goes out under that index, and the next
+    /// submit is numbered on from it.
+    #[test]
+    fn a_further_screen_follows_its_encoders_numbers() {
+        let mut au_seq = 0;
+        let until = |a: &EncAsks, _: &ScreenWire| a.submits.len() == 3;
+        let asks = streamed_after(&mut au_seq, Some(0), &mut 0, quick_source(), true, until);
+        assert_eq!((asks.submits, au_seq), (vec![0, 3, 5], 7));
     }
 
     /// A further screen's encoder that stops answering is rebuilt in place and asked for a
@@ -2637,7 +2661,7 @@ mod tests {
                 frames: [Ok(first), Err(anyhow::anyhow!("the output went away"))].into(),
                 ..quick_source()
             };
-            streamed_after(&mut rebuilds, source, true, |_, _| false);
+            streamed_after(&mut 0, None, &mut rebuilds, source, true, |_, _| false);
             assert_eq!(rebuilds, left);
         }
     }
