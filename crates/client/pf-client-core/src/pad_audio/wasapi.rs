@@ -114,12 +114,21 @@ pub(super) struct PadOut {
 }
 
 impl PadOut {
-    /// Shared event-driven render stream (`audio_wasapi::render_thread` shape).
+    /// On the session's pad.
     pub(super) fn open() -> anyhow::Result<PadOut> {
-        use anyhow::{anyhow, Context};
         let hid_path =
-            first_tier_a_hid_path().ok_or_else(|| anyhow!("no tier-A pad registered"))?;
-        let endpoint = correlate_pad_endpoint(&hid_path)?;
+            first_tier_a_hid_path().ok_or_else(|| anyhow::anyhow!("no tier-A pad registered"))?;
+        PadOut::on(correlate_pad_endpoint(&hid_path)?)
+    }
+
+    /// On the menu pad at `hid_path`.
+    pub(super) fn open_for_menu(hid_path: &str) -> anyhow::Result<PadOut> {
+        PadOut::on(correlate_pad_endpoint(hid_path)?)
+    }
+
+    /// Shared event-driven render stream (`audio_wasapi::render_thread` shape).
+    fn on(endpoint: String) -> anyhow::Result<PadOut> {
+        use anyhow::{anyhow, Context};
         tracing::info!(endpoint = %endpoint, "pad-audio endpoint correlated");
         let (pcm_tx, pcm_rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(64);
         let (recycle_tx, recycle_rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(64);
