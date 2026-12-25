@@ -63,6 +63,30 @@ impl Dpb {
     }
 }
 
+/// At 240 fps over 133 ms the confirmations trail by 32 frames. While the encoder holds
+/// confirmed references each frame finds one, and so does a loss of any frame since.
+#[test]
+fn a_long_round_trip_keeps_a_confirmed_reference() {
+    let mut dpb = Dpb::coded(1);
+    dpb.kept.step(0, true, None, |_| true);
+    for wire in 1..300 {
+        let floor = crate::Acked {
+            last: wire - 32,
+            mask: 0xffff,
+        };
+        if wire > 32 {
+            let (_, w) = dpb.slots.confirmed(&floor, &dpb.kept).expect("a reference");
+            assert!(w <= floor.last, "frame {wire} on unconfirmed {w}");
+            let anchor = dpb.slots.anchor(floor.last + 1, Some(&floor), &dpb.kept);
+            assert!(anchor.is_some(), "frame {wire}");
+        }
+        dpb.code(wire, CHAIN);
+        let held = dpb.slots.wire.clone();
+        dpb.kept
+            .step(wire, true, Some(&floor), |w| held.contains(&w));
+    }
+}
+
 /// A frame coded on a damaged chain is no anchor, however many came between. An IDR, a wave
 /// begun since the distrust or a later frame the client decoded clean ends the damage.
 #[test]

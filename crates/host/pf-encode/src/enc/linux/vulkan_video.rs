@@ -1171,6 +1171,24 @@ impl RefSlots {
         }
     }
 
+    /// The anchor for a loss from `first`: with a `floor`, one the client confirmed.
+    fn anchor(
+        &self,
+        first: i64,
+        floor: Option<&crate::Acked>,
+        kept: &crate::rfi::Kept,
+    ) -> Option<(usize, i64)> {
+        let refs = trusted_refs(&self.wire);
+        crate::rfi::pick_recovery(&refs, first, floor)
+            .or_else(|| kept.confirmed_pin(&refs).filter(|&(_, w)| w < first))
+    }
+
+    /// The newest picture the client confirmed: what a frame coded under `floor` references.
+    fn confirmed(&self, floor: &crate::Acked, kept: &crate::rfi::Kept) -> Option<(usize, i64)> {
+        let refs = trusted_refs(&self.wire);
+        crate::rfi::pick_acked(&refs, floor).or_else(|| kept.confirmed_pin(&refs))
+    }
+
     /// The POCs an HEVC slice header names, -1 for a slot it leaves out: the reference and every
     /// trusted picture. A strict decoder refuses a frame whose set names a picture it never got.
     fn listed_pocs(&self, ref_slot: usize) -> Vec<i32> {
@@ -2943,13 +2961,11 @@ impl Encoder for VulkanVideoEncoder {
         }
         // "Resident and older than this loss" is not "the client decoded it" — after an earlier
         // loss recovered at wire r, wires in [a, r-1] stay candidates until the ring rolls them.
-        let plan = crate::rfi::plan_slot_recovery(
-            &trusted_refs(&self.slots.wire),
-            first_frame,
-            self.reference_floor.as_ref(),
-        );
+        let floor = self.reference_floor.as_ref();
+        let refs = trusted_refs(&self.slots.wire);
+        let plan = crate::rfi::plan_slot_recovery(&refs, first_frame, floor);
         self.slots.taint(plan.tainted);
-        match plan.anchor {
+        match self.slots.anchor(first_frame, floor, &self.kept) {
             Some(_) => {
                 self.pending_loss = Some(first_frame);
                 true

@@ -114,15 +114,11 @@ impl VulkanVideoEncoder {
         // the wave are restored by the caller (`Return`) when the record fails, so the retry
         // plans the same frame. A confirmed reference is looked up only when no loss is armed.
         let armed = self.pending_loss.take();
-        let floor = self.reference_floor;
-        let refs = match (armed, floor) {
-            (None, None) => Vec::new(),
-            _ => trusted_refs(&self.slots.wire),
-        };
-        let anchor = armed.and_then(|lf| crate::rfi::pick_recovery(&refs, lf, floor.as_ref()));
+        let floor = self.reference_floor.as_ref();
+        let anchor = armed.and_then(|lf| self.slots.anchor(lf, floor, &self.kept));
         let confirmed = floor
             .filter(|_| armed.is_none())
-            .and_then(|c| crate::rfi::pick_acked(&refs, &c));
+            .and_then(|c| self.slots.confirmed(c, &self.kept));
         let pending = Pending {
             idr: self.first_frame || self.force_kf,
             anchor: anchor.is_some(),

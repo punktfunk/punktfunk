@@ -159,6 +159,8 @@ pub const KEEP_ROTATE: i64 = 8;
 pub struct Kept {
     pub pin: Option<i64>,
     pub candidate: Option<i64>,
+    /// The newest pin the client confirmed; any other pin rotated in unconfirmed.
+    confirmed: Option<i64>,
 }
 
 impl Kept {
@@ -186,11 +188,22 @@ impl Kept {
                 (self.pin, self.candidate) = (Some(c), None);
             }
         }
+        if let Some(pin) = self.pin.filter(|&w| acked.is_some_and(|a| a.contains(w))) {
+            self.confirmed = Some(pin);
+        }
         if self.candidate.is_some() || !keepable {
             return false;
         }
         self.candidate = Some(cur);
         true
+    }
+
+    /// The `(slot, wire)` of the pin among the trusted `refs`, once the client confirmed it.
+    /// [`crate::codec::Acked`] names 17 frames and the pin trails the newest confirmation by up
+    /// to a round trip, so [`pick_acked`] and [`pick_recovery`] miss it on a long path.
+    pub fn confirmed_pin(&self, refs: &[(usize, i64)]) -> Option<(usize, i64)> {
+        let pin = self.pin.filter(|_| self.pin == self.confirmed)?;
+        refs.iter().copied().find(|&(_, w)| w == pin)
     }
 
     /// Whether `wire` is one of the two kept pictures.
@@ -809,7 +822,7 @@ mod tests {
     fn a_confirmed_candidate_becomes_the_pin() {
         let mut k = Kept {
             pin: Some(2),
-            candidate: None,
+            ..Kept::default()
         };
         let held = |_| true;
         let acked = |last| Some(crate::codec::Acked { last, mask: 0xffff });
@@ -820,11 +833,41 @@ mod tests {
             k,
             Kept {
                 pin: Some(10),
-                candidate: Some(14)
+                candidate: Some(14),
+                confirmed: Some(10),
             }
         );
         // A pin that is the anchor for every unrecovered loss: older than 14's own loss.
         assert_eq!(pick_anchor(&[(0, 10), (1, 14)], 14), Some((0, 10)));
+    }
+
+    /// Over a 32-frame round trip the newest confirmation outruns the pin by more than its mask
+    /// names, and the pin still answers. A pin no confirmation reached, or a tainted one, does
+    /// not.
+    #[test]
+    fn a_confirmed_pin_outlives_the_mask() {
+        let mut k = Kept::default();
+        let mut past_the_mask = 0;
+        for cur in 0..300 {
+            let a = acked(cur - 32, 0xffff);
+            k.step(cur, true, Some(&a), |_| true);
+            let refs: Vec<(usize, i64)> =
+                k.pin.into_iter().chain(k.candidate).enumerate().collect();
+            if cur < 32 {
+                assert_eq!(k.confirmed_pin(&refs), None, "frame {cur}");
+                continue;
+            }
+            assert_eq!(k.confirmed_pin(&refs), k.pin.map(|w| (0, w)), "frame {cur}");
+            assert!(k.pin.is_some(), "frame {cur}");
+            past_the_mask += usize::from(pick_recovery(&refs, a.last + 1, Some(&a)).is_none());
+        }
+        assert!(past_the_mask > 100, "{past_the_mask}");
+        assert_eq!(k.confirmed_pin(&[]), None, "no longer trusted");
+        k = Kept::default();
+        for cur in 0..=KEEP_ROTATE {
+            k.step(cur, true, None, |_| true);
+        }
+        assert_eq!((k.pin, k.confirmed_pin(&[(0, 0)])), (Some(0), None));
     }
 
     /// With no confirmations the candidate rotates every [`KEEP_ROTATE`] frames. Stalled ones
@@ -841,7 +884,7 @@ mod tests {
         let stalled = Some(crate::codec::Acked { last: 1, mask: 0 });
         let mut k = Kept {
             pin: Some(1),
-            candidate: None,
+            ..Kept::default()
         };
         assert!(k.step(2, true, stalled.as_ref(), held));
         assert!(!k.step(KEEP_REACH, true, stalled.as_ref(), held));
@@ -854,7 +897,7 @@ mod tests {
         );
         let mut k = Kept {
             pin: Some(1),
-            candidate: None,
+            ..Kept::default()
         };
         k.step(KEEP_REACH + 1, false, None, held);
         assert_eq!(k.pin, None, "a pin past the reach is dropped");
@@ -867,18 +910,20 @@ mod tests {
         let mut k = Kept {
             pin: Some(3),
             candidate: Some(5),
+            ..Kept::default()
         };
         assert!(k.step(6, true, None, |w| w != 5));
         assert_eq!(
             k,
             Kept {
                 pin: Some(3),
-                candidate: Some(6)
+                candidate: Some(6),
+                ..Kept::default()
             }
         );
         let mut k = Kept {
             pin: Some(3),
-            candidate: None,
+            ..Kept::default()
         };
         assert!(
             !k.step(7, false, None, |_| true),
