@@ -108,20 +108,26 @@ pub(crate) fn capture_virtual_output(
             "pf-vdisplay control device not open (monitor not created via the manager?)"
         )
     })?;
-    // Each closure clones the `Arc<ControlDevice>`, so the handle stays open for the closure's
-    // life and closes when the manager retires it and the last session drops. An open control
-    // handle vetoes the wake-from-sleep PnP cycle.
+    // Each closure takes the handle for one IOCTL. Windows refuses to reload an adapter while a
+    // control handle is open, and a session rebuilding after the driver process died still holds
+    // these closures: only a reload brings its display back.
+    let control = Arc::downgrade(&control);
+    let device = move || {
+        control
+            .upgrade()
+            .context("pf-vdisplay control device retired")
+    };
 
     // Presence of this closure opts the session into v5 cursor-channel delivery (capturer
     // creates CursorShm; driver declares the IddCx hardware cursor). An already-excluded target
     // gets one too — it is the shape source the pool's blend needs. Whether a CLIENT draws the
     // pointer is `want.hw_cursor`, passed separately: the channel alone does not say.
-    let control_cursor = control.clone();
+    let cursor_device = device.clone();
     let want_channel = want.hw_cursor || target.cursor_excluded;
     let cursor_sender: Option<pf_capture::CursorChannelSender> = want_channel.then(|| {
         std::sync::Arc::new(
             move |req: &pf_driver_proto::control::SetCursorChannelRequest| {
-                crate::vdisplay::driver::send_cursor_channel(&control_cursor, req)
+                crate::vdisplay::driver::send_cursor_channel(cursor_device()?.as_ref(), req)
             },
         ) as pf_capture::CursorChannelSender
     });
@@ -131,25 +137,25 @@ pub(crate) fn capture_virtual_output(
     // worker from an earlier session. Never-declared targets answer NOT_FOUND, which the
     // capturer logs and ignores.
     let target_id = target.target_id;
-    let control_forward = control.clone();
+    let forward_device = device.clone();
     let cursor_forward: Option<pf_capture::CursorForwardSender> = Some({
         std::sync::Arc::new(move |enable: bool| {
             let req = pf_driver_proto::control::SetCursorForwardRequest {
                 target_id,
                 enable: enable as u32,
             };
-            crate::vdisplay::driver::send_cursor_forward(&control_forward, &req)
+            crate::vdisplay::driver::send_cursor_forward(forward_device()?.as_ref(), &req)
         }) as pf_capture::CursorForwardSender
     });
     // The driver's encoder opens and is driven over the same handle (`RemoteEncoder::open`).
-    let control_open = control.clone();
+    let encode_device = device.clone();
     let set_encode: pf_capture::SetEncodeSender =
         std::sync::Arc::new(move |req: &pf_driver_proto::encode::SetEncodeRequest| {
-            crate::vdisplay::driver::send_set_encode(&control_open, req)
+            crate::vdisplay::driver::send_set_encode(encode_device()?.as_ref(), req)
         });
     let encode_ctl: pf_capture::EncodeCtlSender =
         std::sync::Arc::new(move |req: &pf_driver_proto::encode::EncodeCtlRequest| {
-            crate::vdisplay::driver::send_encode_ctl(&control, req)
+            crate::vdisplay::driver::send_encode_ctl(device()?.as_ref(), req)
         });
     let opts = pf_capture::IddPushOpts {
         want_hdr: want.hdr,
