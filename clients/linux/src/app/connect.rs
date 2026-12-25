@@ -413,12 +413,9 @@ impl AppModel {
         match spawn::spawn_session(sender.input_sender().clone(), at.clone(), spec, name) {
             Ok(child) => {
                 let flight = self.flights.sessions.entry(at).or_default();
-                // A host joined for the first time has no card to show the connect on.
                 if let Some(name) = joining {
                     let child = child.clone();
-                    let line = client::dial_connecting_to(&name);
-                    let dialog = adw::AlertDialog::new(Some(&line), None);
-                    gate::present_wait(&self.window, &flight.waiting, dialog, move || {
+                    gate::present_connecting(&self.window, &flight.waiting, &name, move || {
                         child.terminate(DISCONNECT_GRACE)
                     });
                 }

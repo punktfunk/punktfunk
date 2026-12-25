@@ -391,10 +391,28 @@ pub fn present_waiting(
             label.add_css_class("monospace");
         }
     }
+    content.append(&spinner());
+    present_wait(window, waiting_slot, waiting, on_cancel)
+}
+
+/// The "Connecting to …" dialog of a join: a host joined for the first time has no card to show
+/// the connect on.
+pub fn present_connecting(
+    window: &adw::ApplicationWindow,
+    waiting_slot: &WaitingSlot,
+    host_name: &str,
+    on_cancel: impl Fn() + 'static,
+) {
+    let line = client::dial_connecting_to(host_name);
+    let dialog = adw::AlertDialog::new(Some(&line), None);
+    dialog.set_extra_child(Some(&spinner()));
+    present_wait(window, waiting_slot, dialog, on_cancel);
+}
+
+fn spinner() -> adw::Spinner {
     let spinner = adw::Spinner::new();
     spinner.set_size_request(32, 32);
-    content.append(&spinner);
-    present_wait(window, waiting_slot, waiting, on_cancel)
+    spinner
 }
 
 /// Gives the wait dialog `waiting` its Cancel, files it in `waiting_slot` as [`present_waiting`]
@@ -510,8 +528,7 @@ mod tests {
         }));
         let identity = (String::new(), String::new());
         let flight = Flight::default();
-        let connecting = adw::AlertDialog::new(Some("Connecting"), None);
-        present_wait(&window, &flight.waiting, connecting, || {});
+        present_connecting(&window, &flight.waiting, &host.name, || {});
         settle();
         flight.close_waiting();
         let waiting = present_waiting(&window, &flight.waiting, &host, &identity, || {});

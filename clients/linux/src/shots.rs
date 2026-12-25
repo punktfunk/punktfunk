@@ -170,6 +170,11 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
         "pair" | "05-pair" => {
             crate::app::gate::pin_dialog(&ctx.window, sender, ctx.identity.clone(), mock_req())
         }
+        "join-connecting" => {
+            let slot = crate::app::gate::WaitingSlot::default();
+            let host = mock_req().host;
+            crate::app::gate::present_connecting(&ctx.window, &slot, &host.name, || {});
+        }
         // The wait for the operator of a host joined through an invite, and of a saved one.
         "join-code" | "approval" => {
             let mut host = mock_req().host;
