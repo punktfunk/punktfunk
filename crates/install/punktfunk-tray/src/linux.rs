@@ -2,8 +2,10 @@
 //!
 //! The host, its web console and its plugin runner are systemd **user** units
 //! (`status::UNITS`). Each gets a submenu with its state and start/stop/restart via
-//! `systemctl --user` — no polkit. "Start host" and `--start-host` (the launcher)
-//! start all three. KDE renders SNI natively; GNOME needs the AppIndicator extension
+//! `systemctl --user` — no polkit. "Start host", "Stop host" and `--start-host` (the launcher)
+//! act on all three. A host reachable without login serves its console from a system unit
+//! (`status::WEB_DOOR`): the console's submenu then shows and drives that one, and systemd asks
+//! for an administrator. KDE renders SNI natively; GNOME needs the AppIndicator extension
 //! or the icon is missing. `--autostart` then exits silently instead of failing every login,
 //! and a launch by hand says so in a desktop notification.
 //!
@@ -39,11 +41,17 @@ struct HostTray {
 impl HostTray {
     /// Off the D-Bus thread: a console start waits on web-init, a runner stop on its
     /// finalizers. Polls again once systemd answers.
-    fn systemctl(&self, verb: &str, units: &[&str]) {
-        let mut cmd = std::process::Command::new("systemctl");
-        cmd.arg("--user").arg(verb).args(units);
+    fn systemctl(&self, verb: &'static str, units: &[&'static str]) {
+        let units = units.to_vec();
         let poller = self.poller.clone();
         std::thread::spawn(move || {
+            let mut cmd = std::process::Command::new("systemctl");
+            // The console's own row, while the door's console is the one it shows.
+            if units == [status::UNITS[1].0] && status::web_door().is_some() {
+                cmd.args([verb, status::WEB_DOOR]);
+            } else {
+                cmd.arg("--user").arg(verb).args(units);
+            }
             let _ = cmd.status();
             if let Some(p) = poller.get() {
                 p.poke();
@@ -159,6 +167,15 @@ impl ksni::Tray for HostTray {
                 visible: self.status.can_start(),
                 activate: Box::new(|t: &mut Self| {
                     t.systemctl("start", &status::UNITS.map(|(unit, _)| unit))
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: tools::tray_stop_host().into(),
+                visible: self.status.is_running(),
+                activate: Box::new(|t: &mut Self| {
+                    t.systemctl("stop", &status::UNITS.map(|(unit, _)| unit))
                 }),
                 ..Default::default()
             }

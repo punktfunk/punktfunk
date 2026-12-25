@@ -334,7 +334,7 @@
 	"tray_console_unverified": "Desktop notification (Windows and Linux) when the console button opened nothing: the page at the console's address did not prove it belongs to this computer, so no browser was opened.",
 	"tray_console_not_running": "Linux desktop notification when the console's menu entry opened nothing because no web console is running on this computer. Starting the host starts the web console too.",
 	"tray_icon_unavailable": "Linux desktop notification body when the tray was started by hand on a desktop that shows no tray icons (stock GNOME). Its title is the host service's state. AppIndicator is the name of a GNOME extension.",
-	"tray_stop_host": "Windows tray menu item: stop the host service (asks for administrator rights).",
+	"tray_stop_host": "Tray menu item: stop the running host (on Windows it asks for administrator rights; on Linux it stops the console and plugin runner too).",
 	"tray_open_logs": "Windows tray menu item: open the host's log folder.",
 	"tray_stop_and_exit": "Windows tray menu item while the host runs: stop it, then close the tray.",
 	"tray_mac_state_starting": "macOS menu bar panel: status line under the app's name until the host answers.",
