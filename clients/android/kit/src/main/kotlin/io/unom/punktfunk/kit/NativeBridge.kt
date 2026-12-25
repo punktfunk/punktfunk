@@ -785,14 +785,14 @@ object NativeBridge {
 
     /**
      * Start pad audio for a Bluetooth DualSense on wire pad [pad]: its native renderer hands every
-     * output report to [link]. Declares the pad's render capability as [nativeStartPadAudio] does,
+     * output report to [link]'s `write`. Declares the pad's render capability as [nativeStartPadAudio] does,
      * and [nativeStopPadAudio] ends it. False when there is nothing to render or another pad's
      * renderer runs.
      */
     external fun nativeStartPadAudioBt(
         handle: Long,
         pad: Int,
-        link: DsBluetooth.Link,
+        link: DsBtPad,
         haptics: Boolean,
         speaker: Boolean,
     ): Boolean
