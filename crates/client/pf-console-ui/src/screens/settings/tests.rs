@@ -2836,6 +2836,19 @@ fn it_moves_by_the_rules() {
     }
 }
 
+/// Y on the version opens the developer's Feel screen, and no hint says so.
+#[test]
+fn y_on_the_version_opens_the_feel_screen() {
+    let mut s = SettingsScreen::with_presets(Vec::new());
+    s.tab = tab_of(RowId::Version);
+    let mut bed = drawn(s, Settings::default());
+    assert_eq!(row(&mut bed), Some(RowId::Version));
+    let quiet = bed.with(|s, ctx, _| s.hints(ctx));
+    assert!(quiet.iter().all(|h| h.key != HintKey::Secondary));
+    bed.pad(MenuEvent::Secondary);
+    assert!(matches!(opened(&mut bed), Some(Screen::Feel(_))));
+}
+
 /// A switch plays the state it now has. A stepped row plays how far along its choices it
 /// stands, and its end is a boundary.
 #[test]

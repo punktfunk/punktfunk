@@ -435,8 +435,13 @@ impl ScreenState for SettingsScreen {
                 }
             }
             Msg::Type if self.strip => return None,
+            // The version's opens the developer's Feel screen, which no hint offers.
             Msg::Type => {
                 return self.open(match self.row(ctx)? {
+                    RowId::Version => {
+                        fx.push(Screen::Feel(Hosted::of(super::feel::FeelScreen)));
+                        return Some(MenuPulse::Open);
+                    }
                     RowId::Bitrate if !pyrowave_rate(ctx) => Field::Bitrate,
                     RowId::Resolution => Field::Width,
                     RowId::RenderScale => Field::Scale,

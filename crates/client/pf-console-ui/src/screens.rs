@@ -9,6 +9,7 @@ pub(crate) mod add_host;
 pub(crate) mod bind_preset;
 pub(crate) mod card_menu;
 pub(crate) mod change_order;
+pub(crate) mod feel;
 pub(crate) mod grants;
 pub(crate) mod home;
 pub(crate) mod input_test;
@@ -600,6 +601,8 @@ screens! {
     Customize(Hosted<library::Customize>),
     /// The Background row's cards. Raised by the Interface section.
     Palette(Hosted<palette::PaletteScreen>),
+    /// Every cue by its name, for a developer. Raised by Secondary on About's version row.
+    Feel(Hosted<feel::FeelScreen>),
     /// Controller grants and tests. Raised by the Controllers tab's last card.
     Grants(Hosted<grants::Grants>),
     /// A pad's test and rumble rows. Raised by OK or a hold on its Controllers card.
