@@ -434,7 +434,6 @@
 	"close_profile_removed": "Dein Profil wurde vom Besitzer des Hosts entfernt.",
 	"close_umbriel_mismatch": "Der Host kann mit dieser Umbriel-Version nicht kommunizieren. Aktualisiere Punktfunk auf dem Host.",
 	"close_umbriel_no_capture": "Ohne GPU-Encoder kann der Host diese Umbriel-Sitzung nicht streamen.",
-	"close_unlock_from_browser": "Dieses Profil lässt sich nicht im Browser öffnen. Öffne es in der Punktfunk-App.",
 	"close_unlock_needs_direct": "Dieses Profil lässt sich nur über eine direkte Verbindung zum Host oder in der Punktfunk-App öffnen.",
 	"close_unlock_not_started": "Der Desktop dieses Profils ist nicht gestartet. Versuch es gleich noch einmal.",
 	"close_unlock_silent": "Der Host hat den Dienst, der dieses Profil öffnet, nicht erreicht. Versuch es gleich noch einmal.",
