@@ -40,15 +40,16 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
     CODECAPI_AVEncH264CABACEnable, CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncSliceControlMode, CODECAPI_AVEncSliceControlSize,
-    CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, CODECAPI_AVScenarioInfo,
-    ICodecAPI, IMF2DBuffer, IMFActivate, IMFAsyncCallback, IMFAsyncCallback_Impl, IMFAsyncResult,
-    IMFAttributes, IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFMediaType, IMFSample,
-    IMFShutdown, IMFTransform, MEExtendedType, METransformHaveOutput, METransformNeedInput,
-    MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType,
-    MFCreateSample, MFLockSharedWorkQueue, MFMediaType_Video, MFNominalRange_0_255,
-    MFNominalRange_16_235, MFSampleExtension_CleanPoint, MFStartup, MFTEnum2,
-    MFT_FRIENDLY_NAME_Attribute, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
-    MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
+    CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVEncVideoGradualIntraRefresh,
+    CODECAPI_AVEncVideoLTRBufferControl, CODECAPI_AVEncVideoUseLTRFrame, CODECAPI_AVLowLatencyMode,
+    CODECAPI_AVScenarioInfo, ICodecAPI, IMF2DBuffer, IMFActivate, IMFAsyncCallback,
+    IMFAsyncCallback_Impl, IMFAsyncResult, IMFAttributes, IMFDXGIDeviceManager,
+    IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFShutdown, IMFTransform, MEExtendedType,
+    METransformHaveOutput, METransformNeedInput, MFCreateAttributes, MFCreateDXGIDeviceManager,
+    MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateSample, MFLockSharedWorkQueue,
+    MFMediaType_Video, MFNominalRange_0_255, MFNominalRange_16_235, MFSampleExtension_CleanPoint,
+    MFStartup, MFTEnum2, MFT_FRIENDLY_NAME_Attribute, MFVideoFormat_H264, MFVideoFormat_HEVC,
+    MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
     MFVideoTransferMatrix_BT709, MFSTARTUP_LITE, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID,
     MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_MESSAGE_COMMAND_DRAIN,
     MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
@@ -1078,6 +1079,7 @@ impl MfEncoder {
                  periodic GOP, so loss recovery waits for the next scheduled keyframe"
             );
         }
+        let lists = |key| codec_api.as_ref().is_some_and(|api| is_supported(api, key));
         tracing::info!(
             mft = %name,
             codec = ?self.codec,
@@ -1085,6 +1087,9 @@ impl MfEncoder {
             height = self.height,
             fps = self.fps,
             force_idr = force_idr_ok,
+            long_term_refs = lists(&CODECAPI_AVEncVideoLTRBufferControl),
+            pick_reference = lists(&CODECAPI_AVEncVideoUseLTRFrame),
+            gradual_refresh = lists(&CODECAPI_AVEncVideoGradualIntraRefresh),
             device = %format_args!("{:#x}", dev_raw as usize),
             "Media Foundation encode active (async MFT, zero-copy D3D11 NV12)"
         );
