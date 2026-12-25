@@ -90,28 +90,6 @@ pub(crate) struct ProbedSupport {
     pub ten_bit: crate::CodecSupport,
 }
 
-/// [`probe_support_uncached`], kept for the process once the driver has listed its codecs. A
-/// probe that could not ask (no CUDA context, no session, no GUID list) is not kept: a later
-/// ask runs it again, so a driver still starting does not pin 10-bit and 4:4:4 off. The caller
-/// bounds how often it asks.
-pub(crate) fn probe_support() -> ProbedSupport {
-    static CACHE: std::sync::OnceLock<ProbedSupport> = std::sync::OnceLock::new();
-    // One probe at a time: a second ask waits for the first one's answer.
-    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    if let Some(p) = CACHE.get() {
-        return *p;
-    }
-    let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(p) = CACHE.get() {
-        return *p;
-    }
-    let p = probe_support_uncached();
-    if p.codecs.h264 || p.codecs.h265 || p.codecs.av1 {
-        return *CACHE.get_or_init(|| p);
-    }
-    p
-}
-
 /// A probe that could not ask. The first miss warns with its cause; a repeat stays at debug,
 /// since the probe runs again for as long as it stays unanswered.
 fn probe_missed(what: &str, error: &str) {
@@ -129,12 +107,14 @@ fn probe_missed(what: &str, error: &str) {
     }
 }
 
-/// Ask this GPU's driver which codecs it encodes, plus HEVC 4:4:4 / 10-bit.
+/// Ask this GPU's driver which codecs it encodes, plus HEVC 4:4:4 / 10-bit. Each call opens a
+/// session: [`crate::Resolved`] keeps the answer and bounds how often it asks.
 ///
 /// Same client and shared CUDA context as the live sessions: a second NVENC client in this
-/// process wedges later opens (`NV_ENC_ERR_INVALID_VERSION`). Failures return "nothing
-/// probed"; per-field fail direction is on [`ProbedSupport`].
-fn probe_support_uncached() -> ProbedSupport {
+/// process wedges later opens (`NV_ENC_ERR_INVALID_VERSION`). A probe that could not ask (no
+/// CUDA context, no session, no GUID list) returns "nothing probed"; per-field fail direction
+/// is on [`ProbedSupport`].
+pub(crate) fn probe_support() -> ProbedSupport {
     let unknown = ProbedSupport {
         codecs: crate::CodecSupport {
             h264: false,

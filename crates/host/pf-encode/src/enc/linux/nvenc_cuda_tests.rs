@@ -553,11 +553,11 @@ fn nv12_frame(w: u32, h: u32, i: u32) -> CapturedFrame {
 }
 
 /// Hardware: GUID probe. Every NVENC encodes H.264 — `h264 = false` means enumeration is
-/// broken. Asserted on the uncached fn (the cache would make stability vacuous).
+/// broken.
 #[test]
 #[ignore = "requires an NVIDIA GPU + driver — run manually on an NVIDIA box"]
 fn nvenc_codec_probe_reports_real_gpu_support() {
-    let probed = probe_support_uncached();
+    let probed = probe_support();
     let caps = probed.codecs;
     eprintln!(
         "NVENC probe: h264={} h265={} av1={} hevc_444={}",
@@ -572,7 +572,7 @@ fn nvenc_codec_probe_reports_real_gpu_support() {
         !probed.hevc_444 || caps.h265,
         "a 4:4:4-capable HEVC that is not in the GUID list is contradictory"
     );
-    let again = probe_support_uncached();
+    let again = probe_support();
     assert_eq!(
         (caps.h264, caps.h265, caps.av1, probed.hevc_444),
         (
