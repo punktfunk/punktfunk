@@ -816,8 +816,9 @@ pub(crate) struct VulkanEncodeCaps {
 
 /// Probe [`VulkanEncodeCaps`] for `codec`, uncached: the resolution keeps the answer. Depth
 /// answers come from `vkGetPhysicalDeviceVideoCapabilitiesKHR` against a profile at that depth,
-/// the same query session open makes. `None` when the probe could not ask (the instance did not
-/// come up, or no device list); no loader, no driver and no encode queue are answers.
+/// the same query session open makes. `None` when the probe could not ask: no loader, no
+/// instance, or no listed device owns `node`, which is how a GPU looks while its driver starts.
+/// A device with no encode queue is an answer.
 pub(crate) fn probe_encode_caps(node: &std::path::Path, codec: Codec) -> Option<VulkanEncodeCaps> {
     if !matches!(codec, Codec::H265 | Codec::Av1) {
         return Some(VulkanEncodeCaps::default());
@@ -827,36 +828,40 @@ pub(crate) fn probe_encode_caps(node: &std::path::Path, codec: Codec) -> Option<
     // SAFETY: creates one Vulkan instance, issues only physical-device queries, and destroys it
     // on every path before returning — no handle derived from it escapes.
     // `Entry::load` only dlopens the loader (missing libvulkan → `Err`).
-    // `find_encode_device` / `depth_supported` get that live instance and the device it returned.
+    // `device_owns_node`, `find_encode_device` and `depth_supported` get that live instance and
+    // devices it enumerated.
     unsafe {
-        let Ok(entry) = ash::Entry::load() else {
-            return Some(VulkanEncodeCaps::default());
-        };
+        let entry = ash::Entry::load().ok()?;
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
         let instance = match entry.create_instance(
             &vk::InstanceCreateInfo::default().application_info(&app),
             None,
         ) {
             Ok(instance) => instance,
-            // The loader found no driver: this box has no Vulkan. Said once, apart from the
-            // line for a device with no encode queue.
+            // The loader found no driver. Said once, apart from the line for a device with no
+            // encode queue.
             Err(vk::Result::ERROR_INCOMPATIBLE_DRIVER) => {
                 static SAID: std::sync::Once = std::sync::Once::new();
                 SAID.call_once(|| {
                     tracing::warn!(
-                        "no Vulkan driver loads on this box — Vulkan Video encode is off, and \
-                         a gamescope session can't start"
+                        "no Vulkan driver loads on this box — until one does, Vulkan Video \
+                         encode is off and a gamescope session can't start"
                     );
                 });
-                return Some(VulkanEncodeCaps::default());
+                return None;
             }
             Err(_) => return None,
         };
+        let (rdev, pci) = (
+            super::vk_util::node_rdev(node),
+            super::vk_util::node_pci_address(node),
+        );
+        let owns = |&pd: &_| super::vk_util::device_owns_node(&instance, pd, rdev, pci);
         let found = match instance.enumerate_physical_devices() {
-            Ok(devices) => {
+            Ok(devices) if devices.iter().any(owns) => {
                 Some(find_encode_device(&instance, &devices, node, codec_op).map(|(pd, _)| pd))
             }
-            Err(_) => None,
+            _ => None,
         };
         let caps = match found {
             Some(Some(pd)) => {
