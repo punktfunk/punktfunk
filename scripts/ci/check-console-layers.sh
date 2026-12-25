@@ -9,6 +9,9 @@
 #      that draws: not Skia, not the renderer, not the component macro. The file's own test module
 #      may.
 #
+#   C. core/ decides and draws nothing: no file of it names Skia, a Dioxus crate, the renderer or a
+#      view, its tests included.
+#
 # Textual, so a name that a glob or a nested import (`crate::{render::Tree}`) brings in is
 # invisible.
 
@@ -42,6 +45,14 @@ tests || /^[ \t]*\/\// { next }
 if [ -n "$named" ]; then
     printf '%s\n' "$named"
     echo "FAIL: a screen's state and step may name nothing that draws" >&2
+    fail=1
+fi
+
+named=$(grep -rnE --include='*.rs' 'skia_safe|dioxus(_|::)|crate::(render|view)' "$src/core" |
+    grep -vE '^[^:]+:[0-9]+:[ \t]*//')
+if [ -n "$named" ]; then
+    printf '%s\n' "$named"
+    echo "FAIL: core/ may name nothing that draws" >&2
     fail=1
 fi
 

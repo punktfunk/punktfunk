@@ -8,11 +8,12 @@
 //! the layers disagree (aurora ↔ form). Paint recipes live in `render.rs`.
 
 use crate::anim::{springs, Spring};
+use crate::core::{Event, Events, Now};
 use crate::glyphs::GlyphStyle;
 use crate::library::LibraryShared;
 use crate::model::{
-    ConsoleBus, ConsoleCmd, ConsoleShared, HostRow, PairPhase, PairStatus, SpeedPhase, SpeedStatus,
-    WakeStatus,
+    ConsoleBus, ConsoleCmd, ConsoleShared, HideAnswer, HostRow, PadTestState, PairPhase,
+    PairStatus, SpeedPhase, SpeedStatus, WakeStatus,
 };
 use crate::platform::Platform;
 #[cfg(test)]
@@ -345,16 +346,13 @@ pub(crate) struct Shell {
     status_until: f64,
     bus: ConsoleBus,
     actions: VecDeque<OverlayAction>,
+    /// What is new in the slots the service and the host write.
+    events: Events,
     settings: trust::Settings,
     store: Arc<dyn SettingsStore>,
-    /// What this console last saw of `store`: another console's save reloads `settings`.
-    settings_seen: crate::store::Seen,
     /// This device. The overlay corrects `av1_ok` and `native_mode` in place.
     pub(crate) device: crate::screens::Device,
     hosts: Vec<HostRow>,
-    hosts_gen: u64,
-    /// The host was last told the input test is on.
-    pad_testing: bool,
     /// Change order's screen was last seen on top: its leaving tells the pad worker.
     ordering: bool,
     /// The last pad list said Change order runs.
@@ -364,8 +362,6 @@ pub(crate) struct Shell {
     /// When the host was last told to keep searching for controllers, while the Add card
     /// wants it.
     scan_beat: Option<f64>,
-    /// The `host_sort` / `host_grouping` values `hosts` was last arranged by.
-    hosts_order: (Option<serde_json::Value>, Option<serde_json::Value>),
     pub(crate) in_stream: bool,
     /// A Wi-Fi scan stalled the stream that runs or just ended; `session_over` asks on it.
     pub(crate) scan_stalled: bool,
@@ -509,14 +505,11 @@ impl Shell {
             status_until: f64::NEG_INFINITY,
             bus,
             actions: VecDeque::new(),
+            events: Events::new(settings_seen),
             settings,
             store,
-            settings_seen,
             device: opts.device,
             hosts: Vec::new(),
-            hosts_gen: u64::MAX,
-            hosts_order: (None, None),
-            pad_testing: false,
             ordering: false,
             order_asks: false,
             order_own: None,
@@ -802,24 +795,16 @@ impl Shell {
         }
     }
 
-    /// What the service reported since the last frame, taken into the shell. A host that
+    /// What the service reported since the last call, taken into the shell. A host that
     /// draws no frame (a title playing here) calls it on its own.
     pub(crate) fn sync(&mut self) {
-        self.backdrop.borrow_mut().sync(&self.settings);
-        if self.sync_hosts() {
-            self.catch_up();
-        }
-        if let Some(text) = self.console.take_notice() {
-            self.show_toast(text);
-        }
-        if let Some(code) = self.console.take_device_code() {
-            self.device.code = Some(code);
-        }
-        if let Some(update) = self.console.take_update() {
-            self.device.update = Some(update);
+        let mut events = std::mem::take(&mut self.events);
+        events.sync(&self.now());
+        self.events = events;
+        while let Some(event) = self.events.next() {
+            self.on(event);
         }
         self.feed_top();
-        self.apply_hides();
         self.sync_pair();
         self.open_first_paired_library();
         self.sync_wake();
@@ -833,6 +818,61 @@ impl Shell {
         self.tick_launch();
         self.tick_status();
         self.settle_focus();
+    }
+
+    /// The shell as [`Events::sync`] reads the slots for it. The raw test follows the test
+    /// screen or a shortcut being recorded, whatever took it off the top.
+    fn now(&self) -> Now<'_> {
+        let top = self.stack.last();
+        let testing = match top {
+            Some(Screen::InputTest(test)) => Some(Some(test.pad.as_str())),
+            Some(Screen::ShortcutRow(row)) if row.recording() => Some(None),
+            _ => None,
+        };
+        let hidden = match top {
+            Some(Screen::Library(l)) => l.hidden_profile().map(|p| (l.host_fp_hex(), p)),
+            _ => None,
+        };
+        Now {
+            console: &self.console,
+            store: &*self.store,
+            settings: &self.settings,
+            testing: testing.filter(|_| !self.in_stream),
+            readings: testing.is_some(),
+            licenses: matches!(top, Some(Screen::Licenses(l)) if l.waiting()),
+            hidden,
+        }
+    }
+
+    fn on(&mut self, event: Event) {
+        match event {
+            Event::Settings(settings) => self.settings = *settings,
+            Event::Look => self.backdrop.borrow_mut().sync(&self.settings),
+            Event::Hosts(hosts) => {
+                self.hosts = hosts;
+                home::arrange(&mut self.hosts, &self.settings);
+                self.catch_up();
+            }
+            Event::Notice(text) => self.show_toast(text),
+            Event::DeviceCode(code) => self.device.code = Some(code),
+            Event::Update(update) => self.device.update = Some(*update),
+            Event::Testing { on, pad } => self.bus.send(ConsoleCmd::PadTest { on, pad }),
+            Event::PadTest(read) => self.feed_pad(read),
+            Event::Licenses(notices) => {
+                let mut fx = Outbox::default();
+                if let (mut ctx, Screen::Licenses(l)) = self.ctx_and_top() {
+                    l.tell(crate::screens::licenses::Loaded(notices), &mut ctx, &mut fx);
+                }
+                self.apply(fx);
+            }
+            Event::HiddenList(answer) => {
+                if let Some(Screen::Library(l)) = self.stack.last_mut() {
+                    l.set_hidden_list(answer);
+                }
+            }
+            Event::Hide(answer) => self.apply_hide(answer),
+            Event::Avatar { url, bytes } => crate::widgets::avatar::offer_picture(url, bytes),
+        }
     }
 
     /// While the shelf on top shows a live download, or for [`AFTER_STREAM`] once a stream
@@ -866,24 +906,6 @@ impl Shell {
         let (mut ctx, top) = self.ctx_and_top();
         top.view_mut().catch_up(&mut ctx, &mut fx);
         self.apply(fx);
-    }
-
-    /// The row's order is a setting too: re-arrange when either the list or it moves. The
-    /// stored order is copied only when it moved. `true` when the hosts are other ones now.
-    fn sync_hosts(&mut self) -> bool {
-        let extra = &self.settings.extra;
-        let order = (
-            extra.get(crate::screens::home::HOST_SORT_KEY),
-            extra.get(crate::screens::home::HOST_GROUPING_KEY),
-        );
-        let moved = order != (self.hosts_order.0.as_ref(), self.hosts_order.1.as_ref());
-        let other = self.console.hosts_gen() != self.hosts_gen || moved;
-        if other {
-            self.hosts_order = (order.0.cloned(), order.1.cloned());
-            (self.hosts, self.hosts_gen) = self.console.hosts_snapshot();
-            crate::screens::home::arrange(&mut self.hosts, &self.settings);
-        }
-        other
     }
 
     /// The host searches for controllers while `scanning`: told every [`SCAN_BEAT`] seconds, and
@@ -922,23 +944,24 @@ impl Shell {
         }
     }
 
-    /// Feeds the top screen what the service reported: pad test, licences, profiles and hidden
-    /// titles.
-    /// The host's test mode follows the test screen or a recording shortcut, whatever took
-    /// it off the top. Change order runs while its screen is on top: a screen that leaves
-    /// without OK keeps the old order.
-    fn feed_top(&mut self) {
-        let (testing, pad) = match self.stack.last() {
-            Some(Screen::InputTest(test)) => (true, Some(test.pad.clone())),
-            Some(Screen::ShortcutRow(r)) => (r.recording(), None),
-            _ => (false, None),
-        };
-        let testing = testing && !self.in_stream;
-        if testing != self.pad_testing {
-            self.pad_testing = testing;
-            let pad = pad.filter(|_| testing);
-            self.bus.send(ConsoleCmd::PadTest { on: testing, pad });
+    /// A reading for the screen on top: the input test's, or a shortcut's that is recorded.
+    fn feed_pad(&mut self, read: PadTestState) {
+        let mut fx = Outbox::default();
+        match self.ctx_and_top() {
+            (mut ctx, Screen::InputTest(test)) => {
+                let read = crate::screens::input_test::Frame(Some(read));
+                test.tell(read, &mut ctx, &mut fx);
+            }
+            (mut ctx, Screen::ShortcutRow(row)) => row.pad_test(&read, &mut ctx, &mut fx),
+            _ => {}
         }
+        self.apply(fx);
+    }
+
+    /// Gives the top screen the profiles it waits for, and an input test its frame. Change
+    /// order runs while its screen is on top: a screen that leaves without OK keeps the old
+    /// order.
+    fn feed_top(&mut self) {
         let ordering = matches!(self.stack.last(), Some(Screen::ChangeOrder(_))) && !self.in_stream;
         if ordering != self.ordering {
             use crate::screens::players::PadAction;
@@ -959,10 +982,9 @@ impl Shell {
             });
         }
         if matches!(self.stack.last(), Some(Screen::InputTest(_))) {
-            let read = self.console.take_pad_test();
             let mut fx = crate::screens::Outbox::default();
             if let (mut ctx, Screen::InputTest(test)) = self.ctx_and_top() {
-                test.tell(crate::screens::input_test::Frame(read), &mut ctx, &mut fx);
+                test.tell(crate::screens::input_test::Frame(None), &mut ctx, &mut fx);
             }
             self.apply(fx);
         }
@@ -973,26 +995,6 @@ impl Shell {
             _ => false,
         };
         self.beat_scan(scanning);
-        if testing && matches!(self.stack.last(), Some(Screen::ShortcutRow(_))) {
-            if let Some(state) = self.console.take_pad_test() {
-                let mut fx = crate::screens::Outbox::default();
-                if let (mut ctx, Screen::ShortcutRow(r)) = self.ctx_and_top() {
-                    r.pad_test(&state, &mut ctx, &mut fx);
-                }
-                self.apply(fx);
-            }
-        }
-        let notices = match self.stack.last() {
-            Some(Screen::Licenses(l)) if l.waiting() => self.console.licenses(),
-            _ => None,
-        };
-        if let Some(notices) = notices {
-            let mut fx = crate::screens::Outbox::default();
-            if let (mut ctx, Screen::Licenses(l)) = self.ctx_and_top() {
-                l.tell(crate::screens::licenses::Loaded(notices), &mut ctx, &mut fx);
-            }
-            self.apply(fx);
-        }
         let answer = match self.stack.last() {
             Some(Screen::Profiles(p)) if p.waiting() => self.console.take_profiles(p.fp_hex()),
             _ => None,
@@ -1009,40 +1011,31 @@ impl Shell {
             }
             self.apply(fx);
         }
-        if let Some(Screen::Library(l)) = self.stack.last_mut() {
-            let answer = (l.hidden_profile())
-                .and_then(|p| self.console.take_hidden_list(l.host_fp_hex(), p));
-            if let Some(answer) = answer {
-                l.set_hidden_list(answer);
-            }
-        }
     }
 
-    /// What the host made of each hide or show: its line as a toast, and where it took one,
+    /// What the host made of one hide or show: its line as a toast, and where it took it,
     /// the title leaves that shelf or comes back to it, and leaves a hidden shelf it was on.
-    fn apply_hides(&mut self) {
-        for a in self.console.take_hide_answers() {
-            let kind = match a.done {
-                true => ToastKind::Success,
-                false => ToastKind::Error,
-            };
-            self.show_toast_kind(a.notice.clone(), kind);
-            let shelf = self.stack.iter_mut().rev().find_map(|s| match s {
-                Screen::Library(l) if l.host_fp_hex() == a.fp_hex => {
-                    (l.hidden_profile() == Some(a.profile.as_str())).then_some(l)
-                }
-                _ => None,
-            });
-            match (a.done, a.hidden, shelf) {
-                (false, _, Some(l)) => l.keep_hidden(&a.app_id),
-                (true, true, _) => drop(self.library.drop_title(&a.fp_hex, &a.app_id)),
-                (true, false, Some(l)) => {
-                    if let Some(game) = l.drop_hidden(&a.app_id) {
-                        self.library.put_title(&a.fp_hex, game);
-                    }
-                }
-                _ => {}
+    fn apply_hide(&mut self, a: HideAnswer) {
+        let kind = match a.done {
+            true => ToastKind::Success,
+            false => ToastKind::Error,
+        };
+        self.show_toast_kind(a.notice.clone(), kind);
+        let shelf = self.stack.iter_mut().rev().find_map(|s| match s {
+            Screen::Library(l) if l.host_fp_hex() == a.fp_hex => {
+                (l.hidden_profile() == Some(a.profile.as_str())).then_some(l)
             }
+            _ => None,
+        });
+        match (a.done, a.hidden, shelf) {
+            (false, _, Some(l)) => l.keep_hidden(&a.app_id),
+            (true, true, _) => drop(self.library.drop_title(&a.fp_hex, &a.app_id)),
+            (true, false, Some(l)) => {
+                if let Some(game) = l.drop_hidden(&a.app_id) {
+                    self.library.put_title(&a.fp_hex, game);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1329,11 +1322,8 @@ impl Shell {
         let profiles = std::mem::take(&mut self.profiles);
         // A host embedding this shell ticks its model after the warm-up, so no host is known
         // yet: without a stand-in, Games and its shelf would never draw here.
-        let hosts = (
-            std::mem::replace(&mut self.hosts, vec![stand_in_host()]),
-            self.hosts_gen,
-        );
-        self.hosts_gen = self.console.hosts_gen();
+        let hosts = std::mem::replace(&mut self.hosts, vec![stand_in_host()]);
+        let seen = self.events.skip_hosts(&self.console);
         self.library
             .set_games(&self.library.req(), stand_in_games());
         let poster = stand_in_poster();
@@ -1358,8 +1348,9 @@ impl Shell {
         (self.strip_focus, self.bus, self.library) = (strip_focus, bus, library);
         self.profiles = profiles;
         self.games_key = games_key;
-        // The saved generation, so a list published meanwhile is still taken on the next sync.
-        (self.hosts, self.hosts_gen) = hosts;
+        // A list published meanwhile is still taken on the next sync.
+        self.hosts = hosts;
+        self.events.resume_hosts(seen);
     }
 
     /// Warm-up only: every shelf drawn or parked shows the stand-in cover, entrance over.

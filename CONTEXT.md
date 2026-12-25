@@ -350,6 +350,11 @@ what a slot holds: lifts it with a controller, or carries it with a pointer.
 
 **Card state**: how a card stands: live, held for someone who is away, resting, or offered.
 
+**Shared slot**: a value that a client's service or the host leaves for a console to read. Some hold it
+until the next one, as the host list; others are emptied by the reader, as a notice.
+
+**Event**: what is new for the shell to act on, once per change: a shared slot has other content.
+
 **Tree**: what the renderer keeps of a console between frames: its nodes and where they stand, the
 focus, how far each list is scrolled, and what is moving.
 

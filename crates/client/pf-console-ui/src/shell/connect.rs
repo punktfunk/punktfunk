@@ -1174,13 +1174,10 @@ impl Shell {
         }
     }
 
-    /// Takes the pictures that landed, and asks for those a paired host shows and nobody has.
+    /// Shows the pictures decoded since, and asks for those a paired host shows and nobody has.
     pub(super) fn collect_pictures(&mut self) {
         if !self.profiles.asks() {
             return;
-        }
-        for (url, bytes) in self.console.take_avatars() {
-            crate::widgets::avatar::offer_picture(url, bytes);
         }
         crate::widgets::avatar::adopt_pictures();
         for h in self.hosts.iter().filter(|h| h.paired) {

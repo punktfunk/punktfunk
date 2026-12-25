@@ -41,6 +41,7 @@ pub(crate) mod collections;
 // than growing a second order. Aliased here because every screen names `crate::collate`.
 pub(crate) use pf_client_core::collate;
 pub mod console;
+mod core;
 pub mod coverflow;
 #[cfg(test)]
 mod dump;
