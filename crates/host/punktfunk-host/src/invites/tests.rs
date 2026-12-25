@@ -369,6 +369,11 @@ impl FakeHost {
     }
 }
 
+/// Whether the name of the invite server resolved, which a seat's host is told.
+pub(crate) fn knows_server(invites: &Invites) -> bool {
+    invites.state().server_addr.is_some()
+}
+
 pub(crate) async fn eventually(what: &str, holds: impl Fn() -> bool) {
     for _ in 0..500 {
         if holds() {
@@ -463,14 +468,15 @@ async fn another_server_setting_unregisters_the_invites_at_the_old_one() {
     eventually("at the new server", || new.knows(&invite)).await;
 }
 
-/// Seats that turn on while the host runs stop the registration, and off again renew it.
+/// A reason to take no part in invites that comes while the host runs ends the registration, and
+/// its passing renews it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_host_that_begins_to_refuse_leaves_the_server() {
     let server = FakeServer::start(true);
     let host = FakeHost::start(&server, Duration::from_millis(100));
     let invite = host.invites.create(in_an_hour(), GRANT).unwrap();
     eventually("registered", || server.knows(&invite)).await;
-    *host.refused.lock().unwrap() = Some(Code("invite_seats"));
+    *host.refused.lock().unwrap() = Some(Code("invite_pairing_off"));
     eventually("forgotten", || !server.knows(&invite)).await;
     let sent = server.got.lock().unwrap().len();
     tokio::time::sleep(Duration::from_millis(500)).await;

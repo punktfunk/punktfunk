@@ -3,6 +3,7 @@ use punktfunk_core::quic::v2::msg::V2Message;
 
 #[cfg(target_os = "linux")]
 mod invite;
+mod invite_seat;
 #[cfg(target_os = "linux")]
 mod vr;
 #[cfg(target_os = "linux")]
@@ -4089,7 +4090,11 @@ enum Sends {
 /// a `Pending`.
 #[derive(Debug, PartialEq)]
 enum Heard {
-    Redirect { port: u16, pin: String },
+    Redirect {
+        addr: String,
+        port: u16,
+        pin: String,
+    },
     Played,
     Closed(punktfunk_core::reject::RejectReason, String, Option<String>),
     Held,
@@ -4189,8 +4194,8 @@ async fn dial_until(
         );
         let to = msg::decode::<msg::Redirect>(ty, &body).unwrap();
         left(conn, ep).await;
-        let (port, pin) = (to.port, to.pin);
-        return (pendings, Heard::Redirect { port, pin });
+        let (addr, port, pin) = (to.addr, to.port, to.pin);
+        return (pendings, Heard::Redirect { addr, port, pin });
     }
     let ac = match conn.closed().await {
         quinn::ConnectionError::ApplicationClosed(ac) => ac,
@@ -4309,6 +4314,7 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
         })
     };
     let to = |port| Heard::Redirect {
+        addr: String::new(),
         port,
         pin: "5eed".repeat(16),
     };
@@ -4712,6 +4718,7 @@ fn dial_host(
 /// The kid's seat as a redirect from `port` names it.
 fn kid_seat(port: u16) -> Heard {
     Heard::Redirect {
+        addr: String::new(),
         port: port + 1000,
         pin: "5eed".repeat(16),
     }

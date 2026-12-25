@@ -308,6 +308,7 @@ impl Client {
             self.send_unregister(closing.wire_id, closing.token);
         }
         state.seen_at = Addrs::default();
+        state.server_addr = None;
         state.replies.clear();
         self.punches.clear();
         self.server = None;
@@ -441,6 +442,7 @@ impl Client {
         }
         self.addr = addr;
         let mut state = self.invites.state();
+        state.server_addr = addr;
         for invite in &mut state.invites {
             invite.contact.due = None;
             invite.contact.waiting = false;
