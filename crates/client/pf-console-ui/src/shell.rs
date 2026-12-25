@@ -723,10 +723,14 @@ impl Shell {
         self.show_toast_kind(text, ToastKind::Info);
     }
 
+    /// Takes the place of the toast in front, and is up for its whole time.
     fn show_toast_kind(&mut self, text: String, kind: ToastKind) {
+        let at = self.t();
+        self.events
+            .arm(Timer::Toast, at + crate::theme::fade::NOTICE_LIFE);
         self.toast = Some(Toast {
             text,
-            at: self.t(),
+            at,
             kind,
             tag: None,
         });
@@ -796,7 +800,9 @@ impl Shell {
             home: matches!(self.stack.as_slice(), [Screen::Home(_)]),
             games: matches!(self.stack.as_slice(), [Screen::Library(_)]),
             dialing: self.dialing(),
-            unsettled: self.wants_home_games() || self.focus_goes().is_some(),
+            unsettled: self.wants_home_games()
+                || self.focus_goes().is_some()
+                || self.pad_toast_due(),
         }
     }
 
@@ -850,6 +856,9 @@ impl Shell {
                 self.home_games();
                 self.games_moved();
                 self.settle_focus();
+                if self.pad_toast_due() {
+                    self.next_pad_toast();
+                }
             }
             Event::TitleListed(game) => self.hold_listed(&game),
             Event::LaunchRefused(why) => self.hold_step(hold::Event::Refused(why)),
@@ -880,6 +889,7 @@ impl Shell {
             Timer::SeatPoll => self.seat_step(seat::Event::PollDue),
             Timer::StatusPoll => self.status_step(status::Event::RestOver),
             Timer::StatusEnd => self.status_step(status::Event::EndOver),
+            Timer::Toast => self.toast = None,
         }
     }
 
@@ -1744,6 +1754,13 @@ impl Shell {
         if self.toast.is_none() {
             self.next_pad_toast();
         }
+    }
+
+    /// A notice about a controller waits, and no toast is in front. While this console draws no
+    /// frame it goes on waiting: nobody would see it.
+    fn pad_toast_due(&self) -> bool {
+        let drawn = !self.in_stream && !self.playing_here();
+        drawn && self.toast.is_none() && !self.pad_toasts.is_empty()
     }
 
     /// The next waiting notice about a controller, if any, takes the toast.

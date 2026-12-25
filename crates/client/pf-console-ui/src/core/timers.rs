@@ -33,6 +33,8 @@ pub(crate) enum Timer {
     LaunchGone,
     /// The profiles are read again for a seat that comes up.
     SeatPoll,
+    /// The toast in front has been up for as long as one is.
+    Toast,
 }
 
 /// The waits that run, each with the time it ends at.

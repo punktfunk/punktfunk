@@ -4,7 +4,7 @@ use crate::anim::{approach, springs};
 use crate::glyphs::{Hint, HintKey};
 use crate::theme::fade;
 
-use super::{Connect, Launching, Shell, Takeover, Toast};
+use super::{Connect, Launching, Shell, Takeover};
 use crate::model::{SpeedPhase, SpeedStatus};
 use crate::view::shell;
 use crate::view::shell::hold::{Hold, Poster};
@@ -334,15 +334,6 @@ impl Shell {
             rec,
             measured: done.is_some(),
             view: self.speed_view.clone(),
-        }
-    }
-
-    /// A toast that has ended goes, and the next waiting notice about a controller comes.
-    pub(in crate::shell) fn step_toast(&mut self, t: f64) {
-        let ends = |toast: &Toast| t - toast.at > fade::NOTICE_LIFE;
-        if self.toast.as_ref().is_some_and(ends) {
-            self.toast = None;
-            self.next_pad_toast();
         }
     }
 

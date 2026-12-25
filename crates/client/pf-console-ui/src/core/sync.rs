@@ -98,8 +98,9 @@ pub(crate) struct Stage {
     pub games: bool,
     /// A connect or a stream is up.
     pub dialing: bool,
-    /// Home rests on a host whose games are not there, or a root that can take focus has none, or
-    /// the other way round. The shell ends each as it hears of it.
+    /// Home rests on a host whose games are not there, a root that can take focus has none or the
+    /// other way round, or a notice waits with no toast in front. The shell ends each as it hears
+    /// of it.
     pub unsettled: bool,
 }
 
