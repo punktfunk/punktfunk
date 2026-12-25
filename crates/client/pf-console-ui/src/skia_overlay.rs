@@ -1267,7 +1267,7 @@ mod tests {
     fn a_split_part_redraws_only_when_it_changed() {
         let left = Rect { w: 640, ..WHOLE };
         let right = Rect { x: 640, ..left };
-        let now = Instant::now();
+        let mut now = Instant::now();
         let console = |drew| Some((left, Some(drew)));
         let rows = [
             ("an idle console just drawn", console(now), left, true, true),
@@ -1329,11 +1329,9 @@ mod tests {
         });
         assert_eq!(sides, [1, 1], "each in its own part");
         let quiet = of(None).map(|ctx| FrameCtx { hint: None, ..ctx });
-        assert!(
-            matches!(frame(&mut o, &quiet, now), (true, None)),
-            "none left"
-        );
-        assert!(matches!(frame(&mut o, &quiet, now), (false, None)));
+        let (drew, fading) = frame(&mut o, &quiet, now);
+        assert!(drew && fading.is_some(), "both pills fade out");
+        assert!(rest(&mut o, &quiet, &mut now).is_none(), "none left");
     }
 
     /// The presenter blends each rectangle by itself, so a pill over the resize scrim would blend

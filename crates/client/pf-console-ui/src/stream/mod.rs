@@ -43,16 +43,18 @@ pub struct StreamFacts<'a> {
     pub size: (u32, u32),
     pub scale: f32,
     pub now: Instant,
-    /// The stats panel's lines, its corner, and its size on top of `scale`. `None`: it is off.
+    /// The stats panel's lines, its corner, and its size on top of `scale`. `None`: it is off, and
+    /// fades out with the last lines it had.
     pub stats: Option<&'a [HudLine]>,
     pub stats_corner: HudCorner,
     pub stats_scale: f32,
     /// How to leave the stream. It shows for six seconds after [`StreamUi::begin`], where no `hint`
     /// and no `notice` has its place. `None`: the person turned it off.
     pub exit: Option<&'a str>,
-    /// What the person can do now, as long as the host says it.
+    /// What the person can do now, as long as the host says it. Then it fades out as `notice` does.
     pub hint: Option<&'a str>,
-    /// What just happened. It takes the place of `hint`. The host ends it.
+    /// What just happened. It takes the place of `hint`. The host ends it, and it fades out where
+    /// nothing else has its place then.
     pub notice: Option<&'a str>,
     /// The air under the pill that has `exit`, `hint` or `notice`, in design units. A television cuts
     /// off some of the picture's foot, so a host for one gives it more.
