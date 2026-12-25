@@ -22,24 +22,28 @@ import kotlin.math.roundToInt
  *
  * 1. a captured Steam Controller's own haptics;
  * 2. a Razer Kishi's voice coils, as in a stream;
- * 3. the pad's motors, as Android reports them;
- * 4. the voice coils of a wired DualSense whose motors Android does not report;
- * 5. this device's own vibrator, which a clip-on pad without motors leaves in the hands.
+ * 3. a Bluetooth DualSense's voice coils, once [DsBtCues] has reached the pad;
+ * 4. the pad's motors, as Android reports them;
+ * 5. the voice coils of a wired DualSense whose motors Android does not report;
+ * 6. this device's own vibrator, which a clip-on pad without motors leaves in the hands.
  *
- * A DualSense with motors stays on them. Its firmware mutes the coils' audio path after a rumble,
- * and only the pad's HID interface, which the kernel holds in the menus, opens it again.
+ * A wired DualSense with motors stays on them. Its firmware mutes the coils' audio path after a
+ * rumble, and only the pad's HID interface, which the kernel holds in the menus, opens it again.
+ * Over Bluetooth every report opens it.
  *
  * The newest cue replaces one still playing. All of it runs on one thread: finding and driving a
  * vibrator are binder calls. A voice-coil lane opens on a cue, closes [LINGER_MS] after its last
- * one, and never asks for USB access. [release] hands every pad to a stream.
+ * one, and never asks for USB or Bluetooth access. [release] hands every pad to a stream.
  */
 object FeelPlayer {
-    /** What is in the player's hands, and which of a wired DualSense's audio lanes are turned on. */
+    /** What is in the player's hands, and which of a DualSense's audio lanes are turned on. */
     class Held(
         /** The driving pad's `InputDevice` id. */
         val padId: Int,
         /** The captured Steam Controller that drives the menu, else null. */
         val steam: Sc2Capture?,
+        /** "DualSense over USB" is on: a wired one's audio stream may be opened. */
+        val usb: Boolean,
         /** "Controller haptics" may use the coils. */
         val coils: Boolean,
         /** The speaker volume, 0 to 100, of the pad with this `vendor:product:name` key. */
@@ -78,7 +82,12 @@ object FeelPlayer {
     /** The wired DualSense whose cue lane is open, by its USB path, and its connection. */
     private var wired: Pair<String, UsbDeviceConnection>? = null
 
-    /** USB paths of pads whose lane did not open. A replugged pad gets a new path. */
+    /** The Bluetooth DualSense whose cue lane is open or opening. Native code holds one lane, so
+     *  this or [wired] is null. */
+    private var bluetooth: DsBtCues? = null
+
+    /** Pads whose lane failed, by USB path or, over Bluetooth, by [btKey]. A pad that is plugged in
+     *  or connected again gets a new one. */
     private val refused = HashSet<String>()
     private var closing: Future<*>? = null
 
@@ -115,8 +124,9 @@ object FeelPlayer {
             val pad = InputDevice.getDevice(held.padId)
             if (pad != null) {
                 if (playKishi(context, pad, feel)) return
+                if (playBluetooth(context, pad, feel, held)) return
                 val motors = playMotors(pad, feel)
-                if (playDualSense(context, pad, feel, held, motors) || motors) return
+                if (playWired(context, pad, feel, held, motors) || motors) return
             }
         }
         deviceBodyVibrator(context)?.let { playBody(it, feel) }
@@ -242,26 +252,61 @@ object FeelPlayer {
     }
 
     /**
+     * The cue on a Bluetooth DualSense's coils, with its speaker's part. False leaves it to the
+     * motors: the first cue only asks for the lane, and a pad without the permission, or whose lane
+     * failed, stays on them.
+     */
+    private fun playBluetooth(context: Context, pad: InputDevice, feel: Feel, held: Held): Boolean {
+        val model = DsBluetooth.modelOf(pad) ?: return false
+        val attached = usb(context).deviceList.values.map { it.vendorId to it.productId }
+        if (!held.coils || !overBluetooth(pad.vendorId, pad.productId, attached)) return false
+        if (btKey(pad.id) in refused || !DsBluetooth.usable(context)) return false
+        val lane = bluetooth?.takeIf { it.padId == pad.id } ?: run {
+            closeDualSense()
+            DsBtCues(context, pad, model, thread).also {
+                bluetooth = it
+                it.open()
+            }
+        }
+        closeLater()
+        if (lane.play(feel.key, held.speaker(padKey(pad)))) {
+            playing(feel) { NativeBridge.nativePadCue(feel.key, false, 0) }
+            return true
+        }
+        if (lane.failed) {
+            refused += btKey(pad.id)
+            closeDualSense()
+        }
+        return false
+    }
+
+    private fun btKey(padId: Int) = "bluetooth $padId"
+
+    /** The console's key for [pad]. */
+    private fun padKey(pad: InputDevice) = "${pad.vendorId}:${pad.productId}:${pad.name}"
+
+    private fun usb(context: Context) = context.getSystemService(Context.USB_SERVICE) as UsbManager
+
+    /**
      * The cue on a wired DualSense's audio stream: its coils when no [motors] played it, and its
      * speaker. True when the coils play it. The speaker is heard once a stream has pointed the pad's
      * output at it, which the pad keeps until it is switched off.
      */
-    private fun playDualSense(context: Context, pad: InputDevice, feel: Feel, held: Held, motors: Boolean): Boolean {
-        if (pad.vendorId != DsDevice.VID_SONY) return false
-        if (DsDevice.modelFor(pad.productId).let { it == null || it == DsDevice.Model.DUALSHOCK4 }) return false
+    private fun playWired(context: Context, pad: InputDevice, feel: Feel, held: Held, motors: Boolean): Boolean {
+        if (!held.usb || DsBluetooth.modelOf(pad) == null) return false
         val coils = held.coils && !motors
-        val speaker = held.speaker("${pad.vendorId}:${pad.productId}:${pad.name}")
+        val speaker = held.speaker(padKey(pad))
         if (!coils && speaker <= 0) return false
-        val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
+        val usb = usb(context)
         val dev = usb.deviceList.values.firstOrNull {
             it.vendorId == pad.vendorId && it.productId == pad.productId && usb.hasPermission(it)
         } ?: return false
         if (wired?.first != dev.deviceName) {
-            closeWired()
+            closeDualSense()
             if (!opened(dev) { openWired(usb, dev) }) return false
         }
         if (!NativeBridge.nativePadCue(feel.key, coils, speaker)) {
-            closeWired()
+            closeDualSense()
             return false
         }
         closeLater()
@@ -294,13 +339,23 @@ object FeelPlayer {
     private fun closeLanes() {
         closing?.cancel(false)
         kishi?.stop()
-        closeWired()
+        closeDualSense()
     }
 
-    private fun closeWired() {
+    private fun closeDualSense() {
+        bluetooth?.close()
+        bluetooth = null
         val conn = wired?.second ?: return
         wired = null
         NativeBridge.nativePadCuesClose() // joins the thread that drives the descriptor
         conn.close()
     }
 }
+
+/**
+ * Whether the pad with these ids is a DualSense that reaches this device over Bluetooth alone.
+ * [attached] holds the ids on USB: a wired one, or one that charges here, keeps its motors and its
+ * own audio stream.
+ */
+internal fun overBluetooth(vendor: Int, product: Int, attached: Collection<Pair<Int, Int>>): Boolean =
+    DsDevice.dualSense(vendor, product) != null && (vendor to product) !in attached

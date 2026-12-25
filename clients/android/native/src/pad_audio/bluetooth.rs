@@ -1,16 +1,20 @@
 //! The Bluetooth sink. A Bluetooth pad has no audio device: [`BtFramer`] turns the packets into
-//! output reports, and Kotlin's `DsBluetooth.Link` writes them through [`send`], the one call
-//! Android's public Bluetooth API lacks.
+//! output reports, and Kotlin's `DsBtPad` writes them through [`send`], the one call Android's
+//! public Bluetooth API lacks. [`play_cues`] plays the menu's cues the same way.
 
 use super::{haptics_owns_coils, Render, Tally};
+use crate::feel;
 use jni::objects::{JByteArray, JObject, JString, JValue};
 use jni::refs::Global;
 use jni::signature::{Primitive, ReturnType};
 use jni::vm::JavaVM;
 use jni::{jni_sig, jni_str, Env};
-use punktfunk_core::audio::pad_bt::{rumble_now, BtFramer, MEDIA_REPORT_LEN};
+use punktfunk_core::audio::pad_bt::{
+    rumble_now, BtEncoder, BtFramer, BT_REPORT_PERIOD, MEDIA_REPORT_LEN,
+};
 use std::error::Error;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -18,8 +22,10 @@ use std::time::{Duration, Instant};
 const IDLE_WAIT: Duration = Duration::from_millis(10);
 /// Consecutive refused writes, about half a second, that mean the pad is gone.
 const MAX_REFUSED: u32 = 48;
+/// The same for a menu cue, which is over after a few reports.
+const MAX_CUE_REFUSED: u32 = 3;
 
-/// Render on `link`, a Kotlin `DsBluetooth.Link`, until the session stops or the pad goes away.
+/// Render on `link`, a Kotlin `DsBtPad`, until the session stops or the pad goes away.
 pub(super) fn render(r: &Render, link: &Global<JObject<'static>>) {
     let ended = JavaVM::singleton()
         .map_err(Into::into)
@@ -79,7 +85,54 @@ fn pump(r: &Render, env: &mut Env, link: &JObject) -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
-/// `DsBluetooth.Link.write(byte[])`.
+/// Play the menu's cues on `pad`, a Kotlin `DsBtPad`, the newest one only, until the lane closes
+/// or the pad refuses them.
+pub(super) fn play_cues(pad: &Global<JObject<'static>>, cues: &Receiver<Vec<i16>>) {
+    let ended = JavaVM::singleton()
+        .map_err(Into::into)
+        .and_then(|vm| vm.attach_current_thread(|env| cue_pump(env, pad, cues)));
+    if let Err(e) = ended {
+        log::warn!("pad cues: they play on the motors, bluetooth ended: {e}");
+    }
+}
+
+/// Write each cue on the pad's clock. Nothing is written between cues, which spares its battery.
+fn cue_pump(env: &mut Env, pad: &JObject, cues: &Receiver<Vec<i16>>) -> Result<(), Box<dyn Error>> {
+    let mut reports = BtEncoder::new()?;
+    let array = env.new_byte_array(MEDIA_REPORT_LEN)?;
+    let mut refused = 0;
+    while let Ok(pcm) = cues.recv() {
+        // An empty cue silences the one before it, which is over.
+        if pcm.is_empty() {
+            continue;
+        }
+        let (mut playing, mut at) = (feel::blocks(&pcm), 0);
+        let mut due = Instant::now();
+        while let Some(block) = playing.get(at..at + feel::BLOCK) {
+            let report = reports.report(block, None)?;
+            refused = if write(env, pad, &array, &report)? {
+                0
+            } else {
+                refused + 1
+            };
+            if refused >= MAX_CUE_REFUSED {
+                return Err(format!("the pad refused {refused} reports").into());
+            }
+            at += feel::BLOCK;
+            due += BT_REPORT_PERIOD;
+            loop {
+                match cues.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                    Ok(newer) => (playing, at) = (feel::blocks(&newer), 0),
+                    Err(RecvTimeoutError::Timeout) => break,
+                    Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `DsBtPad.write(byte[])`.
 fn write(
     env: &mut Env,
     link: &JObject,

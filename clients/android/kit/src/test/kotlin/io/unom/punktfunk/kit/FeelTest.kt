@@ -80,4 +80,18 @@ class FeelTest {
         val motors = listOf(Feel.Motor(0, 10, 0f, 1f), Feel.Motor(20, 40, 0f, 0.5f))
         assertEquals(Buzz.Wave(listOf(20L, 40L), listOf(255, 128)), motorWave(motors) { it.high })
     }
+
+    /** A wired DualSense, and every pad without voice coils, keeps the route it has. */
+    @Test
+    fun `only a DualSense off USB plays over Bluetooth`() {
+        val (sony, dualSense, edge) = Triple(DsDevice.VID_SONY, DsDevice.PID_DUALSENSE, DsDevice.PID_DUALSENSE_EDGE)
+        assertTrue(overBluetooth(sony, dualSense, emptyList()))
+        assertTrue(overBluetooth(sony, edge, listOf(0x1532 to 0x071B)))
+        assertFalse(overBluetooth(sony, dualSense, listOf(sony to dualSense)))
+        assertFalse(overBluetooth(sony, DsDevice.PID_DUALSHOCK4_V2, emptyList()))
+        // A Kishi, a Steam Controller 2, and another maker's pad with a DualSense's product id.
+        assertFalse(overBluetooth(0x1532, 0x071B, emptyList()))
+        assertFalse(overBluetooth(0x28DE, 0x1302, emptyList()))
+        assertFalse(overBluetooth(0x045E, dualSense, emptyList()))
+    }
 }
