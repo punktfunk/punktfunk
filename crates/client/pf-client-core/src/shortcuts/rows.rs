@@ -306,6 +306,27 @@ impl Shortcuts {
             .map(|b| b.trigger.label(client))
     }
 
+    /// How to leave a stream from `device`, in one line of `client`'s button names: its first End
+    /// stream trigger, "Hold L1 + R1 + Start + Select to leave". `None` when nothing on `device`
+    /// ends the stream.
+    pub fn leave_line(&self, device: Device, client: Client) -> Option<String> {
+        let end = Action::Slot(SlotId::EndStream);
+        let mut bindings = self.bindings.iter();
+        let b = bindings.find(|b| b.action == end && b.trigger.device() == device)?;
+        let keys = b.trigger.chord(client);
+        Some(match b.trigger.hold() {
+            true => c::notice_exit_hold(keys),
+            false => c::notice_exit_keys(keys),
+        })
+    }
+
+    /// What opens quick actions from `device`, in one line: "Select + A opens quick actions".
+    /// `None` when nothing on `device` opens them.
+    pub fn ring_line(&self, device: Device, client: Client) -> Option<String> {
+        let keys = self.hint_for(&Action::Ring, device, client)?;
+        Some(c::notice_ring_opens_keys(keys))
+    }
+
     /// The binding an [`Press::Either`] row names second after binding `i`: the next press of
     /// the same action on the same device.
     pub fn partner(&self, i: usize) -> Option<usize> {

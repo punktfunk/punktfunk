@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use pf_client_core::overlay_actions::{OverlayConfig, RingPlatform, SlotId};
 use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
-use pf_client_core::shortcuts::{key_events, resolve, Action, Device, Phase};
+use pf_client_core::shortcuts::{key_events, resolve, Action, Client, Device, Phase, Shortcuts};
 use pf_console_ui::theme;
 use pf_console_ui::widgets::KeyMsg;
 use pf_console_ui::{StreamFacts, StreamUi};
@@ -528,18 +528,33 @@ fn chrome_scale(height: u32, ui: f32) -> f32 {
     (theme::scale_for(f64::from(height)) as f32 * ui).clamp(0.5, 4.0)
 }
 
-/// What is over the picture at `now`: the stats, a notice, and the ring with what it shows of the
-/// session.
+/// What a stream's first seconds say: what opens quick actions, then how to leave. A pad in hand
+/// names its own chords, else the keyboard's. `None` when the device binds neither.
+fn start_line(shortcuts: &Shortcuts, client: Client, pad: bool) -> Option<String> {
+    let on = |device| {
+        let ring = shortcuts.ring_line(device, client);
+        let lines: Vec<_> = (ring.into_iter())
+            .chain(shortcuts.leave_line(device, client))
+            .collect();
+        (!lines.is_empty()).then(|| lines.join(" · "))
+    };
+    (pad.then(|| on(Device::Pad)).flatten()).or_else(|| on(Device::Keyboard))
+}
+
+/// What is over the picture at `now`: the stats, the start line or a notice, and the ring with
+/// what it shows of the session.
 fn over<'a>(
     now: Instant,
     size: (u32, u32),
     scale: f32,
     stats: &'a Stats,
+    exit: Option<&'a str>,
     notice: Option<&'a str>,
     ring: &'a RingFacts,
 ) -> StreamFacts<'a> {
     StreamFacts {
         stats: stats.shown(),
+        exit,
         notice,
         pill_air: NOTICE_AIR,
         ring: Some(ring),
@@ -579,6 +594,12 @@ fn stream(
     let router = PadRouter::new(&shortcuts, &actions, app.title.face);
     let keys = KeyRouter::new(&shortcuts, &actions);
     pads.stream_starts(settings);
+    // The start line names the chords of the device in hand: a pad's where one is connected.
+    let mut in_hand = Vec::new();
+    pads.poll(&mut in_hand);
+    let said_at_start = (settings.exit_hint)
+        .then(|| start_line(&shortcuts, client_kind, !in_hand.is_empty()))
+        .flatten();
     let touch_screen = pads.touch_screen();
     let mut perf = StreamPerf::default();
     let input = InputThread::start(
@@ -656,6 +677,7 @@ fn stream(
     app.display.set_stream(true, Fit::Contain);
 
     let started = Instant::now();
+    ui.begin(started);
     let mut last_elapsed = Duration::ZERO;
     let mut dial_was_open = false;
     let mut sockets = None;
@@ -780,7 +802,8 @@ fn stream(
 
         let said = notice.as_ref().map(|(line, _)| line.as_str());
         let now = Instant::now();
-        let over = over(now, (width, height), scale, &stats, said, &facts);
+        let exit = said_at_start.as_deref();
+        let over = over(now, (width, height), scale, &stats, exit, said, &facts);
         let draws = (fonts.as_ref()).is_some_and(|f| ui.set(&over, None, &look, f));
         // A frame goes out for something new to show: a picture or a change over it, and after
         // IDLE_REDRAW. A flip per picture lets the display follow the stream's own cadence.
@@ -1279,6 +1302,24 @@ mod tests {
         };
         assert!(unmuted.onto(&mut facts));
         assert_eq!(facts.audio_mute, 0);
+    }
+
+    /// A pad in hand reads its own chords when a stream starts. Without one the keyboard's are
+    /// read, and a console that binds no keys says nothing.
+    #[test]
+    fn the_start_line_names_the_chords_of_the_device_in_hand() {
+        let ps5 = resolve("", Client::Ps5, false, "");
+        let line = start_line(&ps5, Client::Ps5, true);
+        let both = "Touchpad + Cross opens quick actions · \
+                    Hold L1 + R1 + Options + Touchpad to leave";
+        assert_eq!(line.as_deref(), Some(both));
+        assert_eq!(start_line(&ps5, Client::Ps5, false), None);
+        let kodi = resolve("", Client::Kodi, false, "");
+        let keys = "Ctrl+Alt+Shift+O opens quick actions · Ctrl+Alt+Shift+D to leave";
+        assert_eq!(
+            start_line(&kodi, Client::Kodi, false).as_deref(),
+            Some(keys)
+        );
     }
 
     /// A host that refused the game says so over the picture, once; a game the player got says
