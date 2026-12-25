@@ -2,8 +2,8 @@
 //!
 //! The pool also plays the host. It hands out the script's frames whatever the credit, queues
 //! a control op between two of them, reads each published slot back when the loop releases
-//! its frame, and signals stop once the script has run out and nothing is owed. Nothing here
-//! waits on a clock, so a run is the same every time.
+//! its frame, and signals stop once the script has run out and nothing is owed. Only the pause
+//! between two resets waits on a clock, so a run is the same every time.
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -11,18 +11,22 @@ use std::mem::offset_of;
 use std::os::windows::io::RawHandle;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use bytemuck::Zeroable;
 use pf_driver_proto::encode::SetEncodeRequest;
 use pf_driver_proto::encode::au::{self, AuHeader, AuSlot};
 use pf_encode_core::fake::FakeEncoder;
 use pf_encode_core::rfi::{MidWave, RecoveryPolicy};
+use pf_encode_core::{EncodedFrame, Encoder};
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent};
 use windows::core::PCWSTR;
 
-use super::{Drive, FrameSource, MAX_SUBMIT_FAILURES, REPUBLISH_EVERY, Rates, Slot};
+use super::{
+    Drive, FrameSource, MAX_RESETS, REPUBLISH_EVERY, RESET_PAUSE, Rates, Slot, WEDGE_AFTER,
+};
 use crate::section::{AuSection, Ctl, EncodeSession, SectionView};
 use crate::{Fail, lock};
 
@@ -163,6 +167,30 @@ struct ScriptedPool<'a> {
     state: Mutex<PoolState>,
 }
 
+impl<'a> ScriptedPool<'a> {
+    fn new(mem: &Arc<Mem>, session: &'a EncodeSession, script: Vec<Step>, frees: bool) -> Self {
+        Self {
+            session,
+            mem: mem.clone(),
+            wake: event(false),
+            stop: event(true),
+            frees,
+            stash: false,
+            state: Mutex::new(PoolState {
+                script: script.into(),
+                ..PoolState::default()
+            }),
+        }
+    }
+}
+
+impl Drop for ScriptedPool<'_> {
+    fn drop(&mut self) {
+        close(self.wake);
+        close(self.stop);
+    }
+}
+
 impl FrameSource for ScriptedPool<'_> {
     fn set_live(&self, _live: bool) {}
 
@@ -195,7 +223,10 @@ impl FrameSource for ScriptedPool<'_> {
     }
 
     fn republish(&self) -> Option<Slot> {
-        self.stash.then_some((0, 0, 0))
+        self.stash.then(|| {
+            lock(&self.state).owed += 1;
+            (0, 0, 0)
+        })
     }
 
     fn cursor_pending(&self) -> bool {
@@ -261,7 +292,7 @@ impl FrameSource for ScriptedPool<'_> {
 fn run(
     mem: &Arc<Mem>,
     session: &EncodeSession,
-    enc: FakeEncoder,
+    enc: impl Encoder + 'static,
     script: Vec<Step>,
     frees: bool,
 ) -> (Vec<(u32, u32)>, u64) {
@@ -272,31 +303,104 @@ fn run(
 fn drive(
     mem: &Arc<Mem>,
     session: &EncodeSession,
-    enc: FakeEncoder,
+    enc: impl Encoder + 'static,
     script: Vec<Step>,
     frees: bool,
     live: bool,
 ) -> (Vec<(u32, u32)>, u64) {
-    let pool = ScriptedPool {
-        session,
-        mem: mem.clone(),
-        wake: event(false),
-        stop: event(true),
-        frees,
-        stash: false,
-        state: Mutex::new(PoolState {
-            script: script.into(),
-            ..PoolState::default()
-        }),
-    };
+    let pool = ScriptedPool::new(mem, session, script, frees);
     let live = AtomicBool::new(live);
-    let rates = Rates::off_panel(1000, 1_000_000);
-    let stop = raw(pool.stop);
-    Drive::new(Box::new(enc), &pool, session, stop, &live, rates, 0, None).run();
-    close(pool.wake);
-    close(pool.stop);
+    by_hand(enc, &pool, &live).run();
     let st = lock(&pool.state);
     (st.aus.clone(), st.taken)
+}
+
+/// A loop over `pool` that no thread runs: the test takes its steps.
+fn by_hand<'a>(
+    enc: impl Encoder + 'static,
+    pool: &'a ScriptedPool<'a>,
+    live: &'a AtomicBool,
+) -> Drive<'a> {
+    let rates = Rates::off_panel(1000, 1_000_000);
+    let stop = raw(pool.stop);
+    Drive::new(
+        Box::new(enc),
+        pool,
+        pool.session,
+        stop,
+        live,
+        rates,
+        0,
+        None,
+    )
+}
+
+/// A [`FakeEncoder`] that logs its submits, polls and resets as `s`, `p` and `r`, and misbehaves
+/// as told.
+struct Scripted {
+    inner: FakeEncoder,
+    log: Arc<Mutex<String>>,
+    polls: u32,
+    /// Whether the `n`th poll, from one, fails.
+    bad_poll: fn(u32) -> bool,
+    /// The poll whose access unit is larger than the heap.
+    huge_poll: u32,
+    /// Gives out no access unit until it is reset.
+    silent: bool,
+}
+
+fn scripted() -> (Scripted, Arc<Mutex<String>>) {
+    let log = Arc::new(Mutex::new(String::new()));
+    let enc = Scripted {
+        inner: FakeEncoder::new(WAVE),
+        log: log.clone(),
+        polls: 0,
+        bad_poll: |_| false,
+        huge_poll: 0,
+        silent: false,
+    };
+    (enc, log)
+}
+
+impl Encoder for Scripted {
+    fn submit(&mut self, frame: &CapturedFrame) -> anyhow::Result<()> {
+        self.inner.submit(frame)
+    }
+
+    fn submit_indexed(&mut self, frame: &CapturedFrame, wire_index: u32) -> anyhow::Result<()> {
+        lock(&self.log).push('s');
+        self.inner.submit_indexed(frame, wire_index)
+    }
+
+    fn request_keyframe(&mut self) {
+        self.inner.request_keyframe();
+    }
+
+    fn poll(&mut self) -> anyhow::Result<Option<EncodedFrame>> {
+        lock(&self.log).push('p');
+        self.polls += 1;
+        anyhow::ensure!(!(self.bad_poll)(self.polls), "scripted poll failure");
+        if self.silent {
+            return Ok(None);
+        }
+        let mut au = self.inner.poll()?;
+        if let Some(au) = &mut au
+            && self.polls == self.huge_poll
+        {
+            au.data = vec![0; au::HEAP_MIN_BYTES as usize + 1];
+        }
+        Ok(au)
+    }
+
+    fn reset(&mut self) -> bool {
+        lock(&self.log).push('r');
+        self.silent = false;
+        self.inner.reset()
+    }
+
+    fn flush(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 /// A three-frame wave the driver owns, as NVENC's is.
@@ -470,23 +574,139 @@ fn a_reset_places_past_a_slot_the_host_still_reads() {
     assert!(idr.offset >= held.offset + held.len, "IDR over held bytes");
 }
 
-/// A terminal submit error ends the thread on the first submit. Any other error is retried on
-/// each new frame, and the thread leaves after [`MAX_SUBMIT_FAILURES`] in a row. Both mark the
-/// encoder wedged.
+/// A terminal submit error ends the thread on the first submit. Any other one resets the
+/// backend and tries again, until [`MAX_RESETS`] in a row brought no access unit. Both leave the
+/// encoder marked wedged.
 #[test]
-fn a_terminal_submit_error_ends_the_thread_at_once() {
-    for (terminal, submits) in [(true, 1), (false, u64::from(MAX_SUBMIT_FAILURES))] {
+fn a_backend_no_reset_brings_back_ends_the_thread() {
+    for (terminal, calls) in [(true, "s"), (false, "srsrsrsrs")] {
         let mem = Mem::new();
         let session = session(&mem, 100);
-        let mut enc = FakeEncoder::new(WAVE);
-        (enc.fail_submits, enc.fail_terminal) = (u32::MAX, terminal);
-        let (aus, taken) = run(&mem, &session, enc, frames(20), true);
-        assert_eq!(taken, submits, "terminal: {terminal}");
+        let (mut enc, log) = scripted();
+        (enc.inner.fail_submits, enc.inner.fail_terminal) = (u32::MAX, terminal);
+        let (aus, _) = run(&mem, &session, enc, frames(20), true);
+        assert_eq!(*lock(&log), calls, "terminal: {terminal}");
         assert!(aus.is_empty());
         assert_eq!(
             mem.word(offset_of!(AuHeader, encoder_state)),
             au::ENCODER_WEDGED
         );
+    }
+    assert_eq!("srsrsrsrs".matches('r').count(), MAX_RESETS as usize);
+}
+
+/// A failed poll resets the backend and the stream goes on in the same thread. The two frames in
+/// flight keep their indexes, so the client sees 101 and 102 missing, and the next access unit
+/// is an IDR.
+#[test]
+fn a_failed_poll_resets_in_place_and_spends_the_indexes() {
+    let mem = Mem::new();
+    let session = session(&mem, 100);
+    let (mut enc, log) = scripted();
+    enc.bad_poll = |n| n == 2;
+    let (aus, _) = run(&mem, &session, enc, frames(5), true);
+    assert_eq!(*lock(&log), "sspsprsspp");
+    assert_eq!(aus, [(100, KEY), (103, KEY), (104, WHOLE)]);
+    assert_eq!(
+        mem.word(offset_of!(AuHeader, encoder_state)),
+        au::ENCODER_ENCODING
+    );
+}
+
+/// An access unit refills the budget: a backend that fails every second poll is reset more than
+/// [`MAX_RESETS`] times and still encodes.
+#[test]
+fn an_access_unit_refills_the_reset_budget() {
+    let mem = Mem::new();
+    let session = session(&mem, 100);
+    let (mut enc, log) = scripted();
+    enc.bad_poll = |n| n % 2 == 0;
+    let (aus, taken) = run(&mem, &session, enc, frames(30), true);
+    assert_eq!(taken, 30);
+    assert!(lock(&log).matches('r').count() > MAX_RESETS as usize);
+    assert!(aus.len() >= 10, "{aus:?}");
+}
+
+/// A backend that owes an access unit for [`WEDGE_AFTER`] and reports no error is reset too.
+#[test]
+fn a_silent_backend_is_reset() {
+    let mem = Mem::new();
+    let session = session(&mem, 100);
+    let pool = ScriptedPool::new(&mem, &session, frames(3), true);
+    let live = AtomicBool::new(true);
+    let (mut enc, log) = scripted();
+    enc.silent = true;
+    let mut drive = by_hand(enc, &pool, &live);
+    let first = drive.take_next().expect("a frame");
+    assert!(drive.submit_one(first));
+    drive.owed_since = Instant::now().checked_sub(WEDGE_AFTER * 2);
+    drive.run();
+    drop(drive);
+    assert_eq!(*lock(&log), "ssprsp");
+    assert_eq!(lock(&pool.state).aus, [(102, KEY)]);
+}
+
+/// The first reset submits again at once and says OPEN. The next one without an access unit
+/// between them says WEDGED through a pause, which the park's timer ends.
+#[test]
+fn a_second_reset_in_a_row_pauses() {
+    let mem = Mem::new();
+    let session = session(&mem, 100);
+    let pool = ScriptedPool::new(&mem, &session, frames(1), true);
+    let live = AtomicBool::new(true);
+    let mut drive = by_hand(scripted().0, &pool, &live);
+    let state = || mem.word(offset_of!(AuHeader, encoder_state));
+    assert!(drive.repair("one"));
+    assert_eq!((drive.reset_pause(), state()), (None, au::ENCODER_OPEN));
+    assert!(drive.repair("two"));
+    assert_eq!(state(), au::ENCODER_WEDGED);
+    let due = drive.timer_due();
+    assert!(
+        due.is_some_and(|d| !d.is_zero() && d <= RESET_PAUSE),
+        "{due:?}"
+    );
+    // A thread its side has let go of touches the backend no more.
+    live.store(false, Ordering::Release);
+    assert!(!drive.repair("detached"));
+}
+
+/// An access unit too large for the heap is dropped with its index. The one after it keeps the
+/// index its encoder was given.
+#[test]
+fn a_dropped_access_unit_spends_its_index() {
+    let mem = Mem::new();
+    let session = session(&mem, 100);
+    let (mut enc, _) = scripted();
+    enc.huge_poll = 1;
+    let (aus, _) = run(&mem, &session, enc, frames(4), true);
+    assert_eq!(aus, [(101, WHOLE), (102, KEY), (103, WHOLE)]);
+}
+
+/// A frame taken for a recovery ask and then lost leaves the ask standing, whether the section
+/// had no room or the backend refused the frame. A still desktop composes nothing to carry it.
+#[test]
+fn a_lost_frame_leaves_the_recovery_ask_standing() {
+    for refused in [false, true] {
+        let mem = Mem::new();
+        let session = session(&mem, 100);
+        let mut pool = ScriptedPool::new(&mem, &session, Vec::new(), true);
+        pool.stash = true;
+        let live = AtomicBool::new(true);
+        let (mut enc, log) = scripted();
+        enc.inner.fail_submits = u32::from(refused);
+        if !refused {
+            for i in 0..au::AU_SLOTS as usize {
+                let state = session.section.slot_state(i);
+                state.store(au::READING, Ordering::Release);
+            }
+        }
+        let mut drive = by_hand(enc, &pool, &live);
+        drive.want_republish = true;
+        let ask = drive.take_next().expect("the stash");
+        assert!(!drive.want_republish, "the frame carries the ask");
+        assert!(drive.submit_one(ask));
+        assert_eq!(*lock(&log), if refused { "s" } else { "" });
+        assert!(drive.want_republish, "refused: {refused}");
     }
 }
 
@@ -518,19 +738,10 @@ fn a_stream_takes_its_fraction_from_the_panel() {
 fn a_recovery_storm_republishes_once_a_window() {
     let mem = Mem::new();
     let session = session(&mem, 100);
-    let pool = ScriptedPool {
-        session: &session,
-        mem: mem.clone(),
-        wake: event(false),
-        stop: event(true),
-        frees: true,
-        stash: true,
-        state: Mutex::new(PoolState::default()),
-    };
+    let mut pool = ScriptedPool::new(&mem, &session, Vec::new(), true);
+    pool.stash = true;
     let live = AtomicBool::new(true);
-    let rates = Rates::off_panel(1000, 1_000_000);
-    let enc = Box::new(FakeEncoder::new(WAVE));
-    let mut drive = Drive::new(enc, &pool, &session, raw(pool.stop), &live, rates, 0, None);
+    let mut drive = by_hand(FakeEncoder::new(WAVE), &pool, &live);
     drive.want_republish = true;
     assert!(
         drive.take_next().is_some(),
@@ -544,7 +755,4 @@ fn a_recovery_storm_republishes_once_a_window() {
         due.is_some_and(|d| !d.is_zero() && d <= REPUBLISH_EVERY),
         "{due:?}"
     );
-    drop(drive);
-    close(pool.wake);
-    close(pool.stop);
 }

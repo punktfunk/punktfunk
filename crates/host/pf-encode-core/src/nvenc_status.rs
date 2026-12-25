@@ -125,6 +125,15 @@ pub fn is_param_rejection(err: &anyhow::Error) -> bool {
     )
 }
 
+/// The engine was full: it took no picture and changed no session state, so
+/// the next frame is the retry.
+pub fn is_busy(err: &anyhow::Error) -> bool {
+    matches!(
+        err.downcast_ref::<NvCallError>(),
+        Some(NvCallError(nv::NVENCSTATUS::NV_ENC_ERR_ENCODER_BUSY))
+    )
+}
+
 /// `call` names the NVENC entry point. The chain carries the raw status and
 /// its cause; [`NvCallError`] stays downcastable for failure-class checks.
 pub fn call_err(call: &str, status: nv::NVENCSTATUS) -> anyhow::Error {
@@ -188,6 +197,15 @@ mod tests {
             explain(nv::NVENCSTATUS::NV_ENC_ERR_OUT_OF_MEMORY),
             "the GPU is out of memory"
         );
+    }
+
+    /// Busy is told apart from a failure through the context the caller adds.
+    #[test]
+    fn only_a_full_engine_reads_as_busy() {
+        let failed = |status| call_err("encode_picture", status).context("submit");
+        assert!(is_busy(&failed(nv::NVENCSTATUS::NV_ENC_ERR_ENCODER_BUSY)));
+        assert!(!is_busy(&failed(nv::NVENCSTATUS::NV_ENC_ERR_GENERIC)));
+        assert!(!is_busy(&anyhow::anyhow!("busy")));
     }
 
     #[test]

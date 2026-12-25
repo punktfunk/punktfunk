@@ -7,6 +7,9 @@
 //! completion event, a high-resolution timer}`. So an AU leaves the encoder as soon as it is
 //! encoded rather than when the next frame is submitted, and a desktop that goes still still
 //! publishes its last picture.
+//!
+//! A backend that fails or goes silent is reset in place (`Drive::repair`). Only a call that
+//! never returns, or a backend no reset brings back, is left to the host.
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -67,8 +70,15 @@ pub trait FrameSource: Sync {
 /// pool guarantees a backend that encodes an input texture where it lies: a slot handed to the
 /// encoder sits in `encoding` and no drain pass can take it back until the AU is published.
 pub const MAX_INFLIGHT: usize = 2;
-/// How long an owed AU may produce nothing before the state word says WEDGED.
+/// How long an owed AU may produce nothing before the backend counts as silent and is reset.
+/// The host's own stall window has the same length.
 const WEDGE_AFTER: Duration = Duration::from_secs(2);
+/// In-place resets without an access unit between them before the thread leaves. AMF, QSV and
+/// Media Foundation rebuild on their context first and open a fresh one from the second on.
+const MAX_RESETS: u32 = 4;
+/// The pause after the second reset in a row, doubled for each one after it. The first has none.
+/// A backend that fails at once spends all of [`MAX_RESETS`] in 0.7 s, and the host reopens.
+const RESET_PAUSE: Duration = Duration::from_millis(100);
 /// How often the loop re-enters `poll` for a backend with no completion event
 /// ([`Encoder::ready_event`]). Their poll is bounded-blocking or complete-at-submit, so this is
 /// the cadence of a re-entry, not a spin.
@@ -76,8 +86,8 @@ const NO_EVENT_POLL: Duration = Duration::from_micros(200);
 /// How long a produced chunk waits for heap space or a free slot before the AU is dropped and
 /// a keyframe requested; longer would stall the encoder behind a host that stopped reading.
 const SLOT_WAIT: Duration = Duration::from_millis(250);
-/// Consecutive failed submits before the thread gives up on its backend.
-const MAX_SUBMIT_FAILURES: u32 = 8;
+/// Consecutive submits a busy engine may refuse before it counts as failed: a frame each.
+const MAX_BUSY_SUBMITS: u32 = 8;
 /// The shortest gap between two re-encodes of the stash for a recovery ask, when a frame period
 /// is shorter. 100 ms is the native client's own ask throttle (`RFI_THROTTLE`), so its asks never
 /// wait.
@@ -92,6 +102,19 @@ fn block_if_armed(limit: Option<u64>, encoded: u64) {
         loop {
             std::thread::park();
         }
+    }
+}
+
+/// NVENC's engine was still full after the retries inside `submit`. It took no picture and the
+/// session stands as it was, so the next frame is the retry. The other backends wait a busy
+/// runtime out for longer, and what they return is a failure.
+fn engine_busy(e: &anyhow::Error) -> bool {
+    #[cfg(feature = "nvenc")]
+    return pf_encode_win::nvenc_status::is_busy(e);
+    #[cfg(not(feature = "nvenc"))]
+    {
+        let _ = e;
+        false
     }
 }
 
@@ -152,13 +175,16 @@ impl<'a> Drive<'a> {
                 heap_bytes,
                 &core::array::from_fn(|i| session.section.slot(i)),
             ),
-            wire_seq: session.wire_seq_base.load(Ordering::Acquire),
+            next_index: session.wire_seq_base.load(Ordering::Acquire),
             publish_seq: 0,
             inflight: VecDeque::new(),
             mid_au: false,
             dropping_au: false,
             au_published: false,
-            submit_failures: 0,
+            busy_submits: 0,
+            fault: None,
+            resets: 0,
+            resume_at: None,
             want_republish: false,
             republished: None,
             cursor_only: false,
@@ -210,6 +236,13 @@ impl<'a> Drive<'a> {
         })
     }
 
+    /// What is left of the pause after a reset, if any: nothing is submitted until it is over.
+    fn reset_pause(&self) -> Option<Duration> {
+        self.resume_at
+            .map(|t| t.saturating_duration_since(Instant::now()))
+            .filter(|d| !d.is_zero())
+    }
+
     /// The wait of a recovery ask that [`Self::republish_wait`] holds, if one does.
     fn republish_held(&self) -> Option<Duration> {
         (self.want_republish)
@@ -222,6 +255,8 @@ impl<'a> Drive<'a> {
 #[derive(Clone, Copy)]
 struct Owed {
     slot: usize,
+    /// The wire index the encoder was given, and the one its access unit is stamped with.
+    index: u32,
     /// The compositor's present stamp; zero, or the submit time, for a re-encode.
     qpc: u64,
     seq: u64,
@@ -241,8 +276,9 @@ pub struct Drive<'a> {
     pool: &'a dyn FrameSource,
     session: &'a EncodeSession,
     ring: HeapRing,
-    /// Next wire index to stamp; every published AU takes exactly one, a dropped AU none.
-    wire_seq: u32,
+    /// Wire index of the next submit. A frame the encoder took spends its index whether or not
+    /// its AU is published: the gap is how the client learns that one was dropped.
+    next_index: u32,
     /// Publish-token sequence, per session thread.
     publish_seq: u32,
     /// Every frame whose AU is owed, in submit order.
@@ -251,13 +287,18 @@ pub struct Drive<'a> {
     mid_au: bool,
     /// The AU in progress could not be placed; its remaining chunks are dropped too.
     dropping_au: bool,
-    /// A chunk of the AU in progress reached the section, so its wire index is spent even if
-    /// the tail is dropped — the reader closes it as a gap, never splices the next AU on.
+    /// A chunk of the AU in progress reached the section, so the AU counts as published.
     au_published: bool,
-    /// Consecutive `submit` failures; see [`MAX_SUBMIT_FAILURES`].
-    submit_failures: u32,
-    /// A keyframe or an RFI anchor is owed; if nothing composes, re-encode the stash instead
-    /// of waiting, once [`Self::republish_wait`] has run out.
+    /// Consecutive submits a busy engine refused; see [`MAX_BUSY_SUBMITS`].
+    busy_submits: u32,
+    /// Why the backend needs a reset; the loop takes it on its next turn ([`Self::repair`]).
+    fault: Option<String>,
+    /// In-place resets since the backend last finished an access unit; see [`MAX_RESETS`].
+    resets: u32,
+    /// The end of the pause the last reset started.
+    resume_at: Option<Instant>,
+    /// A keyframe, an RFI anchor or a lost picture is owed; if nothing composes, re-encode the
+    /// stash instead of waiting, once [`Self::republish_wait`] has run out.
     want_republish: bool,
     /// When the stash was last re-encoded for a recovery ask.
     republished: Option<Instant>,
@@ -320,10 +361,16 @@ impl Drive<'_> {
             if self.stopped() {
                 break;
             }
+            if let Some(why) = self.fault.take()
+                && !self.repair(&why)
+            {
+                break;
+            }
             self.drain_ctl();
             // Room and a frame: submit it. Publishing comes second so a burst keeps the encoder
             // fed, and the AU of the frame before it is retrieved on the very next turn.
             if self.inflight.len() < MAX_INFLIGHT
+                && self.reset_pause().is_none()
                 && let Some(next) = self.take_next()
             {
                 if !self.submit_one(next) {
@@ -331,8 +378,12 @@ impl Drive<'_> {
                 }
                 continue;
             }
-            // An AU is owed and the encoder has it: publish and free the slot.
-            if !self.inflight.is_empty() && self.au_ready() && self.publish_one() {
+            if self.publish_ready() {
+                continue;
+            }
+            // Asked after the poll, so an AU that is there wins over a clock that ran on.
+            if self.owed_since.is_some_and(|t| t.elapsed() > WEDGE_AFTER) {
+                self.fault = Some(format!("no access unit for {WEDGE_AFTER:?}"));
                 continue;
             }
             self.park();
@@ -345,6 +396,44 @@ impl Drive<'_> {
             }
             self.pool.set_live(false);
         }
+    }
+
+    /// Reset the backend in place after `why`. The owed frames are dropped with their wire
+    /// indexes spent, so the client sees the gap, and the still picture is owed as an IDR.
+    /// `false`: the thread leaves, because its side stopped it, because the backend has no
+    /// in-place reset, or because [`MAX_RESETS`] of them brought no access unit.
+    ///
+    /// The state word says WEDGED while the reset runs, so the host can tell one that hangs.
+    /// After a second reset in a row it stays WEDGED until an access unit is out.
+    fn repair(&mut self, why: &str) -> bool {
+        if self.stopped() {
+            return false;
+        }
+        self.set_state(au::ENCODER_WEDGED);
+        if self.resets == MAX_RESETS || !self.enc.reset() {
+            let n = self.resets;
+            tracing::warn!("encode: {why} — no in-place reset left ({n} done), leaving");
+            return false;
+        }
+        self.resets += 1;
+        let n = self.resets;
+        tracing::warn!("encode: {why} — backend reset in place ({n} of {MAX_RESETS})");
+        // Only now: until the reset returned, the backend could still read these slots.
+        while let Some(owed) = self.inflight.pop_front() {
+            self.release_if_live(owed.slot);
+        }
+        self.mid_au = false;
+        self.ready_latch = false;
+        self.owed_since = None;
+        self.busy_submits = 0;
+        self.enc.request_keyframe();
+        self.want_republish = true;
+        if n == 1 {
+            self.set_state(au::ENCODER_OPEN);
+        } else {
+            self.resume_at = Some(Instant::now() + RESET_PAUSE * (1 << (n - 2)));
+        }
+        true
     }
 
     /// The header's floor and confirmations cells ([`Self::apply_ack_cells`]), then the
@@ -465,9 +554,13 @@ impl Drive<'_> {
         next
     }
 
-    fn drop_slot(&mut self, slot: usize) {
+    /// A taken frame that will never be an access unit. It may have carried a recovery ask, or
+    /// been the last picture of a desktop that is still now, so the still picture is owed again.
+    /// A lost cursor-only frame marks the pointer changed again too, or the gesture's last
+    /// position is never sent.
+    fn lose_frame(&mut self, slot: usize) {
         self.release_if_live(slot);
-        self.count_drop();
+        self.want_republish = true;
         if self.cursor_only {
             self.pool.cursor_changed();
         }
@@ -481,14 +574,15 @@ impl Drive<'_> {
         }
     }
 
-    /// Submit one pool slot, or drop it where dropping is free. A dropped cursor-only frame
-    /// marks the pointer changed again, or the gesture's last position is never sent. `false`
-    /// means the thread leaves: the backend refused with a [`TerminalEncoderError`], which no
-    /// retry can clear, or has failed [`MAX_SUBMIT_FAILURES`] times running.
+    /// Submit one pool slot, or drop it where dropping is free. A refused frame spends no wire
+    /// index. A failure leaves its reason in [`Self::fault`]; a busy engine is only that after
+    /// [`MAX_BUSY_SUBMITS`] refusals in a row. `false` means the thread leaves: the backend
+    /// answered with a [`TerminalEncoderError`], which no reset can clear.
     fn submit_one(&mut self, (slot, qpc, seq): (usize, u64, u64)) -> bool {
         // Back-pressure lands here: no free AU slot, no submit.
         if !self.section_has_free() {
-            self.drop_slot(slot);
+            self.lose_frame(slot);
+            self.count_drop();
             return true;
         }
         // A cursor-only re-encode is stamped now, off the panel's grid: it keeps its stamp.
@@ -500,35 +594,36 @@ impl Drive<'_> {
         let frame = match self.pool.frame(slot, pts) {
             Ok(f) => f,
             Err(_) => {
-                self.drop_slot(slot);
+                self.lose_frame(slot);
+                self.count_drop();
                 return true;
             }
         };
         self.encoded += 1;
         block_if_armed(self.block_after, self.encoded);
-        let index = self.wire_seq.wrapping_add(self.inflight.len() as u32);
+        let index = self.next_index;
         let submitted = qpc_now();
         if let Err(e) = self.enc.submit_indexed(&frame, index) {
-            tracing::warn!("encode: submit failed: {e:#}");
-            self.release_if_live(slot);
-            self.set_state(au::ENCODER_WEDGED);
+            self.lose_frame(slot);
             if e.downcast_ref::<TerminalEncoderError>().is_some() {
-                tracing::warn!("encode: submit error is terminal — leaving");
+                tracing::warn!("encode: submit error is terminal — leaving: {e:#}");
+                self.set_state(au::ENCODER_WEDGED);
                 return false;
             }
-            // A lazy backend re-runs its whole bring-up per submit; stop retrying at the compose
-            // rate and leave the session threadless for the host's reset rung.
-            self.submit_failures += 1;
-            if self.submit_failures >= MAX_SUBMIT_FAILURES {
-                tracing::warn!("encode: {MAX_SUBMIT_FAILURES} submits failed in a row — leaving");
-                return false;
+            self.busy_submits += 1;
+            if engine_busy(&e) && self.busy_submits < MAX_BUSY_SUBMITS {
+                tracing::warn!("encode: frame skipped: {e:#}");
+                return true;
             }
+            self.fault = Some(format!("submit failed: {e:#}"));
             return true;
         }
-        self.submit_failures = 0;
+        self.busy_submits = 0;
+        self.next_index = index.wrapping_add(1);
         self.report.submits += 1;
         self.inflight.push_back(Owed {
             slot,
+            index,
             qpc,
             seq,
             submitted,
@@ -558,8 +653,15 @@ impl Drive<'_> {
         self.ready_latch
     }
 
+    /// Publish what the encoder has ready of the oldest in-flight AU. `false`: nothing is owed,
+    /// or none of it is out yet.
+    fn publish_ready(&mut self) -> bool {
+        !self.inflight.is_empty() && self.au_ready() && self.publish_one()
+    }
+
     /// One poll of the oldest in-flight AU. `false` means the backend produced nothing, so the
-    /// caller parks; a poll failure counts as progress — the AU is gone either way.
+    /// caller parks. A failure counts as progress and leaves its reason in [`Self::fault`]: the
+    /// AU stays owed, and the reset drops it with its wire index.
     fn publish_one(&mut self) -> bool {
         let chunked = self.mid_au || self.enc.supports_chunked_poll();
         let next = if chunked {
@@ -577,38 +679,36 @@ impl Drive<'_> {
             }
             Ok(None) => false,
             Err(e) => {
-                tracing::warn!("encode: poll failed: {e:#}");
-                self.set_state(au::ENCODER_WEDGED);
-                // A detached thread's slots were reclaimed by its successor; releasing one
-                // here would free a slot that successor is encoding.
-                if let Some(owed) = self.inflight.pop_front()
-                    && self.live.load(Ordering::Acquire)
-                {
-                    self.pool.release(owed.slot);
-                }
-                self.mid_au = false;
+                self.fault = Some(format!("poll failed: {e:#}"));
                 true
             }
         }
     }
 
     /// Every owed AU out — the `Ctl::Flush` tail, bounded by [`WEDGE_AFTER`] whether or not the
-    /// backend signals completion.
+    /// backend signals completion. A failed poll ends it.
     fn drain_all(&mut self) {
         let deadline = Instant::now() + WEDGE_AFTER;
-        while !self.inflight.is_empty() && !self.stopped() && Instant::now() < deadline {
-            if self.au_ready() && self.publish_one() {
-                continue;
+        while !self.inflight.is_empty()
+            && self.fault.is_none()
+            && !self.stopped()
+            && Instant::now() < deadline
+        {
+            if !self.publish_ready() {
+                self.park();
             }
-            self.park();
         }
     }
 
     /// When the loop must wake without a signal: the credit a waiting composed frame needs, what
     /// is left of the period since the last frame when a cursor move is pending, the end of a
     /// held recovery ask's wait, or the re-entry cadence of a backend that owes an AU and signals
-    /// nothing. `None` = park on the handles alone.
+    /// nothing. The pause after a reset comes before all of them: it holds every submit, and
+    /// nothing is in flight. `None` = park on the handles alone.
     fn timer_due(&self) -> Option<Duration> {
+        if let Some(pause) = self.reset_pause() {
+            return Some(pause);
+        }
         let credit = (self.inflight.len() < MAX_INFLIGHT && self.pool.has_full())
             .then(|| Duration::from_nanos(qpc_to_ns(self.credit.wait(), self.qpc_hz)));
         let cursor = self.pool.cursor_pending().then(|| {
@@ -662,9 +762,10 @@ impl Drive<'_> {
     /// `WaitForMultipleObjects` timeout would quantise to the timer tick, 15.6 ms by default,
     /// which caps pointer re-encodes near 64 Hz.
     ///
-    /// The timeout is [`WEDGE_AFTER`] while an AU is owed — expiry there is the wedge the host's
-    /// classifier reads — and infinite otherwise: every wake source signals a handle in this set.
-    /// A held recovery ask with no timer to end it bounds the timeout to its wait instead.
+    /// The timeout ends [`WEDGE_AFTER`] after the AU in progress was first owed, for the loop to
+    /// reset a silent backend, and is infinite otherwise: every wake source signals a handle in
+    /// this set. A reset's pause, or a held recovery ask, with no timer to end it bounds the
+    /// timeout to its wait instead.
     fn park(&mut self) {
         // Seeded with the stop event: only the first `n` entries are ever waited on.
         let mut handles = [self.stop; 4];
@@ -689,7 +790,8 @@ impl Drive<'_> {
         let ms = if self.inflight.is_empty() {
             // Nothing owed: the next AU starts its own wedge clock, not the last one's.
             self.owed_since = None;
-            match self.republish_held().filter(|_| !armed) {
+            let held = self.reset_pause().or_else(|| self.republish_held());
+            match held.filter(|_| !armed) {
                 Some(held) => held
                     .as_millis()
                     .saturating_add(1)
@@ -698,10 +800,7 @@ impl Drive<'_> {
             }
         } else {
             let since = *self.owed_since.get_or_insert_with(Instant::now);
-            if since.elapsed() > WEDGE_AFTER {
-                self.set_state(au::ENCODER_WEDGED);
-            }
-            WEDGE_AFTER.as_millis() as u32
+            WEDGE_AFTER.saturating_sub(since.elapsed()).as_millis() as u32 + 1
         };
         self.report.parks += 1;
         // SAFETY: `stop` is the worker's stop event, alive until the worker joins or leaks; the
@@ -755,11 +854,13 @@ impl Drive<'_> {
                 self.dropping_au = true;
                 self.count_drop();
                 self.enc.request_keyframe();
+                self.want_republish = true;
             }
         }
         if chunk.last {
+            // The backend finished one, whatever became of it in the section.
+            self.resets = 0;
             if self.au_published {
-                self.wire_seq = self.wire_seq.wrapping_add(1);
                 let n = self
                     .session
                     .section
@@ -818,7 +919,7 @@ impl Drive<'_> {
             &AuSlot {
                 offset,
                 len,
-                wire_seq: self.wire_seq,
+                wire_seq: owed.index,
                 source_seq: owed.seq as u32,
                 qpc_pts: owed.qpc_pts,
                 flags,
