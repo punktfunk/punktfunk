@@ -655,10 +655,15 @@ impl StreamState {
         self.check_encode_stall(poll_err)
     }
 
-    /// Logs the slices in the session's first AU beside the count the client asked for. A no-op
-    /// after that AU, and on a codec without slices.
-    fn log_slices(&self, cut: u32) {
-        if self.sent == 0 && cut > 0 {
+    /// Logs what the session's first AU settles: a chroma other than the client was told
+    /// ([`check_chroma`](super::pipeline::check_chroma)), and on a codec with slices how many it
+    /// was `cut` into beside the count the client asked for. A no-op after that AU.
+    fn log_first_au(&self, cut: u32) {
+        if self.sent != 0 {
+            return;
+        }
+        super::pipeline::check_chroma(&*self.live.enc, &self.plan);
+        if cut > 0 {
             tracing::info!(
                 asked = self.facts.terms.slices,
                 cut,
@@ -826,7 +831,7 @@ impl StreamState {
                 return Polled::SendGone;
             }
             if last {
-                self.log_slices(slices_cut);
+                self.log_first_au(slices_cut);
                 self.clock.inflight.pop_front();
                 self.clock.au_seq = self.clock.au_seq.wrapping_add(1);
                 self.sent += 1;
@@ -900,7 +905,7 @@ impl StreamState {
         }
         self.send_hdr_meta(au.keyframe);
         if self.sent == 0 {
-            self.log_slices(slice_count(self.plan.codec, &au.data));
+            self.log_first_au(slice_count(self.plan.codec, &au.data));
         }
         let msg = FrameMsg {
             meta: AuMeta {
@@ -2212,6 +2217,34 @@ mod tests {
         }
         fn flush(&mut self) -> anyhow::Result<()> {
             Ok(())
+        }
+    }
+
+    /// The first access unit says which chroma the encoder runs. One that dropped to 4:2:0 on a
+    /// 4:4:4 session is logged then, and once.
+    #[test]
+    fn a_chroma_the_first_unit_settles_is_checked_with_it() {
+        use crate::encode::ChromaFormat;
+        for (chroma, lines) in [(ChromaFormat::Yuv444, 1), (ChromaFormat::Yuv420, 0)] {
+            let mut f = super::super::swap::tests::fake();
+            let _sent = sink(&mut f.st);
+            f.st.plan.chroma = chroma;
+            f.st.live.enc = Box::new(Keys(false));
+            let stamps = super::Stamps {
+                queue_us: 0,
+                cap_us: 0,
+                submit_us: 0,
+                submit_elapsed: std::time::Duration::ZERO,
+                repeat: false,
+                measure: false,
+                owed: false,
+            };
+            let log = crate::encode_recovery::tests::logged(|| {
+                for _ in 0..2 {
+                    assert!(matches!(f.st.poll_whole(&stamps), super::Polled::Au));
+                }
+            });
+            assert_eq!(log.matches("encoder chroma disagrees").count(), lines);
         }
     }
 

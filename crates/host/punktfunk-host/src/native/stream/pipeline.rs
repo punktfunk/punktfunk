@@ -578,14 +578,7 @@ fn attach_pipeline(
     if let Some(t) = trace {
         t.mark("encoder_open");
     }
-    let opened_444 = enc.caps().chroma_444;
-    if opened_444 != plan.chroma.is_444() {
-        tracing::warn!(
-            negotiated_444 = plan.chroma.is_444(),
-            opened_444,
-            "encoder chroma disagrees with the negotiated Welcome — the client was told the other value"
-        );
-    }
+    check_chroma(&*enc, &plan);
     Ok(Pipeline {
         capturer,
         enc,
@@ -597,6 +590,23 @@ fn attach_pipeline(
         #[cfg(target_os = "linux")]
         lease,
     })
+}
+
+/// Logs an encoder that runs another chroma than the client was told. It is asked at the open, and
+/// again with the session's first access unit: NVENC on Linux settles its chroma with its first
+/// frame.
+pub(super) fn check_chroma(
+    enc: &dyn crate::encode::Encoder,
+    plan: &crate::session_plan::SessionPlan,
+) {
+    let opened_444 = enc.caps().chroma_444;
+    if opened_444 != plan.chroma.is_444() {
+        tracing::warn!(
+            negotiated_444 = plan.chroma.is_444(),
+            opened_444,
+            "encoder chroma disagrees with the negotiated Welcome — the client was told the other value"
+        );
+    }
 }
 
 #[cfg(test)]
