@@ -433,9 +433,12 @@ pub struct Live {
     pub wave_queued: bool,
     /// The range the last anchor answered. Dedupes the client's resends of one loss.
     pub last_rfi_range: Option<(i64, i64)>,
-    /// Nothing before this wire index is a short-term anchor. An anchor on a kept long-term
-    /// picture sets it: the driver still counts the damaged pictures before it as valid.
+    /// Nothing before this wire index is a short-term anchor. An IDR sets it, having flushed the
+    /// DPB, and so does an anchor on a kept long-term picture: the driver still counts the
+    /// damaged pictures before that one as valid.
     anchor_floor: i64,
+    /// Wire index of the last IDR. It healed every loss before it.
+    last_idr: i64,
     /// `distrust_references` latched, at this wire index: a resident reference may predict
     /// from a hole the client decoded against. No picture anchors a loss until an IDR
     /// flushes the DPB or the client confirms a frame from that index on.
@@ -477,6 +480,7 @@ impl Default for Live {
             wave_queued: false,
             last_rfi_range: None,
             anchor_floor: 0,
+            last_idr: 0,
             distrusted: None,
             ltr_slots: Vec::new(),
             ltr_next: 0,
@@ -1398,11 +1402,15 @@ impl NvSession {
         })
     }
 
-    /// Frame `ts` is queued: spend what its plan took. A forced IDR flushes the DPB, so every
-    /// later reference is clean again and nothing before it stays in a wave's span.
+    /// Frame `ts` is queued: spend what its plan took. An IDR flushes the DPB, so no later
+    /// anchor lies before it. A forced one also ends the distrust, and nothing before it stays
+    /// in a wave's span.
     fn spend(&mut self, ts: i64, idr: bool, plan: FramePlan, ltr: Option<LtrStep>) {
         self.frame_idx = ts + 1;
         self.pending_anchor = false;
+        if idr {
+            (self.last_idr, self.anchor_floor) = (ts, ts);
+        }
         if std::mem::take(&mut self.force_kf) {
             self.distrusted = None;
             self.wave_span = self.wave_span.map(|(s, close)| (s, close.min(ts)));
@@ -1834,11 +1842,16 @@ impl NvSession {
     }
 
     /// Range RFI ([`plan_range_recovery`]) with the wave as the no-anchor answer: distrusted
-    /// references anchor nothing, and a wave needs no anchor. `false` = the caller forces an
-    /// IDR: no session, no GPU support, or no wave either.
+    /// references anchor nothing, and a wave needs no anchor. A range that ends before the last
+    /// IDR is healed, so it changes nothing. One that holds the IDR has no anchor: that IDR
+    /// flushed every older picture. `false` = the caller forces an IDR: a nonsense range, no
+    /// session, no GPU support, or no wave either.
     pub fn invalidate_ref_frames(&mut self, first: i64, last: i64) -> bool {
-        if self.encoder.is_null() || !self.rfi_supported {
+        if self.encoder.is_null() || !self.rfi_supported || first < 0 || first > last {
             return false;
+        }
+        if last < self.last_idr {
+            return true;
         }
         self.taint_ltr_from(first);
         // A frame coded since the distrust decoded clean at the client: its chain is whole.
@@ -2337,8 +2350,9 @@ mod recovery_tests {
                 b'+' | b'-' => self.floor = e == b'+',
                 // No session before the first frame: the caller keyframes.
                 b'a' | b'l' if s.frame_idx == 0 => {}
+                // Nothing older than the last IDR anchors its loss.
                 b'l' => {
-                    s.invalidate_ref_frames(0, 0);
+                    s.invalidate_ref_frames(s.last_idr, s.last_idr);
                 }
                 b'a' if s.wave.is_some() => {
                     s.invalidate_ref_frames(s.frame_idx - 1, s.frame_idx - 1);
@@ -2598,6 +2612,48 @@ mod recovery_tests {
                 "the second anchor is a clean picture"
             );
         }
+    }
+
+    /// [`coded`] up to a forced IDR at 10 and one frame after it.
+    fn coded_past_an_idr() -> NvSession {
+        let mut s = coded(10);
+        s.force_kf = true;
+        assert!(encode(&mut s).expect("the forced IDR").idr_hint);
+        encode(&mut s).expect("a frame on the IDR");
+        INVALIDATED.set(0);
+        s
+    }
+
+    /// An ask that ends before the last IDR arrives late: the IDR healed that loss, and it stays
+    /// the reference it is.
+    #[test]
+    fn an_ask_older_than_the_idr_is_healed() {
+        for (first, last) in [(8, 9), (1, 2)] {
+            let mut s = coded_past_an_idr();
+            assert!(s.invalidate_ref_frames(first, last));
+            assert_eq!(INVALIDATED.get(), 0);
+            assert!(!s.pending_anchor && s.wave.is_none());
+            assert_eq!(s.ltr_slots[0], Some(10), "the IDR keeps its slot");
+        }
+    }
+
+    /// The IDR flushed every picture before it, so its own loss has no anchor: a wave answers,
+    /// or the caller's keyframe where no wave heals. A loss after it anchors on it.
+    #[test]
+    fn a_lost_idr_has_no_anchor() {
+        for (first, last) in [(10, 10), (9, 11)] {
+            let mut s = coded_past_an_idr();
+            s.wave_heals = false;
+            assert!(!s.invalidate_ref_frames(first, last), "the keyframe");
+            s.wave_heals = true;
+            assert!(s.invalidate_ref_frames(first, last));
+            assert_eq!(INVALIDATED.get(), 0);
+            assert!(!s.pending_anchor && s.wave.is_some(), "a wave");
+        }
+        let mut s = coded_past_an_idr();
+        assert!(s.invalidate_ref_frames(11, 11));
+        assert!(s.pending_anchor && s.wave.is_none(), "the IDR anchors");
+        assert_eq!(INVALIDATED.get(), 1);
     }
 
     /// Confirmations trail by six frames, and a loss is reported past the short-term window:
