@@ -160,7 +160,7 @@ impl Shell {
 
     /// Everyone on this side moves to `side`, then this side closes and its room goes back.
     pub(super) fn join_and_close(&mut self, side: pf_client_core::sides::SideId) {
-        self.join_side(side);
+        self.connect_step(connect::Event::Join(side));
         if let Some(split) = &self.split {
             let close = pf_client_core::sides::MapAction::Close(split.this);
             self.map_actions.push_back(close);
@@ -224,7 +224,6 @@ impl Shell {
     /// the run loop carries each move out as the map's.
     pub(super) fn join_side(&mut self, side: pf_client_core::sides::SideId) {
         use pf_client_core::sides::{MapAction, Who};
-        self.connect = Connect::Idle;
         let Some(split) = &self.split else {
             return;
         };
