@@ -2948,13 +2948,7 @@ fn resolve_slot_id(
 ) -> std::result::Result<u32, super::identity::WindowsSlotError> {
     let plan = process_slot_plan()?;
     let ordinary_slot = match plan.ordinary_max() {
-        Some(max_id) => super::identity::resolve_slot_bounded(
-            client_fp,
-            mode,
-            crate::policy::Identity::PerClient,
-            max_id,
-        )
-        .unwrap_or(0),
+        Some(max_id) => super::identity::resolve_slot_bounded(client_fp, mode, max_id).unwrap_or(0),
         None => 0,
     };
     let slot = plan.resolve(ordinary_slot)?;

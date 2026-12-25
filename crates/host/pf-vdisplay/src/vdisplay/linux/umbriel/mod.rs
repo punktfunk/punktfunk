@@ -273,8 +273,7 @@ impl VirtualDisplay for UmbrielDisplay {
     /// Called before every `create`; peeks the slot `create` will resolve, as on niri.
     fn set_client_identity(&mut self, fingerprint: Option<[u8; 32]>) {
         self.client_fp = fingerprint;
-        let default = crate::policy::Identity::Shared;
-        self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
+        self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0));
     }
 
     fn client_identity(&self) -> Option<[u8; 32]> {
@@ -317,11 +316,7 @@ impl VirtualDisplay for UmbrielDisplay {
         let mode = screen.mode();
         probe()?;
         reclaim_leftovers_once();
-        self.last_slot = crate::identity::resolve_slot(
-            self.client_fp,
-            (mode.width, mode.height),
-            crate::policy::Identity::Shared,
-        );
+        self.last_slot = crate::identity::resolve_slot(self.client_fp, (mode.width, mode.height));
         let name = head_name(self.last_slot, listed);
         let seq = journal::push(
             crate::Compositor::Umbriel.id(),

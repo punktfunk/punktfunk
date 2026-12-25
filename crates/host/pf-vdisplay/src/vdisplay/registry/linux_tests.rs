@@ -78,11 +78,7 @@ fn modes() -> Vec<Mode> {
 /// A `kwin` fake serving device `n`, reporting the identity slot that device resolves to.
 fn owned_by(n: u8) -> FakeDisplay {
     let fake = FakeDisplay::new("kwin");
-    let slot = crate::identity::resolve_slot(
-        Some([n; 32]),
-        (MODE.width, MODE.height),
-        crate::policy::Identity::PerClient,
-    );
+    let slot = crate::identity::resolve_slot(Some([n; 32]), (MODE.width, MODE.height));
     assert!(slot.is_some(), "device {n} has a slot");
     fake.script(|s| {
         s.identity_slot = slot;
@@ -577,11 +573,7 @@ fn a_stacked_further_screen_goes_where_the_client_has_it() {
         let fake = owned_by(1);
         kwin_head(&fake, "Virtual-a", (0, 0));
         let first = acquire(&fake, MODE, false);
-        let slot = crate::identity::resolve_slot(
-            Some(screen_1),
-            (MODE.width, MODE.height),
-            crate::policy::Identity::PerClient,
-        );
+        let slot = crate::identity::resolve_slot(Some(screen_1), (MODE.width, MODE.height));
         fake.script(|s| {
             s.identity_slot = slot;
             s.client_fp = Some(screen_1);
@@ -599,11 +591,8 @@ fn a_stacked_further_screen_goes_where_the_client_has_it() {
             if let Some(b) = b {
                 (b.x, b.y) = (0, 1080);
             }
-            s.identity_slot = crate::identity::resolve_slot(
-                Some([2; 32]),
-                (MODE.width, MODE.height),
-                crate::policy::Identity::PerClient,
-            );
+            s.identity_slot =
+                crate::identity::resolve_slot(Some([2; 32]), (MODE.width, MODE.height));
             s.client_fp = Some([2; 32]);
         });
         kwin_head(&fake, "Virtual-c", (1920, 0));
@@ -614,11 +603,8 @@ fn a_stacked_further_screen_goes_where_the_client_has_it() {
 
         drop((first, second));
         fake.script(|s| {
-            s.identity_slot = crate::identity::resolve_slot(
-                Some([1; 32]),
-                (MODE.width, MODE.height),
-                crate::policy::Identity::PerClient,
-            );
+            s.identity_slot =
+                crate::identity::resolve_slot(Some([1; 32]), (MODE.width, MODE.height));
             s.client_fp = Some([1; 32]);
         });
         let _first = acquire(&fake, MODE, false);
@@ -1355,7 +1341,7 @@ fn every_pooled_backend_reuses_by_owner() {
     in_child("every_pooled_backend_reuses_by_owner", &[], || {
         let slot = |n: u8| {
             let mode = (MODE.width, MODE.height);
-            crate::identity::resolve_slot(Some([n; 32]), mode, crate::policy::Identity::PerClient)
+            crate::identity::resolve_slot(Some([n; 32]), mode)
         };
         let (own, theirs) = (slot(1), slot(2));
         let backends: [Box<dyn VirtualDisplay>; 5] = [
@@ -1374,7 +1360,7 @@ fn every_pooled_backend_reuses_by_owner() {
 }
 
 /// KWin and Mutter report a session's slot before its first create resolves it: a reuse
-/// stamps it and the same-client retire keys on it. Their own default is shared.
+/// stamps it and the same-client retire keys on it. A host with nothing saved has one per device.
 #[test]
 fn kwin_and_mutter_report_the_slot_before_the_create() {
     in_child(
@@ -1382,11 +1368,7 @@ fn kwin_and_mutter_report_the_slot_before_the_create() {
         &[],
         || {
             let mode = (MODE.width, MODE.height);
-            let own = crate::identity::resolve_slot(
-                Some([1; 32]),
-                mode,
-                crate::policy::Identity::PerClient,
-            );
+            let own = crate::identity::resolve_slot(Some([1; 32]), mode);
             assert!(own.is_some());
             let pending = |fp: Option<[u8; 32]>| {
                 let backends: [Box<dyn VirtualDisplay>; 2] = [
@@ -1398,16 +1380,6 @@ fn kwin_and_mutter_report_the_slot_before_the_create() {
                     vd.last_identity_slot()
                 })
             };
-            assert_eq!(
-                pending(Some([1; 32])),
-                [None, None],
-                "an unconfigured host is shared"
-            );
-            let per_client = |p: &mut crate::policy::DisplayPolicy| {
-                p.identity = crate::policy::Identity::PerClient;
-                true
-            };
-            crate::policy::prefs().update(per_client).unwrap();
             assert_eq!(pending(Some([1; 32])), [own, own]);
             assert_eq!(
                 pending(Some([2; 32])),
@@ -1415,6 +1387,12 @@ fn kwin_and_mutter_report_the_slot_before_the_create() {
                 "no slot until a create takes one"
             );
             assert_eq!(pending(None), [None, None]);
+            let shared = |p: &mut crate::policy::DisplayPolicy| {
+                p.identity = crate::policy::Identity::Shared;
+                true
+            };
+            crate::policy::prefs().update(shared).unwrap();
+            assert_eq!(pending(Some([1; 32])), [None, None]);
         },
     );
 }
@@ -1718,13 +1696,7 @@ fn serve_screen(fake: &FakeDisplay, k: u8, shared: bool) {
         crate::identity::remember_screen_of(fp, [1; 32], k);
     }
     let slot = (!shared)
-        .then(|| {
-            crate::identity::resolve_slot(
-                Some(fp),
-                (MODE.width, MODE.height),
-                crate::policy::Identity::PerClient,
-            )
-        })
+        .then(|| crate::identity::resolve_slot(Some(fp), (MODE.width, MODE.height)))
         .flatten();
     fake.script(|s| {
         s.identity_slot = slot;

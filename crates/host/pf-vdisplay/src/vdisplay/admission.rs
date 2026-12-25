@@ -355,8 +355,7 @@ pub fn admit(
         let max = policy::prefs().get().effective().max_displays;
         // The requester's own slot is the monitor its create reuses or resizes in place; its
         // further screens' monitors are its own too.
-        let own =
-            super::identity::peek_slot(req_identity, (mode.0, mode.1), policy::Identity::PerClient);
+        let own = super::identity::peek_slot(req_identity, (mode.0, mode.1));
         let req = policy::fp_hex(req_identity);
         let mine = |slot| super::identity::belongs_to(Some(slot), req.as_deref());
         let slots = (super::manager::snapshot().iter())
@@ -1283,11 +1282,7 @@ mod tests {
             std::fs::write(pf_paths::config_dir().join("display-settings.json"), doc).unwrap();
             let display = |n: u8| {
                 let fake = crate::fake::FakeDisplay::new("kwin");
-                let slot = crate::identity::resolve_slot(
-                    fp(n),
-                    (MODE.0, MODE.1),
-                    crate::policy::Identity::PerClient,
-                );
+                let slot = crate::identity::resolve_slot(fp(n), (MODE.0, MODE.1));
                 fake.script(|s| s.identity_slot = slot);
                 let mode = crate::Mode {
                     width: MODE.0,

@@ -1064,8 +1064,8 @@ impl DisplayPolicyStore {
     ///   would hand governance to leftover explicit fields (`exclusive` +
     ///   `forever` + `steal`). An unreadable preset name refuses the file.
     /// * Salvaging *nothing* must not report configured. `configured()` is the
-    ///   console-has-configured gate; an empty document is `PerClient` identity
-    ///   and a 10 s keep-alive, while unconfigured Linux uses `Shared` and none.
+    ///   console-has-configured gate; an empty document has a 10 s keep-alive,
+    ///   an unconfigured host none.
     ///   Judge "nothing" on the result (dropped something and landed on what `{}`
     ///   loads as), not surviving keys — serde ignores unknowns, and `version`
     ///   names no axis.
@@ -1141,8 +1141,8 @@ impl DisplayPolicyStore {
                 match serde_json::from_value::<DisplayPolicy>(serde_json::Value::Object(obj)) {
                     // Dropped everything → not configured. Test the result,
                     // not the key list (unknown members and `version` survive
-                    // without teaching us an axis). `Some` would flip Linux
-                    // identity Shared → PerClient and turn a 10 s linger on.
+                    // without teaching us an axis). `Some` would turn a 10 s
+                    // linger on.
                     Ok(p) => {
                         let p = p.sanitized();
                         let nothing = serde_json::from_str::<DisplayPolicy>("{}")
@@ -1216,8 +1216,8 @@ impl DisplayPolicyStore {
 
     /// The display identity for device `fp`: its own overlay's identity, else the configured
     /// policy's identity. A contract seat takes only the device's own identity from the box
-    /// ([`IDENTITY_FOLLOWS_A_SEAT`]); the box's host-wide identity stays off seats so a device
-    /// with no override keeps the backend's default.
+    /// ([`IDENTITY_FOLLOWS_A_SEAT`]), never the box's host-wide one. `None` is the default,
+    /// per device.
     pub fn identity_for(&self, fp: Option<&str>) -> Option<Identity> {
         if self.contract {
             if !IDENTITY_FOLLOWS_A_SEAT {
@@ -2698,8 +2698,7 @@ mod tests {
 
     #[test]
     fn a_document_we_understood_nothing_of_is_unconfigured_not_default() {
-        // `None` is the historical-default gate. `Some(default)` is PerClient
-        // identity; unconfigured Linux is Shared — that rename drops KDE config.
+        // `None` tears a display down at once. `{}` keeps it 10 s.
         let doc = br#"{ "topology": "hologram", "identity": "perclient" }"#;
         assert!(DisplayPolicyStore::parse(std::path::Path::new("t.json"), doc).is_none());
         // `version` and unknown keys are not axes; they cannot mark configured.

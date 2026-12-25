@@ -36,8 +36,8 @@ one virtual screen at the occupant's mode.
 - Of a device's display settings in the box console, four follow it onto a seat: the largest
   mode, the scale, the `mode_conflict` rule and (on Linux) the identity. Linger and topology stay
   at an unconfigured host's defaults, and the box's host-wide identity never reaches a seat.
-- On a KWin seat, a device set to `per-client` or `per-client-mode` gets output names of its own.
-  Every other device uses `Virtual-punktfunk`. A Windows seat keeps its one fixed display.
+- On a KWin seat, each device gets an output name of its own, `Virtual-punktfunk-<n>`. One set to
+  `shared` uses `Virtual-punktfunk`. A Windows seat keeps its one fixed display.
 - `GET /display/settings` lists nothing in `enforced`, and per device only `max_mode`, `scale`,
   `mode_conflict`, and on Linux `identity`. Every display settings or session settings write
   answers 409.
