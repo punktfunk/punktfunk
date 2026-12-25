@@ -95,6 +95,7 @@ keyframe requests are never restricted, because they shape only that device's ow
 
 > **A view-only guest still sees your whole desktop.** Access governs what a device sends in, not
 > what it sees. A guest on a shared desktop watches and hears everything, notifications included.
+> A friend invited with **My screen** sees your monitor even while you stream nothing.
 
 - **Moonlight devices** always have full control. The console shows **Always full control**.
 - **Older Punktfunk clients** are enforced the same way but can't explain it: no access chip, no

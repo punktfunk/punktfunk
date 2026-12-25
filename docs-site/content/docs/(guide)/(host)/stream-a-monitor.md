@@ -17,7 +17,9 @@ screen again.
 A device's own setting outranks this: one you set in its
 [display settings](/docs/virtual-displays#per-device-settings), or one it picked in its app when its
 access includes **Choose its screen**. Only one device streams a monitor at a time: a device set to
-a monitor that another device is already streaming gets its own screen for that session.
+a monitor that another device is already streaming gets its own screen for that session. Friends you
+invited with [**My screen**](/docs/friends-over-the-internet#what-your-friend-sees) don't count: any
+number of them see the monitor beside that device.
 
 - The host never changes the monitor, so keep-alive, **Your monitors while streaming** and the
   screen layout don't apply.

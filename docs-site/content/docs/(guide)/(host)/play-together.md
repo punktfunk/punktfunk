@@ -19,7 +19,7 @@ watching something together. To give each device a screen of its own, keep **Def
 3. Connect your own device first, then your friends connect theirs.
 
 For a friend outside your home network, send an invite with **My screen** instead of steps 1 and 2.
-They join your stream whatever the preset is
+They join your stream whatever the preset is, and see your monitor while you play at the host itself
 ([Friends over the internet](/docs/friends-over-the-internet#what-your-friend-sees)).
 
 ## What everyone gets

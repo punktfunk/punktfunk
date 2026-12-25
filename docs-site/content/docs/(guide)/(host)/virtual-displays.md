@@ -170,6 +170,8 @@ device holds a screen, live or [kept](#keep-alive), never turns them off:
 - A later **Only screen** acts as **Main screen**, or as **Second screen** on Sway, Hyprland, niri,
   Umbriel and mango. **Main screen** and **Second screen** keep their role.
 - A device set to a monitor that is off, or that another device is streaming, gets its own screen.
+  A friend invited with [**My screen**](/docs/friends-over-the-internet#what-your-friend-sees) sees
+  the streamed monitor too.
 
 Monitors the first device turned off come back as each desktop restores them: see the notes
 under [Your monitors while streaming](#topology).

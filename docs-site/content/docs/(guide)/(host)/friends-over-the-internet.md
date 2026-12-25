@@ -48,20 +48,22 @@ invite itself.
 
 ## What your friend sees
 
-With **My screen**, it depends on what the host streams when your friend connects:
+With **My screen**, it depends on what the host shows when your friend connects:
 
-| You are | Your friend sees |
+| The host | Your friend sees |
 |---|---|
-| Playing on a stream | The same stream, shared as [Play together](/docs/play-together#what-everyone-gets) describes |
-| Playing at the host's own monitor, with **Stream this monitor** on | That monitor |
-| Neither | An empty screen beside your monitors, which stay on |
+| Streams to a device already | The same stream, shared as [Play together](/docs/play-together#what-everyone-gets) describes |
+| Streams to nobody, and its desktop has a monitor on | Your main monitor, or another one while the main one is off |
+| Streams to nobody, and every monitor is off | An empty screen, which the next friend shares |
 
-- **Playing at the host itself?** Before your friend joins, open **Displays** and click **Stream this
-  monitor** on that monitor's row ([Stream a real monitor](/docs/stream-a-monitor)). Only one device
-  at a time can stream a monitor, and a second one can't join it.
-- **Your friend sees only an empty desktop?** Start your own stream, or click **Stream this
-  monitor**. Then your friend disconnects and connects again.
-- **Your stream is in HDR?** Your friend needs HDR on in their app to join it.
+- **Playing at the host itself?** Your friend sees everything on your monitor, notifications
+  included. More friends can join, and they all see the same monitor. To show another monitor, open
+  **Displays** and click **Stream this monitor** on its row before they connect
+  ([Stream a real monitor](/docs/stream-a-monitor)).
+- **Your friend sees only an empty desktop?** Start your own stream, or turn a monitor on. Then your
+  friend disconnects and connects again.
+- **Your stream is in HDR?** Your friend needs HDR on in their app to join it, unless you stream one
+  of the host's monitors.
 - **On a gamescope or Game Mode host**, a stream that was already running when you made the invite
   can't be joined: connect your own device again, then your friend can join. With seats on, that
   goes for a stream that was running when your friend was first let in.
