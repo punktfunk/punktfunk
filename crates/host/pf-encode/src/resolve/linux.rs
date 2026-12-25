@@ -377,6 +377,12 @@ const fn native_planar_depth_matches(bit_depth: u8, hdr: bool, sdr10_native: boo
     bit_depth < 10 || hdr || sdr10_native
 }
 
+/// Whether NVENC's raw lane takes a producer's planar frame. It copies the two planes into its
+/// own slot, where it blends a pointer into NV12 and scales it. P010 has neither pass.
+const fn nvenc_copies_planar(p010: bool, cursor_blend: bool, reframes: bool) -> bool {
+    !(p010 && (cursor_blend || reframes))
+}
+
 impl Resolved {
     /// The render node of the session GPU every encoder of this resolution opens on.
     pub fn node(&self) -> &std::path::Path {
@@ -397,9 +403,9 @@ impl Resolved {
     /// Whether this session can ingest a producer's own NV12 without a host pass. Both
     /// AMD/Intel lanes can: Vulkan Video imports it as its picture, the native libva session
     /// encodes it as imported. AV1 is Vulkan Video's alone there, and neither has a pass to
-    /// blend a pointer into, so a `cursor_blend` session captures RGB. NVENC's raw lane copies
-    /// the two planes into its own slot. It blends a pointer into NV12 but not P010, so a P010
-    /// session (HDR, or gamescope's 10-bit SDR) that needs the blend captures RGB.
+    /// blend a pointer into, so a `cursor_blend` session captures RGB. On NVENC so does a P010
+    /// session (HDR, or gamescope's 10-bit SDR) that needs the blend or `reframes`: cuts or
+    /// scales the picture ([`nvenc_copies_planar`]).
     pub fn native_nv12_ok(
         &self,
         codec: Codec,
@@ -407,13 +413,14 @@ impl Resolved {
         hdr: bool,
         cursor_blend: bool,
         sdr10_native: bool,
+        reframes: bool,
     ) -> bool {
         if !native_planar_depth_matches(bit_depth, hdr, sdr10_native) {
             return false;
         }
         if !self.zero_copy_is_vaapi() {
             let p010 = hdr || (bit_depth == 10 && sdr10_native);
-            return !(p010 && cursor_blend)
+            return nvenc_copies_planar(p010, cursor_blend, reframes)
                 && codec != Codec::PyroWave
                 && self.nvenc_raw_dmabuf_ok();
         }
@@ -1212,6 +1219,21 @@ mod tests {
     /// Native-planar depth parity: 8-bit SDR (NV12), HDR (P010) and a producer's own 10-bit
     /// SDR (P010) may take the native source; any other 10-bit SDR must not — it captures
     /// 8-bit packed RGB for the widening CSC and native NV12 cannot be a P010 source.
+    /// A P010 frame that needs a pointer or a scale is refused by the encoder, so it is not asked
+    /// for. NV12 has both passes.
+    #[test]
+    fn nvenc_takes_p010_only_as_it_is() {
+        for (cursor_blend, reframes) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            assert!(nvenc_copies_planar(false, cursor_blend, reframes), "nv12");
+            assert_eq!(
+                nvenc_copies_planar(true, cursor_blend, reframes),
+                !cursor_blend && !reframes,
+                "p010, blend {cursor_blend}, reframes {reframes}"
+            );
+        }
+    }
+
     #[test]
     fn native_planar_depth_matches_excludes_widened_ten_bit_sdr() {
         assert!(native_planar_depth_matches(8, false, false));
@@ -1527,7 +1549,7 @@ mod tests {
             assert!(!r.can_encode_444(Codec::H265) && !r.can_encode_10bit(Codec::H265));
             assert!(!r.can_encode_10bit(Codec::Av1));
             assert!(!r.zero_copy_is_vaapi() && !r.hdr_cuda_ok() && !r.nvenc_raw_dmabuf_ok());
-            assert!(!r.native_nv12_ok(Codec::H264, 8, false, false, false));
+            assert!(!r.native_nv12_ok(Codec::H264, 8, false, false, false, false));
             assert!(r.probes.auto_is_vaapi.get().is_none());
         }
     }
@@ -1602,9 +1624,9 @@ mod tests {
             r.probes.vaapi_ten_bit[0].fill(false);
         }
         assert!(on.can_encode_10bit(Codec::H265) && !off.can_encode_10bit(Codec::H265));
-        assert!(on.native_nv12_ok(Codec::Av1, 8, false, false, false));
-        assert!(!off.native_nv12_ok(Codec::Av1, 8, false, false, false));
-        assert!(off.native_nv12_ok(Codec::H265, 8, false, false, false));
+        assert!(on.native_nv12_ok(Codec::Av1, 8, false, false, false, false));
+        assert!(!off.native_nv12_ok(Codec::Av1, 8, false, false, false, false));
+        assert!(off.native_nv12_ok(Codec::H265, 8, false, false, false, false));
     }
 
     /// Intel's HEVC opens VAAPI at the depth libva encodes it; AV1, an Intel node without libva's

@@ -532,6 +532,7 @@ fn attach_pipeline(
         built.hz(),
         screen,
         intent.framing(),
+        crate::capture::reframes(intent.framing(), &vout, vd.kind()),
     );
     #[cfg(target_os = "linux")]
     let request = request.giving_way(vd.gives_way()).joining(vd.join_live());
@@ -1017,7 +1018,7 @@ mod tests {
             asked::keep();
             let built = attach_pipeline(&mut vd, vout, &req, intent.mode(), None, None);
             assert!(built.is_err(), "the capture keeps its request");
-            let output = format!("{:?}", plan.output_format(&terms.encoder));
+            let output = format!("{:?}", plan.output_format(&terms.encoder, false));
             (asked::take().expect("the capture was asked"), output)
         };
         let encoder = Arc::as_ptr(&terms.encoder) as usize;

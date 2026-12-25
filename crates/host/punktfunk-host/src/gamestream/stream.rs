@@ -477,20 +477,21 @@ fn run(
                     let (c, route, lease) = attached.borrow().clone();
                     let lease = lease.context("no output to re-attach to")?;
                     let output = lease.into_output(keepalive);
-                    return match gs_capture_output(output, &cfg, c, route.as_ref()).and_then(
-                        |mut capturer| {
-                            let frame = capturer
-                                .next_frame(pf_capture::FirstFrame::Default)
-                                .context("first frame")?;
-                            Ok((capturer, frame))
-                        },
-                    ) {
+                    let painted = device.pointer_painted.get();
+                    let opened = gs_capture_output(output, &cfg, c, route.as_ref(), painted);
+                    return match opened.and_then(|mut capturer| {
+                        let frame = capturer
+                            .next_frame(pf_capture::FirstFrame::Default)
+                            .context("first frame")?;
+                        Ok((capturer, frame))
+                    }) {
                         Ok((capturer, frame)) => {
                             tracing::info!(
                                 "gamestream: capture loss — re-attached to the live output, no \
                                  new display"
                             );
-                            Ok((capturer, gs_cursor_blend(c, route.as_ref(), &cfg), frame))
+                            let blend = gs_cursor_blend(c, route.as_ref(), &cfg, painted);
+                            Ok((capturer, blend, frame))
                         }
                         Err(e) => {
                             tracing::warn!(error = %format!("{e:#}"),
@@ -522,18 +523,39 @@ fn run(
                 cfg.display_hdr(),
                 sample_format(&cfg),
             );
-            let blend = gs_cursor_blend(s.compositor, s.route.as_ref(), &cfg);
+            let painted = device.pointer_painted.get();
+            let blend = gs_cursor_blend(s.compositor, s.route.as_ref(), &cfg, painted);
             #[cfg(target_os = "linux")]
             {
                 *attached.borrow_mut() = (s.compositor, s.route, s.lease);
             }
             Ok((s.capturer, blend, s.frame))
         };
+        // The new display comes up beside the one that streams, which goes once it is replaced.
+        // A compositor that sends no pointer beside the picture has none to paint in.
+        #[cfg(target_os = "linux")]
+        let repaint = || {
+            let sends_it = attached.borrow().0.pointer().carries_metadata();
+            if !sends_it || device.pointer_painted.replace(true) {
+                return Ok(None);
+            }
+            let old = device.shown.get();
+            device.replaces.set(old);
+            let source = rebuild(None);
+            device.replaces.set(None);
+            let retired = old.filter(|g| device.shown.get() != Some(*g));
+            Ok(Some((source?, retired)))
+        };
+        #[cfg(target_os = "linux")]
+        let repaint: Option<GsRepaint<'_>> = Some(&repaint);
+        #[cfg(not(target_os = "linux"))]
+        let repaint: Option<GsRepaint<'_>> = None;
         return stream_body(
             &mut capturer,
             frame,
             Some(&rebuild),
-            gs_cursor_blend(compositor, gamescope_route.as_ref(), &cfg),
+            repaint,
+            gs_cursor_blend(compositor, gamescope_route.as_ref(), &cfg, false),
             &sock,
             cfg.clone(),
             running,
@@ -558,7 +580,7 @@ fn run(
     #[cfg(target_os = "linux")]
     let metadata_cursor =
         match crate::vdisplay::compositor_for_kind(crate::vdisplay::detect_active_session().kind) {
-            Some(c) => host_composites_metadata_cursor(c, &cfg),
+            Some(c) => host_composites_metadata_cursor(c, &cfg, false),
             None => blend_capable_metadata_cursor(&cfg),
         };
     #[cfg(not(target_os = "linux"))]
@@ -600,39 +622,56 @@ fn run(
         }
         None => None,
     };
-    let mut capturer: Box<dyn Capturer> = match pooled {
-        Some(c) => {
-            tracing::info!("video source: reusing capturer");
-            c
+    let portal = pf_host_config::config().video_source.as_deref() == Some("portal");
+    let open = |metadata_cursor: bool| -> Result<Box<dyn Capturer>> {
+        if !portal {
+            tracing::info!("video source: synthetic test pattern");
+            return Ok(Box::new(FastSyntheticCapturer::new(cfg.width, cfg.height)));
         }
         #[cfg(target_os = "linux")]
-        None if pf_host_config::config().video_source.as_deref() == Some("portal")
-            && pinned.is_some() =>
-        {
-            let connector = pinned.as_deref().expect("guarded by the match arm");
+        if let Some(connector) = pinned.as_deref() {
             tracing::info!(
                 hdr = cfg.hdr,
                 metadata_cursor,
                 monitor = connector,
                 "video source: mirroring the pinned monitor (portal source, host pin)"
             );
-            open_gs_mirror_source(connector, &cfg, metadata_cursor)
-                .with_context(|| format!("mirror the pinned monitor {connector:?}"))?
+            return open_gs_mirror_source(connector, &cfg, metadata_cursor)
+                .with_context(|| format!("mirror the pinned monitor {connector:?}"));
         }
-        None if pf_host_config::config().video_source.as_deref() == Some("portal") => {
-            tracing::info!(
-                hdr = cfg.hdr,
-                metadata_cursor,
-                "video source: portal desktop capture"
-            );
-            capture::open_portal_monitor(cfg.hdr, metadata_cursor, full_range, &cfg.encoder)
-                .context("open portal capturer")?
-        }
-        None => {
-            tracing::info!("video source: synthetic test pattern");
-            Box::new(FastSyntheticCapturer::new(cfg.width, cfg.height))
-        }
+        tracing::info!(
+            hdr = cfg.hdr,
+            metadata_cursor,
+            "video source: portal desktop capture"
+        );
+        capture::open_portal_monitor(cfg.hdr, metadata_cursor, full_range, &cfg.encoder)
+            .context("open portal capturer")
     };
+    let mut capturer: Box<dyn Capturer> = match pooled {
+        Some(c) => {
+            tracing::info!("video source: reusing capturer");
+            c
+        }
+        None => open(metadata_cursor)?,
+    };
+    // Whether the capture that streams sends the pointer beside the picture, for the pool's key.
+    let sends_pointer = std::cell::Cell::new(metadata_cursor);
+    let asked = std::cell::Cell::new(false);
+    let repaint = || {
+        if asked.replace(true) {
+            return Ok(None);
+        }
+        let mut painted = open(false)?;
+        if let Some(feed) = painted.feed() {
+            feed.set_active(true);
+        }
+        let frame = painted
+            .next_frame(pf_capture::FirstFrame::Default)
+            .context("first frame")?;
+        sends_pointer.set(false);
+        Ok(Some(((painted, false, frame), None)))
+    };
+    let repaint: Option<GsRepaint<'_>> = if portal { Some(&repaint) } else { None };
     if let Some(feed) = capturer.feed() {
         feed.set_active(true);
     }
@@ -643,6 +682,7 @@ fn run(
             &mut capturer,
             frame,
             None,
+            repaint,
             metadata_cursor,
             &sock,
             cfg.clone(),
@@ -667,7 +707,7 @@ fn run(
     // capturer wedges the next connect; drop it and pay one fresh screencast session.
     if result.is_ok() && capturer.is_alive() {
         *video_cap.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some((capturer, cfg.hdr, metadata_cursor, full_range, pinned));
+            Some((capturer, cfg.hdr, sends_pointer.get(), full_range, pinned));
     } else {
         tracing::info!(
             stream_failed = result.is_err(),
@@ -840,6 +880,7 @@ fn open_gs_mirror_source(
         cfg.fps,
         0,
         None,
+        crate::capture::reframes(gs_framing(cfg), &vout, shown),
     );
     crate::capture::capture_virtual_output(vout, request)
         .context("attach a capturer to the mirrored monitor")
@@ -886,30 +927,35 @@ pub(super) fn resolve_gs_app(
 
 /// Cursor-as-metadata where the encoder draws the pointer and the compositor's capture carries
 /// the pointer as metadata (gamescope's carries none). Shared by `set_hw_cursor` and the pooled
-/// mirror.
+/// mirror. `painted` as in [`gs_cursor_blend`].
 fn host_composites_metadata_cursor(
     compositor: crate::vdisplay::Compositor,
     cfg: &StreamConfig,
+    painted: bool,
 ) -> bool {
-    compositor.pointer().carries_metadata() && gs_cursor_blend(compositor, None, cfg)
+    compositor.pointer().carries_metadata() && gs_cursor_blend(compositor, None, cfg, painted)
 }
 
 /// [`cursor_blend_for`](crate::session_plan::cursor_blend_for) at this plane's shape: no
-/// cursor channel, the depth [`StreamConfig::bit_depth`].
+/// cursor channel, the depth [`StreamConfig::bit_depth`]. `painted`
+/// ([`GsDevice::pointer_painted`]) leaves the pointer to a compositor that would else send it
+/// beside the picture.
 fn gs_cursor_blend(
     compositor: crate::vdisplay::Compositor,
     route: Option<&crate::vdisplay::GamescopeRoute>,
     cfg: &StreamConfig,
+    painted: bool,
 ) -> bool {
-    crate::session_plan::cursor_blend_for(
-        false,
-        compositor,
-        cfg.codec,
-        cfg.bit_depth(),
-        cfg.hdr,
-        route,
-        &cfg.encoder,
-    )
+    !(painted && compositor.pointer().carries_metadata())
+        && crate::session_plan::cursor_blend_for(
+            false,
+            compositor,
+            cfg.codec,
+            cfg.bit_depth(),
+            cfg.hdr,
+            route,
+            &cfg.encoder,
+        )
 }
 
 /// Cursor-as-metadata where this session's encode backend composites `frame.cursor`: the
@@ -918,7 +964,7 @@ fn blend_capable_metadata_cursor(cfg: &StreamConfig) -> bool {
     crate::session_plan::encoder_blends_cursor(cfg.codec, cfg.bit_depth(), cfg.hdr, &cfg.encoder)
 }
 
-/// The paired device a stream opens its display for.
+/// The paired device a stream opens its display for, and what its displays keep across opens.
 #[derive(Default)]
 struct GsDevice {
     /// SHA-256 of its certificate. `None` when the launch named no device.
@@ -926,6 +972,13 @@ struct GsDevice {
     /// [`GsDevice::topology`]'s answer at the first open. A rebuild keeps it, so a device that
     /// connected since does not change what the monitors do.
     topology: std::cell::OnceCell<Option<crate::vdisplay::policy::Topology>>,
+    /// An encoder of this stream drew no pointer: every display after it paints the pointer into
+    /// the picture, on a compositor that would else send it beside the picture.
+    pointer_painted: std::cell::Cell<bool>,
+    /// The registry's generation of the display opened last.
+    shown: std::cell::Cell<Option<u64>>,
+    /// The generation the next open replaces while it still streams.
+    replaces: std::cell::Cell<Option<u64>>,
 }
 
 impl GsDevice {
@@ -1069,8 +1122,9 @@ fn open_gs_virtual_source(
 /// acquires it. Does not launch the app — a rebuild must not re-spawn it — but hands `command`
 /// to a display that starts the launch with itself, and says where a launch lands. Each attempt
 /// acquires an output and waits for its first frame ([`build_with_retry`]), with an IDD-push
-/// capture's lease held across them ([`idd_retry_hold`]); a `connect` gets a native bring-up's
-/// attempts. The capturer owns the output keepalive; the factory is dropped here.
+/// capture's lease held across them ([`idd_retry_hold`]). A `connect` gets a native bring-up's
+/// attempts, and so does an open that replaces a display that still streams. The capturer owns
+/// the output keepalive; the factory is dropped here.
 ///
 /// [`build_with_retry`]: crate::encode_recovery::build_with_retry
 /// [`idd_retry_hold`]: crate::encode_recovery::idd_retry_hold
@@ -1100,7 +1154,7 @@ fn open_gs_source_on(
         // PQ only, so without it an SDR gamescope streams SDR inside a PQ container. A joiner
         // asks for the display as its owner lit it, which may stream SDR.
         hdr: (joined.as_ref()).map_or_else(|| cfg.display_hdr(), |(_, d)| d.hdr),
-        hw_cursor: host_composites_metadata_cursor(compositor, cfg),
+        hw_cursor: host_composites_metadata_cursor(compositor, cfg, device.pointer_painted.get()),
         join_live: cfg.joined.is_some(),
         // Quit App / management stop / game exit skip linger; only a real drop lingers.
         quit: life.quit.clone(),
@@ -1131,9 +1185,13 @@ fn open_gs_source_on(
     let (who, glass, quit) = (params.client_fp, params.glass(), params.quit.clone());
     let _retry_hold =
         crate::encode_recovery::idd_retry_hold(&mut vd, capture, mode, who, glass, quit)?;
-    // A connect tries as a native session's bring-up does. A rebuild tries once at the
-    // capturer's full wait: the capture-loss budget retries it.
-    let attempts = if connect { 1..=8 } else { 2..=2 };
+    // A rebuild after a loss tries once at the capturer's full wait: its budget retries it.
+    let replaces = device.replaces.get();
+    let attempts = if connect || replaces.is_some() {
+        1..=8
+    } else {
+        2..=2
+    };
     crate::encode_recovery::build_with_retry(&mut vd, ending, attempts, &|e| e, |vd, budget| {
         let vout = crate::vdisplay::registry::acquire(
             vd,
@@ -1141,9 +1199,10 @@ fn open_gs_source_on(
             params.client_fp,
             params.glass(),
             params.quit.clone(),
-            None,
+            replaces,
         )
         .context("create virtual output at client resolution")?;
+        let generation = vout.pool_gen;
         let landed = crate::session_launch::Landed::of(
             &**vd,
             compositor,
@@ -1155,8 +1214,11 @@ fn open_gs_source_on(
         let (lease, reused) = (crate::capture::OutputLease::of(&vout), vout.reused_gen);
         #[cfg(not(target_os = "linux"))]
         let reused = None;
-        let mut capturer = gs_capture_output(vout, cfg, compositor, gamescope_route.as_ref())?;
+        let painted = device.pointer_painted.get();
+        let mut capturer =
+            gs_capture_output(vout, cfg, compositor, gamescope_route.as_ref(), painted)?;
         let frame = crate::encode_recovery::first_frame(&**vd, &mut *capturer, budget, reused)?;
+        device.shown.set(generation);
         Ok(GsSource {
             capturer,
             frame,
@@ -1172,22 +1234,30 @@ fn open_gs_source_on(
 
 /// An active capturer on `vout` at this session's plan, at the client's rate, unframed. On
 /// gamescope the plan reads the pointer from the nested Xwayland and blends it when the node
-/// carries none.
+/// carries none. `painted` as in [`gs_cursor_blend`].
 fn gs_capture_output(
     vout: crate::vdisplay::VirtualOutput,
     cfg: &StreamConfig,
     compositor: crate::vdisplay::Compositor,
     route: Option<&crate::vdisplay::GamescopeRoute>,
+    painted: bool,
 ) -> Result<Box<dyn Capturer>> {
     let captured = crate::vdisplay::GamescopeRoute::captured(route, cfg.mirrored);
     let route = captured.as_ref();
-    let mut plan = gs_session_plan(cfg, gs_cursor_blend(compositor, route, cfg));
+    let mut plan = gs_session_plan(cfg, gs_cursor_blend(compositor, route, cfg, painted));
     plan.gamescope_cursor =
         crate::session_plan::gamescope_cursor_for(compositor.pointer().has_own_seat(), route);
     plan.sdr10_native = crate::session_plan::sdr10_native_for(&plan, compositor, route);
     let shown = compositor.into();
-    let request =
-        capture::VirtualCaptureRequest::for_session(&plan, &cfg.encoder, shown, cfg.fps, 0, None);
+    let request = capture::VirtualCaptureRequest::for_session(
+        &plan,
+        &cfg.encoder,
+        shown,
+        cfg.fps,
+        0,
+        None,
+        capture::reframes(gs_framing(cfg), &vout, shown),
+    );
     #[cfg(target_os = "linux")]
     let request = request.joining(cfg.joined.is_some());
     let mut capturer =
@@ -1614,6 +1684,11 @@ type GsRebuilt = (Box<dyn Capturer>, bool, capture::CapturedFrame);
 /// re-attaches to the output the loss left up.
 type GsRebuild<'a> = &'a dyn Fn(Option<Box<dyn Send>>) -> Result<GsRebuilt>;
 
+/// Opens the source again with the pointer painted into the picture, and names the display to
+/// retire once the old capturer is gone. `None` where that was asked before, or where the
+/// compositor has no pointer to paint.
+type GsRepaint<'a> = &'a dyn Fn() -> Result<Option<(GsRebuilt, Option<u64>)>>;
+
 /// GameStream's side of [`rebuild_after_capture_loss`]: the loop's re-open closure, judged on
 /// the compositor live at the loss.
 struct GsLossRebuild<'a> {
@@ -1656,6 +1731,8 @@ fn stream_body(
     frame: capture::CapturedFrame,
     // Virtual-display: re-open on capture loss. `None` for portal/synthetic — propagate.
     rebuild: Option<GsRebuild<'_>>,
+    // `None` for a source whose pointer nobody can paint in.
+    repaint: Option<GsRepaint<'_>>,
     // Encoder composites cursor bitmaps. `false` = pointer is embedded (or absent).
     cursor_blend: bool,
     sock: &UdpSocket,
@@ -1757,6 +1834,7 @@ fn stream_body(
     GsLoop {
         capturer,
         rebuild,
+        repaint,
         cfg,
         running,
         stop,
@@ -1827,6 +1905,7 @@ enum GsFlow {
 struct GsLoop<'a> {
     capturer: &'a mut Box<dyn Capturer>,
     rebuild: Option<GsRebuild<'a>>,
+    repaint: Option<GsRepaint<'a>>,
     cfg: StreamConfig,
     running: &'a Arc<AtomicBool>,
     stop: &'a AtomicBool,
@@ -1965,6 +2044,7 @@ impl GsLoop<'_> {
                 (self.on_lost)();
                 break;
             }
+            self.on_undrawn_pointer();
             let Some(tick) = self.capture_tick()? else {
                 continue;
             };
@@ -2087,9 +2167,20 @@ impl GsLoop<'_> {
                 crate::vdisplay::detect_active_session().kind,
             ),
         };
-        let (new_cap, blend, frame) = rebuild_after_capture_loss(&mut loss, keepalive, &budget)?;
+        let source = rebuild_after_capture_loss(&mut loss, keepalive, &budget)?;
+        self.adopt_source(source);
+        self.reopen_encoder()
+            .context("reopen encoder after rebuild")?;
+        self.next_frame = Instant::now();
+        tracing::info!("gamestream: source rebuilt — stream continues");
+        Ok(())
+    }
+
+    /// Stream `source` from its first frame on, in place of the one that ran. The caller reopens
+    /// the encoder.
+    fn adopt_source(&mut self, (capturer, blend, frame): GsRebuilt) {
         self.plan = gs_session_plan(&self.cfg, blend);
-        *self.capturer = new_cap;
+        *self.capturer = capturer;
         self.delivered = false;
         self.asks = SourceAsks::default();
         if let Some(feed) = self.capturer.feed() {
@@ -2097,11 +2188,45 @@ impl GsLoop<'_> {
         }
         capture::publish_poke(&mut **self.capturer, &self.live.poke);
         self.frame = frame;
-        self.reopen_encoder()
-            .context("reopen encoder after rebuild")?;
+    }
+
+    /// Have the source paint the pointer into the picture ([`GsRepaint`]) once the encoder that
+    /// was to draw it says it draws none. Read every tick: an encoder can lose its blend with its
+    /// first frame or later. A source that does not come up leaves the stream on the one it runs.
+    fn on_undrawn_pointer(&mut self) {
+        if !self.plan.cursor_blend || self.video.enc.caps().blends_cursor {
+            return;
+        }
+        let Some(repaint) = self.repaint else {
+            return;
+        };
+        let (source, retired) = match repaint() {
+            Ok(Some(painted)) => painted,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(
+                    error = %format!("{e:#}"),
+                    "gamestream: the pointer stays out of the picture — the source that paints it \
+                     did not come up"
+                );
+                return;
+            }
+        };
+        self.adopt_source(source);
+        // The running encoder takes the new source's frames too: `follow_source_mode` reopens it
+        // where their format moved.
+        if let Err(e) = self.reopen_encoder() {
+            tracing::warn!(
+                error = %format!("{e:#}"),
+                "gamestream: the encoder did not reopen on the new source — keeping the running one"
+            );
+        }
+        // Dropped above, the old display would else linger as after a disconnect.
+        if let Some(generation) = retired {
+            crate::vdisplay::registry::retire(generation);
+        }
         self.next_frame = Instant::now();
-        tracing::info!("gamestream: source rebuilt — stream continues");
-        Ok(())
+        tracing::info!("gamestream: the compositor paints the pointer into the picture");
     }
 
     /// [`GsEncoder::reopen`] at the current frame, plan and rate.
@@ -2889,7 +3014,7 @@ mod tests {
         };
         let plan = gs_session_plan(&sdr10, false);
         assert_eq!((plan.bit_depth, plan.hdr), (10, false));
-        assert!(plan.output_format(&sdr10.encoder).ten_bit_sdr);
+        assert!(plan.output_format(&sdr10.encoder, false).ten_bit_sdr);
         assert_eq!(gs_open_depth(&plan, Bgrx), 10);
         assert_eq!(
             gs_open_depth(&gs_session_plan(&cfg(1, true), false), Bgrx),
@@ -3107,6 +3232,7 @@ mod tests {
                 GsLoop {
                     capturer: &mut self.capturer,
                     rebuild: None,
+                    repaint: None,
                     plan: gs_session_plan(&cfg, false),
                     cfg,
                     running: &self.running,
@@ -3164,6 +3290,102 @@ mod tests {
                     last_dropped_batches: 0,
                 }
             }
+        }
+
+        /// An encoder that draws the pointer while the flag says so.
+        struct Draws(Arc<AtomicBool>);
+
+        impl encode::Encoder for Draws {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> Result<Option<encode::EncodedFrame>> {
+                Ok(None)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn caps(&self) -> encode::EncoderCaps {
+                encode::EncoderCaps {
+                    blends_cursor: self.0.load(Ordering::SeqCst),
+                    ..Default::default()
+                }
+            }
+        }
+
+        /// A source that paints the pointer in: an 8x8 picture and no blend.
+        fn painting() -> GsRebuilt {
+            let frame = capture::CapturedFrame {
+                width: 8,
+                height: 8,
+                pts_ns: 0,
+                format: capture::PixelFormat::Bgrx,
+                payload: pf_frame::FramePayload::Cpu(vec![0; 256]),
+                cursor: None,
+                provenance: Default::default(),
+            };
+            (Box::new(pf_capture::FakeCapturer::default()), false, frame)
+        }
+
+        /// The encoder was to draw the pointer. Once it says it draws none, at its open or later,
+        /// the source is opened again with the pointer in the picture, and nothing asks twice.
+        #[test]
+        fn a_pointer_the_encoder_cannot_draw_opens_the_source_again() {
+            let (draws, asks) = (Arc::new(AtomicBool::new(true)), std::cell::Cell::new(0));
+            let repaint = || {
+                asks.set(asks.get() + 1);
+                Ok(Some((painting(), None)))
+            };
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 0);
+            lp.repaint = Some(&repaint);
+            lp.video.enc = Box::new(Draws(draws.clone()));
+            lp.plan = gs_session_plan(&lp.cfg, true);
+            lp.delivered = true;
+
+            lp.on_undrawn_pointer();
+            assert_eq!((asks.get(), lp.frame.width), (0, 4), "the encoder draws it");
+            draws.store(false, Ordering::SeqCst);
+            lp.on_undrawn_pointer();
+            assert_eq!((asks.get(), lp.frame.width), (1, 8), "its first frame runs");
+            assert!(!lp.plan.cursor_blend && !lp.delivered);
+            lp.on_undrawn_pointer();
+            assert_eq!(asks.get(), 1);
+        }
+
+        /// A source that does not come up leaves the stream on the one it runs.
+        #[test]
+        fn a_source_that_cannot_paint_the_pointer_leaves_the_stream_as_it_runs() {
+            let repaint = || anyhow::bail!("no display");
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 0);
+            lp.repaint = Some(&repaint);
+            lp.video.enc = Box::new(Draws(Default::default()));
+            lp.plan = gs_session_plan(&lp.cfg, true);
+            lp.delivered = true;
+            lp.on_undrawn_pointer();
+            assert_eq!(lp.frame.width, 4);
+            assert!(lp.plan.cursor_blend && lp.delivered);
+        }
+
+        /// The loop asks on its own, before it takes a frame.
+        #[test]
+        fn the_loop_has_an_undrawn_pointer_painted() {
+            let asks = std::cell::Cell::new(0);
+            let running = std::cell::OnceCell::<Arc<AtomicBool>>::new();
+            let repaint = || {
+                asks.set(asks.get() + 1);
+                running.get().unwrap().store(false, Ordering::SeqCst);
+                Ok(None)
+            };
+            let mut rig = Rig::new();
+            running.set(rig.running.clone()).unwrap();
+            let mut lp = rig.gs_loop(true, 0);
+            lp.repaint = Some(&repaint);
+            lp.video.enc = Box::new(Draws(Default::default()));
+            lp.plan = gs_session_plan(&lp.cfg, true);
+            lp.run().expect("the stream ends as asked");
+            assert_eq!(asks.get(), 1);
         }
 
         /// An encoder that takes a rate after it was asked: the rate it runs at once settled.
@@ -4318,9 +4540,19 @@ mod tests {
             command: Option<&str>,
             route: Option<GamescopeRoute>,
         ) -> (Handed, bool) {
+            opened_for(GsDevice::of(&lifetime()), compositor, cfg, command, route)
+        }
+
+        /// [`opened`] for `device`.
+        fn opened_for(
+            device: GsDevice,
+            compositor: Compositor,
+            cfg: &StreamConfig,
+            command: Option<&str>,
+            route: Option<GamescopeRoute>,
+        ) -> (Handed, bool) {
             let held = Held::default();
             let life = lifetime();
-            let device = GsDevice::of(&life);
             let vd = Box::new(Recorder(DisplayKind::Own(compositor), held.clone()));
             let joined = cfg.joined.clone();
             let connect = false;
@@ -4521,31 +4753,56 @@ mod tests {
         }
 
         /// A Moonlight connect whose display misses an attempt tries it again, as a native
-        /// session's bring-up does, until an error that a retry cannot help.
+        /// session's bring-up does, until an error that a retry cannot help. So does a display
+        /// that replaces one that streams. A rebuild after a loss tries once.
         #[test]
         fn a_moonlight_connect_tries_its_display_again() {
-            let creates = Arc::default();
-            let vd = Box::new(Flaky(Arc::clone(&creates)));
-            let cfg = cfg(1, false);
-            let (compositor, connect) = (Compositor::Kwin, true);
-            let opened = open_gs_source_on(
-                vd,
-                &cfg,
-                None,
-                &lifetime(),
-                &GsDevice::default(),
-                None,
-                compositor,
-                None,
-                connect,
-                &|| false,
-            );
-            assert!(opened.is_err());
-            assert_eq!(
-                creates.load(Ordering::SeqCst),
-                2,
-                "one retry, then for good"
-            );
+            for (connect, replaces, tries) in
+                [(true, None, 2), (false, Some(7), 2), (false, None, 1)]
+            {
+                let creates = Arc::default();
+                let vd = Box::new(Flaky(Arc::clone(&creates)));
+                let device = GsDevice::default();
+                device.replaces.set(replaces);
+                let opened = open_gs_source_on(
+                    vd,
+                    &cfg(1, false),
+                    None,
+                    &lifetime(),
+                    &device,
+                    None,
+                    Compositor::Kwin,
+                    None,
+                    connect,
+                    &|| false,
+                );
+                assert!(opened.is_err());
+                let tried = creates.load(Ordering::SeqCst);
+                assert_eq!(tried, tries, "connect {connect}, replaces {replaces:?}");
+            }
+        }
+
+        /// Once an encoder drew no pointer, Mutter's display is asked to paint it in and nothing
+        /// plans a blend. gamescope's own rule stands: it sends none beside the picture.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_painted_pointer_is_asked_of_the_display_and_the_capture() {
+            // PyroWave blends a pointer on every box.
+            let cfg = StreamConfig {
+                codec: Codec::PyroWave,
+                ..cfg(1, false)
+            };
+            for painted in [false, true] {
+                let device = GsDevice::of(&lifetime());
+                device.pointer_painted.set(painted);
+                let (handed, _) = opened_for(device, Compositor::Mutter, &cfg, None, None);
+                assert_eq!(handed.hw_cursor, !painted, "painted: {painted}");
+                let blend = gs_cursor_blend(Compositor::Mutter, None, &cfg, painted);
+                assert_eq!(blend, !painted, "painted: {painted}");
+            }
+            let route = GamescopeRoute::Spawn;
+            let game = |p| gs_cursor_blend(Compositor::Gamescope, Some(&route), &cfg, p);
+            assert_eq!(game(true), game(false));
         }
 
         /// What [`gs_capture_output`] asks of the capture on a `compositor` output.
@@ -4557,7 +4814,7 @@ mod tests {
             let mode = Some((cfg.width, cfg.height, cfg.fps));
             let vout = crate::vdisplay::VirtualOutput::owned(7, mode, Box::new(()));
             asked::keep();
-            let opened = gs_capture_output(vout, cfg, compositor, route);
+            let opened = gs_capture_output(vout, cfg, compositor, route, false);
             assert!(opened.is_err(), "the capture keeps its request");
             asked::take().expect("the capture was asked")
         }
@@ -4573,7 +4830,7 @@ mod tests {
             let output = |blend| {
                 format!(
                     "{:?}",
-                    gs_session_plan(&cfg, blend).output_format(&cfg.encoder)
+                    gs_session_plan(&cfg, blend).output_format(&cfg.encoder, false)
                 )
             };
             assert_eq!(
@@ -4594,7 +4851,7 @@ mod tests {
                 }
             );
             let route = GamescopeRoute::Spawn;
-            let blend = gs_cursor_blend(Compositor::Gamescope, Some(&route), &cfg);
+            let blend = gs_cursor_blend(Compositor::Gamescope, Some(&route), &cfg, false);
             assert_eq!(
                 capture_asked(&cfg, Compositor::Gamescope, Some(&route)),
                 Asked {
