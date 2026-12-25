@@ -107,8 +107,11 @@ impl OpenH264Encoder {
             )))
             .sps_pps_strategy(SpsPpsStrategy::ConstantId) // SPS/PPS in-band on every IDR
             .num_threads(knobs.oh264_threads.unwrap_or(2)) // latency over throughput
-            .scene_change_detect(false) // no surprise IDRs (bitrate spikes / freeze)
-            .adaptive_quantization(true)
+            // Screen mode runs with these three whatever it is asked. A picture that changes in
+            // four fifths of its blocks is an IDR: there is no way to switch that off here.
+            .scene_change_detect(true)
+            .adaptive_quantization(false)
+            .background_detection(false)
             .complexity(Complexity::Low) // latency over BD-rate
             .profile(Profile::Baseline) // no B-frames
             .vui(VuiConfig::bt709().full_range(full_range));
@@ -603,6 +606,36 @@ mod tests {
         assert_eq!(library_bitrate(10_000_000, 30), 10_000_000);
         assert_eq!(library_bitrate(10_000_000, 240), 2_500_000);
         assert_eq!(library_bitrate(u64::MAX, 60), u32::MAX);
+    }
+
+    /// Screen mode codes a scene cut as an IDR nobody asked for, and the AU says it is one.
+    #[test]
+    fn a_scene_cut_is_a_keyframe() {
+        let (w, h) = (640u32, 360u32);
+        let mut enc = OpenH264Encoder::open(
+            PixelFormat::Bgrx,
+            w,
+            h,
+            60,
+            2_000_000,
+            true,
+            &Knobs::from_env(),
+        )
+        .expect("open openh264");
+        let keyframes = [0x10u8, 0x10, 0xd0, 0xd0].map(|level| {
+            let frame = CapturedFrame {
+                provenance: Default::default(),
+                width: w,
+                height: h,
+                pts_ns: 0,
+                format: PixelFormat::Bgrx,
+                payload: FramePayload::Cpu(vec![level; (w * h * 4) as usize]),
+                cursor: None,
+            };
+            enc.submit(&frame).expect("submit");
+            enc.poll().expect("poll").expect("an AU").keyframe
+        });
+        assert_eq!(keyframes, [true, false, true, false]);
     }
 
     /// Portrait 2160×3840 is legal; `w <= 3840 && h <= 2160` would reject it.
