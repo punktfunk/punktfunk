@@ -903,7 +903,8 @@ impl NvSession {
     /// The slice count is the client's, unless `PUNKTFUNK_NVENC_SLICES` overrides it.
     /// A measured split verdict beats the static rule ([`open_split_mode`]), except on a
     /// single-slice client: a verdict cached for a sliced session must not turn split on.
-    /// `subframe_broken` beats the operator's force.
+    /// A session with completion events (`session_async`, set before this) has no sub-frame
+    /// readback; that and `subframe_broken` beat the operator's force.
     pub fn resolve_shape(&mut self) -> u32 {
         let pixel_rate = self.width as u64 * self.height as u64 * self.fps.max(1) as u64;
         let static_mode = resolve_split_mode(
@@ -919,8 +920,19 @@ impl NvSession {
             open_split_mode(static_mode, &self.split_key())
         };
         self.slices = resolve_slices(self.codec, self.client_slices);
-        let subframe = resolve_subframe(self.slices, self.subframe_cap) && !self.subframe_broken;
+        let subframe = resolve_subframe(self.slices, self.subframe_cap)
+            && !self.subframe_broken
+            && !self.session_async;
         self.subframe_forced = subframe_env_forced();
+        if self.subframe_forced && !subframe {
+            tracing::warn!(
+                slices = self.slices,
+                completion_events = self.session_async,
+                broken_readback = self.subframe_broken,
+                "PUNKTFUNK_NVENC_SUBFRAME=1 has no effect: sub-frame readback needs two slices, no \
+                 completion events and a driver whose early slices are right"
+            );
+        }
         // Before the ladder, the ceiling key and the chunked-poll latch: a drop inside
         // `build_init_params` would leave `poll_chunk` busy-polling.
         let (split_mode, subframe) =
@@ -1032,7 +1044,6 @@ impl NvSession {
                 return Err(e);
             }
         };
-        // `build_init_params` refuses sub-frame on an async session.
         let mut init = build_init_params(
             self.codec_guid,
             preset_guid(self.preset),
@@ -1046,7 +1057,17 @@ impl NvSession {
         );
         // SAFETY: `enc` is live; `init` and the `cfg` it points at outlive the sync call.
         match unsafe { (self.api.initialize_encoder)(enc, &mut init) }.nv_ok() {
-            Ok(()) => Ok(enc),
+            Ok(()) => {
+                // The preset picks both. A first pass costs encode time on every frame, and
+                // look-ahead holds frames back.
+                tracing::info!(
+                    two_pass = ?cfg.rcParams.multiPass,
+                    look_ahead = cfg.rcParams.enableLookahead() != 0,
+                    mbps = bitrate / 1_000_000,
+                    "NVENC rate control"
+                );
+                Ok(enc)
+            }
             Err(e) => {
                 // SAFETY: the session opened above; nothing else holds it.
                 let _ = unsafe { (self.api.destroy_encoder)(enc) };
@@ -3203,6 +3224,18 @@ mod recovery_tests {
         assert_eq!(challenger(Codec::H265, 2), Some(crate::SPLIT_TWO_FORCED));
         assert_eq!(challenger(Codec::H265, 3), Some(crate::SPLIT_THREE_FORCED));
         assert_eq!(challenger(Codec::Av1, 2), Some(crate::SPLIT_THREE_FORCED));
+    }
+
+    /// A session with completion events never arms sub-frame, so its log and its split say what
+    /// the driver runs.
+    #[test]
+    fn completion_events_keep_subframe_off() {
+        for (events, subframe) in [(false, true), (true, false)] {
+            let mut s = NvSession::new(&API, Codec::H265, 1920, 1080, 60, 20_000_000, 4);
+            (s.subframe_cap, s.session_async) = (true, events);
+            s.resolve_shape();
+            assert_eq!((s.slices, s.subframe_on), (4, subframe));
+        }
     }
 
     #[test]

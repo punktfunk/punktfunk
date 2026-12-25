@@ -268,7 +268,6 @@ pub struct NvencD3d11Encoder {
     /// the capturer rotates the ring regardless of encode completion. `None` = unknown: `submit`
     /// caps in-flight encodes at its `UNCONFIGURED_RING_DEPTH`.
     input_ring_depth: Option<usize>,
-    async_supported: bool,
     /// D3D11 device this session opened against. A frame on another device tears down and
     /// re-inits.
     init_device: *mut c_void,
@@ -344,7 +343,6 @@ impl NvencD3d11Encoder {
             events: Vec::new(),
             want_events: false,
             input_ring_depth: None,
-            async_supported: false,
             init_device: ptr::null_mut(),
             init_device_com: None,
             session_units: 0,
@@ -424,13 +422,13 @@ impl NvencD3d11Encoder {
         unsafe {
             let caps = self.s.query_caps(target)?;
             self.s.check_depth(&caps)?;
-            self.async_supported = caps.async_encode;
-            let split_mode = self.s.resolve_shape();
             // Two async shapes share one init flag and one event per bitstream: the operator's
             // two-thread retrieve, and the caller's event-driven same-thread retrieve. The
             // retrieve thread is what separates them, and only the two-thread mode has one.
-            let two_thread = self.async_supported && async_retrieve_requested();
-            self.s.session_async = two_thread || (self.async_supported && self.want_events);
+            let two_thread = caps.async_encode && async_retrieve_requested();
+            // Before the shape: an async session has no sub-frame readback.
+            self.s.session_async = two_thread || (caps.async_encode && self.want_events);
+            let split_mode = self.s.resolve_shape();
             self.s.open(target, split_mode)?;
             let enc = self.s.handle();
             // Pin the device for the session lifetime and a parked afterlife if destroy fails.
