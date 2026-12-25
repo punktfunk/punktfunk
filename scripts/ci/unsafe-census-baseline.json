@@ -5,7 +5,7 @@
     "clients/apple/native": 35,
     "clients/linux": 2,
     "clients/windows": 7,
-    "crates/client/pf-client-core": 16,
+    "crates/client/pf-client-core": 18,
     "crates/client/pf-client-video": 26,
     "crates/client/pf-console-ui": 1,
     "crates/client/punktfunk-ffi": 129,
