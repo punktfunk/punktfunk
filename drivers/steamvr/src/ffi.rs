@@ -32,8 +32,8 @@ pub struct PfPose {
 pub struct PfDisplay {
     pub eye_width: u32,
     pub eye_height: u32,
-    /// The size SteamVR gives a game for an eye's picture. The stream's is `eye_width` by
-    /// `eye_height`, which the window and the viewports keep.
+    /// The size SteamVR gives a game for an eye's picture. An eye's part of the stream, the window
+    /// and the viewports keep `eye_width` by `eye_height`.
     pub named_width: u32,
     pub named_height: u32,
     /// Per eye: left, right, top, bottom tangents.

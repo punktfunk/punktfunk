@@ -262,13 +262,8 @@ impl Driver {
         match (step, session) {
             (Step::Add, _) if !ffi::add_hmd(SERIAL) => ffi::log("headset add refused by vrserver"),
             (Step::Show(container), Some(s)) => {
-                let display = display_of(&s);
-                ffi::log(&format!(
-                    "headset display for session {}: {}x{} per eye, games are told {}x{}",
-                    s.session, s.eye_width, s.eye_height, display.named_width, display.named_height
-                ));
                 set_session_props(container, &s);
-                ffi::display_changed(self.id.load(Ordering::Relaxed), &display);
+                ffi::display_changed(self.id.load(Ordering::Relaxed), &display_of(&s));
             }
             _ => {}
         }
@@ -559,7 +554,24 @@ fn chaperone() -> String {
     )
 }
 
+/// The log's line for the display of a session that SteamVR is shown.
+fn display_line(s: &SessionStart) -> String {
+    let PfDisplay {
+        named_width,
+        named_height,
+        ..
+    } = display_of(s);
+    let [across, down] = s.strongest_shape;
+    format!(
+        "headset display for session {}: {}x{} per eye, games are told {named_width}x{named_height}, \
+         strongest shape {across:.3} {down:.3}",
+        s.session, s.eye_width, s.eye_height
+    )
+}
+
+/// Sets what a session changes of the headset's properties, and logs its display.
 fn set_session_props(container: u64, s: &SessionStart) {
+    ffi::log(&display_line(s));
     ffi::pf_shim_prop_f32(
         container,
         prop::DISPLAY_FREQUENCY,
@@ -660,6 +672,21 @@ mod tests {
 
     /// The headset is added once, at the first session; each later session shows its display
     /// once, and a restarted host's session 1 is new although the last host had a session 1.
+    #[test]
+    fn the_log_names_a_sessions_display() {
+        let s = SessionStart {
+            eye_width: 2000,
+            eye_height: 2040,
+            strongest_shape: [0.8, 1.0],
+            ..session(3)
+        };
+        assert_eq!(
+            display_line(&s),
+            "headset display for session 3: 2000x2040 per eye, games are told 2092x2356, \
+             strongest shape 0.800 1.000"
+        );
+    }
+
     #[test]
     fn each_new_session_shows_its_display_once() {
         let mut dev = Device::default();
