@@ -77,8 +77,6 @@ clients/apple/Sources/PunktfunkClient/Screenshots/ShotGallery.swift	Starfall Val
 clients/apple/Sources/PunktfunkClient/Screenshots/ShotGallery.swift	Studio PC
 clients/apple/Sources/PunktfunkClient/Screenshots/ShotGallery.swift	Studio PC
 clients/apple/Sources/PunktfunkClient/Screenshots/ShotGallery.swift	Studio PC
-clients/apple/Sources/PunktfunkClient/Session/DisplaySleepGuard.swift	Punktfunk streaming session
-clients/apple/Sources/PunktfunkClient/Session/DisplaySleepGuard.swift	Punktfunk streaming session
 clients/apple/Sources/PunktfunkClient/Settings/SettingsView+Sections.swift	⌘Space, ⌘Tab, Mission Control, …
 clients/apple/Sources/PunktfunkKit/Connection/HostDiscovery.swift	Punktfunk host
 clients/apple/Sources/PunktfunkKit/Connection/ProfileUnlock.swift	Face ID
@@ -97,6 +95,7 @@ clients/apple/Sources/PunktfunkKit/Demo/DemoScene.swift	Scroll left
 clients/apple/Sources/PunktfunkKit/Demo/DemoScene.swift	Scroll right
 clients/apple/Sources/PunktfunkKit/Demo/DemoScene.swift	Scroll up
 clients/apple/Sources/PunktfunkKit/Demo/DemoScene.swift	Streamed from the demo host running inside this app.
+clients/apple/Sources/PunktfunkKit/Gamepad/DualSenseHID.swift	DualSense HID · {}
 clients/apple/Sources/PunktfunkKit/Gamepad/GamepadManager.swift	Steam Controller
 clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	HORIPAD for Steam
 clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Razer Kishi Ultra
@@ -107,10 +106,11 @@ clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Steam Controller
 clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Steam Controller 2
 clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Steam Controller 2 Puck
 clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Xbox Elite Series 2
-clients/apple/Sources/PunktfunkKit/Gamepad/RumbleRenderer.swift	DualSense HID · {}
 clients/apple/Sources/PunktfunkKit/Gamepad/Sc2UsbLink.swift	— not permitted (Input Monitoring)
 clients/apple/Sources/PunktfunkKit/Support/ClientLog.swift	{}; {}) — client log bundle
 clients/apple/Sources/PunktfunkKit/Support/ClientLog.swift	… {} older lines evicted from the ring …
+clients/apple/Sources/PunktfunkKit/Support/DisplaySleepGuard.swift	Punktfunk streaming session
+clients/apple/Sources/PunktfunkKit/VR/Psvr2Tracker.swift	Psvr2Gaze(left: {}, right: {}, combined: {},
 clients/apple/Sources/PunktfunkShared/ProfileEntity.swift	Settings Preset
 clients/apple/Sources/PunktfunkShared/SessionIntents.swift	End Punktfunk Stream
 clients/apple/Sources/PunktfunkShared/SessionIntents.swift	End the current Punktfunk stream.

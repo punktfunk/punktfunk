@@ -21,9 +21,3 @@ web/src/sections/Diagnostics/Controllers/padArt.ts	Switch 2 Pro Controller
 web/src/sections/Diagnostics/Controllers/padArt.ts	Switch Pro Controller
 web/src/sections/Diagnostics/Controllers/padArt.ts	Xbox Elite Series 2
 web/src/sections/Diagnostics/Controllers/padArt.ts	Xbox Wireless Controller
-web/src/sections/Diagnostics/Logs/export.ts	DEVICE BUNDLE — {} ({}), received {}
-web/src/sections/Diagnostics/Logs/export.ts	Device timestamps come from each device's own clock and may differ from the host's.
-web/src/sections/Diagnostics/Logs/export.ts	HOST AND PLUGIN LOG
-web/src/sections/Diagnostics/Logs/export.ts	No checks reported.
-web/src/sections/Diagnostics/Logs/export.ts	No entries.
-web/src/sections/Diagnostics/Logs/export.ts	This host has no diagnostics route (it predates the checks API).

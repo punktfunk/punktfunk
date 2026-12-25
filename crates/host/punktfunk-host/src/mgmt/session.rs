@@ -341,8 +341,8 @@ pub(crate) struct SessionPlayer {
 /// Recently finished sessions
 ///
 /// What each session came to — mode, codec, bitrate, frames, bring-up, and why it ended
-/// — newest first, at most the last eight. This is the whole of what the host knows, so
-/// the answer is what a bug report should carry.
+/// — newest first, at most the last eight. `GET /diagnostics/export` with a session's `id`
+/// answers with its logs and its bitrate record.
 ///
 /// A host that has not streamed since it started answers with an empty list.
 #[utoipa::path(

@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { ArrowUpRight, Download, MessageSquareWarning } from "lucide-react";
+import { Download, MessageSquareWarning } from "lucide-react";
 import type { ClientLogMeta } from "@/api/gen/model/clientLogMeta";
 import type { LogEntry } from "@/api/gen/model/logEntry";
 import { Button } from "@/components/ui/button";
@@ -147,12 +147,9 @@ export const Following: Story = {
 		// download ("what I am looking at"). Pinned in a story so the two cannot drift back together.
 		actions: (
 			<div className="flex flex-wrap gap-2">
-				<Button asChild variant="outline">
-					<a href="https://improve.unom.io/p/punktfunk/new?kind=bug">
-						<MessageSquareWarning className="size-4" />
-						Report a problem
-						<ArrowUpRight className="size-3 shrink-0" aria-hidden />
-					</a>
+				<Button variant="outline">
+					<MessageSquareWarning className="size-4" />
+					Report a problem
 				</Button>
 				<Button variant="outline">
 					<Download className="size-4" />
