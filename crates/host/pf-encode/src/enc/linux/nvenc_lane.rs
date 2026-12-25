@@ -54,7 +54,8 @@ pub(crate) enum InPlace {
 /// The Vulkan slot device a pointer is drawn through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Slots {
-    /// Bring-up has not run: before the first session, or for good when nothing wants it.
+    /// Bring-up has not run: no pointer is wanted and no session opened yet, or for good when
+    /// nothing wants it.
     Untried,
     /// Up, and the ring is Vulkan-imported.
     Up,
@@ -107,8 +108,8 @@ impl State {
         }
     }
 
-    /// Any payload's pointer is drawn while the slot device is up, and is expected to be
-    /// before bring-up tried it.
+    /// Any payload's pointer is drawn while the slot device is up. An encoder that must draw one
+    /// brings it up at open, so `Untried` speaks only for one that need not.
     pub(crate) fn blends_cursor(&self) -> bool {
         self.blend.slots != Slots::Down
     }
@@ -883,7 +884,7 @@ mod tests {
             }
             assert_eq!(s, end, "{name}: end state");
         }
-        // The same rule in `Encoder::caps`: drawn while the slot device is up or untried.
+        // The same rule in `Encoder::caps`: a failed bring-up is the one state that draws none.
         for (slots, blends) in [(Untried, true), (Up, true), (Down, false)] {
             let s = state(OPEN, slots, SYNC);
             assert_eq!(s.blends_cursor(), blends, "blends_cursor with {slots:?}");

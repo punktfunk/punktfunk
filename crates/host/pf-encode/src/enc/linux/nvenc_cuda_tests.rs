@@ -2736,6 +2736,39 @@ fn nvenc_cuda_a_format_change_keeps_the_encodes_in_flight() {
     assert_eq!(pts, [0, 16_666_667, 33_333_334]);
 }
 
+/// Hardware: an encoder that must draw a pointer knows at open whether it can. With no Vulkan
+/// device to be had its caps say so before the first frame, while there is time to have the
+/// capture draw it.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver — run manually on the RTX box (.21)"]
+fn nvenc_cuda_caps_know_the_cursor_blend_at_open() {
+    let open = || {
+        NvencCudaEncoder::open(
+            Codec::H265,
+            PixelFormat::Nv12,
+            640,
+            360,
+            60,
+            8_000_000,
+            true,
+            8,
+            false,
+            ChromaFormat::Yuv420,
+            true,
+            4,
+            true,
+            &Knobs::from_env(),
+        )
+        .expect("open NVENC CUDA encoder")
+    };
+    let enc = open();
+    assert!(enc.vk_blend.is_some() && enc.caps().blends_cursor);
+    drop(enc);
+    let nowhere = "/nonexistent/icd.json";
+    let _env = env_guard(&[("VK_DRIVER_FILES", nowhere), ("VK_ICD_FILENAMES", nowhere)]);
+    assert!(!open().caps().blends_cursor, "no Vulkan device, no pointer");
+}
+
 /// Hardware: cursor frames stay on the stream-ordered path (`blend_ref_ordered`, ticket
 /// +2 per frame), including a bitmap change and per-frame moves.
 #[test]

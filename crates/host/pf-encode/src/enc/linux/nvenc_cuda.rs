@@ -817,7 +817,8 @@ impl NvencCudaEncoder {
     /// `format`/`cuda` are advisory: real input comes from the first captured frame, and its
     /// depth follows that frame — a 10-bit session whose capture is 8-bit must encode and label
     /// 8-bit. `hdr` is the session's colour, which a 10-bit input carries. `full_range` is the
-    /// session's range: the VUI states it, and NVENC's own RGB conversion follows it.
+    /// session's range: the VUI states it, and NVENC's own RGB conversion follows it. With
+    /// `cursor_blend` the slot device comes up here, so `caps` answers for this box.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         codec: Codec,
@@ -856,7 +857,11 @@ impl NvencCudaEncoder {
             blend_wanted: cursor_blend,
             stream_ordered_allowed: knobs.nvenc_stream_ordered,
         };
-        Ok(Self::around(s, facts))
+        let mut enc = Self::around(s, facts);
+        if cursor_blend {
+            enc.bring_up_slots();
+        }
+        Ok(enc)
     }
 
     /// The encoder around a session that has not opened.
@@ -892,6 +897,22 @@ impl NvencCudaEncoder {
             carried: VecDeque::new(),
             rpc_us: 0,
         }
+    }
+
+    /// Bring the Vulkan slot device up. Tried once per encoder: without it the ring is plain
+    /// CUDA and no pointer is drawn, which `caps` says from here on.
+    fn bring_up_slots(&mut self) {
+        self.vk_blend = cuda::make_current()
+            .and_then(|()| VkSlotBlend::new(self.s.full_range))
+            .inspect_err(|e| {
+                tracing::warn!(
+                    error = %format!("{e:#}"),
+                    "NVENC (Linux): Vulkan slot-blend bring-up failed — plain CUDA \
+                     input surfaces, cursor compositing unavailable"
+                )
+            })
+            .ok();
+        self.step(Observation::SlotDevice(self.vk_blend.is_some()));
     }
 
     fn step(&mut self, obs: Observation) -> Vec<Action> {
@@ -1129,20 +1150,10 @@ impl NvencCudaEncoder {
             let enc = self.s.handle();
             self.s.create_bitstreams()?;
 
-            // The Vulkan slot blend, tried once per encoder; without it the ring is plain CUDA.
             let forced = async_retrieve_requested();
             let plan = self.step(Observation::Opened { forced });
             if plan.contains(&Action::BringUpSlots) {
-                self.vk_blend = VkSlotBlend::new(self.s.full_range)
-                    .inspect_err(|e| {
-                        tracing::warn!(
-                            error = %format!("{e:#}"),
-                            "NVENC (Linux): Vulkan slot-blend bring-up failed — plain CUDA \
-                             input surfaces, cursor compositing unavailable"
-                        )
-                    })
-                    .ok();
-                self.step(Observation::SlotDevice(self.vk_blend.is_some()));
+                self.bring_up_slots();
             }
             let slot_fmt = slot_fmt_of(self.s.buffer_fmt);
             self.build_ring(enc, slot_fmt)?;
@@ -2379,9 +2390,10 @@ impl Encoder for NvencCudaEncoder {
     }
 
     /// The slot device and the convert worker, with its bridge, go to the next encoder: their
-    /// bring-up is most of an open's time. Both convert at the range they were made for, so a
-    /// session at another range gets its own. A dead worker stays here: the next encoder would
-    /// count its death against the pool it was lent.
+    /// bring-up is most of an open's time, so the next one opens without a slot device of its
+    /// own. Both convert at the range they were made for, so a session at another range gets its
+    /// own. A dead worker stays here: the next encoder would count its death against the pool it
+    /// was lent.
     fn hand_over(&mut self, p: &OpenParams) -> Option<Box<dyn Encoder>> {
         let s = &self.s;
         let same = (p.codec, p.width, p.height, p.full_range)
@@ -2400,12 +2412,13 @@ impl Encoder for NvencCudaEncoder {
             p.bit_depth,
             p.hdr,
             p.chroma,
-            p.cursor_blend,
+            false,
             p.slices,
             p.full_range,
             &Knobs::from_env(),
         )
         .ok()?;
+        next.facts.blend_wanted = p.cursor_blend;
         // SAFETY: encode thread, between submit/poll. `teardown` no-ops a closed session.
         if !unsafe { self.teardown() } {
             return None;
@@ -2413,6 +2426,8 @@ impl Encoder for NvencCudaEncoder {
         if let Some(vk) = self.vk_blend.take() {
             next.vk_blend = Some(vk);
             next.step(Observation::SlotDevice(true));
+        } else if p.cursor_blend {
+            next.bring_up_slots();
         }
         next.worker = self.worker.take().filter(|w| !w.dead());
         Some(Box::new(next))
