@@ -239,8 +239,9 @@ impl EncodeConfig {
         self.bitrate_bps.min(u64::from(u32::MAX)) as u32
     }
 
-    /// `AVEncCommonBufferSize`, in bits as FFmpeg passes it. Microsoft's encoder pages say
-    /// bytes; `mf_live_buffer_size_unit` shows which one an MFT reads.
+    /// `AVEncCommonBufferSize`, in bits as FFmpeg passes it. Intel's MFTs read bytes, so theirs
+    /// is eight frames; NVIDIA's ignore it. Bytes are no option: Intel's HEVC MFT fails the next
+    /// input when a frame does not fit (`mf_live_buffer_size_unit`).
     fn vbv_bits(&self) -> u32 {
         (self.bitrate_bps as f64 / f64::from(self.fps.max(1)) * self.vbv_frames)
             .clamp(1.0, f64::from(u32::MAX)) as u32
@@ -374,10 +375,9 @@ const fn pack2(hi: u32, lo: u32) -> u64 {
 /// The capture video processor's NV12 is BT.709 at `cfg.full_range`. Tagged on both types so
 /// the MFT writes it into the SPS colour description.
 ///
-/// AMD's MFT gets the tags too. A client reads a stream without them as studio range, so a
-/// full-range stream would show crushed blacks and clipped whites. Chromium leaves the tags out
-/// because they crashed AMD's MFT (its commit `4c2d1fdf61`); whether they still do is open until
-/// `mf_live_colour_description` runs on an AMD GPU.
+/// AMD's MFT gets the tags too, though Chromium leaves them out for it. A client reads a stream
+/// without them as studio range, so a full-range stream would show crushed blacks and clipped
+/// whites. NVIDIA's HEVC MFT ignores the range tag: `mf_live_colour_description` fails there.
 fn tag_bt709(t: &IMFMediaType, cfg: &EncodeConfig) -> Result<()> {
     let range = if cfg.full_range {
         MFNominalRange_0_255
@@ -1586,7 +1586,14 @@ mod tests {
                 }),
                 cursor: None,
             };
-            enc.submit(&frame).expect("submit");
+            match enc.submit(&frame) {
+                // A rate buffer too large for the MFT: what came out so far is the answer.
+                Err(e) if live.noise => {
+                    println!("{codec:?}: stopped at frame {i}: {e:#}");
+                    return Some(aus);
+                }
+                r => r.expect("submit"),
+            }
             if let Some(au) = enc.poll().expect("poll") {
                 push(au);
             }
@@ -1727,7 +1734,13 @@ mod tests {
             noise: true,
         };
         for codec in [Codec::H264, Codec::H265] {
-            for (size, frames) in [("bits / 8", 0.125), ("bits", 1.0), ("bits * 8", 8.0)] {
+            for (size, frames) in [
+                ("bits / 8", 0.125),
+                ("bits / 4", 0.25),
+                ("bits / 2", 0.5),
+                ("bits", 1.0),
+                ("bits * 8", 8.0),
+            ] {
                 let Some(aus) = drive_live(codec, live, 180, |enc, i| {
                     if i == 0 {
                         enc.vbv_frames = frames;
@@ -1735,11 +1748,13 @@ mod tests {
                 }) else {
                     return;
                 };
-                let largest = |aus: &[AuMeta]| aus.iter().map(|a| a.data.len()).max();
+                let sizes: Vec<_> = aus.iter().map(|a| a.data.len()).collect();
                 println!(
-                    "{codec:?} {size}: key frame {} bytes, largest unit after it {:?} bytes",
-                    aus[0].data.len(),
-                    largest(&aus[1..])
+                    "{codec:?} {size}: {} units, first {:?}, largest {:?}, mean {}",
+                    sizes.len(),
+                    &sizes[..sizes.len().min(6)],
+                    sizes.iter().max(),
+                    sizes.iter().sum::<usize>() / sizes.len().max(1)
                 );
             }
         }

@@ -901,6 +901,10 @@ fn amf_av1_states_the_sessions_size_live() {
         eprintln!("skipping: no AMD adapter on this box");
         return;
     };
+    if !probe_can_encode_on(&device, Codec::Av1) {
+        eprintln!("skipping: this AMD GPU encodes no AV1");
+        return;
+    }
     let mut wrong = Vec::new();
     for (w, h) in [(1920u32, 1080u32), (2340, 1080)] {
         let tex = nv12_texture(&device, w, h, None, BIND_SR);
