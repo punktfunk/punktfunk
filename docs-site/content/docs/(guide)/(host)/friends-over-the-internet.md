@@ -31,6 +31,11 @@ The stream then starts on your friend's device. On a host with several profiles,
 who is playing, like on any paired device, and can open every profile that isn't locked:
 [Lock a profile](/docs/profiles#lock-a-profile).
 
+On a host with [seats](/docs/profiles#what-a-seat-can-do), the profile your friend picks decides
+where they play. Your own profile is your desktop. Any other profile is its seat, and your friend
+sees that seat's screen: with **My screen** they share it with whoever plays there, and with
+**A screen of their own** a seat in use tells them it is busy.
+
 The stream never passes through the [invite server](/docs/how-it-works#a-friend-outside-your-network):
 [what the server learns](/docs/security#what-the-invite-server-learns).
 
@@ -95,7 +100,7 @@ friend's side in detail: [Join a friend's host](/docs/pairing#join-a-friends-hos
 | What stands in the way | What to do |
 |---|---|
 | Your friend's app says **Couldn't connect directly from this network** | They try another network, such as Wi-Fi instead of mobile data. The direct path uses IPv4 and works through ordinary home routers. Some mobile carriers, hotels and campuses block it, and Punktfunk has no relay to go around them. If no other network is at hand, use [another way](#other-ways-in). |
-| Your friend has a TV, a console, a Vision Pro or only a browser, or your host has [seats](/docs/profiles) turned on | Invites don't work there yet. Use [another way](#other-ways-in). |
+| Your friend has a TV, a console, a Vision Pro or only a browser | Invites don't work there yet. Use [another way](#other-ways-in). |
 | Your host runs with `--open` | Turn pairing [back on](/docs/security#pairing-policy-open-hosts-and-trust-on-first-use). An open host makes no invites. |
 | The invite's row says **Couldn't reach the invite server** or **Couldn't reach your invite server** | Check the host's internet connection, or the address of your own server in **Host** → **Network**. |
 
