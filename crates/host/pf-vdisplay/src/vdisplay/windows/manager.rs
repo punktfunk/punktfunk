@@ -2641,13 +2641,7 @@ impl VirtualDisplayManager {
         mode: Mode,
         client_fp: Option<[u8; 32]>,
     ) -> Option<VirtualOutput> {
-        let own = match (
-            process_slot_plan(),
-            resolve_slot_id(client_fp, (mode.width, mode.height)),
-        ) {
-            (Ok(plan), Ok(slot)) => plan.own_slot(slot),
-            _ => None,
-        };
+        let own = joiners_own_slot(client_fp, mode);
         let mut inner = self.transition();
         let slot = inner
             .slots
@@ -3166,6 +3160,19 @@ pub(crate) fn shared(generation: u64) -> bool {
         .is_some_and(|m| m.view.lock().unwrap().shared(generation))
 }
 
+/// The slot a joiner at `mode` would hold alone. `None` when it is one other clients share.
+fn joiners_own_slot(client_fp: Option<[u8; 32]>, mode: Mode) -> Option<u32> {
+    let slot = resolve_slot_id(client_fp, (mode.width, mode.height)).ok()?;
+    process_slot_plan().ok()?.own_slot(slot)
+}
+
+/// The render GPU of the live monitor [`VirtualDisplayManager::join`] would share with
+/// `client_fp` at `mode`, as the last commit left it.
+pub fn joined_gpu(client_fp: Option<[u8; 32]>, mode: Mode) -> Option<LUID> {
+    let own = joiners_own_slot(client_fp, mode);
+    VDM.get()?.view.lock().unwrap().joined_gpu(own, mode)
+}
+
 /// The device on each virtual monitor of a group that keeps the host's monitors off, as the
 /// last commit left them.
 pub(crate) fn dark_devices() -> Vec<Option<[u8; 32]>> {
@@ -3324,6 +3331,27 @@ mod tests {
         inner.group.ccd_saved = Some((Vec::new(), Vec::new()));
         inner.group.ccd_exclusive = true;
         inner
+    }
+
+    /// A joiner reads the GPU of the display it will share: the oldest live one of its size that
+    /// is not its own slot's, else the oldest of any size. A kept display is nobody's to join.
+    #[test]
+    fn a_joiner_reads_the_shared_displays_gpu() {
+        let gpu = |low| LUID {
+            LowPart: low,
+            HighPart: 0,
+        };
+        let mut inner = exclusive_group(&[1, 2, 3]);
+        for (id, slot) in &mut inner.slots {
+            slot.mon.render_pin = Some(gpu(*id));
+        }
+        inner.slots.get_mut(&3).unwrap().mon.mode = m(2560, 1440, 60);
+        let read = |inner: &MgrInner, own, mode| super::View::of(inner).joined_gpu(own, mode);
+        assert_eq!(read(&inner, None, m(1920, 1080, 120)), Some(gpu(1)));
+        assert_eq!(read(&inner, Some(1), m(1920, 1080, 60)), Some(gpu(2)));
+        assert_eq!(read(&inner, None, m(2560, 1440, 60)), Some(gpu(3)));
+        inner.slots.get_mut(&1).unwrap().life = lifecycle::State::Pinned;
+        assert_eq!(read(&inner, None, m(1280, 720, 60)), Some(gpu(2)));
     }
 
     /// A manager on fakes with a control device already cached, so no open runs. Leaked for
