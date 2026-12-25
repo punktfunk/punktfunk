@@ -619,6 +619,36 @@ fn a_games_root_follows_the_remembered_pick_after_the_stream() {
     assert_eq!(library_fetches(&s.bus), 0, "asked once");
 }
 
+/// A connect that ends over a Games root whose card remembers another profile by now leaves no
+/// frame with the shelf of the last one.
+#[test]
+fn a_games_root_follows_the_remembered_pick_in_the_call_that_ends_the_connect() {
+    let row = hosts().remove(0);
+    let (mut s, console, _library) = shell(vec![Screen::Library(LibraryScreen::new(&row))]);
+    s.fake_clock = Some((10.0, 0.0));
+    s.sync();
+    s.connect_step(crate::core::connect::Event::Press {
+        intent: Box::new(ConnectIntent::to_host(&row, None)),
+        ask: crate::screens::ProfileAsk::of(&row),
+        relist: Some("No such profile.".into()),
+    });
+    s.bus.drain();
+    let mut rows = hosts();
+    rows[0].profile = pick("kid", "Kid");
+    console.set_hosts(rows.clone());
+    s.sync();
+    assert_eq!(
+        library_fetches(&s.bus),
+        0,
+        "the shelf under a connect stays"
+    );
+    console.set_profiles("aa11", ProfilesAnswer::Failed("busy".into()));
+    s.sync();
+    assert!(!s.dialing(), "the refusal stands");
+    assert!(matches!(s.stack.as_slice(), [Screen::Library(l)] if l.shelf_of(&rows[0])));
+    assert_eq!(library_fetches(&s.bus), 1);
+}
+
 /// Under a field already up, the ask's card is up at once, and the dial's card keeps it.
 #[test]
 fn a_covered_connect_keeps_its_card_through_the_ask() {

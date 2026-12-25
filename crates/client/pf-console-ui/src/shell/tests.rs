@@ -775,6 +775,57 @@ fn a_pairing_result_stays_with_its_own_host() {
     );
 }
 
+/// A shell whose Pair screen, over the root `under`, has sent the request that the console then
+/// answers with a pairing. Nothing has read the answer yet.
+fn paired_over(under: Screen, root_targets: Option<usize>) -> Shell {
+    let rows = hosts();
+    let pair = crate::screens::pair::Pair::new(&rows[1], "deck", crate::screens::pair::Offer::Any);
+    let stack = vec![under, Screen::Pair(crate::view::Hosted::of(pair))];
+    let (mut s, console, _library) = shell(stack);
+    s.sync();
+    s.handle_menu(MenuEvent::Confirm);
+    let mut sent = s.bus.drain().into_iter();
+    let req = sent.find_map(|c| match c {
+        ConsoleCmd::RequestAccess { req, .. } => Some(req),
+        _ => None,
+    });
+    s.root_targets = root_targets;
+    console.set_pair(PairStatus {
+        req: req.expect("the screen sent its request"),
+        phase: PairPhase::Paired {
+            key: rows[1].key.clone(),
+        },
+    });
+    s
+}
+
+/// The pairing that closes its screen has Home ask for its games before the next frame.
+#[test]
+fn home_asks_for_its_games_in_the_call_that_closes_the_pair_screen() {
+    let mut s = paired_over(Screen::Home(HomeScreen::new()), None);
+    s.sync();
+    assert!(matches!(s.stack.as_slice(), [Screen::Home(_)]));
+    let sent = s.bus.drain();
+    let games = |c: &&ConsoleCmd| matches!(c, ConsoleCmd::FetchLibrary { .. });
+    assert_eq!(sent.iter().filter(games).count(), 1);
+}
+
+/// A root that shows again has its focus settled before the next frame: on the strip with nothing
+/// to focus, and back in the root with something.
+#[test]
+fn focus_settles_in_the_call_that_brings_the_root_back() {
+    let players = || Screen::Players(Hosted::of(crate::screens::players::PlayersScreen::default()));
+    let mut s = paired_over(players(), Some(0));
+    s.sync();
+    assert!(matches!(s.stack.as_slice(), [Screen::Players(_)]));
+    assert!(s.strip_focus, "nothing to focus");
+    let mut s = paired_over(players(), Some(3));
+    (s.strip_focus, s.strip_parked) = (true, true);
+    s.sync();
+    assert!(matches!(s.stack.as_slice(), [Screen::Players(_)]));
+    assert!(!s.strip_focus, "three targets take it back");
+}
+
 /// Y on a pinned card must carry that preset into the library. Falling back to the
 /// host default would ignore the pin, which is why the card exists.
 #[test]

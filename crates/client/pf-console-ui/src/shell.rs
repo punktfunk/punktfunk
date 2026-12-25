@@ -751,10 +751,10 @@ impl Shell {
         let wanted = |fp: &str| self.waits_on_profiles(fp) || asked.iter().any(|f| f == fp);
         events.sync(&self.now(), scans, wanted);
         self.events = events;
-        // The order is the queue's, and it matters: the hosts before what names one of them, a
-        // wake that failed before the list its seat waits for, a wake that dials before the games
-        // under it are fetched, and a deadline after every slot, so an answer beats its limit.
-        while let Some(event) = self.events.next(self.t()) {
+        // The order is the queue's, and it matters: hosts before what names one, a failed wake
+        // before the list its seat waits for, a slot before a deadline, so an answer beats its limit,
+        // and the stage last, so that the frame after this call shows what the events led to.
+        while let Some(event) = self.events.next(self.t(), self.stage()) {
             self.on(event);
         }
     }
@@ -782,18 +782,21 @@ impl Shell {
             readings: testing.is_some(),
             licenses: matches!(top, Some(Screen::Licenses(l)) if l.waiting()),
             shelf: top.is_some_and(|s| s.shelf().is_some()) && !self.launch_asks(),
-            stage: Stage {
-                home: matches!(self.stack.as_slice(), [Screen::Home(_)]),
-                games: matches!(self.stack.as_slice(), [Screen::Library(_)]),
-                dialing: self.dialing(),
-            },
-            unsettled: self.wants_home_games() || self.focus_goes().is_some(),
             unlisted: match &self.connect {
                 Connect::Connecting(c) => c.unlisted.as_ref().map(|host| host.id.as_str()),
                 _ => None,
             },
             title: (self.connect.asks_after()).map(|l| (l.host.id.as_str(), l.local)),
             hidden,
+        }
+    }
+
+    fn stage(&self) -> Stage {
+        Stage {
+            home: matches!(self.stack.as_slice(), [Screen::Home(_)]),
+            games: matches!(self.stack.as_slice(), [Screen::Library(_)]),
+            dialing: self.dialing(),
+            unsettled: self.wants_home_games() || self.focus_goes().is_some(),
         }
     }
 
@@ -806,7 +809,6 @@ impl Shell {
                 home::arrange(&mut self.hosts, &self.settings);
                 self.catch_up();
                 self.ask_pictures();
-                self.pair_moved();
             }
             Event::Notice(text) => self.show_toast(text),
             Event::DeviceCode(code) => self.device.code = Some(code),
