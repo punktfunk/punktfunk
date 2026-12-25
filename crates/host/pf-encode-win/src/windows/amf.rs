@@ -1171,6 +1171,8 @@ struct Live {
     held: VecDeque<ID3D11Texture2D>,
     /// The `*InHDRMetadata` this `Init` holds; pushed again on a change.
     hdr_pushed: Option<pf_frame::HdrMeta>,
+    /// The driver refused a forced picture type on this `Init`, and the log has said so.
+    force_refused: bool,
     /// Driver accepted intra-refresh — gates [`EncoderCaps::intra_refresh`].
     ir_active: bool,
     /// Driver accepted LTR. Mutually exclusive with intra-refresh; a requested intra-refresh
@@ -1601,6 +1603,7 @@ impl AmfEncoder {
             next: 0,
             held: VecDeque::new(),
             hdr_pushed,
+            force_refused: false,
             ir_active,
             ltr_active,
             ltr_keep,
@@ -2091,26 +2094,36 @@ impl AmfEncoder {
                 AmfVariant::from_i64(self.props.force_idr_value),
             );
             if r != sys::AMF_OK {
-                tracing::warn!(
-                    result = result_name(r),
-                    amf_code = r,
-                    "AMF forced-keyframe picture type rejected"
-                );
+                if !std::mem::replace(&mut live.force_refused, true) {
+                    tracing::warn!(
+                        result = result_name(r),
+                        amf_code = r,
+                        "AMF forced-keyframe picture type rejected — asking again on the next frame"
+                    );
+                }
                 // Only the component's first frame is an IDR without the property; flagging
-                // any other AU a keyframe hands the client a join point that is not one.
+                // any other AU a keyframe hands the client a join point that is not one. The
+                // request stands until a frame takes it.
                 forced = opening;
+                self.force_kf = !opening;
             }
-            match self.codec {
-                Codec::H264 => {
-                    let _ = surf.set_property(h!("InsertSPS"), AmfVariant::from_bool(true));
-                    let _ = surf.set_property(h!("InsertPPS"), AmfVariant::from_bool(true));
-                }
-                Codec::H265 => {
-                    let _ = surf.set_property(h!("HevcInsertHeader"), AmfVariant::from_bool(true));
-                }
+            let headers: &[&HSTRING] = match self.codec {
+                Codec::H264 => &[h!("InsertSPS"), h!("InsertPPS")],
+                Codec::H265 => &[h!("HevcInsertHeader")],
                 // KEY_FRAME_ALIGNED already puts a sequence header OBU on every key frame.
-                Codec::Av1 => {}
+                Codec::Av1 => &[],
                 Codec::PyroWave => unreachable!("PyroWave never opens the AMF backend"),
+            };
+            for name in headers {
+                let r = surf.set_property(name, AmfVariant::from_bool(true));
+                if r != sys::AMF_OK {
+                    tracing::warn!(
+                        property = %name,
+                        result = result_name(r),
+                        amf_code = r,
+                        "AMF parameter-set flag rejected"
+                    );
+                }
             }
         }
         // LTR mark/force decided above. Best-effort: reject leaves the client on IDR fallback.
