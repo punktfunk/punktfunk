@@ -38,6 +38,11 @@ pub const POOL: usize = 8;
 
 const DISABLE: u32 = nv::NV_ENC_SPLIT_ENCODE_MODE::NV_ENC_SPLIT_DISABLE_MODE as u32;
 
+/// `NV_ENC_ERR_ENCODER_BUSY` asks for the same picture again after a few milliseconds. Three
+/// waits of 2 ms stay under half a frame at 60 fps.
+const BUSY_RETRIES: u32 = 3;
+const BUSY_WAIT: Duration = Duration::from_millis(2);
+
 /// `PUNKTFUNK_NVENC_ASYNC=1`: two-thread retrieve from session open.
 pub fn async_retrieve_requested() -> bool {
     crate::knobs::get().nvenc_async == 1
@@ -291,13 +296,13 @@ pub struct Opened<H> {
 
 /// NVENC rejects `initialize_encoder` above the codec level's bitrate. Open at `requested` (or
 /// the `cached` ceiling below it), then isolate a split rejection by retrying split-disabled,
-/// then bisect `[FLOOR, target]` to within 20 Mbps, then try the floor without split.
+/// then bisect `[FLOOR, target]` to within 20 Mbps. A driver that refuses the split even at the
+/// floor refuses it at every rate, so the search runs again without it.
 ///
-/// Only a param/caps rejection means "above the ceiling"; any other error ends the search, so
-/// a transient failure never caches a bogus ceiling. The search holds the best session while it
-/// opens the next, so the session cap can end it: that returns the session in hand, with no
-/// ceiling, and the error only when nothing is held. A floor that opened only after dropping
-/// split proves nothing about the bitrate, so it caches none.
+/// Only a param/caps rejection means "no split" or "above the ceiling"; any other error ends the
+/// search, so a transient failure never drops the split or caches a bogus ceiling. The search
+/// holds the best session while it opens the next, so the session cap can end it: that returns
+/// the session in hand, with no ceiling, and the error only when nothing is held.
 pub fn open_at_ceiling<H>(
     requested: u64,
     split_mode: u32,
@@ -326,11 +331,11 @@ pub fn open_at_ceiling<H>(
     // AV1 can reject AUTO split as INVALID_PARAM, which reads like a bitrate cap and would
     // fail even at the floor.
     let mut used_split = split_mode;
-    if probe.is_err() && split_mode != DISABLE {
-        if let Ok(h) = open(target, DISABLE) {
+    if split_mode != DISABLE && matches!(&probe, Err(e) if nvenc_status::is_param_rejection(e)) {
+        probe = open(target, DISABLE);
+        if probe.is_ok() {
             tracing::warn!("NVENC: split-encode rejected by codec/config — disabled");
             used_split = DISABLE;
-            probe = Ok(h);
         }
     }
     match probe {
@@ -345,47 +350,48 @@ pub fn open_at_ceiling<H>(
         Err(e) if !nvenc_status::is_param_rejection(&e) => return Err(e),
         Err(_) => {}
     }
-    // `lo` is the highest known-good rate (the floor assumed), `hi` the lowest rejected.
-    let (mut lo, mut hi) = (FLOOR_BPS, target);
-    let mut best: Option<(H, u64)> = None;
-    let mut proven = true;
-    while hi > lo + CLAMP_TOL_BPS {
-        let mid = lo + (hi - lo) / 2;
-        match open(mid, used_split) {
-            Ok(h) => {
-                if let Some((old, _)) = best.replace((h, mid)) {
-                    destroy(old);
+    // The best session at `split`, its rate, and whether that rate is a proven ceiling.
+    let mut search = |split: u32| -> Result<(H, u64, bool)> {
+        // `lo` is the highest known-good rate (the floor assumed), `hi` the lowest rejected.
+        let (mut lo, mut hi) = (FLOOR_BPS, target);
+        let mut best: Option<(H, u64)> = None;
+        while hi > lo + CLAMP_TOL_BPS {
+            let mid = lo + (hi - lo) / 2;
+            match open(mid, split) {
+                Ok(h) => {
+                    if let Some((old, _)) = best.replace((h, mid)) {
+                        destroy(old);
+                    }
+                    lo = mid;
                 }
-                lo = mid;
-            }
-            Err(e) if nvenc_status::is_param_rejection(&e) => hi = mid,
-            Err(e) => {
-                let Some((_, kept_bps)) = &best else {
-                    return Err(e);
-                };
-                tracing::warn!(
-                    error = %format!("{e:#}"),
-                    kept_mbps = kept_bps / 1_000_000,
-                    "NVENC bitrate search ended early — keeping the open session"
-                );
-                proven = false;
-                break;
+                Err(e) if nvenc_status::is_param_rejection(&e) => hi = mid,
+                Err(e) => {
+                    let Some((h, kept_bps)) = best else {
+                        return Err(e);
+                    };
+                    tracing::warn!(
+                        error = %format!("{e:#}"),
+                        kept_mbps = kept_bps / 1_000_000,
+                        "NVENC bitrate search ended early — keeping the open session"
+                    );
+                    return Ok((h, kept_bps, false));
+                }
             }
         }
-    }
-    let (handle, bps) = match best {
-        Some(b) => b,
-        None => match open(FLOOR_BPS, used_split) {
-            Ok(h) => (h, FLOOR_BPS),
-            Err(_) => {
-                let h = open(FLOOR_BPS, DISABLE)
-                    .context("NVENC initialize_encoder rejected even at the floor bitrate")?;
-                used_split = DISABLE;
-                proven = false;
-                (h, FLOOR_BPS)
-            }
-        },
+        if let Some((h, bps)) = best {
+            return Ok((h, bps, true));
+        }
+        let h = open(FLOOR_BPS, split)
+            .context("NVENC initialize_encoder rejected even at the floor bitrate")?;
+        Ok((h, FLOOR_BPS, true))
     };
+    let mut found = search(used_split);
+    if used_split != DISABLE && matches!(&found, Err(e) if nvenc_status::is_param_rejection(e)) {
+        tracing::warn!("NVENC: split-encode rejected at every bitrate — disabled");
+        used_split = DISABLE;
+        found = search(DISABLE);
+    }
+    let (handle, bps, proven) = found?;
     tracing::warn!(
         requested_mbps = requested / 1_000_000,
         clamped_mbps = bps / 1_000_000,
@@ -431,8 +437,14 @@ pub struct Live {
     /// on the frame after it (`wave_queued`).
     pub wave_spoiled: bool,
     pub wave_queued: bool,
-    /// Last invalidated ref range. Dedupes the client's resends of one loss.
+    /// The range the last anchor answered. Dedupes the client's resends of one loss.
     pub last_rfi_range: Option<(i64, i64)>,
+    /// Nothing before this wire index is a short-term anchor. An IDR sets it, having flushed the
+    /// DPB, and so does an anchor on a kept long-term picture: the driver still counts the
+    /// damaged pictures before that one as valid.
+    anchor_floor: i64,
+    /// Wire index of the last IDR. It healed every loss before it.
+    last_idr: i64,
     /// `distrust_references` latched, at this wire index: a resident reference may predict
     /// from a hole the client decoded against. No picture anchors a loss until an IDR
     /// flushes the DPB or the client confirms a frame from that index on.
@@ -473,6 +485,8 @@ impl Default for Live {
             wave_spoiled: false,
             wave_queued: false,
             last_rfi_range: None,
+            anchor_floor: 0,
+            last_idr: 0,
             distrusted: None,
             ltr_slots: Vec::new(),
             ltr_next: 0,
@@ -499,6 +513,9 @@ pub struct NvSession {
     /// [`session_wave_cycle`] as the session opened. The recovery policy reads it every frame,
     /// and the open and every reconfigure present the same `intraRefreshCnt`.
     cycle: u32,
+    /// `NV_ENC_CAPS_SUPPORT_INTRA_REFRESH`; assumed until `query_caps`. Without it the open
+    /// refuses the intra refresh config as a bad parameter at every bitrate.
+    intra_refresh: bool,
     /// Post-clamp target: the open ladder and reconfigure both write what the session runs at.
     pub bitrate_bps: u64,
     pub buffer_fmt: nv::NV_ENC_BUFFER_FORMAT,
@@ -600,6 +617,7 @@ impl NvSession {
             height,
             fps,
             cycle: session_wave_cycle(codec, height, fps),
+            intra_refresh: true,
             bitrate_bps,
             buffer_fmt: nv::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12,
             bit_depth: 8,
@@ -670,9 +688,13 @@ impl NvSession {
     }
 
     /// Frames a forced intra refresh wave takes on this session ([`session_wave_cycle`]),
-    /// latched when it opens.
+    /// latched when it opens. 0 on a GPU without intra refresh.
     pub fn wave_cycle(&self) -> u32 {
-        self.cycle
+        if self.intra_refresh {
+            self.cycle
+        } else {
+            0
+        }
     }
 
     /// How this session recovers. The driver owns the sweep: it ignores a re-force mid-sweep,
@@ -765,6 +787,7 @@ impl NvSession {
         // wider than the hardware and silently encodes narrower (`max_forced_split_mode`).
         let engines = cap(C::NV_ENC_CAPS_NUM_ENCODER_ENGINES);
         let max_ltr = cap(C::NV_ENC_CAPS_NUM_MAX_LTR_FRAMES);
+        let intra_refresh = cap(C::NV_ENC_CAPS_SUPPORT_INTRA_REFRESH) != 0;
         // SAFETY: the probe session opened above; this is its only destroy.
         let _ = unsafe { (self.api.destroy_encoder)(enc) };
 
@@ -786,6 +809,7 @@ impl NvSession {
         self.custom_vbv = custom_vbv != 0;
         self.subframe_cap = subframe != 0;
         self.encoder_engines = engines.max(0) as u32;
+        self.intra_refresh = intra_refresh;
         let ltr_codec = matches!(self.codec, Codec::H264 | Codec::H265);
         self.ltr_frames = if self.rfi_supported && ltr_codec {
             (max_ltr.max(0) as u32).min(super::nvenc_core::LTR_FRAMES)
@@ -1199,9 +1223,10 @@ impl NvSession {
     }
 
     /// Map `input.reg`, author this frame's pic params (forced IDR, recovery anchor, wave
-    /// start, HDR SEI on every IDR) and submit it into bitstream [`Self::slot`]. The frame's
-    /// plan is spent only once the picture is queued ([`Self::spend`]): a failed encode
-    /// leaves the session as it was, and the retry is the same frame.
+    /// start, HDR SEI on every IDR) and submit it into bitstream [`Self::slot`]. A busy engine
+    /// gets the picture again, [`BUSY_RETRIES`] times. The frame's plan is spent only once the
+    /// picture is queued ([`Self::spend`]): a failed encode leaves the session as it was, and
+    /// the retry is the same frame.
     ///
     /// # Safety
     /// The session is open, `input.reg` is registered on it, and its surface holds this frame
@@ -1295,8 +1320,8 @@ impl NvSession {
             }
         }
 
-        // The wave's start frame: the driver sweeps the picture over `cycle` frames from here,
-        // one union arm per codec. Zero on every other frame. Union-arm writes are safe.
+        // The wave's start frame: the driver sweeps the picture over `cycle` frames from here.
+        // Zero on every other frame. AV1 never waves. Union-arm writes are safe.
         let force_cnt = wave.filter(|w| w.index == 0).map_or(0, |w| w.cycle);
         match self.codec {
             Codec::H265 => {
@@ -1309,11 +1334,7 @@ impl NvSession {
                     .h264PicParams
                     .forceIntraRefreshWithFrameCnt = force_cnt;
             }
-            Codec::Av1 => {
-                pic.codecPicParams
-                    .av1PicParams
-                    .forceIntraRefreshWithFrameCnt = force_cnt;
-            }
+            Codec::Av1 => {}
             Codec::PyroWave => unreachable!("PyroWave never opens the direct-NVENC backend"),
         }
         if let Some((mark, force)) = ltr {
@@ -1354,9 +1375,21 @@ impl NvSession {
             }
         }
         let tp = Instant::now();
-        // SAFETY: the session is open; `pic` names the mapping above and a pool bitstream, and
-        // the SEI scratch it points at lives until this sync call returns.
-        if let Err(e) = unsafe { (self.api.encode_picture)(self.encoder, &mut pic) }.nv_ok() {
+        let mut busy = 0;
+        let status = loop {
+            // SAFETY: the session is open; `pic` names the mapping above and a pool bitstream,
+            // and the SEI scratch it points at lives until this sync call returns.
+            let status = unsafe { (self.api.encode_picture)(self.encoder, &mut pic) };
+            if status != nv::NVENCSTATUS::NV_ENC_ERR_ENCODER_BUSY || busy == BUSY_RETRIES {
+                break status;
+            }
+            busy += 1;
+            std::thread::sleep(BUSY_WAIT);
+        };
+        if busy > 0 {
+            tracing::debug!(busy, ?status, "NVENC engine busy at submit");
+        }
+        if let Err(e) = status.nv_ok() {
             // Nothing owns the mapping yet; left mapped, the slot's next map fails too.
             // SAFETY: the mapping made above on this session, unmapped once.
             let _ = unsafe { (self.api.unmap_input_resource)(self.encoder, mp.mappedResource) };
@@ -1394,11 +1427,15 @@ impl NvSession {
         })
     }
 
-    /// Frame `ts` is queued: spend what its plan took. A forced IDR flushes the DPB, so every
-    /// later reference is clean again and nothing before it stays in a wave's span.
+    /// Frame `ts` is queued: spend what its plan took. An IDR flushes the DPB, so no later
+    /// anchor lies before it. A forced one also ends the distrust, and nothing before it stays
+    /// in a wave's span.
     fn spend(&mut self, ts: i64, idr: bool, plan: FramePlan, ltr: Option<LtrStep>) {
         self.frame_idx = ts + 1;
         self.pending_anchor = false;
+        if idr {
+            (self.last_idr, self.anchor_floor) = (ts, ts);
+        }
         if std::mem::take(&mut self.force_kf) {
             self.distrusted = None;
             self.wave_span = self.wave_span.map(|(s, close)| (s, close.min(ts)));
@@ -1482,14 +1519,18 @@ impl NvSession {
         }
     }
 
-    /// Empty every long-term slot a loss from `first` reached. Outside confirmed references
-    /// each later picture chains from the lost one; under them the floor's own acks decide.
+    /// Empty every long-term slot a loss from `first` reached: each later picture chains from
+    /// the lost one.
     fn taint_ltr_from(&mut self, first: i64) {
+        self.keep_ltr(|w| w < first);
+    }
+
+    /// Empty every long-term slot whose picture fails `clean`. Under confirmed references the
+    /// slots stay: there the floor's own acks decide.
+    fn keep_ltr(&mut self, clean: impl Fn(i64) -> bool) {
         if self.reference_floor.is_none() {
             for w in &mut self.live.ltr_slots {
-                if w.is_some_and(|w| w >= first) {
-                    *w = None;
-                }
+                *w = w.filter(|&w| clean(w));
             }
         }
     }
@@ -1497,7 +1538,8 @@ impl NvSession {
     /// A loss the short-term window no longer reaches: the newest long-term picture before it
     /// becomes the next frame's only reference, which the client holds however late the report
     /// came. Under confirmed references only a confirmed one qualifies. `None` when none
-    /// predates the loss, or `first` is not yet coded.
+    /// predates the loss, or `first` is not yet coded. The driver is not told about the damaged
+    /// pictures, so the range and [`Live::anchor_floor`] keep the planner off them.
     fn force_kept(&mut self, first: i64) -> Option<bool> {
         if first < 0 || first >= self.frame_idx {
             return None;
@@ -1512,6 +1554,8 @@ impl NvSession {
             .max_by_key(|&(_, w)| w)?;
         self.live.ltr_force = Some(slot);
         self.pending_anchor = true;
+        self.last_rfi_range = Some((first, self.frame_idx - 1));
+        self.anchor_floor = self.frame_idx;
         tracing::debug!(
             first,
             slot,
@@ -1821,26 +1865,37 @@ impl NvSession {
     }
 
     /// The loop withdrew its trust in every resident reference
-    /// ([`crate::codec::Encoder::distrust_references`]).
+    /// ([`crate::codec::Encoder::distrust_references`]). An anchor not yet coded names one of
+    /// them, so it is dropped. A long-term picture the client did not confirm may hold the
+    /// damage, so its slot goes: the latch ends before the picture does.
     pub fn distrust(&mut self) {
         self.distrusted = Some(self.frame_idx);
+        self.pending_anchor = false;
+        self.live.ltr_force = None;
+        let confirmed = self.confirmed;
+        self.keep_ltr(|w| confirmed.is_some_and(|c| c.contains(w)));
     }
 
     /// Range RFI ([`plan_range_recovery`]) with the wave as the no-anchor answer: distrusted
-    /// references anchor nothing, and a wave needs no anchor. `false` = the caller forces an
-    /// IDR: no session, no GPU support, or no wave either.
+    /// references anchor nothing, and a wave needs no anchor. A range that ends before the last
+    /// IDR is healed, so it changes nothing. One that holds the IDR has no anchor: that IDR
+    /// flushed every older picture. `false` = the caller forces an IDR: a nonsense range, no
+    /// session, no GPU support, or no wave either.
     pub fn invalidate_ref_frames(&mut self, first: i64, last: i64) -> bool {
-        if self.encoder.is_null() || !self.rfi_supported {
+        if self.encoder.is_null() || !self.rfi_supported || first < 0 || first > last {
             return false;
         }
+        if last < self.last_idr {
+            return true;
+        }
         self.taint_ltr_from(first);
-        // A frame coded since the distrust decoded clean at the client: its chain is whole.
-        if self
-            .distrusted
-            .zip(self.confirmed)
-            .is_some_and(|(at, c)| c.last >= at)
-        {
-            self.distrusted = None;
+        // A frame coded since the distrust decoded clean at the client: its chain is whole. A
+        // long-term picture marked between the two is not on that evidence.
+        if let Some((at, c)) = self.distrusted.zip(self.confirmed) {
+            if c.last >= at {
+                self.distrusted = None;
+                self.keep_ltr(|w| w < at || w > c.last || c.contains(w));
+            }
         }
         // A sweep in flight answers every ask until it closes. The driver neither honours an
         // invalidation mid-sweep nor keeps sweeping after one, and an anchor tagged there
@@ -1849,11 +1904,16 @@ impl NvSession {
             return self.start_wave(first, last);
         }
         let short_term = super::nvenc_core::RFI_DPB.saturating_sub(self.ltr_held.count_ones());
+        let since_floor = (self.frame_idx - self.anchor_floor).max(0);
+        let short_term = i64::from(short_term).min(since_floor) as u32;
         match plan_range_recovery(first, last, self.frame_idx, self.last_rfi_range, short_term) {
-            // Already invalidated. Re-arm the anchor: the previous recovery AU may itself have
-            // been lost, and the next frame is equally clean.
+            // Answered. An anchor still armed is that answer. Past it, the next frame is clean
+            // only on a kept picture; with none it goes untagged, and an anchor the client lost
+            // comes back as its own ask.
             RangePlan::Covered => {
-                self.pending_anchor = true;
+                if !self.pending_anchor {
+                    self.force_kept(first);
+                }
                 true
             }
             RangePlan::Decline => self
@@ -2080,15 +2140,39 @@ mod ladder_tests {
         );
     }
 
-    /// Dropping split is what opened the floor, so the floor says nothing about the bitrate
-    /// this GPU accepts: caching it would pin every later open of the key at 10 Mbps.
+    /// A driver that refuses the split refuses it at every rate, the floor included. The rate is
+    /// then searched without split, so the ceiling is the GPU's and not the floor.
     #[test]
-    fn a_split_fallback_at_the_floor_caches_no_ceiling() {
-        let o = run(10_000_000, false, 800_000_000, None);
-        assert_eq!(
-            (o.bps, o.split_mode, o.ceiling),
-            (10_000_000, DISABLE, None)
+    fn a_refused_split_does_not_hide_the_ceiling() {
+        let o = run(800_000_000, false, 1_000_000_000, None);
+        assert_eq!(o.split_mode, DISABLE);
+        assert!((780_000_000..=800_000_000).contains(&o.bps), "{}", o.bps);
+        assert_eq!(o.ceiling, Some(o.bps));
+
+        let floor = run(10_000_000, false, 800_000_000, None);
+        assert_eq!((floor.bps, floor.split_mode), (10_000_000, DISABLE));
+    }
+
+    /// A failure that is not a rejection says nothing about the split: the open fails, and the
+    /// next one asks for the split again.
+    #[test]
+    fn a_transient_failure_does_not_cost_the_split() {
+        let asked = RefCell::new(Vec::new());
+        let res = open_at_ceiling(
+            300_000_000,
+            TWO,
+            None,
+            |bps, split| {
+                asked.borrow_mut().push((bps, split));
+                Err::<(), _>(call_err(
+                    "initialize_encoder",
+                    NVENCSTATUS::NV_ENC_ERR_OUT_OF_MEMORY,
+                ))
+            },
+            |()| {},
         );
+        assert!(res.is_err());
+        assert_eq!(*asked.borrow(), [(300_000_000, TWO)], "no open without it");
     }
 
     /// The cache is advisory: a stale ceiling that no longer opens retries the request.
@@ -2176,7 +2260,6 @@ mod recovery_tests {
         init(*mut c_void, *mut nv::NV_ENC_INITIALIZE_PARAMS);
         reconfigure(*mut c_void, *mut nv::NV_ENC_RECONFIGURE_PARAMS);
         destroy(*mut c_void);
-        caps(*mut c_void, nv::GUID, *mut nv::NV_ENC_CAPS_PARAM, *mut core::ffi::c_int);
         guid_count(*mut c_void, *mut u32);
         guids(*mut c_void, *mut nv::GUID, u32, *mut u32);
         preset(
@@ -2186,7 +2269,6 @@ mod recovery_tests {
         release(*mut c_void, *mut c_void);
         register(*mut c_void, *mut nv::NV_ENC_REGISTER_RESOURCE);
         map(*mut c_void, *mut nv::NV_ENC_MAP_INPUT_RESOURCE);
-        invalidate(*mut c_void, u64);
     }
     #[cfg(windows)]
     accept! { event(*mut c_void, *mut nv::NV_ENC_EVENT_PARAMS); }
@@ -2196,9 +2278,35 @@ mod recovery_tests {
     thread_local! {
         /// Pictures the stub driver refuses before it takes one, on this test's thread.
         static REFUSE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// Submits it answers busy before that.
+        static BUSY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// Invalidations the stub driver took on this test's thread.
+        static INVALIDATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// The one capability the stub GPU lacks; every other cap reads 8192.
+        static LACKS: std::cell::Cell<Option<nv::NV_ENC_CAPS>> = const { std::cell::Cell::new(None) };
+    }
+
+    unsafe extern "C" fn caps(
+        _: *mut c_void,
+        _: nv::GUID,
+        param: *mut nv::NV_ENC_CAPS_PARAM,
+        out: *mut core::ffi::c_int,
+    ) -> nv::NVENCSTATUS {
+        // SAFETY: the session passes a live, version-set param and a live value.
+        unsafe { *out = i32::from(Some((*param).capsToQuery) != LACKS.get()) * 8192 };
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
+    }
+
+    unsafe extern "C" fn invalidate(_: *mut c_void, _: u64) -> nv::NVENCSTATUS {
+        INVALIDATED.set(INVALIDATED.get() + 1);
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
     }
 
     unsafe extern "C" fn picture(_: *mut c_void, _: *mut nv::NV_ENC_PIC_PARAMS) -> nv::NVENCSTATUS {
+        if let Some(left) = BUSY.get().checked_sub(1) {
+            BUSY.set(left);
+            return nv::NVENCSTATUS::NV_ENC_ERR_ENCODER_BUSY;
+        }
         match REFUSE.get() {
             0 => nv::NVENCSTATUS::NV_ENC_SUCCESS,
             n => {
@@ -2280,6 +2388,15 @@ mod recovery_tests {
         s
     }
 
+    /// [`stub_session`] on HEVC with `n` frames coded, the opening IDR first.
+    fn coded(n: usize) -> NvSession {
+        let mut s = stub_session(Codec::H265, 128);
+        for _ in 0..n {
+            encode(&mut s).expect("the stub driver accepts every picture");
+        }
+        s
+    }
+
     /// Encode one frame and return what it was queued as.
     fn encode(s: &mut NvSession) -> Result<&PendingEncode> {
         let input = EncodeInput {
@@ -2310,8 +2427,9 @@ mod recovery_tests {
                 b'+' | b'-' => self.floor = e == b'+',
                 // No session before the first frame: the caller keyframes.
                 b'a' | b'l' if s.frame_idx == 0 => {}
+                // Nothing older than the last IDR anchors its loss.
                 b'l' => {
-                    s.invalidate_ref_frames(0, 0);
+                    s.invalidate_ref_frames(s.last_idr, s.last_idr);
                 }
                 b'a' if s.wave.is_some() => {
                     s.invalidate_ref_frames(s.frame_idx - 1, s.frame_idx - 1);
@@ -2432,6 +2550,37 @@ mod recovery_tests {
         assert!(s.invalidate_ref_frames(0, 0), "a wave is armed");
     }
 
+    /// A GPU without intra refresh opens without it, and a loss with no anchor is the caller's
+    /// keyframe.
+    #[test]
+    fn a_gpu_without_intra_refresh_never_waves() {
+        for (lacks, waves) in [
+            (None, true),
+            (
+                Some(nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_INTRA_REFRESH),
+                false,
+            ),
+        ] {
+            LACKS.set(lacks);
+            let mut s = coded(1);
+            let target = OpenTarget {
+                device_type: nv::NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_CUDA,
+                device: std::ptr::null_mut(),
+            };
+            // SAFETY: the stub driver never looks at the device.
+            unsafe { s.query_caps(target) }.expect("probed");
+            assert!(s.rfi_supported);
+            // SAFETY: the stub driver never looks at the session.
+            let mut cfg = unsafe { s.build_config(s.encoder, 1_000_000) }.expect("a config");
+            // SAFETY: an HEVC session's union arm is `hevcConfig`.
+            let hevc = unsafe { &mut cfg.encodeCodecConfig.hevcConfig };
+            assert_eq!(hevc.enableIntraRefresh() != 0, waves);
+            assert_eq!(s.wave_cycle() != 0, waves);
+            assert_eq!(s.invalidate_ref_frames(0, 0), waves);
+        }
+        LACKS.set(None);
+    }
+
     /// Distrusted references anchor nothing, so a wave answers a loss, or the caller's
     /// keyframe where no wave heals. A frame the client confirms from the distrust on ends it.
     #[test]
@@ -2460,6 +2609,44 @@ mod recovery_tests {
         assert_eq!(s.distrusted, None);
     }
 
+    /// A later confirmation ends the distrust, not the damage in a long-term picture marked
+    /// before it. Only a slot the client confirmed still anchors a loss.
+    #[test]
+    fn distrust_empties_the_slots_the_client_never_confirmed() {
+        let ack = |last| Some(Acked { last, mask: 0 });
+        let mut s = coded(1);
+        s.confirmed = ack(0);
+        for _ in 1..4 {
+            encode(&mut s).expect("a frame");
+        }
+        assert_eq!(s.ltr_slots, [Some(0), Some(1)]);
+        s.distrust();
+        assert_eq!(s.ltr_slots, [Some(0), None], "1 may hold the damage");
+
+        for _ in 4..8 {
+            encode(&mut s).expect("a frame");
+        }
+        assert_eq!(s.ltr_slots, [Some(0), Some(4)], "marked on the damage");
+        s.confirmed = ack(6);
+        assert!(s.invalidate_ref_frames(7, 7));
+        assert_eq!(s.distrusted, None);
+        assert_eq!(s.ltr_slots, [Some(0), None], "6 decoded clean, not 4");
+        assert!(s.pending_anchor && s.wave.is_none(), "6 anchors");
+    }
+
+    /// An anchor armed on the short-term window or on a kept picture, then a distrust before the
+    /// next frame: that frame ships untagged.
+    #[test]
+    fn distrust_drops_an_anchor_not_yet_coded() {
+        for lost in [6, 1] {
+            let mut s = coded(7);
+            assert!(s.invalidate_ref_frames(lost, lost));
+            assert_eq!(s.live.ltr_force.is_some(), lost == 1);
+            s.distrust();
+            assert!(!encode(&mut s).expect("a frame").anchor, "loss {lost}");
+        }
+    }
+
     /// A wave's start frame the driver refuses: the wave must not move on without its sweep,
     /// and the forced IDR, the anchor and the long-term slots are not spent either.
     #[test]
@@ -2475,9 +2662,9 @@ mod recovery_tests {
         let retry = encode(&mut s).expect("the driver takes the retry");
         assert_eq!(retry.mark, WaveMark::Start, "the retry starts the wave");
 
+        s.distrust();
         s.force_kf = true;
         s.pending_anchor = true;
-        s.distrust();
         REFUSE.set(1);
         assert!(encode(&mut s).is_err());
         assert!(s.force_kf && s.pending_anchor && s.distrusted.is_some());
@@ -2497,6 +2684,23 @@ mod recovery_tests {
             s.ltr_slots, held,
             "no slot holds a picture that was never queued"
         );
+    }
+
+    /// A busy engine takes the same picture a moment later: one frame, spent once. One that
+    /// stays busy fails the encode after a bounded wait, with nothing spent.
+    #[test]
+    fn a_busy_engine_gets_the_picture_again() {
+        let mut s = coded(1);
+        BUSY.set(BUSY_RETRIES);
+        encode(&mut s).expect("taken on the last try");
+        assert_eq!((s.frame_idx, s.next, s.pending.len()), (2, 2, 2));
+
+        BUSY.set(u32::MAX);
+        let e = encode(&mut s).map(|_| ()).expect_err("still busy");
+        let tries = u32::MAX - BUSY.replace(0);
+        assert!(format!("{e:#}").contains("ENCODER_BUSY"), "{e:#}");
+        assert_eq!(tries, BUSY_RETRIES + 1);
+        assert_eq!((s.frame_idx, s.next, s.pending.len()), (2, 2, 2));
     }
 
     /// Right after an IDR no long-term slot is held, so the short-term window still reaches
@@ -2526,6 +2730,93 @@ mod recovery_tests {
         assert!(s.wave.is_none(), "the IDR answers, not a wave");
         assert_eq!(s.live.ltr_force, Some(0));
         assert!(encode(&mut s).expect("the anchor").anchor);
+    }
+
+    /// An ask repeated after its anchor shipped: the next frame predicts from that anchor, so
+    /// it is tagged only when it is forced onto a long-term picture older than the loss.
+    #[test]
+    fn a_covered_ask_tags_only_a_kept_anchor() {
+        for ltr_frames in [0, 2] {
+            let mut s = stub_session(Codec::H265, 128);
+            s.ltr_frames = ltr_frames;
+            for _ in 0..4 {
+                encode(&mut s).expect("the stub driver accepts every picture");
+            }
+            assert!(s.invalidate_ref_frames(2, 2));
+            assert!(s.invalidate_ref_frames(2, 2), "the same tick");
+            assert_eq!(s.live.ltr_force, None, "the armed anchor stands");
+            assert!(encode(&mut s).expect("the anchor").anchor);
+            assert!(s.invalidate_ref_frames(3, 3), "answered already");
+            let kept = s.live.ltr_force;
+            assert_eq!(kept, (ltr_frames > 0).then_some(0), "the IDR's slot");
+            assert_eq!(encode(&mut s).expect("a frame").anchor, kept.is_some());
+        }
+    }
+
+    /// The driver was never told about the pictures before a kept anchor. When that anchor is
+    /// lost, the picture before it is damaged and must not anchor the next frame: past the
+    /// short-term window, or right behind a wave whose close was lost.
+    #[test]
+    fn a_lost_kept_anchor_is_answered_from_a_kept_picture() {
+        for (lost, wave_span) in [(1, None), (6, Some((2, 6)))] {
+            let mut s = coded(7);
+            s.wave_span = wave_span;
+            assert!(s.invalidate_ref_frames(lost, lost));
+            assert!(encode(&mut s).expect("the anchor").anchor);
+            INVALIDATED.set(0);
+            assert!(s.invalidate_ref_frames(7, 7), "the anchor was lost");
+            assert_eq!((s.live.ltr_force, INVALIDATED.get()), (Some(0), 0));
+            encode(&mut s).expect("the second anchor");
+            encode(&mut s).expect("a frame on it");
+            assert!(s.invalidate_ref_frames(9, 9));
+            assert_eq!(
+                (s.live.ltr_force, INVALIDATED.get()),
+                (None, 1),
+                "the second anchor is a clean picture"
+            );
+        }
+    }
+
+    /// [`coded`] up to a forced IDR at 10 and one frame after it.
+    fn coded_past_an_idr() -> NvSession {
+        let mut s = coded(10);
+        s.force_kf = true;
+        assert!(encode(&mut s).expect("the forced IDR").idr_hint);
+        encode(&mut s).expect("a frame on the IDR");
+        INVALIDATED.set(0);
+        s
+    }
+
+    /// An ask that ends before the last IDR arrives late: the IDR healed that loss, and it stays
+    /// the reference it is.
+    #[test]
+    fn an_ask_older_than_the_idr_is_healed() {
+        for (first, last) in [(8, 9), (1, 2)] {
+            let mut s = coded_past_an_idr();
+            assert!(s.invalidate_ref_frames(first, last));
+            assert_eq!(INVALIDATED.get(), 0);
+            assert!(!s.pending_anchor && s.wave.is_none());
+            assert_eq!(s.ltr_slots[0], Some(10), "the IDR keeps its slot");
+        }
+    }
+
+    /// The IDR flushed every picture before it, so its own loss has no anchor: a wave answers,
+    /// or the caller's keyframe where no wave heals. A loss after it anchors on it.
+    #[test]
+    fn a_lost_idr_has_no_anchor() {
+        for (first, last) in [(10, 10), (9, 11)] {
+            let mut s = coded_past_an_idr();
+            s.wave_heals = false;
+            assert!(!s.invalidate_ref_frames(first, last), "the keyframe");
+            s.wave_heals = true;
+            assert!(s.invalidate_ref_frames(first, last));
+            assert_eq!(INVALIDATED.get(), 0);
+            assert!(!s.pending_anchor && s.wave.is_some(), "a wave");
+        }
+        let mut s = coded_past_an_idr();
+        assert!(s.invalidate_ref_frames(11, 11));
+        assert!(s.pending_anchor && s.wave.is_none(), "the IDR anchors");
+        assert_eq!(INVALIDATED.get(), 1);
     }
 
     /// Confirmations trail by six frames, and a loss is reported past the short-term window:

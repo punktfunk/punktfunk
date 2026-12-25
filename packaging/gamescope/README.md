@@ -56,6 +56,7 @@ The patches here add the missing half, and nothing else. See
 | `0063-steamcompmgr-move-the-framerate-limit-fallback-with-.patch` | `--framerate-limit` is the cap Steam's "Off" falls back to, and `0023` moved only the overrides when the mode changed. A kept display started at 120 Hz and moved to 175 Hz fell back to 120 fps. The fallback now follows the mode when it equals the refresh left behind; any other limit stays | **No** — fixes `0023` |
 | `0064-steamcompmgr-answer-a-no-op-ConfigureRequest-with-th.patch` | A ConfigureRequest that changes nothing is answered with a synthetic ConfigureNotify, and upstream 3.17.3 fills it from the window's cached geometry. The cache trails a resize of gamescope's own until that resize's ConfigureNotify is read, so a request already queued is answered with the size before the resize, after the real event. Steam's Big Picture window, created at 1280x800 and resized to the output, then lays its interface out at 1280x800. The no-op test and the reply read the geometry from the server | **Yes** — the reply states a size the window no longer has |
 | `0065-rendervulkan-ask-for-high-not-realtime-queues-on-NVI.patch` | With `CAP_SYS_NICE` gamescope asks for realtime GPU queues. When a second process opens realtime queues on NVIDIA, the driver can fault (Xid 51) and refuse every new Vulkan device until the GPU is reset. A seat's gamescope beside the owner's Game Mode is that second process. On NVIDIA the queues ask for high priority; other vendors keep realtime. |
+| `0066-rendervulkan-filter-a-picture-larger-than-the-captur.patch` | A game that renders above the output size, through Steam's per-game resolution or `-w`/`-h`, goes through two Lanczos-3 passes in the capture, the kernel the host's encoders and the clients shrink with. The blit takes one tap per pixel, so at half size it shows one texel of four, with jagged lines and text. Automatic; the Nearest and Pixel filters keep hard texels | **Yes** — but `vulkan_composite`, which paints a real screen, would need it too |
 
 ### Why the headless patch matters
 
@@ -186,10 +187,11 @@ The number is a **monotonic patch-set revision**, so one probe answers every cap
 | `+pfhdr52` | …and a no-op ConfigureRequest is answered with the window's size on the server; on `+pfhdr51` Steam's interface can stay at 1280x800 in the top left corner of a larger display, seen with Steam's system composer on NVIDIA (no new capability) |
 | `+pfhdr53` | …and on NVIDIA the GPU queues ask for high priority; `+pfhdr52` asks for realtime, and beside another realtime gamescope that can leave the GPU refusing every new session until a restart (no new capability) |
 | `+pfhdr54` | …and a shown mangoapp no longer adds frames to the capture; on `+pfhdr53` each game frame goes out twice, up to the client's refresh rate, and a VRR client cannot follow the game (no new capability) |
+| `+pfhdr55` | …and a game that renders above the output size is filtered down in the capture; `+pfhdr54` takes one sample per pixel, with jagged lines and text (no new capability) |
 
 Require `+pfhdr10` for headless `--adaptive-sync` with a CLI cap: `+pfhdr9` clears that cap
 on the first paint unless Steam or a control command supplies an override. The Arch package is
-`3.17.3.pfhdr54-1`; its build checks the complete upstream version and capability level.
+`3.17.3.pfhdr55-1`; its build checks the complete upstream version and capability level.
 
 Bump it whenever a patch adds or changes something the host must know about before it spawns.
 The stamp is in `0005` alone: edit its `version_tag` line and add the level's comment line there.
@@ -403,6 +405,18 @@ PipeWire, a GPU, `vkcube`, MangoHud, bubblewrap and GStreamer's `pipewiresrc`:
 
 ```sh
 bash "$PF/packaging/gamescope/check-overlay-capture-rate.sh" "$STAGE/usr/bin/punktfunk-gamescope"
+```
+
+### Capture downscale regression
+
+`check-capture-downscale.py` fills a 2560x1600 screen with one-pixel stripes and captures it at
+1280x800. A filter as wide as the ratio makes them an even grey; one sample per pixel does not. Its last
+line is `FAIL` above a spread of 40, `ok` otherwise. It needs python-xlib, `pw-dump` and GStreamer's
+`pipewiresrc`, and runs as the child of a headless gamescope:
+
+```sh
+"$STAGE/usr/bin/punktfunk-gamescope" --backend headless -w 2560 -h 1600 -W 1280 -H 800 -- \
+    python3 "$PF/packaging/gamescope/check-capture-downscale.py"
 ```
 
 ### Injected modifiers regression

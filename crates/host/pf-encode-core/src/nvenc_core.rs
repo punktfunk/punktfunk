@@ -1292,9 +1292,9 @@ pub const RFI_DPB: u32 = 5;
 /// stores stay in `NvSession::invalidate_ref_frames`. Slot-RFI (AMF/QSV/Vulkan) is
 /// `crate::rfi`.
 pub enum RangePlan {
-    /// Last successful invalidation already covers this range. Re-arm the recovery
-    /// anchor: the client re-asking means the previous anchor AU may itself have
-    /// been lost.
+    /// The last answer already covers this range. The frame after it may be tagged only when
+    /// it is forced onto a kept long-term picture: an ordinary one predicts from the last
+    /// anchor, which a client that asks again may not have.
     Covered,
     /// Invalidate `first..=last`, where `last` is the encode head. Record these
     /// values in `last_rfi_range` on success.
@@ -1318,7 +1318,8 @@ pub enum RangePlan {
 ///
 /// `next_ts` is `frame_idx`: the next timestamp to assign. `teardown()` clears
 /// `last_rfi_range` but not `frame_idx`, so a post-reset call can see a
-/// stale-high `next_ts` with `None` range.
+/// stale-high `next_ts` with `None` range. `dpb` counts the newest pictures the driver may
+/// anchor on; the caller leaves out those it must not use.
 pub fn plan_range_recovery(
     first: i64,
     last: i64,
@@ -1813,13 +1814,8 @@ pub fn apply_low_latency_config(cfg: &mut nv::NV_ENC_CONFIG, c: LowLatencyConfig
                 h.intraRefreshCnt = cnt;
                 h.set_outputRecoveryPointSEI(1);
             },
-            // SAFETY: AV1 session: `av1Config` is the active arm.
-            Codec::Av1 => unsafe {
-                let a = &mut cfg.encodeCodecConfig.av1Config;
-                a.set_enableIntraRefresh(1);
-                a.intraRefreshPeriod = INTRA_REFRESH_NEVER;
-                a.intraRefreshCnt = cnt;
-            },
+            // No AV1 session waves ([`session_wave_cycle`]).
+            Codec::Av1 => {}
             Codec::PyroWave => unreachable!("PyroWave never opens the direct-NVENC backend"),
         }
     }

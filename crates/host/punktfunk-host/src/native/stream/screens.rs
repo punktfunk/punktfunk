@@ -1081,11 +1081,12 @@ fn enc_of(base: &ScreenBase, run: &ScreenRun) -> EncDerive {
 /// One pipeline's frames, each on arrival and a repeat when none comes
 /// ([`wait_next_tick`](crate::send_pacing::wait_next_tick)), until stopped or its capture is
 /// lost. An encoder that stops answering is reset in place ([`EncoderWatchdog::on_stall`]); one
-/// that cannot be takes a new pipeline. The keyframe asks of the client and of the source go
-/// through a [`KeyframeGate`], and the client's ends the wait. A frame delivered and encoded
-/// clears `rebuilds`. A screen the client moved is placed again on `vd`, with no rebuild; a `vd`
-/// whose own source moved ends the loop. The encoder draws the live pointer into a room screen
-/// whose gamescope paints none.
+/// that cannot be takes a new pipeline. A full encoder is polled first, and one still full gets
+/// no frame that tick; a new frame it did not get is still new at the next. The keyframe asks
+/// of the client and of the source go through a [`KeyframeGate`], and the client's ends the
+/// wait. A frame delivered and encoded clears `rebuilds`. A screen the client moved is placed
+/// again on `vd`, with no rebuild; a `vd` whose own source moved ends the loop. The encoder
+/// draws the live pointer into a room screen whose gamescope paints none.
 fn stream_screen(
     base: &ScreenBase,
     run: &mut ScreenRun,
@@ -1104,8 +1105,10 @@ fn stream_screen(
         ..
     } = pipe;
     let interval = geometry.interval();
-    // Capture times of the frames handed to the encoder and not yet polled.
-    let mut inflight = std::collections::VecDeque::<u64>::new();
+    // The frames handed to the encoder and not yet polled: capture time, and whether it repeats.
+    let mut inflight = std::collections::VecDeque::<(u64, bool)>::new();
+    // A full encoder did not get the newest frame.
+    let mut unsent = false;
     let mut watchdog = EncoderWatchdog::new();
     let mut asks = SourceAsks::default();
     // The source delivered past the frame this pipeline was built on.
@@ -1177,74 +1180,90 @@ fn stream_screen(
             enc.request_keyframe();
         }
         let now = now_ns();
-        let capture_ns = if fresh && frame.pts_ns > 0 && frame.pts_ns <= now {
+        unsent |= fresh;
+        let capture_ns = if unsent && frame.pts_ns > 0 && frame.pts_ns <= now {
             frame.pts_ns
         } else {
             now
         };
         // The driver's access units are waited for after a new frame, never on a repeat.
         let au_wait = if fresh { t_cap + interval } else { t_cap };
-        let owed = crate::send_pacing::owed_aus(frame, &mut **enc, au_wait);
-        if owed.is_none() {
-            let wire_index = au_seq.wrapping_add(inflight.len() as u32);
-            if let Err(e) = enc.submit_indexed(frame, wire_index) {
-                tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen encode failed — rebuilding");
-                return Ended::Lost(e);
-            }
-        }
-        for _ in 0..owed.unwrap_or(1) {
-            inflight.push_back(capture_ns);
-        }
+        let mut owed = None;
+        let mut submitted = false;
         let mut poll_err = None;
-        while !inflight.is_empty() {
-            let au = match enc.poll() {
-                Ok(Some(au)) => au,
-                Ok(None) => break,
-                Err(e) => {
-                    poll_err = Some(e);
-                    break;
+        while !submitted && poll_err.is_none() {
+            submitted = enc.can_submit();
+            if submitted {
+                owed = crate::send_pacing::owed_aus(frame, &mut **enc, au_wait);
+                if owed.is_none() {
+                    let wire_index = au_seq.wrapping_add(inflight.len() as u32);
+                    if let Err(e) = enc.submit_indexed(frame, wire_index) {
+                        tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen encode failed — rebuilding");
+                        return Ended::Lost(e);
+                    }
                 }
-            };
-            watchdog.on_au();
-            if delivered {
-                *rebuilds = 0;
+                let repeat = !std::mem::take(&mut unsent);
+                for _ in 0..owed.unwrap_or(1) {
+                    inflight.push_back((capture_ns, repeat));
+                }
             }
-            let cap = inflight.pop_front().unwrap_or(now);
-            if au.keyframe {
-                keyframes.emitted(std::time::Instant::now());
-            }
-            let msg = FrameMsg {
-                meta: AuMeta {
-                    capture_ns: if owed.is_some() && au.pts_ns > 0 {
-                        au.pts_ns
-                    } else {
-                        cap
+            while !inflight.is_empty() {
+                let au = match enc.poll() {
+                    Ok(Some(au)) => au,
+                    Ok(None) => break,
+                    Err(e) if e.is::<crate::encode::FrameDropped>() => {
+                        inflight.pop_front();
+                        continue;
+                    }
+                    Err(e) => {
+                        poll_err = Some(e);
+                        break;
+                    }
+                };
+                watchdog.on_au();
+                if delivered {
+                    *rebuilds = 0;
+                }
+                let (cap, repeat) = inflight.pop_front().unwrap_or((now, false));
+                if au.keyframe {
+                    keyframes.emitted(std::time::Instant::now());
+                }
+                let msg = FrameMsg {
+                    meta: AuMeta {
+                        capture_ns: if owed.is_some() && au.pts_ns > 0 {
+                            au.pts_ns
+                        } else {
+                            cap
+                        },
+                        flags: if au.keyframe {
+                            (FLAG_PIC | FLAG_SOF) as u32
+                        } else {
+                            FLAG_PIC as u32
+                        },
+                        epoch,
+                        stream: run.stream,
+                        frame_index: *au_seq,
+                        encode_us: 0,
+                        queue_us: 0,
+                        cap_us: 0,
+                        submit_us: 0,
+                        wait_us: 0,
+                        service_us: None,
+                        held: false,
+                        repeat,
+                        was_measured: false,
+                        driver: None,
                     },
-                    flags: if au.keyframe {
-                        (FLAG_PIC | FLAG_SOF) as u32
-                    } else {
-                        FLAG_PIC as u32
-                    },
-                    epoch,
-                    stream: run.stream,
-                    frame_index: *au_seq,
-                    encode_us: 0,
-                    queue_us: 0,
-                    cap_us: 0,
-                    submit_us: 0,
-                    wait_us: 0,
-                    service_us: None,
-                    held: false,
-                    repeat: !fresh,
-                    was_measured: false,
-                    driver: None,
-                },
-                data: au.data,
-            };
-            if !hand_to_send(base, run, msg) {
-                return Ended::Stop;
+                    data: au.data,
+                };
+                if !hand_to_send(base, run, msg) {
+                    return Ended::Stop;
+                }
+                *au_seq = au_seq.wrapping_add(1);
             }
-            *au_seq = au_seq.wrapping_add(1);
+            if !submitted && !enc.can_submit() {
+                break;
+            }
         }
         let stalled = watchdog.on_stall(inflight.len(), interval, poll_err, &mut **enc, || {
             inflight.clear();
@@ -2473,6 +2492,42 @@ mod tests {
         assert_eq!(asks.submits.last(), Some(&0), "a reset kept what it owed");
     }
 
+    /// A full further-screen encoder is polled before it gets a frame and gets none while it
+    /// stays full. A frame it dropped is forgotten, with no reset and no keyframe. The new
+    /// frame of the full tick goes out as new, at its own capture time.
+    #[test]
+    fn a_full_further_screen_encoder_is_polled_before_it_gets_a_frame() {
+        use crate::encode_recovery::tests::{TwoSlots, FULL_THEN_DROPPED};
+        let (mut base, _frames, _told, _wire) = kwin_base();
+        let (send, sent) = std::sync::mpsc::sync_channel(64);
+        base.send = Arc::new(send);
+        let mut run = screen_run();
+        let new = crate::capture::CapturedFrame {
+            pts_ns: 7,
+            ..super::super::swap::tests::frame(super::super::swap::tests::SMALL)
+        };
+        let source = pf_capture::FakeCapturer {
+            frames: [Ok(None), Ok(None), Ok(Some(new))].into(),
+            ..quick_source()
+        };
+        let (enc, asks) = TwoSlots::new(&FULL_THEN_DROPPED, run.stop.clone());
+        let mut pipe = pipeline(source, enc);
+        let mut vd = DownDisplay::default();
+        stream_screen(&base, &mut run, &mut vd, &mut pipe, 0, &mut 0, &mut 0);
+        let asks = asks.lock().unwrap();
+        assert_eq!(asks.submits, [0, 1, 1, 2, 3]);
+        assert_eq!((asks.resets, asks.keyframes), (0, 0));
+        let sent: Vec<_> = (sent.try_iter())
+            .filter_map(|m| match m {
+                SendMsg::Frame(f) => {
+                    Some((f.meta.frame_index, f.meta.repeat, f.meta.capture_ns == 7))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, [(0, true, false), (1, false, true)]);
+    }
+
     /// A still desktop: a source that delivers nothing, so each wait runs to its deadline.
     /// `pokes` counts what its poke was fired.
     #[derive(Default)]
@@ -2511,11 +2566,13 @@ mod tests {
     /// with no second ask.
     #[test]
     fn a_further_screens_keyframe_ask_is_kept_until_its_window_opens() {
-        let begun = std::time::Instant::now();
+        // The clock starts at the first submit: the setup before it can outlast the limit.
+        let begun = std::sync::OnceLock::new();
         let until = move |a: &EncAsks, wire: &ScreenWire| {
             if a.submits.len() == 1 {
                 wire.ask_keyframe(punktfunk_core::packet::screen_stream(1));
             }
+            let begun = begun.get_or_init(std::time::Instant::now);
             a.keyframes > 0 || begun.elapsed() > std::time::Duration::from_millis(500)
         };
         let asks = streamed(StillSource::default(), true, until);

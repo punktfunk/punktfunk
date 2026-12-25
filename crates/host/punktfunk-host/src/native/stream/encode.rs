@@ -822,7 +822,7 @@ impl StreamState {
         }
     }
 
-    /// Poll one whole AU into the send thread.
+    /// Poll one whole AU into the send thread. A frame the encoder dropped is no longer owed.
     fn poll_whole(&mut self, st: &Stamps) -> Polled {
         let t_wait = std::time::Instant::now();
         let polled = self.live.enc.poll();
@@ -840,6 +840,10 @@ impl StreamState {
         let au = match polled {
             Ok(Some(au)) => au,
             Ok(None) => return Polled::Nothing,
+            Err(e) if e.is::<crate::encode::FrameDropped>() => {
+                self.clock.inflight.pop_front();
+                return Polled::Au;
+            }
             Err(e) => return Polled::Failed(e),
         };
         self.clock.watchdog.on_au();
@@ -2049,6 +2053,41 @@ mod tests {
         assert!(f.st.clock.last_forced_idr.is_none(), "a P-frame");
         let _ = f.st.poll_whole(&stamps);
         assert!(f.st.clock.last_forced_idr.is_some(), "the keyframe");
+    }
+
+    /// A frame the encoder dropped is forgotten: the poll goes on, and nothing is rebuilt.
+    #[test]
+    fn a_dropped_frame_is_no_longer_owed() {
+        use crate::encode_recovery::tests::{Answer, TwoSlots};
+        let mut f = super::super::swap::tests::fake();
+        let _sent = sink(&mut f.st);
+        let (mut enc, asks) = TwoSlots::new(
+            &[Answer::Dropped, Answer::Unit, Answer::Nothing],
+            Default::default(),
+        );
+        for index in 0..2 {
+            crate::encode::Encoder::submit_indexed(&mut enc, &f.st.live.frame, index).unwrap();
+        }
+        f.st.live.enc = Box::new(enc);
+        f.st.clock.inflight = [(1, 1), (2, 2)].into();
+        let au_seq = f.st.clock.au_seq;
+        let stamps = super::Stamps {
+            queue_us: 0,
+            cap_us: 0,
+            submit_us: 0,
+            submit_elapsed: std::time::Duration::ZERO,
+            repeat: false,
+            measure: false,
+            owed: false,
+        };
+        assert!(matches!(
+            f.st.drain_ready(&stamps).unwrap(),
+            super::Flow::Next
+        ));
+        assert!(f.st.clock.inflight.is_empty());
+        assert_eq!(f.st.clock.au_seq, au_seq + 1, "one unit went out");
+        let asks = asks.lock().unwrap();
+        assert_eq!((asks.resets, asks.keyframes), (0, 0));
     }
 
     /// An encoder that puts out a P-frame, then keyframes nobody asked for.

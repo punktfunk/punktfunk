@@ -196,7 +196,7 @@ fn floored(params: OpenParams) -> OpenParams {
 }
 
 /// Open the platform encoder. The display label is the branch that opened
-/// (`nvenc`/`vaapi-native`/`vulkan`/`pyrowave`/`software`), including internal
+/// (`nvenc`/`vaapi-native`/`vulkan`/`pyrowave`/`videotoolbox`/`software`), including internal
 /// fallbacks (Vulkan Video → VAAPI). Feeds the mgmt live-session record.
 fn open_video_backend(
     resolved: &Resolved,
