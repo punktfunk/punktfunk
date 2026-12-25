@@ -107,6 +107,46 @@ class DeepLinkVectorTest {
         }
     }
 
+    @Test
+    fun anInvitesWebAddressReadsAsItsAppLink() {
+        val rest = "7K2M9QXR4TB6WCNP?server=invite.punktfunk.unom.io&pq=${"ab".repeat(32)}&name=Desk%20PC"
+        val app = DeepLinks.parse("punktfunk://invite/$rest")
+        assertTrue(app is DeepLinkResult.Parsed)
+        val pages = listOf(
+            "punktfunk.unom.io/invite",
+            "punktfunk.unom.io/de/invite",
+            "Punktfunk.unom.io/en/invite",
+            // The intent filter matches a page with a query too, so the app is opened for it.
+            "punktfunk.unom.io/invite?via=chat",
+        )
+        for (page in pages) {
+            assertEquals(page, app, DeepLinks.parse("https://$page#$rest"))
+        }
+        for (page in listOf(
+            "evil.example/invite",
+            "punktfunk.unom.io.evil.example/invite",
+            "punktfunk.unom.io@evil.example/invite",
+            "punktfunk.unom.io:8443/invite",
+            "punktfunk.unom.io/",
+            "punktfunk.unom.io/invite/",
+            "punktfunk.unom.io/invites",
+            "punktfunk.unom.io/legal/invite",
+            "punktfunk.unom.io/invites?x=1",
+            "evil.example/?punktfunk.unom.io/invite",
+        )) {
+            val refused = DeepLinks.parse("https://$page#$rest")
+            assertEquals(page, DeepLinkResult.Refused(LinkError.NOT_OUR_SCHEME), refused)
+        }
+        assertEquals(
+            DeepLinkResult.Refused(LinkError.NOT_OUR_SCHEME),
+            DeepLinks.parse("http://punktfunk.unom.io/invite#$rest"),
+        )
+        // The fragment is the invite's part alone: it names no other route, and it must be there.
+        for (url in listOf("https://punktfunk.unom.io/invite", "https://punktfunk.unom.io/invite#../connect/desk")) {
+            assertEquals(url, DeepLinkResult.Refused(LinkError.INCOMPLETE_INVITE), DeepLinks.parse(url))
+        }
+    }
+
     private fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 
     private fun JSONObject.optStringOrNull(key: String): String? =
