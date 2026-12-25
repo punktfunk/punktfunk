@@ -2942,14 +2942,19 @@ impl VulkanVideoEncoder {
 
     /// Open this session again on a fresh device, once the old one is lost or wedged: a kernel
     /// ring reset takes the device and leaves the card usable. The frames in flight are
-    /// forfeited and the next one is an IDR. `false`: the session has no encoder left.
+    /// forfeited and the next one is an IDR. A session that blends the pointer opens on the CSC,
+    /// as it did at first, and [`Self::switch_for_cursor`] builds the EFC beside it. `false`: the
+    /// session has no encoder left.
     fn replace_device(&mut self) -> bool {
         if self.reframe.is_some() {
             tracing::error!("vulkan-encode: a cropping session has no in-place rebuild");
             return false;
         }
         let t0 = std::time::Instant::now();
-        let mut next = match Self::open_opts_inner(self.respec(self.rgb.is_some())) {
+        // The idle session closes first, or the card holds three at once.
+        self.other = OtherSession::Unbuilt { after: t0 };
+        let want_rgb = self.rgb.is_some() && !self.cursor_switch;
+        let mut next = match Self::open_opts_inner(self.respec(want_rgb)) {
             Ok(next) => next,
             Err(e) => {
                 tracing::error!(

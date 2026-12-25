@@ -1263,6 +1263,12 @@ fn vulkan_encode_cursor_switch_follows_the_cursor() {
         keyframes, idrs,
         "an IDR opens each session, and nothing else"
     );
+    enc.wedged = true;
+    assert!(enc.reset(), "a fresh device opens beside the wedged one");
+    assert!(
+        enc.rgb.is_none() && enc.cursor_switch,
+        "a replaced device starts on the CSC and may switch again"
+    );
 }
 
 /// 24-bpp CPU session via `normalize_cpu_rgb`. Frames alternate Rgb/Bgr (staging re-key).
