@@ -30,7 +30,7 @@ struct Slot {
 
 #[derive(Default)]
 pub(crate) struct Reframe {
-    crop: [u32; 4],
+    pub(crate) crop: [u32; 4],
     out: (u32, u32),
     pipe: vk::Pipeline,
     layout: vk::PipelineLayout,

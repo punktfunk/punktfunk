@@ -399,15 +399,15 @@ pub struct PictureSlice {
     pub reference_slot: Option<u8>,
 }
 
-/// A packed slice header over 15 bytes without its emulation prevention, and its bit count,
-/// when the picture is cut into more than one of `slices`. `None` for any other, which goes to
-/// the driver as it is: a one-slice picture is sent the same way on every driver.
+/// A packed slice header over 15 bytes without its emulation prevention, and its bit count.
+/// `None` for a shorter one, which goes to the driver as it is. A later slice's address makes a
+/// header long, and so do held pictures that lie far apart after losses, in the only slice too.
 ///
 /// iHD takes an escaped slice header's length as the count of bytes to leave alone, in a
 /// four-bit field: 16 reads as 0, and an emulation byte lands inside the start code. For an
 /// unescaped header it counts the start code alone, and the hardware escapes the rest.
-pub fn unescaped_long_header(slices: usize, header: &[u8], bits: u32) -> Option<(Vec<u8>, u32)> {
-    if slices <= 1 || header.len() <= 15 {
+pub fn unescaped_long_header(header: &[u8], bits: u32) -> Option<(Vec<u8>, u32)> {
+    if header.len() <= 15 {
         return None;
     }
     let raw = pf_bitstream::sei::strip_emulation_prevention(header);
@@ -820,15 +820,14 @@ mod tests {
         assert_ne!(bits % 8, 0, "this header is not byte-aligned, by design");
     }
 
-    /// 15 bytes is the longest escaped header iHD can count. In a cut picture a longer one loses
-    /// its emulation bytes, and the bits they took. A one-slice picture's never does.
+    /// 15 bytes is the longest escaped header iHD can count. A longer one loses its emulation
+    /// bytes, and the bits they took.
     #[test]
     fn a_long_slice_header_goes_unescaped() {
-        assert!(unescaped_long_header(4, &[0x41; 15], 117).is_none());
+        assert!(unescaped_long_header(&[0x41; 15], 117).is_none());
         let mut header = vec![0, 0, 0, 1, 0x41, 0, 0, 3, 1];
         header.resize(17, 0x55);
-        assert!(unescaped_long_header(1, &header, 131).is_none());
-        let (raw, bits) = unescaped_long_header(4, &header, 131).unwrap();
+        let (raw, bits) = unescaped_long_header(&header, 131).unwrap();
         assert_eq!(raw[..8], [0, 0, 0, 1, 0x41, 0, 0, 1]);
         assert_eq!((raw.len(), bits), (16, 123));
     }

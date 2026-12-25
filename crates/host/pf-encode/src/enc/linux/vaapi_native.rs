@@ -775,10 +775,11 @@ pub(crate) const INTEL_PLANAR_TILED: [u64; 2] = [0x0100_0000_0000_0009, 0x0100_0
 /// What a producer's own NV12 or P010 may arrive as for the session that opens for `codec`
 /// at this depth: the whole offer, LINEAR (0) included.
 ///
-/// Intel's full encode entrypoint reads its source as tiled: the driver copies a LINEAR NV12
-/// first and reads a LINEAR P010 as it lies. There the proved tiled layouts lead and a
-/// ten-bit offer has no LINEAR. The low-power entrypoint reads LINEAR in place, and so does
-/// every other vendor, so those keep LINEAR alone. Cached per (node, codec, depth).
+/// Intel's shader encoder reads its source as tiled: the driver copies a LINEAR NV12 first and
+/// reads a LINEAR P010 as it lies, so a ten-bit offer has no LINEAR there. On the full
+/// entrypoint the proved tiled layouts lead. The low-power entrypoint reads LINEAR in place, and
+/// so does every other vendor, so those keep LINEAR alone. Cached per (node, codec, depth)
+/// once a session has answered.
 pub(crate) fn planar_capture_modifiers(
     node: &std::path::Path,
     codec: Codec,
@@ -792,51 +793,67 @@ pub(crate) fn planar_capture_modifiers(
     let rdev = std::fs::metadata(node).map(|m| m.rdev()).unwrap_or(0);
     let key = (rdev, codec == Codec::H264, ten_bit);
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    // The lock guards the map, not the probe, as in `vaapi_capture_modifiers`.
-    let cached = cache
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&key)
-        .cloned();
-    if let Some(offer) = cached {
-        return offer;
-    }
-    let intel = pf_gpu::enumerate()
-        .iter()
-        .find(|g| g.handle.render_node.as_deref() == Some(node))
-        .is_some_and(|g| g.vendor_id == pf_gpu::VENDOR_INTEL);
-    let offer = if intel && reads_tiled_only(node, codec, ten_bit) {
-        let mut offer: Vec<u64> = INTEL_PLANAR_TILED
-            .into_iter()
-            .filter(|&m| probe_planar_modifier(node, codec, ten_bit, m))
-            .collect();
-        if !ten_bit {
+    let offer = cached_answer(cache, key, || {
+        let intel = pf_gpu::enumerate()
+            .iter()
+            .find(|g| g.handle.render_node.as_deref() == Some(node))
+            .is_some_and(|g| g.vendor_id == pf_gpu::VENDOR_INTEL);
+        let (tiled, linear) = if intel {
+            planar_layouts(node, codec, ten_bit)?
+        } else {
+            (false, true)
+        };
+        let mut offer = Vec::new();
+        if tiled {
+            offer.extend(
+                INTEL_PLANAR_TILED
+                    .into_iter()
+                    .filter(|&m| probe_planar_modifier(node, codec, ten_bit, m)),
+            );
+        }
+        if linear {
             offer.push(0);
         }
-        tracing::info!(
-            ?codec,
-            ten_bit,
-            ?offer,
-            "VAAPI: the full encode entrypoint reads a tiled planar capture in place"
-        );
-        offer
-    } else {
-        vec![0]
-    };
-    cache
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key, offer.clone());
-    offer
+        if tiled {
+            tracing::info!(
+                ?codec,
+                ten_bit,
+                ?offer,
+                "VAAPI: the full encode entrypoint reads a tiled planar capture in place"
+            );
+        }
+        Some(offer)
+    });
+    // With no session to ask, LINEAR is safe at eight bits. A ten-bit capture stays on packed
+    // RGB, which every session reads right.
+    offer.unwrap_or_else(|| if ten_bit { Vec::new() } else { vec![0] })
 }
 
-/// Whether the session for `codec` at this depth runs on the full entrypoint. A session that
-/// does not open answers `false`: nothing reads the capture then.
-fn reads_tiled_only(node: &std::path::Path, codec: Codec, ten_bit: bool) -> bool {
-    probe_session(node, codec, ten_bit)
-        .ok()
-        .and_then(|enc| enc.session.as_ref().map(|s| !s.low_power()))
-        .unwrap_or(false)
+/// `cache`'s entry for `key`, else what `probe` answers. `None`, a probe that could not ask, is
+/// not kept: the next caller asks again. The lock guards the map, not the probe, so two first
+/// callers may both probe; their answers are the same.
+fn cached_answer<K: Eq + std::hash::Hash, V: Clone>(
+    cache: &std::sync::Mutex<std::collections::HashMap<K, V>>,
+    key: K,
+    probe: impl FnOnce() -> Option<V>,
+) -> Option<V> {
+    let map = || cache.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = map().get(&key).cloned();
+    if kept.is_some() {
+        return kept;
+    }
+    let answer = probe()?;
+    map().insert(key, answer.clone());
+    Some(answer)
+}
+
+/// Whether an Intel session for `codec` at this depth is offered tiled layouts, on the full
+/// entrypoint, and whether it reads LINEAR right: all but a P010 in the shader encoder. `None`
+/// when no session opens.
+fn planar_layouts(node: &std::path::Path, codec: Codec, ten_bit: bool) -> Option<(bool, bool)> {
+    let enc = probe_session(node, codec, ten_bit).ok()?;
+    let session = enc.session.as_ref()?;
+    Some((!session.low_power(), !ten_bit || session.vdenc()))
 }
 
 /// A `PROBE_DIM`² session of the codec and depth a real one opens with.
@@ -949,31 +966,26 @@ fn probe_planar_modifier(
     }
 }
 
-/// Whether `node` offers an encode entrypoint for `codec` at this depth — what a native open
-/// needs. AV1 is not a native path.
+/// Whether a native session for `codec` at this depth opens on `node`, by the questions the
+/// open itself asks. AV1 is not a native path.
 pub fn probe_can_encode(node: &std::path::Path, codec: Codec, ten_bit: bool) -> bool {
     probe_entrypoint(node, codec, ten_bit).unwrap_or(false)
 }
 
 /// [`probe_can_encode`] with a probe that could not ask told apart: `None` when no VAAPI
-/// display opened, `Some(false)` when libva answered without an encode entrypoint.
+/// display opened, `Some(false)` when the driver lacks what an open needs.
 pub(crate) fn probe_entrypoint(
     node: &std::path::Path,
     codec: Codec,
     ten_bit: bool,
 ) -> Option<bool> {
-    use pf_vaapi::config::{VA_PROFILE_H264_HIGH, VA_PROFILE_HEVC_MAIN, VA_PROFILE_HEVC_MAIN10};
-    use pf_vaapi::enc_h264::{VA_ENTRYPOINT_ENC_SLICE, VA_ENTRYPOINT_ENC_SLICE_LP};
-    let profile = match codec {
-        Codec::H264 => match ten_bit {
-            false => VA_PROFILE_H264_HIGH,
-            true => return Some(false),
+    let params = match codec {
+        Codec::H264 if !ten_bit => CodecParams::H264,
+        Codec::H265 => CodecParams::Hevc {
+            ten_bit,
+            colour: COLOUR_BT709,
         },
-        Codec::H265 => match ten_bit {
-            false => VA_PROFILE_HEVC_MAIN,
-            true => VA_PROFILE_HEVC_MAIN10,
-        },
-        Codec::Av1 | Codec::PyroWave => return Some(false),
+        Codec::H264 | Codec::Av1 | Codec::PyroWave => return Some(false),
     };
     let display = match Libva::load().and_then(|va| Display::open_path(va, &node.to_string_lossy()))
     {
@@ -985,25 +997,28 @@ pub(crate) fn probe_entrypoint(
             return None;
         }
     };
-    Some(
-        display
-            .entrypoints(profile)
-            .map(|e| {
-                e.iter()
-                    .any(|&p| p == VA_ENTRYPOINT_ENC_SLICE || p == VA_ENTRYPOINT_ENC_SLICE_LP)
-            })
-            .unwrap_or(false),
-    )
+    let answer = pf_libva::encode::can_encode(&display, params);
+    if let Err(e) = &answer {
+        tracing::debug!(?codec, ten_bit, error = %format!("{e:#}"), "VAAPI serves no session");
+    }
+    Some(answer.is_ok())
 }
 
 /// How a session recovers, on the knobs read at open. iHD tracks each reference's refreshed
 /// rows itself and a stripe that jumps back to the top never heals there, so a loss mid-wave
-/// queues a fresh wave behind the one in flight. There is no wave before the first picture.
-fn recovery_policy(session: &Session, params: &SessionParams, waves: WaveKnobs) -> RecoveryPolicy {
+/// queues a fresh wave behind the one in flight. There is no wave before the first picture, and
+/// none without the driver's row unit (`rows`, [`Session::wave_rows`]): the caller keyframes.
+fn recovery_policy(
+    rows: Option<u32>,
+    next_wire: i64,
+    params: &SessionParams,
+    waves: WaveKnobs,
+) -> RecoveryPolicy {
     let fps = (params.fps_num / params.fps_den.max(1)).max(1);
     RecoveryPolicy {
-        cycle: (waves.enabled && session.next_wire() > 0)
-            .then(|| rfi::wave_cycle(session.wave_rows(), fps, u32::MAX, waves.pinned)),
+        cycle: rows
+            .filter(|_| waves.enabled && next_wire > 0)
+            .map(|rows| rfi::wave_cycle(rows, fps, u32::MAX, waves.pinned)),
         mid_wave: MidWave::Queue,
         abandons: true,
     }
@@ -1072,26 +1087,18 @@ fn submit_captured_dmabuf(
 }
 
 impl Encoder for NativeVaapiEncoder {
-    /// A mirrored head or crop may scale down, but cannot be smaller or change shape.
+    /// A mirrored head or crop may scale down ([`source_fits`]).
     /// Tiled dmabuf rejection marks its capture for a LINEAR rebuild before returning.
     fn submit(&mut self, frame: &CapturedFrame) -> Result<()> {
-        let [cx, cy, cw, ch] = self
-            .crop
-            .unwrap_or([0, 0, frame.width, frame.height])
-            .map(u64::from);
-        let (fw, fh) = (cw, ch);
-        let (ew, eh) = (u64::from(self.params.width), u64::from(self.params.height));
+        let out = (self.params.width, self.params.height);
         ensure!(
-            cx + cw <= u64::from(frame.width)
-                && cy + ch <= u64::from(frame.height)
-                && fw >= ew
-                && fh >= eh
-                && (fw * eh).abs_diff(fh * ew) < 2 * fw.max(fh),
-            "captured frame {}x{} (encoding {cw}x{ch} at {cx},{cy}) does not fit encoder {}x{}",
+            source_fits((frame.width, frame.height), self.crop, out),
+            "captured frame {}x{} (crop {:?}) does not fit encoder {}x{}",
             frame.width,
             frame.height,
-            self.params.width,
-            self.params.height
+            self.crop,
+            out.0,
+            out.1
         );
         self.reopen_if_due()?;
         if self.session.is_none() {
@@ -1141,8 +1148,9 @@ impl Encoder for NativeVaapiEncoder {
                 bail!("the VAAPI encoder needs pixels; got a pixel-less frame")
             }
         };
-        // The link loses packets: the newest picture the client confirmed, as an anchor.
-        // None resident keeps the chain.
+        // The link loses packets: the newest picture the client confirmed, as an anchor. On a
+        // long path the confirmations name only newer ones, and the kept pin is the one still
+        // held. None resident keeps the chain.
         let confirmed = self
             .reference_floor
             .filter(|_| self.anchor.is_none())
@@ -1152,7 +1160,9 @@ impl Encoder for NativeVaapiEncoder {
                     .into_iter()
                     .map(|(slot, wire)| (slot, wire + self.wire_offset))
                     .collect();
-                rfi::pick_acked(&refs, &acked).map(|(slot, _)| slot)
+                rfi::pick_acked(&refs, &acked)
+                    .or_else(|| self.kept.confirmed_pin(&refs))
+                    .map(|(slot, _)| slot)
             });
         let pending = Pending {
             idr: self.force_kf,
@@ -1160,14 +1170,16 @@ impl Encoder for NativeVaapiEncoder {
             acked: confirmed.is_some(),
             loss: false,
         };
-        let policy = recovery_policy(session, &self.params, self.waves);
+        let rows = session.wave_rows();
+        let policy = recovery_policy(rows, session.next_wire(), &self.params, self.waves);
         let plan = rfi::plan_frame(self.recovery, pending, &policy);
         let slot = self.anchor.or(confirmed);
         // An owed IDR outranks a recovery anchor, as on NVENC and Vulkan.
         match (slot.filter(|_| plan.refs != FrameRef::Idr), plan.wave) {
             (Some(slot), _) => session.encode_anchored(slot)?,
             (None, Some(w)) => {
-                let (first_row, rows) = w.stripe(session.wave_rows());
+                let rows = rows.context("a wave on a driver that refreshes no rows")?;
+                let (first_row, rows) = w.stripe(rows);
                 let stripe = Stripe {
                     first_row: first_row as u16,
                     rows: rows as u16,
@@ -1278,6 +1290,7 @@ impl Encoder for NativeVaapiEncoder {
         }
         self.anchor = plan
             .anchor
+            .or_else(|| self.kept.confirmed_pin(&refs).filter(|&(_, w)| w < first))
             .map(|(slot, _)| slot)
             .filter(|_| self.distrusted.is_none());
         if self.anchor.is_some() {
@@ -1291,7 +1304,12 @@ impl Encoder for NativeVaapiEncoder {
             .recovery
             .wave
             .is_some_and(|w| w.spoiled_by(Some(next_ts - i64::from(w.index)), next_ts, last));
-        let policy = recovery_policy(session, &self.params, self.waves);
+        let policy = recovery_policy(
+            session.wave_rows(),
+            session.next_wire(),
+            &self.params,
+            self.waves,
+        );
         if let Some(next) = self.recovery.lose(&policy, spoils) {
             tracing::debug!(
                 first,
@@ -1346,9 +1364,11 @@ impl Encoder for NativeVaapiEncoder {
     }
 
     /// Probe instead of wait: under contention the AU rides a tick behind rather
-    /// than holding the loop on the driver's surface.
+    /// than holding the loop on the driver's surface. Refused on a driver that calls every
+    /// picture unfinished: there an AU would come only once the coded buffers run out.
     fn set_pipelined(&mut self, on: bool) -> bool {
-        self.pipelined = on;
+        let probes = |s: &Session| s.answers_a_probe();
+        self.pipelined = on && self.session.as_ref().is_none_or(probes);
         self.pipelined
     }
 
@@ -1384,6 +1404,13 @@ impl Encoder for NativeVaapiEncoder {
     }
 
     fn set_input_crop(&mut self, rect: [u32; 4]) -> Result<()> {
+        let [_, _, w, h] = rect;
+        ensure!(
+            w >= self.params.width && h >= self.params.height,
+            "vaapi: a {w}x{h} crop would upscale into the {}x{} session",
+            self.params.width,
+            self.params.height
+        );
         self.crop = Some(rect);
         if let Some(session) = self.session.as_mut() {
             session.set_source_crop(self.crop);
@@ -1402,6 +1429,19 @@ impl Drop for NativeVaapiEncoder {
         // into `self.session`.
         drop(self.done_waiter.take());
     }
+}
+
+/// Whether an `out`-sized session takes `crop` (`x, y, width, height`) of a `frame`, or all of
+/// it: never enlarged. A crop's shape is the host's plan, which rounds to even sizes and has a
+/// least height. A whole frame of another shape is a capture this session wasn't opened for.
+fn source_fits(frame: (u32, u32), crop: Option<[u32; 4]>, out: (u32, u32)) -> bool {
+    let [x, y, w, h] = crop.unwrap_or([0, 0, frame.0, frame.1]).map(u64::from);
+    let (ew, eh) = (u64::from(out.0), u64::from(out.1));
+    x + w <= u64::from(frame.0)
+        && y + h <= u64::from(frame.1)
+        && w >= ew
+        && h >= eh
+        && (crop.is_some() || (w * eh).abs_diff(h * ew) < 2 * w.max(h))
 }
 
 /// The rate a VA-API session can actually ask for.
@@ -1466,6 +1506,72 @@ mod tests {
             Some(0)
         );
         post.join().unwrap();
+    }
+
+    /// A loss with no reference starts a wave only on a driver that refreshes rows. Elsewhere
+    /// the encoder declines it, which is the caller's cue for an IDR.
+    #[test]
+    fn a_driver_that_refreshes_no_rows_runs_no_wave() {
+        let params = SessionParams {
+            width: 1920,
+            height: 1080,
+            fps_num: 60,
+            fps_den: 1,
+            bitrate_bps: 20_000_000,
+            slots: SLOTS,
+            max_num_reorder_frames: 0,
+            initial_qp: 26,
+            vbv_frames: 1.0,
+            full_range: true,
+            slices: 1,
+        };
+        let waves = WaveKnobs {
+            enabled: true,
+            pinned: None,
+        };
+        let lose = |rows, next_wire, waves| {
+            Recovery::default().lose(&recovery_policy(rows, next_wire, &params, waves), false)
+        };
+        assert!(lose(Some(34), 9, waves).is_some_and(|r| r.wave.is_some()));
+        assert_eq!(lose(None, 9, waves), None);
+        assert_eq!(lose(Some(34), 0, waves), None, "before the first picture");
+        let off = WaveKnobs {
+            enabled: false,
+            ..waves
+        };
+        assert_eq!(lose(Some(34), 9, off), None);
+    }
+
+    /// Every crop and size the host plans for a client's view fits, the shapes that miss by a
+    /// rounding or by the least height included. An enlarged crop, one outside the frame and a
+    /// whole frame of another shape don't.
+    #[test]
+    fn every_planned_crop_fits() {
+        use punktfunk_core::video_fit::{Reframe, VideoFit};
+        for head in [(2560, 1440), (1920, 1080), (5120, 1440), (1080, 1920)] {
+            for view in [(960, 542), (640, 362), (640, 360), (1280, 800), (500, 1600)] {
+                for fit in [VideoFit::Fit, VideoFit::Crop, VideoFit::Stretch] {
+                    let r = Reframe::plan(fit, head, view);
+                    assert!(source_fits(head, Some(r.crop), r.out), "{fit:?} {r:?}");
+                }
+            }
+        }
+        let (head, whole) = ((1920, 1080), [0, 0, 1920, 1080]);
+        assert!(source_fits(head, None, (1280, 720)));
+        assert!(!source_fits(head, None, (1280, 800)));
+        assert!(!source_fits(head, Some(whole), (2560, 1440)));
+        assert!(!source_fits(head, Some([2, 0, 1920, 1080]), (1280, 720)));
+    }
+
+    /// A probe that could not ask leaves the cache empty, so the next caller asks again. An
+    /// answer stays.
+    #[test]
+    fn a_probe_that_could_not_ask_is_not_remembered() {
+        let cache = std::sync::Mutex::new(std::collections::HashMap::new());
+        assert_eq!(cached_answer(&cache, 1, || None), None);
+        assert_eq!(cached_answer(&cache, 1, || Some(7)), Some(7));
+        assert_eq!(cached_answer(&cache, 1, || None), Some(7));
+        assert_eq!(cached_answer(&cache, 2, || Some(8)), Some(8));
     }
 
     /// A probe read back as painted passes; one cell off its level by more than the slack
@@ -1858,7 +1964,7 @@ mod tests {
     /// later loss of the plain P after the wave re-anchors on the close (a fully swept
     /// picture is trusted). `PF_WAVE_DUMP=<dir>` writes the full stream and the client's
     /// view with the pre-wave P frames lost: decoded side by side, the close must match
-    /// the full decode.
+    /// the full decode. A driver that refreshes no rows declines the wave.
     ///
     /// `cargo test -p pf-encode native_vaapi_wave -- --ignored --nocapture`
     fn run_wave_smoke(codec: Codec, ext: &str) {
@@ -1888,21 +1994,24 @@ mod tests {
         let mut i = 0usize;
         loop {
             if i == WAVE_START {
-                assert!(
-                    enc.invalidate_ref_frames(0, WAVE_START as i64 - 1),
-                    "a wave-capable encoder answers an RFI with no anchor"
+                let session = enc.session.as_ref().expect("a session");
+                let (rows, low_power) = (session.wave_rows(), session.low_power());
+                eprintln!("run_wave_smoke: rows {rows:?}, low_power={low_power}");
+                let waves = enc.invalidate_ref_frames(0, WAVE_START as i64 - 1);
+                assert_eq!(
+                    waves,
+                    rows.is_some(),
+                    "a wave where the driver refreshes rows"
                 );
+                if !waves {
+                    return;
+                }
                 let w = enc.recovery.wave.expect("the wave is armed");
                 assert_eq!(w.index, 0);
                 cycle = w.cycle as usize;
                 if restart {
                     start2 = WAVE_START + cycle;
                 }
-                eprintln!(
-                    "run_wave_smoke: {} rows, cycle {cycle}, low_power={}",
-                    enc.session.as_ref().unwrap().wave_rows(),
-                    enc.session.as_ref().unwrap().low_power()
-                );
             }
             if restart && i == WAVE_START + 2 {
                 let lost = (i - 1) as i64;
@@ -2013,6 +2122,181 @@ mod tests {
         soak.run("vaapi", &mut enc, |i| scroll_frame(w, h, i as u32));
     }
 
+    /// The pictures ffmpeg decodes from `stream`, as 4:2:0 planes back to back, and what it
+    /// logged on the way.
+    fn decode_all(stream: &[u8], name: &str, demuxer: &str) -> (Vec<u8>, String) {
+        let path = std::env::temp_dir().join(format!("{name}-{}.{demuxer}", std::process::id()));
+        std::fs::write(&path, stream).expect("write the stream");
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", demuxer, "-i"])
+            .arg(&path)
+            .args(["-fps_mode", "passthrough", "-f", "rawvideo"])
+            .args(["-pix_fmt", "yuv420p", "-"])
+            .output()
+            .expect("run ffmpeg");
+        let _ = std::fs::remove_file(&path);
+        assert!(out.status.success(), "{name}");
+        (out.stdout, String::from_utf8_lossy(&out.stderr).into())
+    }
+
+    /// The PSNR of each band of 16 rows in a decoded picture's `luma`, against the BT.709
+    /// studio luma of [`scroll_frame`] `i`.
+    fn bands_db(luma: &[u8], w: u32, h: u32, i: u32) -> Vec<f64> {
+        let bgrx = crate::smoke_pattern::scroll_pattern(w as usize, h as usize, i as usize);
+        let band = w as usize * 16;
+        luma.chunks(band)
+            .zip(bgrx.chunks(band * 4))
+            .map(|(got, sent)| {
+                let err: f64 = got
+                    .iter()
+                    .zip(sent.chunks_exact(4))
+                    .map(|(&y, px)| {
+                        let [b, g, r] = [px[0], px[1], px[2]].map(f64::from);
+                        let want = 16.0 + (0.0722 * b + 0.7152 * g + 0.2126 * r) * 219.0 / 255.0;
+                        (f64::from(y) - want).powi(2)
+                    })
+                    .sum();
+                10.0 * (255.0 * 255.0 / (err / got.len() as f64).max(1e-6)).log10()
+            })
+            .collect()
+    }
+
+    /// The worst of [`bands_db`].
+    fn worst_band_db(luma: &[u8], w: u32, h: u32, i: u32) -> f64 {
+        let bands = bands_db(luma, w, h, i);
+        bands.into_iter().fold(f64::INFINITY, f64::min)
+    }
+
+    /// A 640x352 session for the tests that decode [`scroll_frame`]s back, at studio range.
+    fn scroll_session(codec: Codec) -> NativeVaapiEncoder {
+        NativeVaapiEncoder::open(
+            &box_node(),
+            codec,
+            640,
+            352,
+            60,
+            30_000_000,
+            8,
+            ChromaFormat::Yuv420,
+            false,
+            false,
+            test_slices(),
+            &Knobs::from_env(),
+        )
+        .expect("open")
+    }
+
+    const SCROLL_DEMUXERS: [(Codec, &str); 2] = [(Codec::H264, "h264"), (Codec::H265, "hevc")];
+
+    /// On a lossy link the reference is the newest picture the client confirmed, with newer
+    /// unconfirmed ones still held. Each such picture must be coded, without an IDR, and
+    /// decode as the picture that went in.
+    #[test]
+    #[ignore = "needs a real VAAPI device and ffmpeg"]
+    fn a_reference_behind_the_newest_picture_decodes() {
+        const PLAIN: u32 = 6;
+        let (w, h) = (640u32, 352u32);
+        for (codec, demuxer) in SCROLL_DEMUXERS {
+            let mut enc = scroll_session(codec);
+            let mut stream = Vec::new();
+            for i in 0..PLAIN + 6 {
+                // The newest held picture is `i - 1`; the client confirmed `i - 3` and before.
+                enc.set_reference_floor((i >= PLAIN).then(|| crate::Acked {
+                    last: i64::from(i) - 3,
+                    mask: u16::MAX,
+                }));
+                enc.submit_indexed(&scroll_frame(w, h, i), i)
+                    .unwrap_or_else(|e| panic!("{codec:?} picture {i}: {e:#}"));
+                let au = enc.poll().expect("poll").expect("an AU per submit");
+                assert_eq!(au.keyframe, i == 0, "{codec:?} picture {i}");
+                assert_eq!(au.recovery_anchor, i >= PLAIN, "{codec:?} picture {i}");
+                stream.extend_from_slice(&au.data);
+            }
+            let (yuv, log) = decode_all(&stream, &format!("pf-floor-{codec:?}"), demuxer);
+            assert!(log.is_empty(), "{codec:?}: {log}");
+            let db: Vec<f64> = yuv
+                .chunks_exact((w * h * 3 / 2) as usize)
+                .zip(0..)
+                .map(|(yuv, i)| worst_band_db(&yuv[..(w * h) as usize], w, h, i))
+                .collect();
+            println!("{codec:?}: worst band per picture {db:.1?} dB");
+            assert_eq!(db.len() as u32, PLAIN + 6, "{codec:?}: every picture");
+            assert!(db.iter().all(|&d| d > 30.0), "{codec:?}: {db:.1?}");
+        }
+    }
+
+    /// At 32 frames of round trip the confirmations soon name only pictures newer than the pin.
+    /// Each picture still references a confirmed one, and so does the answer to a loss.
+    #[test]
+    #[ignore = "needs a real VAAPI device"]
+    fn a_long_round_trip_keeps_a_confirmed_reference() {
+        const TRIP: i64 = 32;
+        const END: i64 = 60;
+        for (codec, _) in SCROLL_DEMUXERS {
+            let mut enc = scroll_session(codec);
+            for i in 0..END {
+                let confirmed = Some(crate::Acked {
+                    last: i - TRIP,
+                    mask: u16::MAX,
+                });
+                enc.note_confirmed(confirmed);
+                enc.set_reference_floor(confirmed.filter(|_| i > TRIP));
+                enc.submit_indexed(&scroll_frame(640, 352, i as u32), i as u32)
+                    .expect("submit");
+                let au = enc.poll().expect("poll").expect("an AU per submit");
+                assert_eq!(au.recovery_anchor, i > TRIP, "{codec:?} picture {i}");
+            }
+            assert!(enc.invalidate_ref_frames(END - TRIP, END - 1));
+            assert!(enc.anchor.is_some(), "{codec:?}: a wave answered the loss");
+        }
+    }
+
+    /// A client whose every reference is wrong sees the whole picture again once the host says
+    /// it healed: at a wave's close, or at an IDR where the driver refreshes no rows. The wrong
+    /// references are a second session's black pictures: the same headers, so any decoder takes
+    /// them. `PUNKTFUNK_VAAPI_LOW_POWER=0` runs Intel's full HEVC entrypoint, which refreshes
+    /// none.
+    #[test]
+    #[ignore = "needs a real VAAPI device and ffmpeg"]
+    fn a_loss_with_no_reference_heals() {
+        const LOST: u32 = 12;
+        let (w, h) = (640u32, 352u32);
+        let code = |enc: &mut NativeVaapiEncoder, frame: &CapturedFrame, i: u32| {
+            enc.submit_indexed(frame, i).expect("submit");
+            enc.poll().expect("poll").expect("an AU per submit")
+        };
+        for (codec, demuxer) in SCROLL_DEMUXERS {
+            let (mut enc, mut wrong) = (scroll_session(codec), scroll_session(codec));
+            let mut black = scroll_frame(w, h, 0);
+            black.payload = FramePayload::Cpu(vec![0; (w * h * 4) as usize]);
+            let mut client = Vec::new();
+            for i in 0..LOST {
+                code(&mut enc, &scroll_frame(w, h, i), i);
+                client.extend(code(&mut wrong, &black, i).data);
+            }
+            let waves = enc.invalidate_ref_frames(0, i64::from(LOST) - 1);
+            if !waves {
+                enc.request_keyframe();
+            }
+            let healed = (LOST..LOST + 60)
+                .find(|&i| {
+                    let au = code(&mut enc, &scroll_frame(w, h, i), i);
+                    client.extend_from_slice(&au.data);
+                    au.recovery_close || au.keyframe
+                })
+                .expect("the loss heals within a second");
+            let (yuv, log) = decode_all(&client, &format!("pf-heal-{codec:?}"), demuxer);
+            assert!(log.is_empty(), "{codec:?}: {log}");
+            let last = yuv.len() - (w * h * 3 / 2) as usize;
+            let db = worst_band_db(&yuv[last..last + (w * h) as usize], w, h, healed);
+            println!(
+                "{codec:?}: {} at picture {healed}, worst band {db:.1} dB",
+                if waves { "wave closed" } else { "IDR" }
+            );
+            assert!(db > 30.0, "{codec:?}: worst band {db:.1} dB");
+        }
+    }
+
     #[test]
     #[ignore = "needs a real VAAPI device"]
     fn native_vaapi_wave_h264() {
@@ -2095,16 +2379,27 @@ mod tests {
         );
     }
 
-    /// The probe agrees with an open: H.264 and both HEVC depths yes, AV1 and
-    /// ten-bit H.264 no.
+    /// The probe says yes to a codec and depth exactly when a session opens for it: H.264 and
+    /// both HEVC depths yes, AV1 and ten-bit H.264 no.
     #[test]
     #[ignore = "needs a real VAAPI device"]
     fn native_probe_matches_open() {
-        assert!(probe_can_encode(&box_node(), Codec::H264, false));
-        assert!(probe_can_encode(&box_node(), Codec::H265, false));
-        assert!(probe_can_encode(&box_node(), Codec::H265, true));
-        assert!(!probe_can_encode(&box_node(), Codec::Av1, false));
-        assert!(!probe_can_encode(&box_node(), Codec::H264, true));
+        for (codec, ten_bit, want) in [
+            (Codec::H264, false, true),
+            (Codec::H265, false, true),
+            (Codec::H265, true, true),
+            (Codec::Av1, false, false),
+            (Codec::H264, true, false),
+        ] {
+            let opened = probe_session(&box_node(), codec, ten_bit);
+            let name = format!("{codec:?} ten_bit={ten_bit}: {:?}", opened.as_ref().err());
+            assert_eq!(opened.is_ok(), want, "{name}");
+            assert_eq!(
+                probe_can_encode(&box_node(), codec, ten_bit),
+                want,
+                "{name}"
+            );
+        }
     }
 
     /// A producer's planar picture in tight rows: luma, then chroma. Dark left half, bright
@@ -2263,6 +2558,117 @@ mod tests {
         }
     }
 
+    /// The first byte of a LINEAR capture's buffer that differs from `bytes`, read by the CPU.
+    #[cfg(any(feature = "nvenc", feature = "vulkan-encode"))]
+    fn first_change(frame: &CapturedFrame, bytes: &[u8]) -> Option<usize> {
+        use std::os::fd::AsRawFd;
+        let FramePayload::Dmabuf(d) = &frame.payload else {
+            panic!("a dmabuf frame");
+        };
+        let (fd, len) = (d.fd.as_raw_fd(), bytes.len());
+        // SAFETY: a fresh shared read-only mapping of an fd `frame` keeps open, over a buffer
+        // allocated with at least `len` bytes; the slice ends before the unmap.
+        unsafe {
+            let map = libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                fd,
+                0,
+            );
+            assert_ne!(map, libc::MAP_FAILED, "{}", std::io::Error::last_os_error());
+            let held = std::slice::from_raw_parts(map.cast::<u8>(), len);
+            let change = held.iter().zip(bytes).position(|(a, b)| a != b);
+            libc::munmap(map, len);
+            change
+        }
+    }
+
+    /// The encoder only reads a producer's own LINEAR NV12, at a height off the 16-row grid, with
+    /// the chroma plane right below the picture or on the grid. Each picture decodes whole, down
+    /// to its last row, and the buffer still holds the bytes the producer left in it.
+    #[cfg(any(feature = "nvenc", feature = "vulkan-encode"))]
+    #[test]
+    #[ignore = "needs a VAAPI device that reads LINEAR in place, and ffmpeg"]
+    fn a_linear_producer_picture_is_only_read() {
+        const CHROMA: [u8; 2] = [100, 150];
+        const BELOW: [u8; 2] = [180, 80];
+        const PICTURES: usize = 6;
+        let (w, h) = (1920u32, 1080u32);
+        let (row, luma) = (w as usize, (w * h) as usize);
+        let node = box_node();
+        let vendor = pf_gpu::enumerate()
+            .iter()
+            .find(|g| g.handle.render_node.as_deref() == Some(node.as_path()))
+            .map(|g| g.vendor_id)
+            .expect("the render node's GPU");
+        for (codec, demuxer, chroma_row) in [
+            (Codec::H264, "h264", 1088),
+            (Codec::H264, "h264", 1080),
+            (Codec::H265, "hevc", 1080),
+        ] {
+            let mut enc = NativeVaapiEncoder::open(
+                &node,
+                codec,
+                w,
+                h,
+                60,
+                60_000_000,
+                8,
+                ChromaFormat::Yuv420,
+                false,
+                false,
+                test_slices(),
+                &Knobs::from_env(),
+            )
+            .expect("open");
+            let name = format!("{codec:?} chroma at row {chroma_row}");
+            let mut stream = Vec::new();
+            for i in 0..PICTURES {
+                let bgrx = crate::smoke_pattern::scroll_pattern(row, h as usize, i);
+                let mut nv12: Vec<u8> = bgrx
+                    .chunks_exact(4)
+                    .map(|px| {
+                        let [b, g, r] = [px[0], px[1], px[2]].map(f64::from);
+                        (16.5 + (0.0722 * b + 0.7152 * g + 0.2126 * r) * 219.0 / 255.0) as u8
+                    })
+                    .collect();
+                nv12.resize(row * chroma_row, 235);
+                nv12.extend(CHROMA.repeat(luma / 4));
+                nv12.extend(BELOW.repeat(row * 8));
+                let buffer = crate::test_dmabuf::LinearDmabuf::on(vendor, &nv12);
+                let chroma = (row * chroma_row) as u32;
+                let frame = buffer.planar_frame(PixelFormat::Nv12, b"NV12", (w, h), w, chroma);
+                enc.submit(&frame).expect("submit");
+                stream.extend(enc.poll().expect("poll").expect("an AU per submit").data);
+                let changed = first_change(&frame, &nv12).map(|at| at / row);
+                assert_eq!(changed, None, "{name}, picture {i}: a row was written");
+            }
+            let (yuv, log) = decode_all(&stream, &format!("pf-linear-{codec:?}"), demuxer);
+            assert!(log.is_empty(), "{name}: {log}");
+            assert_eq!(yuv.len(), PICTURES * luma * 3 / 2, "{name}: 1920x1080");
+            for (i, yuv) in yuv.chunks_exact(luma * 3 / 2).enumerate() {
+                let bands = bands_db(&yuv[..luma], w, h, i as u32);
+                let whole = bands.iter().copied().fold(f64::INFINITY, f64::min);
+                let last = &bands[bands.len() - 2..];
+                println!("{name}, picture {i}: worst band {whole:.1} dB, last two {last:.1?}");
+                assert!(
+                    whole > 30.0,
+                    "{name}, picture {i}: worst band {whole:.1} dB"
+                );
+                let planes = yuv[luma..].chunks_exact(luma / 4);
+                for (plane, chroma) in planes.zip(CHROMA) {
+                    let got = [0, 4, 200, 530, 538].map(|r| plane[r * row / 2 + row / 4]);
+                    assert!(
+                        got.iter().all(|&c| c.abs_diff(chroma) <= 8),
+                        "{name}, picture {i}: chroma {got:?}, want {chroma}"
+                    );
+                }
+            }
+        }
+    }
+
     /// Every layout the host offers a producer's own picture in decodes as the picture: at
     /// both depths, at a height off the 16-row grid and one on it. On Intel's full entrypoint
     /// that is the tiled layouts, and a ten-bit offer without LINEAR.
@@ -2287,15 +2693,16 @@ mod tests {
         }
     }
 
-    /// The full entrypoint reads a LINEAR P010 as if it were tiled, so the offer leaves it
+    /// Intel's shader encoder reads a LINEAR P010 as if it were tiled, so the offer leaves it
     /// out there; the picture it would have made is not the picture.
     #[cfg(any(feature = "nvenc", feature = "vulkan-encode"))]
     #[test]
-    #[ignore = "needs an Intel VAAPI device on its full entrypoint, and ffmpeg"]
+    #[ignore = "needs an Intel VAAPI device on its shader encoder, and ffmpeg"]
     fn the_full_entrypoint_misreads_a_linear_p010() {
-        assert!(
-            reads_tiled_only(&box_node(), Codec::H265, true),
-            "not the full entrypoint"
+        assert_eq!(
+            planar_layouts(&box_node(), Codec::H265, true),
+            Some((true, false)),
+            "not the shader encoder"
         );
         assert!(!planar_capture_modifiers(&box_node(), Codec::H265, true).contains(&0));
         let (w, h) = (1280, 720);

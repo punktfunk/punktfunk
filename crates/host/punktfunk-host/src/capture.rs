@@ -51,6 +51,7 @@ fn encoder_modifiers(
     codec: Option<crate::encode::Codec>,
     bit_depth: u8,
     hdr: bool,
+    full_range: bool,
 ) -> Vec<(u32, Vec<u64>)> {
     codec.map_or_else(Vec::new, |codec| {
         let formats = if hdr {
@@ -62,7 +63,7 @@ fn encoder_modifiers(
             .into_iter()
             .filter_map(|fmt| {
                 let fourcc = pf_frame::drm_fourcc(fmt)?;
-                let mods = encoder.capture_modifiers(codec, fourcc, bit_depth, hdr);
+                let mods = encoder.capture_modifiers(codec, fourcc, bit_depth, hdr, full_range);
                 (!mods.is_empty()).then_some((fourcc, mods))
             })
             .collect()
@@ -108,6 +109,7 @@ fn zero_copy_policy(
     codec: Option<crate::encode::Codec>,
     bit_depth: u8,
     hdr: bool,
+    full_range: bool,
 ) -> pf_capture::ZeroCopyPolicy {
     let backend_is_vaapi = encoder.zero_copy_is_vaapi();
     // Raw-dmabuf passthrough serves PyroWave on any vendor: the wavelet encoder
@@ -123,7 +125,7 @@ fn zero_copy_policy(
         codec
     };
     let encoder_modifiers = if backend_is_vaapi || pyrowave_session {
-        encoder_modifiers(encoder, modifier_codec, bit_depth, hdr)
+        encoder_modifiers(encoder, modifier_codec, bit_depth, hdr, full_range)
     } else {
         Vec::new()
     };
@@ -172,7 +174,7 @@ pub fn open_portal_monitor(
         pf_capture::ZeroCopyPolicy {
             // The mirrored head is the box compositor's.
             cpu_copy: crate::session_gpu::cpu_copy_reason(None, encoder).is_some(),
-            ..zero_copy_policy(encoder, false, false, None, 8, want_hdr)
+            ..zero_copy_policy(encoder, false, false, None, 8, want_hdr, full_range)
         },
     )
 }
@@ -471,7 +473,7 @@ pub fn capture_virtual_output(
     };
     // Direct capture's modifier lists come from the session codec, PipeWire's from
     // `modifier_codec`.
-    let (pyrowave, hdr) = (want.pyrowave, want.hdr);
+    let (pyrowave, hdr, full_range) = (want.pyrowave, want.hdr, want.full_range);
     let direct_encoder = encoder.clone();
     let direct = vout
         .output_name
@@ -486,6 +488,7 @@ pub fn capture_virtual_output(
                     codec,
                     bit_depth,
                     hdr,
+                    full_range,
                 )
             }),
         });
@@ -569,6 +572,7 @@ pub fn capture_virtual_output(
                     modifier_codec,
                     bit_depth,
                     hdr,
+                    full_range,
                 )
             }
         },

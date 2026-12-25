@@ -30,13 +30,15 @@ use punktfunk_core::audio::pad_mix::{
 };
 
 #[cfg(target_os = "android")]
+use crate::session::lock_recover;
+#[cfg(target_os = "android")]
 use punktfunk_core::client::NativeClient;
 #[cfg(target_os = "android")]
 use punktfunk_core::quic::PadAudioFrame;
 #[cfg(target_os = "android")]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "android")]
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
 #[cfg(target_os = "android")]
 use std::thread::JoinHandle;
 #[cfg(target_os = "android")]
@@ -260,6 +262,112 @@ impl SelfTest {
     pub(crate) const WRITE_FAILED: i32 = -2;
     /// It ran, but nothing reached the bus.
     pub(crate) const NO_DATA: i32 = -3;
+}
+
+// ---- menu cues ---------------------------------------------------------------------------------
+
+/// Sample frames handed to the pad at once, 1 ms: how soon a newer cue cuts in.
+#[cfg(target_os = "android")]
+const CUE_FRAMES: usize = SAMPLE_RATE as usize / 1000;
+
+/// The console's cues on a wired pad's four channels, outside a stream. The thread sleeps between
+/// cues with the endpoint idle; dropping the lane joins it and gives the interface back.
+#[cfg(target_os = "android")]
+struct CueLane {
+    cues: Option<mpsc::Sender<Vec<i16>>>,
+    join: Option<JoinHandle<()>>,
+}
+
+#[cfg(target_os = "android")]
+impl Drop for CueLane {
+    fn drop(&mut self) {
+        self.cues = None;
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+/// The one open lane: a person navigates with one pad at a time.
+#[cfg(target_os = "android")]
+static CUE_LANE: Mutex<Option<CueLane>> = Mutex::new(None);
+
+/// Open the cue lane on a wired DualSense, closing one that is open. `false` when the pad's audio
+/// stream does not open.
+///
+/// # Safety
+/// `fd` is a live usbfs descriptor that nothing else drives transfers on, and its
+/// `UsbDeviceConnection` stays open until [`close_cues`] returns.
+#[cfg(target_os = "android")]
+pub(crate) unsafe fn open_cues(fd: i32) -> bool {
+    close_cues();
+    let (cues, queued) = mpsc::channel();
+    let (opened, ready) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("pf-pad-cues".into())
+        .spawn(move || {
+            let _ = crate::sys::set_thread_nice(None, -16);
+            // SAFETY: forwarded from this function's contract; closing the lane joins the thread.
+            let dev = unsafe { sink::device(fd) };
+            let stream = sink::open(&dev);
+            let _ = opened.send(stream.is_ok());
+            match stream {
+                Ok(mut playback) => play_cues(&mut playback, &queued),
+                Err(e) => log::warn!("pad cues: the audio stream did not open: {e}"),
+            }
+        });
+    let Ok(join) = spawned else {
+        return false;
+    };
+    let lane = CueLane {
+        cues: Some(cues),
+        join: Some(join),
+    };
+    let open = ready.recv().unwrap_or(false);
+    if open {
+        *lock_recover(&CUE_LANE) = Some(lane);
+    }
+    open
+}
+
+/// Play `pcm`, four interleaved channels at 48 kHz, in place of the cue still playing. `false`
+/// when no lane is open or its pad has gone.
+#[cfg(target_os = "android")]
+pub(crate) fn play_cue(pcm: Vec<i16>) -> bool {
+    lock_recover(&CUE_LANE)
+        .as_ref()
+        .and_then(|lane| lane.cues.as_ref())
+        .is_some_and(|cues| cues.send(pcm).is_ok())
+}
+
+/// Close the cue lane. Returns once its thread is joined, so the connection may be closed.
+#[cfg(target_os = "android")]
+pub(crate) fn close_cues() {
+    let lane = lock_recover(&CUE_LANE).take();
+    drop(lane);
+}
+
+/// Write each cue as it arrives, the newest one only, until the lane closes or a write fails.
+#[cfg(target_os = "android")]
+fn play_cues(playback: &mut uac_host::Playback<'_>, cues: &mpsc::Receiver<Vec<i16>>) {
+    while let Ok(mut pcm) = cues.recv() {
+        let mut at = 0;
+        while at < pcm.len() {
+            match cues.try_recv() {
+                Ok(newer) => (pcm, at) = (newer, 0),
+                Err(mpsc::TryRecvError::Disconnected) => return,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            let end = (at + CUE_FRAMES * PAD_CHANNELS).min(pcm.len());
+            if let Err(e) = playback.write_interleaved(&pcm[at..end]) {
+                log::warn!("pad cues: the audio stream was lost: {e}");
+                return;
+            }
+            at = end;
+        }
+        // A cue that ends inside a packet would leave its tail for the next cue.
+        let _ = playback.flush();
+    }
 }
 
 // ---- the renderer worker -----------------------------------------------------------------------

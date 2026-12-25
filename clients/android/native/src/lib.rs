@@ -76,6 +76,9 @@ mod feed_rules;
 #[cfg(any(target_os = "android", test))]
 mod feed_step;
 mod feedback;
+// `console`'s cues as PCM and pulses, `test`-gated like `feed_rules` so their tests run off-device.
+#[cfg(any(target_os = "android", test))]
+mod feel;
 // `decode`'s AU tail trial, `test`-gated like `audio_format` so its proof runs off-device.
 #[cfg(any(target_os = "android", test))]
 mod hold;

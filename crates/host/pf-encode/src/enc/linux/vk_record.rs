@@ -58,6 +58,25 @@ struct EncodeSource {
     compute: bool,
 }
 
+/// The fewest uniform AV1 tile `(columns, rows)` that keep each tile of `frame` within the
+/// format's 4096 pixels of width and 4096×2304 pixels of area (AV1 5.9.15). A decoder works the
+/// least counts out from the frame size, so it misreads a picture coded in fewer tiles.
+pub(super) fn av1_tile_layout(frame: vk::Extent2D, sb128: bool) -> (u8, u8) {
+    let sb: u32 = if sb128 { 128 } else { 64 };
+    let (cols, rows) = (frame.width.div_ceil(sb), frame.height.div_ceil(sb));
+    // Uniform spacing cuts `n` superblocks into tiles of `n / 2^log2`, rounded up.
+    let tile = |n: u32, log2: u32| n.div_ceil(1 << log2);
+    let (mut c, mut r) = (0, 0);
+    while tile(cols, c) * sb > 4096 {
+        c += 1;
+    }
+    while tile(cols, c) * tile(rows, r) * sb * sb > 4096 * 2304 {
+        r += 1;
+    }
+    let count = |n: u32, log2: u32| n.div_ceil(tile(n, log2)) as u8;
+    (count(cols, c), count(rows, r))
+}
+
 impl VulkanVideoEncoder {
     /// Record `frame` into ring `slot` and submit it without waiting; `read_slot` reads the AU
     /// once the slot's fence signals. `slot` must be free (its last AU already read).
@@ -95,15 +114,11 @@ impl VulkanVideoEncoder {
         // the wave are restored by the caller (`Return`) when the record fails, so the retry
         // plans the same frame. A confirmed reference is looked up only when no loss is armed.
         let armed = self.pending_loss.take();
-        let floor = self.reference_floor;
-        let refs = match (armed, floor) {
-            (None, None) => Vec::new(),
-            _ => trusted_refs(&self.slot_wire),
-        };
-        let anchor = armed.and_then(|lf| crate::rfi::pick_recovery(&refs, lf, floor.as_ref()));
+        let floor = self.reference_floor.as_ref();
+        let anchor = armed.and_then(|lf| self.slots.anchor(lf, floor, &self.kept));
         let confirmed = floor
             .filter(|_| armed.is_none())
-            .and_then(|c| crate::rfi::pick_acked(&refs, &c));
+            .and_then(|c| self.slots.confirmed(c, &self.kept));
         let pending = Pending {
             idr: self.first_frame || self.force_kf,
             anchor: anchor.is_some(),
@@ -136,7 +151,7 @@ impl VulkanVideoEncoder {
         let setup_idx = if is_idr {
             (self.enc_count % DPB_SLOTS as u64) as usize
         } else {
-            setup_slot(self.enc_count, ref_slot, &self.slot_wire, &self.kept)
+            setup_slot(self.enc_count, ref_slot, &self.slots.wire, &self.kept)
         };
         CodingPlan {
             frame: plan,
@@ -149,8 +164,9 @@ impl VulkanVideoEncoder {
     }
 
     /// The encode source for the session's mode: the native planar import, the CSC's input,
-    /// or an RGB-direct arm. EFC converts inline and cannot composite (`open` refuses RGB-direct
-    /// for a cursor-blend session); only its padded copy and CPU upload use the compute queue.
+    /// or an RGB-direct arm. EFC converts inline and cannot composite, so a cursor-blend session
+    /// runs on it only while no pointer is visible ([`Self::switch_for_cursor`]). Only its padded
+    /// copy and CPU upload use the compute queue.
     unsafe fn acquire_source(
         &mut self,
         slot: usize,
@@ -968,20 +984,14 @@ impl VulkanVideoEncoder {
         self.frames[slot].pts_ns = pts_ns;
         self.frames[slot].keyframe = is_idr;
         self.frames[slot].recovery_anchor = matches!(plan.refs, FrameRef::Anchor | FrameRef::Acked);
-        // The wave's start and close are the client's two marks. Every wave picture but the
-        // close is part dirty, so it never becomes an RFI anchor: `slot_wire` stays -1.
+        // The wave's start and close are the client's two marks.
         self.frames[slot].recovery_point = plan.mark.point();
         self.frames[slot].recovery_close = plan.mark.close();
-        if is_idr {
-            self.slot_wire.iter_mut().for_each(|s| *s = -1);
-            self.slot_poc.iter_mut().for_each(|s| *s = -1);
-        }
-        self.slot_wire[setup_idx] = if plan.dirty { -1 } else { wire };
-        self.slot_poc[setup_idx] = poc;
-        let slot_wire = &self.slot_wire;
+        self.slots.store(&plan, setup_idx, wire, poc);
+        let held = &self.slots.wire;
         self.kept
-            .step(wire, !plan.dirty, self.confirmed.as_ref(), |w| {
-                slot_wire.contains(&w)
+            .step(wire, held[setup_idx] >= 0, self.confirmed.as_ref(), |w| {
+                held.contains(&w)
             });
         if let Some(w) = plan.wave.filter(|w| w.closes()) {
             tracing::debug!(
@@ -1084,8 +1094,9 @@ impl VulkanVideoEncoder {
                 vk::AccessFlags2::VIDEO_ENCODE_READ_KHR,
                 vk::ImageLayout::VIDEO_ENCODE_SRC_KHR,
             ),
+            // `csc_sem` covers the copy; the stage puts this transition after its wait.
             SrcAcquire::CpuUpload => src_base
-                .src_stage_mask(vk::PipelineStageFlags2::NONE)
+                .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                 .src_access_mask(vk::AccessFlags2::NONE)
                 .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL),
         };
@@ -1274,8 +1285,8 @@ impl VulkanVideoEncoder {
     }
 
     /// HEVC Std structs, then [`Self::record_coding_common`]. A recovery anchor is an ordinary
-    /// P whose `RefPicList0` names the known-good slot; the full short-term RPS
-    /// ([`build_h265_rps_s0`]) keeps all resident DPB pictures alive.
+    /// P whose `RefPicList0` names the known-good slot; the short-term RPS
+    /// ([`build_h265_rps_s0`]) keeps every trusted picture alive and drops a lost one.
     #[allow(clippy::too_many_arguments)]
     unsafe fn record_coding_h265(
         &self,
@@ -1293,7 +1304,7 @@ impl VulkanVideoEncoder {
     ) -> Result<()> {
         use ash::vk::native as h;
         let (ext2d, src_extent) = self.coding_extents();
-        let ref_poc = if is_idr { 0 } else { self.slot_poc[ref_slot] };
+        let ref_poc = if is_idr { 0 } else { self.slots.poc[ref_slot] };
 
         let mut pic_flags: h::StdVideoEncodeH265PictureInfoFlags = std::mem::zeroed();
         pic_flags.set_is_reference(1);
@@ -1309,7 +1320,8 @@ impl VulkanVideoEncoder {
             h::StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_P
         };
         std_pic.PicOrderCntVal = poc;
-        let (num_neg, deltas, used) = build_h265_rps_s0(&self.slot_poc, setup_idx, ref_poc, poc);
+        let listed = self.slots.listed_pocs(ref_slot);
+        let (num_neg, deltas, used) = build_h265_rps_s0(&listed, setup_idx, ref_poc, poc);
         // `ref_slot` is always resident and never the setup slot; a miss means DPB desynced.
         debug_assert!(is_idr || used != 0, "reference POC missing from the RPS");
         let mut rps: h::StdVideoH265ShortTermRefPicSet = std::mem::zeroed();
@@ -1468,8 +1480,9 @@ impl VulkanVideoEncoder {
         tile_flags.set_uniform_tile_spacing_flag(1);
         let mut tile_info: h::StdVideoAV1TileInfo = std::mem::zeroed();
         tile_info.flags = tile_flags;
-        tile_info.TileCols = 1;
-        tile_info.TileRows = 1;
+        (tile_info.TileCols, tile_info.TileRows) = self.av1_tiles;
+        // Four bytes hold any tile's size. Coded only with more than one tile.
+        tile_info.tile_size_bytes_minus_1 = 3;
 
         let mut quant: h::StdVideoAV1Quantization = std::mem::zeroed();
         quant.base_q_idx = AV1_BASE_Q_IDX;
@@ -1488,7 +1501,7 @@ impl VulkanVideoEncoder {
 
         // Order hints of the 8 physical DPB slots; 0 where empty.
         let mut ref_order_hint = [0u8; 8];
-        for (i, &poc) in self.slot_poc.iter().enumerate().take(8) {
+        for (i, &poc) in self.slots.poc.iter().enumerate().take(8) {
             ref_order_hint[i] = poc.max(0) as u8;
         }
 
@@ -1588,12 +1601,12 @@ impl VulkanVideoEncoder {
             .coded_extent(src_extent)
             .image_view_binding(self.dpb_views[ref_slot]);
         let mut ref_ref_std: av1::StdVideoEncodeAV1ReferenceInfo = std::mem::zeroed();
-        ref_ref_std.frame_type = if self.slot_poc[ref_slot] == 0 {
+        ref_ref_std.frame_type = if self.slots.poc[ref_slot] == 0 {
             h::StdVideoAV1FrameType_STD_VIDEO_AV1_FRAME_TYPE_KEY
         } else {
             h::StdVideoAV1FrameType_STD_VIDEO_AV1_FRAME_TYPE_INTER
         };
-        ref_ref_std.OrderHint = self.slot_poc[ref_slot].max(0) as u8;
+        ref_ref_std.OrderHint = self.slots.poc[ref_slot].max(0) as u8;
         let ref_dpb = av1::VideoEncodeAV1DpbSlotInfoKHR {
             s_type: av1::stype(av1::ST_DPB_SLOT_INFO),
             p_next: std::ptr::null(),

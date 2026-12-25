@@ -1411,12 +1411,11 @@ impl ServiceState {
             .name("punktfunk-hostaction".into())
             .spawn(move || {
                 let port = stream_port(&fp_hex);
-                console.set_notice(
-                    pf_client_core::host_actions::run(
-                        &host_name, &addr, mgmt, port, &identity, &fp_hex, &action_id, &label,
-                    )
-                    .unwrap_or_else(|e| e),
+                let said = pf_client_core::host_actions::run(
+                    &host_name, &addr, mgmt, port, &identity, &fp_hex, &action_id, &label,
                 );
+                let done = said.is_ok();
+                console.set_answer(said.unwrap_or_else(|e| e), done);
             })
             .ok();
     }

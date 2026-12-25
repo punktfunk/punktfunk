@@ -52,8 +52,11 @@ use crate::DmabufSource;
 use crate::VaBufferId;
 use crate::VaConfigAttrib;
 use crate::VaContextId;
+use crate::VaObject;
 use crate::VaSurfaceId;
+use crate::SYNC_LIMIT_NS;
 use crate::VA_INVALID_ID;
+use crate::VA_STATUS_ERROR_UNIMPLEMENTED;
 
 const VA_CONFIG_ATTRIB_RATE_CONTROL: u32 = 5;
 const VA_CONFIG_ATTRIB_ENC_PACKED_HEADERS: u32 = 10;
@@ -63,8 +66,6 @@ const PCI_VENDOR_INTEL: u32 = 0x8086;
 const VA_SURFACE_RENDERING: c_int = 1;
 /// `VASurfaceStatus`: a display pipeline holds the surface.
 const VA_SURFACE_DISPLAYING: c_int = 2;
-/// The loaded runtime exposes `vaSyncBuffer`, but this driver does not implement it.
-const VA_STATUS_ERROR_UNIMPLEMENTED: c_int = 0x0000_0014;
 /// `vaSyncBuffer`: the exact coded output is not complete at the requested deadline.
 const VA_STATUS_ERROR_TIMEDOUT: c_int = 0x0000_0026;
 const VA_TIMEOUT_INFINITE: u64 = u64::MAX;
@@ -173,14 +174,21 @@ impl CodedSync {
 /// encode submits (`vaBeginPicture`..`vaEndPicture` / `vaMapBuffer`): Intel `iHD` and
 /// Mesa Gallium VA 25.0+.
 pub fn vendor_supports_concurrent_sync_buffer(vendor: &str) -> bool {
-    if vendor.starts_with("Intel iHD driver") {
-        return true;
-    }
-    let Some(rest) = vendor.strip_prefix("Mesa Gallium driver ") else {
-        return false;
-    };
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    digits > 0 && rest[..digits].parse::<u32>().is_ok_and(|major| major >= 25)
+    vendor.starts_with("Intel iHD driver") || mesa_version(vendor).is_some_and(|v| v >= (25, 0))
+}
+
+/// Whether the driver tells a picture still in the encoder from a finished one without waiting.
+/// Mesa before 24.3 calls every picture unfinished until somebody waits for it.
+fn vendor_answers_a_probe(vendor: &str) -> bool {
+    mesa_version(vendor).is_none_or(|v| v >= (24, 3))
+}
+
+/// The version in a Gallium driver's vendor string, as (major, minor); `None` for another
+/// driver or a string without one.
+fn mesa_version(vendor: &str) -> Option<(u32, u32)> {
+    let rest = vendor.strip_prefix("Mesa Gallium driver ")?;
+    let mut parts = rest.split(|c: char| !c.is_ascii_digit());
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
 /// A live encode session. Owns its config, context, surfaces and coded buffers,
@@ -191,8 +199,12 @@ pub struct Encoder {
     /// `VAEntrypointEncSliceLP` where the driver has it: Intel's fixed-function
     /// VDEnc, the only path under the frame budget there. AMD has only `EncSlice`.
     entrypoint: c_int,
+    /// The session runs on Intel's VDEnc, whatever entrypoint leads there ([`runs_vdenc`]).
+    vdenc: bool,
     /// The preset every picture asks for; `None` keeps the driver's default.
     quality_level: Option<u32>,
+    /// The driver codes an intra stripe of rows ([`refreshes_rows`]).
+    row_refresh: bool,
     /// HDR10 static metadata, written as an SEI with every HEVC IDR.
     hdr: Option<HdrStatic>,
     /// HEVC picture order count of the next picture; an IDR's is 0.
@@ -252,6 +264,8 @@ pub struct Encoder {
     next_surface: usize,
     /// `vaSyncBuffer` probed supported at open and the driver is audited lock-free across waits.
     concurrent_sync_buffer: bool,
+    /// [`vendor_answers_a_probe`] of this driver.
+    answers_a_probe: bool,
 }
 
 impl Encoder {
@@ -263,121 +277,27 @@ impl Encoder {
     /// Four lets VideoProc for the next frame overlap prior encode work under contention.
     const CODED_BUFS: usize = 4;
 
-    /// Open a session on `display`. An error destroys the config and context made
-    /// here; the surfaces and coded buffers go with the display, which this owns.
+    /// Open a session on `display`. An error destroys everything made here, in libva's
+    /// teardown order: Mesa's `vaTerminate` frees no surface and no buffer.
     pub fn new(display: Display, params: SessionParams, codec: CodecParams) -> Result<Self> {
         let coded_w = i32::from(params.width_in_mbs()) * 16;
         let coded_h = i32::from(params.height_in_mbs()) * 16;
-        let (profile, rt_format) = match codec {
-            CodecParams::H264 => (VA_PROFILE_H264_HIGH, VA_RT_FORMAT_YUV420),
-            CodecParams::Hevc { ten_bit: false, .. } => {
-                (vahevc::VA_PROFILE_HEVC_MAIN, VA_RT_FORMAT_YUV420)
-            }
-            CodecParams::Hevc { ten_bit: true, .. } => {
-                (vahevc::VA_PROFILE_HEVC_MAIN10, VA_RT_FORMAT_YUV420_10)
-            }
-        };
-        // Low power where it exists and rate-controls, unless
-        // `PUNKTFUNK_VAAPI_LOW_POWER=0`. VDEnc's bitrate control is HuC firmware; a
-        // box without it offers CQP only there.
-        let entrypoints = display.entrypoints(profile)?;
-        let allow_lp = std::env::var("PUNKTFUNK_VAAPI_LOW_POWER")
-            .ok()
-            .is_none_or(|v| v != "0");
-        let lp_has_cbr = || {
-            let mut rc = [VaConfigAttrib {
-                kind: VA_CONFIG_ATTRIB_RATE_CONTROL,
-                value: 0,
-            }];
-            // SAFETY: `rc` is a live array of one entry the call fills in place.
-            let status = unsafe {
-                (display.va.get_config_attributes)(
-                    display.display,
-                    profile,
-                    vah::VA_ENTRYPOINT_ENC_SLICE_LP,
-                    rc.as_mut_ptr().cast::<c_void>(),
-                    1,
-                )
-            };
-            status == crate::VA_STATUS_SUCCESS && rc[0].value & vah::VA_RC_CBR != 0
-        };
-        let entrypoint =
-            if allow_lp && entrypoints.contains(&vah::VA_ENTRYPOINT_ENC_SLICE_LP) && lp_has_cbr() {
-                vah::VA_ENTRYPOINT_ENC_SLICE_LP
-            } else if entrypoints.contains(&vah::VA_ENTRYPOINT_ENC_SLICE) {
-                vah::VA_ENTRYPOINT_ENC_SLICE
-            } else {
-                bail!("no encode entrypoint for profile {profile} ({entrypoints:?})");
-            };
+        let Offer {
+            profile,
+            rt_format,
+            entrypoint,
+            vendor,
+            vdenc,
+            rate_control,
+            packed,
+            probe,
+        } = offer(&display, codec)?;
         tracing::info!(profile, entrypoint, "VAAPI encode entrypoint");
-
-        // Ask the driver what it supports before telling it what we want.
-        // `vaCreateConfig` does not reject an attribute it dislikes — it drops it and
-        // returns success, and a dropped packed-header attribute means every header
-        // the app later supplies is discarded while the encode still reports fine.
-        // The only way to know is to query, then pass back what came out.
-        let mut probe = [
-            VaConfigAttrib {
-                kind: VA_CONFIG_ATTRIB_RT_FORMAT,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: VA_CONFIG_ATTRIB_RATE_CONTROL,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: VA_CONFIG_ATTRIB_ENC_PACKED_HEADERS,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: vahevc::VA_CONFIG_ATTRIB_ENC_HEVC_FEATURES,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: vahevc::VA_CONFIG_ATTRIB_ENC_HEVC_BLOCK_SIZES,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: vahevc::VA_CONFIG_ATTRIB_PREDICTION_DIRECTION,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: VA_CONFIG_ATTRIB_ENC_QUALITY_RANGE,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: VA_CONFIG_ATTRIB_ENC_MAX_SLICES,
-                value: 0,
-            },
-            VaConfigAttrib {
-                kind: VA_CONFIG_ATTRIB_ENC_SLICE_STRUCTURE,
-                value: 0,
-            },
-        ];
-        // SAFETY: `probe` is a live array of exactly `probe.len()` entries the call
-        // fills in place; profile and entrypoint are libva enum values.
-        let status = unsafe {
-            (display.va.get_config_attributes)(
-                display.display,
-                profile,
-                entrypoint,
-                probe.as_mut_ptr().cast::<c_void>(),
-                probe.len() as c_int,
-            )
-        };
-        display.va.check("vaGetConfigAttributes", status)?;
-
-        let supported_rc = probe[1].value;
-        let supported_packed = probe[2].value;
-        let vendor = crate::node_vendor_id(std::path::Path::new(&display.path));
         let hevc = matches!(codec, CodecParams::Hevc { .. });
-        let quality_level = preset(hevc, entrypoint, vendor, probe[6].value);
+        let quality_level = preset(hevc, vdenc, vendor, probe[6].value);
         if let Some(level) = quality_level {
             tracing::info!(level, "VAAPI: Intel's encoder runs its fastest preset");
         }
-        let Some(rate_control) = rate_control_mode(hevc, vendor, supported_rc) else {
-            bail!("this driver offers no CBR rate control for profile {profile}");
-        };
         tracing::info!(
             vbr = rate_control == vah::VA_RC_VBR,
             "VAAPI rate control (VBR peaked at the target on Intel H.264, CBR elsewhere)"
@@ -421,19 +341,6 @@ impl Encoder {
                 "VAAPI slices per picture"
             );
         }
-        // Both kinds are required: the session writes every header itself, and
-        // radeonsi drops the packed SPS and PPS of a picture that brings no slice
-        // header.
-        let want_packed =
-            vah::VA_ENC_PACKED_HEADER_FLAG_SEQUENCE | vah::VA_ENC_PACKED_HEADER_FLAG_SLICE;
-        let packed = supported_packed & want_packed;
-        if packed & vah::VA_ENC_PACKED_HEADER_FLAG_SEQUENCE == 0 {
-            bail!("this driver will not take a packed sequence header ({supported_packed:#x})");
-        }
-        if packed & vah::VA_ENC_PACKED_HEADER_FLAG_SLICE == 0 {
-            bail!("this driver will not take a packed slice header ({supported_packed:#x})");
-        }
-
         let attribs = [
             VaConfigAttrib {
                 kind: VA_CONFIG_ATTRIB_RT_FORMAT,
@@ -452,8 +359,12 @@ impl Encoder {
 
         let slot_count = usize::from(params.slots.max(1));
         let surface_count = Self::SURFACES + slot_count + 1;
-        let mut surfaces = vec![VA_INVALID_ID; surface_count];
-        // SAFETY: `surfaces` is a live array of exactly `surface_count` ids the call
+        let mut surfaces = NewSurfaces {
+            display: &display,
+            ids: Vec::new(),
+        };
+        let mut ids = vec![VA_INVALID_ID; surface_count];
+        // SAFETY: `ids` is a live array of exactly `surface_count` ids the call
         // writes through; no surface attributes are passed, so the null is correct.
         let status = unsafe {
             (display.va.create_surfaces)(
@@ -461,19 +372,20 @@ impl Encoder {
                 rt_format,
                 coded_w as u32,
                 coded_h as u32,
-                surfaces.as_mut_ptr(),
+                ids.as_mut_ptr(),
                 surface_count as u32,
                 std::ptr::null_mut(),
                 0,
             )
         };
         display.va.check("vaCreateSurfaces", status)?;
-        let context =
-            display.create_context(config.id(), coded_w as u32, coded_h as u32, &mut surfaces)?;
+        surfaces.ids = ids;
+        let (w, h) = (coded_w as u32, coded_h as u32);
+        let context = display.create_context(config.id(), w, h, &mut surfaces.ids)?;
 
-        // A coded buffer must hold the largest picture the session can emit. An IDR
-        // at a low QP is far bigger than the average rate suggests; the uncompressed
-        // frame is the bound that cannot be exceeded.
+        // A coded buffer must hold the largest picture the session can emit. 1.5 bytes a
+        // pixel is an uncompressed eight-bit picture and half a ten-bit one. The rate control
+        // holds every picture, an IDR too, to about one frame's budget, far below either.
         let coded_size = (coded_w as u32 * coded_h as u32 * 3 / 2).max(1 << 20);
         let mut coded = Vec::with_capacity(Self::CODED_BUFS);
         for _ in 0..Self::CODED_BUFS {
@@ -492,41 +404,46 @@ impl Encoder {
                 )
             };
             display.va.check("vaCreateBuffer(coded)", status)?;
-            coded.push(buf);
+            coded.push(VaObject {
+                display: &display,
+                id: buf,
+                destroy: display.va.destroy_buffer,
+            });
         }
-        let coded_free = coded.clone();
-        let vendor_allows_sync = display
-            .vendor_string()
-            .is_some_and(|v| vendor_supports_concurrent_sync_buffer(&v));
-        let concurrent_sync_buffer = vendor_allows_sync
+        let driver = display.vendor_string().unwrap_or_default();
+        let concurrent_sync_buffer = vendor_supports_concurrent_sync_buffer(&driver)
             && display.va.sync_buffer.is_some_and(|sync| {
                 // SAFETY: `coded[0]` is a live idle coded buffer on `display`; timeout 0
                 // probes `vaSyncBuffer` without blocking.
-                let status = unsafe { sync(display.display, coded[0], 0) };
+                let status = unsafe { sync(display.display, coded[0].id(), 0) };
                 matches!(status, crate::VA_STATUS_SUCCESS | VA_STATUS_ERROR_TIMEDOUT)
             });
 
         let vpp = Vpp::new(&display, params.width, params.height, params.full_range)?;
 
-        let recon = surfaces.split_off(Self::SURFACES);
+        let mut input = surfaces.keep();
+        let recon = input.split_off(Self::SURFACES);
+        let coded: Vec<VaBufferId> = coded.into_iter().map(VaObject::keep).collect();
         let (config, context) = (config.keep(), context.keep());
         Ok(Self {
             display,
             codec,
             entrypoint,
+            vdenc,
             quality_level,
+            row_refresh: refreshes_rows(probe[9].value),
             hdr: None,
             poc: 0,
             config,
             context,
-            input: surfaces,
+            input,
             free: recon.clone(),
             recon,
             slots: vec![None; slot_count],
             kept: [None; 2],
             wire: 0,
+            coded_free: coded.clone(),
             coded,
-            coded_free,
             pending: VecDeque::new(),
             ready: VecDeque::new(),
             vpp: Some(vpp),
@@ -541,6 +458,7 @@ impl Encoder {
             idr_pic_id: 0,
             next_surface: 0,
             concurrent_sync_buffer,
+            answers_a_probe: vendor_answers_a_probe(&driver),
         })
     }
 
@@ -571,16 +489,22 @@ impl Encoder {
         self.entrypoint == vah::VA_ENTRYPOINT_ENC_SLICE_LP
     }
 
-    /// Picture height in the driver's intra refresh row unit: macroblock rows for H.264;
-    /// for HEVC 32-px rows on Intel's VDEnc (`ceil(height / 32)` in the driver) and CTB rows
-    /// on AMD, whose firmware takes the stripe in CTBs.
-    pub fn wave_rows(&self) -> u32 {
-        let h = self.params.height;
-        match self.codec {
-            Codec::H264 => h.div_ceil(16),
-            Codec::Hevc(_) if self.low_power() => h.div_ceil(32),
-            Codec::Hevc(hevc) => h.div_ceil(8u32 << hevc.features.log2_ctb_minus3),
-        }
+    /// Whether Intel's fixed-function encoder codes the session, on either entrypoint. It reads
+    /// a LINEAR source where it lies; the shader encoder takes a LINEAR P010 for a tiled one.
+    pub fn vdenc(&self) -> bool {
+        self.vdenc
+    }
+
+    /// Picture height in the driver's intra refresh row unit ([`refresh_row_px`]). `None` where
+    /// the driver refreshes no rows: it ignores the stripe or places it elsewhere, so a wave
+    /// there heals nothing.
+    pub fn wave_rows(&self) -> Option<u32> {
+        let ctb = match self.codec {
+            Codec::H264 => None,
+            Codec::Hevc(hevc) => Some(8u32 << hevc.features.log2_ctb_minus3),
+        };
+        let unit = refresh_row_px(ctb, self.vdenc);
+        self.row_refresh.then(|| self.params.height.div_ceil(unit))
     }
 
     /// The anchor candidates, as `(slot, wire)` — what `rfi::plan_slot_recovery`
@@ -913,7 +837,19 @@ impl Encoder {
 
         let mut owned: Vec<VaBufferId> = Vec::new();
         let result = match self.codec {
-            Codec::H264 => self.render_picture(&mut owned, &sps, &pps, recon, coded, slice, stripe),
+            Codec::H264 => {
+                let owns_source = direct.is_none();
+                self.render_picture(
+                    &mut owned,
+                    &sps,
+                    &pps,
+                    recon,
+                    coded,
+                    slice,
+                    stripe,
+                    owns_source,
+                )
+            }
             Codec::Hevc(hevc) => {
                 self.render_picture_hevc(&mut owned, &hevc, recon, coded, poc, slice, stripe)
             }
@@ -986,6 +922,11 @@ impl Encoder {
             display: self.display.display,
             sync_buffer: self.display.va.sync_buffer?,
         })
+    }
+
+    /// Whether [`Self::collect`] without `block` ever finds a picture finished on this driver.
+    pub fn answers_a_probe(&self) -> bool {
+        self.answers_a_probe
     }
 
     /// Coded buffer of the oldest pending picture.
@@ -1069,14 +1010,14 @@ impl Encoder {
     }
 
     /// `true` when this picture's coded output is complete. New libva synchronizes the exact
-    /// output buffer; older runtimes retain the input-surface compatibility path.
+    /// output buffer; older runtimes retain the input-surface compatibility path. A `block`
+    /// that runs into [`SYNC_LIMIT_NS`] is an error: the GPU stopped answering.
     fn pending_complete(&self, pending: &Pending, block: bool) -> Result<bool> {
         if let Some(sync) = self.display.va.sync_buffer {
-            let timeout = if block { VA_TIMEOUT_INFINITE } else { 0 };
             // SAFETY: `coded` is a live output buffer on this display; the call only waits or
             // probes it and retains no pointer.
-            let status = unsafe { sync(self.display.display, pending.coded, timeout) };
-            if status != VA_STATUS_ERROR_UNIMPLEMENTED {
+            let ask = |limit| unsafe { sync(self.display.display, pending.coded, limit) };
+            if let Some(status) = sync_coded(block, ask) {
                 if !block && status == VA_STATUS_ERROR_TIMEDOUT {
                     return Ok(false);
                 }
@@ -1098,11 +1039,8 @@ impl Encoder {
             self.display.va.check("vaQuerySurfaceStatus", queried)?;
             return Ok(status != VA_SURFACE_RENDERING && status != VA_SURFACE_DISPLAYING);
         }
-        // SAFETY: the input surface is live and uniquely names this queued picture on the
-        // compatibility path.
-        self.display.va.check("vaSyncSurface", unsafe {
-            (self.display.va.sync_surface)(self.display.display, pending.surface)
-        })?;
+        // The input surface uniquely names this queued picture on the compatibility path.
+        self.display.sync_surface(pending.surface)?;
         Ok(true)
     }
 
@@ -1118,7 +1056,7 @@ impl Encoder {
     /// Build and hand over every buffer this picture needs, in the order the
     /// drivers parse them: sequence, packed parameter sets, picture, then each slice
     /// with its packed header — which Mesa reads against the sequence and picture
-    /// state the earlier buffers set.
+    /// state the earlier buffers set. `owns_source` is false for a producer's own picture.
     #[allow(clippy::too_many_arguments)]
     fn render_picture(
         &self,
@@ -1129,10 +1067,17 @@ impl Encoder {
         coded: VaBufferId,
         slice: PictureSlice,
         stripe: Option<Stripe>,
+        owns_source: bool,
     ) -> Result<()> {
         let is_idr = slice.is_idr;
         self.render_preset(owned)?;
-        let seq = self.params.va_sequence(sps);
+        let mut seq = self.params.va_sequence(sps);
+        // For a cropped picture VDEnc's driver writes the rows up to the 16-row grid into the
+        // surface it encodes. A producer's buffer may end before them. The decoder's crop is in
+        // the packed SPS either way.
+        if self.vdenc && !owns_source {
+            seq.frame_cropping_flag = 0;
+        }
         self.render(owned, vah::VA_ENC_SEQUENCE_PARAMETER_BUFFER_TYPE, &seq)?;
         let (rc, hrd, frame_rate) = self.params.rate_control();
         self.render_misc(owned, vah::VA_ENC_MISC_PARAMETER_TYPE_RATE_CONTROL, &rc)?;
@@ -1278,7 +1223,6 @@ impl Encoder {
         let mut pic = vahevc::VaEncPictureParameterBufferHEVC {
             decoded_curr_pic: entry(recon, poc, false),
             coded_buf: coded,
-            collocated_ref_pic_index: if hevc.features.temporal_mvp { 0 } else { 0xff },
             pic_init_qp: self.params.initial_qp,
             diff_cu_qp_delta_depth: hevc.diff_cu_qp_delta_depth(),
             nal_unit_type: if is_idr {
@@ -1299,6 +1243,7 @@ impl Encoder {
             }
             rps.push((kept_poc, used));
         }
+        pic.collocated_ref_pic_index = collocated_index(&rps, hevc.features.temporal_mvp);
         self.render(owned, vah::VA_ENC_PICTURE_PARAMETER_BUFFER_TYPE, &pic)?;
 
         let b_slice = !is_idr && hevc.features.gpb;
@@ -1420,8 +1365,8 @@ impl Encoder {
     /// `bit_length` is exact, not `bytes.len() * 8`: a slice header ends mid-byte
     /// and the driver writes slice data from the very next bit.
     ///
-    /// The bytes carry their emulation prevention, except a cut picture's slice header that is
-    /// too long for the driver to take escaped ([`unescaped_long_header`]).
+    /// The bytes carry their emulation prevention, except a slice header too long for the
+    /// driver to take escaped ([`unescaped_long_header`]).
     fn render_packed(
         &self,
         owned: &mut Vec<VaBufferId>,
@@ -1430,7 +1375,7 @@ impl Encoder {
         bit_length: u32,
     ) -> Result<()> {
         let raw = (kind == vah::VA_ENC_PACKED_HEADER_TYPE_SLICE)
-            .then(|| unescaped_long_header(self.slices.len(), bytes, bit_length))
+            .then(|| unescaped_long_header(bytes, bit_length))
             .flatten();
         let desc = vah::VaEncPackedHeaderParameterBuffer {
             kind,
@@ -1543,7 +1488,8 @@ impl Drop for Encoder {
     /// libva's teardown order: buffers, then context, then surfaces, then config.
     /// Pending output is synchronized before the coded buffers are destroyed —
     /// the driver may still be writing one — and each pending direct import goes
-    /// with its picture. The display is dropped last, by its own `Drop`.
+    /// with its picture. A GPU that let one wait run out is not waited for again.
+    /// The display is dropped last, by its own `Drop`.
     fn drop(&mut self) {
         if let Some(vpp) = self.vpp.take() {
             vpp.destroy(&self.display);
@@ -1552,10 +1498,11 @@ impl Drop for Encoder {
         if let Some((staging, _)) = self.staging.take() {
             self.display.destroy_surface(staging);
         }
+        let mut answers = true;
         while let Some(pending) = self.pending.pop_front() {
             // Best effort: teardown has no error path, but output storage stays live until this
             // exact picture has been given a completion opportunity.
-            let _ = self.pending_complete(&pending, true);
+            answers = answers && self.pending_complete(&pending, true).is_ok();
             if let Some(direct) = pending.direct {
                 self.display.destroy_surface(direct);
             }
@@ -1581,17 +1528,197 @@ impl Drop for Encoder {
     }
 }
 
-/// The preset a session asks for, given the driver's `range`: the fastest, on Intel's full HEVC
-/// entrypoint and its low-power H.264 one. Full HEVC searches motion in render-engine kernels,
-/// and its fastest preset halves them at the same PSNR. Low-power H.264 takes a sixth to a fifth
-/// off the encode for about 0.1 dB. Elsewhere a faster preset costs picture for little speed.
-fn preset(hevc: bool, entrypoint: c_int, vendor: Option<u32>, range: u32) -> Option<u32> {
-    let fast = if hevc {
-        vah::VA_ENTRYPOINT_ENC_SLICE
-    } else {
-        vah::VA_ENTRYPOINT_ENC_SLICE_LP
+/// The surfaces of a session still opening: destroyed on drop, the session's own after `keep`.
+struct NewSurfaces<'d> {
+    display: &'d Display,
+    ids: Vec<VaSurfaceId>,
+}
+
+impl NewSurfaces<'_> {
+    fn keep(mut self) -> Vec<VaSurfaceId> {
+        std::mem::take(&mut self.ids)
+    }
+}
+
+impl Drop for NewSurfaces<'_> {
+    fn drop(&mut self) {
+        for &id in &self.ids {
+            self.display.destroy_surface(id);
+        }
+    }
+}
+
+/// What a driver offers a session of one codec and depth: the choices an open makes before it
+/// creates anything.
+struct Offer {
+    profile: c_int,
+    rt_format: u32,
+    entrypoint: c_int,
+    vendor: Option<u32>,
+    vdenc: bool,
+    rate_control: u32,
+    packed: u32,
+    /// The driver's answers, in the order [`offer`] asks.
+    probe: [VaConfigAttrib; 10],
+}
+
+/// Whether a session for `codec` opens on `display`, or why the driver can't serve one. It asks
+/// what [`Encoder::new`] asks, so an advertised codec is one the open takes.
+pub fn can_encode(display: &Display, codec: CodecParams) -> Result<()> {
+    offer(display, codec).map(|_| ())
+}
+
+/// Settle the entrypoint, the rate control and the packed headers of a session for `codec`, or
+/// say what the driver lacks. The one source for an open and for [`can_encode`].
+fn offer(display: &Display, codec: CodecParams) -> Result<Offer> {
+    let (profile, rt_format) = match codec {
+        CodecParams::H264 => (VA_PROFILE_H264_HIGH, VA_RT_FORMAT_YUV420),
+        CodecParams::Hevc { ten_bit: false, .. } => {
+            (vahevc::VA_PROFILE_HEVC_MAIN, VA_RT_FORMAT_YUV420)
+        }
+        CodecParams::Hevc { ten_bit: true, .. } => {
+            (vahevc::VA_PROFILE_HEVC_MAIN10, VA_RT_FORMAT_YUV420_10)
+        }
     };
-    (entrypoint == fast
+    let entrypoints = display.entrypoints(profile)?;
+    let lp_rate_controls = || {
+        let allowed = std::env::var("PUNKTFUNK_VAAPI_LOW_POWER").map_or(true, |v| v != "0");
+        let lp = vah::VA_ENTRYPOINT_ENC_SLICE_LP;
+        let mut rc = [attribute(VA_CONFIG_ATTRIB_RATE_CONTROL)];
+        allowed
+            && display.config_attributes(profile, lp, &mut rc).is_ok()
+            && rc[0].value & vah::VA_RC_CBR != 0
+    };
+    let Some(entrypoint) = pick_entrypoint(&entrypoints, lp_rate_controls) else {
+        bail!("no rate-controlled encode entrypoint for profile {profile} ({entrypoints:?})");
+    };
+
+    // Ask the driver what it supports before telling it what we want. `vaCreateConfig` drops an
+    // attribute it dislikes and returns success, and without the packed-header attribute every
+    // header the session supplies is discarded while the encode still reports fine.
+    let mut probe = [
+        VA_CONFIG_ATTRIB_RT_FORMAT,
+        VA_CONFIG_ATTRIB_RATE_CONTROL,
+        VA_CONFIG_ATTRIB_ENC_PACKED_HEADERS,
+        vahevc::VA_CONFIG_ATTRIB_ENC_HEVC_FEATURES,
+        vahevc::VA_CONFIG_ATTRIB_ENC_HEVC_BLOCK_SIZES,
+        vahevc::VA_CONFIG_ATTRIB_PREDICTION_DIRECTION,
+        VA_CONFIG_ATTRIB_ENC_QUALITY_RANGE,
+        VA_CONFIG_ATTRIB_ENC_MAX_SLICES,
+        VA_CONFIG_ATTRIB_ENC_SLICE_STRUCTURE,
+        vah::VA_CONFIG_ATTRIB_ENC_INTRA_REFRESH,
+    ]
+    .map(attribute);
+    display.config_attributes(profile, entrypoint, &mut probe)?;
+
+    let vendor = crate::node_vendor_id(std::path::Path::new(&display.path));
+    let vdenc = runs_vdenc(vendor, entrypoint, || {
+        let mut refresh = [attribute(vah::VA_CONFIG_ATTRIB_ENC_INTRA_REFRESH)];
+        let (profile, full) = (vahevc::VA_PROFILE_HEVC_MAIN, vah::VA_ENTRYPOINT_ENC_SLICE);
+        display
+            .config_attributes(profile, full, &mut refresh)
+            .is_ok()
+            && refreshes_rows(refresh[0].value)
+    });
+    let hevc = matches!(codec, CodecParams::Hevc { .. });
+    let Some(rate_control) = rate_control_mode(hevc, vendor, probe[1].value) else {
+        bail!("this driver offers no CBR rate control for profile {profile}");
+    };
+    // Both kinds are required: the session writes every header itself, and radeonsi drops the
+    // packed SPS and PPS of a picture that brings no slice header.
+    let supported = probe[2].value;
+    let packed = supported
+        & (vah::VA_ENC_PACKED_HEADER_FLAG_SEQUENCE | vah::VA_ENC_PACKED_HEADER_FLAG_SLICE);
+    if packed & vah::VA_ENC_PACKED_HEADER_FLAG_SEQUENCE == 0 {
+        bail!("this driver will not take a packed sequence header ({supported:#x})");
+    }
+    if packed & vah::VA_ENC_PACKED_HEADER_FLAG_SLICE == 0 {
+        bail!("this driver will not take a packed slice header ({supported:#x})");
+    }
+    Ok(Offer {
+        profile,
+        rt_format,
+        entrypoint,
+        vendor,
+        vdenc,
+        rate_control,
+        packed,
+        probe,
+    })
+}
+
+/// An attribute to ask a driver for.
+fn attribute(kind: u32) -> VaConfigAttrib {
+    VaConfigAttrib { kind, value: 0 }
+}
+
+/// The entrypoint a session opens on, from those the profile has: low power where
+/// `lp_rate_controls`, else the full one, else none. VDEnc's bitrate control is HuC firmware; a
+/// box without it offers CQP only there.
+fn pick_entrypoint(offered: &[c_int], lp_rate_controls: impl FnOnce() -> bool) -> Option<c_int> {
+    let (lp, full) = (
+        vah::VA_ENTRYPOINT_ENC_SLICE_LP,
+        vah::VA_ENTRYPOINT_ENC_SLICE,
+    );
+    if offered.contains(&lp) && lp_rate_controls() {
+        Some(lp)
+    } else {
+        offered.contains(&full).then_some(full)
+    }
+}
+
+/// `sync`, `vaSyncBuffer` with a limit, on one coded buffer: now, or within [`SYNC_LIMIT_NS`]
+/// where `block`. `None` where the driver doesn't implement it. Mesa before 24.3 knows no limit
+/// but none, so there a `block` waits as long as it takes.
+fn sync_coded(block: bool, sync: impl FnMut(u64) -> crate::VaStatus) -> Option<crate::VaStatus> {
+    let limits: &[u64] = if block {
+        &[SYNC_LIMIT_NS, VA_TIMEOUT_INFINITE]
+    } else {
+        &[0]
+    };
+    let mut answers = limits.iter().copied().map(sync);
+    answers.find(|&status| status != VA_STATUS_ERROR_UNIMPLEMENTED)
+}
+
+/// Whether a driver that answers `attribute` for `VAConfigAttribEncIntraRefresh` codes an intra
+/// stripe of rows where it is told to. Intel's shader HEVC encoder answers columns or nothing;
+/// Mesa answers "not supported" in every version that drops the stripe. The exception is AMD's
+/// VCE: from Mesa 25.0 on it answers rows for H.264 and drops the stripe's position.
+fn refreshes_rows(attribute: u32) -> bool {
+    attribute != vahevc::VA_ATTRIB_NOT_SUPPORTED
+        && attribute & vah::VA_ENC_INTRA_REFRESH_ROLLING_ROW != 0
+}
+
+/// Whether a session on `entrypoint` runs on Intel's fixed-function encoder, VDEnc. Low power
+/// always leads there. From Meteor Lake on the driver has no low-power entrypoint and no shader
+/// encoder, and the full one is VDEnc too. `full_hevc_refreshes_rows` tells the two full ones
+/// apart: VDEnc refreshes HEVC in rows, the shader encoder never does.
+fn runs_vdenc(
+    vendor: Option<u32>,
+    entrypoint: c_int,
+    full_hevc_refreshes_rows: impl FnOnce() -> bool,
+) -> bool {
+    vendor == Some(PCI_VENDOR_INTEL)
+        && (entrypoint == vah::VA_ENTRYPOINT_ENC_SLICE_LP || full_hevc_refreshes_rows())
+}
+
+/// The height in pixels of the row a driver counts an intra stripe in: a macroblock for H.264
+/// (no `hevc_ctb`), 32 for HEVC on Intel's VDEnc whatever its CTB, and the CTB on AMD, whose
+/// firmware takes the stripe in CTBs.
+fn refresh_row_px(hevc_ctb: Option<u32>, vdenc: bool) -> u32 {
+    match hevc_ctb {
+        None => 16,
+        Some(_) if vdenc => 32,
+        Some(ctb) => ctb,
+    }
+}
+
+/// The preset a session asks for, given the driver's `range`: the fastest, on Intel's shader
+/// HEVC encoder and on H.264 in VDEnc. Shader HEVC searches motion in render-engine kernels, and
+/// its fastest preset halves them at the same PSNR. H.264 in VDEnc takes a sixth to a fifth off
+/// the encode for about 0.1 dB. Elsewhere a faster preset costs picture for little speed.
+fn preset(hevc: bool, vdenc: bool, vendor: Option<u32>, range: u32) -> Option<u32> {
+    (hevc != vdenc
         && vendor == Some(PCI_VENDOR_INTEL)
         && range != vahevc::VA_ATTRIB_NOT_SUPPORTED
         && range > 1)
@@ -1637,6 +1764,16 @@ fn chain_reference(slots: &[Option<Slot>]) -> Option<(usize, bool)> {
             .map(|(slot, _)| (slot, trusted))
     };
     newest(true).or_else(|| newest(false))
+}
+
+/// Where the picture that lends its motion vectors sits in the driver's reference array, given
+/// the reference picture set in the same order. The slice names one picture, so it is the one
+/// marked used: iHD refuses an index that names a picture the slice does not use. 0xff, the
+/// API's "none", on an IDR or without temporal motion vector prediction.
+fn collocated_index(rps: &[(i32, bool)], temporal_mvp: bool) -> u8 {
+    rps.iter()
+        .position(|&(_, used)| used && temporal_mvp)
+        .map_or(0xff, |n| n as u8)
 }
 
 /// The slot the next P-frame's picture replaces, given the wire each slot holds. Round robin
@@ -1690,25 +1827,67 @@ fn direct_ingest(
 mod direct_ingest_tests {
     use super::*;
 
+    /// A low-power entrypoint without rate control serves no session: alone it is no encoder,
+    /// beside a full one the session opens there.
     #[test]
-    fn only_intels_full_hevc_and_low_power_h264_run_the_fastest_preset() {
+    fn an_entrypoint_without_rate_control_is_not_an_encoder() {
+        let (lp, full, decode) = (
+            vah::VA_ENTRYPOINT_ENC_SLICE_LP,
+            vah::VA_ENTRYPOINT_ENC_SLICE,
+            1,
+        );
+        assert_eq!(pick_entrypoint(&[decode, lp], || false), None);
+        assert_eq!(pick_entrypoint(&[decode, lp, full], || false), Some(full));
+        assert_eq!(pick_entrypoint(&[decode, full, lp], || true), Some(lp));
+        assert_eq!(pick_entrypoint(&[decode, full], || true), Some(full));
+        assert_eq!(pick_entrypoint(&[decode], || true), None);
+    }
+
+    /// Columns alone, no rolling refresh and an unknown attribute are each no row refresh.
+    #[test]
+    fn only_a_reported_row_refresh_is_one() {
+        let (column, row, p_frame) = (0x1, 0x2, 0x10000);
+        assert!(refreshes_rows(column | row));
+        assert!(refreshes_rows(column | row | p_frame));
+        assert!(!refreshes_rows(column));
+        assert!(!refreshes_rows(0));
+        assert!(!refreshes_rows(vahevc::VA_ATTRIB_NOT_SUPPORTED));
+    }
+
+    /// Low power is VDEnc on every Intel part. The full entrypoint is VDEnc only where it
+    /// refreshes HEVC in rows, and then the stripe counts 32-px rows under a 64-px CTB.
+    #[test]
+    fn a_full_entrypoint_on_vdenc_counts_its_rows() {
         let (full, lp) = (
             vah::VA_ENTRYPOINT_ENC_SLICE,
             vah::VA_ENTRYPOINT_ENC_SLICE_LP,
         );
         let intel = Some(PCI_VENDOR_INTEL);
-        assert_eq!(preset(true, full, intel, 7), Some(7));
-        assert_eq!(preset(false, lp, intel, 7), Some(7));
-        assert_eq!(preset(true, lp, intel, 7), None);
-        assert_eq!(preset(false, full, intel, 7), None);
-        assert_eq!(preset(true, full, Some(0x1002), 7), None);
-        assert_eq!(preset(false, lp, Some(0x1002), 7), None);
-        assert_eq!(preset(true, full, None, 7), None);
-        assert_eq!(
-            preset(true, full, intel, vahevc::VA_ATTRIB_NOT_SUPPORTED),
-            None
-        );
-        assert_eq!(preset(false, lp, intel, 1), None);
+        assert!(runs_vdenc(intel, lp, || false));
+        assert!(runs_vdenc(intel, full, || true));
+        assert!(!runs_vdenc(intel, full, || false));
+        assert!(!runs_vdenc(Some(0x1002), full, || true));
+        assert!(!runs_vdenc(None, full, || true));
+
+        assert_eq!(1080u32.div_ceil(refresh_row_px(Some(64), true)), 34);
+        assert_eq!(1080u32.div_ceil(refresh_row_px(Some(64), false)), 17);
+        assert_eq!(1080u32.div_ceil(refresh_row_px(None, true)), 68);
+        assert_eq!(1080u32.div_ceil(refresh_row_px(None, false)), 68);
+    }
+
+    #[test]
+    fn only_intels_shader_hevc_and_vdenc_h264_run_the_fastest_preset() {
+        let (vdenc, shader) = (true, false);
+        let intel = Some(PCI_VENDOR_INTEL);
+        assert_eq!(preset(true, shader, intel, 7), Some(7));
+        assert_eq!(preset(false, vdenc, intel, 7), Some(7));
+        assert_eq!(preset(true, vdenc, intel, 7), None);
+        assert_eq!(preset(false, shader, intel, 7), None);
+        assert_eq!(preset(true, false, Some(0x1002), 7), None);
+        assert_eq!(preset(true, false, None, 7), None);
+        let unknown = vahevc::VA_ATTRIB_NOT_SUPPORTED;
+        assert_eq!(preset(true, shader, intel, unknown), None);
+        assert_eq!(preset(false, vdenc, intel, 1), None);
     }
 
     #[test]
@@ -1750,6 +1929,15 @@ mod direct_ingest_tests {
 #[cfg(test)]
 mod pick_slot_tests {
     use super::*;
+
+    #[test]
+    fn the_motion_vectors_come_from_the_picture_the_slice_uses() {
+        let rps = [(9, false), (8, false), (7, true), (4, false)];
+        assert_eq!(collocated_index(&rps, true), 2);
+        assert_eq!(collocated_index(&[(9, true), (8, false)], true), 0);
+        assert_eq!(collocated_index(&rps, false), 0xff);
+        assert_eq!(collocated_index(&[], true), 0xff, "an IDR");
+    }
 
     fn pick(
         held: &[Option<i64>],
@@ -1869,7 +2057,30 @@ mod pick_slot_tests {
 
 #[cfg(test)]
 mod sync_gate_tests {
-    use super::vendor_supports_concurrent_sync_buffer;
+    use super::*;
+
+    /// A GPU that never finishes answers a blocking wait with the timeout, after the limit
+    /// alone. Mesa before 24.3 refuses every limit but none, and is then asked without one.
+    #[test]
+    fn a_blocking_wait_has_a_limit() {
+        let mut asked = Vec::new();
+        let hung = |limit| {
+            asked.push(limit);
+            VA_STATUS_ERROR_TIMEDOUT
+        };
+        assert_eq!(sync_coded(true, hung), Some(VA_STATUS_ERROR_TIMEDOUT));
+        assert_eq!(asked, [SYNC_LIMIT_NS]);
+
+        let old_mesa = |limit| match limit {
+            0 => VA_STATUS_ERROR_TIMEDOUT,
+            VA_TIMEOUT_INFINITE => crate::VA_STATUS_SUCCESS,
+            _ => VA_STATUS_ERROR_UNIMPLEMENTED,
+        };
+        assert_eq!(sync_coded(true, old_mesa), Some(crate::VA_STATUS_SUCCESS));
+        assert_eq!(sync_coded(false, old_mesa), Some(VA_STATUS_ERROR_TIMEDOUT));
+        assert_eq!(sync_coded(true, |_| VA_STATUS_ERROR_UNIMPLEMENTED), None);
+        assert_eq!(sync_coded(false, |_| VA_STATUS_ERROR_UNIMPLEMENTED), None);
+    }
 
     #[test]
     fn concurrent_sync_buffer_gate_allows_mesa_25_and_ihd_only() {
@@ -1894,6 +2105,27 @@ mod sync_gate_tests {
                 want,
                 "{vendor:?}"
             );
+        }
+    }
+
+    #[test]
+    fn only_mesa_before_24_3_can_not_answer_a_probe() {
+        for (vendor, want) in [
+            (
+                "Mesa Gallium driver 23.2.1-1ubuntu3.1 for AMD Radeon",
+                false,
+            ),
+            ("Mesa Gallium driver 24.2.8 for AMD Radeon", false),
+            ("Mesa Gallium driver 24.3.0 for AMD Radeon", true),
+            ("Mesa Gallium driver 26.1.0-devel for AMD Radeon", true),
+            ("Mesa Gallium driver unknown", true),
+            (
+                "Intel iHD driver for Intel(R) Gen Graphics - 24.1.0 ()",
+                true,
+            ),
+            ("", true),
+        ] {
+            assert_eq!(vendor_answers_a_probe(vendor), want, "{vendor:?}");
         }
     }
 }

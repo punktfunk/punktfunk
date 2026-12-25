@@ -130,9 +130,9 @@ impl ChromaFormat {
 }
 
 /// Whether `codec` has a negotiable 10-bit encode: HEVC Main10, AV1 10-bit, and PyroWave's
-/// 16-bit UNORM planes with P010-style studio codes (`design/pyrowave-444-hdr.md`). H.264 is
-/// always 8-bit (High10 is not an NVENC or VCN encode mode). Codec-level gate only: the GPU and
-/// backend must still pass `pf_encode::can_encode_10bit`.
+/// 16-bit UNORM planes with full-range codes in the high bits (`design/pyrowave-444-hdr.md`).
+/// H.264 is always 8-bit (High10 is not an NVENC or VCN encode mode). Codec-level gate only: the
+/// GPU and backend must still pass `pf_encode::can_encode_10bit`.
 pub fn supports_10bit(codec: Codec) -> bool {
     matches!(codec, Codec::H265 | Codec::Av1 | Codec::PyroWave)
 }
@@ -492,8 +492,8 @@ pub const SPLIT_DISABLE: u32 = 15;
 /// 4. Else AUTO. AUTO splits only with sub-frame off; with sub-frame on
 ///    the driver resolves it to no-split (HEVC cannot do both).
 ///    `nvenc_core::resolve_split_subframe` logs that.
-/// 5. A forced HEVC split, the operator's included, never cuts more strips
-///    than `client_slices`: each strip is a slice. AV1 cuts tiles.
+/// 5. A forced split, the operator's included, never cuts more strips than
+///    the client takes ([`widest_split`]).
 ///
 /// Caller owns the rejection fallback (retry split-disabled). `engines` is
 /// `NV_ENC_CAPS_NUM_ENCODER_ENGINES`; `0` = unknown (assume a second engine).
@@ -521,13 +521,9 @@ pub fn resolve_split_mode(
         _ if codec == Codec::H265 && bit_depth >= 10 => SPLIT_DISABLE,
         _ => SPLIT_AUTO,
     };
-    // An unprobed GPU (0 engines) counts as two.
+    let widest = widest_split(codec, engines, client_slices);
     let mode = match mode {
-        SPLIT_AUTO_FORCED | SPLIT_THREE_FORCED
-            if codec == Codec::H265 && client_slices < engines.max(2) =>
-        {
-            max_forced_split_mode(client_slices)
-        }
+        SPLIT_AUTO_FORCED | SPLIT_THREE_FORCED if widest != hw_max => widest,
         mode => mode,
     };
     tracing::debug!(
@@ -560,6 +556,19 @@ pub fn max_forced_split_mode(engines: u32) -> u32 {
         3 => SPLIT_THREE_FORCED,
         // More engines than the enum can name: let the driver use them all.
         _ => SPLIT_AUTO_FORCED,
+    }
+}
+
+/// [`max_forced_split_mode`] held to what the client takes: a forced HEVC split cuts one slice
+/// per engine, so it stops at `client_slices`. AV1 cuts tiles, which no slice count bounds.
+// Split-policy cfg — see the constants above.
+#[cfg(any(target_os = "linux", all(target_os = "windows", feature = "nvenc")))]
+pub fn widest_split(codec: Codec, engines: u32, client_slices: u32) -> u32 {
+    // An unprobed GPU (0 engines) counts as two.
+    if codec == Codec::H265 && client_slices < engines.max(2) {
+        max_forced_split_mode(client_slices.max(1))
+    } else {
+        max_forced_split_mode(engines)
     }
 }
 

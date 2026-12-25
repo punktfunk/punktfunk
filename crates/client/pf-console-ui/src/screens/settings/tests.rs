@@ -2835,3 +2835,65 @@ fn the_update_rows_need_an_updater() {
     };
     assert_eq!(s.row_ids(&ctx), [RowId::Version, RowId::Licenses]);
 }
+
+/// Y on the version opens the developer's Feel screen, and no hint says so.
+#[test]
+fn y_on_the_version_opens_the_feel_screen() {
+    let library = crate::library::LibraryShared::default();
+    let mut settings = Settings::default();
+    let mut ctx = Ctx::test(&mut settings, &library);
+    let mut s = SettingsScreen::with_presets(Vec::new());
+    s.tab = (TABS.iter())
+        .position(|(s, _)| *s == Section::About)
+        .expect("the About section");
+    assert_eq!(s.row_ids(&ctx)[s.list.cursor], RowId::Version);
+    let quiet = s.hints(&ctx);
+    assert!(quiet.iter().all(|h| h.key != HintKey::Secondary));
+    let mut fx = Outbox::default();
+    s.menu(MenuEvent::Secondary, &mut ctx, &mut fx);
+    assert!(matches!(fx.nav, Some(crate::screens::Nav::Push(b))
+        if matches!(*b, Screen::Feel(_))));
+}
+
+/// A switch plays the state it now has. A stepped row plays how far along its choices it
+/// stands, and its end is a boundary.
+#[test]
+fn a_step_plays_where_the_row_now_stands() {
+    use pf_client_core::menu_nav::MenuDir;
+    let mut settings = Settings {
+        bitrate_kbps: BITRATES[0],
+        ..Settings::default()
+    };
+    let library = crate::library::LibraryShared::default();
+    let mut ctx = Ctx::test(&mut settings, &library);
+    let mut s = SettingsScreen::new(ctx.store);
+    let mut step = |s: &mut SettingsScreen, id: RowId, dir: MenuDir| {
+        let tab = TABS
+            .iter()
+            .position(|(_, rows)| rows.contains(&id))
+            .expect("a tab lists the row");
+        s.tab = tab;
+        s.strip_focus = false;
+        s.list.cursor = s.row_ids(&ctx).iter().position(|r| *r == id).unwrap();
+        s.menu(MenuEvent::Move(dir), &mut ctx, &mut Outbox::default())
+    };
+    let (left, right) = (MenuDir::Left, MenuDir::Right);
+    let rumble = RowId::PadRumble;
+    assert_eq!(step(&mut s, rumble, left), Some(MenuPulse::Toggle(false)));
+    assert_eq!(step(&mut s, rumble, left), Some(MenuPulse::Boundary));
+    assert_eq!(step(&mut s, rumble, right), Some(MenuPulse::Toggle(true)));
+    let mut last = 0;
+    loop {
+        match step(&mut s, RowId::Bitrate, right) {
+            Some(MenuPulse::Adjust(at)) => {
+                assert!(at > last, "{at} after {last}");
+                last = at;
+            }
+            end => {
+                assert_eq!(end, Some(MenuPulse::Boundary));
+                break;
+            }
+        }
+    }
+    assert_eq!(last, 100, "the last rung is the end of the range");
+}

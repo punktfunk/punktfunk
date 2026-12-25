@@ -9,7 +9,8 @@
 //! Quick actions) opens that page in the preset's [`Scope`].
 
 use super::settings::rows::{
-    adjust, advanced, hdr_asks_first, overrides_row, preset_field, preset_rows, row_spec, Section,
+    adjust, advanced, hdr_asks_first, overrides_row, preset_field, preset_rows, row_spec, step_cue,
+    Section,
 };
 use crate::glyphs::{Hint, HintKey};
 use crate::model::ConsoleCmd;
@@ -197,7 +198,7 @@ impl ScreenView for PresetMenu {
         let Some((msg, pulse)) = self.list.taken(p, ITEMS.len()) else {
             return false;
         };
-        self.dispatch(msg, pulse, ctx, fx);
+        fx.cue = self.dispatch(msg, pulse, ctx, fx);
         true
     }
 
@@ -304,12 +305,13 @@ impl ScreenView for PresetStarter {
     }
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let Some((msg, _)) = self.list.taken(p, STARTERS) else {
+        let Some((msg, pulse)) = self.list.taken(p, STARTERS) else {
             return false;
         };
-        if matches!(msg, ListMsg::Activate) {
-            self.run(ctx, fx);
-        }
+        fx.cue = match msg {
+            ListMsg::Activate => self.run(ctx, fx),
+            _ => pulse,
+        };
         true
     }
 
@@ -403,7 +405,7 @@ impl PresetName {
         if taken {
             self.error = Some(client::preset_name_taken(&name));
             self.editing = false;
-            return Some(MenuPulse::Boundary);
+            return Some(MenuPulse::Fail);
         }
         match &self.id {
             Some(id) => {
@@ -489,29 +491,29 @@ impl ScreenView for PresetName {
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
         let before = self.name.len();
-        let tray = self
-            .editing
-            .then(|| (self.keyboard).pointer(p, ctx.device, &mut self.name, Self::admits));
+        let tray = self.editing.then(|| {
+            let (name, cue) = (&mut self.name, &mut fx.cue);
+            (self.keyboard).pointer(p, ctx.device, name, Self::admits, cue)
+        });
         if let Some(entry) = tray.flatten() {
             self.typed(before);
             match entry {
                 None => return false,
                 Some(Entry::Stay) => {}
                 Some(Entry::Close) => self.editing = false,
-                Some(Entry::Done) => {
-                    self.save(ctx, fx);
-                }
+                Some(Entry::Done) => fx.cue = self.save(ctx, fx),
             }
             return true;
         }
-        let Some((msg, _)) = self.list.taken(p, 2) else {
+        let Some((msg, pulse)) = self.list.taken(p, 2) else {
             return false;
         };
+        fx.cue = pulse;
         if matches!(msg, ListMsg::Activate) {
             if self.list.cursor == 0 {
                 self.editing = true;
             } else {
-                self.save(ctx, fx);
+                fx.cue = self.save(ctx, fx);
             }
         }
         true
@@ -661,16 +663,16 @@ impl PresetEdit {
             if unheld && !adjust(id, delta, wrap, ctx) {
                 return None;
             }
-            Some(ctx.settings.clone())
+            Some((ctx.settings.clone(), step_cue(id, ctx)))
         });
-        let Some(after) = after else {
+        let Some((after, cue)) = after else {
             return Some(MenuPulse::Boundary);
         };
         if held(&before) != held(&after) {
             lock(&self.draft).overlay.pin(field, &after);
         }
         fx.cmds.push(self.save());
-        Some(MenuPulse::Move)
+        Some(cue)
     }
 }
 
@@ -711,12 +713,13 @@ impl ScreenView for PresetEdit {
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
         let rows = self.rows(ctx);
-        let Some((msg, _)) = self.list.taken(p, rows.len()) else {
+        let Some((msg, pulse)) = self.list.taken(p, rows.len()) else {
             return false;
         };
+        fx.cue = pulse;
         if let (ListMsg::Activate, Some((_, id))) = (msg, rows.get(self.list.cursor)) {
             if !self.open(*id, ctx, fx) {
-                self.step(*id, 1, true, ctx, fx);
+                fx.cue = self.step(*id, 1, true, ctx, fx);
             }
         }
         true
@@ -840,7 +843,7 @@ mod tests {
         };
         let mut fx = Outbox::default();
         let pulse = s.step(RowId::Resolution, 1, false, &mut ctx, &mut fx);
-        assert!(matches!(pulse, Some(MenuPulse::Move)));
+        assert!(matches!(pulse, Some(MenuPulse::Adjust(1..))));
         let o = saved(&fx);
         assert_eq!((o.width, o.height), (Some(1280), Some(720)));
     }

@@ -320,7 +320,9 @@ impl ScreenView for UpdateScreen {
         self.flick.view_h = f64::from(rect.height());
         self.flick.step = Style::Body.line_height(k);
         self.flick.reduced = ui.reduce_motion;
-        self.flick.tick(dt);
+        if self.flick.tick(dt) {
+            ui.el.set_past_end();
+        }
 
         // As on the licences: under the trays the text runs on and they blur it; without them
         // it fades at its own edges.

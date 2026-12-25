@@ -159,6 +159,8 @@ pub type Grains = Arc<Mutex<Vec<Vec<f32>>>>;
 
 #[derive(Default)]
 pub struct FakeAudio {
+    /// What [`AudioOut::haptics`] answers. A coil port's grains land in `grains` too.
+    pub coils: bool,
     pub grains: Grains,
     pub opened: Mutex<Vec<(u8, u32)>>,
 }
@@ -173,6 +175,14 @@ impl AudioOut for FakeAudio {
             channels: usize::from(channels),
             grains: self.grains.clone(),
         }))
+    }
+
+    fn haptics(&self) -> bool {
+        self.coils
+    }
+
+    fn open_haptics(&self, _slot: u8) -> Result<Box<dyn AudioPort>> {
+        self.open(2, 48_000)
     }
 }
 

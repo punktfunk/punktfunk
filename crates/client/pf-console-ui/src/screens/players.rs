@@ -389,6 +389,7 @@ impl PlayersScreen {
         let Some(mode) = self.mode() else {
             if pairs == Pairs::Here {
                 self.adding = Some(Adding::default());
+                return Some(MenuPulse::Open);
             } else if let Some(said) = add::where_text(pairs, ctx.device.platform) {
                 fx.toast = Some(said.into());
                 if pairs == Pairs::Elsewhere && ctx.device.platform.facts().pair_opens_settings {
@@ -438,7 +439,7 @@ impl ScreenView for PlayersScreen {
                 if self.adding.take().is_none() {
                     fx.pop();
                 }
-                None
+                Some(MenuPulse::Back)
             }
             // Up past the cards is the tab strip's: the shell reads the Boundary.
             MenuEvent::Move(dir) => match self.tree.move_focus(dir) {
@@ -464,7 +465,7 @@ impl ScreenView for PlayersScreen {
         };
         self.tree.set_focus(Some(id));
         if p.kind == PointerKind::Press {
-            self.activate(t, ctx, fx);
+            fx.cue = self.activate(t, ctx, fx);
         }
         true
     }

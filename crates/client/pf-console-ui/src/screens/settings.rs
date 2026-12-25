@@ -356,7 +356,7 @@ impl SettingsScreen {
         let len = self.row_ids(ctx).len();
         self.list
             .jump_to(self.tab_cursors[self.tab].min(len.saturating_sub(1)));
-        Some(MenuPulse::Move)
+        Some(MenuPulse::Tab)
     }
 
     /// The D-pad on the section strip: Left/Right walk it, wrapping; Down returns to the
@@ -385,7 +385,8 @@ impl SettingsScreen {
     }
 
     /// Shared by pad and pointer so a click and an A press cannot drift apart. An action row
-    /// acts on A and is a boundary to a step; any other row steps its value.
+    /// acts on A and is a boundary to a step; any other row steps its value and plays where
+    /// it now stands ([`step_cue`]).
     fn apply_row(
         &mut self,
         msg: ListMsg,
@@ -459,14 +460,17 @@ impl SettingsScreen {
         match msg {
             ListMsg::Adjust(delta) => {
                 if ctx.write(|c| adjust(focused, delta, false, c)) {
-                    Some(MenuPulse::Move)
+                    Some(step_cue(focused, ctx))
                 } else {
                     Some(MenuPulse::Boundary)
                 }
             }
             ListMsg::Activate => {
-                ctx.write(|c| adjust(focused, 1, true, c));
-                pulse
+                if ctx.write(|c| adjust(focused, 1, true, c)) {
+                    Some(step_cue(focused, ctx))
+                } else {
+                    pulse
+                }
             }
             ListMsg::None => pulse,
         }
@@ -536,7 +540,7 @@ fn update_row(id: RowId, msg: ListMsg, ctx: &Ctx, fx: &mut Outbox) -> Option<Men
             }
             fx.cmds
                 .push(ConsoleCmd::AppUpdate(UpdateAsk::AutoCheck(on)));
-            Some(MenuPulse::Move)
+            Some(MenuPulse::Toggle(on))
         }
         (RowId::Update, ListMsg::Activate) => match row_press(u) {
             RowPress::Open => {
@@ -592,8 +596,9 @@ impl ScreenView for SettingsScreen {
 
     /// Strip first: pills sit above the list, so a press there is never a row.
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let tray = (self.typing.as_mut())
-            .and_then(|(_, text)| self.keyboard.pointer(p, ctx.device, text, Self::admits));
+        let tray = (self.typing.as_mut()).and_then(|(_, text)| {
+            (self.keyboard).pointer(p, ctx.device, text, Self::admits, &mut fx.cue)
+        });
         if let Some(entry) = tray {
             if entry.is_some_and(|e| e != Entry::Stay) {
                 self.commit_field(ctx);
@@ -602,7 +607,7 @@ impl ScreenView for SettingsScreen {
         }
         if let Some(tab) = self.strip.pointer(p) {
             if p.press() {
-                self.show_tab(tab, ctx);
+                fx.cue = self.show_tab(tab, ctx);
             }
             return true;
         }
@@ -623,13 +628,14 @@ impl ScreenView for SettingsScreen {
                     c.settings.ui_scale_pct = UI_SCALE_PCTS[at];
                     true
                 });
+                fx.cue = Some(step_cue(RowId::UiSize, ctx));
                 return true;
             }
         }
         let Some((msg, pulse)) = self.list.taken(p, ids.len()) else {
             return false;
         };
-        self.apply_row(msg, pulse, &ids, ctx, fx);
+        fx.cue = self.apply_row(msg, pulse, &ids, ctx, fx);
         true
     }
 
@@ -646,7 +652,7 @@ impl ScreenView for SettingsScreen {
             // Back and Up from row 0 focus the sections, not a boundary.
             MenuEvent::Back => {
                 self.strip_focus = true;
-                return Some(MenuPulse::Move);
+                return Some(MenuPulse::Back);
             }
             MenuEvent::Move(MenuDir::Up) if self.list.cursor == 0 => {
                 self.strip_focus = true;
@@ -656,9 +662,14 @@ impl ScreenView for SettingsScreen {
         }
         let ids = self.row_ids(ctx);
         self.clamp_cursor(ids.len());
-        // Y opens the typed bitrate, size or scale.
+        // Y opens the typed bitrate, size or scale. On the version it opens the developer's
+        // Feel screen, which no hint offers.
         if ev == MenuEvent::Secondary {
             let typing = match ids.get(self.list.cursor) {
+                Some(RowId::Version) => {
+                    fx.push(Screen::Feel(super::feel::FeelScreen::new()));
+                    return Some(MenuPulse::Open);
+                }
                 Some(RowId::Bitrate) if !pyrowave_rate(ctx) => Typing::Bitrate,
                 Some(RowId::Resolution) => Typing::Width,
                 Some(RowId::RenderScale) => Typing::Scale,

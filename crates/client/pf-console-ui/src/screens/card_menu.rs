@@ -303,7 +303,7 @@ impl CardMenu {
         self.tab = tab.rem_euclid(n.max(1) as i32) as usize;
         self.list.jump_to(0);
         self.armed = None;
-        Some(MenuPulse::Move)
+        Some(MenuPulse::Tab)
     }
 
     fn host(&self) -> &HostRow {
@@ -1237,7 +1237,7 @@ impl ScreenView for CardMenu {
         if self.tabbed() {
             if let Some(tab) = self.strip.pointer(p) {
                 if p.press() {
-                    self.show_tab(tab as i32, self.sections(ctx.store).len());
+                    fx.cue = self.show_tab(tab as i32, self.sections(ctx.store).len());
                 }
                 return true;
             }
@@ -1249,7 +1249,7 @@ impl ScreenView for CardMenu {
         let Some((msg, pulse)) = self.list.taken(p, actions.len()) else {
             return false;
         };
-        self.dispatch(msg, pulse, &actions, ctx, fx);
+        fx.cue = self.dispatch(msg, pulse, &actions, ctx, fx);
         true
     }
 

@@ -53,9 +53,6 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     var accessRequest = UUID()
     private let pads = GamepadMenuInput(manager: .shared)
     private let haptics = MenuHaptics(manager: .shared)
-    /// When the pad last drove the console. A pulse from a remote, keyboard or finger is
-    /// felt by nobody holding the pad, so it stays silent.
-    private var padInputAt: TimeInterval = 0
     /// A console field the system keyboard is typing into (Apple TV). The pad rests meanwhile:
     /// on a TV it drives the keyboard through the focus engine.
     @Published var systemEntry: SystemEntry? {
@@ -153,6 +150,12 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
                 self?.pushPresets()
             })
         pushPads()
+        #if canImport(UIKit)
+        watching.append(
+            NotificationCenter.default
+                .publisher(for: UIApplication.didEnterBackgroundNotification)
+                .sink { [weak self] _ in self?.haptics.stop() })
+        #endif
         watching.append(
             GamepadManager.shared.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
                 self?.pushPads()
@@ -502,8 +505,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         pads.onShoulder = { [weak self] forward in
             self?.fromPad(forward ? .jumpForward : .jumpBack)
         }
-        // ☰ moves nothing, so it does not claim the next haptic cue for the pad. In a window
-        // with sides it opens their map for that controller.
+        // In a window with sides ☰ opens their map for that controller.
         pads.onMenu = { [weak self] pad in
             guard let self else { return }
             if let shared = sides?.bridge {
@@ -527,19 +529,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
 
     @discardableResult
     private func fromPad(_ event: ConsoleBridge.Menu) -> Bool {
-        padInputAt = ProcessInfo.processInfo.systemUptime
-        return bridge.menu(event, from: .pad)
-    }
-
-    /// The shell's haptic cue, on the pad, when the pad caused it.
-    private func pulse(_ kind: String) {
-        guard ProcessInfo.processInfo.systemUptime - padInputAt < 0.5 else { return }
-        switch kind {
-        case "move": haptics.move()
-        case "confirm": haptics.confirm()
-        case "boundary": haptics.boundary()
-        default: break
-        }
+        bridge.menu(event, from: .pad)
     }
 
     // MARK: - what the console raises
@@ -557,8 +547,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
             announce(text)
         } else if let action = event["action"] {
             handle(action: action)
-        } else if let kind = event["pulse"] as? String {
-            pulse(kind)
+        } else if let feel = event["feel"] as? [String: Any] {
+            if let feel = MenuFeel(feel) { haptics.play(feel, pad: pads.acted) }
         } else if let field = event["edit_text"] as? [String: Any] {
             // A password types on the console's own tray, never the system keyboard.
             guard field["secure"] as? Bool != true else {

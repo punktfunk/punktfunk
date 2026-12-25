@@ -602,6 +602,9 @@ impl Shell {
         if inset {
             canvas.restore();
         }
+        if self.ui.el.past_end() {
+            self.cue_end();
+        }
     }
 
     /// This console's side of a split window has no controller and not the keyboard on it.

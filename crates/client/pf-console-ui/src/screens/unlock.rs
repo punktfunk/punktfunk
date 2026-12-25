@@ -106,7 +106,7 @@ impl UnlockScreen {
         };
         if let Some(line) = problem {
             self.error = Some(line.into());
-            return Some(MenuPulse::Boundary);
+            return Some(MenuPulse::Fail);
         }
         // The buffer itself moves into the unlock, which wipes it; no copy is made.
         let typed = std::mem::replace(
@@ -127,7 +127,7 @@ impl UnlockScreen {
             }
             Err(line) => {
                 self.error = Some(line.into());
-                Some(MenuPulse::Boundary)
+                Some(MenuPulse::Fail)
             }
         }
     }
@@ -142,7 +142,10 @@ impl UnlockScreen {
             return pulse;
         }
         match self.list.cursor {
-            STAY => self.stay = !self.stay,
+            STAY => {
+                self.stay = !self.stay;
+                return Some(MenuPulse::Toggle(self.stay));
+            }
             SIGN_IN if !self.password.is_empty() => return self.submit(fx),
             // The field, or Sign In with nothing typed: type first.
             _ => {
@@ -230,12 +233,12 @@ impl ScreenView for UnlockScreen {
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
         if self.editing {
             let admits = self.admits();
-            if let Some(entry) = self
-                .keyboard
-                .pointer(p, ctx.device, &mut self.password, admits)
+            let mut cue = None;
+            if let Some(entry) =
+                (self.keyboard).pointer(p, ctx.device, &mut self.password, admits, &mut cue)
             {
                 if let Some(entry) = entry {
-                    self.close(entry, fx);
+                    fx.cue = self.close(entry, fx).or(cue);
                 }
                 return entry.is_some();
             }
@@ -243,7 +246,7 @@ impl ScreenView for UnlockScreen {
         let Some((msg, pulse)) = self.list.taken(p, SIGN_IN + 1) else {
             return false;
         };
-        self.activate(msg, pulse, fx);
+        fx.cue = self.activate(msg, pulse, fx);
         true
     }
 

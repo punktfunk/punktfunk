@@ -37,6 +37,23 @@ fn params() -> SessionParams {
     }
 }
 
+/// An open the driver refuses destroys what it made and leaves the device usable: H.264 above
+/// 4096 pixels gets its surfaces, and no context.
+#[test]
+#[ignore = "needs a VAAPI encode device"]
+fn a_refused_open_cleans_up() {
+    let huge = SessionParams {
+        width: 8192,
+        height: 4320,
+        ..params()
+    };
+    for _ in 0..10 {
+        let refused = open(huge, CodecParams::H264).err();
+        println!("{:#}", refused.expect("no H.264 encoder takes 8192 pixels"));
+    }
+    open(params(), CodecParams::H264).expect("a session after the refused ones");
+}
+
 /// Thirty frames: SPS, PPS, one IDR, twenty-nine P slices, and every access unit
 /// accepted by the client's own planner. `PF_ENC_OUT` hands the same bytes to
 /// ffmpeg, the reader that shares no code with either side.

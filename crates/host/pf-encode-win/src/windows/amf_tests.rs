@@ -21,6 +21,107 @@ fn slice_counts_halve_down_to_two() {
     }
 }
 
+/// The smallest level whose macroblock rate, picture size and side length hold the mode, and
+/// the driver's own 4.2 below that.
+#[test]
+fn the_h264_level_follows_size_and_rate() {
+    for ((w, h, fps), level) in [
+        ((640, 480, 60), 42),
+        ((1920, 1080, 60), 42),
+        ((1920, 1080, 120), 51),
+        ((2560, 1440, 30), 50),
+        ((2560, 1440, 120), 52),
+        ((3840, 2160, 30), 51),
+        ((3840, 2160, 60), 52),
+        ((3840, 2160, 120), 60),
+        ((5120, 1440, 240), 61),
+        ((7680, 4320, 120), 62),
+        // Small enough for 4.2, too wide for it.
+        ((4320, 64, 30), 50),
+    ] {
+        assert_eq!(h264_level(w, h, fps), level, "{w}x{h}@{fps}");
+    }
+}
+
+/// HEVC on the Polaris chips is due early. Their H.264, the chips whose ids sit next to theirs
+/// and the other vendors keep the VCN count.
+#[test]
+fn only_hevc_on_a_uvd_6_chip_is_due_early() {
+    const AMD: u32 = 0x1002;
+    for id in [0x67DF, 0x67EF, 0x67FF, 0x6FDF, 0x699F, 0x694C] {
+        assert_eq!(unspent_due_bits(Codec::H265, AMD, id), UVD_6_DUE_BITS);
+        assert_eq!(unspent_due_bits(Codec::H264, AMD, id), DUE_BITS);
+    }
+    // Hawaii, Vega 10, Vega 12, Navi 10 and Raphael's own GPU.
+    for id in [0x67B0, 0x687F, 0x69A0, 0x731F, 0x164E] {
+        assert_eq!(unspent_due_bits(Codec::H265, AMD, id), DUE_BITS, "{id:#x}");
+    }
+    assert_eq!(unspent_due_bits(Codec::H265, 0x10DE, 0x67DF), DUE_BITS);
+}
+
+/// A no is asked again and a yes is not, each for its own adapter.
+#[test]
+fn an_av1_yes_is_kept_and_a_no_is_not() {
+    let adapter = |low| {
+        Some(LUID {
+            LowPart: low,
+            HighPart: -1,
+        })
+    };
+    assert!(!has_av1(adapter(1), || false));
+    assert!(has_av1(adapter(1), || true));
+    assert!(has_av1(adapter(1), || panic!("asked again")));
+    assert!(!has_av1(adapter(2), || false));
+}
+
+fn owed(pts_ns: u64, wire: i64, forced_idr: bool) -> Owed {
+    Owed {
+        pts_ns,
+        wire,
+        forced_idr,
+        recovery_anchor: false,
+    }
+}
+
+/// Only a key frame nobody forced is reported to the LTR mirror, and an AU without a submit
+/// fails the queue.
+#[test]
+fn an_unforced_key_frame_leaves_its_wire_index() {
+    let q = OutQueue::new("test").expect("queue");
+    q.lock()
+        .pending
+        .extend([owed(1, 40, true), owed(2, 41, false), owed(3, 42, false)]);
+    assert!(deliver(&q, vec![1], true));
+    assert!(deliver(&q, vec![1], false));
+    assert_eq!(q.lock().extra.own_idr, None);
+    assert!(deliver(&q, vec![1], true));
+    assert_eq!(q.lock().extra.own_idr, Some(42));
+    let keys: Vec<_> = q.lock().ready.iter().map(|a| a.keyframe).collect();
+    assert_eq!(keys, [true, false, true]);
+    assert!(!deliver(&q, vec![1], true));
+    assert!(q.lock().err.is_some());
+}
+
+/// A due re-`Init` waits for the frame still in the component and loses no AU.
+#[test]
+fn a_due_reinit_takes_every_owed_unit_with_it() {
+    let q = OutQueue::new("test").expect("queue");
+    q.lock()
+        .pending
+        .extend([owed(1, 1, false), owed(2, 2, false)]);
+    assert!(deliver(&q, vec![1], false));
+    let settled = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            deliver(&q, vec![1], false)
+        });
+        take_settled(&q).expect("settled")
+    });
+    let pts: Vec<_> = settled.iter().map(|a| a.pts_ns).collect();
+    assert_eq!(pts, [1, 2]);
+    assert!(q.lock().ready.is_empty());
+}
+
 /// HDR10 grade for live tests: BT.2020, 1000-nit, ST.2086 wire order (primaries G, B, R).
 fn sample_hdr_meta() -> pf_frame::HdrMeta {
     pf_frame::HdrMeta {
@@ -709,6 +810,142 @@ fn amf_encode_live_smoke() {
     }
 }
 
+/// The session resets on the encode thread after a failed poll, with frames in flight and the
+/// retrieve thread gone. The reset is quick, and what follows is a whole new stream: an IDR
+/// with its parameter sets, a fresh LTR mirror and count, and a signal that fires.
+#[test]
+#[ignore = "needs an AMD GPU with AMF"]
+fn amf_resets_after_its_retrieve_thread_failed_live() {
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::WaitForSingleObject;
+    let Some(device) = amd_d3d11_device() else {
+        eprintln!("skipping: no AMD adapter on this box");
+        return;
+    };
+    let (w, h) = (640u32, 480u32);
+    let tex = nv12_texture(&device, w, h, None, BIND_SR);
+    for codec in [Codec::H264, Codec::H265] {
+        let mut enc = AmfEncoder::open(
+            codec,
+            PixelFormat::Nv12,
+            w,
+            h,
+            60,
+            2_000_000,
+            8,
+            ChromaFormat::Yuv420,
+            false,
+            None,
+        )
+        .expect("open");
+        let submit = |enc: &mut AmfEncoder, wire: u32| {
+            let frame = CapturedFrame {
+                provenance: Default::default(),
+                width: w,
+                height: h,
+                pts_ns: wire.into(),
+                format: PixelFormat::Nv12,
+                payload: FramePayload::D3d11(pf_frame::dxgi::D3d11Frame {
+                    texture: tex.clone(),
+                    device: device.clone(),
+                    pyro: None,
+                }),
+                cursor: None,
+            };
+            enc.submit_indexed(&frame, wire).expect("submit");
+        };
+        submit(&mut enc, 0);
+        submit(&mut enc, 1);
+        // What a failed QueryOutput leaves behind.
+        let retrieve = &mut enc.inner.as_mut().expect("open").retrieve;
+        retrieve.thread.stop_and_join();
+        retrieve
+            .q
+            .fail(&mut retrieve.q.lock(), || "test failure".into());
+        while enc.poll().is_ok() {}
+
+        let started = std::time::Instant::now();
+        assert!(enc.reset(), "{codec:?}: reset");
+        let took = started.elapsed();
+        eprintln!("{codec:?}: reset took {took:?}");
+        assert!(took < std::time::Duration::from_secs(1), "{codec:?}");
+        let live = &enc.inner.as_ref().expect("rebuilt in place").live;
+        assert!(live.ltr.slots.iter().all(Option::is_none), "{codec:?}");
+        assert!(live.unspent.is_none_or(|u| u.bits() == 0), "{codec:?}");
+
+        submit(&mut enc, 2);
+        let ready = HANDLE(enc.ready_event().expect("ready event") as *mut c_void);
+        // SAFETY: the event lives in `enc`, which outlives this wait.
+        let signalled = unsafe { WaitForSingleObject(ready, 1000) };
+        assert_eq!(signalled, WAIT_OBJECT_0, "{codec:?}: no completion signal");
+        let au = enc.poll().expect("poll").expect("an AU after the reset");
+        assert_eq!((au.pts_ns, au.keyframe), (2, true), "{codec:?}");
+        let planned = match codec {
+            Codec::H264 => pf_bitstream::h264::H264Planner::new()
+                .plan_au(&au.data)
+                .is_ok(),
+            _ => pf_bitstream::h265::H265Planner::new()
+                .plan_au(&au.data)
+                .is_ok(),
+        };
+        assert!(planned, "{codec:?}: the IDR carries no parameter sets");
+    }
+}
+
+/// The coded and render sizes VCN states for heights that are no multiple of 16. The render
+/// size must be the session's, or a decoder shows the padding.
+#[test]
+#[ignore = "needs an AMD GPU with AV1 encode"]
+fn amf_av1_states_the_sessions_size_live() {
+    let Some(device) = amd_d3d11_device() else {
+        eprintln!("skipping: no AMD adapter on this box");
+        return;
+    };
+    let mut wrong = Vec::new();
+    for (w, h) in [(1920u32, 1080u32), (2340, 1080)] {
+        let tex = nv12_texture(&device, w, h, None, BIND_SR);
+        let mut enc = AmfEncoder::open(
+            Codec::Av1,
+            PixelFormat::Nv12,
+            w,
+            h,
+            60,
+            10_000_000,
+            8,
+            ChromaFormat::Yuv420,
+            false,
+            None,
+        )
+        .expect("open");
+        enc.submit(&CapturedFrame {
+            provenance: Default::default(),
+            width: w,
+            height: h,
+            pts_ns: 1,
+            format: PixelFormat::Nv12,
+            payload: FramePayload::D3d11(pf_frame::dxgi::D3d11Frame {
+                texture: tex,
+                device: device.clone(),
+                pyro: None,
+            }),
+            cursor: None,
+        })
+        .expect("submit");
+        enc.flush().expect("flush");
+        let au = enc.poll().expect("poll").expect("a key frame");
+        let coded = pf_bitstream::av1::sequence_info(&au.data).map(|s| (s.max_width, s.max_height));
+        let render = pf_bitstream::av1::render_size(&au.data);
+        eprintln!("AV1 {w}x{h}: coded {coded:?}, render {render:?}");
+        if render != Some((w, h)) {
+            wrong.push(((w, h), render));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "render size is not the session's: {wrong:?}"
+    );
+}
+
 /// A submit refused after the LTR decision — surface creation, a property set — must not
 /// leave the mirror claiming a mark the hardware never made, nor eat a queued force: the
 /// next frame is an IDR, which resets both. Refuses one mark frame and one recovery frame.
@@ -1313,7 +1550,8 @@ fn videoconverter_bgra_to_p010_bt709_live() {
     unsafe { device.CreateTexture2D(&p010_desc, None, Some(&mut p010)) }.expect("P010 texture");
     let p010 = p010.expect("P010 texture");
 
-    let conv = VideoConverter::new(&device, &ctx, w, h, false, true).expect("VideoConverter");
+    let conv =
+        VideoConverter::new(&device, &ctx, w, h, DXGI_FORMAT_P010, true).expect("VideoConverter");
     // The load-bearing assertion: AMD's video processor accepts a P010 output view.
     conv.convert(&bgra, &p010)
         .expect("BGRA->P010 on the AMD video processor (a green render would still Ok here)");
@@ -1463,9 +1701,9 @@ fn amf_backpressure_burst_live() {
 /// What VCN's own colour conversion writes, opened as the driver opens it, per AMD adapter into
 /// `%TEMP%\pf_amf_range\a<N>` to decode off the box: black, white, red and grey bars per codec
 /// at full range (`bars.*`) and at studio range (`bars-studio.*`), FP16 bars through HEVC
-/// Main10 HDR (`hdr.h265`: black, 80, 1000 and 10000 nits), and the host's own range check.
-/// Full range reads Y′ 0 and 255; studio 16 and 235. Each stream must signal what it asked for,
-/// checked once every adapter has written its streams.
+/// Main10 HDR (`hdr*.h265`: black, 80, 1000 and 10000 nits), and the host's own range checks.
+/// Full range reads Y′ 0 and 255; studio 16 and 235. Each BGRA stream must signal what it asked
+/// for and each FP16 one must hold it, checked once every adapter has written its streams.
 #[test]
 #[ignore = "range probe: needs an AMD GPU with AMF, writes streams"]
 fn amf_bgra_output_range_probe_live() {
@@ -1508,16 +1746,21 @@ fn amf_bgra_output_range_probe_live() {
             }
         }
         let fp16 = fp16_bars(device, w, h);
-        let hdr = encode_bars(
-            device,
-            &[fp16],
-            Codec::H265,
-            PixelFormat::RgbaF16,
-            true,
-            true,
-            1,
-        );
-        write_stream(&dir, "hdr.h265", hdr);
+        for (name, full) in [("hdr.h265", true), ("hdr-studio.h265", false)] {
+            let texs = std::slice::from_ref(&fp16);
+            let format = PixelFormat::RgbaF16;
+            let hdr = encode_bars(device, texs, Codec::H265, format, true, full, 1);
+            write_stream(&dir, name, hdr);
+            let levels = crate::amf_range::measure_fp16(Some(*luid), full);
+            eprintln!("FP16 check a{n} {name}: {levels:?}");
+            let held = levels.as_ref().is_ok_and(|l| match full {
+                true => l.full_range(),
+                false => l.studio_range(),
+            });
+            if !held {
+                wrong.push(format!("a{n} {name}"));
+            }
+        }
         match crate::amf_range::measure(Some(*luid)) {
             Ok(l) => eprintln!(
                 "range check a{n}: black {} white {} -> full range {}",
@@ -1528,7 +1771,7 @@ fn amf_bgra_output_range_probe_live() {
             Err(e) => eprintln!("range check a{n}: {e:#}"),
         }
     }
-    assert!(wrong.is_empty(), "signals the other range: {wrong:?}");
+    assert!(wrong.is_empty(), "not the range asked for: {wrong:?}");
 }
 
 /// FP16 scRGB bars: black, 1.0 (80 nits), 12.5 (1000 nits) and 125.0 (10000 nits).

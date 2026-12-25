@@ -1093,7 +1093,7 @@ impl Ring {
         if self.sheet {
             if ev == MenuEvent::Back {
                 self.sheet = false;
-                return Some(MenuPulse::Confirm);
+                return Some(MenuPulse::Back);
             }
             let rows = self.sheet_rows();
             let (msg, pulse) = self.list.menu(ev, rows.len());
@@ -1139,6 +1139,7 @@ impl Ring {
                 if h >= 6 {
                     self.sheet = true;
                     self.list = MenuList::new();
+                    return Some(MenuPulse::Open);
                 } else if let Some(slot) = self.cfg.ring[h].clone() {
                     self.fire(&slot);
                 } else {
@@ -1148,7 +1149,7 @@ impl Ring {
             }
             MenuEvent::Back => {
                 self.close();
-                Some(MenuPulse::Confirm)
+                Some(MenuPulse::Back)
             }
             _ => None,
         }
@@ -1202,7 +1203,7 @@ impl Ring {
             }
             MenuEvent::Back if ed.lifted.is_some() => {
                 ed.lifted = None;
-                Some(MenuPulse::Confirm)
+                Some(MenuPulse::Back)
             }
             _ => None,
         }
@@ -2375,7 +2376,7 @@ mod tests {
         assert!(!r.carrying());
         r.menu(MenuEvent::Secondary);
         assert!(
-            matches!(r.menu(MenuEvent::Back), Some(MenuPulse::Confirm)),
+            matches!(r.menu(MenuEvent::Back), Some(MenuPulse::Back)),
             "B puts it down"
         );
         assert!(!r.carrying());

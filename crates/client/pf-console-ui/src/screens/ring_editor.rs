@@ -244,7 +244,7 @@ impl RingEditorScreen {
             Picked::Stay(pulse) => pulse,
             Picked::Closed => {
                 self.picker = None;
-                Some(MenuPulse::Confirm)
+                Some(MenuPulse::Back)
             }
             Picked::Chose(id) => {
                 if let Some((slot, _)) = self.picker.take() {
@@ -294,7 +294,10 @@ impl ScreenView for RingEditorScreen {
                 if pulse.is_none() && ev == MenuEvent::Back {
                     fx.pop();
                 }
-                pulse
+                match self.picker {
+                    Some(_) => Some(MenuPulse::Open),
+                    None => pulse,
+                }
             }
             Focus::List => {
                 if std::mem::take(&mut self.swallow_move) && matches!(ev, MenuEvent::Move(_)) {
@@ -325,13 +328,14 @@ impl ScreenView for RingEditorScreen {
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
         if let Some((_, pk)) = self.picker.as_mut() {
             let picked = pk.pointer(p);
-            self.picked(picked, ctx, fx);
+            fx.cue = self.picked(picked, ctx, fx);
             return true;
         }
         if self.ring.pointer(p) {
             self.focus = Focus::Ring;
             self.reset_armed = false;
             self.drain_edits(ctx, fx);
+            fx.cue = self.picker.is_some().then_some(MenuPulse::Open);
             return true;
         }
         if p.hits(self.list_rect) || matches!(p.kind, PointerKind::Scroll { .. }) {
@@ -339,14 +343,11 @@ impl ScreenView for RingEditorScreen {
                 self.focus = Focus::List;
             }
             let (msg, pulse) = self.list.pointer(p, self.row_count());
-            return match msg {
-                ListMsg::Activate => {
-                    self.activate_row(self.list.cursor, ctx, fx);
-                    true
-                }
-                ListMsg::Adjust(_) => true,
-                ListMsg::None => pulse.is_some(),
+            fx.cue = match msg {
+                ListMsg::Activate => self.activate_row(self.list.cursor, ctx, fx),
+                _ => pulse,
             };
+            return msg != ListMsg::None || pulse.is_some();
         }
         false
     }

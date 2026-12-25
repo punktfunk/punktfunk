@@ -98,10 +98,11 @@ impl Picker {
     /// Modal: every pointer event is the picker's. A press outside the card closes it.
     pub(crate) fn pointer(&mut self, p: Pointer) -> Picked {
         if p.hits(self.rect) || matches!(p.kind, PointerKind::Scroll { .. }) {
-            let (msg, _) = self.list.pointer(p, self.rows.len());
-            if msg == ListMsg::Activate {
-                return self.chosen();
-            }
+            let (msg, pulse) = self.list.pointer(p, self.rows.len());
+            return match msg {
+                ListMsg::Activate => self.chosen(),
+                _ => Picked::Stay(pulse),
+            };
         } else if p.press() {
             return Picked::Closed;
         }

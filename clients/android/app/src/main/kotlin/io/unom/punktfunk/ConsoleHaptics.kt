@@ -1,5 +1,6 @@
 package io.unom.punktfunk
 
+import android.content.Context
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -10,9 +11,9 @@ import androidx.compose.ui.platform.LocalContext
 import io.unom.punktfunk.kit.deviceBodyVibrator
 
 /**
- * The console's menu feel: a tick as the cursor moves, a heavier thud when a press is refused at a
- * boundary, a pulse on confirm. The Apple client's `MenuHaptics` semantics and the desktop's
- * `menu_rumble(pulse)`, on whatever actuator this device actually has.
+ * The feel of the touch screens and the stream's own overlays: a tick as the cursor moves, a
+ * heavier thud when a press is refused at a boundary, a pulse on confirm. The Skia console's cues
+ * play through `FeelPlayer`.
  *
  * Constructed by [rememberConsoleHaptics], which resolves the actuator in the order that matches
  * where the player's hands are: the DRIVING controller's own vibrator first, then the phone body
@@ -56,21 +57,22 @@ fun rememberConsoleHaptics(): ConsoleHaptics {
     val context = LocalContext.current
     val activity = context as? MainActivity ?: return SilentHaptics
     val padId = activity.lastPadDeviceId
-    @Suppress("DEPRECATION") // still the canonical read for the user's touch-feedback switch
-    val enabled = remember {
-        runCatching {
-            android.provider.Settings.System.getInt(
-                context.contentResolver,
-                android.provider.Settings.System.HAPTIC_FEEDBACK_ENABLED,
-                1,
-            ) != 0
-        }.getOrDefault(true)
-    }
+    val enabled = remember { touchFeedbackOn(context) }
     return remember(padId, enabled) {
         if (!enabled) SilentHaptics
         else ConsoleHaptics(padVibrator(padId) ?: deviceBodyVibrator(context))
     }
 }
+
+/** The system's own "touch feedback" switch. */
+@Suppress("DEPRECATION") // still the canonical read of it
+internal fun touchFeedbackOn(context: Context): Boolean = runCatching {
+    android.provider.Settings.System.getInt(
+        context.contentResolver,
+        android.provider.Settings.System.HAPTIC_FEEDBACK_ENABLED,
+        1,
+    ) != 0
+}.getOrDefault(true)
 
 /** The vibrator of the controller with this device id, or null (no such device / no motors). */
 private fun padVibrator(deviceId: Int): Vibrator? = runCatching {

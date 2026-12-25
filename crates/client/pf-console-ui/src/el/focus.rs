@@ -122,7 +122,8 @@ struct Handoff {
 }
 
 /// The element layer's share of a [`Frame`]: whether focus sleeps in the layer painting now,
-/// the running census of focus targets, and the plate handed from one tree to another.
+/// the running census of focus targets, the plate handed from one tree to another, and whether
+/// a finger pulled a scroll past its end.
 #[derive(Default)]
 pub struct Ledger {
     /// Focus is on the shell's tab strip, not in the layer painting now: its trees step
@@ -132,6 +133,8 @@ pub struct Ledger {
     census: Cell<Option<usize>>,
     /// The last plate to give up focus, for a plate in another tree to glide on from.
     handoff: Cell<Option<Handoff>>,
+    /// A scroll a finger moved stands past an end this frame.
+    past_end: Cell<bool>,
     /// Frames since the first; a handoff keeps for its frame and the next.
     frame: u64,
 }
@@ -167,6 +170,15 @@ impl Ledger {
     /// `n` more focus targets for the running [`Ledger::census`]; nothing outside one.
     pub fn claim(&self, n: usize) {
         self.census.set(self.census.get().map(|m| m + n));
+    }
+
+    /// A finger's pull reached the end of what it scrolls.
+    pub(crate) fn set_past_end(&self) {
+        self.past_end.set(true);
+    }
+
+    pub(crate) fn past_end(&self) -> bool {
+        self.past_end.get()
     }
 
     /// `owner`'s plate just gave up focus at `rect`, device px.

@@ -232,7 +232,8 @@ impl Tree {
 
     /// A focus the caller did not hold and this frame lacks reseats on the target nearest
     /// where it stood. Every paint reports its targets to the running census
-    /// ([`super::Ledger::census`]); a paint with a plate keeps its `k` for [`Self::hit`].
+    /// ([`super::Ledger::census`]), and a scroll a finger left past its end; a paint with a
+    /// plate keeps its `k` for [`Self::hit`].
     fn paint_inner(
         &mut self,
         canvas: &Canvas,
@@ -242,6 +243,9 @@ impl Tree {
     ) {
         if let Some((k, ..)) = plate {
             self.k = k;
+        }
+        if (self.scrolls.values()).any(|s| s.parked && s.excess() != 0.0) {
+            ui.el.set_past_end();
         }
         let last = self.focus.and_then(|f| self.rect(f));
         let anchor = last.or_else(|| self.plate.rect().map(|p| p.0));

@@ -35,6 +35,64 @@ pub(super) fn av1_coded_frame(w: u32, h: u32, align: vk::Extent2D) -> vk::Extent
     }
 }
 
+/// Refuse a coded size or a reference setup outside `caps` with both numbers, so the caller opens
+/// another backend: Vulkan leaves a session past them undefined. A maximum of 0 is a driver that
+/// states none. `picture_access_granularity` is no limit on the size, only how far past it the
+/// driver may read.
+pub(super) fn ensure_within_caps(w: u32, h: u32, caps: &vk::VideoCapabilitiesKHR) -> Result<()> {
+    let min = caps.min_coded_extent;
+    let max = caps.max_coded_extent;
+    let fits = |v, least, most| v >= least && (most == 0 || v <= most);
+    ensure!(
+        fits(w, min.width, max.width) && fits(h, min.height, max.height),
+        "encode a {w}x{h} picture: the driver codes {}x{} to {}x{}",
+        min.width,
+        min.height,
+        max.width,
+        max.height
+    );
+    ensure!(
+        caps.max_dpb_slots >= DPB_SLOTS && caps.max_active_reference_pictures > 0,
+        "keep {DPB_SLOTS} reference pictures: the driver has {} slots and {} active references",
+        caps.max_dpb_slots,
+        caps.max_active_reference_pictures
+    );
+    Ok(())
+}
+
+/// The queue family the colour conversion runs on: compute without graphics where the device has
+/// one. A game that keeps the graphics queue busy makes a batch on that queue wait for its draws.
+pub(super) fn compute_family(families: &[vk::QueueFlags]) -> Option<usize> {
+    use vk::QueueFlags as Q;
+    let compute = |f: &Q| f.contains(Q::COMPUTE);
+    families
+        .iter()
+        .position(|f| compute(f) && !f.contains(Q::GRAPHICS))
+        .or_else(|| families.iter().position(compute))
+}
+
+/// The global priorities the conversion's queue asks for, highest first. Each needs a grant the
+/// kernel may refuse. On NVIDIA a realtime queue makes every submit cost 0.4 to 1 ms, more than
+/// it saves.
+pub(super) fn compute_priorities(vendor_id: u32) -> &'static [vk::QueueGlobalPriorityKHR] {
+    use vk::QueueGlobalPriorityKHR as P;
+    const NVIDIA: u32 = 0x10de;
+    match vendor_id {
+        NVIDIA => &[P::HIGH],
+        _ => &[P::REALTIME, P::HIGH],
+    }
+}
+
+/// The size an HEVC session states for a producer's own `w`×`h` picture. H.265 codes whole 8×8
+/// blocks, so another size is rounded up and [`build_parameters_h265`] crops it back. RADV pads
+/// the size it is given to VCN's grid and adds that crop itself, so it takes the true size.
+pub(super) fn h265_source_size(w: u32, h: u32, driver_pads: bool) -> (u32, u32) {
+    if driver_pads {
+        return (w, h);
+    }
+    (w.next_multiple_of(8), h.next_multiple_of(8))
+}
+
 /// Whether the driver has a bitrate mode [`rc_plan`] installs. Mesa's Intel driver has neither
 /// before 26.3, nor without HuC firmware, and CBR forced on it does not encode the picture.
 pub(super) fn rate_controlled(modes: vk::VideoEncodeRateControlModeFlagsKHR) -> bool {
@@ -412,7 +470,10 @@ pub(super) unsafe fn probe_efc_pairs(
 }
 
 /// Whether Mesa RADV drives `pd`.
-unsafe fn is_radv(instance: &ash::Instance, pd: vk::PhysicalDevice) -> bool {
+///
+/// # Safety
+/// `instance` is live and `pd` one of its devices.
+pub(super) unsafe fn is_radv(instance: &ash::Instance, pd: vk::PhysicalDevice) -> bool {
     let mut driver = vk::PhysicalDeviceDriverProperties::default();
     let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
     instance.get_physical_device_properties2(pd, &mut props);
@@ -908,6 +969,8 @@ pub(super) unsafe fn build_parameters_h265(
     h: u32,
     rw: u32,
     rh: u32,
+    // [`level::h265`], at Main tier.
+    level_idc: vk::native::StdVideoH265LevelIdc,
     // `h265_block_log2` of the driver's caps.
     (ctb_log2, tb_log2): (u8, u8),
     quality_level: u32,
@@ -928,7 +991,7 @@ pub(super) unsafe fn build_parameters_h265(
     } else {
         hh::StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN
     };
-    ptl.general_level_idc = hh::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_6_0;
+    ptl.general_level_idc = level_idc;
 
     let mut dpbm: hh::StdVideoH265DecPicBufMgr = std::mem::zeroed();
     dpbm.max_dec_pic_buffering_minus1[0] = (DPB_SLOTS - 1) as u8;
@@ -1128,6 +1191,29 @@ fn h265_vui(hdr: bool, full_range: bool) -> ash::vk::native::StdVideoH265Sequenc
     vui
 }
 
+/// The AV1 `chroma_sample_position` of the picture a session codes. The compute CSC averages
+/// chroma onto the left luma column, midway between two rows; `efc` is the siting the EFC was
+/// opened at. A producer's own planar picture (`native`) does not say.
+pub(super) fn av1_chroma_position(
+    efc: Option<(u32, u32)>,
+    native: bool,
+) -> ash::vk::native::StdVideoAV1ChromaSamplePosition {
+    use crate::vk_valve_rgb::{CHROMA_OFFSET_COSITED_EVEN as EVEN, CHROMA_OFFSET_MIDPOINT as MID};
+    use ash::vk::native as hh;
+    match efc {
+        None if native => {
+            hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_UNKNOWN
+        }
+        None | Some((EVEN, MID)) => {
+            hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_VERTICAL
+        }
+        Some((EVEN, EVEN)) => {
+            hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_COLOCATED
+        }
+        Some(_) => hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_UNKNOWN,
+    }
+}
+
 /// Bit-pack a `sequence_header_obu` (AV1 spec §5.5) into a size-delimited OBU. Field values
 /// MUST match the `StdVideoAV1SequenceHeader` in `build_parameters_av1` so driver-emitted
 /// frame OBUs parse against this header; the frame size is the driver's coded size
@@ -1145,6 +1231,7 @@ fn av1_sequence_header_obu(
     ten_bit: bool,
     hdr: bool,
     full_range: bool,
+    chroma_position: u32,
 ) -> Vec<u8> {
     let mut w = Av1BitWriter::new();
     w.put(0, 3); // seq_profile = MAIN
@@ -1191,7 +1278,7 @@ fn av1_sequence_header_obu(
     w.put(trc, 8); // transfer_characteristics (1 = BT.709, 16 = SMPTE 2084)
     w.put(mat, 8); // matrix_coefficients      (1 = BT.709, 9 = BT.2020 NCL)
     w.bit(u32::from(full_range)); // color_range (1 = full swing, 0 = studio)
-    w.put(0, 2); // chroma_sample_position = CSP_UNKNOWN (subsampling_x==subsampling_y==1 for profile 0)
+    w.put(chroma_position, 2); // chroma_sample_position (subsampling_x==subsampling_y==1 for profile 0)
     w.bit(0); // separate_uv_delta_q
     w.bit(0); // film_grain_params_present
 
@@ -1208,7 +1295,8 @@ fn av1_sequence_header_obu(
 /// AV1 session parameters + header framing. Vulkan AV1 encode emits only the per-frame OBU, so
 /// the return is app-owned prefixes: a temporal-delimiter OBU every temporal unit
 /// (`frame_prefix`), and TD + the bit-packed sequence-header OBU for keyframes (`header`).
-/// The Std header states `w`×`h`, the source size; the OBU states `frame`, the coded size.
+/// The Std header states `w`×`h`, the source size; the OBU states `frame`, the coded size. Both
+/// state `seq_level_idx` ([`level::av1`]) at Main tier.
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn build_parameters_av1(
     device: &ash::Device,
@@ -1217,7 +1305,7 @@ pub(super) unsafe fn build_parameters_av1(
     w: u32,
     h: u32,
     frame: vk::Extent2D,
-    max_level: ash::vk::native::StdVideoAV1Level,
+    seq_level_idx: ash::vk::native::StdVideoAV1Level,
     sb128: bool,
     quality_level: u32,
     // Depth. Must match the profile the session was created with (`open_inner`'s `ten_bit`)
@@ -1227,6 +1315,8 @@ pub(super) unsafe fn build_parameters_av1(
     hdr: bool,
     // The range the CSC or EFC writes; `false` is studio. The Std header and the OBU both carry it.
     full_range: bool,
+    // [`av1_chroma_position`], in the Std header and the OBU alike.
+    chroma_position: ash::vk::native::StdVideoAV1ChromaSamplePosition,
 ) -> Result<(vk::VideoSessionParametersKHR, Vec<u8>, Vec<u8>)> {
     use crate::vk_av1_encode as av1;
     use ash::vk::native as hh;
@@ -1234,7 +1324,6 @@ pub(super) unsafe fn build_parameters_av1(
     let fwb = 31 - w.leading_zeros(); // bits for max_frame_width_minus_1 = w-1
     let fhb = 31 - h.leading_zeros();
     let order_hint_bits_minus_1: u32 = 7; // OrderHintBits = 8
-    let seq_level_idx = max_level; // StdVideoAV1Level's numeric value IS the AV1 seq_level_idx
 
     // Std sequence header must match the OBU packed below or driver frame OBUs parse
     // against a header we did not write, `color_range` included.
@@ -1263,8 +1352,7 @@ pub(super) unsafe fn build_parameters_av1(
     cc.color_primaries = prim;
     cc.transfer_characteristics = trc;
     cc.matrix_coefficients = mat;
-    cc.chroma_sample_position =
-        hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_UNKNOWN;
+    cc.chroma_sample_position = chroma_position;
 
     // Only order-hint and (per caps) 128×128 superblocks. Extra tools (CDEF, restoration,
     // filter-intra, warp/compound, superres) make the driver emit frame-header sections
@@ -1333,6 +1421,7 @@ pub(super) unsafe fn build_parameters_av1(
         ten_bit,
         hdr,
         full_range,
+        chroma_position,
     );
     let mut keyframe_prefix = td.clone();
     keyframe_prefix.extend_from_slice(&seq_obu);
@@ -1344,14 +1433,14 @@ mod tests {
     use super::*;
 
     /// Independent walk of a packed sequence header (spec §5.5.1 order) returning
-    /// `color_config()`. Not a mirror of the writer: a field-width or ordering change
+    /// `color_config()`, its chroma position last. Not a mirror of the writer: a field-width or ordering change
     /// upstream of `color_config` would make the colour bits parse at the wrong offset.
     fn read_color_config(
         obu: &[u8],
         fwb: u32,
         fhb: u32,
         seq_level_idx: u32,
-    ) -> (u8, u8, u8, u8, u8, u8) {
+    ) -> (u8, u8, u8, u8, u8, u8, u8) {
         // Payload starts after obu_header (1 byte) + leb128 size.
         assert_eq!(
             obu[0], 0x0a,
@@ -1422,11 +1511,62 @@ mod tests {
             (2, 2, 2) // CICP "unspecified"
         };
         let range = take(1) as u8;
-        take(2); // chroma_sample_position
+        let position = take(2) as u8;
         assert_eq!(take(1), 0, "separate_uv_delta_q");
         assert_eq!(take(1), 0, "film_grain_params_present");
         assert_eq!(take(1), 1, "trailing_one_bit");
-        (high_bitdepth, described, cp, tc, mc, range)
+        (high_bitdepth, described, cp, tc, mc, range, position)
+    }
+
+    /// An SPS whose size is not a multiple of 8 is not H.265: 1366 columns state 1368.
+    #[test]
+    fn a_native_hevc_source_states_whole_coding_blocks() {
+        assert_eq!(h265_source_size(1366, 768, false), (1368, 768));
+        assert_eq!(h265_source_size(1920, 1080, false), (1920, 1080));
+        assert_eq!(h265_source_size(1366, 768, true), (1366, 768));
+    }
+
+    /// A mode the driver cannot code is refused at open, and the refusal names the limit.
+    #[test]
+    fn a_mode_past_the_driver_limits_is_refused() {
+        let at = |width, height| vk::Extent2D { width, height };
+        // VCN4 HEVC.
+        let caps = |slots, refs| {
+            vk::VideoCapabilitiesKHR::default()
+                .min_coded_extent(at(130, 128))
+                .max_coded_extent(at(8192, 4352))
+                .max_dpb_slots(slots)
+                .max_active_reference_pictures(refs)
+        };
+        let vcn = caps(17, 1);
+        assert!(ensure_within_caps(3840, 2160, &vcn).is_ok());
+        assert!(ensure_within_caps(8192, 4352, &vcn).is_ok());
+        let tall = ensure_within_caps(4352, 7680, &vcn).unwrap_err();
+        assert!(tall.to_string().contains("8192x4352"), "{tall}");
+        assert!(ensure_within_caps(64, 128, &vcn).is_err());
+        assert!(ensure_within_caps(1920, 1088, &caps(DPB_SLOTS, 1)).is_ok());
+        assert!(ensure_within_caps(1920, 1088, &caps(DPB_SLOTS - 1, 1)).is_err());
+        assert!(ensure_within_caps(1920, 1088, &caps(17, 0)).is_err());
+        let unstated = caps(17, 1).max_coded_extent(at(0, 0));
+        assert!(ensure_within_caps(3840, 2160, &unstated).is_ok());
+    }
+
+    /// The conversion leaves the graphics queue to the game wherever the device has a queue with
+    /// compute alone, and runs on the graphics queue where it does not.
+    #[test]
+    fn the_conversion_runs_beside_the_graphics_queue() {
+        use vk::QueueFlags as Q;
+        let gfx = Q::GRAPHICS | Q::COMPUTE | Q::TRANSFER;
+        let compute = Q::COMPUTE | Q::TRANSFER;
+        let encode = Q::VIDEO_ENCODE_KHR | Q::TRANSFER;
+        // RADV, then NVIDIA, then one queue for both.
+        assert_eq!(compute_family(&[gfx, compute, encode]), Some(1));
+        assert_eq!(
+            compute_family(&[gfx, Q::TRANSFER, compute, encode]),
+            Some(2)
+        );
+        assert_eq!(compute_family(&[encode, gfx]), Some(1));
+        assert_eq!(compute_family(&[encode, Q::GRAPHICS]), None);
     }
 
     /// VCN4 pads AV1 to 64×16 and VCN5 to 8×2: 1080p codes as 1088 rows on the first only.
@@ -1453,8 +1593,10 @@ mod tests {
         // because it sits above color_config.
         for (sb128, level) in [(false, 8u32), (true, 5u32)] {
             let obu =
-                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, false, false, true);
-            let (depth10, described, cp, tc, mc, range) = read_color_config(&obu, 10, 10, level);
+                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, false, false, true, 1);
+            let (depth10, described, cp, tc, mc, range, position) =
+                read_color_config(&obu, 10, 10, level);
+            assert_eq!(position, 1, "chroma_sample_position = CSP_VERTICAL");
             assert_eq!(depth10, 0, "high_bitdepth (8-bit session)");
             assert_eq!(
                 described, 1,
@@ -1475,8 +1617,10 @@ mod tests {
     fn av1_sequence_header_signals_bt2020_pq_at_10_bit() {
         for (sb128, level) in [(false, 8u32), (true, 5u32)] {
             let obu =
-                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, true, true, true);
-            let (depth10, described, cp, tc, mc, range) = read_color_config(&obu, 10, 10, level);
+                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, true, true, true, 0);
+            let (depth10, described, cp, tc, mc, range, position) =
+                read_color_config(&obu, 10, 10, level);
+            assert_eq!(position, 0, "chroma_sample_position = CSP_UNKNOWN");
             assert_eq!(depth10, 1, "high_bitdepth (sb128={sb128})");
             assert_eq!(described, 1, "color_description_present_flag");
             assert_eq!(
@@ -1494,8 +1638,10 @@ mod tests {
     fn av1_sequence_header_signals_bt709_at_10_bit() {
         for (sb128, level) in [(false, 8u32), (true, 5u32)] {
             let obu =
-                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, true, false, true);
-            let (depth10, described, cp, tc, mc, range) = read_color_config(&obu, 10, 10, level);
+                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, true, false, true, 2);
+            let (depth10, described, cp, tc, mc, range, position) =
+                read_color_config(&obu, 10, 10, level);
+            assert_eq!(position, 2, "chroma_sample_position = CSP_COLOCATED");
             assert_eq!(depth10, 1, "high_bitdepth (sb128={sb128})");
             assert_eq!(described, 1, "color_description_present_flag");
             assert_eq!(
@@ -1512,8 +1658,9 @@ mod tests {
     #[test]
     fn a_studio_session_signals_studio_range() {
         for (ten_bit, hdr) in [(false, false), (true, false), (true, true)] {
-            let obu = av1_sequence_header_obu(false, 10, 10, 1919, 1079, 7, 8, ten_bit, hdr, false);
-            let (depth10, _, cp, tc, mc, range) = read_color_config(&obu, 10, 10, 8);
+            let obu =
+                av1_sequence_header_obu(false, 10, 10, 1919, 1079, 7, 8, ten_bit, hdr, false, 1);
+            let (depth10, _, cp, tc, mc, range, _) = read_color_config(&obu, 10, 10, 8);
             let cicp = if hdr { (9, 16, 9) } else { (1, 1, 1) };
             assert_eq!(
                 (depth10, cp, tc, mc),
@@ -1550,6 +1697,24 @@ mod tests {
             (M2020, FULL),
             EfcPairs::AsReported
         ));
+    }
+
+    /// AV1 names the siting of what our own conversion writes, and stays silent about a producer's
+    /// planar picture and an EFC siting it has no word for.
+    #[test]
+    fn av1_names_the_chroma_position_it_knows() {
+        use crate::vk_valve_rgb::{
+            CHROMA_OFFSET_COSITED_EVEN as EVEN, CHROMA_OFFSET_MIDPOINT as MID,
+        };
+        assert_eq!(
+            av1_chroma_position(None, false),
+            1,
+            "the CSC writes left-sited"
+        );
+        assert_eq!(av1_chroma_position(None, true), 0, "a producer's NV12");
+        assert_eq!(av1_chroma_position(Some((EVEN, MID)), false), 1);
+        assert_eq!(av1_chroma_position(Some((EVEN, EVEN)), false), 2);
+        assert_eq!(av1_chroma_position(Some((MID, MID)), false), 0);
     }
 
     /// The EFC is asked for the range the bitstream signals.

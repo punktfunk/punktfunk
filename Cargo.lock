@@ -4783,6 +4783,7 @@ dependencies = [
  "pf-encode",
  "pf-frame",
  "pf-zerocopy",
+ "rustix",
  "tracing",
  "tracing-subscriber",
 ]

@@ -935,6 +935,12 @@ impl Decoder {
         self.rung.health()
     }
 
+    /// Whether an intra-refresh wave heals the rung decoding now, for
+    /// `NativeClient::set_wave_heals`. A demotion or a new format can change it.
+    pub fn wave_heals(&self) -> bool {
+        self.rung.wave_heals()
+    }
+
     /// Newest planned decode-order ordinal — the freeze watermark
     /// ([`NativeVkFrame::decode_order`]). 0 on a rung that stamps none.
     pub fn decode_order(&self) -> u64 {

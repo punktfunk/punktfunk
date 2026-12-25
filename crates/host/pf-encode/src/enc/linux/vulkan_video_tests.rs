@@ -1,8 +1,139 @@
 use super::{
-    build_h265_rps_s0, intra_refresh_caps, setup_slot, trusted_refs, PhaseStats,
+    build_h265_rps_s0, intra_refresh_caps, setup_slot, trusted_refs, PhaseStats, RefSlots,
     VulkanVideoEncoder, PHASE_IMPORT, PHASE_REPORT_EVERY, PHASE_SPIKE, PHASE_SPIKE_EVERY,
     PHASE_WAIT,
 };
+use crate::rfi::{plan_frame, Kept, MidWave, Pending, Recovery, RecoveryPolicy};
+
+const CHAIN: Pending = Pending {
+    idr: false,
+    anchor: false,
+    acked: false,
+    loss: false,
+};
+const IDR: Pending = Pending { idr: true, ..CHAIN };
+const LOSS: Pending = Pending {
+    loss: true,
+    ..CHAIN
+};
+
+/// The encoder's DPB bookkeeping without a device: [`Self::code`] plans and files one frame as
+/// `plan_coding` and `post_submit_bookkeeping` do, on a four-frame wave.
+struct Dpb {
+    slots: RefSlots,
+    kept: Kept,
+    recovery: Recovery,
+    prev: usize,
+}
+
+impl Dpb {
+    /// Frames `0..n`, the first an IDR.
+    fn coded(n: i64) -> Self {
+        let mut dpb = Dpb {
+            slots: RefSlots::new(),
+            kept: Kept::default(),
+            recovery: Recovery::default(),
+            prev: 0,
+        };
+        for wire in 0..n {
+            dpb.code(wire, if wire == 0 { IDR } else { CHAIN });
+        }
+        dpb
+    }
+
+    fn code(&mut self, wire: i64, pending: Pending) {
+        let policy = RecoveryPolicy {
+            cycle: Some(4),
+            mid_wave: MidWave::Restart,
+            abandons: true,
+        };
+        let plan = plan_frame(self.recovery, pending, &policy);
+        let slot = if pending.idr {
+            wire as usize % self.slots.wire.len()
+        } else {
+            setup_slot(wire as u64, self.prev, &self.slots.wire, &self.kept)
+        };
+        self.slots.store(&plan, slot, wire, wire as i32);
+        (self.recovery, self.prev) = (plan.next, slot);
+    }
+
+    /// The anchor a loss from `first` finds, by wire.
+    fn anchor(&self, first: i64) -> Option<i64> {
+        crate::rfi::pick_anchor(&trusted_refs(&self.slots.wire), first).map(|(_, w)| w)
+    }
+}
+
+/// At 240 fps over 133 ms the confirmations trail by 32 frames. While the encoder holds
+/// confirmed references each frame finds one, and so does a loss of any frame since.
+#[test]
+fn a_long_round_trip_keeps_a_confirmed_reference() {
+    let mut dpb = Dpb::coded(1);
+    dpb.kept.step(0, true, None, |_| true);
+    for wire in 1..300 {
+        let floor = crate::Acked {
+            last: wire - 32,
+            mask: 0xffff,
+        };
+        if wire > 32 {
+            let (_, w) = dpb.slots.confirmed(&floor, &dpb.kept).expect("a reference");
+            assert!(w <= floor.last, "frame {wire} on unconfirmed {w}");
+            let anchor = dpb.slots.anchor(floor.last + 1, Some(&floor), &dpb.kept);
+            assert!(anchor.is_some(), "frame {wire}");
+        }
+        dpb.code(wire, CHAIN);
+        let held = dpb.slots.wire.clone();
+        dpb.kept
+            .step(wire, true, Some(&floor), |w| held.contains(&w));
+    }
+}
+
+/// A frame coded on a damaged chain is no anchor, however many came between. An IDR, a wave
+/// begun since the distrust or a later frame the client decoded clean ends the damage.
+#[test]
+fn distrust_holds_down_the_chain() {
+    let damaged = || {
+        let mut dpb = Dpb::coded(10);
+        dpb.slots.taint(u32::MAX);
+        dpb.slots.distrust_chain();
+        dpb.code(10, CHAIN);
+        dpb.code(11, CHAIN);
+        dpb
+    };
+    let confirmed = |last| Some(crate::Acked { last, mask: 0xffff });
+    assert_eq!(damaged().anchor(12), None, "both predict from the damage");
+
+    let mut dpb = damaged();
+    dpb.code(12, IDR);
+    assert_eq!(dpb.anchor(13), Some(12));
+
+    let mut dpb = damaged();
+    dpb.code(12, LOSS);
+    for wire in 13..15 {
+        dpb.code(wire, CHAIN);
+    }
+    assert_eq!(dpb.anchor(15), None, "the sweep is not done");
+    dpb.code(15, CHAIN);
+    assert_eq!(dpb.anchor(16), Some(15));
+
+    let mut dpb = damaged();
+    dpb.slots.confirm(confirmed(9));
+    dpb.code(12, CHAIN);
+    assert_eq!(dpb.anchor(13), None, "frame 9 predates the damage");
+    dpb.slots.confirm(confirmed(11));
+    dpb.code(13, CHAIN);
+    assert_eq!(dpb.anchor(14), Some(13));
+
+    // A wave that began before the distrust swept none of what came after.
+    let mut dpb = Dpb::coded(10);
+    dpb.code(10, LOSS);
+    dpb.code(11, CHAIN);
+    dpb.slots.taint(u32::MAX);
+    dpb.slots.distrust_chain();
+    for wire in 12..15 {
+        dpb.code(wire, CHAIN);
+    }
+    assert_eq!(dpb.anchor(15), None);
+}
 
 /// Frame 300 is lost at 120 fps; confirmations trail by 12 frames and the report lands 20
 /// frames later, when the 8-slot ring holds only frames after the loss. The kept pin is still
@@ -153,6 +284,25 @@ fn the_csc_blobs_declare_the_range_constant() {
     assert!(declares(CSC10_SPV), "rgb2yuv10.spv");
 }
 
+/// The 10-bit blobs round to whole codes (`Floor` of GLSL.std.450): the encoder drops the
+/// fraction, which without the rounding darkens every sample by half a code on average.
+#[test]
+fn the_ten_bit_csc_blobs_round_their_codes() {
+    use super::{CSC10_709_SPV, CSC10_SPV};
+    // `OpExtInst %type %result %set Floor %x`: word count 6, opcode 12, instruction 8.
+    let rounds = |spv: &[u8]| {
+        let words: Vec<u32> = spv
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+            .collect();
+        words
+            .windows(5)
+            .any(|w| w[0] == (6 << 16 | 12) && w[4] == 8)
+    };
+    assert!(rounds(CSC10_SPV), "rgb2yuv10.spv");
+    assert!(rounds(CSC10_709_SPV), "rgb2yuv10_709.spv");
+}
+
 /// Imported EXCLUSIVE images are re-acquired from the producer family on every use —
 /// a cached acquire is an ownership transfer out of GENERAL, never IGNORED families.
 #[test]
@@ -266,6 +416,106 @@ fn h265_rps_retains_all_residents() {
     assert_eq!(n, 3);
     assert_eq!(&deltas[..3], &[0, 2, 3]);
     assert_eq!(used, 1 << 1, "POC 6 is the 2nd-newest → S0 index 1");
+}
+
+/// A wave from frame 10 on sweeps a loss before frame 10, however late its report, and no loss
+/// from its own start on.
+#[test]
+fn a_wave_sweeps_only_a_loss_before_its_start() {
+    let mut dpb = Dpb::coded(10);
+    let swept = |dpb: &Dpb, last| dpb.slots.swept_by(dpb.recovery.wave, last);
+    assert!(!swept(&dpb, 9), "no wave yet");
+    dpb.code(10, LOSS);
+    dpb.code(11, CHAIN);
+    assert!(swept(&dpb, 9));
+    assert!(!swept(&dpb, 10) && !swept(&dpb, 11));
+    dpb.code(12, CHAIN);
+    dpb.code(13, CHAIN);
+    assert!(!swept(&dpb, 9), "the wave closed");
+}
+
+/// The encoder takes a frame exactly while the ring hands out a slot without a fence wait.
+#[test]
+fn a_full_ring_takes_no_frame() {
+    use super::{has_room, Action, Observation, Ring};
+    let mut ring = Ring::new(2);
+    for slot in 0..2 {
+        assert!(has_room(&ring, 2));
+        assert_eq!(ring.step(Observation::Acquire), [Action::Use(slot)]);
+        ring.step(Observation::Submitted(slot));
+    }
+    assert!(!has_room(&ring, 2));
+    assert_eq!(ring.step(Observation::Acquire), [Action::Wait(0)]);
+    ring.step(Observation::Signalled(0));
+    assert!(has_room(&ring, 2));
+}
+
+/// Frames 8 and 9 are lost: the anchor's slice header names frames 3 to 7 and neither lost one.
+/// With every picture distrusted the next frame still names the one it predicts from.
+#[test]
+fn h265_rps_drops_a_lost_picture() {
+    let mut dpb = Dpb::coded(10);
+    let refs = trusted_refs(&dpb.slots.wire);
+    let plan = crate::rfi::plan_slot_recovery(&refs, 8, None);
+    dpb.slots.taint(plan.tainted);
+    let (anchor, wire) = plan.anchor.expect("frame 7 is resident");
+    assert_eq!(wire, 7);
+    let setup = setup_slot(10, anchor, &dpb.slots.wire, &dpb.kept);
+    let rps = |dpb: &Dpb, ref_slot: usize, ref_poc| {
+        build_h265_rps_s0(&dpb.slots.listed_pocs(ref_slot), setup, ref_poc, 10)
+    };
+    let (n, deltas, used) = rps(&dpb, anchor, 7);
+    assert_eq!((n, used), (5, 1), "frame 2's slot takes the new picture");
+    assert_eq!(
+        deltas[..5],
+        [2, 0, 0, 0, 0],
+        "10 - 7 - 1, then one back each"
+    );
+
+    dpb.slots.taint(u32::MAX);
+    let (n, deltas, used) = rps(&dpb, dpb.prev, 9);
+    assert_eq!((n, deltas[0], used), (1, 0, 1), "frame 9 alone");
+}
+
+/// The tile counts at the format's limits, and the counts AV1 5.9.15 derives as the least for
+/// every size a session may take: a header coded in fewer cannot be parsed.
+#[test]
+fn av1_tiles_stay_within_the_format() {
+    let layout = |width, height, sb128| {
+        super::record::av1_tile_layout(ash::vk::Extent2D { width, height }, sb128)
+    };
+    for (w, h, want) in [
+        (1920, 1080, (1, 1)),
+        (3840, 2160, (1, 1)),
+        (4096, 2304, (1, 1)),
+        (4096, 2320, (1, 2)),
+        (4160, 1440, (2, 1)),
+        (5120, 1440, (2, 1)),
+        (7680, 2160, (2, 1)),
+        (7680, 4320, (2, 2)),
+        (8192, 8192, (2, 4)),
+    ] {
+        for sb128 in [false, true] {
+            assert_eq!(layout(w, h, sb128), want, "{w}x{h} sb128={sb128}");
+        }
+    }
+    let log2 = |unit: u32, n: u32| (0..).find(|k| unit << k >= n).unwrap();
+    for sb128 in [false, true] {
+        let sb = if sb128 { 128 } else { 64 };
+        for w in (64u32..=8192).step_by(64) {
+            for h in (64u32..=8192).step_by(16) {
+                let (sb_cols, sb_rows) = (w.div_ceil(sb), h.div_ceil(sb));
+                let (cols, rows) = layout(w, h, sb128);
+                let (cols, rows) = (log2(1, cols.into()), log2(1, rows.into()));
+                let min_cols = log2(4096 / sb, sb_cols);
+                let min_tiles = min_cols.max(log2(4096 * 2304 / (sb * sb), sb_cols * sb_rows));
+                assert!(
+                    cols >= min_cols && cols + rows >= min_tiles,
+                    "{w}x{h} sb128={sb128}"
+                );
+            }
+        }
+    }
 }
 
 /// BGRX frame of the shared moving texture at `frame` frames of motion
@@ -750,6 +1000,30 @@ fn the_planar_offer_is_a_video_tiling_on_intel() {
     }
 }
 
+/// A session the EFC does not serve is offered every layout the CSC samples: with the EFC
+/// switched off the offer holds at least what an EFC session is offered.
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h265 device"]
+fn a_csc_session_is_offered_what_it_samples() {
+    let offer = |hdr, full_range, rgb_direct| {
+        let fourcc = [pf_zerocopy::drm::XR24, pf_zerocopy::drm::XR30][usize::from(hdr)];
+        super::vulkan_capture_modifiers(
+            &crate::vk_util::box_node(),
+            Codec::H265,
+            fourcc,
+            hdr,
+            hdr,
+            full_range,
+            rgb_direct,
+        )
+    };
+    for (hdr, full_range) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (csc, efc) = (offer(hdr, full_range, false), offer(hdr, full_range, true));
+        eprintln!("hdr={hdr} full_range={full_range}: CSC {csc:#x?}, EFC {efc:#x?}");
+        assert!(efc.iter().all(|m| csc.contains(m)));
+    }
+}
+
 /// Packed 2:10:10:10 (`xRGB_210LE` / `PixelFormat::X2Rgb10`) CPU frame. Channels are 10-bit
 /// code values (PQ container units).
 fn cpu_frame_rgb10(w: u32, h: u32, pts_ns: u64, rgb10: [u16; 3]) -> CapturedFrame {
@@ -928,7 +1202,9 @@ fn vulkan_smoke_10bit_sdr_av1() {
 #[test]
 #[ignore = "needs VK_VALVE_video_encode_rgb_conversion (RADV >= Mesa 26.0 on EFC hardware)"]
 fn vulkan_encode_cursor_switch_follows_the_cursor() {
-    let (w, h) = (256, 256);
+    use std::time::{Duration, Instant};
+    // Within every VCN's size limits, and whole 64x16 blocks.
+    let (w, h) = (640, 384);
     let mut enc = VulkanVideoEncoder::open(
         &crate::vk_util::box_node(),
         Codec::Av1,
@@ -945,12 +1221,18 @@ fn vulkan_encode_cursor_switch_follows_the_cursor() {
         &Knobs::from_env(),
     )
     .expect("open");
-    assert!(
-        enc.rgb.is_none() && enc.cursor_switch,
-        "a blend session opens on the CSC"
-    );
-    let cursor = |mut f: CapturedFrame| {
-        f.cursor = Some(pf_frame::CursorOverlay {
+    assert!(enc.rgb.is_none(), "a blend session opens on the CSC");
+    if !enc.cursor_switch {
+        eprintln!("cursor switch: RGB-direct unavailable on this driver — skipping");
+        return;
+    }
+    let mut pts = 0;
+    let mut aus: Vec<crate::EncodedFrame> = Vec::new();
+    // The frames that must be IDRs: the first, and the first on each session.
+    let mut idrs = Vec::new();
+    let mut submit = |enc: &mut VulkanVideoEncoder, cursor: bool| {
+        let mut f = cpu_frame(w, h, pts, [40, (pts * 16) as u8, 200, 255]);
+        f.cursor = cursor.then(|| pf_frame::CursorOverlay {
             x: 10,
             y: 10,
             w: 8,
@@ -961,42 +1243,55 @@ fn vulkan_encode_cursor_switch_follows_the_cursor() {
             hot_y: 0,
             visible: true,
         });
-        f
-    };
-    let mut aus = Vec::new();
-    let drain = |enc: &mut VulkanVideoEncoder, aus: &mut Vec<crate::EncodedFrame>| {
+        let on_efc = enc.rgb.is_some();
+        enc.submit(&f).expect("submit");
+        idrs.push(pts == 0 || enc.rgb.is_some() != on_efc);
+        pts += 1;
         while let Some(au) = enc.poll().expect("poll") {
             aus.push(au);
         }
     };
-    enc.submit(&cpu_frame(w, h, 0, [40, 40, 200, 255])).unwrap();
-    enc.cursorless_since = Some(std::time::Instant::now() - super::EFC_AFTER_CURSORLESS);
-    enc.submit(&cpu_frame(w, h, 1, [40, 200, 40, 255])).unwrap();
-    if !enc.cursor_switch {
-        eprintln!("cursor switch: RGB-direct unavailable on this driver — skipping");
-        return;
+    let calm = |enc: &mut VulkanVideoEncoder| {
+        enc.cursorless_since = Some(Instant::now() - super::switch::EFC_AFTER_CURSORLESS);
+    };
+    submit(&mut enc, false);
+    calm(&mut enc);
+    // The stream stays on the CSC while the EFC session builds beside it.
+    let t0 = Instant::now();
+    while enc.rgb.is_none() && t0.elapsed() < Duration::from_secs(10) {
+        submit(&mut enc, false);
+        std::thread::sleep(Duration::from_millis(5));
     }
     assert!(
         enc.rgb.is_some(),
         "no cursor for the hysteresis window: EFC"
     );
-    enc.submit(&cpu_frame(w, h, 2, [200, 40, 40, 255])).unwrap();
-    drain(&mut enc, &mut aus);
-    enc.submit(&cursor(cpu_frame(w, h, 3, [200, 200, 40, 255])))
-        .unwrap();
+    submit(&mut enc, false);
+    submit(&mut enc, true);
     assert!(
         enc.rgb.is_none(),
-        "a visible cursor moves the session to the CSC"
+        "the first visible cursor finds a CSC session ready"
     );
-    enc.submit(&cursor(cpu_frame(w, h, 4, [40, 200, 200, 255])))
-        .unwrap();
-    enc.flush().unwrap();
-    drain(&mut enc, &mut aus);
-    let kf: Vec<bool> = aus.iter().map(|a| a.keyframe).collect();
+    submit(&mut enc, true);
+    submit(&mut enc, false);
+    assert!(enc.rgb.is_none(), "a cursor that just hid moves nothing");
+    calm(&mut enc);
+    submit(&mut enc, false);
+    assert!(enc.rgb.is_some(), "the kept EFC session takes over at once");
+    enc.flush().expect("flush");
+    while let Some(au) = enc.poll().expect("poll") {
+        aus.push(au);
+    }
+    let keyframes: Vec<bool> = aus.iter().map(|a| a.keyframe).collect();
     assert_eq!(
-        kf,
-        [true, true, false, true, false],
-        "an IDR opens each session"
+        keyframes, idrs,
+        "an IDR opens each session, and nothing else"
+    );
+    enc.wedged = true;
+    assert!(enc.reset(), "a fresh device opens beside the wedged one");
+    assert!(
+        enc.rgb.is_none() && enc.cursor_switch,
+        "a replaced device starts on the CSC and may switch again"
     );
 }
 
@@ -1359,6 +1654,55 @@ fn vulkan_reset_keeps_the_declared_rate_control_state() {
         while enc.poll().expect("poll").is_some() {}
     }
     eprintln!("done — under validation layers this run must report ZERO VUID errors");
+}
+
+/// A wedged device is left to a thread and the session goes on: the next frame is an IDR on a
+/// fresh device, on the wire index the host counts. The wedge is set by hand, so this runs on a
+/// healthy card.
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h265 device (run on the RADV host, not the build box)"]
+fn vulkan_reset_replaces_a_wedged_device() {
+    let (w, h) = (256u32, 256u32);
+    let mut enc =
+        VulkanVideoEncoder::open_opts(Codec::H265, w, h, 60, 10_000_000, false).expect("open");
+    let frame = |i: u32| cpu_frame(w, h, u64::from(i) * 16_666_667, [40, 40, 200, 255]);
+    for i in 0..3 {
+        enc.submit_indexed(&frame(i), i).expect("submit");
+        enc.poll().expect("poll").expect("one AU per frame");
+    }
+    enc.submit_indexed(&frame(3), 3).expect("submit");
+    let old = enc.device.handle();
+    enc.wedged = true;
+    assert!(enc.reset(), "a fresh device opens beside the wedged one");
+    assert!(!enc.wedged && enc.device.handle() != old);
+    for i in 4..8 {
+        enc.submit_indexed(&frame(i), i)
+            .expect("submit after reset");
+        let au = enc.poll().expect("poll").expect("one AU per frame");
+        assert_eq!(au.keyframe, i == 4, "frame {i}");
+    }
+}
+
+/// A cropping session keeps its crop across a replaced device.
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h265 device (run on the RADV host, not the build box)"]
+fn vulkan_reset_keeps_the_crop() {
+    let (w, h) = (256u32, 256u32);
+    let crop = [64, 64, 512, 512];
+    let mut enc =
+        VulkanVideoEncoder::open_opts(Codec::H265, w, h, 60, 10_000_000, false).expect("open");
+    enc.set_input_crop(crop).expect("reframe");
+    let encode = |enc: &mut VulkanVideoEncoder, i: u32| {
+        let frame = cpu_frame(768, 768, u64::from(i) * 16_666_667, [40, 40, 200, 255]);
+        enc.submit_indexed(&frame, i).expect("submit");
+        enc.poll().expect("poll").expect("one AU per frame")
+    };
+    encode(&mut enc, 0);
+    enc.wedged = true;
+    assert!(enc.reset(), "a fresh device opens beside the wedged one");
+    assert_eq!(enc.reframe.as_ref().map(|r| r.crop), Some(crop));
+    assert!(encode(&mut enc, 1).keyframe);
+    assert!(!encode(&mut enc, 2).keyframe);
 }
 
 /// A stall warns once a second; the window reports its maxima, then starts over.

@@ -33,6 +33,8 @@ pub(crate) const EXT_PRIORITY_KHR: &CStr = c"VK_KHR_global_priority";
 pub(crate) const EXT_PRIORITY_EXT: &CStr = c"VK_EXT_global_priority";
 pub(crate) const EXT_CALIBRATED_KHR: &CStr = c"VK_KHR_calibrated_timestamps";
 pub(crate) const EXT_CALIBRATED_EXT: &CStr = c"VK_EXT_calibrated_timestamps";
+/// The extensions every open enables: they import the capturer's dmabufs.
+pub(crate) const REQUIRED: [&CStr; 3] = [EXT_MEMORY_FD, EXT_DMA_BUF, EXT_DRM_MODIFIER];
 /// The extensions the plan enables only where the device advertises them.
 pub(crate) const PROBED: [&CStr; 5] = [
     EXT_FOREIGN,
@@ -82,7 +84,7 @@ pub(crate) struct DeviceFacts<'a> {
     pub vendor_id: u32,
     /// The device's first graphics+compute queue family.
     pub family: u32,
-    /// The extensions of [`PROBED`] it advertises.
+    /// The extensions of [`REQUIRED`] and [`PROBED`] it advertises.
     pub extensions: Vec<CString>,
     pub features: Features,
     /// `PUNKTFUNK_PERF`: split each encode's time on the GPU.
@@ -242,18 +244,28 @@ pub(crate) fn converts_to(chroma444: bool, ten_bit: bool, pq: bool) -> (Shader, 
     (shader, planes)
 }
 
-/// The steps an open runs, in order, or why this GPU cannot encode. The feature check follows
-/// the pick rather than steering it: a pick that skips this GPU can land on one that cannot
-/// import the capturer's buffers and trip that capture's raw-dmabuf latch. The refusal is
-/// latch-free; the session layer renegotiates.
-pub(crate) fn plan_open(f: &DeviceFacts) -> Result<Vec<OpenStep>> {
-    let missing: Vec<&str> = f
-        .features
+/// What an open requires and a device with these features and extensions lacks, by name. The
+/// host offers PyroWave only where this is empty: a session that negotiated it has no other
+/// codec to go to when the open is refused.
+pub(crate) fn missing(features: &Features, extensions: &[CString]) -> Vec<&'static str> {
+    let exts = REQUIRED
+        .into_iter()
+        .filter(|n| !extensions.iter().any(|e| e.as_c_str() == *n))
+        .filter_map(|n| n.to_str().ok());
+    features
         .required()
         .into_iter()
         .filter(|(ok, _)| !ok)
         .map(|(_, name)| name)
-        .collect();
+        .chain(exts)
+        .collect()
+}
+
+/// The steps an open runs, in order, or why this GPU cannot encode. The feature check follows
+/// the pick rather than steering it: a pick that skips this GPU can land on one that cannot
+/// import the capturer's buffers and trip that capture's raw-dmabuf latch.
+pub(crate) fn plan_open(f: &DeviceFacts) -> Result<Vec<OpenStep>> {
+    let missing = missing(&f.features, &f.extensions);
     if !missing.is_empty() {
         bail!("GPU lacks pyrowave-required Vulkan features: {missing:?}");
     }
@@ -268,7 +280,7 @@ pub(crate) fn plan_open(f: &DeviceFacts) -> Result<Vec<OpenStep>> {
     let calibrate = [EXT_CALIBRATED_KHR, EXT_CALIBRATED_EXT]
         .into_iter()
         .find(|&n| f.perf && has(n));
-    let extensions = [EXT_MEMORY_FD, EXT_DMA_BUF, EXT_DRM_MODIFIER]
+    let extensions = REQUIRED
         .into_iter()
         .chain(foreign.then_some(EXT_FOREIGN))
         .chain(priority_ext)
@@ -356,6 +368,9 @@ mod tests {
             family: 1,
             extensions: [
                 c"VK_KHR_swapchain",
+                EXT_MEMORY_FD,
+                EXT_DMA_BUF,
+                EXT_DRM_MODIFIER,
                 EXT_FOREIGN,
                 EXT_PRIORITY_EXT,
                 EXT_PRIORITY_KHR,
@@ -490,6 +505,14 @@ mod tests {
                     r#""storageBuffer16BitAccess", "storageBuffer8BitAccess", "#,
                     r#""timelineSemaphore", "subgroupSizeControl", "computeFullSubgroups", "#,
                     r#""synchronization2"]"#
+                )),
+            ),
+            (
+                "refuse a device that can't import by DRM modifier",
+                facts(|f| drop_ext(f, &[EXT_DRM_MODIFIER])),
+                Err(concat!(
+                    r#"GPU lacks pyrowave-required Vulkan features: ["#,
+                    r#""VK_EXT_image_drm_format_modifier"]"#
                 )),
             ),
             (

@@ -189,9 +189,15 @@ impl AddHostScreen {
         self.editing = Some(f);
     }
 
-    fn activate(&mut self, msg: ListMsg, ctx: &Ctx, fx: &mut Outbox) {
+    /// A row's act and its cue; any other list event keeps the list's `pulse`.
+    fn activate(
+        &mut self,
+        (msg, pulse): (ListMsg, Option<MenuPulse>),
+        ctx: &Ctx,
+        fx: &mut Outbox,
+    ) -> Option<MenuPulse> {
         if !matches!(msg, ListMsg::Activate) {
-            return;
+            return pulse;
         }
         match self.items(ctx.hosts).get(self.list.cursor) {
             Some(Item::Field(f)) => self.editing = Some(*f),
@@ -201,18 +207,20 @@ impl AddHostScreen {
                 if let Some((_, addr)) = addr.filter(|(h, a)| !Self::acts_for(h, a).is_empty()) {
                     self.picked = Some(addr.clone());
                     *self.acts = MenuList::new();
+                    return Some(MenuPulse::Open);
                 }
             }
-            Some(Item::Commit) => self.commit(ctx, fx),
+            Some(Item::Commit) => return self.commit(ctx, fx),
             None => {}
         }
+        pulse
     }
 
-    fn commit(&mut self, ctx: &Ctx, fx: &mut Outbox) {
+    fn commit(&mut self, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         if !self.can_add(ctx.hosts) {
             // Incomplete: jump to address instead of a dead press.
             self.open_field(Field::Address, ctx.hosts);
-            return;
+            return Some(MenuPulse::Open);
         }
         let name = self.name.trim().to_string();
         let Some(key) = self.edits.clone() else {
@@ -221,7 +229,7 @@ impl AddHostScreen {
             fx.toast = Some(pf_l10n::console::console_hosts_added(&addr));
             fx.cmds.push(ConsoleCmd::SaveHost { name, addr, port });
             fx.pop();
-            return;
+            return Some(MenuPulse::Confirm);
         };
         // A host listed by its addresses stays at the one in use: Save renames it and sends
         // the address typed for it.
@@ -232,7 +240,7 @@ impl AddHostScreen {
                 Err(why) => {
                     fx.toast = Some(why);
                     self.open_field(Field::Add, ctx.hosts);
-                    return;
+                    return Some(MenuPulse::Fail);
                 }
             },
             None => None,
@@ -263,6 +271,7 @@ impl AddHostScreen {
         }
         fx.toast = Some(pf_l10n::console::console_hosts_saved(label));
         fx.pop();
+        Some(MenuPulse::Confirm)
     }
 
     /// Does what the menu's focused row says to the address the menu is up for, and closes it.
@@ -370,8 +379,9 @@ impl ScreenView for AddHostScreen {
 
     /// A press outside the tray closes it; the row underneath is not activated.
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let tray = (self.open())
-            .and_then(|(f, keyboard, text)| keyboard.pointer(p, ctx.device, text, Self::admits(f)));
+        let tray = self.open().and_then(|(f, keyboard, text)| {
+            keyboard.pointer(p, ctx.device, text, Self::admits(f), &mut fx.cue)
+        });
         if let Some(entry) = tray {
             if entry.is_some_and(|e| e != Entry::Stay) {
                 self.editing = None;
@@ -379,16 +389,17 @@ impl ScreenView for AddHostScreen {
             return entry.is_some();
         }
         if let Some((_, _, acts)) = self.menu_of(ctx.hosts) {
-            let Some((msg, _)) = self.acts.taken(p, acts.len()) else {
+            let Some((msg, pulse)) = self.acts.taken(p, acts.len()) else {
                 return false;
             };
             self.act(msg, ctx, fx);
+            fx.cue = pulse;
             return true;
         }
-        let Some((msg, _)) = self.list.taken(p, self.items(ctx.hosts).len()) else {
+        let Some(event) = self.list.taken(p, self.items(ctx.hosts).len()) else {
             return false;
         };
-        self.activate(msg, ctx, fx);
+        fx.cue = self.activate(event, ctx, fx);
         true
     }
 
@@ -423,7 +434,7 @@ impl ScreenView for AddHostScreen {
         if let Some((_, _, acts)) = self.menu_of(ctx.hosts) {
             if ev == MenuEvent::Back {
                 self.picked = None;
-                return None;
+                return Some(MenuPulse::Back);
             }
             let (msg, pulse) = self.acts.menu(ev, acts.len());
             self.act(msg, ctx, fx);
@@ -436,9 +447,8 @@ impl ScreenView for AddHostScreen {
             fx.pop();
             return None;
         }
-        let (msg, pulse) = self.list.menu(ev, self.items(ctx.hosts).len());
-        self.activate(msg, ctx, fx);
-        pulse
+        let event = self.list.menu(ev, self.items(ctx.hosts).len());
+        self.activate(event, ctx, fx)
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {

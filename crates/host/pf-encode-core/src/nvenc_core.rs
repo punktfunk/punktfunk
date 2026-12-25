@@ -1506,8 +1506,8 @@ pub struct LowLatencyConfig {
     /// that NVENC CSCs). 4:4:4 engages only with [`Self::chroma_444`].
     pub full_chroma_input: bool,
     pub bit_depth: u8,
-    /// AV1 `inputPixelBitDepthMinus8`: Linux is 8-bit in (0); Windows derives
-    /// it from the surface format. `u32` matches the SDK setter.
+    /// AV1 `inputPixelBitDepthMinus8`: 2 for a 10-bit input buffer format, else 0, on both
+    /// platforms. `u32` matches the SDK setter.
     pub av1_input_depth_minus8: u32,
     pub hdr: bool,
     /// The session's range, which the VUI states. The host's CSC writes it, and NVENC's own RGB

@@ -219,7 +219,9 @@ impl ScreenView for LicensesScreen {
         self.flick.view_h = f64::from(rect.height());
         self.flick.step = Style::Body.line_height(k);
         self.flick.reduced = ui.reduce_motion;
-        self.flick.tick(dt);
+        if self.flick.tick(dt) {
+            ui.el.set_past_end();
+        }
 
         // With the trays on, the text runs on under the title and the legend and they blur
         // it, as a list does; without them it fades at its own edges.

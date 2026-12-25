@@ -279,11 +279,9 @@ class MainActivity : FragmentActivity() {
 
 
     /**
-     * The `InputDevice.id` of the controller driving the console UI, or 0 for none. The console's
-     * menu haptics render on the DRIVING pad's own motors when it has any — a rumble that comes out
-     * of the device you are not holding is worse than none.
-     * Falls back to the phone body (see `rememberConsoleHaptics`), and to silence on a TV, where
-     * neither a remote nor the box has an actuator.
+     * The `InputDevice.id` of the controller driving the console UI, or 0 for none. A captured Steam
+     * Controller has no id and counts as [KeyCharacterMap.VIRTUAL_KEYBOARD]. Menu haptics play on
+     * this pad: a rumble out of the device you are not holding is worse than none.
      */
     var lastPadDeviceId by mutableIntStateOf(0)
         private set
@@ -316,6 +314,10 @@ class MainActivity : FragmentActivity() {
     private var sc2Menu: io.unom.punktfunk.kit.Sc2Capture? = null
     var sc2MenuActive by mutableStateOf(false)
         private set
+
+    /** The captured Steam Controller while it is the pad driving the menu, else null. */
+    internal val menuSteam: io.unom.punktfunk.kit.Sc2Capture?
+        get() = sc2Menu?.takeIf { it.isActive && lastPadDeviceId == KeyCharacterMap.VIRTUAL_KEYBOARD }
 
     /**
      * The touch Controllers screen's input test, while it is on: the menu SC2's whole reading
@@ -720,6 +722,7 @@ class MainActivity : FragmentActivity() {
         // An input test reads the pad whole (sc2TestState); its menu keys would fight that.
         if (sc2TestSink != null || io.unom.punktfunk.console.SkiaConsole.padTesting()) return
         val action = if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+        if (down) lastPadDeviceId = KeyCharacterMap.VIRTUAL_KEYBOARD
         // The console UI navigates through padKeyProbe, not the focus system, so a synthesized
         // key has to reach it exactly like a real one. The Skia probe asks the event's source,
         // and a 2-arg KeyEvent is the virtual keyboard — a captured pad read as a TV remote.
@@ -1124,6 +1127,24 @@ class MainActivity : FragmentActivity() {
         return if (claimed) back else null
     }
 
+    /** The D-pad key a pad's HAT or left stick is pushed towards, 0 at rest or for no pad. */
+    private fun stickDir(event: MotionEvent): Int {
+        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) &&
+            !event.isFromSource(InputDevice.SOURCE_GAMEPAD)
+        ) return 0
+        val x = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+            .let { if (it != 0f) it else event.getAxisValue(MotionEvent.AXIS_X) }
+        val y = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+            .let { if (it != 0f) it else event.getAxisValue(MotionEvent.AXIS_Y) }
+        return when {
+            x <= -0.5f -> KeyEvent.KEYCODE_DPAD_LEFT
+            x >= 0.5f -> KeyEvent.KEYCODE_DPAD_RIGHT
+            y <= -0.5f -> KeyEvent.KEYCODE_DPAD_UP
+            y >= 0.5f -> KeyEvent.KEYCODE_DPAD_DOWN
+            else -> 0
+        }
+    }
+
     /** Last D-pad direction synthesised from a stick/HAT — edge detection (one focus move per push). */
     private var lastNavDir = 0
 
@@ -1138,6 +1159,9 @@ class MainActivity : FragmentActivity() {
             }
             return super.dispatchGenericMotionEvent(event)
         }
+        // The pad driving the console, as its keys note it. The probe below takes the event.
+        val dir = stickDir(event)
+        if (dir != 0) lastPadDeviceId = event.deviceId
         // The Controllers debug screen sees pad motion before the stick→D-pad synthesis below.
         padMotionProbe?.let { if (it(event)) return true }
         // Not streaming: turn the gamepad HAT / left stick into discrete D-pad focus moves, so a
@@ -1146,21 +1170,9 @@ class MainActivity : FragmentActivity() {
         if (event.isFromSource(InputDevice.SOURCE_JOYSTICK) ||
             event.isFromSource(InputDevice.SOURCE_GAMEPAD)
         ) {
-            val x = event.getAxisValue(MotionEvent.AXIS_HAT_X)
-                .let { if (it != 0f) it else event.getAxisValue(MotionEvent.AXIS_X) }
-            val y = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
-                .let { if (it != 0f) it else event.getAxisValue(MotionEvent.AXIS_Y) }
-            val dir = when {
-                x <= -0.5f -> KeyEvent.KEYCODE_DPAD_LEFT
-                x >= 0.5f -> KeyEvent.KEYCODE_DPAD_RIGHT
-                y <= -0.5f -> KeyEvent.KEYCODE_DPAD_UP
-                y >= 0.5f -> KeyEvent.KEYCODE_DPAD_DOWN
-                else -> 0
-            }
             if (dir != lastNavDir) {
                 lastNavDir = dir
                 if (dir != 0) {
-                    lastPadDeviceId = event.deviceId
                     super.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, dir))
                     super.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, dir))
                     return true

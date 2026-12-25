@@ -40,5 +40,9 @@ tracing = "0.1"
 # device-pick and priority-ladder lines would go nowhere.
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The parent-death signal, without `unsafe` in the one file that carries the capability.
+rustix = { version = "1", features = ["process"] }
+
 [lints]
 workspace = true

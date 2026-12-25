@@ -38,6 +38,7 @@ mod dial_end;
 mod dump_sides_board;
 mod dump_sides_map;
 mod dump_sides_window;
+mod feel;
 mod launch_hold;
 mod legend;
 mod plates;
@@ -2686,6 +2687,7 @@ fn variant(s: &Screen) -> &'static str {
         Screen::CardMenu(_) => "CardMenu",
         Screen::Customize(_) => "Customize",
         Screen::Palette(_) => "Palette",
+        Screen::Feel(_) => "Feel",
         Screen::Grants(_) => "Grants",
         Screen::PadMenu(_) => "PadMenu",
         Screen::Prompt(_) => "Prompt",
@@ -2782,6 +2784,7 @@ fn every_screen_speaks_its_focus() {
         Screen::CardMenu(sc::card_menu::CardMenu::connect_with(&host)),
         Screen::Customize(sc::library::CustomizeScreen::new()),
         Screen::Palette(sc::palette::PaletteScreen::new("violet")),
+        Screen::Feel(sc::feel::FeelScreen::new()),
         Screen::Grants(sc::grants::GrantsScreen::new()),
         Screen::PadMenu(sc::pad_menu::PadMenuScreen::new(
             &pad,
@@ -2824,7 +2827,7 @@ fn every_screen_speaks_its_focus() {
         )),
     ];
     let names: std::collections::BTreeSet<_> = screens.iter().map(variant).collect();
-    assert_eq!(names.len(), 29, "one of each variant");
+    assert_eq!(names.len(), 30, "one of each variant");
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
     for screen in screens {

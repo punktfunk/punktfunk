@@ -8,6 +8,7 @@ use crate::screens::{ConnectIntent, Nav, ProfileAsk, Screen, Seated};
 use pf_client_core::connect::{ConnectAttempt, ConnectOutcome, ExitRoute, HostTarget};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::library::LocalLaunch;
+use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::profiles::{
     self, seat_gate, Ask, ListedProfile, ProfilePick, Relisted, SeatGate, UnlockNeed,
 };
@@ -455,6 +456,7 @@ impl Shell {
         }
         let ask = crate::screens::prompt::PromptScreen::second_stream(&playing);
         self.apply_nav(Nav::Push(Box::new(Screen::Prompt(ask))));
+        self.cue(MenuPulse::Fail);
         true
     }
 
@@ -703,7 +705,7 @@ impl Shell {
             if let Some(l) = self.connect.launching_mut() {
                 l.failed = Some(why);
             }
-            return;
+            return self.cue(MenuPulse::Fail);
         }
         let fresh = reads > l.base_gen;
         let download = fresh
@@ -736,7 +738,7 @@ impl Shell {
             if let Some(l) = self.connect.launching_mut() {
                 l.failed = Some(why);
             }
-            return;
+            return self.cue(MenuPulse::Fail);
         }
         let done = match word {
             // Both handled above, once they run out of patience.
@@ -819,7 +821,10 @@ impl Shell {
     /// a watch says it as a toast and ends.
     fn local_failed(&mut self, why: String) {
         match &mut self.connect {
-            Connect::Launching(l) => l.failed = Some(why),
+            Connect::Launching(l) => {
+                l.failed = Some(why);
+                self.cue(MenuPulse::Fail);
+            }
             Connect::Watching(_) => {
                 self.connect = Connect::Idle;
                 self.show_toast_kind(why, ToastKind::Error);
@@ -1307,6 +1312,9 @@ impl Shell {
     /// The prompt for `intent`'s profile, `error` under its field: its PIN where its box lists
     /// it locked, else its password.
     pub(super) fn prompt_unlock(&mut self, intent: ConnectIntent, error: Option<String>) {
+        if error.is_some() {
+            self.cue(MenuPulse::Fail);
+        }
         let id = intent.profile.clone().unwrap_or_default();
         let row = self.listed_row(&intent);
         let pin = row.is_some_and(|p| p.unlock.pin());

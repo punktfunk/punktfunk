@@ -905,6 +905,55 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadAudioSel
     })
 }
 
+/// `NativeBridge.nativePadCuesOpen(fd): Boolean` — open a wired DualSense for the console's cues.
+/// `false` when its audio stream does not open. Kotlin keeps the connection behind `fd` open until
+/// `nativePadCuesClose` returns, and drives no other transfers on it.
+#[unsafe(no_mangle)]
+#[cfg(target_os = "android")]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadCuesOpen(
+    _env: EnvUnowned,
+    _this: JObject,
+    fd: jint,
+) -> jboolean {
+    jni_guard(false, || {
+        // SAFETY: Kotlin holds the connection open and to itself, as documented above.
+        fd >= 0 && unsafe { crate::pad_audio::open_cues(fd) }
+    })
+}
+
+/// `NativeBridge.nativePadCue(key, coils, speakerPercent): Boolean` — play a cue on the pad
+/// `nativePadCuesOpen` opened, in place of the one still playing. `false` when nothing plays it.
+#[unsafe(no_mangle)]
+#[cfg(target_os = "android")]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadCue<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    key: JString<'local>,
+    coils: jboolean,
+    speaker_percent: jint,
+) -> jboolean {
+    env.with_env(|env| -> jni::errors::Result<jboolean> {
+        let speaker = speaker_percent.clamp(0, 100) as f32 / 100.0;
+        Ok(
+            crate::feel::parse(&key.try_to_string(env)?).is_some_and(|feel| {
+                crate::pad_audio::play_cue(crate::feel::pad_pcm(&feel, coils, speaker))
+            }),
+        )
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// `NativeBridge.nativePadCuesClose()` — close the pad `nativePadCuesOpen` opened and join its
+/// thread. Kotlin may close the connection once this returns.
+#[unsafe(no_mangle)]
+#[cfg(target_os = "android")]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadCuesClose(
+    _env: EnvUnowned,
+    _this: JObject,
+) {
+    jni_guard((), crate::pad_audio::close_cues)
+}
+
 /// `NativeBridge.nativeStopPadAudio(handle, pad)` — stop `pad`'s renderer and join its thread. A
 /// renderer another pad has started since stays.
 ///

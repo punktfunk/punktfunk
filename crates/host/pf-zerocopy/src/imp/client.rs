@@ -25,6 +25,9 @@ use std::time::Duration;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 /// 10 s: an import is a few ms of GPU work. Miss = wedged (GPU fault) = dead.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// 2 s: an encoder's worker answers a fused pass on the encode thread, and the session's stall
+/// window is as long. The worker itself waits at most 1 s for its earlier passes.
+const CONVERT_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Socket + CUDA IPC mappings, Arc-shared with in-flight [`DeviceBuffer`]s.
 /// Last drop closes mappings then the socket, which is the idle worker's EOF.
@@ -122,11 +125,14 @@ impl RemoteImporter {
         Self::spawn_exe(&pinned.exec_path(), ipc::ENCODE_WORKER_BIN, full_range)
     }
 
-    /// Exec `exe` as the worker and handshake at `full_range`.
+    /// Exec `exe` as the worker and handshake at `full_range`. `--parent` is for the encode worker,
+    /// which does not run once this host is gone; the host's own image ignores it.
     fn spawn_exe(exe: &Path, argv0: &str, full_range: bool) -> Result<RemoteImporter> {
         // `exe` is normally `/proc/self/fd/<n>`; argv[0] is what `ps` shows.
-        let (host_end, child) = ipc::spawn_worker(exe, argv0, &["zerocopy-worker", "--fd", "3"])
-            .context("spawn zerocopy-worker")?;
+        let host = std::process::id().to_string();
+        let args = ["zerocopy-worker", "--fd", "3", "--parent", &host];
+        let (host_end, child) =
+            ipc::spawn_worker(exe, argv0, &args).context("spawn zerocopy-worker")?;
         Self::from_socket(host_end, Some(child), full_range)
     }
 
@@ -456,10 +462,14 @@ impl RemoteImporter {
         }
     }
 
-    /// The worker's convert timeline as an OPAQUE_FD, for the host's CUDA import.
+    /// The worker's convert timeline as an OPAQUE_FD, for the host's CUDA import. It comes with
+    /// the pipeline built, so every later reply gets [`CONVERT_REPLY_TIMEOUT`].
     pub fn convert_timeline(&mut self) -> Result<OwnedFd> {
         match self.call_fd(&Request::ConvertTimeline, None)? {
-            (Reply::Timeline, Some(fd)) => Ok(fd),
+            (Reply::Timeline, Some(fd)) => {
+                ipc::set_recv_timeout(self.shared.sock.as_fd(), Some(CONVERT_REPLY_TIMEOUT))?;
+                Ok(fd)
+            }
             (Reply::Err { message }, _) => bail!("convert timeline: {message}"),
             (other, _) => {
                 self.mark_dead();
@@ -635,6 +645,21 @@ mod tests {
         let (host, worker) = ipc::socketpair_seqpacket().unwrap();
         drop(worker);
         assert!(RemoteImporter::from_socket(host, None, true).is_err());
+    }
+
+    /// An encoder's worker that stops answering costs its encode thread 2 s, not the 10 s a
+    /// pipeline build may take.
+    #[test]
+    fn a_worker_that_gave_its_timeline_answers_in_two_seconds() {
+        use rustix::net::sockopt::{socket_timeout, Timeout};
+        let (host, worker) = handshake_server(ready());
+        let mut imp = RemoteImporter::from_socket(host, None, true).unwrap();
+        let limit = |i: &RemoteImporter| socket_timeout(&i.shared.sock, Timeout::Recv).unwrap();
+        assert_eq!(limit(&imp), Some(REPLY_TIMEOUT));
+        let fd = std::fs::File::open("/dev/null").unwrap();
+        ipc::send(worker.as_fd(), &Reply::Timeline, Some(fd.as_fd())).unwrap();
+        imp.convert_timeline().unwrap();
+        assert_eq!(limit(&imp), Some(CONVERT_REPLY_TIMEOUT));
     }
 
     #[test]
