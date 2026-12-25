@@ -97,6 +97,9 @@ number is never reused.
     pyrowave_encoder_encode_is_ready says whether a teardown can return.
   0023-encoder-view-sets.patch — the encoder keeps the plane views of the four
     sets a caller rotates through, in the cache 0012 gave the decoder.
+  0024-device-on-adapter.patch — pyrowave_create_device_on_adapter picks the
+    GPU by PCI ids and, where the driver reports one, by LUID. The caller walks
+    on to the next card of the same model when an import fails.
 
 Retired (upstream carries the fix):
   0003 devel-encode-16bit-read — pyrowave a62f374 (2026-10-03) sizes the devel

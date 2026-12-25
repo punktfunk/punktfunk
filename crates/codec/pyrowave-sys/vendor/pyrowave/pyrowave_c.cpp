@@ -85,13 +85,17 @@ VkQueueGlobalPriority pyrowave_device_get_global_priority(pyrowave_device device
 	return device->device.get_device_features().global_compute_priority;
 }
 
-pyrowave_result pyrowave_create_device_by_compat(
+// PUNKTFUNK LOCAL PATCH (patches/0024-device-on-adapter.patch), not upstream: the body of
+// pyrowave_create_device_by_compat. With lenient_luid a GPU that reports no LUID passes the
+// device_luid test. The first `skip` GPUs that match are passed over.
+static pyrowave_result create_device_matching(
 		// If non-zero, needs to match VkPhysicalDeviceProperties::vendorID/deviceID.
 		// Risks picking the wrong device if there are multiple ICDs for the same GPU.
 		uint32_t vid, uint32_t pid,
 		const pyrowave_uuid *device_uuid, // If non-NULL, needs to match VkPhysicalDeviceIDProperties::deviceUUID
 		const pyrowave_uuid *driver_uuid, // If non-NULL, needs to match VkPhysicalDeviceIDProperties::driverUUID
 		const pyrowave_luid *device_luid, // If non-NULL, needs to match VkPhysicalDeviceIDProperties::deviceLUID
+		bool lenient_luid, uint32_t skip,
 		VkQueueGlobalPriority global_priority,
 		pyrowave_device *device)
 {
@@ -171,10 +175,15 @@ pyrowave_result pyrowave_create_device_by_compat(
 			continue;
 		if (driver_uuid && memcmp(driver_uuid, ids.driverUUID, VK_UUID_SIZE) != 0)
 			continue;
-		if (device_luid && !ids.deviceLUIDValid)
+		if (device_luid && !ids.deviceLUIDValid && !lenient_luid)
 			continue;
-		if (device_luid && memcmp(device_luid, ids.deviceLUID, VK_LUID_SIZE) != 0)
+		if (device_luid && ids.deviceLUIDValid && memcmp(device_luid, ids.deviceLUID, VK_LUID_SIZE) != 0)
 			continue;
+		if (skip)
+		{
+			skip--;
+			continue;
+		}
 
 		ContextCreationFlags flags = CONTEXT_CREATION_ENABLE_VIDEO_FEATURE_ONLY_BIT;
 		if (global_priority == VK_QUEUE_GLOBAL_PRIORITY_REALTIME)
@@ -208,6 +217,21 @@ pyrowave_result pyrowave_create_device_by_compat(
 		pyrowave_device_set_queue_type(dev, VK_QUEUE_COMPUTE_BIT);
 
 	return PYROWAVE_SUCCESS;
+}
+
+pyrowave_result pyrowave_create_device_by_compat(
+		uint32_t vid, uint32_t pid, const pyrowave_uuid *device_uuid, const pyrowave_uuid *driver_uuid,
+		const pyrowave_luid *device_luid, VkQueueGlobalPriority global_priority, pyrowave_device *device)
+{
+	return create_device_matching(vid, pid, device_uuid, driver_uuid, device_luid, false, 0, global_priority, device);
+}
+
+// PUNKTFUNK LOCAL EXTENSION (patches/0024-device-on-adapter.patch), not upstream.
+pyrowave_result pyrowave_create_device_on_adapter(
+		uint32_t vid, uint32_t pid, const pyrowave_luid *device_luid, uint32_t skip, pyrowave_device *device)
+{
+	return create_device_matching(vid, pid, nullptr, nullptr, device_luid, true, skip,
+	                              VK_QUEUE_GLOBAL_PRIORITY_MEDIUM, device);
 }
 
 pyrowave_result pyrowave_create_default_device(pyrowave_device *device)
