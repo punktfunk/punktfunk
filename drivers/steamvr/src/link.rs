@@ -265,7 +265,7 @@ fn serve(shared: &Shared, events: &mut impl Events) -> Option<LinkError> {
             Err(e) => return Some(e),
         };
         let pooled = got.iter().any(|e| matches!(e, Event::Pool(_)));
-        let mut lent = match link.lent().filter(|_| pooled).map(copy).transpose() {
+        let lent = match link.lent().filter(|_| pooled).map(copy).transpose() {
             Ok(lent) => lent,
             Err(e) => return Some(LinkError::Io(e)),
         };
@@ -280,11 +280,7 @@ fn serve(shared: &Shared, events: &mut impl Events) -> Option<LinkError> {
                     events.gone();
                     shared.state().session = Some(s);
                 }
-                Event::Pool(_) => {
-                    if let Some((pool, fds)) = lent.take() {
-                        events.pool(pool, fds);
-                    }
-                }
+                Event::Pool(_) => {}
                 Event::SessionEnd => {
                     log("vr session ended");
                     events.gone();
@@ -295,6 +291,10 @@ fn serve(shared: &Shared, events: &mut impl Events) -> Option<LinkError> {
                     shared.quit.store(true, Ordering::Relaxed);
                 }
             }
+        }
+        // After the events: it is the newest pool, and `shared` holds its session by now.
+        if let Some((pool, fds)) = lent {
+            events.pool(pool, fds);
         }
     }
     None
@@ -424,6 +424,43 @@ mod tests {
         });
         assert!(server.driver_connected());
 
+        shared.stop();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A session that ends while the thread is busy leaves its messages among the next one's. The
+    /// next one's pool still comes in, and with its own session.
+    #[test]
+    fn a_pool_comes_with_its_own_session() {
+        struct Slow(Arc<Shared>, Arc<Mutex<Vec<[u32; 2]>>>);
+        impl Events for Slow {
+            fn pool(&mut self, pool: Pool, _: Vec<OwnedFd>) {
+                let session = self.0.state().session.unwrap();
+                let widths = [session.eye_width * 2, pool.width];
+                self.1.lock().unwrap().push(widths);
+            }
+            fn gone(&mut self) {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("pf-vr-driver-pool-{}", std::process::id()));
+        let path = dir.join("vr.sock");
+        let server = VrServer::bind(&path).unwrap();
+        let shared = Arc::new(Shared::default());
+        let got = Arc::<Mutex<Vec<_>>>::default();
+        let events = Slow(shared.clone(), got.clone());
+        let caps = vec![FormatModifier::new(XB24, 0)];
+        let thread = spawn(shared.clone(), path, caps, events).unwrap();
+        until("the driver", || server.driver_connected());
+        drop(server.open(spec()).unwrap());
+        let mut narrow = spec();
+        narrow.headset.eye_width = 32;
+        let _cap = server.open(narrow).unwrap();
+        until("the second pool", || {
+            got.lock().unwrap().last() == Some(&[64, 64])
+        });
+        assert!(got.lock().unwrap().iter().all(|[s, p]| s == p), "{got:?}");
         shared.stop();
         thread.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
