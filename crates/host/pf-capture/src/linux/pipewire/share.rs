@@ -229,6 +229,7 @@ fn second(frame: &CapturedFrame) -> Option<CapturedFrame> {
 /// frames the other's encoder takes. The wire rate is not in it; each viewer takes the
 /// newest frame at its own tick.
 #[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Default))]
 pub(super) struct ShareKey {
     pub(super) plan: NegotiationPlan,
     pub(super) policy: ZeroCopyPolicy,
@@ -398,15 +399,27 @@ pub(super) enum Live {
     Other,
 }
 
-/// The stream on `node_id` for an open with `key`. One still negotiating counts; one that
-/// broke or errored never does: its capturers are about to rebuild it.
+/// A stream on `node_id` that `shares` or does not, never one that gives way. One still
+/// negotiating counts; one that broke or errored never does: its capturers are about to
+/// rebuild it.
+fn healthy(live: &[OnNode], node_id: u32, shares: bool) -> Option<Arc<StreamCore>> {
+    let dead = |s| matches!(s, StreamStatus::Broken | StreamStatus::Errored);
+    live.iter()
+        .filter(|s| s.node_id == node_id && s.shares == shares && s.gives_way.is_none())
+        .filter_map(|s| s.stream.upgrade())
+        .find(|c| c.running() && !dead(c.shared.status()))
+}
+
+/// Whether `node_id` has a stream, and none that another open can join.
+pub(super) fn unshared(node_id: u32) -> bool {
+    let live = live();
+    healthy(&live, node_id, true).is_none() && healthy(&live, node_id, false).is_some()
+}
+
+/// The stream on `node_id` for an open with `key`.
 pub(super) fn find(node_id: u32, key: &ShareKey) -> Live {
     let live = live();
-    let on_node = live.iter().filter(|s| s.node_id == node_id && s.shares);
-    let dead = |s| matches!(s, StreamStatus::Broken | StreamStatus::Errored);
-    let mut healthy = (on_node.filter_map(|s| s.stream.upgrade()))
-        .filter(|c| c.running() && !dead(c.shared.status()));
-    let Some(core) = healthy.next() else {
+    let Some(core) = healthy(&live, node_id, true) else {
         return Live::Free;
     };
     if core.key.as_ref() != Some(key) {

@@ -36,6 +36,8 @@ struct ConsoleHomeView: View {
     let launchTitle: (LibraryTarget, String, ConnectFlow.ProfileChoice) -> Void
     let connectShelf: (LibraryTarget) -> Void
     let wakeOnly: (StoredHost) -> Void
+    /// Cancel on the console's connect card.
+    var cancelConnect: () -> Void = {}
     /// The console asked to quit: a Mac's exit question answered yes, or a Back the console
     /// did not take. Only a Mac acts on it (`SideView.quitApp`).
     var onQuit: () -> Void = {}
@@ -127,7 +129,7 @@ struct ConsoleHomeView: View {
                 actions: ConsoleModel.Actions(
                     connect: connect, connectDiscovered: connectDiscovered,
                     launchTitle: launchTitle, connectShelf: connectShelf, wakeOnly: wakeOnly,
-                    cancelConnect: { self.model.disconnect() },
+                    cancelConnect: cancelConnect,
                     showStream: { self.model.revealStream() },
                     holding: { held in
                         self.model.consoleHold = held

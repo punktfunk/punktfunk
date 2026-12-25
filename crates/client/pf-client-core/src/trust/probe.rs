@@ -48,7 +48,7 @@ impl Presence {
 }
 
 /// One sweep, blocking for about [`PROBE_TIMEOUT`] past the loopback look. Each saved host with
-/// an address is asked where it could be ([`probe_known`]). The adverts [`sweep_asks`] picks are
+/// an address and no invite is asked where it could be ([`probe_known`]). The adverts [`sweep_asks`] picks are
 /// asked where they advertise, as the pin they advertise: an advert outlives a host that went to
 /// sleep, so it is never presence alone. The loopback misses of hosts no longer listed are
 /// forgotten, then [`sweep_asks`]'s loopback list is asked whether it is this device's own host.
@@ -75,8 +75,8 @@ pub fn sweep(known: &KnownHosts, adverts: &Adverts) -> Presence {
     }
 }
 
-/// What one sweep asks, in three lists. Each saved host with an address, as saved, so one that
-/// keeps its address is asked there alone. The first [`UNSAVED_ASKS`] adverts no saved host
+/// What one sweep asks, in three lists. Each saved host with an address and no invite, as saved,
+/// so one that keeps its address is asked there alone. The first [`UNSAVED_ASKS`] adverts no saved host
 /// matches, in key order, so the same ones are asked from sweep to sweep. At loopback, each
 /// `(port, fingerprint)` of those hosts and adverts, plus the one advert each saved host goes by,
 /// so copies of a saved host's advert add no looks.
@@ -86,7 +86,7 @@ fn sweep_asks<'a>(
     adverts: &'a Adverts,
 ) -> (Vec<KnownHost>, Vec<&'a DiscoveredHost>, Vec<(u16, String)>) {
     let saved: Vec<_> = (known.hosts.iter())
-        .filter(|h| !h.addr.is_empty())
+        .filter(|h| !h.addr.is_empty() && h.invite.is_none())
         .cloned()
         .collect();
     let matched = |a: &DiscoveredHost| known.hosts.iter().any(|h| same_host(h, a));
@@ -197,7 +197,8 @@ pub fn probe_known(hosts: &[KnownHost], adverts: &Adverts, timeout: Duration) ->
 /// Ask every host of `hosts` where it could be, in parallel, each for up to `timeout` a
 /// round. Writes nothing: [`KnownHosts::settle`] takes the answers. A pinned host is asked by
 /// [`where_answers`], with the address `advert_of` says it advertises on this network. A
-/// host saved by address alone is asked there only, and the answer names who replied.
+/// host saved by address alone is asked there only, and the answer names who replied. A host
+/// with an invite is not asked: it has no online state.
 pub fn ask_known(
     hosts: &[KnownHost],
     advert_of: &(dyn Fn(&KnownHost) -> Option<(String, u16)> + Sync),
@@ -205,6 +206,9 @@ pub fn ask_known(
 ) -> Vec<Answered> {
     let on_frame = punktfunk_core::discovery::hosts_frame_adapter();
     let ask = |h: &KnownHost| {
+        if h.invite.is_some() {
+            return Answered::default();
+        }
         if h.fp_hex.is_empty() {
             let who = NativeClient::probe_identity(&h.addr, h.port, timeout);
             let at = who.map(|_| (h.addr.clone(), h.port));

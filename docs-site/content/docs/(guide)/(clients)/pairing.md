@@ -4,7 +4,7 @@ description: Admit a new device once — approve it from the web console or type
 ---
 
 Let a new device in once, from the host's [web console](/docs/web-console), and it reconnects on
-its own after that. There are no accounts and nothing leaves your network.
+its own after that. There are no accounts, and pairing on your own network sends nothing outside it.
 
 ## Approve it from the console (no PIN)
 
@@ -21,6 +21,29 @@ its own after that. There are no accounts and nothing leaves your network.
 **Request access** is offered for a host the device found on your network or opened from a
 [link](/docs/presets-and-links). A host added by its address pairs with a PIN.
 
+## Join a friend's host
+
+When a friend sends you an invite link, their host is on another network and you need no PIN. Use
+the Windows, Linux, Mac, iPhone, iPad or Android app, version 1.0.0 or newer.
+
+1. Open the link. If it shows a web page, choose **Open in Punktfunk**. Without the app, choose
+   **Install Punktfunk** there first, then open the link again.
+2. Check the host's name on the join screen and choose **Join**. The person who invited you and the
+   invite server on that screen then learn this device's internet address.
+3. The app shows a code of 16 digits and letters. Send it to the person who invited you, in the chat
+   the link came from. It isn't a password, and nobody types it: they compare it with the code their
+   console shows, to know which device is yours.
+4. The stream starts once they approve. If they don't within ten minutes, open the link again.
+
+The app keeps the host as a card marked **By invite**. Select it to join again, without a new
+approval while your access lasts. When the card says **This invite has ended. Ask for a new one.**,
+ask your friend for a new link. A host you join this way can't show its library in the app and
+can't be woken from it.
+
+If you see **Couldn't connect directly from this network**, try another network, such as Wi-Fi
+instead of mobile data. How to invite someone yourself:
+[Friends over the internet](/docs/friends-over-the-internet).
+
 ## Pair with a PIN
 
 1. In the console, open **Devices**, click **Pair a device**, enter your console password and
@@ -29,7 +52,7 @@ its own after that. There are no accounts and nothing leaves your network.
    controller interface, **Use a PIN instead…** on a Steam Deck), and type the PIN.
 3. The host now shows as paired. Pick it again to start streaming.
 
-If the PIN runs out, click **Pair a device** again. A `punktfunk://` link can't pair a device.
+If the PIN runs out, click **Pair a device** again. No `punktfunk://` link can carry a PIN.
 
 **Moonlight** works the other way round: Moonlight shows the PIN and you type it into the console.
 See [Connect with Moonlight → Pair](/docs/moonlight#3-pair).
@@ -50,8 +73,8 @@ pairs again.
 
 A request marked **From the internet**, **Through the web client** or **From an unknown website**
 can't be approved, because its name proves nothing. Click **Pair with PIN** on its row to make a
-PIN only that device can use, and pass the PIN on. See
-[Friends over the internet](/docs/friends-over-the-internet).
+PIN only that device can use, and pass the PIN on. For a friend, an
+[invite](/docs/friends-over-the-internet) is the easier way.
 
 An unknown website is a public website that isn't in the host's **Browser origins** and that no
 paired device has come from yet. Once one device pairs from it, the next one can be approved.

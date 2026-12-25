@@ -28,6 +28,7 @@ const CONCRETE = {
 	"access.granted": () => m.activity_access_granted(),
 	"access.changed": () => m.activity_access_changed(),
 	"access.expired": () => m.activity_access_expired(),
+	"invite.knock": () => m.activity_invite_knock(),
 	"display.created": () => m.activity_display_created(),
 	"display.released": () => m.activity_display_released(),
 	"library.changed": () => m.activity_library_changed(),

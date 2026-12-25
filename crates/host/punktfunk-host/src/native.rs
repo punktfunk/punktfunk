@@ -211,7 +211,9 @@ pub fn run(opts: Punktfunk1Options) -> Result<()> {
     let slots = crate::session_slots::pool(opts.max_concurrent);
     let profiles = Arc::new(profiles);
     // No management API → advertise no `mgmt` port (0).
-    rt.block_on(serve(opts, slots, 0, np, profiles, stats, ident, None))
+    rt.block_on(serve(
+        opts, slots, 0, np, profiles, stats, ident, None, None,
+    ))
 }
 
 /// [`run`] with an in-memory identity. Tests must not mint `native-cert.pem` in the real
@@ -232,7 +234,9 @@ fn run_ephemeral(opts: Punktfunk1Options) -> Result<()> {
     let ident = crate::identity::ephemeral()?;
     let slots = crate::session_slots::pool(opts.max_concurrent);
     let profiles = test_profiles();
-    rt.block_on(serve(opts, slots, 0, np, profiles, stats, ident, None))
+    rt.block_on(serve(
+        opts, slots, 0, np, profiles, stats, ident, None, None,
+    ))
 }
 
 /// A profile store in a scratch dir: tests never read or write the real `profiles.json`.
@@ -303,6 +307,8 @@ pub(crate) async fn serve(
     // The browser plane, when the operator asked for it. Spawned from here, not joined: a browser
     // runs this plane's session on this plane's capturer, injector and session pool.
     web: Option<crate::webtransport::Plane>,
+    // Kept registered at the invite server from the IPv4 socket. `None` drops invite packets.
+    invites: Option<Arc<crate::invites::Invites>>,
 ) -> Result<()> {
     let fingerprint = endpoint::fingerprint_of_pem(&identity.cert_pem)
         .map_err(|e| anyhow!("cert fingerprint: {e}"))?;
@@ -316,7 +322,7 @@ pub(crate) async fn serve(
         endpoint::QUIC_ALPN,
     ];
     let certs = identity.certs()?;
-    let (ep, media_socket) = endpoint::server_shared(
+    let (ep, media_socket, invite_packets) = endpoint::server_shared_with_invites(
         ([0, 0, 0, 0], opts.port).into(),
         certs.clone(),
         opts.idle_timeout.unwrap_or(endpoint::DEFAULT_IDLE_TIMEOUT),
@@ -324,6 +330,14 @@ pub(crate) async fn serve(
     )
     .map_err(|e| anyhow!("QUIC server endpoint: {e}"))?;
     let media_socket = Arc::new(media_socket);
+    if let Some(invites) = &invites {
+        tokio::spawn(crate::invites::server::run(
+            invites.clone(),
+            media_socket.clone(),
+            invite_packets,
+            crate::invites::server::REGISTER_EVERY,
+        ));
+    }
     // IPv6 only when the operator turned it on, on a socket of its own: a box without IPv6
     // still serves IPv4.
     let ep6 = (opts.ipv6 != Ipv6::Off)
@@ -459,6 +473,7 @@ pub(crate) async fn serve(
     let at = Arc::new(Accepting {
         fingerprint,
         pairing_clocks: PairingClocks::default(),
+        invites,
         sem,
         turns: accept::Turns::default(),
         accepted: std::sync::atomic::AtomicU32::new(0),
@@ -583,6 +598,8 @@ fn advertise(
 struct Accepting {
     fingerprint: [u8; 32],
     pairing_clocks: PairingClocks,
+    /// The friend invites, whose approved devices the pairing gate lets in.
+    invites: Option<Arc<crate::invites::Invites>>,
     /// The session slots, shared with the browser plane.
     sem: Arc<tokio::sync::Semaphore>,
     /// The plane's accepts, IPv4 and IPv6 together.
@@ -674,6 +691,7 @@ async fn serve_connection(
         &np,
         &profiles,
         &at.pairing_clocks,
+        at.invites.as_deref(),
         stats,
         vr,
         mgmt_port,
@@ -1196,6 +1214,13 @@ pub(crate) fn setup_failed_sentence(e: &anyhow::Error) -> Option<Said> {
              can't use. Set the same video codec on both devices, then join again.",
         ));
     }
+    if e.downcast_ref::<pf_capture::NotShared>().is_some() {
+        return Some(Said::new(
+            "close_join_not_shared",
+            "Couldn't join the shared screen — the first device connected before the screen could \
+             be shared. After that device connects again, join again.",
+        ));
+    }
     #[cfg(target_os = "macos")]
     if let Some(n) = e.downcast_ref::<pf_capture::NoScreenRecording>() {
         return Some(Said::new("close_no_screen_recording", n.user_message()));
@@ -1232,6 +1257,7 @@ async fn serve_session(
     np_arc: &Arc<NativePairing>,
     profiles: &Arc<crate::profiles::Profiles>,
     pairing_clocks: &PairingClocks,
+    invites: Option<&crate::invites::Invites>,
     stats: Arc<StatsRecorder>,
     vr: Option<Arc<stream::vr::VrHost>>,
     mgmt_port: u16,
@@ -1294,13 +1320,22 @@ async fn serve_session(
         let fp = conn.peer_fingerprint();
         // `effective`, not `is_paired`: an expired record is listed but not authorized, so it
         // knocks like an unpaired device and re-approval is the re-grant.
-        let authorized = fp
+        let paired = fp
             .as_ref()
             .map(|fp| {
                 np.effective(&hex::encode(fp), crate::clock::unix_secs())
                     .is_some()
             })
             .unwrap_or(false);
+        // The operator may have approved this device's knock through an invite. That approval
+        // names a certificate, and this handshake proved the one `presented_fingerprint` names.
+        let authorized = match (invites, conn.presented_fingerprint(), &fp) {
+            (Some(invites), Some(proven), Some(record)) => invites.admit(&proven, record, paired),
+            _ => paired,
+        };
+        if let Some(fp) = fp.filter(|_| authorized && !paired) {
+            np.note_mldsa87(&conn, &hex::encode(fp));
+        }
         if !authorized {
             // A certificate its record's pin retired proves nothing. A device that offers that
             // pin lost its copy of the host's and is told to dial with it. One that offers

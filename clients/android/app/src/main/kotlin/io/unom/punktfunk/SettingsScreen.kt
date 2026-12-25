@@ -1275,7 +1275,7 @@ private fun HostScreenGroup(s: Settings, update: (String, Settings) -> Unit) {
     val context = LocalContext.current
     var known by remember { mutableStateOf<List<Pair<String, DisplayTargets.Targets>>>(emptyList()) }
     LaunchedEffect(Unit) {
-        val hosts = KnownHostStore(context).all().filter { it.paired && it.fpHex.isNotEmpty() }
+        val hosts = KnownHostStore(context).all().filter { it.answers }
         if (hosts.isEmpty()) return@LaunchedEffect
         known = withContext(Dispatchers.IO) {
             val id = IdentityHolder.shared(context).await() ?: return@withContext emptyList()

@@ -1188,6 +1188,8 @@ fn gs_capture_output(
     let shown = compositor.into();
     let request =
         capture::VirtualCaptureRequest::for_session(&plan, &cfg.encoder, shown, cfg.fps, 0, None);
+    #[cfg(target_os = "linux")]
+    let request = request.joining(cfg.joined.is_some());
     let mut capturer =
         capture::capture_virtual_output(vout, request).context("capture virtual output")?;
     if let Some(feed) = capturer.feed() {

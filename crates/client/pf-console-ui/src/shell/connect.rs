@@ -401,7 +401,11 @@ impl Shell {
         ) {
             return self.session_over(said.as_deref());
         }
-        let line = pf_l10n::client::dial_connect_failed(said.unwrap_or_default());
+        let line = match &outcome {
+            // It says what to do on its own.
+            ConnectOutcome::JoinFailed { msg, .. } => msg.clone(),
+            _ => pf_l10n::client::dial_connect_failed(said.unwrap_or_default()),
+        };
         match (route, intent) {
             (ExitRoute::RedialProfile { .. }, Some(intent)) if !streamed => {
                 if let Some(ask) = self.ask_of(&intent) {
@@ -1149,7 +1153,7 @@ impl Shell {
     /// offer who plays. One ask per host at a time; an ask already waited on covers it.
     pub(super) fn ask_profiles(&mut self, host: &HostRow) {
         let fp = &host.fp_hex;
-        if !self.profiles.asks() || !host.paired || fp.is_empty() || self.waits_on_profiles(fp) {
+        if !self.profiles.asks() || !host.answers() || fp.is_empty() || self.waits_on_profiles(fp) {
             return;
         }
         if self.profiles.ask(fp) {
@@ -1182,7 +1186,7 @@ impl Shell {
             crate::widgets::avatar::offer_picture(url, bytes);
         }
         crate::widgets::avatar::adopt_pictures();
-        for h in self.hosts.iter().filter(|h| h.paired) {
+        for h in self.hosts.iter().filter(|h| h.answers()) {
             for url in self.profiles.pictures_to_ask(h) {
                 self.bus.send(ConsoleCmd::FetchAvatar {
                     addr: h.addr.clone(),

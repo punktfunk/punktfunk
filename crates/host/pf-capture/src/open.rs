@@ -318,6 +318,9 @@ pub struct VirtualOutputOpts {
     /// open there that does not give way ends it first, and it reports [`CaptureTaken`]. Never
     /// with `share`.
     pub gives_way: bool,
+    /// This session was admitted to join the one that streams the node. With `share`, it opens
+    /// no link of its own beside that session's: it fails as [`NotShared`].
+    pub joins: bool,
     /// Capture this output directly first. Skipped without zero-copy (it delivers dmabufs
     /// only) or under `PUNKTFUNK_DIRECT_CAPTURE=0`.
     pub direct: Option<DirectOutput>,
@@ -377,6 +380,19 @@ impl std::fmt::Display for CaptureTaken {
 }
 
 impl std::error::Error for CaptureTaken {}
+
+/// The node's one stream was opened without [`VirtualOutputOpts::share`], and a reliable producer
+/// feeds no second link. Retrying cannot help while that stream runs.
+#[derive(Debug)]
+pub struct NotShared;
+
+impl std::fmt::Display for NotShared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another session captures this screen and does not share it")
+    }
+}
+
+impl std::error::Error for NotShared {}
 
 /// Linux capturer for an existing virtual output, which `keepalive` owns. Direct capture goes
 /// first where it may run: the portal's re-request timer halves the rate above ~140 Hz. It

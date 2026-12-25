@@ -399,6 +399,8 @@
 	"tray_toast_client_connected": "Dispositivo connesso",
 	"tray_toast_streaming_mode": "Streaming {width}×{height} @ {fps} fps",
 	"tray_toast_streaming": "Un dispositivo sta ricevendo lo streaming da questo host",
+	"tray_toast_knock": "{name} chiede di accedere. Codice dispositivo: {code}",
+	"tray_toast_device_asks": "Un dispositivo chiede di accedere a questo host.",
 	"tray_console_unverified": "Punktfunk non si è aperto — questo computer non è riuscito a confermare che la pagina fosse la sua. Riprova tra poco oppure riavvia il computer se continua a succedere.",
 	"tray_console_not_running": "Punktfunk non si è aperto — la console web non è in esecuzione. Avvia l’host e riprova.",
 	"tray_icon_unavailable": "L’icona di stato di Punktfunk non viene mostrata — questo desktop non ha un’area di notifica. Su GNOME, l’estensione AppIndicator ne aggiunge una.",

@@ -64,13 +64,55 @@ Both run in one host process.
 ## Pairing and trust
 
 The first time a device connects, you pair it: approve it in the web console, or type the PIN the
-host shows. After that it reconnects on its own, on a pinned identity — no account, no cloud. See
+host shows. After that it reconnects on its own, on a pinned identity, with no account. See
 [Pairing & Trust](/docs/pairing).
 
 ## Finding hosts
 
 Hosts announce themselves on your local network, so the native clients and Moonlight list them
 without an IP address.
+
+## A friend outside your network
+
+A home router lets a packet in from the internet only if something behind it has just sent one the
+other way. So a friend's device can't simply call your host. But if both ends send to each other at
+the same moment, each router takes the other end's packet for an answer and lets it through. For
+that, each end only needs the other's public address, and that is all the **invite server** tells
+them.
+
+```mermaid A friend joins: the server introduces the two, then they connect directly
+sequenceDiagram
+  participant H as Your host
+  participant S as Invite server
+  participant D as Friend's device
+  H->>S: invite is open
+  S-->>H: your public address
+  D->>S: asks to join
+  S->>H: passes it on
+  Note over H: you approve
+  H->>S: yes, and where I am
+  S->>D: passes it on
+  H->>D: opens your router
+  D->>H: opens their router
+  D->>H: connects, then streams
+```
+
+1. While an invite is open, the host sends the server a small packet every 20 seconds. The server
+   answers with the public address the host sends from.
+2. The friend's device asks to join through the server, and says where it is. The host shows it in
+   the console and waits for you.
+3. Once you approve, the host's answer carries its own address, and both ends send to each other for
+   a few seconds. That opens both routers.
+4. The device connects to the host over that opening and checks the host's certificate against the
+   invite link. From here on it is a stream like any other, and the server has no part in it.
+
+What the two ends tell each other through the server is encrypted with a key from the invite link,
+which the server never gets. The opening lasts as long as the connection, so each later connect
+goes through the same steps; your approval is only needed once while the device's access lasts.
+
+This works over IPv4 through ordinary home routers. A router or carrier that picks a new port for
+every destination breaks step 3, and there is no relay to fall back on. How to invite someone:
+[Friends over the internet](/docs/friends-over-the-internet).
 
 ## Several devices at once
 

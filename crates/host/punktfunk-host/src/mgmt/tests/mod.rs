@@ -46,6 +46,7 @@ mod clients;
 mod display;
 mod door;
 mod events;
+mod invites;
 mod library;
 mod native_pairing;
 mod own_account;

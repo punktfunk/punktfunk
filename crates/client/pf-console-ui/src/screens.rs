@@ -522,9 +522,10 @@ pub(crate) struct ProfileAsk {
 }
 
 impl ProfileAsk {
-    /// A paired, pinned card's check; the rest have no profiles to ask about.
+    /// The check of a card whose host answers and has a pin; the rest have no profiles to ask
+    /// about.
     pub(crate) fn of(h: &HostRow) -> Option<ProfileAsk> {
-        (h.paired && !h.fp_hex.is_empty()).then(|| ProfileAsk {
+        (h.answers() && !h.fp_hex.is_empty()).then(|| ProfileAsk {
             key: h.host_key().to_string(),
             name: h.name.clone(),
             mgmt: h.mgmt_port,

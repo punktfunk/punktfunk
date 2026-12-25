@@ -69,6 +69,7 @@ public final class HostStore {
     @ObservationIgnored private var unreachableSince: Date?
     @ObservationIgnored private var consoleMisses = 0
     @ObservationIgnored private var edge = ConnectEdge()
+    @ObservationIgnored private var knocks = KnockEdge()
     @ObservationIgnored private var updateCheckedAt: Date?
     @ObservationIgnored private let console: ConsoleProbe
 
@@ -113,6 +114,7 @@ public final class HostStore {
         }
         let next = HostState.map(summary, unreachableSince: unreachableSince, now: .now)
         if edge.fires(streaming: next.isStreaming), let s = next.summary { Notify.connected(s) }
+        if summary != nil, let list = try? await api.invites() { knocks.fresh(list).forEach(Notify.knock) }
         state = next
         // One miss is not down: a cold console can outrun the timeout.
         consoleMisses = await console.responds() ? 0 : consoleMisses + 1
@@ -206,11 +208,11 @@ public final class HostStore {
 
     /// Signed in, through the host's `ctl console-url --open`, which opens nothing when it finds
     /// no console or one that isn't this host's.
-    func openConsole() {
+    func openConsole(devices: Bool = false) {
         guard let exe = context.hostExecutable else { return }
         let ctl = Process()
         ctl.executableURL = exe
-        ctl.arguments = ["ctl", "console-url", "--open"]
+        ctl.arguments = ["ctl", "console-url", "--open"] + (devices ? ["--devices"] : [])
         ctl.terminationHandler = { [weak self] done in
             let status = done.terminationStatus
             Task { @MainActor in self?.consoleOpenEnded(status) }

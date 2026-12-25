@@ -119,6 +119,7 @@ installer. Under the Flatpak, run it as `flatpak run --command=punktfunk io.unom
 ```sh
 punktfunk discover                            # hosts advertising on this network
 punktfunk pair <host>[:port] --pin -          # pair this device; PIN on stdin
+punktfunk join -                              # join a friend's host; invite link on stdin
 punktfunk hosts list --probe                  # saved hosts, each checked live
 punktfunk library <host-ref> --json           # the host's games
 punktfunk launch <host-ref> --game <id>       # stream a game, waking the host first
@@ -137,6 +138,8 @@ restart or shut down the host), `screen` (this device's [host screen](/docs/clie
 
 - `pair` reads the PIN from stdin with `--pin -`, or asks for it on a terminal. A PIN on the command
   line is refused.
+- `join` reads the invite link from stdin with `-`, or from a file with `--link-file`. It prints this
+  device's code, waits for the approval and saves the host. `launch` then streams from it.
 - `open` asks before connecting unless the link names the host by its id. `--yes` answers for you;
   with no terminal and no `--yes` it exits 6.
 - Exit codes: **0** ok, **2** connect failed, **3** trust rejected (pair again), **4** the renderer

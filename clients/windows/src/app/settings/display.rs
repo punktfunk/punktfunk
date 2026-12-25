@@ -89,7 +89,7 @@ const COMPOSITORS: &[(&str, Label)] = &[
 /// and the picked role's hint as the caption.
 fn host_screen_combo(cx: &Cx) -> (ComboBox, &'static str) {
     let known = crate::trust::KnownHosts::load();
-    let answers: Vec<(&str, Targets)> = (known.hosts.iter().filter(|k| k.paired))
+    let answers: Vec<(&str, Targets)> = (known.hosts.iter().filter(|k| k.answers()))
         .filter_map(|k| Some((k.name.as_str(), display_targets::cached(&k.fp_hex)?)))
         .collect();
     let hosts: Vec<(&str, &Targets)> = answers.iter().map(|(n, t)| (*n, t)).collect();

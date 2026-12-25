@@ -27,13 +27,14 @@ public struct MgmtTarget: Sendable {
     /// saved, confirmed or not: the host admits no P-256 certificate from the moment it saw the
     /// ML-DSA-87 one, which can be before this device heard so. `port` overrides the saved
     /// management port; nil or 0 keeps it. An unpaired host fails here rather than at the
-    /// transport, so every caller gets the same remedy.
+    /// transport, so every caller gets the same remedy, and so does one joined through an
+    /// invite: a join opens a path for the stream alone.
     public static func make(
         host: StoredHost, port: UInt16? = nil, identity: ClientIdentity?,
         pqIdentity: ClientIdentity? = nil
     ) -> Result<MgmtTarget, MgmtTargetMissing> {
         guard let identity else { return .failure(.identity) }
-        guard let name = host.pinnedSHA256 else { return .failure(.pairing(host.displayName)) }
+        guard host.hasLibrary, let name = host.pinnedSHA256 else { return .failure(.pairing(host.displayName)) }
         guard let device = identity.fingerprint else { return .failure(.keychain) }
         var (signer, pin) = (identity, name)
         if let held = host.pqPin, held.sha256.count == 32, let pqIdentity {

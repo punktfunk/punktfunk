@@ -151,12 +151,13 @@ struct HostSectionsView: View {
     }
 
     /// The sidebar's rows. The demo host has no speed test to run; a host that offers this
-    /// device no screens has no Screen row.
+    /// device no screens has no Screen row, and one joined through an invite has two rows.
     private var sections: [HostSection] {
-        let offersScreens = store.hosts.first { $0.id == hostID }
-            .flatMap(hostScreens.targets(for:))?.hasSection == true
+        let host = store.hosts.first { $0.id == hostID }
+        let offersScreens = host.flatMap(hostScreens.targets(for:))?.hasSection == true
         return HostSection.allCases.filter {
             ($0 != .speedTest || hostID != DemoMode.hostID) && ($0 != .screen || offersScreens)
+                && host.map($0.applies) != false
         }
     }
 

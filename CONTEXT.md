@@ -122,6 +122,27 @@ fills it again.
 after a stream. At the first key press or pointer move there, the host wakes them. Only a
 compositor that leaves a monitor dark after a client powered it off needs one.
 
+## Invites
+
+**Invite**: a time-limited permission, made by the operator, for devices to knock at this host
+over the internet. Its link carries its secret.
+
+**Invite server**: a UDP server that the host and an invited device can both reach. It tells each
+of them the other's public address. It never carries a stream.
+
+**Punch**: the host and the device sending to each other's public address at once, so each router
+lets the other's packets in.
+
+**Knock**: an unpaired device asking for access. A knock through an invite reaches the host by way
+of the invite server, not over QUIC.
+
+**Join**: what a device with an invite does before it dials. It knocks through the invite server,
+waits for the host's answer, then punches. The stream runs on the socket that joined.
+
+**Rejoin token**: 16 random bytes the host gives each device it lets in through an invite. A later
+knock that proves the device holds them needs no operator, for as long as the device's pairing
+record is in force.
+
 ## Video
 
 **Session GPU**: the graphics card one Linux stream captures and encodes on. It is the card whose

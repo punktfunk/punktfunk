@@ -106,7 +106,7 @@ pub(crate) fn refresh_snapshot(ctx: &Arc<AppCtx>) {
     for k in crate::trust::KnownHosts::load()
         .hosts
         .iter()
-        .filter(|k| k.paired)
+        .filter(|k| k.answers())
     {
         let mgmt = k
             .mgmt_port

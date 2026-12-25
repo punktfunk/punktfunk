@@ -301,7 +301,7 @@ extension ConsoleModel {
         // A list fetch ends the last shelf's load and watch, whichever way it goes on.
         if !refreshOnly { fetching?.cancel() }
         let placeholder = store.hosts.first {
-            $0.pinnedSHA256 == nil && $0.address == addr && $0.port == port
+            $0.pinnedSHA256 == nil && $0.isAt(addr, port)
         }
         guard let host = host(fp: fp, addr: "", port: 0) ?? placeholder,
               openShelf.accepts(refreshOnly ? .refresh : .list, fp: fp)

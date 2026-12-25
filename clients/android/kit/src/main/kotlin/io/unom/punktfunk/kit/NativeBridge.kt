@@ -77,6 +77,19 @@ object NativeBridge {
      */
     external fun nativeDialPending(): Boolean
 
+    /**
+     * Ends the join [nativeConnect] is blocked on, which then fails with "timeout": the host's
+     * operator has ten minutes to decide. No effect on any other dial, or with none in flight.
+     */
+    external fun nativeCancelJoin()
+
+    /**
+     * What the host on [handle] told this device as it let it in through an invite:
+     * `{"rejoin","host_name"}`, the token for the next join as 32 hex and the host's own name,
+     * which may be empty. Empty text for a connect without an invite. The token is a secret.
+     */
+    external fun nativeJoined(handle: Long): String
+
     /** 64-hex SHA-256 of the cert the host presented on [handle]; valid after a successful connect. */
     external fun nativeHostFingerprint(handle: Long): String
 

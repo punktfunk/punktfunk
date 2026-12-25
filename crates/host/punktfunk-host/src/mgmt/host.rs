@@ -601,6 +601,8 @@ pub(crate) struct LocalSummary {
     pin_pending: bool,
     /// Native pairing knocks awaiting the operator's approval (count only).
     pending_approvals: u32,
+    /// Devices that ask to join through an invite and are not in yet (count only).
+    invite_knocks: u32,
     /// Lingering or pinned virtual displays with no live session. Active (in-use) displays are not counted.
     kept_displays: u32,
     /// The newer host version the last update check offers this install. Absent when current,
@@ -1190,6 +1192,7 @@ pub(crate) async fn get_local_summary(State(st): State<Arc<MgmtState>>) -> Json<
         native_paired_clients,
         pin_pending: gs_pin_pending(&st),
         pending_approvals,
+        invite_knocks: st.app.invites.get().map_or(0, |i| i.asking_count()),
         kept_displays: crate::vdisplay::registry::snapshot()
             .displays
             .iter()

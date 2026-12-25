@@ -3759,6 +3759,7 @@ dependencies = [
  "pf-client-video",
  "pf-dmabuf",
  "pf-installer-fetch",
+ "pf-invite",
  "pf-l10n",
  "pf-update-check",
  "pipewire",
@@ -4078,6 +4079,15 @@ dependencies = [
  "tracing",
  "ureq",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "pf-invite"
+version = "0.49.0"
+dependencies = [
+ "chacha20poly1305",
+ "hmac 0.13.0",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -4742,6 +4752,7 @@ dependencies = [
  "if-addrs",
  "libc",
  "opus",
+ "pf-invite",
  "pf-l10n",
  "pf-video-codec",
  "proptest",
@@ -4831,6 +4842,7 @@ dependencies = [
  "opus",
  "pf-audio",
  "pf-capture",
+ "pf-client-core",
  "pf-clipboard",
  "pf-driver-proto",
  "pf-encode",
@@ -4839,6 +4851,7 @@ dependencies = [
  "pf-host-config",
  "pf-inject",
  "pf-installer-fetch",
+ "pf-invite",
  "pf-l10n",
  "pf-paths",
  "pf-paths-win",

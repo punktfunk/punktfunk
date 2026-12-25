@@ -3564,6 +3564,349 @@
         "x-scope": "host"
       }
     },
+    "/api/v1/invites": {
+      "get": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "List the friend invites",
+        "description": "The chosen invite server, whether this host makes invites, and every open one with its links.",
+        "operationId": "listInvites",
+        "responses": {
+          "200": {
+            "description": "The open invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      },
+      "post": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Make a friend invite",
+        "description": "The host registers it at the invite server at once. Refused while no server is chosen, while\nthe host lets devices in without pairing, and on a box with seats.",
+        "operationId": "createInvite",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateInvite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The invite, with its links",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A lifetime or an access the host does not take",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This host makes no invite now; `code` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The invites file could not be written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/invites/{id}": {
+      "delete": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Close a friend invite",
+        "description": "Its link stops working at once, the invite server forgets it, and no device comes back through\nit. A session goes on. Access that lasts as long as the invite ends with that session.",
+        "operationId": "closeInvite",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The invite's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Closed"
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No open invite has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The invites file could not be written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/invites/{id}/knocks/{knock}/approve": {
+      "post": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Let a device in through its invite",
+        "description": "The device gets the access the invite gives, once it proves the certificate its code names.\nIt has ten minutes to connect.",
+        "operationId": "approveInviteKnock",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The invite's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "knock",
+            "in": "path",
+            "description": "The knock's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Approved"
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such device asks any more",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This host takes no part in invites now; `code` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/invites/{id}/knocks/{knock}/deny": {
+      "post": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Turn a device away from its invite",
+        "description": "It can't ask again through this invite.",
+        "operationId": "denyInviteKnock",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The invite's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "knock",
+            "in": "path",
+            "description": "The knock's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Turned away"
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such device asks any more",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The invites file could not be written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
     "/api/v1/library": {
       "get": {
         "tags": [
@@ -13717,6 +14060,62 @@
           }
         }
       },
+      "CreateInvite": {
+        "type": "object",
+        "description": "How long the invite is open and what it gives. An empty body gives a controller only, for as\nlong as the invite, and shares the operator's stream.",
+        "properties": {
+          "expires_in_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds a device keeps its access, counted from when it is let in.",
+            "minimum": 0
+          },
+          "grants": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Grant mask for each device let in. Default: a controller only. Reserved bits are refused\n(400).",
+            "minimum": 0
+          },
+          "lifetime_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds until the invite ends. Default 86400, a day; 604800, seven days, at most.",
+            "example": 86400,
+            "maximum": 604800,
+            "minimum": 1
+          },
+          "shares_screen": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "A device let in joins the stream that is live. While none is, it gets a screen of its own,\nand the host's monitors stay on. Default: true. Saved as the device's display settings when\nit is let in, unless it has some. `false` saves none: the host's own settings apply."
+          },
+          "until_disconnect": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "End a device's access once it disconnects. Needs `grants` or `expires_in_secs`."
+          },
+          "until_invite_ends": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "End a device's access with the invite. Default: true, unless `expires_in_secs` or\n`until_disconnect` ends it, and refused (400) beside those. `false` with neither is access\nwithout an end."
+          }
+        }
+      },
       "CustomEntry": {
         "allOf": [
           {
@@ -15301,6 +15700,44 @@
                 "enum": [
                   "access.expired"
                 ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A device asks to be let in through a friend invite, once per device and invite. Its name,\nits platform and its fingerprint are its own claims until a handshake proves them.",
+            "required": [
+              "device",
+              "code",
+              "platform",
+              "invite",
+              "knock",
+              "kind"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "The code the device shows its user, to compare before approving."
+              },
+              "device": {
+                "$ref": "#/components/schemas/DeviceRef"
+              },
+              "invite": {
+                "type": "string",
+                "description": "The invite's id."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "invite.knock"
+                ]
+              },
+              "knock": {
+                "type": "string",
+                "description": "The knock's id, which the approve and deny routes take."
+              },
+              "platform": {
+                "type": "string"
               }
             }
           },
@@ -17167,6 +17604,211 @@
           }
         }
       },
+      "InviteDevice": {
+        "type": "object",
+        "description": "A device an invite let in.",
+        "required": [
+          "name",
+          "fingerprint",
+          "code",
+          "admitted_unix"
+        ],
+        "properties": {
+          "admitted_unix": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was let in, in host unix seconds."
+          },
+          "code": {
+            "type": "string",
+            "description": "The code of the certificate the device proved."
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "The device's name in the native clients list."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "InviteInfo": {
+        "type": "object",
+        "description": "One open invite. Its links are as good as a key: whoever has one can ask to be let in.",
+        "required": [
+          "id",
+          "link",
+          "web_link",
+          "created_unix",
+          "expires_unix",
+          "state",
+          "grants",
+          "access_level",
+          "until_disconnect",
+          "until_invite_ends",
+          "shares_screen",
+          "knocks",
+          "devices"
+        ],
+        "properties": {
+          "access_level": {
+            "type": "string",
+            "description": "The mask's name: `full`, `controller`, `view` or `custom`."
+          },
+          "access_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How long that device keeps its access, in seconds from when it is let in. `null`: no\nsuch limit.",
+            "minimum": 0
+          },
+          "created_unix": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InviteDevice"
+            },
+            "description": "The devices that came through this invite and still have access."
+          },
+          "expires_unix": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The end, in host wall-clock unix seconds."
+          },
+          "grants": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The `GRANT_*` mask a device let in through it gets.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "example": "5f0c9a1e"
+          },
+          "knocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InviteKnock"
+            },
+            "description": "The devices that ask to be let in, oldest first."
+          },
+          "link": {
+            "type": "string",
+            "description": "Opens the Punktfunk app."
+          },
+          "shares_screen": {
+            "type": "boolean",
+            "description": "The device joins the stream that is live. While none is, it gets a screen of its own, and\nthe host's monitors stay on."
+          },
+          "state": {
+            "$ref": "#/components/schemas/InviteState",
+            "description": "How the invite stands with the invite server."
+          },
+          "until_disconnect": {
+            "type": "boolean",
+            "description": "The device's access also ends once it disconnects."
+          },
+          "until_invite_ends": {
+            "type": "boolean",
+            "description": "The device's access lasts as long as the invite."
+          },
+          "web_link": {
+            "type": "string",
+            "description": "The same invite as a web page, for a friend without the app."
+          }
+        }
+      },
+      "InviteKnock": {
+        "type": "object",
+        "description": "A device that asks to be let in through an invite. Its name and platform are its own claims.",
+        "required": [
+          "id",
+          "name",
+          "platform",
+          "code",
+          "state",
+          "first_unix"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The code the device shows its user. Approve only after your friend reads out the same.",
+            "example": "4F2A 91C3 07BE D512"
+          },
+          "first_unix": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it first knocked, in host unix seconds."
+          },
+          "id": {
+            "type": "string",
+            "example": "9b2c4d5e6f708192a3b4c5d6e7f80910"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string",
+            "example": "ios"
+          },
+          "state": {
+            "$ref": "#/components/schemas/KnockState"
+          }
+        }
+      },
+      "InviteList": {
+        "type": "object",
+        "required": [
+          "punktfunk_server",
+          "invites"
+        ],
+        "properties": {
+          "invites": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InviteInfo"
+            },
+            "description": "Every open invite, oldest first."
+          },
+          "punktfunk_server": {
+            "type": "string",
+            "description": "Punktfunk's own invite server, to offer while none is chosen.",
+            "example": "invite.punktfunk.unom.io"
+          },
+          "server": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The invite server the operator chose, as `host` or `host:port`. `null`: none, and the\nhost contacts no server."
+          },
+          "unavailable": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ApiError",
+                "description": "Why this host makes no invite now. `null`: it does."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "InviteState": {
+        "type": "string",
+        "description": "Whether a friend who opens the link now can reach this host.",
+        "enum": [
+          "connecting",
+          "registered",
+          "no_answer"
+        ]
+      },
       "Job": {
         "type": "object",
         "description": "One install or uninstall. Snake_case matches the management API; index/sources/manifest files\nuse npm camelCase.\n\n`phase` is an id clients key on: `queued` (waits for the jobs before it), `verifying`,\n`installing`, `removing`, `checking`, `rolling back`, `recording`, `refreshing credentials`,\n`restarting runner`, `starting runner`, `starting` (installed, waiting up to 30 s for the\nplugin to register) and `done`. A failed job keeps the phase it failed in.",
@@ -17334,6 +17976,13 @@
           }
         ],
         "description": "Linger after the last client detaches. Tagged on `mode` so the web form\nand OpenAPI stay `{\"mode\":\"off\"}` / `{\"mode\":\"duration\",\"seconds\":N}` /\n`{\"mode\":\"forever\"}`. On gamescope's bare spawn this also keeps the\nnested session and its game."
+      },
+      "KnockState": {
+        "type": "string",
+        "enum": [
+          "waiting",
+          "approved"
+        ]
       },
       "LaunchArg": {
         "type": "object",
@@ -17730,6 +18379,7 @@
           "native_paired_clients",
           "pin_pending",
           "pending_approvals",
+          "invite_knocks",
           "kept_displays"
         ],
         "properties": {
@@ -17757,6 +18407,12 @@
               "type": "string"
             },
             "description": "Compact labels (`Hades`, `Hades (closing in 4:12)`). Countdown means the client is gone and the host will end the game when the window closes."
+          },
+          "invite_knocks": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Devices that ask to join through an invite and are not in yet (count only).",
+            "minimum": 0
           },
           "kept_displays": {
             "type": "integer",
@@ -22827,6 +23483,10 @@
     {
       "name": "native",
       "description": "Native pairing: arm a window, display the host PIN, manage paired devices"
+    },
+    {
+      "name": "invites",
+      "description": "Friend invites: links that let a friend's device ask to be let in from anywhere, held at the invite server the operator chose"
     },
     {
       "name": "session",

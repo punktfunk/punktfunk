@@ -12,6 +12,8 @@ pub struct AppState {
     pub profiles: std::sync::OnceLock<Arc<crate::profiles::Profiles>>,
     /// The native port clients dial, for the profile list's `seat.port`. Set once by [`serve`].
     pub native_port: std::sync::OnceLock<u16>,
+    /// The friend invites this host made. Set once by [`serve`].
+    pub invites: std::sync::OnceLock<Arc<crate::invites::Invites>>,
     /// The Moonlight plane's session. A native-only build keeps its pairing list and idle flags.
     pub gs: Arc<crate::gamestream::GsState>,
 }
@@ -22,9 +24,49 @@ impl AppState {
             host,
             profiles: std::sync::OnceLock::new(),
             native_port: std::sync::OnceLock::new(),
+            invites: std::sync::OnceLock::new(),
             gs,
         }
     }
+}
+
+/// This host's friend invites. An invite opens the desktop of the host that made it, so a door
+/// and a seat's host make none. Neither does a host that lets devices in without pairing.
+fn open_invites(
+    np: Arc<crate::native_pairing::NativePairing>,
+    identity: &crate::identity::NativeIdentity,
+    host_name: &str,
+    require_pairing: bool,
+) -> Result<crate::invites::Invites> {
+    use crate::mgmt::shared::Code;
+    let pq = punktfunk_core::quic::endpoint::fingerprint_of_pem(&identity.mldsa_cert_pem)
+        .map(hex::encode)
+        .map_err(|e| anyhow::anyhow!("host certificate fingerprint: {e}"))?;
+    // On Windows seats turn on and off while this host runs. On Linux they change its role.
+    let refused = move || match pf_paths::seat::role() {
+        pf_paths::seat::HostRole::Plain if !require_pairing => Some(Code("invite_pairing_off")),
+        pf_paths::seat::HostRole::Plain
+            if !(crate::seats::has_supervisor() && crate::seats::enabled()) =>
+        {
+            None
+        }
+        _ => Some(Code("invite_seats")),
+    };
+    Ok(crate::invites::Invites::open(
+        pf_paths::config_dir().join("invites.json"),
+        || {
+            let row = pf_host_config::snapshot().get("invite_server");
+            let chosen = row.and_then(|r| r.value.as_str());
+            chosen.unwrap_or_default().to_string()
+        },
+        refused,
+        crate::invites::LinkHost {
+            pq: &pq,
+            name: host_name,
+        },
+        np,
+        crate::vdisplay::policy::prefs(),
+    ))
 }
 
 /// Run the host (blocks).
@@ -108,6 +150,13 @@ pub fn serve(
     #[cfg(feature = "gamestream")]
     let _ = state.gs.profiles.set(profiles.clone());
     let _ = state.native_port.set(native.port);
+    let invites = Arc::new(open_invites(
+        np.clone(),
+        &native_ident,
+        &state.host.hostname,
+        native.require_pairing,
+    )?);
+    let _ = state.invites.set(invites.clone());
     tracing::info!(
         hostname = %state.host.hostname,
         uniqueid = %state.host.uniqueid,
@@ -267,6 +316,7 @@ pub fn serve(
                         stats.clone(),
                         native_ident,
                         web,
+                        Some(invites),
                     ),
                 )
                 .map(|_| ())
@@ -296,6 +346,7 @@ pub fn serve(
                     stats.clone(),
                     native_ident,
                     web,
+                    Some(invites),
                 ),
             )
             .map(|_| ())

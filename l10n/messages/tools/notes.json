@@ -329,6 +329,8 @@
 	"tray_toast_client_connected": "Windows notification title when a stream starts and the client has no name.",
 	"tray_toast_streaming_mode": "Windows notification body. {width}, {height}, {fps}: numbers.",
 	"tray_toast_streaming": "Windows notification body when the size is unknown.",
+	"tray_toast_knock": "Desktop notification (Linux and macOS) when a device asks to join through a friend invite; a click opens the console's Devices page. {name}: the device's name; {code}: the code its screen shows, to compare.",
+	"tray_toast_device_asks": "Windows notification when a device asks to join through a friend invite. This tray does not learn the device's name; a click opens the console's Devices page.",
 	"tray_console_unverified": "Desktop notification (Windows and Linux) when the console button opened nothing: the page at the console's address did not prove it belongs to this computer, so no browser was opened.",
 	"tray_console_not_running": "Linux desktop notification when the console's menu entry opened nothing because no web console is running on this computer. Starting the host starts the web console too.",
 	"tray_icon_unavailable": "Linux desktop notification body when the tray was started by hand on a desktop that shows no tray icons (stock GNOME). Its title is the host service's state. AppIndicator is the name of a GNOME extension.",

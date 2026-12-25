@@ -163,9 +163,9 @@ public extension Array where Element == StoredHost {
     @discardableResult
     mutating func foldUnpinned(into pin: Data, address: String, port: UInt16) -> Bool {
         guard holder(of: pin) != nil else { return false }
-        let retired = filter { $0.pinnedSHA256 == nil && $0.address == address && $0.port == port }
+        let retired = filter { $0.pinnedSHA256 == nil && $0.isAt(address, port) }
         guard !retired.isEmpty else { return false }
-        removeAll { $0.pinnedSHA256 == nil && $0.address == address && $0.port == port }
+        removeAll { $0.pinnedSHA256 == nil && $0.isAt(address, port) }
         if let kept = holder(of: pin) {
             for old in retired { self[kept].absorb(old) }
         }

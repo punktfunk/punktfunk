@@ -83,6 +83,7 @@ restart to hand the setting back to the console. **Restart Punktfunk** applies t
 | Local discovery | `PUNKTFUNK_MDNS` | `on` · `off` | `on` | after a restart |
 | IPv6 | `PUNKTFUNK_IPV6` | `on` · `off` | `off` | after a restart |
 | Disconnect timeout | `PUNKTFUNK_IDLE_TIMEOUT_MS` | 1000–120000 ms | `8000` | after a restart |
+| Invite server | `PUNKTFUNK_INVITE_SERVER` | text, up to 260 characters | — | at once |
 | Seat limit (Linux, Windows) | `PUNKTFUNK_SEAT_LIMIT` | 1–8 seats | `6` | after a restart |
 | Seats kept warm (Linux, Windows) | `PUNKTFUNK_STEAM_PREWARM` | 0–8 seats | `1` | after a restart |
 | Stop an idle seat after (Linux, Windows) | `PUNKTFUNK_SEAT_IDLE_STOP_MIN` | 0–1440 min | `240` | after a restart |
@@ -126,6 +127,7 @@ whatever **Encoder** says. On Windows, **Encoder** takes `auto` · `nvenc` · `a
 | **Lossless audio** | Sends uncompressed audio (1.4–8.5 Mbps in stereo) to a client that asks, when it fits in a quarter of the video bitrate. The desktop clients read the same variable to ask for it — see [Client-side](#client-side-native-clients). |
 | **Voice chat** | **On the host** keeps voice-chat apps on the host's output, so friends who stream in don't hear themselves. Recognised: Discord, Vesktop, WebCord, ArmCord, Legcord, TeamSpeak, Mumble; **Voice chat apps** adds name fragments such as `firefox`. See [Friends over the internet](/docs/friends-over-the-internet#voice-chat-while-they-play). |
 | **Audio redundancy** | `auto` sends audio twice only to clients that support it, and only while the link loses packets. |
+| **Invite server** | The [invite server](/docs/how-it-works#a-friend-outside-your-network) your [friend invites](/docs/friends-over-the-internet) use, as a name, with its port after a colon if that isn't 9770. Empty, the default, means none: the host contacts no invite server, and **Invite a friend** asks you to pick one. Punktfunk's is `invite.punktfunk.unom.io`; or [run your own](/docs/run-an-invite-server). A change closes the open invites. |
 | **Seats kept warm** | How many seats start with the host, so the people who play most recently skip the wait. Only profiles played in the last 14 days count. An idle seat stops after **Stop an idle seat after**, 240 minutes by default. |
 | **Disconnect timeout** | How long a client can go silent before the host counts it as gone. A [kept display](/docs/virtual-displays#keep-alive) starts its wait from then. A client that quits on purpose counts as gone at once. |
 

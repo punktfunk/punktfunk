@@ -1418,8 +1418,8 @@ impl Shell {
         }
     }
 
-    /// The host Games shows: the one focused on Hosts when it is paired, else the first
-    /// paired one.
+    /// The host Games shows: the one focused on Hosts when it lists its games, else the first
+    /// one that does.
     fn games_host(&self) -> Option<&HostRow> {
         let home = self
             .stack
@@ -1430,7 +1430,7 @@ impl Shell {
                 Screen::Home(h) => Some(h),
                 _ => None,
             });
-        let usable = |h: &&HostRow| h.paired && h.saved;
+        let usable = |h: &&HostRow| h.answers() && h.saved;
         home.and_then(HomeScreen::focused_key)
             .and_then(|k| self.hosts.iter().find(|h| h.key == k))
             .filter(usable)

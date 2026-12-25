@@ -46,6 +46,38 @@ import io.unom.punktfunk.kit.library.nowPlaying
 import io.unom.punktfunk.kit.library.toResume
 import io.unom.punktfunk.kit.security.KnownHost
 
+/** One act of a saved host's card, in menu order. */
+internal enum class CardAct { RESUME, LIBRARY, WAKE, SWITCH_PROFILE, COPY_LINK, UNPIN, DETAILS, CONNECT_WITH }
+
+/**
+ * What a card's menu offers. [resumes]: a game this device left is still up there. [switches]:
+ * the host has another profile to play as. A host with an invite takes no connection but the
+ * join, so it offers nothing that asks the host or names its address, and once the invite has
+ * ended it offers no connect either. A pinned card offers only its own acts.
+ */
+internal fun cardActs(
+    kh: KnownHost,
+    pinned: Boolean,
+    online: Boolean,
+    resumes: Boolean,
+    switches: Boolean,
+): List<CardAct> = buildList {
+    val dials = kh.invite == null
+    if (dials && kh.paired && online && resumes) add(CardAct.RESUME)
+    // The fetch authenticates with the pinned identity, so only a paired card browses.
+    if (dials && kh.paired) add(CardAct.LIBRARY)
+    if (pinned) {
+        if (dials) add(CardAct.COPY_LINK)
+        add(CardAct.UNPIN)
+        return@buildList
+    }
+    if (dials && kh.mac.isNotEmpty() && !online) add(CardAct.WAKE)
+    if (dials && switches) add(CardAct.SWITCH_PROFILE)
+    if (dials) add(CardAct.COPY_LINK)
+    add(CardAct.DETAILS)
+    if (!kh.inviteEnded) add(CardAct.CONNECT_WITH)
+}
+
 /**
  * The touch home: the saved and discovered hosts with the Add-host button over them.
  *
@@ -105,39 +137,40 @@ internal fun ConnectGrid(
     // host page's.
     @Composable
     fun hostMenu(kh: KnownHost, pin: StreamPreset?): List<HostMenuItem> = buildList {
-        val game = running[kh.fpHex]?.toResume()?.takeIf { kh.paired && kh.isOnline(reachable) }
-        game?.appId?.let { id ->
-            add(HostMenuItem(stringResource(R.string.lib_resume_title, game.title)) { onResume(kh, pin, id) })
-        }
-        // The fetch authenticates with the pinned identity, so only a paired card browses.
-        if (kh.paired) {
-            add(HostMenuItem(stringResource(R.string.hostcard_browse_library)) { onBrowseLibrary(kh, pin) })
-        }
-        if (pin != null) {
-            add(HostMenuItem(stringResource(R.string.hostcard_copy_link)) { onCopyLink(kh, pin) })
-            add(HostMenuItem(stringResource(R.string.hostcard_unpin_card)) { onTogglePin(kh, pin) })
-            return@buildList
-        }
-        if (kh.mac.isNotEmpty() && !kh.isOnline(reachable)) {
-            add(HostMenuItem(stringResource(R.string.hostcard_wake)) { onWake(kh) })
-        }
-        if (kh.canSwitchProfile(multiProfile)) {
-            add(HostMenuItem(stringResource(R.string.hostcard_switch_profile)) { onSwitchProfile(kh) })
-        }
-        add(HostMenuItem(stringResource(R.string.hostcard_copy_link)) { onCopyLink(kh, null) })
-        add(HostMenuItem(stringResource(R.string.hostcard_details)) { onDetails(kh) })
-        if (presets.isEmpty()) return@buildList
-        add(
-            HostMenuItem(stringResource(R.string.android_hostcard_connect_with_defaults), startsSection = true) {
-                onConnect(kh, "")
-            },
+        val online = kh.isOnline(reachable)
+        val game = running[kh.fpHex]?.toResume()
+        val acts = cardActs(
+            kh, pin != null, online, resumes = game?.appId != null, switches = kh.canSwitchProfile(multiProfile),
         )
-        presets.forEach { p ->
-            add(
-                HostMenuItem(stringResource(R.string.android_hostcard_connect_with_preset, p.name)) {
-                    onConnect(kh, p.id)
-                },
-            )
+        for (act in acts) when (act) {
+            CardAct.RESUME -> game?.appId?.let { id ->
+                add(HostMenuItem(stringResource(R.string.lib_resume_title, game.title)) { onResume(kh, pin, id) })
+            }
+            CardAct.LIBRARY ->
+                add(HostMenuItem(stringResource(R.string.hostcard_browse_library)) { onBrowseLibrary(kh, pin) })
+            CardAct.WAKE -> add(HostMenuItem(stringResource(R.string.hostcard_wake)) { onWake(kh) })
+            CardAct.SWITCH_PROFILE ->
+                add(HostMenuItem(stringResource(R.string.hostcard_switch_profile)) { onSwitchProfile(kh) })
+            CardAct.COPY_LINK ->
+                add(HostMenuItem(stringResource(R.string.hostcard_copy_link)) { onCopyLink(kh, pin) })
+            CardAct.UNPIN -> pin?.let { p ->
+                add(HostMenuItem(stringResource(R.string.hostcard_unpin_card)) { onTogglePin(kh, p) })
+            }
+            CardAct.DETAILS -> add(HostMenuItem(stringResource(R.string.hostcard_details)) { onDetails(kh) })
+            CardAct.CONNECT_WITH -> if (presets.isNotEmpty()) {
+                add(
+                    HostMenuItem(stringResource(R.string.android_hostcard_connect_with_defaults), startsSection = true) {
+                        onConnect(kh, "")
+                    },
+                )
+                presets.forEach { p ->
+                    add(
+                        HostMenuItem(stringResource(R.string.android_hostcard_connect_with_preset, p.name)) {
+                            onConnect(kh, p.id)
+                        },
+                    )
+                }
+            }
         }
     }
 
@@ -186,13 +219,15 @@ internal fun ConnectGrid(
                                 connecting = false,
                                 playing = running[kh.fpHex]?.nowPlaying(),
                                 wakes = autoWake && kh.mac.isNotEmpty(),
+                                inviteEnded = kh.invite?.ended,
                             ),
                             // Live advert preferred (the store lags a discovery tick), else stored.
                             os = discovered.firstOrNull { kh.matches(it) && it.os.isNotEmpty() }?.os
                                 ?: kh.os,
                             enabled = !connecting,
                             // A pinned card connects with its preset; the host's own follows the binding.
-                            onConnect = { onConnect(kh, pin?.id) },
+                            // An ended invite connects nowhere; its page says so and removes the host.
+                            onConnect = { if (kh.inviteEnded) onDetails(kh) else onConnect(kh, pin?.id) },
                             onDetails = if (pin == null) ({ onDetails(kh) }) else null,
                             paired = kh.fpHex.isNotEmpty(),
                             presetLabel = shown?.name,
@@ -204,7 +239,7 @@ internal fun ConnectGrid(
                             profilePicture = kh.remembered?.avatar,
                             profileArt = if (kh.remembered?.avatar != null) rememberProfileArt(kh) else null,
                             // Named only when it is not the only screen.
-                            screenLine = screens[kh.fpHex]?.takeIf { kh.paired }?.cardLineUnder(shown, res),
+                            screenLine = screens[kh.fpHex]?.takeIf { kh.answers }?.cardLineUnder(shown, res),
                         )
                     }
                 }

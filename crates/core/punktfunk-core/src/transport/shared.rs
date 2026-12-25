@@ -1,6 +1,7 @@
 //! One UDP socket for QUIC and `punktfunk/2` media. A packet whose first byte has its two top
-//! bits clear is media; anything else is QUIC (RFC 9443). The client's endpoint does not offer
-//! QUIC bit greasing, so the host never clears those bits on a QUIC packet toward it.
+//! bits clear is media; anything else is QUIC (RFC 9443). Neither endpoint offers QUIC bit
+//! greasing, so its peer never clears those bits on a QUIC packet toward it. An invite packet is
+//! neither: a client joins before it reads here, and drops the punches still to come.
 //!
 //! Client: [`client_socket`] starts a native thread that owns every read. QUIC packets go to
 //! quinn through the [`ClientSocket`] it returns; media from the host's address goes to the
@@ -13,6 +14,8 @@
 //! connection's current address and from the address the client dialed. quinn moves that
 //! address on the first authenticated packet from a new one and validates it afterwards. Media
 //! follows a port-only rebind at once and a new IP once validation has had time to finish.
+//! Invite packets ([`pf_invite`]) arrive on the same socket and go to [`InvitePackets`], a
+//! bounded queue; quinn never sees one.
 
 use super::{BufPool, RecvBatch, Transport};
 use crate::packet_log::ReadStamp;
@@ -26,6 +29,7 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
 
 /// Whether a datagram on the shared socket is media rather than QUIC.
 pub fn is_media(first_byte: u8) -> bool {
@@ -342,7 +346,14 @@ impl ClientMedia {
 /// `quinn::Endpoint::new_with_abstract_socket`; the [`ClientMedia`] becomes the session's
 /// transport once the host speaks `punktfunk/2`.
 pub fn client_socket(bind: SocketAddr) -> std::io::Result<(Arc<ClientSocket>, ClientMedia)> {
-    let socket = Arc::new(UdpSocket::bind(bind)?);
+    client_socket_on(UdpSocket::bind(bind)?)
+}
+
+/// [`client_socket`] on a socket the caller bound, unconnected.
+pub(crate) fn client_socket_on(
+    socket: UdpSocket,
+) -> std::io::Result<(Arc<ClientSocket>, ClientMedia)> {
+    let socket = Arc::new(socket);
     let state = Arc::new(UdpSocketState::new((&*socket).into())?);
     super::grow_socket_buffers(&socket);
     let quic = Arc::new(Mutex::new(QuicQueue {
@@ -487,15 +498,17 @@ impl Reader {
     }
 
     /// Each datagram (each GRO segment) by its first byte. A buffer holding only the host's
-    /// media goes to the session whole, as read; QUIC and a mixed buffer's media are copied.
-    /// `read` is the socket read the buffers came from.
+    /// media goes to the session whole, as read; QUIC and a mixed buffer's media are copied. An
+    /// invite packet is dropped uncounted, whoever sent it: the host punches on for a moment
+    /// after the join. `read` is the socket read the buffers came from.
     fn route(&self, bufs: &mut [Vec<u8>], meta: &[RecvMeta], read: ReadStamp) {
+        let to_session = |s: &&[u8]| is_media(s[0]) && !pf_invite::is_invite(s);
         let mut to_quinn = Vec::new();
         for (buf, m) in bufs.iter_mut().zip(meta) {
             let stride = m.stride.max(1);
             let segs = &buf[..m.len];
             let total = segs.chunks(stride).count();
-            let media = segs.chunks(stride).filter(|s| is_media(s[0])).count();
+            let media = segs.chunks(stride).filter(to_session).count();
             for seg in segs.chunks(stride).filter(|s| !is_media(s[0])) {
                 to_quinn.push((
                     seg.to_vec(),
@@ -516,7 +529,7 @@ impl Reader {
                 continue;
             }
             if media < total {
-                for seg in segs.chunks(stride).filter(|s| is_media(s[0])) {
+                for seg in segs.chunks(stride).filter(to_session) {
                     self.hand_over(RecvBatch::single(seg.to_vec()), read, 1);
                 }
                 continue;
@@ -628,24 +641,75 @@ fn send_marked(
     quinn_send()
 }
 
-/// The host endpoint's socket: quinn's own, its packets marked as video ([`send_marked`]).
+/// Invite packets a host endpoint queues for their reader; past this it drops the newest.
+const INVITE_QUEUE: usize = 64;
+
+/// The invite packets that arrive on a host endpoint's socket. Once this is dropped, the
+/// endpoint drops the packets.
+pub struct InvitePackets {
+    queue: mpsc::Receiver<(SocketAddr, Vec<u8>)>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl InvitePackets {
+    /// The next packet and its sender's address, or `None` once the endpoint is gone.
+    pub async fn recv(&mut self) -> Option<(SocketAddr, Vec<u8>)> {
+        self.queue.recv().await
+    }
+
+    /// Packets dropped because the queue was full.
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+}
+
+/// The host endpoint's socket: quinn's own, its packets marked as video ([`send_marked`]) and
+/// invite packets taken out of its reads ([`take_invites`]).
 #[derive(Debug)]
 struct HostSocket {
     inner: Arc<dyn quinn::AsyncUdpSocket>,
     /// The same socket, for the marked send.
     socket: UdpSocket,
+    invites: mpsc::Sender<(SocketAddr, Vec<u8>)>,
+    invites_dropped: Arc<AtomicU64>,
 }
 
-/// quinn's socket for the host endpoint, wrapped by `runtime`, with marked sends.
+/// quinn's socket for the host endpoint, wrapped by `runtime`, with marked sends, and the
+/// invite packets it receives.
 pub(crate) fn host_socket(
     socket: UdpSocket,
     runtime: &dyn quinn::Runtime,
-) -> std::io::Result<Arc<dyn quinn::AsyncUdpSocket>> {
+) -> std::io::Result<(Arc<dyn quinn::AsyncUdpSocket>, InvitePackets)> {
     let marked = socket.try_clone()?;
-    Ok(Arc::new(HostSocket {
+    let (invites, queue) = mpsc::channel(INVITE_QUEUE);
+    let dropped = Arc::new(AtomicU64::new(0));
+    let socket = HostSocket {
         inner: runtime.wrap_udp_socket(socket)?,
         socket: marked,
-    }))
+        invites,
+        invites_dropped: dropped.clone(),
+    };
+    Ok((Arc::new(socket), InvitePackets { queue, dropped }))
+}
+
+/// Hands every invite packet among the first `len` bytes of `buf` to `take` and closes the gaps
+/// they leave. Returns the length of what remains. `buf` holds datagrams of `stride` bytes; the
+/// last may be shorter.
+fn take_invites(buf: &mut [u8], stride: usize, len: usize, mut take: impl FnMut(&[u8])) -> usize {
+    let (mut at, mut kept) = (0, 0);
+    while at < len {
+        let end = len.min(at + stride.max(1));
+        if pf_invite::is_invite(&buf[at..end]) {
+            take(&buf[at..end]);
+        } else {
+            if kept != at {
+                buf.copy_within(at..end, kept);
+            }
+            kept += end - at;
+        }
+        at = end;
+    }
+    kept
 }
 
 impl quinn::AsyncUdpSocket for HostSocket {
@@ -661,13 +725,26 @@ impl quinn::AsyncUdpSocket for HostSocket {
         })
     }
 
+    /// Leaves a buffer of invite packets alone at length 0, which quinn skips.
     fn poll_recv(
         &self,
         cx: &mut Context,
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [RecvMeta],
     ) -> Poll<std::io::Result<usize>> {
-        self.inner.poll_recv(cx, bufs, meta)
+        let n = std::task::ready!(self.inner.poll_recv(cx, bufs, meta))?;
+        for (buf, m) in bufs.iter_mut().zip(meta.iter_mut()).take(n) {
+            m.len = take_invites(buf, m.stride, m.len, |packet| {
+                // Room first: a flood past the queue costs no copy.
+                match self.invites.try_reserve() {
+                    Ok(slot) => slot.send((m.addr, packet.to_vec())),
+                    Err(_) => {
+                        self.invites_dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+        Poll::Ready(Ok(n))
     }
 
     fn local_addr(&self) -> std::io::Result<SocketAddr> {
@@ -1100,6 +1177,7 @@ impl Transport for MediaSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU8;
 
     /// The waker ends a wait in progress with an empty batch, which holds no datagram.
     #[test]
@@ -1180,6 +1258,57 @@ mod tests {
         }
     }
 
+    /// An invite packet reaches neither the session nor quinn and counts as nothing, whoever
+    /// sent it, and the host's media in the same read still arrives.
+    #[test]
+    fn the_reader_drops_invite_packets() {
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
+        let (tx, rx) = sync_channel(8);
+        let quic = Arc::new(Mutex::new(QuicQueue {
+            packets: VecDeque::new(),
+            waker: None,
+        }));
+        let reader = Reader {
+            state: Arc::new(UdpSocketState::new((&*socket).into()).unwrap()),
+            socket,
+            quic: quic.clone(),
+            media: tx,
+            pool: BufPool::new(READ_BUF, 2 * BATCH),
+            stats: Arc::default(),
+            peer: Peer::default(),
+        };
+        let at = |a: &str| a.parse::<SocketAddr>().unwrap();
+        let (host, stranger) = (at("9.9.9.9:9777"), at("8.8.8.8:1"));
+        reader.stats.set_host(host);
+        let tag = [1; 8];
+        let answers = false;
+        let punch = pf_invite::Message::Punch { tag, answers }.encode();
+        let video = [0; 100];
+        let read = |from, segments: &[&[u8]]| {
+            let stride = segments[0].len();
+            let mut bufs = [segments.concat()];
+            let meta = [RecvMeta {
+                addr: from,
+                len: bufs[0].len(),
+                stride,
+                ..Default::default()
+            }];
+            reader.route(&mut bufs, &meta, ReadStamp::default());
+        };
+        read(stranger, &[&punch]);
+        read(host, &[&punch, &punch]);
+        read(host, &[&video, &video, &punch]);
+        let sizes: Vec<usize> = rx.try_iter().map(|b| b.remaining(0)).collect();
+        assert_eq!(sizes, [1, 1], "the two video packets, one each");
+        let counted = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        let stats = &reader.stats;
+        assert_eq!((counted(&stats.media), counted(&stats.foreign)), (2, 0));
+        assert_eq!(counted(&stats.quic) + counted(&stats.media_dropped), 0);
+        assert!(quic.lock().unwrap().packets.is_empty());
+        read(stranger, &[&video]);
+        assert_eq!(counted(&stats.foreign), 1);
+    }
+
     /// Only Windows' `WSAENOBUFS` is a full queue; elsewhere that number is another error.
     #[test]
     fn a_full_queue_is_windows_own_code() {
@@ -1200,6 +1329,211 @@ mod tests {
             canonical("[::ffff:10.0.0.2]:9777".parse().unwrap()),
             "10.0.0.2:9777".parse().unwrap()
         );
+    }
+
+    /// An invite packet that carries `id`.
+    fn invite(id: u8) -> Vec<u8> {
+        pf_invite::Message::Gone {
+            invite_id: [id; 16],
+        }
+        .encode()
+    }
+
+    #[test]
+    fn invites_leave_a_batch_and_the_rest_closes_up() {
+        let i = |id| invite(id);
+        let q = |b| vec![b; 23];
+        let short = vec![0x4f; 9];
+        type Datagrams<'a> = &'a [Vec<u8>];
+        let cases: [(Datagrams, Datagrams); 9] = [
+            (&[], &[]),
+            (&[i(1)], &[i(1)]),
+            (&[q(0x40)], &[]),
+            (&[i(1), q(0x40), q(0x41)], &[i(1)]),
+            (&[q(0x40), i(1), q(0x41)], &[i(1)]),
+            (&[q(0x40), q(0x41), i(1)], &[i(1)]),
+            (&[i(1), i(2), i(3)], &[i(1), i(2), i(3)]),
+            (
+                &[q(0x40), i(1), q(0x41), i(2), short.clone()],
+                &[i(1), i(2)],
+            ),
+            (
+                &[i(1), q(0x40), i(2)[..9].to_vec()],
+                &[i(1), i(2)[..9].to_vec()],
+            ),
+        ];
+        for (sent, invites) in cases {
+            let mut buf = sent.concat();
+            let len = buf.len();
+            // What lies past `len` is an earlier read's and never a datagram.
+            buf.extend(i(9));
+            let mut taken = Vec::new();
+            let left = take_invites(&mut buf, 23, len, |p| taken.push(p.to_vec()));
+            assert_eq!(taken, invites, "{sent:x?}");
+            let rest: Vec<_> = sent.iter().filter(|d| !invites.contains(d)).collect();
+            let rest: Vec<u8> = rest.into_iter().flatten().copied().collect();
+            assert_eq!(buf[..left], rest, "{sent:x?}");
+        }
+    }
+
+    /// What quinn would read from `socket`, one entry per datagram, up to `last`.
+    async fn quinn_reads(socket: &dyn quinn::AsyncUdpSocket, last: &[u8]) -> Vec<Vec<u8>> {
+        let mut seen = Vec::new();
+        let mut store = vec![vec![0u8; READ_BUF]; BATCH];
+        let mut meta = [RecvMeta::default(); BATCH];
+        while seen.last().is_none_or(|d| d != last) {
+            let mut bufs: Vec<_> = store.iter_mut().map(|b| IoSliceMut::new(b)).collect();
+            let read = std::future::poll_fn(|cx| socket.poll_recv(cx, &mut bufs, &mut meta));
+            let n = tokio::time::timeout(Duration::from_secs(5), read).await;
+            let n = n.expect("the last datagram arrives").unwrap();
+            for (m, buf) in meta.iter().zip(&store).take(n).filter(|(m, _)| m.len > 0) {
+                seen.extend(buf[..m.len].chunks(m.stride).map(<[u8]>::to_vec));
+            }
+        }
+        seen
+    }
+
+    fn test_host_socket() -> (Arc<dyn quinn::AsyncUdpSocket>, InvitePackets, UdpSocket) {
+        let host = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.connect(host.local_addr().unwrap()).unwrap();
+        let (socket, invites) = host_socket(host, &quinn::TokioRuntime).unwrap();
+        (socket, invites, peer)
+    }
+
+    /// The batch leaves as one offloaded send where the OS has one, and Linux reads it back as
+    /// one buffer.
+    #[tokio::test]
+    async fn quinn_never_reads_an_invite_packet() {
+        let (socket, mut invites, peer) = test_host_socket();
+        let state = UdpSocketState::new((&peer).into()).unwrap();
+        let batch = [
+            invite(1),
+            vec![0x40; 23],
+            invite(2),
+            vec![0xc0; 23],
+            vec![0x41; 9],
+        ];
+        let batched = state.max_gso_segments() >= batch.len();
+        let whole = batch.concat();
+        for contents in whole.chunks(if batched { whole.len() } else { 23 }) {
+            let t = Transmit {
+                destination: peer.peer_addr().unwrap(),
+                ecn: None,
+                contents,
+                segment_size: batched.then_some(23),
+                src_ip: None,
+            };
+            state.send((&peer).into(), &t).unwrap();
+        }
+        let seen = quinn_reads(&*socket, &batch[4]).await;
+        assert_eq!(seen, [&batch[1][..], &batch[3], &batch[4]]);
+        let from = peer.local_addr().unwrap();
+        for id in [1, 2] {
+            assert_eq!(invites.recv().await, Some((from, invite(id))));
+        }
+        assert_eq!(invites.dropped(), 0);
+    }
+
+    /// Past its bound the queue keeps the oldest packets and counts the others.
+    #[tokio::test]
+    async fn a_full_invite_queue_drops_the_newest() {
+        let (socket, mut invites, peer) = test_host_socket();
+        for id in 0..INVITE_QUEUE as u8 + 10 {
+            peer.send(&invite(id)).unwrap();
+        }
+        peer.send(&[0x40]).unwrap();
+        assert_eq!(quinn_reads(&*socket, &[0x40]).await, [[0x40]]);
+        assert_eq!(invites.dropped(), 10);
+        drop(socket);
+        for id in 0..INVITE_QUEUE as u8 {
+            assert_eq!(invites.recv().await.unwrap().1, invite(id));
+        }
+        assert_eq!(invites.recv().await, None, "the endpoint is gone");
+    }
+
+    /// A connection opens and carries a stream while strangers send invite packets to the same
+    /// socket. Each packet reaches the queue with its sender's address.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn quic_runs_while_invites_arrive() {
+        use crate::quic::endpoint;
+        const EACH: u8 = 40;
+        let (cert, key) = endpoint::generate_identity().unwrap();
+        let (server, _media, mut invites) = endpoint::server_shared_with_invites(
+            "127.0.0.1:0".parse().unwrap(),
+            endpoint::host_certs_minting_mldsa87(&cert, &key).unwrap(),
+            Duration::from_secs(8),
+            &[crate::quic::v2::registry::ALPN],
+        )
+        .unwrap();
+        let addr = server.local_addr().unwrap();
+        let strangers = [(); 3].map(|()| UdpSocket::bind("127.0.0.1:0").unwrap());
+        let from: Vec<_> = strangers.iter().map(|s| s.local_addr().unwrap()).collect();
+        let sending = std::thread::spawn(move || {
+            for id in 0..EACH {
+                for s in &strangers {
+                    s.send_to(&invite(id), addr).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        let wanted = EACH as usize * from.len();
+        let reading = tokio::spawn(async move {
+            let mut got = Vec::new();
+            while got.len() < wanted {
+                let next = tokio::time::timeout(Duration::from_secs(5), invites.recv()).await;
+                got.push(next.expect("every invite packet arrives").unwrap());
+            }
+            got
+        });
+        let echo = tokio::spawn(async move {
+            let conn = server.accept().await.unwrap().await.unwrap();
+            let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
+            tokio::io::copy(&mut rx, &mut tx).await.unwrap();
+            tx.finish().unwrap();
+            conn.closed().await;
+        });
+        let client = endpoint::client_insecure().unwrap();
+        let conn = client.connect(addr, "punktfunk").unwrap().await.unwrap();
+        let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+        let body: Vec<u8> = (0..1 << 20).map(|i| (i % 251) as u8).collect();
+        let sent = body.clone();
+        let upload = tokio::spawn(async move {
+            tx.write_all(&sent).await.unwrap();
+            tx.finish().unwrap();
+        });
+        assert!(rx.read_to_end(body.len()).await.unwrap() == body);
+        upload.await.unwrap();
+        let got = reading.await.unwrap();
+        for addr in from {
+            let theirs = got.iter().filter(|(a, _)| *a == addr).map(|(_, p)| p);
+            assert!(theirs.eq((0..EACH).map(invite).collect::<Vec<_>>().iter()));
+        }
+        sending.join().unwrap();
+        conn.close(0u32.into(), b"");
+        echo.await.unwrap();
+    }
+
+    /// A stock quinn client greases wherever the host allows it. Toward this host it never
+    /// does: no packet it sends reads as media or as an invite.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stock_client_never_clears_the_quic_bit() {
+        use crate::quic::endpoint;
+        let server = endpoint::server("127.0.0.1:0".parse().unwrap()).unwrap();
+        let proxy = RebindingProxy::start(server.local_addr().unwrap());
+        let client = endpoint::client_insecure().unwrap();
+        let incoming = async { server.accept().await.unwrap().await.unwrap() };
+        let dial = client.connect(proxy.front, "punktfunk").unwrap();
+        let (host_conn, conn) = tokio::join!(incoming, dial);
+        let conn = conn.unwrap();
+        for i in 0..50u8 {
+            conn.send_datagram(vec![i; 8].into()).unwrap();
+            let got = tokio::time::timeout(Duration::from_secs(5), host_conn.read_datagram());
+            assert_eq!(got.await.unwrap().unwrap(), vec![i; 8]);
+        }
+        // Fifty short headers crossed, each `0x40..=0x7F` with its fixed bit in place.
+        let lowest = proxy.lowest_first_byte.load(Ordering::Relaxed);
+        assert!((0x40..0x80).contains(&lowest), "{lowest:#x}");
     }
 
     type Pair = (
@@ -1381,6 +1715,8 @@ mod tests {
         backs: [SocketAddr; 2],
         rebound: Arc<AtomicBool>,
         stop: Arc<AtomicBool>,
+        /// Over every packet the client sent.
+        lowest_first_byte: Arc<AtomicU8>,
     }
 
     impl RebindingProxy {
@@ -1401,6 +1737,8 @@ mod tests {
             let rebound = Arc::new(AtomicBool::new(false));
             let stop = Arc::new(AtomicBool::new(false));
             let client: Arc<Mutex<Option<SocketAddr>>> = Arc::default();
+            let lowest_first_byte = Arc::new(AtomicU8::new(u8::MAX));
+            let lowest = lowest_first_byte.clone();
             let mut buf = vec![0u8; 65536];
             let (f, b, r, s, c) = (
                 front.clone(),
@@ -1413,6 +1751,7 @@ mod tests {
                 while !s.load(Ordering::Relaxed) {
                     if let Ok((n, from)) = f.recv_from(&mut buf) {
                         *c.lock().unwrap() = Some(from);
+                        lowest.fetch_min(buf[0], Ordering::Relaxed);
                         let out = &b[r.load(Ordering::Relaxed) as usize];
                         let _ = out.send_to(&buf[..n], host);
                     }
@@ -1444,6 +1783,7 @@ mod tests {
                 backs: backs.map(|s| s.local_addr().unwrap()),
                 rebound,
                 stop,
+                lowest_first_byte,
             }
         }
 

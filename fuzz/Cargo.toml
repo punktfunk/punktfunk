@@ -24,6 +24,7 @@ pf-vaapi = { path = "../crates/codec/pf-vaapi" }
 pf-dxvadec = { path = "../crates/codec/pf-dxvadec" }
 # The host's control codec is included by path (`control_wire`); this is its one dependency.
 aes-gcm = "0.11"
+pf-invite = { path = "../crates/core/pf-invite", features = ["relay"] }
 
 # What `cargo fuzz run -a` asks for, here so one crate can differ. `--build-std` gives `std`
 # the same profile, so its own debug assertions run under the fuzzer too.
@@ -82,6 +83,13 @@ bench = false
 [[bin]]
 name = "reassembler"
 path = "fuzz_targets/reassembler.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "invite_wire"
+path = "fuzz_targets/invite_wire.rs"
 test = false
 doc = false
 bench = false

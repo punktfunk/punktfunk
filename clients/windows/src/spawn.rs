@@ -6,9 +6,8 @@
 //! navigation closure.
 
 use pf_client_core::orchestrate::{
-    self, CancelHandle, ConnectOutcome, ConnectPlan, DialSpec, SessionEvent,
+    self, CancelHandle, ConnectOutcome, ConnectPlan, DialSpec, Secrets, SessionEvent,
 };
-use punktfunk_core::quic::v2::msg::ProfileUnlock;
 use std::os::windows::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::Command;
@@ -36,8 +35,8 @@ pub(crate) fn log_hint() -> String {
 
 /// Spawn the session binary for one dial of a connect and feed its lifecycle to `on_event`
 /// from a reader thread. `slot` is the handle Disconnect/Cancel kill. The plan is
-/// [`ConnectPlan::for_dial`]'s; the dial's unlock goes to the child's stdin and is wiped
-/// before this returns. `Err` = the spawn itself failed (binary missing?), or the host is this
+/// [`ConnectPlan::for_dial`]'s; the dial's unlock and the host's invite go to the child's stdin,
+/// and the unlock is wiped before this returns. `Err` = the spawn itself failed (binary missing?), or the host is this
 /// device's own, which is never streamed — surfaced as a connect error by the caller.
 ///
 /// The argv and the `--resolved-spec` come from [`orchestrate::session_command`], so this
@@ -54,7 +53,8 @@ pub(crate) fn spawn_session(
     };
     plan.connect_timeout_secs = Some(orchestrate::DEFAULT_CONNECT_TIMEOUT_SECS);
     let (cmd, spec_path) = orchestrate::session_command(&plan);
-    spawn(cmd, spec_path, &label, slot, dial.who.unlock, on_event)
+    let secrets = Secrets::of(&plan, dial.who.unlock);
+    spawn(cmd, spec_path, &label, slot, secrets, on_event)
 }
 
 /// Spawn the session binary in `--browse` mode: the console home, in the session window —
@@ -68,7 +68,7 @@ pub(crate) fn spawn_browse(
     on_event: impl FnMut(SpawnEvent) + Send + 'static,
 ) -> Result<(), String> {
     let cmd = orchestrate::browse_command(fullscreen, until_no_pads);
-    spawn(cmd, None, "console", slot, None, on_event)
+    spawn(cmd, None, "console", slot, Secrets::default(), on_event)
         .map_err(|_| pf_l10n::client::dial_console_not_started().to_string())
 }
 
@@ -81,14 +81,14 @@ fn add_window_pos(cmd: &mut Command) {
     }
 }
 
-/// [`orchestrate::spawn_child_with_unlock`] with this shell's window flags and log tee, folding
+/// [`orchestrate::spawn_child_with`] with this shell's window flags and log tee, folding
 /// the contract's `error`/`ended` lines and our own kill into [`SpawnEvent::Exited`].
 fn spawn(
     mut cmd: Command,
     spec_path: Option<PathBuf>,
     label: &str,
     slot: CancelHandle,
-    unlock: Option<ProfileUnlock>,
+    secrets: Secrets,
     mut on_event: impl FnMut(SpawnEvent) + Send + 'static,
 ) -> Result<(), String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -97,7 +97,7 @@ fn spawn(
     let (mut error, mut ended) = (None::<orchestrate::SessionError>, None::<String>);
     let cancel = slot.clone();
     let tee = crate::logfile::Tee;
-    orchestrate::spawn_child_with_unlock(cmd, spec_path, Some(slot), tee, unlock, move |ev| {
+    orchestrate::spawn_child_with(cmd, spec_path, Some(slot), tee, secrets, move |ev| {
         match ev {
             SessionEvent::AwaitingApproval => on_event(SpawnEvent::AwaitingApproval),
             SessionEvent::Start(status) => on_event(SpawnEvent::Start(status)),
@@ -105,8 +105,8 @@ fn spawn(
             SessionEvent::Stats(s) => on_event(SpawnEvent::Stats(s)),
             SessionEvent::Error(e) => error = Some(e),
             SessionEvent::Ended(msg) => ended = Some(msg),
-            // orchestrate persists the window size on the way past.
-            SessionEvent::Window { .. } => {}
+            // orchestrate persists the window size and a joined host on the way past.
+            SessionEvent::Window { .. } | SessionEvent::Joined(_) => {}
             SessionEvent::Exited(code) => on_event(SpawnEvent::Exited(ConnectOutcome::from_exit(
                 code,
                 error.take(),

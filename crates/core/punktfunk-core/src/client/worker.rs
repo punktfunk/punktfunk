@@ -419,6 +419,13 @@ impl ClientShared {
     }
 }
 
+/// Returns once `shutdown` is set.
+pub(crate) async fn cancelled(shutdown: &AtomicBool) {
+    while !shutdown.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Sends one feedback datagram ([`ClientShared::feedback_tx`]).
 pub(crate) type FeedbackTx = Box<dyn Fn(&crate::quic::v2::dgram::Feedback) + Send + Sync>;
 

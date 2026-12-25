@@ -26,11 +26,13 @@ public struct HostOffers: OptionSet, Sendable {
     /// profiles. `canWake` is `WakePolicy.canWake` for the host's MACs. `profiles` is how many
     /// profiles the host listed: as on the console, Switch profile needs a remembered pick or two.
     /// `vrReady`: this device may start a VR stream (`VrStreamDriver.canStart`), the headset up or
-    /// not; VR then needs a paired host that answers and says it offers VR.
+    /// not; VR then needs a paired host that answers and says it offers VR. A host joined through
+    /// an invite offers its page alone: every other act needs a connection a join doesn't open.
     public static func resolve(
         host: StoredHost, pinned: Bool, online: Bool, isDemo: Bool, canWake: Bool,
         profiles: Int = 0, vrReady: Bool = false
     ) -> HostOffers {
+        guard host.invite == nil else { return pinned ? [] : [.details] }
         let paired = host.pinnedSHA256 != nil
         var offers: HostOffers = []
         if paired { offers.insert(.browse) }

@@ -680,6 +680,7 @@ jobs:
   #   rtsp            the GameStream RTSP text layer, which a LAN peer reaches before pairing.
   #   control_wire    the GameStream control stream's codec on bytes a connected LAN peer sends.
   #   cursor_shape    a host's cursor shape as the client reads it.
+  #   invite_wire     the invite packets anyone on the internet can send a host or invite server.
   #   reassembler     media packets through the client's reassembler, as one burst per input.
   #   audio_plane     the audio bytes a host sends, through the decoders every client runs.
   # The code core_wire, bitstream_plan and rtsp reach holds no unsafe block, so a finding there
@@ -702,7 +703,7 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: 192.168.1.58:5010/punktfunk-rust-ci:latest
-    # Seven targets at five minutes each, after a build that carries the QUIC stack.
+    # Eight targets at five minutes each, after a build that carries the QUIC stack.
     timeout-minutes: 60
     env:
       # The same dated nightly as the miri, c-abi-asan, careful and tsan jobs: bump them together.
@@ -762,6 +763,7 @@ jobs:
           fuzz rtsp
           fuzz control_wire
           fuzz cursor_shape
+          fuzz invite_wire
           fuzz reassembler -max_len=65536
           # The C behind the audio decoders (libopus) instrumented too: cargo-fuzz sets the
           # Rust side only, and the C objects resolve `__asan_*` against the runtime rustc links.

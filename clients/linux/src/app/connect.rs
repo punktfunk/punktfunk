@@ -405,12 +405,25 @@ impl AppModel {
         if self.flights.taken(&key, at.profile.as_deref()) {
             return self.toast(client::link_session_running());
         }
+        let host = &connect.request().host;
+        let joining = host.invite.is_some().then(|| host.name.clone());
         self.hosts.emit(HostsMsg::ClearError);
         // No settings ride along: the spawner resolves this host's effective ones
         // (globals + its preset) for both the argv and the child's spec.
         match spawn::spawn_session(sender.input_sender().clone(), at.clone(), spec, name) {
             Ok(child) => {
                 let flight = self.flights.sessions.entry(at).or_default();
+                // A host joined for the first time has no card to show the connect on.
+                if let Some(name) = joining {
+                    let child = child.clone();
+                    gate::present_wait(
+                        &self.window,
+                        &flight.waiting,
+                        &client::dial_connecting_to(&name),
+                        None,
+                        move || child.terminate(DISCONNECT_GRACE),
+                    );
+                }
                 flight.slot = Slot::Session(child, None);
                 flight.connect = Some(connect);
                 self.show_card(&key);
@@ -518,6 +531,9 @@ impl AppModel {
                     msg
                 }));
             }
+            ExitRoute::NotJoined { msg, again } => {
+                gate::not_joined_dialog(&self.window, sender, req, &msg, again);
+            }
             ExitRoute::Repair(msg) if restored => {
                 self.toast(&msg);
                 // Once the pairing holds, the connect goes where `Connect::paired` says: a link's
@@ -595,11 +611,12 @@ impl AppModel {
     /// what runs. Another host streams beside it, and so does a profile the link names that has
     /// its own seat on the same host ([`profile::next_step`]).
     pub(super) fn open_deep_link(&mut self, url: &str, sender: &ComponentSender<AppModel>) {
-        tracing::debug!(%url, "deep link");
         let link = match pf_client_core::deeplink::parse(url) {
             Ok(l) => l,
             Err(e) => return self.toast(&e.message()),
         };
+        // The URL holds an invite's secret; the parsed link prints without it.
+        tracing::debug!(?link, "deep link");
         let step = orchestrate::link_step(
             &link,
             &self.store.hosts(),
@@ -612,7 +629,9 @@ impl AppModel {
             {
                 self.toast(client::link_session_running())
             }
-            Ok(LinkStep::Pair(req)) if self.flights.engaged(&req.card_key()) => {
+            Ok(LinkStep::Pair(req) | LinkStep::Join(req))
+                if self.flights.engaged(&req.card_key()) =>
+            {
                 self.toast(client::link_session_running())
             }
             Ok(LinkStep::Connect {
@@ -660,6 +679,7 @@ impl AppModel {
                 host,
                 ..ConnectRequest::default()
             })),
+            Ok(LinkStep::Join(req)) => gate::join_dialog(&self.window, sender, req),
             Ok(LinkStep::Unsupported(route)) => {
                 self.toast(&client::link_route_unsupported(route.as_str()))
             }

@@ -75,11 +75,12 @@ pub(crate) struct Shelf {
     profile: Option<String>,
 }
 
-/// Every shelf there is: each paired host, then each preset pinned to it that still exists.
+/// Every shelf there is: each host that lists its games, then each preset pinned to it that
+/// still exists.
 /// This device's own host has its shelf alone: nothing streams it.
 pub(crate) fn shelves(known: &KnownHosts, presets: &[CardPreset]) -> Vec<Shelf> {
     let mut out = Vec::new();
-    for k in known.hosts.iter().filter(|k| k.paired) {
+    for k in known.hosts.iter().filter(|k| k.answers()) {
         let pins = match pf_client_core::trust::local::is_this_device(&k.fp_hex) {
             true => &[][..],
             false => &k.pinned_presets[..],
@@ -1428,7 +1429,7 @@ pub(crate) fn library_page(shell: &Shell) -> View {
     let favorites = layout::favorites(&settings, fp);
     // This device's own host has no desktop to stream, here or among the Desktops.
     let here = pf_client_core::trust::local::is_this_device;
-    let desks = || (known.hosts.iter()).filter(|k| k.paired && !here(&k.fp_hex));
+    let desks = || (known.hosts.iter()).filter(|k| k.answers() && !here(&k.fp_hex));
 
     // The grid's columns from the page's width. A poster's button pads 11 px each side, so
     // the row runs that far into the gutter and its faces line up with the page.

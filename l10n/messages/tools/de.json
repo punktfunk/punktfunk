@@ -441,6 +441,8 @@
 	"tray_toast_client_connected": "Gerät verbunden",
 	"tray_toast_streaming_mode": "Streamt {width}×{height} mit {fps} fps",
 	"tray_toast_streaming": "Ein Gerät streamt von diesem Host",
+	"tray_toast_knock": "{name} möchte beitreten. Gerätecode: {code}",
+	"tray_toast_device_asks": "Ein Gerät möchte diesem Host beitreten.",
 	"tray_console_unverified": "Punktfunk wurde nicht geöffnet – dieser Rechner konnte nicht bestätigen, dass die Seite wirklich seine eigene ist. Versuch es gleich noch einmal. Passiert das immer wieder, starte den Rechner neu.",
 	"tray_console_not_running": "Punktfunk wurde nicht geöffnet – die Web-Konsole läuft nicht. Starte den Host und versuch es dann noch einmal.",
 	"tray_icon_unavailable": "Das Statussymbol von Punktfunk wird nicht angezeigt – dieser Desktop hat keinen Infobereich. Unter GNOME ergänzt ihn die Erweiterung AppIndicator.",

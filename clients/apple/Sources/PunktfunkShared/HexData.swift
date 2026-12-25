@@ -3,7 +3,7 @@
 
 import Foundation
 
-extension Data {
+public extension Data {
     /// Lowercase hex, no separators — to compare a pinned fingerprint against the mDNS `fp`.
     var hexLower: String { map { String(format: "%02x", $0) }.joined() }
 
