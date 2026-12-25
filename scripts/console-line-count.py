@@ -3,8 +3,11 @@
 
 Usage: python3 scripts/console-line-count.py [repo]
 
-Production skips `tests.rs`, `tests/`, `dump*.rs` and `textprobe.rs`, and cuts each file at its
-first column-0 `#[cfg(test)]` that opens an inline module.
+Production skips `tests.rs`, `tests/` and every module declared under `#[cfg(test)]`, and cuts each
+file at its first column-0 `#[cfg(test)]` that opens an inline module.
+
+One measure is no pattern: a frame without a change lays nothing out. A test of the renderer holds
+it, and the script says whether that test still stands.
 """
 
 import re
@@ -17,17 +20,28 @@ src = root / "crates/client/pf-console-ui/src"
 TEST_MODULE = re.compile(
     r"^#\[cfg\(test\)\]\n(?:#\[.*\]\n)*(?:pub(?:\(\w+\))? )?mod \w+ \{", re.M
 )
+TEST_FILE = re.compile(r"^#\[cfg\(test\)\]\n(?:pub(?:\(\w+\))? )?mod (\w+);", re.M)
+
+sources = {
+    path.relative_to(src): path.read_text(encoding="utf-8") for path in sorted(src.rglob("*.rs"))
+}
+
+
+def tests_only():
+    """What `mod` lines under `#[cfg(test)]` name: a file and the folder beside it."""
+    for rel, text in sources.items():
+        own = rel.name in ("lib.rs", "mod.rs")
+        folder = rel.parent if own else rel.with_suffix("")
+        for name in TEST_FILE.findall(text):
+            yield folder / name
 
 
 def production():
-    for path in sorted(src.rglob("*.rs")):
-        rel = path.relative_to(src)
-        name = rel.name
-        if name in ("tests.rs", "textprobe.rs") or name.startswith("dump"):
+    skip = set(tests_only())
+    for rel, text in sources.items():
+        parts = [rel.with_suffix(""), *rel.parents]
+        if "tests" in rel.with_suffix("").parts or skip.intersection(parts):
             continue
-        if "tests" in rel.parts[:-1]:
-            continue
-        text = path.read_text(encoding="utf-8")
         cut = TEST_MODULE.search(text)
         yield rel, text[: cut.start()] if cut else text
 
@@ -62,11 +76,34 @@ in_views = sum(rel.parts[0] in ("screens", "widgets") for rel in own)
 trait = body(files[Path("screens.rs")], r"\btrait ScreenView\b")
 methods = len(re.findall(r"^    fn \w+", trait, re.M))
 sync = body(files[Path("shell.rs")], r"\bfn sync\(&mut self\)")
-steps = len(re.findall(r"^        (?:self\.|if )", sync, re.M))
-dioxus = sum("dioxus_" in t for t in files.values())
+# A step reads one shared slot. An event is taken in the loop, whichever slot it is of.
+steps = len(re.findall(r"\b(?:console|library|store)\.\w+\(", sync))
+shell = body(files[Path("shell.rs")], r"\bstruct Shell\b")
+mirrors = re.findall(r"^    (?:pub(?:\(\w+\))? )?(\w*(?:_gen|_seen|seen_)\w*):", shell, re.M)
+# Whoever draws the lines of statistics draws a HUD.
+huds = {rel.parts[0] for rel, t in files.items() if re.search(r"\bHudLine\b", t)}
+keys = [rel for rel, t in files.items() if re.search(r"\bstruct DrawnKey\b|\bfn damage\(", t)]
+idle = "a_frame_with_no_edit_lays_nothing_out"
+held = any(f"fn {idle}(" in t for t in sources.values())
+dioxus = [str(rel) for rel, t in files.items() if re.search(r"\bdioxus_(?!elements)", t)]
+FIELD = re.compile(r"^    (?:pub(?:\(\w+\))? )?(\w+): (?:\w+<)*(?:Rect|Spring)\b", re.M)
+kept = [
+    f"{rel}: {name}"
+    for rel, t in files.items()
+    if rel.parts[0] == "screens" and re.search(r"\bimpl ScreenState for\b", t)
+    for item in re.findall(r"^(?:pub(?:\(\w+\))? )?struct \w+ \{\n.*?^\}", t, re.M | re.S)
+    for name in FIELD.findall(item)
+]
+tests = sum(len(re.findall(r"^\s*#\[test\]", t, re.M)) for t in sources.values())
 
 print(f"`fn render(&mut self` under screens/: {in_screens} (crate: {sum(renders.values())})")
 print(f"files with their own `fn pointer(&mut self`: {len(own)} (screens/, widgets/: {in_views})")
 print(f"`ScreenView` methods: {methods}")
 print(f"steps in `Shell::sync`: {steps}")
-print(f"files that name `dioxus_`: {dioxus}")
+print(f"fields of the shell that say what it last saw: {len(mirrors)}")
+print(f"HUD implementations: {len(huds)}")
+print(f"files with a redraw key of their own over a stream: {len(keys)}")
+print(f"layout passes in an unchanged frame: {f'0, held by {idle}' if held else 'no test holds it'}")
+print(f"files that name a Dioxus crate: {len(dioxus)}")
+print(f"fields of a screen's state that are a rectangle or a spring: {len(kept)}")
+print(f"tests: {tests}")
