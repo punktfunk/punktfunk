@@ -1,5 +1,6 @@
 //! `/invites` — the friend invites this host made: list them with their links and the devices
-//! that ask to join, make one, close one, let a device in or turn it away. An invite opens this host's own desktop, so a box with seats makes none.
+//! that ask to join, make one, close one, let a device in or turn it away. A seat's host makes
+//! none. The box's host calls `/invites/path` there before it sends an invited device over.
 
 use super::native::{access_level, reject_lone_until_disconnect, reject_reserved};
 use super::shared::*;
@@ -8,6 +9,7 @@ use crate::invites::{
     Grant, Invite, InviteState, Invites, DEFAULT_LIFETIME, MAX_LIFETIME, PUNKTFUNK_SERVER,
 };
 use crate::native_pairing::PairedClient;
+use std::net::SocketAddrV4;
 
 #[derive(Serialize, ToSchema)]
 pub(crate) struct InviteList {
@@ -118,6 +120,37 @@ pub(crate) struct CreateInvite {
     shares_screen: Option<bool>,
 }
 
+/// The invited device the box's host is about to send to this seat, and the invite server to ask.
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct OpenInvitePath {
+    /// The invite server's IPv4 address and port.
+    #[schema(example = "203.0.113.9:9770")]
+    server: String,
+    /// The IPv4 address and port the device's connection to the box's host comes from.
+    #[schema(example = "198.51.100.20:40112")]
+    device: String,
+    /// The punch tag of the device's knock: 16 hex characters.
+    #[schema(example = "0011223344556677")]
+    tag: String,
+}
+
+impl OpenInvitePath {
+    fn read(&self) -> Option<(SocketAddrV4, SocketAddrV4, [u8; 8])> {
+        let mut tag = [0; 8];
+        hex::decode_to_slice(&self.tag, &mut tag).ok()?;
+        Some((self.server.parse().ok()?, self.device.parse().ok()?, tag))
+    }
+}
+
+/// The path a seat's host opened for an invited device.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct InvitePath {
+    /// The IPv4 address and port the invite server sees this host's stream socket at. The device
+    /// connects there.
+    #[schema(example = "192.0.2.14:9779")]
+    addr: String,
+}
+
 fn info(invites: &Invites, invite: &Invite) -> InviteInfo {
     let (link, web_link) = invites.links(invite);
     let devices = invites.devices(&invite.id).into_iter();
@@ -194,7 +227,7 @@ pub(crate) async fn list_invites(State(st): State<Arc<MgmtState>>) -> Response {
 /// Make a friend invite
 ///
 /// The host registers it at the invite server at once. Refused while no server is chosen, while
-/// the host lets devices in without pairing, and on a box with seats.
+/// the host lets devices in without pairing, and on a seat's host.
 #[utoipa::path(
     post,
     path = "/invites",
@@ -364,5 +397,72 @@ pub(crate) async fn deny_knock(
         }
         Ok(false) => api_error_coded(StatusCode::NOT_FOUND, "invite_knock_gone"),
         Err(e) => api_error_logged(StatusCode::INTERNAL_SERVER_ERROR, "invites_not_saved", &e),
+    }
+}
+
+/// Open the path of an invited device to this seat
+///
+/// The box's host asks it of a seat's host before it sends the device there. The seat's host
+/// punches to the device for five seconds and answers with its own public address.
+#[utoipa::path(
+    post,
+    path = "/invites/path",
+    tag = "invites",
+    operation_id = "openInvitePath",
+    request_body = OpenInvitePath,
+    responses(
+        (status = OK, description = "Where the device reaches this seat", body = InvitePath),
+        (status = BAD_REQUEST, description = "An address that is no IPv4 address with a port, or a tag that is not 16 hex characters", body = ApiError),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = CONFLICT, description = "This host is no seat's host", body = ApiError),
+        (status = SERVICE_UNAVAILABLE, description = "This host keeps no invites", body = ApiError),
+        (status = GATEWAY_TIMEOUT, description = "The invite server didn't answer within two seconds, or eight other devices are punched to already", body = ApiError),
+    )
+)]
+pub(crate) async fn open_invite_path(
+    State(st): State<Arc<MgmtState>>,
+    ApiJson(req): ApiJson<OpenInvitePath>,
+) -> Response {
+    let Some(invites) = st.app.invites.get() else {
+        return no_store();
+    };
+    open_path(pf_paths::seat::role().is_seat_host(), invites, &req).await
+}
+
+#[cfg(test)]
+impl Invites {
+    /// What a seat's host with these invites answers to the posted `body`, for tests outside the
+    /// management API: the JSON of its `200`, `None` for any other answer.
+    pub(crate) async fn answer_path(&self, body: &[u8]) -> Option<serde_json::Value> {
+        let req: OpenInvitePath = serde_json::from_slice(body).expect("a body the route reads");
+        let answer = open_path(true, self, &req).await;
+        let ok = answer.status() == StatusCode::OK;
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+        ok.then(|| serde_json::from_slice(&body.unwrap()).unwrap())
+    }
+}
+
+/// [`open_invite_path`] on a host that is a seat's host or not.
+pub(crate) async fn open_path(
+    seat_host: bool,
+    invites: &Invites,
+    req: &OpenInvitePath,
+) -> Response {
+    if !seat_host {
+        return api_error_coded(StatusCode::CONFLICT, "invite_path_not_seat");
+    }
+    let Some((server, device, tag)) = req.read() else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "server and device must be IPv4 addresses with a port, tag 16 hex characters",
+        );
+    };
+    match invites.open_path(server, device, tag).await {
+        Some(addr) => {
+            tracing::info!(%device, %addr, "management API: path opened for an invited device");
+            let addr = addr.to_string();
+            Json(InvitePath { addr }).into_response()
+        }
+        None => api_error_coded(StatusCode::GATEWAY_TIMEOUT, "invite_path_no_answer"),
     }
 }

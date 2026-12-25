@@ -88,11 +88,18 @@ fn host(grant: Grant) -> (Invites, Arc<NativePairing>, Invite) {
     (invites, np, invite)
 }
 
+/// [`Invites::admit`] on a host that writes its own display settings, which waits for nothing.
+fn admit(invites: &Invites, proven: &[u8; 32], record: &[u8; 32], authorized: bool) -> bool {
+    use futures_util::FutureExt;
+    let admitted = invites.admit(proven, record, authorized).now_or_never();
+    admitted.expect("an answer at once")
+}
+
 /// Lets the device `fingerprint` in through `invite`, and returns its rejoin token.
 fn let_in(invites: &Invites, invite: &Invite, fingerprint: [u8; 32]) -> [u8; 16] {
     ask(invites, invite, fingerprint);
     assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
-    assert!(invites.admit(&fingerprint, &fingerprint, false));
+    assert!(admit(invites, &fingerprint, &fingerprint, false));
     go(ask(invites, invite, fingerprint))
 }
 
@@ -197,7 +204,7 @@ fn an_approval_holds_ten_minutes_and_writes_no_record() {
     let again = |now| ask_at(&invites, &invite, (FRIEND, 2), None, now);
     assert_eq!(go(again(later(590))), token);
     assert_eq!(again(later(601)), Answer::Waiting);
-    assert!(!invites.admit(&FRIEND, &FRIEND, false));
+    assert!(!admit(&invites, &FRIEND, &FRIEND, false));
     assert!(np.list().is_empty());
 }
 
@@ -225,16 +232,16 @@ fn only_an_approved_fingerprint_gets_a_record() {
     let record = [0x11; 32];
     ask(&invites, &invite, FRIEND);
     assert!(
-        !invites.admit(&FRIEND, &record, false),
+        !admit(&invites, &FRIEND, &record, false),
         "claimed, not approved"
     );
     assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
     assert!(
-        !invites.admit(&[0xee; 32], &record, false),
+        !admit(&invites, &[0xee; 32], &record, false),
         "another certificate"
     );
     assert!(np.list().is_empty());
-    assert!(invites.admit(&FRIEND, &record, false));
+    assert!(admit(&invites, &FRIEND, &record, false));
     let [rec] = &np.list()[..] else {
         panic!("one record")
     };
@@ -243,7 +250,7 @@ fn only_an_approved_fingerprint_gets_a_record() {
     assert_eq!(rec.expires_unix, Some(invite.expires_unix));
     assert_eq!(rec.invite.as_deref(), Some(&*invite.id));
     // The approval is used up.
-    assert!(!invites.admit(&FRIEND, &record, false));
+    assert!(!admit(&invites, &FRIEND, &record, false));
 }
 
 #[test]
@@ -402,7 +409,7 @@ fn a_friend_who_comes_back_keeps_the_display_settings_the_operator_changed() {
 
     let back = ask_at(&invites, &invite, (FRIEND, 2), Some(token), Instant::now());
     assert_eq!(go(back), token);
-    assert!(invites.admit(&FRIEND, &FRIEND, true));
+    assert!(admit(&invites, &FRIEND, &FRIEND, true));
     assert_eq!(shown(&invites), kept);
     // Its access ended, and the operator approves it anew.
     end(&invites, &np, &invite);
@@ -693,6 +700,229 @@ fn an_approval_that_lapsed_admits_nobody() {
         until: Instant::now(),
         rejoin: [3; 16],
     };
-    assert!(!invites.admit(&FRIEND, &FRIEND, false));
+    assert!(!admit(&invites, &FRIEND, &FRIEND, false));
     assert!(np.list().is_empty());
+}
+
+/// Only a device that was let in through an invite and dials from the internet needs its seat's
+/// host to open a path to it.
+#[test]
+fn a_seat_s_host_is_asked_for_an_invited_device_on_the_internet() {
+    use std::sync::atomic::AtomicBool;
+    let off = Arc::new(AtomicBool::new(false));
+    let refused = off.clone();
+    let invites = Invites::open(
+        crate::test_support::scratch().join("invites.json"),
+        chosen,
+        move || {
+            refused
+                .load(Ordering::Relaxed)
+                .then_some(Code("invite_seats"))
+        },
+        LinkHost { pq: "", name: "PC" },
+        store(),
+        super::tests::displays(),
+    );
+    let invite = invites.create(in_an_hour(), GRANT).unwrap();
+    let asked = |device: [u8; 32], from: &str| {
+        let ask = invites.path_ask(&device, from.parse().unwrap());
+        ask.map(|ask| serde_json::to_value(ask).unwrap())
+    };
+    let with_tag = |invite: &Invite, id: u8| {
+        let tag = Keys::new(&invite.secret).punch_tag(&[id; 16]);
+        let tag = hex::encode(tag);
+        serde_json::json!({ "server": "33.0.0.7:9770", "device": "9.9.9.9:5000", "tag": tag })
+    };
+    let outside = "9.9.9.9:5000";
+
+    ask(&invites, &invite, FRIEND);
+    invites.state().server_addr = Some("33.0.0.7:9770".parse().unwrap());
+    assert_eq!(asked(FRIEND, outside), None, "it waits for the operator");
+    assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
+    assert_eq!(asked(FRIEND, outside), Some(with_tag(&invite, 1)));
+    assert!(admit(&invites, &FRIEND, &FRIEND, false));
+    assert_eq!(asked(FRIEND, outside), Some(with_tag(&invite, 1)));
+
+    assert_eq!(asked([0xee; 32], outside), None, "another certificate");
+    for near in [
+        "192.168.1.7:5000",
+        "10.0.0.3:5000",
+        "100.64.0.9:5000",
+        "169.254.7.7:5000",
+        "[2606:4700::1]:5000",
+    ] {
+        assert_eq!(asked(FRIEND, near), None, "{near}");
+    }
+    off.store(true, Ordering::Relaxed);
+    assert_eq!(asked(FRIEND, outside), None, "the host takes no part");
+    off.store(false, Ordering::Relaxed);
+
+    // It came back through another invite, so its app sends that knock's tag.
+    let next = invites.create(in_an_hour(), GRANT).unwrap();
+    let token = invites.state().devices[0].rejoin;
+    ask_at(&invites, &next, (FRIEND, 2), Some(token), Instant::now());
+    assert_eq!(asked(FRIEND, outside), Some(with_tag(&next, 2)));
+
+    invites.state().server_addr = None;
+    assert_eq!(asked(FRIEND, outside), None, "no invite server");
+}
+
+/// How a door, which only Linux has, lets a friend in. Time is the test's.
+#[cfg(target_os = "linux")]
+mod door {
+    use super::*;
+    use crate::seats::hosts::{Answer as OwnerAnswer, Forwarded, Target};
+
+    /// The owner's host as a door reaches it.
+    struct OwnersHost {
+        np: Arc<NativePairing>,
+        /// The device's row there.
+        row: Mutex<ClientOverlay>,
+        /// Its answer to a write, `None` while it isn't running.
+        takes: Option<u16>,
+        /// The method and the route of each call, and whether a pairing record existed by then.
+        asked: Mutex<Vec<(String, String, bool)>>,
+    }
+
+    impl Seats for OwnersHost {
+        fn call(&self, target: &Target, call: Forwarded, _: &crate::seats::Turn) -> OwnerAnswer {
+            assert!(*target == Target::Owner && !call.start, "it wakes no one");
+            let paired = !self.np.list().is_empty();
+            let asked = (call.method.clone(), call.target, paired);
+            self.asked.lock().unwrap().push(asked);
+            let mut row = self.row.lock().unwrap();
+            let json = Some("application/json".to_string());
+            match (&*call.method, self.takes) {
+                (_, None) => OwnerAnswer::Down,
+                ("PUT", Some(200)) => {
+                    assert_eq!(call.content_type, json);
+                    *row = serde_json::from_slice(&call.body).unwrap();
+                    OwnerAnswer::Reply(200, json, b"{}".to_vec())
+                }
+                ("PUT", Some(code)) => OwnerAnswer::Reply(code, json, Vec::new()),
+                _ => OwnerAnswer::Reply(200, json, serde_json::to_vec(&*row).unwrap()),
+            }
+        }
+
+        fn snapshot(&self) -> Arc<crate::seats::Snapshot> {
+            unreachable!("no call lists the seats")
+        }
+
+        fn ledger(&self) -> crate::seats::Snapshot {
+            unreachable!("no call lists the seats")
+        }
+
+        fn ask(
+            &self,
+            _: pf_seats::ipc::Command,
+        ) -> Result<pf_seats::ipc::CommandResult, pf_seats::ipc::ApiError> {
+            unreachable!("the supervisor is not asked")
+        }
+
+        fn sent_to(&self, _: &str) -> Vec<crate::seats::sent::Sent> {
+            unreachable!("no redirect record is read")
+        }
+    }
+
+    /// A door with the friend approved at an invite of `grant`, the owner's host that `takes` a
+    /// write, and the file of the door's copy.
+    fn door(grant: Grant, takes: Option<u16>) -> (Invites, Arc<OwnersHost>, Invite, PathBuf) {
+        let (mut invites, np, invite) = host(grant);
+        let copy = crate::test_support::scratch().join("display-settings.json");
+        let owner = Arc::new(OwnersHost {
+            np,
+            row: Mutex::default(),
+            takes,
+            asked: Mutex::default(),
+        });
+        invites.displays = Box::leak(Box::new(DisplayPolicyStore::following(copy.clone())));
+        invites.door = Some(owner.clone());
+        ask(&invites, &invite, FRIEND);
+        assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
+        (invites, owner, invite, copy)
+    }
+
+    /// Writes the door's copy as the supervisor does, with `row` for the friend.
+    fn copied(copy: &std::path::Path, row: ClientOverlay) {
+        let mut policy = crate::vdisplay::policy::DisplayPolicy::default();
+        policy.clients.insert(hex::encode(FRIEND), row);
+        std::fs::write(copy, serde_json::to_vec(&policy).unwrap()).unwrap();
+    }
+
+    /// On a door the owner's host writes the friend's display settings, and the friend is let in once
+    /// the door's copy shows them, or 4 s later.
+    #[tokio::test(start_paused = true)]
+    async fn a_door_lets_a_friend_in_once_its_copy_shows_the_row() {
+        let route = format!("display/clients/{}", hex::encode(FRIEND));
+        let calls = ["GET", "PUT"].map(|m| (m.to_string(), route.clone(), false));
+        for copied_after in [Some(1500), None] {
+            let (invites, owner, _, copy) = door(Grant::DEFAULT, Some(200));
+            let start = Instant::now();
+            let supervisor = async {
+                let Some(ms) = copied_after else { return };
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                assert!(owner.np.list().is_empty(), "the row comes first");
+                copied(&copy, owner.row.lock().unwrap().clone());
+            };
+            let (let_in, ()) = tokio::join!(invites.admit(&FRIEND, &FRIEND, false), supervisor);
+            assert!(let_in);
+            let ms = copied_after.unwrap_or(4000);
+            let took = start.elapsed().as_millis() as u64;
+            assert!((ms..ms + 200).contains(&took), "{took} for {ms}");
+            assert_eq!(*owner.asked.lock().unwrap(), calls);
+            assert_eq!(owner.np.list().len(), 1);
+            let row = serde_json::to_value(&*owner.row.lock().unwrap()).unwrap();
+            let shares = serde_json::json!({ "topology": "extend", "mode_conflict": "join" });
+            assert_eq!(row, shares);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_friend_waits_outside_while_the_owner_s_host_takes_no_write() {
+        for takes in [Some(500), None] {
+            let (invites, owner, ..) = door(Grant::DEFAULT, takes);
+            assert!(!invites.admit(&FRIEND, &FRIEND, false).await);
+            assert!(owner.np.list().is_empty());
+            let approved = invites.list()[0].asking().any(|k| k.approved());
+            assert!(approved, "the next connect asks no operator");
+        }
+    }
+
+    /// The operator closes the invite while the door waits for its copy.
+    #[tokio::test(start_paused = true)]
+    async fn an_invite_closed_during_the_wait_lets_nobody_in() {
+        let (invites, owner, invite, _) = door(Grant::DEFAULT, Some(200));
+        let operator = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(invites.close(&invite.id).unwrap());
+        };
+        let (let_in, ()) = tokio::join!(invites.admit(&FRIEND, &FRIEND, false), operator);
+        assert!(!let_in && owner.np.list().is_empty());
+    }
+
+    /// Two connections of one device at once: the second finds the approval used up by the first.
+    #[tokio::test(start_paused = true)]
+    async fn a_second_connection_during_the_wait_is_let_in_too() {
+        let (invites, owner, _, _) = door(Grant::DEFAULT, Some(200));
+        let connect = || invites.admit(&FRIEND, &FRIEND, false);
+        assert_eq!(tokio::join!(connect(), connect()), (true, true));
+        assert_eq!(owner.np.list().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_door_writes_no_row_over_one_or_for_a_screen_of_its_own() {
+        let mut kept = ClientOverlay::default();
+        kept.mode_conflict = Some(ModeConflict::Reject);
+        let (invites, owner, _, copy) = door(Grant::DEFAULT, Some(200));
+        *owner.row.lock().unwrap() = kept.clone();
+        copied(&copy, kept.clone());
+        assert!(invites.admit(&FRIEND, &FRIEND, false).await);
+        assert_eq!(*owner.row.lock().unwrap(), kept);
+        assert_eq!(owner.asked.lock().unwrap().len(), 1, "read, not written");
+
+        let (invites, owner, ..) = door(GRANT, None);
+        assert!(invites.admit(&FRIEND, &FRIEND, false).await);
+        assert!(owner.asked.lock().unwrap().is_empty());
+        assert_eq!(owner.np.list().len(), 1);
+    }
 }

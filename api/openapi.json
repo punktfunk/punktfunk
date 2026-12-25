@@ -3611,7 +3611,7 @@
           "invites"
         ],
         "summary": "Make a friend invite",
-        "description": "The host registers it at the invite server at once. Refused while no server is chosen, while\nthe host lets devices in without pairing, and on a box with seats.",
+        "description": "The host registers it at the invite server at once. Refused while no server is chosen, while\nthe host lets devices in without pairing, and on a seat's host.",
         "operationId": "createInvite",
         "requestBody": {
           "content": {
@@ -3676,6 +3676,89 @@
           },
           "503": {
             "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/invites/path": {
+      "post": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Open the path of an invited device to this seat",
+        "description": "The box's host asks it of a seat's host before it sends the device there. The seat's host\npunches to the device for five seconds and answers with its own public address.",
+        "operationId": "openInvitePath",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenInvitePath"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Where the device reaches this seat",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitePath"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An address that is no IPv4 address with a port, or a tag that is not 16 hex characters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This host is no seat's host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The invite server didn't answer within two seconds, or eight other devices are punched to already",
             "content": {
               "application/json": {
                 "schema": {
@@ -17804,6 +17887,20 @@
           }
         }
       },
+      "InvitePath": {
+        "type": "object",
+        "description": "The path a seat's host opened for an invited device.",
+        "required": [
+          "addr"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string",
+            "description": "The IPv4 address and port the invite server sees this host's stream socket at. The device\nconnects there.",
+            "example": "192.0.2.14:9779"
+          }
+        }
+      },
       "InviteState": {
         "type": "string",
         "description": "Whether a friend who opens the link now can reach this host.",
@@ -19115,6 +19212,32 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "OpenInvitePath": {
+        "type": "object",
+        "description": "The invited device the box's host is about to send to this seat, and the invite server to ask.",
+        "required": [
+          "server",
+          "device",
+          "tag"
+        ],
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The IPv4 address and port the device's connection to the box's host comes from.",
+            "example": "198.51.100.20:40112"
+          },
+          "server": {
+            "type": "string",
+            "description": "The invite server's IPv4 address and port.",
+            "example": "203.0.113.9:9770"
+          },
+          "tag": {
+            "type": "string",
+            "description": "The punch tag of the device's knock: 16 hex characters.",
+            "example": "0011223344556677"
           }
         }
       },

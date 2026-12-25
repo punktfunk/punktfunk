@@ -136,6 +136,8 @@
 	"apierr_host_settings_not_saved": "Die Host-Einstellungen konnten nicht gespeichert werden",
 	"apierr_invite_no_server": "Wähle zuerst in den Host-Einstellungen einen Einladungsserver aus.",
 	"apierr_invite_knock_gone": "Dieses Gerät fragt nicht mehr an. Dein Freund kann den Link noch einmal öffnen.",
+	"apierr_invite_path_no_answer": "Der Einladungsserver hat dem Host dieses Seats nicht geantwortet",
+	"apierr_invite_path_not_seat": "Nur der Host eines Seats öffnet einem eingeladenen Gerät den Weg",
 	"apierr_invite_pairing_off": "Dieser Host lässt Geräte ohne Kopplung zu und kann deshalb keine Einladungen erstellen. Schalte die Kopplung zuerst wieder ein.",
 	"apierr_invite_seats": "Auf einem Host mit Seats funktionieren Einladungen nicht.",
 	"apierr_invite_server_invalid": "Das ist keine Adresse eines Einladungsservers. Gib seinen Namen ein und, falls nötig, nach einem Doppelpunkt den Port.",

@@ -5,7 +5,7 @@ use super::server::{run, REGISTER_EVERY};
 use super::*;
 use pf_invite::relay::{Config, Relay};
 use pf_invite::Message;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 
 pub(super) const GRANT: Grant = Grant {
@@ -219,6 +219,10 @@ fn an_unanswered_packet_is_sent_again_after_a_growing_wait() {
     assert_eq!(backoff(u32::MAX, every), every);
 }
 
+/// The address of the router in front of a host ([`FakeServer::put_behind_a_router`]): one for
+/// documentation, which no device dials.
+const ROUTER: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+
 /// An invite server on a loopback socket, with a clock the test can move on.
 pub(crate) struct FakeServer {
     pub(crate) addr: SocketAddr,
@@ -226,7 +230,11 @@ pub(crate) struct FakeServer {
     start: std::time::Instant,
     skew: Mutex<Duration>,
     /// The kinds of packet that arrived, in order.
-    got: Mutex<Vec<&'static str>>,
+    pub(super) got: Mutex<Vec<&'static str>>,
+    /// Where each packet in `got` came from.
+    from: Mutex<Vec<SocketAddr>>,
+    /// The host the server sees at [`ROUTER`].
+    behind: Mutex<Option<SocketAddr>>,
     /// Every packet it sent, in order.
     sent: Mutex<Vec<Vec<u8>>>,
 }
@@ -244,6 +252,8 @@ impl FakeServer {
             start: std::time::Instant::now(),
             skew: Mutex::default(),
             got: Mutex::default(),
+            from: Mutex::default(),
+            behind: Mutex::default(),
             sent: Mutex::default(),
         });
         let this = server.clone();
@@ -251,6 +261,7 @@ impl FakeServer {
             let mut buf = [0; 2048];
             while let Ok((len, from)) = socket.recv_from(&mut buf) {
                 this.got.lock().unwrap().push(kind(&buf[..len]));
+                this.from.lock().unwrap().push(from);
                 if !answers {
                     continue;
                 }
@@ -265,10 +276,33 @@ impl FakeServer {
 
     fn handle(&self, from: SocketAddr, datagram: &[u8]) -> Vec<(SocketAddr, Vec<u8>)> {
         let now = self.start.elapsed() + *self.skew.lock().unwrap();
+        let behind = *self.behind.lock().unwrap();
+        let outside = |host: SocketAddr| SocketAddr::new(ROUTER, host.port());
+        let seen = behind.filter(|host| *host == from).map_or(from, outside);
         let mut out = Vec::new();
         let mut relay = self.relay.lock().unwrap();
-        relay.handle(now, from, datagram, &mut out);
+        relay.handle(now, seen, datagram, &mut out);
+        if let Some(host) = behind {
+            let to_host = out.iter_mut().filter(|(to, _)| *to == outside(host));
+            to_host.for_each(|(to, _)| *to = host);
+        }
         out
+    }
+
+    /// Shows the server `host` at the address of a router of its own. A device on this machine
+    /// then shares no router with it, so the two meet at the address the server saw the device
+    /// at, and not at an address of the machine's network.
+    pub(crate) fn put_behind_a_router(&self, host: SocketAddr) {
+        *self.behind.lock().unwrap() = Some(host);
+    }
+
+    /// The kinds of packet that came from this machine's socket on `port`, in order.
+    pub(crate) fn got_from(&self, port: u16) -> Vec<&'static str> {
+        let (got, from) = (self.got.lock().unwrap(), self.from.lock().unwrap());
+        let all = got.iter().zip(from.iter());
+        all.filter(|(_, from)| from.port() == port)
+            .map(|(kind, _)| *kind)
+            .collect()
     }
 
     /// What it passed on to the devices of the invite with `keys`, in order.
@@ -319,7 +353,7 @@ fn kind(datagram: &[u8]) -> &'static str {
 pub(crate) struct FakeHost {
     pub(crate) invites: Arc<Invites>,
     setting: Arc<Mutex<String>>,
-    refused: Arc<Mutex<Option<Code>>>,
+    pub(super) refused: Arc<Mutex<Option<Code>>>,
     pub(crate) addr: SocketAddr,
     _endpoint: quinn::Endpoint,
 }
@@ -358,9 +392,20 @@ impl FakeHost {
         }
     }
 
+    /// Waits until the loop takes asks for a path.
+    pub(crate) async fn opens_paths(&self) {
+        let ready = || self.invites.asks.lock().unwrap().is_some();
+        eventually("the loop runs", ready).await;
+    }
+
     fn state(&self) -> InviteState {
         self.invites.list()[0].state()
     }
+}
+
+/// Whether the name of the invite server resolved, which a seat's host is told.
+pub(crate) fn knows_server(invites: &Invites) -> bool {
+    invites.state().server_addr.is_some()
 }
 
 pub(crate) async fn eventually(what: &str, holds: impl Fn() -> bool) {
@@ -457,14 +502,15 @@ async fn another_server_setting_unregisters_the_invites_at_the_old_one() {
     eventually("at the new server", || new.knows(&invite)).await;
 }
 
-/// Seats that turn on while the host runs stop the registration, and off again renew it.
+/// A reason to take no part in invites that comes while the host runs ends the registration, and
+/// its passing renews it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_host_that_begins_to_refuse_leaves_the_server() {
     let server = FakeServer::start(true);
     let host = FakeHost::start(&server, Duration::from_millis(100));
     let invite = host.invites.create(in_an_hour(), GRANT).unwrap();
     eventually("registered", || server.knows(&invite)).await;
-    *host.refused.lock().unwrap() = Some(Code("invite_seats"));
+    *host.refused.lock().unwrap() = Some(Code("invite_pairing_off"));
     eventually("forgotten", || !server.knows(&invite)).await;
     let sent = server.got.lock().unwrap().len();
     tokio::time::sleep(Duration::from_millis(500)).await;

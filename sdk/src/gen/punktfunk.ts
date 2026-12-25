@@ -187,6 +187,10 @@ export type InviteState = "connecting" | "registered" | "no_answer"
 export const InviteState = Schema.Literals(["connecting", "registered", "no_answer"]).annotate({ "description": "Whether a friend who opens the link now can reach this host.", "identifier": "InviteState" })
 export type CreateInvite = { readonly "expires_in_secs"?: number | null, readonly "grants"?: number | null, readonly "lifetime_secs"?: number | null, readonly "shares_screen"?: boolean | null, readonly "until_disconnect"?: boolean | null, readonly "until_invite_ends"?: boolean | null } & { readonly [x: string]: Schema.Json }
 export const CreateInvite = Schema.StructWithRest(Schema.Struct({ "expires_in_secs": Schema.optionalKey(Schema.Union([Schema.Number.annotate({ "format": "int64" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" })), Schema.Null]).annotate({ "description": "Seconds a device keeps its access, counted from when it is let in." })), "grants": Schema.optionalKey(Schema.Union([Schema.Number.annotate({ "format": "int32" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" })), Schema.Null]).annotate({ "description": "Grant mask for each device let in. Default: a controller only. Reserved bits are refused\n(400)." })), "lifetime_secs": Schema.optionalKey(Schema.Union([Schema.Number.annotate({ "format": "int64" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(1).annotate({ "expected": "a value greater than or equal to 1" })).check(Schema.isLessThanOrEqualTo(604800).annotate({ "expected": "a value less than or equal to 604800" })), Schema.Null]).annotate({ "description": "Seconds until the invite ends. Default 86400, a day; 604800, seven days, at most.", "examples": [86400] })), "shares_screen": Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Null]).annotate({ "description": "A device let in joins the stream that is live. While none is, it gets a screen of its own,\nand the host's monitors stay on. Default: true. Saved as the device's display settings when\nit is let in, unless it has some. `false` saves none: the host's own settings apply." })), "until_disconnect": Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Null]).annotate({ "description": "End a device's access once it disconnects. Needs `grants` or `expires_in_secs`." })), "until_invite_ends": Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Null]).annotate({ "description": "End a device's access with the invite. Default: true, unless `expires_in_secs` or\n`until_disconnect` ends it, and refused (400) beside those. `false` with neither is access\nwithout an end." })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "How long the invite is open and what it gives. An empty body gives a controller only, for as\nlong as the invite, and shares the operator's stream.", "identifier": "CreateInvite" })
+export type OpenInvitePath = { readonly "device": string, readonly "server": string, readonly "tag": string } & { readonly [x: string]: Schema.Json }
+export const OpenInvitePath = Schema.StructWithRest(Schema.Struct({ "device": Schema.String.annotate({ "description": "The IPv4 address and port the device's connection to the box's host comes from.", "examples": ["198.51.100.20:40112"] }), "server": Schema.String.annotate({ "description": "The invite server's IPv4 address and port.", "examples": ["203.0.113.9:9770"] }), "tag": Schema.String.annotate({ "description": "The punch tag of the device's knock: 16 hex characters.", "examples": ["0011223344556677"] }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "The invited device the box's host is about to send to this seat, and the invite server to ask.", "identifier": "OpenInvitePath" })
+export type InvitePath = { readonly "addr": string } & { readonly [x: string]: Schema.Json }
+export const InvitePath = Schema.StructWithRest(Schema.Struct({ "addr": Schema.String.annotate({ "description": "The IPv4 address and port the invite server sees this host's stream socket at. The device\nconnects there.", "examples": ["192.0.2.14:9779"] }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "The path a seat's host opened for an invited device.", "identifier": "InvitePath" })
 export type Artwork = { readonly "header"?: string | null, readonly "hero"?: string | null, readonly "logo"?: string | null, readonly "portrait"?: string | null } & { readonly [x: string]: Schema.Json }
 export const Artwork = Schema.StructWithRest(Schema.Struct({ "header": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null]).annotate({ "description": "Steam `header.jpg` — the universal fallback." })), "hero": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null]).annotate({ "description": "Steam `library_hero.jpg`." })), "logo": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null]).annotate({ "description": "Steam `logo.png`." })), "portrait": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null]).annotate({ "description": "Steam `library_600x900.jpg`." })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "Cover art. The client prefers `portrait` for a grid and falls back to `header`\nwhen a title has no 600×900 capsule (common for older Steam apps).", "identifier": "Artwork" })
 export type InstallState = "missing" | "installed"
@@ -1108,6 +1112,20 @@ export type CreateInvite500 = ApiError
 export const CreateInvite500 = ApiError
 export type CreateInvite503 = ApiError
 export const CreateInvite503 = ApiError
+export type OpenInvitePathRequestJson = OpenInvitePath
+export const OpenInvitePathRequestJson = OpenInvitePath
+export type OpenInvitePath200 = InvitePath
+export const OpenInvitePath200 = InvitePath
+export type OpenInvitePath400 = ApiError
+export const OpenInvitePath400 = ApiError
+export type OpenInvitePath401 = ApiError
+export const OpenInvitePath401 = ApiError
+export type OpenInvitePath409 = ApiError
+export const OpenInvitePath409 = ApiError
+export type OpenInvitePath503 = ApiError
+export const OpenInvitePath503 = ApiError
+export type OpenInvitePath504 = ApiError
+export const OpenInvitePath504 = ApiError
 export type CloseInvite401 = ApiError
 export const CloseInvite401 = ApiError
 export type CloseInvite404 = ApiError
@@ -3050,6 +3068,18 @@ export const make = (
       "409": decodeError("CreateInvite409", CreateInvite409),
       "500": decodeError("CreateInvite500", CreateInvite500),
       "503": decodeError("CreateInvite503", CreateInvite503),
+      orElse: unexpectedStatus
+    }))
+    ),
+    "openInvitePath": (options: Parameters<Punktfunk["openInvitePath"]>[0]) => HttpClientRequest.post("/api/v1/invites/path").pipe(
+      HttpClientRequest.bodyJsonUnsafe(options.payload),
+      withResponse(options.config)(HttpClientResponse.matchStatus({
+      "2xx": decodeSuccess(OpenInvitePath200),
+      "400": decodeError("OpenInvitePath400", OpenInvitePath400),
+      "401": decodeError("OpenInvitePath401", OpenInvitePath401),
+      "409": decodeError("OpenInvitePath409", OpenInvitePath409),
+      "503": decodeError("OpenInvitePath503", OpenInvitePath503),
+      "504": decodeError("OpenInvitePath504", OpenInvitePath504),
       orElse: unexpectedStatus
     }))
     ),
@@ -5089,11 +5119,19 @@ readonly "listInvites": {
   }
   /**
 * The host registers it at the invite server at once. Refused while no server is chosen, while
-* the host lets devices in without pairing, and on a box with seats.
+* the host lets devices in without pairing, and on a seat's host.
 */
 readonly "createInvite": {
     <Config extends OperationConfig | undefined = undefined>(options: { readonly payload: typeof CreateInviteRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<typeof CreateInvite201.Type, Config>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"CreateInvite400", typeof CreateInvite400.Type> | PunktfunkError<"CreateInvite401", typeof CreateInvite401.Type> | PunktfunkError<"CreateInvite409", typeof CreateInvite409.Type> | PunktfunkError<"CreateInvite500", typeof CreateInvite500.Type> | PunktfunkError<"CreateInvite503", typeof CreateInvite503.Type>>;
     <Config extends OperationConfig | undefined = undefined>(options: { readonly payload: typeof CreateInviteRequestJson.Encoded; readonly config?: Config | undefined }): Effect.Effect<WithOptionalResponse<typeof CreateInvite201.Type, Config | undefined>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"CreateInvite400", typeof CreateInvite400.Type> | PunktfunkError<"CreateInvite401", typeof CreateInvite401.Type> | PunktfunkError<"CreateInvite409", typeof CreateInvite409.Type> | PunktfunkError<"CreateInvite500", typeof CreateInvite500.Type> | PunktfunkError<"CreateInvite503", typeof CreateInvite503.Type>>;
+  }
+  /**
+* The box's host asks it of a seat's host before it sends the device there. The seat's host
+* punches to the device for five seconds and answers with its own public address.
+*/
+readonly "openInvitePath": {
+    <Config extends OperationConfig | undefined = undefined>(options: { readonly payload: typeof OpenInvitePathRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<typeof OpenInvitePath200.Type, Config>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"OpenInvitePath400", typeof OpenInvitePath400.Type> | PunktfunkError<"OpenInvitePath401", typeof OpenInvitePath401.Type> | PunktfunkError<"OpenInvitePath409", typeof OpenInvitePath409.Type> | PunktfunkError<"OpenInvitePath503", typeof OpenInvitePath503.Type> | PunktfunkError<"OpenInvitePath504", typeof OpenInvitePath504.Type>>;
+    <Config extends OperationConfig | undefined = undefined>(options: { readonly payload: typeof OpenInvitePathRequestJson.Encoded; readonly config?: Config | undefined }): Effect.Effect<WithOptionalResponse<typeof OpenInvitePath200.Type, Config | undefined>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"OpenInvitePath400", typeof OpenInvitePath400.Type> | PunktfunkError<"OpenInvitePath401", typeof OpenInvitePath401.Type> | PunktfunkError<"OpenInvitePath409", typeof OpenInvitePath409.Type> | PunktfunkError<"OpenInvitePath503", typeof OpenInvitePath503.Type> | PunktfunkError<"OpenInvitePath504", typeof OpenInvitePath504.Type>>;
   }
   /**
 * Its link stops working at once, the invite server forgets it, and no device comes back through

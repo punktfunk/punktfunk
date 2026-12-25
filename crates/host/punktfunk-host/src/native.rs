@@ -464,6 +464,7 @@ pub(crate) async fn serve(
         host_pq: pq_fingerprint,
         vr: vr.clone(),
         mgmt_port,
+        invites: invites.clone(),
     };
     // Secondary tier: a port it cannot bind must not take the streaming host down. Loud, though.
     if let Some(plane) = web {
@@ -473,7 +474,6 @@ pub(crate) async fn serve(
     let at = Arc::new(Accepting {
         fingerprint,
         pairing_clocks: PairingClocks::default(),
-        invites,
         sem,
         turns: accept::Turns::default(),
         accepted: std::sync::atomic::AtomicU32::new(0),
@@ -598,8 +598,6 @@ fn advertise(
 struct Accepting {
     fingerprint: [u8; 32],
     pairing_clocks: PairingClocks,
-    /// The friend invites, whose approved devices the pairing gate lets in.
-    invites: Option<Arc<crate::invites::Invites>>,
     /// The session slots, shared with the browser plane.
     sem: Arc<tokio::sync::Semaphore>,
     /// The plane's accepts, IPv4 and IPv6 together.
@@ -677,6 +675,7 @@ async fn serve_connection(
         host_pq,
         vr,
         mgmt_port,
+        invites,
         ..
     } = host;
     // `serve_session` takes the slot once the peer has spoken: released while a knock is parked,
@@ -691,7 +690,7 @@ async fn serve_connection(
         &np,
         &profiles,
         &at.pairing_clocks,
-        at.invites.as_deref(),
+        invites,
         stats,
         vr,
         mgmt_port,
@@ -1257,7 +1256,7 @@ async fn serve_session(
     np_arc: &Arc<NativePairing>,
     profiles: &Arc<crate::profiles::Profiles>,
     pairing_clocks: &PairingClocks,
-    invites: Option<&crate::invites::Invites>,
+    invites: Option<Arc<crate::invites::Invites>>,
     stats: Arc<StatsRecorder>,
     vr: Option<Arc<stream::vr::VrHost>>,
     mgmt_port: u16,
@@ -1329,8 +1328,10 @@ async fn serve_session(
             .unwrap_or(false);
         // The operator may have approved this device's knock through an invite. That approval
         // names a certificate, and this handshake proved the one `presented_fingerprint` names.
-        let authorized = match (invites, conn.presented_fingerprint(), &fp) {
-            (Some(invites), Some(proven), Some(record)) => invites.admit(&proven, record, paired),
+        let authorized = match (&invites, conn.presented_fingerprint(), &fp) {
+            (Some(invites), Some(proven), Some(record)) => {
+                invites.admit(&proven, record, paired).await
+            }
             _ => paired,
         };
         if let Some(fp) = fp.filter(|_| authorized && !paired) {
@@ -1436,6 +1437,7 @@ async fn serve_session(
         host_pq,
         vr,
         mgmt_port,
+        invites,
     };
     let data_plane = DataPlane::Shared(
         conn.v2()
@@ -1590,6 +1592,9 @@ pub(crate) struct SessionHost {
     pub(crate) vr: Option<Arc<stream::vr::VrHost>>,
     /// The management API's port, which each `Welcome` names; `0` on a host without one.
     pub(crate) mgmt_port: u16,
+    /// The friend invites: the pairing gate lets in the devices approved through them, and
+    /// placement finds the ones that came through one.
+    pub(crate) invites: Option<Arc<crate::invites::Invites>>,
 }
 
 impl SessionHost {
@@ -1627,6 +1632,7 @@ impl SessionHost {
             host_pq: [0; 32],
             vr: None,
             mgmt_port: 0,
+            invites: None,
         }
     }
 }
@@ -1810,9 +1816,13 @@ async fn admit_here(
     .await?;
     host.profiles.touch(&resolved.id);
     if let Some(sent) = placed {
-        // Every redirect record is held, so each one ends when its device leaves.
+        // Every redirect record is held, so each one ends when its device leaves. A "this session"
+        // grant and a friend invite last while their device plays, so the count is held too.
         if let (Some(fp), Some(sent)) = (fp_hex, sent) {
-            let count = session.filter(|_| host.np.is_session_only(&fp));
+            let invites = host.invites.as_deref();
+            let count = session.filter(|_| {
+                host.np.is_session_only(&fp) || invites.is_some_and(|i| i.has_let_in(&fp))
+            });
             hold_while_on_seat((count, presence), fp, sent, false);
         }
         return Ok(None);
@@ -2642,7 +2652,8 @@ fn display_half(
 /// announced an unlock ([`start_for_dial`]) when `unlocked` (that unlock opened the profile's
 /// lock) or when a wake would start it for this device ([`crate::seats::wake::may_wake`]). A
 /// browser waits for its seat's browser plane ([`await_browser_plane`]), and a relayed one is
-/// refused at a person's own Linux account.
+/// refused at a person's own Linux account. A device that came through a friend invite waits for
+/// its seat's host to open a path to it ([`path_ask`]).
 /// `Some` when the session ended in a redirect, with the redirect record made once the redirect
 /// left (none for a device with no fingerprint); `None` when it plays here.
 pub(crate) async fn place_profile(
@@ -2711,23 +2722,36 @@ pub(crate) async fn place_profile(
         .row_of(&resolved.os_account)
         .and_then(|id| snap.seat(id))
         .filter(|(s, _)| s.runtime.state == pf_seats::RuntimeState::Running);
-    let plane = if let Some((seat, _)) = running.filter(|_| browser) {
-        let wait = if seat_started {
-            STARTED_PLANE_WAIT
-        } else {
-            RUNNING_PLANE_WAIT
-        };
-        match await_browser_plane(conn, send, seat.clone(), wait).await {
-            Ok(plane) => plane,
-            Err(e) => {
-                if let Some(claim) = claim {
-                    unlock::watch_left(seats, claim, false);
-                }
-                return Err(e);
-            }
-        }
+    let wait = if seat_started {
+        STARTED_PLANE_WAIT
     } else {
-        None
+        RUNNING_PLANE_WAIT
+    };
+    let to_open = path_ask(
+        host,
+        browser,
+        conn.presented_fingerprint(),
+        conn.remote_address(),
+    );
+    let by_invite = to_open.is_some();
+    // Before `place`, which holds the seat for the device it redirects.
+    let answered = match (running, to_open) {
+        (Some((seat, _)), _) if browser => await_browser_plane(conn, send, seat.clone(), wait)
+            .await
+            .map(|plane| (plane, None)),
+        (Some((seat, _)), Some(of)) => await_path(conn, send, seat.clone(), wait, of)
+            .await
+            .map(|path| (None, path)),
+        _ => Ok((None, None)),
+    };
+    let (plane, path) = match answered {
+        Ok(answered) => answered,
+        Err(e) => {
+            if let Some(claim) = claim {
+                unlock::watch_left(seats, claim, false);
+            }
+            return Err(e);
+        }
     };
     let who = resolved.clone();
     // The row `place` redirects to, and the device it redirects.
@@ -2745,8 +2769,9 @@ pub(crate) async fn place_profile(
             joins,
             browser,
             pq,
+            by_invite,
         };
-        place(&who, &asker, &snap, plane)
+        place(&who, &asker, &snap, plane, path)
     })
     .await
     .context("placement task")?;
@@ -2775,9 +2800,22 @@ pub(crate) async fn place_profile(
     }
 }
 
+/// What the seat's host is asked for a device that proved `proven` and dialed from `from`, when it
+/// came through a friend invite. A browser never did.
+fn path_ask(
+    host: &SessionHost,
+    browser: bool,
+    proven: Option<[u8; 32]>,
+    from: std::net::SocketAddr,
+) -> Option<crate::invites::knocks::PathAsk> {
+    let invites = host.invites.as_deref().filter(|_| !browser)?;
+    invites.path_ask(&proven?, from)
+}
+
 /// How long a browser waits for the browser plane of the seat its own dial started. The seat runs
 /// once its management port is up, and the plane binds after that: at the seat host's next look at
 /// the box's switch (1 s), or 5 s later when the port was still held. 15 s covers two such retries.
+/// A device that came through a friend invite waits as long for its path.
 const STARTED_PLANE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// The same wait on a seat this dial didn't start: 8 s covers one retry. A seat whose plane stays
@@ -2793,16 +2831,20 @@ async fn await_browser_plane(
     seat: pf_seats::Seat,
     wait: std::time::Duration,
 ) -> Result<Option<serde_json::Value>> {
-    await_browser_plane_with(
-        conn,
-        send,
-        seat,
-        wait,
-        std::time::Duration::from_millis(500),
-        PENDING_EVERY,
-        crate::seats::placement::browser_plane,
-    )
-    .await
+    let plane = crate::seats::placement::browser_plane;
+    await_browser_plane_with(conn, send, seat, wait, SEAT_ASK_EVERY, PENDING_EVERY, plane).await
+}
+
+/// The path `seat`'s host opens as `of` asks, waited for as a browser's plane is.
+async fn await_path(
+    conn: &link::SessionLink,
+    send: &mut link::CtlSend,
+    seat: pf_seats::Seat,
+    wait: std::time::Duration,
+    of: crate::invites::knocks::PathAsk,
+) -> Result<Option<std::net::SocketAddrV4>> {
+    let path = move |seat: &pf_seats::Seat| crate::seats::placement::path(seat, &of);
+    await_seat_host(conn, send, seat, wait, SEAT_ASK_EVERY, PENDING_EVERY, path).await
 }
 
 /// [`await_browser_plane`] with its timings and its fetch, which a test sets.
@@ -2821,6 +2863,40 @@ where
     if seat.browser_port().is_none() {
         return Ok(None);
     }
+    let plane = move |seat: &pf_seats::Seat| {
+        fetch(seat).filter(|plane| crate::seats::placement::browser_plane_matches(plane, seat))
+    };
+    await_seat_host(
+        conn,
+        send,
+        seat,
+        wait_budget,
+        poll_every,
+        pending_every,
+        plane,
+    )
+    .await
+}
+
+/// How often a dial asks its seat's host again for what it waits for.
+const SEAT_ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// What `fetch` finds at `seat`'s host, asked at once and then every `poll_every`, with `Pending`
+/// to the client every `pending_every` meanwhile. `None` when it found nothing within
+/// `wait_budget`. Errs once the client is gone.
+async fn await_seat_host<T, F>(
+    conn: &link::SessionLink,
+    send: &mut link::CtlSend,
+    seat: pf_seats::Seat,
+    wait_budget: std::time::Duration,
+    poll_every: std::time::Duration,
+    pending_every: std::time::Duration,
+    fetch: F,
+) -> Result<Option<T>>
+where
+    T: Send + 'static,
+    F: Fn(&pf_seats::Seat) -> Option<T> + Send + Sync + 'static,
+{
     let fetch = Arc::new(fetch);
     let deadline = tokio::time::Instant::now() + wait_budget;
     let mut pending = tokio::time::interval(pending_every);
@@ -2830,24 +2906,22 @@ where
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
-            _ = conn.closed() => anyhow::bail!("client left while waiting for seat browser plane"),
+            _ = conn.closed() => anyhow::bail!("client left while waiting for its seat's host"),
             _ = pending.tick() => {
                 // Bounded: a peer that stops reading would hold the other arms with this one.
                 let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending {});
                 if !matches!(tokio::time::timeout(pending_every, sent).await, Ok(Ok(_))) {
-                    anyhow::bail!("client stopped reading while waiting for seat browser plane");
+                    anyhow::bail!("client stopped reading while waiting for its seat's host");
                 }
             }
             _ = poll.tick() => {
                 let s = seat.clone();
                 let fetch = Arc::clone(&fetch);
-                let plane = tokio::task::spawn_blocking(move || fetch(&s))
+                let found = tokio::task::spawn_blocking(move || fetch(&s))
                     .await
-                    .context("browser plane poll task")?;
-                if let Some(plane) = plane
-                    && crate::seats::placement::browser_plane_matches(&plane, &seat)
-                {
-                    return Ok(Some(plane));
+                    .context("seat host poll task")?;
+                if found.is_some() {
+                    return Ok(found);
                 }
                 if tokio::time::Instant::now() >= deadline {
                     return Ok(None);
@@ -2966,11 +3040,11 @@ pub(crate) fn hold_guests_kept_at_start(np: &Arc<NativePairing>) {
 }
 
 /// A redirected device plays on its seat after the redirect ended the door's own session. Holds
-/// `session`, a "this session" grant's count or a place on a locked profile's list, while the
-/// device plays on the seat `sent` names, so either outlasts the play and not the redirect. Only
-/// that seat is asked, never past [`SEAT_HOLD_CAP`] from `sent`'s start, and the redirect record
-/// ends with the hold. The grace after is the usual one. `landed` is true for a device already
-/// seen there.
+/// `session`, the session count of a "this session" grant or of an invited device, or a place on
+/// a locked profile's list, while the device plays on the seat `sent` names, so either outlasts
+/// the play and not the redirect. Only that seat is asked, never past [`SEAT_HOLD_CAP`] from
+/// `sent`'s start, and the redirect record ends with the hold. The grace after is the usual one.
+/// `landed` is true for a device already seen there.
 fn hold_while_on_seat(
     session: impl Send + 'static,
     fp: String,

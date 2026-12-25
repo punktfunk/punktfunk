@@ -7,7 +7,10 @@
 //! These devices never enter the queue of devices that knock over QUIC.
 
 use super::{Invite, Invites, Reply, State};
-use crate::vdisplay::policy::{ClientOverlay, DisplayPolicyStore, ModeConflict, Topology};
+use crate::seats::hosts::{Answer as HostAnswer, Forwarded, Target};
+use crate::seats::Caller;
+use crate::vdisplay::policy::{ClientOverlay, ModeConflict, Topology};
+use anyhow::Context;
 use pf_invite::seal::{Answer, Denial, Keys};
 use pf_invite::Addrs;
 use punktfunk_core::provenance::{is_cgnat, is_public_v4};
@@ -22,6 +25,10 @@ use tokio::time::Instant;
 pub(super) const KEPT: Duration = Duration::from_secs(600);
 /// Devices that wait for the operator at one invite, as many as the invite server forwards.
 const MAX_WAITING: usize = 8;
+/// How long a door waits for its copy of the display settings to show a row the owner's host
+/// holds: twice the 2 s between the supervisor's copies.
+const COPY_WAIT: Duration = Duration::from_secs(4);
+const COPY_POLL: Duration = Duration::from_millis(100);
 
 /// A device this host let in through an invite.
 #[derive(Clone, Serialize, Deserialize)]
@@ -73,6 +80,27 @@ impl Standing {
     }
 }
 
+/// What a seat's host is asked for a device that came through an invite, so that the routers
+/// between them let the two reach each other: the body of `POST invites/path`.
+#[derive(Serialize)]
+pub(crate) struct PathAsk {
+    /// The invite server.
+    server: SocketAddr,
+    /// Where the device's connection to this host comes from.
+    device: SocketAddr,
+    /// The tag of its knock's punch packets, as 16 hex characters.
+    tag: String,
+}
+
+/// Whether `ip` is an address on the internet. A test's device is on this machine.
+fn is_outside(ip: Ipv4Addr) -> bool {
+    is_public_v4(ip) || is_test(ip)
+}
+
+fn is_test(ip: Ipv4Addr) -> bool {
+    cfg!(test) && ip.is_loopback()
+}
+
 impl Knocker {
     /// The knock's id in the management API.
     pub(crate) fn id(&self) -> String {
@@ -96,14 +124,9 @@ impl Knocker {
     /// Where to punch. The device's local addresses count only when it sits behind the router
     /// this host sits behind, at `host`.
     pub(super) fn targets(&self, host: &Addrs) -> Vec<SocketAddr> {
-        // A test's device is on this machine.
-        let is_test = |ip: Ipv4Addr| cfg!(test) && ip.is_loopback();
         let ip = |addrs: &Addrs| addrs.v4.map(|a| *a.ip());
         let one_router = ip(host).is_some() && ip(host) == ip(&self.addrs);
-        let public = self.addrs.v4.filter(|a| {
-            let ip = *a.ip();
-            is_public_v4(ip) || is_test(ip)
-        });
+        let public = self.addrs.v4.filter(|a| is_outside(*a.ip()));
         let local = self.local.iter().filter(|a| match a {
             SocketAddr::V4(a) => {
                 let ip = *a.ip();
@@ -145,6 +168,21 @@ impl State {
         let mut asking = invite.knocks.iter();
         let k = asking.position(|k| k.asks() && k.id() == knock)?;
         self.invites[at].is_open().then_some((at, k))
+    }
+
+    /// The live approval of the device that proved `proven`: its invite, its knock there and its
+    /// rejoin token.
+    fn approved(&self, proven: &[u8; 32]) -> Option<(usize, usize, [u8; 16])> {
+        let now = Instant::now();
+        let mut open = self.invites.iter().enumerate().filter(|(_, i)| i.is_open());
+        open.find_map(|(at, i)| {
+            let mut knocks = i.knocks.iter();
+            let k = knocks.position(|k| k.fingerprint == *proven && k.approved())?;
+            match i.knocks[k].standing {
+                Standing::Approved { until, rejoin } if now < until => Some((at, k, rejoin)),
+                _ => None,
+            }
+        })
     }
 }
 
@@ -361,29 +399,40 @@ impl Invites {
     /// Whether the device of a completed QUIC handshake may in: `authorized` by its pairing
     /// record, or by a live approval of `proven`, the fingerprint of the certificate it proved.
     /// An approval writes the record `record` names, once, with the access of its invite, and
-    /// the display settings that go with it.
-    pub(crate) fn admit(&self, proven: &[u8; 32], record: &[u8; 32], authorized: bool) -> bool {
+    /// the display settings that go with it. Without those the device stays out, and its approval
+    /// stands.
+    pub(crate) async fn admit(
+        &self,
+        proven: &[u8; 32],
+        record: &[u8; 32],
+        authorized: bool,
+    ) -> bool {
         if self.unavailable().is_some() {
             return authorized;
         }
+        let approved_at = {
+            let state = self.state();
+            let approved = state.approved(proven).map(|(at, ..)| &state.invites[at]);
+            approved.map(|i| (i.id.clone(), i.grant.shares_screen))
+        };
+        let Some((id, shares_screen)) = approved_at else {
+            return authorized;
+        };
+        let record = hex::encode(record);
+        // First, so no device plays without them.
+        if shares_screen && !authorized {
+            if let Err(e) = self.share_screen(&record).await {
+                tracing::warn!(error = %format!("{e:#}"), "invited device's display settings not saved");
+                return false;
+            }
+        }
+        // The lock guards the invites and was free until here: the operator may have closed this
+        // one, and another connection of this device may have used the approval up.
         let mut state = self.state();
         let state = &mut *state;
-        let now = Instant::now();
-        let approved = state
-            .invites
-            .iter()
-            .enumerate()
-            .filter(|(_, i)| i.is_open())
-            .find_map(|(at, i)| {
-                let mut knocks = i.knocks.iter();
-                let k = knocks.position(|k| k.fingerprint == *proven && k.approved())?;
-                match i.knocks[k].standing {
-                    Standing::Approved { until, rejoin } if now < until => Some((at, k, rejoin)),
-                    _ => None,
-                }
-            });
-        let Some((at, k, rejoin)) = approved else {
-            return authorized;
+        let approved = state.approved(proven);
+        let Some((at, k, rejoin)) = approved.filter(|(at, ..)| state.invites[*at].id == id) else {
+            return authorized || self.in_force(&hex::encode(proven));
         };
         let invite = &mut state.invites[at];
         if !authorized {
@@ -391,14 +440,7 @@ impl Invites {
             let access = invite.grant.access(unix, invite.expires_unix);
             let ends_with = invite.grant.with_invite.then_some(invite.id.as_str());
             let name = &invite.knocks[k].name;
-            let record = hex::encode(record);
-            // First, so no device plays without them.
-            let shown = match invite.grant.shares_screen {
-                true => share_screen(self.displays, &record),
-                false => Ok(()),
-            };
-            let written =
-                shown.and_then(|()| self.np.admit_invited(name, &record, access, ends_with));
+            let written = self.np.admit_invited(name, &record, access, ends_with);
             if let Err(e) = written {
                 tracing::error!(error = %format!("{e:#}"), "invited device not saved");
                 return false;
@@ -422,6 +464,78 @@ impl Invites {
         state.devices.push(device);
         self.keep(state);
         true
+    }
+
+    /// Lets the device `record` join the stream that is live, and keeps the host's monitors on
+    /// when it connects while none is. A device that has display settings of its own keeps them.
+    /// On a door the owner's host writes them, and the wait ends once the door's copy shows them,
+    /// so placement and the seats read the same. A copy slower than [`COPY_WAIT`] is no failure.
+    async fn share_screen(&self, record: &str) -> anyhow::Result<()> {
+        let mut row = ClientOverlay::default();
+        row.mode_conflict = Some(ModeConflict::Join);
+        row.topology = Some(Topology::Extend);
+        let Some(seats) = &self.door else {
+            self.displays.update(|policy| {
+                let is_new = !policy.clients.contains_key(record);
+                if is_new {
+                    let row = row.console_write(None);
+                    policy.clients.insert(record.to_string(), row);
+                }
+                is_new
+            })?;
+            return Ok(());
+        };
+        let route = format!("display/clients/{record}");
+        // Wakes no one: a device that isn't let in yet starts nobody's session.
+        let ask =
+            |call| crate::mgmt::owner::call_seat(seats.clone(), Target::Owner, Caller::Admin, call);
+        let stored = body_of(ask(Forwarded::get(route.clone())).await)
+            .context("read the device's display settings on the owner's host")?;
+        // A device without a row reads as an empty one.
+        if serde_json::from_slice::<ClientOverlay>(&stored)?.is_empty() {
+            let write = Forwarded {
+                method: "PUT".into(),
+                content_type: Some("application/json".into()),
+                body: serde_json::to_vec(&row)?,
+                ..Forwarded::get(route)
+            };
+            body_of(ask(write).await)
+                .context("write the device's display settings on the owner's host")?;
+        }
+        let copied = async {
+            while self.displays.get().overlay_for(Some(record)).is_none() {
+                tokio::time::sleep(COPY_POLL).await;
+            }
+        };
+        let _ = tokio::time::timeout(COPY_WAIT, copied).await;
+        Ok(())
+    }
+
+    /// What the host of a seat is asked so that the device that proved `proven`, whose connection
+    /// to this host comes from `from`, reaches that seat too. `None` when the device needs no
+    /// router opened: it came through no invite, or not over the internet.
+    pub(crate) fn path_ask(&self, proven: &[u8; 32], from: SocketAddr) -> Option<PathAsk> {
+        let outside = matches!(from, SocketAddr::V4(a) if is_outside(*a.ip()));
+        if !outside || self.unavailable().is_some() {
+            return None;
+        }
+        let state = self.state();
+        let knocks = state.invites.iter().flat_map(|i| &i.knocks);
+        let let_in = knocks.filter(|k| k.fingerprint == *proven && k.standing.rejoin().is_some());
+        // One device can have knocked at two invites.
+        let latest = let_in.max_by_key(|k| k.last)?;
+        Some(PathAsk {
+            server: state.server_addr?,
+            device: from,
+            tag: hex::encode(latest.tag),
+        })
+    }
+
+    /// Whether the device with the pairing record `record` came through an invite of this host.
+    pub(crate) fn has_let_in(&self, record: &str) -> bool {
+        let state = self.state();
+        let mut devices = state.devices.iter();
+        devices.any(|d| self.np.paired_as(&d.fingerprint).as_deref() == Some(record))
     }
 
     /// The pairing records of the devices that came through the invite `id` and may come back,
@@ -469,21 +583,14 @@ impl State {
     }
 }
 
-/// Lets the device `record` join the stream that is live, and keeps the host's monitors on when it
-/// connects while none is. A device that has display settings of its own keeps them.
-pub(super) fn share_screen(displays: &DisplayPolicyStore, record: &str) -> anyhow::Result<()> {
-    displays.update(|policy| {
-        if policy.clients.contains_key(record) {
-            return false;
-        }
-        let mut row = ClientOverlay::default();
-        row.mode_conflict = Some(ModeConflict::Join);
-        row.topology = Some(Topology::Extend);
-        let row = row.console_write(None);
-        policy.clients.insert(record.to_string(), row);
-        true
-    })?;
-    Ok(())
+/// The body of the owner's host's `200`, or why there is none.
+fn body_of(answer: HostAnswer) -> anyhow::Result<Vec<u8>> {
+    match answer {
+        HostAnswer::Reply(200, _, body) => Ok(body),
+        HostAnswer::Reply(code, ..) => anyhow::bail!("it answered {code}"),
+        HostAnswer::NoSeat => anyhow::bail!("the box has no row for its owner"),
+        _ => anyhow::bail!("it isn't running or doesn't answer"),
+    }
 }
 
 /// Compares two rejoin proofs in the same time whatever the first difference is.

@@ -4,13 +4,13 @@ use super::*;
 use crate::invites::knock_tests::Friend;
 use crate::invites::tests::{displays, eventually, FakeHost, FakeServer};
 use crate::invites::{InviteState, Invites, LinkHost};
-use crate::mgmt::shared::Code;
+use crate::mgmt::shared::{ApiJson, Code};
 use crate::native_pairing::NativePairing;
 use pf_invite::seal::{Answer, Denial};
 use std::time::Duration;
 
 /// A host whose invite server setting is `server`, with `refused` as `serve` works it out.
-fn state_with(server: &'static str, refused: Option<Code>) -> Arc<AppState> {
+pub(super) fn state_with(server: &'static str, refused: Option<Code>) -> Arc<AppState> {
     let state = test_state();
     let host = LinkHost {
         pq: "bb",
@@ -237,4 +237,70 @@ async fn a_device_that_knocks_is_let_in_through_the_route() {
             (StatusCode::NOT_FOUND, &"invite_knock_gone".into())
         );
     }
+}
+
+/// The invite path route of a host that is a seat's host.
+fn on_a_seat(invites: Arc<Invites>) -> Router {
+    let open =
+        async move |ApiJson(req)| crate::mgmt::invites::open_path(true, &invites, &req).await;
+    Router::new().route("/api/v1/invites/path", axum::routing::post(open))
+}
+
+pub(super) async fn open_path(
+    app: &Router,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    send(app, json_req(Method::POST, "/api/v1/invites/path", body)).await
+}
+
+pub(super) fn path_body(server: &str, device: &str) -> serde_json::Value {
+    serde_json::json!({ "server": server, "device": device, "tag": "0011223344556677" })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seat_s_host_says_where_an_invited_device_reaches_it() {
+    let server = FakeServer::start(true);
+    let host = FakeHost::start(&server, Duration::from_secs(20));
+    host.opens_paths().await;
+    let app = on_a_seat(host.invites.clone());
+    let (s, b) = open_path(&app, path_body(&server.addr.to_string(), "127.0.0.1:9")).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b, serde_json::json!({ "addr": host.addr.to_string() }));
+}
+
+#[tokio::test]
+async fn a_path_nobody_can_open_is_refused() {
+    let state = state_with("invite.example.org", Some(Code("invite_seats")));
+    let seat = on_a_seat(state.invites.get().unwrap().clone());
+    let (server, device) = ("192.0.2.9:9770", "192.0.2.7:40112");
+    let good = path_body(server, device);
+
+    // No task owns a socket here, so nothing answers.
+    let (s, b) = open_path(&seat, good.clone()).await;
+    assert_eq!(s, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(b["code"], "invite_path_no_answer");
+
+    let tagged = |tag: &str| {
+        let mut body = good.clone();
+        body["tag"] = tag.into();
+        body
+    };
+    for bad in [
+        path_body("invite.example.org:9770", device),
+        path_body("192.0.2.9", device),
+        path_body("[2001:db8::1]:9770", device),
+        path_body(server, "[2001:db8::1]:40112"),
+        path_body(server, ""),
+        tagged("00112233445566"),
+        tagged("001122334455667788"),
+        tagged("001122334455667g"),
+    ] {
+        let (s, b) = open_path(&seat, bad.clone()).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {b}");
+    }
+
+    // This process is no seat's host.
+    let (s, b) = open_path(&test_app(state, None), good).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert_eq!(b["code"], "invite_path_not_seat");
 }

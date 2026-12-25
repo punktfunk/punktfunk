@@ -289,6 +289,19 @@ async fn without_an_owner_row_the_owner_s_calls_are_refused() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "an owner's row");
 }
 
+/// The door runs no seat, and passes the ask for an invited device's path to nobody.
+#[tokio::test]
+async fn the_door_opens_no_invite_path() {
+    use super::invites::{open_path, path_body, state_with};
+    let seats = FakeSeats::new(box_snapshot(None));
+    let state = state_with("invite.example.org", None);
+    let app = test_app_door(state, None, seats.clone());
+    let (status, body) = open_path(&app, path_body("192.0.2.9:9770", "192.0.2.7:40112")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "invite_path_not_seat");
+    assert!(seats.calls().is_empty());
+}
+
 #[tokio::test]
 async fn the_door_answers_its_own_routes_itself() {
     let seats = FakeSeats::new(box_snapshot(None));
