@@ -51,4 +51,39 @@ final class SettingsResetTests: XCTestCase {
              ConsoleSettings.documentKey],
             "only records survive")
     }
+
+    #if os(macOS)
+    /// Nothing is shared after a reset, and the app asks again.
+    func testAResetAsksAboutGazeAgain() throws {
+        let defaults = try VrGazeTests.emptyDefaults()
+        for share in [true, false] {
+            VrGazeConsent.answer(share, defaults)
+            XCTAssertTrue(VrGazeConsent.isAsked(defaults))
+            XCTAssertEqual(VrGazeConsent.isGiven(defaults), share)
+            SettingDefault.resetAll(defaults)
+            XCTAssertFalse(VrGazeConsent.isAsked(defaults))
+            XCTAssertFalse(VrGazeConsent.isGiven(defaults))
+        }
+    }
+
+    /// The console saves every key it was handed. One it got before the question is no answer to it,
+    /// and one it got before the player took the consent back does not give it again.
+    func testASavedConsoleDocumentGivesNoConsent() throws {
+        let defaults = try VrGazeTests.emptyDefaults()
+        ConsoleSettings.apply(ConsoleSettings.document(defaults), defaults)
+        XCTAssertFalse(VrGazeConsent.isAsked(defaults))
+        XCTAssertNil(defaults.object(forKey: DefaultsKey.vrShareGaze))
+
+        VrGazeConsent.answer(true, defaults)
+        let handed = ConsoleSettings.document(defaults)
+        XCTAssertEqual(handed["vr_share_gaze"] as? Bool, true)
+        defaults.set(false, forKey: DefaultsKey.vrShareGaze)
+        ConsoleSettings.apply(handed, defaults)
+        XCTAssertFalse(VrGazeConsent.isGiven(defaults))
+        XCTAssertEqual(ConsoleSettings.document(defaults)["vr_share_gaze"] as? Bool, false)
+        let kept = try XCTUnwrap(defaults.dictionary(forKey: ConsoleSettings.documentKey))
+        XCTAssertFalse(kept.isEmpty)
+        XCTAssertNil(kept["vr_share_gaze"], "no old consent is kept")
+    }
+    #endif
 }

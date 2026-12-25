@@ -24,4 +24,14 @@ final class PadNameVectorTests: XCTestCase {
             XCTAssertEqual(kind?.canonicalName, row["kind"] as? String, name)
         }
     }
+
+    /// Only the wired G8 shows no battery: a real DualSense and the G8+ keep theirs.
+    func testOnlyTheWiredG8InventsABattery() {
+        XCTAssertTrue(GamepadManager.inventsBattery(name: "GameSir-G8", kind: .dualSense))
+        XCTAssertFalse(GamepadManager.inventsBattery(name: "GameSir-G8", kind: .dualShock4))
+        XCTAssertFalse(GamepadManager.inventsBattery(name: "GameSir-G8+", kind: .dualSense))
+        XCTAssertFalse(
+            GamepadManager.inventsBattery(name: "DualSense Wireless Controller", kind: .dualSense))
+        XCTAssertFalse(GamepadManager.inventsBattery(name: nil, kind: .dualSense))
+    }
 }

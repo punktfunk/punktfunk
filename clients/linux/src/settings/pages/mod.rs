@@ -58,14 +58,15 @@ impl Build<'_> {
         )
     }
 
-    pub fn page(&self, kind: Page, icon: &str) -> PageB {
+    /// `mark`: the Lucide mark on the page's tab.
+    pub fn page(&self, kind: Page, mark: &str) -> PageB {
         PageB {
             kind,
             page: adw::PreferencesPage::builder()
                 // The name addresses the page (`set_visible_page_name`, the screenshot knob).
                 .name(kind.id())
                 .title(kind.title())
-                .icon_name(icon)
+                .icon_name(crate::widgets::lucide::icon_name(mark))
                 .build(),
             advanced: Vec::new(),
             counted: Vec::new(),

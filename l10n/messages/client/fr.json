@@ -809,6 +809,8 @@
 	"player_wifi_lock_offer_body": "Le Wi-Fi de cet appareil a recherché des réseaux pendant le flux. Il peut rester sur un seul point d’accès pendant un flux : le démarrage prend alors environ huit secondes de plus.",
 	"player_wifi_lock_offer_confirm": "Rester sur un point d’accès",
 	"player_wifi_lock_offer_decline": "Pas maintenant",
+	"player_vr_share_gaze": "Partager la direction de votre regard avec les jeux",
+	"player_vr_share_gaze_hint": "Un jeu VR peut afficher plus nettement la zone que vous regardez. Les programmes de l’hôte peuvent lire cette direction.",
 	"player_fullscreen_on_stream": "Streaming en plein écran",
 	"player_fullscreen_on_stream_hint": "Le streaming s’ouvre en plein écran plutôt qu’en fenêtre.",
 	"player_fullscreen": "Plein écran",

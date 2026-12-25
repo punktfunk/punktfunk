@@ -13,6 +13,7 @@ mod tile;
 
 use crate::hosts::{ConnectRequest, HostRef};
 use crate::store::Store;
+use crate::widgets::lucide;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pf_client_core::collate::{GroupBy, SortKey};
@@ -269,7 +270,7 @@ impl SimpleComponent for LibraryPage {
         stack.add_named(&scrolled, Some("rows"));
         stack.add_named(&loading_page(), Some("loading"));
         let error = adw::StatusPage::builder()
-            .icon_name("dialog-error-symbolic")
+            .icon_name(lucide::icon_name("triangle-alert"))
             .title(client::lib_load_failed())
             .build();
         let pill = |label: &str, msg: fn() -> LibraryMsg| {
@@ -294,7 +295,7 @@ impl SimpleComponent for LibraryPage {
         stack.add_named(&error, Some("error"));
         stack.add_named(
             &status_page(
-                "applications-games-symbolic",
+                "gamepad-2",
                 client::lib_no_host_title(),
                 Some(client::lib_no_host_body()),
                 (client::lib_no_host_show_hosts(), {
@@ -307,12 +308,12 @@ impl SimpleComponent for LibraryPage {
             Some("nohost"),
         );
         let none_hidden = adw::StatusPage::builder()
-            .icon_name("view-conceal-symbolic")
+            .icon_name(lucide::icon_name("eye-off"))
             .build();
         stack.add_named(&none_hidden, Some("nohidden"));
 
         let (header, bar) = crate::widgets::chrome::destination_header(&views, &narrow);
-        let reload = crate::widgets::lucide::button("refresh-cw");
+        let reload = lucide::button("refresh-cw");
         reload.set_tooltip_text(Some(client::lib_reload()));
         {
             let sender = sender.clone();
@@ -331,7 +332,8 @@ impl SimpleComponent for LibraryPage {
             }),
         );
         let hidden = gtk::ToggleButton::builder()
-            .child(&crate::widgets::lucide::row_icon("eye-off"))
+            .child(&lucide::row_icon("eye-off"))
+            .css_classes([lucide::IMAGE_BUTTON])
             .visible(false)
             .build();
         {
@@ -339,7 +341,8 @@ impl SimpleComponent for LibraryPage {
             hidden.connect_toggled(move |b| sender.input(LibraryMsg::ShowHidden(b.is_active())));
         }
         let customize = gtk::MenuButton::builder()
-            .child(&crate::widgets::lucide::row_icon("sliders-horizontal"))
+            .child(&lucide::row_icon("sliders-horizontal"))
+            .css_classes([lucide::IMAGE_BUTTON])
             .popover(&customize::popover(&store))
             .tooltip_text(client::lib_customize())
             .build();
@@ -364,7 +367,8 @@ impl SimpleComponent for LibraryPage {
         // Typing anywhere on the Library starts a search.
         search_bar.set_key_capture_widget(Some(&root));
         let search_toggle = gtk::ToggleButton::builder()
-            .child(&crate::widgets::lucide::row_icon("search"))
+            .child(&lucide::row_icon("search"))
+            .css_classes([lucide::IMAGE_BUTTON])
             .tooltip_text(client::lib_search_titles())
             .build();
         search_bar
@@ -388,8 +392,8 @@ impl SimpleComponent for LibraryPage {
         let chips = gtk::Box::new(gtk::Orientation::Vertical, 0);
         chips.set_margin_top(12);
         chips.set_margin_bottom(12);
-        chips.set_margin_start(8);
-        chips.set_margin_end(8);
+        chips.set_margin_start(tile::EDGE);
+        chips.set_margin_end(tile::EDGE);
         chips.set_visible(false);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.append(
@@ -649,11 +653,11 @@ fn hide_offer(host: &HostTarget, mgmt: u16, id: &(String, String), pick: &str) -
 }
 
 /// The grid on a list `width` wide: its column count, a column's width and the gap. A row's
-/// margins take 8 a side; n posters take n·`NATURAL_W` + (n−1)·`GAP` and stretch into what is
-/// left. A width that holds fewer than three is a phone's: three across from `MIN_W`, with
-/// `COMPACT_GAP`.
+/// margins take [`tile::EDGE`] a side; n posters take n·`NATURAL_W` + (n−1)·`GAP` and stretch
+/// into what is left. A width that holds fewer than three is a phone's: three across from
+/// `MIN_W`, with `COMPACT_GAP`.
 fn grid(width: i32) -> (usize, i32, i32) {
-    let usable = width - 16;
+    let usable = width - 2 * tile::EDGE;
     let fit = |min: i32, gap: i32| ((usable + gap) / (min + gap)).max(1);
     let (n, gap) = match fit(poster::NATURAL_W, tile::GAP) {
         n if n >= 3 => (n, tile::GAP),
@@ -717,13 +721,13 @@ fn failure(e: &LibraryError, host: &str) -> glib::GString {
 }
 
 fn status_page(
-    icon: &str,
+    mark: &str,
     title: &str,
     description: Option<&str>,
     (label, pressed): (&str, impl Fn() + 'static),
 ) -> adw::StatusPage {
     let page = adw::StatusPage::builder()
-        .icon_name(icon)
+        .icon_name(lucide::icon_name(mark))
         .title(title)
         .build();
     page.set_description(description);
@@ -825,7 +829,8 @@ fn arrange_menu(
         ),
     );
     let button = gtk::MenuButton::builder()
-        .child(&crate::widgets::lucide::row_icon("arrow-up-down"))
+        .child(&lucide::row_icon("arrow-up-down"))
+        .css_classes([lucide::IMAGE_BUTTON])
         .menu_model(&menu)
         .tooltip_text(client::lib_sort_group())
         .build();
@@ -1450,23 +1455,23 @@ mod tests {
         assert!(!said.contains('<'));
     }
 
-    /// A row of n tiles is n·150 plus n−1 gaps of 16 plus 8 each side, and must fit. Below
-    /// three of those, a phone's width holds three from 100 with gaps of 12.
+    /// A row of n tiles is n·150 plus n−1 gaps of 16 plus [`tile::EDGE`] each side, and must
+    /// fit. Below three of those, a phone's width holds three from 100 with gaps of 12.
     #[test]
     fn columns_fit_the_width() {
         for n in 3..12usize {
-            let need = (n * 150 + (n - 1) * 16 + 16) as i32;
+            let need = (n * 150 + (n - 1) * 16 + 24) as i32;
             assert_eq!(grid(need), (n, 150, 16));
             assert_eq!(grid(need - 1).0, (n - 1).max(3));
         }
-        assert_eq!(grid(360), (3, 106, 12), "three across the narrowest window");
-        assert_eq!(grid(340), (3, 100, 12));
-        assert_eq!(grid(339).0, 2);
-        for width in 340..2400 {
+        assert_eq!(grid(360), (3, 104, 12), "three across the narrowest window");
+        assert_eq!(grid(348), (3, 100, 12));
+        assert_eq!(grid(347).0, 2);
+        for width in 348..2400 {
             let (n, column, gap) = grid(width);
             let n = n as i32;
             assert!(
-                n * column + (n - 1) * gap <= width - 16,
+                n * column + (n - 1) * gap <= width - 24,
                 "{width} overflows"
             );
         }

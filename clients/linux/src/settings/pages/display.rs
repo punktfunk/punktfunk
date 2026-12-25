@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 pub fn display(b: &mut Build) {
-    let mut p = b.page(Page::Display, "video-display-symbolic");
+    let mut p = b.page(Page::Display, "monitor");
     let size = p.group(client::prefs_group_resolution(), "");
     let res = resolution(b);
     b.put(&mut p, Some(&size), res);
@@ -537,7 +537,7 @@ fn pyrowave_quality_row(b: &Build) -> (Field, Rc<dyn Fn(bool)>) {
         .css_classes(["warning"])
         .visible(false)
         .build();
-    warning.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+    warning.add_prefix(&crate::widgets::lucide::row_icon("triangle-alert"));
     let shown = Rc::new(Cell::new(false));
     // Weak: the store outlives the dialog and keeps its listeners.
     let refresh: Rc<dyn Fn()> = {

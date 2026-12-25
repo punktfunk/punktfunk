@@ -5,7 +5,7 @@
 //! decision.
 
 use crate::send_pacing::Turns;
-use punktfunk_core::abr::frame_rule::{Decision, Stage, Why};
+use punktfunk_core::abr::frame_rule::{Decision, Stage, Why, LEAST_BUDGET};
 use punktfunk_core::abr::record::Sent;
 use punktfunk_core::quic::{RateLine, RateReason};
 use std::collections::VecDeque;
@@ -180,13 +180,15 @@ pub(crate) fn rebuild_due(from: u32, to: u32, since: Duration) -> bool {
 const OVERSHOOT_US: u64 = 1_000_000;
 
 /// The rate an encoder is asked for so that the wire carries the rule's target. An encoder that
-/// overshoots is asked for less by as much.
+/// overshoots is asked for less by as much, but for no less than the smallest frames carry.
 #[derive(Default)]
 pub(super) struct Ask {
     /// When each frame of the last second left, its bytes on the wire, and the bytes asked for.
     frames: VecDeque<(u64, f64, f64)>,
     /// The session is a second old, so one correction is the whole of it.
     whole: bool,
+    /// The rate of [`LEAST_BUDGET`] at the stream's refresh, kbps. A lower ask saves no byte.
+    least: u32,
     /// The rule's target at the last ask, and that ask, both kbps.
     last: Option<(u32, u32)>,
 }
@@ -197,6 +199,7 @@ impl Ask {
     pub(super) fn sent(&mut self, at_us: u64, sent: &Sent, refresh_mhz: u32) {
         let asked = f64::from(sent.target_kbps) * 125e3 / f64::from(refresh_mhz.max(1));
         self.frames.push_back((at_us, sent.bytes() as f64, asked));
+        self.least = kbps(LEAST_BUDGET * 8.0 * f64::from(refresh_mhz) / 1e3);
         while let Some(&(oldest_us, ..)) = self.frames.front() {
             if at_us.saturating_sub(oldest_us) < OVERSHOOT_US {
                 break;
@@ -221,13 +224,15 @@ impl Ask {
         1.0 + (out - asked).max(0.0) / asked.max(full).max(1.0)
     }
 
-    /// The rate to ask for at the rule's `target`. It stays while the corrected rate is within a
-    /// tenth of it, unless the target fell by more than that. A rate the user `fixed` is asked for
-    /// as it is.
+    /// The rate to ask for at the rule's `target`, corrected no further down than the rate of the
+    /// smallest frames. It stays while the corrected rate is within a tenth of it, unless the
+    /// target fell by more than that. A rate the user `fixed` is asked for as it is.
     pub(super) fn rate(&mut self, target: u32, fixed: bool) -> u32 {
         let ask = match fixed {
             true => target,
-            false => (f64::from(target) / self.overshoot()).round() as u32,
+            false => {
+                ((f64::from(target) / self.overshoot()).round() as u32).max(self.least.min(target))
+            }
         };
         let near = |&(rule, last): &(u32, u32)| {
             !fixed && target >= rule - rule / 10 && ask.abs_diff(last) <= last / 10
@@ -450,6 +455,35 @@ mod tests {
         println!("H4: {asked} asks, {rebuilds} rebuilds in an opening of three seconds");
         assert_eq!(rebuilds, 2);
         assert_eq!(rebuilt.unwrap().0, last);
+    }
+
+    /// The encoder makes six packets a frame however little it is asked for.
+    #[test]
+    fn no_encoder_is_asked_for_less_than_the_least_frame() {
+        // Three packets of 1200 bytes, 60 times a second.
+        let least = 1_728;
+        let mut ask = Ask::default();
+        let mut asked = ask.rate(least, false);
+        for i in 0..180 {
+            let mut sent = Sent {
+                target_kbps: asked,
+                ..Sent::default()
+            };
+            sent.runs.add(false, (0, 1_000), 6 * 1_200, 0);
+            ask.sent(i * 16_667, &sent, 60_000);
+            asked = ask.rate(least, false);
+            assert_eq!(asked, least, "frame {i}");
+        }
+        assert_eq!(
+            ask.rate(2 * least, false),
+            least,
+            "twice what it is asked for"
+        );
+        assert_eq!(
+            ask.rate(least / 2, false),
+            least / 2,
+            "the rule's own rate stays"
+        );
     }
 
     #[test]

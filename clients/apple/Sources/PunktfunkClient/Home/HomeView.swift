@@ -76,6 +76,8 @@ struct HomeView: View {
     @State private var hostActionResult: (ok: Bool, message: String)?
     /// "Link copied", a moment over the screen's foot (`DoneLine`).
     @State private var linkCopied: String?
+    /// A VR start that waits for the answer about gaze (`VrGazeQuestion`).
+    @State private var vrGazeAsk: VrGazeAsk?
     // How this device shows its own list. The sort defaults to `.added`, so an update never
     // rearranges anyone's hosts.
     @AppStorage(DefaultsKey.hostSort) private var sortRaw = SettingDefault.hostSort
@@ -287,6 +289,7 @@ struct HomeView: View {
             Text(hostActionResult?.message ?? "")
         }
         .modifier(DoneLine(line: $linkCopied))
+        .modifier(VrGazeQuestion(ask: $vrGazeAsk))
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 360)
         #endif
@@ -389,7 +392,7 @@ struct HomeView: View {
                 switchProfile: { profileSwitch.start(host, store: store) },
                 screenRefused: { hostActionResult = (false, $0) },
                 linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) }
-            ).startingVr(host))
+            ).startingVr(host, asking: $vrGazeAsk))
     }
 
     /// The host page: its own window on the Mac, a sheet of sections on the iPad, pushed on the

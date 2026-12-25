@@ -210,11 +210,12 @@ struct HostActionSurface {
 }
 
 extension HostActionSurface {
-    /// This surface with Start in VR on the Mac, and as it is elsewhere.
-    @MainActor func startingVr(_ host: StoredHost) -> HostActionSurface {
+    /// This surface with Start in VR on the Mac, and as it is elsewhere. `asking` is shown by the
+    /// surface's `VrGazeQuestion`.
+    @MainActor func startingVr(_ host: StoredHost, asking: Binding<VrGazeAsk?>) -> HostActionSurface {
         #if os(macOS)
         var surface = self
-        surface.startVr = { VrLauncher.start(host, preset: $0) }
+        surface.startVr = { VrLauncher.start(host, preset: $0, asking: asking) }
         return surface
         #else
         self

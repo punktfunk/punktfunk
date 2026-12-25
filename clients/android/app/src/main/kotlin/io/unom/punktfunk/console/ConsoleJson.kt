@@ -580,7 +580,9 @@ internal object ConsoleJson {
                 .put("rumble", info.canRumble)
             val battery = if (android.os.Build.VERSION.SDK_INT >= 31) {
                 val b = d.batteryState
-                if (b.isPresent && b.capacity >= 0f) {
+                // The kernel's PlayStation driver always says present, and writes 0 for a status
+                // with no usable reading. A DualSense at its emptiest reads 5 %.
+                if (b.isPresent && b.capacity > 0f) {
                     JSONObject()
                         .put("percent", (b.capacity * 100f).toInt().coerceIn(0, 100))
                         .put(

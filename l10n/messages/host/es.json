@@ -408,7 +408,6 @@
 	"close_profile_removed": "El propietario del host eliminó tu perfil.",
 	"close_umbriel_mismatch": "El host no puede comunicarse con esta versión de Umbriel. Actualiza Punktfunk en el host.",
 	"close_umbriel_no_capture": "El host no puede transmitir esta sesión de Umbriel sin un codificador por GPU.",
-	"close_unlock_from_browser": "Este perfil no se puede abrir en un navegador. Ábrelo en la app de Punktfunk.",
 	"close_unlock_needs_direct": "Este perfil solo se abre con una conexión directa al host o en la app de Punktfunk.",
 	"close_unlock_not_started": "El escritorio de este perfil no se inició. Inténtalo de nuevo en un momento.",
 	"close_unlock_silent": "El host no pudo contactar con el servicio que abre este perfil. Inténtalo de nuevo en un momento.",

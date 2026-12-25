@@ -110,40 +110,57 @@ fn saved_ref(m: &CardModel) -> Option<HostRef> {
     })
 }
 
-/// The rounded square in `state`'s fill (data/style.css). It holds the OS mark, which says
-/// which machine this is better than its initials, or the initials where there is no mark; a
-/// spinner while connecting; and on its corner the profile this device plays as.
-fn tile(m: &CardModel, state: Tile, identity: &(String, String)) -> gtk::Widget {
-    let mark: gtk::Widget = if m.status.connecting() {
-        let spinner = adw::Spinner::new();
-        spinner.set_size_request(24, 24);
-        spinner.upcast()
-    } else if let Some(icon) = os_icon_name(&m.os) {
+/// The rounded square that stands for a host on its card, on its page (`large`) and in the
+/// Library. It holds the OS mark, which says which machine this is better than its initials,
+/// or the initials where there is no mark. `state` picks the fill; `None` is the plain grey of
+/// a place that does not know whether the host answers.
+pub(crate) fn host_face(os: &str, name: &str, state: Option<Tile>, large: bool) -> adw::Bin {
+    let mark: gtk::Widget = if let Some(icon) = os_icon_name(os) {
         let image = gtk::Image::from_icon_name(&icon);
-        image.set_pixel_size(24);
+        image.set_pixel_size(if large { 36 } else { 24 });
         image.upcast()
     } else {
         gtk::Label::builder()
-            .label(initials(&m.name))
-            .css_classes(["title-3"])
+            .label(initials(name))
+            .css_classes([if large { "title-1" } else { "title-3" }])
             .build()
             .upcast()
     };
-    if state == Tile::Asleep {
-        mark.add_css_class("dim-label");
+    let face = face(&mark, state);
+    if large {
+        face.add_css_class("pf-large");
     }
+    face
+}
+
+/// `mark` centred in the square, in `state`'s fill (data/style.css).
+fn face(mark: &impl IsA<gtk::Widget>, state: Option<Tile>) -> adw::Bin {
     mark.set_halign(gtk::Align::Center);
     mark.set_valign(gtk::Align::Center);
-    let state = match state {
-        Tile::Lit => "pf-lit",
-        Tile::Asleep => "pf-asleep",
-        Tile::Outline => "pf-outline",
-    };
     // A Bin gives the mark the whole square, and the mark centres itself in it.
     let face = adw::Bin::builder()
-        .child(&mark)
-        .css_classes(["pf-host-tile", state])
+        .child(mark)
+        .css_classes(["pf-host-tile"])
         .build();
+    match state {
+        Some(Tile::Lit) => face.add_css_class("pf-lit"),
+        Some(Tile::Outline) => face.add_css_class("pf-outline"),
+        Some(Tile::Asleep) => mark.add_css_class("dim-label"),
+        None => {}
+    }
+    face
+}
+
+/// The card's tile: the host's square, a spinner in it while connecting, and on its corner the
+/// profile this device plays as.
+fn tile(m: &CardModel, state: Tile, identity: &(String, String)) -> gtk::Widget {
+    let face = if m.status.connecting() {
+        let spinner = adw::Spinner::new();
+        spinner.set_size_request(24, 24);
+        face(&spinner, Some(state))
+    } else {
+        host_face(&m.os, &m.name, Some(state), false)
+    };
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&face));
     overlay.set_valign(gtk::Align::Center);
@@ -165,6 +182,10 @@ fn tile(m: &CardModel, state: Tile, identity: &(String, String)) -> gtk::Widget 
     overlay.upcast()
 }
 
+/// The most a card's line asks for, in characters. The grid fits its columns to the widest
+/// card, so an unbounded game title would leave the page with one column.
+const LINE_CHARS: i32 = 24;
+
 /// Line one: the name, in quieter ink while the host sleeps, then the default host's star.
 fn name_line(m: &CardModel, state: Tile) -> gtk::Box {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -172,6 +193,7 @@ fn name_line(m: &CardModel, state: Tile) -> gtk::Box {
         .label(&m.name)
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(LINE_CHARS)
         .css_classes(["heading"])
         .build();
     if state == Tile::Asleep {
@@ -229,6 +251,7 @@ fn status_line(m: &CardModel) -> gtk::Box {
         .xalign(0.0)
         .hexpand(true)
         .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(LINE_CHARS)
         .css_classes(["caption"])
         .build();
     words.add_css_class(if matches!(m.status, Status::Playing(_)) {

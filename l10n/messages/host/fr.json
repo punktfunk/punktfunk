@@ -408,7 +408,6 @@
 	"close_profile_removed": "Votre profil a été supprimé par le propriétaire de l’hôte.",
 	"close_umbriel_mismatch": "L’hôte ne peut pas communiquer avec cette version d’Umbriel. Mettez Punktfunk à jour sur l’hôte.",
 	"close_umbriel_no_capture": "L’hôte ne peut pas diffuser cette session Umbriel sans encodeur GPU.",
-	"close_unlock_from_browser": "Ce profil ne peut pas être ouvert dans un navigateur. Ouvrez-le dans l’app Punktfunk.",
 	"close_unlock_needs_direct": "Ce profil ne s’ouvre que par une connexion directe à l’hôte ou dans l’app Punktfunk.",
 	"close_unlock_not_started": "Le bureau de ce profil n’a pas démarré. Réessayez dans un instant.",
 	"close_unlock_silent": "L’hôte n’a pas pu joindre le service qui ouvre ce profil. Réessayez dans un instant.",

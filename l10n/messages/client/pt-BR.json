@@ -809,6 +809,8 @@
 	"player_wifi_lock_offer_body": "O Wi-Fi deste dispositivo procurou redes durante a transmissão. Ele pode ficar em um só ponto de acesso durante uma transmissão, e então iniciar leva cerca de oito segundos a mais.",
 	"player_wifi_lock_offer_confirm": "Ficar em um ponto de acesso",
 	"player_wifi_lock_offer_decline": "Agora não",
+	"player_vr_share_gaze": "Compartilhar com os jogos para onde você olha",
+	"player_vr_share_gaze_hint": "Um jogo em RV pode mostrar com mais nitidez a área para onde você olha. Os programas do host podem ler essa informação.",
 	"player_fullscreen_on_stream": "Iniciar transmissões em tela cheia",
 	"player_fullscreen_on_stream_hint": "As transmissões abrem em tela cheia em vez de em janela.",
 	"player_fullscreen": "Tela cheia",

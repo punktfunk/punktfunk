@@ -33,6 +33,8 @@ pub fn show(
     cover.add_css_class("pf-poster");
     cover.set_overflow(gtk::Overflow::Hidden);
     view.art.show(g, &cover);
+    // A title without a cover shows none, not an empty box.
+    cover.set_visible(cover.paintable().is_some() || view.art.may_arrive(g));
 
     let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
     body.set_margin_top(12);
@@ -152,7 +154,8 @@ pub fn show(
         .child(&body)
         .build();
     let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&adw::HeaderBar::new());
+    // The body names the title under its cover.
+    toolbar.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
     toolbar.set_content(Some(&scroll));
     dialog.set_child(Some(&toolbar));
     dialog.present(Some(parent));
@@ -178,11 +181,11 @@ fn preset_row(store: &Rc<Store>, shelf: &Shelf, id: &str) -> adw::ComboRow {
     };
     let mut labels = vec![client::lib_title_preset_same()];
     labels.extend(presets.iter().map(|(_, n)| n.as_str()));
-    let combo = adw::ComboRow::builder()
-        .title(client::lib_title_preset_row())
-        .subtitle(client::lib_title_preset_row_hint())
-        .model(&gtk::StringList::new(&labels))
-        .build();
+    let combo = crate::widgets::combo::row(
+        client::lib_title_preset_row(),
+        client::lib_title_preset_row_hint(),
+        &labels,
+    );
     let at = bound
         .and_then(|b| presets.iter().position(|(pid, _)| *pid == b))
         .map_or(0, |i| i + 1);

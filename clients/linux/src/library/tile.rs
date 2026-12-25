@@ -4,15 +4,26 @@
 use super::poster::Poster;
 use super::rows::{Caption, Row, Tile};
 use super::{LibraryMsg, View};
-use crate::hosts::os_icon_name;
+use crate::hosts::{host_face, os_icon_name};
 use adw::prelude::*;
 use pf_l10n::client;
 use std::rc::Rc;
 
+/// The space between the page's content and the window's sides.
+pub const EDGE: i32 = 12;
 /// The space between posters across a row, where the grid's columns are a natural poster wide.
 pub const GAP: i32 = 16;
 /// The space between posters across a phone's three columns.
 pub const COMPACT_GAP: i32 = 12;
+
+/// The margins around a row's content. A scroller cuts off what its content draws outside
+/// itself, such as a card's shadow, so a row that scrolls puts these inside its scroller.
+pub fn inset(row: &gtk::Box) {
+    row.set_margin_start(EDGE);
+    row.set_margin_end(EDGE);
+    row.set_margin_top(6);
+    row.set_margin_bottom(6);
+}
 
 /// Show `row` in `holder`, keeping what the holder shows when it is the same kind of row.
 pub fn bind(holder: &gtk::Box, view: &Rc<View>, row: &Row) {
@@ -109,12 +120,7 @@ fn posters(holder: &gtk::Box, view: &Rc<View>, tiles: &[Tile], caption: Caption)
 /// row's, and it measures the same every time, so a band's height is known before it is drawn.
 fn band(holder: &gtk::Box, view: &Rc<View>, tiles: &[Tile], caption: Caption) {
     let scroller = reuse(holder, "band", || {
-        gtk::ScrolledWindow::builder()
-            .vscrollbar_policy(gtk::PolicyType::Never)
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
-            .propagate_natural_height(true)
-            .child(&gtk::Box::new(gtk::Orientation::Horizontal, GAP))
-            .build()
+        scroller(&gtk::Box::new(gtk::Orientation::Horizontal, GAP))
     });
     let Some(row) = scroller
         .child()
@@ -146,11 +152,6 @@ fn band(holder: &gtk::Box, view: &Rc<View>, tiles: &[Tile], caption: Caption) {
 fn desktops(view: &Rc<View>) -> gtk::Widget {
     let band = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     for (i, d) in view.desktops.borrow().iter().enumerate() {
-        let avatar = adw::Avatar::new(40, Some(&d.name), true);
-        if let Some(icon) = os_icon_name(&d.os) {
-            avatar.set_show_initials(false);
-            avatar.set_icon_name(Some(&icon));
-        }
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         text.set_valign(gtk::Align::Center);
         text.append(
@@ -170,7 +171,7 @@ fn desktops(view: &Rc<View>) -> gtk::Widget {
                 .build(),
         );
         let inner = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        inner.append(&avatar);
+        inner.append(&host_face(&d.os, &d.name, None, false));
         inner.append(&text);
         let button = gtk::Button::builder()
             .child(&inner)
@@ -182,17 +183,18 @@ fn desktops(view: &Rc<View>) -> gtk::Widget {
         button.connect_clicked(move |_| sender.emit(LibraryMsg::Desktop(Some(i))));
         band.append(&button);
     }
-    scroller(&band)
+    scroller(&band).upcast()
 }
 
-fn scroller(child: &gtk::Box) -> gtk::Widget {
+/// `row`, scrolled sideways across the whole width of the page.
+fn scroller(row: &gtk::Box) -> gtk::ScrolledWindow {
+    inset(row);
     gtk::ScrolledWindow::builder()
         .vscrollbar_policy(gtk::PolicyType::Never)
         .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .child(child)
+        .child(row)
         .propagate_natural_height(true)
         .build()
-        .upcast()
 }
 
 /// The shelf picker: one chip per shelf, the chosen one pressed.

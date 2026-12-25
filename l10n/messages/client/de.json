@@ -825,6 +825,8 @@
 	"player_wifi_lock_offer_body": "Das WLAN dieses Geräts hat während des Streams nach Netzwerken gesucht. Es kann während eines Streams bei einem Zugangspunkt bleiben, der Start dauert dann etwa acht Sekunden länger.",
 	"player_wifi_lock_offer_confirm": "Bei einem Zugangspunkt bleiben",
 	"player_wifi_lock_offer_decline": "Jetzt nicht",
+	"player_vr_share_gaze": "Blickrichtung mit Spielen teilen",
+	"player_vr_share_gaze_hint": "Ein VR-Spiel kann den Bereich, den du ansiehst, schärfer darstellen. Programme auf dem Host können deine Blickrichtung lesen.",
 	"player_fullscreen_on_stream": "Streams im Vollbild starten",
 	"player_fullscreen_on_stream_hint": "Streams öffnen im Vollbild statt im Fenster.",
 	"player_fullscreen": "Vollbild",
