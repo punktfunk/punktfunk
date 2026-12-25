@@ -1494,14 +1494,18 @@ impl NvSession {
         }
     }
 
-    /// Empty every long-term slot a loss from `first` reached. Outside confirmed references
-    /// each later picture chains from the lost one; under them the floor's own acks decide.
+    /// Empty every long-term slot a loss from `first` reached: each later picture chains from
+    /// the lost one.
     fn taint_ltr_from(&mut self, first: i64) {
+        self.keep_ltr(|w| w < first);
+    }
+
+    /// Empty every long-term slot whose picture fails `clean`. Under confirmed references the
+    /// slots stay: there the floor's own acks decide.
+    fn keep_ltr(&mut self, clean: impl Fn(i64) -> bool) {
         if self.reference_floor.is_none() {
             for w in &mut self.live.ltr_slots {
-                if w.is_some_and(|w| w >= first) {
-                    *w = None;
-                }
+                *w = w.filter(|&w| clean(w));
             }
         }
     }
@@ -1836,9 +1840,12 @@ impl NvSession {
     }
 
     /// The loop withdrew its trust in every resident reference
-    /// ([`crate::codec::Encoder::distrust_references`]).
+    /// ([`crate::codec::Encoder::distrust_references`]). A long-term picture the client did not
+    /// confirm may hold the damage, so its slot goes: the latch ends before the picture does.
     pub fn distrust(&mut self) {
         self.distrusted = Some(self.frame_idx);
+        let confirmed = self.confirmed;
+        self.keep_ltr(|w| confirmed.is_some_and(|c| c.contains(w)));
     }
 
     /// Range RFI ([`plan_range_recovery`]) with the wave as the no-anchor answer: distrusted
@@ -1854,13 +1861,13 @@ impl NvSession {
             return true;
         }
         self.taint_ltr_from(first);
-        // A frame coded since the distrust decoded clean at the client: its chain is whole.
-        if self
-            .distrusted
-            .zip(self.confirmed)
-            .is_some_and(|(at, c)| c.last >= at)
-        {
-            self.distrusted = None;
+        // A frame coded since the distrust decoded clean at the client: its chain is whole. A
+        // long-term picture marked between the two is not on that evidence.
+        if let Some((at, c)) = self.distrusted.zip(self.confirmed) {
+            if c.last >= at {
+                self.distrusted = None;
+                self.keep_ltr(|w| w < at || w > c.last || c.contains(w));
+            }
         }
         // A sweep in flight answers every ask until it closes. The driver neither honours an
         // invalidation mid-sweep nor keeps sweeping after one, and an anchor tagged there
@@ -2499,6 +2506,31 @@ mod recovery_tests {
         s.confirmed = Some(Acked { last: 4, mask: 0 });
         s.invalidate_ref_frames(3, 3);
         assert_eq!(s.distrusted, None);
+    }
+
+    /// A later confirmation ends the distrust, not the damage in a long-term picture marked
+    /// before it. Only a slot the client confirmed still anchors a loss.
+    #[test]
+    fn distrust_empties_the_slots_the_client_never_confirmed() {
+        let ack = |last| Some(Acked { last, mask: 0 });
+        let mut s = coded(1);
+        s.confirmed = ack(0);
+        for _ in 1..4 {
+            encode(&mut s).expect("a frame");
+        }
+        assert_eq!(s.ltr_slots, [Some(0), Some(1)]);
+        s.distrust();
+        assert_eq!(s.ltr_slots, [Some(0), None], "1 may hold the damage");
+
+        for _ in 4..8 {
+            encode(&mut s).expect("a frame");
+        }
+        assert_eq!(s.ltr_slots, [Some(0), Some(4)], "marked on the damage");
+        s.confirmed = ack(6);
+        assert!(s.invalidate_ref_frames(7, 7));
+        assert_eq!(s.distrusted, None);
+        assert_eq!(s.ltr_slots, [Some(0), None], "6 decoded clean, not 4");
+        assert!(s.pending_anchor && s.wave.is_none(), "6 anchors");
     }
 
     /// A wave's start frame the driver refuses: the wave must not move on without its sweep,
