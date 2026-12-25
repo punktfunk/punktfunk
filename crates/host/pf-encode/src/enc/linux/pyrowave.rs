@@ -67,6 +67,10 @@ const CSC444_10_709_SPV: &[u8] = include_bytes!("rgb2yuv444_10_709.spv");
 /// Headroom over the per-frame rate budget for block headers + meta; the rate
 /// controller itself never exceeds the budget.
 const BS_SLACK: usize = 256 * 1024;
+/// How long one frame may take on the GPU. An encode is 2–5 ms and a busy game stretches it to
+/// tens, so this is a hung GPU. The wait holds the stream's thread, hence under the 2 s after which
+/// the host resets an encoder that returns nothing.
+pub(crate) const ENCODE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// DRM modifiers the device on `node` can import as a SAMPLED packed-RGB image. Advertised
 /// to capture instead of VAAPI's LINEAR-only policy — tiled dmabufs import via
@@ -1941,8 +1945,12 @@ impl PyroWaveEncoder {
             return Ok(());
         };
         let dev = self.device.clone();
-        dev.wait_for_fences(&[self.slots[fr.slot].fence], true, 5_000_000_000)
-            .context("pyrowave encode fence")?;
+        dev.wait_for_fences(
+            &[self.slots[fr.slot].fence],
+            true,
+            ENCODE_WAIT.as_nanos() as u64,
+        )
+        .context("pyrowave encode fence")?;
         let t_fence = mono_ns();
         // One-time submit: command buffer is INVALID; next `begin` may implicitly reset.
         self.inflight.pop_front();

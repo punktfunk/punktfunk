@@ -15,6 +15,7 @@
 //! Fallback logs share the clause *"encoding in-process at default GPU priority"* so one
 //! `grep` finds every rung.
 
+use super::pyrowave::ENCODE_WAIT;
 use super::worker::{self, FromWorker, PriorityOutcome, ToWorker, WireCursor};
 use crate::cursor_cache::{CursorCache, Key, Verdict};
 use crate::env_knobs::Knobs;
@@ -36,9 +37,29 @@ use std::time::Duration;
 /// means the driver is wedged, which would wedge the in-process encoder too.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Per-request budget. A PyroWave encode is 2–5 ms and the encoder's own fence wait is capped at
-/// 5 s, so a worker silent for twice that is wedged inside a driver call, not slow.
+/// Budget for what rebuilds or idles inside the worker. Its reset waits 5 s for the frames in
+/// flight, so a worker silent for twice that is wedged inside a driver call, not slow.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Budget for a frame and the messages between frames, which wait on nothing longer than the
+/// worker's own [`ENCODE_WAIT`]. The stream's thread stands still for it, so the host's stall
+/// watch can't run and this must not outlast that watch's 2 s.
+const FRAME_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+
+// A frame that hangs on the GPU is the worker's answer to give: it keeps its device.
+const _: () = assert!(ENCODE_WAIT.as_millis() < FRAME_REPLY_TIMEOUT.as_millis());
+
+fn reply_timeout(msg: &ToWorker) -> Duration {
+    match msg {
+        ToWorker::Frame { .. }
+        | ToWorker::SetWireChunking { .. }
+        | ToWorker::Reconfigure { .. } => FRAME_REPLY_TIMEOUT,
+        ToWorker::Hello { .. }
+        | ToWorker::SetInputCrop { .. }
+        | ToWorker::Recolour { .. }
+        | ToWorker::Reset => REPLY_TIMEOUT,
+    }
+}
 
 /// Refusals in a row that end the worker's session. The host resets the encoder after each one and
 /// waits 100 ms, then 200 ms, so the third outlasts a game that filled video memory for a moment.
@@ -108,7 +129,7 @@ impl Link {
         let (reply, _) = worker::recv_eintr::<FromWorker>(
             self.sock.as_fd(),
             &mut self.rbuf,
-            Some(REPLY_TIMEOUT),
+            Some(reply_timeout(msg)),
         )
         .context("no reply from the encode worker")?;
         Ok(reply)
@@ -1520,6 +1541,21 @@ mod tests {
             Err(Fail::Encode(m)) => panic!("a dead socket must not read as an encode error: {m}"),
             Ok(_) => panic!("a dead socket must not produce an AU"),
         }
+    }
+
+    /// A worker that hangs inside a driver call is given up on about when the host's stall watch
+    /// would act, and the host's recovery takes over.
+    #[test]
+    fn a_silent_worker_is_given_up_on_within_the_stall_window() {
+        let (host, _peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        let asked = std::time::Instant::now();
+        let err = proxy.submit(&frame(memfd(), None)).unwrap_err();
+        let waited = asked.elapsed();
+        assert!(waited < REPLY_TIMEOUT / 2, "{waited:?}");
+        assert!(format!("{err:#}").contains("no reply from the encode worker"));
+        assert!(proxy.link.is_none(), "`reset` opens another one");
+        assert!(err.downcast_ref::<crate::TerminalEncoderError>().is_none());
     }
 
     /// A live worker refusal stays an encode error and forwards its capture-rebuild verdict.
