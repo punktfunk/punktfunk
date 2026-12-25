@@ -208,6 +208,20 @@ const APPLE_KEYS: &[Item] = &[item(
     c::controls_release_pointer_device,
 )];
 
+/// A PS5 keeps Create and PS for itself: the touchpad click with a stick click sends each.
+const PS5_PAD: &[Item] = &[
+    Item {
+        keys: Keys("Touchpad + L3"),
+        text: Text::Filled(|| c::controls_send_button_to_host("Create")),
+        binding: None,
+    },
+    Item {
+        keys: Keys("Touchpad + R3"),
+        text: Text::Filled(|| c::controls_send_button_to_host("PS")),
+        binding: None,
+    },
+];
+
 const DESKTOP_TOUCH: &[Item] = &[
     gesture(Gesture::ThreeFingerTap, c::controls_cycle_stats),
     gesture(Gesture::TwoFingerTwist, c::controls_open_dial),
@@ -269,7 +283,11 @@ impl Shortcuts {
         if touchscreen && !touch.is_empty() {
             out.push(group(Kind::Touch, touch.to_vec()));
         }
-        out.push(group(Kind::Pad, self.items(Device::Pad, client, &labels)));
+        let mut pad = self.items(Device::Pad, client, &labels);
+        if client == Client::Ps5 {
+            pad.extend_from_slice(PS5_PAD);
+        }
+        out.push(group(Kind::Pad, pad));
         out
     }
 

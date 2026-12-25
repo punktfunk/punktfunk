@@ -214,6 +214,28 @@ fn a_shape_button_is_named_in_the_players_language() {
     assert!(desktop.contains(&"Select + A"), "{desktop:?}");
 }
 
+/// A PS5 keeps Create and PS: its page lists the chords that send them, and no other client's does.
+#[test]
+fn the_ps5_lists_the_chords_for_the_buttons_it_keeps() {
+    let fixed = |c| {
+        let pad = groups(c, true).pop().unwrap();
+        let fixed = pad.items.into_iter().filter(|i| i.binding.is_none());
+        fixed
+            .map(|i| (i.keys, i.text().into_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        fixed(Client::Ps5),
+        [
+            (Keys("Touchpad + L3"), "Send Create to the host".to_string()),
+            (Keys("Touchpad + R3"), "Send PS to the host".to_string()),
+        ]
+    );
+    for c in ALL.into_iter().filter(|c| *c != Client::Ps5) {
+        assert!(fixed(c).is_empty(), "{c:?}");
+    }
+}
+
 /// Every client lists its dial chord and its exit chord; the PS5's use the touchpad for Select.
 #[test]
 fn every_client_lists_the_controller_chords() {
