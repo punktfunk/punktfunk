@@ -87,7 +87,7 @@ fn find_output(gdi: &str) -> Result<(IDXGIAdapter1, HMONITOR), Refusal> {
     Err((proto::SOURCE_NOT_FOUND, 0, "output"))
 }
 
-/// How often the captured monitor is checked for still being there.
+/// How often the captured monitor and the capture device are checked for still being there.
 const PRESENCE_EVERY: Duration = Duration::from_millis(250);
 
 /// Whether `monitor` is still the display named `gdi`. A removed monitor's handle stops
@@ -201,6 +201,8 @@ unsafe impl Sync for CaptureDevice {}
 /// What the handler needs besides the feed: the pieces a resize rebuilds the buffers from.
 struct Shared {
     feed: Mutex<Feed>,
+    /// The capture's device, which the encoder shares.
+    device: ID3D11Device,
     d3d: CaptureDevice,
     format: DirectXPixelFormat,
     /// QPC ticks per second, for the frames' 100 ns stamps.
@@ -235,14 +237,20 @@ impl Shared {
         true
     }
 
-    /// The watch for a source that went quiet: a removed monitor sends no last frame to
-    /// notice it on.
+    /// The watch for a source that went quiet: a removed monitor or a removed device sends no
+    /// last frame to notice it on. Nothing here outlives the device, so the process ends and
+    /// the host starts another.
     fn watch(shared: Weak<Self>) {
         loop {
             std::thread::sleep(PRESENCE_EVERY);
             let Some(shared) = shared.upgrade() else {
                 return;
             };
+            // SAFETY: a plain status query on the live device.
+            if let Err(e) = unsafe { shared.device.GetDeviceRemovedReason() } {
+                tracing::error!(error = %e, "capture device removed");
+                std::process::exit(crate::EXIT_DEVICE_LOST);
+            }
             if shared.gone(&mut lock(&shared.feed)) {
                 return;
             }
@@ -395,6 +403,7 @@ impl Source {
                 size: (size.Width, size.Height),
                 ..Feed::default()
             }),
+            device: device.clone(),
             d3d: CaptureDevice(d3d),
             format,
             qpc_hz: qpc_frequency(),
