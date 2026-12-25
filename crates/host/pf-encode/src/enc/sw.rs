@@ -94,6 +94,8 @@ impl OpenH264Encoder {
              {OPENH264_MAX_SHORT_EDGE}x{OPENH264_MAX_LONG_EDGE} portrait) — lower the client \
              resolution, or use a host with a hardware encoder"
         );
+        // No thread count is set: openh264 runs at most one thread per slice, and a picture is one
+        // slice. More slices blur scrolled text and save a desktop no time.
         let cfg = EncoderConfig::new()
             .usage_type(UsageType::ScreenContentRealTime)
             .max_frame_rate(FrameRate::from_hz(fps.max(1) as f32))
@@ -108,9 +110,6 @@ impl OpenH264Encoder {
                 knobs.oh264_gop,
             )))
             .sps_pps_strategy(SpsPpsStrategy::ConstantId) // SPS/PPS in-band on every IDR
-            // openh264 runs at most one thread per slice and a picture is one slice, so this
-            // changes nothing. More slices blur scrolled text and save a desktop no time.
-            .num_threads(knobs.oh264_threads.unwrap_or(2))
             // Screen mode runs with these three whatever it is asked. A picture that changes in
             // four fifths of its blocks is an IDR: there is no way to switch that off here.
             .scene_change_detect(true)

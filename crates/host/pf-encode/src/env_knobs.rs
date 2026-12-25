@@ -42,9 +42,6 @@ pub(crate) struct Knobs {
     pub(crate) vaapi_dump: Option<String>,
     /// `PUNKTFUNK_OH264_GOP`: openh264's intra period in frames (0 = encoder-auto).
     pub(crate) oh264_gop: Option<u32>,
-    /// `PUNKTFUNK_OH264_THREADS`: openh264 encode threads. It has no effect while a picture is
-    /// one slice, since openh264 runs at most one thread per slice.
-    pub(crate) oh264_threads: Option<u16>,
     /// `PUNKTFUNK_NVENC_STREAM_ORDERED`, default on: stream-ordered NVENC submit. Off is
     /// blocking copies.
     pub(crate) nvenc_stream_ordered: bool,
@@ -72,7 +69,6 @@ impl Knobs {
             vulkan_rc: var("PUNKTFUNK_VULKAN_RC"),
             vaapi_dump: var("PUNKTFUNK_VAAPI_DUMP"),
             oh264_gop: parse(var("PUNKTFUNK_OH264_GOP")),
-            oh264_threads: parse(var("PUNKTFUNK_OH264_THREADS")),
             nvenc_stream_ordered: pf_host_config::env_on("PUNKTFUNK_NVENC_STREAM_ORDERED")
                 != Some(false),
             queue_priority: var("PYROWAVE_QUEUE_PRIORITY"),
