@@ -284,7 +284,7 @@ impl Encoder {
         } = offer(&display, codec)?;
         tracing::info!(profile, entrypoint, "VAAPI encode entrypoint");
         let hevc = matches!(codec, CodecParams::Hevc { .. });
-        let quality_level = preset(hevc, entrypoint, vendor, probe[6].value);
+        let quality_level = preset(hevc, vdenc, vendor, probe[6].value);
         if let Some(level) = quality_level {
             tracing::info!(level, "VAAPI: Intel's encoder runs its fastest preset");
         }
@@ -468,6 +468,12 @@ impl Encoder {
     /// Whether the session runs on the driver's low-power entrypoint.
     pub fn low_power(&self) -> bool {
         self.entrypoint == vah::VA_ENTRYPOINT_ENC_SLICE_LP
+    }
+
+    /// Whether Intel's fixed-function encoder codes the session, on either entrypoint. It reads
+    /// a LINEAR source where it lies; the shader encoder takes a LINEAR P010 for a tiled one.
+    pub fn vdenc(&self) -> bool {
+        self.vdenc
     }
 
     /// Picture height in the driver's intra refresh row unit ([`refresh_row_px`]). `None` where
@@ -1631,17 +1637,12 @@ fn refresh_row_px(hevc_ctb: Option<u32>, vdenc: bool) -> u32 {
     }
 }
 
-/// The preset a session asks for, given the driver's `range`: the fastest, on Intel's full HEVC
-/// entrypoint and its low-power H.264 one. Full HEVC searches motion in render-engine kernels,
-/// and its fastest preset halves them at the same PSNR. Low-power H.264 takes a sixth to a fifth
-/// off the encode for about 0.1 dB. Elsewhere a faster preset costs picture for little speed.
-fn preset(hevc: bool, entrypoint: c_int, vendor: Option<u32>, range: u32) -> Option<u32> {
-    let fast = if hevc {
-        vah::VA_ENTRYPOINT_ENC_SLICE
-    } else {
-        vah::VA_ENTRYPOINT_ENC_SLICE_LP
-    };
-    (entrypoint == fast
+/// The preset a session asks for, given the driver's `range`: the fastest, on Intel's shader
+/// HEVC encoder and on H.264 in VDEnc. Shader HEVC searches motion in render-engine kernels, and
+/// its fastest preset halves them at the same PSNR. H.264 in VDEnc takes a sixth to a fifth off
+/// the encode for about 0.1 dB. Elsewhere a faster preset costs picture for little speed.
+fn preset(hevc: bool, vdenc: bool, vendor: Option<u32>, range: u32) -> Option<u32> {
+    (hevc != vdenc
         && vendor == Some(PCI_VENDOR_INTEL)
         && range != vahevc::VA_ATTRIB_NOT_SUPPORTED
         && range > 1)
@@ -1799,24 +1800,18 @@ mod direct_ingest_tests {
     }
 
     #[test]
-    fn only_intels_full_hevc_and_low_power_h264_run_the_fastest_preset() {
-        let (full, lp) = (
-            vah::VA_ENTRYPOINT_ENC_SLICE,
-            vah::VA_ENTRYPOINT_ENC_SLICE_LP,
-        );
+    fn only_intels_shader_hevc_and_vdenc_h264_run_the_fastest_preset() {
+        let (vdenc, shader) = (true, false);
         let intel = Some(PCI_VENDOR_INTEL);
-        assert_eq!(preset(true, full, intel, 7), Some(7));
-        assert_eq!(preset(false, lp, intel, 7), Some(7));
-        assert_eq!(preset(true, lp, intel, 7), None);
-        assert_eq!(preset(false, full, intel, 7), None);
-        assert_eq!(preset(true, full, Some(0x1002), 7), None);
-        assert_eq!(preset(false, lp, Some(0x1002), 7), None);
-        assert_eq!(preset(true, full, None, 7), None);
-        assert_eq!(
-            preset(true, full, intel, vahevc::VA_ATTRIB_NOT_SUPPORTED),
-            None
-        );
-        assert_eq!(preset(false, lp, intel, 1), None);
+        assert_eq!(preset(true, shader, intel, 7), Some(7));
+        assert_eq!(preset(false, vdenc, intel, 7), Some(7));
+        assert_eq!(preset(true, vdenc, intel, 7), None);
+        assert_eq!(preset(false, shader, intel, 7), None);
+        assert_eq!(preset(true, false, Some(0x1002), 7), None);
+        assert_eq!(preset(true, false, None, 7), None);
+        let unknown = vahevc::VA_ATTRIB_NOT_SUPPORTED;
+        assert_eq!(preset(true, shader, intel, unknown), None);
+        assert_eq!(preset(false, vdenc, intel, 1), None);
     }
 
     #[test]

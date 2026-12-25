@@ -775,10 +775,10 @@ pub(crate) const INTEL_PLANAR_TILED: [u64; 2] = [0x0100_0000_0000_0009, 0x0100_0
 /// What a producer's own NV12 or P010 may arrive as for the session that opens for `codec`
 /// at this depth: the whole offer, LINEAR (0) included.
 ///
-/// Intel's full encode entrypoint reads its source as tiled: the driver copies a LINEAR NV12
-/// first and reads a LINEAR P010 as it lies. There the proved tiled layouts lead and a
-/// ten-bit offer has no LINEAR. The low-power entrypoint reads LINEAR in place, and so does
-/// every other vendor, so those keep LINEAR alone. Cached per (node, codec, depth).
+/// Intel's shader encoder reads its source as tiled: the driver copies a LINEAR NV12 first and
+/// reads a LINEAR P010 as it lies, so a ten-bit offer has no LINEAR there. On the full
+/// entrypoint the proved tiled layouts lead. The low-power entrypoint reads LINEAR in place, and
+/// so does every other vendor, so those keep LINEAR alone. Cached per (node, codec, depth).
 pub(crate) fn planar_capture_modifiers(
     node: &std::path::Path,
     codec: Codec,
@@ -805,24 +805,29 @@ pub(crate) fn planar_capture_modifiers(
         .iter()
         .find(|g| g.handle.render_node.as_deref() == Some(node))
         .is_some_and(|g| g.vendor_id == pf_gpu::VENDOR_INTEL);
-    let offer = if intel && reads_tiled_only(node, codec, ten_bit) {
-        let mut offer: Vec<u64> = INTEL_PLANAR_TILED
-            .into_iter()
-            .filter(|&m| probe_planar_modifier(node, codec, ten_bit, m))
-            .collect();
-        if !ten_bit {
-            offer.push(0);
-        }
+    let (tiled, linear) = match intel.then(|| planar_layouts(node, codec, ten_bit)) {
+        Some(Some(layouts)) => layouts,
+        _ => (false, true),
+    };
+    let mut offer = Vec::new();
+    if tiled {
+        offer.extend(
+            INTEL_PLANAR_TILED
+                .into_iter()
+                .filter(|&m| probe_planar_modifier(node, codec, ten_bit, m)),
+        );
+    }
+    if linear {
+        offer.push(0);
+    }
+    if tiled {
         tracing::info!(
             ?codec,
             ten_bit,
             ?offer,
             "VAAPI: the full encode entrypoint reads a tiled planar capture in place"
         );
-        offer
-    } else {
-        vec![0]
-    };
+    }
     cache
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -830,13 +835,13 @@ pub(crate) fn planar_capture_modifiers(
     offer
 }
 
-/// Whether the session for `codec` at this depth runs on the full entrypoint. A session that
-/// does not open answers `false`: nothing reads the capture then.
-fn reads_tiled_only(node: &std::path::Path, codec: Codec, ten_bit: bool) -> bool {
-    probe_session(node, codec, ten_bit)
-        .ok()
-        .and_then(|enc| enc.session.as_ref().map(|s| !s.low_power()))
-        .unwrap_or(false)
+/// Whether an Intel session for `codec` at this depth is offered tiled layouts, on the full
+/// entrypoint, and whether it reads LINEAR right: all but a P010 in the shader encoder. `None`
+/// when no session opens.
+fn planar_layouts(node: &std::path::Path, codec: Codec, ten_bit: bool) -> Option<(bool, bool)> {
+    let enc = probe_session(node, codec, ten_bit).ok()?;
+    let session = enc.session.as_ref()?;
+    Some((!session.low_power(), !ten_bit || session.vdenc()))
 }
 
 /// A `PROBE_DIM`² session of the codec and depth a real one opens with.
@@ -2483,15 +2488,16 @@ mod tests {
         }
     }
 
-    /// The full entrypoint reads a LINEAR P010 as if it were tiled, so the offer leaves it
+    /// Intel's shader encoder reads a LINEAR P010 as if it were tiled, so the offer leaves it
     /// out there; the picture it would have made is not the picture.
     #[cfg(any(feature = "nvenc", feature = "vulkan-encode"))]
     #[test]
-    #[ignore = "needs an Intel VAAPI device on its full entrypoint, and ffmpeg"]
+    #[ignore = "needs an Intel VAAPI device on its shader encoder, and ffmpeg"]
     fn the_full_entrypoint_misreads_a_linear_p010() {
-        assert!(
-            reads_tiled_only(&box_node(), Codec::H265, true),
-            "not the full entrypoint"
+        assert_eq!(
+            planar_layouts(&box_node(), Codec::H265, true),
+            Some((true, false)),
+            "not the shader encoder"
         );
         assert!(!planar_capture_modifiers(&box_node(), Codec::H265, true).contains(&0));
         let (w, h) = (1280, 720);
