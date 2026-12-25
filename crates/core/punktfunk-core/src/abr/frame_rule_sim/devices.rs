@@ -278,6 +278,35 @@ fn mac_240_large() {
     rests_where_it_keeps_up(sc, [340.0, 700.0], 14.0, 30.0);
 }
 
+/// The encoder takes longer under a game than under a desktop. Few of its frames between 100 and
+/// 400 KB went in close together, so the model is slower there than the encoder was.
+#[test]
+fn mac_240_game() {
+    let p = profile!("macos-5120x1440-240-hevc-game");
+    let sc = on_devices("D-mac-240-game", &p, f64::INFINITY);
+    rests_where_it_keeps_up(sc, [150.0, 700.0], 17.0, 24.0);
+}
+
+/// The link sets the rate. The encoder's hitches cost the frames that are skipped.
+#[test]
+fn mac_240_pyrowave() {
+    let p = profile!("macos-5120x1440-240-pyrowave");
+    let mut sc = on_its_link(on_devices("D-mac-240-pyrowave", &p, f64::INFINITY), &p);
+    for seed in 6..=9 {
+        sc.seed = seed;
+        let seen = seen(&sc);
+        assert!(near(seen.rate, 2015.0, 0.03), "{seed}: {seen:?}");
+        assert!(
+            seen.usual_ms < 9.0 && seen.late_ms < 16.0,
+            "{seed}: {seen:?}"
+        );
+        assert!(
+            seen.flushes == 0.0 && seen.binds == 0.0 && seen.named == 0.0,
+            "{seed}: {seen:?}"
+        );
+    }
+}
+
 /// The session behind this profile sent frames of 413 KB, and 205 to 220 of them a second.
 #[test]
 fn a_fixed_rate_gives_the_measured_frame_rate() {
