@@ -866,8 +866,9 @@ fn cursor_blend_capable_for(
         // Direct-SDK only (VkSlotBlend). A CUDA buffer and an uploaded CPU frame land in
         // the same slot, and the blend runs on the slot.
         Some(LinuxBackend::Nvenc) => direct_nvenc,
-        // Compute-CSC blends at either depth. Cursor sessions stay off native-NV12
-        // / RGB-direct, so CSC eligibility (already carrying depth) is the answer.
+        // The compute CSC blends at either depth. A cursor session takes no producer NV12 and
+        // runs RGB-direct only while no pointer is visible, so CSC eligibility (already
+        // carrying depth) is the answer.
         Some(LinuxBackend::AmdIntel) | Some(LinuxBackend::Vulkan) => vulkan_csc,
         // Capturer may composite inline; the encoder does not. Report encoder truth.
         Some(LinuxBackend::Software) | None => false,

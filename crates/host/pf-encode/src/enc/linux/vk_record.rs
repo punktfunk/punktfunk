@@ -164,8 +164,9 @@ impl VulkanVideoEncoder {
     }
 
     /// The encode source for the session's mode: the native planar import, the CSC's input,
-    /// or an RGB-direct arm. EFC converts inline and cannot composite (`open` refuses RGB-direct
-    /// for a cursor-blend session); only its padded copy and CPU upload use the compute queue.
+    /// or an RGB-direct arm. EFC converts inline and cannot composite, so a cursor-blend session
+    /// runs on it only while no pointer is visible ([`Self::switch_for_cursor`]). Only its padded
+    /// copy and CPU upload use the compute queue.
     unsafe fn acquire_source(
         &mut self,
         slot: usize,
