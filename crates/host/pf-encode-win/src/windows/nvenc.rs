@@ -7,9 +7,10 @@
 //! completion events, and the sessions that did not close. Design:
 //! `design/linux-direct-nvenc.md`; recovery: `encoder-recovery-hardening.md`.
 //!
-//! The session binds the DXGI capturer's `ID3D11Device` and registers each input texture
-//! once (cached by pointer); `encode_picture` uses it in place. That holds while the host
-//! loop is capture → submit → poll. A pipelined loop must hand a texture ring.
+//! The session opens on the device the frames arrive on and encodes each texture in place, so
+//! the caller keeps a submitted texture unwritten until its access unit is retrieved. The
+//! shipped mode ([`NvencD3d11Encoder::use_completion_events`]) keeps two frames in flight on one
+//! thread, which waits on a completion event per frame.
 //!
 //! Two-thread retrieve (`PUNKTFUNK_NVENC_ASYNC=1`): the encode thread submits; a retrieve
 //! thread waits on per-buffer events and `nvEncLockBitstream`. `submit` blocks on the
@@ -711,7 +712,8 @@ impl Encoder for NvencD3d11Encoder {
             supports_rfi: self.s.rfi_supported,
             // What the session actually configured (cleared if the GPU lacks YUV444).
             chroma_444: self.s.chroma_444,
-            // Direct-NVENC recovers via real RFI (or a forced IDR), never an intra-refresh wave.
+            // These announce a periodic wave, and NVENC runs none. Its wave starts on a loss
+            // that finds no clean reference, and marks its own access units.
             intra_refresh: false,
             intra_refresh_recovery: false,
             intra_refresh_period: 0,

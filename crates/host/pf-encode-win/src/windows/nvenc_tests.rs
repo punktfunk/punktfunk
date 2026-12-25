@@ -10,11 +10,7 @@ use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
 };
 
-#[test]
-#[ignore = "requires an RTX GPU with HEVC/AV1 encode and the default synchronous retrieve mode"]
-fn nvenc_prepare_publishes_caps_before_submit() {
-    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_FORMAT_P010};
-
+fn nvidia_device() -> ID3D11Device {
     // SAFETY: DXGI factory creation borrows nothing and has no preconditions.
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.expect("DXGI factory");
     let adapter = (0..)
@@ -30,6 +26,15 @@ fn nvenc_prepare_publishes_caps_before_submit() {
     // SAFETY: `adapter` is a live enumeration result held by this scope for the whole call,
     // and `make_device` takes no lasting alias to it.
     let (device, _) = unsafe { pf_frame::dxgi::make_device(&adapter) }.expect("make_device");
+    device
+}
+
+#[test]
+#[ignore = "requires an RTX GPU with HEVC/AV1 encode and the default synchronous retrieve mode"]
+fn nvenc_prepare_publishes_caps_before_submit() {
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_FORMAT_P010};
+
+    let device = nvidia_device();
     const W: u32 = 1280;
     const H: u32 = 720;
     const BPS: u64 = 20_000_000;
@@ -1000,4 +1005,107 @@ fn nvenc_bgra_writes_the_range_it_signals() {
             "full_range {full_range}: decoded {levels:?}, want {want:?}"
         );
     }
+}
+
+/// The shipped mode: completion events, two frames in flight, a new texture per frame. Runs it
+/// past an in-place climb the codec refuses and two resets with two in flight.
+#[test]
+#[ignore = "requires an NVIDIA GPU with async encode"]
+fn nvenc_completion_events_two_in_flight() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    const W: u32 = 1920;
+    const H: u32 = 1080;
+    const START: u64 = 500_000_000;
+    const ASK: u64 = 1_500_000_000;
+    let device = nvidia_device();
+    let frame = |i: usize| {
+        crate::smoke_d3d11::nv12_scroll_frame(&device, W, H, i, D3D11_BIND_RENDER_TARGET.0 as u32)
+    };
+    let mut enc = NvencD3d11Encoder::open(
+        Codec::H265,
+        PixelFormat::Nv12,
+        W,
+        H,
+        60,
+        START,
+        8,
+        ChromaFormat::Yuv420,
+        1,
+        None,
+    )
+    .expect("NVENC open");
+    enc.use_completion_events(true);
+    enc.set_input_ring_depth(3);
+
+    // Submit frame `i`, then retrieve the oldest once two are in flight, as the drive loop does.
+    let step = |enc: &mut NvencD3d11Encoder, i: usize| -> Option<EncodedFrame> {
+        enc.submit(&frame(i)).expect("submit");
+        if enc.s.pending().len() < 2 {
+            return None;
+        }
+        let event = enc.ready_event().expect("event mode") as *mut c_void;
+        // SAFETY: a completion event of the open session, on the thread that owns it.
+        let fired = unsafe { WaitForSingleObject(HANDLE(event), 1000) };
+        assert_eq!(fired, WAIT_OBJECT_0, "frame {i}: no completion event");
+        Some(
+            enc.poll()
+                .expect("poll")
+                .expect("a signalled frame is ready"),
+        )
+    };
+
+    let mut keys = Vec::new();
+    for i in 0..REG_IDLE as usize + 60 {
+        keys.extend(step(&mut enc, i).map(|au| au.keyframe));
+    }
+    assert!(
+        keys[0] && keys[1..].iter().all(|k| !k),
+        "one IDR, the first"
+    );
+    // Every texture was new, so only the sweep bounds this.
+    assert!(
+        enc.regs.len() <= REG_IDLE as usize + 2,
+        "{}",
+        enc.regs.len()
+    );
+
+    // HEVC at this mode tops out below the ask: the climb lands under it, in place.
+    let session = enc.s.handle();
+    assert!(enc.reconfigure_bitrate(ASK));
+    let applied = enc.applied_bitrate_bps().expect("a rate");
+    println!(
+        "asked {} Mbps, applied {} Mbps",
+        ASK / 1_000_000,
+        applied / 1_000_000
+    );
+    assert!((START..ASK).contains(&applied));
+    assert_eq!(enc.s.handle(), session);
+    for i in 0..10 {
+        assert!(
+            step(&mut enc, i).is_some_and(|au| !au.keyframe),
+            "IDR after the climb"
+        );
+    }
+
+    // One in flight is left over; one more makes two.
+    enc.submit(&frame(0)).expect("submit");
+    assert_eq!(enc.s.pending().len(), 2);
+    let t0 = Instant::now();
+    assert!(enc.reset(), "both encodes finish in time");
+    println!("reset with two in flight: {:?}", t0.elapsed());
+    assert!(enc.ready_event().is_none() && enc.regs.is_empty() && enc.events.is_empty());
+    assert!(step(&mut enc, 0).is_none());
+    assert_eq!(enc.events.len(), POOL);
+    assert!(
+        step(&mut enc, 1).is_some_and(|au| au.keyframe),
+        "a reset starts on an IDR"
+    );
+    assert_eq!(enc.applied_bitrate_bps(), Some(applied));
+
+    // The caller consumed a signal and stopped before its poll: both encodes still count as done.
+    enc.submit(&frame(2)).expect("submit");
+    let event = enc.ready_event().expect("event mode") as *mut c_void;
+    // SAFETY: as above.
+    unsafe { WaitForSingleObject(HANDLE(event), 1000) };
+    assert!(enc.reset(), "a consumed signal does not leak the session");
 }
