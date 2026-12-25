@@ -53,7 +53,9 @@ use crate::VaBufferId;
 use crate::VaConfigAttrib;
 use crate::VaContextId;
 use crate::VaSurfaceId;
+use crate::SYNC_LIMIT_NS;
 use crate::VA_INVALID_ID;
+use crate::VA_STATUS_ERROR_UNIMPLEMENTED;
 
 const VA_CONFIG_ATTRIB_RATE_CONTROL: u32 = 5;
 const VA_CONFIG_ATTRIB_ENC_PACKED_HEADERS: u32 = 10;
@@ -63,8 +65,6 @@ const PCI_VENDOR_INTEL: u32 = 0x8086;
 const VA_SURFACE_RENDERING: c_int = 1;
 /// `VASurfaceStatus`: a display pipeline holds the surface.
 const VA_SURFACE_DISPLAYING: c_int = 2;
-/// The loaded runtime exposes `vaSyncBuffer`, but this driver does not implement it.
-const VA_STATUS_ERROR_UNIMPLEMENTED: c_int = 0x0000_0014;
 /// `vaSyncBuffer`: the exact coded output is not complete at the requested deadline.
 const VA_STATUS_ERROR_TIMEDOUT: c_int = 0x0000_0026;
 const VA_TIMEOUT_INFINITE: u64 = u64::MAX;
@@ -974,14 +974,14 @@ impl Encoder {
     }
 
     /// `true` when this picture's coded output is complete. New libva synchronizes the exact
-    /// output buffer; older runtimes retain the input-surface compatibility path.
+    /// output buffer; older runtimes retain the input-surface compatibility path. A `block`
+    /// that runs into [`SYNC_LIMIT_NS`] is an error: the GPU stopped answering.
     fn pending_complete(&self, pending: &Pending, block: bool) -> Result<bool> {
         if let Some(sync) = self.display.va.sync_buffer {
-            let timeout = if block { VA_TIMEOUT_INFINITE } else { 0 };
             // SAFETY: `coded` is a live output buffer on this display; the call only waits or
             // probes it and retains no pointer.
-            let status = unsafe { sync(self.display.display, pending.coded, timeout) };
-            if status != VA_STATUS_ERROR_UNIMPLEMENTED {
+            let ask = |limit| unsafe { sync(self.display.display, pending.coded, limit) };
+            if let Some(status) = sync_coded(block, ask) {
                 if !block && status == VA_STATUS_ERROR_TIMEDOUT {
                     return Ok(false);
                 }
@@ -1003,11 +1003,8 @@ impl Encoder {
             self.display.va.check("vaQuerySurfaceStatus", queried)?;
             return Ok(status != VA_SURFACE_RENDERING && status != VA_SURFACE_DISPLAYING);
         }
-        // SAFETY: the input surface is live and uniquely names this queued picture on the
-        // compatibility path.
-        self.display.va.check("vaSyncSurface", unsafe {
-            (self.display.va.sync_surface)(self.display.display, pending.surface)
-        })?;
+        // The input surface uniquely names this queued picture on the compatibility path.
+        self.display.sync_surface(pending.surface)?;
         Ok(true)
     }
 
@@ -1448,7 +1445,8 @@ impl Drop for Encoder {
     /// libva's teardown order: buffers, then context, then surfaces, then config.
     /// Pending output is synchronized before the coded buffers are destroyed —
     /// the driver may still be writing one — and each pending direct import goes
-    /// with its picture. The display is dropped last, by its own `Drop`.
+    /// with its picture. A GPU that let one wait run out is not waited for again.
+    /// The display is dropped last, by its own `Drop`.
     fn drop(&mut self) {
         if let Some(vpp) = self.vpp.take() {
             vpp.destroy(&self.display);
@@ -1457,10 +1455,11 @@ impl Drop for Encoder {
         if let Some((staging, _)) = self.staging.take() {
             self.display.destroy_surface(staging);
         }
+        let mut answers = true;
         while let Some(pending) = self.pending.pop_front() {
             // Best effort: teardown has no error path, but output storage stays live until this
             // exact picture has been given a completion opportunity.
-            let _ = self.pending_complete(&pending, true);
+            answers = answers && self.pending_complete(&pending, true).is_ok();
             if let Some(direct) = pending.direct {
                 self.display.destroy_surface(direct);
             }
@@ -1603,6 +1602,19 @@ fn pick_entrypoint(offered: &[c_int], lp_rate_controls: impl FnOnce() -> bool) -
     } else {
         offered.contains(&full).then_some(full)
     }
+}
+
+/// `sync`, `vaSyncBuffer` with a limit, on one coded buffer: now, or within [`SYNC_LIMIT_NS`]
+/// where `block`. `None` where the driver doesn't implement it. Mesa before 24.3 knows no limit
+/// but none, so there a `block` waits as long as it takes.
+fn sync_coded(block: bool, sync: impl FnMut(u64) -> crate::VaStatus) -> Option<crate::VaStatus> {
+    let limits: &[u64] = if block {
+        &[SYNC_LIMIT_NS, VA_TIMEOUT_INFINITE]
+    } else {
+        &[0]
+    };
+    let mut answers = limits.iter().copied().map(sync);
+    answers.find(|&status| status != VA_STATUS_ERROR_UNIMPLEMENTED)
 }
 
 /// Whether a driver that answers `attribute` for `VAConfigAttribEncIntraRefresh` codes an intra
@@ -1981,7 +1993,30 @@ mod pick_slot_tests {
 
 #[cfg(test)]
 mod sync_gate_tests {
-    use super::vendor_supports_concurrent_sync_buffer;
+    use super::*;
+
+    /// A GPU that never finishes answers a blocking wait with the timeout, after the limit
+    /// alone. Mesa before 24.3 refuses every limit but none, and is then asked without one.
+    #[test]
+    fn a_blocking_wait_has_a_limit() {
+        let mut asked = Vec::new();
+        let hung = |limit| {
+            asked.push(limit);
+            VA_STATUS_ERROR_TIMEDOUT
+        };
+        assert_eq!(sync_coded(true, hung), Some(VA_STATUS_ERROR_TIMEDOUT));
+        assert_eq!(asked, [SYNC_LIMIT_NS]);
+
+        let old_mesa = |limit| match limit {
+            0 => VA_STATUS_ERROR_TIMEDOUT,
+            VA_TIMEOUT_INFINITE => crate::VA_STATUS_SUCCESS,
+            _ => VA_STATUS_ERROR_UNIMPLEMENTED,
+        };
+        assert_eq!(sync_coded(true, old_mesa), Some(crate::VA_STATUS_SUCCESS));
+        assert_eq!(sync_coded(false, old_mesa), Some(VA_STATUS_ERROR_TIMEDOUT));
+        assert_eq!(sync_coded(true, |_| VA_STATUS_ERROR_UNIMPLEMENTED), None);
+        assert_eq!(sync_coded(false, |_| VA_STATUS_ERROR_UNIMPLEMENTED), None);
+    }
 
     #[test]
     fn concurrent_sync_buffer_gate_allows_mesa_25_and_ihd_only() {
