@@ -1661,12 +1661,11 @@ impl CardMenu {
     }
 }
 
-/// A host's sections stand as a [`TabStrip`](crate::widgets::TabStrip) draws them, under the line that
-/// says what the host is.
+/// A host's sections stand where every strip has them, under the line that says what the host is.
 #[test]
-fn the_sections_stand_as_a_tab_strip_does() {
-    use crate::view::kit::tests::tabs::{stands_as_a_tab_strip, ROOMS};
-    let fonts = crate::theme::test_fonts(&[]);
+fn the_sections_stand_on_the_margin() {
+    use crate::view::kit::tests::blurb::blurb_height;
+    use crate::view::kit::tests::tabs::{the_strip_stands, ROOMS};
     let saved = |h| HostRow { saved: true, ..h };
     for host in [powered(), saved(powered()), saved(screened(false))] {
         let sections = details(&host).sections(crate::store::file_store());
@@ -1681,9 +1680,8 @@ fn the_sections_stand_as_a_tab_strip_does() {
                 };
                 let mut bed = Testbed::new(Hosted::of(menu), &[]);
                 (bed.k, bed.rect) = (k, Rect::from_ltrb(0.0, (88.0 * k as f32).round(), w, h));
-                let null = skia_safe::utils::new_null_canvas();
-                let under = crate::widgets::blurb(&null, &bed.ui, &fonts, &words, bed.rect, k);
-                stands_as_a_tab_strip(bed, under.top, &names, (tab, on_tabs, k == 2.0));
+                let top = bed.rect.top + blurb_height(&bed.ui, &words, bed.rect, k) as f32;
+                the_strip_stands(bed, top, &names, (tab, on_tabs, k == 2.0));
             }
         }
     }

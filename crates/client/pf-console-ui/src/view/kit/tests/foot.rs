@@ -104,7 +104,7 @@ fn a_foot_stands_as_the_other_one_does() {
             mark: Some(MARK),
             ..widgets::Foot::default()
         };
-        let col = widgets::column(&bed.ui, bed.rect, k);
+        let col = column(&bed.ui, bed.rect, k);
         let span = (f64::from(col.left) + 16.0 * k, f64::from(col.right));
         let high = other.detail_band(&bed.ui, &fonts, span, k) as f32;
         let band = Rect::from_ltrb(0.0, 760.0 - high, width as f32, 760.0);

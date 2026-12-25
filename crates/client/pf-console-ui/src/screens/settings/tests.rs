@@ -2,7 +2,8 @@ use super::*;
 use crate::pointer::PointerKind;
 use crate::screens::{Nav, ScreenView};
 use crate::testbed::Testbed;
-use crate::widgets::{column, FOOT_DETAIL_H, TAB_STRIP_H};
+use crate::view::kit::tests::column;
+use crate::widgets::{FOOT_DETAIL_H, TAB_STRIP_H};
 use pf_client_core::audio_format::AUDIO_FORMAT_OPUS;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 use pf_client_core::presets::SettingsOverlay;
@@ -2645,10 +2646,10 @@ fn a_presets_hdr_yes_leaves_the_device_off() {
     ));
 }
 
-/// The sections stand as a [`TabStrip`](crate::widgets::TabStrip) draws them, in every room.
+/// The sections stand where every strip has them, in every room.
 #[test]
-fn the_sections_stand_as_a_tab_strip_does() {
-    use crate::view::kit::tests::tabs::{stands_as_a_tab_strip, ROOMS};
+fn the_sections_stand_on_the_margin() {
+    use crate::view::kit::tests::tabs::{the_strip_stands, ROOMS};
     let names = TABS.map(|t| t.0.name());
     for (k, w, h) in ROOMS {
         for (tab, strip) in (0..names.len()).flat_map(|t| [(t, true), (t, false)]) {
@@ -2664,7 +2665,7 @@ fn the_sections_stand_as_a_tab_strip_does() {
             let mut bed = Testbed::new(Hosted::of(screen), &[]);
             (bed.k, bed.rect) = (k, Rect::from_ltrb(0.0, (88.0 * k as f32).round(), w, h));
             let top = bed.rect.top;
-            stands_as_a_tab_strip(bed, top, &names, (tab, strip, k == 2.0));
+            the_strip_stands(bed, top, &names, (tab, strip, k == 2.0));
         }
     }
 }

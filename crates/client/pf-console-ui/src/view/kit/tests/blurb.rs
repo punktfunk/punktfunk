@@ -1,8 +1,9 @@
-//! The line over a list, beside [`crate::widgets::blurb`] over a [`MenuList`](crate::widgets::MenuList).
+//! The line over a list.
 
 use super::*;
+use crate::theme::Type;
 use crate::view::kit::Blurb;
-use crate::widgets::{blurb, BLURB_GAP};
+use crate::widgets::{BLURB_GAP, BLURB_TOP};
 
 struct Said(String);
 
@@ -38,33 +39,35 @@ impl Drawn for Said {
     }
 }
 
-/// The words stand where the other one draws them, however many lines they take and however narrow
-/// the screen is, and the rows begin under them.
-#[test]
-fn a_blurb_stands_as_the_other_one_does() {
+/// How much of the top of `rect` a line with these words takes, px, with the air round it.
+pub(crate) fn blurb_height(ui: &Frame, words: &str, rect: Rect, k: f64) -> f64 {
     let fonts = crate::theme::test_fonts(&[]);
+    let (style, w) = (fonts.at(Type::CAPTION, k), column(ui, rect, k).width());
+    let lines = style.leading_height(words, ui.ink(crate::theme::Tone::THIRD), w.into());
+    lines + (BLURB_TOP + BLURB_GAP) * k
+}
+
+/// The words stand on the form column, however many lines they take and however narrow the screen is,
+/// and the rows begin under them.
+#[test]
+fn a_blurb_stands_over_the_rows() {
     for (times, width) in [(1, 1280), (9, 1280), (3, 420)] {
         let words = "Every setting follows the global one until it is set here. ".repeat(times);
         let mut bed = Testbed::new(Hosted::of(Said(words.clone())), &[]);
         bed.surface = skia_safe::surfaces::raster_n32_premul((width, 800)).unwrap();
         bed.rect = Rect::from_ltrb(0.0, 40.0, width as f32, 760.0);
         bed.settle();
-        let is = Shot::of(&mut bed);
-        let mut other = bed
-            .surface
-            .new_surface_with_dimensions((width, 800))
-            .unwrap();
-        let below = blurb(other.canvas(), &bed.ui, &fonts, &words, bed.rect, 1.0);
-        let was = Shot::read(&mut other);
-        let row = bed.place("row 0");
-        assert!(
-            (row.top - below.top).abs() <= 0.5,
-            "{row:?} under {below:?}"
-        );
-        // The focus plate's glow reaches into the air under the words.
-        let said = Rect::from_ltrb(0.0, 40.0, width as f32, row.top - BLURB_GAP as f32);
-        assert!(was.brightest(said) > 40, "nothing is said");
-        assert!(is.off(&was, said) <= 5, "{} off", is.off(&was, said));
+        crate::textprobe::begin();
+        bed.frames(1);
+        let runs = crate::textprobe::end();
+        let said = runs.iter().find(|r| r.text.starts_with("Every")).unwrap();
+        let col = column(&bed.ui, bed.rect, 1.0);
+        assert!((said.x0 - col.left).abs() < 1.0, "{said:?} on {col:?}");
+        assert!(said.x1 <= col.right + 1.0, "{said:?} on {col:?}");
+        let row = bed.place("row 0").top;
+        assert!(said.y0 >= 40.0 + BLURB_TOP as f32 && said.y1 <= row - BLURB_GAP as f32);
+        let under = 40.0 + blurb_height(&bed.ui, &words, bed.rect, 1.0) as f32;
+        assert!((row - under).abs() <= 0.5, "{row} under {under}");
     }
 }
 

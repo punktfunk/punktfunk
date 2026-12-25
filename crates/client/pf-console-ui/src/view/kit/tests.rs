@@ -15,7 +15,7 @@ use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Color4f, Point, Rect};
 use MenuDir::{Down, Left, Right, Up};
 
-mod blurb;
+pub(crate) mod blurb;
 mod foot;
 mod key_tray;
 mod over;
@@ -126,6 +126,13 @@ impl Drawn for Rows {
 }
 
 type Bed = Testbed<Hosted<Rows>>;
+
+/// The form column in `rect`, px: at most [`ROW_MAX_W`] wide, centred, and never nearer the screen's
+/// edge than the margin.
+pub(crate) fn column(ui: &Frame, rect: Rect, k: f64) -> Rect {
+    let w = (ROW_MAX_W * k).min(f64::from(rect.width()) - 2.0 * ui.edge(k)) as f32;
+    Rect::from_xywh(rect.center_x() - w / 2.0, rect.top, w, rect.height())
+}
 
 /// `rows` on a screen that opens on row `at`.
 fn bed_at(rows: Vec<RowSpec>, at: Option<usize>, card: bool) -> Bed {

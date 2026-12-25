@@ -2,7 +2,8 @@
 
 use super::super::Tabs;
 use super::*;
-use crate::widgets::{TabStrip, TAB_STRIP_H};
+use crate::widgets::{PILL_GAP, PILL_PAD_X, TAB, TAB_LEAST};
+use crate::widgets::{TAB_PILL_H, TAB_PILL_TOP, TAB_STRIP_H};
 
 const TABS: [&str; 7] = [
     "Stream",
@@ -152,89 +153,88 @@ fn a_strip_changes_the_section_from_one_stop() {
     assert_eq!(bed.focus().as_deref(), Some("Audio 0"));
 }
 
-/// A strip at rest: its picture, its words and its plate.
-struct Seen(Shot, Vec<Run>, Option<Rect>);
-
-impl Seen {
-    /// What `frame` draws on `surface`.
-    fn of(surface: &mut skia_safe::Surface, frame: impl FnOnce(&mut skia_safe::Surface)) -> Seen {
-        surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 0.0));
-        crate::render::frame_begins();
-        crate::textprobe::begin();
-        frame(surface);
-        let words = crate::textprobe::end();
-        let plate = crate::render::drawn().first().map(|p| p.rect);
-        Seen(Shot::read(surface), words, plate)
-    }
+/// A strip at rest: its words and its plate.
+fn seen<S: Drawn>(bed: &mut Testbed<Hosted<S>>) -> (Vec<Run>, Option<Rect>) {
+    crate::render::frame_begins();
+    crate::textprobe::begin();
+    bed.frames(1);
+    let words = crate::textprobe::end();
+    (words, crate::render::drawn().first().map(|p| p.rect))
 }
 
-/// What a [`TabStrip`] shows at rest in `band` at `k`, with `at` current.
-fn strip(labels: &[&str], at: usize, focused: bool, band: Rect, k: f64) -> (TabStrip, Seen) {
-    let fonts = crate::theme::test_fonts(&[]);
-    let ui = Frame::new(Frame::default().ink, false, true, 0.0);
-    let mut strip = TabStrip::new();
-    let mut surface = above(band.right, band.bottom);
-    let mut frame = |s: &mut skia_safe::Surface| {
-        let canvas = s.canvas();
-        strip.render(canvas, &ui, band, labels, at, focused, &fonts, k, 1.0);
-    };
-    (0..3).for_each(|_| frame(&mut surface));
-    let seen = Seen::of(&mut surface, frame);
-    (strip, seen)
-}
-
-/// The top left of a screen, as far as `w` and `h`, px.
-fn above(w: f32, h: f32) -> skia_safe::Surface {
-    skia_safe::surfaces::raster_n32_premul((w as i32, h.ceil() as i32)).unwrap()
-}
-
-/// Whether the strip of a screen at rest, with its `at`th tab current, is the one that a
-/// [`TabStrip`] draws from `top` on. The words stand where they stood, so that without a plate the
-/// picture is the same. The plate goes to whole pixels, and so does a strip that `scrolls`.
-pub(crate) fn stands_as_a_tab_strip<S: Drawn>(
+/// Whether the strip of a screen at rest, with its `at`th tab current, stands as every strip does from
+/// `top` on. The words of the first tab begin on the margin. The space between two of them gives way
+/// down to [`TAB_LEAST`] of it, and past that the strip `scrolls`, with the current tab whole in
+/// view. The plate lies round the current one, on whole pixels, as a strip that scrolls does.
+pub(crate) fn the_strip_stands<S: Drawn>(
     mut bed: Testbed<Hosted<S>>,
     top: f32,
     labels: &[&str],
     (at, focused, scrolls): (usize, bool, bool),
 ) {
     let (k, all) = (bed.k, bed.rect);
-    let high = (TAB_STRIP_H * k) as f32;
-    let band = Rect::from_xywh(all.left, top, all.width(), high);
-    let on = format!("{at} of {labels:?} in {band:?}, focus {focused}");
-    // The shadow of a plate in the rows would fall on the strip.
-    bed.ui = Frame::new(bed.ui.ink, false, true, 0.0);
-    bed.surface = above(band.right, band.bottom);
+    let on = format!("{at} of {labels:?} at {k} in {all:?}, focus {focused}");
     bed.draw_over();
     bed.settle();
-    let mut surface = bed.surface.clone();
-    let is = Seen::of(&mut surface, |_| bed.frames(1));
-    let was = strip(labels, at, focused, band, k).1;
+    let (words, plate) = seen(&mut bed);
 
-    let by = if scrolls { 0.501 } else { 0.01 };
-    for word in &was.1 {
-        let now = is.1.iter().find(|r| r.text == word.text);
-        let now = now.unwrap_or_else(|| panic!("no {} with {on}", word.text));
-        let [x, y] = [now.x0 - word.x0, now.y0 - word.y0].map(f32::abs);
-        assert!(x < by && y < 0.5, "{now:?} for {word:?} with {on}");
+    let fonts = crate::theme::test_fonts(&[]);
+    let wide = |l: &&str| f64::from(fonts.at(TAB, k).measure(l));
+    let (count, bare) = (labels.len() as f64, labels.iter().map(wide).sum::<f64>());
+    let room = f64::from(all.width()) - 2.0 * bed.ui.edge(k) - bare;
+    let full = (2.0 * count * PILL_PAD_X + (count - 1.0) * PILL_GAP) * k;
+    assert_eq!(scrolls, room / full < TAB_LEAST, "{on}");
+    let tight = (room / full).clamp(TAB_LEAST, 1.0) * k;
+    let find = |i: usize| words.iter().find(|r| r.text == labels[i]);
+    let first = f64::from(all.left) + bed.ui.edge(k);
+    let begins: Vec<f64> = (0..labels.len())
+        .map(|i| {
+            let before = labels[..i].iter().map(wide).sum::<f64>();
+            first + before + i as f64 * (2.0 * PILL_PAD_X + PILL_GAP) * tight
+        })
+        .collect();
+    let now = find(at).unwrap_or_else(|| panic!("the current tab is out of view, {on}"));
+    let slid = f64::from(now.x0) - begins[at];
+    let by = if scrolls { 0.501 } else { 0.51 };
+    assert!(
+        slid < by && (scrolls || slid.abs() < by),
+        "{slid} off, {on}"
+    );
+    assert!(now.x0 >= all.left && now.x1 <= all.right, "{now:?}, {on}");
+    let middle = f64::from(top) + (TAB_PILL_TOP + TAB_PILL_H / 2.0) * k;
+    for (i, begins) in begins.iter().enumerate() {
+        let Some(word) = find(i) else {
+            assert!(scrolls, "no {} with {on}", labels[i]);
+            continue;
+        };
+        let off = [
+            f64::from(word.x0) - begins - slid,
+            f64::from(word.y0 - now.y0),
+        ];
+        assert!(
+            off.iter().all(|by| by.abs() < 0.02),
+            "{off:?} off, {word:?}, {on}"
+        );
+        assert!(f64::from(word.y0) < middle && f64::from(word.y1) > middle);
     }
-    if let Some(plate) = was.2 {
-        let now = is.2.expect("a plate");
-        let sides = |r: Rect| [r.left, r.top, r.right, r.bottom];
-        let off = sides(now).into_iter().zip(sides(plate));
-        let most = off.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(most < 0.501 + by, "{now:?} for {plate:?} with {on}");
+    assert_eq!(focused, focused && plate.is_some(), "{on}");
+    if let Some(plate) = plate.filter(|_| focused) {
+        let hang = PILL_PAD_X * tight;
+        let left = begins[at] + slid - hang;
+        let high = f64::from(top) + TAB_PILL_TOP * k;
+        let want = [
+            left,
+            high,
+            left + wide(&labels[at]) + 2.0 * hang,
+            high + TAB_PILL_H * k,
+        ];
+        let is = [plate.left, plate.top, plate.right, plate.bottom].map(f64::from);
+        let most = is.into_iter().zip(want).map(|(a, b)| (a - b).abs());
+        assert!(
+            most.fold(0.0, f64::max) < 1.01,
+            "{plate:?} for {want:?}, {on}"
+        );
     }
-    // The plate of the first row reaches into the strip from under it.
-    let tall = if focused { TAB_STRIP_H - 2.0 } else { 30.0 };
-    let seen = Rect::from_xywh(band.left, band.top, band.width(), (tall * k) as f32);
-    assert!(was.0.brightest(seen) > 200, "it is drawn");
-    if !focused && !scrolls && k.fract() == 0.0 {
-        let off = is.0.off(&was.0, seen);
-        assert!(off <= 1, "another picture with {on}: {off}");
-    }
-    let ink = |s: &Shot| s.lines(seen).flatten().map(|b| f64::from(*b)).sum::<f64>();
-    let off = (ink(&is.0) / ink(&was.0) - 1.0).abs();
-    assert!(off < 0.02, "{off} brighter or darker with {on}");
 }
 
 /// The rooms the console is judged in: scale, width and height, px.
@@ -246,10 +246,9 @@ pub(crate) const ROOMS: [(f64, f32, f32); 5] = [
     (3.0, 2130.0, 2400.0),
 ];
 
-/// The strip stands as [`TabStrip`] draws it where it has room, where its space gives way and where
-/// it scrolls.
+/// The strip begins on the margin where it has room, where its space gives way and where it scrolls.
 #[test]
-fn a_strip_stands_as_a_tab_strip_does() {
+fn a_strip_stands_on_the_margin() {
     for (labels, w, k, scrolls) in [
         (TABS, 640.0, 1.0, false),
         (TABS, 600.0, 1.0, false),
@@ -264,7 +263,7 @@ fn a_strip_stands_as_a_tab_strip_does() {
             let mut bed = sections(labels);
             (bed.k, bed.rect) = (k, Rect::from_wh(w, (300.0 * k) as f32));
             (bed.screen.state_mut().tab, bed.screen.state_mut().in_rows) = (at, !focused);
-            stands_as_a_tab_strip(bed, 0.0, &labels, (at, focused, scrolls));
+            the_strip_stands(bed, 0.0, &labels, (at, focused, scrolls));
         }
     }
 }
@@ -294,38 +293,22 @@ fn a_strip_moves_by_the_rules() {
     assert_eq!(bed.spoken().as_deref(), Some("Stream"));
 }
 
-/// Under Reduce Motion the strip and its plate are where a [`TabStrip`] has them in the first frame
-/// after a change of the section, and stay there.
+/// Under Reduce Motion the strip and its plate are where they go in the first frame after a change of
+/// the section, and stay there.
 #[test]
-fn a_strip_jumps_as_a_tab_strip_does_under_reduce_motion() {
-    let fonts = crate::theme::test_fonts(&[]);
+fn a_strip_jumps_under_reduce_motion() {
     let mut bed = sections(TABS);
     bed.rect = Rect::from_wh(390.0, 200.0);
     bed.ui = Frame::new(bed.ui.ink, true, false, 0.0);
     bed.settle();
-    let band = Rect::from_wh(390.0, TAB_STRIP_H as f32);
-    let (mut was, ui) = (TabStrip::new(), Frame::new(bed.ui.ink, true, false, 0.0));
-    let mut other = above(band.right, band.bottom);
-    let mut strip = |at: usize| {
-        crate::render::frame_begins();
-        was.render(other.canvas(), &ui, band, &TABS, at, true, &fonts, 1.0, DT);
-        crate::render::drawn()[0].rect
-    };
-    strip(0);
+    let mut last = seen(&mut bed).1;
     for at in [1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0_usize] {
         bed.go(if at > bed.screen.tab { Right } else { Left });
-        let plate = |bed: &mut Testbed<_>| {
-            crate::render::frame_begins();
-            bed.frames(1);
-            crate::render::drawn()[0].rect
-        };
-        let (first, stood) = (plate(&mut bed), strip(at));
-        assert!(
-            (first.left - stood.left).abs() < 0.51,
-            "{first:?} for {stood:?}"
-        );
+        let first = seen(&mut bed).1;
+        assert!(first.is_some() && first != last, "{at}");
         bed.settle();
-        assert_eq!(plate(&mut bed), first, "{at}");
+        assert_eq!(seen(&mut bed).1, first, "{at}");
+        last = first;
     }
 }
 
@@ -336,17 +319,9 @@ fn a_press_on_a_label_opens_its_section() {
     bed.settle();
     bed.go(Down);
     bed.settle();
-    let x = strip(
-        &TABS,
-        0,
-        true,
-        Rect::from_wh(1280.0, TAB_STRIP_H as f32),
-        1.0,
-    )
-    .0
-    .pill(2)
-    .unwrap()
-    .center_x();
+    let words = seen(&mut bed).0;
+    let audio = words.iter().find(|r| r.text == "Audio").unwrap();
+    let x = (audio.x0 + audio.x1) / 2.0;
     assert!(bed.point(Point::new(x, TAB_STRIP_H as f32 - 1.0), PointerKind::Press));
     assert_eq!(bed.screen.tab, 2);
     bed.frames(1);

@@ -393,35 +393,9 @@ pub const ROW_MAX_W: f64 = 620.0;
 /// The least height a list keeps when a tray takes the screen's foot, dp: two rows and the
 /// gap between them.
 pub const LIST_FLOOR: f64 = 2.0 * ROW_H + space::ROW_GAP;
-/// Air over a form's blurb, and between it and the first row: the plate's outset and then some.
+/// Air over a form's blurb, and between it and the first row, dp: the plate's outset and then some.
 pub(crate) const BLURB_TOP: f64 = 2.0;
 pub(crate) const BLURB_GAP: f64 = 20.0;
-
-/// The form column in `rect`: at most [`ROW_MAX_W`] wide, centred, never nearer the
-/// screen's edge than the shared margin.
-pub fn column(ui: &Frame, rect: Rect, k: f64) -> Rect {
-    let w = (ROW_MAX_W * k).min(f64::from(rect.width()) - 2.0 * ui.edge(k)) as f32;
-    Rect::from_xywh(rect.center_x() - w / 2.0, rect.top, w, rect.height())
-}
-
-/// A form's blurb at the top of `rect`, on the column. Returns what is left below it for
-/// the rows, however many lines it took.
-pub fn blurb(canvas: &Canvas, ui: &Frame, fonts: &Fonts, text: &str, rect: Rect, k: f64) -> Rect {
-    let col = column(ui, rect, k);
-    let (x, y, w) = (
-        f64::from(col.left),
-        f64::from(rect.top) + BLURB_TOP * k,
-        f64::from(col.width()),
-    );
-    let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
-    let top = y + words.leading(canvas, text, ink, x, y, w) + BLURB_GAP * k;
-    Rect::from_ltrb(
-        rect.left,
-        top as f32,
-        rect.right,
-        rect.bottom.max(top as f32),
-    )
-}
 
 /// The gutter a status dot takes at the end of every row's value field, when any row has one.
 pub(crate) fn dot_gutter(rows: &[RowSpec], k: f64) -> f64 {
