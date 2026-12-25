@@ -18,12 +18,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 
 #[cfg(test)]
 pub(crate) mod knock_tests;
 pub(crate) mod knocks;
+#[cfg(test)]
+mod path_tests;
 pub(crate) mod server;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -249,6 +251,8 @@ pub(crate) struct Invites {
     state: Mutex<State>,
     /// Wakes [`server::run`]: an invite was made or closed, or the server setting changed.
     changed: Notify,
+    /// The way of [`Self::open_path`] to [`server::run`]. `None` until that runs.
+    asks: Mutex<Option<mpsc::Sender<server::Ask>>>,
 }
 
 impl Invites {
@@ -279,6 +283,7 @@ impl Invites {
             np,
             displays,
             changed: Notify::new(),
+            asks: Mutex::default(),
         };
         invites.sweep(&mut invites.state());
         SHARING_UNTIL.store(invites.state().sharing_until(), Ordering::Relaxed);

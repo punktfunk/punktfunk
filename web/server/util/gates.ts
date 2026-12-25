@@ -114,6 +114,8 @@ const ADMITS_NONE =
 const PERSON_TICKET =
 	"redeems a ticket only the person's own account signs; a seat host takes it with the box's admin token alone";
 const ASKS = "asks a seat host whose a session is: grants nothing";
+const BOX_ASKS =
+	"the box's host asks a seat's host; the host the console calls refuses it: grants nothing";
 const OWN_LANE =
 	"the person's own seat host takes it on their session, and runs it as their account";
 const RESEALS =
@@ -160,6 +162,7 @@ export const GATES: readonly Route[] = [
 	onlyWhen(touchesPlane, gated("PATCH", "host/settings", settingsPatch)),
 	gated("POST", "invites"),
 	open("DELETE", "invites/{id}", NARROWS),
+	open("POST", "invites/path", BOX_ASKS),
 	open("POST", "invites/{id}/knocks/{knock}/approve", INVITED),
 	open("POST", "invites/{id}/knocks/{knock}/deny", NARROWS),
 	ownLane(gated("POST", "library/custom", customPost)),

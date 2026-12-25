@@ -226,7 +226,7 @@ pub(crate) struct FakeServer {
     start: std::time::Instant,
     skew: Mutex<Duration>,
     /// The kinds of packet that arrived, in order.
-    got: Mutex<Vec<&'static str>>,
+    pub(super) got: Mutex<Vec<&'static str>>,
     /// Every packet it sent, in order.
     sent: Mutex<Vec<Vec<u8>>>,
 }
@@ -319,7 +319,7 @@ fn kind(datagram: &[u8]) -> &'static str {
 pub(crate) struct FakeHost {
     pub(crate) invites: Arc<Invites>,
     setting: Arc<Mutex<String>>,
-    refused: Arc<Mutex<Option<Code>>>,
+    pub(super) refused: Arc<Mutex<Option<Code>>>,
     pub(crate) addr: SocketAddr,
     _endpoint: quinn::Endpoint,
 }
@@ -356,6 +356,12 @@ impl FakeHost {
             addr,
             _endpoint: endpoint,
         }
+    }
+
+    /// Waits until the loop takes asks for a path.
+    pub(crate) async fn opens_paths(&self) {
+        let ready = || self.invites.asks.lock().unwrap().is_some();
+        eventually("the loop runs", ready).await;
     }
 
     fn state(&self) -> InviteState {

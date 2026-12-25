@@ -6,15 +6,19 @@
 //! friend's device can reach, and each Register keeps the router's mapping of it open. The host
 //! resolves the server's name and sends to it only while an invite is open, or for a moment
 //! after one closed.
+//!
+//! A seat's host makes no invites. The box's host asks it to open the path of one invited device:
+//! the way through both routers to the port the seat's host listens on ([`Invites::open_path`]).
 
 use super::knocks::Knocker;
 use super::{backoff, parse_server, Contact, InviteState, Invites, State};
 use pf_invite::seal::{Answer, Keys};
 use pf_invite::{Addrs, Message};
 use punktfunk_core::transport::shared::InvitePackets;
-use std::net::{SocketAddr, UdpSocket};
-use std::sync::Arc;
+use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -30,6 +34,9 @@ const PUNCH_EVERY: Duration = Duration::from_millis(40);
 pub(super) const PUNCH_FOR: Duration = Duration::from_secs(5);
 /// Devices punched to at once. The next knock of one that found no room starts its punch.
 pub(super) const MAX_PUNCHES: usize = 8;
+/// The gap between two Hellos for one path, and how long the path waits for the Cookie.
+const HELLO_EVERY: Duration = Duration::from_millis(250);
+pub(super) const PATH_WITHIN: Duration = Duration::from_secs(2);
 
 /// The packets that open this host's router for one device.
 struct Punch {
@@ -62,6 +69,13 @@ pub(crate) async fn run(
     every: Duration,
 ) {
     invites.state().port = socket.local_addr().map_or(0, |a| a.port());
+    let (asks, mut asked) = mpsc::channel(MAX_PUNCHES);
+    *invites.asks.lock().unwrap_or_else(PoisonError::into_inner) = Some(asks);
+    let mut opener = Opener {
+        socket: socket.clone(),
+        asks: Vec::new(),
+        punches: Vec::new(),
+    };
     let mut client = Client {
         invites: invites.clone(),
         socket,
@@ -73,12 +87,16 @@ pub(crate) async fn run(
         punches: Vec::new(),
     };
     loop {
-        let wake = client.step();
+        let wake = client.step().into_iter().chain(opener.step()).min();
         tokio::select! {
             packet = packets.recv() => match packet {
-                Some((from, datagram)) => client.receive(from, &datagram),
+                Some((from, datagram)) => {
+                    opener.receive(from, &datagram);
+                    client.receive(from, &datagram);
+                }
                 None => return,
             },
+            Some(ask) = asked.recv() => opener.open(ask),
             addr = finished(&mut client.lookup) => client.resolved(addr),
             _ = invites.changed.notified() => {}
             _ = until(wake) => {}
@@ -114,6 +132,128 @@ async fn resolve(server: String) -> Option<SocketAddr> {
     }
 }
 
+/// Sends each punch packet that is due, and drops the punches that are over.
+fn punch(socket: &UdpSocket, punches: &mut Vec<Punch>, now: Instant) {
+    punches.retain(|p| now < p.until);
+    for punch in punches.iter_mut().filter(|p| p.next <= now) {
+        punch.next = now + PUNCH_EVERY;
+        let packet = Message::Punch {
+            tag: punch.tag,
+            answers: false,
+        };
+        for to in &punch.to {
+            if let Err(e) = socket.send_to(&packet.encode(), to) {
+                tracing::debug!(error = %e, "punch packet not sent");
+            }
+        }
+    }
+}
+
+/// What the box's host asks of a seat's host for one device. An ask that is dropped gets no
+/// answer.
+pub(super) struct Ask {
+    server: SocketAddr,
+    device: SocketAddr,
+    tag: [u8; 8],
+    /// When the next Hello is due.
+    next: Instant,
+    until: Instant,
+    answer: oneshot::Sender<SocketAddrV4>,
+}
+
+impl Invites {
+    /// Punches to `device` from this host's QUIC socket for [`PUNCH_FOR`], and returns the address
+    /// `server` sees that socket at. `None`: the server didn't answer within [`PATH_WITHIN`],
+    /// [`MAX_PUNCHES`] other devices are punched to, or [`run`] has ended.
+    pub(crate) async fn open_path(
+        &self,
+        server: SocketAddrV4,
+        device: SocketAddrV4,
+        tag: [u8; 8],
+    ) -> Option<SocketAddrV4> {
+        let asks = {
+            let asks = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
+            asks.clone()?
+        };
+        let (answer, answered) = oneshot::channel();
+        let now = Instant::now();
+        let ask = Ask {
+            server: server.into(),
+            device: device.into(),
+            tag,
+            next: now,
+            until: now + PATH_WITHIN,
+            answer,
+        };
+        asks.send(ask).await.ok()?;
+        answered.await.ok()
+    }
+}
+
+/// Opens paths, whether or not this host takes part in invites. It registers nothing, and its
+/// punches have no part in the count of [`Client`]'s.
+struct Opener {
+    socket: Arc<UdpSocket>,
+    /// The asks whose server has not answered yet.
+    asks: Vec<Ask>,
+    punches: Vec<Punch>,
+}
+
+impl Opener {
+    /// Starts the punch to the device of `ask`. One that runs already starts over.
+    fn open(&mut self, ask: Ask) {
+        let now = Instant::now();
+        let punch = Punch {
+            tag: ask.tag,
+            to: vec![ask.device],
+            next: now,
+            until: now + PUNCH_FOR,
+        };
+        match self.punches.iter().position(|p| p.to == punch.to) {
+            Some(running) => self.punches[running] = punch,
+            None if self.punches.len() < MAX_PUNCHES => self.punches.push(punch),
+            None => {
+                tracing::debug!("path not opened while others are");
+                return;
+            }
+        }
+        self.asks.push(ask);
+    }
+
+    /// Sends everything that is due and says when to look again.
+    fn step(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        self.asks.retain(|a| now < a.until);
+        for ask in self.asks.iter_mut().filter(|a| a.next <= now) {
+            ask.next = now + HELLO_EVERY;
+            if let Err(e) = self.socket.send_to(&Message::Hello.encode(), ask.server) {
+                tracing::debug!(error = %e, "packet to the invite server not sent");
+            }
+        }
+        punch(&self.socket, &mut self.punches, now);
+        let hellos = self.asks.iter().map(|a| a.next.min(a.until));
+        hellos.chain(self.punches.iter().map(|p| p.next)).min()
+    }
+
+    /// Answers the asks that wait for a Cookie from `from`.
+    fn receive(&mut self, from: SocketAddr, datagram: &[u8]) {
+        let message = Message::decode(datagram);
+        let Ok(Message::Cookie {
+            addr: SocketAddr::V4(addr),
+            ..
+        }) = message
+        else {
+            return;
+        };
+        let asks = std::mem::take(&mut self.asks).into_iter();
+        let (answered, waiting) = asks.partition(|a| a.server == from);
+        self.asks = waiting;
+        for ask in answered {
+            let _ = ask.answer.send(addr);
+        }
+    }
+}
+
 impl Client {
     /// Sends everything that is due and says when to look again. `None`: not before something
     /// changes.
@@ -143,7 +283,7 @@ impl Client {
         }
         self.register(state, now);
         self.reply(state, now);
-        self.punch(now);
+        punch(&self.socket, &mut self.punches, now);
 
         let ends = state.invites.iter().filter(|i| i.is_open()).map(|i| {
             let left = u64::try_from(i.expires_unix - unix).unwrap_or(0);
@@ -271,22 +411,6 @@ impl Client {
             next: now,
             until: now + PUNCH_FOR,
         });
-    }
-
-    fn punch(&mut self, now: Instant) {
-        self.punches.retain(|p| now < p.until);
-        for punch in self.punches.iter_mut().filter(|p| p.next <= now) {
-            punch.next = now + PUNCH_EVERY;
-            let packet = Message::Punch {
-                tag: punch.tag,
-                answers: false,
-            };
-            for to in &punch.to {
-                if let Err(e) = self.socket.send_to(&packet.encode(), to) {
-                    tracing::debug!(error = %e, "punch packet not sent");
-                }
-            }
-        }
     }
 
     /// Answers the punch of a device that was let in, at the address it came from. An answer
