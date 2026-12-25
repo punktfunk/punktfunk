@@ -139,6 +139,9 @@ of the invite server, not over QUIC.
 **Join**: what a device with an invite does before it dials. It knocks through the invite server,
 waits for the host's answer, then punches. The stream runs on the socket that joined.
 
+**Path**: on a box with seats, the opening through both routers from an invited device to a seat
+host's port. The box's host has the seat host open it, then redirects the device there.
+
 **Rejoin token**: 16 random bytes the host gives each device it lets in through an invite. A later
 knock that proves the device holds them needs no operator, for as long as the device's pairing
 record is in force.
