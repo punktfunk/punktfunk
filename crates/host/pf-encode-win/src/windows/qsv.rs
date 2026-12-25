@@ -104,6 +104,17 @@ fn split_rate(bps: u64) -> (u16, u16) {
     ((kbps / mult as u64) as u16, mult)
 }
 
+/// The rate a runtime that reads back `target_kbps` took of `asked`. The host learns a ceiling
+/// from any rate under its ask, so the few kbps [`split_rate`] rounds away are not reported.
+fn taken_bps(target_kbps: u32, asked: u64) -> u64 {
+    let (kbps, mult) = split_rate(asked);
+    if target_kbps == 0 || target_kbps == u32::from(kbps) * u32::from(mult) {
+        asked
+    } else {
+        u64::from(target_kbps) * 1000
+    }
+}
+
 /// Rate-control fields the runtime reports, in real units: `BRCParamMultiplier` is applied.
 struct RateReadback {
     buffer_kb: u32,
@@ -1003,6 +1014,8 @@ pub struct QsvEncoder {
     /// What the live session took at Init and repeats on each IDR. Once [`Self::hdr_meta`]
     /// differs, each IDR carries the new metadata itself.
     hdr_at_init: Option<pf_frame::HdrMeta>,
+    /// The rate the runtime took of [`Self::bitrate_bps`] ([`taken_bps`]).
+    applied_bps: u64,
     /// Driver accepted intra-refresh — gates [`EncoderCaps::intra_refresh`].
     ir_active: bool,
     /// `mfxExtRefListCtrl` passed the per-codec Query gate — gates [`EncoderCaps::supports_rfi`].
@@ -1094,6 +1107,7 @@ impl QsvEncoder {
             force_kf: false,
             hdr_meta: None,
             hdr_at_init: None,
+            applied_bps: bitrate_bps,
             ir_active: false,
             ltr_active: false,
             ltr: LtrMirror::default(),
@@ -1254,6 +1268,7 @@ impl QsvEncoder {
             let m = &mut got.__bindgen_anon_1.mfx;
             (RateReadback::of(m), m.FrameInfo, enc_of(m).NumSlice)
         };
+        self.applied_bps = taken_bps(rate.target_kbps, self.bitrate_bps);
         let bs_bytes = rate.pool_bytes();
         // The runtime's own buffer bound next to one frame at the target rate.
         tracing::info!(
@@ -2018,28 +2033,24 @@ impl Encoder for QsvEncoder {
     }
 
     /// No-IDR ABR: `MFXVideoENCODE_Reset` + `StartNewSequence=OFF` (legal because HRD is off).
-    /// Drain in-flight first — Reset requires completed syncs; a stuck drain falls back.
+    /// Drain in-flight first — Reset requires completed syncs. `false` keeps the old rate.
     fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
         // Drain in its own scope so the `inner` borrow ends before the param rebuild.
         let session = {
             let Some(inner) = self.inner.as_mut() else {
                 self.bitrate_bps = bps;
+                self.applied_bps = bps;
                 return true;
             };
             // Reset needs every sync completed; the sync thread is what completes them, so this
-            // waits for the queue to empty rather than draining it here.
-            let settled =
-                inner
-                    .retrieve
-                    .q
-                    .wait_until(inner.busy_budget(), "QSV retarget drain", |o| {
-                        o.pending.is_empty()
-                    });
-            if let Err(e) = settled {
-                tracing::warn!(
-                    error = %format!("{e:#}"),
-                    "QSV bitrate retarget didn't settle — falling back to a rebuild"
-                );
+            // waits for the queue to empty rather than draining it here. A failure of that
+            // thread stays in the queue for `poll`, whose caller resets.
+            let q = &inner.retrieve.q;
+            let settled = q.wait_until(inner.busy_budget(), "QSV retarget drain", |o| {
+                o.pending.is_empty() || o.err.is_some()
+            });
+            if settled.is_err() || !q.lock().pending.is_empty() {
+                tracing::warn!("QSV bitrate retarget did not settle — keeping the old rate");
                 return false;
             }
             inner.session.0
@@ -2068,7 +2079,7 @@ impl Encoder for QsvEncoder {
             tracing::warn!(
                 mbps = bps / 1_000_000,
                 status = sts_name(sts),
-                "QSV declined the no-IDR bitrate retarget — falling back to a rebuild"
+                "QSV declined the no-IDR bitrate retarget — keeping the old rate"
             );
             self.bitrate_bps = old;
             return false;
@@ -2083,6 +2094,9 @@ impl Encoder for QsvEncoder {
             let sts = vpl::MFXVideoENCODE_GetVideoParam(session, &mut got);
             (sts >= vpl::MFX_ERR_NONE).then(|| RateReadback::of(&mut got.__bindgen_anon_1.mfx))
         };
+        self.applied_bps = refreshed
+            .as_ref()
+            .map_or(bps, |r| taken_bps(r.target_kbps, bps));
         if let Some(rate) = &refreshed {
             tracing::debug!(
                 buffer_kb = rate.buffer_kb,
@@ -2109,6 +2123,10 @@ impl Encoder for QsvEncoder {
             _ => {}
         }
         true
+    }
+
+    fn applied_bitrate_bps(&self) -> Option<u64> {
+        Some(self.applied_bps)
     }
 
     fn flush(&mut self) -> Result<()> {
@@ -2332,6 +2350,17 @@ mod tests {
         assert_eq!(taken_slices(vpl::MFX_ERR_NONE, 8), 8);
         assert_eq!(taken_slices(vpl::MFX_WRN_INCOMPATIBLE_VIDEO_PARAM, 4), 4);
         assert_eq!(taken_slices(vpl::MFX_ERR_UNSUPPORTED, 8), 0);
+    }
+
+    /// A rate the runtime clamped is reported. What [`split_rate`] rounds off is not: the host
+    /// would learn it as a ceiling.
+    #[test]
+    fn the_applied_rate_is_the_clamp_and_not_the_rounding() {
+        assert_eq!(split_rate(100_001_000), (50_000, 2));
+        assert_eq!(taken_bps(100_000, 100_001_000), 100_001_000);
+        assert_eq!(taken_bps(20_000, 20_000_000), 20_000_000);
+        assert_eq!(taken_bps(60_000, 100_001_000), 60_000_000);
+        assert_eq!(taken_bps(0, 20_000_000), 20_000_000, "no readback");
     }
 
     /// LTR on, no session: the LTR decision is pure over the mirror.
