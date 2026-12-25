@@ -675,8 +675,9 @@ impl Encoder for EncoderProxy {
             return false;
         }
         self.au.reader.rebase(base);
-        // The fresh encoder starts waves again until told.
+        // The fresh encoder starts waves again and holds the open's HDR metadata until told.
         self.wave_heals = self.wave_heals.map(|_| true);
+        (self.hdr_meta, self.hdr_meta_retry) = (None, None);
         true
     }
 
@@ -875,6 +876,26 @@ mod tests {
         publish(45_000);
         assert!(enc.retarget_settled());
         assert_eq!(enc.applied_bitrate_bps(), Some(45_000_000));
+    }
+
+    /// A reset encoder holds the open's HDR metadata again, so the same metadata is sent again.
+    #[test]
+    fn a_reset_sends_the_hdr_metadata_again() {
+        let (t, far) = fake::transport(EncoderSite::Driver);
+        let params = fake::params(3840, 2160, true, 0);
+        let mut enc = open(&t, &params, fake::clock::CLOCKS, &Poke::default()).expect("an encoder");
+        let sent = || {
+            let far = far.lock().unwrap();
+            let is_meta = |c: &&EncodeCtlRequest| c.op == encode::ENCODE_CTL_SET_HDR_META;
+            far.ctls.iter().filter(is_meta).count()
+        };
+        let panel = Some(pf_frame::hdr::generic_hdr10());
+        enc.set_hdr_meta(panel);
+        enc.set_hdr_meta(panel);
+        assert_eq!(sent(), 1);
+        assert!(enc.reset());
+        enc.set_hdr_meta(panel);
+        assert_eq!(sent(), 2);
     }
 
     /// A poke ends the loop's access-unit wait at once with nothing owed, and is taken; with
