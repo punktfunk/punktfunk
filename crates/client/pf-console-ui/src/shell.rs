@@ -12,6 +12,7 @@ use crate::core::connect::Connect;
 use crate::core::hold::{self, Launching};
 use crate::core::order::{self, Order};
 use crate::core::status::{self, Status};
+use crate::core::wake::{self, Wake};
 use crate::core::{seat, Effect, Event, Events, Now, Timer};
 pub(crate) use crate::core::{Takeover, ToastKind};
 use crate::glyphs::GlyphStyle;
@@ -345,15 +346,10 @@ pub(crate) struct Shell {
     /// How far a takeover's field was up in the last frame drawn, 0 with none. The next
     /// phase of a connect starts from it.
     field_up: f64,
-    /// The wake card, as the shared slot holds it. [`Self::send_cmd`] raises the slot with
-    /// the `Wake`, so input is gated in the same press.
-    wake: Option<WakeStatus>,
-    /// The connect that waits for the wake card's host ([`Self::connect_awake`]). `None` for a
-    /// wake sent by its row alone, whose connect is the host's own.
-    waking: Option<ConnectIntent>,
-    /// The speed-test takeover, as the shared slot holds it. [`Self::send_cmd`] seeds the slot,
-    /// so the service thread only ever advances the phase and `sync` can mirror the slot
-    /// verbatim — including the `None` a dismiss writes.
+    /// The wake under way, with its card and the connect it is for ([`Self::connect_awake`]).
+    wake: Wake,
+    /// The speed-test takeover. [`Self::send_cmd`] seeds the shared slot with it, so the service
+    /// thread only ever advances the phase.
     speed: Option<SpeedStatus>,
     /// The speed chart as drawn, chasing `speed` every frame.
     speed_view: crate::view::shell::speed::SpeedView,
@@ -479,8 +475,7 @@ impl Shell {
             profiles: crate::screens::profiles::ProfileBook::new(opts.profiles),
             last_connect_title: None,
             field_up: 0.0,
-            wake: None,
-            waking: None,
+            wake: Wake::default(),
             speed: None,
             speed_view: Default::default(),
             toast: None,
@@ -614,7 +609,7 @@ impl Shell {
     pub(crate) fn takeover(&self) -> Option<Takeover> {
         self.connect
             .takeover()
-            .or(self.wake.as_ref().map(|_| Takeover::Wake))
+            .or(self.wake.card().map(|_| Takeover::Wake))
             .or(self.speed.as_ref().map(|_| Takeover::Speed))
     }
 
@@ -760,7 +755,6 @@ impl Shell {
         }
         self.sync_pair();
         self.open_first_paired_library();
-        self.sync_wake();
         self.home_shelf();
         self.games_follow_pick();
         self.settle_focus();
@@ -836,6 +830,8 @@ impl Shell {
             }
             Event::Hide(answer) => self.apply_hide(answer),
             Event::Avatar { url, bytes } => crate::widgets::avatar::offer_picture(url, bytes),
+            Event::Wake(card) => self.wake_step(wake::Event::Slot(card)),
+            Event::Speed(speed) => self.speed = speed,
             Event::Woken { fp, id, answer } => {
                 self.seat_step(seat::Event::Woken { fp, id, answer });
             }
@@ -880,6 +876,8 @@ impl Shell {
                 Effect::Send(cmd) => self.send_cmd(cmd),
                 Effect::After(timer, secs) => self.events.arm(timer, self.t() + secs),
                 Effect::Toast(kind, text) => self.show_toast_kind(text, kind),
+                Effect::PutWake(card) => self.console.put_wake(card),
+                Effect::Connect(intent) => self.start_connect(*intent),
                 Effect::Join(side) => self.join_side(side),
                 Effect::Pick(pick) => self.open_picker(*pick),
                 Effect::Seat(intent) => self.dial_when_seated(*intent),
@@ -1070,33 +1068,9 @@ impl Shell {
         }
     }
 
-    /// Mirrors the wake and speed slots. A woken host with `then_connect` goes straight into
-    /// its connect, once: the slot is cleared here, and a late status for that wake is dropped.
-    /// The connect is the one that waited, else the host's own.
-    fn sync_wake(&mut self) {
-        self.wake = self.console.wake();
-        self.speed = self.console.speed();
-        let waiting = self.waking.take();
-        if let Some(w) = &self.wake {
-            if w.online {
-                let intent = w.then_connect.then(|| {
-                    waiting.or_else(|| {
-                        self.hosts
-                            .iter()
-                            .find(|h| h.key == w.key)
-                            .map(|h| ConnectIntent::to_host(h, None))
-                    })
-                });
-                self.bus.send(ConsoleCmd::CancelWake);
-                self.console.put_wake(None);
-                self.wake = None;
-                if let Some(Some(intent)) = intent {
-                    self.start_connect(intent);
-                }
-            } else {
-                self.waking = waiting;
-            }
-        }
+    fn wake_step(&mut self, event: wake::Event) {
+        let effects = wake::step(&mut self.wake, event, &self.hosts);
+        self.carry_out(effects);
     }
 
     /// A root with nothing to focus parks focus on the tab strip; once it has something
@@ -1548,13 +1522,9 @@ impl Shell {
                 (self.dialed, self.retry) = (None, false);
                 self.connect_step(connect::Event::Back);
             }
-            (Takeover::Wake, MenuEvent::Back) => {
-                self.bus.send(ConsoleCmd::CancelWake);
-                self.console.put_wake(None);
-                self.wake = None;
-            }
+            (Takeover::Wake, MenuEvent::Back) => self.wake_step(wake::Event::Back),
             (Takeover::Wake, MenuEvent::Confirm) => {
-                let w = self.wake.as_ref().filter(|w| w.timed_out)?;
+                let w = self.wake.card().filter(|w| w.timed_out)?;
                 let again = ConsoleCmd::wake(&w.key, w.then_connect);
                 self.send_cmd(again);
             }
@@ -1883,15 +1853,13 @@ impl Shell {
         }
         match &cmd {
             ConsoleCmd::FetchLibrary { req, .. } => self.library.begin(req),
-            // The card is up in the same press: the first status is ~100 ms–1 s away, and
-            // the input it gates would otherwise run on.
             ConsoleCmd::Wake {
                 key,
                 then_connect,
                 req,
             } => {
                 let row = self.hosts.iter().find(|h| &h.key == key);
-                self.console.put_wake(Some(WakeStatus {
+                self.wake_step(wake::Event::Raise(WakeStatus {
                     req: req.clone(),
                     key: key.clone(),
                     name: row.map(|h| h.name.clone()).unwrap_or_default(),
@@ -1900,15 +1868,14 @@ impl Shell {
                     online: false,
                     then_connect: *then_connect,
                 }));
-                self.wake = self.console.wake();
             }
             // The takeover must be up before the connect blocks, and seeding it on the side
             // that clears it is what makes a dismissed test's late report a no-op
             // (`ConsoleShared::advance_speed`).
             ConsoleCmd::SpeedTest { key, host_name, .. } => {
                 let status = SpeedStatus::new(key.clone(), host_name.clone());
-                self.console.set_speed(Some(status));
-                self.speed = self.console.speed();
+                self.console.set_speed(Some(status.clone()));
+                self.speed = Some(status);
             }
             _ => {}
         }
@@ -1976,7 +1943,7 @@ impl Shell {
             return self.start_connect(intent);
         };
         self.send_cmd(ConsoleCmd::wake(&key, true));
-        self.waking = Some(intent);
+        self.wake_step(wake::Event::Waits(Box::new(intent)));
     }
 
     fn apply(&mut self, fx: Outbox) {

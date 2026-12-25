@@ -18,8 +18,9 @@ pub(crate) mod seat;
 pub(crate) mod status;
 mod sync;
 mod timers;
+pub(crate) mod wake;
 
-use crate::model::ConsoleCmd;
+use crate::model::{ConsoleCmd, WakeStatus};
 use crate::screens::ConnectIntent;
 use pf_client_core::sides::SideId;
 
@@ -36,6 +37,10 @@ pub(crate) enum Effect {
     /// Change order's screen opens over what shows, or closes.
     ShowOrder,
     CloseOrder,
+    /// The shared slot holds this wake card now, or none.
+    PutWake(Option<WakeStatus>),
+    /// A connect begins.
+    Connect(Box<ConnectIntent>),
     /// Everyone on this side moves to that one, which plays on the connect's host.
     Join(SideId),
     /// The picker opens, to say who plays.

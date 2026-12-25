@@ -866,7 +866,7 @@ fn wake_gates_input_in_the_same_press() {
     s.handle_menu(MenuEvent::Confirm);
     let w = s
         .wake
-        .as_ref()
+        .card()
         .expect("Waking card raised in the SAME call as the A press");
     assert_eq!(w.name, "Office Tower");
     assert!(!w.online);
@@ -874,11 +874,11 @@ fn wake_gates_input_in_the_same_press() {
     // placeholder before the service thread reports a real status.
     assert!(s.handle_menu(MenuEvent::Move(MenuDir::Right)).is_none());
     assert!(
-        s.wake.is_some(),
+        s.wake.card().is_some(),
         "optimistic card survived a sync with no service status"
     );
     s.handle_menu(MenuEvent::Back);
-    assert!(s.wake.is_none());
+    assert!(s.wake.card().is_none());
     assert!(s.handle_menu(MenuEvent::Move(MenuDir::Left)).is_some());
 }
 
@@ -925,7 +925,7 @@ fn a_sleeping_hosts_game_wakes_it_and_then_starts() {
     play(&mut s);
     s.handle_menu(MenuEvent::Back);
     s.sync();
-    assert!(s.waking.is_none() && console.wake().is_none());
+    assert!(s.wake.card().is_none() && console.wake().is_none());
 }
 
 /// The library's Desktop tile wakes a sleeping host as the host's own card does.
@@ -951,7 +951,7 @@ fn ok_on_a_sleeping_host_dials_with_auto_wake_off() {
     s.sync();
     s.handle_menu(MenuEvent::Move(MenuDir::Right));
     s.handle_menu(MenuEvent::Confirm);
-    assert!(s.wake.is_none(), "no wake card");
+    assert!(s.wake.card().is_none(), "no wake card");
     assert!(matches!(
         s.take_action(),
         Some(OverlayAction::Launch { launch: None, .. })
@@ -1731,12 +1731,12 @@ fn a_horizontal_drag_steps_the_home_carousel() {
     // Second host is offline with a stored MAC: Confirm raises wake. That proves
     // the drag moved the cursor and the lift itself pressed nothing.
     assert!(
-        s.wake.is_none(),
+        s.wake.card().is_none(),
         "the drag itself must not activate anything"
     );
     s.handle_menu(MenuEvent::Confirm);
     assert!(
-        s.wake.is_some(),
+        s.wake.card().is_some(),
         "Confirm after a one-tick drag lands on the second host's wake"
     );
 }

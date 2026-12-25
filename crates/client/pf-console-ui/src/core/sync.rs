@@ -13,7 +13,7 @@ use super::timers::{Timer, Timers};
 use crate::library::{LibraryGame, LibraryShared};
 use crate::model::{
     AppUpdate, BtAdapter, ConsoleShared, HiddenAnswer, HideAnswer, HostRow, LicenseSection,
-    PadTestState, ProfilesAnswer, SeatWake,
+    PadTestState, ProfilesAnswer, SeatWake, SpeedStatus, WakeStatus,
 };
 use crate::screens::home::{HOST_GROUPING_KEY, HOST_SORT_KEY};
 use crate::store::{Seen, SettingsStore};
@@ -48,6 +48,10 @@ pub(crate) enum Event {
     /// What the profile of the hidden shelf on top hides.
     HiddenList(HiddenAnswer),
     Hide(HideAnswer),
+    /// The wake under way moved, or there is none any more.
+    Wake(Option<WakeStatus>),
+    /// So did the speed test.
+    Speed(Option<SpeedStatus>),
     /// The wake of profile `id`'s seat on host `fp` did not start it.
     Woken {
         fp: String,
@@ -111,6 +115,8 @@ pub(crate) struct Events {
     /// The palette, whether the system's colours win over it, and which of those they were.
     look: Option<(String, bool, u64)>,
     hosts: HostsSeen,
+    wake: Option<WakeStatus>,
+    speed: Option<SpeedStatus>,
     testing: bool,
     ordering: bool,
     scans: bool,
@@ -167,6 +173,14 @@ impl Events {
         }
         let hides = now.console.take_hide_answers();
         self.queue.extend(hides.into_iter().map(Event::Hide));
+        if let Some(wake) = now.console.wake_unless(&self.wake) {
+            self.wake.clone_from(&wake);
+            self.queue.push_back(Event::Wake(wake));
+        }
+        if let Some(speed) = now.console.speed_unless(&self.speed) {
+            self.speed.clone_from(&speed);
+            self.queue.push_back(Event::Speed(speed));
+        }
         // A wake that did not work ends the wait that a list would go on with.
         let woken = now.console.take_seat_wake();
         self.queue
@@ -395,6 +409,8 @@ mod tests {
             Event::Licenses(_) => "Licenses",
             Event::HiddenList(_) => "HiddenList",
             Event::Hide(_) => "Hide",
+            Event::Wake(_) => "Wake",
+            Event::Speed(_) => "Speed",
             Event::Woken { .. } => "Woken",
             Event::Profiles { .. } => "Profiles",
             Event::Avatar { .. } => "Avatar",
@@ -412,7 +428,7 @@ mod tests {
     #[test]
     fn a_slot_is_an_event_only_when_it_holds_something_new() {
         type Write = fn(&mut Bed);
-        let rows: [(&str, Write, &[&str]); 18] = [
+        let rows: [(&str, Write, &[&str]); 20] = [
             ("nothing new", |_| {}, &[]),
             (
                 "another host list",
@@ -466,6 +482,29 @@ mod tests {
                     b.console.set_avatar("/b", vec![2]);
                 },
                 &["Avatar", "Avatar"],
+            ),
+            (
+                "a wake of the service's own",
+                |b| {
+                    b.console.set_wake(Some(WakeStatus {
+                        req: Default::default(),
+                        key: "a".into(),
+                        name: "Desk".into(),
+                        seconds: 1,
+                        timed_out: false,
+                        online: false,
+                        then_connect: false,
+                    }))
+                },
+                &["Wake"],
+            ),
+            (
+                "a speed test",
+                |b| {
+                    let test = SpeedStatus::new("a".into(), "Desk".into());
+                    b.console.set_speed(Some(test));
+                },
+                &["Speed"],
             ),
             (
                 "a seat that was not woken",

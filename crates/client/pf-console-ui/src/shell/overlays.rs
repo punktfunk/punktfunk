@@ -108,7 +108,7 @@ impl Shell {
             chart: false,
             tap: None,
         };
-        if let Some(wk) = &self.wake {
+        if let Some(wk) = self.wake.card() {
             return Some(if wk.timed_out {
                 card(
                     false,

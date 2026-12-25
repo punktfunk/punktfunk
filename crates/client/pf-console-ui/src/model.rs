@@ -764,6 +764,18 @@ impl ConsoleShared {
         self.own.lock().unwrap().wake.clone()
     }
 
+    /// The wake card, unless it is the one in `seen`.
+    pub(crate) fn wake_unless(&self, seen: &Option<WakeStatus>) -> Option<Option<WakeStatus>> {
+        let s = self.own.lock().unwrap();
+        (s.wake != *seen).then(|| s.wake.clone())
+    }
+
+    /// The speed test, unless it stands as in `seen`.
+    pub(crate) fn speed_unless(&self, seen: &Option<SpeedStatus>) -> Option<Option<SpeedStatus>> {
+        let s = self.own.lock().unwrap();
+        (s.speed != *seen).then(|| s.speed.clone())
+    }
+
     /// `None` closes the takeover. The shell also clears it when the player dismisses, so
     /// a service thread that reports a late phase must not resurrect a closed test — see
     /// [`Self::advance_speed`].

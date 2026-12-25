@@ -96,7 +96,7 @@ fn two_consoles_pair_one_host_wake_another_and_keep_their_answers() {
     assert!(a.toast.is_some(), "A says it paired");
     assert!(b.toast.is_none(), "B shows no word of A's pairing");
     assert!(
-        a.wake.is_none() && a.take_action().is_none(),
+        a.wake.card().is_none() && a.take_action().is_none(),
         "A never woke"
     );
     let launches = std::iter::from_fn(|| b.take_action())

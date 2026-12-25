@@ -333,7 +333,7 @@ fn phase(s: &Shell) -> String {
         Connect::PlayingHere(_) => "here",
     };
     let beside = [
-        (s.wake.as_ref()).map(|w| if w.timed_out { "parked" } else { "waking" }),
+        (s.wake.card()).map(|w| if w.timed_out { "parked" } else { "waking" }),
         s.speed.as_ref().map(|_| "speed"),
         s.in_stream.then_some("stream"),
     ];
@@ -737,7 +737,7 @@ fn a_field_under_a_takeover_takes_nothing_typed() {
     assert!(!s.editing() && s.edit_field().is_none());
     s.key(crate::input::Key::Backspace, false, false);
     assert_eq!(typed(&s), "ab", "and so does the key");
-    assert!(s.wake.is_none(), "Backspace is the card's B");
+    assert!(s.wake.card().is_none(), "Backspace is the card's B");
     assert!(s.editing(), "the field is back once the card is gone");
 }
 
