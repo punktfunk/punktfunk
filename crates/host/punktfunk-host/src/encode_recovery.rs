@@ -909,6 +909,16 @@ pub(crate) mod tests {
         }
     }
 
+    /// Two frames in, a tick that finds no room, a tick whose poll drops the oldest, then two
+    /// ticks whose first poll brings a unit. Each tick ends on a poll that brings nothing.
+    pub(crate) const FULL_THEN_DROPPED: [Answer; 12] = {
+        use Answer::{Dropped, Nothing, Unit};
+        [
+            Nothing, Nothing, Nothing, Dropped, Nothing, Nothing, Unit, Nothing, Nothing, Unit,
+            Nothing, Nothing,
+        ]
+    };
+
     /// A quiet tick costs nothing. A stall rebuilds the encoder, runs the caller's hook between
     /// the rebuild and the keyframe ask, and hands back the backoff.
     #[test]
