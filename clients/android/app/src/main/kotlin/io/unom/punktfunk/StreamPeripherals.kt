@@ -11,6 +11,7 @@ import io.unom.punktfunk.console.SkiaConsole
 import io.unom.punktfunk.kit.DeviceGyro
 import io.unom.punktfunk.kit.DsBluetooth
 import io.unom.punktfunk.kit.DsCapture
+import io.unom.punktfunk.kit.FeelPlayer
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.GamepadFeedback
 import io.unom.punktfunk.kit.GamepadRouter
@@ -75,6 +76,8 @@ internal class StreamPeripherals(
     fun start() {
         activity?.streamHandle = handle // route hardware keys to this session
         activity?.keyLatch = keyLatch
+        // A menu cue may still hold a pad's coils, which a capture below claims.
+        FeelPlayer.release()
         // Multi-controller router: a stable wire pad index per connected controller, per-device axis
         // state, Arrival/Remove on hot-plug, and feedback routed back by pad index. Forwards every
         // controller (Automatic). Built here, released on dispose.

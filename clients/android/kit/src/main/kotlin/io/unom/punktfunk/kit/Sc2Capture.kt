@@ -51,7 +51,7 @@ class Sc2Capture(
     @Volatile private var activeLink: Int = LINK_NONE
 
     /** True when the live link carries a 2015 pad ([Sc1Device]) rather than a Steam Controller 2. */
-    private val classic: Boolean
+    val classic: Boolean
         get() = when (activeLink) {
             LINK_USB -> usb.isClassic
             LINK_BLE -> ble.isClassic
@@ -90,7 +90,7 @@ class Sc2Capture(
 
     // UI-mode state (router == null): the pad that drives the menu, its held navigation keys and
     // the stick's current synth direction.
-    private var uiIface = NO_IFACE
+    @Volatile private var uiIface = NO_IFACE
     private var uiHeld = HashSet<Int>()
     private var uiStickDir = 0
 
@@ -191,6 +191,28 @@ class Sc2Capture(
             RUMBLE_MS,
         )
         return true
+    }
+
+    /**
+     * The menu pad's grip motors at these levels, `0..0xFFFF`, until the next call: the firmware
+     * holds a level, so every cue ends in `(0, 0)`. Nothing on a 2015 pad, which has no motors.
+     */
+    fun menuRumble(low: Int, high: Int) {
+        val iface = uiIface
+        if (!reporting || classic || iface == NO_IFACE) return
+        writeLink(HID_RAW_OUTPUT, Sc2Device.rumbleFrame(low, high), iface)
+    }
+
+    /**
+     * One pulse train on a 2015 menu pad's trackpads: [side] 0 left, 1 right, 2 both. Over USB it
+     * blocks for up to 25 ms a side, so not on the main thread.
+     */
+    fun menuPulse(side: Int, onUs: Int, offUs: Int, count: Int) {
+        val iface = uiIface
+        if (!reporting || !classic || iface == NO_IFACE) return
+        // The 2015 pad numbers its right trackpad 0 and its left one 1.
+        if (side != 1) writeLink(HID_RAW_FEATURE, Sc1Device.hapticPulse(1, onUs, offUs, count), iface)
+        if (side != 0) writeLink(HID_RAW_FEATURE, Sc1Device.hapticPulse(0, onUs, offUs, count), iface)
     }
 
     /** Hand one id-first report to [iface] on whichever transport is selected; no link, no write. */

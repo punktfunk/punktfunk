@@ -823,6 +823,23 @@ object NativeBridge {
     external fun nativePadAudioSelfTest(fd: Int, seconds: Int, hz: Int): Int
 
     /**
+     * Open a wired DualSense for the console's cues. False when its audio stream does not open. The
+     * connection behind [fd] is this call's alone and stays open until [nativePadCuesClose]
+     * returns. [FeelPlayer] is the one caller of all three.
+     */
+    external fun nativePadCuesOpen(fd: Int): Boolean
+
+    /**
+     * Play the cue named [key] ([Feel.key]) on that pad in place of the one still playing: on its
+     * voice coils with [coils], on its speaker at [speakerPercent]. With neither, the pad falls
+     * silent. False when nothing plays it: no pad is open, or it has gone.
+     */
+    external fun nativePadCue(key: String, coils: Boolean, speakerPercent: Int): Boolean
+
+    /** Close that pad and join the thread that drives it. */
+    external fun nativePadCuesClose()
+
+    /**
      * Is a mic capture actually RUNNING — i.e. did [nativeStartMic] open a stream, and has
      * [nativeStopMic] not been called since? Offer the in-stream mute control on THIS rather than
      * on the user's setting: a device that refused every AAudio input rung (or a missing
@@ -1362,13 +1379,22 @@ object NativeBridge {
     }
 
     /**
-     * Block until the next event: `{"action": <OverlayAction>}`, `{"pulse": "move" | "confirm" |
-     * "boundary"}`, `{"editing": bool}`, `{"edit_text": <EditField>}`,
+     * Block until the next event: `{"action": <OverlayAction>}`, `{"feel": <cue>}` ([Feel.from]
+     * reads it), `{"editing": bool}`, `{"edit_text": <EditField>}`,
      * `{"announce": "<focused row>"}` (speak it), `{"settings": <Settings>}` (persist it),
      * `{"cmds": [<ConsoleCmd>]}` (run them), `{"gles": 2 | 3}`, `{"dead": "<why>"}`. `""` for an
      * unknown handle. Call from a thread of its own.
      */
     external fun nativeConsoleNextEvent(handle: Long): String
+
+    /** The cue named [key] ([Feel.key]) for two voice coils: interleaved stereo PCM at [rate] Hz. */
+    external fun nativeFeelCoils(key: String, rate: Int): ShortArray
+
+    /**
+     * The cue named [key] ([Feel.key]) as a Steam pad's pulse trains, five numbers each: the start
+     * in ms, the side (0 left, 1 right, 2 both), µs on, µs off, the count.
+     */
+    external fun nativeFeelPulses(key: String): IntArray
 
     /** One title's poster, encoded (JPEG/PNG bytes). */
     external fun nativeConsoleLibraryArt(handle: Long, id: String, bytes: ByteArray)
