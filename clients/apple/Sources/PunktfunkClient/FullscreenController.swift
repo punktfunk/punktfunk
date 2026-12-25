@@ -103,7 +103,7 @@ struct FullscreenController: NSViewRepresentable {
                 Self.exitPanel(window, edge)
                 edge.droveEntry = false
             } else if !want, isFull, edge.droveEntry {
-                window.toggleFullScreen(nil)
+                Self.leaveNative(window, edge)
                 edge.droveEntry = false
             } else if !want {
                 // The session ended in a fullscreen the USER chose — leave the window in it.
@@ -145,6 +145,8 @@ struct FullscreenController: NSViewRepresentable {
             forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main
         ) { [weak window] _ in
             isFullscreen.wrappedValue = false
+            // `leaveNative` may have made the window invisible.
+            DispatchQueue.main.async { window?.alphaValue = 1 }
             guard edge.panelAfterExit, let window else { return }
             edge.panelAfterExit = false
             // The stream may have ended during the exit animation.
@@ -171,6 +173,23 @@ struct FullscreenController: NSViewRepresentable {
                 window.toggleFullScreen(nil)
             }
         })
+    }
+
+    /// Leaves native fullscreen at a session's end. On a Space that is not showing, macOS 27.3
+    /// covers the current Space with a temporary window at full size, then swaps `window` in. Both
+    /// are invisible meanwhile: `didExit` shows `window`, and the timer shows whatever is left
+    /// when an exit takes over a second or never ends. AppKit drops a toggle during the entry, so
+    /// the window stays visible then.
+    private static func leaveNative(_ window: NSWindow, _ edge: Edge) {
+        // On a second display the stream can show on a Space that is not the active one.
+        guard !window.isOnActiveSpace, !window.occlusionState.contains(.visible), !edge.entering
+        else { return window.toggleFullScreen(nil) }
+        let before = NSApp.windows
+        window.alphaValue = 0
+        window.toggleFullScreen(nil)
+        let hidden = [window] + NSApp.windows.filter { !before.contains($0) }
+        hidden.forEach { $0.alphaValue = 0 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { hidden.forEach { $0.alphaValue = 1 } }
     }
 
     /// A session hides the title bar and runs the video under it. The traffic lights come back
