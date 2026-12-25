@@ -21,9 +21,9 @@ use super::vk_csc::{bind_rgb, csc_layout, csc_push, CursorPlane, LinearSrc, Word
 use super::vk_reframe::Reframe;
 use super::vk_ring::{Action, Observation, Ring};
 use super::vk_util::{
-    color_range, find_mem_preferring, import_failure_feeds_latch, imported_acquire_barrier,
-    imported_release_barrier, make_host_buffer, make_plain_image, make_view, pixel_to_vk,
-    readback_invalidate_size, reject_dmabuf, ImportCache,
+    color_range, find_mem_preferring, imported_acquire_barrier, imported_release_barrier,
+    make_host_buffer, make_plain_image, make_view, note_import_failure, pixel_to_vk,
+    readback_invalidate_size, ImportCache,
 };
 use crate::cpu_ingest::CpuIngest;
 use crate::env_knobs::Knobs;
@@ -369,6 +369,7 @@ fn log_rgb_direct_source(
 /// borrow of them outlives the query.
 struct EncodeCaps {
     std_hdr: vk::ExtensionProperties,
+    max_dpb_slots: u32,
     min_bs_align: u64,
     max_quality_levels: u32,
     rate_control_modes: vk::VideoEncodeRateControlModeFlagsKHR,
@@ -376,6 +377,8 @@ struct EncodeCaps {
     hw_max_bitrate: u64,
     /// HEVC CTB and largest transform, log2 ([`h265_block_log2`]).
     h265_blocks: (u8, u8),
+    /// `maxLevelIdc` as the driver gives it, which [`level::h265`] reads.
+    h265_max_level: u32,
     /// `maxSliceSegmentCount` and the flags [`h265_slice_cut`] reads.
     h265_max_slices: u32,
     h265_flags: vk::VideoEncodeH265CapabilityFlagsKHR,
@@ -386,7 +389,8 @@ struct EncodeCaps {
     intra_refresh: Option<IntraRefreshCaps>,
 }
 
-/// Query `profile`'s encode capabilities on `pd` and log the intra-refresh verdict.
+/// Query `profile`'s encode capabilities on `pd` and log the intra-refresh verdict. A `w`×`h`
+/// coded size the driver cannot code is an error.
 ///
 /// # Safety
 /// `instance`, `vq_inst` and `pd` are live and paired, and `profile` is wired
@@ -397,6 +401,7 @@ unsafe fn query_encode_caps(
     pd: vk::PhysicalDevice,
     profile: &vk::VideoProfileInfoKHR,
     av1: bool,
+    (w, h): (u32, u32),
     dev_ext_props: &[vk::ExtensionProperties],
 ) -> Result<EncodeCaps> {
     use super::vk_av1_encode as av1b;
@@ -425,6 +430,7 @@ unsafe fn query_encode_caps(
     if r != vk::Result::SUCCESS {
         bail!("get_physical_device_video_capabilities: {r:?}");
     }
+    ensure_within_caps(w, h, &caps)?;
     let ir_feature = ir_advertised && {
         let mut f = vir::PhysicalDeviceVideoEncodeIntraRefreshFeaturesKHR {
             s_type: vir::stype(vir::ST_PHYSICAL_DEVICE_FEATURES),
@@ -449,6 +455,7 @@ unsafe fn query_encode_caps(
     let intra_refresh = intra_refresh.ok();
     // Copy needed caps now: `caps` holds `&mut` borrows of the chained structs.
     let std_hdr = caps.std_header_version;
+    let max_dpb_slots = caps.max_dpb_slots;
     let min_bs_align = caps.min_bitstream_buffer_size_alignment.max(1);
     let max_quality_levels = enc_caps.max_quality_levels;
     let rate_control_modes = enc_caps.rate_control_modes;
@@ -464,11 +471,13 @@ unsafe fn query_encode_caps(
     let av1_superblock128 = av1 && (av1_caps.superblock_sizes & av1b::SUPERBLOCK_SIZE_128 != 0);
     Ok(EncodeCaps {
         std_hdr,
+        max_dpb_slots,
         min_bs_align,
         max_quality_levels,
         rate_control_modes,
         hw_max_bitrate,
         h265_blocks: h265_block_log2(h265_caps.ctb_sizes, h265_caps.transform_block_sizes),
+        h265_max_level: h265_caps.max_level_idc,
         h265_max_slices: h265_caps.max_slice_segment_count,
         h265_flags: h265_caps.flags,
         av1_superblock128,
@@ -489,11 +498,13 @@ struct EncodeDevice {
 }
 
 /// Create the device with the extensions and features this session's codec, RGB-direct source,
-/// intra refresh and foreign queue family call for.
+/// intra refresh and foreign queue family call for. The compute queue asks for the priorities of
+/// [`compute_priorities`] and steps down on each refusal: a host without `CAP_SYS_NICE` gets the
+/// default on AMD and Intel.
 ///
 /// # Safety
 /// `instance` and `pd` are live and paired; `encode_family` and `compute_family` are queue
-/// families of `pd`.
+/// families of `pd`, and `dev_ext_props` are its extensions.
 unsafe fn create_encode_device(
     instance: &ash::Instance,
     pd: vk::PhysicalDevice,
@@ -503,6 +514,7 @@ unsafe fn create_encode_device(
     rgb: bool,
     intra_refresh: bool,
     foreign_ok: bool,
+    dev_ext_props: &[vk::ExtensionProperties],
 ) -> Result<EncodeDevice> {
     use super::vk_av1_encode as av1b;
     use super::vk_intra_refresh as vir;
@@ -517,20 +529,12 @@ unsafe fn create_encode_device(
     if foreign_ok {
         dev_exts.push(ash::ext::queue_family_foreign::NAME.as_ptr());
     }
-    let prio = [1.0f32];
-    let mut qcis = vec![vk::DeviceQueueCreateInfo::default()
-        .queue_family_index(encode_family)
-        .queue_priorities(&prio)];
-    if compute_family != encode_family {
-        qcis.push(
-            vk::DeviceQueueCreateInfo::default()
-                .queue_family_index(compute_family)
-                .queue_priorities(&prio),
-        );
-    }
+    let priority_ext = [vk::KHR_GLOBAL_PRIORITY_NAME, vk::EXT_GLOBAL_PRIORITY_NAME]
+        .into_iter()
+        .find(|name| crate::vk_util::ext_advertised(dev_ext_props, name));
+    dev_exts.extend(priority_ext.map(CStr::as_ptr));
     let mut sync2 = vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
     let mut device_ci = vk::DeviceCreateInfo::default()
-        .queue_create_infos(&qcis)
         .enabled_extension_names(&dev_exts)
         .push_next(&mut sync2);
     // Spec: `videoEncodeAV1` must be enabled for any ENCODE_AV1 use. Vendored struct
@@ -564,9 +568,42 @@ unsafe fn create_encode_device(
         ir_features.p_next = device_ci.p_next.cast_mut();
         device_ci.p_next = &ir_features as *const _ as *const c_void;
     }
-    let device = instance
-        .create_device(pd, &device_ci, None)
-        .context("create device")?;
+    let prio = [1.0f32];
+    let queue_ci = |family| {
+        vk::DeviceQueueCreateInfo::default()
+            .queue_family_index(family)
+            .queue_priorities(&prio)
+    };
+    let ladder = match priority_ext {
+        Some(_) => compute_priorities(instance.get_physical_device_properties(pd).vendor_id),
+        None => &[],
+    };
+    let mut classes = ladder.iter().copied();
+    let device = loop {
+        let class = classes.next();
+        let mut global = vk::DeviceQueueGlobalPriorityCreateInfoKHR::default()
+            .global_priority(class.unwrap_or(vk::QueueGlobalPriorityKHR::MEDIUM));
+        let mut compute = queue_ci(compute_family);
+        if class.is_some() {
+            compute = compute.push_next(&mut global);
+        }
+        let mut qcis = vec![compute];
+        if compute_family != encode_family {
+            qcis.push(queue_ci(encode_family));
+        }
+        match instance.create_device(pd, &device_ci.queue_create_infos(&qcis), None) {
+            Ok(device) => {
+                tracing::info!(
+                    compute_family,
+                    priority = ?class,
+                    "vulkan-encode: compute queue (no priority = the driver's default)"
+                );
+                break device;
+            }
+            Err(e) if class.is_some() && pf_zerocopy::vkdev::priority_refused(e) => {}
+            Err(e) => return Err(e).context("create device"),
+        }
+    };
     let encode_queue = device.get_device_queue(encode_family, 0);
     let compute_queue = device.get_device_queue(compute_family, 0);
     let ext_fd = ash::khr::external_memory_fd::Device::new(instance, &device);
@@ -921,9 +958,10 @@ unsafe fn modifier_importable(
 /// DRM modifiers the encode device accepts for a `fourcc` capture dmabuf in every
 /// import mode the runtime can create: SAMPLED (compute CSC), TRANSFER_SRC
 /// (padded-copy fallback), and VIDEO_ENCODE_SRC under the session's profile (RGB
-/// conversion for packed RGB, the plain one for NV12/P010) at `ten_bit`; packed RGB
-/// needs the last two only on a device with EFC. Driver
-/// order, LINEAR excluded, deduplicated. Unknown fourcc, or
+/// conversion for packed RGB, the plain one for NV12/P010) at `ten_bit`. Packed RGB
+/// needs the last two only where the session may encode on the EFC: `rgb_direct`, the
+/// operator's switch, leaves it in use, and it converts `hdr`'s colours at `full_range`.
+/// Driver order, LINEAR excluded, deduplicated. Unknown fourcc, or
 /// any loader/instance/device/query failure, is an empty list — the offer stays
 /// LINEAR rather than failing capture.
 pub(crate) fn vulkan_capture_modifiers(
@@ -931,6 +969,9 @@ pub(crate) fn vulkan_capture_modifiers(
     codec: Codec,
     fourcc: u32,
     ten_bit: bool,
+    hdr: bool,
+    full_range: bool,
+    rgb_direct: bool,
 ) -> Vec<u64> {
     if !matches!(codec, Codec::H265 | Codec::Av1) {
         return Vec::new();
@@ -966,14 +1007,16 @@ pub(crate) fn vulkan_capture_modifiers(
                 let packed = !matches!(fmt, NV12 | P010);
                 let mut ps = ProfileStack::new(codec_op, ten_bit, packed);
                 let encode_profile = *ps.wire(av1);
-                // Packed RGB is an encode source only under EFC. Without the extension the
-                // runtime samples it for the compute CSC, and the two RGB-direct legs would
-                // refuse every tiled modifier that path could take.
-                let efc = instance
-                    .enumerate_device_extension_properties(pd)
-                    .is_ok_and(|exts| {
-                        crate::vk_util::ext_advertised(&exts, crate::vk_valve_rgb::EXTENSION_NAME)
-                    });
+                // Packed RGB is an encode source only on the EFC, by the probe the open asks.
+                // Any other session samples it for the compute CSC, and the two RGB-direct
+                // legs would refuse tiled modifiers that path takes.
+                let vq_inst = ash::khr::video_queue::Instance::new(&entry, &instance);
+                let efc = packed
+                    && rgb_direct
+                    && probe_rgb_direct(
+                        &instance, &vq_inst, pd, codec_op, av1, ten_bit, hdr, full_range, fmt,
+                    )
+                    .is_ok();
                 let all_legs = [
                     (vk::ImageUsageFlags::SAMPLED, None),
                     (vk::ImageUsageFlags::TRANSFER_SRC, None),
@@ -1011,8 +1054,9 @@ pub(crate) fn vulkan_capture_modifiers(
 /// What a producer's own NV12 or P010 may arrive as on this lane. Mesa's Intel driver encodes
 /// only from a Y- or 4-tiled picture, so there the offer is those of
 /// [`super::vaapi_native::INTEL_PLANAR_TILED`] the encode device lists and imports as its
-/// source, and never LINEAR; an empty list withholds the planar format. Its format query also
-/// passes X-tiled, which the image create then refuses. Every other device keeps LINEAR.
+/// source, and never LINEAR. Its format query also passes X-tiled, which the image create then
+/// refuses. Every other device keeps LINEAR where it imports as the source. An empty list
+/// withholds the planar format, and the capture stays on packed RGB.
 pub(crate) fn vulkan_planar_capture_modifiers(
     node: &std::path::Path,
     codec: Codec,
@@ -1040,12 +1084,13 @@ pub(crate) fn vulkan_planar_capture_modifiers(
             .ok()
             .and_then(|devices| find_encode_device(&instance, &devices, node, codec_op))
             .map(|(pd, _)| pd);
+        let fmt = if ten_bit { P010 } else { NV12 };
+        let mut ps = ProfileStack::new(codec_op, ten_bit, false);
+        let profile = ps.wire(av1);
+        let src = vk::ImageUsageFlags::VIDEO_ENCODE_SRC_KHR;
+        let imports = |pd, m| modifier_importable(&instance, pd, fmt, m, src, Some(profile));
         let mods = match pd {
             Some(pd) if instance.get_physical_device_properties(pd).vendor_id == INTEL => {
-                let fmt = if ten_bit { P010 } else { NV12 };
-                let mut ps = ProfileStack::new(codec_op, ten_bit, false);
-                let profile = ps.wire(av1);
-                let src = vk::ImageUsageFlags::VIDEO_ENCODE_SRC_KHR;
                 // Capture hands one fd with an offset and a stride per format plane.
                 let listed: Vec<u64> = pf_zerocopy::vkdev::format_modifiers(&instance, pd, fmt)
                     .into_iter()
@@ -1055,9 +1100,10 @@ pub(crate) fn vulkan_planar_capture_modifiers(
                 super::vaapi_native::INTEL_PLANAR_TILED
                     .into_iter()
                     .filter(|m| listed.contains(m))
-                    .filter(|&m| modifier_importable(&instance, pd, fmt, m, src, Some(profile)))
+                    .filter(|&m| imports(pd, m))
                     .collect()
             }
+            Some(pd) if !imports(pd, 0) => Vec::new(),
             _ => vec![0],
         };
         instance.destroy_instance(None);
@@ -1497,15 +1543,13 @@ pub struct VulkanVideoEncoder {
     /// A cursor-blend session that may run on EFC while no cursor reaches it
     /// ([`Self::switch_for_cursor`]). False pins whatever `open` chose.
     cursor_switch: bool,
-    /// This mode passed the EFC probe; without it a switch to EFC would reopen for nothing.
+    /// This mode passed the EFC probe; without it a switch to EFC would build for nothing.
     rgb_capable: bool,
-    /// First cursorless submit since the CSC last blended; EFC after [`EFC_AFTER_CURSORLESS`].
+    /// First submit without a cursor since one was last visible.
     cursorless_since: Option<std::time::Instant>,
+    /// The session of the pair that is not encoding, on the EFC when this one is on the CSC.
+    other: OtherSession,
 }
-
-/// How long a CSC session must see no cursor before it reopens on EFC. A pointer that blinks
-/// or hides for a moment must not cost an IDR each way.
-const EFC_AFTER_CURSORLESS: std::time::Duration = std::time::Duration::from_secs(2);
 
 // SAFETY: the encoder moves to the encode thread once and is used only there. The fence waiter
 // shares the device and slot fences but only waits; `Drop` joins it first. Every other Vulkan
@@ -1586,80 +1630,7 @@ impl VulkanVideoEncoder {
         Ok(enc)
     }
 
-    /// Move a cursor-blend session between the CSC (which blends) and EFC (which cannot) by
-    /// what this frame carries: a visible cursor needs the CSC now; EFC returns after
-    /// [`EFC_AFTER_CURSORLESS`] without one. Each move reopens the session: one IDR.
-    fn switch_for_cursor(&mut self, frame: &CapturedFrame) -> Result<()> {
-        if !self.cursor_switch || self.reframe.is_some() {
-            return Ok(());
-        }
-        let cursor = frame.cursor.as_ref().is_some_and(|c| c.visible);
-        if cursor {
-            self.cursorless_since = None;
-            if self.rgb.is_some() {
-                self.reopen(false)?;
-            }
-            return Ok(());
-        }
-        if self.rgb.is_some() {
-            return Ok(());
-        }
-        let since = *self
-            .cursorless_since
-            .get_or_insert_with(std::time::Instant::now);
-        if since.elapsed() >= EFC_AFTER_CURSORLESS {
-            self.cursorless_since = None;
-            self.reopen(true)?;
-        }
-        Ok(())
-    }
-
-    /// Reopen the session on EFC (`rgb`) or the CSC, keeping what the caller already set.
-    /// Finished AUs carry over; the new session starts on an IDR. A reopen that fails (video
-    /// memory while sessions overlap) keeps the current session and stops switching.
-    fn reopen(&mut self, rgb: bool) -> Result<()> {
-        self.flush()?;
-        let t0 = std::time::Instant::now();
-        let opened = Self::open_opts_inner(self.respec(rgb));
-        let mut next = match opened {
-            Ok(next) => next,
-            Err(e) => {
-                tracing::warn!(
-                    efc = rgb,
-                    error = %format!("{e:#}"),
-                    "vulkan-encode: cursor switch could not reopen the session — staying on the \
-                     current one for the rest of it"
-                );
-                self.cursor_switch = false;
-                return Ok(());
-            }
-        };
-        if rgb && next.rgb.is_none() {
-            // The probe refused EFC on this mode: stay on the CSC for good.
-            self.cursor_switch = false;
-            return Ok(());
-        }
-        next.pending = std::mem::take(&mut self.pending);
-        next.auto_wire = self.auto_wire;
-        next.hdr_meta = self.hdr_meta.take();
-        next.pipelined = self.pipelined;
-        next.au_wake = self.au_wake.clone();
-        next.cursor_switch = true;
-        tracing::info!(
-            efc = rgb,
-            cost_ms = t0.elapsed().as_millis() as u64,
-            "vulkan-encode: {} — reopened the session, one IDR",
-            if rgb {
-                "no cursor to blend, back on EFC"
-            } else {
-                "a cursor to blend, moving to the compute CSC"
-            }
-        );
-        *self = next;
-        Ok(())
-    }
-
-    /// This session's spec for a reopen on EFC (`want_rgb`) or the CSC, at the rate it runs now.
+    /// This session's spec for one on the EFC (`want_rgb`) or the CSC, at the rate it runs now.
     fn respec(&self, want_rgb: bool) -> OpenSpec {
         OpenSpec {
             want_rgb,
@@ -1799,13 +1770,11 @@ impl VulkanVideoEncoder {
         })?;
         let mem_props = instance.get_physical_device_memory_properties(pd);
 
-        // Compute family for CSC + timestamp support (`valid_bits==0` ⇒ no timestamps).
+        // The conversion's family and its timestamp support (`valid_bits==0` ⇒ no timestamps).
         let (compute_family, compute_ts_bits) = {
             let qf = instance.get_physical_device_queue_family_properties(pd);
-            let fam = qf
-                .iter()
-                .position(|q| q.queue_flags.contains(vk::QueueFlags::COMPUTE))
-                .context("no compute queue")?;
+            let flags: Vec<_> = qf.iter().map(|q| q.queue_flags).collect();
+            let fam = compute_family(&flags).context("no compute queue")?;
             (fam as u32, qf[fam].timestamp_valid_bits)
         };
         // `PUNKTFUNK_PERF`. `ts_period_ns==0.0` keeps timestamp sites off the hot path.
@@ -1867,18 +1836,28 @@ impl VulkanVideoEncoder {
             .unwrap_or_default();
         let EncodeCaps {
             std_hdr,
+            max_dpb_slots,
             min_bs_align,
             max_quality_levels,
             rate_control_modes,
             hw_max_bitrate,
             h265_blocks,
+            h265_max_level,
             h265_max_slices,
             h265_flags,
             av1_superblock128,
             av1_max_level,
             av1_coded_align,
             intra_refresh,
-        } = query_encode_caps(&instance, &vq_inst, pd, &profile, av1, &dev_ext_props)?;
+        } = query_encode_caps(
+            &instance,
+            &vq_inst,
+            pd,
+            &profile,
+            av1,
+            (w, h),
+            &dev_ext_props,
+        )?;
         // Spec: valid levels are 0..maxQualityLevels, ordered fastest→best (`maxQualityLevels >= 1`).
         // RADV sends a VCN preset op only under an explicit level control, so the session
         // installs this level on its first frame.
@@ -1936,6 +1915,7 @@ impl VulkanVideoEncoder {
             rgb_cfg.is_some(),
             intra_refresh.is_some(),
             foreign_ok,
+            &dev_ext_props,
         )?;
         guard.device = Some(device.clone());
         guard.vq_dev = Some(vq_dev.clone());
@@ -1970,7 +1950,7 @@ impl VulkanVideoEncoder {
                 height: h,
             })
             .reference_picture_format(yuv_format(ten_bit))
-            .max_dpb_slots(DPB_SLOTS + 1)
+            .max_dpb_slots(max_dpb_slots.min(DPB_SLOTS + 1))
             .max_active_reference_pictures(1)
             .std_header_version(&std_hdr);
         if av1 {
@@ -2015,12 +1995,13 @@ impl VulkanVideoEncoder {
         // padding from matching `codedExtent`. AV1 forbids sequence header (`flags-10324`) or
         // reference slots (`flags-10325`) disagreeing with source unless FRAME_SIZE_OVERRIDE /
         // MOTION_VECTOR_SCALING (RADV has neither). HEVC RGB stays aligned (conformance window).
-        let (hdr_w, hdr_h) =
-            if native_nv12 || (av1 && rgb_cfg.as_ref().is_some_and(|c| c.true_extent)) {
-                (rw, rh)
-            } else {
-                (w, h)
-            };
+        let (hdr_w, hdr_h) = if native_nv12 && !av1 {
+            h265_source_size(rw, rh, build::is_radv(&instance, pd))
+        } else if native_nv12 || (av1 && rgb_cfg.as_ref().is_some_and(|c| c.true_extent)) {
+            (rw, rh)
+        } else {
+            (w, h)
+        };
         let h265_slices = if av1 {
             Vec::new()
         } else {
@@ -2045,6 +2026,11 @@ impl VulkanVideoEncoder {
         // The driver still codes AV1 on its own grid and pads the source to it, so the header
         // the client parses states that size and render_size carries `rw`×`rh`.
         let av1_frame = av1_coded_frame(hdr_w, hdr_h, av1_coded_align);
+        let stream = level::Stream {
+            width: w,
+            height: h,
+            fps,
+        };
         let (params, header, frame_prefix) = if av1 {
             build_parameters_av1(
                 &device,
@@ -2053,12 +2039,16 @@ impl VulkanVideoEncoder {
                 hdr_w,
                 hdr_h,
                 av1_frame,
-                av1_max_level,
+                level::av1(stream, bitrate, av1_max_level),
                 av1_superblock128,
                 quality_level,
                 ten_bit,
                 is_hdr,
                 full_range,
+                av1_chroma_position(
+                    rgb_cfg.as_ref().map(|c| (c.x_offset, c.y_offset)),
+                    native_nv12,
+                ),
             )?
         } else {
             let (p, hdr) = build_parameters_h265(
@@ -2070,6 +2060,7 @@ impl VulkanVideoEncoder {
                 hdr_h,
                 rw,
                 rh,
+                level::h265(stream, DPB_SLOTS, h265_max_level),
                 h265_blocks,
                 quality_level,
                 ten_bit,
@@ -2290,6 +2281,9 @@ impl VulkanVideoEncoder {
             cursor_switch: false,
             rgb_capable: rgb_probe.is_ok(),
             cursorless_since: None,
+            other: OtherSession::Unbuilt {
+                after: std::time::Instant::now(),
+            },
             pipelined: false,
             au_wake: Default::default(),
             fence_waiter: None,
@@ -2385,9 +2379,9 @@ impl VulkanVideoEncoder {
         pf_zerocopy::fd_identity(d.fd.as_fd()).unwrap_or((u64::MAX, self.enc_count))
     }
 
-    /// Import a dmabuf through [`ImportCache`]. A deterministic packed import refusal rebuilds
-    /// this capture on its safe offer; transient OOM and native NV12 stay out of that sticky
-    /// verdict. The lookup is the `import` phase; a miss counts as a fresh import.
+    /// Import a dmabuf through [`ImportCache`]. An import error that repeats rebuilds this
+    /// capture on its next offer ([`note_import_failure`]). The lookup is the `import` phase; a
+    /// miss counts as a fresh import.
     unsafe fn import_cached(
         &mut self,
         d: &pf_frame::DmabufFrame,
@@ -2403,14 +2397,12 @@ impl VulkanVideoEncoder {
             key,
             (cw, ch),
             || {
-                let packed = !self.spec.native_nv12;
+                let planar = self.spec.native_nv12;
                 let r = self.import_dmabuf(d, cw, ch);
                 match &r {
-                    Ok(_) if packed => d.health.note_raw_import_ok(),
-                    Err(e) if packed && import_failure_feeds_latch(e) => {
-                        reject_dmabuf(d, &format!("{e:#}"))
-                    }
-                    _ => {}
+                    Ok(_) if !planar => d.health.note_raw_import_ok(),
+                    Ok(_) => {}
+                    Err(e) => note_import_failure(d, planar, e),
                 }
                 r
             },
@@ -2956,14 +2948,22 @@ impl VulkanVideoEncoder {
 
     /// Open this session again on a fresh device, once the old one is lost or wedged: a kernel
     /// ring reset takes the device and leaves the card usable. The frames in flight are
-    /// forfeited and the next one is an IDR. `false`: the session has no encoder left.
+    /// forfeited and the next one is an IDR. A session that blends the pointer opens on the CSC,
+    /// as it did at first, and [`Self::switch_for_cursor`] builds the EFC beside it. A crop is set
+    /// again. `false`: the session has no encoder left.
     fn replace_device(&mut self) -> bool {
-        if self.reframe.is_some() {
-            tracing::error!("vulkan-encode: a cropping session has no in-place rebuild");
-            return false;
-        }
         let t0 = std::time::Instant::now();
-        let mut next = match Self::open_opts_inner(self.respec(self.rgb.is_some())) {
+        // The idle session closes first, or the card holds three at once.
+        self.other = OtherSession::Unbuilt { after: t0 };
+        let want_rgb = self.rgb.is_some() && !self.cursor_switch;
+        let crop = self.reframe.as_ref().map(|r| r.crop);
+        let opened = Self::open_opts_inner(self.respec(want_rgb)).and_then(|mut next| {
+            if let Some(rect) = crop {
+                next.set_input_crop(rect)?;
+            }
+            Ok(next)
+        });
+        let mut next = match opened {
             Ok(next) => next,
             Err(e) => {
                 tracing::error!(
@@ -3424,11 +3424,17 @@ mod record;
 // Construction + parameter-set builders. `#[path]` child sees this file's private items.
 #[path = "vk_build.rs"]
 mod build;
+#[path = "vk_level.rs"]
+mod level;
+#[path = "vk_switch.rs"]
+mod switch;
 use self::build::{
-    align_up, av1_coded_frame, build_parameters_av1, build_parameters_h265, h265_block_log2,
-    h265_slice_cut, make_frame, make_video_image, probe_rgb_direct, probe_yuv_storage_planes,
+    align_up, av1_chroma_position, av1_coded_frame, build_parameters_av1, build_parameters_h265,
+    compute_family, compute_priorities, ensure_within_caps, h265_block_log2, h265_slice_cut,
+    h265_source_size, make_frame, make_video_image, probe_rgb_direct, probe_yuv_storage_planes,
     rate_controlled, rc_plan, rgb_model_for, rgb_range_for,
 };
+use self::switch::OtherSession;
 
 #[cfg(test)]
 #[path = "vulkan_video_tests.rs"]

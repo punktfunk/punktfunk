@@ -284,6 +284,25 @@ fn the_csc_blobs_declare_the_range_constant() {
     assert!(declares(CSC10_SPV), "rgb2yuv10.spv");
 }
 
+/// The 10-bit blobs round to whole codes (`Floor` of GLSL.std.450): the encoder drops the
+/// fraction, which without the rounding darkens every sample by half a code on average.
+#[test]
+fn the_ten_bit_csc_blobs_round_their_codes() {
+    use super::{CSC10_709_SPV, CSC10_SPV};
+    // `OpExtInst %type %result %set Floor %x`: word count 6, opcode 12, instruction 8.
+    let rounds = |spv: &[u8]| {
+        let words: Vec<u32> = spv
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+            .collect();
+        words
+            .windows(5)
+            .any(|w| w[0] == (6 << 16 | 12) && w[4] == 8)
+    };
+    assert!(rounds(CSC10_SPV), "rgb2yuv10.spv");
+    assert!(rounds(CSC10_709_SPV), "rgb2yuv10_709.spv");
+}
+
 /// Imported EXCLUSIVE images are re-acquired from the producer family on every use —
 /// a cached acquire is an ownership transfer out of GENERAL, never IGNORED families.
 #[test]
@@ -981,6 +1000,30 @@ fn the_planar_offer_is_a_video_tiling_on_intel() {
     }
 }
 
+/// A session the EFC does not serve is offered every layout the CSC samples: with the EFC
+/// switched off the offer holds at least what an EFC session is offered.
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h265 device"]
+fn a_csc_session_is_offered_what_it_samples() {
+    let offer = |hdr, full_range, rgb_direct| {
+        let fourcc = [pf_zerocopy::drm::XR24, pf_zerocopy::drm::XR30][usize::from(hdr)];
+        super::vulkan_capture_modifiers(
+            &crate::vk_util::box_node(),
+            Codec::H265,
+            fourcc,
+            hdr,
+            hdr,
+            full_range,
+            rgb_direct,
+        )
+    };
+    for (hdr, full_range) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (csc, efc) = (offer(hdr, full_range, false), offer(hdr, full_range, true));
+        eprintln!("hdr={hdr} full_range={full_range}: CSC {csc:#x?}, EFC {efc:#x?}");
+        assert!(efc.iter().all(|m| csc.contains(m)));
+    }
+}
+
 /// Packed 2:10:10:10 (`xRGB_210LE` / `PixelFormat::X2Rgb10`) CPU frame. Channels are 10-bit
 /// code values (PQ container units).
 fn cpu_frame_rgb10(w: u32, h: u32, pts_ns: u64, rgb10: [u16; 3]) -> CapturedFrame {
@@ -1159,7 +1202,9 @@ fn vulkan_smoke_10bit_sdr_av1() {
 #[test]
 #[ignore = "needs VK_VALVE_video_encode_rgb_conversion (RADV >= Mesa 26.0 on EFC hardware)"]
 fn vulkan_encode_cursor_switch_follows_the_cursor() {
-    let (w, h) = (256, 256);
+    use std::time::{Duration, Instant};
+    // Within every VCN's size limits, and whole 64x16 blocks.
+    let (w, h) = (640, 384);
     let mut enc = VulkanVideoEncoder::open(
         &crate::vk_util::box_node(),
         Codec::Av1,
@@ -1176,12 +1221,18 @@ fn vulkan_encode_cursor_switch_follows_the_cursor() {
         &Knobs::from_env(),
     )
     .expect("open");
-    assert!(
-        enc.rgb.is_none() && enc.cursor_switch,
-        "a blend session opens on the CSC"
-    );
-    let cursor = |mut f: CapturedFrame| {
-        f.cursor = Some(pf_frame::CursorOverlay {
+    assert!(enc.rgb.is_none(), "a blend session opens on the CSC");
+    if !enc.cursor_switch {
+        eprintln!("cursor switch: RGB-direct unavailable on this driver — skipping");
+        return;
+    }
+    let mut pts = 0;
+    let mut aus: Vec<crate::EncodedFrame> = Vec::new();
+    // The frames that must be IDRs: the first, and the first on each session.
+    let mut idrs = Vec::new();
+    let mut submit = |enc: &mut VulkanVideoEncoder, cursor: bool| {
+        let mut f = cpu_frame(w, h, pts, [40, (pts * 16) as u8, 200, 255]);
+        f.cursor = cursor.then(|| pf_frame::CursorOverlay {
             x: 10,
             y: 10,
             w: 8,
@@ -1192,42 +1243,55 @@ fn vulkan_encode_cursor_switch_follows_the_cursor() {
             hot_y: 0,
             visible: true,
         });
-        f
-    };
-    let mut aus = Vec::new();
-    let drain = |enc: &mut VulkanVideoEncoder, aus: &mut Vec<crate::EncodedFrame>| {
+        let on_efc = enc.rgb.is_some();
+        enc.submit(&f).expect("submit");
+        idrs.push(pts == 0 || enc.rgb.is_some() != on_efc);
+        pts += 1;
         while let Some(au) = enc.poll().expect("poll") {
             aus.push(au);
         }
     };
-    enc.submit(&cpu_frame(w, h, 0, [40, 40, 200, 255])).unwrap();
-    enc.cursorless_since = Some(std::time::Instant::now() - super::EFC_AFTER_CURSORLESS);
-    enc.submit(&cpu_frame(w, h, 1, [40, 200, 40, 255])).unwrap();
-    if !enc.cursor_switch {
-        eprintln!("cursor switch: RGB-direct unavailable on this driver — skipping");
-        return;
+    let calm = |enc: &mut VulkanVideoEncoder| {
+        enc.cursorless_since = Some(Instant::now() - super::switch::EFC_AFTER_CURSORLESS);
+    };
+    submit(&mut enc, false);
+    calm(&mut enc);
+    // The stream stays on the CSC while the EFC session builds beside it.
+    let t0 = Instant::now();
+    while enc.rgb.is_none() && t0.elapsed() < Duration::from_secs(10) {
+        submit(&mut enc, false);
+        std::thread::sleep(Duration::from_millis(5));
     }
     assert!(
         enc.rgb.is_some(),
         "no cursor for the hysteresis window: EFC"
     );
-    enc.submit(&cpu_frame(w, h, 2, [200, 40, 40, 255])).unwrap();
-    drain(&mut enc, &mut aus);
-    enc.submit(&cursor(cpu_frame(w, h, 3, [200, 200, 40, 255])))
-        .unwrap();
+    submit(&mut enc, false);
+    submit(&mut enc, true);
     assert!(
         enc.rgb.is_none(),
-        "a visible cursor moves the session to the CSC"
+        "the first visible cursor finds a CSC session ready"
     );
-    enc.submit(&cursor(cpu_frame(w, h, 4, [40, 200, 200, 255])))
-        .unwrap();
-    enc.flush().unwrap();
-    drain(&mut enc, &mut aus);
-    let kf: Vec<bool> = aus.iter().map(|a| a.keyframe).collect();
+    submit(&mut enc, true);
+    submit(&mut enc, false);
+    assert!(enc.rgb.is_none(), "a cursor that just hid moves nothing");
+    calm(&mut enc);
+    submit(&mut enc, false);
+    assert!(enc.rgb.is_some(), "the kept EFC session takes over at once");
+    enc.flush().expect("flush");
+    while let Some(au) = enc.poll().expect("poll") {
+        aus.push(au);
+    }
+    let keyframes: Vec<bool> = aus.iter().map(|a| a.keyframe).collect();
     assert_eq!(
-        kf,
-        [true, true, false, true, false],
-        "an IDR opens each session"
+        keyframes, idrs,
+        "an IDR opens each session, and nothing else"
+    );
+    enc.wedged = true;
+    assert!(enc.reset(), "a fresh device opens beside the wedged one");
+    assert!(
+        enc.rgb.is_none() && enc.cursor_switch,
+        "a replaced device starts on the CSC and may switch again"
     );
 }
 
@@ -1617,6 +1681,28 @@ fn vulkan_reset_replaces_a_wedged_device() {
         let au = enc.poll().expect("poll").expect("one AU per frame");
         assert_eq!(au.keyframe, i == 4, "frame {i}");
     }
+}
+
+/// A cropping session keeps its crop across a replaced device.
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h265 device (run on the RADV host, not the build box)"]
+fn vulkan_reset_keeps_the_crop() {
+    let (w, h) = (256u32, 256u32);
+    let crop = [64, 64, 512, 512];
+    let mut enc =
+        VulkanVideoEncoder::open_opts(Codec::H265, w, h, 60, 10_000_000, false).expect("open");
+    enc.set_input_crop(crop).expect("reframe");
+    let encode = |enc: &mut VulkanVideoEncoder, i: u32| {
+        let frame = cpu_frame(768, 768, u64::from(i) * 16_666_667, [40, 40, 200, 255]);
+        enc.submit_indexed(&frame, i).expect("submit");
+        enc.poll().expect("poll").expect("one AU per frame")
+    };
+    encode(&mut enc, 0);
+    enc.wedged = true;
+    assert!(enc.reset(), "a fresh device opens beside the wedged one");
+    assert_eq!(enc.reframe.as_ref().map(|r| r.crop), Some(crop));
+    assert!(encode(&mut enc, 1).keyframe);
+    assert!(!encode(&mut enc, 2).keyframe);
 }
 
 /// A stall warns once a second; the window reports its maxima, then starts over.
