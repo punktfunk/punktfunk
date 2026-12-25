@@ -511,13 +511,6 @@ jobs:
             echo "::warning::Developer ID profile '$DEVID_PROFILE_NAME' not installed on the runner — stripping keychain-access-groups so the DMG still launches (legacy file keychain). Create it in the Apple portal + install it on the runner to restore the no-prompt data-protection keychain."
             /usr/libexec/PlistBuddy -c "Delete :keychain-access-groups" "$RESOLVED" 2>/dev/null || true
           fi
-          # The PS VR2's USB interfaces open through IOUSBHost's user client, which the sandbox
-          # allows only by this exception. The DMG alone carries it until App Review answers;
-          # the App Store build reads it absent and offers no VR (VrUsbAccess).
-          /usr/libexec/PlistBuddy \
-            -c "Add :com.apple.security.temporary-exception.iokit-user-client-class array" \
-            -c "Add :com.apple.security.temporary-exception.iokit-user-client-class:0 string AppleUSBHostFrameworkInterfaceClient" \
-            "$RESOLVED"
 
           codesign --force --options runtime --timestamp \
             --entitlements "$RESOLVED" \

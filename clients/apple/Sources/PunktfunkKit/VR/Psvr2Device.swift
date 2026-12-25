@@ -1,4 +1,4 @@
-// The PS VR2 headset over USB, read with IOUSBHost. Interfaces 3, 5, 6, 7, their endpoints and the control requests
+// The PS VR2 headset over USB. Interfaces 3, 5, 6, 7, their endpoints and the control requests
 // are Halliday's (MIT, github.com/ThiagoTelho/halliday at 328ce69: `core/halliday-core/src/psvr2/`); interfaces 8, 10
 // and endpoints 0x89, 0x8B PSVR2-DriverKit's (BSL-1.0, github.com/mkooner/PSVR2-DriverKit at b7edcf3: `psvr2_protocol.h`).
 // The two gaze SETs are Monado's (BSL-1.0, gitlab.freedesktop.org/monado/monado:
@@ -9,10 +9,10 @@
 
 import Foundation
 import IOKit
-import IOUSBHost
+import IOKit.usb
 
-/// The PS VR2 headset on USB: notices it come and go, opens the report streams it is asked for with
-/// IOUSBHost and hands each report to one callback, unparsed. `pf-psvr2` parses the reports.
+/// The PS VR2 headset on USB: notices it come and go, opens the report streams it is asked for
+/// (`UsbInterface`) and hands each report to one callback, unparsed. `pf-psvr2` parses the reports.
 ///
 /// Watching costs IOKit match notifications; nothing is open until `open`. `onPresence(true)`
 /// means interfaces 3, 5 and 7 are registered, so `open` can find them. A VR session claims those
@@ -27,9 +27,10 @@ import IOUSBHost
 /// first thing in the read's completion. A callback may call `open`, `close` and release the
 /// device; `send` and `gazeOff` block and are refused there.
 ///
-/// An unplug, a read that finds the device gone, or a failed read of the motion stream ends the
-/// session: every stream stops, `onEnd` fires once, and `open` works again. A failed read of
-/// another stream ends it too, or with `onLost` that stream alone. `close` ends the session without
+/// A read that finds the headset gone, or a failed read of the motion stream, ends the session:
+/// every stream stops, `onEnd` fires once, and `open` works again. Motion reads are always queued,
+/// so they notice an unplug at once. A failed read of another stream ends the session too, or with
+/// `onLost` that stream alone. `close` ends the session without
 /// `onEnd`; once it returns, no `onReport`, `onLost` or `onEnd` of that session runs. `onPresence`
 /// stops when the device is released.
 final class Psvr2Device {
@@ -137,24 +138,7 @@ final class Psvr2Device {
             if let session, !session.gate.ended { throw Psvr2Error.alreadyOpen }
             let s = Session(queue: queue, streams: streams, onReport: onReport, onLost: onLost, onEnd: onEnd)
             do {
-                for stream in streams {
-                    let interface = try openInterface(stream, for: s)
-                    s.interfaces.append(interface)
-                    if stream.alternateSetting != 0 {
-                        try interface.selectAlternateSetting(stream.alternateSetting)
-                    }
-                    if stream == .motion {
-                        s.control = { setup, data in
-                            var n = 0
-                            try interface.__send(setup, data: data, bytesTransferred: &n, completionTimeout: Self.sendS)
-                            return n
-                        }
-                    }
-                    let pipe = try interface.copyPipe(withAddress: stream.endpoint)
-                    s.reads.append(Reads(
-                        buffer: { try interface.ioData(withCapacity: $0) },
-                        queue: { try pipe.enqueueIORequest(with: $0, completionTimeout: 0, completionHandler: $1) }))
-                }
+                for stream in streams { try s.claim(stream, Self.library(for: stream)) }
                 try s.start(.motion)
             } catch {
                 s.end(nil)
@@ -240,30 +224,17 @@ final class Psvr2Device {
         return d
     }
 
-    private func openInterface(_ stream: Stream, for s: Session) throws -> IOUSBHostInterface {
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, Self.matching(interface: stream.interface))
+    /// The USB library's object for the interface of `stream`, not claimed yet.
+    private static func library(for stream: Stream) throws -> UsbInterface.Library {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, matching(interface: stream.interface))
         guard service != 0 else { throw Psvr2Error.notFound }
         defer { IOObjectRelease(service) }
-        func property(_ key: String) -> Any? {
-            IORegistryEntryCreateCFProperty(service, key as CFString, nil, 0)?.takeRetainedValue()
-        }
+        let speed = IORegistryEntryCreateCFProperty(service, "USBSpeed" as CFString, nil, 0)?.takeRetainedValue()
         // `kIOUSBHostConnectionSpeedSuper`.
-        guard (property("USBSpeed") as? Int ?? 0) >= 4 else { throw Psvr2Error.slowLink }
-        do {
-            // The interest handler runs on IOUSBHost's own queue.
-            return try IOUSBHostInterface(__ioService: service, options: [], queue: queue) {
-                [weak s, queue] _, message, _ in
-                guard message == Self.serviceTerminated else { return }
-                queue.async { s?.end(.unplugged) }
-            }
-        } catch {
-            // A held interface and a sandbox without the exception fail with the same IOReturn.
-            throw property("UsbExclusiveOwner") != nil ? Psvr2Error.busy : Psvr2Error.refused
-        }
+        guard (speed as? Int ?? 0) >= 4 else { throw Psvr2Error.slowLink }
+        guard let library = UsbInterface.library(for: service) else { throw Psvr2Error.refused }
+        return library
     }
-
-    /// `kIOMessageServiceIsTerminated`, a macro Swift does not import.
-    private static let serviceTerminated: UInt32 = 0xE000_0010
 
     /// Match notifications for interfaces 3, 5 and 7. IOKit holds this object unretained, so it
     /// lives until `stop` has destroyed the port, on the queue after any callback in progress.
@@ -338,7 +309,7 @@ final class Psvr2Device {
         let onEnd: (Psvr2Error) -> Void
         var gate = Psvr2ReadGate()
         var rearm = Psvr2GazeRearm()
-        var interfaces: [IOUSBHostInterface] = []
+        var interfaces: [UsbInterface] = []
         /// The motion interface's, until the session ends.
         var control: Control?
         var reads: [Reads] = []
@@ -364,6 +335,14 @@ final class Psvr2Device {
         }
 
         private func index(_ stream: Stream) -> Int { streams.firstIndex(of: stream)! }
+
+        /// Claims the interface of `stream`, the next of `streams`. Its reads wait for `start`.
+        func claim(_ stream: Stream, _ library: UsbInterface.Library) throws {
+            let interface = try UsbInterface(library, stream, queue: queue)
+            interfaces.append(interface)
+            if stream == .motion { control = interface.send }
+            reads.append(Reads(buffer: { NSMutableData(length: $0)! }, queue: interface.read))
+        }
 
         func start(_ stream: Stream) throws {
             let i = index(stream)
@@ -410,14 +389,14 @@ final class Psvr2Device {
                     // A callback may have closed the session.
                     for other in streams.dropFirst() where other != .gaze && !gate.ended {
                         do { try start(other) } catch {
-                            failed(other, .io("start psvr2 \(other) reads: \(Psvr2Error.cause(error))"))
+                            failed(other, Psvr2ReadGate.refused("start psvr2 \(other) reads", error))
                         }
                     }
                 }
             }
             guard !gate.ended else { return }
             do { try enqueue(stream, slot) } catch {
-                failed(stream, .io("queue psvr2 \(stream) read: \(Psvr2Error.cause(error))"))
+                failed(stream, Psvr2ReadGate.refused("queue psvr2 \(stream) read", error))
             }
         }
 
@@ -473,19 +452,16 @@ final class Psvr2Device {
             guard !gate.ended, rearm.due(at: Psvr2Device.now()), let interface = interfaces.first,
                   let (setup, bytes) = try? Psvr2Request.gazeOn.transfer()
             else { return }
-            let data = NSMutableData(bytes: bytes, length: bytes.count)
             // A failure is retried after the next 500 ms of silence; a gone headset ends the reads.
-            // The completion holds `data` until the transfer is done.
-            try? interface.__enqueue(setup, data: data, completionTimeout: 1) { _, _ in _ = data }
+            try? interface.control(setup, NSMutableData(bytes: bytes, length: bytes.count)) { _, _ in }
         }
 
-        /// Stops every stream and reports `error` to the owner, the first time only. Destroying an
-        /// interface returns at once, also inside one of its completions; each queued read then
-        /// completes as aborted, finds the gate shut, and lets go of the session.
+        /// Stops every stream and reports `error` to the owner, the first time only. Each queued read
+        /// then completes as aborted, finds the gate shut, and lets go of the session.
         func end(_ error: Psvr2Error?) {
             guard gate.end() else { return }
             stopGaze()
-            interfaces.reversed().forEach { $0.destroy() }
+            interfaces.reversed().forEach { $0.close() }
             interfaces = []
             control = nil
             reads = []
@@ -520,9 +496,9 @@ enum Psvr2Error: Error, Equatable, CustomStringConvertible {
         "\(String(cString: mach_error_string(code))) (\(hex(UInt32(bitPattern: code))))"
     }
 
-    static func cause(_ error: Error) -> String {
-        text(IOReturn(truncatingIfNeeded: (error as NSError).code))
-    }
+    static func status(_ error: Error) -> IOReturn { IOReturn(truncatingIfNeeded: (error as NSError).code) }
+
+    static func cause(_ error: Error) -> String { text(status(error)) }
 }
 
 /// The only control requests the headset is sent. Other report numbers are undocumented, and a GET
@@ -617,6 +593,12 @@ struct Psvr2ReadGate {
     }
 
     static let unplugged: Set<IOReturn> = [kIOReturnAborted, kIOReturnNoDevice, kIOReturnNotResponding, kIOReturnOffline]
+
+    /// Why a read was not queued. A report can come just before the headset is unplugged; its read
+    /// then finds the device gone here.
+    static func refused(_ what: String, _ error: Error) -> Psvr2Error {
+        unplugged.contains(Psvr2Error.status(error)) ? .unplugged : .io("\(what): \(Psvr2Error.cause(error))")
+    }
 
     mutating func completed(_ stream: Psvr2Device.Stream, status: IOReturn, count: Int, capacity: Int) -> Step {
         if ended { return .drop }
