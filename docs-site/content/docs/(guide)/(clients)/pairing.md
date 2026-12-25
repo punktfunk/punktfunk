@@ -31,9 +31,11 @@ the Windows, Linux, Mac, iPhone, iPad or Android app, version 1.0.0 or newer.
 2. Check the host's name on the join screen and choose **Join**. The person who invited you and the
    invite server on that screen then learn this device's internet address.
 3. The app shows a code of 16 digits and letters. Send it to the person who invited you, in the chat
-   the link came from. It isn't a password, and nobody types it: they compare it with the code their
-   console shows, to know which device is yours.
-4. The stream starts once they approve. If they don't within ten minutes, open the link again.
+   the link came from: **Copy code** or **Share code** hands it over. It isn't a password, and
+   nobody types it: they compare it with the code their console shows, to know which device is
+   yours.
+4. The stream starts by itself once they approve. If they don't within ten minutes, open the link
+   again.
 
 The app keeps the host as a card marked **By invite**. Select it to join again, without a new
 approval while your access lasts. When the card says **This invite has ended. Ask for a new one.**,
