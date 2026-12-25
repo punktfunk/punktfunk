@@ -93,7 +93,7 @@ cros-codecs = { workspace = true }
 default = []
 # NVENC hardware encode (Linux CUDA + Windows D3D11); entry points resolved at runtime.
 nvenc = ["dep:nvidia-video-codec-sdk", "pf-encode-core/nvenc", "pf-encode-win/nvenc"]
-# Raw Vulkan-Video HEVC/AV1 encode on Linux (reuses the `ash` bindings; no new dep).
+# Raw Vulkan-Video H.264/HEVC/AV1 encode on Linux (reuses the `ash` bindings; no new dep).
 vulkan-encode = ["pf-encode-core/vulkan-encode"]
 # PyroWave — the opt-in wired-LAN intra-only wavelet codec (Linux encode backend).
 pyrowave = ["dep:pyrowave-sys", "pf-encode-core/pyrowave", "pf-encode-win/pyrowave"]

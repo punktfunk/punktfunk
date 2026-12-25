@@ -370,7 +370,7 @@ nvenc = ["pf-encode/nvenc"]
 # (design/native-qsv-encoder.md). ⚠ Like `nvenc`: hand builds for Intel boxes need
 # `--features qsv` or the box has no QSV path.
 qsv = ["pf-encode/qsv"]
-# Raw Vulkan Video HEVC/AV1 encode on Linux (AMD/Intel) — real reference-frame-invalidation loss
+# Raw Vulkan Video H.264/HEVC/AV1 encode on Linux — real reference-frame-invalidation loss
 # recovery via explicit DPB reference slots (design/linux-vulkan-video-encode.md). OFF by default;
 # reuses pf-encode's `ash` bindings (no new dep). Runtime-gated further by PUNKTFUNK_VULKAN_ENCODE.
 vulkan-encode = ["pf-encode/vulkan-encode"]
