@@ -51,8 +51,8 @@ pub struct Gpu {
 
 impl Gpu {
     pub fn new() -> Result<Gpu, String> {
-        // SAFETY: loads the system's Vulkan loader; the entry is kept in the `Gpu`, which
-        // outlives every object made through it.
+        // SAFETY: loads the system's Vulkan loader; `new`, and then the `Gpu`, hold the library
+        // until every object made through it is destroyed.
         let entry = unsafe { ash::Entry::load() }.map_err(|e| format!("load libvulkan: {e}"))?;
         let app = vk::ApplicationInfo::default()
             .application_name(c"punktfunk-vr-driver")
@@ -62,10 +62,11 @@ impl Gpu {
         let instance = unsafe { entry.create_instance(&info, None) }
             .map_err(|e| format!("create a vulkan instance: {e}"))?;
         // SAFETY: `instance` is live; the call fails or hands back a whole `Gpu` that owns it.
-        match unsafe { Self::on(entry, instance.clone()) } {
+        match unsafe { Self::on(entry.clone(), instance.clone()) } {
             Ok(gpu) => Ok(gpu),
             Err(e) => {
-                // SAFETY: nothing made from `instance` survived the failed setup.
+                // SAFETY: nothing made from `instance` survived the failed setup. The call runs
+                // the loader's code: `entry` still holds that library, as `on` got only a clone.
                 unsafe { instance.destroy_instance(None) };
                 Err(e)
             }
