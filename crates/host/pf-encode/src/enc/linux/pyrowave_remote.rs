@@ -325,7 +325,9 @@ fn spawn_link(exe: &Path, p: &Params, bitrate_bps: u64) -> Result<Handshake> {
     // between here and exec still runs the build we resolved.
     let pinned =
         ipc::PinnedExe::open(exe).with_context(|| format!("open {} for exec", exe.display()))?;
-    let (sock, child) = ipc::spawn_worker(&pinned.exec_path(), WORKER_BIN, &["--fd", "3"])
+    let host = std::process::id().to_string();
+    let args = ["--fd", "3", "--parent", &host];
+    let (sock, child) = ipc::spawn_worker(&pinned.exec_path(), WORKER_BIN, &args)
         .with_context(|| format!("spawn {}", exe.display()))?;
     // Built before the handshake so `Drop` reaps the child on every `?` in `handshake`.
     handshake(
