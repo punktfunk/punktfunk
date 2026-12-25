@@ -4,7 +4,7 @@
 //! details… row. The hosts page refreshes it on every change it draws; a row being edited
 //! keeps what was typed.
 
-use super::card::os_icon_name;
+use super::card::host_face;
 use super::model::{Preset, Status};
 use super::{Act, HostRef, HostsMsg};
 use crate::store::{Changed, Store};
@@ -102,7 +102,8 @@ impl Ctx {
 pub struct DetailPage {
     pub page: adw::NavigationPage,
     ctx: Ctx,
-    avatar: adw::Avatar,
+    /// Holds the host's tile, the one its card shows, drawn larger.
+    face: adw::Bin,
     title: gtk::Label,
     status: gtk::Label,
     connect: gtk::Button,
@@ -159,7 +160,7 @@ impl DetailPage {
         let prefs = adw::PreferencesPage::new();
 
         // ---- Header: which machine, can I use it now, the two daily acts ----
-        let avatar = adw::Avatar::new(64, Some(&k.name), true);
+        let face = adw::Bin::builder().halign(gtk::Align::Center).build();
         let title = gtk::Label::builder()
             .css_classes(["title-2"])
             .wrap(true)
@@ -195,7 +196,7 @@ impl DetailPage {
         buttons.append(&connect);
         buttons.append(&library);
         let header = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        header.append(&avatar);
+        header.append(&face);
         header.append(&title);
         header.append(&status);
         header.append(&buttons);
@@ -419,7 +420,7 @@ impl DetailPage {
         DetailPage {
             page,
             ctx,
-            avatar,
+            face,
             title,
             status,
             connect,
@@ -471,11 +472,9 @@ impl DetailPage {
 
         self.page.set_title(&k.name);
         self.title.set_label(&k.name);
-        self.avatar.set_text(Some(&k.name));
-        if let Some(icon) = os_icon_name(&k.os) {
-            self.avatar.set_show_initials(false);
-            self.avatar.set_icon_name(Some(&icon));
-        }
+        let state = live.status.tile(k.paired);
+        self.face
+            .set_child(Some(&host_face(&k.os, &k.name, Some(state), true)));
         self.status.set_label(&live.status.sentence());
         // A host that streams already still takes Connect: it opens the picker for a second
         // profile, or says there is no place for one. The banner and the card's menu end streams.
@@ -646,11 +645,11 @@ impl DetailPage {
                 let ids: Vec<String> = std::iter::once(String::new())
                     .chain(presets.iter().map(|p| p.id.clone()))
                     .collect();
-                let combo = adw::ComboRow::builder()
-                    .title(client::hostcard_connect_with())
-                    .subtitle(desktop::desktop_hostcard_connect_with_hint())
-                    .model(&gtk::StringList::new(&labels))
-                    .build();
+                let combo = crate::widgets::combo::row(
+                    client::hostcard_connect_with(),
+                    desktop::desktop_hostcard_connect_with_hint(),
+                    &labels,
+                );
                 {
                     let (ctx, ids) = (self.ctx.clone(), ids.clone());
                     combo.connect_selected_notify(move |row| {

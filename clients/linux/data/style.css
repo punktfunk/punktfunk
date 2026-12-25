@@ -16,11 +16,12 @@
   background-image: image(alpha(currentColor, 0.08)); }
 /* The child's focus ring wraps the card in its 3px padding: 20 + 3. */
 .pf-host-grid > flowboxchild { border-radius: 23px; }
-/* The tile: lit while the host answers and is paired, grey while it sleeps, an accent
+/* A host's tile: lit while the host answers and is paired, grey while it sleeps, an accent
    outline until it is paired. */
-.pf-host-tile { min-width: 48px; min-height: 48px; border-radius: 8px; }
+.pf-host-tile { min-width: 48px; min-height: 48px; border-radius: 8px;
+                background: alpha(currentColor, 0.1); }
+.pf-host-tile.pf-large { min-width: 72px; min-height: 72px; border-radius: 14px; }
 .pf-host-tile.pf-lit { background: @accent_bg_color; color: @accent_fg_color; }
-.pf-host-tile.pf-asleep { background: alpha(currentColor, 0.1); }
 .pf-host-tile.pf-outline { background: alpha(@accent_bg_color, 0.14); color: @accent_color;
                            box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.45); }
 .pf-star { color: @accent_color; }
