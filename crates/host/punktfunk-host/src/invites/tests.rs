@@ -38,6 +38,11 @@ pub(crate) fn displays() -> &'static DisplayPolicyStore {
     Box::leak(Box::new(DisplayPolicyStore::load_from(path)))
 }
 
+/// What a seat's host answers a request to make an invite.
+pub(crate) fn seat_refusal() -> Code {
+    Code("invite_seats")
+}
+
 /// An empty pairing store that saves nothing a test reads.
 fn no_devices() -> Arc<NativePairing> {
     let path = crate::test_support::scratch().join("paired.json");
