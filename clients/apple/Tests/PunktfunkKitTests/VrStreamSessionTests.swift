@@ -462,6 +462,67 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(presenter.submitted.count, 4, "no frame after the end")
     }
 
+    // MARK: The shape
+
+    /// A value that names no shape gets one line in the client's log, any other none.
+    func testTheSwitchNamesOneShapeForBothAxes() {
+        func strongest(_ asked: String?, warnings: Int) -> SIMD2<Float> {
+            let marker = "switch \(UUID().uuidString)"
+            ClientLogRing.note(marker)
+            let shape = VrFrameShapes.strongest(asked: asked)
+            let said = ClientLogRing.render(header: "").components(separatedBy: marker).last!
+            XCTAssertEqual(said.components(separatedBy: "PUNKTFUNK_VR_SHAPE=\(asked ?? "")").count - 1, warnings, asked ?? "unset")
+            return shape
+        }
+        for asked in ["", "x", "0,8", "0.8,1", "-0.5", "1.01", "nan", "inf"] {
+            XCTAssertEqual(strongest(asked, warnings: 1), VrShape.flat, asked)
+        }
+        for asked in [nil, "0"] { XCTAssertEqual(strongest(asked, warnings: 0), VrShape.flat, asked ?? "unset") }
+        XCTAssertEqual(strongest("0.8", warnings: 0), SIMD2(0.8, 0.8))
+        XCTAssertEqual(strongest("1", warnings: 0), .one)
+    }
+
+    /// A shape that is none, or over the strongest on one axis alone, reads as flat. A frame without a
+    /// trailer has the shape of the frame before it, and flat before any.
+    func testAFramesShapeIsReadUpToTheStrongest() {
+        let k = SIMD2<Float>(0.4, 0.5), flat = VrShape.flat
+        var shapes = VrFrameShapes(strongest: SIMD2(0.8, 0.9))
+        let frames: [(named: SIMD2<Float>?, drawn: SIMD2<Float>)] = [
+            (nil, flat), (k, k), (nil, k), (nil, k), (SIMD2(0.8, 0.9), SIMD2(0.8, 0.9)), (SIMD2(0.81, 0.5), flat),
+            (nil, flat), (k, k), (SIMD2(0.4, 0.91), flat), (SIMD2(-0.1, 0.5), flat), (SIMD2(0.4, -0.1), flat),
+            (SIMD2(.nan, 0.5), flat), (SIMD2(0.4, .infinity), flat), (SIMD2(0, 0.5), SIMD2(0, 0.5)), (flat, flat), (nil, flat)]
+        for (i, frame) in frames.enumerated() { XCTAssertEqual(shapes.next(frame.named), frame.drawn, "frame \(i)") }
+        XCTAssertEqual(shapes.line, "strongest=0.800,0.900 shaped=6 refused=6 last=0.000,0.000")
+        var none = VrFrameShapes(strongest: flat)
+        for named in [flat, SIMD2(1e-6, 0), .one, nil] { XCTAssertEqual(none.next(named), flat) }
+    }
+
+    /// Each connect names the strongest shape, the redial too, each frame reaches the presenter with the
+    /// shape to draw it with, and the client's log says at the end how it went.
+    func testTheShapeIsAskedForAndReachesThePresenter() throws {
+        for strongest in [VrShape.flat, SIMD2<Float>(repeating: 0.8)] {
+            let marker = "shape \(UUID().uuidString)", k = SIMD2<Float>(0.4, 0.5)
+            ClientLogRing.note(marker)
+            let rig = VrRig([.success(FakeVrLink()), .success(FakeVrLink())], waits: [.zero], strongestShape: strongest)
+            rig.session.start()
+            try rig.waitFor { rig.states.last == .streaming }
+            for named in [k, .one] { rig.link(0).frame(renderPose: .predicted(forUptimeNs: 0, shape: named)) }
+            rig.link(0).frame(renderPose: .predicted(forUptimeNs: 0, shape: k))
+            rig.link(0).onEnd?(.connectionLost)
+            try rig.waitFor { rig.events.all.filter { $0 == "link.start" }.count == 2 }
+            rig.link(1).frame(renderPose: nil)
+            XCTAssertEqual(rig.asked.map(\.strongestShape), [strongest, strongest])
+            let shaped = strongest == VrShape.flat ? VrShape.flat : k
+            XCTAssertEqual(rig.presenter?.submitted.map(\.shape), [shaped, VrShape.flat, shaped, shaped])
+            rig.session.stop()
+            try rig.waitForEnd()
+            let said = ClientLogRing.render(header: "").components(separatedBy: marker).last!
+            XCTAssertTrue(said.contains(strongest == VrShape.flat
+                ? "vr shape frames=4 strongest=0.000,0.000 shaped=0 refused=3 last=0.000,0.000"
+                : "vr shape frames=4 strongest=0.800,0.800 shaped=3 refused=1 last=0.400,0.500"), said)
+        }
+    }
+
     /// Refreshes, frames and the end each arrive on a thread of their own, as in a real stream.
     func testNoFrameReachesThePresenterAfterItsStop() throws {
         for _ in 0..<5 {
@@ -1625,7 +1686,8 @@ final class VrRig: @unchecked Sendable {
     /// in place of the fake controllers, if given.
     init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], refreshHz: Int = 90, lowerHz: [Int]? = nil,
          releaseWaitS: Double = 60, holdS: Double = 60, hdr: VrHdr = .psvr2, events: VrEvents = VrEvents(),
-         real: VrControllersPort? = nil, gazeDefaults: UserDefaults = .standard) {
+         real: VrControllersPort? = nil, gazeDefaults: UserDefaults = .standard,
+         strongestShape: SIMD2<Float> = VrShape.flat) {
         self.events = events
         headset = FakeVrHeadset(events: events)
         controllers = FakeVrControllers(events: events)
@@ -1642,7 +1704,7 @@ final class VrRig: @unchecked Sendable {
                 return made
             },
             dial: { [unowned self] ask in try self.dial(ask) }, redial: redial, releaseWaitS: releaseWaitS,
-            holdS: holdS, hdr: hdr, gazeDefaults: gazeDefaults,
+            holdS: holdS, hdr: hdr, gazeDefaults: gazeDefaults, strongestShape: strongestShape,
             onState: { [unowned self] state in
                 self.lock.withLock { self.heard.append(state) }
                 self.onState?(state)
@@ -1886,6 +1948,7 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     struct Submit {
         let renderPose: VrRenderPose?
         let generation: UInt64?
+        let shape: SIMD2<Float>
     }
 
     let events: VrEvents
@@ -1930,9 +1993,9 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     private(set) var saidBeforeStart: [VrWords?] = []
     @MainActor func say(_ words: VrWords?) { said.append(words) }
 
-    func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?) {
+    func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?, shape: SIMD2<Float>) {
         if submitDelay > 0 { Thread.sleep(forTimeInterval: submitDelay) }
-        lock.withLock { submits.append(Submit(renderPose: renderPose, generation: trackingGeneration)) }
+        lock.withLock { submits.append(Submit(renderPose: renderPose, generation: trackingGeneration, shape: shape)) }
         events.add("presenter.submit")
     }
 
@@ -2117,8 +2180,10 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
 
 extension VrRenderPose {
     /// A render pose predicted for `ns` on this Mac's clock, by a host clock `offsetNs` ahead.
-    static func predicted(forUptimeNs ns: Int64, offsetNs: Int64 = 0, gazeWanted: Bool = false) -> VrRenderPose {
+    static func predicted(forUptimeNs ns: Int64, offsetNs: Int64 = 0, gazeWanted: Bool = false,
+                          shape: SIMD2<Float> = VrShape.flat) -> VrRenderPose {
         var c = PunktfunkVrRenderPose()
+        c.shape = (shape.x, shape.y)
         c.gaze_wanted = gazeWanted ? 1 : 0
         c.predicted_ns = UInt64(bitPattern: VrClock.hostNs(uptimeNs: ns, offsetNs: offsetNs))
         c.orientation = (1, 0, 0, 0)

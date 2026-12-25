@@ -53,7 +53,7 @@ protocol VrPresenting: AnyObject {
     var drawsPanelCodes: Bool { get }
     @MainActor func stop()
     @MainActor func say(_ words: VrWords?)
-    func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?)
+    func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?, shape: SIMD2<Float>)
     func submitRoomScreen(_ image: ReadyImage)
     func setRoomScreen(_ state: VrRoomScreenState)
     func stats() -> VrPresentStats

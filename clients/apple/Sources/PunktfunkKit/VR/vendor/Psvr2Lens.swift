@@ -90,10 +90,6 @@ enum Psvr2Lens {
             : (-inner, outer, vertical, -vertical)
     }
 
-    static func mesh(_ calibration: SIMD8<Float>, _ eye: Eye, cols: Int, rows: Int) -> Mesh {
-        grid(cols: cols, rows: rows) { sample(calibration, eye, u: $0, v: $1) }
-    }
-
     static func grid(cols: Int, rows: Int, _ at: (Float, Float) -> Sample) -> Mesh {
         precondition(cols > 0 && rows > 0)
         var vertices: [Vertex] = []

@@ -128,6 +128,22 @@ final class VrMirrorTests: XCTestCase {
         }
     }
 
+    /// A squeezed picture is drawn undone, in the headset and in the mirror alike.
+    func testItShowsAShapedPictureUndone() throws {
+        let s = try Stage(), k = SIMD2<Float>(0.6, 1), t = VrPresenterTests.optics.projection(.left), window = VrShape.window(t, k)
+        let squeezed = try VrPresenterTests.frame(s.renderer.device, eye: 256) { eye, u, v in
+            let tangents = VrShape.unsqueeze(window.lowHalf + SIMD2(u, v) * window.highHalf, k)
+            let at = (tangents - SIMD2(t.x, t.z)) / (SIMD2(t.y, t.w) - SIMD2(t.x, t.z))
+            return eye == 0 ? SIMD3(at.x, at.y, 0) : SIMD3(0, 0, 1)
+        }
+        s.presenter.submit(.planar(squeezed), renderPose: nil, trackingGeneration: nil, shape: k)
+        let panel = try s.refresh(), at = try s.mirrored()
+        for p in [SIMD2<Float>(0.03, 0.03), SIMD2(0.97, 0.03), SIMD2(0.03, 0.97), SIMD2(0.97, 0.97), SIMD2(0.5, 0.25)] {
+            assertClose(at(p), SIMD3(p.x, p.y, 0), "in the mirror at \(p)")
+            assertClose(panel[Int(p.y * 256) * 512 + Int(p.x * 256)], SIMD3(p.x, p.y, 0), "in the headset at \(p)")
+        }
+    }
+
     /// The head has turned by 20° since the game drew: the headset turns the picture and shows the room
     /// beside it, the mirror shows the picture as the game drew it. A picture of another tracking
     /// generation says nothing of the room's axes, and a late one gives way to the room.

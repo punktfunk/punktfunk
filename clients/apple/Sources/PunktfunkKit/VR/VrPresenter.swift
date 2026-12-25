@@ -80,6 +80,8 @@ public final class VrPresenter: @unchecked Sendable {
         let arrival: CFTimeInterval
         /// Counts the submits, from 1: a refresh tells a frame's first drawing by it.
         let number: UInt64
+        /// How its picture is squeezed.
+        var shape = VrShape.flat
     }
 
     private struct RoomScreen {
@@ -283,14 +285,16 @@ public final class VrPresenter: @unchecked Sendable {
 
     /// Hands the presenter a decoded frame, both eyes side by side, with the head pose it was drawn
     /// for and that pose's tracking generation. Without both, the frame is shown fixed to the
-    /// head, and only briefly. Call from one thread at a time; returns once the frame is queued on the GPU.
-    public func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?) {
+    /// head, and only briefly. It is drawn as squeezed with `shape`, whatever its render pose names. Call
+    /// from one thread at a time; returns once the frame is queued on the GPU.
+    public func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?,
+                       shape: SIMD2<Float> = .zero) {
         let light = lights.withLock { $0.light(pq: image.isHDR) }
         guard let texture = renderer.convert(image, white: hdr.white(light)) else { return }
         submits += 1
         let frame = Frame(
             texture: texture, light: light, renderPose: renderPose,
-            generation: trackingGeneration, arrival: CACurrentMediaTime(), number: submits)
+            generation: trackingGeneration, arrival: CACurrentMediaTime(), number: submits, shape: shape)
         newest.withLockUnchecked { $0.frame = frame }
         tally.submitted()
     }
@@ -491,9 +495,9 @@ public final class VrPresenter: @unchecked Sendable {
         switch use {
         case .turned(let w):
             let m = VrReprojection.toFrame(render: f.renderPose!.orientation, now: head)
-            return (VrFrameDraw(texture: f.texture, toFrame: m, weight: w), use)
+            return (VrFrameDraw(texture: f.texture, toFrame: m, weight: w, shape: f.shape), use)
         case .held(let w):
-            return (VrFrameDraw(texture: f.texture, toFrame: matrix_identity_float3x3, weight: w), use)
+            return (VrFrameDraw(texture: f.texture, toFrame: matrix_identity_float3x3, weight: w, shape: f.shape), use)
         case .room:
             return (nil, use)
         }

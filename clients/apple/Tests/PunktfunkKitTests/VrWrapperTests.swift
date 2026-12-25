@@ -174,9 +174,11 @@ final class VrWrapperTests: XCTestCase {
         let headset = VrHeadset(
             leftProjection: SIMD4(-1.2, 1, -1.1, 1.1), rightProjection: SIMD4(-1, 1.2, -1.1, 1.1),
             leftEyeOffset: SIMD3(-0.032, 0, 0), rightEyeOffset: SIMD3(0.032, 0, 0),
-            refreshMilliHz: [90_000, 120_000], peakOverSdrWhite: 4, gaze: true)
+            refreshMilliHz: [90_000, 120_000], peakOverSdrWhite: 4, gaze: true, strongestShape: SIMD2(0.8, 1))
         var o = PunktfunkConnectOpts()
         headset.apply(to: &o)
+        XCTAssertEqual(o.vr_strongest_shape.0, 0.8)
+        XCTAssertEqual(o.vr_strongest_shape.1, 1)
         XCTAssertEqual(o.vr_headset, 1)
         XCTAssertEqual(Int32(o.vr_devices), PUNKTFUNK_VR_GAZE)
         XCTAssertEqual(o.vr_projection.4, -1)
