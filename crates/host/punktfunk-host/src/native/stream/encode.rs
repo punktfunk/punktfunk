@@ -374,9 +374,6 @@ impl StreamState {
             }
             self.last_real_cap = Some(t_cap);
         }
-        if source {
-            self.capture_rebuilds = 0; // a delivered SOURCE frame clears the loss counter
-        }
         // Re-arm the park schedule for a (re)built display: pin the seat pointer to the
         // streamed surface (see `park_seat_pointer`). Not on a pointer seat of its own
         // (gamescope): the nested seat owns the pointer, read from XFixes wherever it sits.
@@ -719,6 +716,16 @@ impl StreamState {
         }
     }
 
+    /// The live encoder answered with an access unit. The rebuild budget is whole again once the
+    /// live capture has delivered too: a capture whose encoder stays silent is rebuilt a bounded
+    /// number of times, and so is one that dies after the frame it was built on.
+    fn on_au(&mut self) {
+        self.clock.watchdog.on_au();
+        if self.last_real_cap.is_some() {
+            self.capture_rebuilds = 0;
+        }
+    }
+
     /// The access unit just polled goes out under the index its encoder pinned to it, from one
     /// that numbers its own. Such an encoder leaves the index of a frame it dropped unused, and
     /// the client reads that gap as the loss it is.
@@ -748,7 +755,7 @@ impl StreamState {
                 Ok(None) => return Polled::Nothing,
                 Err(e) => return Polled::Failed(e),
             };
-            self.clock.watchdog.on_au();
+            self.on_au();
             // A FIRST while the previous AU's LAST never came (the driver dropped its
             // tail, or a reset abandoned it): close that frame on the wire first, or
             // this AU is spliced onto a truncated prefix under its own flags.
@@ -856,7 +863,7 @@ impl StreamState {
             }
             Err(e) => return Polled::Failed(e),
         };
-        self.clock.watchdog.on_au();
+        self.on_au();
         self.follow_wire_index();
         let inflight = self.clock.inflight.pop_front().expect("inflight non-empty");
         // From this frame's submit returning, or from the frame before it leaving, to now.
@@ -2100,6 +2107,40 @@ mod tests {
         assert_eq!(f.st.clock.au_seq, au_seq + 1, "one unit went out");
         let asks = asks.lock().unwrap();
         assert_eq!((asks.resets, asks.keyframes), (0, 0));
+    }
+
+    /// A source frame and an access unit together refill the capture's rebuild budget. A source
+    /// that runs beside a silent encoder does not, nor does an encoder that repeats the frame a
+    /// new pipeline was built on.
+    #[test]
+    fn a_frame_that_was_encoded_refills_the_rebuild_budget() {
+        use super::super::swap::tests::{fake, frame, SMALL};
+        let stamps = super::Stamps {
+            queue_us: 0,
+            cap_us: 0,
+            submit_us: 0,
+            submit_elapsed: std::time::Duration::ZERO,
+            repeat: false,
+            measure: false,
+            owed: false,
+        };
+        for (delivered, encoded, rebuilds) in [(true, false, 3), (false, true, 3), (true, true, 0)]
+        {
+            let mut f = fake();
+            let _sent = sink(&mut f.st);
+            f.st.live.enc = Box::new(Keys(true));
+            f.st.capture_rebuilds = 3;
+            if delivered {
+                f.st.on_frame(frame(SMALL), std::time::Instant::now());
+            }
+            if encoded {
+                assert!(matches!(f.st.poll_whole(&stamps), super::Polled::Au));
+            }
+            assert_eq!(
+                f.st.capture_rebuilds, rebuilds,
+                "delivered: {delivered}, encoded: {encoded}"
+            );
+        }
     }
 
     /// The driver numbers its own access units and leaves the index of one it dropped unused.

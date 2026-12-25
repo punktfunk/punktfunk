@@ -188,6 +188,7 @@ impl StreamState {
         } = p;
         // The old capturer goes before the old encoder, as on teardown.
         self.live.capturer = capturer;
+        self.last_real_cap = None;
         self.plan = self.plan.captured_by(&*self.live.capturer);
         self.live.asks = Default::default();
         if let Some(fwd) = self.display.cursor_fwd.as_mut() {
@@ -1023,13 +1024,15 @@ pub(super) mod tests {
         }
     }
 
-    /// A built pipeline brings its capture with it, and the AU numbering runs on: the new
-    /// encoder opened at `au_seq`.
+    /// A built pipeline brings its capture with it, which has delivered nothing yet, and the AU
+    /// numbering runs on: the new encoder opened at `au_seq`.
     #[test]
     fn a_built_pipeline_brings_its_capture_and_keeps_the_au_sequence() {
         let mut session = fake();
         let st = &mut session.st;
+        st.last_real_cap = Some(Instant::now());
         st.swap_pipeline(pipeline(WIDE), SwapReason::CaptureLost);
+        assert_eq!(st.last_real_cap, None);
         assert_eq!(st.clock.au_seq, 40);
         assert_eq!((st.live.cur_node_id, st.live.cur_display_gen), (2, Some(2)));
         assert_eq!((st.live.frame.width, st.live.frame.height), WIDE);
