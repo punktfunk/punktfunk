@@ -284,6 +284,25 @@ fn the_csc_blobs_declare_the_range_constant() {
     assert!(declares(CSC10_SPV), "rgb2yuv10.spv");
 }
 
+/// The 10-bit blobs round to whole codes (`Floor` of GLSL.std.450): the encoder drops the
+/// fraction, which without the rounding darkens every sample by half a code on average.
+#[test]
+fn the_ten_bit_csc_blobs_round_their_codes() {
+    use super::{CSC10_709_SPV, CSC10_SPV};
+    // `OpExtInst %type %result %set Floor %x`: word count 6, opcode 12, instruction 8.
+    let rounds = |spv: &[u8]| {
+        let words: Vec<u32> = spv
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+            .collect();
+        words
+            .windows(5)
+            .any(|w| w[0] == (6 << 16 | 12) && w[4] == 8)
+    };
+    assert!(rounds(CSC10_SPV), "rgb2yuv10.spv");
+    assert!(rounds(CSC10_709_SPV), "rgb2yuv10_709.spv");
+}
+
 /// Imported EXCLUSIVE images are re-acquired from the producer family on every use —
 /// a cached acquire is an ownership transfer out of GENERAL, never IGNORED families.
 #[test]
