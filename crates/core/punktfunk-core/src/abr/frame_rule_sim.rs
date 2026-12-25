@@ -2362,20 +2362,30 @@ fn stalling_link(id: &'static str, over_ms: f64) -> Scenario {
     sc
 }
 
-/// The rate a stalling link keeps, and the part of the time at the least rate. Without a stall the
-/// link carries 224 Mbit/s.
-fn stalled(id: &'static str, over_ms: f64) -> [f64; 2] {
+/// The rate a stalling link keeps, and the parts of the time at the least rate and under half of
+/// the 224 Mbit/s it carries without a stall.
+fn stalled(id: &'static str, over_ms: f64) -> [f64; 3] {
     let sc = stalling_link(id, over_ms);
     let rows = &run(&sc)[0];
     let rate = rates(rows, 2.0, sc.secs);
-    let least = share_of(between(rows, 2.0, sc.secs), |d| d.rate_bps < 10e6);
-    println!("{id}: {rate:.0} Mbit/s, {least:.3} at the least");
-    [rate, least]
+    let part = |mbps| share_of(between(rows, 2.0, sc.secs), |d| d.rate_bps < mbps * 1e6);
+    let [least, low] = [part(10.0), part(0.5 * 224.0)];
+    println!("{id}: {rate:.0} Mbit/s, {least:.3} at the least, {low:.3} under half");
+    [rate, least, low]
 }
 
 #[test]
 fn a_link_that_stalls_keeps_its_rate() {
-    let [rate, least] = stalled("W-stalls", 0.0);
+    let [rate, least, low] = stalled("W-stalls", 0.0);
     assert!(rate >= 0.5 * 224.0, "{rate}");
     assert!(least < 0.05, "{least}");
+    assert!(low < 0.2, "{low}");
+}
+
+/// The fourteen longest stalls take 5 % of the time.
+#[test]
+fn a_long_stall_costs_little_more_than_itself() {
+    let [rate, _, low] = stalled("W-long-stalls", 100.0);
+    assert!(rate >= 0.9 * 224.0, "{rate}");
+    assert!(low < 0.08, "{low}");
 }
