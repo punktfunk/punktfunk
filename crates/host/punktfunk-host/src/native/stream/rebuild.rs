@@ -565,7 +565,8 @@ impl StreamState {
     /// plan's rate as [`Self::pricing`] holds it. Its geometry is the live one reframed. Where
     /// only the content's range moved, the running encoder hands over what it can: every device
     /// and process opened anew is a frozen picture. One that has sent nothing in its range hands
-    /// nothing over, since what made it fail may be one of them.
+    /// nothing over, since what made it fail may be one of them. At a new rate a software encoder
+    /// hands over the mode its content put it in.
     fn build_encoder(
         &mut self,
         plan: &RebuildPlan,
@@ -579,6 +580,8 @@ impl StreamState {
         let (intent, live, price) = (plan.intent, self.live.geometry, self.pricing(plan));
         let ranged = matches!(plan.display, Some(DisplayChange::Content(_)))
             && self.vr.as_ref().is_none_or(|vr| !vr.opening());
+        let hands_over = ranged
+            || (plan.reason == super::swap::SwapReason::Bitrate && !self.plan.encoder.is_gpu());
         let running = &mut self.live.enc;
         let (enc, framing) = open_session_encoder_with(
             &self.facts.terms.encoder,
@@ -591,7 +594,7 @@ impl StreamState {
             self.bit_depth,
             self.facts.terms.client_hdr(),
             wire_seq_base,
-            |encoder, p| match ranged.then(|| running.hand_over(&p)).flatten() {
+            |encoder, p| match hands_over.then(|| running.hand_over(&p)).flatten() {
                 Some(enc) => Ok(enc),
                 None => open_video(encoder, p),
             },
@@ -1996,6 +1999,55 @@ pub(crate) mod tests {
         assert!(matches!(built, Ok(Rebuilt::Built)));
         assert_eq!(f.st.live.bitrate_kbps, at_mode);
         assert_eq!(opened.last(), Some(&((1920, 1080), enc_bps)));
+    }
+
+    /// At a new rate the running software encoder makes the next one. A GPU's is opened anew.
+    #[test]
+    fn a_software_encoder_hands_over_at_a_new_rate() {
+        use crate::encode::{EncodedFrame, Encoder, OpenParams};
+        use crate::native::stream::swap::tests::NullEnc;
+        use crate::session_plan::EncoderBackend::{PlatformAuto, Software};
+        use std::sync::Mutex;
+        struct Hands(Arc<Mutex<Vec<u64>>>);
+        impl Encoder for Hands {
+            fn submit(&mut self, _: &crate::capture::CapturedFrame) -> Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> Result<Option<EncodedFrame>> {
+                Ok(None)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn hand_over(&mut self, p: &OpenParams) -> Option<Box<dyn Encoder>> {
+                self.0.lock().unwrap().push(p.bitrate_bps);
+                Some(Box::new(NullEnc))
+            }
+        }
+        for (backend, hands) in [(Software, true), (PlatformAuto, false)] {
+            let mut f = super::super::swap::tests::fake();
+            let handed = Arc::new(Mutex::new(Vec::new()));
+            f.st.plan.encoder = backend;
+            f.st.live.enc = Box::new(Hands(handed.clone()));
+            let ask = RebuildAsk::Bitrate(10_000);
+            let plan = rebuild_plan::plan(&ask, &f.st.rebuild_facts()).expect("a rebuild");
+            let bps = u64::from(f.st.enc_now().enc_kbps(10_000)) * 1000;
+            let mut opened = Vec::new();
+            let built = f.st.perform(plan, ask, |st, plan, _, _| {
+                st.build_encoder(plan, |_, p| {
+                    opened.push(p.bitrate_bps);
+                    Ok(Box::new(NullEnc))
+                })
+            });
+            assert!(matches!(built, Ok(Rebuilt::Built)), "{backend:?}");
+            let (by_hand, by_open) = if hands {
+                (vec![bps], vec![])
+            } else {
+                (vec![], vec![bps])
+            };
+            assert_eq!(*handed.lock().unwrap(), by_hand, "{backend:?}: handed over");
+            assert_eq!(opened, by_open, "{backend:?}: opened");
+        }
     }
 
     /// How a scripted `open_video` answers a framed open.
