@@ -31,6 +31,9 @@ pub(crate) struct Decided {
     /// Another session shares the path now.
     shared: AtomicBool,
     line: watch::Sender<Option<RateLine>>,
+    /// The longest pause inside each frame that the client reported, microseconds.
+    #[cfg(test)]
+    pub(crate) pauses_us: std::sync::Mutex<Vec<u32>>,
 }
 
 impl Default for Decided {
@@ -44,6 +47,8 @@ impl Default for Decided {
             turns: OnceLock::new(),
             shared: AtomicBool::new(false),
             line: watch::channel(None).0,
+            #[cfg(test)]
+            pauses_us: Default::default(),
         }
     }
 }

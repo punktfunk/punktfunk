@@ -594,7 +594,15 @@ impl Ruled {
                 self.count.sent(sent);
                 self.ask.sent(at_us, sent, config.refresh_mhz);
             }
-            Entry::Arrival(arrival) => self.count.arrived(arrival),
+            Entry::Arrival(arrival) => {
+                self.count.arrived(arrival);
+                #[cfg(test)]
+                self.decided
+                    .pauses_us
+                    .lock()
+                    .unwrap()
+                    .extend(arrival.longest_gap_us);
+            }
             _ => {}
         }
         let decision = decision?;
