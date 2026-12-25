@@ -29,8 +29,9 @@ import java.util.concurrent.ConcurrentHashMap
  * **UI mode** (`router == null`, owned by MainActivity while NOT streaming): the lizard-mode
  * kb/mouse never produces gamepad events, so an uncaptured SC2 can't drive the console UI at
  * all. Here the first pad's parsed state is edge-detected into [onUiKey] navigation transitions
- * instead (D-pad, face buttons, shoulders, Start/Select; the left stick synthesizes one D-pad
- * step per push, mirroring MainActivity's stick-to-focus behavior for ordinary pads).
+ * instead (every button; the left stick synthesizes one D-pad step per push, mirroring
+ * MainActivity's stick-to-focus behavior for ordinary pads). The pad has its player number
+ * there too ([PlayerNumbers.MENU_STEAM_PAD]), and [streamTo] takes both into a stream.
  *
  * Each pad's wire slot is claimed lazily on its FIRST state report — a Puck slot with no
  * controller powered on stays invisible to the host — and released (with a wireless-disconnect
@@ -44,7 +45,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class Sc2Capture(
     context: Context,
-    private val router: GamepadRouter? = null,
+    @Volatile private var router: GamepadRouter? = null,
 ) {
     private val usb = Sc2UsbLink(context, ::onReport, ::onLinkClosed)
     private val ble = Sc2BleLink(context, { report, len -> onReport(report, len, BLE_IFACE) }, ::onLinkClosed)
@@ -63,12 +64,17 @@ class Sc2Capture(
      *  link", and acting on that would tear its slot down. */
     @Volatile private var dongleLink = false
 
-    /** One pad the link carries, by the interface its reports come in on. */
-    private class Pad(val iface: Int) {
+    /** One pad the link carries, by the interface its reports come in on: [pref] is the kind it
+     *  is declared as, and [puck] says it is on a Puck's slot. */
+    private class Pad(val iface: Int, val pref: Int, val puck: Boolean) {
         @Volatile var wire: GamepadRouter.ExternalPad? = null
 
-        /** Set while [claim] reads the pad's identity; reports until then are dropped. */
+        /** Set while [claim] reads the pad's identity; a stream's reports until then are dropped. */
         @Volatile var claiming = false
+
+        /** The identity [claim] read, null when the pad answered nothing; set once [identified]. */
+        var identity: Pair<String, ByteArray>? = null
+        @Volatile var identified = false
 
         /** Bumped by [releasePad]: a claim that finishes after it opens no slot. */
         @Volatile var epoch = 0
@@ -88,9 +94,11 @@ class Sc2Capture(
      *  LINK_NONE`: a BLE link stays selected while it re-acquires a pad that was switched off. */
     @Volatile private var reporting = false
 
-    // UI-mode state (router == null): the pad that drives the menu, its held navigation keys and
-    // the stick's current synth direction.
+    // UI-mode state (router == null), under [uiLock]: the pad that drives the menu, whether the
+    // player numbers count it, its held navigation keys and the stick's current synth direction.
+    private val uiLock = Any()
     @Volatile private var uiIface = NO_IFACE
+    private var uiCounted = false
     private var uiHeld = HashSet<Int>()
     private var uiStickDir = 0
 
@@ -121,6 +129,30 @@ class Sc2Capture(
 
     val isActive: Boolean get() = activeLink != LINK_NONE
 
+    /** The live link is the one a new capture would pick: USB when a pad is on it, else BLE. */
+    val isPreferredLink: Boolean
+        get() = activeLink == LINK_USB || (activeLink == LINK_BLE && findUsbDevice() == null)
+
+    /**
+     * Turn a live UI-mode capture into [router]'s stream-mode one, on the same link. The menu
+     * pad goes on under its player number, and its arrival is sent before this returns, so the
+     * host can build it ahead of the controllers numbered after it. Main thread, once
+     * [GamepadRouter] runs.
+     */
+    fun streamTo(router: GamepadRouter) {
+        menuRumble(0, 0) // the firmware holds a menu cue's level
+        synchronized(uiLock) {
+            val pad = pads[uiIface]
+            releaseUi()
+            onUiKey = null
+            onUiState = null
+            onActiveChanged = null
+            this.router = router
+            // Not identified yet: the claim that reads it opens the slot.
+            if (pad != null && pad.identified) synchronized(pad) { open(router, pad) }
+        }
+    }
+
     /** First attached SC2/Puck USB device, for the permission flow. */
     fun findUsbDevice(): UsbDevice? = usb.findDevice()
 
@@ -135,8 +167,8 @@ class Sc2Capture(
         if (activeLink != LINK_NONE) return false
         val ok = usb.start(dev)
         if (ok) {
+            dongleLink = dev.productId != if (usb.isClassic) Sc1Device.PID_WIRED else Sc2Device.PID_WIRED
             activeLink = LINK_USB
-            dongleLink = dev.productId != if (classic) Sc1Device.PID_WIRED else Sc2Device.PID_WIRED
             reporting = true
             onActiveChanged?.invoke(true)
         }
@@ -249,6 +281,8 @@ class Sc2Capture(
 
     private fun onReport(report: ByteArray, len: Int, iface: Int) {
         if (len == 0) return // a zero-length BLE notification has no id to read
+        // The reader runs before the link is selected, which tells what kind of pad this is.
+        if (activeLink == LINK_NONE) return
         if (!reporting) {
             reporting = true
             onActiveChanged?.invoke(true) // a re-acquired BLE pad is live again
@@ -277,7 +311,7 @@ class Sc2Capture(
             }
             return
         }
-        val pad = pads.getOrPut(iface) { Pad(iface) }
+        val pad = pads.getOrPut(iface) { newPad(iface) }
         val parsed = if (classic) {
             Sc1Device.parseState(report, len, pad.state)
         } else {
@@ -289,19 +323,10 @@ class Sc2Capture(
             return
         }
         if (router == null) {
-            if (uiIface == NO_IFACE) uiIface = iface
-            if (iface == uiIface) {
-                mirrorUi(pad.state)
-                val sink = onUiState
-                if (sink != null && pad.state != uiLast) {
-                    val seen = pad.state.copy()
-                    uiLast = seen
-                    sink(seen.copy(), classic)
-                }
-            }
+            synchronized(uiLock) { if (router == null) onUiReport(pad) }
             return
         }
-        val wire = pad.wire ?: return claim(router, pad)
+        val wire = pad.wire ?: return claim(pad)
         forwardRaw(pad, report, len)
         pad.mirror.push(
             wire, Sc2Device.wireButtons(pad.state.buttons),
@@ -310,36 +335,77 @@ class Sc2Capture(
     }
 
     /**
-     * Read the pad's identity, then open its wire slot and send the identity: the host builds the
-     * virtual pad from it, and seats pads of one Puck on one virtual Puck. On its own thread — a
-     * query through a Puck blocks up to a second, and a GATT read must not wait inside a GATT
-     * callback. A full slot table drops reports until one frees.
+     * UI mode, under [uiLock]: the first pad to report drives the menu. It joins the player
+     * numbers as soon as they run, at rest until a person has pressed it, and its identity is read
+     * here so that [streamTo] need not wait for it.
      */
-    private fun claim(router: GamepadRouter, pad: Pad) {
+    private fun onUiReport(pad: Pad) {
+        if (uiIface == NO_IFACE) uiIface = pad.iface
+        if (pad.iface != uiIface) return
+        if (!uiCounted) {
+            uiCounted = PlayerNumbers
+                .connectedExternal(PlayerNumbers.MENU_STEAM_PAD, pad.pref, atStart = !uiPressed)
+                .card(PlayerNumbers.MENU_STEAM_PAD) != null
+        }
+        if (!pad.identified) claim(pad)
+        mirrorUi(pad.state)
+        val sink = onUiState
+        if (sink != null && pad.state != uiLast) {
+            val seen = pad.state.copy()
+            uiLast = seen
+            sink(seen.copy(), classic)
+        }
+    }
+
+    private fun newPad(iface: Int): Pad {
+        val puck = dongleLink && !classic
+        val pref = when {
+            classic -> Gamepad.PREF_STEAMCONTROLLER
+            puck -> Gamepad.PREF_STEAMCONTROLLER2_PUCK
+            else -> Gamepad.PREF_STEAMCONTROLLER2
+        }
+        return Pad(iface, pref, puck)
+    }
+
+    /**
+     * Read the pad's identity, then in a stream open its wire slot. On its own thread — a query
+     * through a Puck blocks up to a second, and a GATT read must not wait inside a GATT callback.
+     */
+    private fun claim(pad: Pad) {
         if (pad.claiming) return
         pad.claiming = true
-        val (puck, link, started) = Triple(dongleLink && !classic, activeLink, pad.epoch)
-        val wasClassic = classic
+        val (wasClassic, link, started) = Triple(classic, activeLink, pad.epoch)
         Thread({
-            val identity = runCatching { readIdentity(link, puck, wasClassic, pad.iface) }.getOrNull()
-            // A Puck's pad slots are its interfaces 2–5. The host mirrors each 2015 pad as wired.
-            val slot = if (puck) (pad.iface - 2).coerceIn(0, 3) else 0
+            val identity = if (pad.identified) {
+                pad.identity
+            } else {
+                runCatching { readIdentity(link, pad.puck, wasClassic, pad.iface) }.getOrNull()
+            }
             synchronized(pad) {
                 if (started == pad.epoch) {
-                    val pref = when {
-                        wasClassic -> Gamepad.PREF_STEAMCONTROLLER
-                        puck -> Gamepad.PREF_STEAMCONTROLLER2_PUCK
-                        else -> Gamepad.PREF_STEAMCONTROLLER2
-                    }
-                    pad.wire = router.openExternal(pref)?.also { p ->
-                        identity?.let { (serial, replies) -> p.identity(slot, serial, replies) }
-                        val via = if (puck) "Puck slot $slot" else "direct"
-                        Log.i(TAG, "SC2 captured → wire pad ${p.index} ($via passthrough)")
-                    }
+                    pad.identity = identity
+                    pad.identified = true
+                    router?.let { open(it, pad) }
                 }
                 pad.claiming = false
             }
         }, "pf-sc2-claim").start()
+    }
+
+    /**
+     * Open [pad]'s wire slot and send its identity: the host builds the virtual pad from it, and
+     * seats pads of one Puck on one virtual Puck. With every player number taken, reports drop
+     * until one frees. Under the pad's lock.
+     */
+    private fun open(router: GamepadRouter, pad: Pad) {
+        if (pad.wire != null) return
+        // A Puck's pad slots are its interfaces 2–5. The host mirrors each 2015 pad as wired.
+        val slot = if (pad.puck) (pad.iface - 2).coerceIn(0, 3) else 0
+        pad.wire = router.openExternal(pad.pref)?.also { p ->
+            pad.identity?.let { (serial, replies) -> p.identity(slot, serial, replies) }
+            val via = if (pad.puck) "Puck slot $slot" else "direct"
+            Log.i(TAG, "SC2 captured → wire pad ${p.index} ($via passthrough)")
+        }
     }
 
     /**
@@ -414,6 +480,7 @@ class Sc2Capture(
             state.lsY <= -STICK_NAV -> android.view.KeyEvent.KEYCODE_DPAD_DOWN
             else -> 0
         }
+        if (held.isNotEmpty() || dir != 0) uiPressed = true
         if (dir != uiStickDir) {
             // The D-pad bits share these keycodes; don't release a direction the physical
             // D-pad itself still holds (uiHeld tracks the button-sourced state).
@@ -423,8 +490,11 @@ class Sc2Capture(
         }
     }
 
-    /** Release every held UI-mode key (link drop / stop) so nothing sticks in the focus system. */
-    private fun releaseUiKeys() {
+    /**
+     * The menu pad drops, stops or goes to a stream: every held UI-mode key goes up, so nothing
+     * sticks in the focus system, and its menu card leaves the player numbers.
+     */
+    private fun releaseUi() = synchronized(uiLock) {
         val sink = onUiKey
         if (sink != null) {
             for (key in uiHeld) sink(key, false)
@@ -434,6 +504,8 @@ class Sc2Capture(
         uiStickDir = 0
         uiIface = NO_IFACE
         uiLast = null
+        if (uiCounted) PlayerNumbers.gone(PlayerNumbers.MENU_STEAM_PAD)
+        uiCounted = false
     }
 
     private fun onLinkClosed() {
@@ -460,12 +532,12 @@ class Sc2Capture(
             pad.wire = null
             pad.mirror = TypedMirror()
         }
-        if (pad.iface == uiIface) releaseUiKeys()
+        if (pad.iface == uiIface) releaseUi()
     }
 
     private fun releaseAll() {
         for (iface in pads.keys.toList()) pads.remove(iface)?.let(::releasePad)
-        releaseUiKeys()
+        releaseUi()
     }
 
     private companion object {
@@ -477,6 +549,10 @@ class Sc2Capture(
         /** A Bluetooth link carries one pad; this is its key. */
         const val BLE_IFACE = 0
         const val NO_IFACE = -2
+
+        /** A person pressed the menu pad in this process, so its card no longer waits for a press
+         *  when the link comes back from a stream or a pause. */
+        @Volatile var uiPressed = false
 
         val RUMBLE_STOP = Sc2Device.rumbleFrame(0, 0)
 
@@ -497,7 +573,10 @@ class Sc2Capture(
         /** Half deflection (device i16 range) — the stick-to-focus threshold. */
         const val STICK_NAV = 16384
 
-        /** UI-mode mapping: SC2 button bit → Android keycode, as (bit, key) pairs. */
+        /**
+         * UI-mode mapping: SC2 button bit → Android keycode, as (bit, key) pairs. The menu acts
+         * on the first twelve; the rest only count as a press for the player numbers.
+         */
         val UI_KEY_MAP = intArrayOf(
             Sc2Device.DPAD_UP, android.view.KeyEvent.KEYCODE_DPAD_UP,
             Sc2Device.DPAD_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN,
@@ -511,6 +590,16 @@ class Sc2Capture(
             Sc2Device.RB, android.view.KeyEvent.KEYCODE_BUTTON_R1,
             Sc2Device.MENU, android.view.KeyEvent.KEYCODE_BUTTON_START,
             Sc2Device.VIEW, android.view.KeyEvent.KEYCODE_BUTTON_SELECT,
+            Sc2Device.L3, android.view.KeyEvent.KEYCODE_BUTTON_THUMBL,
+            Sc2Device.R3, android.view.KeyEvent.KEYCODE_BUTTON_THUMBR,
+            Sc2Device.STEAM, android.view.KeyEvent.KEYCODE_BUTTON_MODE,
+            Sc2Device.L4, android.view.KeyEvent.KEYCODE_BUTTON_C,
+            Sc2Device.R4, android.view.KeyEvent.KEYCODE_BUTTON_Z,
+            Sc2Device.QAM, android.view.KeyEvent.KEYCODE_BUTTON_1,
+            Sc2Device.L5, android.view.KeyEvent.KEYCODE_BUTTON_2,
+            Sc2Device.R5, android.view.KeyEvent.KEYCODE_BUTTON_3,
+            Sc2Device.LPAD_CLICK, android.view.KeyEvent.KEYCODE_BUTTON_4,
+            Sc2Device.RPAD_CLICK, android.view.KeyEvent.KEYCODE_BUTTON_5,
         )
     }
 }

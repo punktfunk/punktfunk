@@ -555,8 +555,8 @@ internal object ConsoleJson {
      * Controllers screen renders from: the support answer a user gets must not depend on which
      * interface asked, and two readers of `InputDevice` would be two answers waiting to drift.
      *
-     * [board] adds each pad's player number, its marks and the held numbers' cards. An extra pad
-     * the rules do not count takes the lowest free number, in list order.
+     * [board] adds each pad's player number, its marks and the held numbers' cards. A captured
+     * extra pad is the menu's Steam Controller, whose card waits until it reports.
      */
     fun pads(
         pads: List<InputDevice>,
@@ -606,7 +606,6 @@ internal object ConsoleJson {
                 .put("held", c.held ?: 0)
             arr.put(numbered(held, board!!, c, c.id))
         }
-        val taken = board?.cards.orEmpty().mapNotNullTo(mutableSetOf()) { it.number }
         for (e in extras) {
             val entry = JSONObject()
                 .put("name", e.name)
@@ -618,9 +617,7 @@ internal object ConsoleJson {
                 .put("rumble", e.rumble)
                 .put("battery", JSONObject.NULL)
             if (board != null && e.forwarded) {
-                val n = (1..16).firstOrNull { it !in taken }
-                n?.let { taken += it }
-                entry.put("id", e.key).put("number", n ?: JSONObject.NULL)
+                numbered(entry, board, board.card(PlayerNumbers.MENU_STEAM_PAD), e.key)
             }
             arr.put(entry)
         }

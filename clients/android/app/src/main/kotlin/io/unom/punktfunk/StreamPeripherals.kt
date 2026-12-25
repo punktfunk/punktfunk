@@ -302,24 +302,28 @@ internal class StreamPeripherals(
         } else {
             null
         }
-        // After every listener above: a slot keeps what it found set when it opened.
-        router.wakeHeld()
         // Steam Controller 2 as-is passthrough (opt-out): capture a wired/Puck USB pad — or an
         // already-paired BLE one — and forward its raw reports; the host mirrors a real
         // 28DE:1302 that its Steam drives directly, and Steam's rumble/settings writes come back
         // through feedback.onHidRaw onto the physical controller. Engages only when such a pad is
         // actually present; the wire slot is claimed lazily on its first state report.
-        // The menu-time capture (UI navigation) must let go before the stream-mode capture can
-        // claim the interfaces; it resumes in onDispose once the stream releases them.
-        activity?.stopSc2MenuNav()
+        // A menu-time capture (UI navigation) goes on as the stream's, on the same link: the pad
+        // keeps its player number and plays at once. A new one starts in onDispose, once the
+        // stream has released the link.
+        val menu = activity?.takeSc2Menu()
         val sc2 = if (settings.gamepadForwarding) {
-            Sc2Capture(context, router)
+            menu ?: Sc2Capture(context, router)
         } else {
+            menu?.stop()
             null
         }
         this.sc2 = sc2
-        if (sc2 != null) {
-            feedback.onHidRaw = sc2::onHidRaw
+        if (sc2 != null) feedback.onHidRaw = sc2::onHidRaw
+        menu?.takeIf { it === sc2 }?.streamTo(router)
+        // After every listener above: a slot keeps what it found set when it opened. After the
+        // Steam Controller's arrival: the host builds a lower placed pad first once it is declared.
+        router.wakeHeld()
+        if (sc2 != null && !sc2.isActive) {
             val usbDev = sc2.findUsbDevice()
             if (usbDev != null) {
                 sc2UsbReceiver = requestUsbCapture(
