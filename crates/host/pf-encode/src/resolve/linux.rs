@@ -19,9 +19,12 @@ pub(crate) struct Probes {
     /// its codecs.
     pub(crate) nvenc: Probed<NvencFacts>,
     /// The AMD/Intel plane's 8-bit codec set ([`Resolved::probe_vaapi_codec_support`]), kept
-    /// only once it finds a codec.
+    /// only once it finds a codec and both libva and Vulkan have answered.
     pub(crate) vaapi: Probed<CodecSupport>,
-    /// Set when the `vaapi` probe found nothing, so the miss warns once.
+    /// What that probe found while one of the two had not answered: the answer until it runs
+    /// again.
+    pub(crate) vaapi_partial: Mutex<Option<CodecSupport>>,
+    /// Set when the `vaapi` probe missed, so the miss warns once.
     pub(crate) vaapi_missed: OnceLock<()>,
     /// libva's 10-bit encode entrypoints, HEVC then AV1, kept once a display answered.
     pub(crate) vaapi_ten_bit: [Probed<bool>; 2],
@@ -29,6 +32,8 @@ pub(crate) struct Probes {
     pub(crate) vaapi_hevc: Probed<bool>,
     /// Vulkan Video encode caps, HEVC then AV1, kept once the probe could ask.
     pub(crate) vulkan: [Probed<VulkanFacts>; 2],
+    /// `PUNKTFUNK_VULKAN_RGB_DIRECT` leaves the EFC in use.
+    pub(crate) rgb_direct: OnceLock<bool>,
 }
 
 /// The direct SDK's answers. Codecs fail open (all-`false` is unanswered); 4:4:4 and 10-bit
@@ -72,14 +77,15 @@ pub(crate) fn advertised(r: &Resolved) -> Option<CodecSupport> {
 /// HEVC 4:4:4 on the resolved backend: the direct SDK's `YUV444_ENCODE` cap. The native VAAPI
 /// session is 4:2:0 only. `None` while the probe has not been answered.
 pub(crate) fn hevc_444(r: &Resolved) -> Option<bool> {
-    if !r.inputs.features.nvenc || r.zero_copy_is_vaapi() {
+    if !r.hdr_cuda_ok() {
         return Some(false);
     }
     r.nvenc().map(|f| f.hevc_444)
 }
 
 /// 10-bit `codec` on the resolved backend, the Encoder row honoured. AMD/Intel tries Vulkan then
-/// VAAPI, so 10-bit is there if either says yes; NVIDIA asks the driver's `10BIT_ENCODE` cap.
+/// VAAPI, so 10-bit is there if either says yes; NVIDIA asks the driver's `10BIT_ENCODE` cap;
+/// software has none and asks nobody.
 /// `None` while a probe the answer needs has not been answered; a yes never waits for one.
 pub(crate) fn ten_bit(r: &Resolved, codec: Codec) -> Option<bool> {
     if r.zero_copy_is_vaapi() {
@@ -91,7 +97,7 @@ pub(crate) fn ten_bit(r: &Resolved, codec: Codec) -> Option<bool> {
             vaapi => vaapi,
         };
     }
-    if !r.inputs.features.nvenc {
+    if !r.hdr_cuda_ok() {
         return Some(false);
     }
     let t = r.nvenc()?.ten_bit;
@@ -118,7 +124,10 @@ pub(crate) fn ingests_rgb_444(_: &Resolved) -> bool {
 pub(crate) fn rgb_full_range(r: &Resolved, codec: Codec) -> RgbFullRange {
     let two_pairs = r.vulkan_encodes(codec)
         && r.vulkan(codec).efc == Some(crate::vcn_firmware::EfcPairs::TwoPairs)
-        && Knobs::from_env().vulkan_rgb_direct != Some(false);
+        && *r
+            .probes
+            .rgb_direct
+            .get_or_init(|| Knobs::rgb_direct() != Some(false));
     RgbFullRange {
         sdr: !two_pairs,
         hdr: true,
@@ -421,8 +430,7 @@ impl Resolved {
     /// the AMD/Intel plane. pf-zerocopy keeps the box's answer, and holds off asking again
     /// while a worker has not answered, so this keeps no cell of its own.
     pub fn nvenc_raw_dmabuf_ok(&self) -> bool {
-        self.inputs.features.nvenc
-            && !self.zero_copy_is_vaapi()
+        self.hdr_cuda_ok()
             && pf_zerocopy::nvenc_raw_enabled()
             && pf_zerocopy::fused_convert_available()
     }
@@ -431,7 +439,7 @@ impl Resolved {
     /// direct-SDK NVENC can: it registers `ARGB10`/`ABGR10` and CSCs in the encoder. Without it
     /// the capturer must not build the HDR importer.
     pub fn hdr_cuda_ok(&self) -> bool {
-        self.inputs.features.nvenc && !self.zero_copy_is_vaapi()
+        self.inputs.features.nvenc && self.backend() == LinuxBackend::Nvenc
     }
 
     /// Whether the resolved backend composites [`CapturedFrame::cursor`]. Answered
@@ -530,16 +538,15 @@ impl Resolved {
         vaapi_native::planar_capture_modifiers(&self.inputs.node, codec, ten_bit)
     }
 
-    /// True if the Linux GPU backend is VAAPI rather than NVENC — so capture picks dmabuf
-    /// passthrough vs EGL→CUDA. Mirrors [`crate::open_video`].
+    /// True if the backend takes raw dmabufs (Vulkan Video or VAAPI) rather than NVENC's CUDA
+    /// buffers — so capture picks dmabuf passthrough vs EGL→CUDA, and the capability answers
+    /// read the probes of the backend that opens. A `vulkan` pin opens Vulkan Video on NVIDIA
+    /// too; software takes CPU frames. Mirrors [`crate::open_video`].
     pub fn zero_copy_is_vaapi(&self) -> bool {
-        match self.backend() {
-            LinuxBackend::Nvenc => false,
-            LinuxBackend::AmdIntel => true,
-            // Follows `auto`, not endorsed. Vulkan-on-NVIDIA is a known mismatch
-            // (EGL→CUDA for a dmabuf importer); software is latent (H.264).
-            LinuxBackend::Vulkan | LinuxBackend::Software => self.auto_is_vaapi(),
-        }
+        matches!(
+            self.backend(),
+            LinuxBackend::AmdIntel | LinuxBackend::Vulkan
+        )
     }
 
     /// The backend every capability answer reads, resolved once.
@@ -682,18 +689,23 @@ impl Resolved {
 
     /// What the AMD/Intel plane can encode: the native VAAPI session for H.264 and HEVC,
     /// Vulkan Video for HEVC and AV1 — the two arms the open tries, so nothing is advertised
-    /// that would die at open. `None` while the probe finds nothing; it runs again after
-    /// [`RETRY_AFTER`].
+    /// that would die at open. `None` while the probe finds nothing. It runs again after
+    /// [`RETRY_AFTER`] until libva and Vulkan have both answered, so a codec only the silent one
+    /// encodes is offered once it answers.
     fn vaapi_codec_support(&self) -> Option<CodecSupport> {
-        self.probes.vaapi.ask(|| {
-            codec_found(&self.probes.vaapi_missed, "VAAPI", || {
-                self.probe_vaapi_codec_support()
-            })
-        })
+        let cell = &self.probes.vaapi_partial;
+        let partial = || cell.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = self.probes.vaapi.ask(|| {
+            let (caps, answered) = self.probe_vaapi_codec_support();
+            let found = codec_found(&self.probes.vaapi_missed, "VAAPI", || caps);
+            *partial() = found.filter(|_| !answered);
+            found.filter(|_| answered)
+        });
+        kept.or_else(|| *partial())
     }
 
-    /// The probe behind [`Self::vaapi_codec_support`].
-    fn probe_vaapi_codec_support(&self) -> CodecSupport {
+    /// The probe behind [`Self::vaapi_codec_support`], and whether every probe under it answered.
+    fn probe_vaapi_codec_support(&self) -> (CodecSupport, bool) {
         // The same query the open makes, at the depth it opens with. AV1 has no
         // native VAAPI path at all, so this is the only thing that can say yes.
         let vulkan = |c| {
@@ -701,21 +713,41 @@ impl Resolved {
                 && self.inputs.vulkan_row
                 && self.vulkan_encode_available_at(c, false)
         };
-        let probe = |c| vaapi_native::probe_can_encode(&self.inputs.node, c, false);
+        let node = &self.inputs.node;
+        // `None` is no VA display, which HEVC's probe would not get either.
+        let va = vaapi_native::probe_entrypoint(node, Codec::H264, false);
+        let va_hevc = va.is_some() && vaapi_native::probe_can_encode(node, Codec::H265, false);
         let caps = CodecSupport {
-            h264: probe(Codec::H264),
-            h265: probe(Codec::H265) || vulkan(Codec::H265),
+            h264: va == Some(true),
+            h265: va_hevc || vulkan(Codec::H265),
             av1: vulkan(Codec::Av1),
         };
+        // HEVC has two encoders, so a yes from either settles it.
+        let answered = va.is_some()
+            && (caps.h265 || self.vulkan_answered(Codec::H265))
+            && self.vulkan_answered(Codec::Av1);
         if caps.h264 || caps.h265 || caps.av1 {
-            tracing::info!(
-                h264 = caps.h264,
-                h265 = caps.h265,
-                av1 = caps.av1,
-                "VAAPI encode capabilities probed"
-            );
+            if answered {
+                tracing::info!(
+                    h264 = caps.h264,
+                    h265 = caps.h265,
+                    av1 = caps.av1,
+                    "VAAPI encode capabilities probed"
+                );
+            } else {
+                self.probes.vaapi_missed.get_or_init(|| {
+                    tracing::warn!(
+                        h264 = caps.h264,
+                        h265 = caps.h265,
+                        av1 = caps.av1,
+                        retry_after_secs = RETRY_AFTER.as_secs(),
+                        "libva or Vulkan did not answer — offering what the other encodes and \
+                         probing again later"
+                    );
+                });
+            }
         }
-        caps
+        (caps, answered)
     }
 
     /// Whether the probe of this GPU found nothing that encodes `codec`: no VA driver, or one
@@ -1142,6 +1174,24 @@ mod tests {
         }
     }
 
+    /// The software open's ceiling is reported, so the host paces and shows the rate that runs.
+    /// Above 60 fps that is still the session's rate, not the smaller one openh264 is given.
+    #[test]
+    fn the_software_ceiling_is_the_applied_bitrate() {
+        let applied = |bitrate_bps, fps| {
+            let p = OpenParams {
+                bitrate_bps,
+                fps,
+                ..params(Codec::H264)
+            };
+            let (enc, _) = open(&resolved("software"), &p, &Knobs::from_env()).expect("open");
+            enc.applied_bitrate_bps()
+        };
+        assert_eq!(applied(500_000_000, 60), Some(SW_BITRATE_CEIL));
+        assert_eq!(applied(20_000_000, 60), Some(20_000_000));
+        assert_eq!(applied(20_000_000, 120), Some(20_000_000));
+    }
+
     /// Linux dispatch through the resolver, GPU-free via the software arm.
     #[test]
     fn open_video_backend_dispatches_software() {
@@ -1350,12 +1400,62 @@ mod tests {
         );
     }
 
-    /// A `software` pin is H.264 on the CPU, and never offers PyroWave.
+    /// A `vulkan` pin on NVIDIA answers from Vulkan Video, which opens there, not from NVENC:
+    /// no 4:4:4, the codecs and the depth its own probe found, dmabufs instead of CUDA.
+    #[test]
+    fn a_vulkan_pin_on_nvidia_answers_from_vulkan() {
+        use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+        let r = Resolved::new(ResolveInputs {
+            nvidia: true,
+            ..inputs("vulkan", FULL)
+        });
+        r.probes.nvenc.fill(nvenc(true, true));
+        r.probes.vulkan[0].fill(vulkan(true, false));
+        r.probes.vulkan[1].fill(vulkan(false, false));
+        r.probes.vaapi_ten_bit[0].fill(false);
+        let codecs = CODEC_H264 | CODEC_HEVC | CODEC_AV1;
+        assert_eq!(r.wire_caps() & codecs, CODEC_HEVC);
+        assert!(!r.can_encode_444(Codec::H265));
+        assert!(!r.can_encode_10bit(Codec::H265) && !r.can_encode_10bit(Codec::Av1));
+        assert!(r.zero_copy_is_vaapi() && !r.hdr_cuda_ok() && !r.nvenc_raw_dmabuf_ok());
+    }
+
+    /// A `software` pin is H.264 on the CPU, and never offers PyroWave. No answer comes from the
+    /// box's GPU, whichever it is, so none waits on a probe of it.
     #[test]
     fn a_software_pin_is_h264_on_the_cpu() {
-        let r = Resolved::new(inputs("software", FULL));
-        assert_eq!(r.wire_caps(), punktfunk_core::quic::CODEC_H264);
-        assert!(!r.is_gpu());
+        for nvidia in [true, false] {
+            let r = Resolved::new(ResolveInputs {
+                nvidia,
+                ..inputs("software", FULL)
+            });
+            r.probes.nvenc.fill(nvenc(true, true));
+            r.probes.vulkan[0].fill(vulkan(true, true));
+            r.probes.vulkan[1].fill(vulkan(true, true));
+            assert_eq!(r.wire_caps(), punktfunk_core::quic::CODEC_H264);
+            assert!(!r.is_gpu());
+            assert!(!r.can_encode_444(Codec::H265) && !r.can_encode_10bit(Codec::H265));
+            assert!(!r.can_encode_10bit(Codec::Av1));
+            assert!(!r.zero_copy_is_vaapi() && !r.hdr_cuda_ok() && !r.nvenc_raw_dmabuf_ok());
+            assert!(!r.native_nv12_ok(Codec::H264, 8, false, false, false));
+            assert!(r.probes.auto_is_vaapi.get().is_none());
+        }
+    }
+
+    /// Two-pair VCN converts BT.709 at studio range only, so an SDR session there is planned
+    /// studio, unless the operator took the EFC out.
+    #[test]
+    fn a_two_pair_vcn_plans_studio_sdr_while_the_efc_converts() {
+        for (rgb_direct, sdr) in [(true, false), (false, true)] {
+            let r = Resolved::new(inputs("vaapi", FULL));
+            r.probes.vulkan[0].fill(VulkanFacts {
+                efc: Some(crate::vcn_firmware::EfcPairs::TwoPairs),
+                ..vulkan(true, true)
+            });
+            fill(&r.probes.rgb_direct, rgb_direct);
+            let range = r.rgb_full_range(Codec::H265);
+            assert_eq!((range.sdr, range.hdr), (sdr, true), "{rgb_direct}");
+        }
     }
 
     /// Only a VA probe that found no codec says a GPU has no encoder, and never for PyroWave.
@@ -1451,6 +1551,24 @@ mod tests {
         assert!(amd.amd_intel_opens_vulkan(Codec::H265, false, false));
         let pinned = at_pref("vulkan", true, true, true);
         assert!(pinned.amd_intel_opens_vulkan(Codec::H265, false, false));
+    }
+
+    /// A codec set found while Vulkan or libva had not answered is not kept: AV1 joins it once
+    /// Vulkan answers. The empty node opens no VA display on any box.
+    #[test]
+    fn a_silent_probe_does_not_pin_a_narrowed_codec_set() {
+        let av1 = punktfunk_core::quic::CODEC_AV1;
+        let hevc = punktfunk_core::quic::CODEC_HEVC;
+        let r = Resolved::new(inputs("vaapi", FULL));
+        r.probes.vulkan[0].fill(vulkan(true, true));
+        r.probes.vulkan[1].miss();
+        assert_eq!(r.wire_caps() & (av1 | hevc), hevc);
+        assert!(r.probes.vaapi.get().is_none(), "a partial set is not kept");
+        r.probes.vulkan[1].fill(vulkan(true, true));
+        assert_eq!(r.wire_caps() & (av1 | hevc), hevc, "held inside the window");
+        assert!(!r.lacks_encoder(Codec::H265));
+        r.probes.vaapi.expire();
+        assert_eq!(r.wire_caps() & (av1 | hevc), av1 | hevc);
     }
 
     /// Which backend writes 10-bit from an 8-bit SDR surface.

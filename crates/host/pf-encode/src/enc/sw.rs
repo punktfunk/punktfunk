@@ -18,7 +18,7 @@ use crate::env_knobs::Knobs;
 use anyhow::{bail, ensure, Context, Result};
 use openh264::encoder::{
     BitRate, Complexity, Encoder as Oh264, EncoderConfig, FrameRate, FrameType, IntraFramePeriod,
-    Profile, RateControlMode, SpsPpsStrategy, UsageType, VuiConfig,
+    Profile, QpRange, RateControlMode, SpsPpsStrategy, UsageType, VuiConfig,
 };
 use openh264::formats::YUVSlices;
 use openh264::OpenH264API;
@@ -27,6 +27,8 @@ use std::collections::VecDeque;
 
 pub struct OpenH264Encoder {
     enc: Oh264,
+    /// The session's bitrate after the open's ceiling, which [`library_bitrate`] scales.
+    bitrate_bps: u64,
     width: u32,
     height: u32,
     src_format: PixelFormat,
@@ -53,6 +55,16 @@ unsafe impl Send for OpenH264Encoder {}
 /// not `w <= 3840 && h <= 2160` — portrait 2160×3840 is legal.
 const OPENH264_MAX_LONG_EDGE: u32 = 3840;
 const OPENH264_MAX_SHORT_EDGE: u32 = 2160;
+
+/// The rate openh264 clips a faster session to when it divides the bitrate among frames.
+const OPENH264_MAX_FPS: u32 = 60;
+
+/// The bitrate openh264 is given for a session at `bps`. Above [`OPENH264_MAX_FPS`] it is less,
+/// so a frame gets `bps / fps` rather than a 60 fps frame's share.
+fn library_bitrate(bps: u64, fps: u32) -> u32 {
+    let scaled = bps.saturating_mul(OPENH264_MAX_FPS.into()) / u64::from(fps.max(OPENH264_MAX_FPS));
+    scaled.try_into().unwrap_or(u32::MAX)
+}
 
 /// Bundled openh264's `reinit` check, which runs on the first encode, not at
 /// construction. Without this, a too-large mode opens and then fails every
@@ -82,21 +94,28 @@ impl OpenH264Encoder {
              {OPENH264_MAX_SHORT_EDGE}x{OPENH264_MAX_LONG_EDGE} portrait) — lower the client \
              resolution, or use a host with a hardware encoder"
         );
-        let bps: u32 = bitrate_bps.try_into().unwrap_or(u32::MAX);
         let cfg = EncoderConfig::new()
             .usage_type(UsageType::ScreenContentRealTime)
             .max_frame_rate(FrameRate::from_hz(fps.max(1) as f32))
             .rate_control_mode(RateControlMode::Bitrate)
-            .bitrate(BitRate::from_bps(bps))
+            .bitrate(BitRate::from_bps(library_bitrate(bitrate_bps, fps)))
+            // The library's whole range. A minimum of 0 makes its screen mode use 26..=35
+            // instead: too coarse a floor for a high target, too fine a ceiling for a low one.
+            .qp(QpRange::new(12, 51))
             .skip_frames(false)
             .intra_frame_period(IntraFramePeriod::from_num_frames(intra_period_frames(
                 fps,
                 knobs.oh264_gop,
             )))
             .sps_pps_strategy(SpsPpsStrategy::ConstantId) // SPS/PPS in-band on every IDR
-            .num_threads(knobs.oh264_threads.unwrap_or(2)) // latency over throughput
-            .scene_change_detect(false) // no surprise IDRs (bitrate spikes / freeze)
-            .adaptive_quantization(true)
+            // openh264 runs at most one thread per slice and a picture is one slice, so this
+            // changes nothing. More slices blur scrolled text and save a desktop no time.
+            .num_threads(knobs.oh264_threads.unwrap_or(2))
+            // Screen mode runs with these three whatever it is asked. A picture that changes in
+            // four fifths of its blocks is an IDR: there is no way to switch that off here.
+            .scene_change_detect(true)
+            .adaptive_quantization(false)
+            .background_detection(false)
             .complexity(Complexity::Low) // latency over BD-rate
             .profile(Profile::Baseline) // no B-frames
             .vui(VuiConfig::bt709().full_range(full_range));
@@ -105,10 +124,11 @@ impl OpenH264Encoder {
         let (w, h) = (width as usize, height as usize);
         tracing::info!(
             "openh264 software encoder: {width}x{height}@{fps} {} Mbps (Baseline, screen-content)",
-            bps / 1_000_000
+            bitrate_bps / 1_000_000
         );
         Ok(Self {
             enc,
+            bitrate_bps,
             width,
             height,
             src_format: format,
@@ -238,6 +258,10 @@ impl Encoder for OpenH264Encoder {
 
     fn flush(&mut self) -> Result<()> {
         Ok(()) // synchronous: nothing buffered
+    }
+
+    fn applied_bitrate_bps(&self) -> Option<u64> {
+        Some(self.bitrate_bps)
     }
 }
 
@@ -526,6 +550,101 @@ mod tests {
                 "AU {i}"
             );
         }
+    }
+
+    /// What the encoder spends per second at `fps` when aimed at `bps`: a still picture with a
+    /// grainy window over 60 % of it, new grain each frame. The window is too small for a scene
+    /// change, and the first half second settles the opening IDR.
+    fn measured_bps(fps: u32, bps: u64) -> u64 {
+        let (w, h) = (640u32, 360u32);
+        let mut enc =
+            OpenH264Encoder::open(PixelFormat::Bgrx, w, h, fps, bps, true, &Knobs::from_env())
+                .expect("open openh264");
+        let mut grain = 0x5bd1_e995u32;
+        let (settle, frames) = (30, 90);
+        let mut bytes = 0;
+        for i in 0..frames {
+            let mut px = vec![0x60u8; (w * h * 4) as usize];
+            let window = (w * h * 4 * 6 / 10) as usize;
+            for p in px[..window].chunks_exact_mut(4) {
+                grain ^= grain << 13;
+                grain ^= grain >> 17;
+                grain ^= grain << 5;
+                p.fill(0x60 + (grain & 63) as u8);
+            }
+            let frame = CapturedFrame {
+                provenance: Default::default(),
+                width: w,
+                height: h,
+                pts_ns: i * 1_000_000_000 / u64::from(fps),
+                format: PixelFormat::Bgrx,
+                payload: FramePayload::Cpu(px),
+                cursor: None,
+            };
+            enc.submit(&frame).expect("submit");
+            let au = enc.poll().expect("poll").expect("an AU");
+            if i >= settle {
+                assert!(!au.keyframe, "AU {i} is an IDR");
+                bytes += au.data.len() as u64;
+            }
+        }
+        bytes * 8 * u64::from(fps) / (frames - settle)
+    }
+
+    /// Grain costs far more than a low target at the quantizer screen mode stops at by itself.
+    #[test]
+    fn a_low_target_is_held_on_grain() {
+        let target = 500_000;
+        let spent = measured_bps(60, target);
+        assert!(
+            (target / 2..target * 3 / 2).contains(&spent),
+            "{spent} bit/s for a target of {target}"
+        );
+    }
+
+    /// Twice the frames per second is not twice the bitrate.
+    #[test]
+    fn a_rate_above_60_fps_spends_the_same_bitrate() {
+        let target = 1_000_000;
+        let (at_60, at_120) = (measured_bps(60, target), measured_bps(120, target));
+        assert!(
+            at_120 < at_60 * 3 / 2 && at_120 > at_60 / 2,
+            "{at_60} bit/s at 60 fps, {at_120} at 120"
+        );
+        assert_eq!(library_bitrate(10_000_000, 60), 10_000_000);
+        assert_eq!(library_bitrate(10_000_000, 30), 10_000_000);
+        assert_eq!(library_bitrate(10_000_000, 240), 2_500_000);
+        assert_eq!(library_bitrate(u64::MAX, 60), u32::MAX);
+    }
+
+    /// Screen mode codes a scene cut as an IDR nobody asked for, and the AU says it is one.
+    #[test]
+    fn a_scene_cut_is_a_keyframe() {
+        let (w, h) = (640u32, 360u32);
+        let mut enc = OpenH264Encoder::open(
+            PixelFormat::Bgrx,
+            w,
+            h,
+            60,
+            2_000_000,
+            true,
+            &Knobs::from_env(),
+        )
+        .expect("open openh264");
+        let keyframes = [0x10u8, 0x10, 0xd0, 0xd0].map(|level| {
+            let frame = CapturedFrame {
+                provenance: Default::default(),
+                width: w,
+                height: h,
+                pts_ns: 0,
+                format: PixelFormat::Bgrx,
+                payload: FramePayload::Cpu(vec![level; (w * h * 4) as usize]),
+                cursor: None,
+            };
+            enc.submit(&frame).expect("submit");
+            enc.poll().expect("poll").expect("an AU").keyframe
+        });
+        assert_eq!(keyframes, [true, false, true, false]);
     }
 
     /// Portrait 2160×3840 is legal; `w <= 3840 && h <= 2160` would reject it.

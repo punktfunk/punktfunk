@@ -42,7 +42,8 @@ pub(crate) struct Knobs {
     pub(crate) vaapi_dump: Option<String>,
     /// `PUNKTFUNK_OH264_GOP`: openh264's intra period in frames (0 = encoder-auto).
     pub(crate) oh264_gop: Option<u32>,
-    /// `PUNKTFUNK_OH264_THREADS`: openh264 encode threads.
+    /// `PUNKTFUNK_OH264_THREADS`: openh264 encode threads. It has no effect while a picture is
+    /// one slice, since openh264 runs at most one thread per slice.
     pub(crate) oh264_threads: Option<u16>,
     /// `PUNKTFUNK_NVENC_STREAM_ORDERED`, default on: stream-ordered NVENC submit. Off is
     /// blocking copies.
@@ -63,7 +64,7 @@ impl Knobs {
             vulkan_inflight: parse::<usize>(var("PUNKTFUNK_VULKAN_INFLIGHT"))
                 .map(|n| n.clamp(2, 6)),
             vulkan_quality: parse(var("PUNKTFUNK_VULKAN_QUALITY")),
-            vulkan_rgb_direct: parse_rgb_request(var("PUNKTFUNK_VULKAN_RGB_DIRECT").as_deref()),
+            vulkan_rgb_direct: Self::rgb_direct(),
             vulkan_rgb_true_extent: pf_host_config::env_on("PUNKTFUNK_VULKAN_RGB_TRUE_EXTENT")
                 .unwrap_or(true),
             vulkan_direct_planes: pf_host_config::env_on("PUNKTFUNK_VULKAN_DIRECT_PLANES")
@@ -77,6 +78,11 @@ impl Knobs {
             queue_priority: var("PYROWAVE_QUEUE_PRIORITY"),
             amf_full_range: pf_host_config::env_on("PUNKTFUNK_AMF_FULL_RANGE"),
         }
+    }
+
+    /// [`Self::vulkan_rgb_direct`] alone, for a capability answer that comes before any open.
+    pub(crate) fn rgb_direct() -> Option<bool> {
+        parse_rgb_request(std::env::var("PUNKTFUNK_VULKAN_RGB_DIRECT").ok().as_deref())
     }
 
     /// `ANV_DEBUG`, Mesa's Intel driver flags, which the host extends at startup. Read alone:
