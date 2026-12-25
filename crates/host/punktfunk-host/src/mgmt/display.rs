@@ -1046,10 +1046,7 @@ pub(crate) async fn get_display_targets(
         .map(|fp| crate::vdisplay::screen_target(Some(fp), may_choose).0);
     // Shells out / D-Bus / Wayland, or walks CCD on Windows: off the async worker.
     let (compositor, heads) = blocking("monitor_list", || {
-        #[cfg(windows)]
-        let compositor = Some(Compositor::Windows);
-        #[cfg(not(windows))]
-        let compositor = crate::vdisplay::detect().ok();
+        let compositor = crate::vdisplay::live_compositor();
         (compositor, crate::vdisplay::heads(compositor))
     })
     .await?;

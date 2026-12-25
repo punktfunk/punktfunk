@@ -991,6 +991,14 @@ pub fn detect() -> Result<Compositor> {
     }
 }
 
+/// The live session's compositor, where one is found. Windows has one and detects nothing.
+pub fn live_compositor() -> Option<Compositor> {
+    #[cfg(windows)]
+    return Some(Compositor::Windows);
+    #[cfg(not(windows))]
+    detect().ok()
+}
+
 /// The backend `probe-compositor` checks: [`detect`]'s answer, except on Windows. Windows has one
 /// backend, the virtual-display driver, and [`detect`] refuses there.
 pub fn to_probe() -> Result<Compositor> {

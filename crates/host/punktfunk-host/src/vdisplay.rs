@@ -209,14 +209,6 @@ fn holding(
     streamed
 }
 
-/// The live session's compositor, the only one Windows has.
-fn live_compositor() -> Option<Compositor> {
-    #[cfg(windows)]
-    return Some(Compositor::Windows);
-    #[cfg(not(windows))]
-    detect().ok()
-}
-
 /// What a device invited to share the screen gets if it connects now.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SharedScreen {
