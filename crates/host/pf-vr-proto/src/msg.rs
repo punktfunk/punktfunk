@@ -269,9 +269,8 @@ pub struct FrameReady {
     pub vr_pid: u32,
     /// The head pose the game rendered for.
     pub pose: Pose,
-    /// How the driver squeezed this frame, two numbers from 0 to 1. The link does not compare it
-    /// with [`SessionStart::strongest_shape`]: a reader takes a frame over that on either axis as
-    /// flat.
+    /// How the driver squeezed this frame, two numbers from 0 to 1. The host refuses a driver whose
+    /// frame is over its session's [`SessionStart::strongest_shape`] on either axis.
     pub shape: Shape,
 }
 

@@ -2864,6 +2864,7 @@ mod imp {
                     dashboard,
                     vr_pid,
                     generation: 1,
+                    shape: FLAT,
                 };
                 let trailer = trailer(&meta, &SessionClock::new());
                 trailer.expect("the pose is whole").gaze_wanted

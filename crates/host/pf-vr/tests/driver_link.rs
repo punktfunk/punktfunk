@@ -9,7 +9,7 @@ use pf_vr::proto::msg::{
     OtherHeadset, Sender, SessionStart, MAX_MSG,
 };
 use pf_vr::proto::pose::{tracking, BodyPose, PoseSample};
-use pf_vr::proto::shape::FLAT;
+use pf_vr::proto::shape::{Shape, FLAT};
 use pf_vr::proto::{monotonic_ns, seqpacket, MAX_POOL, VERSION, XB24, XB30};
 use pf_vr::{OtherVersion, PoolKind, SessionSpec, VrCapturer, VrServer};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
@@ -299,6 +299,14 @@ impl Raw {
         self.ready_scene(generation, index, frame, range, (0, 0, 0));
     }
 
+    /// An SDR frame with `shape`.
+    fn ready_shaped(&self, generation: u32, index: u32, frame: u64, shape: Shape) {
+        self.send(&Msg::FrameReady(FrameReady {
+            shape,
+            ..sdr(generation, index, frame)
+        }));
+    }
+
     /// `scene`: whether an HDR game runs, the dashboard's state, and the VR game's process.
     fn ready_scene(
         &self,
@@ -310,17 +318,28 @@ impl Raw {
     ) {
         let (hdr_game, dashboard, vr_pid) = scene;
         self.send(&Msg::FrameReady(FrameReady {
-            frame,
-            target_ns: monotonic_ns(),
-            generation,
-            index,
             range,
             hdr_game,
             dashboard,
             vr_pid,
-            pose: fake_pose(frame),
-            shape: FLAT,
+            ..sdr(generation, index, frame)
         }));
+    }
+}
+
+/// A flat SDR frame of no game.
+fn sdr(generation: u32, index: u32, frame: u64) -> FrameReady {
+    FrameReady {
+        frame,
+        target_ns: monotonic_ns(),
+        generation,
+        index,
+        range: msg::range::SDR,
+        hdr_game: 0,
+        dashboard: dashboard::UNKNOWN,
+        vr_pid: 0,
+        pose: fake_pose(frame),
+        shape: FLAT,
     }
 }
 
@@ -890,6 +909,96 @@ fn a_ready_whose_range_does_not_fit_its_pool_ends_the_link() {
     raw.ready(g, 0, 1, msg::range::PQ);
     raw.refused(refuse::PROTOCOL);
     assert!(cap.next_frame(within(1000)).is_err());
+}
+
+/// A session whose client reads shapes up to `strongest`.
+fn shaped(strongest: Shape) -> SessionSpec {
+    let mut spec = spec(3);
+    spec.headset.strongest_shape = strongest;
+    spec
+}
+
+/// The driver is told the session's strongest shape, and each frame keeps its own, up to that one,
+/// also once newer frames came.
+#[test]
+fn a_frame_keeps_its_shape() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let strongest = [1.0, 0.8];
+    let mut cap = server.open(shaped(strongest)).unwrap();
+    let control = cap.control();
+    let mut raw = Raw::welcomed(&path);
+    match raw.recv().unwrap().0 {
+        Msg::SessionStart(s) => assert_eq!(s.strongest_shape, strongest),
+        other => panic!("{other:?}"),
+    }
+    let g = raw.pool();
+    let frames = [(0, [0.487, 0.565]), (1, strongest), (2, FLAT)].map(|(n, shape)| {
+        raw.ready_shaped(g, n, n.into(), shape);
+        (cap.next_frame(within(5000)).unwrap().pts_ns, shape)
+    });
+    for (pts_ns, shape) in frames {
+        assert_eq!(control.frame(pts_ns).unwrap().shape, shape);
+    }
+}
+
+/// One axis over the strongest shape is enough, and a session of no shape takes flat frames alone.
+#[test]
+fn a_frame_over_the_strongest_shape_ends_the_link() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let over = 0.8f32.next_up();
+    for (strongest, shape) in [
+        ([1.0, 0.8], [0.5, over]),
+        ([0.8, 1.0], [over, 0.5]),
+        (FLAT, [0.01, 0.0]),
+        (FLAT, [0.0, 0.01]),
+    ] {
+        let mut cap = server.open(shaped(strongest)).unwrap();
+        let mut raw = Raw::welcomed(&path);
+        let g = raw.session();
+        raw.ready_shaped(g, 0, 1, shape);
+        raw.refused(refuse::PROTOCOL);
+        assert!(cap.next_frame(within(1000)).is_err());
+    }
+    still_serves(&server, &path);
+}
+
+/// A frame of the last session that arrives in the next one is dropped, whatever its shape: the
+/// link stays, and the next session's own frames arrive.
+#[test]
+fn a_late_frame_with_another_sessions_shape_is_dropped() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut raw = Raw::welcomed(&path);
+    for (last, next) in [
+        ([1.0, 0.8], FLAT),
+        (FLAT, [1.0, 0.8]),
+        ([1.0, 0.8], [0.5, 1.0]),
+    ] {
+        let mut cap = server.open(shaped(last)).unwrap();
+        let old = raw.session();
+        raw.ready_shaped(old, 0, 1, last);
+        drop(cap.next_frame(within(5000)).unwrap());
+        assert!(matches!(raw.recv().unwrap().0, Msg::Free(_)));
+        drop(cap);
+        assert!(matches!(raw.recv().unwrap().0, Msg::SessionEnd(_)));
+
+        let mut cap = server.open(shaped(next)).unwrap();
+        let control = cap.control();
+        let new = raw.session();
+        raw.ready_shaped(old, 1, 2, last);
+        assert!(cap.next_frame(within(200)).is_err());
+        assert!(cap.is_alive(), "a late frame is no fault");
+        raw.ready_shaped(new, 0, 3, next);
+        let frame = cap.next_frame(within(5000)).unwrap();
+        let meta = control.frame(frame.pts_ns).unwrap();
+        assert_eq!((meta.frame, meta.shape), (3, next));
+        drop(frame);
+        assert!(matches!(raw.recv().unwrap().0, Msg::Free(_)));
+        drop(cap);
+        assert!(matches!(raw.recv().unwrap().0, Msg::SessionEnd(_)));
+    }
 }
 
 #[test]
