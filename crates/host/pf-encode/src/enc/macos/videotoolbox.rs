@@ -67,7 +67,7 @@ use std::collections::VecDeque;
 use std::ffi::{c_char, c_void};
 use std::ptr::{self, NonNull};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The 4:4:4 HEVC profiles have no VideoToolbox constant; these are the values its encoder
 /// list reports.
@@ -457,6 +457,20 @@ impl Drop for Session {
     }
 }
 
+/// The time VideoToolbox gets for a frame stamped `pts_ns`; `last` is the time the previous
+/// frame got and how long ago. The rate control reads it as its clock. A repeat carries its
+/// source's stamp again, and the wall clock behind the stamps can step back: both get the time
+/// that has really passed.
+fn encode_time(pts_ns: u64, last: Option<(i64, Duration)>) -> i64 {
+    let pts = pts_ns.min(i64::MAX as u64) as i64;
+    match last {
+        Some((last, ago)) if pts <= last => {
+            last.saturating_add(i64::try_from(ago.as_nanos()).unwrap_or(i64::MAX).max(1))
+        }
+        _ => pts,
+    }
+}
+
 /// A submitted frame, oldest first, until its output is polled.
 #[derive(Clone, Copy, Debug)]
 struct Pending {
@@ -469,8 +483,8 @@ pub(crate) struct VtEncoder {
     session: Session,
     pending: VecDeque<Pending>,
     seq: u64,
-    /// The last presentation time handed to VideoToolbox, which refuses one that does not grow.
-    last_pts: Option<i64>,
+    /// The last [`encode_time`], and when it was handed over.
+    last_time: Option<(i64, Instant)>,
     force_kf: bool,
     hdr_meta: Option<HdrMeta>,
     /// Leaves out each HEVC reference the decoder no longer holds. A keyframe starts a new
@@ -531,7 +545,7 @@ impl VtEncoder {
             session,
             pending: VecDeque::new(),
             seq: 0,
-            last_pts: None,
+            last_time: None,
             force_kf: true,
             hdr_meta: None,
             hevc_refs: None,
@@ -868,10 +882,11 @@ impl Encoder for VtEncoder {
             }
             FramePayload::Pixelless => bail!("VideoToolbox got a pixel-less frame"),
         };
-        // A repeated frame keeps its own time on the AU; VideoToolbox gets one that grows.
-        let pts =
-            (frame.pts_ns.min(i64::MAX as u64) as i64).max(self.last_pts.map_or(0, |t| t + 1));
-        self.last_pts = Some(pts);
+        // The AU keeps the frame's own stamp; VideoToolbox refuses a time that does not grow.
+        let now = Instant::now();
+        let last = self.last_time.map(|(time, at)| (time, now - at));
+        let time = encode_time(frame.pts_ns, last);
+        self.last_time = Some((time, now));
         let props = std::mem::take(&mut self.force_kf).then(|| {
             CFDictionary::<CFString, CFBoolean>::from_slices(
                 // SAFETY: an immutable key VideoToolbox exports.
@@ -885,7 +900,7 @@ impl Encoder for VtEncoder {
         let status = unsafe {
             self.session.vt.encode_frame(
                 buffer,
-                CMTime::new(pts, 1_000_000_000),
+                CMTime::new(time, 1_000_000_000),
                 CMTime::new(1, self.cfg.fps as i32),
                 props.as_deref().map(|d| d.as_opaque()),
                 seq as usize as *mut c_void,
