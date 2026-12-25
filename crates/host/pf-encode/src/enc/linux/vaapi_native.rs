@@ -2013,6 +2013,88 @@ mod tests {
         soak.run("vaapi", &mut enc, |i| scroll_frame(w, h, i as u32));
     }
 
+    /// Mean luma error in dB between what ffmpeg decodes and the BT.709 studio luma of each
+    /// [`scroll_frame`] that went in, one entry per picture. Any decode error fails.
+    fn decoded_luma_db(stream: &[u8], name: &str, demuxer: &str, w: u32, h: u32) -> Vec<f64> {
+        let path = std::env::temp_dir().join(format!("{name}-{}.{demuxer}", std::process::id()));
+        std::fs::write(&path, stream).expect("write the stream");
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-xerror", "-err_detect", "explode"])
+            .args(["-f", demuxer, "-i"])
+            .arg(&path)
+            .args(["-fps_mode", "passthrough", "-f", "rawvideo"])
+            .args(["-pix_fmt", "yuv420p", "-"])
+            .output()
+            .expect("run ffmpeg");
+        let _ = std::fs::remove_file(&path);
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && log.is_empty(), "{name}: {log}");
+        let (luma, picture) = ((w * h) as usize, (w * h * 3 / 2) as usize);
+        out.stdout
+            .chunks_exact(picture)
+            .enumerate()
+            .map(|(i, got)| {
+                let bgrx = crate::smoke_pattern::scroll_pattern(w as usize, h as usize, i);
+                let err: f64 = got[..luma]
+                    .iter()
+                    .zip(bgrx.chunks_exact(4))
+                    .map(|(&y, px)| {
+                        let [b, g, r] = [px[0], px[1], px[2]].map(f64::from);
+                        let want = 16.0 + (0.0722 * b + 0.7152 * g + 0.2126 * r) * 219.0 / 255.0;
+                        (f64::from(y) - want).powi(2)
+                    })
+                    .sum();
+                10.0 * (255.0 * 255.0 / (err / luma as f64).max(1e-6)).log10()
+            })
+            .collect()
+    }
+
+    /// On a lossy link the reference is the newest picture the client confirmed, with newer
+    /// unconfirmed ones still held. Each such picture must be coded, without an IDR, and
+    /// decode as the picture that went in.
+    #[test]
+    #[ignore = "needs a real VAAPI device and ffmpeg"]
+    fn a_reference_behind_the_newest_picture_decodes() {
+        const PLAIN: u32 = 6;
+        let (w, h) = (640u32, 352u32);
+        for (codec, demuxer) in [(Codec::H264, "h264"), (Codec::H265, "hevc")] {
+            let mut enc = NativeVaapiEncoder::open(
+                &box_node(),
+                codec,
+                w,
+                h,
+                60,
+                30_000_000,
+                8,
+                ChromaFormat::Yuv420,
+                false,
+                false,
+                test_slices(),
+                &Knobs::from_env(),
+            )
+            .expect("open");
+            let mut stream = Vec::new();
+            for i in 0..PLAIN + 6 {
+                // The newest held picture is `i - 1`; the client confirmed `i - 3` and before.
+                enc.set_reference_floor((i >= PLAIN).then(|| crate::Acked {
+                    last: i64::from(i) - 3,
+                    mask: u16::MAX,
+                }));
+                enc.submit_indexed(&scroll_frame(w, h, i), i)
+                    .unwrap_or_else(|e| panic!("{codec:?} picture {i}: {e:#}"));
+                let au = enc.poll().expect("poll").expect("an AU per submit");
+                assert_eq!(au.keyframe, i == 0, "{codec:?} picture {i}");
+                assert_eq!(au.recovery_anchor, i >= PLAIN, "{codec:?} picture {i}");
+                stream.extend_from_slice(&au.data);
+            }
+            let name = format!("pf-floor-{codec:?}");
+            let db = decoded_luma_db(&stream, &name, demuxer, w, h);
+            println!("{codec:?}: {db:.1?} dB");
+            assert_eq!(db.len() as u32, PLAIN + 6, "{codec:?}: every picture");
+            assert!(db.iter().all(|&d| d > 30.0), "{codec:?}: {db:.1?}");
+        }
+    }
+
     #[test]
     #[ignore = "needs a real VAAPI device"]
     fn native_vaapi_wave_h264() {

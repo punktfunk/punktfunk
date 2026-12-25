@@ -1278,7 +1278,6 @@ impl Encoder {
         let mut pic = vahevc::VaEncPictureParameterBufferHEVC {
             decoded_curr_pic: entry(recon, poc, false),
             coded_buf: coded,
-            collocated_ref_pic_index: if hevc.features.temporal_mvp { 0 } else { 0xff },
             pic_init_qp: self.params.initial_qp,
             diff_cu_qp_delta_depth: hevc.diff_cu_qp_delta_depth(),
             nal_unit_type: if is_idr {
@@ -1299,6 +1298,7 @@ impl Encoder {
             }
             rps.push((kept_poc, used));
         }
+        pic.collocated_ref_pic_index = collocated_index(&rps, hevc.features.temporal_mvp);
         self.render(owned, vah::VA_ENC_PICTURE_PARAMETER_BUFFER_TYPE, &pic)?;
 
         let b_slice = !is_idr && hevc.features.gpb;
@@ -1639,6 +1639,16 @@ fn chain_reference(slots: &[Option<Slot>]) -> Option<(usize, bool)> {
     newest(true).or_else(|| newest(false))
 }
 
+/// Where the picture that lends its motion vectors sits in the driver's reference array, given
+/// the reference picture set in the same order. The slice names one picture, so it is the one
+/// marked used: iHD refuses an index that names a picture the slice does not use. 0xff, the
+/// API's "none", on an IDR or without temporal motion vector prediction.
+fn collocated_index(rps: &[(i32, bool)], temporal_mvp: bool) -> u8 {
+    rps.iter()
+        .position(|&(_, used)| used && temporal_mvp)
+        .map_or(0xff, |n| n as u8)
+}
+
 /// The slot the next P-frame's picture replaces, given the wire each slot holds. Round robin
 /// from `wire`, taking the first slot of the cheapest class: empty or unkept, then the
 /// candidate, then the pin, then `reference`. A ring under four slots cannot hold the
@@ -1750,6 +1760,15 @@ mod direct_ingest_tests {
 #[cfg(test)]
 mod pick_slot_tests {
     use super::*;
+
+    #[test]
+    fn the_motion_vectors_come_from_the_picture_the_slice_uses() {
+        let rps = [(9, false), (8, false), (7, true), (4, false)];
+        assert_eq!(collocated_index(&rps, true), 2);
+        assert_eq!(collocated_index(&[(9, true), (8, false)], true), 0);
+        assert_eq!(collocated_index(&rps, false), 0xff);
+        assert_eq!(collocated_index(&[], true), 0xff, "an IDR");
+    }
 
     fn pick(
         held: &[Option<i64>],
