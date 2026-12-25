@@ -54,6 +54,16 @@ unsafe impl Send for OpenH264Encoder {}
 const OPENH264_MAX_LONG_EDGE: u32 = 3840;
 const OPENH264_MAX_SHORT_EDGE: u32 = 2160;
 
+/// The rate openh264 clips a faster session to when it divides the bitrate among frames.
+const OPENH264_MAX_FPS: u32 = 60;
+
+/// The bitrate openh264 is given for a session at `bps`. Above [`OPENH264_MAX_FPS`] it is less,
+/// so a frame gets `bps / fps` rather than a 60 fps frame's share.
+fn library_bitrate(bps: u64, fps: u32) -> u32 {
+    let scaled = bps.saturating_mul(OPENH264_MAX_FPS.into()) / u64::from(fps.max(OPENH264_MAX_FPS));
+    scaled.try_into().unwrap_or(u32::MAX)
+}
+
 /// Bundled openh264's `reinit` check, which runs on the first encode, not at
 /// construction. Without this, a too-large mode opens and then fails every
 /// `submit`. `Codec::max_dimension` is 4096 for H.264 hardware; this ceiling
@@ -82,12 +92,11 @@ impl OpenH264Encoder {
              {OPENH264_MAX_SHORT_EDGE}x{OPENH264_MAX_LONG_EDGE} portrait) — lower the client \
              resolution, or use a host with a hardware encoder"
         );
-        let bps: u32 = bitrate_bps.try_into().unwrap_or(u32::MAX);
         let cfg = EncoderConfig::new()
             .usage_type(UsageType::ScreenContentRealTime)
             .max_frame_rate(FrameRate::from_hz(fps.max(1) as f32))
             .rate_control_mode(RateControlMode::Bitrate)
-            .bitrate(BitRate::from_bps(bps))
+            .bitrate(BitRate::from_bps(library_bitrate(bitrate_bps, fps)))
             // The library's whole range. A minimum of 0 makes its screen mode use 26..=35
             // instead: too coarse a floor for a high target, too fine a ceiling for a low one.
             .qp(QpRange::new(12, 51))
@@ -108,7 +117,7 @@ impl OpenH264Encoder {
         let (w, h) = (width as usize, height as usize);
         tracing::info!(
             "openh264 software encoder: {width}x{height}@{fps} {} Mbps (Baseline, screen-content)",
-            bps / 1_000_000
+            bitrate_bps / 1_000_000
         );
         Ok(Self {
             enc,
@@ -579,6 +588,21 @@ mod tests {
             (target / 2..target * 3 / 2).contains(&spent),
             "{spent} bit/s for a target of {target}"
         );
+    }
+
+    /// Twice the frames per second is not twice the bitrate.
+    #[test]
+    fn a_rate_above_60_fps_spends_the_same_bitrate() {
+        let target = 1_000_000;
+        let (at_60, at_120) = (measured_bps(60, target), measured_bps(120, target));
+        assert!(
+            at_120 < at_60 * 3 / 2 && at_120 > at_60 / 2,
+            "{at_60} bit/s at 60 fps, {at_120} at 120"
+        );
+        assert_eq!(library_bitrate(10_000_000, 60), 10_000_000);
+        assert_eq!(library_bitrate(10_000_000, 30), 10_000_000);
+        assert_eq!(library_bitrate(10_000_000, 240), 2_500_000);
+        assert_eq!(library_bitrate(u64::MAX, 60), u32::MAX);
     }
 
     /// Portrait 2160×3840 is legal; `w <= 3840 && h <= 2160` would reject it.
