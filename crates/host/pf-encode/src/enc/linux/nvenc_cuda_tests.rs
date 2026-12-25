@@ -7,6 +7,135 @@ use crate::test_dmabuf::{
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use pf_zerocopy::cuda::{DeviceBuffer, PlaneLayout};
 
+/// A driver that accepts every call and encodes nothing.
+#[cfg(test)]
+mod stub {
+    use super::*;
+
+    macro_rules! accept {
+        ($($name:ident($($arg:ty),*);)*) => {$(
+            unsafe extern "C" fn $name($(_: $arg),*) -> nv::NVENCSTATUS {
+                nv::NVENCSTATUS::NV_ENC_SUCCESS
+            }
+        )*};
+    }
+    accept! {
+        init(*mut c_void, *mut nv::NV_ENC_INITIALIZE_PARAMS);
+        reconfigure(*mut c_void, *mut nv::NV_ENC_RECONFIGURE_PARAMS);
+        destroy(*mut c_void);
+        caps(*mut c_void, nv::GUID, *mut nv::NV_ENC_CAPS_PARAM, *mut core::ffi::c_int);
+        guid_count(*mut c_void, *mut u32);
+        guids(*mut c_void, *mut nv::GUID, u32, *mut u32);
+        preset(
+            *mut c_void, nv::GUID, nv::GUID, nv::NV_ENC_TUNING_INFO, *mut nv::NV_ENC_PRESET_CONFIG
+        );
+        create_bitstream(*mut c_void, *mut nv::NV_ENC_CREATE_BITSTREAM_BUFFER);
+        release(*mut c_void, *mut c_void);
+        lock(*mut c_void, *mut nv::NV_ENC_LOCK_BITSTREAM);
+        register(*mut c_void, *mut nv::NV_ENC_REGISTER_RESOURCE);
+        map(*mut c_void, *mut nv::NV_ENC_MAP_INPUT_RESOURCE);
+        picture(*mut c_void, *mut nv::NV_ENC_PIC_PARAMS);
+        invalidate(*mut c_void, u64);
+        streams(*mut c_void, *mut c_void, *mut c_void);
+    }
+
+    unsafe extern "C" fn open(
+        _: *mut nv::NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS,
+        out: *mut *mut c_void,
+    ) -> nv::NVENCSTATUS {
+        // SAFETY: the session passes a live out-param.
+        unsafe { out.write(ptr::NonNull::dangling().as_ptr()) };
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
+    }
+
+    static API: EncodeApi = EncodeApi {
+        open_encode_session_ex: open,
+        initialize_encoder: init,
+        reconfigure_encoder: reconfigure,
+        destroy_encoder: destroy,
+        get_encode_caps: caps,
+        get_encode_guid_count: guid_count,
+        get_encode_guids: guids,
+        get_encode_preset_config_ex: preset,
+        create_bitstream_buffer: create_bitstream,
+        destroy_bitstream_buffer: release,
+        lock_bitstream: lock,
+        unlock_bitstream: release,
+        register_resource: register,
+        unregister_resource: release,
+        map_input_resource: map,
+        unmap_input_resource: release,
+        encode_picture: picture,
+        invalidate_ref_frames: invalidate,
+        set_io_cuda_streams: streams,
+    };
+
+    /// A retrieve thread that has every access unit at once.
+    fn instant(_: usize, jobs: mpsc::Receiver<RetrieveJob>, done: DoneTx) {
+        for job in jobs {
+            let result = Ok((vec![0; 4], false));
+            let _ = done.send(RetrieveDone { bs: job.bs, result });
+        }
+    }
+
+    /// An encoder that has opened no session.
+    pub(super) fn closed(facts: Facts) -> NvencCudaEncoder {
+        let s = NvSession::new(&API, Codec::H265, 128, 128, 60, 1_000_000, 1);
+        NvencCudaEncoder::around(s, facts)
+    }
+
+    /// An encoder with its session open and pipelined. [`close`] it before it drops: the shell's
+    /// teardown calls the real driver.
+    pub(super) fn pipelined() -> NvencCudaEncoder {
+        let mut enc = closed(session_facts(8, false));
+        let target = OpenTarget {
+            device_type: nv::NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_CUDA,
+            device: ptr::null_mut(),
+        };
+        // SAFETY: the session is closed, and the stub reads no device.
+        unsafe { enc.s.open(target, 0) }.expect("open on the stub");
+        enc.s.create_bitstreams().expect("stub bitstreams");
+        enc.s.start_retrieve("stub-out", instant).expect("retrieve");
+        enc.s.finish_open();
+        enc
+    }
+
+    pub(super) fn close(mut enc: NvencCudaEncoder) {
+        enc.s.close(|_| {});
+    }
+
+    pub(super) fn encode(enc: &mut NvencCudaEncoder, pts_ns: u64) {
+        let input = EncodeInput {
+            reg: ptr::null_mut(),
+            pitch: 0,
+            event: ptr::null_mut(),
+            pts_ns,
+            hold: None,
+        };
+        // SAFETY: the session is open on the stub driver, which reads none of its arguments.
+        unsafe { enc.s.encode(input) }.expect("the stub takes every picture");
+    }
+}
+
+/// A pipelined session at its cap refuses the next frame until a poll takes an access unit, so
+/// the caller never waits inside `submit`.
+#[test]
+fn a_full_pipeline_refuses_the_next_submit() {
+    let mut enc = stub::pipelined();
+    for i in 0..async_inflight_cap() {
+        assert!(enc.can_submit(), "room for encode {i}");
+        stub::encode(&mut enc, i as u64);
+    }
+    assert!(!enc.can_submit(), "the cap is reached");
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while enc.poll().expect("poll").is_none() {
+        assert!(std::time::Instant::now() < limit, "no access unit");
+        std::thread::yield_now();
+    }
+    assert!(enc.can_submit(), "an access unit left");
+    stub::close(enc);
+}
+
 #[test]
 fn raw_source_hold_is_cloned_for_the_pending_encode() {
     let hold: pf_frame::FrameHold = std::sync::Arc::new(());

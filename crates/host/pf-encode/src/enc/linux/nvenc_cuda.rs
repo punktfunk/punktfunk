@@ -820,7 +820,12 @@ impl NvencCudaEncoder {
             blend_wanted: cursor_blend,
             stream_ordered_allowed: knobs.nvenc_stream_ordered,
         };
-        Ok(Self {
+        Ok(Self::around(s, facts))
+    }
+
+    /// The encoder around a session that has not opened.
+    fn around(s: NvSession, facts: Facts) -> Self {
+        Self {
             s,
             cu_ctx: ptr::null_mut(),
             facts,
@@ -848,7 +853,7 @@ impl NvencCudaEncoder {
             encoded: 0,
             held_to_one: false,
             rpc_us: 0,
-        })
+        }
     }
 
     fn step(&mut self, obs: Observation) -> Vec<Action> {
@@ -1685,8 +1690,8 @@ impl NvencCudaEncoder {
         // SAFETY: encode thread, top of a submit; the model rebuilds only a drained session.
         unsafe { self.act(Observation::SafePoint(self.session())) };
         self.ensure_session(captured, src)?;
-        // Two-thread backpressure: block on the oldest completion so this slot is free before
-        // reuse. Cap-deep instead of 1.
+        // Two-thread backpressure, for a caller that did not ask `can_submit`: block on the
+        // oldest completion, so this slot is free before its reuse.
         self.s.wait_below(async_inflight_cap())?;
         let input = match src {
             Source::Dmabuf(d) => self.direct_input(captured, d),
@@ -2191,6 +2196,12 @@ impl Encoder for NvencCudaEncoder {
     /// the wind-back.
     fn hold_to_one(&mut self, on: bool) {
         self.held_to_one = on && !async_retrieve_requested();
+    }
+
+    /// `false` while [`submit`](Encoder::submit) would wait for an encode in flight: the caller
+    /// polls and takes a newer frame instead.
+    fn can_submit(&self) -> bool {
+        !self.s.retrieving() || self.s.pending().len() < async_inflight_cap()
     }
 
     /// Every retrieve thread, this session's and a rebuild's, rings it after each AU.
