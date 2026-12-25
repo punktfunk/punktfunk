@@ -389,12 +389,13 @@ impl PadMenuScreen {
             return Some(MenuPulse::Boundary);
         };
         fx.cmds.push(self.command(PadAction::Step, Some(to as u8)));
-        Some(MenuPulse::Move)
+        let at = 100 * (to - 1) / (top - 1).max(1);
+        Some(MenuPulse::Adjust(at as u8))
     }
 
     /// Saves this pad's speaker volume as `f` maps the stored one, rebased on the store like
-    /// every write. `true` when it moved.
-    fn set_volume(&self, ctx: &mut Ctx, f: impl FnOnce(i32) -> i32) -> bool {
+    /// every write. Its cue is the volume it moved to, or a boundary where it stood.
+    fn set_volume(&self, ctx: &mut Ctx, f: impl FnOnce(i32) -> i32) -> MenuPulse {
         let mut moved = false;
         ctx.write(|c| {
             let now = c.settings.pad_speaker_volume(&self.key);
@@ -405,7 +406,10 @@ impl PadMenuScreen {
             }
             moved
         });
-        moved
+        match moved {
+            true => MenuPulse::Adjust(ctx.settings.pad_speaker_volume(&self.key)),
+            false => MenuPulse::Boundary,
+        }
     }
 
     /// Shared by pad and pointer. Adjust moves the volume and Player rows and is a boundary
@@ -458,14 +462,7 @@ impl PadMenuScreen {
             },
             ListMsg::Adjust(dir) => match self.row() {
                 Row::Player => self.step(dir, ctx, fx),
-                Row::SpeakerVolume => {
-                    let moved = self.set_volume(ctx, |v| v + dir * VOLUME_STEP);
-                    Some(if moved {
-                        MenuPulse::Move
-                    } else {
-                        MenuPulse::Boundary
-                    })
-                }
+                Row::SpeakerVolume => Some(self.set_volume(ctx, |v| v + dir * VOLUME_STEP)),
                 _ => Some(MenuPulse::Boundary),
             },
             ListMsg::None => pulse,
@@ -490,14 +487,14 @@ impl ScreenView for PadMenuScreen {
             if let Some(frac) = self.list.track_frac(i, p.x) {
                 self.list.cursor = i;
                 let steps = (f64::from(frac) * 100.0 / f64::from(VOLUME_STEP)).round() as i32;
-                self.set_volume(ctx, |_| steps * VOLUME_STEP);
+                fx.cue = Some(self.set_volume(ctx, |_| steps * VOLUME_STEP));
                 return true;
             }
         }
         let Some((msg, pulse)) = self.list.taken(p, self.rows.len()) else {
             return false;
         };
-        self.run(msg, pulse, ctx, fx);
+        fx.cue = self.run(msg, pulse, ctx, fx);
         true
     }
 
@@ -991,7 +988,7 @@ mod tests {
                 to: Some(1),
             }]
         );
-        assert!(matches!(pulse, Some(MenuPulse::Move)));
+        assert_eq!(pulse, Some(MenuPulse::Adjust(0)), "the first number");
         let (cmds, _) = step(MenuDir::Right, &mut s, &mut ctx);
         assert!(matches!(
             &cmds[..],
@@ -1120,7 +1117,7 @@ mod tests {
         assert!(fx.nav.is_none() && fx.cmds.is_empty());
 
         let left = s.menu(MenuEvent::Move(MenuDir::Left), &mut ctx, &mut fx);
-        assert!(matches!(left, Some(MenuPulse::Move)));
+        assert_eq!(left, Some(MenuPulse::Adjust(90)));
         assert_eq!(ctx.settings.pad_speaker_volume(&pad().key), 90);
         assert_eq!(ctx.settings.pads[&pad().key].speaker_volume, Some(90));
         assert_eq!(

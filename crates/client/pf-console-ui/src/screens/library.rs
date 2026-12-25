@@ -1945,12 +1945,12 @@ impl ScreenView for LibraryScreen {
             PointerKind::Scroll { up } => {
                 // One cover on a focused shelf. Elsewhere a notch is Up or Down on the pad:
                 // a line above the grid, a row inside it, and the line above from its top row.
-                if self.view_mode == LibraryView::Shelf && self.zone == Zone::Grid {
-                    self.step(if up { -1 } else { 1 }, false);
+                fx.cue = if self.view_mode == LibraryView::Shelf && self.zone == Zone::Grid {
+                    self.step(if up { -1 } else { 1 }, false)
                 } else {
                     let dir = if up { MenuDir::Up } else { MenuDir::Down };
-                    self.menu(MenuEvent::Move(dir), ctx, fx);
-                }
+                    self.menu(MenuEvent::Move(dir), ctx, fx)
+                };
                 true
             }
             // Hover focuses, so the press that follows opens the card rather than reaching
@@ -1971,20 +1971,22 @@ impl ScreenView for LibraryScreen {
             }
             PointerKind::Press => {
                 if let Some(ok) = self.zone_pointer(p, true) {
-                    if ok {
-                        self.menu(MenuEvent::Confirm, ctx, fx);
-                    }
+                    fx.cue = match ok {
+                        true => self.menu(MenuEvent::Confirm, ctx, fx),
+                        false => Some(MenuPulse::Move),
+                    };
                     return true;
                 }
                 match self.card_under(p) {
                     Some(i) if i == self.cursor as usize && self.zone == Zone::Grid => {
-                        self.menu(MenuEvent::Confirm, ctx, fx);
+                        fx.cue = self.menu(MenuEvent::Confirm, ctx, fx);
                         true
                     }
                     Some(i) => {
                         self.cursor = i as i32;
                         self.zone = Zone::Grid;
                         self.seat_grid_col();
+                        fx.cue = Some(MenuPulse::Move);
                         true
                     }
                     None => false,

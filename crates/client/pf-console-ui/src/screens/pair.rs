@@ -317,8 +317,9 @@ impl ScreenView for PairScreen {
     /// Raised keyboard is modal: hits on it stay here; a press outside closes it rather
     /// than reaching the row underneath.
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let tray = (self.open())
-            .and_then(|(f, keyboard, text)| keyboard.pointer(p, ctx.device, text, Self::admits(f)));
+        let tray = self.open().and_then(|(f, keyboard, text)| {
+            keyboard.pointer(p, ctx.device, text, Self::admits(f), &mut fx.cue)
+        });
         if let Some(entry) = tray {
             if entry.is_some_and(|e| e != Entry::Stay) {
                 self.editing = None;
@@ -329,7 +330,7 @@ impl ScreenView for PairScreen {
         let Some((msg, pulse)) = self.list.taken(p, roles.len()) else {
             return false;
         };
-        self.activate(msg, pulse, &roles, ctx, fx);
+        fx.cue = self.activate(msg, pulse, &roles, ctx, fx);
         true
     }
 

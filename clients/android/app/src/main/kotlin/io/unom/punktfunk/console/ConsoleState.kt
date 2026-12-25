@@ -2,6 +2,7 @@ package io.unom.punktfunk.console
 
 import io.unom.punktfunk.HostServices
 import io.unom.punktfunk.Settings
+import io.unom.punktfunk.kit.Feel
 import io.unom.punktfunk.models.ActiveSession
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CoroutineScope
@@ -41,7 +42,7 @@ internal class ConsoleState {
     var onSettingsChange: ((Settings) -> Unit)? = null
     var onQuit: (() -> Unit)? = null
     var onPadAction: ((org.json.JSONObject) -> Unit)? = null
-    var onPulse: ((String) -> Unit)? = null
+    var onFeel: ((Feel) -> Unit)? = null
 
     /** The console's focus, in words, whenever it changes — the shell speaks it to TalkBack. */
     var onAnnounce: ((String) -> Unit)? = null

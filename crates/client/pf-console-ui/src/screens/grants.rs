@@ -70,15 +70,17 @@ impl GrantsScreen {
         };
         match (row, msg) {
             (_, ListMsg::None) => pulse,
-            (PadRow::Sc2Switch, ListMsg::Activate) => {
-                ctx.write(|c| rows::adjust(RowId::Sc2Passthrough, 1, true, c));
-                pulse
-            }
-            (PadRow::Sc2Switch, ListMsg::Adjust(delta)) => {
-                match ctx.write(|c| rows::adjust(RowId::Sc2Passthrough, delta, false, c)) {
-                    true => Some(MenuPulse::Move),
-                    false => Some(MenuPulse::Boundary),
-                }
+            (PadRow::Sc2Switch, msg) => {
+                let (delta, wrap) = match msg {
+                    ListMsg::Adjust(delta) => (delta, false),
+                    _ => (1, true),
+                };
+                Some(
+                    match ctx.write(|c| rows::adjust(RowId::Sc2Passthrough, delta, wrap, c)) {
+                        true => rows::step_cue(RowId::Sc2Passthrough, ctx),
+                        false => MenuPulse::Boundary,
+                    },
+                )
             }
             (_, ListMsg::Adjust(_)) => Some(MenuPulse::Boundary),
             (PadRow::Grant(action), ListMsg::Activate) => ask(action, fx),
@@ -125,7 +127,7 @@ impl ScreenView for GrantsScreen {
         let Some((msg, pulse)) = self.list.taken(p, self.rows(ctx).len()) else {
             return false;
         };
-        self.run(msg, pulse, ctx, fx);
+        fx.cue = self.run(msg, pulse, ctx, fx);
         true
     }
 

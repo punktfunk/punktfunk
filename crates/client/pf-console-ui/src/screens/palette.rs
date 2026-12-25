@@ -105,7 +105,7 @@ impl ScreenView for PaletteScreen {
         self.tree.drag(Id::new(GRID, 0), p)
     }
 
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, _fx: &mut Outbox) -> bool {
+    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
         match p.kind {
             PointerKind::Scroll { up } => {
                 let step = if up { -80.0 } else { 80.0 };
@@ -124,11 +124,12 @@ impl ScreenView for PaletteScreen {
             },
             PointerKind::Press => match self.card_at(p) {
                 Some(i) if i == self.cursor => {
-                    self.apply(ctx);
+                    fx.cue = self.apply(ctx);
                     true
                 }
                 Some(i) => {
                     self.cursor = i;
+                    fx.cue = Some(MenuPulse::Move);
                     true
                 }
                 None => false,

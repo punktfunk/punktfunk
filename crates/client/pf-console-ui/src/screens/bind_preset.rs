@@ -139,7 +139,7 @@ impl ScreenView for BindPresetScreen {
         let Some((msg, pulse)) = self.list.taken(p, self.len()) else {
             return false;
         };
-        self.choose(msg, pulse, ctx, fx);
+        fx.cue = self.choose(msg, pulse, ctx, fx);
         true
     }
 

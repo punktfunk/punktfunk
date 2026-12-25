@@ -9,6 +9,7 @@ use crate::store::PresetEntry;
 use crate::widgets::RowSpec;
 use pf_client_core::audio_format::{surround_over_limit, AUDIO_FORMATS, AUDIO_FORMAT_OPUS};
 use pf_client_core::display_targets::{host_screen_choices, HostScreenChoice, Targets};
+use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::presets::SettingsOverlay;
 use pf_client_core::settings::Label;
 use pf_client_core::start;
@@ -2553,6 +2554,30 @@ pub fn adjust(id: RowId, delta: i32, wrap: bool, ctx: &mut Ctx) -> bool {
         _ => unreachable!("{id:?} has no step"),
     }
     .is_some()
+}
+
+/// The cue of the step row `id` just took: a switch's new state, or how far along its choices
+/// the value now stands. It counts the steps left either way on a copy of the settings.
+pub(crate) fn step_cue(id: RowId, ctx: &Ctx) -> MenuPulse {
+    // More than any row has choices, so a row that never ends still answers.
+    const MOST: usize = 200;
+    let left = |delta| {
+        let mut settings = ctx.settings.clone();
+        let mut ctx = Ctx {
+            settings: &mut settings,
+            ..*ctx
+        };
+        (0..MOST)
+            .take_while(|_| adjust(id, delta, false, &mut ctx))
+            .count()
+    };
+    let (below, above) = (left(-1), left(1));
+    let switch = matches!(id.extra(), Some(Extra::Bool(..) | Extra::Flag(..)))
+        || matches!(id, RowId::PadSpeaker | RowId::ReduceUiResolution);
+    match switch {
+        true => MenuPulse::Toggle(below > 0),
+        false => MenuPulse::Adjust((100 * below / (below + above).max(1)) as u8),
+    }
 }
 
 /// Clamp when adjusting, wrap when cycling. Unknown current value snaps to first.

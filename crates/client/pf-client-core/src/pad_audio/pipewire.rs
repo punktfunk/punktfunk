@@ -545,6 +545,23 @@ pub fn correlate_pad_sink() -> anyhow::Result<String> {
     }
 }
 
+/// The sink a menu cue plays on: one with four channels as the pad's card is set now. A menu
+/// leaves the card's profile alone, because a move makes the card's sinks anew and cuts off
+/// whatever plays there. Two wired pads look alike in the graph, so with two there is none.
+fn correlate_menu_sink() -> anyhow::Result<String> {
+    let (sinks, cards) = walk_graph()?;
+    if cards.iter().filter(|c| c.ds5).count() > 1 {
+        anyhow::bail!("more than one DualSense sound card in the PipeWire graph");
+    }
+    match pick_pad_sink(&sinks, &cards) {
+        Some(PadSinkPick::Node(name)) => Ok(pin_picked(name, &sinks)),
+        Some(PadSinkPick::NeedsProfile(_)) => {
+            anyhow::bail!("the DualSense card is not in a four-channel profile")
+        }
+        None => anyhow::bail!("no DualSense sound card in the PipeWire graph"),
+    }
+}
+
 /// `punktfunk-session --pad-audio-test`: print correlation, then a tone so silence is
 /// "nothing arrives" vs "graph folded it" vs "firmware muted". 200 Hz on the coil pair
 /// (channels 3/4), speaker silent unless asked. Buzz means everything below the plane is good.
@@ -642,8 +659,16 @@ pub(super) struct PadOut {
 
 impl PadOut {
     pub(super) fn open() -> anyhow::Result<PadOut> {
+        PadOut::on(correlate_pad_sink()?)
+    }
+
+    /// For the menu's cues ([`correlate_menu_sink`]). The graph does not know a pad's HID path.
+    pub(super) fn open_for_menu(_hid_path: &str) -> anyhow::Result<PadOut> {
+        PadOut::on(correlate_menu_sink()?)
+    }
+
+    fn on(target: String) -> anyhow::Result<PadOut> {
         use anyhow::Context;
-        let target = correlate_pad_sink()?;
         tracing::info!(sink = %target, "pad-audio sink matched");
         // 64 × 5 ms slack; recycle pool keeps steady state allocation-free.
         let (pcm_tx, pcm_rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(64);

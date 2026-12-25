@@ -158,6 +158,26 @@ fn type_into(text: &mut String, ch: char, admits: impl Fn(&str, char) -> bool) -
     ok
 }
 
+/// What a struck key did to the open field over `text`, and its cue: a key that `admits`
+/// refuses, or a delete with nothing left, is a boundary.
+fn typed(
+    (msg, pulse): (KeyMsg, Option<MenuPulse>),
+    text: &mut String,
+    admits: impl Fn(&str, char) -> bool,
+) -> (Entry, Option<MenuPulse>) {
+    let landed = match msg {
+        KeyMsg::Type(c) => type_into(text, c, admits),
+        KeyMsg::Backspace => text.pop().is_some(),
+        KeyMsg::Done => return (Entry::Done, pulse),
+        KeyMsg::None => return (Entry::Stay, pulse),
+    };
+    let pulse = match landed {
+        true => MenuPulse::Key,
+        false => MenuPulse::Boundary,
+    };
+    (Entry::Stay, Some(pulse))
+}
+
 /// SDL text (a hardware keyboard, or Steam's under gamescope) into an open field, one
 /// character at a time through `admits`. A full-width form the field refuses (`１` in a
 /// PIN) is typed as its ASCII twin: a CJK input method writes those by default.
@@ -277,7 +297,7 @@ impl Keyboard {
             Key::Char(c) => (KeyMsg::Type(c), None),
             Key::Shift => {
                 self.shift = !shift;
-                (KeyMsg::None, Some(MenuPulse::Move))
+                (KeyMsg::None, Some(MenuPulse::Key))
             }
             Key::Layer => {
                 self.layer = match self.layer {
@@ -288,7 +308,7 @@ impl Keyboard {
                 let rows = key_rows(self.layer);
                 self.row = self.row.min(rows.len() - 1);
                 self.col = self.col.min(rows[self.row].len() - 1);
-                (KeyMsg::None, Some(MenuPulse::Move))
+                (KeyMsg::None, Some(MenuPulse::Key))
             }
             Key::Space => (KeyMsg::Type(' '), None),
             Key::Backspace => (KeyMsg::Backspace, None),
@@ -369,7 +389,7 @@ impl Keyboard {
         admits: impl Fn(&str, char) -> bool,
     ) -> (Entry, Option<MenuPulse>) {
         if ev == MenuEvent::Back {
-            return (Entry::Close, Some(MenuPulse::Confirm));
+            return (Entry::Close, Some(MenuPulse::Back));
         }
         if system {
             return match ev {
@@ -377,45 +397,22 @@ impl Keyboard {
                 _ => (Entry::Stay, None),
             };
         }
-        let moved = |ok: bool| {
-            Some(if ok {
-                MenuPulse::Move
-            } else {
-                MenuPulse::Boundary
-            })
-        };
-        match self.menu(ev) {
-            (KeyMsg::Type(c), _) => (Entry::Stay, moved(type_into(text, c, admits))),
-            (KeyMsg::Backspace, _) => (Entry::Stay, moved(text.pop().is_some())),
-            (KeyMsg::Done, _) => (Entry::Done, Some(MenuPulse::Confirm)),
-            (KeyMsg::None, pulse) => (Entry::Stay, pulse),
-        }
+        typed(self.menu(ev), text, admits)
     }
 
     /// A pointer while the tray is up over `text`. The tray is modal: a press outside it
     /// closes the field rather than reaching the row underneath. `None` for a hover
-    /// outside, which nothing takes.
+    /// outside, which nothing takes. A press answers with its cue, as [`Self::edit_menu`] does.
     pub(crate) fn edit_pointer(
         &mut self,
         p: Pointer,
         text: &mut String,
         admits: impl Fn(&str, char) -> bool,
-    ) -> Option<Entry> {
+    ) -> Option<(Entry, Option<MenuPulse>)> {
         if !self.covers(p) {
-            return p.press().then_some(Entry::Close);
+            return (p.press()).then_some((Entry::Close, Some(MenuPulse::Back)));
         }
-        Some(match self.pointer(p).0 {
-            KeyMsg::Type(c) => {
-                type_into(text, c, admits);
-                Entry::Stay
-            }
-            KeyMsg::Backspace => {
-                text.pop();
-                Entry::Stay
-            }
-            KeyMsg::Done => Entry::Done,
-            KeyMsg::None => Entry::Stay,
-        })
+        Some(typed(self.pointer(p), text, admits))
     }
 
     /// Tray height in design units (pre-`k`), for layout above it: its rows of keys with their
@@ -787,7 +784,7 @@ impl KeyTray {
                     Some(MenuPulse::Confirm),
                 )
             }
-            MenuEvent::Back | MenuEvent::Secondary => (TrayMsg::Close, Some(MenuPulse::Confirm)),
+            MenuEvent::Back | MenuEvent::Secondary => (TrayMsg::Close, Some(MenuPulse::Back)),
             _ => (TrayMsg::None, None),
         }
     }
@@ -889,7 +886,7 @@ mod tests {
     /// Done and the D-pad types nothing. OK types the focused key through the field's rule.
     #[test]
     fn an_open_field_routes_back_done_and_the_system_keyboard() {
-        use MenuPulse::{Boundary, Confirm, Move};
+        use MenuPulse::{Back, Boundary, Confirm};
         let (mut kb, mut text) = (Keyboard::new(), String::new());
         let any = |_: &str, _: char| true;
         let none = |_: &str, _: char| false;
@@ -898,11 +895,11 @@ mod tests {
         };
         assert!(matches!(
             ev(MenuEvent::Back, false, any),
-            (Entry::Close, Some(Confirm))
+            (Entry::Close, Some(Back))
         ));
         assert!(matches!(
             ev(MenuEvent::Back, true, any),
-            (Entry::Close, Some(Confirm))
+            (Entry::Close, Some(Back))
         ));
         assert!(matches!(
             ev(MenuEvent::Secondary, false, any),
@@ -920,11 +917,11 @@ mod tests {
         ));
         assert!(matches!(
             ev(MenuEvent::Confirm, false, any),
-            (Entry::Stay, Some(Move))
+            (Entry::Stay, Some(MenuPulse::Key))
         ));
         assert!(matches!(
             ev(MenuEvent::Tertiary, false, any),
-            (Entry::Stay, Some(Move))
+            (Entry::Stay, Some(MenuPulse::Key))
         ));
         assert!(matches!(
             ev(MenuEvent::Tertiary, false, any),
@@ -984,7 +981,7 @@ mod tests {
         assert_eq!((k.row, k.col), (4, 1));
         assert!(matches!(
             k.menu(MenuEvent::Confirm),
-            (KeyMsg::None, Some(MenuPulse::Move))
+            (KeyMsg::None, Some(MenuPulse::Key))
         ));
         k.menu(MenuEvent::Move(MenuDir::Left));
         for _ in 0..3 {
@@ -1260,7 +1257,8 @@ mod tests {
             t.menu(MenuEvent::Move(MenuDir::Left)),
             (TrayMsg::None, Some(MenuPulse::Boundary))
         ));
-        assert_eq!(t.menu(MenuEvent::Back).0, TrayMsg::Close);
+        let closed = t.menu(MenuEvent::Back);
+        assert_eq!(closed, (TrayMsg::Close, Some(MenuPulse::Back)));
     }
 
     #[test]

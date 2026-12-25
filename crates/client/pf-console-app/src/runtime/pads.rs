@@ -8,7 +8,7 @@
 
 use std::time::Instant;
 
-use pf_client_core::menu_nav::{MenuEvent, MenuNav, MenuSample};
+use pf_client_core::menu_nav::{ring_sector, MenuEvent, MenuNav, MenuSample, BUTTON_EVENTS};
 use pf_client_core::overlay_actions::{OverlayConfig, Shortcut, SlotId};
 use pf_client_core::ring::RingCommand;
 use pf_client_core::shortcuts::{
@@ -472,6 +472,17 @@ pub fn menu_sample(batch: &[PadSample], face: [u32; 4]) -> MenuSample {
     out
 }
 
+/// Whether `s` alone makes the menu event `ev`. `false` where a stick halfway back repeats its
+/// direction: the synthesizer holds one past the point where a new one starts.
+fn makes(s: &PadSample, face: [u32; 4], ev: MenuEvent) -> bool {
+    let own = menu_sample(std::slice::from_ref(s), face);
+    match ev {
+        MenuEvent::Move(dir) => MenuNav::resolve_dir(&own) == Some(dir),
+        MenuEvent::Sector(slot) => slot.is_some() && ring_sector(own.lx, own.ly, slot) == slot,
+        press => (own.buttons.iter().zip(BUTTON_EVENTS)).any(|(&down, ev)| down && ev == press),
+    }
+}
+
 /// A pad's `PadInfo::id`, by which the console names the one it tests.
 pub fn pad_id(s: &PadSample) -> String {
     format!("slot{}", s.slot)
@@ -530,6 +541,8 @@ pub struct MenuPads {
     nav: MenuNav,
     /// The wire bits under the A, B, X and Y labels.
     face: [u32; 4],
+    /// The slot of the pad that made the last menu event.
+    acted: Option<u8>,
     /// The last reading sent; `None` while the test is off.
     test_last: Option<PadTestState>,
     /// Held as the test began, kept out of it until let go. An A that opened it on a pad whose
@@ -542,6 +555,7 @@ impl MenuPads {
         Self {
             nav: MenuNav::new(),
             face,
+            acted: None,
             test_last: None,
             test_hide: 0,
         }
@@ -560,7 +574,12 @@ impl MenuPads {
     ) -> Option<PadTestState> {
         if !testing {
             self.test_last = None;
+            let first = out.len();
             self.nav.poll(&menu_sample(batch, self.face), now, out);
+            for &ev in &out[first..] {
+                let pad = batch.iter().find(|s| makes(s, self.face, ev));
+                self.acted = pad.map(|s| s.slot).or(self.acted);
+            }
             return None;
         }
         self.nav.reset();
@@ -575,6 +594,11 @@ impl MenuPads {
         }
         self.test_last = Some(state.clone());
         Some(state)
+    }
+
+    /// The pad that made the last menu event, while it is still in `batch`.
+    pub fn acted<'a>(&self, batch: &'a [PadSample]) -> Option<&'a PadSample> {
+        batch.iter().find(|s| Some(s.slot) == self.acted)
     }
 }
 
@@ -1338,6 +1362,34 @@ mod tests {
         );
         pads.poll(&[pad(a)], false, None, t, &mut out);
         assert_eq!(out, [MenuEvent::Confirm], "the menu has the pads back");
+    }
+
+    /// Buttons, the D-pad and either deflection of the stick name the pad they came from; a
+    /// repeat of a stick on its way back stays with the pad that made the move.
+    #[test]
+    fn the_pad_that_acted_is_named() {
+        let mut pads = MenuPads::new(NX_FACE);
+        let t = Instant::now();
+        let [a, ..] = NX_FACE;
+        let mut acted = |first: PadSample, second: PadSample, at: Duration| {
+            let (batch, mut out) = ([first, PadSample { slot: 1, ..second }], Vec::new());
+            pads.poll(&batch, false, None, t + at, &mut out);
+            (out, pads.acted(&batch).map(|s| s.slot))
+        };
+        let stick = |lx| PadSample { lx, ..pad(0) };
+        let right = MenuEvent::Move(MenuDir::Right);
+        assert_eq!(acted(pad(0), pad(0), Duration::ZERO), (vec![], None));
+        let (out, slot) = acted(pad(0), pad(a), Duration::ZERO);
+        assert_eq!((out, slot), (vec![MenuEvent::Confirm], Some(1)));
+        let (out, slot) = acted(pad(gamepad::BTN_DPAD_RIGHT), pad(0), Duration::ZERO);
+        assert_eq!((out, slot), (vec![right], Some(0)));
+        acted(pad(0), pad(0), Duration::ZERO);
+        let (out, slot) = acted(pad(0), stick(30_000), Duration::ZERO);
+        assert!(out.contains(&right));
+        assert_eq!(slot, Some(1));
+        let (out, slot) = acted(pad(0), stick(12_000), Duration::from_secs(1));
+        assert_eq!((out, slot), (vec![right], Some(1)), "a repeat");
+        assert!(pads.acted(&[pad(0)]).is_none(), "the pad left");
     }
 
     #[test]

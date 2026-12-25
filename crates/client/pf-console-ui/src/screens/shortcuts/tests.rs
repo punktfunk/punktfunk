@@ -301,7 +301,7 @@ fn the_row_offers_no_hold_for_a_key_and_no_press_for_one_button() {
     assert_eq!(fires.value.as_deref(), Some(c::shortcuts_fires_press()));
     let mut fx = Outbox::default();
     let pulse = with(&device, &store, |ctx| {
-        row.adjust(Field::FiresOn, 1, ctx, &mut fx)
+        row.step(Field::FiresOn, Some(true), ctx, &mut fx)
     });
     assert!(matches!(pulse, MenuPulse::Boundary));
     assert!(!row.draft.trigger.hold());
@@ -325,7 +325,7 @@ fn the_row_offers_no_hold_for_a_key_and_no_press_for_one_button() {
     assert!(!fires.enabled && !fires.adjustable);
     assert_eq!(fires.note.as_deref(), Some(c::shortcuts_one_button_hold()));
     let pulse = with(&device, &store, |ctx| {
-        row.adjust(Field::FiresOn, -1, ctx, &mut fx)
+        row.step(Field::FiresOn, Some(false), ctx, &mut fx)
     });
     assert!(matches!(pulse, MenuPulse::Boundary));
     let last = saved(&store).bindings.pop().unwrap();

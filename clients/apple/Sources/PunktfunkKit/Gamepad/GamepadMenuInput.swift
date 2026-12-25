@@ -157,6 +157,9 @@ public final class GamepadMenuInput {
     private var wasMenuPressed = false
     /// The pads that steered the last poll. When they change, what they hold is adopted.
     private var steered: [Int32] = []
+    /// The controller that raised the last event, by the player rules' handle: where its haptic
+    /// cue plays. Nil before the first event.
+    public private(set) var acted: Int32?
     /// The pads pressing at the last poll: the rules hear each press once, on its rising edge.
     private var pressing: Set<Int32> = []
 
@@ -283,16 +286,21 @@ public final class GamepadMenuInput {
             return
         }
 
-        edge(pad.confirm, &wasConfirmPressed) { onConfirm?() }
-        edge(pad.secondary, &wasSecondaryPressed) { onSecondary?() }
-        edge(pad.tertiary, &wasTertiaryPressed) { onTertiary?() }
-        edge(pad.back, &wasBackPressed) { onBack?() }
-        edge(pad.leftShoulder, &wasLeftShoulderPressed) { onShoulder?(false) }
-        edge(pad.rightShoulder, &wasRightShoulderPressed) { onShoulder?(true) }
-        let menuBy = steer.first { $0.pad.menu }?.id ?? 0
-        edge(pad.menu, &wasMenuPressed) { onMenu?(menuBy) }
+        edge(\.confirm, of: steer, &wasConfirmPressed) { _ in onConfirm?() }
+        edge(\.secondary, of: steer, &wasSecondaryPressed) { _ in onSecondary?() }
+        edge(\.tertiary, of: steer, &wasTertiaryPressed) { _ in onTertiary?() }
+        edge(\.back, of: steer, &wasBackPressed) { _ in onBack?() }
+        edge(\.leftShoulder, of: steer, &wasLeftShoulderPressed) { _ in onShoulder?(false) }
+        edge(\.rightShoulder, of: steer, &wasRightShoulderPressed) { _ in onShoulder?(true) }
+        edge(\.menu, of: steer, &wasMenuPressed) { onMenu?($0) }
 
-        updateDirection(directionFrom(pad))
+        let direction = directionFrom(pad)
+        if direction != nil, direction != currentDirection,
+            let by = steer.first(where: { directionFrom($0.pad) == direction })
+        {
+            acted = by.id
+        }
+        updateDirection(direction)
     }
 
     /// Every pad this reads this tick, by the player rules' handle. The SC2 reader's pad is one
@@ -318,10 +326,18 @@ public final class GamepadMenuInput {
     /// Whether a pad that drives these menus holds B, polled while the input test has the pads.
     public var backHeld: Bool { livePads().contains { $0.pad.back } }
 
-    /// Fire `action` on the rising edge of `pressed`, tracking the last state in `was`.
-    private func edge(_ pressed: Bool, _ was: inout Bool, _ action: () -> Void) {
-        if pressed, !was { action() }
-        was = pressed
+    /// Fire `action` with the handle of the controller that pressed `button`, once it is down on
+    /// any of `pads` and was up on all. `was` tracks the last state.
+    private func edge(
+        _ button: KeyPath<Snapshot, Bool>, of pads: [(id: Int32, pad: Snapshot)],
+        _ was: inout Bool, _ action: (Int32) -> Void
+    ) {
+        let by = pads.first { $0.pad[keyPath: button] }?.id
+        if let by, !was {
+            acted = by
+            action(by)
+        }
+        was = by != nil
     }
 
     /// The current requested direction: the left stick is the primary/natural input; the dpad is

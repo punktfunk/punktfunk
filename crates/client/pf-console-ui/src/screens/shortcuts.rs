@@ -308,9 +308,10 @@ impl ScreenView for ShortcutsScreen {
         let lines = self.lines(ctx);
         let (msg, pulse) = self.list.pointer(p, lines.len());
         if let (ListMsg::Activate, Some(&(line, _))) = (&msg, lines.get(self.list.cursor)) {
-            self.activate(line, ctx, fx);
+            fx.cue = self.activate(line, ctx, fx);
             return true;
         }
+        fx.cue = pulse;
         msg != ListMsg::None || pulse.is_some()
     }
 
@@ -738,14 +739,15 @@ impl ShortcutRowScreen {
         Some(c::shortcuts_identical_replace(keys, action))
     }
 
-    fn toggle_modifier(&mut self, i: usize, on: Option<bool>) -> bool {
+    /// The modifier's new state; `None` where it stays.
+    fn toggle_modifier(&mut self, i: usize, on: Option<bool>) -> Option<bool> {
         let Trigger::Key { modifiers, .. } = &mut self.draft.trigger else {
-            return false;
+            return None;
         };
         let was = modifiers.iter().any(|m| m == MODIFIERS[i]);
         let want = on.unwrap_or(!was);
         if want == was {
-            return false;
+            return None;
         }
         let mut set: Vec<&str> = modifiers.iter().map(String::as_str).collect();
         if want {
@@ -757,20 +759,48 @@ impl ShortcutRowScreen {
             .filter(|m| set.contains(m))
             .map(|m| m.to_string())
             .collect();
-        true
+        Some(want)
     }
 
-    /// Press or Hold. One button is always a hold, and a key always a press.
-    fn set_hold(&mut self, hold: Option<bool>) -> bool {
+    /// Press or Hold, the first and the last of two choices; `None` where it stays. One button
+    /// is always a hold, and a key always a press.
+    fn set_hold(&mut self, hold: Option<bool>) -> Option<bool> {
         let Trigger::Pad { buttons, hold: was } = &mut self.draft.trigger else {
-            return false;
+            return None;
         };
         let want = hold.unwrap_or(!*was);
         if buttons.len() == 1 || want == *was {
-            return false;
+            return None;
         }
         *was = want;
-        true
+        Some(want)
+    }
+
+    /// The step field `field` takes toward `on`, or its flip: its cue, and the draft saved.
+    fn step(
+        &mut self,
+        field: Field,
+        on: Option<bool>,
+        ctx: &mut Ctx,
+        fx: &mut Outbox,
+    ) -> MenuPulse {
+        let cue = match field {
+            Field::Modifier(i) => self.toggle_modifier(i, on).map(MenuPulse::Toggle),
+            Field::FiresOn => {
+                (self.set_hold(on)).map(|hold| MenuPulse::Adjust(100 * u8::from(hold)))
+            }
+            _ => None,
+        };
+        let Some(cue) = cue else {
+            return MenuPulse::Boundary;
+        };
+        self.commit(None, ctx, fx);
+        cue
+    }
+
+    /// A sheet or a tray is up over the rows.
+    fn covered(&self) -> bool {
+        self.picker.is_some() || self.tray.is_some() || self.recorder.is_some()
     }
 
     fn activate(&mut self, field: Field, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
@@ -784,16 +814,7 @@ impl ShortcutRowScreen {
                 Trigger::Key { .. } => self.open_tray(Tray::Keys),
             },
             Field::Choose => self.open_tray(Tray::Buttons),
-            Field::Modifier(i) => {
-                self.toggle_modifier(i, None);
-                self.commit(None, ctx, fx);
-            }
-            Field::FiresOn => {
-                if !self.set_hold(None) {
-                    return Some(MenuPulse::Boundary);
-                }
-                self.commit(None, ctx, fx);
-            }
+            Field::Modifier(_) | Field::FiresOn => return Some(self.step(field, None, ctx, fx)),
             Field::Remove => self.remove(ctx, fx),
             Field::Replace => {
                 self.commit(self.replace, ctx, fx);
@@ -806,7 +827,10 @@ impl ShortcutRowScreen {
                 self.revert(ctx);
             }
         }
-        Some(MenuPulse::Confirm)
+        Some(match self.covered() {
+            true => MenuPulse::Open,
+            false => MenuPulse::Confirm,
+        })
     }
 
     /// Leaves the question on the trigger the list holds for this row, at Press.
@@ -820,36 +844,32 @@ impl ShortcutRowScreen {
         }
     }
 
-    fn adjust(&mut self, field: Field, delta: i32, ctx: &mut Ctx, fx: &mut Outbox) -> MenuPulse {
-        let moved = match field {
-            Field::Modifier(i) => self.toggle_modifier(i, Some(delta > 0)),
-            Field::FiresOn => self.set_hold(Some(delta > 0)),
-            _ => false,
-        };
-        if !moved {
-            return MenuPulse::Boundary;
-        }
-        self.commit(None, ctx, fx);
-        MenuPulse::Move
-    }
-
+    /// A picker event: it closes on a pick or on Back. A new binding's pick goes on to its
+    /// buttons or keys.
     fn picked(&mut self, picked: Picked, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        match picked {
+        let id = match picked {
             Picked::Stay(pulse) => return pulse,
-            // Leaving the first pick of a new binding leaves the binding.
-            Picked::Closed if self.draft.action == no_action() => fx.pop(),
-            Picked::Closed => {}
-            Picked::Chose(id) => {
-                let new = self.draft.action == no_action();
-                self.draft.action = Action::parse(&id);
-                self.commit(None, ctx, fx);
-                if new {
-                    self.ask_trigger(ctx);
+            Picked::Closed => {
+                // Leaving the first pick of a new binding leaves the binding.
+                if self.draft.action == no_action() {
+                    fx.pop();
                 }
+                self.picker = None;
+                return Some(MenuPulse::Back);
             }
-        }
+            Picked::Chose(id) => id,
+        };
+        let new = self.draft.action == no_action();
+        self.draft.action = Action::parse(&id);
+        self.commit(None, ctx, fx);
         self.picker = None;
-        Some(MenuPulse::Confirm)
+        if new {
+            self.ask_trigger(ctx);
+        }
+        Some(match self.covered() {
+            true => MenuPulse::Open,
+            false => MenuPulse::Confirm,
+        })
     }
 
     fn tray_msg(&mut self, msg: TrayMsg, ctx: &mut Ctx, fx: &mut Outbox) {
@@ -940,7 +960,7 @@ impl ScreenView for ShortcutRowScreen {
         if self.recorder.is_some() {
             if ev == MenuEvent::Back {
                 self.recorder = None;
-                return Some(MenuPulse::Confirm);
+                return Some(MenuPulse::Back);
             }
             return None;
         }
@@ -959,7 +979,7 @@ impl ScreenView for ShortcutRowScreen {
         if ev == MenuEvent::Back {
             if self.replace.take().is_some() {
                 self.revert(ctx);
-                return Some(MenuPulse::Confirm);
+                return Some(MenuPulse::Back);
             }
             fx.pop();
             return None;
@@ -969,7 +989,7 @@ impl ScreenView for ShortcutRowScreen {
         let field = fields.get(self.list.cursor).copied();
         match (msg, field) {
             (ListMsg::Activate, Some(f)) => self.activate(f, ctx, fx),
-            (ListMsg::Adjust(d), Some(f)) => Some(self.adjust(f, d, ctx, fx)),
+            (ListMsg::Adjust(d), Some(f)) => Some(self.step(f, Some(d > 0), ctx, fx)),
             _ => pulse,
         }
     }
@@ -981,7 +1001,7 @@ impl ScreenView for ShortcutRowScreen {
         }
         if let Some(pk) = self.picker.as_mut() {
             let picked = pk.pointer(p);
-            self.picked(picked, ctx, fx);
+            fx.cue = self.picked(picked, ctx, fx);
             return true;
         }
         if let Some(tray) = self.tray {
@@ -992,27 +1012,23 @@ impl ScreenView for ShortcutRowScreen {
             if !t.covers(p) {
                 if p.press() {
                     self.tray_msg(TrayMsg::Close, ctx, fx);
+                    fx.cue = Some(MenuPulse::Back);
                 }
                 return true;
             }
-            let (msg, _) = t.pointer(p);
+            let (msg, pulse) = t.pointer(p);
             self.tray_msg(msg, ctx, fx);
+            fx.cue = pulse;
             return true;
         }
         let fields = self.fields(ctx);
         let (msg, pulse) = self.list.pointer(p, fields.len());
         let field = fields.get(self.list.cursor).copied();
-        match (msg, field) {
-            (ListMsg::Activate, Some(f)) => {
-                self.activate(f, ctx, fx);
-                true
-            }
-            (ListMsg::Adjust(d), Some(f)) => {
-                self.adjust(f, d, ctx, fx);
-                true
-            }
-            _ => pulse.is_some(),
-        }
+        fx.cue = match (msg, field) {
+            (ListMsg::Activate, Some(f)) => self.activate(f, ctx, fx),
+            _ => pulse,
+        };
+        pulse.is_some()
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {

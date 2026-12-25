@@ -456,7 +456,7 @@ impl ProfilesScreen {
         let i = match self.focus {
             Focus::Remember => {
                 self.remember = !self.remember;
-                return Some(MenuPulse::Confirm);
+                return Some(MenuPulse::Toggle(self.remember));
             }
             Focus::Host(i) => {
                 fx.shelf = Some(paired_hosts(ctx.hosts).nth(i)?.clone());
@@ -672,11 +672,12 @@ impl ScreenView for ProfilesScreen {
             PointerKind::Press => match hit {
                 Some(f) if f == self.focus || f == Focus::Remember => {
                     self.focus = f;
-                    self.act(ctx, fx);
+                    fx.cue = self.act(ctx, fx).or(Some(MenuPulse::Boundary));
                     true
                 }
                 Some(f) => {
                     self.focus_on(f, ctx, fx);
+                    fx.cue = Some(MenuPulse::Move);
                     true
                 }
                 None => false,

@@ -51,6 +51,7 @@ import io.unom.punktfunk.runSpeedTest
 import io.unom.punktfunk.shortcutId
 import io.unom.punktfunk.kit.DsBluetooth
 import io.unom.punktfunk.kit.DsDevice
+import io.unom.punktfunk.kit.Feel
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.HostText
 import io.unom.punktfunk.kit.NativeBridge
@@ -434,7 +435,7 @@ object SkiaConsole {
         onQuit: () -> Unit,
         onPadAction: (JSONObject) -> Unit,
         onPadTest: (Boolean) -> Unit,
-        onPulse: (String) -> Unit,
+        onFeel: (Feel) -> Unit,
         onAnnounce: (String) -> Unit,
         onSaveLauncherFile: (String, String) -> Unit,
         onSaveLauncherFiles: (List<Pair<String, String>>) -> Unit,
@@ -445,7 +446,7 @@ object SkiaConsole {
             this.onQuit = onQuit
             this.onPadAction = onPadAction
             this.onPadTest = onPadTest
-            this.onPulse = onPulse
+            this.onFeel = onFeel
             this.onAnnounce = onAnnounce
             this.onSaveLauncherFile = onSaveLauncherFile
             this.onSaveLauncherFiles = onSaveLauncherFiles
@@ -470,7 +471,7 @@ object SkiaConsole {
             onQuit = null
             onPadAction = null
             onPadTest = null
-            onPulse = null
+            onFeel = null
             onAnnounce = null
             onSaveLauncherFile = null
             onSaveLauncherFiles = null
@@ -808,7 +809,7 @@ object SkiaConsole {
                 if (held != null) held.add(cmds) else runCommands(cmds)
             }
             ev.has("action") -> onAction(ev.get("action"))
-            ev.has("pulse") -> onPulse?.invoke(ev.optString("pulse"))
+            ev.has("feel") -> onFeel?.invoke(Feel.from(ev.getJSONObject("feel")))
             ev.has("edit_text") -> systemEntry = SystemEntry.from(ev.getJSONObject("edit_text"))
             ev.has("editing") -> if (!ev.optBoolean("editing")) systemEntry = null
             // The Skia surface has no accessibility node tree, so the focused row is spoken

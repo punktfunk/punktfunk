@@ -9,13 +9,17 @@
 //!
 //! `pad_haptics` and `pad_speaker` gate capability advertisement. Speaker `"mix"`
 //! is not implemented and behaves as `"off"`.
+//!
+//! The menu's cues play on the same actuators through a [`CuePort`] of their own.
 
 mod bluetooth;
+mod menu;
 // The wired pad's USB audio device. One cfg picks the backend; both expose the same `PadOut`.
 #[cfg_attr(target_os = "linux", path = "pipewire.rs")]
 #[cfg_attr(windows, path = "wasapi.rs")]
 mod usb;
 
+pub(crate) use menu::CuePort;
 use punktfunk_core::audio::pad_mix::{
     is_haptics_evidence, HapticsLiveness, PadDecode, QuadMixer, MAX_FRAME_SAMPLES,
 };

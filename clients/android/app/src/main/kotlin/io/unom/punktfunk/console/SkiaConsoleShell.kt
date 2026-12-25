@@ -42,6 +42,7 @@ import io.unom.punktfunk.SettingsStore
 import io.unom.punktfunk.grabForPadTest
 import io.unom.punktfunk.isPadTouch
 import io.unom.punktfunk.kit.DsDevice
+import io.unom.punktfunk.kit.FeelPlayer
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.PlayerNumbers
@@ -52,8 +53,8 @@ import io.unom.punktfunk.kit.Sc2BleLink
 import io.unom.punktfunk.kit.Sc2Capture
 import io.unom.punktfunk.kit.Sc2Device
 import io.unom.punktfunk.kit.deviceBodyVibrator
-import io.unom.punktfunk.rememberConsoleHaptics
 import io.unom.punktfunk.testRumble
+import io.unom.punktfunk.touchFeedbackOn
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.json.JSONObject
@@ -83,7 +84,7 @@ fun SkiaConsoleShell(
     // A link waiting as the shell comes up is routed here, before the surface exists: its
     // connect is the first frame drawn.
     val handle = remember { SkiaConsole.ensure(context, settings, link = deepLink) }
-    val haptics = rememberConsoleHaptics()
+    val touchFeedback = remember { touchFeedbackOn(context) }
 
     // The console's surface, once `factory` has built it. A Skia surface has no accessibility
     // node tree, so the focused row is spoken through this view instead — the only thing a
@@ -92,6 +93,7 @@ fun SkiaConsoleShell(
 
     val currentOnConnected by rememberUpdatedState(onConnected)
     val currentOnSettingsChange by rememberUpdatedState(onSettingsChange)
+    val currentSettings by rememberUpdatedState(settings)
     DisposableEffect(handle) {
         SkiaConsole.attach(
             onConnected = { currentOnConnected(it) },
@@ -99,11 +101,10 @@ fun SkiaConsoleShell(
             onQuit = { activity?.moveTaskToBack(true) },
             onPadAction = { cmd -> padAction(activity, cmd) },
             onPadTest = { on -> activity?.window?.decorView?.grabForPadTest(on) },
-            onPulse = { pulse ->
-                when (pulse) {
-                    "move" -> haptics.tick()
-                    "confirm" -> haptics.confirm()
-                    "boundary" -> haptics.boundary()
+            onFeel = { feel ->
+                // Once a stream runs the pads are its own.
+                if (activity != null && touchFeedback && activity.streamHandle == 0L) {
+                    FeelPlayer.play(activity, feel, heldPad(activity, currentSettings))
                 }
             },
             onAnnounce = { text ->
@@ -597,10 +598,9 @@ private fun padAction(activity: MainActivity?, cmd: JSONObject) {
                 DsDevice.modelFor(dev.productId) == DsDevice.Model.DUALSHOCK4 ->
                     SkiaConsole.notice(activity.getString(R.string.android_pad_ds4_no_haptics))
                 !usb.hasPermission(dev) -> SkiaConsole.notice(activity.getString(R.string.android_pad_grant_usb_first))
-                else -> Thread({
-                    // Its OWN connection: the renderer's descriptor must never be shared with
-                    // another transfer engine, and that applies to this test as much as to the
-                    // real path (same rule as the touch card's test).
+                // Alone: a menu cue on this pad drives the same endpoint. On its own connection:
+                // two transfer engines on one descriptor take each other's completions.
+                else -> FeelPlayer.alone {
                     val conn = runCatching { usb.openDevice(dev) }.getOrNull()
                     val fd = conn?.fileDescriptor ?: -1
                     val r = if (fd >= 0) NativeBridge.nativePadAudioSelfTest(fd, 3, 60) else -1
@@ -613,11 +613,21 @@ private fun padAction(activity: MainActivity?, cmd: JSONObject) {
                             else -> activity.getString(R.string.android_pad_haptics_silent)
                         },
                     )
-                }, "pf-pad-selftest-console").start()
+                }
             }
         }
     }
 }
+
+/** What plays a cue for the pad that drives the console. Only a wired DualSense has the lanes. */
+private fun heldPad(activity: MainActivity, settings: Settings) = FeelPlayer.Held(
+    padId = activity.lastPadDeviceId,
+    steam = activity.menuSteam,
+    coils = settings.dsCapture && settings.padHaptics,
+    speaker = { key ->
+        if (settings.dsCapture && settings.padSpeaker) SkiaConsole.padSpeakerVolume(activity, key) else 0
+    },
+)
 
 /** Prefix of an [sc2Extras] row's key — what tells a pad action it is aimed at the capture. */
 internal const val SC2_PAD_KEY = "sc2:"

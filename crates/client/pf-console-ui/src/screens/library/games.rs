@@ -984,7 +984,7 @@ impl CustomizeScreen {
         }
         rows[i].1 = on;
         Self::save(rows, ctx);
-        Some(MenuPulse::Move)
+        Some(MenuPulse::Toggle(on))
     }
 }
 
@@ -1028,13 +1028,14 @@ impl ScreenView for CustomizeScreen {
         }
     }
 
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, _fx: &mut Outbox) -> bool {
+    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
         let mut rows = crate::library::sections(&ctx.settings.library_sections);
         let (msg, pulse) = self.list.pointer(p, rows.len());
+        fx.cue = pulse;
         match msg {
             ListMsg::Activate => {
                 let on = !rows[self.list.cursor.min(rows.len() - 1)].1;
-                self.set(&mut rows, on, ctx);
+                fx.cue = self.set(&mut rows, on, ctx);
                 true
             }
             ListMsg::Adjust(_) => true,
