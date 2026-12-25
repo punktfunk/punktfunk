@@ -315,10 +315,6 @@ impl StreamState {
     /// repairs it, and a re-ask past the anchor's flight forces the IDR.
     pub(super) fn on_recovery_requests(&mut self) {
         let mut want_kf = false;
-        // Staged recovery closed on real source frames: the client held the last image
-        // through the hole, so the next AU is an IDR, owed in-flight records are invalid, and
-        // the measured local outage is announced so the straddling window is not scored as
-        // congestion.
         if self.health_published_at.elapsed() >= std::time::Duration::from_millis(500) {
             self.health_published_at = std::time::Instant::now();
             *self
@@ -334,6 +330,9 @@ impl StreamState {
             );
         }
         self.live.asks.drain(&mut *self.live.capturer);
+        // New source frames ended a staged recovery. The client held the last picture through the
+        // outage, so the next AU is an IDR, and the outage is announced so that the window it
+        // falls in is not scored as congestion.
         if let Some(outage) = self.live.asks.outage.take() {
             let outage_ms = outage.as_millis().min(u32::MAX as u128) as u32;
             tracing::info!(
@@ -345,7 +344,12 @@ impl StreamState {
             // stamp would coalesce this IDR itself.
             self.live.enc.request_keyframe();
             self.facts.counters.link.note_idr();
-            self.clock.inflight.clear();
+            // An encoder that takes submits still owes its frames: with those forgotten, every
+            // later frame is submitted under an index too low. Only one nobody submits to
+            // answers telemetry.
+            if self.live.enc.telemetry().is_some() {
+                self.clock.inflight.clear();
+            }
             self.clock.last_forced_idr = Some(std::time::Instant::now());
             announce_pipeline_gap(&self.ends.gap_tx, outage_ms);
         }
@@ -1387,6 +1391,68 @@ mod tests {
             "a failed open closed the old encoder's frame"
         );
         assert!(f.st.clock.wire_frame_open);
+    }
+
+    /// An encoder that encodes on its own when it has `telemetry`, and takes submits when it has
+    /// none. It counts the keyframes it is asked for.
+    struct Owes {
+        telemetry: Option<pf_frame::health::EncoderTelemetry>,
+        keyframes: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    impl crate::encode::Encoder for Owes {
+        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn poll(&mut self) -> anyhow::Result<Option<crate::encode::EncodedFrame>> {
+            Ok(None)
+        }
+        fn flush(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn telemetry(&self) -> Option<pf_frame::health::EncoderTelemetry> {
+            self.telemetry
+        }
+        fn request_keyframe(&mut self) {
+            self.keyframes
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// A source that recovered from an outage costs one keyframe. The frames an encoder took from
+    /// the loop are still owed after it, so the next one's index stays right. What the driver's
+    /// encoder owed is forgotten.
+    #[test]
+    fn a_recovered_outage_keeps_what_a_submitted_encoder_owes() {
+        let drives = pf_frame::health::EncoderTelemetry {
+            opened_at: Instant::now(),
+            published_total: 0,
+            detached: 0,
+            source_seq: 0,
+            dropped_total: 0,
+            drain_heartbeat: None,
+            present_to_arrival: None,
+            driver_split: None,
+            au_repeat: false,
+            state: 0,
+            backend: "test",
+        };
+        for (telemetry, owed) in [(None, 2), (Some(drives), 0)] {
+            let mut f = super::super::swap::tests::fake();
+            let keyframes = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            f.st.live.enc = Box::new(Owes {
+                telemetry,
+                keyframes: keyframes.clone(),
+            });
+            let au_seq = f.st.clock.au_seq;
+            assert_eq!(f.st.clock.next_submit(), au_seq + 2);
+            f.st.live.asks.outage = Some(Duration::from_millis(900));
+            f.st.on_recovery_requests();
+            let driver = telemetry.is_some();
+            assert_eq!(f.st.clock.inflight.len(), owed, "driver encodes: {driver}");
+            assert_eq!(f.st.clock.next_submit(), au_seq + owed as u32);
+            assert_eq!(keyframes.load(std::sync::atomic::Ordering::Relaxed), 1);
+        }
     }
 
     /// A torn reference raised inside the cooldown of the IDR before it is repaired once that
