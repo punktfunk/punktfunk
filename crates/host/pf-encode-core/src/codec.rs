@@ -332,6 +332,12 @@ pub trait Encoder: Send {
     /// Kept across rebuilds; `None` clears it. Default: ignored, the AU waits for the next tick.
     fn set_au_wake(&mut self, _wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {}
     fn poll(&mut self) -> Result<Option<EncodedFrame>>;
+    /// Average quantizer of the access unit last handed out by [`poll`](Self::poll) or by the
+    /// final chunk of [`poll_chunk`](Self::poll_chunk), in the codec's own scale. `None` when
+    /// the backend does not report one.
+    fn last_avg_qp(&self) -> Option<u32> {
+        None
+    }
     /// Raw OS handle, signalled while [`poll`](Self::poll) / [`poll_chunk`](Self::poll_chunk)
     /// would return without blocking, so a caller can park on it instead of sampling. Auto-reset:
     /// a caller that observes the signal owes the matching poll, and the handle names the oldest

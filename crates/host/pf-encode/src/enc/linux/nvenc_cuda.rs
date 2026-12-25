@@ -410,7 +410,7 @@ fn retrieve_loop(enc: usize, work_rx: mpsc::Receiver<RetrieveJob>, done_tx: Done
         // lock/unlock while the encode thread submits is the NVENC guide's threading model.
         let result = unsafe { lock_copy(api(), enc, job.bs) };
         if sample {
-            if let Ok((data, _)) = &result {
+            if let Ok((data, _, _)) = &result {
                 tracing::info!(
                     lock_us = t0.elapsed().as_micros() as u64,
                     au_kib = (data.len() / 1024) as u64,
@@ -2521,6 +2521,10 @@ impl Encoder for NvencCudaEncoder {
             self.s.wait_below(1)?;
         }
         self.s.poll()
+    }
+
+    fn last_avg_qp(&self) -> Option<u32> {
+        self.s.last_avg_qp()
     }
 
     fn supports_chunked_poll(&self) -> bool {

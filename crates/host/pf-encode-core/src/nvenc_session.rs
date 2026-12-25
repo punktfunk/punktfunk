@@ -138,10 +138,14 @@ pub unsafe fn lock_copy(
     api: &EncodeApi,
     enc: usize,
     bs: usize,
-) -> std::result::Result<(Vec<u8>, bool), String> {
+) -> std::result::Result<(Vec<u8>, bool, u32), String> {
     // SAFETY: per the contract; the guard copies the bytes, then unlocks on drop.
     match unsafe { BitstreamLock::new(api, enc as *mut c_void, bs as *mut c_void, false, None) } {
-        Ok(lock) => Ok((crate::au_pool::copied(lock.bytes()), lock.keyframe())),
+        Ok(lock) => Ok((
+            crate::au_pool::copied(lock.bytes()),
+            lock.keyframe(),
+            lock.avg_qp(),
+        )),
         Err(e) => Err(format!(
             "lock_bitstream (retrieve thread): {e:?} — {}",
             nvenc_status::explain(e)
@@ -157,10 +161,11 @@ pub struct RetrieveJob {
     pub event: usize,
 }
 
-/// A finished retrieve (AU or error). `bs` lets the encode thread check FIFO pairing.
+/// A finished retrieve (AU, keyframe flag, and frame average quantizer — or error). `bs` lets
+/// the encode thread check FIFO pairing.
 pub struct RetrieveDone {
     pub bs: usize,
-    pub result: std::result::Result<(Vec<u8>, bool), String>,
+    pub result: std::result::Result<(Vec<u8>, bool, u32), String>,
 }
 
 /// A backend's retrieve loop: take jobs until the channel closes, send each result back.
@@ -188,7 +193,7 @@ struct AsyncRetrieve {
     work_tx: Option<mpsc::SyncSender<RetrieveJob>>,
     done_rx: mpsc::Receiver<RetrieveDone>,
     join: Option<std::thread::JoinHandle<()>>,
-    ready: VecDeque<EncodedFrame>,
+    ready: VecDeque<(EncodedFrame, u32)>,
 }
 
 impl AsyncRetrieve {
@@ -481,6 +486,9 @@ pub struct Live {
     /// Slots marked since the last IDR, one bit each. The driver holds a marked picture until
     /// the next IDR whatever this table says, and each one takes a short-term DPB place.
     ltr_held: u32,
+    /// Average quantizer of the frame last handed out by [`NvSession::poll`] or by the final
+    /// chunk of [`NvSession::poll_chunk`].
+    last_qp: Option<u32>,
 }
 
 impl Default for Live {
@@ -494,6 +502,7 @@ impl Default for Live {
             inited: false,
             session_async: false,
             async_rt: None,
+            last_qp: None,
             subframe_chunks: false,
             chunk: None,
             slices_cut: None,
@@ -1685,22 +1694,25 @@ impl NvSession {
         // SAFETY: `p.map` is the mapping `encode` recorded for this completed encode on the live
         // session (`async_rt` exists only while it is open); unmapped once, here.
         unsafe { self.unmap(p.map) };
-        let (data, keyframe) = done.result.map_err(|e| anyhow!("{e}"))?;
+        let (data, keyframe, avg_qp) = done.result.map_err(|e| anyhow!("{e}"))?;
         self.note_slices(&[], &data);
         let data = self.av1_hdr_obus(data, keyframe);
         self.async_rt
             .as_mut()
             .expect("absorb_done is only reachable with a retrieve thread")
             .ready
-            .push_back(EncodedFrame {
-                data,
-                pts_ns: p.pts_ns,
-                keyframe,
-                recovery_anchor: p.anchor,
-                recovery_point: p.mark.point(),
-                recovery_close: p.mark.close(),
-                chunk_aligned: false,
-            });
+            .push_back((
+                EncodedFrame {
+                    data,
+                    pts_ns: p.pts_ns,
+                    keyframe,
+                    recovery_anchor: p.anchor,
+                    recovery_point: p.mark.point(),
+                    recovery_close: p.mark.close(),
+                    chunk_aligned: false,
+                },
+                avg_qp,
+            ));
         Ok(())
     }
 
@@ -1720,9 +1732,15 @@ impl NvSession {
             {
                 self.absorb_done(done)?;
             }
-            return Ok(self.async_rt.as_mut().and_then(|rt| rt.ready.pop_front()));
+            if let Some((au, qp)) = self.async_rt.as_mut().and_then(|rt| rt.ready.pop_front()) {
+                self.last_qp = Some(qp);
+                return Ok(Some(au));
+            }
+            self.last_qp = None;
+            return Ok(None);
         }
         let Some(p) = self.pending.pop_front() else {
+            self.last_qp = None;
             return Ok(None);
         };
         // SAFETY: a `pending` entry implies the live session and a submitted encode on `p.bs`.
@@ -1738,6 +1756,7 @@ impl NvSession {
         };
         let data = crate::au_pool::copied(lock.bytes());
         let keyframe = lock.keyframe();
+        self.last_qp = Some(lock.avg_qp());
         let unlocked = lock.unlock();
         // SAFETY: the mapping for this retired encode, unmapped once.
         unsafe { self.unmap(p.map) };
@@ -1778,6 +1797,11 @@ impl NvSession {
         );
     }
 
+    /// Average quantizer of the frame last handed out by [`Self::poll`] or by the final chunk of
+    /// [`Self::poll_chunk`].
+    pub fn last_avg_qp(&self) -> Option<u32> {
+        self.last_qp
+    }
     /// Chunked poll is live now. Dynamic: pipelined escalation and teardown both drop it.
     pub fn supports_chunked_poll(&self) -> bool {
         self.subframe_chunks && self.async_rt.is_none()
@@ -1793,6 +1817,7 @@ impl NvSession {
             return Ok(self.poll()?.map(AuChunk::whole));
         }
         let Some(front) = self.pending.front() else {
+            self.last_qp = None;
             return Ok(None);
         };
         let (bs, pts_ns, anchor, idr_hint, mark) = (
@@ -1809,9 +1834,9 @@ impl NvSession {
         // The most bytes this call's samples showed. An earlier call's ended in a chunk, which
         // `emitted` covers.
         let mut seen = 0;
-        // The sample that showed the complete AU, as [`unsent_tail`] judges it. R620 hands a
-        // complete AU out once, to that sample.
-        let mut complete: Option<(usize, Option<Vec<u8>>)> = None;
+        // The sample that showed the complete AU, as [`unsent_tail`] judges it, along with its
+        // average quantizer. R620 hands a complete AU out once, to that sample.
+        let mut complete: Option<(usize, Option<Vec<u8>>, u32)> = None;
         loop {
             let emitted = self.chunk.as_ref().map_or(0, |c| c.emitted);
             let slices_out = self.chunk.as_ref().map_or(0, |c| c.slices_out);
@@ -1835,7 +1860,8 @@ impl NvSession {
                     // Every slice readable: finish through the blocking lock (a sample alone is
                     // not trusted across driver branches), with this read in hand.
                     let shadow = self.chunk.as_ref().map_or(&[][..], |c| &c.shadow[..]);
-                    complete = Some(unsent_tail(shadow, emitted, seen, lock.bytes()));
+                    let (total, tail) = unsent_tail(shadow, emitted, seen, lock.bytes());
+                    complete = Some((total, tail, lock.avg_qp()));
                     drop(lock);
                     break;
                 }
@@ -1850,6 +1876,7 @@ impl NvSession {
                     cs.opened = true;
                     cs.emitted = bytes;
                     cs.slices_out = n;
+                    self.last_qp = None;
                     return Ok(Some(AuChunk {
                         data,
                         pts_ns,
@@ -1884,14 +1911,15 @@ impl NvSession {
             }
         };
         // An empty finish after a sample saw the AU complete: that sample took it.
-        let (total, tail) = match (lock.bytes(), complete) {
-            ([], Some(sampled)) => sampled,
+        let (total, tail, avg_qp) = match (lock.bytes(), complete) {
+            ([], Some((total, tail, qp))) => (total, tail, qp),
             (full, sampled) => {
                 // The finish has the bytes: the sample's tail goes back unused.
-                if let Some((_, Some(spare))) = sampled {
+                if let Some((_, Some(spare), _)) = sampled {
                     crate::au_pool::give(spare);
                 }
-                unsent_tail(&cs.shadow, cs.emitted, seen, full)
+                let (total, tail) = unsent_tail(&cs.shadow, cs.emitted, seen, full);
+                (total, tail, lock.avg_qp())
             }
         };
         // The finished AU must start with the emitted bytes and must not be empty after a sample
@@ -1918,6 +1946,7 @@ impl NvSession {
             );
         };
         let keyframe = lock.keyframe();
+        self.last_qp = Some(avg_qp);
         let unlocked = lock.unlock();
         // SAFETY: the mapping for this retired encode, unmapped once.
         unsafe { self.unmap(p.map) };
@@ -2512,6 +2541,9 @@ mod recovery_tests {
         };
         /// The bytes a blocking lock hands out.
         static FINISH: std::cell::Cell<&'static [u8]> = const { std::cell::Cell::new(&[]) };
+        /// `frameAvgQP` reported on blocking and doNotWait locks in stub tests.
+        static FINISH_QP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        static SAMPLE_QP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
 
     unsafe extern "C" fn lock(
@@ -2520,18 +2552,22 @@ mod recovery_tests {
     ) -> nv::NVENCSTATUS {
         // SAFETY: the session passes a live, version-set struct.
         let out = unsafe { &mut *out };
-        let (status, slices, bytes) = match out.doNotWait() {
-            0 => (0, 0, FINISH.get()),
-            _ => SAMPLES.with_borrow_mut(|s| {
-                let next = if s.len() > 1 {
-                    s.pop_front()
-                } else {
-                    s.front().copied()
-                };
-                next.unwrap_or((0, 0, &[][..]))
-            }),
+        let (status, slices, bytes, qp) = match out.doNotWait() {
+            0 => (0, 0, FINISH.get(), FINISH_QP.get()),
+            _ => {
+                let (s, n, b) = SAMPLES.with_borrow_mut(|s| {
+                    let next = if s.len() > 1 {
+                        s.pop_front()
+                    } else {
+                        s.front().copied()
+                    };
+                    next.unwrap_or((0, 0, &[][..]))
+                });
+                (s, n, b, SAMPLE_QP.get())
+            }
         };
         (out.hwEncodeStatus, out.numSlices) = (status, slices);
+        out.frameAvgQP = qp;
         out.bitstreamSizeInBytes = bytes.len() as u32;
         out.bitstreamBufferPtr = bytes.as_ptr().cast_mut().cast();
         nv::NVENCSTATUS::NV_ENC_SUCCESS
@@ -3265,13 +3301,14 @@ mod recovery_tests {
 
     fn answers(_: usize, jobs: mpsc::Receiver<RetrieveJob>, done: DoneTx) {
         for job in jobs {
-            let result = Ok((Vec::new(), false));
+            let result = Ok((Vec::new(), false, 29));
             let _ = done.send(RetrieveDone { bs: job.bs, result });
         }
     }
 
     /// Each completion the retrieve thread sends rings the loop's wake, and `poll` has the AU
-    /// by then. The wake set before the thread started reaches it.
+    /// by then. The wake set before the thread started reaches it, and async completions carry
+    /// their frame average quantizer through `last_avg_qp`.
     #[test]
     fn a_retrieve_completion_rings_the_loop() {
         let mut s = stub_session(Codec::H265, 128);
@@ -3284,9 +3321,40 @@ mod recovery_tests {
             encode(&mut s).expect("queued");
             rang.recv_timeout(Duration::from_secs(5)).expect("it rang");
             assert!(s.poll().expect("polled").is_some(), "the AU is there");
+            assert_eq!(
+                s.last_avg_qp(),
+                Some(29),
+                "async retrieve records frameAvgQP"
+            );
         }
+        assert!(s.poll().expect("empty poll").is_none());
+        assert_eq!(s.last_avg_qp(), None, "an empty poll clears last_avg_qp");
         assert!(rang.try_recv().is_err(), "one ring per AU");
         assert!(s.stop_within(Duration::from_secs(5)));
+    }
+
+    /// Sync `poll` and chunked `poll_chunk` (including an empty R620 finishing lock where the
+    /// `sample_complete` lock consumed the AU) both report `frameAvgQP` via `last_avg_qp`.
+    #[test]
+    fn sync_and_chunked_poll_record_frame_avg_qp() {
+        let mut s = stub_session(Codec::H265, 128);
+        FINISH.set(ONE);
+        FINISH_QP.set(31);
+        encode(&mut s).expect("queued");
+        assert!(s.poll().expect("polled").is_some());
+        assert_eq!(s.last_avg_qp(), Some(31));
+
+        let mut c = chunked_session();
+        FINISH_QP.set(0);
+        SAMPLE_QP.set(37);
+        let gone = (0, 0, &[][..]);
+        assert_eq!(chunks(&mut c, &[(2, 2, TWO), gone], &[]), [TWO]);
+        assert_eq!(
+            c.last_avg_qp(),
+            Some(37),
+            "empty R620 finish keeps the sample's QP"
+        );
+        SAMPLE_QP.set(0);
     }
 
     /// A stuck retrieve thread costs the stop its limit, not the encode thread: the session

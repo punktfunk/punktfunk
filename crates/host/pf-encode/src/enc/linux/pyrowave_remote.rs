@@ -854,6 +854,11 @@ impl Encoder for RemotePyroWave {
         self.poll_whole()
     }
 
+    /// PyroWave has no quantizer to report.
+    fn last_avg_qp(&self) -> Option<u32> {
+        None
+    }
+
     /// Encode is synchronous on both rungs, so `poll` never blocks on hardware and there is
     /// no handle to park on. Written out for the same reason as `ready_aus`.
     fn ready_event(&self) -> Option<isize> {

@@ -524,7 +524,7 @@ pub(super) mod tests {
             clock: AuClock {
                 au_seq: 40,
                 wire_frame_open: false,
-                inflight: [(1, 1), (2, 2)].into(),
+                inflight: [(1, 1, false), (2, 2, false)].into(),
                 watchdog,
                 last_forced_idr: None,
                 last_key_idx: None,

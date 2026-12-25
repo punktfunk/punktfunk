@@ -25,8 +25,8 @@ use super::*;
 use crate::native::bitrate::{pyrowave_mode_kbps, EncDerive};
 use crate::session_status::pack_mode;
 
-/// (capture_ns, submit_ns) per frame handed to the encoder and not yet polled.
-pub(super) type Inflight = std::collections::VecDeque<(u64, u64)>;
+/// (capture_ns, submit_ns, repeat) per frame handed to the encoder and not yet polled.
+pub(super) type Inflight = std::collections::VecDeque<(u64, u64, bool)>;
 
 /// What one tick's capture phase hands to its encode phase.
 #[derive(Clone, Copy)]
@@ -530,6 +530,7 @@ impl StreamState {
             send,
             tell,
             wire: self.shared.screen_wire.clone(),
+            counters: self.facts.counters.clone(),
             life: self.facts.life.clone(),
             desk: self.vr.as_ref().map(super::vr::VrSession::desk),
         };

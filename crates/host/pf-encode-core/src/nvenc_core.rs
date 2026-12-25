@@ -328,6 +328,12 @@ impl BitstreamLock {
         )
     }
 
+    /// The frame's average quantizer, as the driver reports it: 0–51 for H.264 and HEVC, 10-bit
+    /// included, and the quantizer index (0–255) for AV1.
+    pub fn avg_qp(&self) -> u32 {
+        self.lock.frameAvgQP
+    }
+
     /// The bytes written so far (all of them after a blocking lock).
     pub fn bytes(&self) -> &[u8] {
         let len = self.lock.bitstreamSizeInBytes as usize;

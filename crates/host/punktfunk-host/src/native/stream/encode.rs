@@ -583,7 +583,9 @@ impl StreamState {
         }
         self.advance_encode_tick();
         for _ in 0..owed.unwrap_or(1) {
-            self.clock.inflight.push_back((capture_ns, submit_ns));
+            self.clock
+                .inflight
+                .push_back((capture_ns, submit_ns, repeat));
         }
         if let Some(vr) = self.vr.as_mut() {
             vr.submitted(self.live.frame.pts_ns);
@@ -698,13 +700,13 @@ impl StreamState {
     }
 
     /// The AU-level fields for the AU just taken, from its `inflight` stamps
-    /// `(capture, submit)`. On the driver the host submits nothing: the stages are
+    /// `(capture, submit, repeat)`. On the driver the host submits nothing: the stages are
     /// the driver's own, and its per-AU present time (`pts_ns`) beats the tick's clock, which
     /// would give every AU of a burst the same one.
     fn au_meta(
         &self,
         st: &Stamps,
-        (cap_ns, sub_ns): (u64, u64),
+        (cap_ns, sub_ns, repeat): (u64, u64, bool),
         pts_ns: u64,
         flags: u32,
         wait_us: u32,
@@ -731,7 +733,7 @@ impl StreamState {
             wait_us,
             service_us: None,
             held: false,
-            repeat: d.repeat.unwrap_or(st.repeat),
+            repeat: d.repeat.unwrap_or(repeat),
             was_measured: st.measure,
             driver: d.driver,
         }
@@ -825,6 +827,7 @@ impl StreamState {
                 meta.service_us = self.note_service(st, waited, bytes, keyframe);
             }
             let encode_us = meta.encode_us;
+            let repeat = meta.repeat;
             let msg = ChunkMsg {
                 data: if last {
                     self.au_tail(c.data, c.pts_ns)
@@ -839,6 +842,7 @@ impl StreamState {
                 return Polled::SendGone;
             }
             if last {
+                self.record_qp(repeat);
                 self.log_first_au(slices_cut);
                 self.clock.inflight.pop_front();
                 self.clock.au_seq = self.clock.au_seq.wrapping_add(1);
@@ -857,6 +861,17 @@ impl StreamState {
                 }
                 return Polled::Au;
             }
+        }
+    }
+
+    /// Record the retired frame's average quantizer into the minute's window, skipping repeats of
+    /// an unchanged picture.
+    fn record_qp(&self, repeat: bool) {
+        if !repeat && let Some(qp) = self.live.enc.last_avg_qp() {
+            self.facts
+                .counters
+                .encoder_qp
+                .add(self.plan.codec.bit(), qp);
         }
     }
 
@@ -915,12 +930,14 @@ impl StreamState {
         if self.sent == 0 {
             self.log_first_au(slice_count(self.plan.codec, &au.data));
         }
+        let meta = AuMeta {
+            service_us,
+            held,
+            ..self.au_meta(st, inflight, au.pts_ns, flags, wait_us)
+        };
+        self.record_qp(meta.repeat);
         let msg = FrameMsg {
-            meta: AuMeta {
-                service_us,
-                held,
-                ..self.au_meta(st, inflight, au.pts_ns, flags, wait_us)
-            },
+            meta,
             data: self.au_tail(au.data, au.pts_ns),
         };
         self.facts.bringup.mark("first_au");
@@ -1460,10 +1477,11 @@ impl StreamState {
         // A stopped session still ships what it encoded; only a sender that stopped taking
         // ends the drain early.
         let give_up_at = std::time::Instant::now() + super::send::SEND_JOIN_GRACE;
-        while let Some((cap_ns, sub_ns)) = self.clock.inflight.pop_front() {
+        while let Some((cap_ns, sub_ns, repeat)) = self.clock.inflight.pop_front() {
             let Ok(Some(au)) = self.live.enc.poll() else {
                 break;
             };
+            self.record_qp(repeat);
             self.follow_wire_index();
             let flags = unit_flags(
                 au.keyframe,
@@ -1488,7 +1506,7 @@ impl StreamState {
                     wait_us: 0,
                     service_us: None,
                     held: false,
-                    repeat: false,
+                    repeat,
                     was_measured: false,
                     driver: None,
                 },
@@ -2111,7 +2129,7 @@ mod tests {
             crate::encode::Encoder::submit_indexed(&mut enc, &f.st.live.frame, index).unwrap();
         }
         f.st.live.enc = Box::new(enc);
-        f.st.clock.inflight = [(1, 1), (2, 2)].into();
+        f.st.clock.inflight = [(1, 1, false), (2, 2, false)].into();
         let au_seq = f.st.clock.au_seq;
         let stamps = super::Stamps {
             queue_us: 0,
@@ -2184,7 +2202,7 @@ mod tests {
             let mut f = super::super::swap::tests::fake();
             let sent = sink(&mut f.st);
             f.st.live.enc = Box::new(Numbered([41, 44].into(), 0));
-            f.st.clock.inflight = [(1, 1), (2, 2)].into();
+            f.st.clock.inflight = [(1, 1, false), (2, 2, false)].into();
             assert_eq!(f.st.clock.au_seq, 40, "the loop's own count");
             for _ in 0..2 {
                 let polled = if chunked {
@@ -2286,7 +2304,7 @@ mod tests {
         let mut f = super::super::swap::tests::fake();
         let sent = sink(&mut f.st);
         f.st.live.enc = Box::new(Marks);
-        f.st.clock.inflight = [(1, 1)].into();
+        f.st.clock.inflight = [(1, 1, false)].into();
         f.st.drain();
         let Ok(super::super::send::SendMsg::Frame(unit)) = sent.try_recv() else {
             panic!("no unit left");
@@ -2424,7 +2442,7 @@ mod tests {
     fn a_backlog_past_the_window_resets_the_encoder() {
         let mut f = super::super::swap::tests::fake();
         f.st.live.enc = Box::new(Resets);
-        f.st.clock.inflight = (0..1_000).map(|i| (i, i)).collect();
+        f.st.clock.inflight = (0..1_000).map(|i| (i, i, false)).collect();
         let log = crate::encode_recovery::tests::logged(|| {
             f.st.check_encode_stall(None)
                 .expect("one reset of the budget");
@@ -2719,7 +2737,7 @@ mod tests {
         f.st.frame_unsent = true;
         assert!(!f.st.holds_repeat(), "a frame a full encoder skipped");
         f.st.frame_unsent = false;
-        f.st.clock.inflight.push_back((1, 1));
+        f.st.clock.inflight.push_back((1, 1, false));
         assert!(
             !f.st.holds_repeat(),
             "an access unit of an encoder that rings nothing"
@@ -2736,6 +2754,199 @@ mod tests {
         assert!(
             !f.st.holds_repeat(),
             "a client's keyframe the cooldown held back"
+        );
+    }
+
+    /// The stream loop records each fresh frame's quantizer across whole-AU poll (including
+    /// depth-2 pipelining), multi-chunk poll (once on the final chunk), and teardown drain, while
+    /// skipping repeats of an unchanged picture.
+    #[test]
+    fn stream_records_fresh_qps_and_skips_repeats() {
+        struct QpEnc {
+            chunked: bool,
+            /// Whole-AU QPs returned by `poll`, or `(chunks_per_au, qp)` for `poll_chunk`.
+            qps: std::collections::VecDeque<u32>,
+            chunk_idx: usize,
+            last_qp: Option<u32>,
+            hold_polls: bool,
+        }
+        impl crate::encode::Encoder for QpEnc {
+            fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> anyhow::Result<Option<crate::encode::EncodedFrame>> {
+                if self.hold_polls {
+                    return Ok(None);
+                }
+                let Some(qp) = self.qps.pop_front() else {
+                    self.last_qp = None;
+                    return Ok(None);
+                };
+                self.last_qp = Some(qp);
+                Ok(Some(crate::encode::EncodedFrame {
+                    data: vec![0; 4],
+                    pts_ns: 0,
+                    keyframe: false,
+                    recovery_anchor: false,
+                    recovery_point: false,
+                    recovery_close: false,
+                    chunk_aligned: false,
+                }))
+            }
+            fn supports_chunked_poll(&self) -> bool {
+                self.chunked
+            }
+            fn poll_chunk(&mut self) -> anyhow::Result<Option<crate::encode::AuChunk>> {
+                if !self.chunked {
+                    return Ok(self.poll()?.map(crate::encode::AuChunk::whole));
+                }
+                let Some(&qp) = self.qps.front() else {
+                    self.last_qp = None;
+                    return Ok(None);
+                };
+                let first = self.chunk_idx == 0;
+                let last = self.chunk_idx == 1;
+                if last {
+                    self.qps.pop_front();
+                    self.chunk_idx = 0;
+                    self.last_qp = Some(qp);
+                } else {
+                    self.chunk_idx += 1;
+                    self.last_qp = None;
+                }
+                Ok(Some(crate::encode::AuChunk {
+                    data: vec![0; 4],
+                    pts_ns: 0,
+                    keyframe: false,
+                    recovery_anchor: false,
+                    recovery_point: false,
+                    recovery_close: false,
+                    chunk_aligned: false,
+                    first,
+                    last,
+                }))
+            }
+            fn last_avg_qp(&self) -> Option<u32> {
+                self.last_qp
+            }
+            fn flush(&mut self) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+        let tick = |repeat| super::Tick {
+            t_cap: std::time::Instant::now(),
+            cap_us: 0,
+            repeat,
+            measure: false,
+        };
+        let summary = |frames, mean, p90, max| crate::telemetry::encoder_qp::QpSummary {
+            frames,
+            mean,
+            p90,
+            max,
+        };
+
+        // 1. Whole-AU path: fresh (24), repeat (48 -> skipped), fresh (36).
+        let mut f = super::super::swap::tests::fake();
+        let sent = sink(&mut f.st);
+        let marks = || -> Vec<bool> {
+            sent.try_iter()
+                .filter_map(|m| match m {
+                    super::super::send::SendMsg::Frame(f) => Some(f.meta.repeat),
+                    _ => None,
+                })
+                .collect()
+        };
+        f.st.clock.inflight.clear();
+        f.st.live.enc = Box::new(QpEnc {
+            chunked: false,
+            qps: [24, 48, 36].into(),
+            chunk_idx: 0,
+            last_qp: None,
+            hold_polls: false,
+        });
+        for repeat in [false, true, false] {
+            assert!(matches!(
+                f.st.encode_and_send(tick(repeat)).unwrap(),
+                super::Flow::Next
+            ));
+        }
+        assert_eq!(
+            f.st.facts.counters.encoder_qp.take(),
+            Some((f.st.plan.codec.bit(), summary(2, 30, 36, 36))),
+            "whole-AU poll records fresh frames and skips repeats"
+        );
+        assert_eq!(marks(), [false, true, false]);
+
+        // 2. Depth-2 pipelined order: submit fresh (22) and hold, then submit repeat (50) and
+        // poll both. Repeatness follows the retired AU, not the current tick.
+        f.st.live.enc = Box::new(QpEnc {
+            chunked: false,
+            qps: [22, 50].into(),
+            chunk_idx: 0,
+            last_qp: None,
+            hold_polls: true,
+        });
+        assert!(matches!(
+            f.st.encode_and_send(tick(false)).unwrap(),
+            super::Flow::Next
+        ));
+        assert_eq!(f.st.clock.inflight.len(), 1);
+        f.st.live.enc = Box::new(QpEnc {
+            chunked: false,
+            qps: [22, 50].into(),
+            chunk_idx: 0,
+            last_qp: None,
+            hold_polls: false,
+        });
+        assert!(matches!(
+            f.st.encode_and_send(tick(true)).unwrap(),
+            super::Flow::Next
+        ));
+        assert_eq!(
+            f.st.facts.counters.encoder_qp.take(),
+            Some((f.st.plan.codec.bit(), summary(1, 22, 22, 22))),
+            "pipelined poll pairs each AU's QP with its own submit-time repeat flag"
+        );
+        assert_eq!(marks(), [false, true], "the client hears the same");
+
+        // 3. Chunked path: 2-chunk fresh AU (28 -> recorded once on last), 2-chunk repeat (49).
+        f.st.facts.streamed_wire = true;
+        f.st.live.enc = Box::new(QpEnc {
+            chunked: true,
+            qps: [28, 49].into(),
+            chunk_idx: 0,
+            last_qp: None,
+            hold_polls: false,
+        });
+        for repeat in [false, true] {
+            assert!(matches!(
+                f.st.encode_and_send(tick(repeat)).unwrap(),
+                super::Flow::Next
+            ));
+        }
+        assert_eq!(
+            f.st.facts.counters.encoder_qp.take(),
+            Some((f.st.plan.codec.bit(), summary(1, 28, 28, 28))),
+            "chunked poll records once on the final chunk and skips repeats"
+        );
+
+        // 4. Teardown drain: fresh (31) recorded, repeat (47) skipped.
+        f.st.live.enc = Box::new(QpEnc {
+            chunked: false,
+            qps: [31, 47].into(),
+            chunk_idx: 0,
+            last_qp: None,
+            hold_polls: false,
+        });
+        f.st.clock.inflight = [(1, 1, false), (2, 2, true)].into();
+        marks(); // the chunked frames above
+        f.st.drain();
+        assert_eq!(marks(), [false, true]);
+        assert_eq!(
+            f.st.facts.counters.encoder_qp.take(),
+            Some((f.st.plan.codec.bit(), summary(1, 31, 31, 31))),
+            "drain records fresh in-flight frames and skips repeats"
         );
     }
 }

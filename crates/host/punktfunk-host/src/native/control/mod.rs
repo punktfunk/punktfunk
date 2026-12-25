@@ -1110,16 +1110,17 @@ impl ControlTask {
     /// silent minute ran at rather than a zero it never measured.
     fn emit_link(&mut self) {
         let task = &self.task;
-        let m = self.link.close(
-            &task.counters.link,
+        let line = task.shared.decided.as_ref().and_then(|d| d.line());
+        emit_link_window(
+            &mut self.link,
+            &task.counters,
             fec_pct(task.shared.fec_target.load(Ordering::Relaxed)),
             task.shared.live_bitrate.load(Ordering::Relaxed),
+            task.peer,
+            line,
+            task.codec,
+            &task.stats,
         );
-        let line = task.shared.decided.as_ref().and_then(|d| d.line());
-        crate::link_health::emit(&m, task.peer, line);
-        if task.stats.is_armed() {
-            task.stats.push_link(m);
-        }
     }
 
     /// The stream thread's answer to a codec or HDR ask, acked with the ask it answers. A yes
@@ -1198,6 +1199,30 @@ fn resolve_clip_control(
             };
             (ctl.enabled, p, reason)
         }
+    }
+}
+
+/// Close the minute's `link health` window, emit the `encoder qp` line beside it when the
+/// encoder reported quantizers, and append to an armed capture.
+#[allow(clippy::too_many_arguments)]
+fn emit_link_window(
+    link: &mut crate::link_health::LinkWindow,
+    counters: &crate::session_status::SessionCounters,
+    fec_percent: u8,
+    bitrate_kbps: u32,
+    peer: std::net::IpAddr,
+    line: Option<RateLine>,
+    fallback_codec: crate::encode::Codec,
+    stats: &crate::stats_recorder::StatsRecorder,
+) {
+    let m = link.close(&counters.link, fec_percent, bitrate_kbps);
+    crate::link_health::emit(&m, peer, line);
+    if let Some((codec_bit, q)) = counters.encoder_qp.take() {
+        let codec = crate::encode::Codec::from_bit(codec_bit).unwrap_or(fallback_codec);
+        crate::telemetry::encoder_qp::emit(m.session_id, codec, &q);
+    }
+    if stats.is_armed() {
+        stats.push_link(m);
     }
 }
 
@@ -2172,5 +2197,64 @@ pub(crate) mod tests {
         assert_eq!(second, (InputKind::TextInput, hangul));
         assert_eq!(counters.input_events.load(Ordering::Relaxed), 2);
         assert_eq!(counters.input_dropped.load(Ordering::Relaxed), 0);
+    }
+
+    /// Closing a minute drains `counters.encoder_qp` and emits an `encoder qp` line beside
+    /// `link health`; an empty minute emits only `link health`.
+    #[test]
+    fn emit_link_drains_and_logs_encoder_qp() {
+        let counters = crate::session_status::SessionCounters::default();
+        counters.link.set_session_id(42);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stats = crate::stats_recorder::StatsRecorder::new(dir.path().to_path_buf());
+        let peer = std::net::IpAddr::from([127, 0, 0, 1]);
+        let mut link = crate::link_health::LinkWindow::new(&counters.link);
+
+        let empty_log = crate::encode_recovery::tests::logged(|| {
+            emit_link_window(
+                &mut link,
+                &counters,
+                10,
+                20_000,
+                peer,
+                None,
+                crate::encode::Codec::H265,
+                &stats,
+            );
+        });
+        assert!(empty_log.contains("link health"), "{empty_log}");
+        assert!(
+            !empty_log.contains("encoder qp"),
+            "no quantizer samples, no encoder qp line: {empty_log}"
+        );
+
+        for qp in [18, 22, 26, 30] {
+            counters.encoder_qp.add(crate::encode::Codec::Av1.bit(), qp);
+        }
+        let populated_log = crate::encode_recovery::tests::logged(|| {
+            emit_link_window(
+                &mut link,
+                &counters,
+                10,
+                20_000,
+                peer,
+                None,
+                crate::encode::Codec::H265,
+                &stats,
+            );
+        });
+        assert!(populated_log.contains("link health"), "{populated_log}");
+        assert!(populated_log.contains("encoder qp"), "{populated_log}");
+        assert!(populated_log.contains("session=42"), "{populated_log}");
+        assert!(populated_log.contains("codec=Av1"), "{populated_log}");
+        assert!(populated_log.contains("frames=4"), "{populated_log}");
+        assert!(populated_log.contains("qp_mean=24"), "{populated_log}");
+        assert!(populated_log.contains("qp_p90=30"), "{populated_log}");
+        assert!(populated_log.contains("qp_max=30"), "{populated_log}");
+        assert_eq!(
+            counters.encoder_qp.take(),
+            None,
+            "emit_link drained the window"
+        );
     }
 }
