@@ -593,6 +593,11 @@ impl Encoder for EncoderProxy {
         true
     }
 
+    fn complete_at_submit(&self) -> bool {
+        // The host submits nothing here.
+        false
+    }
+
     fn set_au_wake(&mut self, _wake: Option<Arc<dyn Fn() + Send + Sync>>) {
         // `ready_aus` waits on the section's own event.
     }
@@ -608,6 +613,11 @@ impl Encoder for EncoderProxy {
 
     fn poll_chunk(&mut self) -> Result<Option<AuChunk>> {
         self.au.poll_chunk(&mut |ms| self.section.wait(ms))
+    }
+
+    /// The driver pins an index at each submit, and one it dropped never comes.
+    fn wire_index(&self) -> Option<u32> {
+        Some(self.au.last_wire_seq)
     }
 
     /// The classifier's two clocks straight from the AU header: the drain worker's heartbeat and

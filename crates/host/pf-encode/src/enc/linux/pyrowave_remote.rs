@@ -720,6 +720,11 @@ impl Encoder for RemotePyroWave {
         None
     }
 
+    /// The loop numbers what it submits. Written out for the same reason as `ready_aus`.
+    fn wire_index(&self) -> Option<u32> {
+        None
+    }
+
     /// Submit-driven, so the loop's own access-unit watch catches this backend's stalls; there is
     /// no driver-side clock to report. Written out for the same reason as `ready_aus`.
     fn telemetry(&self) -> Option<pf_frame::health::EncoderTelemetry> {
@@ -830,6 +835,11 @@ impl Encoder for RemotePyroWave {
     }
 
     fn can_submit(&self) -> bool {
+        // The worker finishes each submission synchronously.
+        true
+    }
+
+    fn complete_at_submit(&self) -> bool {
         // The worker finishes each submission synchronously.
         true
     }

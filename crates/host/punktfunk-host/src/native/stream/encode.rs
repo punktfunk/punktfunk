@@ -374,9 +374,6 @@ impl StreamState {
             }
             self.last_real_cap = Some(t_cap);
         }
-        if source {
-            self.capture_rebuilds = 0; // a delivered SOURCE frame clears the loss counter
-        }
         // Re-arm the park schedule for a (re)built display: pin the seat pointer to the
         // streamed surface (see `park_seat_pointer`). Not on a pointer seat of its own
         // (gamescope): the nested seat owns the pointer, read from XFixes wherever it sits.
@@ -719,6 +716,25 @@ impl StreamState {
         }
     }
 
+    /// The live encoder answered with an access unit. The rebuild budget is whole again once the
+    /// live capture has delivered too: a capture whose encoder stays silent is rebuilt a bounded
+    /// number of times, and so is one that dies after the frame it was built on.
+    fn on_au(&mut self) {
+        self.clock.watchdog.on_au();
+        if self.last_real_cap.is_some() {
+            self.capture_rebuilds = 0;
+        }
+    }
+
+    /// The access unit just polled goes out under the index its encoder pinned to it, from one
+    /// that numbers its own. Such an encoder leaves the index of a frame it dropped unused, and
+    /// the client reads that gap as the loss it is.
+    fn follow_wire_index(&mut self) {
+        if let Some(index) = self.live.enc.wire_index() {
+            self.clock.au_seq = index;
+        }
+    }
+
     /// Stream one AU's chunks as they land; an AU in one chunk goes out whole. `Au` = a whole
     /// AU went out (the caller polls again while owed frames remain); `Nothing` = the encoder
     /// has no more output this tick.
@@ -739,7 +755,7 @@ impl StreamState {
                 Ok(None) => return Polled::Nothing,
                 Err(e) => return Polled::Failed(e),
             };
-            self.clock.watchdog.on_au();
+            self.on_au();
             // A FIRST while the previous AU's LAST never came (the driver dropped its
             // tail, or a reset abandoned it): close that frame on the wire first, or
             // this AU is spliced onto a truncated prefix under its own flags.
@@ -756,6 +772,7 @@ impl StreamState {
                 slices_cut += slice_count(self.plan.codec, &c.data);
             }
             if c.first {
+                self.follow_wire_index();
                 keyframe = c.keyframe;
                 first_chunk_us = t_wait.elapsed().as_micros() as u32;
                 let caps = self.live.enc.caps();
@@ -846,7 +863,8 @@ impl StreamState {
             }
             Err(e) => return Polled::Failed(e),
         };
-        self.clock.watchdog.on_au();
+        self.on_au();
+        self.follow_wire_index();
         let inflight = self.clock.inflight.pop_front().expect("inflight non-empty");
         // From this frame's submit returning, or from the frame before it leaving, to now.
         // Sync retrieve waited that long in `poll`; pipelined, the input copy is not in it.
@@ -1425,6 +1443,7 @@ impl StreamState {
             let Ok(Some(au)) = self.live.enc.poll() else {
                 break;
             };
+            self.follow_wire_index();
             let flags = if au.keyframe {
                 (FLAG_PIC | FLAG_SOF) as u32
             } else {
@@ -2088,6 +2107,102 @@ mod tests {
         assert_eq!(f.st.clock.au_seq, au_seq + 1, "one unit went out");
         let asks = asks.lock().unwrap();
         assert_eq!((asks.resets, asks.keyframes), (0, 0));
+    }
+
+    /// A source frame and an access unit together refill the capture's rebuild budget. A source
+    /// that runs beside a silent encoder does not, nor does an encoder that repeats the frame a
+    /// new pipeline was built on.
+    #[test]
+    fn a_frame_that_was_encoded_refills_the_rebuild_budget() {
+        use super::super::swap::tests::{fake, frame, SMALL};
+        let stamps = super::Stamps {
+            queue_us: 0,
+            cap_us: 0,
+            submit_us: 0,
+            submit_elapsed: std::time::Duration::ZERO,
+            repeat: false,
+            measure: false,
+            owed: false,
+        };
+        for (delivered, encoded, rebuilds) in [(true, false, 3), (false, true, 3), (true, true, 0)]
+        {
+            let mut f = fake();
+            let _sent = sink(&mut f.st);
+            f.st.live.enc = Box::new(Keys(true));
+            f.st.capture_rebuilds = 3;
+            if delivered {
+                f.st.on_frame(frame(SMALL), std::time::Instant::now());
+            }
+            if encoded {
+                assert!(matches!(f.st.poll_whole(&stamps), super::Polled::Au));
+            }
+            assert_eq!(
+                f.st.capture_rebuilds, rebuilds,
+                "delivered: {delivered}, encoded: {encoded}"
+            );
+        }
+    }
+
+    /// The driver numbers its own access units and leaves the index of one it dropped unused.
+    /// On both routes each unit goes out under the driver's index, not the loop's count, still
+    /// paired with the oldest frame the loop owes.
+    #[test]
+    fn the_wire_keeps_an_index_the_driver_skipped() {
+        let stamps = super::Stamps {
+            queue_us: 0,
+            cap_us: 0,
+            submit_us: 0,
+            submit_elapsed: std::time::Duration::ZERO,
+            repeat: false,
+            measure: false,
+            owed: false,
+        };
+        for chunked in [false, true] {
+            let mut f = super::super::swap::tests::fake();
+            let sent = sink(&mut f.st);
+            f.st.live.enc = Box::new(Numbered([41, 44].into(), 0));
+            f.st.clock.inflight = [(1, 1), (2, 2)].into();
+            assert_eq!(f.st.clock.au_seq, 40, "the loop's own count");
+            for _ in 0..2 {
+                let polled = if chunked {
+                    f.st.poll_chunked(&stamps)
+                } else {
+                    f.st.poll_whole(&stamps)
+                };
+                assert!(matches!(polled, super::Polled::Au));
+            }
+            let sent: Vec<_> = (sent.try_iter())
+                .filter_map(|m| match m {
+                    super::super::send::SendMsg::Frame(f) => {
+                        Some((f.meta.frame_index, f.meta.capture_ns))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sent, [(41, 1), (44, 2)], "chunked: {chunked}");
+            assert_eq!(f.st.clock.au_seq, 45, "the next one");
+            assert_eq!(f.st.clock.last_key_idx, Some(44), "chunked: {chunked}");
+        }
+    }
+
+    /// An encoder that numbers its own access units, keyframes all: the indexes to come, then
+    /// the last one it handed out.
+    struct Numbered(std::collections::VecDeque<u32>, u32);
+
+    impl crate::encode::Encoder for Numbered {
+        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn poll(&mut self) -> anyhow::Result<Option<crate::encode::EncodedFrame>> {
+            self.1 = self.0.pop_front().expect("a unit left");
+            Keys(false).poll()
+        }
+        fn wire_index(&self) -> Option<u32> {
+            Some(self.1)
+        }
+        fn flush(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
     }
 
     /// An encoder that puts out a P-frame, then keyframes nobody asked for.

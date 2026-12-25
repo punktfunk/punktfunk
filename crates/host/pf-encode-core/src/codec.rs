@@ -317,6 +317,12 @@ pub trait Encoder: Send {
     fn can_submit(&self) -> bool {
         true
     }
+    /// Whether an access unit is complete once [`submit`](Self::submit) returns. The Windows
+    /// session loop then publishes it before the next submit, which blocks for a whole encode.
+    /// Default `false`: a submit only queues, and the loop keeps the encoder fed first.
+    fn complete_at_submit(&self) -> bool {
+        false
+    }
     /// The loop's wake for a pipelined access unit: the backend calls it, from any thread,
     /// once [`poll`](Self::poll) would return that AU, so the loop collects it between ticks.
     /// Kept across rebuilds; `None` clears it. Default: ignored, the AU waits for the next tick.
@@ -355,6 +361,12 @@ pub trait Encoder: Send {
     /// one wire index per AU counted and drains them at once. `None` (default):
     /// the backend encodes what `submit` hands it, so the loop submits the frame.
     fn ready_aus(&mut self, _deadline: std::time::Instant) -> Option<usize> {
+        None
+    }
+    /// The wire index of the access unit last handed out, from a backend that numbers its own
+    /// ([`ready_aus`](Self::ready_aus)). A frame it dropped keeps its index, so the loop stamps
+    /// this one on the wire and the client sees the gap. `None` (default): the loop counts.
+    fn wire_index(&self) -> Option<u32> {
         None
     }
     /// The encoder's own clocks, for a backend nobody submits to: the capture
