@@ -5,7 +5,7 @@
 //!
 //! No SDL type, so the table tests below run on the Mac.
 
-use crate::haptics::{self, Feel, SteamStep};
+use crate::haptics::{self, Feel};
 use crate::switch_rumble::{self, encode};
 use punktfunk_core::config::GamepadPref;
 use std::collections::VecDeque;
@@ -177,19 +177,10 @@ fn bands(feel: &Feel, pad: &CuePad) -> Vec<(u16, CueWrite)> {
     writes
 }
 
-/// The report names the right trackpad 0 and the left one 1, the other way round than
-/// [`SteamStep`] does; the kernel's `hid-steam` swaps them the same way.
 fn pulses(feel: &Feel) -> Vec<(u16, CueWrite)> {
     let steps = haptics::steam(feel).into_iter();
     steps
-        .map(|s| {
-            let side = match s.side {
-                0 => 1,
-                1 => 0,
-                both => both,
-            };
-            (s.at_ms, CueWrite::Pulse(SteamStep { side, ..s }.report()))
-        })
+        .map(|s| (s.at_ms, CueWrite::Pulse(s.report())))
         .collect()
 }
 

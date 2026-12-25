@@ -278,7 +278,7 @@ pub fn bands(feel: &Feel) -> Vec<BandStep> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SteamStep {
     pub at_ms: u16,
-    /// 0 the left trackpad, 1 the right, 2 both, as the kernel's `hid-steam` writes a Deck.
+    /// 0 the left trackpad, 1 the right, 2 both.
     pub side: u8,
     /// How long each pulse drives the actuator, in µs.
     pub on_us: u16,
@@ -289,12 +289,17 @@ pub struct SteamStep {
 
 impl SteamStep {
     /// The feature report that plays it: report id 0, the command, its length, then the
-    /// fields little-endian and a gain of 0 dB.
+    /// fields little-endian and a gain of 0 dB. The report numbers the right trackpad 0 and
+    /// the left one 1.
     pub fn report(&self) -> [u8; 65] {
         let mut r = [0u8; 65];
         r[1] = 0x8F;
         r[2] = 8;
-        r[3] = self.side;
+        r[3] = match self.side {
+            0 => 1,
+            1 => 0,
+            both => both,
+        };
         r[4..6].copy_from_slice(&self.on_us.to_le_bytes());
         r[6..8].copy_from_slice(&self.off_us.to_le_bytes());
         r[8..10].copy_from_slice(&self.count.to_le_bytes());
@@ -531,7 +536,7 @@ mod tests {
     fn a_steam_step_writes_the_pulse_command() {
         let click = SteamStep {
             at_ms: 0,
-            side: 1,
+            side: 0,
             on_us: 0x190,
             off_us: 0,
             count: 1,
