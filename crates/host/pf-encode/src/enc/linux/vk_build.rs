@@ -158,8 +158,7 @@ pub(super) unsafe fn probe_rgb_direct(
     instance: &ash::Instance,
     vq_inst: &ash::khr::video_queue::Instance,
     pd: vk::PhysicalDevice,
-    codec_op: vk::VideoCodecOperationFlagsKHR,
-    av1: bool,
+    codec: Codec,
     ten_bit: bool,
     hdr: bool,
     full_range: bool,
@@ -168,9 +167,9 @@ pub(super) unsafe fn probe_rgb_direct(
     use crate::vk_valve_rgb as vrgb;
     // Caps under the rgb-chained profile: colour math must match the compute CSC (`rgb2yuv.comp`
     // 709 / `rgb2yuv10.comp` 2020 / `rgb2yuv10_709.comp` 709 at ten bits). Depth-only profile here.
-    let mut ps = ProfileStack::new(codec_op, ten_bit, true);
-    let profile = *ps.wire(av1);
-    let rgb_caps = efc_caps(instance, vq_inst, pd, &profile, av1)?;
+    let mut ps = ProfileStack::new(codec, ten_bit, true);
+    let profile = *ps.wire();
+    let rgb_caps = efc_caps(instance, vq_inst, pd, &profile, codec)?;
     // Model + range must match the shader. Siting should too: the shader and every decoder use
     // chroma location 0 (x cosited-even, y midpoint), and nothing in the bitstream says
     // otherwise. Prefer that bit per axis, else accept the other rather than lose EFC.
@@ -360,9 +359,8 @@ unsafe fn efc_caps(
     vq_inst: &ash::khr::video_queue::Instance,
     pd: vk::PhysicalDevice,
     profile: &vk::VideoProfileInfoKHR,
-    av1: bool,
+    codec: Codec,
 ) -> Result<crate::vk_valve_rgb::VideoEncodeRgbConversionCapabilitiesVALVE, &'static str> {
-    use crate::vk_av1_encode as av1b;
     use crate::vk_valve_rgb as vrgb;
     let Ok(exts) = instance.enumerate_device_extension_properties(pd) else {
         return Err("probe-failed(ext-enum)");
@@ -391,23 +389,8 @@ unsafe fn efc_caps(
         x_chroma_offsets: 0,
         y_chroma_offsets: 0,
     };
-    let mut h265_caps = vk::VideoEncodeH265CapabilitiesKHR::default();
-    let mut av1_caps: av1b::VideoEncodeAV1CapabilitiesKHR = std::mem::zeroed();
-    av1_caps.s_type = av1b::stype(av1b::ST_CAPABILITIES);
-    let mut enc_caps = vk::VideoEncodeCapabilitiesKHR::default();
-    let mut caps = vk::VideoCapabilitiesKHR::default();
-    if av1 {
-        av1_caps.p_next = &mut rgb_caps as *mut _ as *mut c_void;
-        enc_caps.p_next = &mut av1_caps as *mut _ as *mut c_void;
-    } else {
-        h265_caps.p_next = &mut rgb_caps as *mut _ as *mut c_void;
-        enc_caps.p_next = &mut h265_caps as *mut _ as *mut c_void;
-    }
-    caps.p_next = &mut enc_caps as *mut _ as *mut c_void;
-    let r = (vq_inst.fp().get_physical_device_video_capabilities_khr)(pd, profile, &mut caps);
-    if r != vk::Result::SUCCESS {
-        return Err("no-rgb-profile(caps)");
-    }
+    let extension = &mut rgb_caps as *mut _ as *mut c_void;
+    driver_caps(vq_inst, pd, profile, codec, extension).map_err(|_| "no-rgb-profile(caps)")?;
     Ok(rgb_caps)
 }
 
@@ -447,7 +430,7 @@ unsafe fn efc_pairs_of(
     )
 }
 
-/// The pairs `pd`'s EFC converts for `codec_op`, `None` without an EFC: the capability probe's
+/// The pairs `pd`'s EFC converts for `codec`, `None` without an EFC: the capability probe's
 /// answer, which plans a session's range. Session open asks through [`probe_rgb_direct`].
 ///
 /// # Safety
@@ -456,12 +439,11 @@ pub(super) unsafe fn probe_efc_pairs(
     instance: &ash::Instance,
     vq_inst: &ash::khr::video_queue::Instance,
     pd: vk::PhysicalDevice,
-    codec_op: vk::VideoCodecOperationFlagsKHR,
-    av1: bool,
+    codec: Codec,
     ten_bit: bool,
 ) -> Option<EfcPairs> {
-    let mut ps = ProfileStack::new(codec_op, ten_bit, true);
-    let caps = efc_caps(instance, vq_inst, pd, ps.wire(av1), av1).ok()?;
+    let mut ps = ProfileStack::new(codec, ten_bit, true);
+    let caps = efc_caps(instance, vq_inst, pd, ps.wire(), codec).ok()?;
     Some(efc_pairs_of(
         instance,
         pd,
@@ -930,27 +912,34 @@ pub(super) fn h265_block_log2(
     (ctb_log2, tb_log2)
 }
 
-/// The first CTB of each slice segment of a `cols`×`rows` CTB picture, for a session that asked
-/// for `asked` slices. `[0]` is one slice.
-///
-/// Our PPS has one tile, so a driver without `MULTIPLE_SLICE_SEGMENTS_PER_TILE` codes one slice.
-/// With `ROW_UNALIGNED_SLICE_SEGMENT` every slice but the last holds the same number of CTBs.
-/// RADV on older VCN firmware makes that split itself from the entry count and ignores the
-/// addresses, so the addresses agree with it on every firmware. Without the flag each slice is
-/// whole CTB rows.
-pub(super) fn h265_slice_cut(
-    asked: u32,
+/// The most slices an HEVC picture may have, from the driver's `max` and `flags`, and whether one
+/// may start inside a CTB row. Our PPS has one tile, so a driver without
+/// `MULTIPLE_SLICE_SEGMENTS_PER_TILE` codes one slice.
+pub(super) fn h265_slice_limits(
     max: u32,
     flags: vk::VideoEncodeH265CapabilityFlagsKHR,
-    cols: u32,
-    rows: u32,
-) -> Vec<u32> {
+) -> (u32, bool) {
     use vk::VideoEncodeH265CapabilityFlagsKHR as Cap;
+    let several = flags.contains(Cap::MULTIPLE_SLICE_SEGMENTS_PER_TILE);
+    (
+        if several { max } else { 1 },
+        flags.contains(Cap::ROW_UNALIGNED_SLICE_SEGMENT),
+    )
+}
+
+/// The first block of each slice of a picture of `cols`×`rows` CTBs, for a session that asked for
+/// `asked` slices on a driver that codes `max`. `[0]` is one slice.
+///
+/// `unaligned` lets a slice start inside a row, and then every slice but the last holds the same
+/// number of blocks. RADV on older VCN firmware makes that split itself from the entry count and
+/// ignores the addresses, so the addresses agree with it on every firmware. Without it each slice
+/// is whole rows.
+pub(super) fn slice_cut(asked: u32, max: u32, unaligned: bool, cols: u32, rows: u32) -> Vec<u32> {
     let n = asked.min(max);
-    if n <= 1 || !flags.contains(Cap::MULTIPLE_SLICE_SEGMENTS_PER_TILE) {
+    if n <= 1 {
         return vec![0];
     }
-    if flags.contains(Cap::ROW_UNALIGNED_SLICE_SEGMENT) {
+    if unaligned {
         let total = cols * rows;
         return (0..total).step_by(total.div_ceil(n) as usize).collect();
     }
@@ -1050,12 +1039,41 @@ pub(super) unsafe fn build_parameters_h265(
         .max_std_sps_count(1)
         .max_std_pps_count(1)
         .parameters_add_info(&add);
-    // Quality level is baked into the parameters object; it must match the first frame's
-    // ENCODE_QUALITY_LEVEL control.
+    let mut get_h265 = vk::VideoEncodeH265SessionParametersGetInfoKHR::default()
+        .write_std_vps(true)
+        .write_std_sps(true)
+        .write_std_pps(true)
+        .std_vps_id(0)
+        .std_sps_id(0)
+        .std_pps_id(0);
+    create_parameters(
+        device,
+        vq_dev,
+        venc_dev,
+        session,
+        &mut h265_ci,
+        &mut get_h265,
+        quality_level,
+    )
+}
+
+/// Create the session-parameters object from the codec's own `codec_ci` and read back, as
+/// `codec_get` asks, the parameter sets a keyframe carries. They are the driver's bytes, not
+/// ours, because it may change a field. `quality_level` is baked into the object and must match
+/// the first frame's ENCODE_QUALITY_LEVEL control.
+unsafe fn create_parameters(
+    device: &ash::Device,
+    vq_dev: &ash::khr::video_queue::Device,
+    venc_dev: &ash::khr::video_encode_queue::Device,
+    session: vk::VideoSessionKHR,
+    codec_ci: &mut impl vk::ExtendsVideoSessionParametersCreateInfoKHR,
+    codec_get: &mut impl vk::ExtendsVideoEncodeSessionParametersGetInfoKHR,
+    quality_level: u32,
+) -> Result<(vk::VideoSessionParametersKHR, Vec<u8>)> {
     let mut q_info = vk::VideoEncodeQualityLevelInfoKHR::default().quality_level(quality_level);
     let ci = vk::VideoSessionParametersCreateInfoKHR::default()
         .video_session(session)
-        .push_next(&mut h265_ci)
+        .push_next(codec_ci)
         .push_next(&mut q_info);
     let mut params = vk::VideoSessionParametersKHR::null();
     let r = (vq_dev.fp().create_video_session_parameters_khr)(
@@ -1068,16 +1086,9 @@ pub(super) unsafe fn build_parameters_h265(
         bail!("create_video_session_parameters: {r:?}");
     }
 
-    let mut get_h265 = vk::VideoEncodeH265SessionParametersGetInfoKHR::default()
-        .write_std_vps(true)
-        .write_std_sps(true)
-        .write_std_pps(true)
-        .std_vps_id(0)
-        .std_sps_id(0)
-        .std_pps_id(0);
     let get = vk::VideoEncodeSessionParametersGetInfoKHR::default()
         .video_session_parameters(params)
-        .push_next(&mut get_h265);
+        .push_next(codec_get);
     let get_fn = venc_dev.fp().get_encoded_video_session_parameters_khr;
     let mut fb = vk::VideoEncodeSessionParametersFeedbackInfoKHR::default();
     let mut size: usize = 0;

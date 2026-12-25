@@ -305,12 +305,12 @@ fn chain_types(p: &ash::vk::VideoProfileInfoKHR) -> Vec<ash::vk::StructureType> 
 /// thing `rgb` changes, and it hangs off usage.
 #[test]
 fn profile_chain_adds_rgb_conversion_only_when_asked() {
-    use super::{codec_op_for, ProfileStack};
+    use super::ProfileStack;
     use crate::vk_valve_rgb as vrgb;
-    for av1 in [false, true] {
-        let mut plain = ProfileStack::new(codec_op_for(av1), false, false);
-        let mut rgb = ProfileStack::new(codec_op_for(av1), false, true);
-        let (plain, rgb) = (chain_types(plain.wire(av1)), chain_types(rgb.wire(av1)));
+    for codec in [Codec::H265, Codec::Av1] {
+        let mut plain = ProfileStack::new(codec, false, false);
+        let mut rgb = ProfileStack::new(codec, false, true);
+        let (plain, rgb) = (chain_types(plain.wire()), chain_types(rgb.wire()));
         assert_eq!(plain.len(), 3, "profile → codec → usage");
         assert_eq!(
             plain[2],
@@ -613,8 +613,12 @@ const SMOKE_ANCHOR: usize = 6;
 /// How many slices each ask gives, from the caps a driver reports.
 #[test]
 fn h265_slice_cut_follows_the_driver_caps() {
-    use super::h265_slice_cut as cut;
+    use super::{h265_slice_limits, slice_cut};
     use ash::vk::VideoEncodeH265CapabilityFlagsKHR as Cap;
+    let cut = |asked, max, flags, cols, rows| {
+        let (max, unaligned) = h265_slice_limits(max, flags);
+        slice_cut(asked, max, unaligned, cols, rows)
+    };
     let several = Cap::MULTIPLE_SLICE_SEGMENTS_PER_TILE;
     let any = several | Cap::ROW_UNALIGNED_SLICE_SEGMENT;
     for flags in [Cap::empty(), Cap::ROW_UNALIGNED_SLICE_SEGMENT, several, any] {
@@ -884,7 +888,7 @@ fn slice_count_row(
         let p = format!("{home}/vkenc-slices-{label}{w}x{h}-{asked}.h265");
         std::fs::write(p, &stream).expect("write the stream");
     }
-    assert_eq!(counts, [enc.h265_slices.len() as u32; 12]);
+    assert_eq!(counts, [enc.slices.len() as u32; 12]);
 }
 
 /// AV1 smoke. Dumps `.obu` (TD + seq-header prefixes ahead of each frame OBU).

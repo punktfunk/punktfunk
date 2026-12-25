@@ -259,6 +259,7 @@ struct RgbDirect {
 /// this struct's own addresses, so the value must not move between `wire()` and the last use of
 /// `.profile`.
 struct ProfileStack {
+    codec: Codec,
     rgb: Option<super::vk_valve_rgb::VideoEncodeProfileRgbConversionInfoVALVE>,
     usage: vk::VideoEncodeUsageInfoKHR<'static>,
     h265: vk::VideoEncodeH265ProfileInfoKHR<'static>,
@@ -267,10 +268,11 @@ struct ProfileStack {
 }
 
 impl ProfileStack {
-    fn new(codec_op: vk::VideoCodecOperationFlagsKHR, ten_bit: bool, rgb: bool) -> Self {
+    fn new(codec: Codec, ten_bit: bool, rgb: bool) -> Self {
         use super::vk_av1_encode as av1b;
         use super::vk_valve_rgb as vrgb;
         Self {
+            codec,
             rgb: rgb.then_some(vrgb::VideoEncodeProfileRgbConversionInfoVALVE {
                 s_type: vrgb::stype(vrgb::ST_PROFILE_INFO),
                 p_next: std::ptr::null(),
@@ -289,7 +291,7 @@ impl ProfileStack {
                 std_profile: vk::native::StdVideoAV1Profile_STD_VIDEO_AV1_PROFILE_MAIN,
             },
             profile: vk::VideoProfileInfoKHR::default()
-                .video_codec_operation(codec_op)
+                .video_codec_operation(codec_op_for(codec))
                 .chroma_subsampling(vk::VideoChromaSubsamplingFlagsKHR::TYPE_420)
                 .luma_bit_depth(component_depth(ten_bit))
                 .chroma_bit_depth(component_depth(ten_bit)),
@@ -297,18 +299,22 @@ impl ProfileStack {
     }
 
     /// Link `p_next` into this value's final address; returns `&self.profile`.
-    fn wire(&mut self, av1: bool) -> &vk::VideoProfileInfoKHR<'static> {
+    fn wire(&mut self) -> &vk::VideoProfileInfoKHR<'static> {
         self.usage.p_next = self
             .rgb
             .as_ref()
             .map_or(std::ptr::null(), |r| r as *const _ as *const c_void);
-        if av1 {
-            self.av1.p_next = &self.usage as *const _ as *const c_void;
-            self.profile.p_next = &self.av1 as *const _ as *const c_void;
-        } else {
-            self.h265.p_next = &self.usage as *const _ as *const c_void;
-            self.profile.p_next = &self.h265 as *const _ as *const c_void;
-        }
+        let usage = &self.usage as *const _ as *const c_void;
+        self.profile.p_next = match self.codec {
+            Codec::Av1 => {
+                self.av1.p_next = usage;
+                &self.av1 as *const _ as *const c_void
+            }
+            Codec::H264 | Codec::H265 | Codec::PyroWave => {
+                self.h265.p_next = usage;
+                &self.h265 as *const _ as *const c_void
+            }
+        };
         &self.profile
     }
 }
@@ -365,8 +371,52 @@ fn log_rgb_direct_source(
     );
 }
 
-/// What the encode queue reports for a profile, copied out of the chained query structs so no
-/// borrow of them outlives the query.
+/// A capability query's answer: the structs every codec shares, and one per codec of which the
+/// queried one is filled in. The chain between them ends with the query; only the values count.
+struct DriverCaps {
+    video: vk::VideoCapabilitiesKHR<'static>,
+    encode: vk::VideoEncodeCapabilitiesKHR<'static>,
+    h265: vk::VideoEncodeH265CapabilitiesKHR<'static>,
+    av1: super::vk_av1_encode::VideoEncodeAV1CapabilitiesKHR,
+}
+
+/// Ask `pd` for `profile`'s capabilities, with `codec`'s own struct in the chain as Vulkan
+/// requires. `extension` is an extension's capability struct to fill in as well, or null.
+///
+/// # Safety
+/// `vq_inst` wraps the live instance `pd` was enumerated from, `profile` is a whole chain for
+/// `codec`, and `extension` is null or a live struct that ends its chain.
+unsafe fn driver_caps(
+    vq_inst: &ash::khr::video_queue::Instance,
+    pd: vk::PhysicalDevice,
+    profile: &vk::VideoProfileInfoKHR,
+    codec: Codec,
+    extension: *mut c_void,
+) -> Result<DriverCaps, vk::Result> {
+    let mut c = DriverCaps {
+        video: Default::default(),
+        encode: Default::default(),
+        h265: Default::default(),
+        av1: std::mem::zeroed(),
+    };
+    c.av1.s_type = super::vk_av1_encode::stype(super::vk_av1_encode::ST_CAPABILITIES);
+    c.encode.p_next = match codec {
+        Codec::Av1 => {
+            c.av1.p_next = extension;
+            &mut c.av1 as *mut _ as *mut c_void
+        }
+        Codec::H264 | Codec::H265 | Codec::PyroWave => {
+            c.h265.p_next = extension;
+            &mut c.h265 as *mut _ as *mut c_void
+        }
+    };
+    c.video.p_next = &mut c.encode as *mut _ as *mut c_void;
+    (vq_inst.fp().get_physical_device_video_capabilities_khr)(pd, profile, &mut c.video)
+        .result()?;
+    Ok(c)
+}
+
+/// What a session needs of its profile's capabilities.
 struct EncodeCaps {
     std_hdr: vk::ExtensionProperties,
     max_dpb_slots: u32,
@@ -375,15 +425,15 @@ struct EncodeCaps {
     rate_control_modes: vk::VideoEncodeRateControlModeFlagsKHR,
     /// `u64::MAX` when the driver reports no limit.
     hw_max_bitrate: u64,
+    /// The codec's highest level as the driver gives it, which [`level`] reads.
+    max_level: u32,
+    /// The most slices a picture may have, and whether one may start inside a block row
+    /// ([`slice_cut`]). Not for AV1.
+    max_slices: u32,
+    slices_unaligned: bool,
     /// HEVC CTB and largest transform, log2 ([`h265_block_log2`]).
     h265_blocks: (u8, u8),
-    /// `maxLevelIdc` as the driver gives it, which [`level::h265`] reads.
-    h265_max_level: u32,
-    /// `maxSliceSegmentCount` and the flags [`h265_slice_cut`] reads.
-    h265_max_slices: u32,
-    h265_flags: vk::VideoEncodeH265CapabilityFlagsKHR,
     av1_superblock128: bool,
-    av1_max_level: vk::native::StdVideoAV1Level,
     /// `codedPictureAlignment`: the grid the driver pads an AV1 frame to.
     av1_coded_align: vk::Extent2D,
     intra_refresh: Option<IntraRefreshCaps>,
@@ -400,7 +450,7 @@ unsafe fn query_encode_caps(
     vq_inst: &ash::khr::video_queue::Instance,
     pd: vk::PhysicalDevice,
     profile: &vk::VideoProfileInfoKHR,
-    av1: bool,
+    codec: Codec,
     (w, h): (u32, u32),
     dev_ext_props: &[vk::ExtensionProperties],
 ) -> Result<EncodeCaps> {
@@ -408,29 +458,17 @@ unsafe fn query_encode_caps(
     use super::vk_intra_refresh as vir;
     let ir_advertised = crate::vk_util::ext_advertised(dev_ext_props, vir::EXTENSION_NAME);
 
-    let mut h265_caps = vk::VideoEncodeH265CapabilitiesKHR::default();
-    let mut av1_caps: av1b::VideoEncodeAV1CapabilitiesKHR = std::mem::zeroed();
-    av1_caps.s_type = av1b::stype(av1b::ST_CAPABILITIES);
     let mut ir_caps: vir::VideoEncodeIntraRefreshCapabilitiesKHR = std::mem::zeroed();
     ir_caps.s_type = vir::stype(vir::ST_CAPABILITIES);
-    let mut enc_caps = vk::VideoEncodeCapabilitiesKHR::default();
-    let mut caps = vk::VideoCapabilitiesKHR::default().push_next(&mut enc_caps);
-    if av1 {
-        av1_caps.p_next = caps.p_next;
-        caps.p_next = &mut av1_caps as *mut _ as *mut c_void;
-    } else {
-        caps = caps.push_next(&mut h265_caps);
-    }
     // Only chained when advertised: the layers reject a struct from an absent extension.
-    if ir_advertised {
-        ir_caps.p_next = caps.p_next;
-        caps.p_next = &mut ir_caps as *mut _ as *mut c_void;
-    }
-    let r = (vq_inst.fp().get_physical_device_video_capabilities_khr)(pd, profile, &mut caps);
-    if r != vk::Result::SUCCESS {
-        bail!("get_physical_device_video_capabilities: {r:?}");
-    }
-    ensure_within_caps(w, h, &caps)?;
+    let extension = if ir_advertised {
+        &mut ir_caps as *mut _ as *mut c_void
+    } else {
+        std::ptr::null_mut()
+    };
+    let caps = driver_caps(vq_inst, pd, profile, codec, extension)
+        .context("get_physical_device_video_capabilities")?;
+    ensure_within_caps(w, h, &caps.video)?;
     let ir_feature = ir_advertised && {
         let mut f = vir::PhysicalDeviceVideoEncodeIntraRefreshFeaturesKHR {
             s_type: vir::stype(vir::ST_PHYSICAL_DEVICE_FEATURES),
@@ -452,38 +490,35 @@ unsafe fn query_encode_caps(
         },
         "vulkan-encode: VK_KHR_video_encode_intra_refresh"
     );
-    let intra_refresh = intra_refresh.ok();
-    // Copy needed caps now: `caps` holds `&mut` borrows of the chained structs.
-    let std_hdr = caps.std_header_version;
-    let max_dpb_slots = caps.max_dpb_slots;
-    let min_bs_align = caps.min_bitstream_buffer_size_alignment.max(1);
-    let max_quality_levels = enc_caps.max_quality_levels;
-    let rate_control_modes = enc_caps.rate_control_modes;
     // DEFAULT and DISABLED need a no-layer shape this backend does not speak.
     ensure!(
-        rate_controlled(rate_control_modes),
+        rate_controlled(caps.encode.rate_control_modes),
         "encode without a bitrate mode: the driver has neither CBR nor VBR"
     );
-    let hw_max_bitrate = match enc_caps.max_bitrate {
-        0 => u64::MAX, // not filled in — treat as unbounded
-        n => n,
+    let (max_level, (max_slices, slices_unaligned)) = match codec {
+        Codec::Av1 => (caps.av1.max_level, (0, false)),
+        Codec::H264 | Codec::H265 | Codec::PyroWave => (
+            caps.h265.max_level_idc,
+            h265_slice_limits(caps.h265.max_slice_segment_count, caps.h265.flags),
+        ),
     };
-    let av1_superblock128 = av1 && (av1_caps.superblock_sizes & av1b::SUPERBLOCK_SIZE_128 != 0);
     Ok(EncodeCaps {
-        std_hdr,
-        max_dpb_slots,
-        min_bs_align,
-        max_quality_levels,
-        rate_control_modes,
-        hw_max_bitrate,
-        h265_blocks: h265_block_log2(h265_caps.ctb_sizes, h265_caps.transform_block_sizes),
-        h265_max_level: h265_caps.max_level_idc,
-        h265_max_slices: h265_caps.max_slice_segment_count,
-        h265_flags: h265_caps.flags,
-        av1_superblock128,
-        av1_max_level: av1_caps.max_level,
-        av1_coded_align: av1_caps.coded_picture_alignment,
-        intra_refresh,
+        std_hdr: caps.video.std_header_version,
+        max_dpb_slots: caps.video.max_dpb_slots,
+        min_bs_align: caps.video.min_bitstream_buffer_size_alignment.max(1),
+        max_quality_levels: caps.encode.max_quality_levels,
+        rate_control_modes: caps.encode.rate_control_modes,
+        hw_max_bitrate: match caps.encode.max_bitrate {
+            0 => u64::MAX, // not filled in — treat as unbounded
+            n => n,
+        },
+        max_level,
+        max_slices,
+        slices_unaligned,
+        h265_blocks: h265_block_log2(caps.h265.ctb_sizes, caps.h265.transform_block_sizes),
+        av1_superblock128: caps.av1.superblock_sizes & av1b::SUPERBLOCK_SIZE_128 != 0,
+        av1_coded_align: caps.av1.coded_picture_alignment,
+        intra_refresh: intra_refresh.ok(),
     })
 }
 
@@ -510,7 +545,7 @@ unsafe fn create_encode_device(
     pd: vk::PhysicalDevice,
     encode_family: u32,
     compute_family: u32,
-    av1: bool,
+    codec: Codec,
     rgb: bool,
     intra_refresh: bool,
     foreign_ok: bool,
@@ -519,7 +554,7 @@ unsafe fn create_encode_device(
     use super::vk_av1_encode as av1b;
     use super::vk_intra_refresh as vir;
     use super::vk_valve_rgb as vrgb;
-    let mut dev_exts = required_device_exts(av1).map(CStr::as_ptr).to_vec();
+    let mut dev_exts = required_device_exts(codec).map(CStr::as_ptr).to_vec();
     if rgb {
         dev_exts.push(vrgb::EXTENSION_NAME.as_ptr());
     }
@@ -544,7 +579,7 @@ unsafe fn create_encode_device(
         p_next: std::ptr::null_mut(),
         video_encode_av1: vk::TRUE,
     };
-    if av1 {
+    if codec == Codec::Av1 {
         av1_features.p_next = device_ci.p_next.cast_mut();
         device_ci.p_next = &av1_features as *const _ as *const c_void;
     }
@@ -728,15 +763,14 @@ unsafe fn build_csc_pipeline(
 }
 
 /// Device extensions every encode open enables, whatever the session's options.
-fn required_device_exts(av1: bool) -> [&'static CStr; 6] {
+fn required_device_exts(codec: Codec) -> [&'static CStr; 6] {
     [
         ash::khr::video_queue::NAME,
         ash::khr::video_encode_queue::NAME,
-        // ash 0.38 lacks the AV1 name.
-        if av1 {
-            super::vk_av1_encode::EXTENSION_NAME
-        } else {
-            ash::khr::video_encode_h265::NAME
+        match codec {
+            // ash 0.38 lacks the AV1 name.
+            Codec::Av1 => super::vk_av1_encode::EXTENSION_NAME,
+            Codec::H264 | Codec::H265 | Codec::PyroWave => ash::khr::video_encode_h265::NAME,
         },
         ash::khr::external_memory_fd::NAME,
         ash::ext::external_memory_dma_buf::NAME,
@@ -746,7 +780,7 @@ fn required_device_exts(av1: bool) -> [&'static CStr; 6] {
 
 /// The device that owns `node`, the session GPU, when its driver
 /// [`super::vk_util::encode_trusted`] accepts it, it has a `VIDEO_ENCODE` queue family for
-/// `codec_op` (llvmpipe has none) and it advertises every [`required_device_exts`] entry. No
+/// `codec` (llvmpipe has none) and it advertises every [`required_device_exts`] entry. No
 /// other device is tried: it would read the capture across GPUs. The open,
 /// [`probe_encode_caps`] and [`vulkan_capture_modifiers`] all pick here, so capture never offers
 /// the modifiers of a device the open then fails to create.
@@ -757,7 +791,7 @@ unsafe fn find_encode_device(
     instance: &ash::Instance,
     devices: &[vk::PhysicalDevice],
     node: &std::path::Path,
-    codec_op: vk::VideoCodecOperationFlagsKHR,
+    codec: Codec,
 ) -> Option<(vk::PhysicalDevice, u32)> {
     let (rdev, pci) = (
         super::vk_util::node_rdev(node),
@@ -781,12 +815,14 @@ unsafe fn find_encode_device(
             .queue_family_properties
             .queue_flags
             .contains(vk::QueueFlags::VIDEO_ENCODE_KHR)
-            && video[i].video_codec_operations.contains(codec_op)
+            && video[i]
+                .video_codec_operations
+                .contains(codec_op_for(codec))
     })?;
     let exts = instance
         .enumerate_device_extension_properties(pd)
         .unwrap_or_default();
-    let missing: Vec<&CStr> = required_device_exts(codec_op == codec_op_for(true))
+    let missing: Vec<&CStr> = required_device_exts(codec)
         .into_iter()
         .filter(|name| !super::vk_util::ext_advertised(&exts, name))
         .collect();
@@ -823,8 +859,6 @@ pub(crate) fn probe_encode_caps(node: &std::path::Path, codec: Codec) -> Option<
     if !matches!(codec, Codec::H265 | Codec::Av1) {
         return Some(VulkanEncodeCaps::default());
     }
-    let av1 = codec == Codec::Av1;
-    let codec_op = codec_op_for(av1);
     // SAFETY: creates one Vulkan instance, issues only physical-device queries, and destroys it
     // on every path before returning — no handle derived from it escapes.
     // `Entry::load` only dlopens the loader (missing libvulkan → `Err`).
@@ -859,20 +893,20 @@ pub(crate) fn probe_encode_caps(node: &std::path::Path, codec: Codec) -> Option<
         let owns = |&pd: &_| super::vk_util::device_owns_node(&instance, pd, rdev, pci);
         let found = match instance.enumerate_physical_devices() {
             Ok(devices) if devices.iter().any(owns) => {
-                Some(find_encode_device(&instance, &devices, node, codec_op).map(|(pd, _)| pd))
+                Some(find_encode_device(&instance, &devices, node, codec).map(|(pd, _)| pd))
             }
             _ => None,
         };
         let caps = match found {
             Some(Some(pd)) => {
                 let vq_inst = ash::khr::video_queue::Instance::new(&entry, &instance);
-                let eight_bit = depth_supported(&vq_inst, pd, codec_op, av1, false);
-                let ten_bit = depth_supported(&vq_inst, pd, codec_op, av1, true);
+                let eight_bit = depth_supported(&vq_inst, pd, codec, false);
+                let ten_bit = depth_supported(&vq_inst, pd, codec, true);
                 Some(VulkanEncodeCaps {
                     supported: eight_bit || ten_bit,
                     eight_bit,
                     ten_bit,
-                    efc: build::probe_efc_pairs(&instance, &vq_inst, pd, codec_op, av1, !eight_bit),
+                    efc: build::probe_efc_pairs(&instance, &vq_inst, pd, codec, !eight_bit),
                     vcn: build::vcn_firmware_of(&instance, pd),
                 })
             }
@@ -884,7 +918,7 @@ pub(crate) fn probe_encode_caps(node: &std::path::Path, codec: Codec) -> Option<
     }
 }
 
-/// Whether `pd` accepts an encode profile for `codec_op` at this bit depth and drives it to a
+/// Whether `pd` accepts an encode profile for `codec` at this bit depth and drives it to a
 /// bitrate. Profile chain is [`VulkanVideoEncoder::open_inner`]'s, minus the RGB-conversion
 /// struct.
 ///
@@ -893,36 +927,20 @@ pub(crate) fn probe_encode_caps(node: &std::path::Path, codec: Codec) -> Option<
 unsafe fn depth_supported(
     vq_inst: &ash::khr::video_queue::Instance,
     pd: vk::PhysicalDevice,
-    codec_op: vk::VideoCodecOperationFlagsKHR,
-    av1: bool,
+    codec: Codec,
     ten_bit: bool,
 ) -> bool {
-    let mut ps = ProfileStack::new(codec_op, ten_bit, false);
-    let profile = *ps.wire(av1);
-    let mut h265_caps = vk::VideoEncodeH265CapabilitiesKHR::default();
-    let mut av1_caps: super::vk_av1_encode::VideoEncodeAV1CapabilitiesKHR = std::mem::zeroed();
-    av1_caps.s_type = super::vk_av1_encode::stype(super::vk_av1_encode::ST_CAPABILITIES);
-    let mut enc_caps = vk::VideoEncodeCapabilitiesKHR::default();
-    let mut caps = vk::VideoCapabilitiesKHR::default();
-    if av1 {
-        av1_caps.p_next = &mut enc_caps as *mut _ as *mut c_void;
-        caps.p_next = &mut av1_caps as *mut _ as *mut c_void;
-    } else {
-        h265_caps.p_next = &mut enc_caps as *mut _ as *mut c_void;
-        caps.p_next = &mut h265_caps as *mut _ as *mut c_void;
-    }
-    (vq_inst.fp().get_physical_device_video_capabilities_khr)(pd, &profile, &mut caps)
-        == vk::Result::SUCCESS
-        && rate_controlled(enc_caps.rate_control_modes)
+    let mut ps = ProfileStack::new(codec, ten_bit, false);
+    driver_caps(vq_inst, pd, ps.wire(), codec, std::ptr::null_mut())
+        .is_ok_and(|c| rate_controlled(c.encode.rate_control_modes))
 }
 
-fn codec_op_for(av1: bool) -> vk::VideoCodecOperationFlagsKHR {
-    if av1 {
-        vk::VideoCodecOperationFlagsKHR::from_raw(
+fn codec_op_for(codec: Codec) -> vk::VideoCodecOperationFlagsKHR {
+    match codec {
+        Codec::Av1 => vk::VideoCodecOperationFlagsKHR::from_raw(
             super::vk_av1_encode::VIDEO_CODEC_OPERATION_ENCODE_AV1,
-        )
-    } else {
-        vk::VideoCodecOperationFlagsKHR::ENCODE_H265
+        ),
+        Codec::H264 | Codec::H265 | Codec::PyroWave => vk::VideoCodecOperationFlagsKHR::ENCODE_H265,
     }
 }
 
@@ -984,8 +1002,6 @@ pub(crate) fn vulkan_capture_modifiers(
     let Some(fmt) = pf_zerocopy::drm::vk_format(fourcc) else {
         return Vec::new();
     };
-    let av1 = codec == Codec::Av1;
-    let codec_op = codec_op_for(av1);
     // SAFETY: fresh instance, physical-device queries only, destroyed on every path;
     // nothing derived from it escapes.
     unsafe {
@@ -1003,15 +1019,15 @@ pub(crate) fn vulkan_capture_modifiers(
         let pd = instance
             .enumerate_physical_devices()
             .ok()
-            .and_then(|devices| find_encode_device(&instance, &devices, node, codec_op))
+            .and_then(|devices| find_encode_device(&instance, &devices, node, codec))
             .map(|(pd, _)| pd);
         let mods = pd
             .map(|pd| {
                 // The probe must name the profile the import will use: planar fourccs
                 // (NV12/P010) go in under the native profile, packed RGB under EFC conversion.
                 let packed = !matches!(fmt, NV12 | P010);
-                let mut ps = ProfileStack::new(codec_op, ten_bit, packed);
-                let encode_profile = *ps.wire(av1);
+                let mut ps = ProfileStack::new(codec, ten_bit, packed);
+                let encode_profile = *ps.wire();
                 // Packed RGB is an encode source only on the EFC, by the probe the open asks.
                 // Any other session samples it for the compute CSC, and the two RGB-direct
                 // legs would refuse tiled modifiers that path takes.
@@ -1019,7 +1035,7 @@ pub(crate) fn vulkan_capture_modifiers(
                 let efc = packed
                     && rgb_direct
                     && probe_rgb_direct(
-                        &instance, &vq_inst, pd, codec_op, av1, ten_bit, hdr, full_range, fmt,
+                        &instance, &vq_inst, pd, codec, ten_bit, hdr, full_range, fmt,
                     )
                     .is_ok();
                 let all_legs = [
@@ -1068,8 +1084,6 @@ pub(crate) fn vulkan_planar_capture_modifiers(
     ten_bit: bool,
 ) -> Vec<u64> {
     const INTEL: u32 = 0x8086;
-    let av1 = codec == Codec::Av1;
-    let codec_op = codec_op_for(av1);
     // SAFETY: fresh instance, physical-device queries only, destroyed on every path;
     // nothing derived from it escapes.
     unsafe {
@@ -1087,11 +1101,11 @@ pub(crate) fn vulkan_planar_capture_modifiers(
         let pd = instance
             .enumerate_physical_devices()
             .ok()
-            .and_then(|devices| find_encode_device(&instance, &devices, node, codec_op))
+            .and_then(|devices| find_encode_device(&instance, &devices, node, codec))
             .map(|(pd, _)| pd);
         let fmt = if ten_bit { P010 } else { NV12 };
-        let mut ps = ProfileStack::new(codec_op, ten_bit, false);
-        let profile = ps.wire(av1);
+        let mut ps = ProfileStack::new(codec, ten_bit, false);
+        let profile = ps.wire();
         let src = vk::ImageUsageFlags::VIDEO_ENCODE_SRC_KHR;
         let imports = |pd, m| modifier_importable(&instance, pd, fmt, m, src, Some(profile));
         let mods = match pd {
@@ -1571,8 +1585,8 @@ pub struct VulkanVideoEncoder {
     // Coded extent: `spec`'s size aligned to 64×16.
     width: u32,
     height: u32,
-    /// The first CTB of each HEVC slice ([`h265_slice_cut`]). Empty for AV1.
-    h265_slices: Vec<u32>,
+    /// The first block of each slice ([`slice_cut`]): a CTB. Empty for AV1.
+    slices: Vec<u32>,
     /// The AV1 frame size the bitstream states ([`av1_coded_frame`]). Unused for HEVC.
     av1_frame: vk::Extent2D,
     /// AV1 tile columns and rows ([`record::av1_tile_layout`]). Unused for HEVC.
@@ -1789,7 +1803,6 @@ impl VulkanVideoEncoder {
         use super::vk_intra_refresh as vir;
         use super::vk_valve_rgb as vrgb;
         let av1 = codec == Codec::Av1;
-        let codec_op = codec_op_for(av1);
         let entry = ash::Entry::load().context("load vulkan loader")?;
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
         let instance = entry
@@ -1810,7 +1823,7 @@ impl VulkanVideoEncoder {
             &instance,
             &instance.enumerate_physical_devices()?,
             &spec.node,
-            codec_op,
+            codec,
         )
         .with_context(|| {
             format!(
@@ -1847,8 +1860,7 @@ impl VulkanVideoEncoder {
                 &instance,
                 &vq_inst,
                 pd,
-                codec_op,
-                av1,
+                codec,
                 ten_bit,
                 is_hdr,
                 full_range,
@@ -1876,8 +1888,8 @@ impl VulkanVideoEncoder {
         // Encode profile, from the same constructor every later image profile uses. A device
         // that cannot encode 10-bit fails the caps query below with
         // VIDEO_PROFILE_FORMAT_NOT_SUPPORTED, and a failed Vulkan open falls back to VAAPI.
-        let mut ps = ProfileStack::new(codec_op, ten_bit, rgb_cfg.is_some());
-        let profile = *ps.wire(av1);
+        let mut ps = ProfileStack::new(codec, ten_bit, rgb_cfg.is_some());
+        let profile = *ps.wire();
 
         // Device extensions, queried once: the intra-refresh caps chain below and the
         // `VK_EXT_queue_family_foreign` decision both read it.
@@ -1891,12 +1903,11 @@ impl VulkanVideoEncoder {
             max_quality_levels,
             rate_control_modes,
             hw_max_bitrate,
+            max_level,
+            max_slices,
+            slices_unaligned,
             h265_blocks,
-            h265_max_level,
-            h265_max_slices,
-            h265_flags,
             av1_superblock128,
-            av1_max_level,
             av1_coded_align,
             intra_refresh,
         } = query_encode_caps(
@@ -1904,7 +1915,7 @@ impl VulkanVideoEncoder {
             &vq_inst,
             pd,
             &profile,
-            av1,
+            codec,
             (w, h),
             &dev_ext_props,
         )?;
@@ -1961,7 +1972,7 @@ impl VulkanVideoEncoder {
             pd,
             encode_family,
             compute_family,
-            av1,
+            codec,
             rgb_cfg.is_some(),
             intra_refresh.is_some(),
             foreign_ok,
@@ -1975,7 +1986,7 @@ impl VulkanVideoEncoder {
             s_type: av1b::stype(av1b::ST_SESSION_CREATE_INFO),
             p_next: std::ptr::null(),
             use_max_level: vk::TRUE,
-            max_level: av1_max_level,
+            max_level,
         };
         // RGB-direct: picture format is captured RGB; chained create-info selects EFC conversion.
         // DPB stays YUV (reconstruction is). Built unconditionally; chained only when active.
@@ -2052,23 +2063,23 @@ impl VulkanVideoEncoder {
         } else {
             (w, h)
         };
-        let h265_slices = if av1 {
+        let slices = if av1 {
             Vec::new()
         } else {
-            let ctb = 1u32 << h265_blocks.0;
-            let cut = h265_slice_cut(
+            let block = 1u32 << h265_blocks.0;
+            let cut = slice_cut(
                 spec.slices,
-                h265_max_slices,
-                h265_flags,
-                hdr_w.div_ceil(ctb),
-                hdr_h.div_ceil(ctb),
+                max_slices,
+                slices_unaligned,
+                hdr_w.div_ceil(block),
+                hdr_h.div_ceil(block),
             );
             tracing::info!(
                 asked = spec.slices,
                 recorded = cut.len(),
-                driver_max = h265_max_slices,
-                driver_flags = ?h265_flags,
-                ctb,
+                driver_max = max_slices,
+                unaligned = slices_unaligned,
+                block,
                 "vulkan-encode: slices per picture"
             );
             cut
@@ -2089,7 +2100,7 @@ impl VulkanVideoEncoder {
                 hdr_w,
                 hdr_h,
                 av1_frame,
-                level::av1(stream, bitrate, av1_max_level),
+                level::av1(stream, bitrate, max_level),
                 av1_superblock128,
                 quality_level,
                 ten_bit,
@@ -2110,7 +2121,7 @@ impl VulkanVideoEncoder {
                 hdr_h,
                 rw,
                 rh,
-                level::h265(stream, DPB_SLOTS, h265_max_level),
+                level::h265(stream, DPB_SLOTS, max_level),
                 h265_blocks,
                 quality_level,
                 ten_bit,
@@ -2315,7 +2326,7 @@ impl VulkanVideoEncoder {
             pending_bitrate: None,
             width: w,
             height: h,
-            h265_slices,
+            slices,
             av1_frame,
             av1_tiles: record::av1_tile_layout(av1_frame, av1_superblock128),
             poc: 0,
@@ -2353,12 +2364,8 @@ impl VulkanVideoEncoder {
         ch: u32,
     ) -> Result<VkImageAlloc> {
         if self.spec.native_nv12 {
-            let mut ps = ProfileStack::new(
-                codec_op_for(self.spec.codec == Codec::Av1),
-                self.spec.ten_bit,
-                false,
-            );
-            let profile = *ps.wire(self.spec.codec == Codec::Av1);
+            let mut ps = ProfileStack::new(self.spec.codec, self.spec.ten_bit, false);
+            let profile = *ps.wire();
             let arr = [profile];
             let mut plist = vk::VideoProfileListInfoKHR::default().profiles(&arr);
             return super::vk_util::import_rgb_dmabuf_as(
@@ -2389,12 +2396,8 @@ impl VulkanVideoEncoder {
                 None,
             )
         } else if self.rgb.is_some() {
-            let mut ps = ProfileStack::new(
-                codec_op_for(self.spec.codec == Codec::Av1),
-                self.spec.ten_bit,
-                true,
-            );
-            let profile = *ps.wire(self.spec.codec == Codec::Av1);
+            let mut ps = ProfileStack::new(self.spec.codec, self.spec.ten_bit, true);
+            let profile = *ps.wire();
             let arr = [profile];
             let mut plist = vk::VideoProfileListInfoKHR::default().profiles(&arr);
             super::vk_util::import_rgb_dmabuf_as(
@@ -2500,9 +2503,8 @@ impl VulkanVideoEncoder {
                 // RGB-direct: uploaded RGB is the encode source — profiled, encode usage, shared
                 // with the encode queue (compute only copies in; semaphore orders; CONCURRENT
                 // avoids a QFOT).
-                let av1 = self.spec.codec == Codec::Av1;
-                let mut ps = ProfileStack::new(codec_op_for(av1), self.spec.ten_bit, true);
-                let profile = *ps.wire(av1);
+                let mut ps = ProfileStack::new(self.spec.codec, self.spec.ten_bit, true);
+                let profile = *ps.wire();
                 let arr = [profile];
                 let mut plist = vk::VideoProfileListInfoKHR::default().profiles(&arr);
                 let fams: &[u32] = if self.encode_family == self.compute_family {
@@ -3460,9 +3462,9 @@ mod level;
 mod switch;
 use self::build::{
     align_up, av1_chroma_position, av1_coded_frame, build_parameters_av1, build_parameters_h265,
-    compute_family, compute_priorities, ensure_within_caps, h265_block_log2, h265_slice_cut,
+    compute_family, compute_priorities, ensure_within_caps, h265_block_log2, h265_slice_limits,
     h265_source_size, make_frame, make_video_image, probe_rgb_direct, probe_yuv_storage_planes,
-    rate_controlled, rc_plan, rgb_model_for, rgb_range_for,
+    rate_controlled, rc_plan, rgb_model_for, rgb_range_for, slice_cut,
 };
 use self::switch::OtherSession;
 
