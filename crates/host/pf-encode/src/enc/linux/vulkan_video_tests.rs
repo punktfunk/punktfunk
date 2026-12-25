@@ -399,6 +399,22 @@ fn h265_rps_retains_all_residents() {
     assert_eq!(used, 1 << 1, "POC 6 is the 2nd-newest → S0 index 1");
 }
 
+/// A wave from frame 10 on sweeps a loss before frame 10, however late its report, and no loss
+/// from its own start on.
+#[test]
+fn a_wave_sweeps_only_a_loss_before_its_start() {
+    let mut dpb = Dpb::coded(10);
+    let swept = |dpb: &Dpb, last| dpb.slots.swept_by(dpb.recovery.wave, last);
+    assert!(!swept(&dpb, 9), "no wave yet");
+    dpb.code(10, LOSS);
+    dpb.code(11, CHAIN);
+    assert!(swept(&dpb, 9));
+    assert!(!swept(&dpb, 10) && !swept(&dpb, 11));
+    dpb.code(12, CHAIN);
+    dpb.code(13, CHAIN);
+    assert!(!swept(&dpb, 9), "the wave closed");
+}
+
 /// Frames 8 and 9 are lost: the anchor's slice header names frames 3 to 7 and neither lost one.
 /// With every picture distrusted the next frame still names the one it predicts from.
 #[test]

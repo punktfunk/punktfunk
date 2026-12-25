@@ -1189,6 +1189,11 @@ impl RefSlots {
         crate::rfi::pick_acked(&refs, floor).or_else(|| kept.confirmed_pin(&refs))
     }
 
+    /// Whether the wave in flight repaints all that a loss up to `last` damaged: it began later.
+    fn swept_by(&self, wave: Option<Wave>, last: i64) -> bool {
+        wave.is_some_and(|w| !w.spoiled_by(Some(self.wave_start), self.next, last))
+    }
+
     /// The POCs an HEVC slice header names, -1 for a slot it leaves out: the reference and every
     /// trusted picture. A strict decoder refuses a frame whose set names a picture it never got.
     fn listed_pocs(&self, ref_slot: usize) -> Vec<i32> {
@@ -2970,11 +2975,14 @@ impl Encoder for VulkanVideoEncoder {
                 self.pending_loss = Some(first_frame);
                 true
             }
-            // No anchor, but a wave heals without one: frame-build starts it from this arm.
-            // `true` keeps the caller on its RFI bookkeeping instead of the keyframe path.
-            // A client no wave heals needs the keyframe, and the caller decides when.
+            // No anchor, but a wave heals without one: frame-build starts it from this arm. One
+            // in flight that began after the loss runs on. `true` keeps the caller on its RFI
+            // bookkeeping instead of the keyframe path. A client no wave heals needs the
+            // keyframe, and the caller decides when.
             None if self.intra_refresh.is_some() && self.wave_heals => {
-                self.pending_loss = Some(first_frame);
+                if !self.slots.swept_by(self.wave, last_frame) {
+                    self.pending_loss = Some(first_frame);
+                }
                 true
             }
             None => {
