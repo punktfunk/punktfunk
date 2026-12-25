@@ -834,6 +834,12 @@ impl PyroWaveEncoder {
         self.arena_len.take()
     }
 
+    /// Number the next frame `seq` on the wire. A decoder that got frames from an encoder before
+    /// this one drops a frame numbered at or behind its last.
+    pub(crate) fn set_wire_seq(&mut self, seq: u8) {
+        self.wire_seq = u32::from(seq);
+    }
+
     pub(crate) fn device_name(&self) -> &str {
         &self.device_name
     }

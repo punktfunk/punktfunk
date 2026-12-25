@@ -19,7 +19,7 @@ use super::pyrowave::ENCODE_WAIT;
 use super::worker::{self, FromWorker, PriorityOutcome, ToWorker, WireCursor};
 use crate::cursor_cache::{CursorCache, Key, Verdict};
 use crate::env_knobs::Knobs;
-use crate::pyrowave_wire::AuStream;
+use crate::pyrowave_wire::{wire_sequence, AuStream, WINDOW_PREFIX};
 use crate::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, OpenParams};
 use anyhow::{bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload};
@@ -83,6 +83,8 @@ struct Params {
     /// The host's crop ([`Encoder::set_input_crop`]) once taken; a respawn and the fallback
     /// replay it.
     crop: Option<[u32; 4]>,
+    /// The wire sequence after the last polled AU's, where a respawn and the fallback go on.
+    wire_seq: u8,
 }
 
 enum Fail {
@@ -376,6 +378,7 @@ fn handshake(mut link: Link, p: &Params, bitrate_bps: u64) -> Result<Handshake> 
         // The host's intent, forwarded. The worker strips this variable from its own environment,
         // so the operator's knob cannot silently mean something different across the boundary.
         priority_intent: p.knobs.queue_priority.clone(),
+        wire_seq: p.wire_seq,
     };
     // Naming the handshake is load-bearing. A worker that dies during startup races this send:
     // win, and death is the EOF the recv reads; lose, and send takes EPIPE. One cause, one
@@ -465,6 +468,7 @@ pub(crate) fn open_preferring_worker(
             hdr,
             knobs: knobs.clone(),
             crop: None,
+            wire_seq: 0,
         },
         bitrate_bps,
         worker_path: PathBuf::new(),
@@ -608,6 +612,7 @@ impl RemotePyroWave {
                 &self.params.knobs,
             )
             .context("open the in-process PyroWave encoder")?;
+            e.set_wire_seq(self.params.wire_seq);
             // Replay: the boundary changes the AU bytes, so a fallback that forgot it would ship
             // dense AUs flagged as datagram-aligned. (Bitrate needs no replay — it is an open
             // parameter above.)
@@ -623,14 +628,19 @@ impl RemotePyroWave {
         Ok(self.inline.as_mut().expect("just opened"))
     }
 
+    /// The next AU of either half. Its wire sequence is the last one the client got.
     fn poll_whole(&mut self) -> Result<Option<EncodedFrame>> {
-        if let Some(f) = self.pending.pop_front() {
-            return Ok(Some(f));
+        let au = match (self.pending.pop_front(), self.inline.as_mut()) {
+            (None, Some(e)) => e.poll()?,
+            (au, _) => au,
+        };
+        if let Some(f) = &au {
+            let head = if f.chunk_aligned { WINDOW_PREFIX } else { 0 };
+            if let Some(seq) = wire_sequence(&f.data, head) {
+                self.params.wire_seq = (seq + 1) & 7;
+            }
         }
-        match self.inline.as_mut() {
-            Some(e) => e.poll(),
-            None => Ok(None),
-        }
+        Ok(au)
     }
 
     /// The worker goes to the next proxy and changes the colour of its open encoder: a new
@@ -1092,6 +1102,7 @@ mod tests {
             hdr: false,
             knobs: Knobs::from_env(),
             crop: None,
+            wire_seq: 0,
         }
     }
 
@@ -1355,6 +1366,45 @@ mod tests {
             let err = proxy.submit(&frame(memfd(), None)).unwrap_err();
             assert!(format!("{err:#}").contains("went away"), "{err:#}");
             assert!(proxy.inline.is_none() && !proxy.respawn_used);
+        }
+    }
+
+    /// A new worker numbers its first frame after the last one the client got, dense or in
+    /// windows: the client's decoder takes a lower number for a late one and drops the frame.
+    #[test]
+    fn a_new_worker_goes_on_with_the_wire_sequence() {
+        for (last, chunk_aligned, next) in [(5u8, false, 6u8), (7, true, 0)] {
+            let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+            let mut proxy = proxy(host);
+            let mut au = vec![0u8; if chunk_aligned { WINDOW_PREFIX } else { 0 }];
+            au.extend([0, 0, 0, last << 4, 0, 0, 0, 0]);
+            let au_buf = proxy.link.as_ref().unwrap().au_buf.as_ref().unwrap();
+            au_buf.write_all_at(&au, 0).unwrap();
+            let reply = FromWorker::Au {
+                key: 0,
+                len: au.len(),
+                pts_ns: 42,
+                keyframe: true,
+                chunk_aligned,
+                encode_us: 1,
+            };
+            let server = scripted(peer, vec![reply]);
+            proxy.submit(&frame(memfd(), None)).unwrap();
+            assert_eq!(proxy.params.wire_seq, 0, "the client got nothing yet");
+            assert!(proxy.poll().unwrap().is_some());
+            server.join().unwrap();
+
+            let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+            let refusal = FromWorker::InitErr {
+                message: "enough seen".into(),
+            };
+            let server = scripted(peer, vec![refusal]);
+            let link = mock_link(host, File::from(memfd()));
+            assert!(handshake(link, &proxy.params, 40_000_000).is_err());
+            match &server.join().unwrap()[0] {
+                ToWorker::Hello { wire_seq, .. } => assert_eq!(*wire_seq, next),
+                other => panic!("expected Hello: {other:?}"),
+            }
         }
     }
 

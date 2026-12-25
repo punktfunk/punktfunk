@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 /// Bumped on any wire change. Host and worker are different files, so a lockstep
 /// miss must fall back to the in-process encoder, never a dead session.
-pub(crate) const PROTO_VERSION: u32 = 5;
+pub(crate) const PROTO_VERSION: u32 = 6;
 
 /// Compile-time `CARGO_PKG_VERSION` of this crate. Handshake compares it too: a
 /// protocol can stay still while the encoder moves, and a stale worker binary
@@ -168,6 +168,8 @@ pub(crate) enum ToWorker {
         bit_depth: u8,
         hdr: bool,
         priority_intent: Option<String>,
+        /// The first frame's wire sequence: the one after the last the client got.
+        wire_seq: u8,
     },
     /// Encode one frame. The dmabuf fd rides as `SCM_RIGHTS` only on first sight
     /// of `key` (`has_fd`); a cursor upload, when present, is the fd after it.
@@ -371,6 +373,7 @@ fn run(sock: OwnedFd) -> Result<()> {
         bit_depth,
         hdr,
         priority_intent,
+        wire_seq,
     } = hello
     else {
         anyhow::bail!("first message was not Hello");
@@ -390,7 +393,7 @@ fn run(sock: OwnedFd) -> Result<()> {
         return Ok(());
     }
 
-    let enc = match super::pyrowave::PyroWaveEncoder::open_in_worker(
+    let mut enc = match super::pyrowave::PyroWaveEncoder::open_in_worker(
         std::path::Path::new(&drm_node),
         width,
         height,
@@ -413,6 +416,7 @@ fn run(sock: OwnedFd) -> Result<()> {
             return Ok(());
         }
     };
+    enc.set_wire_seq(wire_seq);
     let au_buf = memfd(c"pf-encode-au").context("create the AU return buffer")?;
     let caps = crate::Encoder::caps(&enc);
     let ready = FromWorker::Ready {
@@ -708,6 +712,7 @@ mod tests {
             bit_depth: 10,
             hdr: true,
             priority_intent: Some("realtime".into()),
+            wire_seq: 5,
         }
     }
 
@@ -817,6 +822,7 @@ mod tests {
             bit_depth,
             hdr,
             priority_intent,
+            wire_seq,
             ..
         } = hello()
         else {
@@ -836,6 +842,7 @@ mod tests {
             bit_depth,
             hdr,
             priority_intent,
+            wire_seq,
         };
         let err = ipc::send(a.as_fd(), &huge, None).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
