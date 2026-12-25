@@ -21,9 +21,9 @@ use super::vk_csc::{bind_rgb, csc_layout, csc_push, CursorPlane, LinearSrc, Word
 use super::vk_reframe::Reframe;
 use super::vk_ring::{Action, Observation, Ring};
 use super::vk_util::{
-    color_range, find_mem_preferring, import_failure_feeds_latch, imported_acquire_barrier,
-    imported_release_barrier, make_host_buffer, make_plain_image, make_view, pixel_to_vk,
-    readback_invalidate_size, reject_dmabuf, ImportCache,
+    color_range, find_mem_preferring, imported_acquire_barrier, imported_release_barrier,
+    make_host_buffer, make_plain_image, make_view, note_import_failure, pixel_to_vk,
+    readback_invalidate_size, ImportCache,
 };
 use crate::cpu_ingest::CpuIngest;
 use crate::env_knobs::Knobs;
@@ -1011,8 +1011,9 @@ pub(crate) fn vulkan_capture_modifiers(
 /// What a producer's own NV12 or P010 may arrive as on this lane. Mesa's Intel driver encodes
 /// only from a Y- or 4-tiled picture, so there the offer is those of
 /// [`super::vaapi_native::INTEL_PLANAR_TILED`] the encode device lists and imports as its
-/// source, and never LINEAR; an empty list withholds the planar format. Its format query also
-/// passes X-tiled, which the image create then refuses. Every other device keeps LINEAR.
+/// source, and never LINEAR. Its format query also passes X-tiled, which the image create then
+/// refuses. Every other device keeps LINEAR where it imports as the source. An empty list
+/// withholds the planar format, and the capture stays on packed RGB.
 pub(crate) fn vulkan_planar_capture_modifiers(
     node: &std::path::Path,
     codec: Codec,
@@ -1040,12 +1041,13 @@ pub(crate) fn vulkan_planar_capture_modifiers(
             .ok()
             .and_then(|devices| find_encode_device(&instance, &devices, node, codec_op))
             .map(|(pd, _)| pd);
+        let fmt = if ten_bit { P010 } else { NV12 };
+        let mut ps = ProfileStack::new(codec_op, ten_bit, false);
+        let profile = ps.wire(av1);
+        let src = vk::ImageUsageFlags::VIDEO_ENCODE_SRC_KHR;
+        let imports = |pd, m| modifier_importable(&instance, pd, fmt, m, src, Some(profile));
         let mods = match pd {
             Some(pd) if instance.get_physical_device_properties(pd).vendor_id == INTEL => {
-                let fmt = if ten_bit { P010 } else { NV12 };
-                let mut ps = ProfileStack::new(codec_op, ten_bit, false);
-                let profile = ps.wire(av1);
-                let src = vk::ImageUsageFlags::VIDEO_ENCODE_SRC_KHR;
                 // Capture hands one fd with an offset and a stride per format plane.
                 let listed: Vec<u64> = pf_zerocopy::vkdev::format_modifiers(&instance, pd, fmt)
                     .into_iter()
@@ -1055,9 +1057,10 @@ pub(crate) fn vulkan_planar_capture_modifiers(
                 super::vaapi_native::INTEL_PLANAR_TILED
                     .into_iter()
                     .filter(|m| listed.contains(m))
-                    .filter(|&m| modifier_importable(&instance, pd, fmt, m, src, Some(profile)))
+                    .filter(|&m| imports(pd, m))
                     .collect()
             }
+            Some(pd) if !imports(pd, 0) => Vec::new(),
             _ => vec![0],
         };
         instance.destroy_instance(None);
@@ -2385,9 +2388,9 @@ impl VulkanVideoEncoder {
         pf_zerocopy::fd_identity(d.fd.as_fd()).unwrap_or((u64::MAX, self.enc_count))
     }
 
-    /// Import a dmabuf through [`ImportCache`]. A deterministic packed import refusal rebuilds
-    /// this capture on its safe offer; transient OOM and native NV12 stay out of that sticky
-    /// verdict. The lookup is the `import` phase; a miss counts as a fresh import.
+    /// Import a dmabuf through [`ImportCache`]. An import error that repeats rebuilds this
+    /// capture on its next offer ([`note_import_failure`]). The lookup is the `import` phase; a
+    /// miss counts as a fresh import.
     unsafe fn import_cached(
         &mut self,
         d: &pf_frame::DmabufFrame,
@@ -2403,14 +2406,12 @@ impl VulkanVideoEncoder {
             key,
             (cw, ch),
             || {
-                let packed = !self.spec.native_nv12;
+                let planar = self.spec.native_nv12;
                 let r = self.import_dmabuf(d, cw, ch);
                 match &r {
-                    Ok(_) if packed => d.health.note_raw_import_ok(),
-                    Err(e) if packed && import_failure_feeds_latch(e) => {
-                        reject_dmabuf(d, &format!("{e:#}"))
-                    }
-                    _ => {}
+                    Ok(_) if !planar => d.health.note_raw_import_ok(),
+                    Ok(_) => {}
+                    Err(e) => note_import_failure(d, planar, e),
                 }
                 r
             },

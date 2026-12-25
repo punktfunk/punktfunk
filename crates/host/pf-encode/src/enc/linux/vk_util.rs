@@ -426,6 +426,27 @@ pub(crate) fn reject_dmabuf(d: &pf_frame::DmabufFrame, reason: &str) {
     }
 }
 
+/// Count an import error against the offer that brought `d`: a producer's planar format, or a
+/// packed buffer's modifier lane. The capture rebuilds on what is left, packed RGB for a planar
+/// refusal. An out-of-memory error passes, so it counts against neither.
+#[cfg_attr(not(feature = "vulkan-encode"), allow(dead_code))]
+pub(crate) fn note_import_failure(d: &pf_frame::DmabufFrame, planar: bool, e: &anyhow::Error) {
+    if !import_failure_feeds_latch(e) {
+        return;
+    }
+    if !planar {
+        return reject_dmabuf(d, &format!("{e:#}"));
+    }
+    if d.health.refuse(pf_zerocopy::Refusal::Planar) {
+        tracing::warn!(
+            modifier = format_args!("{:#x}", d.modifier),
+            error = %format!("{e:#}"),
+            "planar capture import refused — this capture continues on packed RGB"
+        );
+    }
+    d.rebuild.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Dmabuf imports reused while the same buffer recurs, by [`Policy`]. Keyed by
 /// `(st_dev, st_ino)`: each `DmabufFrame` owns a fresh dup of the same inode. The cache owns
 /// every entry; [`ImportCache::clear`] frees them.
@@ -836,23 +857,54 @@ mod tests {
         );
     }
 
-    #[test]
-    fn tiled_rejection_marks_the_capture_for_rebuild() {
-        let rebuild = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let frame = pf_frame::DmabufFrame {
+    fn dmabuf(fourcc: &[u8; 4], modifier: u64, identity: u64) -> pf_frame::DmabufFrame {
+        pf_frame::DmabufFrame {
             fd: std::fs::File::open("/dev/null").unwrap().into(),
-            fourcc: u32::from_le_bytes(*b"XR24"),
-            modifier: 7,
+            fourcc: u32::from_le_bytes(*fourcc),
+            modifier,
             plane1: None,
             offset: 0,
             stride: 256,
             hold: None,
-            health: pf_zerocopy::zero_copy_health(0x4001),
-            rebuild: rebuild.clone(),
-        };
+            health: pf_zerocopy::zero_copy_health(identity),
+            rebuild: Default::default(),
+        }
+    }
+
+    #[test]
+    fn tiled_rejection_marks_the_capture_for_rebuild() {
+        let frame = dmabuf(b"XR24", 7, 0x4001);
         reject_dmabuf(&frame, "test rejection");
-        assert!(rebuild.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(frame.rebuild.load(std::sync::atomic::Ordering::Relaxed));
         assert!(frame.health.passthrough_tiled_refused());
         assert!(!frame.health.raw_disabled(), "LINEAR remains available");
+    }
+
+    /// A refused NV12 or P010 import withdraws the planar offer and leaves the packed lanes, so
+    /// the rebuilt capture has somewhere to go.
+    #[test]
+    fn planar_rejection_moves_the_capture_to_packed_rgb() {
+        use pf_zerocopy::Refusal;
+        use std::sync::atomic::Ordering::Relaxed;
+        let refused = |r| anyhow::Error::from(r).context("import");
+        let frame = dmabuf(b"NV12", 0, 0x4002);
+
+        let oom = refused(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        note_import_failure(&frame, true, &oom);
+        assert!(!frame.rebuild.load(Relaxed), "out of memory passes");
+        assert!(!frame.health.ladder().refused(Refusal::Planar));
+
+        let unsupported = refused(vk::Result::ERROR_FORMAT_NOT_SUPPORTED);
+        note_import_failure(&frame, true, &unsupported);
+        assert!(frame.rebuild.load(Relaxed));
+        assert!(frame.health.ladder().refused(Refusal::Planar));
+        assert!(!frame.health.passthrough_tiled_refused());
+        assert!(!frame.health.raw_disabled(), "packed LINEAR remains");
+
+        // A packed frame's refusal stays on its own lane.
+        let packed = dmabuf(b"XR24", 7, 0x4003);
+        note_import_failure(&packed, false, &unsupported);
+        assert!(packed.health.passthrough_tiled_refused());
+        assert!(!packed.health.ladder().refused(Refusal::Planar));
     }
 }
