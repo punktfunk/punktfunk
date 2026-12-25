@@ -391,7 +391,7 @@ fn another_version_is_refused_with_its_reason() {
     let path = sock_path();
     let server = VrServer::bind(&path).unwrap();
     let r = dial_as(&path, 99);
-    assert_eq!((r.reason, r.host_version), (refuse::VERSION, 5));
+    assert_eq!((r.reason, r.host_version), (refuse::VERSION, 6));
     assert!(r.to_string().contains("install matching versions"), "{r}");
     still_serves(&server, &path);
 }

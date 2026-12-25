@@ -21,6 +21,10 @@ pub(crate) const RENDER_POSES: usize = 1
     + super::pump::data::HOLD_MAX
     + super::frame_channel::FRAME_QUEUE_HARD_CAP;
 
+/// How long the newest trailer speaks for the host. A host whose game draws sends one with every
+/// frame; one whose SteamVR is gone sends none, and its last one may still ask for the gaze.
+const TRAILER_COUNTS_FOR: Duration = Duration::from_secs(1);
+
 /// Sends one encoded VR state datagram at once. It shares the connection's datagram send buffer
 /// ([`DATAGRAM_SEND_BUFFER`](crate::config::DATAGRAM_SEND_BUFFER)): while the congestion window
 /// holds sends back, about 11 complete ones queue there in order, and a datagram that does not
@@ -35,7 +39,8 @@ pub(crate) struct VrLink {
     send: StateTx,
     /// The next datagram's number, held across the send so numbers leave in order.
     next_seq: Mutex<u32>,
-    poses: Mutex<VecDeque<(u32, FrameTrailer)>>,
+    /// Each frame's index, its trailer and when the frame arrived.
+    poses: Mutex<VecDeque<(u32, FrameTrailer, Instant)>>,
 }
 
 impl VrLink {
@@ -65,7 +70,7 @@ impl VrLink {
         if poses.len() == RENDER_POSES {
             poses.pop_front();
         }
-        poses.push_back((frame.frame_index, trailer));
+        poses.push_back((frame.frame_index, trailer, Instant::now()));
     }
 
     /// The render pose of frame `frame_index`, while it is among the newest
@@ -75,16 +80,17 @@ impl VrLink {
         poses
             .iter()
             .rev()
-            .find(|(i, _)| *i == frame_index)
-            .map(|&(_, t)| t)
+            .find(|(i, ..)| *i == frame_index)
+            .map(|&(_, t, _)| t)
     }
 
-    /// Whether the newest trailer asks for the player's gaze; no trailer asks for none. The
-    /// newest has the highest index: a frame that a resend completes comes after later frames.
+    /// Whether the newest trailer asks for the player's gaze and arrived within
+    /// [`TRAILER_COUNTS_FOR`]; no trailer asks for none. The newest has the highest index: a frame
+    /// that a resend completes comes after later frames.
     fn gaze_wanted(&self) -> bool {
         let poses = self.poses.lock().unwrap_or_else(|e| e.into_inner());
-        let newest = poses.iter().max_by_key(|(i, _)| *i);
-        newest.is_some_and(|(_, t)| t.gaze_wanted)
+        let newest = poses.iter().max_by_key(|(i, ..)| *i);
+        newest.is_some_and(|(_, t, at)| t.gaze_wanted && at.elapsed() < TRAILER_COUNTS_FOR)
     }
 
     /// Send `state` under the next number. Its gaze stays here while the host does not ask for
@@ -224,7 +230,8 @@ mod tests {
     }
 
     /// A gaze leaves only while the newest trailer that reads asks for it, and the rest of the
-    /// state leaves either way. Newest is by index: a frame that a resend completes comes late.
+    /// state leaves either way. Newest is by index: a frame that a resend completes comes late. A
+    /// host that asked and then sent no frame for a second gets no gaze until it asks again.
     #[test]
     fn a_gaze_leaves_only_while_the_newest_trailer_asks() {
         use crate::quic::v2::vr::{Eye, Eyes, Head, Moment};
@@ -274,6 +281,18 @@ mod tests {
         leaves(false, "another trailer that does not read");
         arrives(7, true, true);
         leaves(true, "wanted again");
+        let passes = |time: Duration| {
+            let mut poses = vr.poses.lock().unwrap();
+            poses.iter_mut().for_each(|(.., at)| *at -= time);
+        };
+        passes(Duration::from_millis(500));
+        leaves(true, "half a second later");
+        passes(Duration::from_millis(600));
+        leaves(false, "1.1 s without a frame");
+        arrives(6, true, true);
+        leaves(false, "an older frame after the silence");
+        arrives(8, true, true);
+        leaves(true, "a game draws again");
     }
 
     #[test]
