@@ -890,6 +890,15 @@ impl NvSession {
         Ok(caps)
     }
 
+    /// Refuse a 10-bit stream this GPU can't encode. An 8-bit stream in its place would mislabel the
+    /// input's colours, and nothing would tell the host.
+    pub fn check_depth(&self, caps: &NvCaps) -> Result<()> {
+        if self.bit_depth >= 10 && !caps.ten_bit {
+            bail!("this GPU's NVENC has no 10-bit {:?} encode", self.codec);
+        }
+        Ok(())
+    }
+
     /// Split mode, slice count and sub-frame for the next open, from the probed caps.
     /// The slice count is the client's, unless `PUNKTFUNK_NVENC_SLICES` overrides it.
     /// A measured split verdict beats the static rule ([`open_split_mode`]), except on a
@@ -2995,6 +3004,30 @@ mod recovery_tests {
         assert_eq!(opens(0xCA_02, Codec::H265, dx), (1, false), "another GPU");
         LACKS.set(None);
         assert_eq!(opens(0xCA_02, Codec::H265, dx), (0, false), "a no is kept");
+    }
+
+    /// A 10-bit stream on a GPU without 10-bit encode is refused, an 8-bit one is not.
+    #[test]
+    fn a_gpu_without_ten_bit_refuses_a_ten_bit_stream() {
+        let ten_bit = nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE;
+        for (lacks, depth, taken) in [
+            (None, 10, true),
+            (Some(ten_bit), 10, false),
+            (Some(ten_bit), 8, true),
+        ] {
+            LACKS.set(lacks);
+            let mut s = stub_session(Codec::H265, 128);
+            s.bit_depth = depth;
+            let target = OpenTarget {
+                device_type: nv::NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_CUDA,
+                device: std::ptr::null_mut(),
+            };
+            // SAFETY: the stub driver never looks at the device.
+            let caps = unsafe { s.query_caps(target) }.expect("probed");
+            assert_eq!(s.check_depth(&caps).is_ok(), taken, "{lacks:?} at {depth}");
+            assert_eq!(s.bit_depth, depth, "never quietly 8-bit");
+        }
+        LACKS.set(None);
     }
 
     /// Two HEVC slices, as an AU grows.

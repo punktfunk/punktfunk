@@ -60,7 +60,7 @@ fn nvenc_prepare_publishes_caps_before_submit() {
             enc.prepare_d3d11(&device, format, W, H).expect("prepare");
             assert!(enc.s.inited());
             assert_eq!(enc.init_device, device.as_raw());
-            assert_eq!((enc.s.bit_depth, enc.hdr_requested), (depth, hdr));
+            assert_eq!((enc.s.bit_depth, enc.s.hdr), (depth, hdr));
             assert!(enc.s.opening());
             assert_eq!(enc.s.frame_idx, 0);
             assert!(enc.s.pending().is_empty());

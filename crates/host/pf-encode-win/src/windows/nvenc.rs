@@ -255,11 +255,6 @@ pub struct NvencD3d11Encoder {
     /// Negotiated 4:4:4, before per-init downgrade. `s.chroma_444` is the effective value and
     /// clears on subsampled YUV; keeping the request lets a later RGB re-init recover 4:4:4.
     chroma_444_requested: bool,
-    /// HDR the capture format asks for. `s.hdr` is effective and a no-10-bit GPU clears it;
-    /// comparing against it would rebuild the session every P010 frame.
-    hdr_requested: bool,
-    /// Latched when the caps probe finds no 10-bit encode, so re-inits do not re-warn.
-    hdr_unsupported: bool,
     /// Capturer textures registered with NVENC, cached by pointer (in-place encode). The cloned
     /// `ID3D11Texture2D` keeps each alive until unregister — the capturer may drop its copy first.
     regs: HashMap<isize, (nv::NV_ENC_REGISTERED_PTR, ID3D11Texture2D)>,
@@ -345,8 +340,6 @@ impl NvencD3d11Encoder {
         Ok(Self {
             s,
             chroma_444_requested: want_444,
-            hdr_requested: false,
-            hdr_unsupported: false,
             regs: HashMap::new(),
             events: Vec::new(),
             want_events: false,
@@ -430,17 +423,7 @@ impl NvencD3d11Encoder {
         // version-set local; each event is pushed to `self.events` before it registers.
         unsafe {
             let caps = self.s.query_caps(target)?;
-            if self.s.bit_depth >= 10 && !caps.ten_bit {
-                if !self.hdr_unsupported {
-                    tracing::warn!(
-                        "NVENC: this GPU can't 10-bit encode — falling back to 8-bit SDR"
-                    );
-                }
-                // Latch so `submit` compares against `hdr_requested`, not this cleared value.
-                self.hdr_unsupported = true;
-                self.s.bit_depth = 8;
-                self.s.hdr = false;
-            }
+            self.s.check_depth(&caps)?;
             self.async_supported = caps.async_encode;
             let split_mode = self.s.resolve_shape();
             // Two async shapes share one init flag and one event per bitstream: the operator's
@@ -553,16 +536,15 @@ impl NvencD3d11Encoder {
         width: u32,
         height: u32,
     ) -> Result<()> {
-        // A frame can arrive on another device or at another size: re-init on either. HDR
-        // (BT.2020 PQ) when the capturer hands a 10-bit frame (Rgb10a2 or P010); 8-bit NV12/ARGB
-        // is SDR. Can flip mid-session.
-        let hdr = matches!(format, PixelFormat::Rgb10a2 | PixelFormat::P010);
+        // A frame on another device, at another size or in the other dynamic range needs a new
+        // session. `Rgb10a2` and `P010` are BT.2020 PQ; every other format is SDR, and so is every
+        // H.264 stream.
+        let ten_bit = super::supports_10bit(self.s.codec);
+        let hdr = ten_bit && matches!(format, PixelFormat::Rgb10a2 | PixelFormat::P010);
         let dev_raw = device.as_raw();
         let inited = self.s.inited();
         let size_changed = inited && (self.s.width != width || self.s.height != height);
-        // Compare against last-init REQUEST, not effective `s.hdr`: on a no-10-bit GPU
-        // the caps probe clears `s.hdr`, so a P010 capturer would rebuild every frame.
-        let hdr_changed = inited && self.hdr_requested != hdr;
+        let hdr_changed = inited && self.s.hdr != hdr;
         if inited && (self.init_device != dev_raw || size_changed || hdr_changed) {
             tracing::info!(
                 device_changed = self.init_device != dev_raw,
@@ -580,19 +562,17 @@ impl NvencD3d11Encoder {
         if !self.s.inited() {
             self.s.width = width;
             self.s.height = height;
-            self.hdr_requested = hdr;
-            // Effective until the caps probe clears it on a card without 10-bit.
             self.s.hdr = hdr;
             // Recompute effective 4:4:4 from the negotiation. Overwriting `chroma_444` on the
             // first subsampled-YUV frame would permanently demote the session.
             self.s.chroma_444 = self.chroma_444_requested;
             // YUV (NV12/P010): native encode, no RGB→YUV CSC. RGB is the shader path.
-            // 10-bit forces Main10; NV12 pins 8 — `register_resource` rejects it in a
-            // 10-bit session, unlike ARGB.
+            // A 10-bit input forces Main10, on a codec that has it. NV12 pins 8:
+            // `register_resource` rejects it in a 10-bit session, unlike ARGB.
             self.s.buffer_fmt = buffer_format(format);
             match format {
                 PixelFormat::P010 | PixelFormat::Rgb10a2 | PixelFormat::Rgb10a2Sdr => {
-                    self.s.bit_depth = 10;
+                    self.s.bit_depth = if ten_bit { 10 } else { 8 };
                 }
                 PixelFormat::Nv12 => self.s.bit_depth = 8,
                 _ => {}
