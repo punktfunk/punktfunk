@@ -155,6 +155,9 @@ impl Encoder for TrackedEncoder {
     fn ready_aus(&mut self, deadline: std::time::Instant) -> Option<usize> {
         self.inner.ready_aus(deadline)
     }
+    fn wire_index(&self) -> Option<u32> {
+        self.inner.wire_index()
+    }
     fn telemetry(&self) -> Option<pf_frame::health::EncoderTelemetry> {
         self.inner.telemetry()
     }

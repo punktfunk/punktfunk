@@ -357,6 +357,12 @@ pub trait Encoder: Send {
     fn ready_aus(&mut self, _deadline: std::time::Instant) -> Option<usize> {
         None
     }
+    /// The wire index of the access unit last handed out, from a backend that numbers its own
+    /// ([`ready_aus`](Self::ready_aus)). A frame it dropped keeps its index, so the loop stamps
+    /// this one on the wire and the client sees the gap. `None` (default): the loop counts.
+    fn wire_index(&self) -> Option<u32> {
+        None
+    }
     /// The encoder's own clocks, for a backend nobody submits to: the capture
     /// supervisor classifies the encode leg on them and proves an encoder
     /// reset by access units. `None` (default): a submit-driven backend, whose

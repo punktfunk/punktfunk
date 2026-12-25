@@ -610,6 +610,11 @@ impl Encoder for EncoderProxy {
         self.au.poll_chunk(&mut |ms| self.section.wait(ms))
     }
 
+    /// The driver pins an index at each submit, and one it dropped never comes.
+    fn wire_index(&self) -> Option<u32> {
+        Some(self.au.last_wire_seq)
+    }
+
     /// The classifier's two clocks straight from the AU header: the drain worker's heartbeat and
     /// the encoder's publish stamp, both QPC ages turned into local instants. `opened_at` tells
     /// this proxy's counters from its predecessor's.
