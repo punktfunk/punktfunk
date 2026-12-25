@@ -1682,7 +1682,8 @@ fn sync_coded(block: bool, sync: impl FnMut(u64) -> crate::VaStatus) -> Option<c
 
 /// Whether a driver that answers `attribute` for `VAConfigAttribEncIntraRefresh` codes an intra
 /// stripe of rows where it is told to. Intel's shader HEVC encoder answers columns or nothing;
-/// Mesa answers "not supported" in every version that drops the stripe.
+/// Mesa answers "not supported" in every version that drops the stripe. The exception is AMD's
+/// VCE: from Mesa 25.0 on it answers rows for H.264 and drops the stripe's position.
 fn refreshes_rows(attribute: u32) -> bool {
     attribute != vahevc::VA_ATTRIB_NOT_SUPPORTED
         && attribute & vah::VA_ENC_INTRA_REFRESH_ROLLING_ROW != 0
