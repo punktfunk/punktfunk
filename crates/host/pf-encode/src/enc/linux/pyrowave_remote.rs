@@ -19,7 +19,7 @@ use super::pyrowave::ENCODE_WAIT;
 use super::worker::{self, FromWorker, PriorityOutcome, ToWorker, WireCursor};
 use crate::cursor_cache::{CursorCache, Key, Verdict};
 use crate::env_knobs::Knobs;
-use crate::pyrowave_wire::{wire_sequence, AuStream, WINDOW_PREFIX};
+use crate::pyrowave_wire::{wire_sequence, AuStream, FrameBudget, WINDOW_PREFIX};
 use crate::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, OpenParams};
 use anyhow::{bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload};
@@ -1010,9 +1010,8 @@ impl Encoder for RemotePyroWave {
     }
 
     fn applied_bitrate_bps(&self) -> Option<u64> {
-        // PyroWave applies the requested rate as a per-frame byte budget with no internal clamp
-        // to report.
-        None
+        // Both halves size a frame from this rate and frame rate, so the worker need not be asked.
+        Some(FrameBudget::new(self.bitrate_bps, self.params.fps).applied_bitrate_bps())
     }
 
     fn set_wire_chunking(&mut self, shard_payload: usize) {
@@ -1426,6 +1425,20 @@ mod tests {
             assert_eq!(proxy.link.is_some(), refused, "{reply:?}");
             assert_eq!(proxy.bitrate_bps, 40_000_000, "{reply:?}");
         }
+    }
+
+    /// A frame never gets less than 64 KiB, so the proxy reports what that costs at its frame
+    /// rate once the rate asked for is lower. Another frame rate opens another proxy.
+    #[test]
+    fn the_proxy_reports_the_rate_the_frame_floor_produces() {
+        let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        assert_eq!(proxy.applied_bitrate_bps(), Some(40_000_000));
+        worker::send_eintr(peer.as_fd(), &FromWorker::Ack { ok: true }, &[]).unwrap();
+        assert!(proxy.reconfigure_bitrate(20_000_000));
+        assert_eq!(proxy.applied_bitrate_bps(), Some(31_457_280));
+        proxy.params.fps = 120;
+        assert_eq!(proxy.applied_bitrate_bps(), Some(62_914_560));
     }
 
     /// A new worker numbers its first frame after the last one the client got, dense or in
@@ -1942,6 +1955,12 @@ mod tests {
         let mut next = old.recoloured(&hdr()).expect("the encoder took the colour");
         assert!(old.inline.is_none() && next.inline.is_some());
         assert_eq!((next.params.bit_depth, next.params.hdr), (10, true));
+        assert!(next.reconfigure_bitrate(20_000_000));
+        let inline = next.inline.as_ref().unwrap().applied_bitrate_bps();
+        assert_eq!(
+            (inline, next.applied_bitrate_bps()),
+            (Some(31_457_280), inline)
+        );
         let f = crate::test_frames::cpu_frame(1920, 1080, 1, [90, 60, 30, 255]);
         next.submit(&f).expect("submit");
         assert!(next.poll().expect("poll").is_some());
