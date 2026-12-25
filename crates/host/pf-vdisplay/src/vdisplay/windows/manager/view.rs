@@ -24,10 +24,13 @@ pub(super) struct View(Vec<Committed>, bool);
 
 impl View {
     pub(super) fn of(inner: &MgrInner) -> View {
-        let slots = inner
-            .slots
-            .iter()
-            .map(|(&slot, Slot { mon, life, joined })| Committed {
+        let slots = inner.slots.iter().map(
+            |(
+                &slot,
+                Slot {
+                    mon, life, joined, ..
+                },
+            )| Committed {
                 slot,
                 generation: mon.generation,
                 mode: mon.mode,
@@ -36,7 +39,8 @@ impl View {
                 joined: *joined,
                 client_fp: mon.client_fp,
                 render_pin: mon.render_pin,
-            });
+            },
+        );
         View(slots.collect(), inner.group.ccd_exclusive)
     }
 

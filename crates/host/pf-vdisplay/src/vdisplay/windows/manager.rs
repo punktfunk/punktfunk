@@ -189,6 +189,9 @@ struct Slot {
     life: lifecycle::State,
     /// The holds in `life` that [`VirtualDisplayManager::join`] took for other clients.
     joined: u32,
+    /// The monitor replaced a kept one: its session took the display over, and every lease
+    /// of that session reads this at release ([`crate::QuitFlag::stops`]).
+    took_over: bool,
 }
 
 /// What an acquire on this slot is, asked of the lifecycle without taking a hold: Create when
@@ -210,9 +213,11 @@ struct Ask {
     /// The screen asked for: its mode is `mode`, its glass the size the monitor declares.
     screen: crate::Screen,
     hw_cursor: bool,
-    quit: Option<Arc<AtomicBool>>,
+    quit: Option<crate::QuitFlag>,
     /// An HDR session in a seat: [`VirtualDisplayManager::isolate_group_first`] writes it.
     seat_hdr: bool,
+    /// A climb preempted the slot's kept monitor. The climb after a retired device keeps it.
+    took_over: std::cell::Cell<bool>,
 }
 
 /// What the ladder's acts carry from rung to rung.
@@ -1247,7 +1252,7 @@ impl VirtualDisplayManager {
         client_hdr: Option<pf_frame::HdrMeta>,
         hdr: bool,
         hw_cursor: bool,
-        quit: Option<Arc<AtomicBool>>,
+        quit: Option<crate::QuitFlag>,
     ) -> Result<VirtualOutput> {
         let mode = screen.mode();
         warn_outside_console_session();
@@ -1264,6 +1269,7 @@ impl VirtualDisplayManager {
             hw_cursor,
             quit,
             seat_hdr: hdr && in_seat_session(),
+            took_over: std::cell::Cell::new(false),
         };
         let mut reopened = false;
         loop {
@@ -1327,6 +1333,10 @@ impl VirtualDisplayManager {
         loop {
             let seen = match next {
                 Next::Preempt => {
+                    let kept = |s: &Slot| !matches!(s.life, lifecycle::State::Active { .. });
+                    if t.slots.get(&ask.slot).is_some_and(kept) {
+                        ask.took_over.set(true);
+                    }
                     let before = t.seat_disconnected;
                     let seen = self.preempt(dev, t, ask.slot);
                     if t.seat_disconnected != before {
@@ -1722,8 +1732,14 @@ impl VirtualDisplayManager {
                 let out = self.output_for(slot, &mon, quit, DisplayOwnership::Owned);
                 let mut life = lifecycle::State::default();
                 life.acquire(); // Create: Idle → Active { refs: 1 }
-                let joined = 0;
-                t.slots.insert(slot, Slot { mon, life, joined });
+                let (joined, took_over) = (0, ask.took_over.get());
+                let made = Slot {
+                    mon,
+                    life,
+                    joined,
+                    took_over,
+                };
+                t.slots.insert(slot, made);
                 Ok(out)
             }
             SlotChange::Join | SlotChange::Resized => {
@@ -1752,10 +1768,19 @@ impl VirtualDisplayManager {
             SlotChange::ReArrived | SlotChange::RolledBack => {
                 let mon = r.mon.take().expect("a re-arrival commits its ADD");
                 let Slot {
-                    mut life, joined, ..
+                    mut life,
+                    joined,
+                    took_over,
+                    ..
                 } = r.old.take().expect("a re-arrival keeps its old slot");
+                let again = |mon, life| Slot {
+                    mon,
+                    life,
+                    joined,
+                    took_over,
+                };
                 if change == SlotChange::RolledBack {
-                    t.slots.insert(slot, Slot { mon, life, joined });
+                    t.slots.insert(slot, again(mon, life));
                     return Err(r.error()).context("mid-stream resize re-arrival");
                 }
                 life.acquire();
@@ -1766,7 +1791,7 @@ impl VirtualDisplayManager {
                     backend = self.driver.name(),
                     "virtual monitor re-arrived for a mid-stream resize"
                 );
-                t.slots.insert(slot, Slot { mon, life, joined });
+                t.slots.insert(slot, again(mon, life));
                 Ok(out)
             }
             SlotChange::Lost => {
@@ -1784,7 +1809,7 @@ impl VirtualDisplayManager {
         &'static self,
         slot: u32,
         mon: &Monitor,
-        quit: Option<Arc<AtomicBool>>,
+        quit: Option<crate::QuitFlag>,
         ownership: DisplayOwnership,
     ) -> VirtualOutput {
         VirtualOutput {
@@ -2564,14 +2589,22 @@ impl VirtualDisplayManager {
 
     /// Release a session's hold through [`lifecycle::State::release`]. The last one applies the
     /// creating device's `keep_alive` ([`linger_for`]): a window lingers, `forever` pins, off
-    /// tears down now. A QUIT (`quit_now`) skips the window so a reconnect finds Idle instead
-    /// of the Reuse preempt's REMOVE→ADD, but never a pin: only `/display/release` frees that.
+    /// tears down now. A `quit` that stops the monitor ([`crate::QuitFlag::stops`], asked with
+    /// the slot's `took_over`) skips the window so a reconnect finds Idle instead of the Reuse
+    /// preempt's REMOVE→ADD, but never a pin: only `/display/release` frees that.
     /// A stale lease, or a release on a kept slot, is a no-op; a `joined` lease also gives
     /// back its joined hold. The device handle is fetched before the transition, as
     /// `force_release` does, so `device` is never waited on inside one. A display that stays
     /// has its desktop scale remembered now ([`remember_scale`]): the host may stop before the
     /// display is torn down.
-    fn release(&self, slot: u32, generation: u64, quit_now: bool, joined: bool, slept: Duration) {
+    fn release(
+        &self,
+        slot: u32,
+        generation: u64,
+        quit: Option<&crate::QuitFlag>,
+        joined: bool,
+        slept: Duration,
+    ) {
         use crate::policy::Linger;
         let dev = self.device_handle();
         let mut inner = self.transition();
@@ -2582,6 +2615,7 @@ impl VirtualDisplayManager {
         else {
             return;
         };
+        let quit_now = quit.is_some_and(|q| q.stops(s.took_over));
         if joined {
             s.joined = s.joined.saturating_sub(1);
         }
@@ -2656,7 +2690,9 @@ impl VirtualDisplayManager {
             })
             .min()
             .map(|(.., slot)| slot)?;
-        let Slot { mon, life, joined } = inner.slots.get_mut(&slot)?;
+        let Slot {
+            mon, life, joined, ..
+        } = inner.slots.get_mut(&slot)?;
         life.acquire();
         *joined += 1;
         tracing::info!(
@@ -2839,9 +2875,9 @@ struct MonitorLease {
     mgr: &'static VirtualDisplayManager,
     slot: u32,
     generation: u64,
-    /// Client closed with QUIT (user stop, not a network drop). Read at drop:
-    /// a quit tears the monitor down now instead of lingering. `None` = linger.
-    quit: Option<Arc<AtomicBool>>,
+    /// The session's quit flag, read at drop: a quit that stops the monitor tears it down
+    /// now instead of lingering. `None` = linger.
+    quit: Option<crate::QuitFlag>,
     /// Taken by [`VirtualDisplayManager::join`]: the release gives back a joined hold.
     joined: bool,
     /// [`crate::suspend::slept`] when the lease began.
@@ -2850,10 +2886,10 @@ struct MonitorLease {
 
 impl Drop for MonitorLease {
     fn drop(&mut self) {
-        let quit_now = self.quit.as_ref().is_some_and(|q| q.load(Ordering::SeqCst));
         let slept = crate::suspend::slept_since(self.slept_at);
+        let quit = self.quit.as_ref();
         self.mgr
-            .release(self.slot, self.generation, quit_now, self.joined, slept);
+            .release(self.slot, self.generation, quit, self.joined, slept);
     }
 }
 
@@ -3324,8 +3360,14 @@ mod tests {
                 ),
             };
             let life = lifecycle::State::Active { refs: 1 };
-            let joined = 0;
-            inner.slots.insert(target_id, Slot { mon, life, joined });
+            let (joined, took_over) = (0, false);
+            let slot = Slot {
+                mon,
+                life,
+                joined,
+                took_over,
+            };
+            inner.slots.insert(target_id, slot);
         }
         inner.group.ccd_saved = Some((Vec::new(), Vec::new()));
         inner.group.ccd_exclusive = true;
@@ -3460,7 +3502,7 @@ mod tests {
             .expect("slot 0 is joinable");
         assert_eq!(joiner.ownership, super::DisplayOwnership::External);
         // The owner's session ends; the joiner's hold is the only one left.
-        mgr.release(0, 1, false, false, Duration::ZERO);
+        mgr.release(0, 1, None, false, Duration::ZERO);
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         mgr.idd_session_stops
             .lock()
@@ -3502,7 +3544,7 @@ mod tests {
             .expect("slot 0 is joinable");
         assert_eq!(joiner.pool_gen, Some(1));
         assert!(shared(), "owner and joiner");
-        mgr.release(0, 1, false, false, Duration::ZERO);
+        mgr.release(0, 1, None, false, Duration::ZERO);
         assert!(!shared(), "the joiner alone");
         std::mem::forget(joiner);
     }

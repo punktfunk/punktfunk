@@ -216,7 +216,7 @@ impl SessionLaunch {
             }
         }
         // A drop without quit opens the reconnect window the next claim of this title matches.
-        let (quit, fp) = (self.life.quit_flag().clone(), owner.fingerprint.clone());
+        let (quit, fp) = (self.life.lease_quit(), owner.fingerprint.clone());
         Some(crate::gamelease::SessionGuard::new(lease, quit, fp, claim))
     }
 }

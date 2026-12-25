@@ -553,8 +553,9 @@ pub(super) struct Negotiation<'a> {
     /// `welcome` / `start` stamps; Welcome-time display prep threads this into pipeline-build.
     pub(super) bringup: &'a Arc<crate::bringup::Trace>,
     /// The session's flags, so Welcome-time display prep sees a vanished client: `stop` aborts
-    /// a build retry, `quit` rides into the display lease.
+    /// a build retry, `lease_quit` rides into the display lease.
     pub(super) quit: &'a Arc<AtomicBool>,
+    pub(super) lease_quit: crate::vdisplay::QuitFlag,
     pub(super) stop: &'a Arc<AtomicBool>,
     /// The scope's [`SessionScope::prep_done`]: teardown waits for a prep started here.
     pub(super) prep_done: std::sync::mpsc::SyncSender<()>,
@@ -1453,7 +1454,7 @@ fn prepare_at_welcome(
     };
     super::stream::spawn_display_prep(
         prep,
-        n.quit.clone(),
+        n.lease_quit.clone(),
         n.stop.clone(),
         n.bringup.clone(),
         n.prep_done.clone(),
@@ -4136,6 +4137,7 @@ pub(crate) mod tests {
             frames: 0,
             bringup: &crate::bringup::Trace::start("test", Default::default()),
             quit: &flags.0,
+            lease_quit: flags.0.clone().into(),
             stop: &flags.1,
             prep_done: std::sync::mpsc::sync_channel(1).0,
             grants: 0,

@@ -475,6 +475,7 @@ mod macos_virtual;
 // Pure lifecycle state machine (refcount + linger + pin). Registry executes the transitions.
 #[path = "vdisplay/lifecycle.rs"]
 pub(crate) mod lifecycle;
+pub use lifecycle::QuitFlag;
 
 // What a suspend did to the keep-alive windows. Read by the lifecycle owners' linger ticks.
 #[path = "vdisplay/suspend.rs"]

@@ -738,6 +738,37 @@ fn a_kept_display_is_reused_without_a_create() {
     });
 }
 
+/// A client closes a failed connect with the quit code. That quit leaves a kept display the
+/// session reused as kept, for the reconnect that follows, and ends one the session created.
+/// A quit that is sure ends a reused display too.
+#[test]
+fn a_quit_that_is_not_sure_leaves_a_reused_display_kept() {
+    let name = "a_quit_that_is_not_sure_leaves_a_reused_display_kept";
+    in_child(name, KEPT, || {
+        let fake = FakeDisplay::new("kwin");
+        let quit_of = |sure| {
+            let flag = |on| Arc::new(AtomicBool::new(on));
+            let (quit, glass) = (
+                QuitFlag::new(flag(true), flag(sure)),
+                crate::Glass::default(),
+            );
+            registry::acquire(&mut fake.boxed(), MODE, None, glass, quit, None).expect("acquire")
+        };
+        let kept = || matches!(pool()[..], [("kwin", lifecycle::State::Lingering { .. })]);
+        drop(acquire(&fake, MODE, false));
+        assert!(kept());
+        drop(quit_of(false));
+        assert!(kept(), "a failed connect ended the display kept for it");
+        drop(quit_of(true));
+        assert!(pool().is_empty(), "a stop left the display it reused");
+        drop(quit_of(false));
+        assert!(
+            pool().is_empty(),
+            "a failed connect left the display it created"
+        );
+    });
+}
+
 /// Each backend call an acquire makes hands on the client's glass: the create, a kept
 /// display's rejoin, and a kept display's move to a new mode.
 #[test]

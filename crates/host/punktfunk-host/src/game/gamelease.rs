@@ -1830,7 +1830,7 @@ pub fn on_session_end(
 /// Both planes.
 pub struct SessionGuard {
     lease: GameLease,
-    quit: Arc<AtomicBool>,
+    quit: crate::vdisplay::QuitFlag,
     /// Hex fingerprint: only this client may reclaim the game.
     fingerprint: Option<String>,
     /// Launch claim. Dropped **after** `Drop` reads it (field drop order),
@@ -1842,7 +1842,7 @@ impl SessionGuard {
     /// Bind `lease` to this session. `quit` is read at drop.
     pub fn new(
         lease: GameLease,
-        quit: Arc<AtomicBool>,
+        quit: crate::vdisplay::QuitFlag,
         fingerprint: Option<String>,
         launch: Option<crate::launchreg::Claim>,
     ) -> Self {
@@ -1858,13 +1858,21 @@ impl SessionGuard {
     pub fn shared(&self) -> Arc<LeaseShared> {
         self.lease.shared()
     }
+
+    /// Whether the session's end is a stop of its game. A game the session's claim adopted
+    /// was left by an earlier session: this session took it over, and a quit that may be a
+    /// failed connect leaves it as a drop does.
+    fn stops_game(&self) -> bool {
+        let took_over = (self.launch.as_ref()).is_some_and(|c| c.adopted().is_some());
+        self.quit.stops(took_over)
+    }
 }
 
 impl Drop for SessionGuard {
     fn drop(&mut self) {
         on_session_end(
             &self.lease,
-            self.quit.load(Ordering::SeqCst),
+            self.stops_game(),
             self.fingerprint.as_deref(),
             self.launch.as_ref(),
         );
@@ -2824,10 +2832,54 @@ mod tests {
             assert_eq!(row("grace"), Some(starting), "{state:?}");
             assert_eq!(readopt(Some(fp), Some(id)).len(), 1);
             let quit = Arc::new(AtomicBool::new(false));
-            drop(SessionGuard::new(lease, quit, Some(fp.into()), Some(claim)));
+            drop(SessionGuard::new(
+                lease,
+                quit.into(),
+                Some(fp.into()),
+                Some(claim),
+            ));
             // A box set to end left games has just armed a grace of its own.
             readopt(Some(fp), Some(id));
             assert_eq!(row("detached"), Some(starting), "{state:?}");
+        }
+        // Process-global registry; leave it as we found it.
+        crate::launchreg::claim(Some(fp), Some(id), false, launch_clock()).abandon();
+    }
+
+    /// A client closes a failed connect with the quit code. That quit stops the game its
+    /// session launched and leaves one the session's claim adopted. A quit that is sure stops
+    /// an adopted game too.
+    #[test]
+    fn a_quit_that_is_not_sure_leaves_an_adopted_game() {
+        let (fp, id) = ("fp-unsure-quit", "steam:157");
+        let me = crate::procscan::resolve(std::process::id()).expect("this process is up");
+        let flag = |on| Arc::new(AtomicBool::new(on));
+        for (adopts, sure, stops) in [
+            (false, false, true),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            let claim = crate::launchreg::claim(Some(fp), Some(id), false, launch_clock());
+            assert_eq!(claim.adopted().is_some(), adopts, "{adopts} {sure}");
+            claim.launched();
+            let procs = claim.procs().expect("a recordable launch");
+            *procs.lock().unwrap() = vec![me];
+            let lease = open(
+                LeaseRequest {
+                    procs: Some(procs),
+                    ..req(id, DetectSpec::steam(157), false)
+                },
+                Box::new(|| {}),
+            );
+            let quit = flag(true);
+            let flags = crate::vdisplay::QuitFlag::new(quit.clone(), flag(sure));
+            let guard = SessionGuard::new(lease, flags, Some(fp.into()), Some(claim));
+            assert_eq!(guard.stops_game(), stops, "{adopts} {sure}");
+            // The game is this test's process: the guard drops as a lost link.
+            quit.store(false, Ordering::SeqCst);
+            drop(guard);
+            // A box set to end left games has just armed a grace of its own.
+            readopt(Some(fp), Some(id));
         }
         // Process-global registry; leave it as we found it.
         crate::launchreg::claim(Some(fp), Some(id), false, launch_clock()).abandon();

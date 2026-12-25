@@ -1029,9 +1029,9 @@ pub struct PfVdisplayDisplay {
     hdr: bool,
     /// Declare an IddCx hardware cursor on the ADD.
     hw_cursor: bool,
-    /// Deliberate-quit flag (`None` = linger policy). A user "stop" skips the linger window;
+    /// The session's quit flag (`None` = linger policy). A stop skips the linger window;
     /// a `forever` pin stays.
-    quit: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    quit: Option<crate::QuitFlag>,
     /// `mode_conflict: join` admitted this session: share the live display it named.
     join_live: bool,
 }
@@ -1080,7 +1080,7 @@ impl VirtualDisplay for PfVdisplayDisplay {
         self.hw_cursor
     }
 
-    fn set_quit_flag(&mut self, quit: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    fn set_quit_flag(&mut self, quit: crate::QuitFlag) {
         self.quit = Some(quit);
     }
 

@@ -867,7 +867,7 @@ impl ScreenDisplay {
             &run.stop,
         )?;
         let req = self.request(base, run, au_seq);
-        let quit = base.life.quit_flag();
+        let quit = &base.life.lease_quit();
         build_pipeline_with_retry(&mut self.vd, &req, quit, &run.stop, None, attempts, None)
     }
 
@@ -1510,7 +1510,7 @@ mod tests {
                 hdr: false,
                 hw_cursor: true,
                 join_live: false,
-                quit: Arc::default(),
+                quit: crate::vdisplay::QuitFlag::always(Arc::default()),
                 launch: Some("steam:570".into()),
                 route: None,
                 isolation: None,

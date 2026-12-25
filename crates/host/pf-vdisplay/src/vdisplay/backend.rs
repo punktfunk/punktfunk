@@ -331,7 +331,7 @@ pub struct SessionParams {
     /// [`VirtualDisplay::set_join_live`].
     pub join_live: bool,
     /// [`VirtualDisplay::set_quit_flag`].
-    pub quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub quit: crate::QuitFlag,
     /// [`VirtualDisplay::set_launch_command`]. `None` on a rebuild: it must not start the game again.
     pub launch: Option<String>,
     /// [`VirtualDisplay::set_gamescope_route`].
@@ -497,11 +497,11 @@ pub trait VirtualDisplay: Send {
     fn join_live(&self) -> bool {
         false
     }
-    /// Deliberate-quit flag (QUIT application code, not a network drop). Last lease drop tears
-    /// down immediately (`Linger::Immediate` on Linux). Default no-op: only Windows pf-vdisplay
-    /// needs it — its leases live in `VirtualDisplayManager`, which `registry::acquire` does not
-    /// reach. Linux gets this through the registry.
-    fn set_quit_flag(&mut self, _quit: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
+    /// The session's quit flag. The last lease drop tears the display down at once where the
+    /// quit stops it ([`QuitFlag::stops`](crate::QuitFlag::stops)), and applies the keep-alive
+    /// otherwise. Default no-op: only Windows pf-vdisplay needs it, whose leases live in
+    /// `VirtualDisplayManager`. Linux takes the flag through `registry::acquire`.
+    fn set_quit_flag(&mut self, _quit: crate::QuitFlag) {}
     /// Client panel HDR volume (`Hello::display_hdr`) for the virtual output's EDID (CTA-861.3).
     /// Host apps then tone-map to the panel the stream lands on. `None` = unknown/SDR → default
     /// EDID. Default no-op: Windows pf-vdisplay mints per-monitor EDIDs from it and Hyprland
@@ -743,7 +743,7 @@ mod tests {
             hdr: false,
             hw_cursor: false,
             join_live: true,
-            quit: Arc::new(AtomicBool::new(false)),
+            quit: Arc::new(AtomicBool::new(false)).into(),
             launch: None,
             route: None,
             isolation: None,
