@@ -1836,7 +1836,8 @@ impl NvencCudaEncoder {
         }
         let staged = self.ingest.stage(captured, Target::BFirst)?;
         match staged.fmt {
-            P::Bgra | P::Bgrx | P::X2Rgb10 | P::X2Bgr10 | P::Rgb10a2 => {}
+            // The layouts [`buffer_format`] names; any other would encode as 8-bit BGRA.
+            P::Bgra | P::Bgrx | P::X2Rgb10 | P::X2Bgr10 => {}
             other => bail!("Linux direct-NVENC cannot upload a {other:?} CPU frame"),
         }
         // SAFETY: `buf` is a live 4-byte allocation of `w`×`h` at `pitch` (checked or allocated
