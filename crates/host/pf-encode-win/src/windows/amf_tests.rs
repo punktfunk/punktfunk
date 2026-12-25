@@ -1313,7 +1313,8 @@ fn videoconverter_bgra_to_p010_bt709_live() {
     unsafe { device.CreateTexture2D(&p010_desc, None, Some(&mut p010)) }.expect("P010 texture");
     let p010 = p010.expect("P010 texture");
 
-    let conv = VideoConverter::new(&device, &ctx, w, h, false, true).expect("VideoConverter");
+    let conv =
+        VideoConverter::new(&device, &ctx, w, h, DXGI_FORMAT_P010, true).expect("VideoConverter");
     // The load-bearing assertion: AMD's video processor accepts a P010 output view.
     conv.convert(&bgra, &p010)
         .expect("BGRA->P010 on the AMD video processor (a green render would still Ok here)");

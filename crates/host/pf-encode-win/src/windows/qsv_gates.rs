@@ -402,8 +402,9 @@ fn encode(
         .collect();
     // SAFETY: the device is live on this thread.
     let ctx = unsafe { device.GetImmediateContext() }.expect("context");
-    let vp = matches!(src, Src::VpSdr10(_))
-        .then(|| VideoConverter::new(device, &ctx, size.0, size.1, false, full_range).expect("VP"));
+    let vp = matches!(src, Src::VpSdr10(_)).then(|| {
+        VideoConverter::new(device, &ctx, size.0, size.1, DXGI_FORMAT_P010, full_range).expect("VP")
+    });
     let mut out: Vec<EncodedFrame> = Vec::new();
     for i in 0..FRAMES {
         if slices > 1 && i == FRAMES / 2 && !enc.reconfigure_bitrate(12_000_000) {

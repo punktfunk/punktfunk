@@ -13,7 +13,7 @@ pub use reframe::ReframePass;
 mod selftest;
 pub use selftest::{hdr_p010_convert_bars_on_luid, hdr_p010_selftest_at, reframe_selftest_at};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use std::ffi::c_void;
 use windows::core::{s, Interface, PCSTR};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
@@ -236,17 +236,6 @@ float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
 }
 ";
 
-/// 10-bit SDR pass: BGRA → packed 10-bit, same sRGB values. The UNORM roundtrip
-/// is the 8→10 expand (255/255 → 1023/1023). Transfer stays sRGB/BT.709; extra
-/// bits are encoder precision, not source depth.
-const SDR_RGB10_PS: &str = r"
-Texture2D<float4> tx : register(t0);
-SamplerState sm : register(s0);
-float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
-    return float4(tx.Sample(sm, uv).rgb, 1.0);
-}
-";
-
 impl HdrRgb10Converter {
     /// FP16 scRGB in, PQ-encoded BT.2020 RGB out.
     pub fn new(device: &ID3D11Device) -> Result<Self> {
@@ -256,12 +245,6 @@ impl HdrRgb10Converter {
     /// SDR wide colour: FP16 scRGB in, sRGB-coded BT.709 RGB out at 10 bits.
     pub fn new_sdr_fp16(device: &ID3D11Device) -> Result<Self> {
         Self::from_ps(device, with_curve(HDR_RGB10_PS, CURVE_SRGB709, P010_COMMON))
-    }
-
-    /// 10-bit SDR pass: BGRA in, same sRGB out at 10-bit UNORM (see
-    /// [`SDR_RGB10_PS`]). Same VS/sampler/draw as the HDR pass so they cannot drift.
-    pub fn new_sdr_expand(device: &ID3D11Device) -> Result<Self> {
-        Self::from_ps(device, SDR_RGB10_PS.to_string())
     }
 
     fn from_ps(device: &ID3D11Device, src: String) -> Result<Self> {
@@ -747,24 +730,24 @@ impl BgraToYuvPlanes {
 
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
-    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView, D3D11_TEX2D_VPIV,
-    D3D11_TEX2D_VPOV, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
-    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
-    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
-    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
-    D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D,
+    ID3D11VideoProcessorEnumerator1, ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
+    D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+    D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
+    D3D11_VIDEO_USAGE_PLAYBACK_NORMAL, D3D11_VPIV_DIMENSION_TEXTURE2D,
+    D3D11_VPOV_DIMENSION_TEXTURE2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
-    DXGI_COLOR_SPACE_TYPE, DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709,
-    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_RATIONAL,
+    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_TYPE,
+    DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_RATIONAL,
 };
 
 /// D3D11 Video Processor CSC on the dedicated video engine, not the 3D
 /// engine, so RGB→YUV does not contend with a GPU-bound game.
 ///
-/// [`Self::new`] writes BT.709 into NV12 or P010 at the range it is built for
-/// (`scrgb_input` tone-maps FP16 down to SDR; every caller passes `false`). NVIDIA's
+/// [`Self::new`] writes BT.709 into NV12 or P010 at the range it is built for. NVIDIA's
 /// processor cannot RGB→P010 (renders green).
 pub struct VideoConverter {
     vdev: ID3D11VideoDevice,
@@ -774,35 +757,34 @@ pub struct VideoConverter {
 }
 
 impl VideoConverter {
-    /// BGRA/FP16-RGB → BT.709 YUV (NV12, or P010 for 10-bit SDR) on the video engine, full
-    /// range or studio. `scrgb_input`: `false` = 8-bit sRGB BGRA, `true` = FP16 scRGB linear.
+    /// 8-bit sRGB BGRA → BT.709 YUV on the video engine, full range or studio. `output` is NV12,
+    /// or P010 for 10-bit SDR. A driver that does not report the conversion costs a warning, not
+    /// the session: the backends that read these two formats have no other SDR input to try.
     pub fn new(
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         width: u32,
         height: u32,
-        scrgb_input: bool,
+        output: DXGI_FORMAT,
         full_range: bool,
     ) -> Result<Self> {
-        // Full-range RGB in: G10 = FP16 scRGB, G22 = 8-bit BGRA.
-        let in_cs = if scrgb_input {
-            DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
-        } else {
-            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
-        };
-        let out_cs = if full_range {
+        let from = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        let to = if full_range {
             DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
         } else {
             DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
         };
         let conv = Self::build(device, context, width, height)?;
-        conv.set_colour(in_cs, out_cs);
+        if let Err(e) = conv.supports((DXGI_FORMAT_B8G8R8A8_UNORM, from), (output, to)) {
+            tracing::warn!("encode: SDR colours can be wrong: {e:#}");
+        }
+        conv.set_colour(from, to);
         Ok(conv)
     }
 
     /// FP16 scRGB (1.0 = 80 nits, BT.709 primaries) → P010 BT.2020 PQ studio range. `Err`
-    /// when the driver does not report that conversion (`CheckVideoProcessorFormatConversion`).
-    /// Only the QSV gate probe uses it: the UHD 750 reports no, the probe asks other hardware.
+    /// when the driver does not report that conversion. Only the QSV gate probe uses it: the
+    /// UHD 750 reports no, the probe asks other hardware.
     #[cfg(all(test, feature = "qsv"))]
     pub(crate) fn new_hdr10(
         device: &ID3D11Device,
@@ -810,34 +792,42 @@ impl VideoConverter {
         width: u32,
         height: u32,
     ) -> Result<Self> {
-        use windows::Win32::Graphics::Direct3D11::ID3D11VideoProcessorEnumerator1;
         use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
             DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020, DXGI_FORMAT_P010,
             DXGI_FORMAT_R16G16B16A16_FLOAT,
         };
+        let from = DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
+        let to = DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020;
         let conv = Self::build(device, context, width, height)?;
+        conv.supports(
+            (DXGI_FORMAT_R16G16B16A16_FLOAT, from),
+            (DXGI_FORMAT_P010, to),
+        )?;
+        conv.set_colour(from, to);
+        Ok(conv)
+    }
+
+    /// `Err` unless the driver reports that it converts the first format and colour space to
+    /// the second.
+    fn supports(
+        &self,
+        (from, from_cs): (DXGI_FORMAT, DXGI_COLOR_SPACE_TYPE),
+        (to, to_cs): (DXGI_FORMAT, DXGI_COLOR_SPACE_TYPE),
+    ) -> Result<()> {
         // SAFETY: a QueryInterface and one query on the live enumerator; plain enum values in.
         let ok = unsafe {
-            conv.enumr
+            self.enumr
                 .cast::<ID3D11VideoProcessorEnumerator1>()
                 .context("ID3D11VideoProcessorEnumerator1")?
-                .CheckVideoProcessorFormatConversion(
-                    DXGI_FORMAT_R16G16B16A16_FLOAT,
-                    DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
-                    DXGI_FORMAT_P010,
-                    DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
-                )
+                .CheckVideoProcessorFormatConversion(from, from_cs, to, to_cs)
                 .context("CheckVideoProcessorFormatConversion")?
         };
-        anyhow::ensure!(
+        ensure!(
             ok.as_bool(),
-            "the video processor does not convert FP16 scRGB to P010 BT.2020 PQ"
+            "the video processor does not report {from:?} {from_cs:?} to {to:?} {to_cs:?}"
         );
-        conv.set_colour(
-            DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
-            DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
-        );
-        Ok(conv)
+        Ok(())
     }
 
     fn set_colour(&self, input: DXGI_COLOR_SPACE_TYPE, output: DXGI_COLOR_SPACE_TYPE) {
@@ -899,7 +889,7 @@ impl VideoConverter {
         }
     }
 
-    /// `input` (BGRA, or FP16 scRGB) → `output` (NV12 or P010) in the colour spaces the
+    /// `input` (BGRA, or the FP16 of the gate probe) → `output` (NV12 or P010) in the colour spaces the
     /// constructor set. Views are per call so the input texture can vary frame to frame.
     pub fn convert(&self, input: &ID3D11Texture2D, output: &ID3D11Texture2D) -> Result<()> {
         // SAFETY: both view creations are `?`-checked calls on `self.vdev` with fully-initialized

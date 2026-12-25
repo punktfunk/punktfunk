@@ -297,8 +297,8 @@ impl Targets {
                 Planes::Composed(slots)
             }
             InputKind::Nv12 => {
-                let conv =
-                    VideoConverter::new(dev, ctx, w, h, false, full_range).map_err(convert_err)?;
+                let conv = VideoConverter::new(dev, ctx, w, h, dxgi::DXGI_FORMAT_NV12, full_range)
+                    .map_err(convert_err)?;
                 let out = (0..slots)
                     .map(|_| make_tex(dev, (w, h), dxgi::DXGI_FORMAT_NV12, rt, 0))
                     .collect::<Result<_, _>>()?;
@@ -306,8 +306,8 @@ impl Targets {
             }
             InputKind::P010Sdr => {
                 // 8-bit BGRA in, P010 out: the video engine writes BT.709 at ten bits.
-                let conv =
-                    VideoConverter::new(dev, ctx, w, h, false, full_range).map_err(convert_err)?;
+                let conv = VideoConverter::new(dev, ctx, w, h, dxgi::DXGI_FORMAT_P010, full_range)
+                    .map_err(convert_err)?;
                 let out = (0..slots)
                     .map(|_| make_tex(dev, (w, h), dxgi::DXGI_FORMAT_P010, rt, 0))
                     .collect::<Result<_, _>>()?;
