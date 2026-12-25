@@ -1840,10 +1840,13 @@ impl NvSession {
     }
 
     /// The loop withdrew its trust in every resident reference
-    /// ([`crate::codec::Encoder::distrust_references`]). A long-term picture the client did not
-    /// confirm may hold the damage, so its slot goes: the latch ends before the picture does.
+    /// ([`crate::codec::Encoder::distrust_references`]). An anchor not yet coded names one of
+    /// them, so it is dropped. A long-term picture the client did not confirm may hold the
+    /// damage, so its slot goes: the latch ends before the picture does.
     pub fn distrust(&mut self) {
         self.distrusted = Some(self.frame_idx);
+        self.pending_anchor = false;
+        self.live.ltr_force = None;
         let confirmed = self.confirmed;
         self.keep_ltr(|w| confirmed.is_some_and(|c| c.contains(w)));
     }
@@ -2533,6 +2536,19 @@ mod recovery_tests {
         assert!(s.pending_anchor && s.wave.is_none(), "6 anchors");
     }
 
+    /// An anchor armed on the short-term window or on a kept picture, then a distrust before the
+    /// next frame: that frame ships untagged.
+    #[test]
+    fn distrust_drops_an_anchor_not_yet_coded() {
+        for lost in [6, 1] {
+            let mut s = coded(7);
+            assert!(s.invalidate_ref_frames(lost, lost));
+            assert_eq!(s.live.ltr_force.is_some(), lost == 1);
+            s.distrust();
+            assert!(!encode(&mut s).expect("a frame").anchor, "loss {lost}");
+        }
+    }
+
     /// A wave's start frame the driver refuses: the wave must not move on without its sweep,
     /// and the forced IDR, the anchor and the long-term slots are not spent either.
     #[test]
@@ -2548,9 +2564,9 @@ mod recovery_tests {
         let retry = encode(&mut s).expect("the driver takes the retry");
         assert_eq!(retry.mark, WaveMark::Start, "the retry starts the wave");
 
+        s.distrust();
         s.force_kf = true;
         s.pending_anchor = true;
-        s.distrust();
         REFUSE.set(1);
         assert!(encode(&mut s).is_err());
         assert!(s.force_kf && s.pending_anchor && s.distrusted.is_some());
