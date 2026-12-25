@@ -205,6 +205,8 @@ pub(super) struct Scenario {
     fps_part: Spans,
     /// Mbit/s a picture needs, where that is less than the encoder may make.
     content: Spans,
+    /// The most the encoder applies of any rate it is asked for, Mbit/s.
+    applied_mbps: f64,
     keyframe_every: u64,
     double_every: u64,
     stalls: Spans,
@@ -274,6 +276,7 @@ pub(super) fn scenario(id: &'static str, fps: f64, upper_mbps: f64, mbps: f64) -
         calm_every: 1,
         fps_part: vec![],
         content: vec![],
+        applied_mbps: f64::INFINITY,
         keyframe_every: 0,
         double_every: 0,
         stalls: vec![],
@@ -801,6 +804,7 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
         if key {
             v.asked_us = None;
         }
+        let applied = decision.target.min(sc.applied_mbps * MBIT * t);
         let packets = if train {
             TRAIN_PACKETS
         } else {
@@ -814,7 +818,7 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
                 (sc.sigma * world.rng.normal()).exp().clamp(0.5, 2.0)
             };
             let content = span(&sc.content, now).map_or(f64::INFINITY, |s| s.1 * MBIT * t);
-            (decision.target.min(content) * m * v.seat.fill / PACKET)
+            (applied.min(content) * m * v.seat.fill / PACKET)
                 .round()
                 .max(1.0) as u32
         };
@@ -909,6 +913,7 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
             encode_wait_us: Some(encode_wait_us).filter(|_| !repeat),
             encode_us: Some(encode_us).filter(|_| !repeat),
             encode_stay_us: Some(encode_stay_us).filter(|stay| !repeat && *stay > encode_us),
+            encoder_rate: Some(applied / t),
         };
         host.step(v.id, now, Fact::Sent(&sent));
         if train {

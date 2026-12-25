@@ -171,6 +171,8 @@ pub struct Sent {
     pub encode_us: Option<f64>,
     /// The whole time inside, of a frame that went in while the one before it was still there.
     pub encode_stay_us: Option<f64>,
+    /// Bytes per microsecond the encoder ran at. It can be less than it was asked for.
+    pub encoder_rate: Option<f64>,
 }
 
 impl Sent {
@@ -274,6 +276,7 @@ impl Fact<'_> {
                     && span(s.encode_wait_us)
                     && span(s.encode_us)
                     && span(s.encode_stay_us)
+                    && s.encoder_rate.is_none_or(|r| r >= 1e-6 && plausible(r))
             }
             Fact::Report(r) => {
                 time(r.first_us)
@@ -602,7 +605,7 @@ impl Work {
         }
         let newest = || self.recent.iter().rev().take(c.half);
         let bytes = median(newest(), |f| f.bytes);
-        if bytes >= 0.5 * self.limit.min(c.budget) {
+        if bytes >= 0.5 * self.limit.min(c.applied) {
             self.mark(backlog_us);
             self.shrink(c, backlog_us, self.cap, self.carried, false);
         }
@@ -740,6 +743,8 @@ struct Clock {
     /// Half of the window, in frames.
     half: usize,
     budget: f64,
+    /// The budget, or what the encoder applied of it where that is less.
+    applied: f64,
     opening: f64,
     last_sent: u64,
 }
@@ -841,6 +846,8 @@ struct Session {
     shown: [Shown; 8],
     encoder: Work,
     decoder: Work,
+    /// The newest frame's [`Sent::encoder_rate`].
+    encoder_rate: f64,
     /// The client reports when a picture is out.
     pictures: bool,
     /// Hand-ins before the first picture. Past a window of them no picture is to come, and a
@@ -878,6 +885,7 @@ impl Session {
             interval_us: self.cfg.interval_us,
             half: (self.window_us() / self.cfg.interval_us / 2.0).round() as usize,
             budget: self.budget,
+            applied: self.budget.min(self.encoder_rate * self.cfg.interval_us),
             opening: self.cfg.opening,
             last_sent: self.flight.back().map_or(0, |f| f.sent.index),
         }
@@ -1175,6 +1183,7 @@ impl Session {
         let cost = self.cost.unwrap_or(0.0);
         let at_least_half = bytes >= 0.5 * self.budget;
         if sent.index != TRAIN_INDEX {
+            self.encoder_rate = sent.encoder_rate.unwrap_or(f64::INFINITY);
             let c = self.clock(now_us);
             // A repeated frame has no time, and says nothing of the encoder.
             if let Some(time_us) = sent.encode_us {
@@ -1311,6 +1320,7 @@ impl Host {
             shown: Default::default(),
             encoder: Work::new(opening),
             decoder: Work::new(opening),
+            encoder_rate: f64::INFINITY,
             pictures: false,
             handed: 0,
             last_out_us: f64::NEG_INFINITY,
@@ -1622,6 +1632,7 @@ mod tests {
             encode_wait_us: None,
             encode_us: None,
             encode_stay_us: None,
+            encoder_rate: None,
         };
         for off in [-9.0, 0.0, 9.0] {
             let (_, span_us) = sent.hand_off(10.0 * PACKET + off);
@@ -1640,6 +1651,7 @@ mod tests {
                 interval_us: T,
                 half: 4,
                 budget: work.limit,
+                applied: work.limit,
                 opening: 40.0 * T,
                 last_sent: 0,
             };
@@ -1754,6 +1766,7 @@ mod tests {
                 interval_us: T,
                 half: 4,
                 budget: work.limit,
+                applied: work.limit,
                 opening: 40.0 * T,
                 last_sent: 0,
             };
@@ -1804,6 +1817,7 @@ mod tests {
                 encode_wait_us: Some(0.0),
                 encode_us: Some(2e3),
                 encode_stay_us: None,
+                encoder_rate: None,
             };
             let last_us = now_us + 5e3 + bytes * cost;
             let report = Report {
@@ -2086,6 +2100,7 @@ mod tests {
                             encode_wait_us: maybe(rng, 0.0).map(|_| number(rng, 100.0)),
                             encode_us: maybe(rng, 0.0).map(|_| number(rng, 4e3)),
                             encode_stay_us: maybe(rng, 0.0).map(|_| number(rng, 30e3)),
+                            encoder_rate: maybe(rng, 0.0).map(|_| number(rng, 100.0)),
                         };
                         Fact::Sent(&sent)
                     }
