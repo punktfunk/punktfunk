@@ -982,6 +982,12 @@ fn deliver(q: &OutQueue, data: Vec<u8>, key_prop: bool) -> bool {
     true
 }
 
+/// Wait until no submit owes an AU, then take the finished ones off the queue, oldest first.
+fn take_settled(q: &OutQueue) -> Result<VecDeque<EncodedFrame>> {
+    q.wait_until(INPUT_DRAIN_BUDGET, "AMF output", |o| o.pending.is_empty())?;
+    Ok(std::mem::take(&mut q.lock().ready))
+}
+
 /// The retrieve thread and its queue. The thread owns every `QueryOutput` on the component, so
 /// the encode thread never waits on VCN — it takes finished AUs off the queue, and a caller that
 /// parks on handles takes the queue's signal instead.
@@ -1840,16 +1846,18 @@ impl AmfEncoder {
             captured.format,
             self.input
         );
-        // Re-`Init` before the unspent budget overflows, on a submit with no AU owed or
-        // waiting: a re-`Init` forfeits those, and the session loop pairs each AU with a frame
-        // by order. This frame opens the new `Init`, so it is the forced IDR.
-        let due = self.inner.as_ref().is_some_and(|i| {
-            let q = i.retrieve.q.lock();
-            i.live.unspent.is_some_and(|u| u.due()) && q.pending.is_empty() && q.ready.is_empty()
-        });
-        if let Some(inner) = self.inner.take_if(|_| due) {
+        // Re-`Init` before the unspent budget overflows. A re-`Init` forfeits what the component
+        // owes and the session pairs each AU with a frame by order, so this submit waits for the
+        // frames in flight and carries their AUs over. This frame opens the new `Init`: an IDR.
+        let mut settled = VecDeque::new();
+        let due = |i: &Inner| i.live.unspent.is_some_and(|u| u.due());
+        if let Some(inner) = self.inner.as_ref().filter(|i| due(i)) {
+            settled = take_settled(&inner.retrieve.q)?;
+        }
+        if let Some(inner) = self.inner.take_if(|i| due(i)) {
             tracing::info!(
                 bits = inner.live.unspent.map(|u| u.bits()),
+                carried = settled.len(),
                 "AMF rate control carries unspent budget near its limit — re-Init"
             );
             self.reinit(inner);
@@ -1882,6 +1890,9 @@ impl AmfEncoder {
         }
         let in_place = self.in_place();
         let inner = self.inner.as_mut().expect("ensure_inner succeeded");
+        for au in settled {
+            inner.retrieve.q.publish(&mut inner.retrieve.q.lock(), au);
+        }
         inner.note_own_idr();
         let live = &mut inner.live;
         // An RFI force leaves only its own slot trusted, in either `LTRMode`.

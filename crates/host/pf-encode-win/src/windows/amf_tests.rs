@@ -49,6 +49,26 @@ fn an_unforced_key_frame_leaves_its_wire_index() {
     assert!(q.lock().err.is_some());
 }
 
+/// A due re-`Init` waits for the frame still in the component and loses no AU.
+#[test]
+fn a_due_reinit_takes_every_owed_unit_with_it() {
+    let q = OutQueue::new("test").expect("queue");
+    q.lock()
+        .pending
+        .extend([owed(1, 1, false), owed(2, 2, false)]);
+    assert!(deliver(&q, vec![1], false));
+    let settled = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            deliver(&q, vec![1], false)
+        });
+        take_settled(&q).expect("settled")
+    });
+    let pts: Vec<_> = settled.iter().map(|a| a.pts_ns).collect();
+    assert_eq!(pts, [1, 2]);
+    assert!(q.lock().ready.is_empty());
+}
+
 /// HDR10 grade for live tests: BT.2020, 1000-nit, ST.2086 wire order (primaries G, B, R).
 fn sample_hdr_meta() -> pf_frame::HdrMeta {
     pf_frame::HdrMeta {
