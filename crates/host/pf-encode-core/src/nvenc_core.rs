@@ -240,6 +240,20 @@ pub unsafe fn encode_cap(
     codec: nv::GUID,
     which: nv::NV_ENC_CAPS,
 ) -> i32 {
+    // SAFETY: per the contract.
+    unsafe { try_encode_cap(api, enc, codec, which) }.unwrap_or(0)
+}
+
+/// [`encode_cap`] for a caller that tells a refused query from an unsupported cap.
+///
+/// # Safety
+/// `enc` is a live session.
+pub unsafe fn try_encode_cap(
+    api: &EncodeApi,
+    enc: *mut c_void,
+    codec: nv::GUID,
+    which: nv::NV_ENC_CAPS,
+) -> Result<i32, nv::NVENCSTATUS> {
     let mut param = nv::NV_ENC_CAPS_PARAM {
         version: nv::NV_ENC_CAPS_PARAM_VER,
         capsToQuery: which,
@@ -247,10 +261,8 @@ pub unsafe fn encode_cap(
     };
     let mut val: i32 = 0;
     // SAFETY: per the contract; `param` (version set) and `val` are live locals.
-    match unsafe { (api.get_encode_caps)(enc, codec, &mut param, &mut val) }.nv_ok() {
-        Ok(()) => val,
-        Err(_) => 0,
-    }
+    unsafe { (api.get_encode_caps)(enc, codec, &mut param, &mut val) }.nv_ok()?;
+    Ok(val)
 }
 
 /// `sliceOffsets` entries for a `width`×`height` session: one per 16×16 macroblock

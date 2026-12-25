@@ -16,8 +16,9 @@ use super::nvenc_core::{
     force_frame_mode, open_split_mode, plan_range_recovery, preset_guid, resolve_slices,
     resolve_split_subframe, resolve_subframe, sample_complete, seed_config, seed_pic_params,
     seed_preset_config, session_wave_cycle, slice_offsets_len, slice_ready, store_ceiling,
-    store_split_verdict, subframe_env_forced, unsent_tail, ArbAction, BitstreamLock, CeilingKey,
-    EncodeApi, LowLatencyConfig, NvStatusExt, RangePlan, SplitArbiter, SplitKey,
+    store_split_verdict, subframe_env_forced, try_encode_cap, unsent_tail, ArbAction,
+    BitstreamLock, CeilingKey, EncodeApi, LowLatencyConfig, NvStatusExt, RangePlan, SplitArbiter,
+    SplitKey,
 };
 use super::nvenc_status;
 use super::parameter_sets::slice_count;
@@ -27,9 +28,9 @@ use crate::rfi::{
 };
 use anyhow::{anyhow, bail, Context, Result};
 use nvidia_video_codec_sdk::sys::nvEncodeAPI as nv;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Bitstream pool per session. Stays above [`async_inflight_cap`] so a bitstream is never
@@ -260,10 +261,30 @@ impl ChunkState {
     }
 }
 
-/// Caps the backends act on beyond what [`NvSession::query_caps`] stores.
+/// What the driver reports for one codec on one GPU.
+#[derive(Clone, Copy, Debug)]
 pub struct NvCaps {
+    pub max_width: i32,
+    pub max_height: i32,
     pub ten_bit: bool,
+    pub yuv444: bool,
+    pub rfi: bool,
+    pub custom_vbv: bool,
     pub async_encode: bool,
+    pub subframe: bool,
+    pub dynamic_slice: bool,
+    /// Probed, never inferred from a rejection: the driver accepts a split wider than the
+    /// hardware and silently encodes narrower (`max_forced_split_mode`).
+    pub engines: u32,
+    pub max_ltr: u32,
+    pub intra_refresh: bool,
+}
+
+/// Capabilities by GPU and codec, for the process. The driver is part of the GPU's identity: one
+/// installed later brings its adapter back under a new LUID.
+fn known_caps() -> &'static Mutex<HashMap<(u64, Codec), NvCaps>> {
+    static CAPS: OnceLock<Mutex<HashMap<(u64, Codec), NvCaps>>> = OnceLock::new();
+    CAPS.get_or_init(Default::default)
 }
 
 /// One filled input for [`NvSession::encode`].
@@ -759,38 +780,73 @@ impl NvSession {
         unsafe { encode_cap(self.api, enc, self.codec_guid, which) }
     }
 
-    /// Probe caps on a throwaway session before the open ladder: an over-range mode fails
-    /// here with a reason, not later as an opaque `InvalidParam` the ladder reads as "bitrate
-    /// too high". Stores the caps every backend uses; returns the rest.
+    /// Every cap in [`NvCaps`] from a throwaway session on `target`, and whether the driver
+    /// answered them all. A cap it did not answer reads as unsupported.
+    ///
+    /// # Safety
+    /// `target.device` is a live device of `target.device_type` for the call.
+    unsafe fn probe_caps(&self, target: OpenTarget) -> Result<(NvCaps, bool)> {
+        // SAFETY: per the contract.
+        let enc = unsafe { open_session(self.api, target) }
+            .map_err(|e| nvenc_status::call_err("open_encode_session_ex (caps probe)", e))?;
+        let mut complete = true;
+        let mut cap = |which| {
+            // SAFETY: `enc` is the live probe session opened above, destroyed right after.
+            match unsafe { try_encode_cap(self.api, enc, self.codec_guid, which) } {
+                Ok(v) => v,
+                Err(_) => {
+                    complete = false;
+                    0
+                }
+            }
+        };
+        use nv::NV_ENC_CAPS as C;
+        let caps = NvCaps {
+            max_width: cap(C::NV_ENC_CAPS_WIDTH_MAX),
+            max_height: cap(C::NV_ENC_CAPS_HEIGHT_MAX),
+            ten_bit: cap(C::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) != 0,
+            yuv444: cap(C::NV_ENC_CAPS_SUPPORT_YUV444_ENCODE) != 0,
+            rfi: cap(C::NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION) != 0,
+            custom_vbv: cap(C::NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE) != 0,
+            async_encode: cap(C::NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT) != 0,
+            subframe: cap(C::NV_ENC_CAPS_SUPPORT_SUBFRAME_READBACK) != 0,
+            dynamic_slice: cap(C::NV_ENC_CAPS_SUPPORT_DYNAMIC_SLICE_MODE) != 0,
+            engines: cap(C::NV_ENC_CAPS_NUM_ENCODER_ENGINES).max(0) as u32,
+            max_ltr: cap(C::NV_ENC_CAPS_NUM_MAX_LTR_FRAMES).max(0) as u32,
+            intra_refresh: cap(C::NV_ENC_CAPS_SUPPORT_INTRA_REFRESH) != 0,
+        };
+        // SAFETY: the probe session opened above; this is its only destroy.
+        let _ = unsafe { (self.api.destroy_encoder)(enc) };
+        Ok((caps, complete))
+    }
+
+    /// The caps for the open ladder: an over-range mode fails here with a reason, not later as an
+    /// opaque `InvalidParam` the ladder reads as "bitrate too high". Stores the caps every backend
+    /// uses; returns them all. A D3D11 session on a known GPU reuses the first complete answer,
+    /// so its open makes one driver session. The CUDA backend asks every time: a probe that
+    /// fails there is how it finds a broken context.
     ///
     /// # Safety
     /// `target.device` is a live device of `target.device_type` for the call.
     pub unsafe fn query_caps(&mut self, target: OpenTarget) -> Result<NvCaps> {
-        // SAFETY: per the contract.
-        let enc = unsafe { open_session(self.api, target) }
-            .map_err(|e| nvenc_status::call_err("open_encode_session_ex (caps probe)", e))?;
-        let cap = |which| {
-            // SAFETY: `enc` is the live probe session opened above, destroyed right after.
-            unsafe { self.get_cap(enc, which) }
+        let directx = nv::NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_DIRECTX;
+        let key = (self.gpu, self.codec);
+        // `0` is an unresolved adapter, not an identity.
+        let keep = target.device_type == directx && self.gpu != 0;
+        let lock = || known_caps().lock().unwrap_or_else(|e| e.into_inner());
+        let known = lock().get(&key).copied().filter(|_| keep);
+        let caps = match known {
+            Some(caps) => caps,
+            None => {
+                // SAFETY: per the contract.
+                let (caps, complete) = unsafe { self.probe_caps(target) }?;
+                if keep && complete {
+                    lock().insert(key, caps);
+                }
+                caps
+            }
         };
-        use nv::NV_ENC_CAPS as C;
-        let wmax = cap(C::NV_ENC_CAPS_WIDTH_MAX);
-        let hmax = cap(C::NV_ENC_CAPS_HEIGHT_MAX);
-        let ten_bit = cap(C::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) != 0;
-        let yuv444 = cap(C::NV_ENC_CAPS_SUPPORT_YUV444_ENCODE);
-        let rfi = cap(C::NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION);
-        let custom_vbv = cap(C::NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE);
-        let async_encode = cap(C::NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT) != 0;
-        let subframe = cap(C::NV_ENC_CAPS_SUPPORT_SUBFRAME_READBACK);
-        let dyn_slice = cap(C::NV_ENC_CAPS_SUPPORT_DYNAMIC_SLICE_MODE);
-        // Probe the split ceiling, don't infer it from rejection: the driver accepts a split
-        // wider than the hardware and silently encodes narrower (`max_forced_split_mode`).
-        let engines = cap(C::NV_ENC_CAPS_NUM_ENCODER_ENGINES);
-        let max_ltr = cap(C::NV_ENC_CAPS_NUM_MAX_LTR_FRAMES);
-        let intra_refresh = cap(C::NV_ENC_CAPS_SUPPORT_INTRA_REFRESH) != 0;
-        // SAFETY: the probe session opened above; this is its only destroy.
-        let _ = unsafe { (self.api.destroy_encoder)(enc) };
-
+        let (wmax, hmax) = (caps.max_width, caps.max_height);
         if wmax > 0 && hmax > 0 && (self.width as i32 > wmax || self.height as i32 > hmax) {
             bail!(
                 "this GPU's NVENC max encode size for {:?} is {wmax}x{hmax}; client requested \
@@ -800,19 +856,19 @@ impl NvSession {
                 self.height
             );
         }
-        self.yuv444_supported = yuv444 != 0;
+        self.yuv444_supported = caps.yuv444;
         if self.chroma_444 && !self.yuv444_supported {
             tracing::warn!("NVENC: this GPU can't 4:4:4 encode — falling back to 4:2:0");
             self.chroma_444 = false;
         }
-        self.rfi_supported = rfi != 0;
-        self.custom_vbv = custom_vbv != 0;
-        self.subframe_cap = subframe != 0;
-        self.encoder_engines = engines.max(0) as u32;
-        self.intra_refresh = intra_refresh;
+        self.rfi_supported = caps.rfi;
+        self.custom_vbv = caps.custom_vbv;
+        self.subframe_cap = caps.subframe;
+        self.encoder_engines = caps.engines;
+        self.intra_refresh = caps.intra_refresh;
         let ltr_codec = matches!(self.codec, Codec::H264 | Codec::H265);
         self.ltr_frames = if self.rfi_supported && ltr_codec {
-            (max_ltr.max(0) as u32).min(super::nvenc_core::LTR_FRAMES)
+            caps.max_ltr.min(super::nvenc_core::LTR_FRAMES)
         } else {
             0
         };
@@ -821,19 +877,17 @@ impl NvSession {
             ltr_frames = self.ltr_frames,
             custom_vbv = self.custom_vbv,
             yuv444 = self.yuv444_supported,
-            async_encode,
+            async_encode = caps.async_encode,
             subframe_readback = self.subframe_cap,
-            dynamic_slice = dyn_slice != 0,
+            dynamic_slice = caps.dynamic_slice,
             engines = self.encoder_engines,
             client_slices = self.client_slices,
             max = %format!("{wmax}x{hmax}"),
-            ten_bit,
-            "NVENC capabilities probed"
+            ten_bit = caps.ten_bit,
+            probed = known.is_none(),
+            "NVENC capabilities"
         );
-        Ok(NvCaps {
-            ten_bit,
-            async_encode,
-        })
+        Ok(caps)
     }
 
     /// Split mode, slice count and sub-frame for the next open, from the probed caps.
@@ -2256,9 +2310,7 @@ mod recovery_tests {
         )*};
     }
     accept! {
-        open(*mut nv::NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, *mut *mut c_void);
         init(*mut c_void, *mut nv::NV_ENC_INITIALIZE_PARAMS);
-        reconfigure(*mut c_void, *mut nv::NV_ENC_RECONFIGURE_PARAMS);
         destroy(*mut c_void);
         guid_count(*mut c_void, *mut u32);
         guids(*mut c_void, *mut nv::GUID, u32, *mut u32);
@@ -2284,6 +2336,12 @@ mod recovery_tests {
         static INVALIDATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// The one capability the stub GPU lacks; every other cap reads 8192.
         static LACKS: std::cell::Cell<Option<nv::NV_ENC_CAPS>> = const { std::cell::Cell::new(None) };
+        /// The one capability query the stub driver fails.
+        static UNANSWERED: std::cell::Cell<Option<nv::NV_ENC_CAPS>> = const { std::cell::Cell::new(None) };
+        /// Driver sessions opened on this test's thread.
+        static OPENS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// The highest rate a reconfigure takes, and how many were asked.
+        static RATES: std::cell::Cell<(u64, u32)> = const { std::cell::Cell::new((u64::MAX, 0)) };
     }
 
     unsafe extern "C" fn caps(
@@ -2293,7 +2351,12 @@ mod recovery_tests {
         out: *mut core::ffi::c_int,
     ) -> nv::NVENCSTATUS {
         // SAFETY: the session passes a live, version-set param and a live value.
-        unsafe { *out = i32::from(Some((*param).capsToQuery) != LACKS.get()) * 8192 };
+        let which = Some(unsafe { (*param).capsToQuery });
+        if which == UNANSWERED.get() {
+            return nv::NVENCSTATUS::NV_ENC_ERR_GENERIC;
+        }
+        // SAFETY: as above.
+        unsafe { *out = i32::from(which != LACKS.get()) * 8192 };
         nv::NVENCSTATUS::NV_ENC_SUCCESS
     }
 
@@ -2314,6 +2377,32 @@ mod recovery_tests {
                 nv::NVENCSTATUS::NV_ENC_ERR_GENERIC
             }
         }
+    }
+
+    unsafe extern "C" fn open(
+        _: *mut nv::NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS,
+        _: *mut *mut c_void,
+    ) -> nv::NVENCSTATUS {
+        OPENS.set(OPENS.get() + 1);
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
+    }
+
+    unsafe extern "C" fn reconfigure(
+        _: *mut c_void,
+        params: *mut nv::NV_ENC_RECONFIGURE_PARAMS,
+    ) -> nv::NVENCSTATUS {
+        // SAFETY: the session passes live params whose config outlives the call.
+        let bps = unsafe {
+            (*(*params).reInitEncodeParams.encodeConfig)
+                .rcParams
+                .averageBitRate
+        };
+        let (most, asked) = RATES.get();
+        RATES.set((most, asked + 1));
+        if u64::from(bps) > most {
+            return nv::NVENCSTATUS::NV_ENC_ERR_INVALID_PARAM;
+        }
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
     }
 
     /// What a sample answers: `(hwEncodeStatus, numSlices, bytes)`.
@@ -2869,6 +2958,43 @@ mod recovery_tests {
             }
             assert_eq!(longest, crate::rfi::KEEP_REACH - 1, "floor: {floor}");
         }
+    }
+
+    /// A D3D11 session on a known GPU asks the driver for its caps once. An answer with a failed
+    /// query in it, an unresolved adapter and a CUDA session are asked again.
+    #[test]
+    fn a_complete_caps_answer_is_kept() {
+        use nv::NV_ENC_DEVICE_TYPE as D;
+        const WAVES: Option<nv::NV_ENC_CAPS> =
+            Some(nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_INTRA_REFRESH);
+        // Driver sessions two opens take, and whether the second can wave.
+        let opens = |gpu, codec, device_type| {
+            let mut s = stub_session(codec, 128);
+            s.gpu = gpu;
+            let target = OpenTarget {
+                device_type,
+                device: std::ptr::null_mut(),
+            };
+            let before = OPENS.get();
+            for _ in 0..2 {
+                // SAFETY: the stub driver never looks at the device.
+                unsafe { s.query_caps(target) }.expect("probed");
+            }
+            (OPENS.get() - before, s.wave_cycle() != 0)
+        };
+        let (dx, cuda) = (D::NV_ENC_DEVICE_TYPE_DIRECTX, D::NV_ENC_DEVICE_TYPE_CUDA);
+        UNANSWERED.set(WAVES);
+        assert_eq!(opens(0xCA_01, Codec::H265, dx), (2, false));
+        UNANSWERED.set(None);
+        assert_eq!(opens(0xCA_01, Codec::H265, dx), (1, true), "not kept as no");
+        assert_eq!(opens(0xCA_01, Codec::H265, dx), (0, true));
+        assert_eq!(opens(0xCA_01, Codec::H264, dx), (1, true), "another codec");
+        assert_eq!(opens(0, Codec::H265, dx), (2, true));
+        assert_eq!(opens(0xCA_01, Codec::H265, cuda), (2, true));
+        LACKS.set(WAVES);
+        assert_eq!(opens(0xCA_02, Codec::H265, dx), (1, false), "another GPU");
+        LACKS.set(None);
+        assert_eq!(opens(0xCA_02, Codec::H265, dx), (0, false), "a no is kept");
     }
 
     /// Two HEVC slices, as an AU grows.
