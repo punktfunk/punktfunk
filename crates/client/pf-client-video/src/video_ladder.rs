@@ -397,7 +397,8 @@ pub(crate) mod tests {
         SCRIPT.with_borrow_mut(|s| std::mem::take(&mut s.as_mut().expect("scripted").tried))
     }
 
-    /// A rung that refuses every access unit as a device fact, which demotes at once.
+    /// A rung that refuses every access unit as a device fact, which demotes at once. The
+    /// Vulkan one stands for a driver that takes one slice a picture.
     struct Failing(NativeRung);
 
     impl Rung for Failing {
@@ -412,6 +413,10 @@ pub(crate) mod tests {
         fn decode(&mut self, _: &[u8], _: u32, _: bool) -> Result<Option<DecodedImage>> {
             let refused = pf_vkdecode::CapsError::SliceSegments { segments: 2 };
             Err(pf_vkdecode::VkDecodeError::Caps(refused).into())
+        }
+
+        fn wave_heals(&self) -> bool {
+            self.0 != NativeRung::Vulkan
         }
 
         // The CPU rung reports none, so `Some` tells the two apart.
@@ -550,6 +555,30 @@ pub(crate) mod tests {
             "the walk passes over every refused rung"
         );
         assert!(d.decode_health().is_none(), "the CPU rung decodes");
+    }
+
+    /// What the session tells the host about waves is the active rung's answer: a rung that
+    /// refuses a second slice says no, the rung it demotes onto says yes, and a new format's
+    /// walk back onto the first says no again.
+    #[test]
+    fn the_wave_answer_follows_the_rung_decoding_now() {
+        if std::env::var_os("PUNKTFUNK_DECODER").is_some() {
+            return;
+        }
+        let facts = match Os::HOST {
+            Os::Linux => "linux amd all yes hevc native-vulkan",
+            Os::Windows => "windows intel all yes hevc native-vulkan",
+        };
+        let (decoder, tried) = start(&Row::parse(facts), 0);
+        let mut d = decoder.expect("the scripted rung lands");
+        assert_eq!(tried, [NativeRung::Vulkan]);
+        assert!(!d.wave_heals());
+        assert!(d.decode(&[]).expect("a demotion is no error").is_none());
+        assert_ne!(take_tried(), [NativeRung::Vulkan]);
+        assert!(d.wave_heals());
+        d.reformat(Codec::H265, StreamFormat::SDR_420_8)
+            .expect("the scripted rung lands");
+        assert!(!d.wave_heals());
     }
 
     /// A pin goes first, warns, and is its rung's one try; a rung the walk passes over
