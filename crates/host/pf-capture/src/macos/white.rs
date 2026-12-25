@@ -37,9 +37,9 @@ use objc2_metal::{
 
 use super::plan;
 
-/// One thread per chroma sample. A 4:2:0 sample sits on the left column of its block, the only
-/// place the clients draw it, whatever the stream names: weights 1 2 1 across the columns
-/// around it, over both rows. The 4:4:4 kernel writes each pixel's own chroma.
+/// One thread per chroma sample. A 4:2:0 sample sits on the left column of its block, where the
+/// Apple and desktop clients draw it whatever the stream names: weights 1 2 1 across the
+/// columns around it, over both rows. The 4:4:4 kernel writes each pixel's own chroma.
 const SHADER: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
