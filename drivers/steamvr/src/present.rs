@@ -21,6 +21,7 @@ use crate::sync::State;
 use ash::vk;
 use pf_vr_proto::msg::{range, semaphore, FormatModifier, FrameReady, Pool};
 use pf_vr_proto::pose::Pose;
+use pf_vr_proto::shape::FLAT;
 use std::collections::{HashMap, HashSet};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -916,6 +917,7 @@ impl Frames {
                 dashboard: self.shared.dashboard(),
                 vr_pid,
                 pose: frame.pose,
+                shape: FLAT,
             },
             waits: waits.iter().map(|w| (w.0, w.1)).collect(),
             submitted: None,
@@ -2160,6 +2162,7 @@ mod tests {
             vsync_to_photons_ns: 0,
             ipd_m: 0.063,
             projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+            strongest_shape: FLAT,
         };
         assert_eq!(refresh(&shared), Duration::from_nanos(11_111_111));
         for (mhz, ns) in [
@@ -2644,6 +2647,7 @@ mod tests {
                     vsync_to_photons_ns: 10_000_000,
                     ipd_m: 0.063,
                     projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+                    strongest_shape: FLAT,
                 },
                 fourcc,
                 pool: PoolKind::Gbm {

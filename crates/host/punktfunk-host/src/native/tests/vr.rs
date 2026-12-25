@@ -939,7 +939,8 @@ fn a_vr_session_ends_when_no_driver_returns() {
 }
 
 /// A rate that is not whole hertz reaches the driver and the client's own mode to the
-/// millihertz, and a whole one stays whole.
+/// millihertz, and a whole one stays whole. The driver is told no shape, though the client reads
+/// every one.
 #[test]
 fn a_vr_session_keeps_the_headsets_exact_rate() {
     if child("a_vr_session_keeps_the_headsets_exact_rate", true).is_some() {
@@ -964,12 +965,12 @@ fn a_vr_session_keeps_the_headsets_exact_rate() {
         while told.is_none() && Instant::now() < deadline {
             for event in link.poll().expect("the driver's link") {
                 if let Event::SessionStart(s) = event {
-                    told = Some(s.refresh_mhz);
+                    told = Some((s.refresh_mhz, s.strongest_shape));
                 }
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(told, Some(mhz), "what the driver is told");
+        assert_eq!(told, Some((mhz, FLAT)), "what the driver is told");
         leaves(client);
     }
     host.join().unwrap().unwrap();

@@ -402,6 +402,7 @@ fn session(
             vsync_to_photons_ns: 11_000_000,
             ipd_m: 0.063,
             projection: [[-1.2, 1.0, -1.1, 1.1], [-1.0, 1.2, -1.1, 1.1]],
+            strongest_shape: pf_vr::proto::shape::FLAT,
         },
         fourcc: o.fourcc,
         pool: PoolKind::Gbm {

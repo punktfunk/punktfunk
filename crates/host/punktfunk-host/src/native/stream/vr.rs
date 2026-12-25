@@ -1580,7 +1580,8 @@ mod imp {
         })
     }
 
-    /// What the driver is told of the headset. Which range it draws in is the pool's to say.
+    /// What the driver is told of the headset: no shape, whatever the client reads. Which range it
+    /// draws in is the pool's to say.
     fn session_start(h: &VrHeadset, (eye_width, eye_height): (u32, u32), mhz: u32) -> SessionStart {
         SessionStart {
             session: 0,
@@ -1591,6 +1592,7 @@ mod imp {
             vsync_to_photons_ns: 0,
             ipd_m: (h.eye_offset[1][0] - h.eye_offset[0][0]).abs(),
             projection: h.projection,
+            strongest_shape: FLAT,
         }
     }
 
@@ -3229,6 +3231,7 @@ mod imp {
                     vsync_to_photons_ns: 0,
                     ipd_m: 0.064,
                     projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+                    strongest_shape: FLAT,
                 },
                 fourcc: pf_vr::proto::XB24,
                 pool: PoolKind::Memfd,
