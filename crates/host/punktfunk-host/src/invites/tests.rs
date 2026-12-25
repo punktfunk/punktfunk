@@ -272,6 +272,7 @@ impl FakeServer {
     }
 
     /// What it passed on to the devices of the invite with `keys`, in order.
+    #[cfg(target_os = "linux")]
     pub(crate) fn answers(&self, keys: &pf_invite::seal::Keys) -> Vec<Answer> {
         let sent = self.sent.lock().unwrap();
         let answer = |packet: &Vec<u8>| match Message::decode(packet) {
