@@ -130,9 +130,9 @@ impl ChromaFormat {
 }
 
 /// Whether `codec` has a negotiable 10-bit encode: HEVC Main10, AV1 10-bit, and PyroWave's
-/// 16-bit UNORM planes with P010-style studio codes (`design/pyrowave-444-hdr.md`). H.264 is
-/// always 8-bit (High10 is not an NVENC or VCN encode mode). Codec-level gate only: the GPU and
-/// backend must still pass `pf_encode::can_encode_10bit`.
+/// 16-bit UNORM planes with full-range codes in the high bits (`design/pyrowave-444-hdr.md`).
+/// H.264 is always 8-bit (High10 is not an NVENC or VCN encode mode). Codec-level gate only: the
+/// GPU and backend must still pass `pf_encode::can_encode_10bit`.
 pub fn supports_10bit(codec: Codec) -> bool {
     matches!(codec, Codec::H265 | Codec::Av1 | Codec::PyroWave)
 }
