@@ -175,9 +175,10 @@ fn ts_90k(pts_ns: u64) -> u64 {
     pts_ns.wrapping_mul(9) / 100_000
 }
 
-/// Defeat LTR-RFI (`PUNKTFUNK_NO_QSV_LTR`); loss recovery then always IDRs.
-fn ltr_disabled() -> bool {
-    crate::knobs::get().no_qsv_ltr != 0
+/// LTR loss recovery is on unless `PUNKTFUNK_NO_QSV_LTR` or the periodic wave asked otherwise;
+/// a loss is then an IDR.
+fn ltr_wanted() -> bool {
+    crate::knobs::get().no_qsv_ltr == 0 && !intra_refresh_requested()
 }
 
 /// Frames between LTR marks while the client sends no confirmations. Default ~1/4 s so a loss
@@ -1142,10 +1143,6 @@ impl QsvEncoder {
         self.slices = slices.clamp(1, 32) as u16;
     }
 
-    fn ltr_wanted(&self) -> bool {
-        !ltr_disabled() && !intra_refresh_requested()
-    }
-
     /// Whether to hand the runtime the caller's texture instead of a copy, and how many frames
     /// may then be in flight. AMF's rule ([`super::amf`]): only at a declared depth of 2 or
     /// more, since at 1 the copy is what decouples the encode from the caller's ring.
@@ -1205,24 +1202,8 @@ impl QsvEncoder {
         {
             set.par.AsyncDepth = self.async_depth;
         }
-        // Query-gate mfxExtRefListCtrl: AVC/HEVC are spec'd; AV1 is runtime-only and
-        // spec-silent. Query mutates nothing on the live encoder.
-        let ltr_active = self.ltr_wanted() && {
-            let mut q_in = build_params(&cfg);
-            let mut q_out = build_params(&cfg);
-            let mut rl_in = Box::new(empty_reflist());
-            let mut rl_out = Box::new(empty_reflist());
-            q_in.ptrs.push(&mut rl_in.Header as *mut vpl::mfxExtBuffer);
-            q_in.par.ExtParam = q_in.ptrs.as_mut_ptr();
-            q_in.par.NumExtParam = q_in.ptrs.len() as u16;
-            q_out
-                .ptrs
-                .push(&mut rl_out.Header as *mut vpl::mfxExtBuffer);
-            q_out.par.ExtParam = q_out.ptrs.as_mut_ptr();
-            q_out.par.NumExtParam = q_out.ptrs.len() as u16;
-            // SAFETY: `session` is live; both param blocks and their ext chains outlive the
-            // synchronous call (owned locals above).
-            let sts = unsafe { vpl::MFXVideoENCODE_Query(session, &mut q_in.par, &mut q_out.par) };
+        let ltr_active = ltr_wanted() && {
+            let sts = query_reflist(session, &cfg);
             let ok = sts >= vpl::MFX_ERR_NONE;
             if !ok {
                 tracing::info!(
@@ -2174,9 +2155,38 @@ impl Encoder for QsvEncoder {
     }
 }
 
+/// VPL's `Query` for `cfg` with `mfxExtRefListCtrl`, the buffer a loss is answered with. AVC and
+/// HEVC are spec'd; AV1 is runtime-only and spec-silent. Query mutates nothing on a live encoder.
+fn query_reflist(session: vpl::mfxSession, cfg: &EncodeConfig) -> vpl::mfxStatus {
+    let mut q_in = build_params(cfg);
+    let mut q_out = build_params(cfg);
+    let mut rl_in = Box::new(empty_reflist());
+    let mut rl_out = Box::new(empty_reflist());
+    q_in.ptrs.push(&mut rl_in.Header as *mut vpl::mfxExtBuffer);
+    q_in.par.ExtParam = q_in.ptrs.as_mut_ptr();
+    q_in.par.NumExtParam = q_in.ptrs.len() as u16;
+    q_out
+        .ptrs
+        .push(&mut rl_out.Header as *mut vpl::mfxExtBuffer);
+    q_out.par.ExtParam = q_out.ptrs.as_mut_ptr();
+    q_out.par.NumExtParam = q_out.ptrs.len() as u16;
+    // SAFETY: the caller's `session` is live; both param blocks and their ext chains outlive the
+    // synchronous call (owned locals above).
+    unsafe { vpl::MFXVideoENCODE_Query(session, &mut q_in.par, &mut q_out.par) }
+}
+
 /// Can the selected Intel GPU encode `codec`? Query on a tiny block; no device handle.
 pub fn probe_can_encode(codec: Codec, adapter_luid: Option<LUID>) -> bool {
-    probe_query(codec, false, adapter_luid) == Some(true)
+    probe_query(codec, false, adapter_luid, query_encode) == Some(true)
+}
+
+/// Whether the runtime takes the reference lists a session answers a loss with. `None` when no
+/// VPL session could be created to ask.
+pub fn probe_can_anchor(codec: Codec, adapter_luid: Option<LUID>) -> Option<bool> {
+    if !ltr_wanted() {
+        return Some(false);
+    }
+    probe_query(codec, false, adapter_luid, query_reflist)
 }
 
 /// 10-bit encode (HEVC Main10 / AV1, P010). H.264 is always false — High10 is never negotiated.
@@ -2185,11 +2195,25 @@ pub fn probe_can_encode_10bit(codec: Codec, adapter_luid: Option<LUID>) -> Optio
     if !super::supports_10bit(codec) {
         return Some(false);
     }
-    probe_query(codec, true, adapter_luid)
+    probe_query(codec, true, adapter_luid, query_encode)
 }
 
-/// VPL's `Query` for `codec` on a tiny picture. `None` when no session could be created.
-fn probe_query(codec: Codec, ten_bit: bool, adapter_luid: Option<LUID>) -> Option<bool> {
+/// VPL's `Query` for `cfg` alone.
+fn query_encode(session: vpl::mfxSession, cfg: &EncodeConfig) -> vpl::mfxStatus {
+    let mut q_in = build_params(cfg);
+    let mut q_out = build_params(cfg);
+    // SAFETY: the caller's `session` is live; both param blocks and their ext chains outlive the
+    // synchronous call.
+    unsafe { vpl::MFXVideoENCODE_Query(session, &mut q_in.par, &mut q_out.par) }
+}
+
+/// What `query` says of `codec` on a tiny picture. `None` when no session could be created.
+fn probe_query(
+    codec: Codec,
+    ten_bit: bool,
+    adapter_luid: Option<LUID>,
+    query: fn(vpl::mfxSession, &EncodeConfig) -> vpl::mfxStatus,
+) -> Option<bool> {
     if codec == Codec::PyroWave {
         return Some(false);
     }
@@ -2227,11 +2251,7 @@ fn probe_query(codec: Codec, ten_bit: bool, adapter_luid: Option<LUID>) -> Optio
             low_power,
             slices: 0,
         };
-        let mut q_in = build_params(&cfg);
-        let mut q_out = build_params(&cfg);
-        // SAFETY: session is live; both param blocks + ext chains outlive the synchronous call.
-        let sts = unsafe { vpl::MFXVideoENCODE_Query(session.0, &mut q_in.par, &mut q_out.par) };
-        sts >= vpl::MFX_ERR_NONE
+        query(session.0, &cfg) >= vpl::MFX_ERR_NONE
     });
     Some(taken)
 }

@@ -841,6 +841,19 @@ pub fn probe_can_encode_10bit(codec: Codec, adapter_luid: Option<LUID>) -> Optio
     })
 }
 
+/// Probe reference invalidation (`NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION` on the codec GUID),
+/// the cap a session's `rfi_supported` reads at its open. `None` when no session could be opened
+/// to ask.
+pub fn probe_can_anchor(codec: Codec, adapter_luid: Option<LUID>) -> Option<bool> {
+    with_probe_session(adapter_luid, |enc| {
+        encode_cap(
+            enc,
+            codec,
+            nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION,
+        ) != 0
+    })
+}
+
 /// The largest `codec` picture this GPU's NVENC takes, as `(width, height)`. `None` when no
 /// session could be opened to ask, or the driver names no size.
 pub fn probe_max_size(codec: Codec, adapter_luid: Option<LUID>) -> Option<(u32, u32)> {
