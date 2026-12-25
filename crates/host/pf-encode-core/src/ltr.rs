@@ -32,7 +32,7 @@ pub struct LtrStep {
 #[derive(Debug, Default)]
 pub struct LtrMirror {
     /// The wire index in each slot, `None` when never marked. A tainted slot keeps its index:
-    /// QSV's RejectedRefList still names it.
+    /// the hardware still holds the picture.
     pub slots: [Option<i64>; NUM_LTR_SLOTS],
     /// The slot's picture sat in a loss the client reported: never forced. A re-mark or an
     /// IDR clears it.
@@ -66,7 +66,7 @@ impl LtrMirror {
     /// and drops a queued force. A queued force resolves now: an untrusted slot ships a plain P
     /// with no recovery anchor, because that tag lifts the client's post-loss freeze. With
     /// `drop_unforced` the force leaves only its own slot trusted (AMF's force discards the
-    /// rest); without, the other marks stay trusted (QSV rejects them for this frame only). A
+    /// rest); without, the other marks stay trusted (QSV's force leaves them resident). A
     /// force takes the frame's mark, which would overwrite it.
     ///
     /// Under a `floor` each frame forces the newest confirmed slot ([`rfi::ltr_acked_step`]).
@@ -534,7 +534,7 @@ mod tests {
         }
         // Every sequence of up to six events, as AMF in both LTR modes and as QSV.
         const EVENTS: &[u8] = b"fkald+-";
-        for (keep, drop_unforced) in [(false, true), (true, true), (false, false)] {
+        for (keep, drop_unforced) in [(false, true), (true, true), (true, false)] {
             for len in 1..=6u32 {
                 for n in 0..EVENTS.len().pow(len) {
                     let mut seq = [0u8; 6];

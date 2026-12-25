@@ -93,14 +93,8 @@ pub fn spec_for(req: &SetEncodeRequest, backend: u32, knob: Knob<'_>) -> Result<
         InputKind::choose(backend, hdr, ten_bit, chroma444, sdr_fp16).ok_or((-4, "fp16"))?;
     // `PFVD_AMF_NV12` (read per open) skips AMF's own colour conversion and opens on the YUV
     // this side converts: the A/B for an encoder whose conversion looks or runs worse.
-    // `PFVD_QSV_NV12` changes nothing: QSV has no `fallback` input.
-    let skip = match backend {
-        backend::AMF => knob("PFVD_AMF_NV12"),
-        backend::QSV => knob("PFVD_QSV_NV12"),
-        _ => None,
-    };
     let kind = match chosen.fallback(backend) {
-        Some(second) if skip.is_some() => second,
+        Some(second) if backend == backend::AMF && knob("PFVD_AMF_NV12").is_some() => second,
         _ => chosen,
     };
     Ok(OpenSpec {
