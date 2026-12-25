@@ -53,9 +53,11 @@ pub(super) struct CuePad {
     pub(super) deck: bool,
     /// A DualSense or its Edge whose haptics the player left on.
     pub(super) coils: bool,
+    /// Two Joy-Cons SDL joined, each half open beside SDL's handle ([`joined_halves`]).
+    pub(super) halves: bool,
 }
 
-/// One Joy-Con played alone. SDL's driver for a joined pair refuses raw reports.
+/// One Joy-Con played alone.
 fn lone_joycon(usb: (u16, u16)) -> bool {
     matches!(usb, (0x057E, 0x2006 | 0x2007))
 }
@@ -66,11 +68,41 @@ pub(super) fn actuator(pad: &CuePad) -> Actuator {
         _ if pad.deck => Actuator::Pulses,
         _ if pad.steam_virtual => Actuator::Motors,
         _ if pad.coils => Actuator::Coils,
-        _ if lone_joycon(pad.usb) => Actuator::Bands,
+        _ if pad.halves || lone_joycon(pad.usb) => Actuator::Bands,
         P::SwitchPro => Actuator::Bands,
         P::SteamController | P::SteamController2 | P::SteamController2Puck => Actuator::Pulses,
         _ => Actuator::Motors,
     }
+}
+
+/// Whether SDL's own driver joined this pair of the first Switch, `path` being what SDL calls
+/// its node. A pair the system joined has an event device's path, and the system's driver owns
+/// its rumble.
+pub(super) fn joined_by_sdl(usb: (u16, u16), path: Option<&str>) -> bool {
+    usb == (0x057E, 0x2008) && path == Some("nintendo_joycons_combined")
+}
+
+/// The HID nodes of a joined pair, `[left, right]`, out of every Nintendo node as its product id
+/// and its path. SDL does not say which two Joy-Cons it joined: a pair has no serial, and its
+/// path is the same for every pair. So the halves are known only when one left and one right
+/// Joy-Con are all there is. With another one, or one in a charging grip, it is `None` and the
+/// pair plays on its motors.
+pub(super) fn joined_halves(nodes: impl IntoIterator<Item = (u16, String)>) -> Option<[String; 2]> {
+    let (mut left, mut right) = (None, None);
+    for (product, path) in nodes {
+        let half = match product {
+            0x2006 => &mut left,
+            0x2007 => &mut right,
+            // The grip, and the right and the left Joy-Con 2.
+            0x200E | 0x2066 | 0x2067 => return None,
+            _ => continue,
+        };
+        // The same path again is another usage of the same Joy-Con.
+        if half.get_or_insert_with(|| path.clone()) != &path {
+            return None;
+        }
+    }
+    Some([left?, right?])
 }
 
 fn motor_floor_ms(pad: &CuePad) -> u16 {
@@ -242,6 +274,7 @@ mod tests {
         steam_virtual: false,
         deck: false,
         coils: false,
+        halves: false,
     };
 
     fn of(pref: GamepadPref) -> CuePad {
@@ -280,13 +313,19 @@ mod tests {
             usb: (0x057E, 0x2007),
             ..XBOX
         };
+        let pair = CuePad {
+            halves: true,
+            ..of(P::JoyConPair)
+        };
         let rows = [
             (ds, Actuator::Coils),
             // The player turned the coils off.
             (of(P::DualSense), Actuator::Motors),
             (of(P::SwitchPro), Actuator::Bands),
             (joycon, Actuator::Bands),
+            // Its halves are not open, then they are.
             (of(P::JoyConPair), Actuator::Motors),
+            (pair, Actuator::Bands),
             (of(P::Switch2Pro), Actuator::Motors),
             (of(P::SteamController), Actuator::Pulses),
             (of(P::SteamController2), Actuator::Pulses),
@@ -416,6 +455,64 @@ mod tests {
                 assert!(matches!(first, CueWrite::PulseOut([0x81, s, ..]) if *s == side));
             }
         }
+    }
+
+    /// The pan decides what each half of a pair plays, and a cue in both hands plays the same
+    /// in each.
+    #[test]
+    fn a_pair_plays_the_pan_in_its_halves() {
+        let pair = CuePad {
+            halves: true,
+            ..of(P::JoyConPair)
+        };
+        let levels = |pan| {
+            let feel = Feel {
+                pan,
+                ..Feel::pad(MenuPulse::Move)
+            };
+            let CueWrite::Switch(report) = bands(&feel, &pair)[0].1 else {
+                panic!("not a rumble report");
+            };
+            switch_rumble::halves(&report, 0).map(|half| {
+                let half = half.first_chunk().expect("a report");
+                switch_rumble::bands(half)[0].amp_high
+            })
+        };
+        let [left, right] = levels(0.0);
+        assert!(left > 0.0 && left == right);
+        let [far, near] = levels(1.0);
+        assert!(near == right && far < near * 0.5, "{far} {near}");
+        assert_eq!(levels(-1.0), [near, far]);
+    }
+
+    /// The halves are known only while nothing else could be one of them.
+    #[test]
+    fn a_pair_is_told_only_when_it_is_alone() {
+        let found = |nodes: &[(u16, &str)]| {
+            joined_halves(
+                nodes
+                    .iter()
+                    .map(|(product, path)| (*product, path.to_string())),
+            )
+        };
+        let (left, right) = ((0x2006, "l"), (0x2007, "r"));
+        let both = Some(["l".to_string(), "r".to_string()]);
+        assert_eq!(found(&[right, left]), both, "in any order");
+        assert_eq!(found(&[left, left, right]), both, "listed once a usage");
+        assert_eq!(found(&[left, (0x2009, "pro"), right]), both);
+        assert_eq!(found(&[left]), None);
+        for other in [
+            (0x2006, "l2"),
+            (0x2007, "r2"),
+            (0x200E, "grip"),
+            (0x2066, "r of a Switch 2"),
+        ] {
+            assert_eq!(found(&[left, right, other]), None, "{other:?}");
+        }
+        let sdl = Some("nintendo_joycons_combined");
+        assert!(joined_by_sdl((0x057E, 0x2008), sdl));
+        assert!(!joined_by_sdl((0x057E, 0x2008), Some("/dev/input/event7")));
+        assert!(!joined_by_sdl((0x057E, 0x2068), sdl), "a pair of Joy-Con 2");
     }
 
     /// A worker that comes late writes the newest step only.
