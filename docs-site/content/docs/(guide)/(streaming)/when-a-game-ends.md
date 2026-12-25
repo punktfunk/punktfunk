@@ -41,6 +41,11 @@ running; **When the stream ends** can still close it. To leave a game running on
 keep its screen until released. On a desktop session (KWin, GNOME, Sway) the settings above apply
 as written.
 
+Beside a desktop, with **Leave it running**, a game launched while another one still runs on the
+kept screen starts next to it. A screen started for a Steam game lasts as long as Steam. Any other
+screen ends with the game it was started for, and the newer game ends with it. If the newer one there
+is a Steam game, other than a non-Steam shortcut, the stream stays open after it exits.
+
 Hooks can react to `game.running` and `game.exited`: see [Automation](/docs/automation).
 
 ## At the desk

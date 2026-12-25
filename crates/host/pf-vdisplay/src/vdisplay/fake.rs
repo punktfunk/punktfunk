@@ -156,6 +156,24 @@ pub(crate) fn served(id: &str) -> Option<Box<dyn VirtualDisplay>> {
     served.iter().find(|f| f.name == id).map(FakeDisplay::boxed)
 }
 
+/// What [`show_kind`] set.
+#[cfg(target_os = "linux")]
+static SHOWN: Mutex<Option<crate::ActiveKind>> = Mutex::new(None);
+
+/// Makes [`crate::detect_active_session`] answer `kind`, with no compositor pid, for the rest of
+/// this process. `Gaming` is the box's own gamescope, not one this host spawned. Call it
+/// [`in_child`]: other tests share the process otherwise.
+#[cfg(target_os = "linux")]
+pub(crate) fn show_kind(kind: crate::ActiveKind) {
+    *SHOWN.lock().unwrap() = Some(kind);
+}
+
+/// The kind a test shows, if it set one.
+#[cfg(target_os = "linux")]
+pub(crate) fn shown_kind() -> Option<crate::ActiveKind> {
+    *SHOWN.lock().unwrap()
+}
+
 /// Logs its call when dropped: a keepalive or a cast, whose end a test orders.
 struct OnDrop(FakeDisplay, Call);
 

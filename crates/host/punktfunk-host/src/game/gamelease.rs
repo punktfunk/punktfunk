@@ -330,9 +330,9 @@ impl Drop for GameLease {
 /// The process tree a lease may narrow its scan to ([`LeaseRequest::scope_pid`]).
 ///
 /// Only where the game is guaranteed to descend from `gamescope`: the launch is that
-/// compositor's own primary child, or it goes through the Steam running inside it. Anything else
+/// compositor's own primary child, or it goes through the Steam running under it. Anything else
 /// a keep-alive reuse starts is spawned by the host, beside gamescope rather than under it, and a
-/// scoped scan would never find it.
+/// scoped scan would never find it: a Steam started that way included.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux only"))]
 pub fn scan_scope(nested_spawn: bool, steam_launch: bool, gamescope: Option<u32>) -> Option<u32> {
     (nested_spawn || steam_launch)

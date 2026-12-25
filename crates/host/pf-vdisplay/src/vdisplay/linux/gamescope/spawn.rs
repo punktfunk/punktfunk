@@ -341,8 +341,7 @@ pub(super) fn spawn(
     // Real app vs `sleep infinity` keep-alive: scopes the game-only cursor-grab flag below.
     let game_launch = app.is_some();
     let app = app.unwrap_or_else(|| "sleep infinity".to_string());
-    let game_mode = managed_session_available() || crate::registry::seat_game_mode();
-    let app = shape_dedicated_command(&app, game_mode);
+    let app = shape_dedicated_command(&app, steam_in_game_mode());
     // A shortcut's launch never rides Steam's command line ([`deferred_shortcut_uri`]).
     let deferred = deferred_shortcut_uri(&app);
     let app = match deferred.as_deref() {
@@ -545,7 +544,7 @@ fn nested_wrapper_script(
 /// flatpak mounts onto `.dbus-proxy`, so that one stays real. `.flatpak` and `app` exist first so
 /// flatpak's instance records land where its portals read them. A `discord-ipc-N` link waits for
 /// a Discord that starts later. If `dir` cannot be made, Steam keeps the real one.
-fn steam_runtime_dir_script(dir: &std::path::Path) -> String {
+pub(super) fn steam_runtime_dir_script(dir: &std::path::Path) -> String {
     let dir = shell_word(&dir.to_string_lossy());
     format!(
         "real=$XDG_RUNTIME_DIR; rt={dir}; rm -rf \"$rt\"; \
@@ -587,26 +586,86 @@ const EARLY_END: Duration = Duration::from_secs(60);
 /// of a tail are the ones that matter, so the tail fits with room for the event's other fields.
 const LOG_TAIL_BYTES: u64 = 1800;
 
-/// Every live spawn's log, by the pid its output carries. An entry leaves with its
-/// [`GamescopeProc`], whose unreaped child keeps the pid from being reused.
-static LIVE_LOGS: std::sync::Mutex<Vec<(u32, std::path::PathBuf)>> =
-    std::sync::Mutex::new(Vec::new());
+/// A gamescope this host spawned, still live.
+#[derive(Clone, Default)]
+pub(super) struct LiveSpawn {
+    pub(super) pid: u32,
+    pub(super) log: std::path::PathBuf,
+    /// Its Wayland socket's name.
+    pub(super) seat: Option<String>,
+    /// The desktop's Steam quit for a launch into this display, so teardown starts it again.
+    pub(super) freed_desktop_steam: bool,
+    /// Gamescope was started around Steam, which can still be starting.
+    nests_steam: bool,
+    /// The launch that started Steam on this display after the spawn, by pid and start time. That
+    /// Steam runs below this launch, not below gamescope.
+    pub(super) steam_launch: Option<(u32, Option<u64>)>,
+    /// That Steam's [`steam_runtime_dir`], removed at teardown.
+    steam_dir: Option<std::path::PathBuf>,
+}
+
+impl LiveSpawn {
+    /// The runtime dir of a Steam that starts on this display after the spawn.
+    pub(super) fn late_steam_dir(&mut self) -> std::path::PathBuf {
+        let next = || SPAWN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = self
+            .steam_dir
+            .get_or_insert_with(|| steam_runtime_dir(next()));
+        dir.clone()
+    }
+
+    /// `launch` starts Steam on this display. A second launch, made before the first was recorded,
+    /// hands over to the first one's Steam and exits, so the first stays recorded while it lives.
+    pub(super) fn starts_steam(&mut self, launch: u32) {
+        if !self.has_steam() {
+            self.steam_launch = Some((launch, crate::proc::start_ticks(launch)));
+        }
+    }
+
+    /// The pid of [`Self::steam_launch`], unless another process has it by now.
+    fn late_steam(&self) -> Option<u32> {
+        let (pid, started) = self.steam_launch?;
+        (crate::proc::start_ticks(pid) == started).then_some(pid)
+    }
+
+    /// Whether Steam runs on this display, or is starting there.
+    pub(super) fn has_steam(&self) -> bool {
+        self.nests_steam || self.late_steam().is_some_and(crate::proc::pid_alive)
+    }
+
+    /// Does `pid` run inside this gamescope?
+    fn holds(&self, pid: u32) -> bool {
+        let mut roots = [Some(self.pid), self.late_steam()].into_iter().flatten();
+        roots.any(|root| descends_from(pid, root))
+    }
+}
+
+/// Every live spawn. An entry leaves with its [`GamescopeProc`], whose unreaped child keeps the
+/// pid from being reused.
+static LIVE_SPAWNS: std::sync::Mutex<Vec<LiveSpawn>> = std::sync::Mutex::new(Vec::new());
+
+/// Run `f` on the live spawn whose socket is `seat`. `None` when no spawn has it. A gamescope that
+/// exited stays listed until its drop, and a newer one can have its socket name.
+pub(super) fn on_live_spawn<T>(seat: &str, f: impl FnOnce(&mut LiveSpawn) -> T) -> Option<T> {
+    let mut spawns = LIVE_SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut on_seat = (spawns.iter_mut()).filter(|s| s.seat.as_deref() == Some(seat));
+    on_seat.find(|s| crate::proc::pid_alive(s.pid)).map(f)
+}
 
 /// The gamescope this host spawned, still live, that `pid` runs inside.
 pub(super) fn live_spawn_of(pid: u32) -> Option<u32> {
-    let logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut spawns = logs.iter().map(|(spawn, _)| *spawn);
-    spawns.find(|&spawn| descends_from(pid, spawn))
+    let spawns = LIVE_SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+    spawns.iter().find(|s| s.holds(pid)).map(|s| s.pid)
 }
 
 /// Put the end of the log of the spawn `pid` into the host log, then what its processes do. The
 /// file goes with the session. The processes are watched on a thread: the caller is the encode loop.
 pub(crate) fn log_silent_spawn(pid: u32) {
-    let logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((_, log)) = logs.iter().find(|(p, _)| *p == pid) else {
+    let spawns = LIVE_SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(spawn) = spawns.iter().find(|s| s.pid == pid) else {
         return;
     };
-    tracing::info!(pid, tail = %log_tail(log), "gamescope capture went silent");
+    tracing::info!(pid, tail = %log_tail(&spawn.log), "gamescope capture went silent");
     let watch = std::thread::Builder::new().name("gamescope-silent".into());
     let _ = watch.spawn(move || {
         let processes = tree_activity(pid);
@@ -650,10 +709,16 @@ fn tree_activity(root: u32) -> String {
 }
 
 impl GamescopeProc {
-    /// Keep this spawn's log findable by its pid until the drop.
-    pub(super) fn list_log(&self) {
-        let mut logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
-        logs.push((self.child.id(), self.log.clone()));
+    /// Keep this spawn findable by its pid and its `seat` until the drop.
+    pub(super) fn list(&self, seat: Option<String>) {
+        let mut spawns = LIVE_SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+        spawns.push(LiveSpawn {
+            pid: self.child.id(),
+            log: self.log.clone(),
+            seat,
+            nests_steam: self.steam_home.is_some(),
+            ..LiveSpawn::default()
+        });
     }
 }
 
@@ -742,6 +807,20 @@ impl GpuNeedsReset {
     }
 }
 
+/// SIGKILL every process of this account at or below `root`, then wait up to a second for them.
+fn kill_tree(root: u32) {
+    use rustix::process::{kill_process, Pid, Signal};
+    let pids = crate::proc::own_pids().map(|(pid, _)| pid);
+    let tree: Vec<u32> = pids.filter(|pid| descends_from(*pid, root)).collect();
+    for pid in tree.iter().filter_map(|pid| Pid::from_raw(*pid as i32)) {
+        let _ = kill_process(pid, Signal::KILL);
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while tree.iter().any(|pid| crate::proc::pid_alive(*pid)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 impl Drop for GamescopeProc {
     fn drop(&mut self) {
         // The log is about to go, and a launch that died at once left its reason only there.
@@ -752,20 +831,33 @@ impl Drop for GamescopeProc {
                 "gamescope session ended within a minute of its spawn"
             );
         }
+        let pid = self.child.id();
+        let spawns = || LIVE_SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+        let listed = spawns().iter().find(|s| s.pid == pid).cloned();
+        // One that never published its node is not listed.
+        let listed = listed.unwrap_or(LiveSpawn {
+            pid,
+            ..LiveSpawn::default()
+        });
+        let home = self.steam_home.clone().or_else(|| {
+            listed.steam_launch?;
+            Some(std::env::var_os("HOME")?.into())
+        });
         // A Steam that loses its compositor dies mid-write; ask it to quit first.
-        if let Some(home) = &self.steam_home {
-            let nested = home_steam_pid(home).filter(|&pid| descends_from(pid, self.child.id()));
-            if let Some(pid) = nested {
-                shut_steam_down(pid, STEAM_STOP_WAIT);
+        if let Some(steam) = home.as_deref().and_then(home_steam_pid) {
+            if listed.holds(steam) {
+                shut_steam_down(steam, STEAM_STOP_WAIT);
             }
         }
-        let pid = self.child.id();
-        let mut logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
-        logs.retain(|(p, _)| *p != pid);
-        drop(logs);
+        // A Steam started after the spawn is not gamescope's child, so gamescope's end does not stop
+        // it. One without a `steam.pid` yet was not asked to quit above.
+        if let Some(launch) = listed.late_steam() {
+            kill_tree(launch);
+        }
+        spawns().retain(|s| s.pid != pid);
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if self.freed_desktop_steam {
+        if self.freed_desktop_steam || listed.freed_desktop_steam {
             give_desktop_steam_back();
         }
         // Clear the relayed EIS socket name so an injector can't reconnect to this now-dead
@@ -775,7 +867,7 @@ impl Drop for GamescopeProc {
         // accumulate them.
         let _ = std::fs::remove_file(&self.log);
         let _ = std::fs::remove_file(mangoapp_file(&self.log));
-        if let Some(dir) = &self.steam_dir {
+        for dir in [&self.steam_dir, &listed.steam_dir].into_iter().flatten() {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -795,6 +887,64 @@ fn exe_for_children(exe: std::path::PathBuf) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Steam that started on the display after the spawn does not run under gamescope. The display
+    /// takes it along, children included, also before `steam.pid` names it, and also after a second
+    /// launch.
+    #[test]
+    fn a_display_takes_a_late_steam_with_it() {
+        let seat = "pf-test-late-steam";
+        let spawned = |seat: &str, steam_home: Option<&str>| {
+            let spawn = GamescopeProc {
+                child: Command::new("sleep").arg("60").spawn().unwrap(),
+                log: std::path::PathBuf::from("/nonexistent/log"),
+                relay: std::path::PathBuf::from("/nonexistent/relay"),
+                steam_home: steam_home.map(Into::into),
+                steam_dir: None,
+                freed_desktop_steam: false,
+                started: Instant::now(),
+            };
+            spawn.list(Some(seat.into()));
+            spawn
+        };
+        // A gamescope started around Steam has it from the start, before `steam.pid` says so.
+        let around_steam = spawned("pf-test-around-steam", Some("/nonexistent"));
+        let has = |seat| on_live_spawn(seat, |spawn| spawn.has_steam());
+        assert_eq!(has("pf-test-around-steam"), Some(true));
+        drop(around_steam);
+        let kept = spawned(seat, None);
+        assert_eq!(has(seat), Some(false));
+        let mut launch = Command::new("sh")
+            .args(["-c", "sleep 60 & echo $!; wait"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let out = launch.stdout.take().unwrap();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut line).unwrap();
+        let below: u32 = line.trim().parse().unwrap();
+        let has_steam = |started: Option<u64>| {
+            let steam_launch = Some((launch.id(), started));
+            let spawn = LiveSpawn {
+                steam_launch,
+                ..LiveSpawn::default()
+            };
+            spawn.has_steam()
+        };
+        assert!(has_steam(crate::proc::start_ticks(launch.id())));
+        assert!(!has_steam(Some(1)), "another process has the pid by now");
+        let mut second = Command::new("sleep").arg("60").spawn().unwrap();
+        for pid in [launch.id(), second.id()] {
+            on_live_spawn(seat, |spawn| spawn.starts_steam(pid)).unwrap();
+        }
+        drop(kept);
+        assert!(!crate::proc::pid_alive(launch.id()));
+        assert!(!crate::proc::pid_alive(below));
+        assert!(crate::proc::pid_alive(second.id()));
+        launch.wait().unwrap();
+        second.kill().unwrap();
+        second.wait().unwrap();
+    }
 
     /// Steam counts as in a spawned gamescope only below one that still lives: a Steam this host
     /// started on a desktop is its child too. The gamescope is a shell here, its Steam a script.
@@ -824,9 +974,12 @@ mod tests {
             let out = spawn.stdout.take().unwrap();
             std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut said).unwrap();
             let live = |on: bool| {
-                let mut logs = LIVE_LOGS.lock().unwrap();
-                logs.clear();
-                logs.extend(on.then(|| (spawn.id(), home.join("log"))));
+                let mut spawns = LIVE_SPAWNS.lock().unwrap();
+                spawns.clear();
+                spawns.extend(on.then(|| LiveSpawn {
+                    pid: spawn.id(),
+                    ..LiveSpawn::default()
+                }));
             };
             live(true);
             assert!(!super::super::steam_in_spawned_gamescope(), "none runs");

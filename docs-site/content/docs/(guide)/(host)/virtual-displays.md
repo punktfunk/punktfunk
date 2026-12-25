@@ -192,6 +192,10 @@ To show every device one of your real monitors instead of a virtual screen, see
 On a box in Steam Game Mode, a dedicated Steam launch borrows Game Mode's Steam and hands it back
 when the session ends. Games launched from Moonlight follow the same choice.
 
+Beside a desktop, a dedicated Steam launch closes the desktop's Steam and any game it runs. If that
+Steam starts with your desktop, and the host can stream that desktop, the host starts it again when
+the screen ends.
+
 What happens to a game when it or its session ends is covered in
 [When a game ends](/docs/when-a-game-ends).
 

@@ -151,12 +151,14 @@ impl SessionLaunch {
         // Two seats can play the same title and Steam's reaper looks the same in both, so
         // recognition narrows to this session's gamescope where it may.
         #[cfg(target_os = "linux")]
+        let beside = (at.seat.as_deref()).is_some_and(crate::vdisplay::steam_runs_beside);
+        #[cfg(target_os = "linux")]
         let scope_pid = (extras.scoped).then(|| {
-            let steam = command.is_some_and(crate::vdisplay::launch_is_steam);
+            let steam = !beside && command.is_some_and(crate::vdisplay::launch_is_steam);
             crate::gamelease::scan_scope(at.nests && at.spawned_here, steam, at.pid)
         });
         #[cfg(not(target_os = "linux"))]
-        let (steam, box_session, scope_pid) = (None::<u32>, None, None);
+        let (steam, box_session, scope_pid, beside) = (None::<u32>, None, None, false);
         let (life, after_exit) = (self.life.clone(), self.after_exit);
         let end = end_on_game_exit(box_session, move || {
             tracing::info!("the launched game exited — ending the session");
@@ -172,7 +174,9 @@ impl SessionLaunch {
             }),
             None => Box::new(end.clone()),
         };
-        let window = (extras.window).then(|| {
+        // Gamescope names the app it shows only with `--steam`. A gamescope with a Steam beside it
+        // runs without: a wait for the window would keep the client's cover over the game.
+        let window = (extras.window && !beside).then(|| {
             window_source(
                 #[cfg(target_os = "linux")]
                 at.compositor,

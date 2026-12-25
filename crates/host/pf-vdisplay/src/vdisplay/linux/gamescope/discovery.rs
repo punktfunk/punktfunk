@@ -1028,6 +1028,10 @@ fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
 /// A gamescope we didn't spawn, for this uid. Our own bare-spawns are children of this process
 /// (ppid walk), so one client's nested gamescope never makes the next client attach to it.
 pub fn foreign_gamescope_running() -> bool {
+    #[cfg(test)]
+    if let Some(shown) = crate::fake::shown_kind() {
+        return shown == crate::ActiveKind::Gaming;
+    }
     let our_pid = std::process::id();
     crate::proc::own_pids().any(|(pid, path)| {
         // Resolved name: nixpkgs wraps gamescope, so the kernel reports `.gamescope-wrap`.

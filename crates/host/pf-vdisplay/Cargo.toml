@@ -79,8 +79,9 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # `ext-idle-notify-v1`, for the wake watch.
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # The memfd behind the copy `render_request` sends, and the account behind an X socket
-# (`session::x11_live_at`). Already in the host's closure, `net` included, through pf-seats.
-rustix = { version = "1", features = ["fs", "net"] }
+# (`session::x11_live_at`), and the kill of a Steam the host started on a kept gamescope.
+# Already in the host's closure, `net` and `process` included, through pf-seats.
+rustix = { version = "1", features = ["fs", "net", "process"] }
 # The gamescope bare-spawn splash client (gamescope/splash.rs): pure-Rust X11 core protocol (the
 # same no-libxcb-link stance as pf-capture's XFixes cursor source), no extension features needed.
 x11rb = { version = "0.14", default-features = false }

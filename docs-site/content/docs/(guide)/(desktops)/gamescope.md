@@ -72,7 +72,7 @@ The host picks one of three modes per session and logs it:
 |---|---|---|
 | **Managed** | Default on a box with a gamescope session (Bazzite, SteamOS, Nobara). To force it, turn on **Force managed mode** in the console (`PUNKTFUNK_GAMESCOPE_MANAGED=1`). | The host takes over Game Mode and starts it again with no screen, at the client's resolution and refresh rate. A Steam running on the desktop is shut down to free it. The box's own screen goes dark; the box gets its session back after you disconnect. |
 | **Attach** | A gamescope already runs on a box without a gamescope session, or `host.env` sets `PUNKTFUNK_GAMESCOPE_ATTACH=1`. | The host streams the running gamescope and never stops it. On a box with a monitor, the client sees that monitor at its resolution instead of getting a screen of its own. Only a headless box on its own autologin session restarts at the client's resolution. |
-| **Bare spawn** | No gamescope session and none running, or a [dedicated game session](/docs/virtual-displays#dedicated-game-sessions). | The host starts its own gamescope with no screen, at the client's mode, running the launched game. Nothing on the box is touched. |
+| **Bare spawn** | No gamescope session and none running, or a [dedicated game session](/docs/virtual-displays#dedicated-game-sessions). | The host starts its own gamescope with no screen, at the client's mode, running the launched game. A Steam title [closes the Steam on the desktop](/docs/virtual-displays#dedicated-game-sessions) first. |
 
 ### Nobara and other autologin display managers
 

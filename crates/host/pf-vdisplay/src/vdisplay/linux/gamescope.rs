@@ -500,7 +500,10 @@ impl GamescopeDisplay {
         }
         self.spawned_nested_launch = true;
         let pid = proc.child.id();
-        proc.list_log();
+        // From the same log `wait_for_node` just read. `None` only if gamescope changed the line;
+        // every discovery then falls back to unscoped.
+        let seat = wayland_name_from_log(&log);
+        proc.list(seat.clone());
         let mut out = VirtualOutput::owned(
             node_id,
             Some((mode.width, mode.height, mode.refresh_hz)),
@@ -508,9 +511,7 @@ impl GamescopeDisplay {
         );
         out.refresh_mhz = Some(session_mhz(mode));
         out.ownership = DisplayOwnership::Spawned;
-        // From the same log `wait_for_node` just read. `None` only if gamescope changed the line;
-        // every discovery then falls back to unscoped.
-        out.seat = wayland_name_from_log(&log);
+        out.seat = seat;
         out.pid = Some(pid);
         out.gpu = gpu.map(|g| g.node().to_path_buf());
         self.join_name = out.seat.clone();
@@ -672,6 +673,8 @@ fn create_managed_session(
         let node_id = ensure_box_gamescope_mode(mode, hdr, mm)?;
         return Ok(attach_output(node_id, mode, true));
     }
+    // First, because the teardown of a kept game can start the desktop's Steam again.
+    free_spawned_steam()?;
     // Desktop Steam also holds the instance; SESSION_UNIT's own Steam is exempt via cgroup.
     free_desktop_steam()?;
     // The rule the handshake chose the encoder's GPU by, so both land on one GPU.
@@ -1351,6 +1354,11 @@ pub(crate) fn steam_in_spawned_gamescope() -> bool {
     spawned_steam_pid().and_then(live_spawn_of).is_some()
 }
 
+/// [`crate::steam_runs_beside`].
+pub(crate) fn steam_runs_beside(seat: &str) -> bool {
+    on_live_spawn(seat, |spawn| spawn.steam_launch.is_some()) == Some(true)
+}
+
 /// [`point_injector_at_eis`] for the gamescope Game Mode runs in.
 pub(crate) fn point_injector_at_game_mode() {
     point_injector_at_eis(Scope::Box);
@@ -1715,6 +1723,7 @@ mod tests {
         let body = "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n\
                     env > \"$HOME/gamescope-env\"\n\
                     printf '%s\\n' \"$@\" > \"$HOME/gamescope-args\"\n\
+                    echo \"Running compositor on wayland display 'pf-test-spawned'\"\n\
                     grep -q starts \"$HOME/audio\" && echo 'stream available on node ID: 42'\n\
                     exec sleep 60\n";
         std::fs::write(&bin, body).expect("fake gamescope");
@@ -1743,6 +1752,7 @@ mod tests {
                 .create_spawn(mode, None, false)
                 .expect("the fake publishes a node");
             let pid = out.pid.expect("a spawned display has a pid");
+            assert_eq!(on_live_spawn("pf-test-spawned", |s| s.pid), Some(pid));
             nodes.0.store(pid, std::sync::atomic::Ordering::SeqCst);
             let env = crate::fake::home_lines("gamescope-env");
             assert!(env.contains(&"PULSE_SINK=punktfunk-speaker-iso-feed0003".to_string()));
@@ -1830,6 +1840,79 @@ mod tests {
                 assert_eq!(range(crate::GamescopeRoute::Spawn, mode(90)), None);
             }
         });
+    }
+
+    /// A managed start needs the Steam that a launch started beside a gamescope: it ends that
+    /// gamescope when it is kept, and is refused while it streams.
+    #[test]
+    fn a_managed_start_frees_the_steam_beside_a_kept_gamescope() {
+        let name = "a_managed_start_frees_the_steam_beside_a_kept_gamescope";
+        let (steam, _) = crate::fake::fake_tool(name, "steam", "read -r _\n");
+        let (units, path) = fake_systemctl(name);
+        let path = format!("{}:{path}", steam.display());
+        let env = [
+            ("PATH", path.as_str()),
+            ("PUNKTFUNK_MONITOR_LINGER_MS", "60000"),
+        ];
+        crate::fake::in_child(module_path!(), name, &env, || {
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+            std::fs::create_dir(home.join(".steam")).unwrap();
+            std::fs::write(home.join("systemctl-exit"), "0").unwrap();
+            let spawn = GamescopeProc {
+                child: Command::new("sleep").arg("60").spawn().unwrap(),
+                log: home.join("log"),
+                relay: home.join("relay"),
+                steam_home: None,
+                steam_dir: None,
+                freed_desktop_steam: false,
+                started: Instant::now(),
+            };
+            spawn.list(Some("pf-test-managed".into()));
+            let mut steam = Command::new("steam")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            on_live_spawn("pf-test-managed", |s| s.starts_steam(steam.id())).unwrap();
+            std::fs::write(home.join(".steam/steam.pid"), steam.id().to_string()).unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            while spawned_steam_pid().is_none() {
+                assert!(Instant::now() < until, "no Steam at {}", steam.id());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+
+            let mode = Mode {
+                width: 1280,
+                height: 800,
+                refresh_hz: 60,
+                refresh_mhz: 0,
+            };
+            let fake = crate::fake::FakeDisplay::new("gamescope");
+            fake.script(|s| s.pid = Some(spawn.child.id()));
+            let streams = crate::registry::acquire(
+                &mut fake.boxed(),
+                mode,
+                None,
+                crate::Glass::default(),
+                std::sync::Arc::<std::sync::atomic::AtomicBool>::default(),
+                None,
+            );
+            let start = || {
+                let made = create_managed_session("steam", mode, false, None, None);
+                format!("{:#}", made.err().expect("Steam is still there"))
+            };
+            // This Steam outlives its pool entry, so the second start is refused as well.
+            let ended = crate::fake::Call::KeepaliveDropped(1);
+            assert!(start().starts_with("start Game Mode"));
+            assert!(!fake.calls().contains(&ended), "it streams");
+            drop(streams);
+            assert!(start().starts_with("start Game Mode"));
+            assert!(fake.calls().contains(&ended), "it was kept");
+            drop(spawn);
+            steam.wait().unwrap();
+        });
+        for dir in [steam, units] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// A fake `systemctl` for `test`'s [`crate::fake::in_child`]: its directory, and the `PATH`
