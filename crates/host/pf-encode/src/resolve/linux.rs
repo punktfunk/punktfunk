@@ -124,10 +124,7 @@ pub(crate) fn ingests_rgb_444(_: &Resolved) -> bool {
 pub(crate) fn rgb_full_range(r: &Resolved, codec: Codec) -> RgbFullRange {
     let two_pairs = r.vulkan_encodes(codec)
         && r.vulkan(codec).efc == Some(crate::vcn_firmware::EfcPairs::TwoPairs)
-        && *r
-            .probes
-            .rgb_direct
-            .get_or_init(|| Knobs::rgb_direct() != Some(false));
+        && r.rgb_direct();
     RgbFullRange {
         sdr: !two_pairs,
         hdr: true,
@@ -484,12 +481,14 @@ impl Resolved {
     /// Empty means LINEAR-only. Each lane returns its own proved list: Vulkan
     /// Video answers come from the packed-usage probes, VAAPI answers from
     /// `Display::import_dmabuf` + VPP, never one lane filtered by the other.
+    /// `hdr` and `full_range` are the session's: they decide whether the EFC reads the capture.
     pub fn capture_modifiers(
         &self,
         codec: Codec,
         fourcc: u32,
         bit_depth: u8,
         hdr: bool,
+        full_range: bool,
     ) -> Vec<u64> {
         #[cfg(feature = "pyrowave")]
         if codec == Codec::PyroWave {
@@ -508,10 +507,13 @@ impl Resolved {
                 codec,
                 fourcc,
                 bit_depth >= 10,
+                hdr,
+                full_range,
+                self.rgb_direct(),
             );
         }
         #[cfg(not(feature = "vulkan-encode"))]
-        let _ = (bit_depth, hdr);
+        let _ = (bit_depth, hdr, full_range);
         let node = &self.inputs.node;
         let candidates = vaapi_native::capture_candidates(node, fourcc);
         vaapi_native::vaapi_capture_modifiers(node, fourcc, &candidates)
@@ -579,6 +581,14 @@ impl Resolved {
                 .probes
                 .auto_is_vaapi
                 .get_or_init(|| linux_auto_is_vaapi(self.inputs.nvidia))
+    }
+
+    /// Whether `PUNKTFUNK_VULKAN_RGB_DIRECT` leaves the EFC in use.
+    fn rgb_direct(&self) -> bool {
+        *self
+            .probes
+            .rgb_direct
+            .get_or_init(|| Knobs::rgb_direct() != Some(false))
     }
 
     /// The direct SDK's answers, kept once the driver listed its codecs. `None` while the probe

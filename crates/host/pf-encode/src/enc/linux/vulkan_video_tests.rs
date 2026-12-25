@@ -1000,6 +1000,30 @@ fn the_planar_offer_is_a_video_tiling_on_intel() {
     }
 }
 
+/// A session the EFC does not serve is offered every layout the CSC samples: with the EFC
+/// switched off the offer holds at least what an EFC session is offered.
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h265 device"]
+fn a_csc_session_is_offered_what_it_samples() {
+    let offer = |hdr, full_range, rgb_direct| {
+        let fourcc = [pf_zerocopy::drm::XR24, pf_zerocopy::drm::XR30][usize::from(hdr)];
+        super::vulkan_capture_modifiers(
+            &crate::vk_util::box_node(),
+            Codec::H265,
+            fourcc,
+            hdr,
+            hdr,
+            full_range,
+            rgb_direct,
+        )
+    };
+    for (hdr, full_range) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (csc, efc) = (offer(hdr, full_range, false), offer(hdr, full_range, true));
+        eprintln!("hdr={hdr} full_range={full_range}: CSC {csc:#x?}, EFC {efc:#x?}");
+        assert!(efc.iter().all(|m| csc.contains(m)));
+    }
+}
+
 /// Packed 2:10:10:10 (`xRGB_210LE` / `PixelFormat::X2Rgb10`) CPU frame. Channels are 10-bit
 /// code values (PQ container units).
 fn cpu_frame_rgb10(w: u32, h: u32, pts_ns: u64, rgb10: [u16; 3]) -> CapturedFrame {

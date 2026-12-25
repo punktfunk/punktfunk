@@ -958,9 +958,10 @@ unsafe fn modifier_importable(
 /// DRM modifiers the encode device accepts for a `fourcc` capture dmabuf in every
 /// import mode the runtime can create: SAMPLED (compute CSC), TRANSFER_SRC
 /// (padded-copy fallback), and VIDEO_ENCODE_SRC under the session's profile (RGB
-/// conversion for packed RGB, the plain one for NV12/P010) at `ten_bit`; packed RGB
-/// needs the last two only on a device with EFC. Driver
-/// order, LINEAR excluded, deduplicated. Unknown fourcc, or
+/// conversion for packed RGB, the plain one for NV12/P010) at `ten_bit`. Packed RGB
+/// needs the last two only where the session may encode on the EFC: `rgb_direct`, the
+/// operator's switch, leaves it in use, and it converts `hdr`'s colours at `full_range`.
+/// Driver order, LINEAR excluded, deduplicated. Unknown fourcc, or
 /// any loader/instance/device/query failure, is an empty list — the offer stays
 /// LINEAR rather than failing capture.
 pub(crate) fn vulkan_capture_modifiers(
@@ -968,6 +969,9 @@ pub(crate) fn vulkan_capture_modifiers(
     codec: Codec,
     fourcc: u32,
     ten_bit: bool,
+    hdr: bool,
+    full_range: bool,
+    rgb_direct: bool,
 ) -> Vec<u64> {
     if !matches!(codec, Codec::H265 | Codec::Av1) {
         return Vec::new();
@@ -1003,14 +1007,16 @@ pub(crate) fn vulkan_capture_modifiers(
                 let packed = !matches!(fmt, NV12 | P010);
                 let mut ps = ProfileStack::new(codec_op, ten_bit, packed);
                 let encode_profile = *ps.wire(av1);
-                // Packed RGB is an encode source only under EFC. Without the extension the
-                // runtime samples it for the compute CSC, and the two RGB-direct legs would
-                // refuse every tiled modifier that path could take.
-                let efc = instance
-                    .enumerate_device_extension_properties(pd)
-                    .is_ok_and(|exts| {
-                        crate::vk_util::ext_advertised(&exts, crate::vk_valve_rgb::EXTENSION_NAME)
-                    });
+                // Packed RGB is an encode source only on the EFC, by the probe the open asks.
+                // Any other session samples it for the compute CSC, and the two RGB-direct
+                // legs would refuse tiled modifiers that path takes.
+                let vq_inst = ash::khr::video_queue::Instance::new(&entry, &instance);
+                let efc = packed
+                    && rgb_direct
+                    && probe_rgb_direct(
+                        &instance, &vq_inst, pd, codec_op, av1, ten_bit, hdr, full_range, fmt,
+                    )
+                    .is_ok();
                 let all_legs = [
                     (vk::ImageUsageFlags::SAMPLED, None),
                     (vk::ImageUsageFlags::TRANSFER_SRC, None),
