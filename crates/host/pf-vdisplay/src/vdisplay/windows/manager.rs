@@ -42,8 +42,8 @@ use pf_win_display::topology_churn::{self, Finished, Outcome};
 use pf_win_display::win_display::{
     config_lights, count_other_active, force_extend_topology, resolve_gdi_name,
     restore_displays_ccd, session_path_count, set_active_mode, set_virtual_primary_ccd,
-    wait_mode_settled, wait_target_departed, CcdTargetKey, IsolateOutcome, SavedConfig,
-    TargetInventory,
+    wait_mode_settled, wait_rate_settled, wait_target_departed, CcdTargetKey, IsolateOutcome,
+    SavedConfig, TargetInventory,
 };
 
 #[path = "manager/ccd.rs"]
@@ -111,6 +111,9 @@ struct Monitor {
     /// negotiated rate) into an in-place resize then REMOVE→ADD, exhausting
     /// the IddCx slot pool (0x80070490).
     requested_mode: Mode,
+    /// Mode of the ADD that made this monitor. In-place resizes leave it: its rate is the
+    /// highest one Windows takes on the live monitor ([`rate_needs_rearrival`]).
+    arrived_mode: Mode,
     /// Driver-resolved monitor id (EDID serial / ConnectorIndex).
     resolved_monitor_id: u32,
     /// Where the arrangement pass left the display, in desktop pixels. `(0,0)` before a pass
@@ -152,6 +155,7 @@ impl Monitor {
             gdi_name: None,
             mode,
             requested_mode: mode,
+            arrived_mode: mode,
             resolved_monitor_id: added.resolved_monitor_id,
             position: (0, 0),
             generation,
@@ -759,6 +763,21 @@ fn remember(mon: &Monitor, percent: u32) {
 /// box into an in-place resize then REMOVE→ADD, forever.
 fn needs_resize(requested: Mode, committed: Mode, want: Mode) -> bool {
     want != requested && want != committed
+}
+
+/// Whether `want` changes only the rate of the `running` mode. Its size matches before anything is
+/// written, so the size alone does not show that the switch landed.
+fn is_rate_only(running: Mode, want: Mode) -> bool {
+    (want.width, want.height) == (running.width, running.height)
+}
+
+/// Whether `want` is a new rate at the running size that Windows refuses on the live monitor.
+///
+/// Windows takes no rate above the one the monitor arrived with. The driver's list keeps one rate
+/// per size, so the list update has already dropped the running mode by then, and the display
+/// falls to another size.
+fn rate_needs_rearrival(arrived: Mode, running: Mode, want: Mode) -> bool {
+    is_rate_only(running, want) && want.millihz() > arrived.millihz()
 }
 
 /// Slot map, the one group record and the seat session's last disconnect, checked out
@@ -2307,6 +2326,13 @@ impl VirtualDisplayManager {
         let mon_key = mon.ccd_key();
         let already = pf_win_display::win_display::wait_mode_advertised(&gdi, mode, Duration::ZERO);
         if !already {
+            if rate_needs_rearrival(mon.arrived_mode, mon.mode, mode) {
+                anyhow::bail!(
+                    "{}Hz is above the {}Hz this monitor arrived with",
+                    mode.refresh_hz,
+                    mon.arrived_mode.refresh_hz
+                );
+            }
             // Out-of-arrival-list. The OS pins the settable set at arrival,
             // so one bounded UPDATE_MODES attempt per process, then latch
             // futile and fail fast to re-arrival (same-id history then makes
@@ -2357,10 +2383,14 @@ impl VirtualDisplayManager {
                 "neither CCD nor GDI wrote the mode — the display stays on the one it runs"
             );
         }
-        // Same committed-state predicate as create. Uncommitted within the
-        // ceiling routes to the re-arrival fallback.
+        // Same committed-state predicate as create, and the rate too when only the rate changes.
+        // Uncommitted within the ceiling routes to the re-arrival fallback.
         let settle_start = Instant::now();
-        let settled = wait_mode_settled(mon_key, mode, ladder::SETTLE);
+        let settled = if is_rate_only(mon.mode, mode) {
+            wait_rate_settled(mon_key, mode, ladder::SETTLE)
+        } else {
+            wait_mode_settled(mon_key, mode, ladder::SETTLE)
+        };
         if !settled {
             anyhow::bail!(
                 "in-place mode set did not commit within 1.5s (advertised after {advertised_ms} ms)"
@@ -3221,10 +3251,10 @@ mod tests {
     use super::ccd::fake::{CcdCall, FakeCcd};
     use super::driver::fake::FakeDriver;
     use super::{
-        isolate_txn, lifecycle, needs_resize, topology_churn, topology_reassert_gen, CcdTargetKey,
-        ControlDevice, Cycle, IsolateOutcome, MgrInner, Mode, Monitor, MonitorKey, Outcome, Pinger,
-        ReassertBreaker, Slot, VirtualDisplayManager, LUID, REASSERT_BREAKER_ROUNDS,
-        REASSERT_WINDOW,
+        is_rate_only, isolate_txn, lifecycle, needs_resize, rate_needs_rearrival, topology_churn,
+        topology_reassert_gen, CcdTargetKey, ControlDevice, Cycle, IsolateOutcome, MgrInner, Mode,
+        Monitor, MonitorKey, Outcome, Pinger, ReassertBreaker, Slot, VirtualDisplayManager, LUID,
+        REASSERT_BREAKER_ROUNDS, REASSERT_WINDOW,
     };
     use pf_win_display::snapshot::{DisplaySnapshot, TargetInventory};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -3304,6 +3334,19 @@ mod tests {
         assert!(needs_resize(mode, mode, m(2560, 1440, 60)));
     }
 
+    /// A new rate at the running size lands in place up to the rate the monitor arrived with.
+    /// Above it, and only then, the monitor is made again.
+    #[test]
+    fn a_rate_above_the_arrival_needs_a_new_monitor() {
+        let arrived = m(1920, 1080, 120);
+        let running = m(1920, 1080, 60);
+        assert!(!rate_needs_rearrival(arrived, running, m(1920, 1080, 90)));
+        assert!(!rate_needs_rearrival(arrived, running, arrived));
+        assert!(rate_needs_rearrival(arrived, running, m(1920, 1080, 180)));
+        assert!(!rate_needs_rearrival(arrived, running, m(2560, 1440, 180)));
+        assert!(!is_rate_only(running, m(2560, 1440, 60)));
+    }
+
     /// A pinger parked in an IOCTL that never returns: `signal` comes back at once and sets
     /// the flag, where `stop` would join forever. The thread ends once the call does.
     #[test]
@@ -3349,6 +3392,7 @@ mod tests {
                 gdi_name: None,
                 mode: m(1920, 1080, 60),
                 requested_mode: m(1920, 1080, 60),
+                arrived_mode: m(1920, 1080, 60),
                 resolved_monitor_id: target_id,
                 position: (0, 0),
                 generation,

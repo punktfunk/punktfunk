@@ -2154,4 +2154,76 @@ mod tests {
         drop(second);
         drop(first);
     }
+
+    /// Live refresh-only resize (`#[ignore]`, needs the driver installed and the host service
+    /// stopped). Create at 1920x1080@120, then acquire the same slot at other rates: below the
+    /// arrival rate, back up to it, and twice above it. 1.5 s after each switch the display must
+    /// run 1920x1080 at the asked rate, by the path's source size and by GDI, and no sample on
+    /// the way may show another size.
+    #[test]
+    #[ignore = "needs the pf-vdisplay driver on real hardware; run with --ignored"]
+    fn live_rate_only_resize() {
+        use pf_win_display::win_display as wd;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        init_test_tracing();
+        let _policy = ExclusiveTopology::force();
+        let at = |refresh_hz| Mode {
+            width: 1920,
+            height: 1080,
+            refresh_hz,
+            refresh_mhz: 0,
+        };
+        let mut vd = PfVdisplayDisplay::new().expect("open pf-vdisplay");
+        let mut held = vec![vd
+            .create(&screen_of(&vd, at(120)))
+            .expect("create virtual display")];
+        let key_of = |out: &VirtualOutput| {
+            let wc = out.win_capture.as_ref().expect("no capture target");
+            wd::CcdTargetKey::new(wc.adapter_luid, wc.target_id)
+        };
+        let key = key_of(&held[0]);
+        thread::sleep(Duration::from_secs(2));
+
+        // Prints every change of the display: the OS moves it while `create` is inside.
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let t0 = std::time::Instant::now();
+        let sampler = thread::spawn({
+            let stop = stop.clone();
+            move || {
+                let (mut last, mut strayed) = (None, false);
+                while !stop.load(Ordering::Relaxed) {
+                    let now = (wd::active_mode(key), wd::source_desktop_rect(key));
+                    if last != Some(now) {
+                        println!("sample +{} ms: {now:?}", t0.elapsed().as_millis());
+                        strayed |= now.0.is_some_and(|(w, h, _)| (w, h) != (1920, 1080));
+                        last = Some(now);
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                strayed
+            }
+        });
+        let mut wrong = Vec::new();
+        for hz in [60, 120, 180, 120, 240] {
+            println!("pick {hz} Hz +{} ms", t0.elapsed().as_millis());
+            let t = std::time::Instant::now();
+            let out = vd
+                .create(&screen_of(&vd, at(hz)))
+                .expect("refresh-only acquire");
+            println!("acquired {hz} Hz after {} ms", t.elapsed().as_millis());
+            let key = key_of(&out);
+            held.push(out);
+            thread::sleep(Duration::from_millis(1500));
+            let source = wd::source_desktop_rect(key).map(|(_, _, w, h)| (w, h));
+            let gdi = wd::active_mode(key);
+            if source != Some((1920, 1080)) || gdi != Some((1920, 1080, hz)) {
+                wrong.push(format!("{hz} Hz: source {source:?}, GDI {gdi:?}"));
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let strayed = sampler.join().expect("the sampler panicked");
+        drop(held);
+        assert!(wrong.is_empty(), "the display runs another mode: {wrong:?}");
+        assert!(!strayed, "the display showed another size during a switch");
+    }
 }
