@@ -64,14 +64,40 @@ fn lone_joycon(usb: (u16, u16)) -> bool {
 
 pub(super) fn actuator(pad: &CuePad) -> Actuator {
     use GamepadPref as P;
+    if pad.deck {
+        return Actuator::Pulses;
+    }
+    if pad.steam_virtual {
+        return Actuator::Motors;
+    }
+    if pad.coils {
+        return Actuator::Coils;
+    }
+    if pad.halves || lone_joycon(pad.usb) {
+        return Actuator::Bands;
+    }
     match pad.pref {
-        _ if pad.deck => Actuator::Pulses,
-        _ if pad.steam_virtual => Actuator::Motors,
-        _ if pad.coils => Actuator::Coils,
-        _ if pad.halves || lone_joycon(pad.usb) => Actuator::Bands,
         P::SwitchPro => Actuator::Bands,
         P::SteamController | P::SteamController2 | P::SteamController2Puck => Actuator::Pulses,
-        _ => Actuator::Motors,
+        P::Auto
+        | P::Xbox360
+        | P::XboxOne
+        | P::XboxElite
+        | P::DualSense
+        | P::DualSenseEdge
+        | P::DualShock4
+        | P::SteamDeck
+        | P::JoyConPair
+        | P::Switch2Pro
+        | P::Switch2GameCube
+        | P::EightBitDoUltimate2
+        | P::EightBitDoPro2
+        | P::EightBitDoPro3
+        | P::HoripadSteam
+        | P::RazerKishiV2
+        | P::RazerKishiV3
+        | P::RazerKishiV3Pro
+        | P::RazerKishiUltra => Actuator::Motors,
     }
 }
 
@@ -107,12 +133,29 @@ pub(super) fn joined_halves(nodes: impl IntoIterator<Item = (u16, String)>) -> O
 
 fn motor_floor_ms(pad: &CuePad) -> u16 {
     use GamepadPref as P;
+    if lone_joycon(pad.usb) {
+        return SWITCH_FLOOR_MS;
+    }
     match pad.pref {
-        _ if lone_joycon(pad.usb) => SWITCH_FLOOR_MS,
         P::SwitchPro | P::JoyConPair => SWITCH_FLOOR_MS,
         P::DualSense | P::DualSenseEdge => LINEAR_FLOOR_MS,
         P::SteamDeck | P::SteamController2 | P::SteamController2Puck => LINEAR_FLOOR_MS,
-        _ => SPUN_FLOOR_MS,
+        P::Auto
+        | P::Xbox360
+        | P::XboxOne
+        | P::XboxElite
+        | P::DualShock4
+        | P::SteamController
+        | P::Switch2Pro
+        | P::Switch2GameCube
+        | P::EightBitDoUltimate2
+        | P::EightBitDoPro2
+        | P::EightBitDoPro3
+        | P::HoripadSteam
+        | P::RazerKishiV2
+        | P::RazerKishiV3
+        | P::RazerKishiV3Pro
+        | P::RazerKishiUltra => SPUN_FLOOR_MS,
     }
 }
 
@@ -179,9 +222,10 @@ fn motors(feel: &Feel, pad: &CuePad) -> Vec<(u16, CueWrite)> {
     let steps = haptics::motors(feel, motor_floor_ms(pad)).into_iter();
     steps
         .map(|s| {
-            let (low, high) = match pad.pref {
-                GamepadPref::JoyConPair => (s.low.max(s.high), s.low.max(s.high)),
-                _ => (s.low, s.high),
+            let (low, high) = if pad.pref == GamepadPref::JoyConPair {
+                (s.low.max(s.high), s.low.max(s.high))
+            } else {
+                (s.low, s.high)
             };
             (
                 s.at_ms,
@@ -213,13 +257,13 @@ fn bands(feel: &Feel, pad: &CuePad) -> Vec<(u16, CueWrite)> {
 
 fn pulses(feel: &Feel, pad: &CuePad) -> Vec<(u16, CueWrite)> {
     use GamepadPref as P;
+    // Only the second Steam Controller takes a pulse as an output report.
+    let output = matches!(pad.pref, P::SteamController2 | P::SteamController2Puck);
     let steps = haptics::steam(feel).into_iter();
     steps
-        .map(|s| match pad.pref {
-            P::SteamController2 | P::SteamController2Puck => {
-                (s.at_ms, CueWrite::PulseOut(s.output_report()))
-            }
-            _ => (s.at_ms, CueWrite::Pulse(s.report())),
+        .map(|s| match output {
+            true => (s.at_ms, CueWrite::PulseOut(s.output_report())),
+            false => (s.at_ms, CueWrite::Pulse(s.report())),
         })
         .collect()
 }
