@@ -2558,10 +2558,36 @@ mod tests {
         }
     }
 
+    /// The first byte of a LINEAR capture's buffer that differs from `bytes`, read by the CPU.
+    #[cfg(any(feature = "nvenc", feature = "vulkan-encode"))]
+    fn first_change(frame: &CapturedFrame, bytes: &[u8]) -> Option<usize> {
+        use std::os::fd::AsRawFd;
+        let FramePayload::Dmabuf(d) = &frame.payload else {
+            panic!("a dmabuf frame");
+        };
+        let (fd, len) = (d.fd.as_raw_fd(), bytes.len());
+        // SAFETY: a fresh shared read-only mapping of an fd `frame` keeps open, over a buffer
+        // allocated with at least `len` bytes; the slice ends before the unmap.
+        unsafe {
+            let map = libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                fd,
+                0,
+            );
+            assert_ne!(map, libc::MAP_FAILED, "{}", std::io::Error::last_os_error());
+            let held = std::slice::from_raw_parts(map.cast::<u8>(), len);
+            let change = held.iter().zip(bytes).position(|(a, b)| a != b);
+            libc::munmap(map, len);
+            change
+        }
+    }
+
     /// The encoder only reads a producer's own LINEAR NV12, at a height off the 16-row grid, with
     /// the chroma plane right below the picture or on the grid. Each picture decodes whole, down
-    /// to its last row. A second look at the last buffer, its chroma plane taken four rows lower,
-    /// shows what lies below that plane: what the producer left there.
+    /// to its last row, and the buffer still holds the bytes the producer left in it.
     #[cfg(any(feature = "nvenc", feature = "vulkan-encode"))]
     #[test]
     #[ignore = "needs a VAAPI device that reads LINEAR in place, and ffmpeg"]
@@ -2597,6 +2623,7 @@ mod tests {
                 &Knobs::from_env(),
             )
             .expect("open");
+            let name = format!("{codec:?} chroma at row {chroma_row}");
             let mut stream = Vec::new();
             for i in 0..PICTURES {
                 let bgrx = crate::smoke_pattern::scroll_pattern(row, h as usize, i);
@@ -2611,24 +2638,18 @@ mod tests {
                 nv12.extend(CHROMA.repeat(luma / 4));
                 nv12.extend(BELOW.repeat(row * 8));
                 let buffer = crate::test_dmabuf::LinearDmabuf::on(vendor, &nv12);
-                for lower in if i + 1 == PICTURES { 0..=1 } else { 0..=0 } {
-                    let chroma = (row * (chroma_row + 4 * lower)) as u32;
-                    let nv12 = PixelFormat::Nv12;
-                    let frame = buffer.planar_frame(nv12, b"NV12", (w, h), w, chroma);
-                    enc.submit(&frame).expect("submit");
-                    stream.extend(enc.poll().expect("poll").expect("an AU per submit").data);
-                }
+                let chroma = (row * chroma_row) as u32;
+                let frame = buffer.planar_frame(PixelFormat::Nv12, b"NV12", (w, h), w, chroma);
+                enc.submit(&frame).expect("submit");
+                stream.extend(enc.poll().expect("poll").expect("an AU per submit").data);
+                let changed = first_change(&frame, &nv12).map(|at| at / row);
+                assert_eq!(changed, None, "{name}, picture {i}: a row was written");
             }
-            let name = format!("{codec:?} chroma at row {chroma_row}");
             let (yuv, log) = decode_all(&stream, &format!("pf-linear-{codec:?}"), demuxer);
             assert!(log.is_empty(), "{name}: {log}");
-            assert_eq!(
-                yuv.len(),
-                (PICTURES + 1) * luma * 3 / 2,
-                "{name}: 1920x1080"
-            );
+            assert_eq!(yuv.len(), PICTURES * luma * 3 / 2, "{name}: 1920x1080");
             for (i, yuv) in yuv.chunks_exact(luma * 3 / 2).enumerate() {
-                let bands = bands_db(&yuv[..luma], w, h, i.min(PICTURES - 1) as u32);
+                let bands = bands_db(&yuv[..luma], w, h, i as u32);
                 let whole = bands.iter().copied().fold(f64::INFINITY, f64::min);
                 let last = &bands[bands.len() - 2..];
                 println!("{name}, picture {i}: worst band {whole:.1} dB, last two {last:.1?}");
@@ -2637,18 +2658,11 @@ mod tests {
                     "{name}, picture {i}: worst band {whole:.1} dB"
                 );
                 let planes = yuv[luma..].chunks_exact(luma / 4);
-                for (plane, (chroma, below)) in planes.zip(CHROMA.into_iter().zip(BELOW)) {
-                    let at = |r: usize| plane[r * row / 2 + row / 4];
-                    let near = |got: u8, want: u8| got.abs_diff(want) <= 8;
-                    let own = [0, 4, 200, 530].map(at);
+                for (plane, chroma) in planes.zip(CHROMA) {
+                    let got = [0, 4, 200, 530, 538].map(|r| plane[r * row / 2 + row / 4]);
                     assert!(
-                        own.iter().all(|&c| near(c, chroma)),
-                        "{name}, picture {i}: chroma {own:?}, want {chroma}"
-                    );
-                    let (lowest, want) = (at(538), if i < PICTURES { chroma } else { below });
-                    assert!(
-                        near(lowest, want),
-                        "{name}, picture {i}: chroma row 538 is {lowest}, want {want}"
+                        got.iter().all(|&c| c.abs_diff(chroma) <= 8),
+                        "{name}, picture {i}: chroma {got:?}, want {chroma}"
                     );
                 }
             }
