@@ -2896,6 +2896,11 @@ impl VulkanVideoEncoder {
     }
 }
 
+/// Whether a ring of `depth` slots takes a frame without waiting on the GPU.
+fn has_room(ring: &Ring, depth: usize) -> bool {
+    ring.in_flight().len() < depth
+}
+
 /// A fence error as `enqueue` and `poll` report it: a timeout names the bound.
 fn fence_error(slot: usize, e: vk::Result, verb: &str) -> anyhow::Error {
     if e != vk::Result::TIMEOUT {
@@ -3026,6 +3031,12 @@ impl Encoder for VulkanVideoEncoder {
             "vulkan-encode: client reported unrepaired damage — withdrawing RFI anchor trust from \
              every resident reference and the chain after them"
         );
+    }
+
+    /// `false` while each slot holds an AU the GPU owes or `poll` has not taken: a submit would
+    /// block the encode thread on the oldest fence. The loop polls and asks again.
+    fn can_submit(&self) -> bool {
+        has_room(&self.ring, self.frames.len())
     }
 
     fn poll(&mut self) -> Result<Option<EncodedFrame>> {

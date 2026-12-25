@@ -415,6 +415,22 @@ fn a_wave_sweeps_only_a_loss_before_its_start() {
     assert!(!swept(&dpb, 9), "the wave closed");
 }
 
+/// The encoder takes a frame exactly while the ring hands out a slot without a fence wait.
+#[test]
+fn a_full_ring_takes_no_frame() {
+    use super::{has_room, Action, Observation, Ring};
+    let mut ring = Ring::new(2);
+    for slot in 0..2 {
+        assert!(has_room(&ring, 2));
+        assert_eq!(ring.step(Observation::Acquire), [Action::Use(slot)]);
+        ring.step(Observation::Submitted(slot));
+    }
+    assert!(!has_room(&ring, 2));
+    assert_eq!(ring.step(Observation::Acquire), [Action::Wait(0)]);
+    ring.step(Observation::Signalled(0));
+    assert!(has_room(&ring, 2));
+}
+
 /// Frames 8 and 9 are lost: the anchor's slice header names frames 3 to 7 and neither lost one.
 /// With every picture distrusted the next frame still names the one it predicts from.
 #[test]
