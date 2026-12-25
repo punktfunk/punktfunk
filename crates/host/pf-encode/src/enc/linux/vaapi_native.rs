@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::os::fd::AsRawFd as _;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
+use pf_frame::{CapturedFrame, CursorOverlay, FramePayload, PixelFormat};
 use pf_libva::encode::{CodecParams, Encoder as Session, Stripe};
 use pf_libva::{Display, DmabufSource, Libva};
 use pf_vaapi::drm::ExportedPlane;
@@ -24,6 +24,7 @@ use pf_zerocopy::gbm::{GbmBo, GbmDevice, GBM_BO_USE_RENDERING};
 
 use super::{ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps};
 use crate::cpu_ingest::{CpuIngest, Target};
+use crate::cursor_cache::{CursorCache, Key, Verdict};
 use crate::env_knobs::Knobs;
 use crate::rfi::{
     self, plan_slot_recovery, FrameRef, MidWave, Pending, Recovery, RecoveryPolicy, WaveMark,
@@ -139,6 +140,10 @@ pub struct NativeVaapiEncoder {
     ingest: CpuIngest,
     /// The part of each picture this session encodes ([`Encoder::set_input_crop`]).
     crop: Option<[u32; 4]>,
+    /// The conversion draws [`CapturedFrame::cursor`]. Off for good once that fails.
+    blends: bool,
+    /// The pointer bitmap the session holds.
+    cursor: CursorCache,
     /// `PUNKTFUNK_VAAPI_DUMP=<file>`: every access unit, appended, for a decoder to look at.
     dump: Option<std::fs::File>,
     /// What the firmware may carry unspent since the session opened, on an AMD encoder that
@@ -154,6 +159,7 @@ impl NativeVaapiEncoder {
     /// A session at `full_range` (`false` is studio): the VPP writes it and the VUI states it.
     /// A producer's NV12 or P010 encoded as imported arrives at it from capture's pod.
     /// `slices` is the client's ask per picture, cut as far as the driver takes it.
+    /// `cursor_blend` draws each frame's pointer; the caller has [`blends_pointer`]'s yes.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         node: &std::path::Path,
@@ -167,6 +173,7 @@ impl NativeVaapiEncoder {
         // BT.2020 PQ vs BT.709. Independent of depth: 10-bit SDR is Main10 under BT.709.
         hdr: bool,
         full_range: bool,
+        cursor_blend: bool,
         slices: u32,
         knobs: &Knobs,
     ) -> Result<Self> {
@@ -235,6 +242,8 @@ impl NativeVaapiEncoder {
             pipelined: false,
             ingest: CpuIngest::default(),
             crop: None,
+            blends: cursor_blend,
+            cursor: CursorCache::default(),
             dump: knobs
                 .vaapi_dump
                 .as_deref()
@@ -274,6 +283,7 @@ impl NativeVaapiEncoder {
         session.set_source_crop(self.crop);
         session.set_au_buffers(crate::au_pool::take);
         self.session = Some(session);
+        self.cursor.rebuild();
         self.force_kf = true;
         self.rate_unspent = crate::vcn_firmware::unspent_due_bits(&node)
             .map(|due_bits| Unspent::with_due_bits(true, due_bits));
@@ -510,6 +520,7 @@ fn probe_capture_modifier(node: &std::path::Path, fourcc: u32, modifier: u64) ->
         ChromaFormat::Yuv420,
         false,
         true,
+        false,
         1,
         &Knobs::from_env(),
     ) else {
@@ -873,6 +884,7 @@ fn probe_session(
         ChromaFormat::Yuv420,
         false,
         true,
+        false,
         1,
         &Knobs::from_env(),
     )
@@ -1004,6 +1016,42 @@ pub(crate) fn probe_entrypoint(
     Some(answer.is_ok())
 }
 
+/// Whether the driver of `node` draws a pointer in a session's conversion at this depth and
+/// colour ([`pf_libva::vpp::blends_pointer`]). `None` when no display opened to ask. A pass that
+/// fails is a no: the pointer is left to the compositor.
+pub(crate) fn blends_pointer(node: &std::path::Path, ten_bit: bool, hdr: bool) -> Option<bool> {
+    let display = Libva::load()
+        .and_then(|va| Display::open_path(va, &node.to_string_lossy()))
+        .ok()?;
+    let colour = if hdr { COLOUR_BT2020_PQ } else { COLOUR_BT709 };
+    let blends = pf_libva::vpp::blends_pointer(&display, ten_bit, colour);
+    if let Err(e) = &blends {
+        tracing::info!(ten_bit, hdr, error = %format!("{e:#}"), "VAAPI pointer blend did not run");
+    }
+    Some(blends.unwrap_or(false))
+}
+
+/// Give `session` a frame's pointer: the bitmap when it is not the one `held` names, the place
+/// every time. An HDR session takes it re-encoded as PQ.
+fn hand_pointer(
+    session: &mut Session,
+    held: &mut CursorCache,
+    cursor: Option<&CursorOverlay>,
+    pq: bool,
+) -> Result<()> {
+    session.place_pointer(None);
+    let Some(c) = cursor.filter(|c| c.w > 0 && c.h > 0) else {
+        return Ok(());
+    };
+    let serial = c.serial;
+    if held.decide(Key { serial, pq }) == Verdict::Upload {
+        let bitmap = if pq { c.pq_rgba() } else { c.rgba.clone() };
+        session.upload_pointer(&bitmap, (c.w, c.h))?;
+    }
+    session.place_pointer(Some((c.x, c.y)));
+    Ok(())
+}
+
 /// How a session recovers, on the knobs read at open. iHD tracks each reference's refreshed
 /// rows itself and a stripe that jumps back to the top never heals there, so a loss mid-wave
 /// queues a fresh wave behind the one in flight. There is no wave before the first picture, and
@@ -1118,6 +1166,14 @@ impl Encoder for NativeVaapiEncoder {
         if let Some(wire_index) = self.wire_index.take() {
             self.wire_offset = i64::from(wire_index) - session.next_wire();
         }
+        if self.blends {
+            let pq = matches!(self.codec, CodecParams::Hevc { colour, .. } if colour == COLOUR_BT2020_PQ);
+            let handed = hand_pointer(session, &mut self.cursor, frame.cursor.as_ref(), pq);
+            if let Err(e) = handed {
+                tracing::warn!(error = %format!("{e:#}"), "VAAPI pointer upload failed");
+                self.blends = false;
+            }
+        }
         let source_hold = match &frame.payload {
             FramePayload::Cpu(_) => {
                 let staged = self.ingest.stage(frame, Target::AsCaptured)?;
@@ -1148,6 +1204,7 @@ impl Encoder for NativeVaapiEncoder {
                 bail!("the VAAPI encoder needs pixels; got a pixel-less frame")
             }
         };
+        self.blends &= !session.pointer_failed();
         // The link loses packets: the newest picture the client confirmed, as an anchor. On a
         // long path the confirmations name only newer ones, and the kept pin is the one still
         // held. None resident keeps the chain.
@@ -1240,6 +1297,7 @@ impl Encoder for NativeVaapiEncoder {
             supports_rfi: true,
             downscales_input: true,
             crops_input: true,
+            blends_cursor: self.blends,
             ..Default::default()
         }
     }
@@ -1725,6 +1783,7 @@ mod tests {
             ChromaFormat::Yuv420,
             false,
             true,
+            false,
             test_slices(),
             &Knobs::from_env(),
         )
@@ -1796,6 +1855,7 @@ mod tests {
             ChromaFormat::Yuv420,
             false,
             true,
+            false,
             test_slices(),
             &Knobs::from_env(),
         )
@@ -1860,6 +1920,7 @@ mod tests {
             ChromaFormat::Yuv420,
             false,
             true,
+            false,
             test_slices(),
             &Knobs::from_env(),
         )
@@ -1980,6 +2041,7 @@ mod tests {
             ChromaFormat::Yuv420,
             false,
             true,
+            false,
             test_slices(),
             &Knobs::from_env(),
         )
@@ -2115,6 +2177,7 @@ mod tests {
             ChromaFormat::Yuv420,
             false,
             true,
+            false,
             test_slices(),
             &knobs,
         )
@@ -2167,6 +2230,186 @@ mod tests {
         bands.into_iter().fold(f64::INFINITY, f64::min)
     }
 
+    /// A `side`² pointer of four gray cells: light, clear, half light, dark.
+    fn gray_cells(serial: u64, side: usize, at: (i32, i32)) -> CursorOverlay {
+        let cells = [[224, 255], [224, 0], [224, 128], [32, 255]];
+        let half = side / 2;
+        let rgba = (0..side * side)
+            .flat_map(|i| {
+                let [v, a] = cells[i % side / half + i / side / half * 2];
+                [v, v, v, a]
+            })
+            .collect();
+        CursorOverlay {
+            x: at.0,
+            y: at.1,
+            w: side as u32,
+            h: side as u32,
+            rgba: std::sync::Arc::new(rgba),
+            serial,
+            hot_x: 0,
+            hot_y: 0,
+            visible: true,
+        }
+    }
+
+    /// The first luma of a `w`-wide decoded picture off a gray `base` with `cursor` over it,
+    /// 6 pixels around an outline or a cell line left out: `(x, y, got, want)`.
+    fn off_pointer(
+        luma: &[u8],
+        w: usize,
+        base: u8,
+        cursor: Option<&CursorOverlay>,
+        pq: bool,
+    ) -> Option<(usize, usize, u8, u8)> {
+        let bitmap = cursor.map(|c| (c, if pq { c.pq_rgba() } else { c.rgba.clone() }));
+        let want = |x: i32, y: i32| {
+            let under = f64::from(base);
+            let over = bitmap.as_ref().and_then(|(c, rgba)| {
+                let (px, py) = (x - c.x, y - c.y);
+                let inside = (0..c.w as i32).contains(&px) && (0..c.h as i32).contains(&py);
+                inside.then(|| &rgba[(py as usize * c.w as usize + px as usize) * 4..][..4])
+            });
+            let level = over.map_or(under, |p| {
+                under + (f64::from(p[0]) - under) * f64::from(p[3]) / 255.0
+            });
+            (16.0 + level * 219.0 / 255.0).round() as u8
+        };
+        luma.iter().enumerate().step_by(3).find_map(|(i, &got)| {
+            let (x, y) = ((i % w) as i32, (i / w) as i32);
+            let level = want(x, y);
+            let flat = [(-6, -6), (6, -6), (-6, 6), (6, 6)]
+                .iter()
+                .all(|(dx, dy)| want(x + dx, y + dy) == level);
+            (flat && got.abs_diff(level) > 8).then_some((i % w, i / w, got, level))
+        })
+    }
+
+    /// A solid gray frame at the depth of the session's capture.
+    fn gray_frame(w: u32, h: u32, base: u8, ten_bit: bool, i: usize) -> CapturedFrame {
+        let format = if ten_bit {
+            PixelFormat::X2Rgb10
+        } else {
+            PixelFormat::Bgrx
+        };
+        let px = probe_gray(format, base).expect("a gray");
+        CapturedFrame {
+            provenance: Default::default(),
+            width: w,
+            height: h,
+            pts_ns: i as u64 * 16_666_666,
+            format,
+            payload: FramePayload::Cpu(px.repeat((w * h) as usize)),
+            cursor: None,
+        }
+    }
+
+    /// The stream carries the pointer: moved, cut at an edge, a new bitmap of another size, and
+    /// none, in H.264 and in HEVC at both depths and in PQ.
+    #[test]
+    #[ignore = "needs a real VAAPI device and ffmpeg"]
+    fn a_pointer_decodes_where_it_lies() {
+        let (w, h, base) = (640u32, 352u32, 96u8);
+        let cells = |serial, side, at| Some(gray_cells(serial, side, at));
+        let steps = [
+            None,
+            cells(1, 64, (101, 61)),
+            cells(1, 64, (-17, 30)),
+            cells(2, 128, (301, 101)),
+            None,
+            cells(1, 64, (w as i32 - 40, h as i32 - 40)),
+        ];
+        for (codec, demuxer, depth, hdr) in [
+            (Codec::H264, "h264", 8, false),
+            (Codec::H265, "hevc", 8, false),
+            (Codec::H265, "hevc", 10, false),
+            (Codec::H265, "hevc", 10, true),
+        ] {
+            let name = format!("{codec:?} {depth} bit hdr={hdr}");
+            let asked = std::time::Instant::now();
+            let blends = blends_pointer(&box_node(), depth == 10, hdr);
+            println!("{name}: {blends:?} answered in {:?}", asked.elapsed());
+            if blends != Some(true) {
+                continue;
+            }
+            let mut enc = NativeVaapiEncoder::open(
+                &box_node(),
+                codec,
+                w,
+                h,
+                60,
+                30_000_000,
+                depth,
+                ChromaFormat::Yuv420,
+                hdr,
+                false,
+                true,
+                test_slices(),
+                &Knobs::from_env(),
+            )
+            .expect("open");
+            let mut stream = Vec::new();
+            for (i, cursor) in steps.iter().enumerate() {
+                let mut frame = gray_frame(w, h, base, depth == 10, i);
+                frame.cursor = cursor.clone();
+                enc.submit(&frame).expect("submit");
+                stream.extend(enc.poll().expect("poll").expect("an AU per submit").data);
+            }
+            assert!(enc.caps().blends_cursor);
+            let (yuv, log) = decode_all(&stream, &format!("pf-pointer-{depth}-{hdr}"), demuxer);
+            assert!(log.is_empty(), "{name}: {log}");
+            let luma = (w * h) as usize;
+            assert_eq!(yuv.len(), steps.len() * luma * 3 / 2, "{name}");
+            for (i, (yuv, cursor)) in yuv.chunks_exact(luma * 3 / 2).zip(&steps).enumerate() {
+                let off = off_pointer(&yuv[..luma], w as usize, base, cursor.as_ref(), hdr);
+                assert_eq!(off, None, "{name}, picture {i}: x, y, got, want");
+            }
+        }
+    }
+
+    /// A bitmap that can't be uploaded costs the pointer, not the picture: the frame encodes
+    /// bare, and the session says it draws none from then on.
+    #[test]
+    #[ignore = "needs a real VAAPI device and ffmpeg"]
+    fn a_pointer_that_fails_leaves_the_picture() {
+        let (w, h, base) = (640u32, 352u32, 96u8);
+        let mut enc = NativeVaapiEncoder::open(
+            &box_node(),
+            Codec::H264,
+            w,
+            h,
+            60,
+            30_000_000,
+            8,
+            ChromaFormat::Yuv420,
+            false,
+            false,
+            true,
+            test_slices(),
+            &Knobs::from_env(),
+        )
+        .expect("open");
+        assert!(enc.caps().blends_cursor);
+        let mut stream = Vec::new();
+        for i in 0..2 {
+            let mut cursor = gray_cells(i as u64, 64, (101, 61));
+            if i == 0 {
+                cursor.rgba = std::sync::Arc::new(vec![255; 64]);
+            }
+            let mut frame = gray_frame(w, h, base, false, i);
+            frame.cursor = Some(cursor);
+            enc.submit(&frame).expect("submit");
+            stream.extend(enc.poll().expect("poll").expect("an AU per submit").data);
+            assert!(!enc.caps().blends_cursor, "picture {i}");
+        }
+        let (yuv, _) = decode_all(&stream, "pf-pointer-lost", "h264");
+        let luma = (w * h) as usize;
+        for (i, yuv) in yuv.chunks_exact(luma * 3 / 2).enumerate() {
+            let off = off_pointer(&yuv[..luma], w as usize, base, None, false);
+            assert_eq!(off, None, "picture {i}: x, y, got, want");
+        }
+    }
+
     /// A 640x352 session for the tests that decode [`scroll_frame`]s back, at studio range.
     fn scroll_session(codec: Codec) -> NativeVaapiEncoder {
         NativeVaapiEncoder::open(
@@ -2178,6 +2421,7 @@ mod tests {
             30_000_000,
             8,
             ChromaFormat::Yuv420,
+            false,
             false,
             false,
             test_slices(),
@@ -2358,6 +2602,7 @@ mod tests {
             ChromaFormat::Yuv420,
             false,
             true,
+            false,
             test_slices(),
             &Knobs::from_env(),
         )
@@ -2472,6 +2717,7 @@ mod tests {
             20_000_000,
             depth,
             ChromaFormat::Yuv420,
+            false,
             false,
             false,
             test_slices(),
@@ -2617,6 +2863,7 @@ mod tests {
                 60_000_000,
                 8,
                 ChromaFormat::Yuv420,
+                false,
                 false,
                 false,
                 test_slices(),

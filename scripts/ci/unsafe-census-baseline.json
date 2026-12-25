@@ -10,7 +10,7 @@
     "crates/client/pf-console-ui": 1,
     "crates/client/punktfunk-ffi": 129,
     "crates/client/subsecond-stub": 1,
-    "crates/codec/pf-libva": 7,
+    "crates/codec/pf-libva": 8,
     "crates/codec/pf-v4l2": 4,
     "crates/codec/pf-vkdecode": 5,
     "crates/core/pf-dmabuf": 3,

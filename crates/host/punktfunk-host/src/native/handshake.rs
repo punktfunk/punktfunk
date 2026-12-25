@@ -679,10 +679,13 @@ impl SessionTerms {
     }
 }
 
-/// `encoder` once it knows its codecs. The first question opens the driver, so a blocking thread
-/// calls this. The answer is kept, and every later read of it is quick.
+/// `encoder` once it knows its codecs and whether it draws a pointer. The first question opens
+/// the driver, so a blocking thread calls this. The answers are kept, and every later read of
+/// them is quick.
 fn probed(encoder: Arc<crate::encode::Resolved>) -> Arc<crate::encode::Resolved> {
     encoder.wire_caps();
+    #[cfg(target_os = "linux")]
+    encoder.warm_cursor_blend();
     encoder
 }
 

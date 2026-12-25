@@ -240,6 +240,8 @@ pub struct Encoder {
     /// surface here. A producer's own NV12/P010 skips it (`direct`). `None` only
     /// once `Drop` has destroyed it.
     vpp: Option<Vpp>,
+    /// A pass failed with the pointer in it and ran without.
+    pointer_failed: bool,
     /// Where CPU RGB lands before conversion, and the (fourcc, width, height) it
     /// was made for.
     staging: Option<(VaSurfaceId, (u32, u32, u32))>,
@@ -447,6 +449,7 @@ impl Encoder {
             pending: VecDeque::new(),
             ready: VecDeque::new(),
             vpp: Some(vpp),
+            pointer_failed: false,
             staging: None,
             direct: None,
             direct_seen: false,
@@ -620,6 +623,45 @@ impl Encoder {
         self.vpp_mut().crop = crop;
     }
 
+    /// Hold `rgba`, a `size` bitmap with straight alpha, as the pointer. A driver that doesn't
+    /// blend ([`crate::vpp::blends_pointer`]) would draw it as an opaque box.
+    pub fn upload_pointer(&mut self, rgba: &[u8], size: (u32, u32)) -> Result<()> {
+        let vpp = self.vpp.as_mut().expect("the VPP context lives until drop");
+        vpp.upload_pointer(&self.display, rgba, size)
+    }
+
+    /// Draw the held pointer with its top-left `at` in every later source picture; `None`
+    /// draws none.
+    pub fn place_pointer(&mut self, at: Option<(i32, i32)>) {
+        self.vpp_mut().pointer_at = at;
+    }
+
+    /// Whether a pass failed with the pointer in it. That picture went on without one, and the
+    /// caller places no other.
+    pub fn pointer_failed(&self) -> bool {
+        self.pointer_failed
+    }
+
+    /// Convert `source` into the next input surface. A pass that fails with a pointer runs again
+    /// without: the picture matters more.
+    fn convert(&mut self, source: VaSurfaceId, size: (u32, u32), is_rgb: bool) -> Result<()> {
+        let pass = |s: &Self| {
+            let (colour, target) = (s.colour(), s.input_surface());
+            s.vpp()
+                .convert(&s.display, source, size, is_rgb, colour, target)
+        };
+        let Err(e) = pass(self) else {
+            return Ok(());
+        };
+        if self.vpp_mut().pointer_at.take().is_none() {
+            return Err(e);
+        }
+        pass(self)?;
+        self.pointer_failed = true;
+        tracing::warn!(error = %format!("{e:#}"), "VAAPI conversion with a pointer failed");
+        Ok(())
+    }
+
     /// Ingest a `width`×`height` packed RGB picture from the CPU — eight-bit or
     /// ten-bit, by `fourcc` — uploaded to a staging surface and converted on the
     /// GPU into the next input surface at the session's depth. A picture larger
@@ -652,14 +694,7 @@ impl Encoder {
             }
         };
         self.display.write_packed(staging, bytes, row_bytes)?;
-        self.vpp().convert(
-            &self.display,
-            staging,
-            (width, height),
-            true,
-            self.colour(),
-            self.input_surface(),
-        )
+        self.convert(staging, (width, height), true)
     }
 
     /// Ingest a capture dmabuf, imported for this picture. A producer's own NV12/P010
@@ -679,7 +714,7 @@ impl Encoder {
             (source.width, source.height),
             (self.params.width, self.params.height),
             self.ten_bit(),
-            self.vpp().crop.is_some(),
+            self.vpp().crop.is_some() || self.vpp().pointer_at.is_some(),
         ) {
             self.clear_direct();
             self.direct = Some(surface);
@@ -693,14 +728,7 @@ impl Encoder {
             }
             return Ok(true);
         }
-        let converted = self.vpp().convert(
-            &self.display,
-            surface,
-            (source.width, source.height),
-            is_rgb,
-            self.colour(),
-            self.input_surface(),
-        );
+        let converted = self.convert(surface, (source.width, source.height), is_rgb);
         self.display.destroy_surface(surface);
         converted.map(|()| false)
     }
@@ -1806,26 +1834,59 @@ fn pick_slot(
         .map_or(0, |(s, _)| s)
 }
 
-/// A dmabuf already in the session's format and size needs no VPP pass. A crop (a
-/// mirrored head) still needs one: the encoder reads the whole surface.
+/// A dmabuf already in the session's format and size needs no VPP pass. A picture that is
+/// `changed` still needs one: the encoder reads the whole surface, so a crop (a mirrored head)
+/// and a pointer happen in the pass.
 fn direct_ingest(
     rt_format: u32,
     source: (u32, u32),
     session: (u32, u32),
     ten_bit: bool,
-    cropped: bool,
+    changed: bool,
 ) -> bool {
     let session_rt = if ten_bit {
         VA_RT_FORMAT_YUV420_10
     } else {
         VA_RT_FORMAT_YUV420
     };
-    rt_format == session_rt && source == session && !cropped
+    rt_format == session_rt && source == session && !changed
 }
 
 #[cfg(test)]
 mod direct_ingest_tests {
     use super::*;
+
+    /// A driver that refuses the pointer's layer keeps the picture: the pass runs again without,
+    /// and the session says so. A surface id nobody made is that refusal.
+    #[test]
+    #[ignore = "needs a VAAPI encode device"]
+    fn a_failed_pointer_keeps_the_picture() {
+        let params = SessionParams {
+            width: 640,
+            height: 480,
+            fps_num: 60,
+            fps_den: 1,
+            bitrate_bps: 10_000_000,
+            slots: 2,
+            max_num_reorder_frames: 0,
+            initial_qp: 26,
+            vbv_frames: 1.0,
+            full_range: true,
+            slices: 1,
+        };
+        let mut enc = open(params, CodecParams::H264).expect("a session");
+        let picture = vec![96; 640 * 480 * 4];
+        let fourcc = pf_vaapi::vpp::VA_FOURCC_BGRA;
+        enc.submit_packed(&picture, fourcc, 640, 480, 640 * 4)
+            .expect("a picture without a pointer");
+        assert!(!enc.pointer_failed());
+        enc.vpp_mut().lose_pointer_surface();
+        enc.place_pointer(Some((10, 10)));
+        enc.submit_packed(&picture, fourcc, 640, 480, 640 * 4)
+            .expect("the picture goes on without its pointer");
+        assert!(enc.pointer_failed());
+        enc.encode(true).expect("the picture encodes");
+    }
 
     /// A low-power entrypoint without rate control serves no session: alone it is no encoder,
     /// beside a full one the session opens there.

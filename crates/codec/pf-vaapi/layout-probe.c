@@ -569,6 +569,11 @@ int main(void) {
     O(VAProcColorProperties, transfer_characteristics);
     O(VAProcColorProperties, matrix_coefficients);
     O(VAProcColorProperties, reserved);
+    S(VABlendState);
+    O(VABlendState, flags);
+    O(VABlendState, global_alpha);
+    O(VABlendState, min_luma);
+    O(VABlendState, max_luma);
     S(VAProcPipelineParameterBuffer);
     O(VAProcPipelineParameterBuffer, surface);
     O(VAProcPipelineParameterBuffer, surface_region);
