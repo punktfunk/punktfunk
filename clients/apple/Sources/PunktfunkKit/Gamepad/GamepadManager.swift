@@ -65,7 +65,7 @@ public final class GamepadManager: ObservableObject {
     }
 
     /// Every detected controller, in connect order (Settings lists these).
-    @Published public private(set) var controllers: [DiscoveredController] = []
+    @Published public internal(set) var controllers: [DiscoveredController] = []
 
     /// The single "primary" controller, the most recently connected extended gamepad; nil when
     /// none qualifies. The Settings / launcher / menu UI and the
@@ -90,6 +90,15 @@ public final class GamepadManager: ObservableObject {
     var nextExternal: Int32 = -1
     /// When each numbered controller last reached the rules with a press.
     var pressedAt: [Int32: Date] = [:]
+    /// The rules' handle for the Steam Controller `Sc2MenuPad` reads, from its attach until it
+    /// leaves or a stream's capture claims it (`claimSc2Pad`).
+    var sc2Pad: Int32?
+    /// A person used that controller in this process, so it does not rest when it comes back.
+    var sc2Used = false
+    /// The Steam Controller whose claim is being declared to the host.
+    var sc2Claiming: Int32?
+    /// The card a claim took from each GameController twin, which takes it back afterwards.
+    var sc2Lent: [ObjectIdentifier: Int32] = [:]
     /// Streams running in this process. Numbers hold still while any does.
     var streams: Int { sides.streams.count }
     /// Every window's sides and the side each controller is on (`PadSides.swift`).
@@ -251,14 +260,22 @@ public final class GamepadManager: ObservableObject {
     /// the pad must beat its twin to the wire, or the host builds the twin as an Xbox pad first.
     private var steamController2HoldUntil = Date.distantPast
 
-    /// Hold every SC2 twin back for `seconds` (`Sc2Capture.holdTwins`). A twin the capture never
-    /// claims rejoins the ordinary path when the hold ends.
+    /// Hold every SC2 twin back for `seconds` (`Sc2Capture.holdTwins`). It keeps its card for the
+    /// claim. A twin the capture never claims rejoins the ordinary path when the hold ends.
     func holdSteamController2Twins(for seconds: TimeInterval) {
         steamController2HoldUntil = Date().addingTimeInterval(seconds)
         rebuild()
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 0.05) { [weak self] in
             MainActor.assumeIsolated { self?.rebuild() }
         }
+    }
+
+    /// The Steam Controllers a capture is about to claim: until it does, or the hold ends, the
+    /// controllers numbered after them wait (`waitsForSc2`).
+    var awaitedSc2: [Int32] {
+        let held = steamController2HoldUntil > Date()
+            ? gestureClaimedTwins.compactMap { handles[$0] } + [sc2Pad].compactMap { $0 } : []
+        return held + [sc2Claiming].compactMap { $0 }
     }
 
     /// Suppressed twins whose system gestures `reselect` holds; released when they rejoin.
@@ -309,14 +326,12 @@ public final class GamepadManager: ObservableObject {
     private func reselect() {
         // Suppress at most as many twins as the capture actually holds. They cannot be matched to
         // their captured device from here, so the most recently connected ones are dropped, and a
-        // pad beyond the claim count keeps the ordinary path. A hold drops them all.
-        var remaining = steamController2HoldUntil > Date() ? Int.max : steamController2Claims
-        var suppressed: Set<ObjectIdentifier> = []
-        for entry in controllers.reversed() where remaining > 0 {
-            guard Self.isSteamController2(entry.controller) else { continue }
-            suppressed.insert(ObjectIdentifier(entry.controller))
-            remaining -= 1
-        }
+        // pad beyond the claim count keeps the ordinary path. A hold drops them all, and those
+        // still unclaimed keep their cards.
+        let twins = controllers.reversed().filter { Self.isSteamController2($0.controller) }
+        let unclaimed = steamController2HoldUntil > Date() ? twins.dropFirst(steamController2Claims) : []
+        let suppressed = Set((twins.prefix(steamController2Claims) + unclaimed)
+            .map { ObjectIdentifier($0.controller) })
         // The passthrough forwards a twin's Steam and share presses, so the OS must not act on
         // them too. `GamepadCapture` claims only forwarded pads; a suppressed twin is claimed here.
         for entry in controllers {
@@ -342,7 +357,7 @@ public final class GamepadManager: ObservableObject {
         }
         // The rules hear connects and drops before `forwarded` moves: @Published emits in
         // `willSet`, and the captures read `padIndex(for:)` from the board as it lands.
-        count(candidates)
+        count(candidates + unclaimed.filter(\.isExtended))
         forwarded = candidates
         syncLights()
     }
@@ -411,17 +426,67 @@ public final class GamepadManager: ObservableObject {
     /// re-acquires after it.
     func holdSc2Hardware(for side: UUID?) {
         guard side != sc2Hold?.side else { return }
+        if side == nil { dropSc2Pad() } // the stream never claimed it
         let twin = controllers.contains { Self.isSteamController2($0.controller) }
         let kind = sc2MenuKind ?? (twin ? .steamController2 : nil)
         sc2Hold = side.map { Sc2Hold(side: $0, kind: sides.newcomersLand(on: $0) ? kind : nil) }
         syncSc2Menu()
     }
 
-    /// The `Sc2Capture` that holds the hardware has claimed `count` pads. `kind` is the type of
-    /// one of them, nil with none.
+    /// The `Sc2Capture` that holds the hardware has claimed `count` pads and declared them.
+    /// `kind` is the type of one of them, nil with none.
     func claimSc2(_ count: Int, kind: PunktfunkConnection.GamepadType?) {
         sc2Hold?.kind = kind
         steamController2Claims = count
+        guard sc2Claiming != nil else { return }
+        sc2Claiming = nil
+        publishNumbers() // the controllers numbered after it open now
+    }
+
+    /// The menus' Steam Controller joins the rules while it is attached and no stream runs, at
+    /// rest until its first press. A stream that captures it keeps the card for the claim.
+    func countSc2Pad() {
+        guard sc2Hold == nil else { return }
+        guard sc2MenuAttached, streams == 0, let kind = sc2MenuKind else { return dropSc2Pad() }
+        guard sc2Pad == nil else { return }
+        sc2Pad = connectExternal(key: Self.sc2Key(kind), atStart: !sc2Used)
+        publishNumbers()
+    }
+
+    private func dropSc2Pad() {
+        guard let pad = sc2Pad else { return }
+        sc2Pad = nil
+        releaseExternalPad(pad)
+        publishNumbers()
+    }
+
+    /// The remembered order knows a Steam Controller by its kind.
+    static func sc2Key(_ kind: PunktfunkConnection.GamepadType) -> String { "sc2:\(kind.rawValue)" }
+
+    /// A capture claims a Steam Controller of `kind`, which goes on under the card it has: the
+    /// one the menus read or, on a Mac, its GameController twin's. That twin closes its slot
+    /// first. With no card it joins the rules here. Its handle and wire index, nil when every
+    /// number is taken. The capture declares the pad, then calls `claimSc2`; at the end it lowers
+    /// that count before it releases the handle, so that the twin has its card back.
+    func claimSc2Pad(_ kind: PunktfunkConnection.GamepadType) -> (handle: Int32, index: UInt32)? {
+        let twin = controllers.last { Self.isSteamController2($0.controller) && handle(for: $0) != nil }
+        guard let pad = sc2Pad ?? twin.flatMap(handle(for:)) else {
+            return reserveExternalPad(key: Self.sc2Key(kind))
+        }
+        (sc2Claiming, sc2Used) = (pad, true)
+        if sc2Pad != nil {
+            sc2Pad = nil
+        } else if let twin {
+            sc2Lent[ObjectIdentifier(twin.controller)] = handles.removeValue(
+                forKey: ObjectIdentifier(twin.controller))
+            steamController2Claims += 1
+        }
+        // In use, like any claimed pad, though nobody pressed it in the menus.
+        guard let index = feed(["event": "pressed", "pad": pad, "in_game": false]).index(pad) else {
+            releaseExternalPad(pad)
+            return nil
+        }
+        return (pad, index)
     }
 
     /// The Steam Controller the stream on `side` captured, which closes the console's launch hold
@@ -429,6 +494,9 @@ public final class GamepadManager: ObservableObject {
     public func capturedSc2Kind(on side: UUID) -> PunktfunkConnection.GamepadType? {
         sc2Hold?.kind(on: side)
     }
+
+    /// The card of the Steam Controller the menus read, while the rules count it.
+    public var sc2Card: PlayerBoard.Card? { sc2Pad.flatMap(board.card) }
 
     /// Start or stop the reader from what decides whether anything could use it: the SC2
     /// passthrough opt-in, which is what pays for its prompts, then the gamepad UI switch (iOS,
@@ -448,12 +516,16 @@ public final class GamepadManager: ObservableObject {
             sc2Menu?.stop()
             sc2Menu = nil
             sc2MenuAttached = false
+            countSc2Pad()
             return
         }
         let pad = Sc2MenuPad()
         // A test reader is not a menu pad: it drives no menu.
         #if !os(macOS)
-        pad.onAttachChange = { [weak self] attached in self?.sc2MenuAttached = attached }
+        pad.onAttachChange = { [weak self] attached in
+            self?.sc2MenuAttached = attached
+            self?.countSc2Pad()
+        }
         #endif
         pad.start()
         sc2Menu = pad

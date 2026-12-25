@@ -304,8 +304,8 @@ public final class GamepadMenuInput {
     }
 
     /// Every pad this reads this tick, by the player rules' handle. The SC2 reader's pad is one
-    /// GameController cannot see at all, so no device is read twice; the rules do not count it
-    /// (handle 0), and the window places it as it places any other.
+    /// GameController cannot see at all, so no device is read twice. It has handle 0 while the
+    /// rules do not count it: on a Mac, whose twin has the card, and beside a stream.
     private func livePads() -> [(id: Int32, pad: Snapshot)] {
         let sides = manager.sides
         let reads = { [side, only] (id: Int32) in
@@ -317,8 +317,9 @@ public final class GamepadMenuInput {
                   let g = dc.controller.extendedGamepad else { return nil }
             return (id, Snapshot(g))
         }
-        if reads(0), let sc2 = manager.sc2MenuState {
-            pads.append((0, Snapshot(sc2: sc2)))
+        let steam = manager.sc2Pad ?? 0
+        if reads(steam), let sc2 = manager.sc2MenuState {
+            pads.append((steam, Snapshot(sc2: sc2)))
         }
         return pads
     }

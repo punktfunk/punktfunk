@@ -362,14 +362,14 @@ public enum ConsoleJSON {
     @MainActor public static func padTest(pad: String?, leave: Bool, _ m: GamepadManager) -> String {
         let tested = pad == nil ? m.active : m.controllers.first { m.card(for: $0)?.id == pad }
         let raw = tested.map { GamepadManager.isSteamController2($0.controller) }
-            ?? (pad == nil || pad == sc2BlePad)
+            ?? (pad == nil || pad == sc2BlePad || pad == m.sc2Card?.id)
         if raw, let state = m.sc2MenuState {
             return padTest(sc2: state, kind: m.sc2ReaderKind, leave: leave)
         }
         return padTest(tested?.controller.extendedGamepad, leave: leave)
     }
 
-    /// The card of a Bluetooth Steam Controller, which the player rules do not count.
+    /// The id of a Bluetooth Steam Controller while the player rules do not count it.
     public static let sc2BlePad = "sc2-ble"
 
     /// The input test's push for a controller GameController reads: the wire bits a stream sends

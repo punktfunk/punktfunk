@@ -411,15 +411,13 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
             pads.append(held)
         }
         // A Bluetooth Steam Controller on iOS or tvOS never reaches GameController: `Sc2MenuPad`
-        // reads it, so its card and, with no other pad, the legend's glyphs come from here. The
-        // rules do not count it, so it takes the lowest free number.
+        // reads it, so its card and, with no other pad, the legend's glyphs come from here.
         if let kind = m.sc2MenuKind {
             var sc2 = ConsoleJSON.Pad(
                 name: kind.padName, key: "sc2-ble", pref: kind.rawValue, detail: "Bluetooth",
                 forwarded: true, rumble: false, battery: nil, charging: false)
-            let taken = Set(pads.compactMap(\.number))
             sc2.id = ConsoleJSON.sc2BlePad
-            sc2.number = (1...UInt8(GamepadWire.maxPads)).first { !taken.contains($0) }
+            if let card = m.sc2Card { Self.number(&sc2, card) }
             pads.append(sc2)
             if active == nil { active = sc2 }
         }

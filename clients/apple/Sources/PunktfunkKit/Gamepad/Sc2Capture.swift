@@ -7,10 +7,11 @@
 // Each HID source (a USB collection or the BLE link) is its own `PadSource` with its own wire
 // slot, so a Puck with four pads claims four. A slot is claimed on the source's first state
 // report (arrival `.steamController2`, `.steamController2Puck` for a Puck slot) and released on
-// link drop, suspend, stop or a Puck disconnect; the index is the pad's player number minus one
-// (`GamepadManager.reserveExternalPad`). The capture plays on its session's side: a pad claims
-// only while a new controller lands there (`PadSides.newcomersLand`), and one its window moves to
-// another side is released here, on this side's host.
+// link drop, suspend, stop or a Puck disconnect; the index is the pad's player number minus one,
+// the number it had in the menus (`GamepadManager.claimSc2Pad`). The capture plays on its
+// session's side: a pad claims only while a new controller lands there
+// (`PadSides.newcomersLand`), and one its window moves to another side is released here, on this
+// side's host.
 //
 // - Raw plane: every report goes to core (`sendHidReport`), which gates it (`setSc2Gate`).
 // - Typed mirror: buttons, sticks and triggers also go out typed, for a host that degraded the kind.
@@ -225,15 +226,19 @@ public final class Sc2Capture {
         #endif
     }
 
-    /// Hold the SC2 twins back before `GamepadCapture` starts forwarding. On a Mac that can open
-    /// an attached USB SC2 the claim lands within a second (the identity read included); its twin
-    /// would otherwise reach the host first as an Xbox pad and push the SC2 to the next pad index.
+    /// Expect a claim before `GamepadCapture` starts forwarding: the controllers numbered after a
+    /// Steam Controller wait for it (`GamepadManager.waitsForSc2`). On a Mac that can open an
+    /// attached USB SC2 the claim lands within a second (the identity read included); its twin
+    /// would otherwise reach the host first as an Xbox pad. Elsewhere it is the pad the menus
+    /// had, which this capture connects to again.
     @MainActor
     public static func holdTwins(manager: GamepadManager) {
         #if os(macOS)
         guard Sc2UsbLink.canOpenAttached() else { return }
-        manager.holdSteamController2Twins(for: 3)
+        #else
+        guard manager.sc2Card != nil else { return }
         #endif
+        manager.holdSteamController2Twins(for: 3)
     }
 
     /// The one capture that holds the controller: a second would open the same link twice.
@@ -629,8 +634,12 @@ public final class Sc2Capture {
                     return
                 }
                 // The pad takes its player number's index, as a GameController pad does.
-                let reserved = self.manager.reserveExternalPad(key: "sc2:\(kind.rawValue)")
+                let reserved = self.manager.claimSc2Pad(kind)
                 let index = reserved.map { UInt8($0.index) }
+                let abandon = {
+                    self.syncShadowSuppression() // the claim counted its twin already
+                    if let reserved { self.manager.releaseExternalPad(reserved.handle) }
+                }
                 self.lock.lock()
                 guard self.sources[source] === src, src.claimPending else {
                     // The entry that asked was released, and a later report may have made a
@@ -638,19 +647,20 @@ public final class Sc2Capture {
                     // or the fresh one under this read's identity. A live source's next state
                     // report schedules its own claim.
                     self.lock.unlock()
-                    if let reserved { self.manager.releaseExternalPad(reserved.handle) }
+                    abandon()
                     return
                 }
                 src.claimPending = false
                 if self.stopped || self.suspended {
                     self.lock.unlock()
-                    if let reserved { self.manager.releaseExternalPad(reserved.handle) }
+                    abandon()
                     return
                 }
                 guard let index else {
                     // Every player number is taken — drop reports until one frees (a later
                     // report retries).
                     self.lock.unlock()
+                    abandon()
                     return
                 }
                 src.padIndex = index
@@ -695,9 +705,9 @@ public final class Sc2Capture {
         connection.send(.gamepadRemove(pad: UInt32(index)))
         DispatchQueue.main.async { [weak self, manager] in
             MainActor.assumeIsolated {
-                if let handle { manager.releaseExternalPad(handle) }
-                // Hand the GameController twin back the moment the last slot goes.
+                // Hand the GameController twin back, then the card it did not take.
                 self?.syncShadowSuppression()
+                if let handle { manager.releaseExternalPad(handle) }
                 if lastClaimed { self?.onPhaseChange?(.released) }
             }
         }
