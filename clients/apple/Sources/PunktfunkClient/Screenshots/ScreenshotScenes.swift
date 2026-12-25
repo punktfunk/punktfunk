@@ -37,6 +37,13 @@ enum ShotScenes {
             ShotScene(name: "03b-unlock-pin", orientation: .natural, colorScheme: .dark) {
                 AnyView(ShotUnlockPin())
             },
+            // Who is playing, as a connect asks, then as Switch profile does.
+            ShotScene(name: "03d-profile-picker", orientation: .natural, colorScheme: .dark) {
+                AnyView(ShotProfilePicker())
+            },
+            ShotScene(name: "03e-profile-switch", orientation: .natural, colorScheme: .dark) {
+                AnyView(ShotProfilePicker(switching: true))
+            },
             ShotScene(name: "04-trust", orientation: .landscape, colorScheme: .dark) {
                 AnyView(ShotTrust())
             },
@@ -870,6 +877,34 @@ private struct ShotPair: View {
 }
 
 // MARK: - Unlock (a locked profile's PIN)
+
+/// The profile picker over the hosts: a locked profile, a seat in use and a profile without a
+/// colour. `switching`: Switch profile's, with the remembered pick ringed and Ask every time.
+private struct ShotProfilePicker: View {
+    var switching = false
+
+    private var ask: ProfileAsk {
+        let rows = [
+            ListedProfile(id: "mia", displayName: "Mia", accent: "#ff4f9a", unlock: .pin),
+            ListedProfile(id: "ben", displayName: "Ben", accent: "#3b82f6", owner: true),
+            ListedProfile(
+                id: "kid", displayName: "Kid", accent: "#f97316",
+                seat: ProfileSeat(state: .occupied, occupant: "iPad")),
+            ListedProfile(id: "guest", displayName: "Guest"),
+        ]
+        return ProfileAsk(
+            host: ShotMock.host,
+            content: .choose(rows, saved: switching ? "ben" : nil, gone: nil),
+            connects: !switching, pick: { _ in })
+    }
+
+    /// Real state, so the sheet's own way out works and a Mac window can close after it.
+    @State private var shown = true
+
+    var body: some View {
+        ShotHome().sheet(isPresented: $shown) { ProfilePickerView(ask: ask) }
+    }
+}
 
 private struct ShotUnlockPin: View {
     /// Digits on the TV's pad; with none, the line a wrong shape leaves.

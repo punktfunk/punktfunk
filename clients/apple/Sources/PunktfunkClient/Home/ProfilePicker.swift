@@ -169,30 +169,97 @@ final class ProfileSwitch: ObservableObject {
     }
 }
 
+
 /// The picker's type: Geist at the size each system style had, a TV's in ten-foot sizes.
 private enum PickerType {
     #if os(tvOS)
     static let title: CGFloat = 57
+    static let question: CGFloat = 57
     static let name: CGFloat = 38
     static let note: CGFloat = 25
     #else
     static let title: CGFloat = 22
+    /// The picker's own heading, a size above a sheet's title.
+    static let question: CGFloat = 28
     static let name: CGFloat = 17
-    static let note: CGFloat = 12
+    static let note: CGFloat = 13
     #endif
+    #if os(macOS)
+    static let control: CGFloat = 13
+    #else
+    /// The Remember switch's label.
+    static let control: CGFloat = 15
+    #endif
+}
+
+/// A picker tile's measures. A tile is wider than its face, so a name has room past the circle.
+private enum TileSize {
+    #if os(tvOS)
+    static let face: CGFloat = 200
+    static let pad: CGFloat = 30
+    static let gap: CGFloat = 24
+    /// The most tiles in a row: five fill a TV's width, and a second row outgrows its card.
+    static let across = 5
+    /// The width of the line round a face.
+    static let edge: CGFloat = 2
+    #else
+    static let face: CGFloat = 112
+    static let pad: CGFloat = 14
+    static let gap: CGFloat = 8
+    static let across = 4
+    static let edge: CGFloat = 1
+    #endif
+    static let width = face + 2 * pad
+    /// The lock badge's diameter, and how far it sits in from the face's corner.
+    static let badge = face * 0.27
+    static let badgeInset = face * 0.025
+    /// The gap the face leaves round the badge.
+    static let notch = face * 0.03
+}
+
+/// The picker's colours, the console's own (`pf-console-ui`): the four darkest of its default
+/// field, its dark glass and its hairline.
+private enum PickerInk {
+    static let field = ["#0e093a", "#21186e", "#302593", "#6c5bf3"].map { Color(hex: $0) ?? .brand }
+    static let glass = Color(red: 22 / 255, green: 22 / 255, blue: 32 / 255)
+    /// A white edge, strong at the top and nearly gone at the bottom.
+    static let edge = LinearGradient(
+        colors: [.white.opacity(0.34), .white.opacity(0.06)], startPoint: .top, endPoint: .bottom)
+}
+
+private extension ListedProfile {
+    /// The profile's colour: the brand tint when it has none, or one this build can't read.
+    var accentColor: Color { Color(hex: accent ?? "") ?? .brand }
+}
+
+private extension EnvironmentValues {
+    /// A finger or a click is down on the picker tile this view is in.
+    @Entry var pickerTilePressed = false
 }
 
 struct ProfilePickerView: View {
     let ask: ProfileAsk
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Before a connect: keep the pick on this device. Off until the player turns it on.
     @State private var remember = false
+    /// False for the first frame, so each tile springs in after the tile before it.
+    @State private var arrived = false
+    /// The id of the picked profile. Its tile stays while the sheet closes; the rest fade.
+    @State private var picked: String?
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 20) {
+            Spacer(minLength: 0)
             Text(L10n.profileTitle(host: ask.hostName))
-                .font(.geist(PickerType.title, .bold, relativeTo: .title2))
+                .font(.geist(PickerType.question, .bold, relativeTo: .title))
                 .multilineTextAlignment(.center)
+                // Whole at any height: the tiles scroll before the question is cut.
+                .fixedSize(horizontal: false, vertical: true)
+                #if os(iOS) || os(visionOS)
+                // Clear of the close button in the corner.
+                .padding(.horizontal, 36)
+                #endif
             switch ask.content {
             case .failed:
                 Text(L10n.profileLoadFailed).foregroundStyle(.secondary)
@@ -203,84 +270,168 @@ struct ProfilePickerView: View {
                 if rows.isEmpty {
                     Text(L10n.profileNone).foregroundStyle(.secondary)
                 } else {
-                    ScrollView {
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: tile + 24), spacing: 24)],
-                            spacing: 24
-                        ) {
-                            // The saved pick leads, so it is where focus starts.
-                            ForEach(rows.sorted { ($0.id == saved) && ($1.id != saved) }) { row in
-                                card(row, current: !ask.connects && row.id == saved)
-                            }
-                            if !ask.connects && rows.count > 1 { askCard(current: saved == nil) }
-                        }
-                        .padding(8)
-                    }
-                    if ask.connects {
-                        Toggle(L10n.profileRememberDevice, isOn: $remember).fixedSize()
-                    }
+                    tiles(rows, saved: saved)
                 }
             }
+            Spacer(minLength: 0)
+            if ask.connects, !rows.isEmpty { rememberSwitch }
+            #if os(macOS)
+            cancelButton
+            #elseif os(tvOS)
             Button(cancelTitle) { dismiss() }
+            #endif
         }
-        .padding(32)
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #if os(iOS) || os(visionOS)
+        .overlay(alignment: .topTrailing) { closeButton }
+        #endif
+        #if !os(visionOS)
+        // Vision Pro keeps its window's glass. The field is dark in either appearance, so the
+        // ink on it is the dark scheme's.
+        .background { PickerField() }
+        .environment(\.colorScheme, .dark)
+        #endif
         #if os(macOS)
+        // A Mac draws its switch and its button in the window's appearance, not the view's.
+        .preferredColorScheme(.dark)
         .frame(minWidth: 460, minHeight: 320)
         #endif
+        .onAppear { arrived = true }
+    }
+
+    /// The listed profiles: none while the list failed.
+    private var rows: [ListedProfile] {
+        if case .choose(let rows, _, _) = ask.content { rows } else { [] }
     }
 
     private var cancelTitle: LocalizedStringResource {
-        if case .choose(let rows, _, _) = ask.content, !rows.isEmpty { return L10n.commonCancel }
-        return L10n.commonClose
+        rows.isEmpty ? L10n.commonClose : L10n.commonCancel
     }
 
-    private var tile: CGFloat {
+    #if os(macOS)
+    /// A Mac sheet's way out, at its foot: white on glass, since the app's accent on a system
+    /// button is too close to the field's light.
+    private var cancelButton: some View {
+        Button { dismiss() } label: {
+            Text(cancelTitle)
+                .font(.geist(PickerType.control, .medium, relativeTo: .subheadline))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 9)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassBackground(Capsule(), interactive: true)
+        .keyboardShortcut(.cancelAction)
+    }
+    #endif
+
+    /// Remember on this device: a switch in a glass capsule. A TV draws the switch's own platter.
+    private var rememberSwitch: some View {
         #if os(tvOS)
-        180
+        Toggle(L10n.profileRememberDevice, isOn: $remember).fixedSize()
         #else
-        88
+        HStack(spacing: 12) {
+            // Drawn here in white: glass picks its own ink for a switch's label, dark at times.
+            Text(L10n.profileRememberDevice)
+                .font(.geist(PickerType.control, .medium, relativeTo: .subheadline))
+                .foregroundStyle(.white)
+                .accessibilityHidden(true)
+            Toggle(L10n.profileRememberDevice, isOn: $remember)
+                .labelsHidden()
+                .toggleStyle(.switch)
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 12)
+        .padding(.vertical, 9)
+        .glassBackground(Capsule())
         #endif
     }
 
-    /// A profile's card. Switch profile remembers the pick; a connect keeps it only with Remember
+    #if os(iOS) || os(visionOS)
+    /// Closes without a pick: a glass circle in the sheet's corner.
+    private var closeButton: some View {
+        Button { dismiss() } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassBackground(Circle(), interactive: true)
+        .keyboardShortcut(.cancelAction)
+        .accessibilityLabel(Text(cancelTitle))
+        .padding(16)
+    }
+    #endif
+
+    /// The tiles in centred rows: the saved pick first, so it is where focus starts, and Ask every
+    /// time last on Switch profile. Rows taller than the sheet scroll.
+    private func tiles(_ rows: [ListedProfile], saved: String?) -> some View {
+        let ordered = rows.sorted { ($0.id == saved) && ($1.id != saved) }
+        let grid = BalancedRows(
+            spacing: TileSize.gap, rowSpacing: TileSize.gap * 2, across: TileSize.across
+        ) {
+            ForEach(Array(ordered.enumerated()), id: \.element.id) { index, row in
+                entering(card(row, current: !ask.connects && row.id == saved), index, row.id)
+            }
+            if !ask.connects && rows.count > 1 {
+                entering(askCard(current: saved == nil), rows.count, nil)
+            }
+        }
+        // Room for a lifted face's light inside the scroll view's clip. Narrow at the sides, where
+        // a tile's own margin holds most of it and a 375 pt phone must fit two tiles.
+        .padding(.vertical, TileSize.face * 0.25)
+        .padding(.horizontal, TileSize.gap)
+        // First to the room, ahead of the spacers: the rows scroll only when they can't fit.
+        return ViewThatFits(in: .vertical) {
+            grid
+            ScrollView { grid }
+        }
+        .layoutPriority(1)
+    }
+
+    /// `tile` springing in, `index` tiles after the first, and fading once another is picked.
+    /// The delay stops growing at the ninth tile, so a long list is in within half a second.
+    private func entering(_ tile: some View, _ index: Int, _ id: String?) -> some View {
+        tile
+            .scaleEffect(arrived || reduceMotion ? 1 : 0.6)
+            .opacity(!arrived ? 0 : picked == nil || picked == id ? 1 : 0.25)
+            .animation(
+                reduceMotion
+                    ? .easeOut(duration: 0.2)
+                    : .spring(response: 0.5, dampingFraction: 0.62)
+                        .delay(0.05 * Double(min(index, 8))),
+                value: arrived)
+            .animation(.easeOut(duration: 0.2), value: picked)
+    }
+
+    /// A profile's tile. Switch profile remembers the pick; a connect keeps it only with Remember
     /// on. `current`: what this host does now, ringed.
     private func card(_ row: ListedProfile, current: Bool) -> some View {
-        Button {
+        let away = row.seat?.state == .unavailable
+        return Button {
             var pick = row.pick
             pick.remember = !ask.connects || remember
+            picked = row.id
             ask.pick(pick)
             dismiss()
         } label: {
-            VStack(spacing: 8) {
+            PickerTile(
+                accent: away ? .clear : row.accentColor, name: row.displayName, note: row.note,
+                locked: row.unlock != .none, current: current
+            ) {
                 ProfileAvatar(
-                    name: row.displayName, accent: row.accent, size: tile, picture: row.avatar,
-                    host: ask.host
+                    name: row.displayName, accent: row.accent, size: TileSize.face,
+                    picture: row.avatar, host: ask.host
                 )
-                    .overlay { ring(current) }
-                    .padding(6)
-                HStack(spacing: 4) {
-                    // Opens with its account password or PIN, or this device's face or finger.
-                    if row.unlock != .none {
-                        Image(systemName: "lock.fill")
-                            .imageScale(.small)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel(L10n.profileLocked)
-                    }
-                    Text(row.displayName)
-                        .font(.geist(PickerType.name, .semibold, relativeTo: .headline))
-                        .lineLimit(1)
-                }
-                if let note = row.note {
-                    Text(note).font(.geist(PickerType.note, relativeTo: .caption))
-                        .foregroundStyle(.secondary).lineLimit(2)
-                        .multilineTextAlignment(.center)
-                }
+                // A seat that can't play now steps back, and its tile has no light.
+                .saturation(away ? 0 : 1)
+                .opacity(away ? 0.5 : 1)
             }
-            .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(current ? .isSelected : [])
+        .pickerTileButton(current: current)
     }
 
     /// Ask every time: Switch profile forgets the pick, so every connect asks.
@@ -289,26 +440,192 @@ struct ProfilePickerView: View {
             ask.pick(nil)
             dismiss()
         } label: {
-            VStack(spacing: 8) {
+            PickerTile(
+                accent: .clear, name: String(localized: L10n.profileAskEveryTime), current: current
+            ) {
                 Image(systemName: "questionmark")
-                    .font(.system(size: tile * 0.4, weight: .bold, design: .rounded))
-                    .frame(width: tile, height: tile)
-                    .background(Circle().fill(Color.secondary.opacity(0.2)))
-                    .overlay { ring(current) }
-                    .padding(6)
-                Text(L10n.profileAskEveryTime)
-                    .font(.geist(PickerType.name, .semibold, relativeTo: .headline))
-                    .lineLimit(1)
+                    .font(.system(size: TileSize.face * 0.4, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(width: TileSize.face, height: TileSize.face)
+                    .background(.white.opacity(0.1), in: Circle())
             }
-            .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(current ? .isSelected : [])
+        .pickerTileButton(current: current)
+    }
+}
+
+private extension View {
+    /// A picker tile's button: one element to VoiceOver, selected when it is what the host does
+    /// now.
+    func pickerTileButton(current: Bool) -> some View {
+        buttonStyle(PickerTileStyle())
+            #if os(visionOS)
+            .cardHover(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            #endif
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(current ? .isSelected : [])
+    }
+}
+
+/// A picker tile's press: the tile settles to 0.94, with a light tap on an iPhone, and tells its
+/// label. A TV draws no platter round it, as it does round a plain button.
+private struct PickerTileStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .environment(\.pickerTilePressed, configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .animation(.spring(response: 0.3, dampingFraction: 0.65), value: configuration.isPressed)
+            .sensoryFeedback(trigger: configuration.isPressed) { _, pressed in
+                pressed ? .impact(weight: .light) : nil
+            }
+    }
+}
+
+/// A picker tile: a face over its name and its line. The face has a hairline edge and a shadow.
+/// While the pointer or the focus is on the tile, the face lifts over a light in `accent` and
+/// tilts once, left then right, as a wave. A press shows the light alone.
+private struct PickerTile<Face: View>: View {
+    let accent: Color
+    let name: String
+    var note: String?
+    /// Opens with its account password or PIN, or this device's face or finger.
+    var locked = false
+    /// What this host does now: ringed.
+    var current = false
+    @ViewBuilder let face: Face
+    @Environment(\.isFocused) private var focused
+    @Environment(\.pickerTilePressed) private var pressed
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+    /// Counts the arrivals of the pointer or the focus. Each one plays the wave.
+    @State private var waves = 0
+
+    var body: some View {
+        let lit = focused || hovered
+        VStack(spacing: 10) {
+            face
+                .overlay { Circle().strokeBorder(PickerInk.edge, lineWidth: TileSize.edge) }
+                .mask { notched }
+                .overlay(alignment: .bottomTrailing) { if locked { lock } }
+                .shadow(
+                    color: .black.opacity(0.3), radius: TileSize.face * 0.1, y: TileSize.face * 0.05)
+                .background {
+                    Circle().fill(accent).blur(radius: TileSize.face * 0.3)
+                        .opacity(lit || pressed ? 0.8 : 0)
+                }
+                .overlay {
+                    if current { Circle().strokeBorder(.white, lineWidth: 3).padding(-6) }
+                }
+                .padding(6)
+                .scaleEffect(lit ? 1.08 : 1)
+                .keyframeAnimator(initialValue: 0.0, trigger: waves) { face, tilt in
+                    face.rotationEffect(.degrees(tilt))
+                } keyframes: { _ in
+                    CubicKeyframe(-7, duration: 0.11)
+                    CubicKeyframe(6, duration: 0.15)
+                    SpringKeyframe(0, duration: 0.4, spring: .bouncy)
+                }
+            VStack(spacing: 2) {
+                Text(name)
+                    .font(.geist(PickerType.name, .semibold, relativeTo: .headline))
+                if let note {
+                    Text(note).font(.geist(PickerType.note, relativeTo: .caption))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
+        }
+        .frame(width: TileSize.width)
+        .contentShape(Rectangle())
+        #if !os(tvOS)
+        .onHover { hovered = $0 }
+        #endif
+        .animation(
+            reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 0.6),
+            value: lit)
+        .animation(.easeOut(duration: 0.15), value: pressed)
+        .onChange(of: lit) { _, lit in
+            if lit, !reduceMotion { waves += 1 }
+        }
     }
 
-    @ViewBuilder private func ring(_ shown: Bool) -> some View {
-        if shown { Circle().strokeBorder(Color.primary, lineWidth: 3).padding(-6) }
+    /// The face's shape: a circle, with a round bite at its lower right where the lock sits.
+    private var notched: some View {
+        Circle()
+            .overlay(alignment: .bottomTrailing) {
+                if locked {
+                    let bite = TileSize.badge + 2 * TileSize.notch
+                    Circle()
+                        .frame(width: bite, height: bite)
+                        .offset(
+                            x: TileSize.notch - TileSize.badgeInset,
+                            y: TileSize.notch - TileSize.badgeInset)
+                        .blendMode(.destinationOut)
+                }
+            }
+            .compositingGroup()
+    }
+
+    /// The lock, a badge in the face's bite.
+    private var lock: some View {
+        Image(systemName: "lock.fill")
+            .font(.system(size: TileSize.face * 0.12, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: TileSize.badge, height: TileSize.badge)
+            .background(PickerInk.glass, in: Circle())
+            .overlay { Circle().strokeBorder(PickerInk.edge, lineWidth: TileSize.edge) }
+            .offset(x: -TileSize.badgeInset, y: -TileSize.badgeInset)
+            .accessibilityLabel(L10n.profileLocked)
+    }
+}
+
+/// The picker's backdrop: the console's field, deep indigo over one violet light at the foot
+/// that drifts. It stands still under Reduce Motion, and is a plain fall of the same colours
+/// before the mesh exists (iOS 18, macOS 15, tvOS 18).
+private struct PickerField: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if #available(iOS 18, macOS 15, tvOS 18, visionOS 2, *) {
+                // 30 Hz: the light moves a point or two a second.
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { clock in
+                    mesh(at: clock.date.timeIntervalSinceReferenceDate)
+                }
+            } else {
+                LinearGradient(
+                    colors: [PickerInk.field[0], PickerInk.field[1]],
+                    startPoint: .top, endPoint: .bottom)
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// The field at `time` seconds: a mesh three across and four down. Its edges hold and its
+    /// middle column sways, each point at its own slow rate.
+    @available(iOS 18, macOS 15, tvOS 18, visionOS 2, *)
+    private func mesh(at time: Double) -> MeshGradient {
+        let ink = PickerInk.field
+        func sway(_ rate: Double, _ phase: Double, by reach: Double = 0.18) -> Float {
+            Float(reach * sin(time * rate + phase))
+        }
+        return MeshGradient(
+            width: 3, height: 4,
+            points: [
+                [0, 0], [0.5 + sway(0.13, 0), 0], [1, 0],
+                [0, 0.38], [0.5 + sway(0.21, 4), 0.38 + sway(0.15, 1, by: 0.08)], [1, 0.38],
+                [0, 0.76], [0.5 + sway(0.17, 2), 0.76 + sway(0.11, 3, by: 0.08)], [1, 0.76],
+                [0, 1], [0.5 + sway(0.19, 5), 1], [1, 1],
+            ],
+            colors: [
+                ink[0], ink[0], ink[0],
+                ink[0], ink[1], ink[0],
+                ink[1], ink[2], ink[1],
+                ink[1], ink[3], ink[1],
+            ])
     }
 }
 
@@ -338,7 +655,7 @@ struct ProfileAvatar: View {
             }
         }
         .frame(width: size, height: size)
-        .background(Circle().fill(Color(hex: accent ?? "") ?? .brand))
+        .background(Circle().fill((Color(hex: accent ?? "") ?? .brand).gradient))
         .overlay {
             if let picture, let host {
                 ProfilePicture(path: picture, host: host, size: size)
