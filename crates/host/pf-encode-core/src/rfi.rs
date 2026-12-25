@@ -9,9 +9,8 @@
 //! `RefSlots::wire` to `-1`, VAAPI calls the session's `distrust`) stays in the backend; the
 //! caller-side filter is what makes those schemes equivalent under one pure function.
 //!
-//! Decline is also the backend's: `LtrMirror` and VAAPI drop a queued force;
-//! Vulkan leaves `pending_loss` armed so frame-build can re-pick or force an IDR.
-//! Do not harmonize them here. NVENC's range policy is
+//! Decline is also the backend's: each of these four drops a queued force, because the caller
+//! decides when the keyframe comes. NVENC's range policy is
 //! [`super::nvenc_core::plan_range_recovery`].
 //!
 //! [`plan_frame`] ranks what those candidates ask of one frame, for every backend. It takes

@@ -1207,6 +1207,51 @@ impl RefSlots {
         self.distrusted = Some(self.next);
     }
 
+    /// Withdraw trust from every slot and from the chain that goes on from them. That takes the
+    /// anchor of a loss still `armed`, so it stays armed only where a wave heals this client.
+    fn distrust_all(&mut self, armed: &mut Option<i64>, wave_heals: bool) {
+        self.taint(u32::MAX);
+        self.distrust_chain();
+        if !wave_heals {
+            *armed = None;
+        }
+    }
+
+    /// Answer the loss of the frames `lost`. `true`: frame-build repairs it from `armed`, or the
+    /// wave in flight, `wave`, already sweeps it. `false`: no anchor, on a client no wave heals.
+    /// The caller decides when that keyframe comes, so nothing stays armed: frame-build would
+    /// code an IDR for it unasked. Until the keyframe the chain predicts from the loss.
+    fn answer_loss(
+        &mut self,
+        armed: &mut Option<i64>,
+        lost: std::ops::RangeInclusive<i64>,
+        floor: Option<&crate::Acked>,
+        kept: &crate::rfi::Kept,
+        wave: Option<Wave>,
+        wave_heals: bool,
+    ) -> bool {
+        let (first, last) = (*lost.start(), *lost.end());
+        // "Resident and older than this loss" is not "the client decoded it" — after an earlier
+        // loss recovered at wire r, wires in [a, r-1] stay candidates until the ring rolls them.
+        let plan = crate::rfi::plan_slot_recovery(&trusted_refs(&self.wire), first, floor);
+        self.taint(plan.tainted);
+        if self.anchor(first, floor, kept).is_some() {
+            *armed = Some(first);
+            return true;
+        }
+        if wave_heals {
+            // Frame-build starts a wave from this arm. One in flight that began after the loss
+            // runs on.
+            if !self.swept_by(wave, last) {
+                *armed = Some(first);
+            }
+            return true;
+        }
+        self.distrust_chain();
+        *armed = None;
+        false
+    }
+
     /// The client decoded a frame coded since the distrust clean, so the chain is whole again.
     fn confirm(&mut self, acked: Option<crate::Acked>) {
         if acked
@@ -3027,42 +3072,24 @@ impl Encoder for VulkanVideoEncoder {
         if first_frame < 0 || first_frame > last_frame {
             return false;
         }
-        // "Resident and older than this loss" is not "the client decoded it" — after an earlier
-        // loss recovered at wire r, wires in [a, r-1] stay candidates until the ring rolls them.
-        let floor = self.reference_floor.as_ref();
-        let refs = trusted_refs(&self.slots.wire);
-        let plan = crate::rfi::plan_slot_recovery(&refs, first_frame, floor);
-        self.slots.taint(plan.tainted);
-        match self.slots.anchor(first_frame, floor, &self.kept) {
-            Some(_) => {
-                self.pending_loss = Some(first_frame);
-                true
-            }
-            // No anchor, but a wave heals without one: frame-build starts it from this arm. One
-            // in flight that began after the loss runs on. `true` keeps the caller on its RFI
-            // bookkeeping instead of the keyframe path. A client no wave heals needs the
-            // keyframe, and the caller decides when.
-            None if self.intra_refresh.is_some() && self.wave_heals => {
-                if !self.slots.swept_by(self.wave, last_frame) {
-                    self.pending_loss = Some(first_frame);
-                }
-                true
-            }
-            None => {
-                // Decline without arming IDR: the caller owns the coalesced keyframe fallback,
-                // and until it comes the chain predicts from the loss. Leave `pending_loss`
-                // armed: a stale arm re-resolves at frame-build, and clearing it would ship an
-                // untagged plain P during the caller's RFI-echo window.
-                self.slots.distrust_chain();
-                tracing::debug!(
-                    first_frame,
-                    last_frame,
-                    "vulkan-encode RFI declined: no resident reference older than the loss — \
-                     caller falls back to its (coalesced) keyframe path"
-                );
-                false
-            }
+        let wave_heals = self.recovery_policy().cycle.is_some();
+        let answered = self.slots.answer_loss(
+            &mut self.pending_loss,
+            first_frame..=last_frame,
+            self.reference_floor.as_ref(),
+            &self.kept,
+            self.wave,
+            wave_heals,
+        );
+        if !answered {
+            tracing::debug!(
+                first_frame,
+                last_frame,
+                "vulkan-encode RFI declined: no resident reference older than the loss — \
+                 caller falls back to its (coalesced) keyframe path"
+            );
         }
+        answered
     }
 
     fn set_reference_floor(&mut self, acked: Option<crate::Acked>) {
@@ -3078,12 +3105,10 @@ impl Encoder for VulkanVideoEncoder {
         self.slots.confirm(acked);
     }
 
-    /// Withdraw anchor trust from every resident reference and from the chain that goes on
-    /// from them. Prediction is unaffected. Leave `pending_loss` armed: a stale arm re-resolves
-    /// at frame-build, to a wave or the IDR.
+    /// Prediction is unaffected, and no IDR comes unasked: the caller owns that.
     fn distrust_references(&mut self) {
-        self.slots.taint(u32::MAX);
-        self.slots.distrust_chain();
+        let wave_heals = self.recovery_policy().cycle.is_some();
+        self.slots.distrust_all(&mut self.pending_loss, wave_heals);
         tracing::debug!(
             from = self.slots.next,
             "vulkan-encode: client reported unrepaired damage — withdrawing RFI anchor trust from \

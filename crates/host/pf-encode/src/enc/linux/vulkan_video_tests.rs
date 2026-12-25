@@ -3,7 +3,9 @@ use super::{
     VulkanVideoEncoder, PHASE_IMPORT, PHASE_REPORT_EVERY, PHASE_SPIKE, PHASE_SPIKE_EVERY,
     PHASE_WAIT,
 };
-use crate::rfi::{plan_frame, Kept, MidWave, Pending, Recovery, RecoveryPolicy};
+use crate::rfi::{
+    plan_frame, FramePlan, FrameRef, Kept, MidWave, Pending, Recovery, RecoveryPolicy,
+};
 
 const CHAIN: Pending = Pending {
     idr: false,
@@ -18,12 +20,15 @@ const LOSS: Pending = Pending {
 };
 
 /// The encoder's DPB bookkeeping without a device: [`Self::code`] plans and files one frame as
-/// `plan_coding` and `post_submit_bookkeeping` do, on a four-frame wave.
+/// `plan_coding` and `post_submit_bookkeeping` do, on a four-frame wave unless `cycle` says the
+/// session has none.
 struct Dpb {
     slots: RefSlots,
     kept: Kept,
     recovery: Recovery,
     prev: usize,
+    cycle: Option<u32>,
+    armed: Option<i64>,
 }
 
 impl Dpb {
@@ -34,6 +39,8 @@ impl Dpb {
             kept: Kept::default(),
             recovery: Recovery::default(),
             prev: 0,
+            cycle: Some(4),
+            armed: None,
         };
         for wire in 0..n {
             dpb.code(wire, if wire == 0 { IDR } else { CHAIN });
@@ -41,9 +48,31 @@ impl Dpb {
         dpb
     }
 
-    fn code(&mut self, wire: i64, pending: Pending) {
+    /// The encoder's answer to a report of `lost`.
+    fn report(&mut self, lost: std::ops::RangeInclusive<i64>) -> bool {
+        let (wave, heals) = (self.recovery.wave, self.cycle.is_some());
+        let armed = &mut self.armed;
+        self.slots
+            .answer_loss(armed, lost, None, &self.kept, wave, heals)
+    }
+
+    /// The next frame from what is armed, with no keyframe asked for.
+    fn unasked(&mut self) -> FramePlan {
+        let armed = self.armed.take();
+        let anchor = armed.is_some_and(|first| self.anchor(first).is_some());
+        self.code(
+            self.slots.next,
+            Pending {
+                anchor,
+                loss: armed.is_some(),
+                ..CHAIN
+            },
+        )
+    }
+
+    fn code(&mut self, wire: i64, pending: Pending) -> FramePlan {
         let policy = RecoveryPolicy {
-            cycle: Some(4),
+            cycle: self.cycle,
             mid_wave: MidWave::Restart,
             abandons: true,
         };
@@ -55,6 +84,7 @@ impl Dpb {
         };
         self.slots.store(&plan, slot, wire, wire as i32);
         (self.recovery, self.prev) = (plan.next, slot);
+        plan
     }
 
     /// The anchor a loss from `first` finds, by wire.
@@ -133,6 +163,42 @@ fn distrust_holds_down_the_chain() {
         dpb.code(wire, CHAIN);
     }
     assert_eq!(dpb.anchor(15), None);
+}
+
+/// Without a wave a declined loss is the caller's keyframe, so the frame before it is a plain
+/// chain frame, not an IDR, whether or not an earlier report was still armed. Trust withdrawn
+/// from an armed loss leaves the same. Where a wave heals the client, it answers all three.
+#[test]
+fn an_unanswered_loss_codes_no_idr_unasked() {
+    type Loss = fn(&mut Dpb) -> bool;
+    let losses: [(&str, Loss); 3] = [
+        ("fresh", |dpb| dpb.report(0..=9)),
+        ("earlier report armed", |dpb| {
+            assert!(dpb.report(9..=9), "frame 8 is its anchor");
+            dpb.report(0..=9)
+        }),
+        ("trust withdrawn", |dpb| {
+            assert!(dpb.report(9..=9), "frame 8 is its anchor");
+            let heals = dpb.cycle.is_some();
+            dpb.slots.distrust_all(&mut dpb.armed, heals);
+            heals
+        }),
+    ];
+    for (what, lose) in losses {
+        for cycle in [None, Some(4)] {
+            let mut dpb = Dpb::coded(10);
+            dpb.cycle = cycle;
+            assert_eq!(lose(&mut dpb), cycle.is_some(), "{what}: the answer");
+            let plan = dpb.unasked();
+            assert_eq!(plan.refs, FrameRef::Chain, "{what}, wave {cycle:?}");
+            assert_eq!(plan.wave.is_some(), cycle.is_some(), "{what}: the wave");
+            assert_eq!(dpb.anchor(11), None, "{what}: the chain is damaged");
+        }
+    }
+    let mut dpb = Dpb::coded(10);
+    dpb.cycle = None;
+    assert!(dpb.report(9..=9));
+    assert_eq!(dpb.unasked().refs, FrameRef::Anchor);
 }
 
 /// Frame 300 is lost at 120 fps; confirmations trail by 12 frames and the report lands 20
