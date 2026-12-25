@@ -1408,7 +1408,7 @@ mod tests {
     use std::sync::Mutex;
     use windows::core::{Ref, HRESULT};
     use windows::Win32::Foundation::{E_FAIL, E_UNEXPECTED};
-    use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
     use windows::Win32::Graphics::Direct3D11::{
         D3D11CreateDevice, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
         D3D11_SDK_VERSION,
@@ -1498,7 +1498,7 @@ mod tests {
 
     const INPUT_BIND: u32 = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
 
-    /// Live encode on whatever MFT this box has. `None` = skip. `on_frame` runs before
+    /// Live encode on the MFT of [`live_adapter`](crate::smoke_d3d11::live_adapter). `None` = skip. `on_frame` runs before
     /// each submit, so a test can retarget or force mid-stream.
     fn drive_live(
         codec: Codec,
@@ -1508,11 +1508,12 @@ mod tests {
     ) -> Option<Vec<AuMeta>> {
         init_tracing();
         let mut device = None;
+        let (adapter, kind) = crate::smoke_d3d11::live_adapter();
         // SAFETY: `D3D11CreateDevice` fills `device` only on success.
         unsafe {
             D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
+                adapter.as_ref(),
+                kind,
                 windows::Win32::Foundation::HMODULE::default(),
                 // The device manager refuses a device without this and the MFT then fails
                 // SET_D3D_MANAGER with a bare E_FAIL — the driver's pooled device carries it
