@@ -236,38 +236,60 @@ fn a_rebuild_keeps_the_encodes_in_flight() {
     }
 }
 
-/// A pass that never lands fails the poll before the bitstream lock, within the session's stall
-/// window, and its capture leaves the raw lane. A frame's pass is waited for once.
-#[test]
-fn a_pass_that_never_lands_fails_the_poll() {
-    const TILED: u64 = 0x0300_0000_0000_0014;
-    let mut enc = stub::closed(session_facts(8, false));
-    let latch = |id| Latch {
+/// A pass under the encode in flight, `age` after its submit, on a tiled capture.
+fn pass_due(id: u64, age: std::time::Duration) -> (Latch, std::time::Instant) {
+    let latch = Latch {
         health: pf_zerocopy::zero_copy_health(id),
-        modifier: TILED,
+        modifier: 0x0300_0000_0000_0014,
         rebuild: Default::default(),
     };
-    let lost = latch(0x5005);
-    let rebuild = lost.rebuild.clone();
-    enc.pass_due = Some(lost);
-    let mut given = None;
-    let missed = enc.await_pass(|limit| {
-        given = Some(limit);
-        bail!("never signalled")
-    });
-    assert!(missed.is_err());
-    assert!(given.is_some_and(|l| l <= std::time::Duration::from_secs(2)));
-    assert!(
-        rebuild.load(std::sync::atomic::Ordering::Relaxed),
-        "one lost tiled pass takes the capture off the raw lane"
-    );
-    assert!(enc.await_pass(|_| bail!("no pass is due")).is_ok());
+    let submitted = std::time::Instant::now().checked_sub(age);
+    (latch, submitted.expect("the clock is past the age"))
+}
 
-    let landed = latch(0x5006);
-    let rebuild = landed.rebuild.clone();
-    enc.pass_due = Some(landed);
-    assert!(enc.await_pass(|_| Ok(())).is_ok());
-    assert!(!rebuild.load(std::sync::atomic::Ordering::Relaxed));
+/// A pass that never lands fails the poll before the bitstream lock, within the session's stall
+/// window, and its capture leaves the raw lane. A pass that landed, or failed, is asked for once.
+#[test]
+fn a_pass_that_never_lands_fails_the_poll() {
+    let mut enc = stub::closed(session_facts(8, false));
+    assert_eq!(enc.pass_wait(), PASS_LIMIT, "the lock would wait as long");
+    for (id, answer) in [(0x5005, Ok(false)), (0x5009, Err(anyhow!("driver gone")))] {
+        let due = pass_due(id, PASS_LIMIT);
+        let rebuild = due.0.rebuild.clone();
+        enc.pass_due = Some(due);
+        assert!(enc.await_pass(PASS_LIMIT, |_| answer).is_err());
+        assert!(
+            rebuild.load(std::sync::atomic::Ordering::Relaxed),
+            "one lost tiled pass takes the capture off the raw lane"
+        );
+        let again = enc.await_pass(PASS_LIMIT, |_| bail!("no pass is due"));
+        assert!(again.is_ok());
+    }
+}
+
+/// A poll of a session with a retrieve thread looks at the pass and never waits for it. A pass
+/// still out stays due, one that landed is done with, and one past the limit fails the poll.
+#[test]
+fn a_pipelined_poll_never_waits_for_a_pass() {
+    let mut enc = stub::pipelined();
+    assert!(enc.pass_wait().is_zero());
+    for (id, age, landed, due, ok) in [
+        (0x5006, std::time::Duration::ZERO, false, true, true),
+        (0x500a, std::time::Duration::ZERO, true, false, true),
+        (0x500b, PASS_LIMIT, false, false, false),
+    ] {
+        let pass = pass_due(id, age);
+        let rebuild = pass.0.rebuild.clone();
+        enc.pass_due = Some(pass);
+        let polled = enc.await_pass(enc.pass_wait(), |wait| {
+            assert!(wait.is_zero());
+            Ok(landed)
+        });
+        assert_eq!((enc.pass_due.is_some(), polled.is_ok()), (due, ok));
+        let rejected = rebuild.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(rejected, !ok, "only a lost pass counts against the capture");
+    }
+    stub::close(enc);
 }
 
 #[test]
@@ -2776,11 +2798,7 @@ fn nvenc_cuda_stuck_fused_wait_releases() {
     }
 
     wedge_copy_stream(&mut enc);
-    enc.pass_due = Some(Latch {
-        health: pf_zerocopy::zero_copy_health(0x5007),
-        modifier: 0,
-        rebuild: Default::default(),
-    });
+    enc.pass_due = Some(pass_due(0x5007, std::time::Duration::ZERO));
     enc.submit_indexed(&nv12_frame(W, H, 5), 5)
         .expect("submit behind the stuck wait");
     let t = std::time::Instant::now();

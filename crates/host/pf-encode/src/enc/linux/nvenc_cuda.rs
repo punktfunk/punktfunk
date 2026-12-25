@@ -802,9 +802,10 @@ pub struct NvencCudaEncoder {
     convert_sem: Option<cuda::ExternalSemaphore>,
     /// Highest value waited on `convert_sem`: what a stuck copy stream is queued behind.
     convert_waited: u64,
-    /// The encode in flight reads a pass nobody has seen land yet: [`Self::await_pass`] bounds
-    /// it. `None` when the submit itself waited, or no pass is under the encode.
-    pass_due: Option<Latch>,
+    /// The encode in flight reads a pass nobody has seen land yet, submitted at this time:
+    /// [`Self::await_pass`] bounds it. `None` when the submit itself waited, or no pass is under
+    /// the encode.
+    pass_due: Option<(Latch, std::time::Instant)>,
     /// Earliest the lane may spawn another convert worker ([`WORKER_RESPAWN_BACKOFF`]).
     worker_retry_at: Option<std::time::Instant>,
     /// One-shot [`diagnose_failed_open`](Self::diagnose_failed_open) — a reset burst logs once.
@@ -1567,7 +1568,7 @@ impl NvencCudaEncoder {
             cuda::copy_stream_mark()
                 .inspect_err(|_| super::vk_util::reject_dmabuf(d, "nvenc pass wait"))
                 .context("NVENC (Linux): mark the fused pass")?;
-            self.pass_due = Some(Latch::of(d));
+            self.pass_due = Some((Latch::of(d), std::time::Instant::now()));
         }
         if let Some(r) = &self.reframe {
             let (crop, out) = (r.crop, r.out);
@@ -1582,19 +1583,39 @@ impl NvencCudaEncoder {
         Ok(())
     }
 
-    /// Wait until the pass under the encode in flight has landed. The bitstream lock that
-    /// follows has no bound of its own, and a lost signal would hold the encode thread in it.
-    /// `reached` waits the copy stream's mark for the time it is given.
+    /// Wait up to `wait` for the pass under the encode in flight. The bitstream lock that follows
+    /// has no bound of its own, and a lost signal would hold the encode thread in it. A pass
+    /// still out stays due until [`PASS_LIMIT`] after its submit; past that it is lost.
+    /// `reached` says whether the copy stream got to its mark within the time it is given.
     fn await_pass(
         &mut self,
-        reached: impl FnOnce(std::time::Duration) -> Result<()>,
+        wait: std::time::Duration,
+        reached: impl FnOnce(std::time::Duration) -> Result<bool>,
     ) -> Result<()> {
-        let Some(latch) = self.pass_due.take() else {
+        let Some((latch, submitted)) = self.pass_due.take() else {
             return Ok(());
         };
-        reached(PASS_LIMIT)
-            .inspect_err(|_| self.stalled(&latch))
-            .context("NVENC (Linux): the fused pass under the encode in flight")
+        let lost = match reached(wait) {
+            Ok(true) => return Ok(()),
+            Ok(false) if submitted.elapsed() < PASS_LIMIT => {
+                self.pass_due = Some((latch, submitted));
+                return Ok(());
+            }
+            Ok(false) => anyhow!("no signal within {PASS_LIMIT:?}"),
+            Err(e) => e,
+        };
+        self.stalled(&latch);
+        Err(lost).context("NVENC (Linux): the fused pass under the encode in flight")
+    }
+
+    /// How long a poll waits for that pass. Without a retrieve thread the bitstream lock behind
+    /// it waits as long. With one a poll never waits: an older access unit may be ready.
+    fn pass_wait(&self) -> std::time::Duration {
+        if self.s.retrieving() {
+            std::time::Duration::ZERO
+        } else {
+            PASS_LIMIT
+        }
     }
 
     /// The fused pass missed its bound: reject its frame's capture, and retire the worker, which
@@ -2148,7 +2169,7 @@ impl NvencCudaEncoder {
     /// host numbers a frame by the access units it had and the submits still owed one, so a
     /// dropped encode would shift every later number.
     fn finish_in_flight(&mut self) -> Result<()> {
-        self.await_pass(cuda::copy_stream_reach_mark)?;
+        self.await_pass(PASS_LIMIT, cuda::copy_stream_reach_mark)?;
         self.s.wait_below(1)?;
         while let Some(au) = self.s.poll()? {
             self.carried.push_back(au);
@@ -2528,7 +2549,7 @@ impl Encoder for NvencCudaEncoder {
         if let Some(au) = self.carried.pop_front() {
             return Ok(Some(au));
         }
-        self.await_pass(cuda::copy_stream_reach_mark)?;
+        self.await_pass(self.pass_wait(), cuda::copy_stream_reach_mark)?;
         if self.held_to_one {
             self.s.wait_below(1)?;
         }
@@ -2543,7 +2564,7 @@ impl Encoder for NvencCudaEncoder {
         if let Some(au) = self.carried.pop_front() {
             return Ok(Some(AuChunk::whole(au)));
         }
-        self.await_pass(cuda::copy_stream_reach_mark)?;
+        self.await_pass(self.pass_wait(), cuda::copy_stream_reach_mark)?;
         self.s.poll_chunk()
     }
 
