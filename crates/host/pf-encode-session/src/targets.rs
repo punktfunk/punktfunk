@@ -55,7 +55,8 @@ impl Drop for PassLock {
 }
 
 /// The pointer a source blends: straight-alpha RGBA at its frame-relative top-left, negative
-/// past the frame's own. `serial` is the OS shape id.
+/// past the frame's own. `invert` is what an SDR picture draws for the pixels that invert the
+/// screen ([`pf_driver_proto::cursor::ShapeRgba`]). `serial` is the OS shape id.
 #[derive(Clone)]
 pub struct CursorImage {
     pub x: i32,
@@ -65,6 +66,7 @@ pub struct CursorImage {
     pub hot_x: u32,
     pub hot_y: u32,
     pub rgba: Arc<Vec<u8>>,
+    pub invert: Arc<Vec<u8>>,
     pub serial: u32,
     pub visible: bool,
 }
@@ -719,7 +721,8 @@ impl Targets {
             visible: true,
         };
         let linear_scale = if fp16 { scale } else { 0.0 };
-        if let Err(e) = pass.blend(&self.dev, &self.ctx, &target, &overlay, linear_scale)
+        let (dev, ctx, invert) = (&self.dev, &self.ctx, &cursor.invert);
+        if let Err(e) = pass.blend(dev, ctx, &target, &overlay, invert, linear_scale)
             && !self.blend_failed
         {
             self.blend_failed = true;
@@ -982,6 +985,7 @@ mod tests {
             hot_x: 0,
             hot_y: 0,
             rgba: Arc::new(vec![0xFF; 16 * 16 * 4]),
+            invert: Arc::default(),
             serial: 1,
             visible: true,
         }
@@ -1006,6 +1010,45 @@ mod tests {
         let drawn = read_back(&t, &ctx, w, h);
         assert_ne!(clean, drawn, "the cursor quad drew nothing");
 
+        t.restore_under(0).expect("restore");
+        assert_eq!(read_back(&t, &ctx, w, h), clean, "restore left the pointer");
+    }
+
+    /// An I-beam's pixels show as the opposite of what is under them, on any background, and its
+    /// other pixels leave the picture alone. The restore lifts both draws off.
+    #[test]
+    fn an_inverting_pointer_shows_the_opposite_of_the_picture() {
+        let Some((dev, ctx)) = device() else {
+            eprintln!("no D3D11 device (not even WARP) — skipping");
+            return;
+        };
+        let (w, h) = (64u32, 64u32);
+        let mut t = Targets::new(InputKind::Bgra, &dev, &ctx, (w, h), 1, true).expect("targets");
+        t.pass(&source(&dev, w, h), 0, true).expect("pass");
+        let clean = read_back(&t, &ctx, w, h);
+
+        // The left half inverts, the right half is the transparent field.
+        let layer = |inverted: [u8; 4]| -> Arc<Vec<u8>> {
+            let px = |i| if i % 16 < 8 { inverted } else { [0; 4] };
+            Arc::new((0..256).flat_map(px).collect())
+        };
+        let beam = CursorImage {
+            rgba: layer(pf_driver_proto::cursor::INVERT_RGBA),
+            invert: layer([0xFF; 4]),
+            ..pointer(8, 8)
+        };
+        t.blend(0, &beam, 0.0);
+        let drawn = read_back(&t, &ctx, w, h);
+        for (i, (was, is)) in clean.chunks(4).zip(drawn.chunks(4)).enumerate() {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            let want = if (8..16).contains(&x) && (8..24).contains(&y) {
+                [255 - was[0], 255 - was[1], 255 - was[2]]
+            } else {
+                [was[0], was[1], was[2]]
+            };
+            let off = (0..3).map(|c| want[c].abs_diff(is[c])).max();
+            assert!(off <= Some(1), "({x},{y}): {was:?} became {is:?}");
+        }
         t.restore_under(0).expect("restore");
         assert_eq!(read_back(&t, &ctx, w, h), clean, "restore left the pointer");
     }

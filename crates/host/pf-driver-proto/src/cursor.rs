@@ -58,15 +58,20 @@ pub struct CursorShm {
     pub _reserved: u32,
 }
 
-/// Straight-alpha RGBA for a pixel that XORs (inverts) the screen. No blend can honor an
-/// inversion; translucent mid-gray stays visible over dark and light content. Every
-/// cursor rasteriser on either side of the driver boundary draws invert as this.
+/// Straight-alpha RGBA for a pixel that XORs (inverts) the screen, where only an alpha blend
+/// draws the shape: a client's own pointer, and a target whose values go past white. Translucent
+/// mid-gray stays visible over dark and light content. An 8-bit target draws
+/// [`ShapeRgba::invert`] instead.
 pub const INVERT_RGBA: [u8; 4] = [0x80, 0x80, 0x80, 0xB4];
 
 /// One shape as straight-alpha RGBA, `w * h * 4` bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShapeRgba {
+    /// An inverting pixel is [`INVERT_RGBA`] here.
     pub rgba: alloc::vec::Vec<u8>,
+    /// The inverting pixels alone, same size: the colour each XORs the screen with, alpha `0xFF`,
+    /// and all zero elsewhere. Empty for a shape that inverts nothing.
+    pub invert: alloc::vec::Vec<u8>,
     pub w: u32,
     pub h: u32,
     pub hot_x: u32,
@@ -108,12 +113,13 @@ pub fn shape_extent(hdr: &CursorShm) -> (usize, usize, usize) {
 /// [`shape_extent`]) into straight RGBA. ALPHA is BGRA (swap R↔B). MASKED_COLOR: `alpha ==
 /// 0` is opaque color; `0xFF` XORs the screen with the color. XOR with black is the
 /// transparent field around a monochrome shape (the I-beam is mostly that); XOR with
-/// anything else is an inversion, drawn as [`INVERT_RGBA`].
+/// anything else is an inversion ([`INVERT_RGBA`], [`ShapeRgba::invert`]).
 #[must_use]
 pub fn shape_rgba(hdr: &CursorShm, raw: &[u8]) -> ShapeRgba {
     let (width, rows, pitch) = shape_extent(hdr);
     let masked = hdr.cursor_type == CURSOR_TYPE_MASKED_COLOR;
     let mut rgba = alloc::vec::Vec::with_capacity(width * rows * 4);
+    let mut invert = alloc::vec::Vec::new();
     for y in 0..rows {
         let row = raw.get(y * pitch..).unwrap_or(&[]);
         for x in 0..width {
@@ -129,6 +135,9 @@ pub fn shape_rgba(hdr: &CursorShm, raw: &[u8]) -> ShapeRgba {
                 } else if (r, g, b) == (0, 0, 0) {
                     rgba.extend_from_slice(&[0, 0, 0, 0]);
                 } else {
+                    invert.resize(width * rows * 4, 0);
+                    let at = rgba.len();
+                    invert[at..at + 4].copy_from_slice(&[r, g, b, 0xFF]);
                     rgba.extend_from_slice(&INVERT_RGBA);
                 }
             } else {
@@ -138,6 +147,7 @@ pub fn shape_rgba(hdr: &CursorShm, raw: &[u8]) -> ShapeRgba {
     }
     ShapeRgba {
         rgba,
+        invert,
         w: width as u32,
         h: rows as u32,
         hot_x: hdr.hot_x.min(width.saturating_sub(1) as u32),
@@ -221,6 +231,7 @@ mod tests {
         let s = shape_rgba(&hdr, &raw);
         assert_eq!(s.rgba, [3, 2, 1, 4, 7, 6, 5, 8]);
         assert_eq!((s.w, s.h, s.hot_x, s.hot_y), (2, 1, 1, 0));
+        assert!(s.invert.is_empty(), "an alpha shape inverts nothing");
         let masked = CursorShm {
             cursor_type: CURSOR_TYPE_MASKED_COLOR,
             width: 3,
@@ -229,10 +240,9 @@ mod tests {
         // Opaque colour, an inversion pixel, and the XOR-with-black field around a
         // monochrome shape — which must stay transparent, or an I-beam is a gray block.
         let raw = [1u8, 2, 3, 0, 5, 6, 7, 0xFF, 0, 0, 0, 0xFF];
-        assert_eq!(
-            shape_rgba(&masked, &raw).rgba,
-            [3, 2, 1, 0xFF, 0x80, 0x80, 0x80, 0xB4, 0, 0, 0, 0]
-        );
+        let s = shape_rgba(&masked, &raw);
+        assert_eq!(s.rgba, [3, 2, 1, 0xFF, 0x80, 0x80, 0x80, 0xB4, 0, 0, 0, 0]);
+        assert_eq!(s.invert, [0, 0, 0, 0, 7, 6, 5, 0xFF, 0, 0, 0, 0]);
         // Short rows read as transparent; an oversized header stays inside the section.
         assert_eq!(
             shape_rgba(&hdr, &[9, 9, 9, 9]).rgba,

@@ -159,6 +159,7 @@ impl CursorCell {
                 hot_x: s.hot_x,
                 hot_y: s.hot_y,
                 rgba: Arc::new(s.rgba),
+                invert: Arc::new(s.invert),
                 serial: hdr.shape_id,
                 visible,
             });
@@ -200,6 +201,7 @@ mod tests {
             hot_x: 0,
             hot_y: 0,
             rgba: vec![255; 16],
+            invert: Vec::new(),
         }
     }
 
