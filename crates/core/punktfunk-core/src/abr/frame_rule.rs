@@ -342,16 +342,21 @@ fn percentile(values: impl Iterator<Item = f64>, p: f64) -> Option<f64> {
 #[derive(Clone, Debug, Default)]
 struct Behind {
     delays: VecDeque<f64>,
+    /// Of the same frames: whether each was read too slowly for a full frame at the known speed
+    /// to fit into the interval. `None` for one with too few packets to time.
+    slower: VecDeque<Option<bool>>,
     /// The level of the last cut or noted rise, the last frame sent before it, and later frames
     /// seen.
     cut: Option<(f64, u64, usize)>,
 }
 
 impl Behind {
-    fn push(&mut self, half: usize, index: u64, delay_us: f64) {
+    fn push(&mut self, half: usize, index: u64, delay_us: f64, slower: Option<bool>) {
         self.delays.push_back(delay_us);
+        self.slower.push_back(slower);
         while self.delays.len() > 2 * half {
             self.delays.pop_front();
+            self.slower.pop_front();
         }
         if let Some((_, before, seen)) = &mut self.cut {
             *seen += usize::from(index > *before);
@@ -368,9 +373,29 @@ impl Behind {
             .or_else(|| percentile(self.delays.iter().take(half).copied(), 0.5))
     }
 
+    /// Whether at least half of the newest half's timed frames were read slower. A link that stood
+    /// still hands over what waited at its old speed. `None` where no frame was timed.
+    fn reads_slower(&self, half: usize) -> Option<bool> {
+        let timed = || self.slower.iter().rev().take(half).flatten();
+        let slow = timed().filter(|slow| **slow).count();
+        (timed().count() > 0).then(|| 2 * slow >= timed().count())
+    }
+
     /// Level of the newest half and its rise, when the rise is more than the path's own jitter.
+    /// `None` for one that a stall left behind.
     fn rise(&self, c: &Clock) -> Option<(f64, f64)> {
         if self.delays.len() < 2 * c.half {
+            return None;
+        }
+        // The queue a stall leaves gets shorter with every frame. One that other traffic fills
+        // grows, though the frames in it are read at full speed.
+        let newest = *self.delays.back()?;
+        let grows = self
+            .delays
+            .iter()
+            .skip(c.half)
+            .all(|delay| *delay <= newest);
+        if self.reads_slower(c.half) == Some(false) && !grows {
             return None;
         }
         let before = || self.delays.iter().take(c.half).copied();
@@ -944,6 +969,8 @@ impl Session {
         let f = self.flight[at].clone();
         let c = self.clock(now_us);
         let (mut sample, stretched) = self.sample(&f.sent, r);
+        let timed = r.after_first >= TIMED_PACKETS * f.sent.packet();
+        let slower = timed.then_some(sample > f.cost / LINK_SHARE);
         self.last_report_us = Some(now_us);
         self.silences = 0;
         self.report_delays.push_back(now_us - f.sent.end_us());
@@ -996,7 +1023,8 @@ impl Session {
         let mut late = None;
         if let Some(first_us) = r.first_us {
             let transit = first_us - f.sent.start_us();
-            self.lateness.push(c.half, r.index, transit - f.backlog_us);
+            let delay_us = transit - f.backlog_us;
+            self.lateness.push(c.half, r.index, delay_us, slower);
             late = self.lateness.rise(&c);
         }
         if let Some((level_us, rise_us)) = late {

@@ -2313,3 +2313,69 @@ fn h17_a_decoder_that_hitches_leaves_the_rate() {
         assert!(least >= 495.0, "{id}: {least}");
     }
 }
+
+/// Milliseconds a phone's Wi-Fi stood still, and those from one stall's end to the next: part of
+/// all stalls against the longest of that part.
+const STALL_MS: [(f64, f64); 9] = [
+    (0.0, 8.0),
+    (0.25, 12.0),
+    (0.5, 20.0),
+    (0.75, 27.0),
+    (0.9, 44.0),
+    (0.96, 95.0),
+    (0.99, 244.0),
+    (0.998, 789.0),
+    (1.0, 1853.0),
+];
+const STALL_GAP_MS: [(f64, f64); 9] = [
+    (0.0, 0.0),
+    (0.1, 16.0),
+    (0.25, 46.0),
+    (0.5, 88.0),
+    (0.75, 105.0),
+    (0.9, 215.0),
+    (0.96, 292.0),
+    (0.99, 418.0),
+    (1.0, 793.0),
+];
+
+/// A link of 320 Mbit/s that stands still as that phone's did, in stalls longer than `over_ms`.
+fn stalling_link(id: &'static str, over_ms: f64) -> Scenario {
+    let mut rng = Rng(0x5EED);
+    let mut draw = |of: &[(f64, f64)]| {
+        let part = rng.unit();
+        let at = of.partition_point(|x| x.0 <= part);
+        let (low, high) = (of[at - 1], of[at]);
+        low.1 + (high.1 - low.1) * (part - low.0) / (high.0 - low.0)
+    };
+    let mut sc = instant_decoder(scenario(id, 120.0, 500.0, 320.0));
+    (sc.depth_us, sc.secs) = (2e6, 60.0);
+    let mut from = 0.0;
+    while from < sc.secs {
+        from += draw(&STALL_GAP_MS) / 1e3;
+        let ms = draw(&STALL_MS);
+        if ms > over_ms {
+            sc.pauses.push((from, from + ms / 1e3, 0.0));
+        }
+        from += ms / 1e3;
+    }
+    sc
+}
+
+/// The rate a stalling link keeps, and the part of the time at the least rate. Without a stall the
+/// link carries 224 Mbit/s.
+fn stalled(id: &'static str, over_ms: f64) -> [f64; 2] {
+    let sc = stalling_link(id, over_ms);
+    let rows = &run(&sc)[0];
+    let rate = rates(rows, 2.0, sc.secs);
+    let least = share_of(between(rows, 2.0, sc.secs), |d| d.rate_bps < 10e6);
+    println!("{id}: {rate:.0} Mbit/s, {least:.3} at the least");
+    [rate, least]
+}
+
+#[test]
+fn a_link_that_stalls_keeps_its_rate() {
+    let [rate, least] = stalled("W-stalls", 0.0);
+    assert!(rate >= 0.5 * 224.0, "{rate}");
+    assert!(least < 0.05, "{least}");
+}
