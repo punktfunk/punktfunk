@@ -207,7 +207,7 @@ impl ScreenView for PromptScreen {
         let Some((msg, pulse)) = self.list.taken(p, self.prompt.choices.len()) else {
             return false;
         };
-        self.run(msg, pulse, ctx, fx);
+        fx.cue = self.run(msg, pulse, ctx, fx);
         true
     }
 

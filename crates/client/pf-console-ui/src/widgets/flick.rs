@@ -19,6 +19,8 @@ pub struct Flick {
     /// The glide's speed, or the fling's while `flinging`.
     vel: f64,
     flinging: bool,
+    /// A finger pulled the page into an end since the last [`Self::tick`].
+    ended: bool,
     /// The viewport's and the content's heights, px; the owner sets both before `tick`.
     pub view_h: f64,
     pub content_h: f64,
@@ -61,19 +63,28 @@ impl Flick {
 
     /// A finger moved the page by `dy`: it follows at once, and the glide forgets its goal.
     fn drag(&mut self, dy: f64) {
-        self.scroll = (self.scroll - dy).clamp(0.0, self.max());
+        let to = self.scroll - dy;
+        self.scroll = to.clamp(0.0, self.max());
+        self.ended |= self.scroll != to;
         self.goal = self.scroll;
         self.vel = 0.0;
         self.flinging = false;
     }
 
     /// Coasts a fling or glides to the goal, and keeps both inside the content after a
-    /// relayout.
-    pub fn tick(&mut self, dt: f64) {
+    /// relayout. `true` when a finger's drag or fling ran into an end since the last call.
+    pub fn tick(&mut self, dt: f64) -> bool {
+        self.glide(dt);
+        std::mem::take(&mut self.ended)
+    }
+
+    fn glide(&mut self, dt: f64) {
         let max = self.max();
         if self.flinging {
             let before = self.scroll;
-            self.scroll = (self.scroll + self.vel * dt).clamp(0.0, max);
+            let to = self.scroll + self.vel * dt;
+            self.scroll = to.clamp(0.0, max);
+            self.ended |= self.scroll != to;
             self.vel *= (-FLING_DECAY * dt).exp();
             if self.scroll == before || self.vel.abs() < 20.0 {
                 self.vel = 0.0;
@@ -202,14 +213,15 @@ mod tests {
             dy: -100.0,
         }));
         assert_eq!((f.scroll, f.goal()), (100.0, 100.0));
-        f.pan(pan(PointerKind::Fling {
-            vx: 0.0,
-            vy: -2000.0,
-        }));
-        for _ in 0..300 {
-            f.tick(1.0 / 60.0);
-        }
+        let fling = |vy| pan(PointerKind::Fling { vx: 0.0, vy });
+        f.pan(fling(-2000.0));
+        assert!(!(0..300).any(|_| f.tick(1.0 / 60.0)), "in range: no end");
         assert!(f.scroll > 100.0 && f.scroll <= 2400.0, "{}", f.scroll);
         assert_eq!(f.scroll, f.goal());
+        // Back past the top: the fling runs into the end, and a drag there leans on it.
+        f.pan(fling(9000.0));
+        assert!((0..300).any(|_| f.tick(1.0 / 60.0)));
+        f.pan(pan(PointerKind::Pan { dx: 0.0, dy: 9.0 }));
+        assert!(f.tick(1.0 / 60.0) && !f.tick(1.0 / 60.0));
     }
 }

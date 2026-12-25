@@ -38,6 +38,7 @@ mod dial_end;
 mod dump_sides_board;
 mod dump_sides_map;
 mod dump_sides_window;
+mod feel;
 mod launch_hold;
 mod legend;
 mod plates;

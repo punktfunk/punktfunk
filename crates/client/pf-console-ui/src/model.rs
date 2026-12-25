@@ -355,6 +355,8 @@ struct ConsoleState {
     /// One-shot toast. The shell `take`s it on the next sync — unlike [`PairPhase`]
     /// there is no modal state, so a take-once string is the whole protocol.
     notice: Option<String>,
+    /// Whether the host took or refused what the waiting notice answers, where it answers one.
+    answered: Option<bool>,
     /// The host's sentence for the held launch it did not start, taken on the next sync.
     launch_refused: Option<String>,
     /// The answer to the last [`ConsoleCmd::LaunchLocal`], taken on the next sync.
@@ -846,7 +848,18 @@ impl ConsoleShared {
 
     /// One-shot toast. A newer notice replaces an unshown older one.
     pub fn set_notice(&self, text: String) {
-        self.own.lock().unwrap().notice = Some(text);
+        let mut s = self.own.lock().unwrap();
+        (s.notice, s.answered) = (Some(text), None);
+    }
+
+    /// [`Self::set_notice`] for a host's answer: `done` when it took the ask, else it refused.
+    pub fn set_answer(&self, text: String, done: bool) {
+        let mut s = self.own.lock().unwrap();
+        (s.notice, s.answered) = (Some(text), Some(done));
+    }
+
+    pub(crate) fn take_answered(&self) -> Option<bool> {
+        self.own.lock().unwrap().answered.take()
     }
 
     pub(crate) fn take_notice(&self) -> Option<String> {

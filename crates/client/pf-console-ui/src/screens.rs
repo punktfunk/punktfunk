@@ -382,15 +382,21 @@ impl TextEntry {
 
     /// A pointer while a field is open over `text`. `None` when the device's keyboard types:
     /// no tray, so the screen's rows take it. The raised tray is modal: a press outside it
-    /// closes the field, and a hover outside is `Some(None)`, which nothing takes.
+    /// closes the field, and a hover outside is `Some(None)`, which nothing takes. `cue` is
+    /// what the press plays ([`Outbox::cue`]).
     pub(crate) fn pointer(
         &mut self,
         p: Pointer,
         device: &Device,
         text: &mut String,
         admits: impl Fn(&str, char) -> bool,
+        cue: &mut Option<MenuPulse>,
     ) -> Option<Option<Entry>> {
-        (!self.system(device)).then(|| self.keyboard.edit_pointer(p, text, admits))
+        (!self.system(device)).then(|| {
+            let (entry, pulse) = self.keyboard.edit_pointer(p, text, admits)?;
+            *cue = pulse;
+            Some(entry)
+        })
     }
 
     /// Steps the tray toward up while a field is `open`, down otherwise. Once a frame.
@@ -567,6 +573,9 @@ pub(crate) enum Nav {
 /// Per-event asks of the shell, applied after dispatch — no re-entrant stack mutation.
 #[derive(Default)]
 pub(crate) struct Outbox {
+    /// What a press by pointer did, as the pad's press would play it. The shell plays it for a
+    /// finger; [`ScreenView::menu`] returns its cue instead.
+    pub cue: Option<MenuPulse>,
     pub nav: Option<Nav>,
     pub connect: Option<ConnectIntent>,
     /// The password prompt's unlock: `connect` dials with it, past the profile and seat checks.

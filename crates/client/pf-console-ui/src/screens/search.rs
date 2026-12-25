@@ -116,26 +116,26 @@ impl ScreenView for SearchScreen {
 
     /// A press outside the tray closes it; the row underneath is not activated.
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let tray = self
-            .editing
-            .then(|| (self.keyboard).pointer(p, ctx.device, &mut self.query, Self::admits));
+        let tray = self.editing.then(|| {
+            let (query, cue) = (&mut self.query, &mut fx.cue);
+            (self.keyboard).pointer(p, ctx.device, query, Self::admits, cue)
+        });
         if let Some(entry) = tray.flatten() {
             match entry {
                 None => return false,
                 Some(Entry::Stay) => {}
                 Some(Entry::Close) => self.editing = false,
-                Some(Entry::Done) => {
-                    self.search(fx);
-                }
+                Some(Entry::Done) => fx.cue = self.search(fx),
             }
             return true;
         }
-        let Some((msg, _)) = self.list.taken(p, ROWS) else {
+        let Some((msg, pulse)) = self.list.taken(p, ROWS) else {
             return false;
         };
-        if matches!(msg, ListMsg::Activate) {
-            self.activate(fx);
-        }
+        fx.cue = match msg {
+            ListMsg::Activate => self.activate(fx),
+            _ => pulse,
+        };
         true
     }
 

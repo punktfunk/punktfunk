@@ -83,7 +83,7 @@ impl PinHostsScreen {
             preset_id: self.preset_id.clone(),
             pin: target,
         });
-        Some(MenuPulse::Move)
+        Some(MenuPulse::Toggle(target))
     }
 }
 
@@ -103,7 +103,7 @@ impl ScreenView for PinHostsScreen {
         let Some((msg, pulse)) = self.list.taken(p, indices.len()) else {
             return false;
         };
-        self.toggle(msg, pulse, &indices, ctx, fx);
+        fx.cue = self.toggle(msg, pulse, &indices, ctx, fx);
         true
     }
 
@@ -218,7 +218,8 @@ mod tests {
         };
         let mut s = PinHostsScreen::new("p1".into(), "Work".into());
         let mut fx = Outbox::default();
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        let pulse = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        assert_eq!(pulse, Some(MenuPulse::Toggle(true)));
         assert_eq!(
             fx.cmds,
             vec![ConsoleCmd::SetPin {

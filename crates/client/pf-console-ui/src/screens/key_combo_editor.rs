@@ -179,11 +179,18 @@ impl KeyComboEditorScreen {
         match row {
             ROW_NAME => self.editing_name = true,
             ROW_KEY => self.open_keys(),
-            r if (ROW_MODS..ROW_SAVE).contains(&r) => self.draft.chord.mods[r - ROW_MODS] ^= true,
+            r if (ROW_MODS..ROW_SAVE).contains(&r) => {
+                let on = &mut self.draft.chord.mods[r - ROW_MODS];
+                *on = !*on;
+                return Some(MenuPulse::Toggle(*on));
+            }
             ROW_SAVE => self.save(ctx, fx),
             _ => self.remove(ctx, fx),
         }
-        Some(MenuPulse::Confirm)
+        Some(match self.picking_key {
+            true => MenuPulse::Open,
+            false => MenuPulse::Confirm,
+        })
     }
 
     /// Modifier rows: Left Off, Right On — same grammar as settings. Already-there recoils.
@@ -197,7 +204,7 @@ impl KeyComboEditorScreen {
             return Some(MenuPulse::Boundary);
         }
         *on = want;
-        Some(MenuPulse::Move)
+        Some(MenuPulse::Toggle(want))
     }
 
     fn take_pick(&mut self, msg: TrayMsg) -> Option<MenuPulse> {
@@ -209,7 +216,7 @@ impl KeyComboEditorScreen {
             }
             TrayMsg::Close => {
                 self.picking_key = false;
-                Some(MenuPulse::Confirm)
+                Some(MenuPulse::Back)
             }
             TrayMsg::None => None,
         }
@@ -267,9 +274,10 @@ impl ScreenView for KeyComboEditorScreen {
     }
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let tray = self
-            .editing_name
-            .then(|| (self.keyboard).pointer(p, ctx.device, &mut self.draft.label, Self::admits));
+        let tray = self.editing_name.then(|| {
+            let (label, cue) = (&mut self.draft.label, &mut fx.cue);
+            (self.keyboard).pointer(p, ctx.device, label, Self::admits, cue)
+        });
         if let Some(entry) = tray.flatten() {
             if entry.is_some_and(|e| e != Entry::Stay) {
                 self.editing_name = false;
@@ -279,27 +287,22 @@ impl ScreenView for KeyComboEditorScreen {
         if self.picking_key {
             if !self.keys.covers(p) {
                 if p.press() {
-                    self.picking_key = false;
+                    fx.cue = self.take_pick(TrayMsg::Close);
                     return true;
                 }
                 return false;
             }
             let (msg, _) = self.keys.pointer(p);
-            self.take_pick(msg);
+            fx.cue = self.take_pick(msg);
             return true;
         }
-        let (msg, _) = self.list.pointer(p, row_count(&self.draft));
-        match msg {
-            ListMsg::Activate => {
-                self.activate(self.list.cursor, ctx, fx);
-                true
-            }
-            ListMsg::Adjust(d) => {
-                self.adjust(self.list.cursor, d);
-                true
-            }
-            ListMsg::None => false,
-        }
+        let (msg, pulse) = self.list.pointer(p, row_count(&self.draft));
+        fx.cue = match msg {
+            ListMsg::Activate => self.activate(self.list.cursor, ctx, fx),
+            ListMsg::Adjust(d) => self.adjust(self.list.cursor, d),
+            ListMsg::None => pulse,
+        };
+        msg != ListMsg::None
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {

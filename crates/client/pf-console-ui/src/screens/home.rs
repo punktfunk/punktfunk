@@ -520,7 +520,7 @@ impl ScreenView for HomeScreen {
             let up = ev == MenuEvent::Move(MenuDir::Up) && shelf.at_top();
             if up || ev == MenuEvent::Back {
                 self.go_up(up);
-                return Some(MenuPulse::Move);
+                return Some(if up { MenuPulse::Move } else { MenuPulse::Back });
             }
             return shelf.menu(ev, ctx, fx);
         }
@@ -540,9 +540,13 @@ impl ScreenView for HomeScreen {
                 MenuEvent::Move(MenuDir::Left | MenuDir::Right) => {
                     return Some(MenuPulse::Boundary)
                 }
-                MenuEvent::Move(MenuDir::Up) | MenuEvent::Back => {
+                MenuEvent::Move(MenuDir::Up) => {
                     self.verb = None;
                     return Some(MenuPulse::Move);
+                }
+                MenuEvent::Back => {
+                    self.verb = None;
+                    return Some(MenuPulse::Back);
                 }
                 MenuEvent::Move(MenuDir::Down) => return self.go_below(ctx.hosts),
                 MenuEvent::Confirm => {
@@ -647,6 +651,7 @@ impl ScreenView for HomeScreen {
                         ..p
                     };
                     shelf.pointer(take_focus, ctx, fx);
+                    fx.cue = Some(MenuPulse::Move);
                     return true;
                 }
             }
@@ -665,7 +670,7 @@ impl ScreenView for HomeScreen {
             self.verb = Some(i);
             return match p.kind {
                 PointerKind::Press => {
-                    self.menu(MenuEvent::Confirm, ctx, fx);
+                    fx.cue = self.menu(MenuEvent::Confirm, ctx, fx);
                     true
                 }
                 PointerKind::Move => moved,
@@ -675,7 +680,7 @@ impl ScreenView for HomeScreen {
         let len = self.keys.len();
         match p.kind {
             PointerKind::Scroll { up } => {
-                self.step(if up { -1 } else { 1 }, len, false);
+                fx.cue = self.step(if up { -1 } else { 1 }, len, false);
                 true
             }
             // Hover focuses, so the press that follows is the one that OPENS the card rather
@@ -692,12 +697,13 @@ impl ScreenView for HomeScreen {
             PointerKind::Press => match self.pick(p, len) {
                 Some(i) if i == self.cursor as usize => {
                     self.verb = None;
-                    self.menu(MenuEvent::Confirm, ctx, fx);
+                    fx.cue = self.menu(MenuEvent::Confirm, ctx, fx);
                     true
                 }
                 Some(i) => {
                     self.cursor = i as i32;
                     self.verb = None;
+                    fx.cue = Some(MenuPulse::Move);
                     true
                 }
                 None => false,

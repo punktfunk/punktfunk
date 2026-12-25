@@ -461,6 +461,8 @@ pub(crate) struct Shell {
     pub(crate) last_k: f64,
     /// Finger state. The stream overlay resets it while the ring owns the pointer.
     pub(crate) touch: Touch,
+    /// A finger's drag is under way and has not played an end yet ([`Self::cue_end`]).
+    pull: bool,
     pub(crate) gpu_cache_bytes: usize,
     t0: Instant,
     last_frame: Option<Instant>,
@@ -575,6 +577,7 @@ impl Shell {
             last_full: (0.0, 0.0),
             last_k: 1.0,
             touch: Touch::default(),
+            pull: false,
             gpu_cache_bytes: opts.gpu_cache_bytes,
             t0: Instant::now(),
             last_frame: None,
@@ -624,7 +627,10 @@ impl Shell {
         use pf_client_core::console::PointerInput;
         self.last_input = Instant::now();
         match input {
-            PointerInput::Down { touch, .. } => self.hands = touch.then_some(Hands::Body),
+            PointerInput::Down { touch, .. } => {
+                self.hands = touch.then_some(Hands::Body);
+                self.pull = false;
+            }
             PointerInput::Wheel { .. } => self.hands = None,
             _ => {}
         }
@@ -667,10 +673,7 @@ impl Shell {
             SessionPhase::Streaming => self.session_streaming(),
             SessionPhase::Ended(outcome) => self.session_ended(outcome),
             SessionPhase::Reconnecting(msg) => self.session_reconnecting(msg),
-            SessionPhase::LaunchRefused(line) => {
-                self.console.set_launch_refused(line.into());
-                self.cue(MenuPulse::Fail);
-            }
+            SessionPhase::LaunchRefused(line) => self.console.set_launch_refused(line.into()),
         }
     }
 
@@ -806,7 +809,13 @@ impl Shell {
         self.show_toast_kind(text, ToastKind::Info);
     }
 
+    /// A toast that says a result plays it too.
     fn show_toast_kind(&mut self, text: String, kind: ToastKind) {
+        match kind {
+            ToastKind::Info => {}
+            ToastKind::Success => self.cue(MenuPulse::Success),
+            ToastKind::Error => self.cue(MenuPulse::Fail),
+        }
         self.toast = Some(Toast {
             text,
             at: self.t(),
@@ -829,6 +838,11 @@ impl Shell {
     pub(crate) fn sync(&mut self) {
         self.backdrop.sync(&self.settings);
         self.sync_hosts();
+        match self.console.take_answered() {
+            Some(true) => self.cue(MenuPulse::Success),
+            Some(false) => self.cue(MenuPulse::Fail),
+            None => {}
+        }
         if let Some(text) = self.console.take_notice() {
             self.show_toast(text);
         }
@@ -1084,6 +1098,9 @@ impl Shell {
                 }
                 if matches!(phase, PairPhase::Failed(_)) {
                     self.console.settle_pair(&req);
+                    if top_is_ours {
+                        self.cue(MenuPulse::Fail);
+                    }
                 }
             }
         }
@@ -1091,10 +1108,15 @@ impl Shell {
 
     /// Mirrors the wake and speed slots. A woken host with `then_connect` goes straight into
     /// its connect, once: the slot is cleared here, and a late status for that wake is dropped.
-    /// The connect is the one that waited, else the host's own.
+    /// The connect is the one that waited, else the host's own. A result plays once, as it
+    /// lands.
     fn sync_wake(&mut self) {
+        let before = self.card_result();
         self.wake = self.console.wake();
         self.speed = self.console.speed();
+        if let Some(result) = self.card_result().filter(|r| Some(*r) != before) {
+            self.cue(result);
+        }
         let waiting = self.waking.take();
         if let Some(w) = &self.wake {
             if w.online {
@@ -1115,6 +1137,18 @@ impl Shell {
             } else {
                 self.waking = waiting;
             }
+        }
+    }
+
+    /// The result the wake or the speed card shows: none while it still works.
+    fn card_result(&self) -> Option<MenuPulse> {
+        let speed = self.speed.as_ref().map(|s| &s.phase);
+        match (&self.wake, speed) {
+            (Some(w), _) if w.online => Some(MenuPulse::Success),
+            (Some(w), _) if w.timed_out => Some(MenuPulse::Fail),
+            (None, Some(SpeedPhase::Done { .. })) => Some(MenuPulse::Success),
+            (None, Some(SpeedPhase::Failed(_))) => Some(MenuPulse::Fail),
+            _ => None,
         }
     }
 
@@ -1244,7 +1278,7 @@ impl Shell {
                 return Some(MenuPulse::Boundary);
             };
             if self.switch_tab(tab) {
-                return Some(MenuPulse::Move);
+                return Some(MenuPulse::Tab);
             }
         }
     }
@@ -1525,8 +1559,32 @@ impl Shell {
         if let Some((t0, false)) = self.ok_down {
             if self.t() - t0 >= HOLD_S {
                 self.ok_down = Some((t0, true));
-                self.handle_menu(MenuEvent::Secondary);
+                self.hold();
             }
+        }
+    }
+
+    /// A hold is the pad's Secondary. What it does plays as a hold; a refusal stays one.
+    fn hold(&mut self) {
+        if let Some(pulse) = self.handle_menu(MenuEvent::Secondary) {
+            self.cue(match pulse {
+                MenuPulse::Boundary => pulse,
+                _ => MenuPulse::Hold,
+            });
+        }
+    }
+
+    /// A press on what stands for a button: the button's event, and its cue for a finger.
+    fn tap(&mut self, ev: MenuEvent) {
+        if let Some(pulse) = self.handle_menu(ev) {
+            self.cue(pulse);
+        }
+    }
+
+    /// The end of what a finger pulls plays once per pull, however long it leans on it.
+    fn cue_end(&mut self) {
+        if std::mem::take(&mut self.pull) {
+            self.cue(MenuPulse::Boundary);
         }
     }
 
@@ -1546,12 +1604,8 @@ impl Shell {
         self.sync();
         if let Some(map) = &mut self.map {
             let action = map.menu(ev);
-            self.map_did(action);
-            return match (action, ev) {
-                (Some(_), _) => Some(MenuPulse::Confirm),
-                (None, MenuEvent::Move(_)) => Some(MenuPulse::Move),
-                (None, _) => None,
-            };
+            let moved = matches!(ev, MenuEvent::Move(_)).then_some(MenuPulse::Move);
+            return self.map_did(action).or(moved);
         }
         if let Some(t) = self.takeover() {
             return self.takeover_menu(t, ev);
@@ -1562,7 +1616,7 @@ impl Shell {
         if !matches!(self.motion, Motion::None) {
             if ev == MenuEvent::Back {
                 if self.nav_back() {
-                    return Some(MenuPulse::Confirm);
+                    return Some(MenuPulse::Back);
                 }
             } else if self.nav_pos() < NAV_INPUT_OPENS {
                 return None;
@@ -1573,6 +1627,7 @@ impl Shell {
         }
 
         let mut fx = Outbox::default();
+        let was_editing = self.editing();
         let pulse = {
             let (mut ctx, top) = self.ctx_and_top();
             top.view_mut().menu(ev, &mut ctx, &mut fx)
@@ -1583,12 +1638,38 @@ impl Shell {
             && matches!(pulse, Some(MenuPulse::Boundary) | None)
             && fx.nav.is_none()
             && !self.stack[0].view().editing();
-        self.apply(fx);
+        fx.cue = pulse;
+        let pulse = self.apply_felt(fx, was_editing, ev == MenuEvent::Back);
         if to_strip {
             self.strip_focus = true;
             return Some(MenuPulse::Move);
         }
         pulse
+    }
+
+    /// Applies what a screen asked and names the cue. What the press led to outranks the
+    /// screen's own cue: a connect, a screen, a takeover or a keyboard that opened, another
+    /// tab, a screen that closed. A refused entry stays one though its field opens again, and
+    /// an act that closes its screen keeps the act's cue.
+    fn apply_felt(&mut self, fx: Outbox, was_editing: bool, back: bool) -> Option<MenuPulse> {
+        let (cue, tab) = (fx.cue, self.tab);
+        let launches = fx.connect.is_some();
+        let opens = matches!(fx.nav, Some(Nav::Push(_) | Nav::Replace(_)));
+        let closes = matches!(fx.nav, Some(Nav::Pop)) && (back || cue.is_none());
+        self.apply(fx);
+        if launches {
+            Some(MenuPulse::Launch)
+        } else if cue == Some(MenuPulse::Fail) {
+            cue
+        } else if opens || self.takeover().is_some() || (self.editing() && !was_editing) {
+            Some(MenuPulse::Open)
+        } else if self.tab != tab {
+            Some(MenuPulse::Tab)
+        } else if closes {
+            Some(MenuPulse::Back)
+        } else {
+            cue
+        }
     }
 
     /// A menu event while takeover `t` owns the input. B drops every card; the launch
@@ -1663,13 +1744,17 @@ impl Shell {
             }
             _ => return None,
         }
-        Some(MenuPulse::Confirm)
+        Some(match ev {
+            MenuEvent::Back => MenuPulse::Back,
+            _ => MenuPulse::Confirm,
+        })
     }
 
     /// Mouse and touch, device pixels. `true` = consumed.
     ///
     /// Same modal/motion precedence as [`Self::handle_menu`]. The hint bar, a screen's or a
-    /// takeover card's, sits above the screens: a pointer has no face buttons.
+    /// takeover card's, sits above the screens: a pointer has no face buttons. What a finger
+    /// does plays through [`Self::cue`]; a mouse has no hands to play it in.
     pub(crate) fn pointer(&mut self, p: Pointer) -> bool {
         self.sync();
         // Surface pixels → last frame's safe-area space.
@@ -1680,7 +1765,9 @@ impl Shell {
         };
         if let Some(map) = &mut self.map {
             let action = map.pointer(p);
-            self.map_did(action);
+            if let Some(pulse) = self.map_did(action) {
+                self.cue(pulse);
+            }
             return true;
         }
         // A takeover swallows every pointer event: clicking through a connect card onto
@@ -1688,12 +1775,12 @@ impl Shell {
         // the legend entry under it, else what the card takes anywhere.
         if self.takeover().is_some() {
             if p.kind == PointerKind::Back {
-                self.handle_menu(MenuEvent::Back);
+                self.tap(MenuEvent::Back);
             } else if p.press() {
                 let entry = self.hint_rects.iter().find(|(_, r)| p.hits(*r));
                 let ev = entry.and_then(|(key, _)| hint_event(*key));
                 if let Some(ev) = ev.or_else(|| self.card().and_then(|(_, c)| c.tap)) {
-                    self.handle_menu(ev);
+                    self.tap(ev);
                 }
             }
             return true;
@@ -1702,7 +1789,7 @@ impl Shell {
         // by accident.
         if p.kind == PointerKind::Back {
             if self.stack.len() > 1 {
-                self.handle_menu(MenuEvent::Back);
+                self.tap(MenuEvent::Back);
             }
             return true;
         }
@@ -1716,11 +1803,12 @@ impl Shell {
                     kind: PointerKind::Move,
                     ..p
                 });
-                self.handle_menu(MenuEvent::Secondary);
+                self.hold();
                 return true;
             }
             // A drag on a screen's menu list pans it; anywhere else it scrolls by ticks.
             PointerKind::PanStart { .. } | PointerKind::Pan { .. } | PointerKind::Fling { .. } => {
+                self.pull |= matches!(p.kind, PointerKind::PanStart { .. });
                 return self.stack.last_mut().is_some_and(|s| s.pan(p));
             }
             _ => {}
@@ -1728,7 +1816,7 @@ impl Shell {
         if p.press() {
             if let Some(&(key, _)) = self.hint_rects.iter().find(|(_, r)| p.hits(*r)) {
                 if let Some(ev) = hint_event(key) {
-                    self.handle_menu(ev);
+                    self.tap(ev);
                 }
                 self.map_asked |= key == crate::glyphs::HintKey::Menu;
                 return true;
@@ -1742,7 +1830,9 @@ impl Shell {
         if let Some(tab) = self.pill_at(p) {
             if p.press() {
                 self.strip_focus = false;
-                self.switch_tab(tab);
+                if self.switch_tab(tab) {
+                    self.cue(MenuPulse::Tab);
+                }
             }
             return true;
         }
@@ -1766,14 +1856,21 @@ impl Shell {
         TABS.into_iter().find(|t| render::pill_id(*t) == id)
     }
 
-    /// The top screen's turn at a pointer already in safe-area space.
+    /// The top screen's turn at a pointer already in safe-area space. A tap plays its cue; a
+    /// scroll tick only its end; a hover nothing.
     fn screen_pointer(&mut self, p: Pointer) -> bool {
         let mut fx = Outbox::default();
+        let was_editing = self.editing();
         let consumed = {
             let (mut ctx, top) = self.ctx_and_top();
             top.view_mut().pointer(p, &mut ctx, &mut fx)
         };
-        self.apply(fx);
+        let cue = self.apply_felt(fx, was_editing, false);
+        match (p.kind, cue) {
+            (PointerKind::Press | PointerKind::Release, Some(cue)) => self.cue(cue),
+            (PointerKind::Scroll { .. }, Some(MenuPulse::Boundary)) => self.cue_end(),
+            _ => {}
+        }
         consumed
     }
 
@@ -1861,7 +1958,8 @@ impl Shell {
 
     /// Opens the map over this console for `who`, on the likeliest move. Until it closes it
     /// takes every menu event, key and pointer this console hears: the run loop sends it only
-    /// the events of `who`. Nothing opens before [`Self::set_sides`].
+    /// the events of `who`. Nothing opens before [`Self::set_sides`]. A controller that asked
+    /// feels it open; so does a finger on the chip.
     pub(crate) fn open_map(
         &mut self,
         sides: &pf_client_core::sides::Sides,
@@ -1869,7 +1967,16 @@ impl Shell {
     ) {
         if let Some(split) = &self.split {
             self.map = Some(crate::screens::map::Map::open(sides, split, who));
+            self.map_opened(who);
         }
+    }
+
+    fn map_opened(&mut self, who: pf_client_core::sides::Who) {
+        self.hands = match who {
+            pf_client_core::sides::Who::Pad(_) => Some(Hands::Pad),
+            pf_client_core::sides::Who::Keyboard => self.hands.filter(|h| *h == Hands::Body),
+        };
+        self.cue(MenuPulse::Open);
     }
 
     /// Who the open map is for; `None` while it is closed.
@@ -1894,17 +2001,21 @@ impl Shell {
     }
 
     /// The map answered a press: any action but a stack closes it. The action waits for the
-    /// run loop where a host set sides; the one-stream map answers nobody.
-    fn map_did(&mut self, action: Option<crate::screens::map::MapAction>) {
-        let Some(action) = action else {
-            return;
-        };
-        if action != crate::screens::map::MapAction::Stack {
+    /// run loop where a host set sides; the one-stream map answers nobody. Its cue is an act's,
+    /// or Back's where the map only closes.
+    fn map_did(&mut self, action: Option<crate::screens::map::MapAction>) -> Option<MenuPulse> {
+        use crate::screens::map::MapAction;
+        let action = action?;
+        if action != MapAction::Stack {
             self.map = None;
         }
         if self.split.is_some() {
             self.map_actions.push_back(action);
         }
+        Some(match action {
+            MapAction::Cancel => MenuPulse::Back,
+            _ => MenuPulse::Confirm,
+        })
     }
 
     /// ☰ on a device that plays one stream, whose host sets no sides: the map that says so, for
@@ -1932,6 +2043,7 @@ impl Shell {
         }
         let split = crate::screens::map::Split::of(&sides, sides.keyboard(), |_| None);
         self.map = Some(crate::screens::map::Map::open(&sides, &split, who));
+        self.map_opened(who);
     }
 
     /// Committed text for the open field. It replaces any text in progress, and goes nowhere
@@ -2184,7 +2296,7 @@ impl Shell {
         }
         let exit = crate::screens::prompt::PromptScreen::exit();
         self.apply_nav(Nav::Push(Box::new(Screen::Prompt(exit))));
-        Some(MenuPulse::Confirm)
+        Some(MenuPulse::Open)
     }
 
     /// In-flight spring position. `1.0` when there is no transition, so
