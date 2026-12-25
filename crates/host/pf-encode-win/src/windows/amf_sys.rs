@@ -8,8 +8,7 @@
 //! `extern "C"` (`AMF_CDECL_CALL`).
 //!
 //! Layout is stable on every runtime at or above [`AMF_MIN_VERSION`] (1.4.30).
-//! `const` size/offset asserts below pin the PODs and the slots `amf.rs` calls, all but
-//! `AmfComponentVtbl::get_property`.
+//! `const` size/offset asserts below pin the PODs and the slots `amf.rs` calls.
 //! Evidence: `design/native-amf-encoder.md`.
 
 use std::ffi::c_void;
@@ -325,7 +324,9 @@ pub struct AmfComponentVtbl {
     pub query_output: unsafe extern "system" fn(*mut AmfComponent, *mut *mut AmfData) -> AmfResult,
     pub get_context: Slot,
     pub set_output_data_allocator_cb: Slot,
-    pub get_caps: Slot,
+    /// Header out-param is `AMFCaps**`, an `AMFPropertyStorage`. Mirrored as `AmfData`, whose
+    /// table starts with the same slots: only `release` and `get_property` may be called on it.
+    pub get_caps: unsafe extern "system" fn(*mut AmfComponent, *mut *mut AmfData) -> AmfResult,
     pub optimize: Slot,
 }
 
@@ -441,7 +442,7 @@ pub struct AmfPlaneVtbl {
 // Hand-written C mirror: a POD size miss or a shifted vtable slot is silent UB
 // (`amf.rs` dispatches by position). `AMF_MIN_VERSION` is a version number, not
 // a layout check. These `const` asserts (not `#[cfg(test)]`) are the defence; they
-// cover each table's total size and every slot `amf.rs` calls but the component's `get_property`.
+// cover each whole table's size and every slot `amf.rs` calls.
 
 const SLOT: usize = core::mem::size_of::<Slot>();
 
@@ -480,12 +481,14 @@ const _: () =
 const _: () = assert!(core::mem::size_of::<AmfComponentVtbl>() == slot(28));
 const _: () = assert!(core::mem::offset_of!(AmfComponentVtbl, release) == slot(1));
 const _: () = assert!(core::mem::offset_of!(AmfComponentVtbl, set_property) == slot(3));
+const _: () = assert!(core::mem::offset_of!(AmfComponentVtbl, get_property) == slot(4));
 const _: () = assert!(core::mem::offset_of!(AmfComponentVtbl, init) == slot(17));
 const _: () = assert!(core::mem::offset_of!(AmfComponentVtbl, terminate) == slot(19));
 const _: () = assert!(core::mem::offset_of!(AmfComponentVtbl, drain) == slot(20));
 const _: () = assert!(core::mem::offset_of!(AmfComponentVtbl, flush) == slot(21));
 const _: () = assert!(core::mem::offset_of!(AmfComponentVtbl, submit_input) == slot(22));
 const _: () = assert!(core::mem::offset_of!(AmfComponentVtbl, query_output) == slot(23));
+const _: () = assert!(core::mem::offset_of!(AmfComponentVtbl, get_caps) == slot(26));
 
 const _: () = assert!(core::mem::size_of::<AmfDataVtbl>() == slot(23));
 const _: () = assert!(core::mem::offset_of!(AmfDataVtbl, release) == slot(1));

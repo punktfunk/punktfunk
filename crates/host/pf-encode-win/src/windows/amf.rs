@@ -324,10 +324,18 @@ struct CodecProps {
     /// `SlicesPerFrame`, 1 by default. `None` on AV1, which has tiles.
     slices: Option<&'static HSTRING>,
     /// Intra-refresh: (units-per-slot, block edge px). AVC 16-px MBs, HEVC 64-px CTBs. `None` on
-    /// AV1 (mode enum only, no slot-size control).
+    /// AV1: its `Av1IntraRefreshMode` takes a count of stripes, not units per slot, and nothing
+    /// here sets it.
     intra_refresh: Option<(&'static HSTRING, u32)>,
     /// LTR-RFI property names, on every codec.
     ltr: Option<LtrProps>,
+    /// Left at the usage's own default, and read back into the open's log line: adaptive
+    /// quantization, the high-motion quality boost and the pre-encode pass.
+    adaptive_quant: &'static HSTRING,
+    motion_boost: &'static HSTRING,
+    pre_encode: &'static HSTRING,
+    /// `GetCaps`: the encoder can hand out a slice, on AV1 a tile, before the frame is done.
+    slice_output_cap: &'static HSTRING,
 }
 
 /// AMF LTR property names, codec-prefixed (AVC bare, HEVC `Hevc*`, AV1 `Av1*`). Two static at
@@ -402,6 +410,10 @@ fn codec_props(codec: Codec) -> CodecProps {
                 force_ltr_bitfield: h!("ForceLTRReferenceBitfield"),
                 ltr_mode: h!("LTRMode"),
             }),
+            adaptive_quant: h!("EnableVBAQ"),
+            motion_boost: h!("HighMotionQualityBoostEnable"),
+            pre_encode: h!("RateControlPreanalysisEnable"),
+            slice_output_cap: h!("SupportSliceOutput"),
         },
         Codec::H265 => CodecProps {
             component: h!("AMFVideoEncoderHW_HEVC"),
@@ -444,6 +456,10 @@ fn codec_props(codec: Codec) -> CodecProps {
                 force_ltr_bitfield: h!("HevcForceLTRReferenceBitfield"),
                 ltr_mode: h!("HevcLTRMode"),
             }),
+            adaptive_quant: h!("HevcEnableVBAQ"),
+            motion_boost: h!("HevcHighMotionQualityBoostEnable"),
+            pre_encode: h!("HevcRateControlPreAnalysisEnable"),
+            slice_output_cap: h!("HevcSupportSliceOutput"),
         },
         Codec::Av1 => CodecProps {
             component: h!("AMFVideoEncoderHW_AV1"),
@@ -486,6 +502,10 @@ fn codec_props(codec: Codec) -> CodecProps {
                 force_ltr_bitfield: h!("Av1ForceLTRReferenceBitfield"),
                 ltr_mode: h!("Av1LTRMode"),
             }),
+            adaptive_quant: h!("Av1AQMode"),
+            motion_boost: h!("Av1HighMotionQualityBoost"),
+            pre_encode: h!("Av1RateControlPreEncode"),
+            slice_output_cap: h!("AV1SupportTileOutput"),
         },
         Codec::PyroWave => unreachable!("PyroWave never opens the AMF backend"),
     }
@@ -713,6 +733,28 @@ impl Component {
         self.get_property(name)?.as_i64()
     }
 
+    /// `GetProperty` BOOL or INT64 as a number: a codec's switch may be either. `None` on decline.
+    fn get_prop_number(&self, name: &HSTRING) -> Option<i64> {
+        let v = self.get_property(name)?;
+        v.as_i64().or_else(|| v.as_bool().map(i64::from))
+    }
+
+    /// One BOOL of the component's capabilities. `None` when it reports none or has no such one.
+    fn get_cap_bool(&self, name: &HSTRING) -> Option<bool> {
+        let mut caps: *mut sys::AmfData = ptr::null_mut();
+        // SAFETY: live component; `caps` is a local out-param that holds one owned reference
+        // whenever AMF fills it.
+        let r = unsafe { ((*(*self.0).vtbl).get_caps)(self.0, &mut caps) };
+        if caps.is_null() {
+            return None;
+        }
+        // The guard only releases, and `get_property` is the other slot the two tables share.
+        let caps = OwnedData(caps);
+        (r == sys::AMF_OK)
+            .then(|| caps.get_property(name))??
+            .as_bool()
+    }
+
     /// `Init` at `format` (`AMF_SURFACE_*`) and `width`×`height`.
     fn init(&mut self, format: i32, width: i32, height: i32) -> sys::AmfResult {
         // SAFETY: live component, and `&mut self` means no other thread is inside it.
@@ -845,7 +887,7 @@ impl Drop for Ctx {
     }
 }
 
-/// Owned `AMFData*` (a surface, or an encoder output) — `Release` on drop.
+/// Owned `AMFData*` (a surface, a component's output, or its capabilities) — `Release` on drop.
 struct OwnedData(*mut sys::AmfData);
 
 impl OwnedData {
@@ -1770,6 +1812,10 @@ impl AmfEncoder {
             intra_refresh = live.ir_active,
             slices_asked = self.slices,
             slices_accepted = slices.unwrap_or(live.slices.into()),
+            slice_output = ?comp.get_cap_bool(self.props.slice_output_cap),
+            adaptive_quant = ?comp.get_prop_number(self.props.adaptive_quant),
+            motion_boost = ?comp.get_prop_number(self.props.motion_boost),
+            pre_encode = ?comp.get_prop_number(self.props.pre_encode),
             runtime = %format_args!(
                 "{}.{}.{}",
                 (lib.version >> 48) & 0xffff,
@@ -2474,7 +2520,8 @@ impl Encoder for AmfEncoder {
             supports_rfi: live.is_some_and(|l| l.ltr_active),
             chroma_444: false,
             intra_refresh: live.is_some_and(|l| l.ir_active),
-            // AMF emits no recovery-point SEI; host keeps the IDR path.
+            // AMF emits no recovery-point SEI and reports no wave position on an output, so no
+            // AU can say where a wave starts or closes: the host keeps the IDR path.
             intra_refresh_recovery: false,
             intra_refresh_period: 0,
             downscales_input: false,
