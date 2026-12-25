@@ -11,6 +11,7 @@ use anyhow::{anyhow, bail, Result};
 use pf_capture::{Capturer, ColourFacts, Feed, FirstFrame, Paced, PoolUse};
 use pf_frame::{CapturedFrame, PixelFormat};
 use pf_vr_proto::pose::Pose;
+use pf_vr_proto::shape::Shape;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
@@ -38,6 +39,8 @@ pub struct VrFrameMeta {
     /// ([`pf_vr_proto::msg::FrameReady::vr_pid`]).
     pub vr_pid: u32,
     pub generation: u32,
+    /// How the driver squeezed the frame. Neither number is over the session's strongest shape.
+    pub shape: Shape,
 }
 
 /// The source of one VR session. Dropping it ends the session on the driver.
