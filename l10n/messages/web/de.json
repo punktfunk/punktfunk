@@ -28,6 +28,7 @@
 	"automation_saved": "Automatisierung gespeichert",
 	"automation_save_failed": "Die Automatisierung konnte nicht gespeichert werden",
 	"automation_debounce_badge": "Mindestens {ms} ms Abstand",
+	"automation_hook_on": "Hook ist an: {action}",
 	"automation_elevated_badge": "Administrator",
 	"automation_field_elevated": "Als Administrator ausführen",
 	"automation_field_elevated_help": "Läuft mit den vollen Rechten des angemeldeten Administrators, ohne UAC-Abfrage.",

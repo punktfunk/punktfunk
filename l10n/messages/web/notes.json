@@ -18,6 +18,7 @@
 	"automation_saved": "Success toast after the hooks were saved to the host.",
 	"automation_save_failed": "Error line in the 'Save automation?' password dialog when saving fails and the host gave no reason of its own.",
 	"automation_debounce_badge": "Badge on a hook row. ms: whole milliseconds, the shortest time allowed between two runs of the hook, e.g. 500.",
+	"automation_hook_on": "Screen reader name of the checkbox on a hook row; ticked means the hook runs. action: the command line or webhook URL the hook runs.",
 	"automation_elevated_badge": "Badge on a hook row whose command runs with Windows administrator rights. Keep it short.",
 	"automation_field_elevated": "Checkbox in the hook dialog, for commands only: the command runs with Windows administrator rights.",
 	"automation_field_elevated_help": "Under the 'Run as administrator' checkbox. UAC is the Windows prompt that asks before a program gets administrator rights.",

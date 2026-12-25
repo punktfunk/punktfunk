@@ -19,6 +19,7 @@
 	"automation_saved": "Automatisation enregistrée",
 	"automation_save_failed": "Impossible d’enregistrer l’automatisation",
 	"automation_debounce_badge": "Au moins {ms} ms d’écart",
+	"automation_hook_on": "Hook activé : {action}",
 	"automation_elevated_badge": "Administrateur",
 	"automation_field_elevated": "Exécuter en tant qu’administrateur",
 	"automation_field_elevated_help": "S’exécute avec tous les droits de l’administrateur connecté, sans invite UAC.",

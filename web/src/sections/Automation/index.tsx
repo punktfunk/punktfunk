@@ -17,6 +17,7 @@ import { ROW, ROW_EXIT, ROW_GAP, staggerProps } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { apiErrorMessage } from "@/lib/errors";
 import { useLocale } from "@/lib/i18n";
 import { m } from "@/paraglide/messages";
@@ -110,17 +111,23 @@ const Automation: FC = () => {
 	const dirty =
 		hooks !== null && JSON.stringify(hooks) !== JSON.stringify(server ?? []);
 
+	/** Puts `hook` in place of `old`, whose row key it keeps, so the row updates in place. */
+	const replace = (index: number, old: HookEntry, hook: HookEntry) => {
+		rowIds.set(hook, rowKey(old));
+		setHooks((prev) => (prev ?? []).map((h, i) => (i === index ? hook : h)));
+	};
+
 	const upsert = (hook: HookEntry) => {
 		if (!editing) return;
-		// The edited hook keeps its row's key, so the row updates in place.
-		if (editing.index >= 0) rowIds.set(hook, rowKey(editing.hook));
-		setHooks((prev) => {
-			const next = [...(prev ?? [])];
-			if (editing.index < 0) next.push(hook);
-			else next[editing.index] = hook;
-			return next;
-		});
+		if (editing.index < 0) setHooks((prev) => [...(prev ?? []), hook]);
+		else replace(editing.index, editing.hook, hook);
 		setEditing(null);
+	};
+
+	// Turned back on, the key goes: the entry then equals the stored one it came from.
+	const setOn = (index: number, old: HookEntry, on: boolean) => {
+		const { disabled: _, ...hook } = old;
+		replace(index, old, on ? hook : { ...hook, disabled: true });
 	};
 
 	const remove = async (index: number) => {
@@ -208,6 +215,14 @@ const Automation: FC = () => {
 													exit={ROW_EXIT}
 													className="flex items-start gap-3 rounded-lg border p-3"
 												>
+													<Checkbox
+														className="mt-0.5"
+														checked={!h.disabled}
+														aria-label={m.automation_hook_on({
+															action: hookAction(h),
+														})}
+														onCheckedChange={(on) => setOn(i, h, on === true)}
+													/>
 													{h.webhook ? (
 														<Webhook className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
 													) : (
@@ -216,6 +231,11 @@ const Automation: FC = () => {
 													<div className="min-w-0 flex-1 space-y-1">
 														<div className="flex flex-wrap items-center gap-2">
 															<Badge variant="secondary">{h.on}</Badge>
+															{h.disabled && (
+																<Badge variant="outline">
+																	{m.common_off()}
+																</Badge>
+															)}
 															{hookFilterSummary(h, deviceNames) && (
 																<Badge variant="outline">
 																	{hookFilterSummary(h, deviceNames)}

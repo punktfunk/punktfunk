@@ -19,6 +19,7 @@
 	"automation_saved": "Automazione salvata",
 	"automation_save_failed": "Impossibile salvare l’automazione",
 	"automation_debounce_badge": "Almeno {ms} ms di intervallo",
+	"automation_hook_on": "Hook attivo: {action}",
 	"automation_elevated_badge": "Amministratore",
 	"automation_field_elevated": "Esegui come amministratore",
 	"automation_field_elevated_help": "Viene eseguito con tutti i diritti dell’amministratore connesso, senza richiesta UAC.",

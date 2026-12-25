@@ -16903,6 +16903,10 @@
             "description": "Minimum interval between firings, in milliseconds. 0 = fire every time. A `hold` ignores it.",
             "minimum": 0
           },
+          "disabled": {
+            "type": "boolean",
+            "description": "Switched off: the hook stays in the list and never runs."
+          },
           "elevated": {
             "type": "boolean",
             "description": "Windows: `run` gets the signed-in administrator's full token, with no UAC prompt. Runs\nonly after an administrator ran `punktfunk-host hooks elevated on`."

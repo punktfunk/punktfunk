@@ -19,6 +19,7 @@
 	"automation_saved": "Automation saved",
 	"automation_save_failed": "Couldn't save the automation",
 	"automation_debounce_badge": "At least {ms} ms apart",
+	"automation_hook_on": "Hook is on: {action}",
 	"automation_elevated_badge": "Administrator",
 	"automation_field_elevated": "Run as administrator",
 	"automation_field_elevated_help": "Runs with the signed-in administrator's full rights, without a UAC prompt.",

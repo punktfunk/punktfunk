@@ -19,6 +19,7 @@
 	"automation_saved": "Automatización guardada",
 	"automation_save_failed": "No se pudo guardar la automatización",
 	"automation_debounce_badge": "Al menos {ms} ms entre ejecuciones",
+	"automation_hook_on": "Hook activado: {action}",
 	"automation_elevated_badge": "Administrador",
 	"automation_field_elevated": "Ejecutar como administrador",
 	"automation_field_elevated_help": "Se ejecuta con todos los permisos del administrador que ha iniciado sesión, sin aviso de UAC.",
