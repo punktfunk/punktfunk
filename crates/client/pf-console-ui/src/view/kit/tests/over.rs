@@ -379,6 +379,53 @@ fn a_sheet_holds_the_plate_of_its_rows() {
     }
 }
 
+/// The rows of a sheet lie flush with its content's edges, in each shape, with a title and hints and
+/// with neither. The plate is whole on the card in every frame of a step from one to the other, and an
+/// untitled card keeps the rows' air above and below it.
+#[test]
+fn a_sheet_never_cuts_the_plate_of_its_content() {
+    for (i, shape) in [Shape::Rows, Shape::Card]
+        .into_iter()
+        .cycle()
+        .take(8)
+        .enumerate()
+    {
+        let (k, bare) = ([0.75, 1.35][i / 2 % 2], i >= 4);
+        let what = Show::Sheet {
+            title: (!bare).then_some("Mouse mode"),
+            tag: None,
+            hints: match bare {
+                true => Vec::new(),
+                false => vec![Hint::new(HintKey::Back, "Cancel")],
+            },
+            size: (400.0, 120.0),
+            shape,
+            video: false,
+        };
+        let mut bed = stage((900, 700), k);
+        show(&mut bed, what);
+        let card = card(&mut bed);
+        for dir in [Down, Up] {
+            assert!(is_move(bed.go(dir)));
+            for frame in 0..40 {
+                crate::render::frame_begins();
+                bed.frames(1);
+                let cut = crate::render::cut_plates();
+                assert!(cut.is_empty(), "{shape:?} at {k}, frame {frame}: {cut:?}");
+            }
+            let plate = crate::render::drawn()[0].plate;
+            // A dp of slack for the half of its rim that the plate holds, and half a pixel for the
+            // whole ones it stands on.
+            let air = (Shape::Rows.inset() - 1.0) * k - 0.5;
+            let ends = [plate.top - card.top, card.bottom - plate.bottom].map(f64::from);
+            assert!(
+                !bare || ends.iter().all(|e| *e >= air),
+                "{plate:?} in {card:?}"
+            );
+        }
+    }
+}
+
 /// The shadow of the focus plate falls on the sheet alone: under its foot the screen looks the same
 /// with the focus on any row.
 #[test]

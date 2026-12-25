@@ -14,7 +14,6 @@
 //!
 //! The kit gallery (`gallery.rs`, `kit-pills`) draws each size, look, lead and trail.
 
-use crate::el::El;
 use crate::glyphs;
 use crate::icons::{self, Icon};
 use crate::theme::{
@@ -426,12 +425,6 @@ impl<'a> Pill<'a> {
             let baseline = cy + text.size() * HALF_CAP;
             text.draw_clipped(canvas, self.label, x, baseline, ink, room);
         }
-    }
-
-    /// A sized leaf for a tree screen: [`Pill::measure`] wide, [`Pill::height`] high.
-    pub fn el(self, ui: &'a Frame, fonts: &'a Fonts, k: f64) -> El<'a> {
-        let (w, h) = (self.measure(fonts, k), self.height(k));
-        El::paint(move |canvas, r| self.paint(canvas, ui, fonts, r, k)).size(w as f32, h as f32)
     }
 
     fn look_ink(&self, ui: &Frame) -> Color4f {
