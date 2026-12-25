@@ -466,14 +466,16 @@ impl Invites {
         true
     }
 
-    /// Lets the device `record` join the stream that is live, and keeps the host's monitors on
-    /// when it connects while none is. A device that has display settings of its own keeps them.
+    /// Lets the device `record` join the stream that is live, and the desk while none is: it
+    /// streams the host's monitor, or gets a screen of its own beside the monitors, which stay on.
+    /// A device that has display settings of its own keeps them.
     /// On a door the owner's host writes them, and the wait ends once the door's copy shows them,
     /// so placement and the seats read the same. A copy slower than [`COPY_WAIT`] is no failure.
     async fn share_screen(&self, record: &str) -> anyhow::Result<()> {
         let mut row = ClientOverlay::default();
         row.mode_conflict = Some(ModeConflict::Join);
         row.topology = Some(Topology::Extend);
+        row.joins_desk = Some(true);
         let Some(seats) = &self.door else {
             self.displays.update(|policy| {
                 let is_new = !policy.clients.contains_key(record);

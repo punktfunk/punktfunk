@@ -372,6 +372,9 @@ fn a_friend_joins_the_live_stream_unless_it_gets_a_screen_of_its_own() {
         assert_eq!(shown(&invites), reads);
         let saved = invites.displays.configured().is_some();
         assert_eq!(saved, shares_screen);
+        let friend = fp_hex(Some(FRIEND));
+        let policy = invites.displays.get();
+        assert_eq!(policy.shares_monitor(friend.as_deref()), shares_screen);
     }
 }
 
@@ -872,7 +875,11 @@ mod door {
             assert_eq!(*owner.asked.lock().unwrap(), calls);
             assert_eq!(owner.np.list().len(), 1);
             let row = serde_json::to_value(&*owner.row.lock().unwrap()).unwrap();
-            let shares = serde_json::json!({ "topology": "extend", "mode_conflict": "join" });
+            let shares = serde_json::json!({
+                "topology": "extend",
+                "mode_conflict": "join",
+                "joins_desk": true,
+            });
             assert_eq!(row, shares);
         }
     }

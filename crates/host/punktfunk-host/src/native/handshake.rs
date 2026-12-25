@@ -789,6 +789,8 @@ pub(super) async fn negotiate(
             );
         }
     }
+    // A joiner of a monitor streams that monitor beside the owner, not the owner's display.
+    let shares_display = joined.as_ref().is_some_and(|(d, _)| d.monitor.is_none());
     let SessionScreen {
         wanted,
         echo: screen,
@@ -796,13 +798,16 @@ pub(super) async fn negotiate(
         role,
     } = match vr {
         Some(_) => SessionScreen::default(),
-        None => session_screen(&n, joined.is_some(), compositor).await?,
+        None => {
+            let owner = joined.as_ref().map(|(display, _)| display.clone());
+            session_screen(&n, owner, compositor).await?
+        }
     };
     // The settled screen's GPU encodes. It is not the one that offered when a monitor couldn't be
     // mirrored or the session joined a display, so the codec is picked again where it lacks it.
     #[cfg(target_os = "windows")]
     if joined.is_some() || screen.is_some() {
-        encoder = screen_encoder(&n, joined.is_some(), hello.mode, screen.as_ref()).await?;
+        encoder = screen_encoder(&n, shares_display, hello.mode, screen.as_ref()).await?;
         if offered(&encoder) & codec.bit() == 0 {
             codec = pick_codec(&hello, offered(&encoder), encoder.pinned_codec())?;
             settle_bitrate(&mut hello, codec);
@@ -812,8 +817,9 @@ pub(super) async fn negotiate(
             .context("session mode on the screen's GPU")?;
     }
     let fit = punktfunk_core::video_fit::VideoFit::from_wire(hello.video_fit);
+    let sharing = joined.as_ref().filter(|_| shares_display);
     let tenure = Tenure::of(
-        joined.as_ref().map(|(_, view)| (fit, *view)),
+        sharing.map(|(_, view)| (fit, *view)),
         matches!(screen, Some(ScreenEcho::Monitor(_))),
     );
     let joined = joined.map(|(display, _)| display);
@@ -882,7 +888,7 @@ pub(super) async fn negotiate(
     let kept_hdr = facts.kept_hdr;
     let studio_asked = facts.studio_asked;
     // The range a joiner must stream: a shared capture's own, on a display lit either way.
-    let owner_stream = joined.as_ref().map(|d| d.stream_hdr());
+    let owner_stream = (joined.as_ref().filter(|_| shares_display)).map(|d| d.stream_hdr());
     let verdict = negotiate_video_format(facts.clone(), codec, encoder.clone(), hello.mode).await?;
     let Verdict {
         bit_depth,
@@ -1047,12 +1053,12 @@ struct SessionScreen {
 }
 
 /// The screen this session wants, the one the Welcome states, the topology of its own screen
-/// ([`crate::vdisplay::session_topology`]) and its role, decided once and logged. A joiner
-/// streams the owner's display and states neither; a synthetic source has no screen, so a wish
-/// there reads as no monitors. Blocks on a compositor read.
+/// ([`crate::vdisplay::session_topology`]) and its role, decided once and logged. A joiner of
+/// the display `joined` states no role, and a screen only where that is a monitor; a synthetic
+/// source has no screen, so a wish there reads as no monitors. Blocks on a compositor read.
 async fn session_screen(
     n: &Negotiation<'_>,
-    joined: bool,
+    joined: Option<crate::vdisplay::admission::LiveDisplay>,
     compositor: Option<crate::vdisplay::Compositor>,
 ) -> Result<SessionScreen> {
     let may_choose = n.grants & punktfunk_core::quic::GRANT_DISPLAY != 0;
@@ -1062,7 +1068,7 @@ async fn session_screen(
         let wish = wish.clone();
         tokio::task::spawn_blocking(move || {
             // Only a wish pays for the monitor read: every connect would wait on it otherwise.
-            let desk = !joined && crate::vdisplay::desk(compositor, wish.is_some());
+            let desk = joined.is_none() && crate::vdisplay::desk(compositor, wish.is_some());
             settle_screen(client, may_choose, wish, joined, compositor, desk)
         })
         .await
@@ -1086,7 +1092,8 @@ async fn session_screen(
 
 /// The resolution that offers codecs before the session's screen is settled: on the GPU of the
 /// monitor this session would mirror, else the selected GPU. A VR session has no screen.
-/// Lights and releases nothing. Blocks on a monitor read when the Hello carries a wish.
+/// Lights and releases nothing. Blocks on a monitor read when the Hello carries a wish, and for
+/// a device that joins the desk.
 #[cfg(target_os = "windows")]
 async fn wanted_encoder(n: &Negotiation<'_>) -> Result<Arc<crate::encode::Resolved>> {
     let vr = n.vr.is_some() && n.first.vr.is_some();
@@ -1100,7 +1107,7 @@ async fn wanted_encoder(n: &Negotiation<'_>) -> Result<Arc<crate::encode::Resolv
         }
         let fp = crate::vdisplay::policy::fp_hex(client);
         let desk = crate::vdisplay::desk(None, wish.is_some());
-        let (row, pinned) = crate::vdisplay::screen_target(fp.as_deref(), may_choose);
+        let (row, pinned) = crate::vdisplay::set_screen(None, fp.as_deref(), may_choose);
         let wished = asked(wish.as_ref(), may_choose, desk, pinned, true);
         let screen = wished.map_or(row, |(screen, _)| screen);
         probed(crate::windows::idd::encoder_on(&screen))
@@ -1137,21 +1144,27 @@ async fn screen_encoder(
 
 /// [`session_screen`] for a virtual display. The Hello's `wish` comes first while it counts
 /// ([`asked`]), then the device's pick with the grant (`may_choose`), then the operator's. A
-/// monitor that cannot be mirrored now is stated as the session's own screen.
+/// device that shares a monitor wants the screen of the stream it joins (`joined`) before all of
+/// them. A monitor that cannot be mirrored now is stated as the session's own screen.
 fn settle_screen(
     client: Option<[u8; 32]>,
     may_choose: bool,
     wish: Option<ScreenWish>,
-    joined: bool,
+    joined: Option<crate::vdisplay::admission::LiveDisplay>,
     compositor: Option<crate::vdisplay::Compositor>,
     desk: bool,
 ) -> SessionScreen {
     let fp = crate::vdisplay::policy::fp_hex(client);
-    let (row, pinned) = crate::vdisplay::screen_target(fp.as_deref(), may_choose);
+    let policy = crate::vdisplay::policy::prefs().get();
+    let (row, pinned) = match &joined {
+        Some(owner) if policy.shares_monitor(fp.as_deref()) => (owner.screen(), false),
+        Some(_) => crate::vdisplay::screen_target(fp.as_deref(), may_choose),
+        None => crate::vdisplay::set_screen(compositor, fp.as_deref(), may_choose),
+    };
     let primary = compositor.is_some_and(crate::vdisplay::Compositor::has_primary);
     let asked = asked(wish.as_ref(), may_choose, desk, pinned, primary);
     let wanted = asked.as_ref().map_or(row, |(screen, _)| screen.clone());
-    if joined {
+    if joined.as_ref().is_some_and(|owner| owner.monitor.is_none()) {
         return SessionScreen {
             wanted: Some(wanted),
             ..SessionScreen::default()
@@ -1180,9 +1193,10 @@ fn settle_screen(
         got = Some(crate::vdisplay::role_of(applied, primary));
     }
     let allowed = may_choose && !pinned;
+    let role = || role_echo(wish.is_some(), allowed, desk, got, unavailable, held);
     SessionScreen {
         wanted: Some(wanted),
-        role: role_echo(wish.is_some(), allowed, desk, got, unavailable, held),
+        role: joined.is_none().then(role).flatten(),
         echo: Some(echo),
         topology,
     }
@@ -1793,7 +1807,8 @@ async fn refuse_vr_busy(n: &Negotiation<'_>) -> anyhow::Error {
 /// Mode-conflict before Welcome, once [`preempt_own`] ran: join, steal or refuse a live session;
 /// a join inside another connect's bring-up waits for it
 /// ([`JOIN_WAIT`](crate::vdisplay::admission::JOIN_WAIT)). `Some` = joined: the owner's display
-/// and the size this client shows it at, its kept `view` or else the mode it asked for.
+/// and the size this client shows it at, its kept `view` or else the mode it asked for. That
+/// display names a monitor only where this client streams the monitor itself, at its own mode.
 /// Same-client reconnect never conflicts. The reservation is this connect's place in the live
 /// set from here on: a later client conflicts with it, and a steal raises this session's `stop`.
 async fn admit_mode(
@@ -1816,17 +1831,26 @@ async fn admit_mode(
         .context("admission task")?;
     let joined = match decision {
         Admission::Separate => None,
-        Admission::Join(m, display) => {
+        Admission::Join(m, mut display) => {
+            let fp = crate::vdisplay::policy::fp_hex(peer_fp);
+            let policy = crate::vdisplay::policy::prefs().get();
+            // One capture feeds every session on a gamescope: a joiner takes that picture.
+            let casts = display.format.is_none() && policy.shares_monitor(fp.as_deref());
+            let monitor = display.monitor.take().filter(|_| casts);
             tracing::info!(
                 requested =
                     %format_args!("{}x{}@{}", hello.mode.width, hello.mode.height, hello.mode.refresh_hz),
                 live = %format_args!("{}x{}@{}", m.0, m.1, m.2),
-                "mode-conflict: JOIN — admitting at the live display's mode"
+                ?monitor,
+                "mode-conflict: JOIN — sharing the live display"
             );
             let view = view.unwrap_or((hello.mode.width, hello.mode.height));
-            hello.mode.width = m.0;
-            hello.mode.height = m.1;
-            hello.mode.refresh_hz = m.2;
+            if monitor.is_none() {
+                hello.mode.width = m.0;
+                hello.mode.height = m.1;
+                hello.mode.refresh_hz = m.2;
+            }
+            display.monitor = monitor;
             // On gamescope the owner's game is the shared screen; this client's own title
             // would land in it.
             if display.compositor.is_some_and(|c| c.output().is_the_game())
@@ -2125,7 +2149,8 @@ pub(super) struct Verdict {
 }
 
 impl FormatFacts {
-    /// `owner` is the display a joiner was admitted onto. `follows` is [`follows_source`].
+    /// `owner` is the display a joiner was admitted onto. A joiner that streams the owner's
+    /// monitor itself takes no format from it. `follows` is [`follows_source`].
     /// `mirrored` is the connector of the monitor the session mirrors.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn of(
@@ -2138,6 +2163,7 @@ impl FormatFacts {
         follows: bool,
         mirrored: Option<&str>,
     ) -> FormatFacts {
+        let owner = owner.filter(|d| d.monitor.is_none());
         let owner_format = owner.and_then(|d| d.format);
         // A mirrored monitor is encoded by the capture worker, which ships with this host.
         let studio_asked = match mirrored {
@@ -2853,6 +2879,7 @@ pub(crate) mod tests {
             audio_sink: Arc::default(),
             hdr: false,
             format: None,
+            monitor: None,
         }
     }
 
@@ -4385,6 +4412,53 @@ pub(crate) mod tests {
             "the env pin"
         );
         assert_eq!(asked(None, true, true, false, true), None, "no wish");
+    }
+
+    /// An invited device that joins a stream takes that stream's screen, a monitor or a virtual
+    /// display, before the monitor set for every device. One that only joins streams keeps that.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_invited_joiner_takes_the_screen_of_the_stream() {
+        use crate::vdisplay::{admission::LiveDisplay, policy};
+        const TEST: &str = "an_invited_joiner_takes_the_screen_of_the_stream";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        // No compositor answers a Linux test; macOS lists the monitors it has.
+        #[cfg(target_os = "linux")]
+        let on = "DP-1".to_string();
+        #[cfg(target_os = "macos")]
+        let on = crate::vdisplay::monitors::main_display();
+        let monitor = |connector: &str| Some(DisplayTarget::Monitor(connector.into()));
+        let (friend, second) = ([7; 32], [8; 32]);
+        let stored = policy::prefs().update(|p| {
+            p.screen = monitor("HDMI-A-9");
+            for device in [friend, second] {
+                let row = p.clients.entry(hex::encode(device)).or_default();
+                row.mode_conflict = Some(policy::ModeConflict::Join);
+                row.joins_desk = (device == friend).then_some(true);
+            }
+            true
+        });
+        assert!(stored.unwrap());
+        let settled = |device, monitor: Option<&str>| {
+            let owner = LiveDisplay {
+                monitor: monitor.map(str::to_owned),
+                ..live_display()
+            };
+            settle_screen(Some(device), false, None, Some(owner), None, false)
+        };
+        let beside = settled(friend, Some(&on));
+        assert_eq!(beside.wanted, monitor(&on));
+        assert_eq!(beside.echo, Some(ScreenEcho::Monitor(on)));
+        assert!(beside.role.is_none() && beside.topology.is_none());
+        for (device, wanted) in [
+            (friend, Some(DisplayTarget::Own)),
+            (second, monitor("HDMI-A-9")),
+        ] {
+            let shared = settled(device, None);
+            assert_eq!((shared.wanted, shared.echo), (wanted, None));
+        }
     }
 
     /// Each reason, and the precedence 1, 4, 3, 2. Off the desk only a wish is answered, with

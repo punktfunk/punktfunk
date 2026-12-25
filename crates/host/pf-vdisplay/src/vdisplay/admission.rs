@@ -41,12 +41,20 @@ pub struct LiveDisplay {
     /// What its capture hands every session, where one stream feeds them all (gamescope).
     /// `None`: each session casts the display itself, at a format of its own.
     pub format: Option<SampleFormat>,
+    /// The connector of the physical monitor it is, `None` for a virtual display.
+    pub monitor: Option<String>,
 }
 
 impl LiveDisplay {
     /// The range a joiner streams it at: a shared capture's own, else what the display is lit in.
     pub fn stream_hdr(&self) -> bool {
         self.format.map_or(self.hdr, |f| f.hdr)
+    }
+
+    /// The screen a joiner asks for: the monitor it is, else its own, which the join makes this.
+    pub fn screen(&self) -> policy::DisplayTarget {
+        let monitor = self.monitor.clone();
+        monitor.map_or(policy::DisplayTarget::Own, policy::DisplayTarget::Monitor)
     }
 }
 
@@ -550,13 +558,15 @@ pub fn publish_format(stop: &Arc<AtomicBool>, format: SampleFormat) {
 }
 
 /// Where the display of the session holding `stop` runs now, for the next joiner: its
-/// compositor, route and colour, and `format` where its sessions share one capture.
+/// compositor, route and colour, `format` where its sessions share one capture, and the
+/// `monitor` it is.
 pub fn publish_display(
     stop: &Arc<AtomicBool>,
     compositor: crate::Compositor,
     route: Option<crate::GamescopeRoute>,
     hdr: bool,
     format: SampleFormat,
+    monitor: Option<String>,
 ) {
     let mut live = table().lock().unwrap();
     let rows = live.iter_mut().filter(|s| Arc::ptr_eq(&s.stop, stop));
@@ -565,6 +575,7 @@ pub fn publish_display(
         d.route = route.clone();
         d.hdr = hdr;
         d.format = shares_capture(Some(compositor)).then_some(format);
+        d.monitor = monitor.clone();
     }
 }
 
@@ -975,19 +986,22 @@ mod tests {
                 client: "steam".into(),
             };
             let game = crate::Compositor::Gamescope;
-            publish_display(&owner, game, Some(managed.clone()), false, fmt);
+            publish_display(&owner, game, Some(managed.clone()), false, fmt, None);
             let (mode, d) = join_target(&own).expect("the owner streams");
+            assert_eq!(d.screen(), policy::DisplayTarget::Own);
             assert_eq!(
                 (mode, d.compositor, d.route),
                 (MODE, Some(game), Some(managed))
             );
             assert_eq!(d.format, Some(fmt), "gamescope shares one capture");
-            publish_display(&owner, crate::Compositor::Kwin, None, false, fmt);
+            let monitor = Some("DP-1".to_string());
+            publish_display(&owner, crate::Compositor::Kwin, None, false, fmt, monitor);
             let (_, d) = join_target(&own).expect("the owner streams");
             assert_eq!(
                 (d.compositor, d.format),
                 (Some(crate::Compositor::Kwin), None)
             );
+            assert_eq!(d.screen(), policy::DisplayTarget::Monitor("DP-1".into()));
         });
     }
 

@@ -14006,6 +14006,13 @@
               }
             ]
           },
+          "joins_desk": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "This device joins the desk: with no stream to join and no screen named for it, it streams\nthe host's monitor that is on, and it joins a stream of a monitor on that monitor. An\ninvite that shares the host's screen sets it."
+          },
           "keep_alive": {
             "oneOf": [
               {
