@@ -6,7 +6,8 @@ use pf_console_app::platform::fake::{
     self, FakeAudio, FakeDisplay, FakeLifecycle, FakePads, FakeStorage, FakeVideo,
 };
 use pf_console_app::platform::{
-    thread_window, AudioOut, Display, Pads, Platform, Refresh, SocketCalls, Storage, SystemCalls,
+    thread_window, AudioOut, Display, PadFeedback, Pads, Platform, Refresh, SocketCalls, Storage,
+    SystemCalls,
 };
 
 /// A display presents what the UI drew and reads it back at its own size.
@@ -144,23 +145,25 @@ fn a_thread_window_ranks_the_threads_by_cpu_time() {
     );
 }
 
-/// The title on fakes: a menu test run draws the console, captures it, writes the verdict and
-/// leaves through the one exit.
+/// The title on fakes: a menu test run draws the console, plays the cue of the press in its
+/// script on the pad, captures the menu, writes the verdict and leaves through the one exit.
 #[test]
 fn a_menu_test_run_leaves_a_bundle_and_exits() {
     let storage = FakeStorage::temp("menu-run");
     std::fs::write(
         storage.data_dir().join("test-run.json"),
-        r#"{"scenario":"menu"}"#,
+        r#"{"scenario":"menu","pads":[{"wait":1},{"press":["right"],"wait":30}]}"#,
     )
     .unwrap();
     let dir = storage.data_dir().to_path_buf();
+    let pads = FakePads::default();
+    let feedback = pads.feedback.clone();
     let title = std::thread::spawn(move || {
         pf_console_app::run(Platform {
             display: Box::new(FakeDisplay::new(640, 360)),
             video: Arc::new(FakeVideo::default()),
             audio: Arc::new(FakeAudio::default()),
-            pads: Box::new(FakePads::default()),
+            pads: Box::new(pads),
             storage: Arc::new(storage),
             lifecycle: Box::new(FakeLifecycle::default()),
             log: None,
@@ -175,6 +178,12 @@ fn a_menu_test_run_leaves_a_bundle_and_exits() {
         .join()
         .expect_err("the title only leaves through Lifecycle::exit");
     assert_eq!(exit.downcast_ref::<&str>(), Some(&"title exited"));
+    let felt = feedback.lock().unwrap();
+    let still = (0, PadFeedback::Rumble { low: 0, high: 0 });
+    assert!(
+        felt.len() > 1 && felt[0] != still && felt.last() == Some(&still),
+        "{felt:?}"
+    );
     assert!(
         !dir.join("test-run.json").exists(),
         "the scenario is consumed"
