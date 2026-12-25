@@ -492,6 +492,8 @@ pub const SPLIT_DISABLE: u32 = 15;
 /// 4. Else AUTO. AUTO splits only with sub-frame off; with sub-frame on
 ///    the driver resolves it to no-split (HEVC cannot do both).
 ///    `nvenc_core::resolve_split_subframe` logs that.
+/// 5. A forced HEVC split, the operator's included, never cuts more strips
+///    than `client_slices`: each strip is a slice. AV1 cuts tiles.
 ///
 /// Caller owns the rejection fallback (retry split-disabled). `engines` is
 /// `NV_ENC_CAPS_NUM_ENCODER_ENGINES`; `0` = unknown (assume a second engine).
@@ -518,6 +520,15 @@ pub fn resolve_split_mode(
         // there). Codec-scoped: this is HEVC Main10, not AV1 10-bit.
         _ if codec == Codec::H265 && bit_depth >= 10 => SPLIT_DISABLE,
         _ => SPLIT_AUTO,
+    };
+    // An unprobed GPU (0 engines) counts as two.
+    let mode = match mode {
+        SPLIT_AUTO_FORCED | SPLIT_THREE_FORCED
+            if codec == Codec::H265 && client_slices < engines.max(2) =>
+        {
+            max_forced_split_mode(client_slices)
+        }
+        mode => mode,
     };
     tracing::debug!(
         split_mode = mode,
@@ -722,6 +733,24 @@ mod tests {
             clamp_to_engines(SPLIT_TWO_FORCED, max_forced_split_mode(8), 8),
             SPLIT_TWO_FORCED
         );
+    }
+
+    /// A forced HEVC split cuts a slice per engine, so it stops at the client's slice count.
+    /// AV1 cuts tiles, which no slice count bounds.
+    #[cfg(any(target_os = "linux", all(target_os = "windows", feature = "nvenc")))]
+    #[test]
+    fn a_forced_split_stops_at_the_client_slice_count() {
+        let four_k_120 = 3840u64 * 2160 * 120;
+        let split =
+            |codec, engines, slices| resolve_split_mode(codec, 8, four_k_120, engines, slices);
+        assert_eq!(split(Codec::H265, 3, 2), SPLIT_TWO_FORCED);
+        assert_eq!(split(Codec::H265, 3, 3), SPLIT_THREE_FORCED);
+        assert_eq!(split(Codec::H265, 4, 2), SPLIT_TWO_FORCED);
+        assert_eq!(split(Codec::H265, 4, 3), SPLIT_THREE_FORCED);
+        assert_eq!(split(Codec::H265, 4, 4), SPLIT_AUTO_FORCED);
+        assert_eq!(split(Codec::H265, 1, 2), SPLIT_DISABLE);
+        assert_eq!(split(Codec::H265, 0, 2), SPLIT_TWO_FORCED);
+        assert_eq!(split(Codec::Av1, 3, 2), SPLIT_THREE_FORCED);
     }
 
     /// Window VUIDs on `VkVideoEncodeRateControlInfoKHR`: window must be
