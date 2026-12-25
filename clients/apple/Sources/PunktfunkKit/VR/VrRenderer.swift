@@ -245,6 +245,9 @@ final class VrRenderer {
                 frame: SIMD4(side / 2, 0.5, 0.5 / Float(texture.width), 0), room: SIMD4(room, white),
                 card: SIMD4(over ? 0 : shown, over ? shown : 0, 0, 0),
                 shape: shape, window: VrShape.window(eye.tangents, shape))
+            if mirror == nil { // The lens mesh reaches past the panel's edge, into the other eye's half.
+                encoder.setScissorRect(MTLScissorRect(x: i * target.width / 2, y: 0, width: target.width / 2, height: target.height))
+            }
             encoder.setVertexBuffer(eye.vertices, offset: 0, index: 0)
             encoder.setVertexBytes(&side, length: MemoryLayout<Float>.size, index: 1)
             encoder.setFragmentBytes(&u, length: MemoryLayout<VrEyeUniform>.stride, index: 0)

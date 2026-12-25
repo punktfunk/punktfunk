@@ -233,6 +233,31 @@ final class VrPresenterTests: XCTestCase {
         XCTAssertGreaterThan(column[horizon], column[300] + 0.02, "the horizon outshines the sky")
     }
 
+    /// The lens meshes cover each eye's half without a gap, and neither eye draws into the other's.
+    func testEachEyeFillsItsOwnHalfOnly() throws {
+        let r = try XCTUnwrap(VrRenderer(optics: Self.optics), "no Metal device")
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 64, height: 32, mipmapped: false)
+        let frame = try XCTUnwrap(r.device.makeTexture(descriptor: d))
+        try Self.fill(frame) { x, _ in x < 0.5 ? SIMD4(1, 0, 0, 1) : SIMD4(0, 1, 0, 1) }
+        let px = try Self.draw(r, view: .standing, room: .zero) { cb, target in
+            r.encode(cb, into: target, view: .standing, room: .zero,
+                     frame: VrFrameDraw(texture: frame, toFrame: matrix_identity_float3x3, weight: 1))
+        }
+        let w = VrDisplay.panelWidth
+        var lit = [0, 0], strayed = 0, gaps = 0
+        for i in w..<(px.count - w) {
+            let eye = i % w < w / 2 ? 0 : 1
+            /// Lit on both sides, along a row or along a column.
+            func amongLit(_ step: Int) -> Bool { px[i - step][eye] > 0.9 && px[i + step][eye] > 0.9 }
+            if px[i][eye] > 0.9 { lit[eye] += 1 }
+            if px[i][1 - eye] > 0.3 { strayed += 1 } // the room behind the frame's edge is dimmer
+            if px[i][eye] < 0.3, amongLit(1) || amongLit(w) { gaps += 1 }
+        }
+        XCTAssertGreaterThan(lit.min()!, 2_000_000)
+        XCTAssertEqual(strayed, 0)
+        XCTAssertEqual(gaps, 0)
+    }
+
     // MARK: The card of text
 
     private static let under = "behind = carded(behind, d, card, e.card.x, e);"
