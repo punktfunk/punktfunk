@@ -101,6 +101,10 @@ mod stub {
     }
 
     pub(super) fn close(mut enc: NvencCudaEncoder) {
+        assert!(
+            enc.s.stop_within(RETRIEVE_STOP_LIMIT),
+            "the retrieve thread left"
+        );
         enc.s.close(|_| {});
     }
 
