@@ -750,6 +750,7 @@
 	"controls_show_osk": "Mostrar o teclado na tela",
 	"controls_right_mouse_button": "Botão direito do mouse",
 	"controls_escape_on_host": "Enviar Escape ao host",
+	"controls_send_button_to_host": "Enviar {button} ao host",
 	"controls_open_disconnect_dialog": "Encerrar a transmissão após confirmar",
 	"controls_tv_home": "Ir para a tela inicial da TV",
 	"controls_disconnect": "Encerrar a transmissão",

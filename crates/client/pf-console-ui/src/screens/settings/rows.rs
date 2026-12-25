@@ -287,9 +287,10 @@ impl RowId {
         const FALLBACK_UI: &[Platform] = &[Android, WebOS, Apple];
         // Apps a phone or TV can put in the background; `row_applies` drops the Mac.
         const BACKGROUND: &[Platform] = &[Android, Apple];
-        // The clients whose overlays place and size the statistics by these keys, and draw the
-        // exit hint.
+        // The clients whose overlays place and size the statistics by these keys.
         const OVERLAY: &[Platform] = &[Desktop, Android, Apple, WebOS];
+        // The clients that say how to leave when a stream starts.
+        const EXIT_HINT: &[Platform] = &[Desktop, Android, Apple, WebOS, Ps5];
         // The clients that size the console and its stream chrome by the screen's height. Apple
         // and Android follow the OS's own text size.
         const SIZED: &[Platform] = &[Desktop, WebOS, Ps5];
@@ -678,7 +679,7 @@ impl RowId {
             },
             RowId::ExitHint => RowFacts {
                 advanced: true,
-                on: OVERLAY,
+                on: EXIT_HINT,
                 store: flag(|s| s.exit_hint, |s| &mut s.exit_hint),
                 ..setting("log-out", "exit_hint")
             },

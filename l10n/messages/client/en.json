@@ -793,6 +793,7 @@
 	"controls_show_osk": "Show the on-screen keyboard",
 	"controls_right_mouse_button": "Right mouse button",
 	"controls_escape_on_host": "Send Escape to the host",
+	"controls_send_button_to_host": "Send {button} to the host",
 	"controls_open_disconnect_dialog": "End the stream after you confirm",
 	"controls_tv_home": "Go to the TV's home screen",
 	"controls_disconnect": "End the stream",

@@ -214,6 +214,50 @@ fn a_shape_button_is_named_in_the_players_language() {
     assert!(desktop.contains(&"Select + A"), "{desktop:?}");
 }
 
+/// A stream's first lines name the chords in the client's own button names, and a hold says so.
+#[test]
+fn the_start_lines_name_the_clients_chords() {
+    let ps5 = defaults(Client::Ps5, false, "");
+    assert_eq!(
+        ps5.ring_line(Device::Pad, Client::Ps5).as_deref(),
+        Some("Touchpad + Cross opens quick actions")
+    );
+    assert_eq!(
+        ps5.leave_line(Device::Pad, Client::Ps5).as_deref(),
+        Some("Hold L1 + R1 + Options + Touchpad to leave")
+    );
+    assert_eq!(ps5.leave_line(Device::Keyboard, Client::Ps5), None);
+    let desktop = defaults(Client::Desktop, false, "");
+    assert_eq!(
+        desktop
+            .leave_line(Device::Keyboard, Client::Desktop)
+            .as_deref(),
+        Some("Ctrl+Alt+Shift+D to leave")
+    );
+}
+
+/// A PS5 keeps Create and PS: its page lists the chords that send them, and no other client's does.
+#[test]
+fn the_ps5_lists_the_chords_for_the_buttons_it_keeps() {
+    let fixed = |c| {
+        let pad = groups(c, true).pop().unwrap();
+        let fixed = pad.items.into_iter().filter(|i| i.binding.is_none());
+        fixed
+            .map(|i| (i.keys, i.text().into_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        fixed(Client::Ps5),
+        [
+            (Keys("Touchpad + L3"), "Send Create to the host".to_string()),
+            (Keys("Touchpad + R3"), "Send PS to the host".to_string()),
+        ]
+    );
+    for c in ALL.into_iter().filter(|c| *c != Client::Ps5) {
+        assert!(fixed(c).is_empty(), "{c:?}");
+    }
+}
+
 /// Every client lists its dial chord and its exit chord; the PS5's use the touchpad for Select.
 #[test]
 fn every_client_lists_the_controller_chords() {

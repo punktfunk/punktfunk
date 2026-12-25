@@ -13,8 +13,7 @@
 use ash::vk;
 use pf_client_core::gamepad::MenuEvent;
 use pf_client_core::haptics::Feel;
-use pf_client_core::overlay_actions::SlotId;
-use pf_client_core::shortcuts::{Action, Client, Device, Shortcuts};
+use pf_client_core::shortcuts::{Client, Device, Shortcuts};
 use pf_client_core::sides::{MapAction, Rect, SideId, Sides, Who};
 use punktfunk_core::config::GamepadPref;
 
@@ -172,19 +171,10 @@ pub use pf_client_core::console::{OverlayAction, PointerButton, PointerInput, Se
 pub use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
 pub use punktfunk_core::hud::{HudLine, Role};
 
-/// How to leave a stream from `device`, in one line: its first End stream trigger, "Hold L1 +
-/// R1 + Start + Select to leave". `None` when nothing on `device` ends the stream.
+/// How to leave a stream from `device`, in one line of the desktop's button names. `None` when
+/// nothing on `device` ends the stream.
 pub fn leave_line(shortcuts: &Shortcuts, device: Device) -> Option<String> {
-    let end = Action::Slot(SlotId::EndStream);
-    let b = shortcuts
-        .bindings
-        .iter()
-        .find(|b| b.action == end && b.trigger.device() == device)?;
-    let keys = b.trigger.chord(Client::Desktop);
-    Some(match b.trigger.hold() {
-        true => pf_l10n::client::notice_exit_hold(keys),
-        false => pf_l10n::client::notice_exit_keys(keys),
-    })
+    shortcuts.leave_line(device, Client::Desktop)
 }
 
 /// Console-UI side. The session binary passes `Option<Box<dyn Overlay>>`;
