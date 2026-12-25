@@ -60,7 +60,7 @@ const CARRIED_REACH: f64 = 2.0;
 /// The carried size of the newest frames: an encoder that stays at half its target still has some
 /// that are bigger.
 const CARRIED_PERCENTILE: f64 = 0.9;
-/// How long cuts that did not help wait for the next one, so that their dip is rare.
+/// How long the first cut that did not help waits for the next one, so that their dip is rare.
 const RETRY_US: f64 = 10e6;
 /// Budget away from the encoder's target before a new target is worth its cost.
 const TARGET_BAND: f64 = 0.1;
@@ -471,6 +471,8 @@ struct Work {
     /// Until here the cap takes no step up, and how long that is.
     hold_end_us: f64,
     hold_us: f64,
+    /// How long the next try waits if this one does not help.
+    retry_us: f64,
     limit: f64,
 }
 
@@ -489,6 +491,7 @@ impl Work {
             trial: None,
             hold_end_us: f64::NEG_INFINITY,
             hold_us: 0.0,
+            retry_us: RETRY_US,
             limit: opening,
         }
     }
@@ -667,6 +670,7 @@ impl Work {
             (true, true) => {
                 self.trial = None;
                 self.cap = stands;
+                self.retry_us = RETRY_US;
                 self.hold(c, 2.0);
             }
             // One long frame made the others wait, and that passes at any size.
@@ -676,7 +680,8 @@ impl Work {
             (false, false) => {
                 self.end_trial();
                 self.slow = true;
-                self.hold_end_us = c.now_us + RETRY_US;
+                self.hold_end_us = c.now_us + self.retry_us;
+                self.retry_us = (2.0 * self.retry_us).min(HOLD_MAX_US);
             }
         }
     }
@@ -1739,7 +1744,7 @@ mod tests {
         let mut work = Work::new(40.0 * T);
         let (mut ready_us, mut out_us) = (0.0, 0.0);
         let (mut tries, mut before) = (vec![], false);
-        for _ in 0..60 * 30 {
+        for _ in 0..60 * 90 {
             ready_us += T;
             let skips = out_us - ready_us > 3.0 * T;
             ready_us += if skips { T } else { 0.0 };
@@ -1767,8 +1772,13 @@ mod tests {
             let restored = work.slow && work.cap == f64::INFINITY;
             assert!(tries.is_empty() || on_trial || restored);
         }
-        assert_eq!(tries.len(), 3, "{tries:?}");
-        assert!(tries.windows(2).all(|t| t[1] - t[0] > RETRY_US));
+        let waits: Vec<f64> = tries.windows(2).map(|t| (t[1] - t[0]) / RETRY_US).collect();
+        assert_eq!(waits.len(), 3, "{waits:?}");
+        let doubles = waits.iter().zip([1.0, 2.0, 4.0]);
+        assert!(
+            doubles.into_iter().all(|(w, n)| (n..n + 0.5).contains(w)),
+            "{waits:?}"
+        );
     }
 
     /// Frames `from..to`, big and small in turn, over a link that takes `cost` per byte, through a
