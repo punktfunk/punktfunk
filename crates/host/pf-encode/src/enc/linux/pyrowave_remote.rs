@@ -643,9 +643,8 @@ impl RemotePyroWave {
         Ok(au)
     }
 
-    /// The worker goes to the next proxy and changes the colour of its open encoder: a new
-    /// worker opens a device and compiles the wavelet's shaders, which no depth changes. An
-    /// encode in this process has nothing to hand over.
+    /// The worker, or the encoder in this process, goes to the next proxy and changes its colour:
+    /// a new one opens a device and compiles the wavelet's shaders, which no depth changes.
     fn recoloured(&mut self, p: &OpenParams) -> Option<RemotePyroWave> {
         let open = &self.params;
         let same = (p.codec, p.width, p.height, p.fps, p.chroma)
@@ -656,29 +655,39 @@ impl RemotePyroWave {
                 open.fps,
                 open.chroma,
             );
-        let mut link = self.link.take_if(|_| same)?;
-        let ask = ToWorker::Recolour {
-            bit_depth: p.bit_depth,
-            hdr: p.hdr,
-            bitrate_bps: p.bitrate_bps,
-        };
-        match link.request(&ask, &[]) {
-            Ok(FromWorker::Ack { ok: true }) => {}
-            Ok(FromWorker::EncodeErr { message, .. }) => {
-                tracing::warn!(error = %message, "pyrowave: the encode worker kept its colour");
-                self.link = Some(link);
-                return None;
-            }
-            // One request, one reply: this worker is out of step, and another one opens.
-            other => {
-                tracing::warn!(?other, "pyrowave: no answer to another colour");
-                return None;
-            }
+        if !same {
+            return None;
         }
-        link.sent_keys.clear();
+        // At most one of the two is open.
+        let (mut link, mut inline) = (self.link.take(), self.inline.take());
+        if let Some(worker) = link.as_mut() {
+            let ask = ToWorker::Recolour {
+                bit_depth: p.bit_depth,
+                hdr: p.hdr,
+                bitrate_bps: p.bitrate_bps,
+            };
+            match worker.request(&ask, &[]) {
+                Ok(FromWorker::Ack { ok: true }) => {}
+                Ok(FromWorker::EncodeErr { message, .. }) => {
+                    tracing::warn!(error = %message, "pyrowave: the encode worker kept its colour");
+                    self.link = link;
+                    return None;
+                }
+                // One request, one reply: this worker is out of step, and another one opens.
+                other => {
+                    tracing::warn!(?other, "pyrowave: no answer to another colour");
+                    return None;
+                }
+            }
+            worker.sent_keys.clear();
+        } else if let Err(e) = inline.as_mut()?.recolour(p.bit_depth, p.hdr, p.bitrate_bps) {
+            tracing::warn!(error = %format!("{e:#}"), "pyrowave: in-process encoder kept its colour");
+            self.inline = inline;
+            return None;
+        }
         Some(RemotePyroWave {
-            link: Some(link),
-            inline: None,
+            link,
+            inline,
             params: Params {
                 bit_depth: p.bit_depth,
                 hdr: p.hdr,
@@ -1858,6 +1867,23 @@ mod tests {
         assert_eq!((p.bit_depth, p.hdr, p.crop), (10, true, None));
         assert!(next.link.expect("the worker").sent_keys.is_empty());
         assert_eq!(next.bitrate_bps, 50_000_000);
+    }
+
+    /// Without a worker the encoder in this process changes its colour, and its device stays.
+    #[test]
+    #[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
+    fn another_colour_keeps_the_in_process_encoder() {
+        let (host, _peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut old = proxy(host);
+        old.link = None;
+        old.params.node = crate::vk_util::box_node();
+        old.inline_mut().expect("open");
+        let mut next = old.recoloured(&hdr()).expect("the encoder took the colour");
+        assert!(old.inline.is_none() && next.inline.is_some());
+        assert_eq!((next.params.bit_depth, next.params.hdr), (10, true));
+        let f = crate::test_frames::cpu_frame(1920, 1080, 1, [90, 60, 30, 255]);
+        next.submit(&f).expect("submit");
+        assert!(next.poll().expect("poll").is_some());
     }
 
     /// A worker that keeps its colour says so and encodes on. One that answers out of step is
