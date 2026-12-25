@@ -88,6 +88,29 @@ final class VrReprojectionTests: XCTestCase {
         }
     }
 
+    /// The curve gives every row of `clients/shared/vr-shape-vectors.json`, there and back, along both axes.
+    /// The host's curve is held to the same file, and to the same bounds.
+    func testTheCurveIsTheHostsCurve() throws {
+        let cases = try XCTUnwrap(SharedVector.load("vr-shape-vectors.json")["cases"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(cases.count, 15)
+        for c in cases {
+            let k = SIMD2(repeating: Float(try XCTUnwrap(c["k"] as? Double)))
+            let edges = try XCTUnwrap(c["window"] as? [Double]).map(Float.init)
+            let window = VrShape.window(SIMD4(edges[0], edges[1], edges[0], edges[1]), k)
+            let rows = try XCTUnwrap(c["rows"] as? [[Double]])
+            XCTAssertGreaterThanOrEqual(rows.count, 10)
+            for row in rows {
+                let p = VrShape.squeeze(SIMD2(repeating: Float(row[0])), k)
+                let back = VrShape.unsqueeze(SIMD2(repeating: Float(row[1])), k)
+                for i in 0..<2 {
+                    XCTAssertEqual(Double(p[i]), row[1], accuracy: 2e-7, "\(k) at \(row)")
+                    XCTAssertEqual(Double(back[i]), row[0], accuracy: 2e-6, "\(k) at \(row)")
+                    XCTAssertEqual(Double((p[i] - window[i]) / window[i + 2]), row[2], accuracy: 2e-7, "\(k) at \(row)")
+                }
+            }
+        }
+    }
+
     /// The lens shader with the frame's colour replaced by `colour`, Metal code that may name the place
     /// the shader reads, `float2(x, uv.y)`, 0 to 1 over the frame's texture. The colour covers the room.
     private static func reader(_ meshes: [Psvr2Lens.Mesh], _ colour: String) throws -> VrRenderer {
@@ -153,6 +176,70 @@ final class VrReprojectionTests: XCTestCase {
                 }
                 XCTAssertLessThan(worst, 0.1, "shape \(k)")
                 XCTAssertGreaterThan(checked.min()!, 3000)
+            }
+        }
+    }
+
+    /// How long one wave of `waves` is, in tangents: 126 panel pixels straight ahead.
+    private static let wave: Float = 0.1
+
+    /// A frame at the stream's size with waves over the tangents, along x in red and along y in green,
+    /// squeezed on the CPU with shape `k`. `late` moves them by a quarter of a wave.
+    private static func waves(_ device: MTLDevice, _ k: SIMD2<Float>, late: Bool) throws -> MTLTexture {
+        let (w, h) = (VrDisplay.panelWidth, VrDisplay.panelHeight)
+        func code(_ tangent: Float) -> UInt16 {
+            UInt16((0.5 + 0.45 * sin((tangent / wave + (late ? 0.25 : 0)) * 2 * .pi)) * 65535)
+        }
+        func tangents(_ x: Int, _ y: Int) -> SIMD2<Float> {
+            let window = VrShape.window(VrPresenterTests.optics.projection(x < w / 2 ? .left : .right), k)
+            let uv = SIMD2((Float(x % (w / 2)) + 0.5) / Float(w / 2), (Float(y) + 0.5) / Float(h))
+            return VrShape.unsqueeze(window.lowHalf + uv * window.highHalf, k)
+        }
+        let across = (0..<w).map { code(tangents($0, 0).x) }, down = (0..<h).map { code(tangents(0, $0).y) }
+        var texels = [SIMD4<UInt16>](repeating: .zero, count: w * h)
+        for y in 0..<h { for x in 0..<w { texels[y * w + x] = SIMD4(across[x], down[y], 0, .max) } }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Unorm, width: w, height: h, mipmapped: false)
+        let texture = try XCTUnwrap(device.makeTexture(descriptor: d))
+        texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: texels, bytesPerRow: w * 8)
+        return texture
+    }
+
+    /// The same waves, squeezed and flat, stand at the same place through the lens shader as it is, however
+    /// far the head has turned since the frame: within a tenth of a panel pixel. More would swim.
+    func testAShapedFrameStandsWhereAFlatOneDoes() throws {
+        let r = try XCTUnwrap(VrRenderer(optics: VrPresenterTests.optics, meshes: VrPresenterTests.plainMeshes), "no Metal device")
+        let size = (512, 256), turns = [still] + [5, 10, 20].flatMap { [yaw($0), yaw(-$0), pitch($0)] }
+        /// Where in its wave each pixel is along x and y, in radians, for each turn.
+        func phases(_ k: SIMD2<Float>) throws -> [[SIMD2<Float>]] {
+            let frames = try [false, true].map { try Self.waves(r.device, k, late: $0) }
+            return try turns.map { turn in
+                let m = VrReprojection.toFrame(render: still, now: turn)
+                let seen = try frames.map { frame in
+                    try VrPresenterTests.draw(r, view: .origin, room: .zero, size: size) { cb, target in
+                        r.encode(cb, into: target, view: .origin, room: .zero,
+                                 frame: VrFrameDraw(texture: frame, toFrame: m, weight: 1, shape: k))
+                    }
+                }
+                return zip(seen[0], seen[1]).map { SIMD2(atan2($0.x - 0.5, $1.x - 0.5), atan2($0.y - 0.5, $1.y - 0.5)) }
+            }
+        }
+        let flat = try phases(VrShape.flat)
+        for k in [SIMD2<Float>(repeating: 0.8), .one] {
+            let shaped = try phases(k)
+            for (i, turn) in turns.enumerated() {
+                let m = VrReprojection.toFrame(render: still, now: turn)
+                var worst: Float = 0, checked = [0, 0]
+                for p in stride(from: 0, to: size.0 * size.1, by: 5) {
+                    let eye = p % size.0 / 256, t = VrPresenterTests.optics.projection(eye == 0 ? .left : .right)
+                    let uv = SIMD2(Float(p % 256) + 0.5, Float(p / size.0) + 0.5) / 256
+                    guard let at = VrReprojection.frameUV(uv, tangents: t, toFrame: m), at.min() > 0.02, at.max() < 0.98 else { continue }
+                    let apart = shaped[i][p] - flat[i][p]
+                    for c in 0..<2 { worst = max(worst, abs(remainder(apart[c], 2 * .pi)) / (2 * .pi) * Self.wave * Self.panelPerTangent) }
+                    checked[eye] += 1
+                }
+                print("vr shape \(k.x), turn \(turn.vector): off by \(worst) panel pixels at most")
+                XCTAssertLessThan(worst, 0.1, "shape \(k), turn \(i)")
+                XCTAssertGreaterThan(checked.min()!, 5000)
             }
         }
     }
