@@ -575,6 +575,12 @@ impl<T: Copy> Probed<T> {
     pub(crate) fn miss(&self) {
         *self.missed_at.lock().unwrap() = Some(Instant::now());
     }
+
+    /// End a miss's window: the next ask probes again.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn expire(&self) {
+        *self.missed_at.lock().unwrap() = None;
+    }
 }
 
 /// `probe`'s codec set once it finds a codec; `None` while it finds none, warning once per

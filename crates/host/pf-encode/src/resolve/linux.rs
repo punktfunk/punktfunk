@@ -19,9 +19,12 @@ pub(crate) struct Probes {
     /// its codecs.
     pub(crate) nvenc: Probed<NvencFacts>,
     /// The AMD/Intel plane's 8-bit codec set ([`Resolved::probe_vaapi_codec_support`]), kept
-    /// only once it finds a codec.
+    /// only once it finds a codec and both libva and Vulkan have answered.
     pub(crate) vaapi: Probed<CodecSupport>,
-    /// Set when the `vaapi` probe found nothing, so the miss warns once.
+    /// What that probe found while one of the two had not answered: the answer until it runs
+    /// again.
+    pub(crate) vaapi_partial: Mutex<Option<CodecSupport>>,
+    /// Set when the `vaapi` probe missed, so the miss warns once.
     pub(crate) vaapi_missed: OnceLock<()>,
     /// libva's 10-bit encode entrypoints, HEVC then AV1, kept once a display answered.
     pub(crate) vaapi_ten_bit: [Probed<bool>; 2],
@@ -683,18 +686,23 @@ impl Resolved {
 
     /// What the AMD/Intel plane can encode: the native VAAPI session for H.264 and HEVC,
     /// Vulkan Video for HEVC and AV1 — the two arms the open tries, so nothing is advertised
-    /// that would die at open. `None` while the probe finds nothing; it runs again after
-    /// [`RETRY_AFTER`].
+    /// that would die at open. `None` while the probe finds nothing. It runs again after
+    /// [`RETRY_AFTER`] until libva and Vulkan have both answered, so a codec only the silent one
+    /// encodes is offered once it answers.
     fn vaapi_codec_support(&self) -> Option<CodecSupport> {
-        self.probes.vaapi.ask(|| {
-            codec_found(&self.probes.vaapi_missed, "VAAPI", || {
-                self.probe_vaapi_codec_support()
-            })
-        })
+        let cell = &self.probes.vaapi_partial;
+        let partial = || cell.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = self.probes.vaapi.ask(|| {
+            let (caps, answered) = self.probe_vaapi_codec_support();
+            let found = codec_found(&self.probes.vaapi_missed, "VAAPI", || caps);
+            *partial() = found.filter(|_| !answered);
+            found.filter(|_| answered)
+        });
+        kept.or_else(|| *partial())
     }
 
-    /// The probe behind [`Self::vaapi_codec_support`].
-    fn probe_vaapi_codec_support(&self) -> CodecSupport {
+    /// The probe behind [`Self::vaapi_codec_support`], and whether every probe under it answered.
+    fn probe_vaapi_codec_support(&self) -> (CodecSupport, bool) {
         // The same query the open makes, at the depth it opens with. AV1 has no
         // native VAAPI path at all, so this is the only thing that can say yes.
         let vulkan = |c| {
@@ -702,21 +710,41 @@ impl Resolved {
                 && self.inputs.vulkan_row
                 && self.vulkan_encode_available_at(c, false)
         };
-        let probe = |c| vaapi_native::probe_can_encode(&self.inputs.node, c, false);
+        let node = &self.inputs.node;
+        // `None` is no VA display, which HEVC's probe would not get either.
+        let va = vaapi_native::probe_entrypoint(node, Codec::H264, false);
+        let va_hevc = va.is_some() && vaapi_native::probe_can_encode(node, Codec::H265, false);
         let caps = CodecSupport {
-            h264: probe(Codec::H264),
-            h265: probe(Codec::H265) || vulkan(Codec::H265),
+            h264: va == Some(true),
+            h265: va_hevc || vulkan(Codec::H265),
             av1: vulkan(Codec::Av1),
         };
+        // HEVC has two encoders, so a yes from either settles it.
+        let answered = va.is_some()
+            && (caps.h265 || self.vulkan_answered(Codec::H265))
+            && self.vulkan_answered(Codec::Av1);
         if caps.h264 || caps.h265 || caps.av1 {
-            tracing::info!(
-                h264 = caps.h264,
-                h265 = caps.h265,
-                av1 = caps.av1,
-                "VAAPI encode capabilities probed"
-            );
+            if answered {
+                tracing::info!(
+                    h264 = caps.h264,
+                    h265 = caps.h265,
+                    av1 = caps.av1,
+                    "VAAPI encode capabilities probed"
+                );
+            } else {
+                self.probes.vaapi_missed.get_or_init(|| {
+                    tracing::warn!(
+                        h264 = caps.h264,
+                        h265 = caps.h265,
+                        av1 = caps.av1,
+                        retry_after_secs = RETRY_AFTER.as_secs(),
+                        "libva or Vulkan did not answer — offering what the other encodes and \
+                         probing again later"
+                    );
+                });
+            }
         }
-        caps
+        (caps, answered)
     }
 
     /// Whether the probe of this GPU found nothing that encodes `codec`: no VA driver, or one
@@ -1472,6 +1500,24 @@ mod tests {
         assert!(amd.amd_intel_opens_vulkan(Codec::H265, false, false));
         let pinned = at_pref("vulkan", true, true, true);
         assert!(pinned.amd_intel_opens_vulkan(Codec::H265, false, false));
+    }
+
+    /// A codec set found while Vulkan or libva had not answered is not kept: AV1 joins it once
+    /// Vulkan answers. The empty node opens no VA display on any box.
+    #[test]
+    fn a_silent_probe_does_not_pin_a_narrowed_codec_set() {
+        let av1 = punktfunk_core::quic::CODEC_AV1;
+        let hevc = punktfunk_core::quic::CODEC_HEVC;
+        let r = Resolved::new(inputs("vaapi", FULL));
+        r.probes.vulkan[0].fill(vulkan(true, true));
+        r.probes.vulkan[1].miss();
+        assert_eq!(r.wire_caps() & (av1 | hevc), hevc);
+        assert!(r.probes.vaapi.get().is_none(), "a partial set is not kept");
+        r.probes.vulkan[1].fill(vulkan(true, true));
+        assert_eq!(r.wire_caps() & (av1 | hevc), hevc, "held inside the window");
+        assert!(!r.lacks_encoder(Codec::H265));
+        r.probes.vaapi.expire();
+        assert_eq!(r.wire_caps() & (av1 | hevc), av1 | hevc);
     }
 
     /// Which backend writes 10-bit from an 8-bit SDR surface.
