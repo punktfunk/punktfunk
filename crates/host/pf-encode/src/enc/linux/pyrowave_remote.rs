@@ -683,10 +683,16 @@ impl Encoder for RemotePyroWave {
     }
 
     fn submit(&mut self, frame: &CapturedFrame) -> Result<()> {
+        let dmabuf = matches!(frame.payload, FramePayload::Dmabuf(_));
+        // A request between two frames found the worker gone. The host answers this with `reset`,
+        // which is the one respawn; encoding here would settle the session in-process.
+        if dmabuf && self.link.is_none() && self.inline.is_none() && !self.respawn_used {
+            bail!("pyrowave encode worker went away between two frames");
+        }
         // CPU-backed frames reach this encoder (4:4:4 with zero-copy off; the raw-dmabuf degrade
         // latch). 1080p BGRA is ~8 MB (~480 MB/s at 60 fps) and must not cross the socket; the
         // in-process encoder uploads into its own device.
-        if self.link.is_some() && !matches!(frame.payload, FramePayload::Dmabuf(_)) {
+        if self.link.is_some() && !dmabuf {
             self.pin_inline(
                 "capture delivered a non-dmabuf frame, which the worker path cannot take",
             );
@@ -917,7 +923,8 @@ impl Encoder for RemotePyroWave {
                 ),
             }
             // One request, one reply: a link that missed or mismatched its reply is out of
-            // step, and the late Ack would answer the next frame. Drop it; `reset` respawns.
+            // step, and the late Ack would answer the next frame. Drop it; the next `submit`
+            // asks for the respawn if no rebuild comes first.
             self.link = None;
             // Report failure and let ABR use its rebuild path, which lands on `reset`.
             return false;
@@ -955,21 +962,23 @@ impl Encoder for RemotePyroWave {
         if let Some(link) = self.link.as_mut() {
             // Must cross: it changes the packetize boundary and the rate budget (AU bytes).
             // Only the streamed-AU cut stays host-side.
-            if let Err(e) = link.request(&ToWorker::SetWireChunking { shard_payload }, &[]) {
-                tracing::warn!(
-                    error = %format!("{e:#}"),
-                    "pyrowave: the encode worker did not accept the datagram-aligned boundary"
-                );
-                // Out of step as above: its late reply would answer the next frame.
-                self.pin_inline("the encode worker did not answer the chunking request");
+            match link.request(&ToWorker::SetWireChunking { shard_payload }, &[]) {
+                // Not the in-process sentence: the worker emits that one itself, and two identical
+                // lines from two processes read as a bug. This is the host-ring copy.
+                Ok(_) => tracing::info!(
+                    shard_payload,
+                    "pyrowave: datagram-aligned packetization forwarded to the encode worker \
+                     (partial-frame loss mode)"
+                ),
+                Err(e) => {
+                    tracing::warn!(
+                        error = %format!("{e:#}"),
+                        "pyrowave: the encode worker did not accept the datagram-aligned boundary"
+                    );
+                    // Out of step as above: its late reply would answer the next frame.
+                    self.link = None;
+                }
             }
-            // Not the in-process sentence: the worker emits that one itself, and two identical
-            // lines from two processes read as a bug. This is the host-ring copy.
-            tracing::info!(
-                shard_payload,
-                "pyrowave: datagram-aligned packetization forwarded to the encode worker \
-                 (partial-frame loss mode)"
-            );
         }
         if let Some(e) = self.inline.as_mut() {
             e.set_wire_chunking(shard_payload);
@@ -1288,6 +1297,26 @@ mod tests {
         assert!(proxy.link.is_none(), "the worker with the lost device");
         assert!(proxy.respawn_used, "another worker was asked for");
         assert_eq!(server.join().unwrap(), [ToWorker::Reset]);
+    }
+
+    /// A worker that dies between two frames is found gone by whatever the host asks next. The
+    /// frame after it asks for the respawn instead of settling the session in-process.
+    #[test]
+    fn a_worker_lost_between_frames_still_gets_its_respawn() {
+        let asks: [fn(&mut RemotePyroWave); 2] = [
+            |p| assert!(!p.reconfigure_bitrate(20_000_000)),
+            |p| p.set_wire_chunking(1408),
+        ];
+        for ask in asks {
+            let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+            drop(peer);
+            let mut proxy = proxy(host);
+            ask(&mut proxy);
+            assert!(proxy.link.is_none());
+            let err = proxy.submit(&frame(memfd(), None)).unwrap_err();
+            assert!(format!("{err:#}").contains("went away"), "{err:#}");
+            assert!(proxy.inline.is_none() && !proxy.respawn_used);
+        }
     }
 
     /// Ladder rung: a CPU-backed frame. It reaches this encoder (4:4:4 with zero-copy off, or
