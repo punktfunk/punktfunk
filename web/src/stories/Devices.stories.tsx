@@ -1,7 +1,21 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { KeyRound } from "lucide-react";
+import type { ReactNode } from "react";
+import { getGetDisplayStateQueryKey } from "@/api/gen/display/display";
+import type {
+	DisplayStateResponse,
+	InviteInfo,
+	InviteKnock,
+	InviteList,
+	SharedScreen,
+} from "@/api/gen/model";
 import { Button } from "@/components/ui/button";
-import { InviteSheet } from "@/sections/Devices/InviteSheet";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { m } from "@/paraglide/messages";
+import { AccessChip, PRESET_CONTROLLER } from "@/sections/Devices/access";
+import { RequestDialog } from "@/sections/Devices/InviteFlow";
+import { InviteForm, InviteSheet } from "@/sections/Devices/InviteSheet";
+import { GuestView, Step } from "@/sections/Devices/InviteViews";
 import { MoonlightPairing } from "@/sections/Devices/MoonlightPairingCard";
 import { InviteButton, InviteRow } from "@/sections/Devices/OpenInvites";
 import {
@@ -22,6 +36,7 @@ import {
 	pendingDevices,
 	pendingWithProfile,
 } from "./lib/fixtures";
+import { Seeded } from "./lib/seeded";
 
 const noop = () => {};
 const idle = { isLoading: false, error: null, refetch: noop };
@@ -133,20 +148,167 @@ export const Invites: Story = {
 	},
 };
 
-/** The first invite asks which server to use, with neither option picked. */
-export const InviteChoice: Story = {
-	render: () => (
-		<InviteSheet
-			open
-			onOpenChange={noop}
-			list={{ ...inviteList, server: null }}
-		/>
-	),
+const [asked] = inviteList.invites as [InviteInfo];
+/** Open until 2100: the sheet reads the real clock, and shows an ended invite without its link. */
+const waiting: InviteInfo = {
+	...asked,
+	expires_unix: 4_102_444_800,
+	knocks: [],
+	devices: [],
+};
+const [knock] = asked.knocks as [InviteKnock];
+const second: InviteKnock = {
+	...knock,
+	id: "1f22a0b7",
+	name: "Mia's iPad",
+	platform: "ios",
+	code: "90D1 77E2 C5A8 13FF",
 };
 
-/** With a server chosen: access, how long the invite is open, and the console password. */
-export const InviteCreate: Story = {
-	render: () => <InviteSheet open onOpenChange={noop} list={inviteList} />,
+/** The invite sheet over `invite`, or on its form, with what a friend would see now. */
+const inviteSheet = (
+	invite: InviteInfo | null,
+	list: Partial<InviteList> = {},
+	shared: SharedScreen = { kind: "monitor", label: "Dell U2723QE" },
+) => (
+	<Seeded
+		data={[
+			[
+				getGetDisplayStateQueryKey(),
+				{ displays: [], shared_screen: shared } satisfies DisplayStateResponse,
+			],
+		]}
+	>
+		<InviteSheet
+			open
+			list={{ ...inviteList, invites: invite ? [invite] : [], ...list }}
+			invite={invite}
+			onInvite={noop}
+			onClose={noop}
+		/>
+	</Seeded>
+);
+
+const inDialog = (children: ReactNode) => (
+	<Dialog open>
+		<DialogContent className="max-w-xl">{children}</DialogContent>
+	</Dialog>
+);
+
+/** The first invite asks which server to use, with neither option picked. */
+export const InviteChoice: Story = {
+	render: () => inviteSheet(null, { server: null }),
+};
+
+/** With a server chosen: the defaults on one line, and the console password. */
+export const InviteCreate: Story = { render: () => inviteSheet(null) };
+
+/** **Change** opens the controls in the line's place. */
+export const InviteCreateChanged: Story = {
+	render: () =>
+		inDialog(
+			<Step title={m.invite_title()} body={m.invite_form_body()}>
+				<InviteForm
+					onCreate={noop}
+					onCancel={noop}
+					isPending={false}
+					failure={null}
+					error={null}
+					changing
+				/>
+			</Step>,
+		),
+};
+
+/** The link, what the friend would see, and the wait for a device. */
+export const InviteSend: Story = { render: () => inviteSheet(waiting) };
+
+/** Nothing streams and no monitor is on. */
+export const InviteSendNew: Story = {
+	render: () => inviteSheet(waiting, {}, { kind: "new" }),
+};
+
+/** An operator's own server gives two links, and this one doesn't answer. */
+export const InviteSendOwnServer: Story = {
+	render: () =>
+		inviteSheet(
+			{ ...waiting, state: "no_answer" },
+			{ server: "invite.example.org" },
+			{ kind: "stream", label: "Living room TV" },
+		),
+};
+
+/** The invite ran out, or was closed elsewhere, while its link was on screen. */
+export const InviteOver: Story = {
+	render: () => inviteSheet(waiting, { invites: [] }),
+};
+
+/** A device asks: the sheet moves on to it by itself. */
+export const InviteApprove: Story = {
+	render: () => inviteSheet({ ...waiting, knocks: [knock] }),
+};
+
+/** Two devices ask at once. */
+export const InviteApproveTwo: Story = {
+	render: () => inviteSheet({ ...waiting, knocks: [knock, second] }),
+};
+
+/** Approved, and on its way. */
+export const InviteApproved: Story = {
+	render: () =>
+		inDialog(
+			<GuestView
+				name="toms-deck"
+				sees={null}
+				access={
+					<AccessChip
+						grants={PRESET_CONTROLLER}
+						expiresUnix={accessNowUnix + 23 * 3600}
+						nowUnix={accessNowUnix}
+					/>
+				}
+				onAnother={noop}
+				onDone={noop}
+			/>,
+		),
+};
+
+/** Connected, with what the device sees and its access. */
+export const InviteConnected: Story = {
+	render: () =>
+		inDialog(
+			<GuestView
+				name="toms-deck"
+				sees={m.invite_connected_monitor({ device: "toms-deck" })}
+				access={
+					<AccessChip
+						grants={PRESET_CONTROLLER}
+						expiresUnix={accessNowUnix + 23 * 3600}
+						nowUnix={accessNowUnix}
+					/>
+				}
+				onEditAccess={noop}
+				onAnother={noop}
+				onDone={noop}
+			/>,
+		),
+};
+
+/** The invite sheet is closed: the same request opens over whatever page is on screen. */
+export const InviteRequestDialog: Story = {
+	args: { waiting: [] },
+	render: (args) => (
+		<>
+			<DevicesView {...args} />
+			<RequestDialog
+				hidden={false}
+				invites={[{ ...waiting, knocks: [knock] }]}
+				later={[]}
+				onLater={noop}
+				onInvite={noop}
+			/>
+		</>
+	),
 };
 
 const moonlight = (

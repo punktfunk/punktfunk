@@ -384,10 +384,11 @@
 	"invite_server_address_hint": "Su nombre y, si lo necesita, el puerto después de dos puntos.",
 	"invite_server_save_failed": "No se pudo guardar el servidor de invitaciones",
 	"invite_form_body": "Recibes un enlace para enviar. Cada dispositivo que lo abra espera tu aprobación.",
+	"invite_send_body": "Envía el enlace a tu amigo. En cuanto su dispositivo pida unirse, la solicitud se abre aquí, estés en la página que estés.",
 	"invite_sees": "Qué ve tu amigo",
 	"invite_sees_mine": "Mi pantalla",
 	"invite_sees_mine_hint": "Tu amigo se une a la transmisión en la que estás jugando.",
-	"invite_sees_mine_idle_hint": "Si no hay ninguna transmisión, ve el monitor elegido en Pantallas o una pantalla vacía junto a las tuyas.",
+	"invite_sees_mine_desk_hint": "Si no hay ninguna transmisión, ve el monitor que esté encendido o, si no, una pantalla nueva y vacía.",
 	"invite_sees_mine_docs": "¿Juegas en el propio monitor del host?",
 	"invite_sees_own": "Una pantalla propia",
 	"invite_sees_own_hint": "Lo que ve depende de los ajustes de pantalla de este host, como con cualquier dispositivo que se conecta.",
@@ -399,7 +400,6 @@
 	"invite_create": "Crear invitación",
 	"invite_create_failed": "No se pudo crear la invitación",
 	"invite_ready_title": "Tu invitación está lista",
-	"invite_ready_body": "Envía el enlace a tu amigo. Su dispositivo aparecerá después en Dispositivos para que lo apruebes.",
 	"invite_link": "Enlace de invitación",
 	"invite_web_link": "Enlace web",
 	"invite_web_link_hint": "Para un amigo sin la app: abre una página en el sitio web de Punktfunk.",
@@ -407,6 +407,15 @@
 	"invite_link_copied": "Copiado",
 	"invite_open_title": "Invitaciones abiertas",
 	"invite_ended": "Terminada",
+	"invite_over_title": "Esta invitación ha terminado",
+	"invite_over_body": "Ningún dispositivo nuevo puede unirse con su enlace.",
+	"invite_now_monitor": "Ahora mismo, tu amigo vería tu monitor.",
+	"invite_now_stream": "Ahora mismo, tu amigo se uniría a la transmisión en {device}.",
+	"invite_now_stream_unnamed": "Ahora mismo, tu amigo se uniría a tu transmisión.",
+	"invite_now_new": "Ahora mismo, tu amigo vería una pantalla nueva y vacía, porque no hay ninguna transmisión ni ningún monitor encendido.",
+	"invite_step_send": "Enviar",
+	"invite_step_approve": "Aprobar",
+	"invite_step_play": "Jugar",
 	"invite_row_mine": "Ve tu pantalla",
 	"invite_row_own": "Pantalla propia",
 	"invite_state_connecting": "Conectando con el servidor de invitaciones…",
@@ -419,9 +428,33 @@
 	"invite_close_body": "Su enlace deja de funcionar. Los amigos que están jugando siguen conectados, pero no podrán volver a entrar.",
 	"invite_close_failed": "No se pudo cerrar la invitación",
 	"invite_code_compare": "Compara este código de dispositivo con el que te envió tu amigo.",
+	"invite_codes_compare": "Compara cada código de dispositivo con el que te envió tu amigo.",
 	"invite_approved": "Aprobado. Esperando a que el dispositivo se conecte.",
+	"invite_approved_title": "Tu amigo ya puede unirse",
+	"invite_connected_title": "Tu amigo ya está aquí",
+	"invite_connected": "{device} está conectado.",
+	"invite_connected_monitor": "{device} está conectado y ve tu monitor.",
+	"invite_connected_stream": "{device} está conectado y ve tu transmisión.",
+	"invite_connected_own": "{device} está conectado y tiene su propia pantalla.",
+	"invite_another": "Invitar a otro amigo",
 	"invite_answer_failed": "No se pudo enviar tu respuesta al dispositivo",
 	"invite_ask_title": "El dispositivo de un amigo pide unirse",
+	"invite_asks_title": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "{count} dispositivo pide unirse",
+				"n=many": "{count} dispositivos piden unirse",
+				"n=*": "{count} dispositivos piden unirse"
+			}
+		}
+	],
 	"library_title": "Biblioteca",
 	"library_empty": "Aún no se han encontrado juegos.",
 	"library_sources_title": "Fuentes de juegos",

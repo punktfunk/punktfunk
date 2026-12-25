@@ -22,6 +22,7 @@ import { consoleCsp } from "@/lib/csp";
 import { DensitySwitch, useDensity } from "@/lib/density";
 import { adoptStoredLocale, useLocale } from "@/lib/i18n";
 import { currentPersonMode } from "@/lib/personRequest";
+import { InviteFlow } from "@/sections/Devices/InviteFlow";
 import { AccessPrompt } from "@/sections/PluginAccess";
 import appCss from "@/styles.css?url";
 
@@ -153,7 +154,9 @@ function RootComponent() {
 								</PersonShell>
 							) : (
 								<AppShell>
-									<Outlet />
+									<InviteFlow>
+										<Outlet />
+									</InviteFlow>
 									<AccessPrompt />
 								</AppShell>
 							)}

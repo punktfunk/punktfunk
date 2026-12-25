@@ -12,8 +12,12 @@ import {
 	getListInvitesQueryOptions,
 } from "@/api/gen/invites/invites";
 import type { CreateInvite } from "@/api/gen/model/createInvite";
+import type { InviteDevice } from "@/api/gen/model/inviteDevice";
 import type { InviteInfo } from "@/api/gen/model/inviteInfo";
+import type { InviteKnock } from "@/api/gen/model/inviteKnock";
 import type { InviteList } from "@/api/gen/model/inviteList";
+import type { SessionRow } from "@/api/gen/model/sessionRow";
+import type { SharedScreen } from "@/api/gen/model/sharedScreen";
 import type { ConfirmOptions } from "@/components/dialogs";
 import { apiErrorMessage } from "@/lib/errors";
 import { m } from "@/paraglide/messages";
@@ -77,6 +81,15 @@ export async function makeInvite(
 ): Promise<InviteInfo> {
 	// The console's server reads the password from the body and strips it.
 	const made = await createInvite({ ...body, password } as CreateInvite);
+	// Listed at once: an invite that is missing from the list has ended.
+	qc.setQueryData<InviteList>(
+		getListInvitesQueryKey(),
+		(list) =>
+			list && {
+				...list,
+				invites: [...list.invites.filter((i) => i.id !== made.id), made],
+			},
+	);
 	void refetchInvites(qc);
 	return made;
 }
@@ -93,6 +106,109 @@ export async function answerKnock(
 		await refetchInvites(qc);
 	}
 }
+
+/** A device that waits for the operator's answer, with the invite it came through. */
+export interface Ask {
+	invite: InviteInfo;
+	knock: InviteKnock;
+}
+
+/** A device the operator let in. `device` is absent until it connected for the first time. */
+export interface Guest {
+	invite: InviteInfo;
+	name: string;
+	device?: InviteDevice;
+}
+
+/** The access a device gets that is let in through `invite` now, as the host works it out. */
+export const givenAccess = (invite: InviteInfo, nowUnix: number) => ({
+	grants: invite.grants,
+	expiresUnix: invite.until_invite_ends
+		? invite.expires_unix
+		: invite.access_secs == null
+			? null
+			: nowUnix + invite.access_secs,
+	untilDisconnect: invite.until_disconnect,
+});
+
+/** The request the operator approved. A device can come through two invites with one code. */
+export interface Approved {
+	invite: string;
+	code: string;
+}
+
+export type InviteStep =
+	| { at: "approve"; asks: Ask[] }
+	| { at: "connected"; guest: Guest };
+
+/**
+ * Where the open invites stand: a device that asks comes first, then the one the operator approved.
+ * Null while nobody asks and nobody was let in, or when an approved device let its time to connect
+ * run out. `later` holds the ids of requests that were put off.
+ */
+export function inviteStep(
+	invites: InviteInfo[],
+	approved: Approved | null,
+	later: readonly string[] = [],
+): InviteStep | null {
+	const asks = invites.flatMap((invite) =>
+		invite.knocks
+			.filter((k) => k.state === "waiting" && !later.includes(k.id))
+			.map((knock) => ({ invite, knock })),
+	);
+	if (asks.length > 0) return { at: "approve", asks };
+	const invite = invites.find((i) => i.id === approved?.invite);
+	const knock = invite?.knocks.find((k) => k.code === approved?.code);
+	// The request leaves the list as the device connects. Until then a device with the same code is
+	// the same one from an earlier visit.
+	const device = knock
+		? undefined
+		: invite?.devices.find((d) => d.code === approved?.code);
+	const name = device?.name ?? knock?.name;
+	return invite && name !== undefined
+		? { at: "connected", guest: { invite, name, device } }
+		: null;
+}
+
+/** `later` with every request of `asks` added, and the ones no device waits on dropped. */
+export const putOff = (
+	invites: InviteInfo[],
+	later: readonly string[],
+	asks: Ask[],
+): string[] => {
+	const open = new Set(invites.flatMap((i) => i.knocks.map((k) => k.id)));
+	return [
+		...new Set([
+			...later.filter((id) => open.has(id)),
+			...asks.map((a) => a.knock.id),
+		]),
+	];
+};
+
+/** What a friend invited to the operator's screen would get if they connected now. */
+export const seesNow = ({ kind, label }: SharedScreen): string => {
+	switch (kind) {
+		case "stream":
+			return label
+				? m.invite_now_stream({ device: label })
+				: m.invite_now_stream_unnamed();
+		case "monitor":
+			return m.invite_now_monitor();
+		case "new":
+			return m.invite_now_new();
+	}
+};
+
+/** What a connected device sees. A session that joined one of a monitor names the monitor too. */
+export const guestSees = (
+	device: string,
+	session: SessionRow | undefined,
+): string => {
+	if (!session) return m.invite_connected({ device });
+	if (session.monitor) return m.invite_connected_monitor({ device });
+	if (session.join) return m.invite_connected_stream({ device });
+	return m.invite_connected_own({ device });
+};
 
 /** Whether the operator runs the invite server, rather than Punktfunk. */
 export const isOwnServer = (list: InviteList): boolean =>
@@ -127,7 +243,7 @@ export const inviteStatus = (
 	}
 };
 
-/** A host without a server still offers the button: it opens the choice of one. */
+/** A host without a server still offers an invite: the sheet opens with the choice of one. */
 export const isUnavailable = (list: InviteList): boolean =>
 	list.unavailable != null && list.unavailable.code !== "invite_no_server";
 
