@@ -759,8 +759,8 @@ fn gate_vp_hdr10_live() {
 }
 
 /// Per-frame cost at 4K60 HEVC for one input and feed (`PF_GATE_FMT` nv12|p010,
-/// `PF_GATE_FEED` runtime|copy|inplace, `PF_GATE_SECS`): submit-to-AU p50/p99 while the rig
-/// samples each engine's load by process.
+/// `PF_GATE_FEED` runtime|copy|inplace, `PF_GATE_SECS` for each run), at `AsyncDepth` 1 and
+/// then 2: submit-to-AU p50/p99 while the rig samples each engine's load by process.
 #[test]
 #[ignore = "gate probe: needs an Intel GPU, prints"]
 fn gate_cost_live() {
@@ -781,75 +781,83 @@ fn gate_cost_live() {
     };
     let secs: u64 = var("PF_GATE_SECS", "10").parse().unwrap_or(10);
     let size = (3840, 2160);
-    let mut enc = QsvEncoder::open(
-        Codec::H265,
-        format,
-        size.0,
-        size.1,
-        60,
-        40_000_000,
-        depth,
-        ChromaFormat::Yuv420,
-        depth == 10,
-        None,
-    )
-    .expect("open");
-    enc.runtime_surfaces = feed == Feed::Runtime;
-    if feed == Feed::InPlace {
-        enc.set_input_ring_depth(2);
-    }
-    enc.prepare(&device).expect("prepare");
     let ring: Vec<_> = (0..3)
         .map(|i| picture(&device, format, size, i, RT_SRV))
         .collect();
-    let start = std::time::Instant::now();
-    let mut sent = std::collections::HashMap::new();
-    let mut lat = Vec::new();
-    let mut i = 0u32;
-    while start.elapsed().as_secs() < secs {
-        let pts = i as u64 * 16_666_667;
-        let frame = CapturedFrame {
-            provenance: Default::default(),
-            width: size.0,
-            height: size.1,
-            pts_ns: pts,
+    for async_depth in [1, 2] {
+        let mut enc = QsvEncoder::open(
+            Codec::H265,
             format,
-            payload: FramePayload::D3d11(pf_frame::dxgi::D3d11Frame {
-                texture: ring[i as usize % ring.len()].clone(),
-                device: device.clone(),
-                pyro: None,
-            }),
-            cursor: None,
-        };
-        sent.insert(pts, std::time::Instant::now());
-        enc.submit_indexed(&frame, i).expect("submit");
-        // Until this frame's own AU, so the time is submit to AU and not a poll budget.
-        let give_up = std::time::Instant::now() + std::time::Duration::from_millis(200);
-        while sent.contains_key(&pts) && std::time::Instant::now() < give_up {
-            let Some(au) = enc.poll().expect("poll") else {
-                continue;
-            };
-            if let Some(t) = sent.remove(&au.pts_ns) {
-                lat.push(t.elapsed().as_secs_f64() * 1000.0);
-            }
+            size.0,
+            size.1,
+            60,
+            40_000_000,
+            depth,
+            ChromaFormat::Yuv420,
+            depth == 10,
+            None,
+        )
+        .expect("open");
+        enc.async_depth = async_depth;
+        enc.runtime_surfaces = feed == Feed::Runtime;
+        if feed == Feed::InPlace {
+            enc.set_input_ring_depth(2);
         }
-        i += 1;
-        let next = start + std::time::Duration::from_nanos(i as u64 * 16_666_667);
-        std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
+        enc.prepare(&device).expect("prepare");
+        let start = std::time::Instant::now();
+        let mut sent = std::collections::HashMap::new();
+        let mut lat = Vec::new();
+        let mut i = 0u32;
+        while start.elapsed().as_secs() < secs {
+            let pts = i as u64 * 16_666_667;
+            let frame = CapturedFrame {
+                provenance: Default::default(),
+                width: size.0,
+                height: size.1,
+                pts_ns: pts,
+                format,
+                payload: FramePayload::D3d11(pf_frame::dxgi::D3d11Frame {
+                    texture: ring[i as usize % ring.len()].clone(),
+                    device: device.clone(),
+                    pyro: None,
+                }),
+                cursor: None,
+            };
+            sent.insert(pts, std::time::Instant::now());
+            enc.submit_indexed(&frame, i).expect("submit");
+            // Until this frame's own AU, so the time is submit to AU and not a poll budget.
+            let give_up = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            while sent.contains_key(&pts) && std::time::Instant::now() < give_up {
+                let Some(au) = enc.poll().expect("poll") else {
+                    continue;
+                };
+                if let Some(t) = sent.remove(&au.pts_ns) {
+                    lat.push(t.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+            i += 1;
+            let next = start + std::time::Duration::from_nanos(i as u64 * 16_666_667);
+            std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
+        }
+        lat.sort_by(f64::total_cmp);
+        let q = |p: f64| lat.get(((lat.len() as f64 - 1.0) * p) as usize).copied();
+        println!(
+            "gate cost {format:?} {feed:?} AsyncDepth {async_depth}: {} frames, submit-to-AU \
+             p50 {:?} ms p99 {:?} ms",
+            lat.len(),
+            q(0.5),
+            q(0.99)
+        );
     }
-    lat.sort_by(f64::total_cmp);
-    let q = |p: f64| lat.get(((lat.len() as f64 - 1.0) * p) as usize).copied();
-    println!(
-        "gate cost {format:?} {feed:?}: {} frames, submit-to-AU p50 {:?} ms p99 {:?} ms",
-        lat.len(),
-        q(0.5),
-        q(0.99)
-    );
 }
 
 /// Bytes of `au` that are picture, and bytes of filler NAL units. Trailing zero bytes of a NAL
-/// count as neither.
-fn picture_and_filler(au: &[u8], hevc: bool) -> (usize, usize) {
+/// count as neither. An AV1 unit has no NAL units: all of it counts as picture.
+fn picture_and_filler(au: &[u8], codec: Codec) -> (usize, usize) {
+    if codec == Codec::Av1 {
+        return (au.len(), 0);
+    }
+    let hevc = codec == Codec::H265;
     let mut starts = Vec::new();
     let mut i = 0;
     while i + 3 <= au.len() {
@@ -875,7 +883,7 @@ fn picture_and_filler(au: &[u8], hevc: bool) -> (usize, usize) {
 }
 
 /// Encode time and size over a raw NV12 clip (`PF_BENCH_IN`, `PF_BENCH_W`/`_H` 1920x1080,
-/// `_FPS` 60, `_KBPS` 30000, `_CODEC=hevc`, `_PACE`, `_STEP_KBPS` from the middle frame on,
+/// `_FPS` 60, `_KBPS` 30000, `_CODEC` hevc|av1, `_PACE`, `_STEP_KBPS` from the middle frame on,
 /// `_OUT` keeps the stream). Prints one line: submit-to-AU percentiles over the P frames, and
 /// how many bytes are picture against the one-frame budget.
 #[test]
@@ -904,11 +912,14 @@ fn gate_clip_live() {
     let mut kbps = var("PF_BENCH_KBPS", 30_000);
     let step = var("PF_BENCH_STEP_KBPS", 0);
     let pace = var("PF_BENCH_PACE", 0) != 0;
-    let hevc = std::env::var("PF_BENCH_CODEC").is_ok_and(|c| c == "hevc");
+    let codec = match std::env::var("PF_BENCH_CODEC").as_deref() {
+        Ok("hevc") => Codec::H265,
+        Ok("av1") => Codec::Av1,
+        _ => Codec::H264,
+    };
     let clip = std::fs::read(&path).expect("clip");
     let frame_len = (w * h * 3 / 2) as usize;
     let frames = clip.len() / frame_len;
-    let codec = if hevc { Codec::H265 } else { Codec::H264 };
     let mut enc = QsvEncoder::open(
         codec,
         PixelFormat::Nv12,
@@ -975,7 +986,7 @@ fn gate_clip_live() {
         };
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         let budget = (kbps * 1000 / 8) as f64 / fps as f64;
-        let (pic, fill) = picture_and_filler(&au.data, hevc);
+        let (pic, fill) = picture_and_filler(&au.data, codec);
         if au.keyframe {
             idr = (ms, au.data.len());
         } else {
@@ -1011,5 +1022,75 @@ fn gate_clip_live() {
     );
     if let Ok(out) = std::env::var("PF_BENCH_OUT") {
         std::fs::write(out, &stream).expect("write stream");
+    }
+}
+
+/// Whether this GPU takes HEVC 4:4:4 at 8 bits (AYUV) and at 10 (Y410), with VDEnc and
+/// without: one line each with the Query status and what the runtime left of the ask.
+#[test]
+#[ignore = "gate probe: needs an Intel GPU, prints"]
+fn gate_hevc_444_query() {
+    let Ok((_loader, session, api)) = create_session(None) else {
+        eprintln!("skipping: no Intel VPL session");
+        return;
+    };
+    println!("gate 4:4:4 on VPL {}.{}", api.0, api.1);
+    for (name, fourcc, depth) in [
+        ("AYUV", vpl::MFX_FOURCC_AYUV, 8u16),
+        ("Y410", vpl::MFX_FOURCC_Y410, 10),
+    ] {
+        for low_power in [true, false] {
+            let ask = || {
+                let mut set = build_params(&EncodeConfig {
+                    codec: Codec::H265,
+                    input: PixelFormat::Nv12,
+                    width: 1920,
+                    height: 1080,
+                    fps: 60,
+                    bitrate_bps: 20_000_000,
+                    ten_bit: false,
+                    hdr: false,
+                    full_range: true,
+                    intra_refresh: false,
+                    hdr_meta: None,
+                    low_power,
+                    slices: 0,
+                });
+                let mut co3 = Box::new(vpl::mfxExtCodingOption3::default());
+                co3.Header.BufferId = vpl::MFX_EXTBUFF_CODING_OPTION3 as u32;
+                co3.Header.BufferSz = std::mem::size_of::<vpl::mfxExtCodingOption3>() as u32;
+                co3.TargetChromaFormatPlus1 = vpl::MFX_CHROMAFORMAT_YUV444 as u16 + 1;
+                co3.TargetBitDepthLuma = depth;
+                co3.TargetBitDepthChroma = depth;
+                set.ptrs.push(&mut co3.Header);
+                set.par.ExtParam = set.ptrs.as_mut_ptr();
+                set.par.NumExtParam = set.ptrs.len() as u16;
+                let mfx = mfx_of(&mut set.par);
+                mfx.CodecProfile = vpl::MFX_PROFILE_HEVC_REXT as u16;
+                mfx.FrameInfo.FourCC = fourcc as u32;
+                mfx.FrameInfo.ChromaFormat = vpl::MFX_CHROMAFORMAT_YUV444 as u16;
+                mfx.FrameInfo.BitDepthLuma = depth;
+                mfx.FrameInfo.BitDepthChroma = depth;
+                (set, co3)
+            };
+            let (mut q_in, _co3_in) = ask();
+            let (mut q_out, co3) = ask();
+            // SAFETY: the session is live; both blocks and every buffer they name outlive the
+            // synchronous call.
+            let sts =
+                unsafe { vpl::MFXVideoENCODE_Query(session.0, &mut q_in.par, &mut q_out.par) };
+            let mfx = mfx_of(&mut q_out.par);
+            let info = &mfx.FrameInfo;
+            println!(
+                "gate 4:4:4 {name} VDEnc {low_power}: status {sts}, profile {}, fourcc {:#x}, \
+                 chroma {}, depth {}, target chroma+1 {}, low power {}",
+                mfx.CodecProfile,
+                info.FourCC,
+                info.ChromaFormat,
+                info.BitDepthLuma,
+                co3.TargetChromaFormatPlus1,
+                mfx.LowPower
+            );
+        }
     }
 }

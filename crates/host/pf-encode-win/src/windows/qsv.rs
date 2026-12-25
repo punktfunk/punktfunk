@@ -1032,6 +1032,9 @@ pub struct QsvEncoder {
     /// Refuse this frame after the LTR decision, as a failed surface fetch would.
     #[cfg(test)]
     fail_submit_at: Option<i64>,
+    /// `AsyncDepth` to Init with, for the gate that weighs 1 against 2.
+    #[cfg(test)]
+    async_depth: u16,
     /// Stall recovery since the last AU, cleared in `poll`.
     stall: Stall,
     /// Ask for VDEnc; cleared once Init refuses it and opens without.
@@ -1117,6 +1120,8 @@ impl QsvEncoder {
             ltr_test_force_at: ltr_test_force_at(),
             #[cfg(test)]
             fail_submit_at: None,
+            #[cfg(test)]
+            async_depth: 1,
             stall: Stall::Clear,
             low_power: true,
             slices: 1,
@@ -1196,6 +1201,10 @@ impl QsvEncoder {
         cfg.slices = self.slices;
         cfg.slices = query_slices(session, &cfg);
         let mut set = build_params(&cfg);
+        #[cfg(test)]
+        {
+            set.par.AsyncDepth = self.async_depth;
+        }
         // Query-gate mfxExtRefListCtrl: AVC/HEVC are spec'd; AV1 is runtime-only and
         // spec-silent. Query mutates nothing on the live encoder.
         let ltr_active = self.ltr_wanted() && {
