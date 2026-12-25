@@ -1,6 +1,7 @@
 use super::*;
 use punktfunk_core::quic::v2::msg::V2Message;
 
+#[cfg(target_os = "linux")]
 mod invite;
 #[cfg(target_os = "linux")]
 mod vr;
