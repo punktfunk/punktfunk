@@ -192,6 +192,40 @@ fn a_dials_end_routes_by_its_kind() {
             },
         ),
         (
+            "a join that failed says what to do and nothing else",
+            {
+                let mut s = bare();
+                let msg = "Ask your friend for a new invite.".into();
+                let why = punktfunk_core::error::InviteError::Ended;
+                end(&mut s, O::JoinFailed { msg, why });
+                seen(&mut s)
+            },
+            Seen {
+                toast: error("Ask your friend for a new invite."),
+                top: home(),
+                ..Seen::default()
+            },
+        ),
+        (
+            "an invited host is asked for no profiles before the dial",
+            {
+                let (mut s, _console, bus, row) = super::unlock_gate::shell_for(None, true);
+                bus.drain();
+                let invited = HostRow {
+                    invite_ended: Some(false),
+                    ..row
+                };
+                s.start_connect(ConnectIntent::to_host(&invited, None));
+                seen(&mut s)
+            },
+            Seen {
+                dialed: Some(None),
+                top: home(),
+                takeover: Some(Takeover::Connecting),
+                ..Seen::default()
+            },
+        ),
+        (
             "a refusal keeps the console's wrap: the two shells show it bare",
             {
                 let mut s = bare();
