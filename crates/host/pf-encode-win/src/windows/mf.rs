@@ -369,6 +369,38 @@ fn input_type(cfg: &EncodeConfig) -> Result<IMFMediaType> {
 /// so this pairs by position — MF puts no wire index on the output sample.
 struct PendingMeta {
     pts_ns: u64,
+    /// The frame went in with `AVEncVideoForceKeyFrame` set, on an MFT that lists it.
+    forced: bool,
+}
+
+/// Whether the key frames this encoder forces arrive. An MFT can accept
+/// `AVEncVideoForceKeyFrame` and ignore it; on an endless GOP the client then never recovers.
+#[derive(Default)]
+struct ForcedKeys {
+    /// Forced, with no key frame out since.
+    owed: bool,
+    /// Forced frames that came back without one since the last key frame.
+    missed: u32,
+}
+
+impl ForcedKeys {
+    /// Take a finished unit, whose frame was `forced` or not. `true`: the forced key frame did
+    /// not come and the stream must restart. A key frame on a unit ahead of the forced frame
+    /// counts, since the property can reach a frame the MFT still queues.
+    fn missed_by(&mut self, forced: bool, keyframe: bool) -> bool {
+        if keyframe {
+            *self = Self::default();
+            return false;
+        }
+        let missed = forced && self.owed;
+        self.missed += u32::from(missed);
+        missed
+    }
+
+    /// The restart opened on a forced frame too, and that one was no key frame either.
+    fn restart_did_not_help(&self) -> bool {
+        self.missed > 1
+    }
 }
 
 /// The MF side of the queue the event callback and the encode thread share.
@@ -384,6 +416,7 @@ struct MfState {
     /// does not. Empty until such an IDR is seen.
     param_sets: Vec<u8>,
     headers_warned: bool,
+    keys: ForcedKeys,
 }
 
 /// What the callback keeps alive on its own. It outlives [`Inner`] on purpose: an `Invoke` can
@@ -618,6 +651,10 @@ fn process_output(shared: &Shared) -> Result<Option<EncodedFrame>> {
     if data.is_empty() {
         bail!("Media Foundation returned an empty access unit");
     }
+    let forced = meta.as_ref().is_some_and(|m| m.forced);
+    if shared.q.lock().extra.keys.missed_by(forced, keyframe) {
+        bail!("the MFT ignored a forced key frame");
+    }
     let data = if keyframe {
         repeat_parameter_sets(shared, data)
     } else {
@@ -705,6 +742,9 @@ pub struct MfEncoder {
     /// The MFT answered `IsSupported(AVEncVideoForceKeyFrame)`. `false` buys a periodic
     /// GOP instead, because a stream with neither cannot recover from loss at all.
     force_idr_ok: bool,
+    /// The MFT lists the property and ignores it, across a restart too: every later open takes
+    /// the periodic GOP.
+    ignores_forced_keys: bool,
     /// Stall recovery since the last AU, cleared in `poll`.
     stall: Stall,
 }
@@ -763,6 +803,7 @@ impl MfEncoder {
             bound_device: 0,
             force_kf: false,
             force_idr_ok: false,
+            ignores_forced_keys: false,
             stall: Stall::Clear,
         })
     }
@@ -847,9 +888,10 @@ impl MfEncoder {
                     bail!("{name} is not MF_SA_D3D11_AWARE — no D3D11 texture input path");
                 };
                 let codec_api: Option<ICodecAPI> = mft.cast().ok();
-                let force_idr_ok = codec_api
-                    .as_ref()
-                    .is_some_and(|api| is_supported(api, &CODECAPI_AVEncVideoForceKeyFrame));
+                let force_idr_ok = !self.ignores_forced_keys
+                    && codec_api
+                        .as_ref()
+                        .is_some_and(|api| is_supported(api, &CODECAPI_AVEncVideoForceKeyFrame));
                 if let Some(api) = codec_api.as_ref() {
                     apply_static_properties(api, &cfg, force_idr_ok);
                 }
@@ -925,7 +967,7 @@ impl MfEncoder {
         if !force_idr_ok {
             tracing::warn!(
                 mft = %name,
-                "this MFT declines on-demand IDR (AVEncVideoForceKeyFrame) — falling back to a \
+                "this MFT makes no key frame on demand (AVEncVideoForceKeyFrame) — running a \
                  periodic GOP, so loss recovery waits for the next scheduled keyframe"
             );
         }
@@ -1049,10 +1091,13 @@ impl MfEncoder {
             // Both under one lock: the credit this submit spends, and the entry the callback
             // pairs its next output with.
             {
+                let forced = forced && self.force_idr_ok;
                 let mut g = inner.shared.q.lock();
                 g.extra.need_input = g.extra.need_input.saturating_sub(1);
+                g.extra.keys.owed |= forced;
                 g.pending.push_back(PendingMeta {
                     pts_ns: captured.pts_ns,
+                    forced,
                 });
             }
             inner.mft.ProcessInput(0, &sample, 0)
@@ -1143,7 +1188,11 @@ impl Encoder for MfEncoder {
         let Some(inner) = self.inner.as_mut() else {
             return true;
         };
-        let restarted = if rebuild == Rebuild::Reopen {
+        let restarted = if inner.shared.q.lock().extra.keys.restart_did_not_help() {
+            // The GOP length is fixed at the open.
+            self.ignores_forced_keys = true;
+            Err(anyhow!("the MFT ignores forced key frames"))
+        } else if rebuild == Rebuild::Reopen {
             Err(anyhow!("no access unit since the last restart"))
         } else {
             inner.restart()
@@ -1526,6 +1575,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_forced_key_frame_is_missed_only_when_none_came() {
+        let mut keys = ForcedKeys::default();
+        assert!(!keys.missed_by(false, false), "nothing was forced");
+        // It lands on the frame ahead of the forced one.
+        keys.owed = true;
+        assert!(!keys.missed_by(false, true));
+        assert!(!keys.missed_by(true, false));
+        assert!(!keys.restart_did_not_help());
+        // Ignored, then honoured by the restarted stream's first frame.
+        keys.owed = true;
+        assert!(keys.missed_by(true, false));
+        assert!(!keys.restart_did_not_help());
+        assert!(!keys.missed_by(true, true));
+        // Ignored by the restarted stream too.
+        for restarts in [false, true] {
+            keys.owed = true;
+            assert!(keys.missed_by(true, false));
+            assert_eq!(keys.restart_did_not_help(), restarts);
+        }
+    }
+
     /// How [`FakeMft`] behaves, and what it holds.
     #[derive(Default)]
     struct Script {
@@ -1538,6 +1609,8 @@ mod tests {
         change_type: bool,
         /// Keep every `ProcessOutput` inside the call until a flush.
         hold_output: bool,
+        /// Make no key frame at all.
+        no_keys: bool,
         /// Frame size and range of the output type as last set.
         output: Option<(u64, u32)>,
     }
@@ -1612,7 +1685,7 @@ mod tests {
             if let Some(refused) = s.refuse.take() {
                 return Err(refused.into());
             }
-            let key = std::mem::take(&mut s.opening);
+            let key = std::mem::take(&mut s.opening) && !s.no_keys;
             s.units.push_back(key);
             self.announce(METransformNeedInput)?;
             self.announce(METransformHaveOutput)
@@ -1807,6 +1880,7 @@ mod tests {
             let events = mft.cast().expect("generator");
             let (shared, sink) =
                 arm(mft.clone(), events, None, enc.encode_config()).expect("arm the sink");
+            enc.force_idr_ok = true;
             enc.bound_device = device.as_raw() as isize;
             enc.inner = Some(Inner {
                 shared,
@@ -1921,6 +1995,21 @@ mod tests {
             assert_eq!(rig.credit(), credit, "{refused:?}");
             assert_eq!(rig.enc.can_submit(), credit > 0);
             assert!(rig.enc.force_kf, "the key frame is still owed");
+        }
+    }
+
+    #[test]
+    fn a_restart_that_brings_no_key_frame_ends_in_a_periodic_gop() {
+        let mut rig = Rig::new(Script {
+            no_keys: true,
+            ..Script::default()
+        });
+        for restarted in [true, false] {
+            rig.submit(1).expect("submit");
+            assert!(rig.next().is_err(), "the forced key frame is missing");
+            assert!(rig.enc.reset());
+            assert_eq!(rig.enc.inner.is_some(), restarted);
+            assert_eq!(rig.enc.ignores_forced_keys, !restarted);
         }
     }
 }
