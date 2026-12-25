@@ -419,7 +419,7 @@ impl StreamState {
         } else if want_kf || client_kf {
             self.force_keyframe(Ask::naming(
                 rfi_declined,
-                rfi_range.map(|(first, _)| first),
+                rfi_range,
                 failed_anchor,
                 self.clock.last_key_idx,
                 self.rfi_answer_idx,
@@ -1009,6 +1009,9 @@ pub(super) struct KeyframeGate {
 pub(super) struct Ask {
     /// The encoder declined an RFI: recovery needs an IDR, and this is no echo.
     pub(super) rfi_declined: bool,
+    /// The declined RFI's range holds the last keyframe: the client went past it without it, so
+    /// that keyframe is lost and its flight is over.
+    pub(super) idr_lost: bool,
     /// Every frame it names is after the last keyframe: a loss that keyframe cannot have
     /// repaired, and no sign the keyframe failed.
     pub(super) after_idr: bool,
@@ -1017,13 +1020,12 @@ pub(super) struct Ask {
 }
 
 impl Ask {
-    /// The ask of a request that names frames: `lost_first` opens a range no RFI anchored,
-    /// `failed_anchor` is an anchor the client could not use. `last_key` is the last
-    /// keyframe's wire index, `answer` the first frame coded after the last anchored RFI.
-    /// A range that reaches back to the keyframe says the keyframe itself was lost.
+    /// The ask of a request that names frames: `lost` is the first and last frame of a range no
+    /// RFI anchored, `failed_anchor` is an anchor the client could not use. `last_key` is the
+    /// last keyframe's wire index, `answer` the first frame coded after the last anchored RFI.
     pub(super) fn naming(
         rfi_declined: bool,
-        lost_first: Option<u32>,
+        lost: Option<(u32, u32)>,
         failed_anchor: Option<u32>,
         last_key: Option<u32>,
         answer: Option<u32>,
@@ -1032,9 +1034,14 @@ impl Ask {
             mark.is_some_and(|m| frame.wrapping_sub(m) < u32::MAX / 2)
         };
         let after_key = last_key.map(|k| k.wrapping_add(1));
+        let holds_key = |(first, last): (u32, u32)| {
+            last_key.is_some_and(|k| from(k, Some(first)) && from(last, Some(k)))
+        };
         Ask {
             rfi_declined,
-            after_idr: lost_first
+            idr_lost: rfi_declined && lost.is_some_and(holds_key),
+            after_idr: lost
+                .map(|(first, _)| first)
                 .or(failed_anchor)
                 .is_some_and(|f| from(f, after_key)),
             anchor_failed: failed_anchor.is_some_and(|f| from(f, answer)),
@@ -1073,14 +1080,18 @@ impl KeyframeGate {
         self.keyframe_left = keyframe_left;
     }
 
+    /// When the last packet of the IDR forced at `idr` left; `None` while it has not.
+    fn idr_left(&self, idr: std::time::Instant) -> Option<std::time::Instant> {
+        self.keyframe_left.filter(|&left| left >= idr)
+    }
+
     /// A request at `at` comes after the IDR forced at `idr` could reach the client: one round
     /// trip and [`IDR_LEFT_FRAMES`] past its last packet, or [`RECOVERY_FLIGHT`] past the
     /// force with no round-trip sample. An IDR not yet sent is still in flight.
     fn past_idr_flight(&self, idr: std::time::Instant, at: std::time::Instant) -> bool {
         match self.link {
             Some((rtt, frame)) => self
-                .keyframe_left
-                .filter(|&left| left >= idr)
+                .idr_left(idr)
                 .is_some_and(|left| at >= left + rtt + frame * IDR_LEFT_FRAMES),
             None => at.saturating_duration_since(idr) >= RECOVERY_FLIGHT,
         }
@@ -1095,7 +1106,9 @@ impl KeyframeGate {
 
     /// What one keyframe request at `now` gets. Inside the IDR cooldown it coalesces, except
     /// the episode's first client request past that IDR's flight: the IDR landed and did not
-    /// heal, so it forces now and the cooldown doubles. A coalesced request the IDR cannot
+    /// heal, so it forces now and the cooldown doubles. A declined RFI counts as such a request
+    /// only when its range holds that IDR, and then without a flight to wait for: the client
+    /// names the IDR because a later frame passed it. A coalesced request the IDR cannot
     /// answer is owed at the cooldown's end ([`Self::serve_owed`]): one that names a loss
     /// after the IDR, or one past its flight. Inside an anchored RFI's flight a request is
     /// its echo, swallowed twice, unless it says the anchor failed. A loss after the last
@@ -1122,11 +1135,17 @@ impl KeyframeGate {
         let cooldown = idr_cooldown(base, self.unhealed);
         let since_idr = |t: Option<std::time::Instant>| t.map(|t| now.saturating_duration_since(t));
         let in_cooldown = since_idr(last_idr).is_some_and(|d| d < cooldown);
-        let past_flight = last_idr.is_some_and(|idr| self.past_idr_flight(idr, now));
-        let missed_now =
-            in_cooldown && !rfi_declined && !ask.after_idr && self.unhealed == 0 && past_flight;
+        let refutes_idr = last_idr.is_some_and(|idr| {
+            if rfi_declined {
+                // An IDR forced since the lost one, and not sent yet, still answers the ask.
+                ask.idr_lost && self.idr_left(idr).is_some()
+            } else {
+                self.past_idr_flight(idr, now)
+            }
+        });
+        let missed_now = in_cooldown && refutes_idr && !ask.after_idr && self.unhealed == 0;
         if in_cooldown && !missed_now {
-            if ask.after_idr || (!rfi_declined && past_flight) {
+            if ask.after_idr || refutes_idr {
                 self.owed = Some(self.owed.unwrap_or(true) && ask.after_idr);
             }
             return KeyframeVerdict::Coalesced {
@@ -1558,7 +1577,7 @@ mod tests {
         let new_loss = Ask {
             rfi_declined: true,
             after_idr: true,
-            anchor_failed: false,
+            ..Ask::default()
         };
         let mut gate = KeyframeGate::default();
         assert!(matches!(
@@ -1605,7 +1624,8 @@ mod tests {
     #[test]
     fn an_ask_is_judged_by_the_frames_it_names() {
         let ask = |first: Option<u32>, failed| {
-            Ask::naming(first.is_some(), first, failed, Some(100), Some(110))
+            let lost = first.map(|f| (f, f));
+            Ask::naming(first.is_some(), lost, failed, Some(100), Some(110))
         };
         assert!(ask(Some(101), None).after_idr);
         assert!(!ask(Some(100), None).after_idr, "the keyframe itself");
@@ -1614,8 +1634,99 @@ mod tests {
         let failed = ask(None, Some(110));
         assert!(failed.after_idr && failed.anchor_failed);
         assert!(!ask(None, Some(109)).anchor_failed, "an older anchor");
-        assert!(Ask::naming(true, Some(2), None, Some(u32::MAX), None).after_idr);
-        assert!(!Ask::naming(true, Some(5), None, None, None).after_idr);
+        assert!(Ask::naming(true, Some((2, 2)), None, Some(u32::MAX), None).after_idr);
+        assert!(!Ask::naming(true, Some((5, 5)), None, None, None).after_idr);
+    }
+
+    /// The last keyframe is lost when a declined range holds it, across a wrap of the frame
+    /// index too. A range that ends before it, or starts after it, says nothing of it.
+    #[test]
+    fn a_declined_range_that_holds_the_keyframe_lost_it() {
+        let lost = |declined, range, key| Ask::naming(declined, range, None, key, None).idr_lost;
+        for (range, held) in [
+            ((100, 100), true),
+            ((95, 100), true),
+            ((95, 105), true),
+            ((95, 99), false),
+            ((101, 105), false),
+        ] {
+            assert_eq!(lost(true, Some(range), Some(100)), held, "{range:?}");
+        }
+        assert!(lost(true, Some((u32::MAX - 1, 2)), Some(0)));
+        assert!(!lost(true, Some((u32::MAX - 1, u32::MAX)), Some(0)));
+        assert!(!lost(false, Some((100, 100)), Some(100)), "not declined");
+        assert!(!lost(true, Some((100, 100)), None), "no keyframe yet");
+        assert!(!lost(true, None, Some(100)));
+    }
+
+    /// A recovery IDR that is itself lost: a declined RFI for it forces at once, however soon it
+    /// comes, and the cooldown doubles as for any IDR that did not heal, so the next one waits
+    /// for the cooldown's end. While an IDR forced since has not left, it answers the ask.
+    #[test]
+    fn a_declined_rfi_for_the_lost_idr_forces_at_once() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let (base, frame) = (IDR_COOLDOWN_FULL, Duration::from_micros(16_667));
+        let lost = |key| Ask::naming(true, Some((key, key)), None, Some(key), None);
+        for rtt in [Duration::ZERO, ms(60)] {
+            let mut gate = KeyframeGate::default();
+            gate.measure(rtt, frame, Some(t0 - ms(90)));
+            gate.decide(t0, base, None, None, true);
+            let idr = Some(t0);
+            assert!(matches!(
+                gate.decide(t0 + ms(5), base, idr, None, lost(100)),
+                KeyframeVerdict::Coalesced { unhealed: 0, .. }
+            ));
+            assert!(!gate.owes(), "{rtt:?}: the next IDR has not left");
+            // The IDR leaves at 10 ms. The frame after it shows the client the gap, and its ask
+            // is here a round trip and a frame later: two frames would be the flight.
+            gate.measure(rtt, frame, Some(t0 + ms(10)));
+            assert!(matches!(
+                gate.decide(t0 + ms(10) + rtt + frame, base, idr, None, lost(106)),
+                KeyframeVerdict::Force { unhealed: 1, cooldown, .. } if cooldown == base * 2
+            ));
+            let again = t0 + ms(10) + rtt + frame;
+            gate.measure(rtt, frame, Some(again + ms(10)));
+            assert!(matches!(
+                gate.decide(
+                    again + ms(10) + rtt + frame,
+                    base,
+                    Some(again),
+                    None,
+                    lost(112)
+                ),
+                KeyframeVerdict::Coalesced { unhealed: 1, .. }
+            ));
+            assert_eq!(
+                gate.serve_owed(again + base * 2, base, Some(again), false),
+                Some((base * 4, 2)),
+                "{rtt:?}"
+            );
+        }
+    }
+
+    /// The loop hands the gate the whole range a client lost: one that holds the last keyframe
+    /// gets a new one inside the cooldown, one that ends before it gets none.
+    #[test]
+    fn a_client_that_lost_the_keyframe_gets_another() {
+        for (range, asked) in [((38, 39), 1), ((37, 38), 0)] {
+            let mut f = super::super::swap::tests::fake();
+            let keyframes = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            f.st.live.enc = Box::new(CountsKeyframes(keyframes.clone()));
+            let (tx, rx) = std::sync::mpsc::channel();
+            f.st.ends.rfi = rx;
+            tx.send(range).unwrap();
+            let forced = Instant::now() - Duration::from_millis(100);
+            f.st.clock.last_forced_idr = Some(forced);
+            f.st.clock.last_key_idx = Some(39);
+            *f.st.shared.keyframe_left.lock().unwrap() = Some(forced);
+            f.st.on_recovery_requests();
+            assert_eq!(
+                keyframes.load(std::sync::atomic::Ordering::Relaxed),
+                asked,
+                "the client lost {range:?}"
+            );
+        }
     }
 
     /// A keyframe ask that names a frame from the anchor on says the anchor failed: it is no
@@ -1624,9 +1735,9 @@ mod tests {
     fn a_failed_anchor_is_no_echo() {
         let t0 = Instant::now();
         let failed = Ask {
-            rfi_declined: false,
             after_idr: true,
             anchor_failed: true,
+            ..Ask::default()
         };
         let mut gate = KeyframeGate::default();
         let at = t0 + Duration::from_millis(30);
