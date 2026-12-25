@@ -174,7 +174,9 @@ fn a_late_loss_report_finds_the_kept_pin() {
     );
 }
 use crate::env_knobs::Knobs;
-use crate::test_dmabuf::{assert_edge_is_straight, edge_frame, LinearDmabuf, ODD_H, ODD_W};
+use crate::test_dmabuf::{
+    assert_edge_is_straight, decode_first, edge_frame, LinearDmabuf, ODD_H, ODD_W,
+};
 use crate::test_frames::{cpu_frame, cpu_frame_24};
 use crate::{Codec, Encoder};
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
@@ -594,18 +596,32 @@ fn smoke_size() -> (u32, u32) {
     (dim("PF_SMOKE_W"), dim("PF_SMOKE_H"))
 }
 
-fn run_smoke(codec: Codec) -> Vec<crate::EncodedFrame> {
-    run_smoke_opts(codec, false).expect("smoke")
+/// Fails a test this box's GPU can't run, in one line: what the test wants, what it got, and
+/// what the device answers for `codec`. An `ok` always means the test ran.
+fn cannot_run(wants: &str, codec: Codec, got: &str) -> ! {
+    let caps = super::probe_encode_caps(&crate::vk_util::box_node(), codec);
+    panic!("wants {wants}: {got}; the device answers {caps:?} for {codec:?}");
 }
 
-/// `run_smoke` with RGB-direct explicit. `None` = probe declined (soft-skip).
-fn run_smoke_opts(codec: Codec, rgb: bool) -> Option<Vec<crate::EncodedFrame>> {
+const EFC: &str = "the EFC (VK_VALVE_video_encode_rgb_conversion)";
+
+/// Fails a test of the EFC (`rgb`) whose session opened on the CSC.
+fn check_efc(enc: &VulkanVideoEncoder, rgb: bool) {
+    if rgb && enc.rgb.is_none() {
+        let s = &enc.spec;
+        let got = format!(
+            "the session (ten_bit={}, hdr={}, full_range={}) opened on the CSC",
+            s.ten_bit, s.is_hdr, s.full_range
+        );
+        cannot_run(EFC, s.codec, &got);
+    }
+}
+
+/// The smoke stream from the CSC, or from the EFC with `rgb`.
+fn run_smoke(codec: Codec, rgb: bool) -> Vec<crate::EncodedFrame> {
     let (w, h) = smoke_size();
     let mut enc = VulkanVideoEncoder::open_opts(codec, w, h, 60, 10_000_000, rgb).expect("open");
-    if rgb && enc.rgb.is_none() {
-        eprintln!("run_smoke_opts: RGB-direct unavailable on this driver — skipping");
-        return None;
-    }
+    check_efc(&enc, rgb);
     assert!(enc.caps().supports_rfi, "must advertise RFI");
 
     let colors = [
@@ -659,7 +675,7 @@ fn run_smoke_opts(codec: Codec, rgb: bool) -> Option<Vec<crate::EncodedFrame>> {
         anchors, 1,
         "exactly one recovery anchor (frame {SMOKE_ANCHOR})"
     );
-    Some(aus)
+    aus
 }
 
 /// Dump full stream + client-view with AU [`SMOKE_LOST`] removed. Full stream must decode
@@ -722,7 +738,7 @@ fn vulkan_planned_restart() {
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_h265 device (run on the RADV host, not the build box)"]
 fn vulkan_smoke() {
-    dump_smoke(&run_smoke(Codec::H265), "h265");
+    dump_smoke(&run_smoke(Codec::H265, false), "h265");
 }
 
 /// Every picture carries the slices the session recorded, for each ask at each size. Writes
@@ -809,25 +825,21 @@ fn slice_count_row(
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_av1 device (run on the RADV host, not the build box)"]
 fn vulkan_smoke_av1() {
-    dump_smoke(&run_smoke(Codec::Av1), "obu");
+    dump_smoke(&run_smoke(Codec::Av1, false), "obu");
 }
 
-/// RGB-direct (EFC) smoke. Soft-skips where the extension/probe is unavailable.
+/// RGB-direct (EFC) smoke.
 #[test]
 #[ignore = "needs VK_VALVE_video_encode_rgb_conversion (RADV >= Mesa 26.0 on EFC hardware)"]
 fn vulkan_smoke_rgb() {
-    if let Some(aus) = run_smoke_opts(Codec::H265, true) {
-        dump_smoke(&aus, "rgb.h265");
-    }
+    dump_smoke(&run_smoke(Codec::H265, true), "rgb.h265");
 }
 
 /// RGB-direct AV1 twin of [`vulkan_smoke_rgb`].
 #[test]
 #[ignore = "needs VK_VALVE_video_encode_rgb_conversion (RADV >= Mesa 26.0 on EFC hardware)"]
 fn vulkan_smoke_rgb_av1() {
-    if let Some(aus) = run_smoke_opts(Codec::Av1, true) {
-        dump_smoke(&aus, "rgb.obu");
-    }
+    dump_smoke(&run_smoke(Codec::Av1, true), "rgb.obu");
 }
 
 /// Wave smoke frame plan: IDR + 2 P, then an RFI with every reference tainted, which starts a
@@ -841,8 +853,8 @@ fn run_wave_smoke(codec: Codec, ext: &str) {
     let (w, h) = smoke_size();
     let mut enc = VulkanVideoEncoder::open_opts(codec, w, h, 60, 10_000_000, false).expect("open");
     let Some(caps) = enc.intra_refresh else {
-        eprintln!("run_wave_smoke: intra refresh unavailable on this driver — skipping");
-        return;
+        let wants = "row-based VK_KHR_video_encode_intra_refresh";
+        cannot_run(wants, codec, "the session opened without a wave");
     };
     let cycle = crate::rfi::wave_cycle(h.div_ceil(64), 60, caps.max_cycle, caps.pinned);
     // `PF_WAVE_RESTART=1`: two frames into the wave a frame inside its sweep is lost, so
@@ -984,14 +996,17 @@ fn vulkan_anchor_soak() {
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_h265 device"]
 fn the_planar_offer_is_a_video_tiling_on_intel() {
+    let gpu = pf_gpu::session::box_gpu().expect("a GPU");
+    let intel = gpu.info.vendor_id == pf_gpu::VENDOR_INTEL;
+    let encodes = super::probe_encode_caps(gpu.node(), Codec::H265).is_some_and(|c| c.supported);
     for ten_bit in [false, true] {
-        let offer = super::vulkan_planar_capture_modifiers(
-            &crate::vk_util::box_node(),
-            Codec::H265,
-            ten_bit,
-        );
+        let offer = super::vulkan_planar_capture_modifiers(gpu.node(), Codec::H265, ten_bit);
         eprintln!("planar offer, ten_bit={ten_bit}: {offer:#x?}");
         if offer == [0] {
+            // LINEAR alone is also the answer for a GPU with no encode queue.
+            if intel || !encodes {
+                cannot_run("HEVC encode", Codec::H265, "the planar offer is LINEAR");
+            }
             continue;
         }
         let video = crate::vaapi_native::INTEL_PLANAR_TILED;
@@ -1001,7 +1016,7 @@ fn the_planar_offer_is_a_video_tiling_on_intel() {
 }
 
 /// A session the EFC does not serve is offered every layout the CSC samples: with the EFC
-/// switched off the offer holds at least what an EFC session is offered.
+/// switched off the offer holds at least what an EFC session is offered, and is never empty.
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_h265 device"]
 fn a_csc_session_is_offered_what_it_samples() {
@@ -1020,6 +1035,10 @@ fn a_csc_session_is_offered_what_it_samples() {
     for (hdr, full_range) in [(false, false), (false, true), (true, false), (true, true)] {
         let (csc, efc) = (offer(hdr, full_range, false), offer(hdr, full_range, true));
         eprintln!("hdr={hdr} full_range={full_range}: CSC {csc:#x?}, EFC {efc:#x?}");
+        if csc.is_empty() {
+            let got = format!("the CSC offer is empty at hdr={hdr}");
+            cannot_run("HEVC encode", Codec::H265, &got);
+        }
         assert!(efc.iter().all(|m| csc.contains(m)));
     }
 }
@@ -1046,10 +1065,19 @@ fn cpu_frame_rgb10(w: u32, h: u32, pts_ns: u64, rgb10: [u16; 3]) -> CapturedFram
     }
 }
 
-/// 10-bit twin of [`run_smoke_opts`]: Main10 / AV1-at-10, `G10X6…3PACK16` picture + DPB.
+/// A 10-bit 60 fps session, or a failure that quotes the open's error. `ten_bit: false` in the
+/// device's answer is a GPU without the profile; `ten_bit: true` is an open that broke.
+fn open_10bit(codec: Codec, w: u32, h: u32, rgb: bool, hdr: bool) -> VulkanVideoEncoder {
+    let enc = VulkanVideoEncoder::open_opts_depth(codec, w, h, 60, 10_000_000, rgb, true, hdr)
+        .unwrap_or_else(|e| cannot_run("10-bit encode", codec, &format!("open: {e:#}")));
+    check_efc(&enc, rgb);
+    assert!(enc.spec.ten_bit, "a 10-bit session must report 10-bit");
+    enc
+}
+
+/// 10-bit twin of [`run_smoke`]: Main10 / AV1-at-10, `G10X6…3PACK16` picture + DPB.
 /// Colour truth is out of band (`dump_smoke`); in-tree asserts encode + AU count + depth.
-/// `None` = device declined the 10-bit profile (soft skip).
-fn run_smoke_10bit(codec: Codec, rgb: bool) -> Option<Vec<crate::EncodedFrame>> {
+fn run_smoke_10bit(codec: Codec, rgb: bool) -> Vec<crate::EncodedFrame> {
     let env_dim = |k: &str, d: u32| {
         std::env::var(k)
             .ok()
@@ -1057,19 +1085,7 @@ fn run_smoke_10bit(codec: Codec, rgb: bool) -> Option<Vec<crate::EncodedFrame>> 
             .unwrap_or(d)
     };
     let (w, h) = (env_dim("PF_SMOKE_W", 256), env_dim("PF_SMOKE_H", 256));
-    let mut enc =
-        match VulkanVideoEncoder::open_opts_depth(codec, w, h, 60, 10_000_000, rgb, true, true) {
-            Ok(e) => e,
-            Err(e) => {
-                eprintln!("run_smoke_10bit({codec:?}, rgb={rgb}): open declined — {e:#}");
-                return None;
-            }
-        };
-    if rgb && enc.rgb.is_none() {
-        eprintln!("run_smoke_10bit: BT.2020 RGB-direct unavailable on this driver — skipping");
-        return None;
-    }
-    assert!(enc.spec.ten_bit, "a 10-bit session must report 10-bit");
+    let mut enc = open_10bit(codec, w, h, rgb, true);
 
     // Span the range so a wrong shift shows up as wildly wrong luminance in the dump.
     let colors: [[u16; 3]; 8] = [
@@ -1099,40 +1115,33 @@ fn run_smoke_10bit(codec: Codec, rgb: bool) -> Option<Vec<crate::EncodedFrame>> 
     for (i, au) in aus.iter().enumerate() {
         assert!(!au.data.is_empty(), "AU {i} empty");
     }
-    Some(aus)
+    aus
 }
 
 /// HEVC Main10 through the compute CSC.
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_h265 device with a 10-bit profile"]
 fn vulkan_smoke_10bit() {
-    if let Some(aus) = run_smoke_10bit(Codec::H265, false) {
-        dump_smoke(&aus, "10bit.h265");
-    }
+    dump_smoke(&run_smoke_10bit(Codec::H265, false), "10bit.h265");
 }
 
 /// AV1 at 10 bits.
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_av1 device with a 10-bit profile"]
 fn vulkan_smoke_10bit_av1() {
-    if let Some(aus) = run_smoke_10bit(Codec::Av1, false) {
-        dump_smoke(&aus, "10bit.obu");
-    }
+    dump_smoke(&run_smoke_10bit(Codec::Av1, false), "10bit.obu");
 }
 
-/// HDR with no host CSC: EFC does BT.2020 conversion. Soft-skips without `MODEL_YCBCR_2020`.
+/// HDR with no host CSC: EFC does BT.2020 conversion.
 #[test]
 #[ignore = "needs VK_VALVE_video_encode_rgb_conversion with the BT.2020 model at 10-bit"]
 fn vulkan_smoke_rgb_10bit() {
-    if let Some(aus) = run_smoke_10bit(Codec::H265, true) {
-        dump_smoke(&aus, "rgb.10bit.h265");
-    }
+    dump_smoke(&run_smoke_10bit(Codec::H265, true), "rgb.10bit.h265");
 }
 
 /// 10-bit SDR twin of [`run_smoke_10bit`]: a Main10 / AV1-10 session fed an 8-bit BGRA capture
-/// (`bit_depth == 10`, HDR off) — `rgb2yuv10_709.comp` widens 8→10 under BT.709. `None` = the
-/// device declined the 10-bit profile.
-fn run_smoke_10bit_sdr(codec: Codec) -> Option<Vec<crate::EncodedFrame>> {
+/// (`bit_depth == 10`, HDR off) — `rgb2yuv10_709.comp` widens 8→10 under BT.709.
+fn run_smoke_10bit_sdr(codec: Codec) -> Vec<crate::EncodedFrame> {
     let env_dim = |k: &str, d: u32| {
         std::env::var(k)
             .ok()
@@ -1140,18 +1149,9 @@ fn run_smoke_10bit_sdr(codec: Codec) -> Option<Vec<crate::EncodedFrame>> {
             .unwrap_or(d)
     };
     let (w, h) = (env_dim("PF_SMOKE_W", 256), env_dim("PF_SMOKE_H", 256));
-    // ten_bit + SDR: an 8-bit capture at depth 10. want_rgb=false forces the compute CSC (the
+    // ten_bit + SDR: an 8-bit capture at depth 10. No RGB-direct forces the compute CSC (the
     // 709 10-bit shader), the path a cursor-blending session opens on.
-    let mut enc = match VulkanVideoEncoder::open_opts_depth(
-        codec, w, h, 60, 10_000_000, false, true, false,
-    ) {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!("run_smoke_10bit_sdr({codec:?}): open declined — {e:#}");
-            return None;
-        }
-    };
-    assert!(enc.spec.ten_bit, "a 10-bit session must report 10-bit");
+    let mut enc = open_10bit(codec, w, h, false, false);
     let colors = [
         [40u8, 40, 200, 255],
         [40, 200, 40, 255],
@@ -1176,25 +1176,21 @@ fn run_smoke_10bit_sdr(codec: Codec) -> Option<Vec<crate::EncodedFrame>> {
     }
     assert_eq!(aus.len(), colors.len(), "one AU per submitted frame");
     assert!(aus[0].keyframe, "frame 0 must be IDR");
-    Some(aus)
+    aus
 }
 
 /// HEVC Main10 SDR through the compute CSC (BT.709 at ten bits).
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_h265 device with a 10-bit profile"]
 fn vulkan_smoke_10bit_sdr() {
-    if let Some(aus) = run_smoke_10bit_sdr(Codec::H265) {
-        dump_smoke(&aus, "10bit.sdr.h265");
-    }
+    dump_smoke(&run_smoke_10bit_sdr(Codec::H265), "10bit.sdr.h265");
 }
 
 /// AV1 10-bit SDR. On AMD/Intel only Vulkan Video encodes AV1; the native VAAPI encoder does not.
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_av1 device with a 10-bit profile"]
 fn vulkan_smoke_10bit_sdr_av1() {
-    if let Some(aus) = run_smoke_10bit_sdr(Codec::Av1) {
-        dump_smoke(&aus, "10bit.sdr.obu");
-    }
+    dump_smoke(&run_smoke_10bit_sdr(Codec::Av1), "10bit.sdr.obu");
 }
 
 /// A cursor-blend session leaves the CSC for EFC once no cursor reaches it and returns on
@@ -1223,8 +1219,7 @@ fn vulkan_encode_cursor_switch_follows_the_cursor() {
     .expect("open");
     assert!(enc.rgb.is_none(), "a blend session opens on the CSC");
     if !enc.cursor_switch {
-        eprintln!("cursor switch: RGB-direct unavailable on this driver — skipping");
-        return;
+        cannot_run(EFC, Codec::Av1, "the session has no EFC to switch to");
     }
     let mut pts = 0;
     let mut aus: Vec<crate::EncodedFrame> = Vec::new();
@@ -1296,7 +1291,7 @@ fn vulkan_encode_cursor_switch_follows_the_cursor() {
 }
 
 /// 24-bpp CPU session via `normalize_cpu_rgb`. Frames alternate Rgb/Bgr (staging re-key).
-fn run_smoke_cpu24(rgb_direct: bool) -> Option<Vec<crate::EncodedFrame>> {
+fn run_smoke_cpu24(rgb_direct: bool) -> Vec<crate::EncodedFrame> {
     let env_dim = |k: &str, d: u32| {
         std::env::var(k)
             .ok()
@@ -1306,10 +1301,7 @@ fn run_smoke_cpu24(rgb_direct: bool) -> Option<Vec<crate::EncodedFrame>> {
     let (w, h) = (env_dim("PF_SMOKE_W", 256), env_dim("PF_SMOKE_H", 256));
     let mut enc =
         VulkanVideoEncoder::open_opts(Codec::H265, w, h, 60, 10_000_000, rgb_direct).expect("open");
-    if rgb_direct && enc.rgb.is_none() {
-        eprintln!("run_smoke_cpu24: RGB-direct unavailable on this driver — skipping");
-        return None;
-    }
+    check_efc(&enc, rgb_direct);
     let colors: [[u8; 3]; 4] = [[200, 40, 40], [40, 200, 40], [40, 40, 200], [200, 200, 40]];
     let mut aus: Vec<crate::EncodedFrame> = Vec::new();
     for i in 0..8usize {
@@ -1330,14 +1322,14 @@ fn run_smoke_cpu24(rgb_direct: bool) -> Option<Vec<crate::EncodedFrame>> {
     }
     assert_eq!(aus.len(), 8, "one AU per 24-bpp frame");
     assert!(aus[0].keyframe, "frame 0 must be IDR");
-    Some(aus)
+    aus
 }
 
 /// 24-bpp CPU frames through the CSC path.
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_h265 device (run on the RADV host, not the build box)"]
 fn vulkan_smoke_cpu_rgb24() {
-    let aus = run_smoke_cpu24(false).expect("CSC mode never soft-skips");
+    let aus = run_smoke_cpu24(false);
     if let Ok(home) = std::env::var("HOME") {
         let full: Vec<u8> = aus.iter().flat_map(|a| a.data.iter().copied()).collect();
         let p = format!("{home}/vkenc-host-smoke-cpu24.h265");
@@ -1346,17 +1338,16 @@ fn vulkan_smoke_cpu_rgb24() {
     }
 }
 
-/// 24-bpp RGB-direct twin: expanded RGBA/BGRA is the encode source. Soft-skips without VALVE.
+/// 24-bpp RGB-direct twin: expanded RGBA/BGRA is the encode source.
 #[test]
 #[ignore = "needs VK_VALVE_video_encode_rgb_conversion (RADV >= Mesa 26.0 on EFC hardware)"]
 fn vulkan_smoke_rgb_cpu24() {
-    if let Some(aus) = run_smoke_cpu24(true) {
-        if let Ok(home) = std::env::var("HOME") {
-            let full: Vec<u8> = aus.iter().flat_map(|a| a.data.iter().copied()).collect();
-            let p = format!("{home}/vkenc-host-smoke-rgb-cpu24.h265");
-            let _ = std::fs::write(&p, &full);
-            eprintln!("vulkan_smoke_rgb_cpu24: wrote {p} ({} bytes)", full.len());
-        }
+    let aus = run_smoke_cpu24(true);
+    if let Ok(home) = std::env::var("HOME") {
+        let full: Vec<u8> = aus.iter().flat_map(|a| a.data.iter().copied()).collect();
+        let p = format!("{home}/vkenc-host-smoke-rgb-cpu24.h265");
+        let _ = std::fs::write(&p, &full);
+        eprintln!("vulkan_smoke_rgb_cpu24: wrote {p} ({} bytes)", full.len());
     }
 }
 
@@ -1445,26 +1436,11 @@ fn vulkan_reframe_crops_and_scales() {
     while let Some(au) = enc.poll().expect("poll") {
         stream.extend_from_slice(&au.data);
     }
-    let path = std::env::temp_dir().join("vkenc-reframe.h265");
-    std::fs::write(&path, &stream).expect("write the stream");
-    let Ok(out) = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(&path)
-        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-        .output()
-    else {
-        eprintln!("no ffmpeg — skipping the picture check");
-        return;
-    };
-    assert_eq!(
-        out.stdout.len(),
-        (w * h * 3) as usize,
-        "decoded size: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let out = decode_first(&stream, "vkenc-reframe.h265", "rgb24");
+    assert_eq!(out.len(), (w * h * 3) as usize, "decoded size");
     let at = |x: u32, y: u32| {
         let i = ((y * w + x) * 3) as usize;
-        [out.stdout[i], out.stdout[i + 1], out.stdout[i + 2]]
+        [out[i], out[i + 1], out[i + 2]]
     };
     let near = |got: [u8; 3], want: [u8; 3], what: &str| {
         assert!(
@@ -1488,80 +1464,82 @@ fn vulkan_reframe_crops_and_scales() {
 
 /// 1080 rows sit off VCN4's 64×16 AV1 grid. A stream whose header disagrees with the coded
 /// size desyncs in the bottom superblock row, so that row must match the source as well as
-/// the top one does, on the CSC and on EFC.
-#[test]
-#[ignore = "needs a real VK_KHR_video_encode_av1 device and ffmpeg"]
-fn vulkan_av1_1080_bottom_row_decodes_clean() {
+/// the top one does. `rgb` encodes on the EFC, else on the CSC.
+fn av1_1080_bottom_row_decodes_clean(rgb: bool) {
     let (w, h, frames) = (1920u32, 1080u32, 12u32);
-    for rgb in [false, true] {
-        let mut enc =
-            VulkanVideoEncoder::open_opts(Codec::Av1, w, h, 60, 20_000_000, rgb).expect("open");
-        if rgb && enc.rgb.is_none() {
-            eprintln!("RGB-direct unavailable on this driver — CSC only");
-            continue;
-        }
-        let mut stream = Vec::new();
-        for i in 0..frames {
-            let frame = cpu_frame_scroll(w, h, u64::from(i) * 16_666_667, i);
-            enc.submit_indexed(&frame, i).expect("submit");
-            while let Some(au) = enc.poll().expect("poll") {
-                stream.extend_from_slice(&au.data);
-            }
-        }
-        enc.flush().expect("flush");
+    let mut enc =
+        VulkanVideoEncoder::open_opts(Codec::Av1, w, h, 60, 20_000_000, rgb).expect("open");
+    check_efc(&enc, rgb);
+    let mut stream = Vec::new();
+    for i in 0..frames {
+        let frame = cpu_frame_scroll(w, h, u64::from(i) * 16_666_667, i);
+        enc.submit_indexed(&frame, i).expect("submit");
         while let Some(au) = enc.poll().expect("poll") {
             stream.extend_from_slice(&au.data);
         }
-        let path = std::env::temp_dir().join("vkenc-1080.obu");
-        std::fs::write(&path, &stream).expect("write the stream");
-        let Ok(out) = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-f", "obu", "-i"])
-            .arg(&path)
-            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-            .output()
-        else {
-            eprintln!("no ffmpeg — skipping the picture check");
-            return;
-        };
-        // ffmpeg keeps the coded rows (render_size becomes the aspect ratio).
-        let rows = out.stdout.len() / (frames * w * 3) as usize;
-        assert!(
-            rows >= h as usize,
-            "decoded {} bytes: {}",
-            out.stdout.len(),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let last = &out.stdout[(frames - 1) as usize * rows * w as usize * 3..];
-        let src = crate::smoke_pattern::scroll_pattern(w as usize, h as usize, frames as usize - 1);
-        let mae = |y0: u32, y1: u32| {
-            let mut sum = 0u64;
-            for y in y0..y1 {
-                for x in 0..w {
-                    let (d, s) = (((y * w + x) * 3) as usize, ((y * w + x) * 4) as usize);
-                    for (c, k) in [(0, 2), (1, 1), (2, 0)] {
-                        sum += u64::from(last[d + c].abs_diff(src[s + k]));
-                    }
+    }
+    enc.flush().expect("flush");
+    while let Some(au) = enc.poll().expect("poll") {
+        stream.extend_from_slice(&au.data);
+    }
+    let path = std::env::temp_dir().join(format!("vkenc-1080-rgb-{rgb}.obu"));
+    std::fs::write(&path, &stream).expect("write the stream");
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "obu", "-i"])
+        .arg(&path)
+        .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        .output()
+        .expect("run ffmpeg");
+    // ffmpeg keeps the coded rows (render_size becomes the aspect ratio).
+    let rows = out.stdout.len() / (frames * w * 3) as usize;
+    assert!(
+        rows >= h as usize,
+        "decoded {} bytes: {}",
+        out.stdout.len(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let last = &out.stdout[(frames - 1) as usize * rows * w as usize * 3..];
+    let src = crate::smoke_pattern::scroll_pattern(w as usize, h as usize, frames as usize - 1);
+    let mae = |y0: u32, y1: u32| {
+        let mut sum = 0u64;
+        for y in y0..y1 {
+            for x in 0..w {
+                let (d, s) = (((y * w + x) * 3) as usize, ((y * w + x) * 4) as usize);
+                for (c, k) in [(0, 2), (1, 1), (2, 0)] {
+                    sum += u64::from(last[d + c].abs_diff(src[s + k]));
                 }
             }
-            sum as f64 / f64::from((y1 - y0) * w * 3)
-        };
-        let (top, bottom) = (mae(0, 64), mae(h - 56, h));
-        eprintln!("rgb={rgb}: rows={rows} top MAE {top:.1}, bottom MAE {bottom:.1}");
-        assert!(
-            bottom <= 2.0 * top + 8.0,
-            "rgb={rgb}: the bottom superblock row decodes as garbage \
-             (MAE {bottom:.1} vs {top:.1} at the top)"
-        );
-    }
+        }
+        sum as f64 / f64::from((y1 - y0) * w * 3)
+    };
+    let (top, bottom) = (mae(0, 64), mae(h - 56, h));
+    eprintln!("rgb={rgb}: rows={rows} top MAE {top:.1}, bottom MAE {bottom:.1}");
+    assert!(
+        bottom <= 2.0 * top + 8.0,
+        "rgb={rgb}: the bottom superblock row decodes as garbage \
+         (MAE {bottom:.1} vs {top:.1} at the top)"
+    );
 }
 
-/// White decodes to the session's range on both converters: Y' 255 full, 235 studio. A blend
-/// session takes the CSC; the other takes EFC where the probe passes.
+/// The CSC's 1080-row AV1 stream.
 #[test]
-#[ignore = "needs a real VK_KHR_video_encode_h265 device and ffmpeg"]
-fn vulkan_white_lands_at_the_session_range() {
+#[ignore = "needs a real VK_KHR_video_encode_av1 device and ffmpeg"]
+fn vulkan_av1_1080_bottom_row_decodes_clean() {
+    av1_1080_bottom_row_decodes_clean(false);
+}
+
+/// EFC twin of [`vulkan_av1_1080_bottom_row_decodes_clean`].
+#[test]
+#[ignore = "needs VK_VALVE_video_encode_rgb_conversion on an AV1 encode device, and ffmpeg"]
+fn vulkan_av1_1080_bottom_row_decodes_clean_rgb() {
+    av1_1080_bottom_row_decodes_clean(true);
+}
+
+/// White decodes to the session's range: Y' 255 full, 235 studio. `rgb` encodes on the EFC; a
+/// blend session takes the CSC.
+fn white_lands_at_the_session_range(rgb: bool) {
     let (w, h) = (256u32, 256u32);
-    for (full_range, blend) in [(true, false), (true, true), (false, false), (false, true)] {
+    for full_range in [true, false] {
         let mut enc = VulkanVideoEncoder::open(
             &crate::vk_util::box_node(),
             Codec::H265,
@@ -1570,7 +1548,7 @@ fn vulkan_white_lands_at_the_session_range() {
             h,
             60,
             10_000_000,
-            blend,
+            !rgb,
             8,
             false,
             full_range,
@@ -1578,7 +1556,7 @@ fn vulkan_white_lands_at_the_session_range() {
             &Knobs::from_env(),
         )
         .expect("open");
-        let efc = enc.rgb.is_some();
+        check_efc(&enc, rgb);
         let mut stream = Vec::new();
         for i in 0..2u32 {
             let frame = cpu_frame(w, h, u64::from(i) * 16_666_667, [255, 255, 255, 255]);
@@ -1591,34 +1569,31 @@ fn vulkan_white_lands_at_the_session_range() {
         while let Some(au) = enc.poll().expect("poll") {
             stream.extend_from_slice(&au.data);
         }
-        let path = std::env::temp_dir().join("vkenc-range.h265");
-        std::fs::write(&path, &stream).expect("write the stream");
         // Same pixel format out as in: ffmpeg copies the codes, no range conversion.
-        let Ok(out) = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(&path)
-            .args([
-                "-frames:v",
-                "1",
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "yuv420p",
-                "-",
-            ])
-            .output()
-        else {
-            eprintln!("no ffmpeg — skipping the picture check");
-            return;
-        };
-        assert_eq!(out.stdout.len(), (w * h * 3 / 2) as usize);
-        let y = out.stdout[(h / 2 * w + w / 2) as usize];
+        let name = format!("vkenc-range-rgb-{rgb}.h265");
+        let out = decode_first(&stream, &name, "yuv420p");
+        assert_eq!(out.len(), (w * h * 3 / 2) as usize);
+        let y = out[(h / 2 * w + w / 2) as usize];
         let want = if full_range { 255 } else { 235 };
         assert!(
             y.abs_diff(want) <= 3,
-            "full={full_range} efc={efc}: white Y' {y}, want {want}"
+            "full={full_range} rgb={rgb}: white Y' {y}, want {want}"
         );
     }
+}
+
+/// White through the CSC.
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h265 device and ffmpeg"]
+fn vulkan_white_lands_at_the_session_range() {
+    white_lands_at_the_session_range(false);
+}
+
+/// EFC twin of [`vulkan_white_lands_at_the_session_range`].
+#[test]
+#[ignore = "needs VK_VALVE_video_encode_rgb_conversion on an HEVC encode device, and ffmpeg"]
+fn vulkan_white_lands_at_the_session_range_rgb() {
+    white_lands_at_the_session_range(true);
 }
 
 /// Mid-stream [`Encoder::reset`] must not change what `vkCmdBeginVideoCodingKHR` declares.
