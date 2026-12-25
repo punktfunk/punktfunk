@@ -174,7 +174,9 @@ jobs:
                    crates/host/pf-encode/src/enc/linux/rgb2yuv \
                    crates/host/pf-encode/src/enc/linux/rgb2yuv10 \
                    crates/host/pf-encode/src/enc/linux/rgb2yuv10_709 \
-                   crates/host/pf-encode/src/enc/linux/rgb2yuv444; do
+                   crates/host/pf-encode/src/enc/linux/rgb2yuv444 \
+                   crates/host/pf-encode/src/enc/linux/rgb2yuv444_10 \
+                   crates/host/pf-encode/src/enc/linux/rgb2yuv444_10_709; do
             s=${p##*/}
             glslangValidator -V "$p.comp" -o "/tmp/$s.spv" >/dev/null
             spirv-dis --no-header "$p.spv"      | grep -v OpSourceExtension > "/tmp/$s.committed"
