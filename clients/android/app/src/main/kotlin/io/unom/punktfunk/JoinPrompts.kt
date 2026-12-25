@@ -1,5 +1,6 @@
 package io.unom.punktfunk
 
+import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
@@ -11,6 +12,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -71,13 +73,30 @@ private fun JoinPrompt(ask: JoinAsk, onJoin: () -> Unit, onDismiss: () -> Unit) 
     }
 }
 
-/** The host's operator decides: the code they compare, large enough to read out over a call. */
+/**
+ * The host's operator decides: the code they compare, large enough to read out over a call, and
+ * sent as text through the system's share sheet.
+ */
 @Composable
 private fun JoinWaitPrompt(code: String?, onCancel: () -> Unit) {
+    val context = LocalContext.current
+    val share = stringResource(R.string.join_share_code)
+    val cancel = stringResource(R.string.common_cancel)
     PunktfunkDialog(
         title = stringResource(R.string.pair_waiting_for_approval),
         onDismiss = onCancel,
-        actions = listOf(DialogAction(stringResource(R.string.common_cancel), primary = true, onClick = onCancel)),
+        actions = buildList {
+            if (code != null) {
+                add(
+                    DialogAction(share, primary = true) {
+                        val text = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code)
+                        // A TV may have nothing that shows a share sheet.
+                        runCatching { context.startActivity(Intent.createChooser(text, null)) }
+                    },
+                )
+            }
+            add(DialogAction(cancel, primary = code == null, onClick = onCancel))
+        },
         dismissOnOutsideTap = false,
     ) {
         Row(
@@ -87,6 +106,7 @@ private fun JoinWaitPrompt(code: String?, onCancel: () -> Unit) {
             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             PromptText(stringResource(R.string.join_send_code_hint))
         }
+        PromptText(stringResource(R.string.join_starts_itself))
         if (code != null) {
             val said = stringResource(R.string.pair_device_code, code)
             SelectionContainer {
