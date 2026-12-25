@@ -177,11 +177,12 @@ impl VulkanVideoEncoder {
         // The record paths read this frame's wave; bookkeeping advances it.
         self.wave = plan.wave;
         let poc: i32 = if is_idr { 0 } else { self.poc };
-        // An IDR empties the DPB, kept pictures included.
+        // An IDR empties the DPB, kept pictures included. H.264 gives it `LongTermFrameIdx` 0,
+        // which is its slot, so every codec puts it there.
         let setup_idx = if is_idr {
-            (self.enc_count % DPB_SLOTS as u64) as usize
+            0
         } else {
-            setup_slot(self.enc_count, ref_slot, &self.slots.wire, &self.kept)
+            setup_slot(poc, ref_slot, &self.slots.wire, &self.kept)
         };
         CodingPlan {
             frame: plan,

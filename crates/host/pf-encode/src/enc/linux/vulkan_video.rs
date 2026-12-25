@@ -1326,17 +1326,12 @@ fn trusted_refs(slot_wire: &[i64]) -> Vec<(usize, i64)> {
         .collect()
 }
 
-/// The slot a P-frame's picture overwrites: round robin from `enc_count`, past the reference
-/// and the two [`crate::rfi::Kept`] pictures a late loss anchors on.
-fn setup_slot(
-    enc_count: u64,
-    ref_slot: usize,
-    slot_wire: &[i64],
-    kept: &crate::rfi::Kept,
-) -> usize {
+/// The slot the `poc`th picture after an IDR overwrites: round robin from the IDR's slot 0, past
+/// the reference and the two [`crate::rfi::Kept`] pictures a late loss anchors on.
+fn setup_slot(poc: i32, ref_slot: usize, slot_wire: &[i64], kept: &crate::rfi::Kept) -> usize {
     let n = slot_wire.len();
     (0..n)
-        .map(|k| (enc_count as usize + k) % n)
+        .map(|k| (poc as usize + k) % n)
         .find(|&s| s != ref_slot && !(slot_wire[s] >= 0 && kept.holds(slot_wire[s])))
         .expect("a DPB larger than the reference and the two kept pictures")
 }
@@ -1592,7 +1587,7 @@ pub struct VulkanVideoEncoder {
     /// AV1 tile columns and rows ([`record::av1_tile_layout`]). Unused for HEVC.
     av1_tiles: (u8, u8),
     poc: i32,          // HEVC POC; reused as AV1 order_hint
-    enc_count: u64,    // DPB ring cursor
+    enc_count: u64,    // frames coded; names an import whose fd has no identity
     auto_wire: i64,    // fallback when submit() (not submit_indexed) is used
     first_frame: bool, // RESET + DPB layout + RC install + IDR
     /// Whether the session object currently has a non-default RC mode. Not `!first_frame`:

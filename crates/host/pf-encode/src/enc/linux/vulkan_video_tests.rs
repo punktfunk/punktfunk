@@ -77,12 +77,16 @@ impl Dpb {
             abandons: true,
         };
         let plan = plan_frame(self.recovery, pending, &policy);
-        let slot = if pending.idr {
-            wire as usize % self.slots.wire.len()
+        let (poc, slot) = if pending.idr {
+            (0, 0)
         } else {
-            setup_slot(wire as u64, self.prev, &self.slots.wire, &self.kept)
+            let poc = self.slots.poc[self.prev] + 1;
+            (
+                poc,
+                setup_slot(poc, self.prev, &self.slots.wire, &self.kept),
+            )
         };
-        self.slots.store(&plan, slot, wire, wire as i32);
+        self.slots.store(&plan, slot, wire, poc);
         (self.recovery, self.prev) = (plan.next, slot);
         plan
     }
@@ -213,7 +217,7 @@ fn a_late_loss_report_finds_the_kept_pin() {
             let setup = if wire == 0 {
                 0
             } else {
-                setup_slot(wire as u64, prev, &slot_wire, &kept)
+                setup_slot(wire as i32, prev, &slot_wire, &kept)
             };
             slot_wire[setup] = wire;
             let confirmed = crate::Acked {
