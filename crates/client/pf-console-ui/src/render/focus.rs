@@ -2,7 +2,7 @@
 //!
 //! Search, modelled on the tvOS focus engine: of the targets ahead in the direction, one
 //! that overlaps the current target across the axis wins, then the nearest, then the most
-//! centred. A [`Group`] is searched before the rest of the tree along the axes it holds;
+//! centred. A [`Group`] is searched before the rest of the tree along its axis;
 //! a group with an id hands focus back to the child it last had.
 //!
 //! [`Plate`] is one sprung rounded rect that morphs from target to target behind the
@@ -20,13 +20,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A focus container.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Group {
+pub(crate) enum Group {
     /// Left and Right stay inside; Up and Down leave.
     Row,
     /// Up and Down stay inside; Left and Right leave.
     Column,
-    /// Every direction stays inside while a target lies that way.
-    Grid,
 }
 
 impl Group {
@@ -34,7 +32,6 @@ impl Group {
         match self {
             Group::Row => matches!(dir, MenuDir::Left | MenuDir::Right),
             Group::Column => matches!(dir, MenuDir::Up | MenuDir::Down),
-            Group::Grid => true,
         }
     }
 }
@@ -74,7 +71,7 @@ pub(crate) fn score(from: Rect, to: Rect, dir: MenuDir) -> Option<(u8, f32, f32)
 }
 
 /// The plate's travel: the focus spring. The size it morphs through rides it too.
-pub const TRAVEL: SpringSpec = crate::anim::springs::FOCUS;
+const TRAVEL: SpringSpec = crate::anim::springs::FOCUS;
 /// The leading edge, quicker than [`TRAVEL`]: it covers most of the hop first.
 const LEAD: SpringSpec = SpringSpec {
     response: 0.18,
@@ -108,7 +105,7 @@ const SQUASH_MAX: f64 = 0.12;
 /// Of a stretch, the share the cross axis gives up; of a squash, the share it bulges.
 const THIN: f64 = 0.2;
 const BULGE: f64 = 0.6;
-/// Seconds within which a soft plate's drawn length follows its edges ([`Soft::spans`]): one frame
+/// Seconds within which the plate's drawn length follows its edges ([`Soft::spans`]): one frame
 /// at 120 Hz. The stretch looks the same, and no side changes its speed at once.
 const SPAN: f64 = 0.008;
 
@@ -122,7 +119,7 @@ static NEXT_PLATE: AtomicU64 = AtomicU64::new(1);
 /// as one motion; with nothing to rest on it glides on and fades out, and never freezes on
 /// a stale rect.
 #[derive(Default)]
-pub struct Plate {
+pub(crate) struct Plate {
     /// left, top, right, bottom, corner, in `space`'s content px; `None` until the first
     /// target.
     edges: Option<[Spring; 5]>,
@@ -161,8 +158,7 @@ pub struct Plate {
     flat: Spring,
     /// Its tree appears at once, and its first plate is whole from the start under Reduce Motion too.
     in_place: bool,
-    /// What a soft plate eases. `None` has it all there at once.
-    soft: Option<Soft>,
+    soft: Soft,
     /// What the last draw held back of a squash's bulge on each side ([`held`]), px.
     holds: [f32; 4],
     /// What it held back as the plate passed to another scroll, and how much of the hold is still
@@ -177,7 +173,7 @@ pub struct Plate {
     rode: Option<(f32, f32)>,
 }
 
-/// What a soft plate eases of its shape.
+/// What the plate eases of its shape, which would jolt otherwise.
 #[derive(Clone, Copy, PartialEq)]
 struct Soft {
     /// How far width and height give way to a stretch or a squash of the other ([`cross`]), on
@@ -189,22 +185,17 @@ struct Soft {
     spans: [f64; 2],
 }
 
-impl Soft {
-    const REST: Soft = Soft {
-        gives: [Spring { pos: 0.0, vel: 0.0 }; 2],
-        spans: [1.0; 2],
-    };
+impl Default for Soft {
+    /// At rest.
+    fn default() -> Soft {
+        Soft {
+            gives: [Spring::rest(0.0); 2],
+            spans: [1.0; 2],
+        }
+    }
 }
 
 impl Plate {
-    /// A plate that eases what its shape would do at once.
-    pub(crate) fn soft() -> Plate {
-        Plate {
-            soft: Some(Soft::REST),
-            ..Plate::default()
-        }
-    }
-
     /// Chase `target`, `id`'s content rect in the scroll `space` shifted by `shift` this
     /// frame, by `dt` seconds. The first one stands on its target at once. A plate that had faded
     /// out starts over on its target instead of gliding in from where it vanished.
@@ -352,14 +343,11 @@ impl Plate {
         };
         for (i, (was, now)) in [(was.0, axis.0), (was.1, axis.1)].into_iter().enumerate() {
             let (lo, hi, size) = (e[i], e[i + 2], self.size[i]);
-            let soft = self.soft.map(|s| s.spans[i]);
+            let long = self.soft.spans[i];
             let to = ratio(lo.pos, hi.pos, size.pos);
             let off = |t: f64| {
                 let [lo, hi, size] = [lo, hi, size].map(|s| s.pos + s.vel * t);
-                let long = match soft {
-                    Some(long) => long + (to - long) * t / SPAN,
-                    None => ratio(lo, hi, size),
-                };
+                let long = long + (to - long) * t / SPAN;
                 span(lo, hi, size, long, leader(was)).0 - span(lo, hi, size, long, leader(now)).0
             };
             const SOON: f64 = 1e-4;
@@ -376,7 +364,7 @@ impl Plate {
         self.edges = Some(at.map(Spring::rest));
         self.size = [Spring::rest(at[2] - at[0]), Spring::rest(at[3] - at[1])];
         self.flat = Spring::rest(f64::from(u8::from(self.flush)));
-        self.soft = self.soft.map(|_| Soft::REST);
+        self.soft = Soft::default();
         self.before = Spring::rest(0.0);
         self.passed = false;
         self.rode = Some((0.0, 0.0));
@@ -423,8 +411,8 @@ impl Plate {
         self.space
     }
 
-    /// Spring the edges and size `dt` toward the goal, a soft plate's width and height toward what
-    /// that has them give way by, the hold toward that of the scroll the plate is in, and fade
+    /// Spring the edges and size `dt` toward the goal, the width and height toward what that has them
+    /// give way by, the hold toward that of the scroll the plate is in, and fade
     /// toward `live` at the state fade: out with no target, in on the way back.
     /// Along the hop the leading edge takes [`LEAD`] and the trailing edge [`TRAIL`].
     fn travel(&mut self, dt: f64, live: bool) {
@@ -455,19 +443,18 @@ impl Plate {
             s.step_spec(g, TRAVEL, dt);
             s.settle(g, 0.25, 4.0);
         }
-        if let Some(soft) = self.soft.as_mut() {
-            for along in 0..2 {
-                let long = ratio(edges[along].pos, edges[along + 2].pos, self.size[along].pos);
-                let (give, to) = (&mut soft.gives[1 - along], cross(long));
-                give.step_spec(to, LEAD, dt);
-                if to == 0.0 {
-                    give.settle(to, 0.0002, 0.004);
-                }
-                let was = &mut soft.spans[along];
-                *was = crate::anim::approach(*was, long, dt, SPAN);
-                if long == 1.0 && (*was - long).abs() < 0.00002 {
-                    *was = long;
-                }
+        let soft = &mut self.soft;
+        for along in 0..2 {
+            let long = ratio(edges[along].pos, edges[along + 2].pos, self.size[along].pos);
+            let (give, to) = (&mut soft.gives[1 - along], cross(long));
+            give.step_spec(to, LEAD, dt);
+            if to == 0.0 {
+                give.settle(to, 0.0002, 0.004);
+            }
+            let was = &mut soft.spans[along];
+            *was = crate::anim::approach(*was, long, dt, SPAN);
+            if long == 1.0 && (*was - long).abs() < 0.00002 {
+                *was = long;
             }
         }
         let flat = f64::from(u8::from(self.flush));
@@ -486,13 +473,13 @@ impl Plate {
             .chain(self.size.iter().zip(size))
             .chain([(&self.flat, flat), (&self.before, 0.0)])
             .all(|(s, g)| s.pos == g && s.vel == 0.0)
-            && self.soft.is_none_or(|s| s == Soft::REST);
+            && self.soft == Soft::default();
         self.arriving &= !landed;
         self.armed = !landed;
     }
 
     /// Still travelling, fading or pressed: the frame loop must keep drawing.
-    pub fn busy(&self) -> bool {
+    pub(crate) fn busy(&self) -> bool {
         self.armed || self.shown != self.fade_to || self.press.is_some()
     }
 
@@ -525,14 +512,11 @@ impl Plate {
     fn shaped(&self) -> Option<(Rect, f32, (f32, f32))> {
         let e = self.edges.as_ref()?;
         let (w, h) = (self.size[0].pos, self.size[1].pos);
-        let [rx, ry] = [(0, w), (1, h)].map(|(i, size)| ratio(e[i].pos, e[i + 2].pos, size));
-        let (gives, [wide, high]) = match &self.soft {
-            Some(s) => (s.gives.map(|g| g.pos), s.spans),
-            None => ([cross(ry), cross(rx)], [rx, ry]),
-        };
+        let Soft { gives, spans } = self.soft;
+        let [wide, high] = spans;
         let (l, r) = span(e[0].pos, e[2].pos, w, wide, leader(self.axis.0));
         let (t, b) = span(e[1].pos, e[3].pos, h, high, leader(self.axis.1));
-        let (qx, qy) = (gives[0] * w / 2.0, gives[1] * h / 2.0);
+        let (qx, qy) = (gives[0].pos * w / 2.0, gives[1].pos * h / 2.0);
         let r = Rect::from_ltrb(
             (l - qx) as f32,
             (t - qy) as f32,

@@ -7,7 +7,7 @@
 //! [`Tree::advance`]) and then paints the one around them all ([`Tree::paint`]).
 
 use super::tree::{id, leaf, Attr, Kind, Node, Scope, Tree};
-use super::{Absent, Plate};
+use super::Absent;
 use skia_safe::Rect;
 
 /// What a [`Kind::Mount`] shows.
@@ -90,7 +90,7 @@ impl Tree {
         let left = self.enter(from);
         left.rests = true;
         let gone = left.plate.visible().then(|| {
-            let mut plate = std::mem::replace(&mut left.plate, Plate::soft());
+            let mut plate = std::mem::take(&mut left.plate);
             plate.stands_in(plate.space().unwrap_or(id(left.root)));
             (plate, left.carried)
         });

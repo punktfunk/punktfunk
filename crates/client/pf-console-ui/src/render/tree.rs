@@ -889,7 +889,7 @@ impl Scope {
             closes_up: false,
             comes: None,
             behind: Vec::new(),
-            plate: Plate::soft(),
+            plate: Plate::default(),
             carried: Carried::default(),
             rests: false,
             seen: Seen::default(),

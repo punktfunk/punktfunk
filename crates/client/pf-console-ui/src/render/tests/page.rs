@@ -340,7 +340,7 @@ fn a_refused_step_brings_a_parked_page_back_to_focus() {
     frame_reduced(&mut tree);
     let park = |tree: &mut Tree| {
         tree.scrolled(scroll).unwrap().follow = false;
-        tree.scrolled(scroll).unwrap().scroll.jump(600.0);
+        tree.scrolled(scroll).unwrap().scroll.follow(600.0, true);
         frame_reduced(tree);
         assert_eq!(offset(tree, scroll), 600.0);
     };
@@ -426,7 +426,7 @@ fn a_target_is_drawn_where_any_of_it_shows() {
     assert_eq!(tree.offset("page"), Some(0.0));
     let s = tree.scrolled(scroll).unwrap();
     s.follow = false;
-    s.scroll.jump(125.0);
+    s.scroll.follow(125.0, true);
     frame_reduced(&mut tree);
     assert_eq!(tree.offset("page"), Some(125.0));
     let second = Rect::from_xywh(0.0, -5.0, 400.0, 50.0);

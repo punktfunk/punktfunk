@@ -1,6 +1,7 @@
 //! Skia console UI: one shell — home, library, settings, add-host, pairing — drawn onto
-//! whatever `skia_safe::Canvas` a host hands it. Design: `android-skia-console-port.md`,
-//! `console-ui-element-layer.md`.
+//! whatever `skia_safe::Canvas` a host hands it. Each screen is its state, one step for all that
+//! happens on it and a component that draws it (`view`); `render` keeps the nodes, their focus,
+//! scroll and motion.
 //!
 //! Hosts drive the portable [`Console`]: the Vulkan session's [`SkiaOverlay`] (feature
 //! `vulkan-overlay`; an [`Overlay`](pf_presenter::overlay::Overlay) on the presenter's
@@ -11,9 +12,9 @@
 //! Who reads what: every host takes the root exports, [`bridge`], [`console`] and
 //! [`model`]. The webOS, PS5 and Switch titles also draw their own chrome with [`theme`],
 //! [`palette`], [`glyphs`], [`icons`], [`os_theme`], [`art_stats`], the mark tables and
-//! [`widgets`]' keyboard. [`el`] and [`coverflow`] have no outside reader; items only their
-//! tests use keep them `pub`. No stability promise: changing a `pub` module is a re-pin and
-//! a compile fix in those repositories.
+//! [`widgets`]. [`coverflow`] has no outside reader; items only its tests use keep it `pub`. No
+//! stability promise: changing a `pub` module is a re-pin and a compile fix in those
+//! repositories.
 
 // The shell runs on Linux, Windows, Android, wasm and Apple's platforms (Metal there; the
 // Mac also runs the tests). Cargo.toml gates every dependency on the same list.
@@ -45,7 +46,6 @@ mod core;
 pub mod coverflow;
 #[cfg(test)]
 mod dump;
-pub mod el;
 #[cfg(test)]
 mod gallery;
 pub mod glyphs;

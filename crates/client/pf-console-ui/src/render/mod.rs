@@ -33,13 +33,13 @@ pub(crate) use field::{Field, Input};
 #[cfg(test)]
 pub(crate) use focus::{cut_plates, drawn, frame_begins};
 pub(crate) use focus::{score, OUTSET as PLATE_OUTSET, SHADOW_REACH as PLATE_SHADOW_REACH};
-pub use focus::{Group, Plate};
+pub(crate) use focus::{Group, Plate};
 #[allow(unused_imports)] // As above.
 pub(crate) use motion::{Absent, Enter, Moves, Numbers, Recoil, Speed, To};
-pub use places::Id;
+pub(crate) use places::Id;
 #[allow(unused_imports)] // As above.
 pub(crate) use scope::{FadesAs, Mounted, ScopeKey};
-pub use scroll::Axis;
+pub(crate) use scroll::Axis;
 #[cfg(test)]
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.

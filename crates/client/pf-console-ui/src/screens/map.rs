@@ -263,7 +263,7 @@ impl Facts {
         ))
     }
 
-    /// The spot the stick reaches from `from` going `dir`, ranked as the element tree ranks.
+    /// The spot the stick reaches from `from` going `dir`, ranked as the tree ranks its own.
     fn toward(&self, from: Spot, dir: MenuDir) -> Option<Spot> {
         let at = self.place(from)?;
         let new = self.offers_new().then_some(Spot::New);

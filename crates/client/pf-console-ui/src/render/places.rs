@@ -13,10 +13,10 @@ const HIT_MIN: f32 = 44.0;
 
 /// What a node goes by here: its number in the tree, or its name, hashed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Id(pub(crate) u64);
+pub(crate) struct Id(pub(crate) u64);
 
 impl Id {
-    pub fn new(name: &str, index: usize) -> Id {
+    pub(crate) fn new(name: &str, index: usize) -> Id {
         use std::hash::{Hash, Hasher};
         // `DefaultHasher::new` has fixed keys, so an id is stable across frames and runs.
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -232,13 +232,6 @@ impl Places {
     /// Where `id` was painted last frame, scroll offsets applied.
     pub(crate) fn rect(&self, id: Id) -> Option<Rect> {
         self.placed.iter().find(|p| p.id == id).map(|p| p.rect)
-    }
-
-    /// Where `id` shows: its rect last frame inside every scroll viewport around it. `None`
-    /// where none of it shows.
-    pub(crate) fn visible(&self, id: Id) -> Option<Rect> {
-        let p = self.placed.iter().find(|p| p.id == id)?;
-        (!p.visible.is_empty()).then_some(p.visible)
     }
 
     /// The innermost scroll on `axis` painted under `(x, y)` last frame.

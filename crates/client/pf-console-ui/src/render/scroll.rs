@@ -19,7 +19,7 @@ const RUBBER_SPAN: f32 = 0.25;
 
 /// The way a scroll runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Axis {
+pub(crate) enum Axis {
     Vertical,
     Horizontal,
 }
@@ -80,18 +80,6 @@ impl Scroll {
         if !self.held && self.vel == 0.0 && self.bounce.is_none() {
             self.offset = self.offset.clamp(0.0, max);
         }
-    }
-
-    /// Jump there and stop; clamped to the content on the next layout. Ends a follow and a
-    /// finger's park.
-    pub(crate) fn jump(&mut self, offset: f32) {
-        self.offset = offset;
-        self.vel = 0.0;
-        self.bounce = None;
-        self.goal = None;
-        self.asked = None;
-        self.parked = false;
-        self.thrown = false;
     }
 
     /// Glide to `target` on [`Scroll::glide`]; call it every frame. A finger holds it off, and a
@@ -322,7 +310,7 @@ mod tests {
         assert!((370.0..400.0).contains(&s.offset), "{}", s.offset);
         assert!(!s.moving());
 
-        s.jump(1600.0);
+        s.follow(1600.0, true);
         s.release(3000.0);
         let mut furthest = 0.0f32;
         for _ in 0..360 {

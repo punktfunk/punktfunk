@@ -307,8 +307,8 @@ impl Rolls {
             3 => bit.focusable = self.maybe(|r| r.roll(20) as f64),
             4 => bit.label = self.maybe(Rolls::words),
             5 => {
-                let all = [Group::Row, Group::Column, Group::Grid];
-                bit.group = self.maybe(|r| all[r.roll(3)]);
+                let all = [Group::Row, Group::Column];
+                bit.group = self.maybe(|r| all[r.roll(2)]);
             }
             6 => bit.dim = !bit.dim,
             7 => {

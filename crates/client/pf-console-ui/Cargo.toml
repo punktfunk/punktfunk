@@ -120,7 +120,7 @@ dioxus-core = "=0.7.10"
 dioxus-core-macro = "=0.7.10"
 dioxus-hooks = "=0.7.10"
 dioxus-signals = "=0.7.10"
-# Flexbox for the element layer (`el/`). Pure Rust; flexbox and the content-size pass only.
+# Flexbox for the tree (`render/`). Pure Rust; flexbox and the content-size pass only.
 taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "content_size"] }
 # Every word the shell draws: the shared client messages, the controller interface's own, and
 # the host's power actions by name.

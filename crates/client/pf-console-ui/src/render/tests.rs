@@ -733,7 +733,6 @@ fn a_group_is_searched_before_what_lies_nearer() {
         (None, false),
         (Some(Group::Row), false),
         (Some(Group::Column), true),
-        (Some(Group::Grid), true),
     ] {
         let mut tree = Tree::default();
         let column = tree.create(Kind::Column);
@@ -2532,8 +2531,9 @@ fn a_row_shows_what_hangs_over_it_and_takes_no_drag_there() {
         Attr::Send(Moves::Scale, Some(To(3.0, (1.0, 1.0)))),
     );
     frame(&mut tree);
-    let shows = tree.places.visible(tree::id(cards[1])).unwrap();
-    assert_eq!(shows.height(), 150.0);
+    let card = tree::id(cards[1]);
+    let shows = tree.places.placed.iter().find(|p| p.id == card).unwrap();
+    assert_eq!(shows.visible.height(), 150.0);
     let hold = |y| tree.places.scroll_at(200.0, y, Axis::Horizontal);
     assert_eq!((hold(25.0), hold(-30.0)), (Some(tree::id(row)), None));
 }
