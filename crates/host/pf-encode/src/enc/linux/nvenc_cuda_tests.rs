@@ -7,6 +7,318 @@ use crate::test_dmabuf::{
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use pf_zerocopy::cuda::{DeviceBuffer, PlaneLayout};
 
+/// A driver that accepts every call and encodes nothing.
+#[cfg(test)]
+mod stub {
+    use super::*;
+
+    macro_rules! accept {
+        ($($name:ident($($arg:ty),*);)*) => {$(
+            unsafe extern "C" fn $name($(_: $arg),*) -> nv::NVENCSTATUS {
+                nv::NVENCSTATUS::NV_ENC_SUCCESS
+            }
+        )*};
+    }
+    accept! {
+        init(*mut c_void, *mut nv::NV_ENC_INITIALIZE_PARAMS);
+        reconfigure(*mut c_void, *mut nv::NV_ENC_RECONFIGURE_PARAMS);
+        destroy(*mut c_void);
+        caps(*mut c_void, nv::GUID, *mut nv::NV_ENC_CAPS_PARAM, *mut core::ffi::c_int);
+        guid_count(*mut c_void, *mut u32);
+        guids(*mut c_void, *mut nv::GUID, u32, *mut u32);
+        preset(
+            *mut c_void, nv::GUID, nv::GUID, nv::NV_ENC_TUNING_INFO, *mut nv::NV_ENC_PRESET_CONFIG
+        );
+        create_bitstream(*mut c_void, *mut nv::NV_ENC_CREATE_BITSTREAM_BUFFER);
+        release(*mut c_void, *mut c_void);
+        lock(*mut c_void, *mut nv::NV_ENC_LOCK_BITSTREAM);
+        register(*mut c_void, *mut nv::NV_ENC_REGISTER_RESOURCE);
+        map(*mut c_void, *mut nv::NV_ENC_MAP_INPUT_RESOURCE);
+        picture(*mut c_void, *mut nv::NV_ENC_PIC_PARAMS);
+        invalidate(*mut c_void, u64);
+        streams(*mut c_void, *mut c_void, *mut c_void);
+    }
+
+    unsafe extern "C" fn open(
+        _: *mut nv::NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS,
+        out: *mut *mut c_void,
+    ) -> nv::NVENCSTATUS {
+        // SAFETY: the session passes a live out-param.
+        unsafe { out.write(ptr::NonNull::dangling().as_ptr()) };
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
+    }
+
+    static API: EncodeApi = EncodeApi {
+        open_encode_session_ex: open,
+        initialize_encoder: init,
+        reconfigure_encoder: reconfigure,
+        destroy_encoder: destroy,
+        get_encode_caps: caps,
+        get_encode_guid_count: guid_count,
+        get_encode_guids: guids,
+        get_encode_preset_config_ex: preset,
+        create_bitstream_buffer: create_bitstream,
+        destroy_bitstream_buffer: release,
+        lock_bitstream: lock,
+        unlock_bitstream: release,
+        register_resource: register,
+        unregister_resource: release,
+        map_input_resource: map,
+        unmap_input_resource: release,
+        encode_picture: picture,
+        invalidate_ref_frames: invalidate,
+        set_io_cuda_streams: streams,
+    };
+
+    /// A retrieve thread that has every access unit at once.
+    fn instant(_: usize, jobs: mpsc::Receiver<RetrieveJob>, done: DoneTx) {
+        for job in jobs {
+            let result = Ok((vec![0; 4], false));
+            let _ = done.send(RetrieveDone { bs: job.bs, result });
+        }
+    }
+
+    /// An encoder that has opened no session.
+    pub(super) fn closed(facts: Facts) -> NvencCudaEncoder {
+        let s = NvSession::new(&API, Codec::H265, 128, 128, 60, 1_000_000, 1);
+        NvencCudaEncoder::around(s, facts)
+    }
+
+    /// An encoder with its session open and pipelined. [`close`] it before it drops: the shell's
+    /// teardown calls the real driver.
+    pub(super) fn pipelined() -> NvencCudaEncoder {
+        let mut enc = closed(session_facts(8, false));
+        let target = OpenTarget {
+            device_type: nv::NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_CUDA,
+            device: ptr::null_mut(),
+        };
+        // SAFETY: the session is closed, and the stub reads no device.
+        unsafe { enc.s.open(target, 0) }.expect("open on the stub");
+        enc.s.create_bitstreams().expect("stub bitstreams");
+        enc.s.start_retrieve("stub-out", instant).expect("retrieve");
+        enc.s.finish_open();
+        enc
+    }
+
+    pub(super) fn close(mut enc: NvencCudaEncoder) {
+        enc.s.close(|_| {});
+    }
+
+    pub(super) fn encode(enc: &mut NvencCudaEncoder, pts_ns: u64) {
+        let input = EncodeInput {
+            reg: ptr::null_mut(),
+            pitch: 0,
+            event: ptr::null_mut(),
+            pts_ns,
+            hold: None,
+        };
+        // SAFETY: the session is open on the stub driver, which reads none of its arguments.
+        unsafe { enc.s.encode(input) }.expect("the stub takes every picture");
+    }
+}
+
+/// A pipelined session at its cap refuses the next frame until a poll takes an access unit, so
+/// the caller never waits inside `submit`.
+#[test]
+fn a_full_pipeline_refuses_the_next_submit() {
+    let mut enc = stub::pipelined();
+    for i in 0..async_inflight_cap() {
+        assert!(enc.can_submit(), "room for encode {i}");
+        stub::encode(&mut enc, i as u64);
+    }
+    assert!(!enc.can_submit(), "the cap is reached");
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while enc.poll().expect("poll").is_none() {
+        assert!(std::time::Instant::now() < limit, "no access unit");
+        std::thread::yield_now();
+    }
+    assert!(enc.can_submit(), "an access unit left");
+    stub::close(enc);
+}
+
+/// Each worker start that fails counts once against the capture, however many frames pass before
+/// the next start. The third moves the capture off the raw lane, to one that draws the pointer.
+#[test]
+fn a_worker_that_never_starts_ends_the_raw_lane() {
+    let mut enc = stub::closed(session_facts(8, false));
+    let d = DmabufFrame {
+        fd: std::fs::File::open("/dev/null").expect("a file").into(),
+        fourcc: u32::from_le_bytes(*b"XR24"),
+        modifier: 0,
+        plane1: None,
+        offset: 0,
+        stride: 512,
+        hold: None,
+        health: pf_zerocopy::zero_copy_health(0x500c),
+        rebuild: Default::default(),
+    };
+    for start in 1..=3 {
+        enc.starting = Some(Err(anyhow!("no importer")));
+        for _ in 0..4 {
+            assert!(!enc.worker_up(&d));
+        }
+        let rebuild = d.rebuild.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(rebuild, start == 3, "after {start} failed starts");
+    }
+    assert!(!d.health.ladder().nvenc_raw_ok());
+}
+
+/// A session that scales refuses a producer's P010 for good and keeps its raw lane: the capture
+/// comes back with packed 10-bit RGB, not on the slower import.
+#[test]
+fn a_reframing_session_turns_p010_away_without_closing_the_raw_lane() {
+    let mut enc = stub::closed(Facts {
+        raw_wanted: true,
+        ..session_facts(10, true)
+    });
+    enc.reframe = Some(NvReframe {
+        crop: [0, 0, 256, 256],
+        out: (128, 128),
+        src: (0, 0),
+        staging: Vec::new(),
+    });
+    let d = DmabufFrame {
+        fd: std::fs::File::open("/dev/null").expect("a file").into(),
+        fourcc: u32::from_le_bytes(*b"P010"),
+        modifier: 0,
+        plane1: Some((512 * 256, 512)),
+        offset: 0,
+        stride: 512,
+        hold: None,
+        health: pf_zerocopy::zero_copy_health(0x5008),
+        rebuild: Default::default(),
+    };
+    let frame = CapturedFrame {
+        provenance: Default::default(),
+        width: 256,
+        height: 256,
+        pts_ns: 0,
+        format: PixelFormat::P010,
+        payload: FramePayload::Cpu(Vec::new()),
+        cursor: None,
+    };
+    assert!(enc.ensure_session(&frame, Source::Dmabuf(&d)).is_err());
+    let ladder = d.health.ladder();
+    assert!(ladder.refused(pf_zerocopy::Refusal::Planar));
+    assert!(ladder.nvenc_raw_ok(), "the raw lane stays");
+    assert!(d.rebuild.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+/// A 4:4:4 session encodes 4:2:0 from a subsampled input and is back at 4:4:4 with the next
+/// full-chroma one.
+#[test]
+fn a_subsampled_input_does_not_end_the_444_ask() {
+    use nv::NV_ENC_BUFFER_FORMAT as N;
+    let mut enc = stub::closed(session_facts(8, false));
+    enc.chroma_444_asked = true;
+    let frame = CapturedFrame {
+        provenance: Default::default(),
+        width: 128,
+        height: 128,
+        pts_ns: 0,
+        format: PixelFormat::Nv12,
+        payload: FramePayload::Cpu(Vec::new()),
+        cursor: None,
+    };
+    for (fmt, full) in [
+        (N::NV_ENC_BUFFER_FORMAT_YUV444, true),
+        (N::NV_ENC_BUFFER_FORMAT_NV12, false),
+        (N::NV_ENC_BUFFER_FORMAT_ARGB, true),
+    ] {
+        enc.take_input_format(&frame, fmt);
+        assert_eq!(enc.caps().chroma_444, full, "{fmt:?}");
+    }
+}
+
+/// A 10-bit input ends the session on a card that has no 10-bit encode for its codec.
+#[test]
+fn a_ten_bit_input_needs_a_ten_bit_encoder() {
+    let refused = check_depth(10, false, Codec::H264).expect_err("no 10-bit H.264");
+    assert!(refused
+        .downcast_ref::<crate::TerminalEncoderError>()
+        .is_some());
+    assert!(check_depth(10, true, Codec::H265).is_ok());
+    assert!(check_depth(8, false, Codec::H264).is_ok());
+}
+
+/// The encodes in flight at a rebuild inside a submit still reach the host, in order, once the
+/// session they ran on is gone. A reset drops them, as the host does with the frames it is owed.
+#[test]
+fn a_rebuild_keeps_the_encodes_in_flight() {
+    for reset in [false, true] {
+        let mut enc = stub::pipelined();
+        stub::encode(&mut enc, 7);
+        stub::encode(&mut enc, 8);
+        enc.finish_in_flight().expect("finish on the stub");
+        assert!(enc.s.pending().is_empty(), "nothing is in flight");
+        enc.s.close(|_| {});
+        if reset {
+            assert!(enc.reset());
+        }
+        let mut pts = Vec::new();
+        while let Some(au) = enc.poll().expect("poll") {
+            pts.push(au.pts_ns);
+        }
+        assert_eq!(pts, if reset { vec![] } else { vec![7, 8] });
+    }
+}
+
+/// A pass under the encode in flight, `age` after its submit, on a tiled capture.
+fn pass_due(id: u64, age: std::time::Duration) -> (Latch, std::time::Instant) {
+    let latch = Latch {
+        health: pf_zerocopy::zero_copy_health(id),
+        modifier: 0x0300_0000_0000_0014,
+        rebuild: Default::default(),
+    };
+    let submitted = std::time::Instant::now().checked_sub(age);
+    (latch, submitted.expect("the clock is past the age"))
+}
+
+/// A pass that never lands fails the poll before the bitstream lock, within the session's stall
+/// window, and its capture leaves the raw lane. A pass that landed, or failed, is asked for once.
+#[test]
+fn a_pass_that_never_lands_fails_the_poll() {
+    let mut enc = stub::closed(session_facts(8, false));
+    assert_eq!(enc.pass_wait(), PASS_LIMIT, "the lock would wait as long");
+    for (id, answer) in [(0x5005, Ok(false)), (0x5009, Err(anyhow!("driver gone")))] {
+        let due = pass_due(id, PASS_LIMIT);
+        let rebuild = due.0.rebuild.clone();
+        enc.pass_due = Some(due);
+        assert!(enc.await_pass(PASS_LIMIT, |_| answer).is_err());
+        assert!(
+            rebuild.load(std::sync::atomic::Ordering::Relaxed),
+            "one lost tiled pass takes the capture off the raw lane"
+        );
+        let again = enc.await_pass(PASS_LIMIT, |_| bail!("no pass is due"));
+        assert!(again.is_ok());
+    }
+}
+
+/// A poll of a session with a retrieve thread looks at the pass and never waits for it. A pass
+/// still out stays due, one that landed is done with, and one past the limit fails the poll.
+#[test]
+fn a_pipelined_poll_never_waits_for_a_pass() {
+    let mut enc = stub::pipelined();
+    assert!(enc.pass_wait().is_zero());
+    for (id, age, landed, due, ok) in [
+        (0x5006, std::time::Duration::ZERO, false, true, true),
+        (0x500a, std::time::Duration::ZERO, true, false, true),
+        (0x500b, PASS_LIMIT, false, false, false),
+    ] {
+        let pass = pass_due(id, age);
+        let rebuild = pass.0.rebuild.clone();
+        enc.pass_due = Some(pass);
+        let polled = enc.await_pass(enc.pass_wait(), |wait| {
+            assert!(wait.is_zero());
+            Ok(landed)
+        });
+        assert_eq!((enc.pass_due.is_some(), polled.is_ok()), (due, ok));
+        let rejected = rebuild.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(rejected, !ok, "only a lost pass counts against the capture");
+    }
+    stub::close(enc);
+}
+
 #[test]
 fn raw_source_hold_is_cloned_for_the_pending_encode() {
     let hold: pf_frame::FrameHold = std::sync::Arc::new(());
@@ -268,11 +580,11 @@ fn nv12_frame(w: u32, h: u32, i: u32) -> CapturedFrame {
 }
 
 /// Hardware: GUID probe. Every NVENC encodes H.264 — `h264 = false` means enumeration is
-/// broken. Asserted on the uncached fn (the cache would make stability vacuous).
+/// broken.
 #[test]
 #[ignore = "requires an NVIDIA GPU + driver — run manually on an NVIDIA box"]
 fn nvenc_codec_probe_reports_real_gpu_support() {
-    let probed = probe_support_uncached();
+    let probed = probe_support();
     let caps = probed.codecs;
     eprintln!(
         "NVENC probe: h264={} h265={} av1={} hevc_444={}",
@@ -287,7 +599,7 @@ fn nvenc_codec_probe_reports_real_gpu_support() {
         !probed.hevc_444 || caps.h265,
         "a 4:4:4-capable HEVC that is not in the GUID list is contradictory"
     );
-    let again = probe_support_uncached();
+    let again = probe_support();
     assert_eq!(
         (caps.h264, caps.h265, caps.av1, probed.hevc_444),
         (
@@ -996,6 +1308,31 @@ fn nvenc_cuda_cpu_frame_blends_the_cursor() {
         red(80, 56),
         red(200, 120)
     );
+}
+
+/// Hardware: a CPU NV12 frame of odd size uploads whole, its last chroma row and column too.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver — run on the RTX box (.21)"]
+fn nvenc_cuda_cpu_nv12_uploads_every_chroma_row() {
+    const W: u32 = 129;
+    const H: u32 = 65;
+    let mut enc = stub::closed(session_facts(8, false));
+    let bytes: Vec<u8> = (0..W * H + 130 * 33).map(|i| (i % 251) as u8).collect();
+    let frame = CapturedFrame {
+        provenance: Default::default(),
+        width: W,
+        height: H,
+        pts_ns: 0,
+        format: PixelFormat::Nv12,
+        payload: FramePayload::Cpu(Vec::new()),
+        cursor: None,
+    };
+    let buf = enc.upload_cpu(&frame, &bytes).expect("upload");
+    let mut got = Vec::new();
+    for ((ptr, pitch), (row, rows)) in buf.plane_spans() {
+        got.extend(cuda::read_plane_to_host(ptr, pitch, row, rows).expect("read back"));
+    }
+    assert!(got == bytes, "a plane came back different");
 }
 
 /// Hardware: cursor blend on a 10-bit packed slot. An 8-bit fallback would tint the
@@ -2434,8 +2771,8 @@ fn wedge_copy_stream(enc: &mut NvencCudaEncoder) {
 }
 
 /// Hardware: a stuck fused-pass wait on the stream NVENC is bound to. Releasing the
-/// semaphore retires the worker and frees the stream; the session keeps encoding, and a
-/// teardown over a second stuck wait returns.
+/// semaphore retires the worker and frees the stream; the session keeps encoding. A poll over
+/// an encode behind a second stuck wait fails in time, and a teardown over a third returns.
 #[test]
 #[ignore = "requires an NVIDIA GPU + driver — run manually on the RTX box (.21)"]
 fn nvenc_cuda_stuck_fused_wait_releases() {
@@ -2488,6 +2825,21 @@ fn nvenc_cuda_stuck_fused_wait_releases() {
     }
 
     wedge_copy_stream(&mut enc);
+    enc.pass_due = Some(pass_due(0x5007, std::time::Duration::ZERO));
+    enc.submit_indexed(&nv12_frame(W, H, 5), 5)
+        .expect("submit behind the stuck wait");
+    let t = std::time::Instant::now();
+    assert!(enc.poll().is_err(), "the pass never lands");
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(4),
+        "poll must not hang"
+    );
+    assert!(enc.reset(), "the session rebuilds");
+    enc.submit_indexed(&nv12_frame(W, H, 6), 6)
+        .expect("submit after the reset");
+    enc.poll().expect("poll").expect("AU after the reset");
+
+    wedge_copy_stream(&mut enc);
     let t = std::time::Instant::now();
     drop(enc);
     assert!(
@@ -2495,6 +2847,74 @@ fn nvenc_cuda_stuck_fused_wait_releases() {
         "teardown must not hang"
     );
     remove_env("PUNKTFUNK_ZEROCOPY_INPROC");
+}
+
+/// Hardware: another input format under a pipelined session with two encodes in flight. The
+/// submit that rebuilds the session loses neither: three frames in, three access units out.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver — run manually on the RTX box (.21)"]
+fn nvenc_cuda_a_format_change_keeps_the_encodes_in_flight() {
+    const W: u32 = 1280;
+    const H: u32 = 720;
+    pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
+    if async_retrieve_vetoed() {
+        println!("skipped: pipelined retrieve vetoed by env");
+        return;
+    }
+    let mut enc = open_h265();
+    enc.set_pipelined(true);
+    for i in 0..2 {
+        enc.submit_indexed(&nv12_frame(W, H, i), i).expect("submit");
+    }
+    let mut packed = nv12_frame(W, H, 2);
+    packed.format = PixelFormat::Bgrx;
+    packed.payload = FramePayload::Cuda(
+        DeviceBuffer::alloc(PlaneLayout::Packed32, W, H).expect("alloc a packed buffer"),
+    );
+    enc.submit_indexed(&packed, 2).expect("submit packed RGB");
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut pts = Vec::new();
+    while pts.len() < 3 {
+        assert!(std::time::Instant::now() < limit, "access units: {pts:?}");
+        match enc.poll().expect("poll") {
+            Some(au) => pts.push(au.pts_ns),
+            None => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
+    }
+    assert_eq!(pts, [0, 16_666_667, 33_333_334]);
+}
+
+/// Hardware: an encoder that must draw a pointer knows at open whether it can. With no Vulkan
+/// device to be had its caps say so before the first frame, while there is time to have the
+/// capture draw it.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver — run manually on the RTX box (.21)"]
+fn nvenc_cuda_caps_know_the_cursor_blend_at_open() {
+    let open = || {
+        NvencCudaEncoder::open(
+            Codec::H265,
+            PixelFormat::Nv12,
+            640,
+            360,
+            60,
+            8_000_000,
+            true,
+            8,
+            false,
+            ChromaFormat::Yuv420,
+            true,
+            4,
+            true,
+            &Knobs::from_env(),
+        )
+        .expect("open NVENC CUDA encoder")
+    };
+    let enc = open();
+    assert!(enc.vk_blend.is_some() && enc.caps().blends_cursor);
+    drop(enc);
+    let nowhere = "/nonexistent/icd.json";
+    let _env = env_guard(&[("VK_DRIVER_FILES", nowhere), ("VK_ICD_FILENAMES", nowhere)]);
+    assert!(!open().caps().blends_cursor, "no Vulkan device, no pointer");
 }
 
 /// Hardware: cursor frames stay on the stream-ordered path (`blend_ref_ordered`, ticket
@@ -3556,6 +3976,66 @@ fn assert_red_blue_columns(stream: &[u8], name: &str, w: u32, h: u32) {
     );
 }
 
+/// Hardware: the first visible pointer of an in-place session. The stream runs on in place while
+/// the convert worker starts beside it, and once it is up the pointer goes through it. Needs
+/// `punktfunk-encode-worker` beside the test binary or on `PATH`.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver and punktfunk-encode-worker"]
+fn nvenc_cuda_first_pointer_does_not_hold_the_stream() {
+    const W: u32 = 1280;
+    const H: u32 = 720;
+    pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
+    let buf = LinearDmabuf::new(&vec![128u8; (W * H * 4) as usize]);
+    let mut enc = NvencCudaEncoder::open(
+        Codec::H265,
+        PixelFormat::Bgrx,
+        W,
+        H,
+        60,
+        20_000_000,
+        false,
+        8,
+        false,
+        ChromaFormat::Yuv420,
+        true,
+        1,
+        true,
+        &Knobs::from_env(),
+    )
+    .expect("open NVENC CUDA session");
+    let encode = |enc: &mut NvencCudaEncoder, i: u32, pointer: bool| {
+        let mut frame = buf.frame(PixelFormat::Bgrx, b"XR24", W, H, W * 4, i);
+        frame.cursor = pointer.then(|| pf_frame::CursorOverlay {
+            x: 64,
+            y: 40,
+            w: 32,
+            h: 32,
+            rgba: std::sync::Arc::new(vec![0xFF; 32 * 32 * 4]),
+            serial: 1,
+            hot_x: 0,
+            hot_y: 0,
+            visible: true,
+        });
+        let t0 = std::time::Instant::now();
+        enc.submit_indexed(&frame, i).expect("submit");
+        enc.poll().expect("poll").expect("an access unit");
+        t0.elapsed()
+    };
+    for i in 0..5 {
+        encode(&mut enc, i, false);
+    }
+    assert!(enc.direct.is_some() && enc.worker.is_none(), "in place");
+    let (mut worst, mut i) = (std::time::Duration::ZERO, 5);
+    while enc.last_raw.is_none() {
+        assert!(i < 600, "no pointer frame reached the worker");
+        worst = worst.max(encode(&mut enc, i, true));
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        i += 1;
+    }
+    println!("first pointer: {} frames in place, worst {worst:?}", i - 5);
+    assert!(worst.as_millis() < 50, "a frame took {worst:?}");
+}
+
 /// Hardware: packed 8-bit RGB encodes in place as 4:4:4, in an 8-bit session and in a 10-bit
 /// SDR one, where NVENC widens it.
 #[test]
@@ -3754,6 +4234,57 @@ fn nvenc_cuda_convert_lane_unaligned_pitch() {
     assert!(enc.direct.is_none(), "a frame was encoded in place");
     assert!(enc.worker.is_some(), "no frame went through the worker");
     assert_edge_is_straight(&stream, "convert-lane-unaligned.h265", ODD_W, ODD_H);
+}
+
+/// Hardware: a raw frame the worker refuses costs that frame alone. The session stays open, the
+/// last picture goes out again with no IDR, and the next frame converts. Run alone: it sets
+/// process env.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver"]
+fn nvenc_cuda_a_refused_frame_keeps_the_session() {
+    const W: u32 = 1280;
+    const H: u32 = 720;
+    let env = env_guard(&[
+        ("PUNKTFUNK_ZEROCOPY_INPROC", "1"),
+        ("PUNKTFUNK_NVENC_DIRECT", "0"),
+    ]);
+    pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
+    let buf = LinearDmabuf::new(&red_blue_columns(W, H));
+    let mut enc = NvencCudaEncoder::open(
+        Codec::H265,
+        PixelFormat::Bgrx,
+        W,
+        H,
+        60,
+        20_000_000,
+        false,
+        8,
+        false,
+        ChromaFormat::Yuv420,
+        false,
+        1,
+        true,
+        &Knobs::from_env(),
+    )
+    .expect("open NVENC CUDA session");
+    let mut session = None;
+    for i in 0..6u32 {
+        let mut frame = buf.frame(PixelFormat::Bgrx, b"XR24", W, H, W * 4, i);
+        if let (3, FramePayload::Dmabuf(d)) = (i, &mut frame.payload) {
+            // A plain file is no dma-buf: the import refuses it.
+            d.fd = std::fs::File::open("/proc/self/exe")
+                .expect("a file")
+                .into();
+        }
+        enc.submit_indexed(&frame, i).expect("submit");
+        let au = enc.poll().expect("poll").expect("an access unit");
+        assert_eq!(au.keyframe, i == 0, "AU {i}");
+        let open = *session.get_or_insert(enc.s.handle());
+        assert_eq!(enc.s.handle(), open, "frame {i} rebuilt the session");
+        let last = enc.last_raw.expect("a slot holds the last picture");
+        assert_eq!(last.pts_ns != frame.pts_ns, i == 3, "frame {i}");
+    }
+    drop(env);
 }
 
 /// Hardware: 8-bit RGB through the worker's convert at 4:4:4, the lane gamescope's 8-bit
