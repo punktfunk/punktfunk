@@ -209,6 +209,18 @@ pub fn codec_from_wire(codec: u32) -> Option<Codec> {
     })
 }
 
+/// The depth of the planes [`Targets`](crate::targets::Targets) makes for PyroWave: 16-bit
+/// codes for HDR and for SDR from an FP16 desktop. A 10-bit session of an 8-bit desktop gets
+/// 8-bit planes.
+#[cfg(any(feature = "pyrowave", test))]
+fn plane_depth(kind: InputKind) -> u8 {
+    if pixel_format(kind) == pf_frame::PixelFormat::P010 {
+        10
+    } else {
+        8
+    }
+}
+
 /// One backend open on `adapter`, signalling the range of `spec`. `Err` carries the stage tag;
 /// the backend's message is logged.
 /// `device` is the one the source's frames carry: every backend opens on it here, so a refusal
@@ -293,7 +305,7 @@ pub fn open_backend(
                 fps,
                 bps,
                 chroma,
-                depth,
+                plane_depth(spec.kind),
                 hdr,
                 adapter.vendor_id,
                 adapter.device_id,
@@ -338,7 +350,16 @@ pub fn qpc_to_ns(qpc: u64, hz: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::targets::Targets;
     use bytemuck::Zeroable;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11DeviceContext,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R16_UNORM,
+        DXGI_FORMAT_R16G16_UNORM,
+    };
 
     /// The request's slice count reaches the spec the backend opens with.
     #[test]
@@ -448,5 +469,68 @@ mod tests {
             panic!("the open answered before the MFT did");
         };
         assert_eq!(reply.status, wire::SET_ENCODE_NO_BACKEND);
+    }
+
+    /// PyroWave opens at the depth of the planes it is handed, whatever depth the session has.
+    #[test]
+    fn pyrowave_opens_at_the_depth_of_its_planes() {
+        let (dev, ctx) = warp();
+        for bits in 0..16u32 {
+            let [hdr, ten_bit, fp16, chroma444] = [0, 1, 2, 3].map(|bit| bits >> bit & 1);
+            let req = SetEncodeRequest {
+                codec: wire::codec::PYROWAVE,
+                bit_depth: if ten_bit == 1 { 10 } else { 8 },
+                hdr,
+                chroma: chroma444,
+                flags: fp16 * wire::SET_ENCODE_FLAG_SDR_FP16,
+                width: 256,
+                height: 256,
+                fps: 60,
+                ..SetEncodeRequest::zeroed()
+            };
+            let spec = spec_for(&req, backend::PYROWAVE, &|_| None).expect("a PyroWave spec");
+            let mut targets =
+                Targets::new(spec.kind, &dev, &ctx, (256, 256), 1, true).expect("the planes");
+            let frame = targets.frame(0, 0, None).expect("slot 0");
+            let pf_frame::FramePayload::D3d11(frame) = &frame.payload else {
+                panic!("a D3D11 frame")
+            };
+            let planes = [&frame.texture, &frame.pyro.as_ref().expect("CbCr").cbcr];
+            let formats = planes.map(|plane| {
+                let mut desc = Default::default();
+                // SAFETY: a live texture and a live out-param.
+                unsafe { plane.GetDesc(&mut desc) };
+                desc.Format
+            });
+            let opened = match plane_depth(spec.kind) {
+                10 => [DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_UNORM],
+                _ => [DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM],
+            };
+            assert_eq!(
+                formats, opened,
+                "hdr {hdr}, ten_bit {ten_bit}, fp16 {fp16}, 4:4:4 {chroma444}"
+            );
+        }
+    }
+
+    /// Windows' software device, which every runner has.
+    fn warp() -> (ID3D11Device, ID3D11DeviceContext) {
+        let (mut dev, mut ctx) = (None, None);
+        // SAFETY: plain device creation into live locals.
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                Default::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut dev),
+                None,
+                Some(&mut ctx),
+            )
+        }
+        .expect("a WARP device");
+        (dev.expect("device"), ctx.expect("context"))
     }
 }
