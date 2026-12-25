@@ -1586,7 +1586,14 @@ mod tests {
                 }),
                 cursor: None,
             };
-            enc.submit(&frame).expect("submit");
+            match enc.submit(&frame) {
+                // A rate buffer too large for the MFT: what came out so far is the answer.
+                Err(e) if live.noise => {
+                    println!("{codec:?}: stopped at frame {i}: {e:#}");
+                    return Some(aus);
+                }
+                r => r.expect("submit"),
+            }
             if let Some(au) = enc.poll().expect("poll") {
                 push(au);
             }
@@ -1727,7 +1734,13 @@ mod tests {
             noise: true,
         };
         for codec in [Codec::H264, Codec::H265] {
-            for (size, frames) in [("bits / 8", 0.125), ("bits", 1.0), ("bits * 8", 8.0)] {
+            for (size, frames) in [
+                ("bits / 8", 0.125),
+                ("bits / 4", 0.25),
+                ("bits / 2", 0.5),
+                ("bits", 1.0),
+                ("bits * 8", 8.0),
+            ] {
                 let Some(aus) = drive_live(codec, live, 180, |enc, i| {
                     if i == 0 {
                         enc.vbv_frames = frames;
@@ -1735,11 +1748,13 @@ mod tests {
                 }) else {
                     return;
                 };
-                let largest = |aus: &[AuMeta]| aus.iter().map(|a| a.data.len()).max();
+                let sizes: Vec<_> = aus.iter().map(|a| a.data.len()).collect();
                 println!(
-                    "{codec:?} {size}: key frame {} bytes, largest unit after it {:?} bytes",
-                    aus[0].data.len(),
-                    largest(&aus[1..])
+                    "{codec:?} {size}: {} units, first {:?}, largest {:?}, mean {}",
+                    sizes.len(),
+                    &sizes[..sizes.len().min(6)],
+                    sizes.iter().max(),
+                    sizes.iter().sum::<usize>() / sizes.len().max(1)
                 );
             }
         }
