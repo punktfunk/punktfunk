@@ -132,10 +132,12 @@ pub(crate) fn rgb_full_range(r: &Resolved, _codec: Codec) -> RgbFullRange {
     if r.backend() != WindowsBackend::Amf {
         return RgbFullRange::BOTH;
     }
-    // AMF converts the 8-bit desktop only: an HDR session's P010 comes converted.
     let sdr = Knobs::from_env().amf_full_range.unwrap_or_else(|| {
         pf_encode_win::amf_range::rgb_writes_full_range(pf_gpu::resolve_render_adapter_luid())
     });
+    // AMF converts an HDR session's FP16 desktop too. `hdr` is not measured here because the
+    // encoder keeps to the range asked: its open takes FP16 at studio range only where it
+    // measured the GPU writing it, and our converter's P010 everywhere else.
     RgbFullRange { sdr, hdr: true }
 }
 

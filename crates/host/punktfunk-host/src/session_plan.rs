@@ -188,7 +188,8 @@ pub(crate) fn full_range(
     } else {
         studio_asked.sdr
     };
-    // AMF converts the 8-bit desktop only; a 10-bit surface reaches it converted.
+    // AMF's answer is measured on the 8-bit desktop. At 10 bits its open keeps to the range asked:
+    // it takes P010, which our converter wrote, or FP16, at studio only where the GPU writes it.
     let chip_converts = encoder != EncoderBackend::Amf || bit_depth == 8;
     let chip_studio = chip_converts && !rgb_full_range.at(hdr);
     codec == crate::encode::Codec::PyroWave || !(asked || chip_studio)

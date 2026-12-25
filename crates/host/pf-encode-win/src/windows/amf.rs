@@ -17,14 +17,14 @@ use super::{ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps};
 use crate::ltr::{LtrMirror, LtrStep, NUM_LTR_SLOTS};
 use crate::retrieve::{AuQueue, RetrieveThread};
 use crate::stall::{poll_budget_ms, Rebuild, Stall};
-use crate::unspent::Unspent;
+use crate::unspent::{Unspent, DUE_BITS, UVD_6_DUE_BITS};
 use anyhow::{anyhow, bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use windows::core::{h, w, Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D11::{
@@ -36,6 +36,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_FORMAT_P010,
     DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
 };
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice, DXGI_ADAPTER_DESC};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
 };
@@ -244,6 +245,8 @@ const HEVC_HEADER_IDR_ALIGNED: i64 = 2;
 const AV1_HEADER_KEY_ALIGNED: i64 = 2;
 /// `AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN_10`.
 const HEVC_PROFILE_MAIN_10: i64 = 2;
+/// `AMF_VIDEO_ENCODER_PROFILE_HIGH`.
+const H264_PROFILE_HIGH: i64 = 100;
 /// `AMF_COLOR_BIT_DEPTH_10` (components/ColorSpace.h).
 const COLOR_BIT_DEPTH_10: i64 = 10;
 /// `AMF_VIDEO_ENCODER_AV1_ALIGNMENT_MODE_NO_RESTRICTIONS` / `_64X16_1080P_CODED_1082`.
@@ -321,10 +324,18 @@ struct CodecProps {
     /// `SlicesPerFrame`, 1 by default. `None` on AV1, which has tiles.
     slices: Option<&'static HSTRING>,
     /// Intra-refresh: (units-per-slot, block edge px). AVC 16-px MBs, HEVC 64-px CTBs. `None` on
-    /// AV1 (mode enum only, no slot-size control).
+    /// AV1: its `Av1IntraRefreshMode` takes a count of stripes, not units per slot, and nothing
+    /// here sets it.
     intra_refresh: Option<(&'static HSTRING, u32)>,
     /// LTR-RFI property names, on every codec.
     ltr: Option<LtrProps>,
+    /// Left at the usage's own default, and read back into the open's log line: adaptive
+    /// quantization, the high-motion quality boost and the pre-encode pass.
+    adaptive_quant: &'static HSTRING,
+    motion_boost: &'static HSTRING,
+    pre_encode: &'static HSTRING,
+    /// `GetCaps`: the encoder can hand out a slice, on AV1 a tile, before the frame is done.
+    slice_output_cap: &'static HSTRING,
 }
 
 /// AMF LTR property names, codec-prefixed (AVC bare, HEVC `Hevc*`, AV1 `Av1*`). Two static at
@@ -399,6 +410,10 @@ fn codec_props(codec: Codec) -> CodecProps {
                 force_ltr_bitfield: h!("ForceLTRReferenceBitfield"),
                 ltr_mode: h!("LTRMode"),
             }),
+            adaptive_quant: h!("EnableVBAQ"),
+            motion_boost: h!("HighMotionQualityBoostEnable"),
+            pre_encode: h!("RateControlPreanalysisEnable"),
+            slice_output_cap: h!("SupportSliceOutput"),
         },
         Codec::H265 => CodecProps {
             component: h!("AMFVideoEncoderHW_HEVC"),
@@ -441,6 +456,10 @@ fn codec_props(codec: Codec) -> CodecProps {
                 force_ltr_bitfield: h!("HevcForceLTRReferenceBitfield"),
                 ltr_mode: h!("HevcLTRMode"),
             }),
+            adaptive_quant: h!("HevcEnableVBAQ"),
+            motion_boost: h!("HevcHighMotionQualityBoostEnable"),
+            pre_encode: h!("HevcRateControlPreAnalysisEnable"),
+            slice_output_cap: h!("HevcSupportSliceOutput"),
         },
         Codec::Av1 => CodecProps {
             component: h!("AMFVideoEncoderHW_AV1"),
@@ -483,6 +502,10 @@ fn codec_props(codec: Codec) -> CodecProps {
                 force_ltr_bitfield: h!("Av1ForceLTRReferenceBitfield"),
                 ltr_mode: h!("Av1LTRMode"),
             }),
+            adaptive_quant: h!("Av1AQMode"),
+            motion_boost: h!("Av1HighMotionQualityBoost"),
+            pre_encode: h!("Av1RateControlPreEncode"),
+            slice_output_cap: h!("AV1SupportTileOutput"),
         },
         Codec::PyroWave => unreachable!("PyroWave never opens the AMF backend"),
     }
@@ -525,6 +548,52 @@ fn ltr_mark_interval(fps: u32) -> i64 {
 /// than one. Empty for one slice, which leaves the property as the usage preset set it.
 fn slice_counts(ask: u32) -> impl Iterator<Item = u32> {
     std::iter::successors(Some(ask), |n| Some(n / 2)).take_while(|&n| n > 1)
+}
+
+/// The H.264 level a `w`×`h` picture at `fps` needs (Table A-1), as `ProfileLevel` counts it:
+/// ten times the level, and never under 4.2, the driver's own default. The bit rate is left
+/// out: a level raised for it alone makes an older decoder refuse a picture it can show.
+fn h264_level(w: u32, h: u32, fps: u32) -> i64 {
+    /// Level, macroblocks per second, macroblocks per picture.
+    const LEVELS: [(i64, u64, u64); 6] = [
+        (42, 522_240, 8_704),
+        (50, 589_824, 22_080),
+        (51, 983_040, 36_864),
+        (52, 2_073_600, 36_864),
+        (60, 4_177_920, 139_264),
+        (61, 8_355_840, 139_264),
+    ];
+    let (mb_w, mb_h) = (u64::from(w.div_ceil(16)), u64::from(h.div_ceil(16)));
+    let picture = mb_w * mb_h;
+    let fits = |&&(_, per_second, per_picture): &&(i64, u64, u64)| {
+        picture <= per_picture
+            && picture * u64::from(fps) <= per_second
+            && mb_w.max(mb_h).pow(2) <= 8 * per_picture
+    };
+    LEVELS.iter().find(fits).map_or(62, |l| l.0)
+}
+
+/// The unspent count at which the encoder for `codec` on this PCI device is due. The Polaris
+/// chips are UVD 6.3, the one UVD 6 with an HEVC encoder, and their firmware breaks at a fifth
+/// of a VCN's count. Their H.264 encoder is another block, VCE.
+fn unspent_due_bits(codec: Codec, vendor: u32, device: u32) -> u64 {
+    const VENDOR_AMD: u32 = 0x1002;
+    let polaris = matches!(
+        device,
+        0x67C0..=0x67FF | 0x6FDF | 0x6980..=0x699F | 0x694C..=0x694F
+    );
+    if codec == Codec::H265 && vendor == VENDOR_AMD && polaris {
+        UVD_6_DUE_BITS
+    } else {
+        DUE_BITS
+    }
+}
+
+/// The adapter `device` runs on.
+fn adapter_desc(device: &ID3D11Device) -> Option<DXGI_ADAPTER_DESC> {
+    let dxgi: IDXGIDevice = device.cast().ok()?;
+    // SAFETY: both calls only read a live DXGI object and return owned values.
+    unsafe { dxgi.GetAdapter().ok()?.GetDesc().ok() }
 }
 
 // Owned-pointer guards: Terminate before Release (amfenc.c teardown order). Each holds one
@@ -664,6 +733,28 @@ impl Component {
         self.get_property(name)?.as_i64()
     }
 
+    /// `GetProperty` BOOL or INT64 as a number: a codec's switch may be either. `None` on decline.
+    fn get_prop_number(&self, name: &HSTRING) -> Option<i64> {
+        let v = self.get_property(name)?;
+        v.as_i64().or_else(|| v.as_bool().map(i64::from))
+    }
+
+    /// One BOOL of the component's capabilities. `None` when it reports none or has no such one.
+    fn get_cap_bool(&self, name: &HSTRING) -> Option<bool> {
+        let mut caps: *mut sys::AmfData = ptr::null_mut();
+        // SAFETY: live component; `caps` is a local out-param that holds one owned reference
+        // whenever AMF fills it.
+        let r = unsafe { ((*(*self.0).vtbl).get_caps)(self.0, &mut caps) };
+        if caps.is_null() {
+            return None;
+        }
+        // The guard only releases, and `get_property` is the other slot the two tables share.
+        let caps = OwnedData(caps);
+        (r == sys::AMF_OK)
+            .then(|| caps.get_property(name))??
+            .as_bool()
+    }
+
     /// `Init` at `format` (`AMF_SURFACE_*`) and `width`×`height`.
     fn init(&mut self, format: i32, width: i32, height: i32) -> sys::AmfResult {
         // SAFETY: live component, and `&mut self` means no other thread is inside it.
@@ -796,7 +887,7 @@ impl Drop for Ctx {
     }
 }
 
-/// Owned `AMFData*` (a surface, or an encoder output) — `Release` on drop.
+/// Owned `AMFData*` (a surface, a component's output, or its capabilities) — `Release` on drop.
 struct OwnedData(*mut sys::AmfData);
 
 impl OwnedData {
@@ -833,6 +924,66 @@ impl OwnedData {
         }
         Ok(Buffer(buf.cast()))
     }
+
+    /// The luma of a P010 surface of at least `w`×`h`, moved to host memory: the top eight of
+    /// its ten bits, row by row without padding.
+    fn p010_luma(&self, w: usize, h: usize) -> Result<Vec<u8>> {
+        // SAFETY: live data object; Convert moves its memory and keeps the object.
+        let r = unsafe { ((*(*self.0).vtbl).convert)(self.0, sys::AMF_MEMORY_HOST) };
+        amf_ok(r, "AMF Convert(host)")?;
+        let mut surf: *mut c_void = ptr::null_mut();
+        // SAFETY: live data object; the IID is a static. On AMF_OK `surf` holds one AddRef'd
+        // reference to an `AMFSurface`.
+        let r = unsafe {
+            ((*(*self.0).vtbl).query_interface)(self.0, &sys::IID_AMF_SURFACE, &mut surf)
+        };
+        amf_ok(r, "AMF QueryInterface(AMFSurface)")?;
+        if surf.is_null() {
+            bail!("AMF output is not an AMFSurface");
+        }
+        // Releases that reference: a surface's table starts with the `AMFData` slots.
+        let _held = OwnedData(surf.cast());
+        let surf = surf.cast::<sys::AmfSurface>();
+        // SAFETY: `surf` is live through `_held`, and it owns the plane for as long.
+        let (format, plane) = unsafe {
+            let vtbl = &*(*surf).vtbl;
+            (
+                (vtbl.get_format)(surf),
+                (vtbl.get_plane)(surf, sys::AMF_PLANE_Y),
+            )
+        };
+        if format != sys::AMF_SURFACE_P010 || plane.is_null() {
+            bail!("AMF decoded surface format {format} has no 10-bit luma plane");
+        }
+        // SAFETY: the plane is live while its surface is; every call only reads it.
+        let (native, size, [x, y, plane_w, plane_h, pitch]) = unsafe {
+            let vtbl = &*(*plane).vtbl;
+            let read = [
+                vtbl.get_offset_x,
+                vtbl.get_offset_y,
+                vtbl.get_width,
+                vtbl.get_height,
+                vtbl.get_h_pitch,
+            ];
+            (
+                (vtbl.get_native)(plane).cast::<u8>(),
+                (vtbl.get_pixel_size_in_bytes)(plane),
+                read.map(|get| usize::try_from(get(plane)).unwrap_or(0)),
+            )
+        };
+        if native.is_null() || size != 2 || plane_w < w || plane_h < h || pitch < (x + w) * 2 {
+            bail!(
+                "AMF decoded plane is {plane_w}x{plane_h} at pitch {pitch}, {size} bytes a pixel"
+            );
+        }
+        // SAFETY: a host plane's `native` is the start of its rows of `pitch` bytes, of which it
+        // has `y + plane_h`; the last row read ends inside the checked pitch.
+        let rows = unsafe { std::slice::from_raw_parts(native, (y + h - 1) * pitch + (x + w) * 2) };
+        let row = |n: usize| &rows[(y + n) * pitch + x * 2..][..w * 2];
+        Ok((0..h)
+            .flat_map(|n| row(n).chunks_exact(2).map(|sample| sample[1]))
+            .collect())
+    }
 }
 
 impl Drop for OwnedData {
@@ -858,6 +1009,13 @@ impl Buffer {
     fn size(&self) -> usize {
         // SAFETY: live buffer; GetSize only reads it.
         unsafe { ((*(*self.0).vtbl).get_size)(self.0) }
+    }
+
+    /// The same reference viewed through its `AMFData` prefix.
+    fn into_data(self) -> OwnedData {
+        let data = OwnedData(self.0.cast());
+        std::mem::forget(self);
+        data
     }
 }
 
@@ -929,13 +1087,64 @@ static AMF_CONTEXTS_OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// on an idle encoder.
 const QUERY_TIMEOUT_MS: i64 = 50;
 
-/// What the retrieve thread and the encode thread share: `(pts_ns, forced-IDR, recovery-anchor)`
-/// per submitted frame. The component is deliberately not in here: AMF documents `SubmitInput` and
-/// `QueryOutput` as a thread pair, so only the queue needs a lock, and it is never held across a
-/// `QueryOutput`. The extra `bool` keeps the retrieve thread querying with nothing pending: a
-/// Drain still waits for its EOF, or owed AUs went stale. `flush` sets it before a Drain, clears
-/// it if the Drain is refused, and sets it again if AUs went stale; an EOF clears it.
-type OutQueue = AuQueue<(u64, bool, bool), bool>;
+/// A submitted frame that still owes its AU.
+struct Owed {
+    pts_ns: u64,
+    /// The frame's wire index, as the LTR mirror counts.
+    wire: i64,
+    forced_idr: bool,
+    recovery_anchor: bool,
+}
+
+/// What both threads change under the queue's lock.
+#[derive(Default)]
+struct Shared {
+    /// Keeps the retrieve thread querying with nothing pending: a Drain still waits for its EOF,
+    /// or owed AUs went stale. `flush` sets it before a Drain, clears it if the Drain is
+    /// refused, and sets it again if AUs went stale; an EOF clears it.
+    draining: bool,
+    /// Wire index of the newest IDR the driver coded unasked, until the encode thread has told
+    /// the LTR mirror ([`Inner::note_own_idr`]).
+    own_idr: Option<i64>,
+}
+
+/// What the retrieve thread and the encode thread share. The component is deliberately not in
+/// here: AMF documents `SubmitInput` and `QueryOutput` as a thread pair, so only the queue needs
+/// a lock, and it is never held across a `QueryOutput`.
+type OutQueue = AuQueue<Owed, Shared>;
+
+/// Pair a finished AU with the oldest submit and publish it. `false` when no submit owes one:
+/// the AU would pair every later one with the wrong pts, keyframe flag and anchor. The queue
+/// then fails, and the caller resets.
+fn deliver(q: &OutQueue, data: Vec<u8>, key_prop: bool) -> bool {
+    let mut g = q.lock();
+    let Some(owed) = g.pending.pop_front() else {
+        q.fail(&mut g, || {
+            "AMF produced an AU with no submit pending".into()
+        });
+        return false;
+    };
+    if key_prop && !owed.forced_idr {
+        g.extra.own_idr = Some(owed.wire);
+    }
+    let au = EncodedFrame {
+        data,
+        pts_ns: owed.pts_ns,
+        keyframe: key_prop || owed.forced_idr,
+        recovery_anchor: owed.recovery_anchor,
+        recovery_point: false,
+        recovery_close: false,
+        chunk_aligned: false,
+    };
+    q.publish(&mut g, au);
+    true
+}
+
+/// Wait until no submit owes an AU, then take the finished ones off the queue, oldest first.
+fn take_settled(q: &OutQueue) -> Result<VecDeque<EncodedFrame>> {
+    q.wait_until(INPUT_DRAIN_BUDGET, "AMF output", |o| o.pending.is_empty())?;
+    Ok(std::mem::take(&mut q.lock().ready))
+}
 
 /// The retrieve thread and its queue. The thread owns every `QueryOutput` on the component, so
 /// the encode thread never waits on VCN — it takes finished AUs off the queue, and a caller that
@@ -964,8 +1173,12 @@ impl Retrieve {
 }
 
 /// Block in `QueryOutput` and hand finished AUs to the encode thread. With no submit pending and
-/// the queue's flag ([`OutQueue`]) clear, the thread parks until `try_submit` or `flush` wakes it. `QueryOutput` is the
+/// no Drain open the thread parks until `try_submit` or `flush` wakes it. `QueryOutput` is the
 /// only call this thread makes on `comp`; its clone drops when the loop exits.
+///
+/// The first failed `QueryOutput` ends the thread. The call may have dropped an AU, and AUs pair
+/// with submits by order alone, so a retry could hand every later AU the wrong frame's pts.
+/// [`AmfEncoder::reset`] starts a new thread, at the price of one IDR.
 fn retrieve_loop(
     comp: Arc<Component>,
     output_data_type: &'static HSTRING,
@@ -981,7 +1194,7 @@ fn retrieve_loop(
     while !stop.load(Ordering::Acquire) {
         let idle = {
             let g = q.lock();
-            g.pending.is_empty() && !g.extra
+            g.pending.is_empty() && !g.extra.draining
         };
         // A wake between the check and the park leaves the token set, so the park returns at once.
         if idle {
@@ -996,33 +1209,15 @@ fn retrieve_loop(
         };
         match drain_one_output(&comp, output_data_type, output_key_max) {
             Ok(DrainOutcome::Frame { data, key_prop }) => {
-                let mut g = q.lock();
-                // An AU with no submit behind it would pair every later AU with the wrong
-                // pts, keyframe flag and anchor; that is a reset, never a renumbering.
-                let Some((pts_ns, forced, recovery_anchor)) = g.pending.pop_front() else {
-                    q.fail(&mut g, || {
-                        "AMF produced an AU with no submit pending".into()
-                    });
+                if !deliver(q, data, key_prop) {
                     return;
-                };
-                q.publish(
-                    &mut g,
-                    EncodedFrame {
-                        data,
-                        pts_ns,
-                        keyframe: key_prop || forced,
-                        recovery_anchor,
-                        recovery_point: false,
-                        recovery_close: false,
-                        chunk_aligned: false,
-                    },
-                );
+                }
             }
             // `flush` owns the queue across a drain; a clear here could land on a frame queued
             // behind the Drain. EOF repeats on every call while the component sits drained, so
             // pace it like NotReady until the loop parks.
             Ok(DrainOutcome::Eof) => {
-                q.lock().extra = false;
+                q.lock().extra.draining = false;
                 pace();
             }
             // Without `QueryTimeout` the call is a poll, sampled at this interval.
@@ -1062,6 +1257,16 @@ struct Inner {
     live: Live,
 }
 
+impl Inner {
+    /// Pass an IDR the driver coded unasked on to the LTR mirror. Runs before the mirror is
+    /// asked for an anchor, so a loss never re-references a slot that IDR emptied.
+    fn note_own_idr(&mut self) {
+        if let Some(wire) = self.retrieve.q.lock().extra.own_idr.take() {
+            self.live.ltr.unforced_idr(wire);
+        }
+    }
+}
+
 /// What one `Init` of the component owns and the next `Init` derives again.
 /// [`AmfEncoder::apply_static_props`] builds it, and an in-place re-Init replaces it whole, so a
 /// field added here cannot outlive its `Init`.
@@ -1073,8 +1278,10 @@ struct Live {
     /// wraps, so this keeps it alive; in-flight is never more than `RING`, so the last `RING`
     /// entries always cover whatever the hardware is on. Dropped only after Terminate.
     held: VecDeque<ID3D11Texture2D>,
-    /// Last `*InHDRMetadata` pushed to this `Init`; pushed again on a change.
+    /// The `*InHDRMetadata` this `Init` holds; pushed again on a change.
     hdr_pushed: Option<pf_frame::HdrMeta>,
+    /// The driver refused a forced picture type on this `Init`, and the log has said so.
+    force_refused: bool,
     /// Driver accepted intra-refresh — gates [`EncoderCaps::intra_refresh`].
     ir_active: bool,
     /// Driver accepted LTR. Mutually exclusive with intra-refresh; a requested intra-refresh
@@ -1120,9 +1327,11 @@ pub struct AmfEncoder {
     /// rate control carries unspent budget ([`Unspent`]). AMF has no generation query. A probe
     /// that fails for another reason reads the same, and costs a keyframe every 20 minutes.
     carries_unspent: bool,
+    /// The count that adapter's re-`Init` is due at ([`unspent_due_bits`]).
+    due_bits: u64,
     frame_idx: i64,
     force_kf: bool,
-    /// Static HDR mastering metadata; pushed as `*InHDRMetadata` when it changes.
+    /// HDR mastering metadata; `*InHDRMetadata` at the open, and again when it changes.
     hdr_meta: Option<pf_frame::HdrMeta>,
     ltr_mark_interval: i64,
     /// The newest frame the client confirmed, while the host holds confirmed references.
@@ -1210,6 +1419,7 @@ impl AmfEncoder {
             inner: None,
             bound_device: 0,
             carries_unspent: false,
+            due_bits: DUE_BITS,
             frame_idx: 0,
             force_kf: false,
             hdr_meta: None,
@@ -1252,7 +1462,7 @@ impl AmfEncoder {
     /// Static encoder config, before `Init` and again on `reset()` re-`Init` (Terminate does not
     /// keep properties on every driver). Returns the [`Live`] state of the `Init` that follows,
     /// with the intra-refresh and LTR the driver accepted: never both — see [`Self::ltr_wanted`].
-    fn apply_static_props(&self, comp: &Component) -> Result<Live> {
+    fn apply_static_props(&self, ctx: &Ctx, comp: &Component) -> Result<Live> {
         let p = &self.props;
         // Usage first: it fully configures the parameter set; everything after is an override.
         comp.set_prop(
@@ -1377,6 +1587,11 @@ impl AmfEncoder {
                 // The range out and signalled, whichever input the ring holds.
                 let full = AmfVariant::from_bool(self.full_range);
                 comp.set_prop(h!("FullRangeColor"), full, false)?;
+                // The defaults are Main, without the 8x8 transform, and level 4.2 at any size.
+                let profile = AmfVariant::from_i64(H264_PROFILE_HIGH);
+                comp.set_prop(h!("Profile"), profile, false)?;
+                let level = h264_level(self.width, self.height, self.fps);
+                comp.set_prop(h!("ProfileLevel"), AmfVariant::from_i64(level), false)?;
             }
             Codec::H265 => {
                 // In-band VPS/SPS/PPS on every IDR. Forced-IDR surfaces also set `HevcInsertHeader`.
@@ -1486,28 +1701,49 @@ impl AmfEncoder {
             comp.set_prop(p.in_transfer, AmfVariant::from_i64(TRANSFER_LINEAR), false)?;
             comp.set_prop(p.in_primaries, AmfVariant::from_i64(PRIMARIES_BT709), false)?;
         }
+        // Before `Init`: AV1 takes it at no other time, and the first key frame carries it. Refused
+        // here, the first submit asks once more.
+        let hdr_pushed = self.hdr_meta.filter(|meta| {
+            self.hdr
+                && p.hdr_metadata
+                    .is_some_and(|name| push_hdr_metadata(ctx, comp, name, meta))
+        });
         Ok(Live {
             next: 0,
             held: VecDeque::new(),
-            hdr_pushed: None,
+            hdr_pushed,
+            force_refused: false,
             ir_active,
             ltr_active,
             ltr_keep,
             slices,
             ltr: LtrMirror::default(),
-            unspent: self.carries_unspent.then(|| Unspent::new(!lcvbr)),
+            unspent: self
+                .carries_unspent
+                .then(|| Unspent::with_due_bits(!lcvbr, self.due_bits)),
         })
     }
 
-    /// Build or rebuild the AMF context + component on the capturer's device.
     /// Open the session now instead of at the first submit, so `caps()` reports the LTR and
     /// intra-refresh the encoder actually negotiated. The host latches those once per session
     /// and gates reference-frame invalidation on them — read early, every lost frame costs a
     /// full IDR for the whole session.
+    ///
+    /// Refuses an FP16 input at studio range unless this GPU was measured to write it: the
+    /// caller then opens on the P010 its own converter writes, which holds the range asked.
     pub fn prepare(&mut self, device: &ID3D11Device) -> Result<()> {
+        if self.input == PixelFormat::RgbaF16
+            && !self.full_range
+            && !crate::amf_range::fp16_writes_studio(adapter_desc(device).map(|d| d.AdapterLuid))
+        {
+            bail!(
+                "take an FP16 desktop at studio range: not measured to come out right on this GPU"
+            );
+        }
         self.ensure_inner(device)
     }
 
+    /// Build or rebuild the AMF context and component on the capturer's device.
     fn ensure_inner(&mut self, device: &ID3D11Device) -> Result<()> {
         let dev_raw = device.as_raw() as isize;
         if self.inner.is_some() && self.bound_device == dev_raw {
@@ -1531,10 +1767,16 @@ impl AmfEncoder {
         let r = unsafe { ctx.init_dx11(Some(device)) };
         amf_ok(r, "AMF InitDX11 (capturer device)")?;
         // Before the component, so the probe's own encoder is gone when this one opens.
-        self.carries_unspent =
-            self.codec != Codec::Av1 && !probe_open_on(device, Codec::Av1, false);
+        let adapter = adapter_desc(device);
+        self.carries_unspent = self.codec != Codec::Av1
+            && !has_av1(adapter.map(|d| d.AdapterLuid), || {
+                probe_open_on(device, Codec::Av1, false)
+            });
+        self.due_bits = adapter.map_or(DUE_BITS, |d| {
+            unspent_due_bits(self.codec, d.VendorId, d.DeviceId)
+        });
         let mut comp = lib.create_component(&ctx, self.props.component)?;
-        let live = self.apply_static_props(&comp)?;
+        let live = self.apply_static_props(&ctx, &comp)?;
         let blocking = set_query_timeout(&comp, self.props.query_timeout);
         let (fmt, _) = input_formats(self.input).context("AMF input format")?;
         let init = comp.init(fmt, self.width as i32, self.height as i32);
@@ -1570,6 +1812,10 @@ impl AmfEncoder {
             intra_refresh = live.ir_active,
             slices_asked = self.slices,
             slices_accepted = slices.unwrap_or(live.slices.into()),
+            slice_output = ?comp.get_cap_bool(self.props.slice_output_cap),
+            adaptive_quant = ?comp.get_prop_number(self.props.adaptive_quant),
+            motion_boost = ?comp.get_prop_number(self.props.motion_boost),
+            pre_encode = ?comp.get_prop_number(self.props.pre_encode),
             runtime = %format_args!(
                 "{}.{}.{}",
                 (lib.version >> 48) & 0xffff,
@@ -1604,9 +1850,32 @@ impl AmfEncoder {
     }
 }
 
-/// Push HDR mastering metadata as `*InHDRMetadata` (dynamic). Units match [`HdrMeta`]; primary
-/// order is the trap: ST.2086 wire is G,B,R → labeled R/G/B fields.
+/// Attach HDR mastering metadata as `name` (`*InHDRMetadata`), for the key frames to carry.
+/// `false` is logged and costs only that: the client still gets the values beside the stream.
 fn push_hdr_metadata(
+    ctx: &Ctx,
+    comp: &Component,
+    name: &HSTRING,
+    meta: &pf_frame::HdrMeta,
+) -> bool {
+    match try_push_hdr_metadata(ctx, comp, name, meta) {
+        Ok(()) => {
+            tracing::debug!("AMF HDR mastering metadata attached (in-band on keyframes)");
+            true
+        }
+        Err(e) => {
+            tracing::warn!(
+                error = %format!("{e:#}"),
+                "AMF rejected the HDR mastering metadata — no in-band SEI/OBU"
+            );
+            false
+        }
+    }
+}
+
+/// [`push_hdr_metadata`]'s calls. Units match [`HdrMeta`]; primary order is the trap: ST.2086
+/// wire is G,B,R → labeled R/G/B fields.
+fn try_push_hdr_metadata(
     ctx: &Ctx,
     comp: &Component,
     name: &HSTRING,
@@ -1638,13 +1907,35 @@ fn push_hdr_metadata(
     amf_ok(r, "AMF SetProperty(InHDRMetadata)")
 }
 
+/// Whether the adapter encodes AV1, by `probe`. The chip does not change, so a yes is kept for
+/// the process. A no is asked again: the driver may be starting or out of sessions.
+fn has_av1(adapter: Option<LUID>, probe: impl FnOnce() -> bool) -> bool {
+    static YES: Mutex<Vec<Option<(u32, i32)>>> = Mutex::new(Vec::new());
+    // Not held across `probe`: a wedged driver would then block every later open.
+    let yes = || YES.lock().unwrap_or_else(|e| e.into_inner());
+    let key = adapter.map(|l| (l.LowPart, l.HighPart));
+    if yes().contains(&key) {
+        return true;
+    }
+    let found = probe();
+    if found {
+        yes().push(key);
+    }
+    found
+}
+
 /// Can this GPU's AMF runtime `Init` a `codec` encoder on the selected render adapter?
 /// Tears down before return. `false` on any failure, including no runtime.
 pub fn probe_can_encode(codec: Codec, adapter_luid: Option<LUID>) -> bool {
-    let Some(device) = pf_frame::dxgi::probe_device(adapter_luid, Default::default()) else {
-        return false;
+    let probe = || {
+        pf_frame::dxgi::probe_device(adapter_luid, Default::default())
+            .is_some_and(|device| probe_can_encode_on(&device, codec))
     };
-    probe_can_encode_on(&device, codec)
+    if codec == Codec::Av1 {
+        has_av1(adapter_luid, probe)
+    } else {
+        probe()
+    }
 }
 
 /// [`probe_can_encode`] on an explicit device (live tests pin the AMD adapter on a hybrid box).
@@ -1705,6 +1996,49 @@ fn probe_open_on(device: &ID3D11Device, codec: Codec, ten_bit: bool) -> bool {
         sys::AMF_SURFACE_NV12
     };
     comp.init(surface, 640, 480) == sys::AMF_OK
+}
+
+/// The luma of `au`, an HEVC Main10 keyframe of `w`×`h`, decoded on `device`'s own GPU: the top
+/// eight of its ten bits, row by row without padding.
+pub(crate) fn decode_main10_luma(
+    device: &ID3D11Device,
+    au: &[u8],
+    w: u32,
+    h: u32,
+) -> Result<Vec<u8>> {
+    let lib = try_factory().map_err(|e| anyhow!("native AMF unavailable: {e}"))?;
+    let ctx = lib.create_context()?;
+    // SAFETY: `device` is borrowed for this whole call, and `ctx` drops before it returns.
+    let r = unsafe { ctx.init_dx11(Some(device)) };
+    amf_ok(r, "AMF InitDX11 (decoder)")?;
+    let mut dec = lib.create_component(&ctx, h!("AMFVideoDecoderHW_H265_MAIN10"))?;
+    let r = dec.init(sys::AMF_SURFACE_P010, w as i32, h as i32);
+    amf_ok(r, "AMF decoder Init")?;
+    let input = ctx.alloc_host_buffer(au.len()).context("decoder input")?;
+    let native = input.native().cast::<u8>();
+    if native.is_null() {
+        bail!("AMF decoder input has no host pointer");
+    }
+    // SAFETY: `native` addresses the `au.len()` host bytes just allocated, live while `input` is.
+    unsafe { ptr::copy_nonoverlapping(au.as_ptr(), native, au.len()) };
+    let r = dec.submit_input(&input.into_data());
+    if !matches!(r, sys::AMF_OK | sys::AMF_NEED_MORE_INPUT) {
+        bail!("AMF decoder input: {} ({r})", result_name(r));
+    }
+    amf_ok(dec.drain(), "AMF decoder Drain")?;
+    // The caller bounds the whole measurement; this only ends a decoder that stays silent.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        match dec.query_output() {
+            (_, Some(picture)) => return picture.p010_luma(w as usize, h as usize),
+            (sys::AMF_OK | sys::AMF_REPEAT | sys::AMF_NEED_MORE_INPUT, None)
+                if std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            (r, None) => bail!("AMF decoder returned no picture: {} ({r})", result_name(r)),
+        }
+    }
 }
 
 enum DrainOutcome {
@@ -1803,16 +2137,18 @@ impl AmfEncoder {
             captured.format,
             self.input
         );
-        // Re-`Init` before the unspent budget overflows, on a submit with no AU owed or
-        // waiting: a re-`Init` forfeits those, and the session loop pairs each AU with a frame
-        // by order. This frame opens the new `Init`, so it is the forced IDR.
-        let due = self.inner.as_ref().is_some_and(|i| {
-            let q = i.retrieve.q.lock();
-            i.live.unspent.is_some_and(|u| u.due()) && q.pending.is_empty() && q.ready.is_empty()
-        });
-        if let Some(inner) = self.inner.take_if(|_| due) {
+        // Re-`Init` before the unspent budget overflows. A re-`Init` forfeits what the component
+        // owes and the session pairs each AU with a frame by order, so this submit waits for the
+        // frames in flight and carries their AUs over. This frame opens the new `Init`: an IDR.
+        let mut settled = VecDeque::new();
+        let due = |i: &Inner| i.live.unspent.is_some_and(|u| u.due());
+        if let Some(inner) = self.inner.as_ref().filter(|i| due(i)) {
+            settled = take_settled(&inner.retrieve.q)?;
+        }
+        if let Some(inner) = self.inner.take_if(|i| due(i)) {
             tracing::info!(
                 bits = inner.live.unspent.map(|u| u.bits()),
+                carried = settled.len(),
                 "AMF rate control carries unspent budget near its limit — re-Init"
             );
             self.reinit(inner);
@@ -1845,6 +2181,10 @@ impl AmfEncoder {
         }
         let in_place = self.in_place();
         let inner = self.inner.as_mut().expect("ensure_inner succeeded");
+        for au in settled {
+            inner.retrieve.q.publish(&mut inner.retrieve.q.lock(), au);
+        }
+        inner.note_own_idr();
         let live = &mut inner.live;
         // An RFI force leaves only its own slot trusted, in either `LTRMode`.
         let LtrStep {
@@ -1866,22 +2206,13 @@ impl AmfEncoder {
         if self.fail_submit_at == Some(cur_idx) {
             bail!("test hook: frame {cur_idx} refused after the LTR decision");
         }
-        // Re-push HDR metadata on change or rebuild. Best-effort: reject leaves the 0xCE datagram.
-        if let Some(name) = self.props.hdr_metadata {
-            if self.hdr && live.hdr_pushed != self.hdr_meta {
-                if let Some(m) = self.hdr_meta {
-                    match push_hdr_metadata(&inner.ctx, &inner.comp, name, &m) {
-                        Ok(()) => tracing::debug!(
-                            "AMF HDR mastering metadata attached (in-band on keyframes)"
-                        ),
-                        Err(e) => tracing::warn!(
-                            error = %format!("{e:#}"),
-                            "AMF rejected the HDR mastering metadata — no in-band SEI/OBU"
-                        ),
-                    }
-                }
-                live.hdr_pushed = self.hdr_meta;
+        // A change since the open, or metadata the open could not attach.
+        let meta = self.hdr_meta.filter(|_| self.hdr);
+        if live.hdr_pushed != meta {
+            if let (Some(name), Some(meta)) = (self.props.hdr_metadata, &meta) {
+                push_hdr_metadata(&inner.ctx, &inner.comp, name, meta);
             }
+            live.hdr_pushed = meta;
         }
         // Bound in-flight below RING before reuse: AMF keeps reading a slot until its AU is
         // retrieved. Wait for the retrieve thread to drain finished AUs into `ready` rather than
@@ -1930,26 +2261,36 @@ impl AmfEncoder {
                 AmfVariant::from_i64(self.props.force_idr_value),
             );
             if r != sys::AMF_OK {
-                tracing::warn!(
-                    result = result_name(r),
-                    amf_code = r,
-                    "AMF forced-keyframe picture type rejected"
-                );
+                if !std::mem::replace(&mut live.force_refused, true) {
+                    tracing::warn!(
+                        result = result_name(r),
+                        amf_code = r,
+                        "AMF forced-keyframe picture type rejected — asking again on the next frame"
+                    );
+                }
                 // Only the component's first frame is an IDR without the property; flagging
-                // any other AU a keyframe hands the client a join point that is not one.
+                // any other AU a keyframe hands the client a join point that is not one. The
+                // request stands until a frame takes it.
                 forced = opening;
+                self.force_kf = !opening;
             }
-            match self.codec {
-                Codec::H264 => {
-                    let _ = surf.set_property(h!("InsertSPS"), AmfVariant::from_bool(true));
-                    let _ = surf.set_property(h!("InsertPPS"), AmfVariant::from_bool(true));
-                }
-                Codec::H265 => {
-                    let _ = surf.set_property(h!("HevcInsertHeader"), AmfVariant::from_bool(true));
-                }
+            let headers: &[&HSTRING] = match self.codec {
+                Codec::H264 => &[h!("InsertSPS"), h!("InsertPPS")],
+                Codec::H265 => &[h!("HevcInsertHeader")],
                 // KEY_FRAME_ALIGNED already puts a sequence header OBU on every key frame.
-                Codec::Av1 => {}
+                Codec::Av1 => &[],
                 Codec::PyroWave => unreachable!("PyroWave never opens the AMF backend"),
+            };
+            for name in headers {
+                let r = surf.set_property(name, AmfVariant::from_bool(true));
+                if r != sys::AMF_OK {
+                    tracing::warn!(
+                        property = %name,
+                        result = result_name(r),
+                        amf_code = r,
+                        "AMF parameter-set flag rejected"
+                    );
+                }
             }
         }
         // LTR mark/force decided above. Best-effort: reject leaves the client on IDR fallback.
@@ -1994,12 +2335,12 @@ impl AmfEncoder {
         // Queued before the component takes the frame: the retrieve thread can pop for it the
         // moment SubmitInput returns, so a push after that races an empty queue. A refusal
         // below takes the entry back off.
-        inner
-            .retrieve
-            .q
-            .lock()
-            .pending
-            .push_back((captured.pts_ns, forced, recovery_anchor));
+        inner.retrieve.q.lock().pending.push_back(Owed {
+            pts_ns: captured.pts_ns,
+            wire: cur_idx,
+            forced_idr: forced,
+            recovery_anchor,
+        });
         inner.retrieve.thread.wake();
         let mut r = inner.comp.submit_input(&surf);
         // AMF_INPUT_FULL is "busy, drain and retry", not a wedge. Re-submit the same surface.
@@ -2047,7 +2388,7 @@ impl AmfEncoder {
                 // Legal on a wedge; results ignored.
                 comp.flush();
                 comp.terminate();
-                match (self.apply_static_props(comp), fmt) {
+                match (self.apply_static_props(&inner.ctx, comp), fmt) {
                     (Ok(live), Some(fmt)) => {
                         blocking = set_query_timeout(comp, self.props.query_timeout);
                         let init = comp.init(fmt, self.width as i32, self.height as i32);
@@ -2121,7 +2462,10 @@ impl Encoder for AmfEncoder {
     /// LTR (caller must not also IDR); `false` = fall back to keyframe, as with no component.
     fn invalidate_ref_frames(&mut self, first: i64, last: i64) -> bool {
         // No live LTR or a nonsense range → caller IDRs.
-        let ltr = self.inner.as_mut().map(|i| &mut i.live);
+        let ltr = self.inner.as_mut().map(|i| {
+            i.note_own_idr();
+            &mut i.live
+        });
         let Some(live) = ltr.filter(|l| l.ltr_active && first >= 0 && first <= last) else {
             return false;
         };
@@ -2176,7 +2520,8 @@ impl Encoder for AmfEncoder {
             supports_rfi: live.is_some_and(|l| l.ltr_active),
             chroma_444: false,
             intra_refresh: live.is_some_and(|l| l.ir_active),
-            // AMF emits no recovery-point SEI; host keeps the IDR path.
+            // AMF emits no recovery-point SEI and reports no wave position on an output, so no
+            // AU can say where a wave starts or closes: the host keeps the IDR path.
             intra_refresh_recovery: false,
             intra_refresh_period: 0,
             downscales_input: false,
@@ -2227,9 +2572,10 @@ impl Encoder for AmfEncoder {
         );
     }
 
-    /// Stall recovery: a re-Init on the same context ([`AmfEncoder::reinit`]), or the context
-    /// torn down when [`Stall::reset`] says reopen. Owed AUs forfeited; next frame is a forced
-    /// IDR.
+    /// Start over after a stall or a failed call, with frames in flight or none: a re-Init on the
+    /// same context ([`AmfEncoder::reinit`]), or the context torn down when [`Stall::reset`] says
+    /// reopen. Owed and finished AUs are forfeited, [`Encoder::ready_event`] is a new handle, and
+    /// the next frame is a forced IDR with its parameter sets.
     fn reset(&mut self) -> bool {
         self.force_kf = true;
         let (stall, rebuild) = self.stall.reset();
@@ -2304,10 +2650,10 @@ impl Encoder for AmfEncoder {
         };
         // Drain = EOS; remaining AUs surface until AMF_EOF. Set before the Drain so its EOF
         // cannot land first; a refused Drain owes no EOF.
-        inner.retrieve.q.lock().extra = true;
+        inner.retrieve.q.lock().extra.draining = true;
         let r = inner.comp.drain();
         if r != sys::AMF_OK {
-            inner.retrieve.q.lock().extra = false;
+            inner.retrieve.q.lock().extra.draining = false;
             tracing::debug!(
                 result = result_name(r),
                 amf_code = r,
@@ -2322,7 +2668,7 @@ impl Encoder for AmfEncoder {
         let deadline = std::time::Instant::now() + INPUT_DRAIN_BUDGET;
         let draining = |q: &OutQueue| {
             let g = q.lock();
-            !g.pending.is_empty() || g.extra
+            !g.pending.is_empty() || g.extra.draining
         };
         while draining(&inner.retrieve.q) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_micros(250));
@@ -2332,7 +2678,7 @@ impl Encoder for AmfEncoder {
             let stale = std::mem::take(&mut g.pending).len();
             // A stale AU that surfaces after all must meet an empty queue on an awake thread,
             // which fails the queue, never pair with the next submit.
-            g.extra |= stale > 0;
+            g.extra.draining |= stale > 0;
             stale
         };
         if stale > 0 {
