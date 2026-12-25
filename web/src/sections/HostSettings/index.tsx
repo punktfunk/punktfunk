@@ -22,7 +22,7 @@ import { ConfirmDialog } from "../Host/PowerCard";
 import { labelOf } from "./controls";
 import { RestartBanner } from "./RestartBanner";
 import { SessionGameRows } from "./SessionGameRows";
-import { HostSettingsView } from "./view";
+import { HostSettingsView, resettable } from "./view";
 
 /** How long a restart may take before the page stops waiting and says so. */
 const RESTART_PATIENCE_MS = 90_000;
@@ -72,46 +72,71 @@ export const HostSettings: FC<{ top?: ReactNode }> = ({ top }) => {
 		return () => clearTimeout(giveUp);
 	}, [restartingSince]);
 
-	const settle = (id: string, busy: boolean) =>
+	const settle = (ids: string[], busy: boolean) =>
 		setPending((prev) => {
 			const next = new Set(prev);
-			if (busy) next.add(id);
-			else next.delete(id);
+			for (const id of ids) {
+				if (busy) next.add(id);
+				else next.delete(id);
+			}
 			return next;
 		});
 
 	// A plane setting waits for the console password; until then the control shows the stored value.
-	const [asking, setAsking] = useState<{ id: string; value: unknown } | null>(
-		null,
-	);
-	const askingRow = state.data?.settings.find((s) => s.id === asking?.id);
+	const [asking, setAsking] = useState<{
+		patch: Record<string, unknown>;
+		title: string;
+		body: string;
+	} | null>(null);
 
-	// One key per request: the answer is the whole new state, so it replaces the cache outright.
-	const save = async (id: string, value: unknown, password?: string) => {
+	// The answer is the whole new state, so it replaces the cache outright.
+	const save = async (patch: Record<string, unknown>, password?: string) => {
 		// The console's server reads the password from the body and strips it.
-		const next = await patchHostSettings({ [id]: value, password });
+		const next = await patchHostSettings({ ...patch, password });
 		qc.setQueryData(getGetHostSettingsQueryKey(), next);
 	};
-	const onSet = async (id: string, value: unknown) => {
-		if (touchesPlane({ [id]: value })) {
-			setAsking({ id, value });
-			return;
-		}
-		if (
-			id === "invite_server" &&
-			(await hasOpenInvites(qc)) &&
-			!(await confirm(changeServerAsk()))
-		)
-			return false;
-		settle(id, true);
+	/** A new invite server ends the open invites, so the person is asked first. */
+	const keepsInvites = async (patch: Record<string, unknown>) =>
+		"invite_server" in patch &&
+		(await hasOpenInvites(qc)) &&
+		!(await confirm(changeServerAsk()));
+	const write = async (patch: Record<string, unknown>) => {
+		const ids = Object.keys(patch);
+		settle(ids, true);
 		try {
-			await save(id, value);
+			await save(patch);
 		} catch (e) {
 			toast.error(apiErrorMessage(e) ?? m.host_settings_save_failed());
 			qc.invalidateQueries({ queryKey: getGetHostSettingsQueryKey() });
 		} finally {
-			settle(id, false);
+			settle(ids, false);
 		}
+	};
+	const onSet = async (id: string, value: unknown) => {
+		const patch = { [id]: value };
+		if (!touchesPlane(patch))
+			return (await keepsInvites(patch)) ? false : write(patch);
+		const row = state.data?.settings.find((s) => s.id === id);
+		setAsking({
+			patch,
+			title: m.host_settings_confirm_title({ name: row ? labelOf(row) : "" }),
+			body: m.host_settings_confirm_body(),
+		});
+	};
+	const onResetAll = async () => {
+		const rows = (state.data?.settings ?? []).filter(resettable);
+		const patch = Object.fromEntries(rows.map((row) => [row.id, null]));
+		if (await keepsInvites(patch)) return;
+		const title = m.host_settings_reset_all_confirm();
+		const body = m.host_settings_reset_all_body();
+		if (touchesPlane(patch)) return setAsking({ patch, title, body });
+		const ok = await confirm({
+			title,
+			description: body,
+			confirmLabel: m.host_settings_reset_all(),
+			destructive: true,
+		});
+		if (ok) await write(patch);
 	};
 
 	const waiting = (state.data?.settings ?? [])
@@ -125,6 +150,7 @@ export const HostSettings: FC<{ top?: ReactNode }> = ({ top }) => {
 				state={{ ...state, error: restarting ? null : state.error }}
 				pending={pending}
 				onSet={onSet}
+				onResetAll={onResetAll}
 				playingApps={apps.data?.apps}
 				extra={{ video: <GpuRow />, session: <SessionGameRows /> }}
 				top={top}
@@ -140,14 +166,12 @@ export const HostSettings: FC<{ top?: ReactNode }> = ({ top }) => {
 			<PasswordConfirmDialog
 				open={asking !== null}
 				id="host-settings-password"
-				title={m.host_settings_confirm_title({
-					name: askingRow ? labelOf(askingRow) : "",
-				})}
-				body={m.host_settings_confirm_body()}
+				title={asking?.title}
+				body={asking?.body}
 				submitLabel={m.common_save()}
 				failedText={m.host_settings_save_failed()}
 				onSubmit={async (password) => {
-					if (asking) await save(asking.id, asking.value, password);
+					if (asking) await save(asking.patch, password);
 				}}
 				onClose={() => setAsking(null)}
 			/>

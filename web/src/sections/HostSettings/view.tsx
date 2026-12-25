@@ -71,6 +71,13 @@ const matches = (row: SettingState, q: string) =>
 const same = (a: unknown, b: unknown) =>
 	JSON.stringify(a) === JSON.stringify(b);
 
+/** A stored value other than the default, which nothing outside the console pins. */
+export const resettable = (row: SettingState): boolean =>
+	row.source !== "env" &&
+	row.source !== "flag" &&
+	row.stored != null &&
+	!same(row.stored, row.default);
+
 const Status: FC<{ row: SettingState }> = ({ row }) => {
 	if (row.source === "env" || row.source === "flag") {
 		return (
@@ -107,8 +114,6 @@ const SettingRow: FC<{
 }> = ({ row, busy, onSet, playingApps }) => {
 	const locked = row.source === "env" || row.source === "flag";
 	const hint = SETTING_COPY[row.id]?.hint?.();
-	const resettable =
-		!locked && row.stored != null && !same(row.stored, row.default);
 	return (
 		<li className="flex flex-col gap-3 py-4 first:pt-1 last:pb-1 md:flex-row md:items-start md:justify-between md:gap-8">
 			<div className="min-w-0 space-y-1 md:max-w-md">
@@ -136,7 +141,7 @@ const SettingRow: FC<{
 						playingApps={playingApps}
 					/>
 				</div>
-				{resettable && (
+				{resettable(row) && (
 					<Button
 						size="sm"
 						variant="ghost"
@@ -158,6 +163,8 @@ export const HostSettingsView: FC<{
 	/** Setting ids with a write in flight. */
 	pending: ReadonlySet<string>;
 	onSet: (id: string, value: unknown) => unknown;
+	/** Puts every changed setting back to its default. */
+	onResetAll: () => void;
 	playingApps?: string[];
 	/** Above the groups: what waits for a restart. */
 	banner?: ReactNode;
@@ -165,7 +172,16 @@ export const HostSettingsView: FC<{
 	extra?: Partial<Record<SettingGroup, ReactNode>>;
 	/** Above the settings: who this host is, and what needs doing about its updates. */
 	top?: ReactNode;
-}> = ({ state, pending, onSet, playingApps, banner, extra = {}, top }) => {
+}> = ({
+	state,
+	pending,
+	onSet,
+	onResetAll,
+	playingApps,
+	banner,
+	extra = {},
+	top,
+}) => {
 	// `?q` (the command palette's settings) starts the search at that setting.
 	const { q: asked } = useSearch({ strict: false }) as { q?: string };
 	const [query, setQuery] = useState(asked ?? "");
@@ -304,6 +320,17 @@ export const HostSettingsView: FC<{
 										{m.host_settings_advanced()}
 									</Label>
 								</div>
+								{state.data?.settings.some(resettable) && (
+									<Button
+										size="sm"
+										variant="outline"
+										disabled={pending.size > 0}
+										onClick={onResetAll}
+									>
+										<RotateCcw className="size-4" aria-hidden />
+										{m.host_settings_reset_all()}
+									</Button>
+								)}
 							</div>
 						</motion.div>
 						{banner}
