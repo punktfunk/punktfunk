@@ -929,7 +929,7 @@ fn follow_joined_colour(
 /// [`crate::session_launch::kept_range`] for the display PLAY opens for `app`, which `device`
 /// starts on it. `None` where the stream shows a monitor of `device`'s choice.
 #[cfg(target_os = "linux")]
-fn kept_range(
+pub(super) fn kept_range(
     cfg: &StreamConfig,
     app: Option<&super::apps::AppEntry>,
     device: Option<[u8; 32]>,

@@ -150,16 +150,22 @@ chain, and what to check when a stream comes out SDR, is on [HDR](/docs/hdr#linu
   **Extra refresh rates** in the console (`PUNKTFUNK_GAMESCOPE_REFRESH_RATES=60,90,120`) adds
   rates to Steam's menu.
 - **The performance overlay** (mangoapp) reaches the stream only with `punktfunk-gamescope`.
-  A gamescope the host starts runs it, hidden at first, when mangoapp is installed. In Steam on a
-  box with Game Mode (Steam Deck, Bazzite's Deck image), turn it on from the Quick Access Menu.
-  Outside Steam, press MangoHud's toggle key (Right Shift+F12, or `toggle_hud` in your
-  MangoHud.conf). MangoHud 0.8.4 and older miss a quick tap, so hold the keys.
+  A gamescope the host starts runs it, hidden at first, when mangoapp is installed. In Steam's
+  Big Picture on a box with Game Mode (Steam Deck, Bazzite's Deck image), turn it on from the Quick
+  Access Menu. Outside Big Picture, Steam's desktop window included, press MangoHud's toggle key
+  (Right Shift+F12, or `toggle_hud` in your MangoHud.conf). MangoHud 0.8.4 and older miss a quick
+  tap, so hold the keys.
 - **The Quick Access Menu's performance section** (overlay levels, frame cap, VRR switch) is there
   on a box with Game Mode. On a desktop box the menu has Steam's own frame counter instead. To get
   the section there, put `-steamos3` in a title's
   [launch command](/docs/game-library#adding-a-game-by-hand), such as
   `steam -steamos3 steam://open/bigpicture`. Steam then changes its update channel for the stream,
   so it can reinstall itself, and some games can download again, each time you switch.
+- **Steam's desktop window** fills the screen only with gamescope 3.17.1 or newer and **Startup
+  splash** on in the console (`PUNKTFUNK_GAMESCOPE_SPLASH`, on by default). Otherwise it keeps the
+  size it last had on the box's desktop. Its close button hides it while Steam keeps running, and
+  the stream shows the splash: open the **Steam** tile again to bring it back. On a stock gamescope
+  its menus can close as soon as they open.
 - **The keyboard types US layout** on a stock gamescope, whatever the box uses.
 - **The pointer costs a full-frame pass** on a stock gamescope, because the host draws it.
   `punktfunk-gamescope` paints it itself.

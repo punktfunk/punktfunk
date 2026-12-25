@@ -137,7 +137,7 @@ fn command_for(spec: &LaunchSpec) -> Option<String> {
         #[cfg(not(target_os = "macos"))]
         "steam_ui" => match spec.value.as_str() {
             "bigpicture" => Some("steam -gamepadui steam://open/bigpicture".into()),
-            "desktop" => Some("steam".into()),
+            "desktop" => Some("steam steam://open/main".into()),
             _ => None,
         },
         #[cfg(target_os = "macos")]
@@ -736,7 +736,8 @@ mod tests {
             ui("bigpicture").as_deref(),
             Some("steam -gamepadui steam://open/bigpicture")
         );
-        assert_eq!(ui("desktop").as_deref(), Some("steam"));
+        // A bare `steam` can open Big Picture in gamescope.
+        assert_eq!(ui("desktop").as_deref(), Some("steam steam://open/main"));
         assert_eq!(ui("nonsense"), None);
         assert_eq!(ui(""), None);
     }

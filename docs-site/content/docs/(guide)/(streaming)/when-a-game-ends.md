@@ -43,8 +43,7 @@ as written.
 
 Beside a desktop, with **Leave it running**, a game launched while another one still runs on the
 kept screen starts next to it. A screen started for a Steam game lasts as long as Steam. Any other
-screen ends with the game it was started for, and the newer game ends with it. If the newer one there
-is a Steam game, other than a non-Steam shortcut, the stream stays open after it exits.
+screen ends with the game it was started for, and the newer game ends with it.
 
 Hooks can react to `game.running` and `game.exited`: see [Automation](/docs/automation).
 

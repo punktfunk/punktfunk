@@ -178,7 +178,7 @@ fn cursor_args() -> Vec<String> {
 /// The box's own MangoHud config, starting hidden: its `toggle_hud` key shows it.
 const MANGOAPP_HIDDEN: &str = "read_cfg,no_display";
 
-/// `MANGOHUD_CONFIG` for a spawn's mangoapp, or `None` to leave the env alone. A Steam spawn
+/// `MANGOHUD_CONFIG` for a spawn's mangoapp, or `None` to leave the env alone. With `--steam` it
 /// reads a file instead ([`mangoapp_file_wanted`]). A `MANGOHUD_CONFIG` the box already sets stands.
 fn mangoapp_config(
     mangoapp: bool,
@@ -188,13 +188,13 @@ fn mangoapp_config(
     (mangoapp && !steam_mode && box_config.is_none_or(str::is_empty)).then_some(MANGOAPP_HIDDEN)
 }
 
-/// What a Steam spawn's mangoapp reads first. Steam's performance overlay slider, which Steam
-/// shows only with `-steamos3`, rewrites it.
+/// What the mangoapp of a `--steam` spawn reads first. Steam's performance overlay slider, which
+/// Steam shows only with `-steamos3`, rewrites it.
 const MANGOAPP_FILE_HIDDEN: &str = "no_display\n";
 
-/// Whether a Steam spawn gets [`MANGOAPP_FILE_HIDDEN`] as its `MANGOHUD_CONFIGFILE`. Gamescope's
-/// own file ends in a NUL that MangoHud cannot parse, so mangoapp would start shown. A file the
-/// box names stands.
+/// Whether a `--steam` spawn gets [`MANGOAPP_FILE_HIDDEN`] as its `MANGOHUD_CONFIGFILE`.
+/// Gamescope's own file ends in a NUL that MangoHud cannot parse, so mangoapp would start shown.
+/// A file the box names stands.
 fn mangoapp_file_wanted(mangoapp: bool, steam_mode: bool, box_file: Option<&str>) -> bool {
     mangoapp && steam_mode && box_file.is_none_or(str::is_empty)
 }
@@ -305,8 +305,7 @@ pub(super) fn refresh_rate_list(session_hz: u32, configured: &[u32]) -> String {
         .join(",")
 }
 
-/// Same answer `create` gates Steam-free on and `spawn` turns into `--steam`. Blank cmd falls
-/// through to env.
+/// The app `create` frees Steam for and `spawn` runs. Blank cmd falls through to env.
 pub(super) fn resolved_spawn_app(cmd: Option<&str>) -> Option<String> {
     cmd.map(str::to_string)
         .filter(|s| !s.trim().is_empty())
@@ -318,16 +317,16 @@ pub(super) fn resolved_spawn_app(cmd: Option<&str>) -> Option<String> {
         .map(|s| without_steam_restart(&s).to_string())
 }
 
-/// `None` app is `sleep infinity`. A Steam app gets [`shape_dedicated_command`]'s Game Mode form on
+/// `None` app is `sleep infinity`. Big Picture gets [`shape_dedicated_command`]'s Game Mode form on
 /// a box with a Game Mode session and on a seat in Game Mode. The wrapper relays `LIBEI_SOCKET`,
 /// applies the nested environment, and runs the launch value as the shell command its source
 /// promises.
 /// The WSI layer stays out of gamescope's own Vulkan process. Every launch gets [`GDK_X11`]. Only
 /// a direct flatpak launch sees gamescope's Wayland socket ([`shape_flatpak_command`]); a nested
 /// Steam sees no Wayland at all ([`steam_runtime_dir_script`]). An installed mangoapp
-/// runs hidden ([`mangoapp_config`], [`mangoapp_file_wanted`]); gamescope tells a nested Steam
-/// it is there. Gamescope and the game write to
-/// [`spawn_log_path`] of `inst`, kept under [`LOG_CAP`]. Gamescope starts unraised
+/// runs hidden ([`mangoapp_config`], [`mangoapp_file_wanted`]); with `--steam`
+/// ([`wants_steam_mode`]) gamescope tells the nested Steam it is there. Gamescope and the game
+/// write to [`spawn_log_path`] of `inst`, kept under [`LOG_CAP`]. Gamescope starts unraised
 /// ([`pf_frame::thread_qos::unraised`]): the nested game is its child and takes its nice.
 pub(super) fn spawn(
     gpu: Option<&pf_gpu::session::SessionGpu>,
@@ -355,7 +354,7 @@ pub(super) fn spawn(
         .map(|i| i.ei_relay.clone())
         .unwrap_or_else(ei_socket_file);
     let _ = std::fs::remove_file(&relay); // stale socket path from a previous session
-    let steam_mode = is_steam_launch(&app);
+    let steam_mode = wants_steam_mode(&app);
     // Default off: forces relative mode, which would break absolute-pointer games/menus.
     let grab_cursor = game_launch && pf_host_config::config().gamescope_grab_cursor;
     // Without a painting client gamescope pushes no capture buffers.
@@ -409,11 +408,11 @@ pub(super) fn spawn(
     let steam_dir = is_steam_launch(&app).then(|| steam_runtime_dir(inst));
     let mut script = nested_wrapper_script(
         &relay,
-        splash_exe.is_some(),
+        splash_exe.is_some().then_some(steam_mode),
         &nested_env,
         steam_dir.as_deref(),
     );
-    // Off Steam only mangoapp starts hidden: a game's own MangoHud keeps the box's config.
+    // Without `--steam` only mangoapp starts hidden: a game's own MangoHud keeps the box's config.
     if mangoapp_env.is_some() {
         script.insert_str(0, "unset MANGOHUD_CONFIG; ");
     }
@@ -545,10 +544,11 @@ pub fn logs() -> Vec<std::path::PathBuf> {
 /// Builds the nested wrapper. Its first remaining argument is one shell command,
 /// kept intact until the inner shell parses quoting and operators. `steam_dir` gives the launch
 /// alone a runtime dir without Wayland ([`steam_runtime_dir_script`]); the splash and the relay
-/// write keep the session's.
+/// write keep the session's. `splash` is `None` for no splash, else whether gamescope runs with
+/// `--steam`: without it the splash gets [`splash::NO_APP_LIST`].
 fn nested_wrapper_script(
     relay: &std::path::Path,
-    with_splash: bool,
+    splash: Option<bool>,
     nested_env: &[(&'static str, String)],
     steam_dir: Option<&std::path::Path>,
 ) -> String {
@@ -564,13 +564,21 @@ fn nested_wrapper_script(
         run.push_str(&format!(" env {env_kv}"));
     }
     run.push_str(" sh -c \"$1\"");
-    if with_splash {
-        let splash = if env_kv.is_empty() {
-            "\"$1\" gamescope-splash &".to_string()
+    if let Some(steam_mode) = splash {
+        let env = if env_kv.is_empty() {
+            String::new()
         } else {
-            format!("env {env_kv} \"$1\" gamescope-splash &")
+            format!("env {env_kv} ")
         };
-        format!("printf %s \"$LIBEI_SOCKET\" > {relay}; {splash} shift; {run}")
+        let flag = if steam_mode {
+            String::new()
+        } else {
+            format!(" {}", splash::NO_APP_LIST)
+        };
+        format!(
+            "printf %s \"$LIBEI_SOCKET\" > {relay}; \
+             {env}\"$1\" gamescope-splash{flag} & shift; {run}"
+        )
     } else {
         format!("printf %s \"$LIBEI_SOCKET\" > {relay}; {run}")
     }
@@ -614,8 +622,8 @@ pub(super) struct GamescopeProc {
     pub(super) steam_home: Option<std::path::PathBuf>,
     /// That Steam's [`steam_runtime_dir`], removed at teardown.
     pub(super) steam_dir: Option<std::path::PathBuf>,
-    /// This spawn asked the desktop's Steam to quit, so teardown starts it again.
-    pub(super) freed_desktop_steam: bool,
+    /// Held while this spawn's Steam runs, so the desktop's Steam does not start beside it.
+    pub(super) desktop_steam: Option<std::sync::Arc<DesktopSteamAway>>,
     pub(super) started: Instant,
 }
 
@@ -633,8 +641,9 @@ pub(super) struct LiveSpawn {
     pub(super) log: std::path::PathBuf,
     /// Its Wayland socket's name.
     pub(super) seat: Option<String>,
-    /// The desktop's Steam quit for a launch into this display, so teardown starts it again.
-    pub(super) freed_desktop_steam: bool,
+    /// Held once the desktop's Steam quit for a launch into this display, as
+    /// [`GamescopeProc::desktop_steam`].
+    pub(super) desktop_steam: Option<std::sync::Arc<DesktopSteamAway>>,
     /// Gamescope was started around Steam, which can still be starting.
     nests_steam: bool,
     /// The launch that started Steam on this display after the spawn, by pid and start time. That
@@ -875,7 +884,7 @@ impl Drop for GamescopeProc {
         let spawns = || LIVE_SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
         let listed = spawns().iter().find(|s| s.pid == pid).cloned();
         // One that never published its node is not listed.
-        let listed = listed.unwrap_or(LiveSpawn {
+        let mut listed = listed.unwrap_or(LiveSpawn {
             pid,
             ..LiveSpawn::default()
         });
@@ -897,9 +906,7 @@ impl Drop for GamescopeProc {
         spawns().retain(|s| s.pid != pid);
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if self.freed_desktop_steam || listed.freed_desktop_steam {
-            give_desktop_steam_back();
-        }
+        drop((self.desktop_steam.take(), listed.desktop_steam.take()));
         // Clear the relayed EIS socket name so an injector can't reconnect to this now-dead
         // session's socket between sessions (the stale path is the "Connection refused").
         let _ = std::fs::remove_file(&self.relay);
@@ -944,7 +951,7 @@ mod tests {
                 relay: std::path::PathBuf::from("/nonexistent/relay"),
                 steam_home: steam_home.map(Into::into),
                 steam_dir: None,
-                freed_desktop_steam: false,
+                desktop_steam: None,
                 started: Instant::now(),
             };
             spawn.list(Some(seat.into()));
@@ -1323,17 +1330,20 @@ mod tests {
     fn nested_wrapper_script_shapes() {
         let relay = std::path::Path::new("/run/user/1000/pf-ei");
         // Plain: relay + shell command, no splash machinery.
-        let plain = nested_wrapper_script(relay, false, &[], None);
+        let plain = nested_wrapper_script(relay, None, &[], None);
         assert!(plain.contains("/run/user/1000/pf-ei"));
         assert!(plain.ends_with("exec sh -c \"$1\""));
         assert!(!plain.contains("gamescope-splash"));
         // Splash shifts its executable, leaving the command in `$1`.
-        let splash = nested_wrapper_script(relay, true, &[], None);
+        let splash = nested_wrapper_script(relay, Some(true), &[], None);
         assert!(splash.contains("\"$1\" gamescope-splash &"));
         assert!(splash.contains("shift; exec sh -c \"$1\""));
+        // Without `--steam`, a list the splash seeds would hide menus that name no parent window.
+        let no_steam = nested_wrapper_script(relay, Some(false), &[], None);
+        assert!(no_steam.contains("\"$1\" gamescope-splash --no-app-list & shift; "));
         let wsi = nested_wrapper_script(
             relay,
-            false,
+            None,
             &[("PUNKTFUNK_GAMESCOPE_WSI", "1".to_string())],
             None,
         );
@@ -1342,7 +1352,7 @@ mod tests {
 
         let env = [("GDK_BACKEND", "x11".to_string())];
         assert_eq!(
-            nested_wrapper_script(relay, true, &env, None),
+            nested_wrapper_script(relay, Some(true), &env, None),
             "printf %s \"$LIBEI_SOCKET\" > '/run/user/1000/pf-ei'; \
              env 'GDK_BACKEND=x11' \"$1\" gamescope-splash & \
              shift; exec env 'GDK_BACKEND=x11' sh -c \"$1\""
@@ -1350,7 +1360,7 @@ mod tests {
         // Steam's runtime dir is the launch's alone: the splash starts before it is exported.
         let steam = nested_wrapper_script(
             relay,
-            true,
+            Some(true),
             &env,
             Some(std::path::Path::new("/run/user/1000/punktfunk-steam-7")),
         );
@@ -1366,7 +1376,7 @@ mod tests {
         let out = std::process::Command::new("sh")
             .args([
                 "-c",
-                &nested_wrapper_script(std::path::Path::new("/dev/null"), false, &[], None),
+                &nested_wrapper_script(std::path::Path::new("/dev/null"), None, &[], None),
                 "sh",
             ])
             .arg("printf '%s' 'quoted command stays whole'")
@@ -1398,7 +1408,7 @@ mod tests {
         let dir = real.join("punktfunk-steam-2");
         let run = |runtime: &std::path::Path| {
             let script =
-                nested_wrapper_script(std::path::Path::new("/dev/null"), false, &[], Some(&dir));
+                nested_wrapper_script(std::path::Path::new("/dev/null"), None, &[], Some(&dir));
             std::process::Command::new("sh")
                 .args(["-c", &script, "sh"])
                 .arg("printf '%s\\n' \"$XDG_RUNTIME_DIR\"; ls -A \"$XDG_RUNTIME_DIR\" || true")

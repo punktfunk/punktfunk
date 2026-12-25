@@ -644,7 +644,7 @@ fn real_main() -> Result<()> {
         // Hidden: backgrounds beside a nested gamescope app so a fresh headless instance composites
         // from the first second. Needs that session's DISPLAY.
         #[cfg(target_os = "linux")]
-        Some("gamescope-splash") => vdisplay::gamescope_splash_client(),
+        Some("gamescope-splash") => vdisplay::gamescope_splash_client(&args[1..]),
         #[cfg(target_os = "linux")]
         Some("nv12-selftest") => zerocopy::nv12_selftest(),
         #[cfg(target_os = "linux")]

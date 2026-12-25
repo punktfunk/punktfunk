@@ -1037,6 +1037,49 @@ fn a_reconnect_in_the_other_range_keeps_a_gamescope_a_game_runs_in() {
     });
 }
 
+/// A launch that needs `--steam` retires a kept gamescope without it, one that needs none
+/// retires a kept gamescope with it, both retire one with no Steam in it, and each gets one made
+/// for it. Every other launch takes the kept one as it runs, and the pool says how that is.
+#[test]
+fn a_launch_retires_a_kept_gamescope_in_the_other_steam_mode() {
+    let name = "a_launch_retires_a_kept_gamescope_in_the_other_steam_mode";
+    in_child(name, KEPT, || {
+        for (made, needs, reused) in [
+            (Some(false), Some(true), false),
+            (Some(true), Some(false), false),
+            (Some(true), Some(true), true),
+            (Some(false), Some(false), true),
+            (Some(false), None, true),
+            (Some(true), None, true),
+            (None, Some(true), false),
+            (None, Some(false), false),
+            (None, None, true),
+        ] {
+            let case = format!("made with --steam {made:?}, needs {needs:?}");
+            let made_with = made == Some(true);
+            let fake = spawning("gamescope");
+            fake.script(|s| (s.sole_instance, s.steam_mode) = (true, made));
+            drop(acquire(&fake, MODE, false));
+            fake.take_calls();
+
+            fake.script(|s| (s.needs_steam_mode, s.steam_mode) = (needs, Some(!made_with)));
+            let out = acquire(&fake, MODE, false);
+            assert_eq!(out.reused_gen.is_some(), reused, "{case}");
+            let calls = fake.take_calls();
+            assert_eq!(
+                calls.contains(&Call::KeepaliveDropped(1)),
+                !reused,
+                "{case}"
+            );
+            let runs = registry::steam_mode_for(out.pool_gen.expect("a pooled display"));
+            assert_eq!(runs, made_with == reused, "{case}");
+            drop(out);
+            assert_eq!(registry::release(None), 1, "{case}");
+        }
+        assert!(registry::steam_mode_for(u64::MAX), "not in the pool");
+    });
+}
+
 /// Only a compositor that an acquire in its own range takes counts as kept: one that streams, is
 /// dead, or differs in another reuse key does not, nor does a desktop's display.
 #[test]

@@ -199,6 +199,7 @@ pub(in crate::native) fn prepare_display(
         quit: quit.clone(),
         // Only Linux nests a launch in `create`, and Linux never preps.
         launch: None,
+        game_kept: false,
         route: None,
         isolation: None,
         start_report: None,

@@ -101,6 +101,8 @@ pub struct GamescopeDisplay {
     spawned_nested_launch: bool,
     /// The last bare spawn runs an app that is not Steam ([`VirtualDisplay::ends_with_app`]).
     ends_with_app: bool,
+    /// [`VirtualDisplay::set_game_kept`].
+    game_kept: bool,
     /// `mode_conflict: join` admitted this session.
     join_live: bool,
     /// Seat key of the last bare spawn (`gamescope-N`), which names it for a joiner.
@@ -261,6 +263,26 @@ impl VirtualDisplay for GamescopeDisplay {
         self.ends_with_app
     }
 
+    fn set_game_kept(&mut self, on: bool) {
+        self.game_kept = on;
+    }
+
+    fn needs_steam_mode(&self) -> Option<bool> {
+        // Not `PUNKTFUNK_GAMESCOPE_APP`: a request with no launch goes back to what is kept.
+        let cmd = self.cmd.as_deref().filter(|_| !self.game_kept)?;
+        is_steam_launch(cmd).then(|| wants_steam_mode(cmd))
+    }
+
+    fn steam_mode(&self) -> Option<bool> {
+        // As `spawn` decides it, for the same app.
+        let app = resolved_spawn_app(self.cmd.as_deref())?;
+        is_steam_launch(&app).then(|| wants_steam_mode(&app))
+    }
+
+    fn hold_through_create(&self) -> Option<std::sync::Arc<dyn Send + Sync>> {
+        Some(DesktopSteamAway::held()?)
+    }
+
     fn managed_range(&self, mode: Mode) -> Option<bool> {
         if !matches!(self.route, Some(crate::GamescopeRoute::Managed { .. })) {
             return None;
@@ -401,14 +423,14 @@ impl GamescopeDisplay {
         check_gamescope_version();
         stop_unwatched_session();
         // Resolve once before the gate and hand the same answer to [`spawn`]. Gating on `self.cmd`
-        // alone while spawn fell back to `PUNKTFUNK_GAMESCOPE_APP` would pass `--steam` with no
-        // instance free.
+        // alone while spawn fell back to `PUNKTFUNK_GAMESCOPE_APP` would start Steam with no instance
+        // free.
         let app = resolved_spawn_app(self.cmd.as_deref());
         let steam = app.as_deref().is_some_and(is_steam_launch);
         // A spawn with no app runs a placeholder; Steam outlives the games it runs.
         self.ends_with_app = app.is_some() && !steam;
-        // The desktop's Steam this launch asked to quit: the spawn's teardown starts it again.
-        let mut freed_desktop_steam = false;
+        // The spawn's teardown drops it, or this function when nothing spawns.
+        let mut desktop_steam = None;
         if steam {
             // No attach degrade here: a box without takeover privilege fails with the actionable error.
             stop_autologin_sessions(None)
@@ -416,7 +438,11 @@ impl GamescopeDisplay {
             idle_steamos_steam(None)
                 .context("dedicated Steam launch needs SteamOS's Game Mode Steam freed")?;
             // Desktop Steam holds the instance too; autologin stop cannot see it.
-            freed_desktop_steam = free_desktop_steam()?;
+            desktop_steam = if free_desktop_steam()? {
+                Some(DesktopSteamAway::begin())
+            } else {
+                DesktopSteamAway::held()
+            };
         } else if free_box_session_for_exclusive(steam, exclusive) {
             // Best-effort: on Game Mode the autologin session is DRM master, so Exclusive needs it
             // gone. A refusal costs the dark screen, not the game.
@@ -447,15 +473,10 @@ impl GamescopeDisplay {
             self.hdr,
             mm,
             self.isolation.as_ref(),
-        )
-        .inspect_err(|_| {
-            if freed_desktop_steam {
-                give_desktop_steam_back();
-            }
-        })?;
+        )?;
         let mut proc = GamescopeProc {
             child,
-            freed_desktop_steam,
+            desktop_steam,
             log: log.clone(),
             relay: self
                 .isolation
@@ -673,7 +694,7 @@ fn create_managed_session(
         let node_id = ensure_box_gamescope_mode(mode, hdr, mm)?;
         return Ok(attach_output(node_id, mode, true));
     }
-    // First, because the teardown of a kept game can start the desktop's Steam again.
+    // First, so that any Steam left is the desktop's.
     free_spawned_steam()?;
     // Desktop Steam also holds the instance; SESSION_UNIT's own Steam is exempt via cgroup.
     free_desktop_steam()?;
@@ -1711,25 +1732,95 @@ mod tests {
         }
     }
 
+    /// A fake gamescope for `test`'s [`crate::fake::in_child`]: its directory and its path. It
+    /// writes its arguments to `$HOME/gamescope-args`, one a line, then runs `body`.
+    fn fake_gamescope(test: &str, body: &str) -> (std::path::PathBuf, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let fake = std::env::temp_dir().join(format!("pf-gamescope-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&fake).expect("fake bin dir");
+        let bin = fake.join("gamescope");
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n\
+             printf '%s\\n' \"$@\" > \"$HOME/gamescope-args\"\n{body}"
+        );
+        std::fs::write(&bin, script).expect("fake gamescope");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = bin.to_str().expect("a UTF-8 path").to_string();
+        (fake, bin)
+    }
+
+    /// The Steam tile's gamescope runs without `--steam`, and its splash seeds no app list. Big
+    /// Picture's has the flag and the list.
+    #[test]
+    fn the_steam_tile_spawns_without_steam_mode() {
+        let name = "the_steam_tile_spawns_without_steam_mode";
+        let (fake, bin) = fake_gamescope(name, "");
+        let env = [("PUNKTFUNK_GAMESCOPE_BIN", bin.as_str())];
+        crate::fake::in_child(module_path!(), name, &env, || {
+            let spawned = |app: &str| {
+                let mode = Mode {
+                    width: 1280,
+                    height: 720,
+                    refresh_hz: 60,
+                    refresh_mhz: 0,
+                };
+                let mut child = spawn(None, mode, Some(app.into()), 7, false, None, None)
+                    .expect("the fake starts");
+                child.wait().expect("the fake ends");
+                let args = crate::fake::home_lines("gamescope-args");
+                let steam_mode = args.iter().any(|a| a == "--steam");
+                let no_list = args.iter().any(|a| a.contains(splash::NO_APP_LIST));
+                (steam_mode, no_list, args.last().cloned())
+            };
+            let window = "steam -silent steam://open/main";
+            let tile = spawned("steam steam://open/main");
+            assert_eq!(tile, (false, true, Some(window.into())));
+            let (steam_mode, no_list, _) = spawned("steam -gamepadui");
+            assert_eq!((steam_mode, no_list), (true, false));
+        });
+        let _ = std::fs::remove_dir_all(&fake);
+    }
+
+    /// A Steam game and Big Picture need `--steam`, and Steam's desktop window needs none, unless
+    /// a game runs in the kept gamescope. Another app and a request that launches nothing take any
+    /// kept gamescope, and one made for them runs no Steam. A new gamescope has the flag its launch
+    /// needs, whatever was kept.
+    #[test]
+    fn a_launch_says_whether_it_needs_steam_mode() {
+        let asks = |cmd: Option<&str>, game_kept| {
+            let mut display = GamescopeDisplay::default();
+            display.set_launch_command(cmd.map(Into::into));
+            display.set_game_kept(game_kept);
+            (display.needs_steam_mode(), display.steam_mode())
+        };
+        for (steam, on) in [
+            ("steam steam://rungameid/570", true),
+            ("steam -gamepadui", true),
+            ("steam", true),
+            ("steam steam://open/main", false),
+        ] {
+            assert_eq!(asks(Some(steam), false), (Some(on), Some(on)), "{steam}");
+            assert_eq!(asks(Some(steam), true), (None, Some(on)), "{steam}");
+        }
+        for either in [Some("vkcube"), None] {
+            assert_eq!(asks(either, false), (None, None), "{either:?}");
+        }
+    }
+
     /// A display's sink exists before its gamescope starts, and the display holds it until its
     /// gamescope has ended. The fake gamescope publishes its node only once the sink was made,
     /// and writes down what it was pinned to.
     #[test]
     fn a_spawned_display_makes_its_sink_first_and_ends_after_its_gamescope() {
         let name = "a_spawned_display_makes_its_sink_first_and_ends_after_its_gamescope";
-        let fake = std::env::temp_dir().join(format!("pf-gamescope-{}", std::process::id()));
-        std::fs::create_dir_all(&fake).expect("fake bin dir");
-        let bin = fake.join("gamescope");
-        let body = "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n\
-                    env > \"$HOME/gamescope-env\"\n\
-                    printf '%s\\n' \"$@\" > \"$HOME/gamescope-args\"\n\
-                    echo \"Running compositor on wayland display 'pf-test-spawned'\"\n\
-                    grep -q starts \"$HOME/audio\" && echo 'stream available on node ID: 42'\n\
-                    exec sleep 60\n";
-        std::fs::write(&bin, body).expect("fake gamescope");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let env = [("PUNKTFUNK_GAMESCOPE_BIN", bin.to_str().unwrap())];
+        let (fake, bin) = fake_gamescope(
+            name,
+            "env > \"$HOME/gamescope-env\"\n\
+             echo \"Running compositor on wayland display 'pf-test-spawned'\"\n\
+             grep -q starts \"$HOME/audio\" && echo 'stream available on node ID: 42'\n\
+             exec sleep 60\n",
+        );
+        let env = [("PUNKTFUNK_GAMESCOPE_BIN", bin.as_str())];
         crate::fake::in_child(module_path!(), name, &env, || {
             let nodes = std::sync::Arc::new(Nodes(Default::default()));
             let mut iso = crate::SessionIsolation::new(
@@ -1774,6 +1865,113 @@ mod tests {
             );
         });
         let _ = std::fs::remove_dir_all(&fake);
+    }
+
+    /// The desktop's Steam made way for a gamescope that is kept now. A Steam launch replaces that
+    /// gamescope, and the desktop's Steam starts again when the new one ends or fails to start.
+    /// Another app's launch starts it at once. The desktop, its Steam and `systemctl` are fakes.
+    #[test]
+    fn the_desktops_steam_stays_away_while_a_kept_gamescope_is_replaced() {
+        let name = "the_desktops_steam_stays_away_while_a_kept_gamescope_is_replaced";
+        let (gamescope, bin) = fake_gamescope(
+            name,
+            "[ -e \"$HOME/broken\" ] && exit 1\n\
+             echo 'stream available on node ID: 42'\nexec sleep 60\n",
+        );
+        let (systemctl, path) = fake_systemctl(name);
+        let (steam, _) = crate::fake::fake_tool(
+            name,
+            "steam",
+            "[ \"$1\" = -shutdown ] || { read -r _; exit; }\nkill \"$(cat \"$HOME/.steam/steam.pid\")\"\n",
+        );
+        std::fs::copy(steam.join("steam"), steam.join("sway")).unwrap();
+        let path = format!("{}:{path}", steam.display());
+        let env = [
+            ("PUNKTFUNK_GAMESCOPE_BIN", bin.as_str()),
+            ("PATH", &path),
+            ("PUNKTFUNK_MONITOR_LINGER_MS", "60000"),
+        ];
+        crate::fake::in_child(module_path!(), name, &env, || {
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+            std::fs::create_dir(home.join(".steam")).unwrap();
+            std::fs::write(home.join("systemctl-exit"), "0").unwrap();
+            std::fs::write(
+                home.join("systemctl-show"),
+                "LoadState=loaded\nActiveState=inactive\nExecMainStartTimestampMonotonic=99\n",
+            )
+            .unwrap();
+            let (idle, _open) = std::io::pipe().unwrap();
+            let mut desktop = Command::new("sway")
+                .stdin(idle.try_clone().unwrap())
+                .spawn()
+                .unwrap();
+            let start = |cmd: &str, hdr| {
+                let mut display: Box<dyn VirtualDisplay> = Box::new(GamescopeDisplay {
+                    cmd: Some(cmd.into()),
+                    hdr,
+                    ..Default::default()
+                });
+                let mode = Mode {
+                    width: 1280,
+                    height: 720,
+                    refresh_hz: 60,
+                    refresh_mhz: 0,
+                };
+                let quit = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+                crate::registry::acquire(&mut display, mode, None, Default::default(), quit, None)
+            };
+            let given_back = || {
+                (crate::fake::home_lines("systemctl-calls").iter())
+                    .filter(|l| **l == "--user start --no-block app-steam@autostart.service")
+                    .count()
+            };
+            for (round, (next, broken)) in [
+                ("steam -gamepadui", false),
+                ("steam -gamepadui", true),
+                ("vkcube", false),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                // The shell exits at once, so its child is nobody's descendant here.
+                let out = Command::new("sh")
+                    .args(["-c", "exec 3<&0; steam <&3 >/dev/null 2>&1 & echo $!"])
+                    .stdin(idle.try_clone().unwrap())
+                    .output()
+                    .unwrap();
+                std::fs::write(home.join(".steam/steam.pid"), out.stdout).unwrap();
+                let until = Instant::now() + Duration::from_secs(5);
+                while home_steam_pid(&home).is_none() {
+                    assert!(Instant::now() < until, "no desktop Steam");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                drop(start("steam steam://open/main", false).expect("the Steam tile"));
+                assert_eq!(
+                    home_steam_pid(&home),
+                    None,
+                    "the desktop's Steam was asked to quit"
+                );
+                assert_eq!(given_back(), round, "kept");
+
+                if broken {
+                    std::fs::write(home.join("broken"), "").unwrap();
+                }
+                let shown = start(next, next == "vkcube");
+                assert_eq!(shown.is_err(), broken, "{next}");
+                let away = next != "vkcube" && !broken;
+                let case = format!("{next}, broken: {broken}");
+                assert_eq!(given_back(), round + usize::from(!away), "{case}");
+                drop(shown);
+                crate::registry::release(None);
+                assert_eq!(given_back(), round + 1, "{case}, ended");
+                let _ = std::fs::remove_file(home.join("broken"));
+            }
+            desktop.kill().unwrap();
+            desktop.wait().unwrap();
+        });
+        for dir in [gamescope, systemctl, steam] {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// Another GPU pick relaunches Game Mode. A joiner shares the session on whatever GPU it runs.
@@ -1864,7 +2062,7 @@ mod tests {
                 relay: home.join("relay"),
                 steam_home: None,
                 steam_dir: None,
-                freed_desktop_steam: false,
+                desktop_steam: None,
                 started: Instant::now(),
             };
             spawn.list(Some("pf-test-managed".into()));

@@ -185,9 +185,9 @@ pub struct KeptCompositor {
 }
 
 /// The kept compositor an acquire at `mode` on `route` for `isolation` takes over once it asks
-/// for the range that compositor is lit in. An acquire that asks for the other range ends it,
-/// with every app inside. `None` where none is kept, another reuse key ends it anyway, or its
-/// apps outlive the display (a desktop's).
+/// for the range that compositor is lit in. An acquire that asks for the other range, or whose
+/// Steam launch can't run in it, ends it with every app inside. `None` where none is kept, another
+/// reuse key ends it anyway, or its apps outlive the display (a desktop's).
 #[cfg(target_os = "linux")]
 pub fn kept_compositor(
     compositor: super::Compositor,
@@ -396,6 +396,13 @@ pub fn seat_for(pool_gen: u64) -> Option<String> {
     linux::seat_for(pool_gen)
 }
 
+/// Whether the pooled display with this `pool_gen` is a gamescope with `--steam`
+/// ([`super::VirtualDisplay::steam_mode`]). `true` for a display the pool doesn't hold.
+#[cfg(target_os = "linux")]
+pub fn steam_mode_for(pool_gen: u64) -> bool {
+    linux::steam_mode_for(pool_gen)
+}
+
 /// The compositor process of the pooled display with this `pool_gen`
 /// ([`crate::VirtualOutput::pid`]). A nested launch's whole tree descends from it, so a scan can
 /// tell this seat's game from another seat's copy of the same title. `None` where we spawned none.
@@ -536,6 +543,9 @@ mod pool {
         pub(super) hdr: bool,
         /// [`crate::VirtualDisplay::ends_with_app`] at create.
         pub(super) ends_with_app: bool,
+        /// [`crate::VirtualDisplay::steam_mode`] at create. A running gamescope can't change it:
+        /// a launch that needs it the other way retires a kept one.
+        pub(super) steam_mode: Option<bool>,
         /// Pre-warmed for a seat, with no session yet ([`super::park`]). It outlives the
         /// operator's keep-alive policy, counts as spare capacity rather than a held display,
         /// and is evicted first. Cleared the moment a session claims it.
@@ -1077,6 +1087,7 @@ mod pool {
                 hw_cursor: false,
                 hdr: false,
                 ends_with_app: false,
+                steam_mode: None,
                 parked: false,
             }
         }
@@ -2165,12 +2176,13 @@ mod linux {
         let mode = screen.mode();
         ensure_timer();
         let backend = vd.name();
-        // Reuse keys: isolation must match; epoch is current. The launch command is deliberately
-        // NOT one — a kept spawn serves any title and the session launches into it. Keying on it
-        // would spawn a second compositor per game, which breaks the socket lock and Steam.
+        // Reuse keys: isolation must match; epoch is current. The launch command is not one, only
+        // the `--steam` a Steam launch needs: a kept spawn serves any other title. Keyed on it,
+        // each game would spawn a second compositor, which breaks the socket lock and Steam.
         let isolation = vd.isolation_key();
         let cur_epoch = crate::session_epoch();
         let r = reg();
+        let _held = vd.hold_through_create();
         reap(cur_epoch, Duration::ZERO);
 
         // Before linger reuse: admission named a live session, so share its display.
@@ -2257,9 +2269,9 @@ mod linux {
     /// Reuse a kept display that matches this acquire and that the backend accepts (who may take
     /// it is [`VirtualDisplay::accepts_kept`]'s answer), resizing it in place when the mode is
     /// the only mismatch. `None` means create: nothing matched, the kept one refused the mode,
-    /// was made under another topology (retired here, so its group's restore gives the monitors
-    /// back first), its compositor was dead (torn down here, restore handed on), or the recast
-    /// failed.
+    /// can't run this Steam launch ([`VirtualDisplay::needs_steam_mode`]), was made under another
+    /// topology (retired here, so its group's restore gives the monitors back first), its
+    /// compositor was dead (torn down here, restore handed on), or the recast failed.
     ///
     /// Liveness and resize may block (`pw-dump`, the compositor), so they run outside the pool
     /// lock: snapshot the candidate, probe, then re-find it by generation. A concurrent reuse
@@ -2390,7 +2402,8 @@ mod linux {
 
     /// Whether an acquire of `vd` in the range `hdr` may take the kept entry `e`. A backend that
     /// can move a kept display to another mode is offered one whose only mismatch is the mode;
-    /// every other key has to match exactly.
+    /// every other key has to match exactly. A Steam launch also needs a gamescope made for Steam,
+    /// with the `--steam` it asks for.
     fn takes(
         vd: &dyn VirtualDisplay,
         e: &Entry,
@@ -2411,6 +2424,9 @@ mod linux {
                 vd.can_resize_kept(),
             )
             && pin_current(e)
+            && vd
+                .needs_steam_mode()
+                .is_none_or(|on| e.steam_mode == Some(on))
             && vd.accepts_kept(e.identity_slot, e.output_name.as_deref())
     }
 
@@ -2602,6 +2618,7 @@ mod linux {
             hw_cursor: vd.hw_cursor(),
             hdr: vd.hdr(),
             ends_with_app: vd.ends_with_app(),
+            steam_mode: vd.steam_mode(),
             parked: park,
         };
 
@@ -2945,6 +2962,14 @@ mod linux {
         es.iter()
             .find(|e| e.generation == pool_gen)
             .and_then(|e| e.seat.clone())
+    }
+
+    pub(super) fn steam_mode_for(pool_gen: u64) -> bool {
+        let Some(r) = REG.get() else { return true };
+        let es = r.entries.lock().unwrap();
+        es.iter()
+            .find(|e| e.generation == pool_gen)
+            .is_none_or(|e| e.steam_mode == Some(true))
     }
 
     pub(super) fn compositor_pid_for(pool_gen: u64) -> Option<u32> {

@@ -3,6 +3,7 @@
 
 use super::*;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, Weak};
 
 /// Run `cmd` inside the live session (managed / SteamOS / attach — [`spawn()`]'s nesting does not
 /// apply). The env is a gamescope child's ([`as_gamescope_child`]), read from a process already
@@ -81,11 +82,11 @@ fn make_way_for_steam(cmd: &str, seat: &str) -> Result<bool> {
     // spawn means Game Mode.
     let desktop = crate::session::is_desktop_kind(crate::detect_active_session().kind);
     if (desktop || !foreign_gamescope_running()) && free_desktop_steam()? {
-        let kept = on_live_spawn(seat, |spawn| spawn.freed_desktop_steam = true);
-        // The kept app can quit while Steam closes. Its gamescope is gone then, and so is the
-        // teardown that gives the desktop's Steam back.
+        let away = DesktopSteamAway::begin();
+        let kept = on_live_spawn(seat, |spawn| spawn.desktop_steam = Some(away.clone()));
+        // The kept app can quit while Steam closes. Its gamescope is gone then, and `away` gives
+        // the desktop's Steam back.
         if kept.is_none() {
-            give_desktop_steam_back();
             bail!("start Steam on the kept screen: its gamescope ended while Steam closed");
         }
         return Ok(true);
@@ -289,6 +290,40 @@ pub(super) fn give_desktop_steam_back() {
     }
 }
 
+/// The desktop's Steam made way for a dedicated launch. The last holder to go starts it again
+/// ([`give_desktop_steam_back`]). An acquire holds it while one gamescope ends and the next
+/// starts: a desktop Steam started in between would race the new gamescope's Steam for the
+/// single instance.
+pub(super) struct DesktopSteamAway(());
+
+static AWAY: Mutex<Weak<DesktopSteamAway>> = Mutex::new(Weak::new());
+
+impl DesktopSteamAway {
+    /// `None` while nobody holds the desktop's Steam away.
+    pub(super) fn held() -> Option<Arc<Self>> {
+        AWAY.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
+    }
+
+    /// Call once [`free_desktop_steam`] closed one. Joins the holders there are.
+    pub(super) fn begin() -> Arc<Self> {
+        let mut away = AWAY.lock().unwrap_or_else(|e| e.into_inner());
+        away.upgrade().unwrap_or_else(|| {
+            let first = Arc::new(Self(()));
+            *away = Arc::downgrade(&first);
+            first
+        })
+    }
+}
+
+impl Drop for DesktopSteamAway {
+    fn drop(&mut self) {
+        // The managed session runs its own Steam, and its end starts the desktop's.
+        if !session_unit_running() {
+            give_desktop_steam_back();
+        }
+    }
+}
+
 /// A `systemctl show` body of a unit that is loaded, has run a main process, and runs none
 /// now. `failed` counts: a Steam that hands its launch to the one holding the instance exits 1.
 fn ran_and_exited(show: &str) -> bool {
@@ -478,10 +513,36 @@ pub(super) fn steam_in_game_mode() -> bool {
     managed_session_available() || crate::registry::seat_game_mode()
 }
 
-/// A Steam launch whose first command names a Steam URI or `-gamepadui` starts in Big Picture:
-/// `-gamepadui` always, `-steamos3` only with `game_mode`. A missing flag goes right after
-/// `steam`; the rest stays as written, a typed `-steamos3` included. Idempotent. Any other
-/// command, a bare `steam` included, is unchanged.
+/// The URI that shows Steam's desktop window.
+const DESKTOP_WINDOW: &str = "steam://open/main";
+
+/// Whether the first shell command of `app` opens Steam's desktop window: a `steam` that opens
+/// [`DESKTOP_WINDOW`], with no `-gamepadui`.
+fn opens_desktop_window(app: &str) -> bool {
+    let mut words = app.split_whitespace();
+    if words.next() != Some("steam") {
+        return false;
+    }
+    let rest = first_command_words(words);
+    !rest.contains(&"-gamepadui") && rest.contains(&DESKTOP_WINDOW)
+}
+
+/// Whether gamescope runs `app` with `--steam`. It then shows only the apps on
+/// `GAMESCOPECTRL_BASELAYER_APPID`, and only Steam's Big Picture adds a game to that list: one
+/// started from the desktop window would play unseen. Without the flag the newest window shows.
+pub(super) fn wants_steam_mode(app: &str) -> bool {
+    is_steam_launch(app) && !opens_desktop_window(app)
+}
+
+/// A Steam launch gets the words its first shell command's kind needs, each missing one right
+/// after `steam`. The rest stays as written, a typed `-steamos3` included.
+/// - The desktop window ([`opens_desktop_window`]): `-silent`, because inside gamescope a Steam
+///   that takes the box for a Steam Deck starts Big Picture unasked. `-steamos3` with
+///   `game_mode`: without it Steam would leave the channel that Game Mode's Steam is on.
+/// - Big Picture, any other first command with `-gamepadui` or a Steam URI: `-gamepadui` always,
+///   `-steamos3` only with `game_mode`.
+///
+/// Any other command is unchanged. Idempotent.
 ///
 /// `-steamos3` tells Steam that SteamOS manages the machine. It gives the Quick Access Menu its
 /// performance section (frame cap, VRR, overlay levels) and moves Steam to the Deck update
@@ -493,20 +554,25 @@ pub(super) fn shape_dedicated_command(app: &str, game_mode: bool) -> String {
         return app.to_string();
     }
     let rest = first_command_words(words);
-    if !rest
+    let kind = if opens_desktop_window(app) {
+        "-silent"
+    } else if rest
         .iter()
         .any(|w| w.starts_with("steam://") || *w == "-gamepadui")
     {
+        "-gamepadui"
+    } else {
         return app.to_string();
-    }
-    let missing: Vec<&str> = [("-gamepadui", true), ("-steamos3", game_mode)]
+    };
+    let missing: Vec<&str> = [Some(kind), game_mode.then_some("-steamos3")]
         .into_iter()
-        .filter_map(|(flag, wanted)| (wanted && !rest.contains(&flag)).then_some(flag))
+        .flatten()
+        .filter(|w| !rest.contains(w))
         .collect();
     if missing.is_empty() {
         return app.to_string();
     }
-    // Starts with the whitespace after `steam`: more words follow it.
+    // Everything after `steam`, from the whitespace that follows it.
     let after = &app.trim_start()["steam".len()..];
     format!("steam {}{after}", missing.join(" "))
 }
@@ -668,7 +734,8 @@ mod tests {
     }
 
     /// The restart reaches systemd only for an autostart that ran and exited, and never while a
-    /// Steam holds the box's home. `systemctl` is a fake on the child's PATH.
+    /// Steam holds the box's home or the managed session runs. `systemctl` is a fake on the child's
+    /// PATH.
     #[test]
     fn a_swallowed_desktop_steam_is_started_again() {
         let name = "a_swallowed_desktop_steam_is_started_again";
@@ -692,6 +759,10 @@ mod tests {
             restart_swallowed_desktop_steam();
             assert!(!started(), "the desktop's own Steam is still running");
             show("inactive");
+            crate::fake::show_kind(crate::ActiveKind::DesktopKde);
+            std::fs::write(home.join("systemctl-is-active"), "active").unwrap();
+            drop(DesktopSteamAway::begin());
+            assert!(!started(), "the managed session has the instance");
             restart_swallowed_desktop_steam();
             assert!(started(), "the swallowed autostart was not started again");
         });
@@ -875,7 +946,7 @@ printf '%s\n' LoadState=loaded ActiveState=inactive ExecMainStartTimestampMonoto
                     .spawn();
                 let spawn = GamescopeProc {
                     child: game.unwrap(),
-                    freed_desktop_steam: false,
+                    desktop_steam: None,
                     log: home.join("log"),
                     relay: home.join("relay"),
                     steam_home: None,
@@ -957,7 +1028,12 @@ printf '%s\n' LoadState=loaded ActiveState=inactive ExecMainStartTimestampMonoto
             drop(gone);
             assert!(crate::proc::pid_alive(inside), "Steam is not on that one");
             assert!(!started(), "the display still runs");
+            // An acquire that replaces the display holds the desktop's Steam away until its create.
+            let replaces = DesktopSteamAway::held();
+            assert!(replaces.is_some());
             drop(kept);
+            assert!(!started(), "between two gamescopes");
+            drop(replaces);
             assert!(
                 !crate::proc::pid_alive(inside),
                 "Steam outlived its display"
@@ -1066,9 +1142,8 @@ echo "$*" >>"$HOME/steam-calls"
         assert!(is_steam_launch("steam -silent steam://rungameid/570"));
         assert!(!is_steam_launch("vkcube"));
         assert!(!is_steam_launch("lutris lutris:rungameid/42"));
-        // A `steam_ui` launcher entry carries no URI, and must still count: it needs the single
-        // instance freed and gamescope's `--steam` mode on. Gating on `steam://` would skip both
-        // for the one launch that is Big Picture itself.
+        // A launch without a URI, such as Big Picture itself, must still count: it needs the
+        // single instance freed.
         assert!(is_steam_launch("steam -gamepadui"));
         assert!(is_steam_launch("steam"));
         // Everything that asks sees the script as what it ends in, not only the launch.
@@ -1245,6 +1320,23 @@ echo "$*" >>"$HOME/steam-calls"
                 "steam -gamepadui steam://rungameid/570; steam -gamepadui",
                 "steam -gamepadui -steamos3 steam://rungameid/570; steam -gamepadui",
             ),
+            // -gamepadui makes it Big Picture, whatever URI it opens.
+            (
+                "steam -gamepadui steam://open/main",
+                "steam -gamepadui steam://open/main",
+                "steam -steamos3 -gamepadui steam://open/main",
+            ),
+            // The library's desktop window entry, then the same with a flag in a later command.
+            (
+                "steam steam://open/main",
+                "steam -silent steam://open/main",
+                "steam -silent -steamos3 steam://open/main",
+            ),
+            (
+                "  steam steam://open/main && echo -gamepadui",
+                "steam -silent steam://open/main && echo -gamepadui",
+                "steam -silent -steamos3 steam://open/main && echo -gamepadui",
+            ),
         ];
         for (typed, desktop, game_mode) in table {
             for (on, want) in [(false, desktop), (true, game_mode)] {
@@ -1262,6 +1354,27 @@ echo "$*" >>"$HOME/steam-calls"
             assert_eq!(shape_dedicated_command(same, false), same);
             assert_eq!(shape_dedicated_command(same, true), same);
         }
+    }
+
+    /// Big Picture and Steam games need `--steam`. The desktop window must not have it: gamescope
+    /// would hide each game started there.
+    #[test]
+    fn the_desktop_window_runs_without_gamescopes_steam_mode() {
+        let steam_mode = |app: &str| {
+            [false, true]
+                .map(|game_mode| wants_steam_mode(&shape_dedicated_command(app, game_mode)))
+        };
+        assert_eq!(steam_mode("steam steam://open/main"), [false; 2]);
+        for big_picture in [
+            "steam -gamepadui",
+            "steam -gamepadui steam://open/bigpicture",
+            "steam steam://rungameid/570",
+            "steam -gamepadui steam://open/main",
+            "steam",
+        ] {
+            assert_eq!(steam_mode(big_picture), [true; 2], "{big_picture}");
+        }
+        assert_eq!(steam_mode("lutris lutris:rungameid/42"), [false; 2]);
     }
 
     #[test]

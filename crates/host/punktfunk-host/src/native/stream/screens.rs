@@ -1516,6 +1516,7 @@ mod tests {
                 join_live: false,
                 quit: crate::vdisplay::QuitFlag::always(Arc::default()),
                 launch: Some("steam:570".into()),
+                game_kept: false,
                 route: None,
                 isolation: None,
                 start_report: None,

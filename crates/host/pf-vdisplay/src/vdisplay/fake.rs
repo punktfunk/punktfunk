@@ -28,6 +28,7 @@ pub(crate) enum Call {
     SessionCastFor(String),
     JoinCast(String, u32),
     SetLaunchCommand(Option<String>),
+    SetGameKept(bool),
     SetGamescopeRoute(Option<crate::GamescopeRoute>),
     SetSessionIsolation(Option<crate::SessionIsolation>),
     SetClientIdentity(Option<[u8; 32]>),
@@ -110,6 +111,10 @@ pub(crate) struct Script {
     pub(crate) hdr: bool,
     /// `ends_with_app`.
     pub(crate) ends_with_app: bool,
+    /// `needs_steam_mode`: what the next acquire asks for.
+    pub(crate) needs_steam_mode: Option<bool>,
+    /// `steam_mode`.
+    pub(crate) steam_mode: Option<bool>,
     /// `kept_display_alive`.
     pub(crate) alive: bool,
     /// `can_resize_kept`.
@@ -219,6 +224,8 @@ impl FakeDisplay {
                     sole_instance: false,
                     hdr: false,
                     ends_with_app: false,
+                    needs_steam_mode: None,
+                    steam_mode: None,
                     alive: true,
                     can_resize: false,
                     resizes: false,
@@ -436,6 +443,18 @@ impl VirtualDisplay for FakeDisplay {
 
     fn ends_with_app(&self) -> bool {
         self.answer(|s| s.ends_with_app)
+    }
+
+    fn set_game_kept(&mut self, on: bool) {
+        self.log(Call::SetGameKept(on));
+    }
+
+    fn needs_steam_mode(&self) -> Option<bool> {
+        self.answer(|s| s.needs_steam_mode)
+    }
+
+    fn steam_mode(&self) -> Option<bool> {
+        self.answer(|s| s.steam_mode)
     }
 
     fn set_hw_cursor(&mut self, on: bool) {
@@ -794,6 +813,7 @@ mod tests {
             join_live: true,
             quit: Arc::new(std::sync::atomic::AtomicBool::new(false)).into(),
             launch: Some("steam".into()),
+            game_kept: true,
             route: Some(crate::GamescopeRoute::Spawn),
             isolation: Some(iso.clone()),
             start_report: None,
@@ -810,6 +830,7 @@ mod tests {
             Call::SetHwCursor(true),
             Call::SetQuitFlag,
             Call::SetLaunchCommand(Some("steam".into())),
+            Call::SetGameKept(true),
             Call::SetGamescopeRoute(Some(crate::GamescopeRoute::Spawn)),
             Call::SetSessionIsolation(Some(iso)),
         ];

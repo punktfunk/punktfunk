@@ -558,6 +558,7 @@ pub(super) mod tests {
                     join_live: false,
                     quit,
                     launch: None,
+                    game_kept: false,
                     route: None,
                     isolation: None,
                     start_report: None,

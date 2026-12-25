@@ -633,11 +633,11 @@ mod gamescope_launch;
 
 /// Hidden `gamescope-splash` subcommand: X11 client backgrounded beside the
 /// nested app so the compositor composites (and PipeWire delivers) before
-/// Steam paints. Blocks for the session; gamescope's reaper tears it down.
-/// `vdisplay/linux/gamescope/splash.rs`.
+/// Steam paints. `args` follow the subcommand. Blocks for the session;
+/// gamescope's reaper tears it down. `vdisplay/linux/gamescope/splash.rs`.
 #[cfg(target_os = "linux")]
-pub fn gamescope_splash_client() -> anyhow::Result<()> {
-    gamescope::splash_run()
+pub fn gamescope_splash_client(args: &[String]) -> anyhow::Result<()> {
+    gamescope::splash_run(args)
 }
 
 /// Can a gamescope session on this host stream 10-bit BT.2020 PQ?
