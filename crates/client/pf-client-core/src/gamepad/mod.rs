@@ -24,6 +24,7 @@ mod numbers;
 mod route;
 mod worker;
 
+use crate::haptics::Feel;
 pub use crate::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadBattery, PadInfo};
 use crate::shortcuts::{Action, Binding, Phase};
 use crate::sides::{SideId, Sides};
@@ -154,7 +155,7 @@ enum Ctl {
     MenuMode(SideId, bool),
     /// The window's sides, and who is on each.
     Sides(Sides),
-    MenuRumble(SideId, MenuPulse),
+    Feel(SideId, Feel),
     Mask(SideId, bool),
     /// The ring or a console launch hold is up on a side: its forwarded pads → menu events, or
     /// its menu pads before a stream attaches. It does not mask: without [`Ctl::Mask`] the
@@ -292,10 +293,10 @@ impl GamepadService {
         let _ = self.ctl.send(Ctl::MenuMode(side, on));
     }
 
-    /// A detent on the pad of `side` that acted last. No-op while a stream is attached there or
-    /// no pad of that side is open.
-    pub fn menu_rumble(&self, side: SideId, pulse: MenuPulse) {
-        let _ = self.ctl.send(Ctl::MenuRumble(side, pulse));
+    /// A menu cue on the pad of `side` that acted last. No-op while a stream is attached there
+    /// or no pad of that side is open.
+    pub fn feel(&self, side: SideId, feel: Feel) {
+        let _ = self.ctl.send(Ctl::Feel(side, feel));
     }
 
     pub fn pads(&self) -> Vec<PadInfo> {

@@ -144,6 +144,9 @@ pub mod shortcuts;
 // A Switch Pro's rumble reports from the host, paced for SDL's effect call.
 #[cfg(portable)]
 pub mod switch_rumble;
+// The console's haptic cues: how each one feels, and a renderer per kind of actuator.
+#[cfg(portable)]
+pub mod haptics;
 // DualSense voice-coil + speaker on the pad's 4-ch device (0xD1 plane): correlation, per-session renderer, tier-A registry the gamepad worker feeds.
 #[cfg(desktop)]
 pub mod pad_audio;

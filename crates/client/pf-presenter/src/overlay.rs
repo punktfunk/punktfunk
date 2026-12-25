@@ -11,7 +11,8 @@
 //! Skia-free build.
 
 use ash::vk;
-use pf_client_core::gamepad::{MenuEvent, MenuPulse};
+use pf_client_core::gamepad::MenuEvent;
+use pf_client_core::haptics::Feel;
 use pf_client_core::overlay_actions::SlotId;
 use pf_client_core::shortcuts::{Action, Client, Device, Shortcuts};
 use pf_client_core::sides::{MapAction, Rect, SideId, Sides, Who};
@@ -202,8 +203,14 @@ pub trait Overlay {
     /// side; keys and text reach `side`, the one the keyboard is on.
     fn handle_event(&mut self, side: SideId, event: &sdl3::event::Event) -> bool;
 
-    /// Browse-mode gamepad menu nav. The run loop drains the service channel.
-    fn handle_menu(&mut self, _side: SideId, _event: MenuEvent) -> Option<MenuPulse> {
+    /// Browse-mode gamepad menu nav, and the cue the event raised for the pad that sent it.
+    /// The run loop drains the service channel.
+    fn handle_menu(&mut self, _side: SideId, _event: MenuEvent) -> Option<Feel> {
+        None
+    }
+
+    /// Drain one cue of `side` that no menu event returned. Once per loop iteration.
+    fn take_feel(&mut self, _side: SideId) -> Option<Feel> {
         None
     }
 

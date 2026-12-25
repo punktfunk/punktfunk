@@ -1154,6 +1154,9 @@ impl Shell {
         on_action: &mut OnAction<'_>,
     ) -> ControlFlow<Outcome> {
         let (id, stream) = (side.id, &mut side.stream);
+        if let Some(feel) = self.overlay.as_mut().and_then(|o| o.take_feel(id)) {
+            self.gamepad.feel(id, feel);
+        }
         if let Some(action) = self.overlay.as_mut().and_then(|o| o.take_action(id)) {
             match action {
                 OverlayAction::CancelConnect => {

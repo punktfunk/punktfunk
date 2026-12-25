@@ -46,12 +46,79 @@ pub enum MenuEvent {
     Menu,
 }
 
-/// Menu haptic pulse. Never during a stream.
-#[derive(Clone, Copy, Debug)]
+/// A menu cue: what happened, for a controller or a phone to play as haptics.
+/// [`crate::haptics`] holds how each one feels. Never during a stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuPulse {
+    /// Focus moved one step.
     Move,
+    /// A press acted.
     Confirm,
+    /// A move or a press was refused: the list ended, the value is at its limit.
     Boundary,
+    /// A screen, a sheet or a menu closed.
+    Back,
+    /// The section changed.
+    Tab,
+    /// A sheet, a menu or a card opened.
+    Open,
+    /// A key typed.
+    Key,
+    /// A switch flipped; `true` is on.
+    Toggle(bool),
+    /// A value moved one detent, to this percent of its range.
+    Adjust(u8),
+    /// A hold fired.
+    Hold,
+    /// A stream is starting.
+    Launch,
+    /// Something asked for earlier worked.
+    Success,
+    /// Something asked for earlier did not.
+    Fail,
+}
+
+impl MenuPulse {
+    /// Every cue once, a switch both ways and a value at three levels: what a test walks and
+    /// the Feel screen lists.
+    pub const ALL: [MenuPulse; 16] = [
+        MenuPulse::Move,
+        MenuPulse::Confirm,
+        MenuPulse::Boundary,
+        MenuPulse::Back,
+        MenuPulse::Tab,
+        MenuPulse::Open,
+        MenuPulse::Key,
+        MenuPulse::Toggle(true),
+        MenuPulse::Toggle(false),
+        MenuPulse::Adjust(0),
+        MenuPulse::Adjust(50),
+        MenuPulse::Adjust(100),
+        MenuPulse::Hold,
+        MenuPulse::Launch,
+        MenuPulse::Success,
+        MenuPulse::Fail,
+    ];
+
+    /// The cue's wire name, for a shell that takes cues as JSON.
+    pub fn name(self) -> &'static str {
+        match self {
+            MenuPulse::Move => "move",
+            MenuPulse::Confirm => "confirm",
+            MenuPulse::Boundary => "boundary",
+            MenuPulse::Back => "back",
+            MenuPulse::Tab => "tab",
+            MenuPulse::Open => "open",
+            MenuPulse::Key => "key",
+            MenuPulse::Toggle(true) => "toggle_on",
+            MenuPulse::Toggle(false) => "toggle_off",
+            MenuPulse::Adjust(_) => "adjust",
+            MenuPulse::Hold => "hold",
+            MenuPulse::Launch => "launch",
+            MenuPulse::Success => "success",
+            MenuPulse::Fail => "fail",
+        }
+    }
 }
 
 /// The event each of [`MenuSample::buttons`] makes when pressed, in the same order.

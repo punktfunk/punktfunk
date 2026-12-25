@@ -11,7 +11,8 @@ use crate::{
 };
 use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::console::{OverlayAction, PointerButton, PointerInput, SessionPhase};
-use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadBattery, PadInfo, PadLink};
+use pf_client_core::haptics::{self, Feel, Hands};
+use pf_client_core::menu_nav::{MenuDir, MenuEvent, PadBattery, PadInfo, PadLink};
 use pf_client_core::trust::{KnownHosts, Settings};
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::MAX_PADS;
@@ -258,10 +259,56 @@ impl From<PresetJson> for PresetEntry {
     }
 }
 
+/// The shortest motor run a shell is handed: it lengthens one for a pad it knows is slower.
+const SHELL_MOTOR_FLOOR_MS: u16 = 20;
+
+/// A cue for a shell that plays haptics itself: `cue` is [`MenuPulse::name`], `hands` is
+/// `"pad"` or `"body"`, `pan` runs from -1 (left hand) to 1. `beats` are for a player that
+/// takes a strength `i` and a sharpness `s`; `motors` are the same cue for one that drives a
+/// heavy `low` and a light `high` motor. Times are ms, levels 0..=1.
+///
+/// [`MenuPulse::name`]: pf_client_core::menu_nav::MenuPulse::name
+fn feel_json(feel: &Feel) -> String {
+    let beats: Vec<String> = haptics::beats(feel)
+        .iter()
+        .map(|b| {
+            format!(
+                r#"{{"at":{},"len":{},"i":{:.3},"s":{:.3}}}"#,
+                b.at_ms, b.len_ms, b.intensity, b.sharpness
+            )
+        })
+        .collect();
+    let motors: Vec<String> = haptics::motors(feel, SHELL_MOTOR_FLOOR_MS)
+        .iter()
+        .map(|m| {
+            let level = |x: u16| f32::from(x) / 65535.0;
+            format!(
+                r#"{{"at":{},"ms":{},"low":{:.3},"high":{:.3}}}"#,
+                m.at_ms,
+                m.ms,
+                level(m.low),
+                level(m.high)
+            )
+        })
+        .collect();
+    let hands = match feel.hands {
+        Hands::Pad => "pad",
+        Hands::Body => "body",
+    };
+    format!(
+        r#"{{"feel":{{"cue":"{}","hands":"{}","pan":{:.1},"beats":[{}],"motors":[{}]}}}}"#,
+        feel.cue.name(),
+        hands,
+        feel.pan,
+        beats.join(","),
+        motors.join(",")
+    )
+}
+
 /// What the console raised for the host.
 pub enum Event {
     Action(OverlayAction),
-    Pulse(MenuPulse),
+    Feel(Feel),
     Editing(bool),
     /// The field an `Editing(true)` opens, raised just before it.
     EditField(crate::screens::EditField),
@@ -273,7 +320,7 @@ pub enum Event {
 }
 
 impl Event {
-    /// `{"action": <OverlayAction>}`, `{"pulse": "move"|"confirm"|"boundary"}`,
+    /// `{"action": <OverlayAction>}`, `{"feel": …}` as [`feel_json`] writes it,
     /// `{"editing": bool}`, `{"edit_text": <EditField>}`, `{"announce": "…"}` or
     /// `{"settings": <Settings>}`.
     pub fn to_json(&self) -> String {
@@ -282,14 +329,7 @@ impl Event {
                 "{{\"action\":{}}}",
                 serde_json::to_string(a).unwrap_or_else(|_| "null".into())
             ),
-            Event::Pulse(p) => format!(
-                "{{\"pulse\":\"{}\"}}",
-                match p {
-                    MenuPulse::Move => "move",
-                    MenuPulse::Confirm => "confirm",
-                    MenuPulse::Boundary => "boundary",
-                }
-            ),
+            Event::Feel(f) => feel_json(f),
             Event::Editing(e) => format!("{{\"editing\":{e}}}"),
             Event::EditField(f) => format!(
                 "{{\"edit_text\":{}}}",
@@ -336,6 +376,9 @@ impl Published {
     ) {
         while let Some(a) = console.take_action() {
             emit(Event::Action(a));
+        }
+        while let Some(f) = console.take_feel() {
+            emit(Event::Feel(f));
         }
         let editing = console.editing();
         self.field(
@@ -928,9 +971,17 @@ mod tests {
 
     #[test]
     fn events_read_as_the_host_parses_them() {
+        let step = Feel {
+            pan: -1.0,
+            ..Feel::pad(pf_client_core::menu_nav::MenuPulse::Move)
+        };
         assert_eq!(
-            Event::Pulse(MenuPulse::Boundary).to_json(),
-            r#"{"pulse":"boundary"}"#
+            Event::Feel(step).to_json(),
+            concat!(
+                r#"{"feel":{"cue":"move","hands":"pad","pan":-1.0,"#,
+                r#""beats":[{"at":0,"len":0,"i":0.450,"s":0.750}],"#,
+                r#""motors":[{"at":0,"ms":30,"low":0.000,"high":0.202}]}}"#
+            )
         );
         assert_eq!(Event::Editing(true).to_json(), r#"{"editing":true}"#);
         assert_eq!(

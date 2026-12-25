@@ -19,7 +19,8 @@ use super::{
     ShortcutFired, PAD_TEST,
 };
 use crate::ds5::Ds5Feedback;
-use crate::menu_nav::{MenuPulse, MenuSample, PadBattery, PadInfo, PadLink, MENU_DEADZONE};
+use crate::haptics::Feel;
+use crate::menu_nav::{MenuSample, PadBattery, PadInfo, PadLink, MENU_DEADZONE};
 use crate::settings::PAD_SPEAKER_VOLUME_DEFAULT;
 use crate::shortcuts::{pad_events, Binding, Phase};
 use crate::sides::{SideId, Sides};
@@ -61,6 +62,9 @@ fn deck_imu_off(pref: GamepadPref, gyro: [i16; 3], accel: [i16; 3]) -> bool {
 /// Open-pad battery re-read, far slower than the worker loop's tick (see [`run`]). The read
 /// is a cached HID report.
 const BATTERY_POLL: Duration = Duration::from_secs(15);
+
+/// The shortest rumble a pad's motors answer in a menu, in ms.
+const MOTOR_FLOOR_MS: u16 = 20;
 
 /// Open-pad power report. `None` is wired-no-battery, error, unknown, and SDL's `-1`
 /// percent — draw no battery, never 0 % (that looks like empty).
@@ -1910,7 +1914,7 @@ impl Worker {
             }
             Ctl::MenuMode(side, on) => self.on_menu_mode(side, on),
             Ctl::RingNav(side, on) => self.set_ring_nav(side, on),
-            Ctl::MenuRumble(side, pulse) => self.on_menu_rumble(side, pulse),
+            Ctl::Feel(side, feel) => self.on_feel(side, feel),
             Ctl::PadsHook(hook) => {
                 self.pads_hook = hook;
                 let count = (self.pads_out.lock().unwrap().iter())
@@ -2177,10 +2181,10 @@ impl Worker {
         self.sync_open();
     }
 
-    /// A menu detent on `side`, dropped while a stream is attached there. It goes to the pad of
+    /// A menu cue on `side`, dropped while a stream is attached there. It goes to the pad of
     /// that side that last acted, not the newest: with two on the console it belongs in the
     /// hands that moved the cursor.
-    fn on_menu_rumble(&mut self, side: SideId, pulse: MenuPulse) {
+    fn on_feel(&mut self, side: SideId, feel: Feel) {
         if self.streams_on(side) {
             return;
         }
@@ -2195,12 +2199,10 @@ impl Worker {
         let Some((_, pad)) = i.and_then(|i| self.menu_open.get_mut(i)) else {
             return;
         };
-        let (low, high, ms) = match pulse {
-            MenuPulse::Move => (0, 0x3000, 25),
-            MenuPulse::Confirm => (0x5000, 0x5000, 60),
-            MenuPulse::Boundary => (0x6000, 0, 60),
-        };
-        let _ = pad.set_rumble(low, high, ms);
+        // The first beat only, on the motors.
+        if let Some(step) = crate::haptics::motors(&feel, MOTOR_FLOOR_MS).first() {
+            let _ = pad.set_rumble(step.low, step.high, u32::from(step.ms));
+        }
     }
 
     /// Hotplug always counts, or the slot table goes stale. Every input transition goes
@@ -3397,7 +3399,7 @@ mod ctl_tests {
                 Ctl::Mask(SideId::FIRST, false),
                 Ctl::Forwarding(SideId::FIRST, true),
                 Ctl::SystemButtons(SideId::FIRST, true),
-                Ctl::MenuRumble(SideId::FIRST, MenuPulse::Move),
+                Ctl::Feel(SideId::FIRST, Feel::pad(crate::menu_nav::MenuPulse::Move)),
                 Ctl::Rumble(SideId::FIRST, false),
             ] {
                 tx.send(msg).unwrap();

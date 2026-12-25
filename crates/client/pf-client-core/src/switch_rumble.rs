@@ -2,7 +2,8 @@
 //! The host forwards the rumble a game writes to its virtual Pro as a `0x10` `HidRaw`. Written
 //! to the pad as is, both bands play at the game's frequencies. [`report`] takes the report out
 //! of the `HidRaw`, [`Pacer`] times the writes, and [`bands`] reads a report as amplitudes and
-//! frequencies for a platform that takes those instead of bytes.
+//! frequencies for a platform that takes those instead of bytes. [`encode`] goes the other way,
+//! for a rumble this client makes itself.
 
 use std::time::{Duration, Instant};
 
@@ -71,25 +72,53 @@ pub fn bands(report: &[u8; REPORT_LEN]) -> [Bands; 2] {
     [side(&report[2..6]), side(&report[6..10])]
 }
 
-/// An amplitude step as `0.0..=1.0`. The table is the Switch's own (in thousandths), as
-/// `hid-nintendo` and the host's `switch_proto` carry it.
+/// The Switch's own amplitude table, in thousandths by step, as `hid-nintendo` and the host's
+/// `switch_proto` carry it.
+#[rustfmt::skip]
+const AMPS: [u16; 101] = [
+       0,   10,   12,   14,   17,   20,   24,   28,   33,   40,
+      47,   56,   67,   80,   95,  112,  117,  123,  128,  134,
+     140,  146,  152,  159,  166,  173,  181,  189,  198,  206,
+     215,  225,  230,  235,  240,  245,  251,  256,  262,  268,
+     273,  279,  286,  292,  298,  305,  311,  318,  325,  332,
+     340,  347,  355,  362,  370,  378,  387,  395,  404,  413,
+     422,  431,  440,  450,  460,  470,  480,  491,  501,  512,
+     524,  535,  547,  559,  571,  584,  596,  609,  623,  636,
+     650,  665,  679,  694,  709,  725,  741,  757,  773,  790,
+     808,  825,  843,  862,  881,  900,  920,  940,  960,  981,
+    1003,
+];
+
+/// An amplitude step as `0.0..=1.0`.
 fn amplitude(step: u8) -> f32 {
-    #[rustfmt::skip]
-    const AMPS: [u16; 101] = [
-           0,   10,   12,   14,   17,   20,   24,   28,   33,   40,
-          47,   56,   67,   80,   95,  112,  117,  123,  128,  134,
-         140,  146,  152,  159,  166,  173,  181,  189,  198,  206,
-         215,  225,  230,  235,  240,  245,  251,  256,  262,  268,
-         273,  279,  286,  292,  298,  305,  311,  318,  325,  332,
-         340,  347,  355,  362,  370,  378,  387,  395,  404,  413,
-         422,  431,  440,  450,  460,  470,  480,  491,  501,  512,
-         524,  535,  547,  559,  571,  584,  596,  609,  623,  636,
-         650,  665,  679,  694,  709,  725,  741,  757,  773,  790,
-         808,  825,  843,  862,  881,  900,  920,  940,  960,  981,
-        1003,
-    ];
     let thousandths = AMPS[usize::from(step).min(AMPS.len() - 1)];
     (f32::from(thousandths) / 1000.0).min(1.0)
+}
+
+/// The first step at least as strong as `amp`.
+fn step(amp: f32) -> u8 {
+    let want = (amp.clamp(0.0, 1.0) * 1000.0) as u16;
+    AMPS.iter().position(|&a| a >= want).unwrap_or(100) as u8
+}
+
+/// A report that plays `sides`, `[left, right]`: what [`bands`] reads back. The pad takes
+/// 41 to 626 Hz on the low band and 82 to 1253 Hz on the high one; a frequency outside is
+/// clamped.
+pub fn encode(sides: &[Bands; 2]) -> [u8; REPORT_LEN] {
+    let code = |hz: f32| 32.0 * (hz.max(1.0) / 10.0).log2();
+    let mut report = NEUTRAL;
+    for (side, out) in sides.iter().zip(report[2..].chunks_mut(4)) {
+        // The pad reads the high code in fours.
+        let high =
+            (((code(side.freq_high) - 96.0) * 4.0).round() as i32).clamp(4, 0x1FC) as u16 & !3;
+        let low = ((code(side.freq_low) - 64.0).round() as i32).clamp(1, 0x7F) as u8;
+        let (high_step, low_step) = (step(side.amp_high), step(side.amp_low));
+        out[0] = high as u8;
+        out[1] = (high_step * 2) | (high >> 8) as u8;
+        out[2] = low | ((low_step & 1) << 7);
+        out[3] = 0x40 + low_step / 2;
+    }
+    report
 }
 
 /// The host's Switch rumble reports for one pad, paced for the pad: writes at least [`GAP`]
@@ -180,6 +209,23 @@ mod tests {
         let [rest, _] = bands(&NEUTRAL);
         assert_eq!((rest.amp_low, rest.amp_high), (0.0, 0.0));
         assert!(silent(&NEUTRAL) && !silent(&strong));
+    }
+
+    /// A report read as bands encodes back to the same bytes, and silence encodes neutral.
+    #[test]
+    fn bands_encode_back_to_their_report() {
+        let strong = [0x10, 0, 0x74, 0x00, 0x3D, 0x72, 0x00, 0x51, 0x40, 0x40];
+        assert_eq!(encode(&bands(&strong)), strong);
+        assert_eq!(encode(&bands(&NEUTRAL)), NEUTRAL);
+        let tick = Bands {
+            amp_low: 0.0,
+            freq_low: 160.0,
+            amp_high: 0.5,
+            freq_high: 320.0,
+        };
+        let [left, _] = bands(&encode(&[tick; 2]));
+        assert!((left.freq_high - 320.0).abs() < 1.0 && left.amp_low == 0.0);
+        assert!((left.amp_high - 0.5).abs() < 0.02, "{left:?}");
     }
 
     /// Gap, newest-wins, refresh while playing, and silence once the host goes quiet.

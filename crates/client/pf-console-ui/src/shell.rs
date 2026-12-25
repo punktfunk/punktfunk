@@ -24,6 +24,7 @@ use crate::screens::{Bg, ConnectIntent, Ctx, Device, Nav, Outbox, Screen};
 use crate::store::SettingsStore;
 use anyhow::Result;
 use pf_client_core::console::OverlayAction;
+use pf_client_core::haptics::{Feel, Hands};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
 use pf_client_core::start;
 use pf_client_core::trust;
@@ -69,6 +70,14 @@ pub(crate) const TAB_SLIDE: f64 = 0.25;
 /// UIKit's default long press (`minimumPressDuration`), so a hold here lasts as long as one
 /// anywhere on the TV.
 const HOLD_S: f64 = 0.5;
+
+/// A step this close behind the last one is a held direction's repeat, in seconds: one
+/// repeat interval and a little slack.
+const REPEAT_S: f64 = 0.2;
+/// A repeat's share of a first step's strength, so a held direction reads as a ratchet.
+const REPEAT_GAIN: f32 = 0.6;
+/// Cues kept for a host that has not drained them yet.
+const FEELS_KEPT: usize = 8;
 
 /// Top-level tabs, in strip order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -416,6 +425,13 @@ pub(crate) struct Shell {
     /// and [`Shell::key`]. `None` until anything drives: then the connected
     /// pad, or the platform's key device.
     input_source: Option<crate::console::InputSource>,
+    /// Where a cue plays: what last acted, if it has an actuator in the player's hands. `None`
+    /// for keys, a remote and a mouse.
+    hands: Option<Hands>,
+    /// When the last step cue played, in [`Self::t`] seconds.
+    stepped: f64,
+    /// Cues no input call returned: a finger's, and results that arrive later.
+    feels: VecDeque<Feel>,
     chip: Option<String>,
     /// The chip as last drawn, safe-area px. A click or a touch on it asks for the map.
     chip_rect: Option<Rect>,
@@ -543,6 +559,9 @@ impl Shell {
             backdrop,
             glyphs: GlyphStyle::Keyboard,
             input_source: None,
+            hands: None,
+            stepped: f64::NEG_INFINITY,
+            feels: VecDeque::new(),
             chip: None,
             chip_rect: None,
             split: None,
@@ -602,7 +621,13 @@ impl Shell {
     /// Host pointer events through the shared touch model ([`Touch`]): a finger acts
     /// on its lift or scrolls, a mouse acts on press.
     pub(crate) fn pointer_input(&mut self, input: pf_client_core::console::PointerInput) -> bool {
+        use pf_client_core::console::PointerInput;
         self.last_input = Instant::now();
+        match input {
+            PointerInput::Down { touch, .. } => self.hands = touch.then_some(Hands::Body),
+            PointerInput::Wheel { .. } => self.hands = None,
+            _ => {}
+        }
         let now = self.t();
         let mut touch = std::mem::take(&mut self.touch);
         let consumed = touch.feed(input, self.last_k, now, |p| self.pointer(p));
@@ -642,7 +667,10 @@ impl Shell {
             SessionPhase::Streaming => self.session_streaming(),
             SessionPhase::Ended(outcome) => self.session_ended(outcome),
             SessionPhase::Reconnecting(msg) => self.session_reconnecting(msg),
-            SessionPhase::LaunchRefused(line) => self.console.set_launch_refused(line.into()),
+            SessionPhase::LaunchRefused(line) => {
+                self.console.set_launch_refused(line.into());
+                self.cue(MenuPulse::Fail);
+            }
         }
     }
 
@@ -1429,6 +1457,56 @@ impl Shell {
         pulse.filter(|_| self.settings.pad_rumble)
     }
 
+    /// `pulse` as the hands that acted feel it: none when what acted last has no actuator in
+    /// a hand. `ev` is the event that raised it: a move left or right plays in that hand. A
+    /// step [`REPEAT_S`] behind the last is a held direction's repeat and plays softer.
+    pub(crate) fn feel(&mut self, pulse: MenuPulse, ev: Option<MenuEvent>) -> Option<Feel> {
+        let hands = self.hands?;
+        let pan = match ev {
+            Some(MenuEvent::Move(MenuDir::Left)) => -1.0,
+            Some(MenuEvent::Move(MenuDir::Right)) => 1.0,
+            _ => 0.0,
+        };
+        let mut gain = 1.0;
+        if pulse == MenuPulse::Move {
+            let t = self.t();
+            if t - self.stepped < REPEAT_S {
+                gain = REPEAT_GAIN;
+            }
+            self.stepped = t;
+        }
+        Some(Feel {
+            cue: pulse,
+            hands,
+            pan,
+            gain,
+        })
+    }
+
+    /// A pad's menu event, and the cue it raised for that pad.
+    #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
+    pub(crate) fn pad_menu(&mut self, ev: MenuEvent) -> Option<Feel> {
+        self.note_input_source(crate::console::InputSource::Pad);
+        let pulse = self.handle_menu(ev)?;
+        self.feel(pulse, Some(ev))
+    }
+
+    /// Queues a cue no input call returns: a finger's press, a result that arrives later. A
+    /// host that never drains keeps the newest [`FEELS_KEPT`].
+    pub(crate) fn cue(&mut self, pulse: MenuPulse) {
+        let Some(feel) = self.felt(Some(pulse)).and_then(|p| self.feel(p, None)) else {
+            return;
+        };
+        if self.feels.len() == FEELS_KEPT {
+            self.feels.pop_front();
+        }
+        self.feels.push_back(feel);
+    }
+
+    pub(crate) fn take_feel(&mut self) -> Option<Feel> {
+        self.feels.pop_front()
+    }
+
     /// OK went down on what has focus: its plate and the element dip. Under a takeover
     /// nothing dips: its card has the input, and the screen beneath is hidden.
     fn dip(&mut self) {
@@ -1702,6 +1780,7 @@ impl Shell {
     /// Record what is producing menu events. The hint legend follows it.
     pub(crate) fn note_input_source(&mut self, source: crate::console::InputSource) {
         self.input_source = Some(source);
+        self.hands = (source == crate::console::InputSource::Pad).then_some(Hands::Pad);
     }
 
     /// Keyboard fallback. Arrows and Enter/Esc are menu events; Space confirms and Y/X
@@ -1712,6 +1791,7 @@ impl Shell {
         use crate::input::Key as S;
         self.last_input = Instant::now();
         self.input_source = Some(crate::console::InputSource::Keys);
+        self.hands = None;
         let editing = self.editing() && self.map.is_none();
         if editing && !self.preedit.is_empty() {
             return true;

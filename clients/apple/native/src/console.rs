@@ -562,7 +562,7 @@ pub unsafe extern "C" fn punktfunk_console_menu(
             MenuCode::Menu(ev) => shell.console.menu(ev, source),
         };
         if let Some(p) = pulse {
-            lock(&c.events).push_back(Event::Pulse(p));
+            lock(&c.events).push_back(Event::Feel(p));
         }
         !c.publish(&mut shell)
     })

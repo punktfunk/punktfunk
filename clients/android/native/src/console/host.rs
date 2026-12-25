@@ -230,7 +230,7 @@ fn render_loop(
             ui.nav.poll(&ui.sample, Instant::now(), &mut menu_out);
             for ev in menu_out.drain(..) {
                 if let Some(p) = console.menu(ev, InputSource::Pad) {
-                    shared.emit(HostEvent::Console(Event::Pulse(p)));
+                    shared.emit(HostEvent::Console(Event::Feel(p)));
                 }
             }
         }
@@ -505,7 +505,7 @@ impl Ui {
             Cmd::Quit => return Ok(false),
             Cmd::Ok(down) => {
                 if let Some(p) = console.ok(down, InputSource::Keys) {
-                    shared.emit(HostEvent::Console(Event::Pulse(p)));
+                    shared.emit(HostEvent::Console(Event::Feel(p)));
                 }
             }
             Cmd::Menu(ev) => {
@@ -514,7 +514,7 @@ impl Ui {
                 // arrives here (SkiaConsoleShell's ▲-on-Home shortcut), briefly
                 // reading as keys. The next real pad press corrects the legend.
                 if let Some(p) = console.menu(ev, InputSource::Keys) {
-                    shared.emit(HostEvent::Console(Event::Pulse(p)));
+                    shared.emit(HostEvent::Console(Event::Feel(p)));
                 }
             }
             Cmd::PadSample(s) => {
