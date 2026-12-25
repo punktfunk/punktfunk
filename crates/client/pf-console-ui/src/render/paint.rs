@@ -751,7 +751,8 @@ impl<'a> Walk<'a> {
     }
 
     /// Draws `node` and all it holds, moved and faded as its own motion has it. What it holds fades
-    /// painter by painter: one that lies on another shows it through.
+    /// painter by painter, so that one that lies on another shows it through, or as one
+    /// ([`super::Attr::FadesWhole`]).
     fn node(&mut self, node: NodeId, view: &View, look: Look<'a>) {
         let moved = self.get(node).moved;
         let rect = self.get(node).rect.with_offset(view.at);
@@ -765,7 +766,13 @@ impl<'a> Walk<'a> {
             None => View { ..*view },
         };
         inner.strength *= moved.opacity * self.fades(node);
-        let faded = inner.strength < 0.999 && self.leaf(node);
+        let faded = inner.strength < 0.999;
+        let whole = faded && self.get(node).fades_whole;
+        let faded = faded && self.leaf(node);
+        if whole {
+            save_layer_alpha(self.canvas, None, inner.strength);
+            inner.strength = 1.0;
+        }
         if faded {
             // A painter's shadow falls past its node.
             let reach = PLATE_SHADOW_REACH * self.k as f32;
@@ -779,6 +786,8 @@ impl<'a> Walk<'a> {
         self.still(node, rect, &inner, look);
         if faded {
             self.fonts.in_layer(false);
+        }
+        if faded || whole {
             self.canvas.restore();
         }
         if place.is_some() {

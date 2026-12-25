@@ -450,6 +450,9 @@ pub(crate) enum Attr {
     Scope(Option<Mounted>),
     /// It is as strong as the scopes that it belongs to stand.
     FadesAs(Option<FadesAs>),
+    /// It fades as one, in a layer as large as the surface: what it holds does not show through what
+    /// lies on it. Else each painter fades by itself.
+    FadesWhole(bool),
 }
 
 pub(super) struct Node {
@@ -485,6 +488,8 @@ pub(super) struct Node {
     over: bool,
     /// [`Attr::FadesAs`]
     pub(super) fades_as: Option<FadesAs>,
+    /// [`Attr::FadesWhole`]
+    pub(super) fades_whole: bool,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
     /// [`Attr::Whole`]
@@ -936,6 +941,7 @@ pub(super) fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         carousel: false,
         over: false,
         fades_as: None,
+        fades_whole: false,
         aims: false,
         whole: None,
         modal: false,
@@ -1331,6 +1337,7 @@ impl Tree {
                 self.order = None;
             }
             Attr::FadesAs(of) => self.node_mut(node).fades_as = of,
+            Attr::FadesWhole(on) => self.node_mut(node).fades_whole = on,
             Attr::Style(style) => self.reword(node, |s, _| *s = style),
             Attr::Tone(tone) => self.reword(node, |_, t| *t = tone),
         }

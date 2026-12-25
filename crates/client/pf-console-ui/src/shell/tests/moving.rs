@@ -245,6 +245,46 @@ fn what_rests_is_drawn_on_whole_pixels() {
     assert!(off.is_empty(), "{off:?}");
 }
 
+/// Halfway in, a takeover's card is as strong in every pixel: none of what it covers shows through
+/// its words.
+#[test]
+fn a_card_comes_as_one() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    let vp = crate::console::Viewport::plain(1280, 800);
+    // The clock stands, so nothing but the card changes.
+    let mut frames = |s: &mut Shell, n: usize| {
+        for _ in 0..n {
+            s.fake_clock = Some((200.0, 1.0 / 60.0));
+            s.render_in(surface.canvas(), &vp, &fonts, None, None, &[]);
+        }
+        let pix = surface.peek_pixels().unwrap();
+        // Between the band over the screen and the one under it.
+        let rows = 120 * 1280..660 * 1280;
+        pix.pixels::<[u8; 4]>().unwrap()[rows].to_vec()
+    };
+    let under = frames(&mut s, 90);
+    s.set_connecting(Some("Living Room PC".into()));
+    let half = frames(&mut s, 3);
+    let up = s
+        .picture
+        .shown()
+        .as_ref()
+        .unwrap()
+        .card
+        .as_ref()
+        .unwrap()
+        .appear;
+    assert!((0.2..0.8).contains(&up), "{up}");
+    let whole = frames(&mut s, 90);
+    let of = |i: usize, c: usize| f64::from(under[i][c]) * (1.0 - up) + f64::from(whole[i][c]) * up;
+    let all = (0..half.len()).flat_map(|i| (0..3).map(move |c| (i, c)));
+    let off = all.map(|(i, c)| (f64::from(half[i][c]) - of(i, c)).abs());
+    let most = off.fold(0.0, f64::max);
+    assert!(most <= 2.0, "{most} of 255 off at {up}");
+}
+
 /// The rules see a screen that is cut.
 #[test]
 #[should_panic(expected = "is gone at once")]

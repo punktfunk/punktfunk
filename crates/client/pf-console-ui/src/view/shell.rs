@@ -223,7 +223,10 @@ fn ShellView(shows: Shows) -> Element {
             }
         }
         if let Some(card) = card {
-            column { pin: ALL, held: (card.appear < 0.999).then_some(card.appear),
+            column {
+                pin: ALL,
+                held: (card.appear < 0.999).then_some(card.appear),
+                fades_whole: true,
                 paint { pin: ALL, painter: Painted::new(field::Ground(scene.clone())) }
                 Safe { insets,
                     match card.page {

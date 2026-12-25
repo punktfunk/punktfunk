@@ -656,6 +656,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "clear" => Attr::Clear(length()),
         "scope" => Attr::Scope(own(name, value)),
         "fades_as" => Attr::FadesAs(own(name, value)),
+        "fades_whole" => Attr::FadesWhole(on()),
         "number" => Attr::Send(Moves::Number, own(name, value)),
         "numbers" => Attr::Numbers(own(name, value)),
         _ => unreachable!("an attribute without a meaning: {name}"),
@@ -707,7 +708,7 @@ pub(crate) mod dioxus_elements {
         column {
             width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
             autofocus group line wheel modal label id pin clear whole over
-            shift_x shift_y scale opacity enter exit shown held recoil glides fades_as
+            shift_x shift_y scale opacity enter exit shown held recoil glides fades_as fades_whole
         }
         row {
             width max_width height max_high fill grow least gap padding center edge focusable
