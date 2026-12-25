@@ -2249,6 +2249,10 @@ impl GsLoop<'_> {
         {
             // Wider than RFI_MAX_RANGE is a phantom range — keyframe, never a force-reference.
             let width = (last as u32).wrapping_sub(first as u32);
+            // The client gets no mark for the end of a refresh wave, so no wave ends its freeze:
+            // a loss with no anchor is a keyframe. Said at each loss, because a reset encoder
+            // starts waves again.
+            self.video.enc.set_wave_heals(false);
             if width > punktfunk_core::packet::RFI_MAX_RANGE
                 || !(self.video.enc.caps().supports_rfi
                     && self.video.enc.invalidate_ref_frames(first, last))
@@ -3391,6 +3395,58 @@ mod tests {
                 lp.request_keyframes();
                 assert_eq!(*ranges.lock().unwrap(), taken, "supports: {supports_rfi}");
                 assert_eq!(asked.lock().unwrap().keyframes, keyframes);
+            }
+        }
+
+        /// An encoder with no anchor for any loss. It answers with a refresh wave until it is
+        /// told that none heals, and again after a reset, as the Windows driver's encoder does.
+        struct Waves(bool, Arc<Mutex<Asked>>);
+
+        impl encode::Encoder for Waves {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> Result<()> {
+                Ok(())
+            }
+            fn caps(&self) -> encode::EncoderCaps {
+                encode::EncoderCaps {
+                    supports_rfi: true,
+                    ..Default::default()
+                }
+            }
+            fn set_wave_heals(&mut self, heals: bool) {
+                self.0 = heals;
+            }
+            fn invalidate_ref_frames(&mut self, _first: i64, _last: i64) -> bool {
+                self.0
+            }
+            fn poll(&mut self) -> Result<Option<encode::EncodedFrame>> {
+                Ok(None)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn reset(&mut self) -> bool {
+                self.0 = true;
+                true
+            }
+            fn request_keyframe(&mut self) {
+                self.1.lock().unwrap().keyframes += 1;
+            }
+        }
+
+        /// A Moonlight client gets a keyframe for a loss no anchor covers, never a wave it can't
+        /// see the end of, on an encoder just opened and on one just reset.
+        #[test]
+        fn a_loss_with_no_anchor_is_a_keyframe() {
+            let mut rig = Rig::new();
+            let asked = rig.asked.clone();
+            let mut lp = rig.gs_loop(true, 0);
+            lp.video.enc = Box::new(Waves(true, asked.clone()));
+            for keyframes in 1..=2 {
+                lp.video.wire.keyframes = KeyframeGate::new(Duration::from_millis(100));
+                *lp.rfi_range.lock().unwrap() = Some((5, 6));
+                lp.request_keyframes();
+                assert_eq!(asked.lock().unwrap().keyframes, keyframes);
+                assert!(lp.video.enc.reset());
             }
         }
 
