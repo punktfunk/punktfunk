@@ -9,9 +9,9 @@
 //!
 //! The session asks for speed: no frame reordering, no periodic keyframe (one comes only on
 //! request), and `RealTime` off, which on the media engine encodes each frame as fast as it can
-//! instead of pacing it, and drops none. Low-latency rate control, and the long-term references
-//! that come only with it, encode two to three times slower and drop frames under load, so loss
-//! recovery is a keyframe.
+//! instead of pacing it, and drops none. Low-latency rate control encodes two to three times
+//! slower and drops frames under load. Long-term references come only with it, and for H.264
+//! only (M4, macOS 27.2.1), so loss recovery is a keyframe.
 //!
 //! Output arrives on VideoToolbox's own thread in submit order. The callback only queues the
 //! sample buffer and rings the loop's AU wake; `poll` assembles it on the encode thread.
@@ -160,20 +160,27 @@ struct Sample(CFRetained<CMSampleBuffer>);
 // after VideoToolbox has handed it over complete; nothing writes it after the callback.
 unsafe impl Send for Sample {}
 
+/// The outputs `poll` has not taken yet, and how many the session has returned in all.
+#[derive(Default)]
+struct Outputs {
+    waiting: VecDeque<Output>,
+    returned: u64,
+}
+
 /// The queue the output callback fills and `poll` drains, and the wake it rings.
 #[derive(Default)]
 struct Shared {
-    q: Mutex<VecDeque<Output>>,
+    q: Mutex<Outputs>,
     ready: Condvar,
     wake: AuWake,
 }
 
 impl Shared {
     fn push(&self, out: Output) {
-        self.q
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push_back(out);
+        let mut q = self.q.lock().unwrap_or_else(|e| e.into_inner());
+        q.waiting.push_back(out);
+        q.returned += 1;
+        drop(q);
         self.ready.notify_one();
         self.wake.ring();
     }
@@ -183,9 +190,19 @@ impl Shared {
         let q = self.q.lock().unwrap_or_else(|e| e.into_inner());
         let (mut q, _) = self
             .ready
-            .wait_timeout_while(q, budget, |q| q.is_empty())
+            .wait_timeout_while(q, budget, |q| q.waiting.is_empty())
             .unwrap_or_else(|e| e.into_inner());
-        q.pop_front()
+        q.waiting.pop_front()
+    }
+
+    /// Whether all `sent` frames have come back, waiting up to `budget` for them.
+    fn settled(&self, sent: u64, budget: Duration) -> bool {
+        let q = self.q.lock().unwrap_or_else(|e| e.into_inner());
+        let (q, _) = self
+            .ready
+            .wait_timeout_while(q, budget, |q| q.returned < sent)
+            .unwrap_or_else(|e| e.into_inner());
+        q.returned >= sent
     }
 }
 
@@ -198,8 +215,8 @@ unsafe extern "C-unwind" fn on_output(
     flags: VTEncodeInfoFlags,
     sample: *mut CMSampleBuffer,
 ) {
-    // SAFETY: `refcon` is the `Arc<Shared>` pointer `Session::open` leaked; `Session::drop`
-    // reclaims it only after `invalidate` returns, past the last callback.
+    // SAFETY: `refcon` is the `Arc<Shared>` pointer `Session::open` leaked. `Session::drop`
+    // reclaims it only after every frame has come back and `invalidate` has returned.
     let shared = unsafe { &*(refcon as *const Shared) };
     // SAFETY: a non-null `sample` is a live sample buffer for the duration of the callback; the
     // retain keeps it past it.
@@ -210,24 +227,6 @@ unsafe extern "C-unwind" fn on_output(
         dropped: flags.contains(VTEncodeInfoFlags::FrameDropped),
         sample,
     });
-}
-
-fn set(session: &VTCompressionSession, key: &CFString, value: &CFType) -> i32 {
-    // SAFETY: a live session, a property key VideoToolbox exports and a CF value of the type that
-    // key documents.
-    unsafe { VTSessionSetProperty(session, key, Some(value)) }
-}
-
-fn number(v: i64) -> CFRetained<CFNumber> {
-    CFNumber::new_i64(v)
-}
-
-/// A live compression session and the queue its callback fills.
-struct Session {
-    vt: CFRetained<VTCompressionSession>,
-    shared: Arc<Shared>,
-    /// The `Arc<Shared>` the callback holds as its refcon, reclaimed on drop.
-    refcon: *const Shared,
 }
 
 /// The encoder service is busy or restarting, so a refused session says nothing about what the
@@ -255,6 +254,30 @@ fn os_error(what: impl std::fmt::Display, status: i32) -> anyhow::Error {
     } else {
         e
     }
+}
+
+fn set(session: &VTCompressionSession, key: &CFString, value: &CFType) -> i32 {
+    // SAFETY: a live session, a property key VideoToolbox exports and a CF value of the type that
+    // key documents.
+    unsafe { VTSessionSetProperty(session, key, Some(value)) }
+}
+
+fn number(v: i64) -> CFRetained<CFNumber> {
+    CFNumber::new_i64(v)
+}
+
+/// How long a session may take to return the frames it owes before it counts as hung. Two 8K
+/// keyframes take 0.2 s on an M4.
+const SETTLE: Duration = Duration::from_millis(500);
+
+/// A live compression session and the queue its callback fills.
+struct Session {
+    vt: CFRetained<VTCompressionSession>,
+    shared: Arc<Shared>,
+    /// Frames VideoToolbox accepted. Each comes back once, encoded, dropped or failed.
+    sent: u64,
+    /// The `Arc<Shared>` the callback holds as its refcon, reclaimed on drop.
+    refcon: *const Shared,
 }
 
 impl Session {
@@ -300,6 +323,7 @@ impl Session {
             // SAFETY: a successful create hands over one retain.
             vt: unsafe { CFRetained::from_raw(vt) },
             shared,
+            sent: 0,
             refcon,
         };
         session.configure(cfg, &profile)?;
@@ -412,13 +436,23 @@ impl Session {
 }
 
 impl Drop for Session {
+    /// Close the session once every frame is back. A hung one stays open for the life of the
+    /// process: completing it waits for the frame that never comes, and macOS panicked seconds
+    /// after a hung session was freed.
     fn drop(&mut self) {
-        // SAFETY: a live session. Completing first emits every pending frame, so the callback has
-        // run its last before `invalidate` returns and the refcon can be reclaimed.
+        if !self.shared.settled(self.sent, SETTLE) {
+            tracing::error!("VideoToolbox session hung with a frame inside, left open");
+            std::mem::forget(self.vt.clone());
+            return;
+        }
+        // SAFETY: a live session that owes nothing. The refcon is reclaimed only when completing
+        // succeeded: the callback has then run its last. Otherwise it leaks.
         unsafe {
-            let _ = self.vt.complete_frames(kCMTimeInvalid);
+            let status = self.vt.complete_frames(kCMTimeInvalid);
             self.vt.invalidate();
-            drop(Arc::from_raw(self.refcon));
+            if status == 0 {
+                drop(Arc::from_raw(self.refcon));
+            }
         }
     }
 }
@@ -428,12 +462,6 @@ impl Drop for Session {
 struct Pending {
     seq: u64,
     pts_ns: u64,
-}
-
-/// A CPU frame's pixel buffer, kept while its layout stays the same.
-struct Staging {
-    format: u32,
-    buffer: CFRetained<CVPixelBuffer>,
 }
 
 pub(crate) struct VtEncoder {
@@ -449,7 +477,6 @@ pub(crate) struct VtEncoder {
     /// one; `None` before the first keyframe and after a unit it could not parse.
     hevc_refs: Option<PocWidener>,
     cpu: CpuIngest,
-    staging: Option<Staging>,
     /// A fragmented sample's bytes, gathered for the AU being assembled; kept across frames.
     scratch: Vec<u8>,
     /// The loop's AU wake ([`Encoder::set_au_wake`]), handed to every session a reset opens.
@@ -509,7 +536,6 @@ impl VtEncoder {
             hdr_meta: None,
             hevc_refs: None,
             cpu: CpuIngest::default(),
-            staging: None,
             scratch: Vec::new(),
             au_wake,
             wake_set: false,
@@ -518,8 +544,8 @@ impl VtEncoder {
         })
     }
 
-    /// `frame`'s CPU pixels in a pixel buffer VideoToolbox takes: packed RGB as BGRA, NV12 at the
-    /// session's range.
+    /// `frame`'s CPU pixels in a new pixel buffer VideoToolbox takes: packed RGB as BGRA, NV12 at
+    /// the session's range. The encoder may still read the last frame's buffer.
     fn stage_cpu(&mut self, frame: &CapturedFrame) -> Result<CFRetained<CVPixelBuffer>> {
         let (w, h) = (frame.width as usize, frame.height as usize);
         let nv12 = frame.format == PixelFormat::Nv12;
@@ -528,13 +554,7 @@ impl VtEncoder {
             (true, false) => kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             (false, _) => kCVPixelFormatType_32BGRA,
         };
-        if self.staging.as_ref().is_none_or(|s| s.format != format) {
-            self.staging = Some(Staging {
-                format,
-                buffer: new_pixel_buffer(w, h, format)?,
-            });
-        }
-        let buffer = self.staging.as_ref().expect("staged above").buffer.clone();
+        let buffer = new_pixel_buffer(w, h, format)?;
         if nv12 {
             let FramePayload::Cpu(bytes) = &frame.payload else {
                 bail!("stage a CPU frame: the payload holds no CPU pixels");
@@ -746,6 +766,21 @@ unsafe fn parameter_sets(
     Ok(len_size as usize)
 }
 
+/// Tag an RGB buffer with the curve an SDR session signals. VideoToolbox converts between the
+/// two when they differ: an sRGB tag darkens mid grey by 10 codes. Every host sends the desktop's
+/// own codes.
+fn tag_bt709_curve(buffer: &CVPixelBuffer) {
+    // SAFETY: a live buffer the encoder has not been given yet; static keys and values.
+    unsafe {
+        buffer.remove_attachment(kCVImageBufferCGColorSpaceKey);
+        buffer.set_attachment(
+            kCVImageBufferTransferFunctionKey,
+            kCVImageBufferTransferFunction_ITU_R_709_2,
+            CVAttachmentMode::ShouldPropagate,
+        );
+    }
+}
+
 /// An IOSurface-backed pixel buffer, so VideoToolbox reads it without a copy of its own.
 fn new_pixel_buffer(w: usize, h: usize, format: u32) -> Result<CFRetained<CVPixelBuffer>> {
     // An empty dictionary asks for default IOSurface properties.
@@ -780,21 +815,6 @@ fn copy_into(buffer: &CVPixelBuffer, planes: &[(&[u8], usize, usize)]) -> Result
     // source plane and the destination's bytes-per-row times its height.
     unsafe {
         let status = CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags(0));
-        /// Tag an RGB buffer with the curve an SDR session signals. VideoToolbox converts between the
-        /// two when they differ: an sRGB tag darkens mid grey by 10 codes. Every host sends the desktop's
-        /// own codes.
-        fn tag_bt709_curve(buffer: &CVPixelBuffer) {
-            // SAFETY: a live buffer the encoder has not been given yet; static keys and values.
-            unsafe {
-                buffer.remove_attachment(kCVImageBufferCGColorSpaceKey);
-                buffer.set_attachment(
-                    kCVImageBufferTransferFunctionKey,
-                    kCVImageBufferTransferFunction_ITU_R_709_2,
-                    CVAttachmentMode::ShouldPropagate,
-                );
-            }
-        }
-
         ensure!(
             status == 0,
             "CVPixelBufferLockBaseAddress: CVReturn {status}"
@@ -877,6 +897,7 @@ impl Encoder for VtEncoder {
             bail!("VTCompressionSessionEncodeFrame: OSStatus {status}");
         }
         self.seq += 1;
+        self.session.sent += 1;
         self.pending.push_back(Pending {
             seq,
             pts_ns: frame.pts_ns,
@@ -993,7 +1014,12 @@ impl Encoder for VtEncoder {
     }
 
     fn flush(&mut self) -> Result<()> {
-        // SAFETY: a live session; completes every pending frame before it returns.
+        let session = &self.session;
+        ensure!(
+            session.shared.settled(session.sent, SETTLE),
+            "VideoToolbox did not return every frame within {SETTLE:?}"
+        );
+        // SAFETY: a live session that owes nothing, so completing it returns at once.
         let status = unsafe { self.session.vt.complete_frames(kCMTimeInvalid) };
         ensure!(
             status == 0,
@@ -1066,7 +1092,7 @@ pub(crate) fn opens(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> Option
         }
         Err(e) => {
             tracing::debug!(?codec, ten_bit, ?chroma, error = %format!("{e:#}"), "VideoToolbox refused a profile");
-            false
+            Some(false)
         }
     }
 }
