@@ -91,6 +91,10 @@ number is never reused.
     wait_idle_nolock waits for its own queues under the queue lock, and
     Context::destroy_device does not idle the device. An owned device waits
     as before.
+  0022-report-gpu-errors.patch — encode_gpu returns the error of a failed
+    submit and the packetize calls the error of a failed wait, which upstream
+    only logs. On Windows the packetize wait ends after 1.5 s.
+    pyrowave_encoder_encode_is_ready says whether a teardown can return.
 
 Retired (upstream carries the fix):
   0003 devel-encode-16bit-read — pyrowave a62f374 (2026-10-03) sizes the devel

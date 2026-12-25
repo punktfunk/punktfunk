@@ -636,6 +636,13 @@ pyrowave_encoder_compute_block_active_words(pyrowave_encoder encoder,
 PYROWAVE_PUBLIC_API pyrowave_result
 pyrowave_encoder_set_next_sequence(pyrowave_encoder encoder, uint32_t sequence);
 
+// PUNKTFUNK LOCAL EXTENSION (patches/0022-report-gpu-errors.patch), not upstream.
+// Does not wait. True when the last encode has left the GPU or the device is lost: destroying the
+// encoder and its device then returns. False while the encode runs, or when its submit failed and
+// the GPU will never finish it: destroying either may then never return.
+PYROWAVE_PUBLIC_API bool
+pyrowave_encoder_encode_is_ready(pyrowave_encoder encoder);
+
 // Implementation ensures GPU is idle before destroying objects.
 PYROWAVE_PUBLIC_API void
 pyrowave_encoder_destroy(pyrowave_encoder encoder);

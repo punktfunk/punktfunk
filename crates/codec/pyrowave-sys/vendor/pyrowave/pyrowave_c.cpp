@@ -1140,6 +1140,25 @@ static void pyrowave_device_signal_semaphore(Device *device, CommandBuffer::Type
 	}
 }
 
+// PUNKTFUNK LOCAL PATCH (patches/0022-report-gpu-errors.patch), not upstream. How long a
+// packetize call waits for the GPU. Windows encodes on a session's own thread, whose watchdog
+// calls a stall after 2 s.
+#ifdef _WIN32
+static constexpr uint64_t encode_wait_ns = 1500ull * 1000 * 1000;
+#else
+static constexpr uint64_t encode_wait_ns = UINT64_MAX;
+#endif
+
+// Waits for the last encode. On an error the bitstream is not that encode's.
+static pyrowave_result wait_for_encode(pyrowave_encoder encoder)
+{
+	auto &fence = encoder->contexts[encoder->context].queued_fence;
+	VkResult waited = fence ? fence->wait(encode_wait_ns) : VK_SUCCESS;
+	if (waited == VK_TIMEOUT)
+		return PYROWAVE_TIMEOUT;
+	return waited == VK_SUCCESS ? PYROWAVE_SUCCESS : PYROWAVE_ERROR_GENERIC;
+}
+
 static pyrowave_result
 pyrowave_encoder_encode_gpu_inner(pyrowave_encoder encoder,
                                   const pyrowave_gpu_sync_operation *acquire,
@@ -1274,6 +1293,15 @@ pyrowave_encoder_encode_gpu_inner(pyrowave_encoder encoder,
 	}
 
 	pyrowave_device_signal_semaphore(device, encoder->pyro_device->queue_type, release);
+
+	// PUNKTFUNK (patch 0022): the buffers still hold the frame before. Without them the packetize
+	// calls fail; the fence stays, for pyrowave_encoder_encode_is_ready.
+	if (device->take_submit_error() != VK_SUCCESS)
+	{
+		context.queued_meta.reset();
+		context.queued_bitstream.reset();
+		return PYROWAVE_ERROR_GENERIC;
+	}
 
 	return PYROWAVE_SUCCESS;
 }
@@ -1679,8 +1707,8 @@ pyrowave_encoder_compute_num_packets_with_padding(
 	Util::set_thread_logging_interface(&null_logger);
 
 	auto &context = encoder->contexts[encoder->context];
-	if (context.queued_fence)
-		context.queued_fence->wait();
+	if (auto waited = wait_for_encode(encoder))
+		return waited;
 
 	if (!context.queued_meta)
 		return PYROWAVE_ERROR_GENERIC;
@@ -1709,8 +1737,8 @@ pyrowave_encoder_compute_num_critical_packets(
 	if (bands < 0 || bands > 4)
 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
 
-	if (context.queued_fence)
-		context.queued_fence->wait();
+	if (auto waited = wait_for_encode(encoder))
+		return waited;
 
 	if (!context.queued_meta)
 		return PYROWAVE_ERROR_GENERIC;
@@ -1730,8 +1758,8 @@ pyrowave_encoder_packetize_with_padding(
 
 	auto &context = encoder->contexts[encoder->context];
 
-	if (context.queued_fence)
-		context.queued_fence->wait();
+	if (auto waited = wait_for_encode(encoder))
+		return waited;
 
 	if (!context.queued_meta || !context.queued_bitstream)
 		return PYROWAVE_ERROR_GENERIC;
@@ -1755,8 +1783,8 @@ pyrowave_encoder_get_mapped_raw_bitstream(
 
 	auto &context = encoder->contexts[encoder->context];
 
-	if (context.queued_fence)
-		context.queued_fence->wait();
+	if (auto waited = wait_for_encode(encoder))
+		return waited;
 
 	if (!context.queued_meta || !context.queued_bitstream)
 		return PYROWAVE_ERROR_GENERIC;
@@ -1790,8 +1818,8 @@ pyrowave_encoder_compute_block_active_words(pyrowave_encoder encoder,
 
 	auto &context = encoder->contexts[encoder->context];
 
-	if (context.queued_fence)
-		context.queued_fence->wait();
+	if (auto waited = wait_for_encode(encoder))
+		return waited;
 
 	if (!context.queued_meta)
 		return PYROWAVE_ERROR_GENERIC;
@@ -1812,6 +1840,13 @@ pyrowave_encoder_packetize(pyrowave_encoder encoder, pyrowave_packet *packets, s
 void pyrowave_encoder_set_ycbcr_scaling_factor(pyrowave_encoder encoder, float factor)
 {
 	encoder->ycbcr_scaling_factor = factor;
+}
+
+// PUNKTFUNK LOCAL EXTENSION (patches/0022-report-gpu-errors.patch), not upstream.
+bool pyrowave_encoder_encode_is_ready(pyrowave_encoder encoder)
+{
+	auto &fence = encoder->contexts[encoder->context].queued_fence;
+	return !fence || fence->wait(0) != VK_TIMEOUT;
 }
 
 // PUNKTFUNK LOCAL EXTENSION (patches/0007-encoder-sequence-override.patch), not upstream.
@@ -2320,7 +2355,8 @@ pyrowave_decoder_decode_cpu_buffer_complete(pyrowave_decoder decoder, const pyro
 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
 
 	auto *device = decoder->device;
-	context.fence->wait();
+	if (context.fence->wait() != VK_SUCCESS)
+		return PYROWAVE_ERROR_GENERIC;
 
 	for (int plane = 0; plane < 3; plane++)
 	{
