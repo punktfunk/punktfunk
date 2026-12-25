@@ -210,7 +210,7 @@ host runs SteamVR for it, and a driver there tells SteamVR that headset is plugg
 
 **Headset description**: what the client's hello says about its headset, so the driver can
 describe it to SteamVR: each eye's projection and offset, the panel's refresh rates, its peak
-over SDR white, and whether it tracks gaze.
+over SDR white, whether it tracks gaze, and the strongest shape the client reads.
 
 **VR state**: the datagram from client to host with the newest of everything the client tracks:
 head, hands, gaze and controllers. A **complete** one leaves at every refresh, and what it lacks
@@ -241,8 +241,20 @@ newest pulse and the trigger effect. It repeats, so the next one heals a lost on
 
 **Frame trailer**: the last 64 bytes of every unit on a VR session's first video stream; no
 other stream carries one. It carries the
-frame's render pose and the time it was predicted for, whether gaze is wanted, and a check that
-tells it from other bytes. The client takes it off before decoding.
+frame's render pose and the time it was predicted for, whether gaze is wanted, the frame's shape,
+and a check that tells it from other bytes. The client takes it off before decoding.
+
+**Shape** (of a VR picture): two numbers from 0 to 1, one for each axis, that say how strongly the
+picture is squeezed towards its rim. At 0 the picture is **flat**: even in tangents, and a tangent
+says how far to the side a point lies at one metre ahead. That is no flat game's picture. At 1 the
+picture follows the headset's lens. Both eyes share one shape.
+
+**Squeeze**: the step in which the VR driver draws the game's picture into the stream with a shape.
+In the middle each of the game's pixels can keep a stream pixel of its own. At the rim many of
+them share one.
+
+**Strongest shape**: the largest number the client reads on each axis. The client takes a frame
+whose shape is over it as flat. A client that names none gets flat pictures.
 
 **Gaze wanted**: one bit of the frame trailer, with which the host asks for the player's gaze. A
 client sends gaze only while the newest trailer has the bit set and came within the last second, and

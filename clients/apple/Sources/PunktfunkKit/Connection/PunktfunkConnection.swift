@@ -1129,7 +1129,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// not say.
     public private(set) var screenRoleReason = ScreenRoleReason.asAsked
 
-    /// The size the host renders each eye at, as it answered `vrHeadset`; nil in a session
+    /// The size of an eye in the stream, as the host answered `vrHeadset`; nil in a session
     /// without VR. As it started.
     public private(set) var vrEyeSize: (width: UInt32, height: UInt32)?
 

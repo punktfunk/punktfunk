@@ -26,7 +26,7 @@ use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::registry::VR_MODEL_PSVR2_SENSE;
 use punktfunk_core::quic::v2::vr::{
     button, plays, BodyPose, Controller, DynamicRange, Eye, Eyes, Head, Moment, Power, State,
-    Tracking, Vec3, VrHeadset,
+    Tracking, Vec3, VrHeadset, FLAT,
 };
 use punktfunk_core::quic::{
     wall_clock_ns, Codec, CodecPreference, CODEC_HEVC, CODEC_PYROWAVE, VIDEO_CAP_10BIT,
@@ -238,6 +238,7 @@ fn main() {
         refresh_mhz: vec![90_000, 120_000],
         peak_over_sdr_white: if hdr { HDR_PEAK } else { 1.0 },
         gaze: look.is_some(),
+        strongest_shape: FLAT,
     };
     let started = Instant::now();
     let client = match NativeClient::connect(ConnectParams {

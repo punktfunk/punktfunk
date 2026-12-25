@@ -576,6 +576,7 @@ mod tests {
             vsync_to_photons_ns: 0,
             ipd_m: 0.063,
             projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+            strongest_shape: pf_vr_proto::shape::FLAT,
         }
     }
 

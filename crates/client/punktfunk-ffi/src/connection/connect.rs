@@ -890,6 +890,10 @@ pub struct PunktfunkConnectOpts {
     /// The 16-byte token [`punktfunk_connection_joined`] gave at the last connect to this host,
     /// or null. The host lets a device that has it in without asking its operator.
     pub invite_rejoin: *const u8,
+    /// The strongest shape this caller reads, for [`PunktfunkVrRenderPose::shape`]: along x and
+    /// along y, each from 0 to 1, else the connect fails with `INVALID_ARG`. Zero, which a
+    /// shorter prefix defaults to, asks for flat pictures. Read only with `vr_headset`.
+    pub vr_strongest_shape: [f32; 2],
 }
 
 /// [`PunktfunkProfileUnlock::kind`]: the account password as typed.
@@ -1083,7 +1087,7 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     #[cfg(target_pointer_width = "64")]
     assert!(
-        size_of::<PunktfunkConnectOpts>() == 384
+        size_of::<PunktfunkConnectOpts>() == 392
             && offset_of!(PunktfunkConnectOpts, video_fit) == 100
             && offset_of!(PunktfunkConnectOpts, delivery_flags) == 121
             && offset_of!(PunktfunkConnectOpts, profile_id) == 128
@@ -1106,11 +1110,12 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, vr_projection) == 264
             && offset_of!(PunktfunkConnectOpts, vr_headset) == 356
             && offset_of!(PunktfunkConnectOpts, invite_server) == 360
+            && offset_of!(PunktfunkConnectOpts, vr_strongest_shape) == 384
             && size_of::<PunktfunkProfileUnlock>() == 40
     );
     #[cfg(target_pointer_width = "32")]
     assert!(
-        size_of::<PunktfunkConnectOpts>() == 292
+        size_of::<PunktfunkConnectOpts>() == 300
             && offset_of!(PunktfunkConnectOpts, video_fit) == 72
             && offset_of!(PunktfunkConnectOpts, delivery_flags) == 85
             && offset_of!(PunktfunkConnectOpts, profile_id) == 92
@@ -1133,6 +1138,7 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, vr_projection) == 184
             && offset_of!(PunktfunkConnectOpts, vr_headset) == 276
             && offset_of!(PunktfunkConnectOpts, invite_server) == 280
+            && offset_of!(PunktfunkConnectOpts, vr_strongest_shape) == 292
             && size_of::<PunktfunkProfileUnlock>() == 24
     );
 };
@@ -1211,6 +1217,7 @@ impl Default for PunktfunkConnectOpts {
             invite_server: ptr::null(),
             invite_code: ptr::null(),
             invite_rejoin: ptr::null(),
+            vr_strongest_shape: [0.0; 2],
         }
     }
 }
@@ -1617,8 +1624,9 @@ unsafe fn connect_params(
     })
 }
 
-/// The headset `o` describes, or none without `vr_headset`. A value that is not finite is
-/// `InvalidArg`: the host would refuse the description and run the session plain.
+/// The headset `o` describes, or none without `vr_headset`. A value that is not finite, and a
+/// strongest shape outside 0..=1, is `InvalidArg`: the host would refuse the description and run
+/// the session plain, or read no shape in it.
 #[cfg(feature = "quic")]
 fn vr_headset_of(
     o: &PunktfunkConnectOpts,
@@ -1630,6 +1638,7 @@ fn vr_headset_of(
     if !floats
         .chain([&o.vr_peak_over_sdr_white])
         .all(|f| f.is_finite())
+        || !punktfunk_core::quic::v2::vr::is_shape(&o.vr_strongest_shape)
     {
         return Err(PunktfunkStatus::InvalidArg);
     }
@@ -1648,6 +1657,7 @@ fn vr_headset_of(
             peak => peak,
         },
         gaze: o.vr_devices & PUNKTFUNK_VR_GAZE != 0,
+        strongest_shape: o.vr_strongest_shape,
     }))
 }
 
@@ -2406,6 +2416,7 @@ mod tests {
             refresh_mhz: vec![90_000, 120_000],
             peak_over_sdr_white: 1.0,
             gaze: true,
+            strongest_shape: [0.0; 2],
         };
         assert_eq!(vr(&o), Ok(Some(want.clone())));
         assert_eq!(
@@ -2422,6 +2433,36 @@ mod tests {
         assert_eq!(vr(&o), Err(PunktfunkStatus::InvalidArg));
         o.vr_peak_over_sdr_white = 4.0;
         assert_eq!(vr(&o).unwrap().unwrap().peak_over_sdr_white, 4.0);
+    }
+
+    /// The strongest shape reaches the dial. A caller whose `struct_size` ends before it, one of
+    /// ABI 107, still describes its headset and asks for flat pictures.
+    #[test]
+    fn connect_opts_carry_the_strongest_shape() {
+        let mut o = PunktfunkConnectOpts {
+            host: c"127.0.0.1".as_ptr(),
+            vr_headset: 1,
+            vr_strongest_shape: [1.0, 0.8],
+            ..Default::default()
+        };
+        let strongest = |o: &PunktfunkConnectOpts| {
+            // SAFETY: every pointer field is null or a live C-string literal.
+            let p = unsafe { connect_params(o) }?;
+            Ok(p.vr.expect("a headset").strongest_shape)
+        };
+        assert_eq!(strongest(&o), Ok([1.0, 0.8]));
+
+        o.struct_size = core::mem::offset_of!(PunktfunkConnectOpts, vr_strongest_shape) as u32;
+        // SAFETY: `o` is readable for more than the size it declares.
+        let older = unsafe { opts_prefix(&o) }.unwrap();
+        assert_eq!(strongest(&older), Ok([0.0; 2]));
+
+        for bad in [f32::NAN, f32::INFINITY, -0.1, 1.1] {
+            for shape in [[bad, 0.5], [0.5, bad]] {
+                o.vr_strongest_shape = shape;
+                assert_eq!(strongest(&o), Err(PunktfunkStatus::InvalidArg));
+            }
+        }
     }
 
     /// `profile_id` reaches the dial; one longer than the wire carries is no ask.

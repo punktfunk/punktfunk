@@ -37,7 +37,7 @@ int main(void) {
      * status, not a read. Only the `cargo test --test c_abi` build defines
      * PUNKTFUNK_FEATURE_QUIC; run.sh builds default features and skips this block. */
 #ifdef PUNKTFUNK_FEATURE_QUIC
-    if (sizeof(PunktfunkConnectOpts) != (sizeof(void *) == 8 ? 384u : 292u)
+    if (sizeof(PunktfunkConnectOpts) != (sizeof(void *) == 8 ? 392u : 300u)
         || offsetof(PunktfunkConnectOpts, video_fit) != (sizeof(void *) == 8 ? 100u : 72u)
         || offsetof(PunktfunkConnectOpts, delivery_flags) != (sizeof(void *) == 8 ? 121u : 85u)
         || offsetof(PunktfunkConnectOpts, profile_id) != (sizeof(void *) == 8 ? 128u : 92u)
@@ -58,6 +58,7 @@ int main(void) {
         || offsetof(PunktfunkConnectOpts, vr_projection) != (sizeof(void *) == 8 ? 264u : 184u)
         || offsetof(PunktfunkConnectOpts, vr_headset) != (sizeof(void *) == 8 ? 356u : 276u)
         || offsetof(PunktfunkConnectOpts, invite_server) != (sizeof(void *) == 8 ? 360u : 280u)
+        || offsetof(PunktfunkConnectOpts, vr_strongest_shape) != (sizeof(void *) == 8 ? 384u : 292u)
         || sizeof(PunktfunkVrState) != 336u || offsetof(PunktfunkVrState, head) != 24u
         || offsetof(PunktfunkVrState, eyes) != 192u || offsetof(PunktfunkVrState, left) != 232u
         || offsetof(PunktfunkVrState, eyes_ns) != 328u
@@ -66,7 +67,8 @@ int main(void) {
         || offsetof(PunktfunkVrController, reported_ns) != 16u
         || sizeof(PunktfunkVrOutput) != 32u || offsetof(PunktfunkVrOutput, trigger_effect) != 20u
         || sizeof(PunktfunkPsvr2Report) != 88u || offsetof(PunktfunkPsvr2Report, due_ns) != 80u
-        || sizeof(PunktfunkVrRenderPose) != 40u || sizeof(PunktfunkPsvr2Pose) != 72u
+        || sizeof(PunktfunkVrRenderPose) != 48u || offsetof(PunktfunkVrRenderPose, shape) != 40u
+        || sizeof(PunktfunkPsvr2Pose) != 72u
         || sizeof(PunktfunkPsvr2Gaze) != 84u || sizeof(PunktfunkPsvr2Distortion) != 36u
         || sizeof(PunktfunkProfileUnlock) != (sizeof(void *) == 8 ? 40u : 24u)
         || sizeof(PunktfunkScreen) != 24u || sizeof(PunktfunkScreenView) != 8u

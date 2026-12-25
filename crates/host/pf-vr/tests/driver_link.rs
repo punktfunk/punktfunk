@@ -9,6 +9,7 @@ use pf_vr::proto::msg::{
     OtherHeadset, Sender, SessionStart, MAX_MSG,
 };
 use pf_vr::proto::pose::{tracking, BodyPose, PoseSample};
+use pf_vr::proto::shape::FLAT;
 use pf_vr::proto::{monotonic_ns, seqpacket, MAX_POOL, VERSION, XB24, XB30};
 use pf_vr::{OtherVersion, PoolKind, SessionSpec, VrCapturer, VrServer};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
@@ -37,6 +38,7 @@ fn spec(depth: u32) -> SessionSpec {
             vsync_to_photons_ns: 0,
             ipd_m: 0.063,
             projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+            strongest_shape: FLAT,
         },
         fourcc: XB24,
         pool: PoolKind::Memfd,
@@ -317,6 +319,7 @@ impl Raw {
             dashboard,
             vr_pid,
             pose: fake_pose(frame),
+            shape: FLAT,
         }));
     }
 }
@@ -390,9 +393,11 @@ fn a_ready_for_a_buffer_the_host_holds_ends_the_link() {
 fn another_version_is_refused_with_its_reason() {
     let path = sock_path();
     let server = VrServer::bind(&path).unwrap();
-    let r = dial_as(&path, 99);
-    assert_eq!((r.reason, r.host_version), (refuse::VERSION, 6));
-    assert!(r.to_string().contains("install matching versions"), "{r}");
+    for theirs in [6, 99] {
+        let r = dial_as(&path, theirs);
+        assert_eq!((r.reason, r.host_version), (refuse::VERSION, 7));
+        assert!(r.to_string().contains("install matching versions"), "{r}");
+    }
     still_serves(&server, &path);
 }
 

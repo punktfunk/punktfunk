@@ -19,7 +19,7 @@ use punktfunk_core::quic::v2::hello::ServerHello;
 use punktfunk_core::quic::v2::registry::{FEATURE_VR, FEATURE_VR_OFFER, FEATURE_VR_RETIRED};
 use punktfunk_core::quic::v2::vr::{
     BodyPose, Controller, DynamicRange, Eye, Eyes, Hand, HandOutput, Head, Moment, State, Tracking,
-    VrAnswer, VrHeadset,
+    VrAnswer, VrHeadset, FLAT,
 };
 use std::time::{Duration, Instant};
 
@@ -187,7 +187,7 @@ fn refused_driver(version: u32) -> (Arc<AtomicBool>, Driver) {
     (stop, run)
 }
 
-/// The headset the client describes: 64 mm between the eyes.
+/// The headset the client describes: 64 mm between the eyes. The client reads every shape.
 fn headset() -> VrHeadset {
     VrHeadset {
         projection: [[-1.2, 1.0, -1.1, 1.1], [-1.0, 1.2, -1.1, 1.1]],
@@ -195,6 +195,7 @@ fn headset() -> VrHeadset {
         refresh_mhz: vec![90_000, 120_000],
         peak_over_sdr_white: 1.0,
         gaze: false,
+        strongest_shape: [1.0; 2],
     }
 }
 
@@ -243,9 +244,10 @@ fn turns_float(client: &NativeClient, float: &AtomicBool) -> Vec<(u8, bool)> {
 
 /// Read frames until `done` holds for one's number, whether it is HDR and its epoch, at most 900
 /// (ten seconds). Each frame is the fake driver's, its render pose is the one the driver reported
-/// for it, its target time on the session clock, it is in the range its epoch was told for, and an
-/// epoch starts with a keyframe. A client of a PyroWave stream takes the newest frame its queue
-/// has, so that keyframe may be one the queue skipped just before the epoch's first frame here.
+/// for it, its target time on the session clock, it is flat, it is in the range its epoch was told
+/// for, and an epoch starts with a keyframe. A client of a PyroWave stream takes the newest frame
+/// its queue has, so that keyframe may be one the queue skipped just before the epoch's first
+/// frame here.
 fn read(client: &NativeClient, mut done: impl FnMut(u64, bool, u8) -> bool) {
     let (mut last, mut behind) = (None, 0);
     for _ in 0..900 {
@@ -262,6 +264,7 @@ fn read(client: &NativeClient, mut done: impl FnMut(u64, bool, u8) -> bool) {
             (p.position, p.orientation),
             "frame {n}"
         );
+        assert_eq!(t.shape, FLAT, "frame {n}");
         let (hdr, format) = (t.range == DynamicRange::Pq, client.video_format());
         assert_eq!(
             (format.color.is_hdr(), format.bit_depth),
@@ -936,7 +939,8 @@ fn a_vr_session_ends_when_no_driver_returns() {
 }
 
 /// A rate that is not whole hertz reaches the driver and the client's own mode to the
-/// millihertz, and a whole one stays whole.
+/// millihertz, and a whole one stays whole. The driver is told no shape, though the client reads
+/// every one.
 #[test]
 fn a_vr_session_keeps_the_headsets_exact_rate() {
     if child("a_vr_session_keeps_the_headsets_exact_rate", true).is_some() {
@@ -961,12 +965,12 @@ fn a_vr_session_keeps_the_headsets_exact_rate() {
         while told.is_none() && Instant::now() < deadline {
             for event in link.poll().expect("the driver's link") {
                 if let Event::SessionStart(s) = event {
-                    told = Some(s.refresh_mhz);
+                    told = Some((s.refresh_mhz, s.strongest_shape));
                 }
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(told, Some(mhz), "what the driver is told");
+        assert_eq!(told, Some((mhz, FLAT)), "what the driver is told");
         leaves(client);
     }
     host.join().unwrap().unwrap();

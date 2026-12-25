@@ -72,7 +72,7 @@ extension VrPresenter: VrPresenting {
 
 /// A connection that came up, with its decoders and audio once started.
 protocol VrStreamLink: AnyObject, Sendable {
-    /// Each eye's render size as the host answered; nil when it answered without VR.
+    /// The size of an eye in the stream, as the host answered; nil when it answered without VR.
     var eyeSize: (width: UInt32, height: UInt32)? { get }
     var codec: VideoCodec { get }
     /// The rate the host answered with, in millihertz. A host with a cap for this device answers with

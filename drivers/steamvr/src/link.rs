@@ -340,6 +340,7 @@ mod tests {
                 vsync_to_photons_ns: 10_000_000,
                 ipd_m: 0.063,
                 projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+                strongest_shape: pf_vr_proto::shape::FLAT,
             },
             fourcc: XB24,
             pool: PoolKind::Memfd,

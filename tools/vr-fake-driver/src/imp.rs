@@ -243,6 +243,7 @@ fn hand_over(
         dashboard: opts.dashboard.load(Ordering::Relaxed),
         vr_pid: opts.vr_pid.load(Ordering::Relaxed),
         pose: fake_pose(frame),
+        shape: pf_vr_proto::shape::FLAT,
     };
     if link.ready(ready)? {
         report.ready.push((frame, generation, index));

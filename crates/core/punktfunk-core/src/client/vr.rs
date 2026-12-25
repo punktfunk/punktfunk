@@ -169,7 +169,7 @@ impl OutputReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::quic::v2::vr::{append_trailer, DynamicRange};
+    use crate::quic::v2::vr::{append_trailer, DynamicRange, FLAT};
 
     fn frame(index: u32, data: Vec<u8>) -> Frame {
         Frame {
@@ -193,6 +193,7 @@ mod tests {
             predicted_ns: 42,
             range: DynamicRange::Sdr,
             gaze_wanted: false,
+            shape: FLAT,
         }
     }
 

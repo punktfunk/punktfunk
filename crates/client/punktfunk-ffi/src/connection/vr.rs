@@ -230,6 +230,12 @@ pub struct PunktfunkVrRenderPose {
     pub gaze_wanted: u8,
     /// Zero.
     pub reserved: [u8; 2],
+    /// How strongly the frame's picture is squeezed towards its rim, along x and along y, each
+    /// from 0 to 1. 0 is flat: even in tangents from one edge of the eye's window to the other. A
+    /// tangent x lies in the picture where `x / sqrt(1 + shape² · x²)` lies between its values at
+    /// the two edges. The library does not compare it with the connect's `vr_strongest_shape`:
+    /// a caller takes a frame over that on either axis as flat.
+    pub shape: [f32; 2],
 }
 
 /// Everything one hand's controller shall play. [`punktfunk_connection_next_vr_output`] writes it
@@ -279,8 +285,9 @@ const _: () = {
             && offset_of!(PunktfunkVrState, eyes_ns) == VR_STATE_MIN_SIZE
     );
     assert!(
-        size_of::<PunktfunkVrRenderPose>() == 40
+        size_of::<PunktfunkVrRenderPose>() == 48
             && offset_of!(PunktfunkVrRenderPose, gaze_wanted) == 37
+            && offset_of!(PunktfunkVrRenderPose, shape) == 40
     );
     assert!(
         size_of::<PunktfunkVrOutput>() == 32
@@ -381,7 +388,7 @@ fn wire_state(s: &PunktfunkVrState) -> vr::State {
     }
 }
 
-/// The size each eye is rendered at, as the host answered the headset; `0`/`0` in a session
+/// The size of an eye in the stream, as the host answered the headset; `0`/`0` in a session
 /// without VR. Read once after the connect.
 ///
 /// # Safety
@@ -440,6 +447,7 @@ fn c_render_pose(t: &vr::FrameTrailer) -> PunktfunkVrRenderPose {
         range: t.range as u8,
         gaze_wanted: u8::from(t.gaze_wanted),
         reserved: [0; 2],
+        shape: t.shape,
     }
 }
 
@@ -704,12 +712,14 @@ mod tests {
             predicted_ns: 987_654_321,
             range: vr::DynamicRange::Pq,
             gaze_wanted: true,
+            shape: [0.25, 0.75],
         };
         let c = c_render_pose(&t);
         assert_eq!(c.predicted_ns, 987_654_321);
         assert_eq!(c.position, [1.0, 2.0, 3.0]);
         assert_eq!(c.orientation, [0.4, 0.5, 0.6, 0.7]);
         assert_eq!((c.range, c.gaze_wanted), (PUNKTFUNK_VR_RANGE_PQ, 1));
+        assert_eq!(c.shape, [0.25, 0.75]);
         let sdr = vr::FrameTrailer {
             range: vr::DynamicRange::Sdr,
             ..t
