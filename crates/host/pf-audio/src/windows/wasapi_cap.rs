@@ -221,6 +221,7 @@ impl Drop for LiveCapture {
             audio_control::restore_default_playback();
             audio_control::restore_default_recording();
             audio_control::restore_endpoint_channels();
+            audio_control::forget_levels();
             audio_control::release_idle_sink();
         }
     }
@@ -723,6 +724,14 @@ fn open_loopback(
                  count; set its speaker configuration in Windows' sound settings for surround");
         }
     }
+    // Nobody hears a silent sink or a seat's output on the host: its volume is only the stream's.
+    let sink = open.seat || silent_loopback(&dev_name, &dev_id);
+    let volume = audio_control::level_capture(&device, &dev_id, sink)
+        .inspect_err(|e| {
+            tracing::warn!(device = %dev_name, error = %format!("{e:#}"),
+                "capture level not set, the stream may be quiet");
+        })
+        .ok();
     let engine_hz = engine.as_ref().map(|f| f.get_samplespersec());
     let open_hz = settle_open_rate(engine_hz, rate_hz);
     match engine_hz {
@@ -788,6 +797,7 @@ fn open_loopback(
         engine_hz = engine.as_ref().map(|f| f.get_samplespersec()),
         engine_ch = engine.as_ref().map(|f| f.get_nchannels()),
         engine_bits = engine.as_ref().map(|f| f.get_bitspersample()),
+        volume,
         buffer_ms = used_period as f32 / 10_000.0,
         min_buffer_ms = min_period as f32 / 10_000.0,
         "audio loopback capturing");
@@ -1233,6 +1243,61 @@ mod tests {
         let mut g = LoopbackGaps::new(Some(44_100), 48_000);
         assert_eq!(g.packet(t, 0, 480, false, false), None);
         assert_eq!(g.next_index, 441);
+    }
+
+    /// A sink left at 25 % by the last stream captures at full level, and its slider still
+    /// sets the level while streaming.
+    #[test]
+    #[ignore = "needs Steam's streaming drivers and a stopped host service — run with --ignored"]
+    fn live_a_quiet_sink_captures_at_full_level() {
+        use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+        use windows::Win32::System::Com::CLSCTX_ALL;
+
+        wasapi::initialize_mta().ok().expect("CoInitializeEx (MTA)");
+        super::super::minted::ensure_blocking();
+        let open = || WasapiLoopbackCapturer::open(2, SAMPLE_RATE).expect("open the sink");
+        let mut cap = open();
+        let wiring = audio_control::last_wiring().expect("a wiring plan");
+        let (name, id) = wiring.loopback_render.expect("a loopback endpoint");
+        assert!(silent_loopback(&name, &id), "{name:?} is not a silent sink");
+        let set = |v: f32| {
+            let dev = super::super::pad_endpoint::open_wasapi_device(&id).expect("the sink");
+            // SAFETY: live IMMDevice on this COM-initialized thread; null event context.
+            unsafe {
+                let vol: IAudioEndpointVolume =
+                    dev.as_immdevice().Activate(CLSCTX_ALL, None).unwrap();
+                vol.SetMasterVolumeLevelScalar(v, std::ptr::null()).unwrap();
+            }
+        };
+        // Plays the 0.5 tone for its length and returns the captured peak of the second half.
+        let peak = |cap: &mut WasapiLoopbackCapturer| {
+            let tone_id = id.clone();
+            let tone = thread::spawn(move || {
+                wasapi::initialize_mta().ok().unwrap();
+                let dev = super::super::pad_endpoint::open_wasapi_device(&tone_id).unwrap();
+                let stop = AtomicBool::new(false);
+                super::super::pad_capture::play_tone(&dev, 2, None, |_| true, 2, 440.0, &stop)
+            });
+            thread::sleep(Duration::from_millis(1_000));
+            cap.drain();
+            let until = Instant::now() + Duration::from_millis(500);
+            let mut peak = 0f32;
+            while Instant::now() < until {
+                let chunk = cap.next_chunk_within(Duration::from_millis(50)).unwrap();
+                peak = chunk.iter().fold(peak, |p, s| p.max(s.abs()));
+            }
+            tone.join().unwrap().expect("play the tone");
+            peak
+        };
+
+        set(0.25);
+        let turned_down = peak(&mut cap);
+        drop(cap);
+        let mut cap = open();
+        let next_stream = peak(&mut cap);
+        println!("slider at 25 %: {turned_down:.3}, next stream: {next_stream:.3}");
+        assert!(turned_down < 0.1, "the slider sets the live stream's level");
+        assert!(next_stream > 0.45, "the next stream starts at full level");
     }
 
     /// Live loopback round trip on the default render endpoint.

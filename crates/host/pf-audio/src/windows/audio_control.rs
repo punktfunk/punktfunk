@@ -899,6 +899,53 @@ pub fn restore_endpoint_channels() {
     }
 }
 
+/// Endpoints [`level_capture`] already treated in this capture. Cleared by [`forget_levels`].
+static LEVELED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Start a capture of `id` at full level, once per capture. The host's own session on the
+/// endpoint scales the loopback, so it goes to 1.0. With `sink`, so does the endpoint's volume:
+/// Valve's driver has no volume control, Windows then scales the mix ahead of the loopback tap
+/// and keeps the level between streams. A slider moved while streaming still sets the stream's
+/// level, as on Linux. Returns the endpoint's volume, 0.0..=1.0.
+pub fn level_capture(device: &wasapi::Device, id: &str, sink: bool) -> Result<f32> {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::IAudioSessionManager;
+    use windows::Win32::System::Com::CLSCTX_ALL;
+
+    let dev = device.as_immdevice();
+    // SAFETY: activation of a live IMMDevice on its own COM-initialized thread; the interface is
+    // owned and dropped here.
+    let volume: IAudioEndpointVolume = unsafe { dev.Activate(CLSCTX_ALL, None) }?;
+    // SAFETY: a plain read on that live interface.
+    let was = unsafe { volume.GetMasterVolumeLevelScalar() }?;
+    let mut leveled = LEVELED.lock().unwrap();
+    if leveled.iter().any(|l| l == id) {
+        return Ok(was);
+    }
+    // SAFETY: as above; a null session GUID is this process's default session, the one
+    // `initialize_client(.., None)` joins, and a null event context is documented as accepted.
+    unsafe {
+        if sink {
+            volume.SetMasterVolumeLevelScalar(1.0, std::ptr::null())?;
+        }
+        let sessions: IAudioSessionManager = dev.Activate(CLSCTX_ALL, None)?;
+        sessions
+            .GetSimpleAudioVolume(None, 0)?
+            .SetMasterVolume(1.0, std::ptr::null())?;
+    }
+    leveled.push(id.to_string());
+    if !sink || was >= 1.0 {
+        return Ok(was);
+    }
+    tracing::info!(was, "desktop-audio sink volume raised to full");
+    Ok(1.0)
+}
+
+/// Last capture out: the next one starts at full level again.
+pub fn forget_levels() {
+    LEVELED.lock().unwrap().clear();
+}
+
 /// Open by endpoint id. Goes through [`super::pad_endpoint::open_wasapi_device`]
 /// so every caller shares one resolution path (see that helper).
 pub fn open_endpoint(ep: &Endpoint) -> Result<wasapi::Device> {

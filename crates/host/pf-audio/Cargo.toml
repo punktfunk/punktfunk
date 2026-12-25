@@ -64,6 +64,8 @@ windows = { version = "0.62", features = [
     # IMMDevice + IPropertyStore stamp the DualSense identity onto minted endpoints; PROPVARIANT
     # lives in StructuredStorage and is gated on Variant.
     "Win32_Media_Audio",
+    # IAudioEndpointVolume: the streaming sink's level (audio_control.rs).
+    "Win32_Media_Audio_Endpoints",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
