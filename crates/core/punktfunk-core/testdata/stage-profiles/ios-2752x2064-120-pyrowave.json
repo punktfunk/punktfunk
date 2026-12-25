@@ -6,7 +6,8 @@
     "encoder": "pyrowave",
     "width": 2752,
     "height": 2064,
-    "refresh_hz": 120
+    "refresh_hz": 120,
+    "encoder_pipelined": false
   },
   "sessions": 1,
   "length_ms": 285340,

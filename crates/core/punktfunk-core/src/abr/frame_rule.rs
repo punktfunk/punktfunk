@@ -42,8 +42,8 @@ const CUT_LEAST: f64 = 0.5;
 const PORT_PART: f64 = 0.9;
 /// Pace of a fixed rate over that rate, so that a frame leaves within its interval.
 const FIXED_PACE: f64 = 1.5;
-/// Part of `T` a smaller frame has to save to be faster, times the part of the size that is gone.
-/// Less is scatter.
+/// Part of a frame's time, or of `T` if that is longer, that a smaller frame has to save to be
+/// faster, times the part of the size that is gone. Less is scatter.
 const FASTER: f64 = 0.15;
 /// Rise of a stage's delay over its least, in `T`, that means a frame waits for the one before it.
 /// Healthy pipelines step up by less.
@@ -57,7 +57,7 @@ const CARRIED_REACH: f64 = 2.0;
 /// The carried size of the newest frames: an encoder that stays at half its target still has some
 /// that are bigger.
 const CARRIED_PERCENTILE: f64 = 0.9;
-/// How long a cut that did not help waits for the next one, so that the dip of each is rare.
+/// How long cuts that did not help wait for the next one, so that their dip is rare.
 const RETRY_US: f64 = 10e6;
 /// Budget away from the encoder's target before a new target is worth its cost.
 const TARGET_BAND: f64 = 0.1;
@@ -414,13 +414,17 @@ struct Done {
     time_us: f64,
 }
 
-/// A smaller size on trial, with the usual frame and the sizes before it.
+/// A smaller size on trial, with the usual frame before it and the sizes to go back to.
 #[derive(Clone, Debug)]
 struct Trial {
     bytes: f64,
     time_us: f64,
     cap: f64,
     carried: f64,
+    /// The size before this one was no faster than twice itself.
+    missed: bool,
+    /// What waited a second before `end_us`.
+    backlog_us: f64,
     end_us: f64,
 }
 
@@ -430,8 +434,9 @@ struct Trial {
 /// limited. Its limit is a cap that a backlog lowers, and never more than twice the size that was
 /// carried.
 ///
-/// A cut for a backlog is a [`Trial`]. Where the smaller size is no faster, the size was not the
-/// cause.
+/// A cut for a backlog is a [`Trial`], and each trial after it halves the size again while frames
+/// still wait. Where two sizes in a row are no faster, the size is not the cause: the stage is
+/// slow, and gets its size back until the next try.
 #[derive(Clone, Debug)]
 struct Work {
     /// The last second's frames.
@@ -513,6 +518,10 @@ impl Work {
             self.carried = self.carried.max(size.min(most));
         }
         self.mark_us = self.mark_us.min(backlog_us);
+        if self.slow && self.trial.is_none() && c.now_us >= self.hold_end_us {
+            // What waits in a full stage rises no further, so any backlog starts the next try.
+            self.mark_us = 0.0;
+        }
         // What waits behind one long frame gets less with every frame, at any size.
         let all = self.delays.iter().map(|d| d[0]);
         let drains = self.delays.back().map(|d| d[0]) < percentile(all, 0.5);
@@ -522,7 +531,7 @@ impl Work {
             self.judge(c, trial, backlog_us, grows);
         } else if grows {
             self.mark(backlog_us);
-            self.back_up(c);
+            self.back_up(c, backlog_us);
         } else if keeps_up {
             self.step_up(c);
         }
@@ -574,7 +583,7 @@ impl Work {
     }
 
     /// Frames back up. Ones far under the limit are not what makes them.
-    fn back_up(&mut self, c: &Clock) {
+    fn back_up(&mut self, c: &Clock, backlog_us: f64) {
         if c.now_us < self.hold_end_us && self.slow {
             return;
         }
@@ -584,12 +593,26 @@ impl Work {
             self.slow |= self.mark_us >= c.interval_us;
             return;
         }
-        let time_us = median(newest(), |f| f.time_us);
+        self.shrink(c, backlog_us, self.cap, self.carried, false);
+    }
+
+    /// The newest frames' mean time. In a stage that works on several at once they come out in
+    /// bunches, and only their sum says how fast it is.
+    fn pace_us(&self, c: &Clock) -> f64 {
+        let newest = self.recent.iter().rev().take(c.half);
+        newest.map(|f| f.time_us).sum::<f64>() / c.half as f64
+    }
+
+    /// Tries half the size. `cap` and `carried` hold again if that does not help.
+    fn shrink(&mut self, c: &Clock, backlog_us: f64, cap: f64, carried: f64, missed: bool) {
+        let bytes = median(self.recent.iter().rev().take(c.half), |f| f.bytes);
         self.trial = Some(Trial {
             bytes,
-            time_us,
-            cap: self.cap,
-            carried: self.carried,
+            time_us: self.pace_us(c),
+            cap,
+            carried,
+            missed,
+            backlog_us,
             end_us: c.now_us + USE_US,
         });
         self.cap = CUT_LEAST * bytes;
@@ -611,45 +634,48 @@ impl Work {
         if STAGE_RAISE * biggest > t.bytes && !over {
             return;
         }
-        let part = median(newest(), |f| f.bytes) / t.bytes;
-        let clear_us = FASTER * c.interval_us * (1.0 - part);
-        let faster = t.time_us - median(newest(), |f| f.time_us) > clear_us;
         let drained = backlog_us < BACKED_UP * c.interval_us;
         if !(drained || grows || over) {
             return;
         }
-        if faster && !drained && !grows {
-            // The cut helps, and what waits needs longer to drain at the smaller size.
+        if over && !drained && t.backlog_us - backlog_us > BACKED_UP * c.interval_us {
+            // What waits gets less, and needs longer to drain.
             self.trial = Some(Trial {
-                cap: t.bytes / STAGE_RAISE,
+                backlog_us,
+                end_us: c.now_us + USE_US,
                 ..t
             });
             return;
         }
-        match (faster, drained) {
+        let part = median(newest(), |f| f.bytes) / t.bytes;
+        let saved_us = t.time_us - self.pace_us(c);
+        let clear_us = FASTER * t.time_us.max(c.interval_us) * (1.0 - part);
+        let faster = STAGE_RAISE * part <= 1.0 && saved_us > clear_us;
+        let helped = faster || drained && t.time_us > c.interval_us;
+        let stands = t.bytes / STAGE_RAISE;
+        self.mark(backlog_us);
+        match (helped, drained) {
             (true, true) => {
                 self.trial = None;
-                self.cap = t.bytes / STAGE_RAISE;
+                self.cap = stands;
                 self.hold(c, 2.0);
-            }
-            (true, false) => {
-                self.end_trial();
-                self.back_up(c);
             }
             // One long frame made the others wait, and that passes at any size.
             (false, true) => self.end_trial(),
+            (true, false) => self.shrink(c, backlog_us, stands, self.carried, false),
+            (false, false) if !t.missed => self.shrink(c, backlog_us, t.cap, t.carried, true),
             (false, false) => {
                 self.end_trial();
                 self.slow = true;
                 self.hold_end_us = c.now_us + RETRY_US;
             }
         }
-        self.mark(backlog_us);
     }
 
-    /// The cap takes no step up for `times` as long as last time.
+    /// The cap takes no step up for `times` as long as last time, and no less than a backlog takes
+    /// to show.
     fn hold(&mut self, c: &Clock, times: f64) {
-        self.hold_us = (times * self.hold_us).clamp(c.window_us(), HOLD_MAX_US);
+        self.hold_us = (times * self.hold_us).clamp(USE_US, HOLD_MAX_US);
         self.hold_end_us = c.now_us + self.hold_us;
     }
 }
@@ -1601,6 +1627,45 @@ mod tests {
     fn a_backlog_of_tiny_frames_leaves_the_limit() {
         assert!(after_a_backlog(1.0).0 < 40.0 * T, "full frames are cut");
         assert_eq!(after_a_backlog(0.05), (f64::INFINITY, true), "tiny frames");
+    }
+
+    /// A stage that takes a little over an interval at every size. Three intervals of work wait in
+    /// it at most, and then the host skips a tick now and then.
+    #[test]
+    fn a_full_stage_is_tried_again() {
+        let mut work = Work::new(40.0 * T);
+        let (mut ready_us, mut out_us) = (0.0, 0.0);
+        let (mut tries, mut before) = (vec![], false);
+        for _ in 0..60 * 30 {
+            ready_us += T;
+            let skips = out_us - ready_us > 3.0 * T;
+            ready_us += if skips { T } else { 0.0 };
+            out_us = 1.05 * T + ready_us.max(out_us);
+            let c = Clock {
+                now_us: out_us,
+                interval_us: T,
+                half: 4,
+                budget: work.limit,
+                opening: 40.0 * T,
+                last_sent: 0,
+            };
+            let done = Done {
+                at_us: out_us,
+                bytes: work.limit.min(40.0 * T),
+                time_us: 1.05 * T,
+            };
+            work.finished(&c, done, ready_us, out_us - ready_us);
+            // A try is two sizes, one trial after the other.
+            let on_trial = work.trial.is_some();
+            if on_trial && !before {
+                tries.push(out_us);
+            }
+            before = on_trial;
+            let restored = work.slow && work.cap == f64::INFINITY;
+            assert!(tries.is_empty() || on_trial || restored);
+        }
+        assert_eq!(tries.len(), 3, "{tries:?}");
+        assert!(tries.windows(2).all(|t| t[1] - t[0] > RETRY_US));
     }
 
     /// Frames `from..to`, big and small in turn, over a link that takes `cost` per byte, through a
