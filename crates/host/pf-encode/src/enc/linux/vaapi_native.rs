@@ -778,7 +778,8 @@ pub(crate) const INTEL_PLANAR_TILED: [u64; 2] = [0x0100_0000_0000_0009, 0x0100_0
 /// Intel's shader encoder reads its source as tiled: the driver copies a LINEAR NV12 first and
 /// reads a LINEAR P010 as it lies, so a ten-bit offer has no LINEAR there. On the full
 /// entrypoint the proved tiled layouts lead. The low-power entrypoint reads LINEAR in place, and
-/// so does every other vendor, so those keep LINEAR alone. Cached per (node, codec, depth).
+/// so does every other vendor, so those keep LINEAR alone. Cached per (node, codec, depth)
+/// once a session has answered.
 pub(crate) fn planar_capture_modifiers(
     node: &std::path::Path,
     codec: Codec,
@@ -792,47 +793,58 @@ pub(crate) fn planar_capture_modifiers(
     let rdev = std::fs::metadata(node).map(|m| m.rdev()).unwrap_or(0);
     let key = (rdev, codec == Codec::H264, ten_bit);
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    // The lock guards the map, not the probe, as in `vaapi_capture_modifiers`.
-    let cached = cache
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&key)
-        .cloned();
-    if let Some(offer) = cached {
-        return offer;
+    let offer = cached_answer(cache, key, || {
+        let intel = pf_gpu::enumerate()
+            .iter()
+            .find(|g| g.handle.render_node.as_deref() == Some(node))
+            .is_some_and(|g| g.vendor_id == pf_gpu::VENDOR_INTEL);
+        let (tiled, linear) = if intel {
+            planar_layouts(node, codec, ten_bit)?
+        } else {
+            (false, true)
+        };
+        let mut offer = Vec::new();
+        if tiled {
+            offer.extend(
+                INTEL_PLANAR_TILED
+                    .into_iter()
+                    .filter(|&m| probe_planar_modifier(node, codec, ten_bit, m)),
+            );
+        }
+        if linear {
+            offer.push(0);
+        }
+        if tiled {
+            tracing::info!(
+                ?codec,
+                ten_bit,
+                ?offer,
+                "VAAPI: the full encode entrypoint reads a tiled planar capture in place"
+            );
+        }
+        Some(offer)
+    });
+    // With no session to ask, LINEAR is safe at eight bits. A ten-bit capture stays on packed
+    // RGB, which every session reads right.
+    offer.unwrap_or_else(|| if ten_bit { Vec::new() } else { vec![0] })
+}
+
+/// `cache`'s entry for `key`, else what `probe` answers. `None`, a probe that could not ask, is
+/// not kept: the next caller asks again. The lock guards the map, not the probe, so two first
+/// callers may both probe; their answers are the same.
+fn cached_answer<K: Eq + std::hash::Hash, V: Clone>(
+    cache: &std::sync::Mutex<std::collections::HashMap<K, V>>,
+    key: K,
+    probe: impl FnOnce() -> Option<V>,
+) -> Option<V> {
+    let map = || cache.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = map().get(&key).cloned();
+    if kept.is_some() {
+        return kept;
     }
-    let intel = pf_gpu::enumerate()
-        .iter()
-        .find(|g| g.handle.render_node.as_deref() == Some(node))
-        .is_some_and(|g| g.vendor_id == pf_gpu::VENDOR_INTEL);
-    let (tiled, linear) = match intel.then(|| planar_layouts(node, codec, ten_bit)) {
-        Some(Some(layouts)) => layouts,
-        _ => (false, true),
-    };
-    let mut offer = Vec::new();
-    if tiled {
-        offer.extend(
-            INTEL_PLANAR_TILED
-                .into_iter()
-                .filter(|&m| probe_planar_modifier(node, codec, ten_bit, m)),
-        );
-    }
-    if linear {
-        offer.push(0);
-    }
-    if tiled {
-        tracing::info!(
-            ?codec,
-            ten_bit,
-            ?offer,
-            "VAAPI: the full encode entrypoint reads a tiled planar capture in place"
-        );
-    }
-    cache
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key, offer.clone());
-    offer
+    let answer = probe()?;
+    map().insert(key, answer.clone());
+    Some(answer)
 }
 
 /// Whether an Intel session for `codec` at this depth is offered tiled layouts, on the full
@@ -1510,6 +1522,17 @@ mod tests {
             ..waves
         };
         assert_eq!(lose(Some(34), 9, off), None);
+    }
+
+    /// A probe that could not ask leaves the cache empty, so the next caller asks again. An
+    /// answer stays.
+    #[test]
+    fn a_probe_that_could_not_ask_is_not_remembered() {
+        let cache = std::sync::Mutex::new(std::collections::HashMap::new());
+        assert_eq!(cached_answer(&cache, 1, || None), None);
+        assert_eq!(cached_answer(&cache, 1, || Some(7)), Some(7));
+        assert_eq!(cached_answer(&cache, 1, || None), Some(7));
+        assert_eq!(cached_answer(&cache, 2, || Some(8)), Some(8));
     }
 
     /// A probe read back as painted passes; one cell off its level by more than the slack
