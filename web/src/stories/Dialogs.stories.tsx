@@ -1,7 +1,9 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect, useState } from "react";
 import { useDialogs } from "@/components/dialogs";
+import { ReportContent } from "@/components/report-dialog";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { m } from "@/paraglide/messages";
 
 /**
@@ -81,3 +83,18 @@ export const Plain: Story = { args: { kind: "plain" } };
 
 /** The prompt: a real labelled field, autofocused, Enter to submit. */
 export const Prompt: Story = { args: { kind: "prompt" } };
+
+/** The report on one finished stream, while its device's log is missing. */
+export const ReportWithoutDeviceLog: Story = {
+	render: () => (
+		<Dialog open>
+			<ReportContent
+				device="Steam Deck"
+				logSent={false}
+				working={false}
+				onDownload={() => {}}
+				formUrl="https://improve.unom.io/p/punktfunk/new?kind=bug"
+			/>
+		</Dialog>
+	),
+};

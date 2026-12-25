@@ -840,7 +840,8 @@ struct Session {
     /// Last times of these facts, for the visible line.
     silent_us: f64,
     behind_us: f64,
-    /// Stamp and bytes of the last second's frames, and whether each took half its budget.
+    /// Stamp and bytes of the last second's frames, and whether each took half of
+    /// [`Clock::applied`].
     used: VecDeque<(f64, f64, bool)>,
     /// In the order of the reasons.
     shown: [Shown; 8],
@@ -999,8 +1000,9 @@ impl Session {
         true
     }
 
-    /// Takes a silence's cuts and holds back when the first half window of reports after it shows
-    /// no loss and the old speed. The frames that waited left before the cut, at the old pace.
+    /// Takes a silence's cuts and holds back unless the first half window of reports after it shows
+    /// loss or a lower speed. Frames with too few packets to time show none. The frames that waited
+    /// left before the cut, at the old pace.
     fn end_silence(&mut self, half: usize) {
         let Some(before) = &mut self.before_silence else {
             return;
@@ -1012,7 +1014,7 @@ impl Session {
         let before = *before;
         self.before_silence = None;
         let mut newest = self.seen.iter().rev().take(half);
-        if newest.any(|s| s.lost > 0) || self.lateness.reads_slower(half) != Some(false) {
+        if newest.any(|s| s.lost > 0) || self.lateness.reads_slower(half) == Some(true) {
             return;
         }
         self.cost = Some(before.cost);
@@ -1197,7 +1199,8 @@ impl Session {
                 let ready_us = sent.start_us() - delay_us;
                 self.encoder.finished(&c, done, ready_us, delay_us);
             }
-            self.used.push_back((now_us, bytes, at_least_half));
+            self.used
+                .push_back((now_us, bytes, bytes >= 0.5 * c.applied));
         }
         self.busy_until_us = busy_until_us.max(start_us) + bytes * cost;
         self.flight.push_back(InFlight {
@@ -1868,6 +1871,51 @@ mod tests {
         let work = &mut host.sessions[0].decoder;
         (work.cap, work.hold_end_us) = (10.0 * T, f64::INFINITY);
         now(drive(host, 240..241, 0.004, 0))
+    }
+
+    /// The cost after a silence over the one before it. Frames of four packets waited it out, and
+    /// come with `first` of them in the first read and the others at `cost` a byte.
+    fn after_a_silence(first: f64, cost: f64) -> f64 {
+        let (mut host, before) = settled(0.08);
+        let known = before.cost.unwrap();
+        let mut sent = host.sessions[0].flight.back().unwrap().sent.clone();
+        let mut at_us = sent.end_us();
+        for index in 240..247 {
+            at_us += T;
+            let run = Run {
+                start_us: at_us,
+                bytes: 4.0 * PACKET,
+                pace: 1.0 / known,
+            };
+            (sent.index, sent.packets, sent.runs) = (index, 4, vec![run]);
+            host = step(host, ID, sent.end_us(), Fact::Sent(&sent)).0;
+        }
+        let cut = host.sessions[0].cost.unwrap();
+        assert!(cut > 1.5 * known, "{cut} after the silence");
+        at_us = sent.end_us();
+        for index in 240..244 {
+            let after_first = (4.0 - first) * PACKET;
+            let report = Report {
+                index,
+                first_us: Some(at_us),
+                last_us: at_us + after_first * cost,
+                after_first,
+                gap_us: 0.0,
+                packets: 4,
+                last_quarter: Some(1),
+            };
+            at_us = report.last_us;
+            host = step(host, ID, at_us, Fact::Report(&report)).0;
+        }
+        host.sessions[0].cost.unwrap() / known
+    }
+
+    #[test]
+    fn a_silences_cut_stays_only_when_frames_read_slower() {
+        let in_one_read = after_a_silence(4.0, 0.0);
+        assert!(near(in_one_read, 1.0), "{in_one_read}");
+        let slower = after_a_silence(1.0, 0.24);
+        assert!(slower > 1.5, "{slower}");
     }
 
     #[test]

@@ -522,6 +522,13 @@ fn startup(args: &[String]) {
         }
     }));
 
+    // Once: the display pool keeps a dedicated gamescope for the game a stream leaves running.
+    #[cfg(target_os = "linux")]
+    let _ = pf_vdisplay::GAME_HOOKS.set(pf_vdisplay::GameHooks {
+        leaves: |stopped| session_settings::get().game_on_session_end.leaves(stopped),
+        runs_in: session_launch::game_runs_in,
+    });
+
     // Once: the voice-chat pin reaches processes and the console user through the host.
     #[cfg(target_os = "windows")]
     let _ = audio::voice_route::HOST_HOOKS.set(audio::voice_route::HostHooks {
@@ -644,7 +651,7 @@ fn real_main() -> Result<()> {
         // Hidden: backgrounds beside a nested gamescope app so a fresh headless instance composites
         // from the first second. Needs that session's DISPLAY.
         #[cfg(target_os = "linux")]
-        Some("gamescope-splash") => vdisplay::gamescope_splash_client(),
+        Some("gamescope-splash") => vdisplay::gamescope_splash_client(&args[1..]),
         #[cfg(target_os = "linux")]
         Some("nv12-selftest") => zerocopy::nv12_selftest(),
         #[cfg(target_os = "linux")]

@@ -483,6 +483,7 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         // two calls that name the same path collide.
         .routes(routes!(diagnostics::get_diagnostics))
         .routes(routes!(diagnostics::refresh_diagnostics))
+        .routes(routes!(diagnostics::export_diagnostics))
         // GET and DELETE share `/clients` — one `routes!` (same-path merge).
         .routes(routes!(
             clients::list_paired_clients,

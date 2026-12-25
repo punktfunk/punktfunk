@@ -33,11 +33,14 @@ one virtual screen at the occupant's mode.
 - A second device shares the occupant's screen when the box would let it join, by the device's
   own `mode_conflict` or the box's. Otherwise it is refused as busy, the same way the door
   refuses it before a redirect.
-- Of a device's display settings in the box console, three follow it onto a seat: the largest
-  mode, the scale and the `mode_conflict` rule. Linger, topology and identity stay at an
-  unconfigured host's defaults.
-- `GET /display/settings` lists nothing in `enforced`, and only `max_mode`, `scale` and
-  `mode_conflict` per device. Every display settings or session settings write answers 409.
+- Of a device's display settings in the box console, four follow it onto a seat: the largest
+  mode, the scale, the `mode_conflict` rule and (on Linux) the identity. Linger and topology stay
+  at an unconfigured host's defaults, and the box's host-wide identity never reaches a seat.
+- On a KWin seat, each device gets an output name of its own, `Virtual-punktfunk-<n>`. One set to
+  `shared` uses `Virtual-punktfunk`. A Windows seat keeps its one fixed display.
+- `GET /display/settings` lists nothing in `enforced`, and per device only `max_mode`, `scale`,
+  `mode_conflict`, and on Linux `identity`. Every display settings or session settings write
+  answers 409.
 
 ## The Seat defaults
 

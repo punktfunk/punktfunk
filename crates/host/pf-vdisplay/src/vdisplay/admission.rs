@@ -343,7 +343,7 @@ pub fn admit(
     if matches!(decision, Admission::Separate) {
         // Lingering displays are not counted: `acquire` reuses the requester's or evicts one.
         // Pinned ones count with nobody live, since nothing evicts them, except the requester's
-        // own: its create takes that one back.
+        // own, which its create takes back, and the ones kept for a game.
         let max = policy::prefs().get().effective().max_displays;
         let held = super::registry::budget_display_count(req_identity);
         if held >= max {
@@ -363,8 +363,7 @@ pub fn admit(
         let max = policy::prefs().get().effective().max_displays;
         // The requester's own slot is the monitor its create reuses or resizes in place; its
         // further screens' monitors are its own too.
-        let own =
-            super::identity::peek_slot(req_identity, (mode.0, mode.1), policy::Identity::PerClient);
+        let own = super::identity::peek_slot(req_identity, (mode.0, mode.1));
         let req = policy::fp_hex(req_identity);
         let mine = |slot| super::identity::belongs_to(Some(slot), req.as_deref());
         let slots = (super::manager::snapshot().iter())
@@ -1306,11 +1305,7 @@ mod tests {
             std::fs::write(pf_paths::config_dir().join("display-settings.json"), doc).unwrap();
             let display = |n: u8| {
                 let fake = crate::fake::FakeDisplay::new("kwin");
-                let slot = crate::identity::resolve_slot(
-                    fp(n),
-                    (MODE.0, MODE.1),
-                    crate::policy::Identity::PerClient,
-                );
+                let slot = crate::identity::resolve_slot(fp(n), (MODE.0, MODE.1));
                 fake.script(|s| s.identity_slot = slot);
                 let mode = crate::Mode {
                     width: MODE.0,

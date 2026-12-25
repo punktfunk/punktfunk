@@ -101,6 +101,8 @@ fn every_route_is_classified_for_the_plugin_and_cert_lanes() {
         // Diagnostics name the host user, groups, and device nodes. Both lanes denied.
         ("GET", "/api/v1/diagnostics", false, false),
         ("POST", "/api/v1/diagnostics/refresh", false, false),
+        // Every log the host can read, in one zip.
+        ("GET", "/api/v1/diagnostics/export", false, false),
         // Upload is the cert lane's single write (size/quota-capped). List/fetch/delete are operator-only.
         ("POST", "/api/v1/client-logs", false, true),
         ("GET", "/api/v1/client-logs", false, false),
@@ -732,6 +734,7 @@ fn every_route_has_a_side_on_the_door() {
         ("GET", "/api/v1/status", true),
         ("GET", "/api/v1/diagnostics", true),
         ("POST", "/api/v1/diagnostics/refresh", true),
+        ("GET", "/api/v1/diagnostics/export", true),
         // What streams, encodes and runs plugins: the owner's host's.
         ("GET", "/api/v1/compositors", false),
         ("GET", "/api/v1/host/theme", false),

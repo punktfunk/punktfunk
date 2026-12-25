@@ -72,7 +72,7 @@ The host picks one of three modes per session and logs it:
 |---|---|---|
 | **Managed** | Default on a box with a gamescope session (Bazzite, SteamOS, Nobara). To force it, turn on **Force managed mode** in the console (`PUNKTFUNK_GAMESCOPE_MANAGED=1`). | The host takes over Game Mode and starts it again with no screen, at the client's resolution and refresh rate. A Steam running on the desktop is shut down to free it. The box's own screen goes dark; the box gets its session back after you disconnect. |
 | **Attach** | A gamescope already runs on a box without a gamescope session, or `host.env` sets `PUNKTFUNK_GAMESCOPE_ATTACH=1`. | The host streams the running gamescope and never stops it. On a box with a monitor, the client sees that monitor at its resolution instead of getting a screen of its own. Only a headless box on its own autologin session restarts at the client's resolution. |
-| **Bare spawn** | No gamescope session and none running, or a [dedicated game session](/docs/virtual-displays#dedicated-game-sessions). | The host starts its own gamescope with no screen, at the client's mode, running the launched game. Nothing on the box is touched. |
+| **Bare spawn** | No gamescope session and none running, or a [dedicated game session](/docs/virtual-displays#dedicated-game-sessions). | The host starts its own gamescope with no screen, at the client's mode, running the launched game. A Steam title [closes the Steam on the desktop](/docs/virtual-displays#dedicated-game-sessions) first. |
 
 ### Nobara and other autologin display managers
 
@@ -150,16 +150,22 @@ chain, and what to check when a stream comes out SDR, is on [HDR](/docs/hdr#linu
   **Extra refresh rates** in the console (`PUNKTFUNK_GAMESCOPE_REFRESH_RATES=60,90,120`) adds
   rates to Steam's menu.
 - **The performance overlay** (mangoapp) reaches the stream only with `punktfunk-gamescope`.
-  A gamescope the host starts runs it, hidden at first, when mangoapp is installed. In Steam on a
-  box with Game Mode (Steam Deck, Bazzite's Deck image), turn it on from the Quick Access Menu.
-  Outside Steam, press MangoHud's toggle key (Right Shift+F12, or `toggle_hud` in your
-  MangoHud.conf). MangoHud 0.8.4 and older miss a quick tap, so hold the keys.
+  A gamescope the host starts runs it, hidden at first, when mangoapp is installed. In Steam's
+  Big Picture on a box with Game Mode (Steam Deck, Bazzite's Deck image), turn it on from the Quick
+  Access Menu. Outside Big Picture, Steam's desktop window included, press MangoHud's toggle key
+  (Right Shift+F12, or `toggle_hud` in your MangoHud.conf). MangoHud 0.8.4 and older miss a quick
+  tap, so hold the keys.
 - **The Quick Access Menu's performance section** (overlay levels, frame cap, VRR switch) is there
   on a box with Game Mode. On a desktop box the menu has Steam's own frame counter instead. To get
   the section there, put `-steamos3` in a title's
   [launch command](/docs/game-library#adding-a-game-by-hand), such as
   `steam -steamos3 steam://open/bigpicture`. Steam then changes its update channel for the stream,
   so it can reinstall itself, and some games can download again, each time you switch.
+- **Steam's desktop window** fills the screen only with gamescope 3.17.1 or newer and **Startup
+  splash** on in the console (`PUNKTFUNK_GAMESCOPE_SPLASH`, on by default). Otherwise it keeps the
+  size it last had on the box's desktop. Its close button hides it while Steam keeps running, and
+  the stream shows the splash: open the **Steam** tile again to bring it back. On a stock gamescope
+  its menus can close as soon as they open.
 - **The keyboard types US layout** on a stock gamescope, whatever the box uses.
 - **The pointer costs a full-frame pass** on a stock gamescope, because the host draws it.
   `punktfunk-gamescope` paints it itself.

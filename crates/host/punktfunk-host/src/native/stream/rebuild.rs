@@ -358,9 +358,19 @@ impl StreamState {
                 }
                 let hdr = self.follow_to(to, route.as_ref(), plan.intent.mode());
                 let hw_cursor = self.retarget_cursor_plan(to, route.as_ref());
+                // Asked again: what is kept now is not what was kept at the connect.
+                #[cfg(target_os = "linux")]
+                let game_kept = {
+                    let isolation = (self.display.vd_params.isolation.as_ref()).map(|i| i.key());
+                    let (route, mode) = (route.as_ref(), plan.intent.mode());
+                    crate::session_launch::kept_range(to, route, isolation, mode, None, || None)
+                        .is_some()
+                };
                 prep.params = Some(crate::vdisplay::SessionParams {
                     hdr,
                     hw_cursor,
+                    #[cfg(target_os = "linux")]
+                    game_kept,
                     route,
                     ..self.display.vd_params.clone()
                 });

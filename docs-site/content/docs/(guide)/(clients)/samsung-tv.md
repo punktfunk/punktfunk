@@ -64,9 +64,10 @@ makes the certificate for your set and installs apps on it.
 4. Pick a title, or stream the desktop.
 
 In a stream, **Back** on the remote opens the quick menu with **Disconnect, keep the game running**
-selected; **End stream** closes the title. The TV's **Home** button leaves the stream the same way
-as **Disconnect**: the title keeps running on the host, and the library offers **Resume**. Pressing
-**Back** on the app's home screen asks whether to exit the app.
+selected; **End stream** closes the title if the host [is set to](/docs/when-a-game-ends). The TV's
+**Home** button leaves the stream the same way as **Disconnect**: the title keeps running on the
+host, and the library offers **Resume**. Pressing **Back** on the app's home screen asks whether to
+exit the app.
 
 A controller paired with the TV works as it does on any other client. The TV stays paired until
 you remove the app; installing it again over the old copy keeps the pairing.

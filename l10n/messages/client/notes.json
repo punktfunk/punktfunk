@@ -604,6 +604,7 @@
 	"controls_show_osk": "What a remote key does.",
 	"controls_right_mouse_button": "What a remote key does: acts as the right mouse button.",
 	"controls_escape_on_host": "What a remote key does: sends Escape to the host.",
+	"controls_send_button_to_host": "What a controller chord does on a console that keeps a button for itself. button = the name printed on the controller, e.g. 'Create' or 'PS'; it is not translated.",
 	"controls_open_disconnect_dialog": "What a held remote key does.",
 	"controls_tv_home": "What a remote key does.",
 	"controls_disconnect": "What a chord does: end the stream.",

@@ -243,6 +243,14 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         return true
     }
 
+    /// Bind title `game` to a preset, or with nil clear its binding. The last one cleared leaves
+    /// no key in the JSON. Mirrors the Rust `KnownHost::bind_game_preset`.
+    public mutating func bindGamePreset(_ game: String, presetID: String?) {
+        var bound = gamePresets ?? [:]
+        bound[game] = presetID
+        gamePresets = bound.isEmpty ? nil : bound
+    }
+
     /// Re-point at `address`:`port`, remembering the address it leaves. One the player gave
     /// stays in `addedAddresses` with its own port, so it is not kept a second time.
     public mutating func move(to address: String, port: UInt16) {

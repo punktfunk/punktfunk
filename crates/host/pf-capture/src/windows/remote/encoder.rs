@@ -718,6 +718,12 @@ impl Encoder for EncoderProxy {
         Some(u64::from(h.applied_bitrate_kbps) * 1000)
     }
 
+    /// Linux NVENC only: the Windows driver encodes out of process and its ring carries no
+    /// quantizer. Written out for `the_proxy_writes_every_trait_method`.
+    fn last_avg_qp(&self) -> Option<u32> {
+        None
+    }
+
     fn set_wire_chunking(&mut self, shard_payload: usize) {
         if shard_payload != self.wire_chunk && !self.wire_chunk_warned {
             self.wire_chunk_warned = true;

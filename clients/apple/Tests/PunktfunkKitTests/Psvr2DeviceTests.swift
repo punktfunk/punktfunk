@@ -5,7 +5,7 @@
 #if os(macOS)
 
 import IOKit
-import IOUSBHost
+import IOKit.usb
 import XCTest
 @testable import PunktfunkKit
 

@@ -113,6 +113,7 @@ pub(super) struct ScreenBase {
     pub(super) send: Arc<std::sync::mpsc::SyncSender<SendMsg>>,
     pub(super) tell: tokio::sync::mpsc::UnboundedSender<ScreenTell>,
     pub(super) wire: Arc<ScreenWire>,
+    pub(super) counters: Arc<crate::session_status::SessionCounters>,
     pub(super) life: crate::lifecycle::Lifecycle,
     /// A VR session's: every further screen shows this picture. `None` gives each a display.
     pub(super) desk: Option<Desk>,
@@ -1305,6 +1306,9 @@ fn stream_screen(
                     *rebuilds = 0;
                 }
                 let (cap, repeat) = inflight.pop_front().unwrap_or((now, false));
+                if !repeat && let Some(qp) = enc.last_avg_qp() {
+                    base.counters.encoder_qp.add(base.plan.codec.bit(), qp);
+                }
                 if au.keyframe {
                     keyframes.emitted(std::time::Instant::now());
                 }
@@ -1512,6 +1516,7 @@ mod tests {
                 join_live: false,
                 quit: crate::vdisplay::QuitFlag::always(Arc::default()),
                 launch: Some("steam:570".into()),
+                game_kept: false,
                 route: None,
                 isolation: None,
                 start_report: None,
@@ -1542,6 +1547,7 @@ mod tests {
             send: Arc::new(send),
             tell,
             wire: wire.clone(),
+            counters: Arc::new(crate::session_status::SessionCounters::default()),
             life: crate::lifecycle::Lifecycle::new(),
             desk: None,
         };
@@ -2650,6 +2656,80 @@ mod tests {
             })
             .collect();
         assert_eq!(sent, [(0, true, false), (1, false, true)]);
+    }
+
+    /// A further screen records each fresh frame's average quantizer into the session's shared
+    /// counters and skips repeats of an unchanged picture.
+    #[test]
+    fn a_further_screen_records_fresh_qps_and_skips_repeats() {
+        struct QpScreen {
+            qps: std::collections::VecDeque<u32>,
+            last_qp: Option<u32>,
+            owed: usize,
+            stop: Arc<AtomicBool>,
+        }
+        impl crate::encode::Encoder for QpScreen {
+            fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> Result<()> {
+                self.owed += 1;
+                Ok(())
+            }
+            fn poll(&mut self) -> Result<Option<crate::encode::EncodedFrame>> {
+                if self.owed == 0 {
+                    return Ok(None);
+                }
+                self.owed -= 1;
+                self.last_qp = self.qps.pop_front();
+                if self.qps.is_empty() {
+                    self.stop.store(true, Ordering::Relaxed);
+                }
+                Ok(Some(crate::encode::EncodedFrame {
+                    data: vec![0; 4],
+                    pts_ns: 0,
+                    keyframe: false,
+                    recovery_anchor: false,
+                    recovery_point: false,
+                    recovery_close: false,
+                    chunk_aligned: false,
+                }))
+            }
+            fn last_avg_qp(&self) -> Option<u32> {
+                self.last_qp
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let (mut base, _frames, _told, _wire) = kwin_base();
+        let (send, _sent) = std::sync::mpsc::sync_channel(16);
+        base.send = Arc::new(send);
+        let mut run = screen_run();
+        let fresh = || super::super::swap::tests::frame(super::super::swap::tests::SMALL);
+        // Fresh (22), repeat (48 -> skipped), fresh (34).
+        let source = pf_capture::FakeCapturer {
+            frames: [Ok(Some(fresh())), Ok(None), Ok(Some(fresh()))].into(),
+            ..quick_source()
+        };
+        let enc = QpScreen {
+            qps: [22, 48, 34].into(),
+            last_qp: None,
+            owed: 0,
+            stop: run.stop.clone(),
+        };
+        let mut pipe = pipeline(source, enc);
+        let mut display = shown_on(DownDisplay::default(), &base, &run);
+        stream_screen(&base, &mut run, &mut display, &mut pipe, 0, &mut 0, &mut 0);
+        assert_eq!(
+            base.counters.encoder_qp.take(),
+            Some((
+                base.plan.codec.bit(),
+                crate::telemetry::encoder_qp::QpSummary {
+                    frames: 2,
+                    mean: 28,
+                    p90: 34,
+                    max: 34,
+                }
+            ))
+        );
     }
 
     /// An encoder that cuts its units to the wire's shards once it knows their size, as

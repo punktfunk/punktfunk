@@ -59,10 +59,22 @@ private final class CursorCapture {
             park(in: view)
             guard CGAssociateMouseAndMouseCursorPosition(0) == .success else { return false }
             NSCursor.hide()
+            hideAgain()
         }
         captured = true
         disassociated = disassociate
         return true
+    }
+
+    /// Hides the cursor once more after a warp. A warp off the Dock hands the cursor to this app
+    /// about 30 ms later, and macOS 27.3 can drop the hide on the way. A frozen cursor then stays
+    /// on screen until the release. The `unhide` keeps the count at one for `release()`.
+    private func hideAgain() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard self?.disassociated == true else { return }
+            NSCursor.unhide()
+            NSCursor.hide()
+        }
     }
 
     /// The view moved under a frozen cursor (a resize, leaving fullscreen): park it mid-view
@@ -72,6 +84,7 @@ private final class CursorCapture {
         guard disassociated, let window = view.window else { return }
         if window.convertToScreen(view.convert(view.bounds, to: nil)) != parkedRect {
             park(in: view)
+            hideAgain()
         }
     }
 
@@ -687,6 +700,8 @@ public final class StreamLayerView: NSView {
             }
             return // consume even unmapped keys while captured (no beep)
         }
+        // AppKit leaves fullscreen on Esc, so a key stays here while the return poll runs.
+        if returnCaptureWork != nil { return }
         super.keyDown(with: event)
     }
     public override func keyUp(with event: NSEvent) {
@@ -809,10 +824,17 @@ public final class StreamLayerView: NSView {
     /// when the cursor grab is refused, and while the switch's own ⌘ or ⌃ is still down.
     /// 150 ms first, so a click that brought the window back reaches `mouseDown` before this.
     private func resumeCaptureOnReturn() {
-        guard captureOwedOnReturn, !captured else { return }
+        guard captureOwedOnReturn, !captured, canTakeCapture else { return }
         returnCaptureDeadline = ProcessInfo.processInfo.systemUptime + 5
         guard returnCaptureWork == nil else { return }
         scheduleReturnCapture(after: 0.15)
+    }
+
+    /// Whether `engageCapture` could take capture at all. A poll that never can would only hold
+    /// back the keys, Esc included.
+    private var canTakeCapture: Bool {
+        guard captureEnabled else { return false }
+        return connection.map { $0.canSendPointer || $0.canSendKeyboard } ?? true
     }
 
     private func scheduleReturnCapture(after delay: TimeInterval) {

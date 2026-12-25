@@ -356,11 +356,7 @@ impl OwnScreen {
     fn make(&mut self, asked: &crate::Screen, mut sizes: Sizes) -> Result<VirtualOutput> {
         let (mode, picture) = (asked.mode(), asked.glass().picture);
         let (width, height) = (mode.width, mode.height);
-        self.slot = crate::identity::resolve_slot(
-            self.client,
-            (width, height),
-            crate::policy::Identity::Shared,
-        );
+        self.slot = crate::identity::resolve_slot(self.client, (width, height));
         let taken: Vec<u32> = live().iter().map(|l| l.serial).collect();
         let extend = starts_extended(mode, picture);
         let serial = serial(self.slot, mode, self.hdr, extend, &taken);

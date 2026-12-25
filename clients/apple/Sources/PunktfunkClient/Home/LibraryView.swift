@@ -1057,7 +1057,7 @@ struct LibraryView: View {
         }
     }
 
-    /// The title menu's acts on the details sheet, less Details and the files act.
+    /// The title's details: its menu's acts, less Details and the files act, and its preset picker.
     private func detailSheet(_ game: GameEntry) -> some View {
         let acts = titleActs(game)
         let play = acts.first { [.play, .resume, .desktop].contains($0) }
@@ -1066,11 +1066,16 @@ struct LibraryView: View {
             guard let act, acts.contains(act) else { return nil }
             return { fromDetails(act, game) }
         }
-        return TitleDetailSheet(
+        var sheet = TitleDetailSheet(
             game: game, artLoader: artLoader, playLabel: play?.label(nil) ?? "",
             isFavorite: heart.map { $0 == .unfavorite }, onToggleFavorite: pressed(heart) ?? {},
             onPlay: pressed(play), onCopyLink: pressed(.copyLink), onEndGame: pressed(.endGame),
             host: host)
+        #if !os(tvOS)
+        sheet.presets = presets.presets
+        sheet.presetID = boundPreset(game)
+        #endif
+        return sheet
             #if os(iOS) || os(visionOS)
             .presentationDetents([.medium, .large])
             #elseif os(macOS)
@@ -1080,6 +1085,18 @@ struct LibraryView: View {
             .task { if !isSearch { await watch() } }
             #endif
     }
+
+    #if !os(tvOS)
+    /// `game`'s own preset by id, "" for the host's. A binding to a deleted preset reads as the
+    /// host's, as a launch does.
+    private func boundPreset(_ game: GameEntry) -> Binding<String> {
+        Binding(
+            get: { presets.preset(id: currentHost.gamePresets?[game.id])?.id ?? "" },
+            set: {
+                store.setGamePreset(host.id, game: game.id, presetID: $0.isEmpty ? nil : $0)
+            })
+    }
+    #endif
 
     /// An act pressed on the details sheet: one that waits for the sheet runs from its dismissal.
     private func fromDetails(_ act: LibraryShelf.Act, _ game: GameEntry) {

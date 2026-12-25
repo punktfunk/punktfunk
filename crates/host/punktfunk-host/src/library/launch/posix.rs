@@ -137,7 +137,7 @@ fn command_for(spec: &LaunchSpec) -> Option<String> {
         #[cfg(not(target_os = "macos"))]
         "steam_ui" => match spec.value.as_str() {
             "bigpicture" => Some("steam -gamepadui steam://open/bigpicture".into()),
-            "desktop" => Some("steam".into()),
+            "desktop" => Some("steam steam://open/main".into()),
             _ => None,
         },
         #[cfg(target_os = "macos")]
@@ -358,7 +358,10 @@ pub fn launch_session_command(
         Place::Stream => focus_and_claim(compositor, own_workspace, None),
         Place::Desk => None,
     };
-    let steam_forwarder = crate::vdisplay::launch_is_steam(cmd);
+    // On a desktop Bazzite's shortcut runs its script as written. That one stays up until its
+    // Steam quits, so the lease holds it.
+    let steam_forwarder = crate::vdisplay::launch_is_steam(cmd)
+        && (compositor.session().is_nested() || cmd.trim_start().starts_with("steam"));
     let (child, group_leader) = match compositor {
         _ if compositor.session().is_nested() => (
             crate::vdisplay::launch_into_gamescope_session(cmd, seat)?,
@@ -525,7 +528,7 @@ mod tests {
     }
 
     /// A launch onto the desk starts its command as it is: no streamed head, no workspace of
-    /// its own, its own process group.
+    /// its own, its own process group. Bazzite's Big Picture script is no exception.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_desk_launch_claims_no_head() {
@@ -535,6 +538,12 @@ mod tests {
         assert!(spawned.workspace.is_none());
         assert!(spawned.group_leader && !spawned.steam_forwarder);
         assert!(spawned.child.wait().expect("reap it").success());
+        let script = "/usr/bin/bazzite-steam-bpm";
+        let mut spawned = launch_session_command(compositor, script, None, true, Place::Desk)
+            .expect("spawn the script's shell");
+        assert!(spawned.group_leader && !spawned.steam_forwarder);
+        let _ = spawned.child.kill();
+        let _ = spawned.child.wait();
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -727,7 +736,8 @@ mod tests {
             ui("bigpicture").as_deref(),
             Some("steam -gamepadui steam://open/bigpicture")
         );
-        assert_eq!(ui("desktop").as_deref(), Some("steam"));
+        // A bare `steam` can open Big Picture in gamescope.
+        assert_eq!(ui("desktop").as_deref(), Some("steam steam://open/main"));
         assert_eq!(ui("nonsense"), None);
         assert_eq!(ui(""), None);
     }

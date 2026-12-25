@@ -208,6 +208,20 @@ const APPLE_KEYS: &[Item] = &[item(
     c::controls_release_pointer_device,
 )];
 
+/// A PS5 keeps Create and PS for itself: the touchpad click with a stick click sends each.
+const PS5_PAD: &[Item] = &[
+    Item {
+        keys: Keys("Touchpad + L3"),
+        text: Text::Filled(|| c::controls_send_button_to_host("Create")),
+        binding: None,
+    },
+    Item {
+        keys: Keys("Touchpad + R3"),
+        text: Text::Filled(|| c::controls_send_button_to_host("PS")),
+        binding: None,
+    },
+];
+
 const DESKTOP_TOUCH: &[Item] = &[
     gesture(Gesture::ThreeFingerTap, c::controls_cycle_stats),
     gesture(Gesture::TwoFingerTwist, c::controls_open_dial),
@@ -269,7 +283,11 @@ impl Shortcuts {
         if touchscreen && !touch.is_empty() {
             out.push(group(Kind::Touch, touch.to_vec()));
         }
-        out.push(group(Kind::Pad, self.items(Device::Pad, client, &labels)));
+        let mut pad = self.items(Device::Pad, client, &labels);
+        if client == Client::Ps5 {
+            pad.extend_from_slice(PS5_PAD);
+        }
+        out.push(group(Kind::Pad, pad));
         out
     }
 
@@ -286,6 +304,27 @@ impl Shortcuts {
             .iter()
             .find(|b| b.action == *action && b.trigger.device() == device)
             .map(|b| b.trigger.label(client))
+    }
+
+    /// How to leave a stream from `device`, in one line of `client`'s button names: its first End
+    /// stream trigger, "Hold L1 + R1 + Start + Select to leave". `None` when nothing on `device`
+    /// ends the stream.
+    pub fn leave_line(&self, device: Device, client: Client) -> Option<String> {
+        let end = Action::Slot(SlotId::EndStream);
+        let mut bindings = self.bindings.iter();
+        let b = bindings.find(|b| b.action == end && b.trigger.device() == device)?;
+        let keys = b.trigger.chord(client);
+        Some(match b.trigger.hold() {
+            true => c::notice_exit_hold(keys),
+            false => c::notice_exit_keys(keys),
+        })
+    }
+
+    /// What opens quick actions from `device`, in one line: "Select + A opens quick actions".
+    /// `None` when nothing on `device` opens them.
+    pub fn ring_line(&self, device: Device, client: Client) -> Option<String> {
+        let keys = self.hint_for(&Action::Ring, device, client)?;
+        Some(c::notice_ring_opens_keys(keys))
     }
 
     /// The binding an [`Press::Either`] row names second after binding `i`: the next press of

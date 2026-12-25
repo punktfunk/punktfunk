@@ -149,6 +149,9 @@ impl Encoder for TrackedEncoder {
     fn poll(&mut self) -> Result<Option<EncodedFrame>> {
         self.inner.poll()
     }
+    fn last_avg_qp(&self) -> Option<u32> {
+        self.inner.last_avg_qp()
+    }
     fn ready_event(&self) -> Option<isize> {
         self.inner.ready_event()
     }

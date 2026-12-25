@@ -138,6 +138,8 @@ pub struct GameLifetime {
     pub fingerprint: Option<String>,
     /// The profile the session plays as ([`super::nvhttp::owner_profile`]).
     pub profile: Option<crate::events::ProfileRef>,
+    /// The client may still play here ([`super::nvhttp::owner_access`]).
+    pub access: crate::vdisplay::Access,
     /// Launching peer's source IP ([`super::LaunchSession::peer_ip`]). Bound when the video
     /// thread learns its UDP endpoint so an off-path LAN peer cannot win the race. `None` = open.
     pub owner_ip: Option<std::net::IpAddr>,
@@ -822,9 +824,9 @@ fn prepare_gs_launch(
 /// Once capture is live: [`crate::session_launch::SessionLaunch::start`], with no head of its
 /// own and no control channel: Linux finds the game's window and leaves it where it opened, and
 /// the lease's findings stay in the log. As on native, Windows raises that window, and a Steam
-/// title in this session's own gamescope ends on gamescope's atoms. Then the row of `session`
-/// names the game. The pair drops in order: the row first, so the console never shows it beside
-/// the reconnect row.
+/// title in this session's own gamescope ends on gamescope's atoms where gamescope sets them.
+/// Then the row of `session` names the game. The pair drops in order: the row first, so the
+/// console never shows it beside the reconnect row.
 fn start_gs_launch(
     launch: crate::session_launch::SessionLaunch,
     at: &crate::session_launch::Landed,
@@ -1109,10 +1111,19 @@ fn open_gs_virtual_source(
     let vd =
         crate::vdisplay::open_for(compositor, device.fp, None).context("open virtual display")?;
     let launch = command.filter(|_| revive);
+    let game_kept = cfg.kept_hdr.is_some();
+    // With a launch only this look counts. Since the ANNOUNCE another session can have let go of
+    // its gamescope, or the game can have quit.
+    #[cfg(target_os = "linux")]
+    let game_kept = match launch {
+        Some(_) => super::rtsp::kept_range(cfg, app, device.fp).is_some(),
+        None => game_kept,
+    };
     open_gs_source_on(
         vd,
         cfg,
         launch,
+        game_kept,
         life,
         device,
         joined,
@@ -1139,6 +1150,7 @@ fn open_gs_source_on(
     mut vd: Box<dyn crate::vdisplay::VirtualDisplay>,
     cfg: &StreamConfig,
     command: Option<&str>,
+    game_kept: bool,
     life: &GameLifetime,
     device: &GsDevice,
     joined: Option<super::GsJoin>,
@@ -1163,8 +1175,9 @@ fn open_gs_source_on(
         hw_cursor: host_composites_metadata_cursor(compositor, cfg, device.pointer_painted.get()),
         join_live: cfg.joined.is_some(),
         // Quit App / management stop / game exit skip linger; only a real drop lingers.
-        quit: life.quit.clone().into(),
+        quit: crate::vdisplay::QuitFlag::from(life.quit.clone()).with_access(life.access.clone()),
         launch: command.map(str::to_owned),
+        game_kept,
         route: gamescope_route.clone(),
         isolation: None,
         start_report: None,
@@ -4222,6 +4235,7 @@ mod tests {
                     hold: Default::default(),
                     fingerprint: Some(FP.into()),
                     profile: Some(profile()),
+                    access: Default::default(),
                     owner_ip: launch_rows::PEER.parse().ok(),
                     av_ping: [0; crate::gamestream::AV_PING_LEN],
                     pads: SessionKind::of_game(GamepadPref::Auto),
@@ -4707,6 +4721,7 @@ mod tests {
             hw_cursor: bool,
             join_live: bool,
             launch: Option<String>,
+            game_kept: bool,
             route: Option<GamescopeRoute>,
             client_fp: Option<[u8; 32]>,
             topology: Option<crate::vdisplay::policy::Topology>,
@@ -4738,6 +4753,9 @@ mod tests {
             }
             fn set_launch_command(&mut self, cmd: Option<String>) {
                 self.1.lock().unwrap().0.launch = cmd;
+            }
+            fn set_game_kept(&mut self, on: bool) {
+                self.1.lock().unwrap().0.game_kept = on;
             }
             fn set_gamescope_route(&mut self, route: Option<GamescopeRoute>) {
                 self.1.lock().unwrap().0.route = route;
@@ -4779,6 +4797,7 @@ mod tests {
                 hold: Default::default(),
                 fingerprint: Some(hex::encode(DEVICE)),
                 profile: None,
+                access: Default::default(),
                 owner_ip: None,
                 av_ping: [0; crate::gamestream::AV_PING_LEN],
                 pads: SessionKind::of_game(Default::default()),
@@ -4836,6 +4855,7 @@ mod tests {
                 vd,
                 cfg,
                 command,
+                cfg.kept_hdr.is_some(),
                 &life,
                 &device,
                 joined,
@@ -4883,6 +4903,7 @@ mod tests {
                 width: 2560,
                 height: 1440,
                 fps: 120,
+                kept_hdr: Some(true),
                 ..cfg(1, true)
             };
             let route = Some(GamescopeRoute::Spawn);
@@ -4896,6 +4917,7 @@ mod tests {
                     hw_cursor: false,
                     join_live: false,
                     launch: Some(GAME.into()),
+                    game_kept: true,
                     route,
                     client_fp: Some(DEVICE),
                     topology: None,
@@ -4929,6 +4951,7 @@ mod tests {
                     hw_cursor: false,
                     join_live: true,
                     launch: None,
+                    game_kept: false,
                     route: None,
                     client_fp: Some(DEVICE),
                     topology: None,
@@ -5045,6 +5068,7 @@ mod tests {
                     vd,
                     &cfg(1, false),
                     None,
+                    false,
                     &lifetime(),
                     &device,
                     None,

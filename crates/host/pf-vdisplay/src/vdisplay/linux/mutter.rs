@@ -199,8 +199,7 @@ impl VirtualDisplay for MutterDisplay {
     /// `per-client-mode` keys on a mode only `create` has; the 0x0 peek finds none there.
     fn set_client_identity(&mut self, fingerprint: Option<[u8; 32]>) {
         self.client_fp = fingerprint;
-        let default = crate::policy::Identity::Shared;
-        self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
+        self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0));
     }
 
     fn client_identity(&self) -> Option<[u8; 32]> {
@@ -258,11 +257,7 @@ impl VirtualDisplay for MutterDisplay {
         let mode = screen.mode();
         // RecordVirtual owns EDID identity, so the slot never lands on
         // the monitor. The host keeps the screen's scale instead (`Screen::note`).
-        self.last_slot = crate::identity::resolve_slot(
-            self.client_fp,
-            (mode.width, mode.height),
-            crate::policy::Identity::Shared,
-        );
+        self.last_slot = crate::identity::resolve_slot(self.client_fp, (mode.width, mode.height));
         let made = (mode.width, mode.height);
         let remembered_scale = screen.scale(&crate::screen::Live::new(made, None));
         if let Some(scale) = remembered_scale {

@@ -185,9 +185,9 @@ pub struct KeptCompositor {
 }
 
 /// The kept compositor an acquire at `mode` on `route` for `isolation` takes over once it asks
-/// for the range that compositor is lit in. An acquire that asks for the other range ends it,
-/// with every app inside. `None` where none is kept, another reuse key ends it anyway, or its
-/// apps outlive the display (a desktop's).
+/// for the range that compositor is lit in. An acquire that asks for the other range, or whose
+/// Steam launch can't run in it, ends it with every app inside. `None` where none is kept, another
+/// reuse key ends it anyway, or its apps outlive the display (a desktop's).
 #[cfg(target_os = "linux")]
 pub fn kept_compositor(
     compositor: super::Compositor,
@@ -351,8 +351,8 @@ pub(crate) fn retire_kept_compositor(ends: impl Fn(u32) -> bool) {
 }
 
 /// A hold on the display of `generation` beside its owner's, for a second picture of it, and the
-/// name its compositor has for it. Creates nothing: `None` once that display is not in use. The
-/// display ends at once when the last hold is this one.
+/// name its compositor has for it. Creates nothing: `None` once that display is not in use. When
+/// the last hold is this one the display ends at once, unless a game is left running in it.
 #[cfg(target_os = "linux")]
 pub(crate) fn hold(generation: u64) -> Option<(crate::VirtualOutput, String)> {
     linux::hold(generation)
@@ -396,12 +396,26 @@ pub fn seat_for(pool_gen: u64) -> Option<String> {
     linux::seat_for(pool_gen)
 }
 
+/// Whether the pooled display with this `pool_gen` is a gamescope with `--steam`
+/// ([`super::VirtualDisplay::steam_mode`]). `true` for a display the pool doesn't hold.
+#[cfg(target_os = "linux")]
+pub fn steam_mode_for(pool_gen: u64) -> bool {
+    linux::steam_mode_for(pool_gen)
+}
+
 /// The compositor process of the pooled display with this `pool_gen`
 /// ([`crate::VirtualOutput::pid`]). A nested launch's whole tree descends from it, so a scan can
 /// tell this seat's game from another seat's copy of the same title. `None` where we spawned none.
 #[cfg(target_os = "linux")]
 pub fn compositor_pid_for(pool_gen: u64) -> Option<u32> {
     linux::compositor_pid_for(pool_gen)
+}
+
+/// A gamescope this host spawned is kept for the game left running in it, or a session is still
+/// letting go of one. The box's own session waits for it: both want Steam and the panel.
+#[cfg(target_os = "linux")]
+pub(crate) fn holds_game() -> bool {
+    linux::holds_game()
 }
 
 /// Reap every kept display of `backend` whose compositor is gone
@@ -449,7 +463,7 @@ pub(crate) use crate::arrangement::pass;
 /// dead helper still fails on Linux.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod pool {
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use super::DisplayInfo;
     use crate::lifecycle;
@@ -536,6 +550,11 @@ mod pool {
         pub(super) hdr: bool,
         /// [`crate::VirtualDisplay::ends_with_app`] at create.
         pub(super) ends_with_app: bool,
+        /// [`crate::VirtualDisplay::steam_mode`] at create. A running gamescope can't change it:
+        /// a launch that needs it the other way retires a kept one.
+        pub(super) steam_mode: Option<bool>,
+        /// The last release left a game running in it.
+        pub(super) for_game: Option<ForGame>,
         /// Pre-warmed for a seat, with no session yet ([`super::park`]). It outlives the
         /// operator's keep-alive policy, counts as spare capacity rather than a held display,
         /// and is evicted first. Cleared the moment a session claims it.
@@ -578,9 +597,11 @@ mod pool {
     }
 
     /// Displays that count against `max_displays` at admission: everything but Lingering,
-    /// parked, and the pinned ones whose identity slot `own` says is the requester's. Lingering
-    /// and parked are spare capacity — [`super::linux::acquire`] reuses one or evicts it — and
-    /// the requester's own pinned display is the one its create reuses or retires.
+    /// parked, the ones kept for a game, and the pinned ones whose identity slot `own` says is
+    /// the requester's. Lingering and parked are spare capacity — [`super::linux::acquire`] reuses
+    /// one or evicts it — and the requester's own pinned display is the one its create reuses or
+    /// retires. A gamescope kept for a game has no slot to tell its owner by, and each isolation
+    /// keeps one at most.
     pub(super) fn budget_count(entries: &[Entry], own: impl Fn(Option<u32>) -> bool) -> u32 {
         entries
             .iter()
@@ -588,7 +609,7 @@ mod pool {
                 !e.parked
                     && match e.life {
                         lifecycle::State::Lingering { .. } => false,
-                        lifecycle::State::Pinned => !own(e.identity_slot),
+                        lifecycle::State::Pinned => e.for_game.is_none() && !own(e.identity_slot),
                         lifecycle::State::Idle | lifecycle::State::Active { .. } => true,
                     }
             })
@@ -921,6 +942,50 @@ mod pool {
         })
     }
 
+    /// Least time a display left to its game stays without one. A launcher that hands over to its
+    /// game, and the record of a game that starts itself again, are back within this.
+    pub(super) const HANDOVER: Duration = Duration::from_secs(10);
+
+    /// How long a display released with `linger` stays once the game left running in it is over.
+    /// `Forever` waits for no game.
+    pub(super) fn game_window(linger: Linger) -> Option<Duration> {
+        match linger {
+            Linger::Immediate => Some(HANDOVER),
+            Linger::For(window) => Some(window.max(HANDOVER)),
+            Linger::Forever => None,
+        }
+    }
+
+    /// A display left to its game.
+    pub(super) struct ForGame {
+        /// How long it stays once that game is over ([`game_window`]).
+        pub(super) window: Duration,
+        /// When the monitors its exclusive topology darkened come back on.
+        pub(super) relight: Instant,
+        /// The device that left it may still play here. Once it may not, the display closes.
+        pub(super) access: lifecycle::Access,
+    }
+
+    /// Whether `e` is kept for a game, or was until that game ended.
+    pub(super) fn kept_for_game(e: &Entry) -> bool {
+        let kept = matches!(
+            e.life,
+            lifecycle::State::Pinned | lifecycle::State::Lingering { .. }
+        );
+        kept && e.for_game.is_some()
+    }
+
+    /// Apply a look at the displays kept for a game ([`lifecycle::State::follow_game`]). `looked`
+    /// pairs generations with whether a game runs, so a display a session took since is left alone.
+    pub(super) fn keep_for_game(entries: &mut [Entry], now: Instant, looked: &[(u64, bool)]) {
+        for e in entries {
+            let game = looked.iter().find(|l| l.0 == e.generation).map(|l| l.1);
+            if let (Some(left), Some(runs)) = (&e.for_game, game) {
+                e.life.follow_game(runs, now + left.window);
+            }
+        }
+    }
+
     /// Linger a release applies. A parked seat has no owner yet, so it outlives a `keep_alive`
     /// that may be Off — the budget, `/display/release`, a dead compositor or the host stopping
     /// are what end it.
@@ -1077,8 +1142,45 @@ mod pool {
                 hw_cursor: false,
                 hdr: false,
                 ends_with_app: false,
+                steam_mode: None,
+                for_game: None,
                 parked: false,
             }
+        }
+
+        /// Keep-alive runs from the first scan without a game, and a game that comes back ends it.
+        /// A display that was not looked at, that streams, or that no release left to a game keeps
+        /// its state.
+        #[test]
+        fn a_display_left_to_its_game_lingers_after_it() {
+            let secs = Duration::from_secs;
+            assert_eq!(game_window(Linger::Immediate), Some(secs(10)));
+            assert_eq!(game_window(Linger::For(secs(2))), Some(secs(10)));
+            assert_eq!(game_window(Linger::For(secs(300))), Some(secs(300)));
+            assert_eq!(game_window(Linger::Forever), None);
+
+            let t0 = Instant::now();
+            let mut es = [test_entry("gamescope", 7, None)];
+            es[0].life = lifecycle::State::Pinned;
+            keep_for_game(&mut es, t0, &[(7, false)]);
+            assert_eq!(es[0].life, lifecycle::State::Pinned, "kept until released");
+            es[0].for_game = Some(ForGame {
+                window: secs(20),
+                relight: t0,
+                access: Default::default(),
+            });
+            keep_for_game(&mut es, t0, &[(7, true)]);
+            keep_for_game(&mut es, t0, &[(8, false)]);
+            assert_eq!(es[0].life, lifecycle::State::Pinned);
+            let until = t0 + secs(22);
+            keep_for_game(&mut es, t0 + secs(2), &[(7, false)]);
+            keep_for_game(&mut es, t0 + secs(4), &[(7, false)]);
+            assert_eq!(es[0].life, lifecycle::State::Lingering { until });
+            keep_for_game(&mut es, t0 + secs(6), &[(7, true)]);
+            assert_eq!(es[0].life, lifecycle::State::Pinned);
+            es[0].life = lifecycle::State::Active { refs: 1 };
+            keep_for_game(&mut es, t0 + secs(8), &[(7, false)]);
+            assert_eq!(es[0].life, lifecycle::State::Active { refs: 1 });
         }
 
         /// A compositor of its own, as a gamescope bare spawn reports.
@@ -1379,6 +1481,13 @@ mod pool {
             let pool = vec![live, own, theirs];
             assert_eq!(budget_count(&pool, |_| false), 3);
             assert_eq!(budget_count(&pool, |slot| slot == Some(7)), 2);
+            let mut pool = pool;
+            pool[2].for_game = Some(ForGame {
+                window: HANDOVER,
+                relight: Instant::now(),
+                access: Default::default(),
+            });
+            assert_eq!(budget_count(&pool, |_| false), 2, "kept for its game");
         }
 
         /// A create waits out another thread's on the same seat — the pre-warm and that device's
@@ -1805,10 +1914,11 @@ mod linux {
     use anyhow::Result;
 
     use super::pool::{
-        assemble_displays, assign_group_ids, budget_count, drain_where, group_key,
-        hand_off_restore, hand_off_undo, in_group, is_seat_game_mode, join_target, kept_to_evict,
-        kept_to_retire, kept_verdict, park_mode_for, pin_current, release_linger, reuse_keys_match,
-        slot_key, slot_state, take_expired, Drained, Entry, Held, Kept, Row, Slot,
+        assemble_displays, assign_group_ids, budget_count, drain_where, game_window, group_key,
+        hand_off_restore, hand_off_undo, in_group, is_seat_game_mode, join_target, keep_for_game,
+        kept_for_game, kept_to_evict, kept_to_retire, kept_verdict, park_mode_for, pin_current,
+        release_linger, reuse_keys_match, slot_key, slot_state, take_expired, Drained, Entry,
+        ForGame, Held, Kept, Restore, Row, Slot,
     };
     use super::DisplayInfo;
     use crate::lifecycle::{self, Release};
@@ -1816,8 +1926,9 @@ mod linux {
     use crate::{Mode, QuitFlag, VirtualDisplay, VirtualOutput};
 
     enum ReuseOutcome {
-        /// The output, and the display's group.
-        Reused(VirtualOutput, String),
+        /// The output, the display's group, and for one that was left to its game the restore of
+        /// the monitors it still holds dark.
+        Reused(VirtualOutput, String, Option<Option<Restore>>),
         /// Dead kept display, already removed with its group restore. Caller creates fresh.
         Dead(Drained),
         Miss,
@@ -2029,6 +2140,7 @@ mod linux {
             .name("vdisplay-linger".into())
             .spawn(|| {
                 let mut watch = crate::suspend::Watch::new();
+                let mut looked = Instant::now();
                 loop {
                     if reg().entries.lock().unwrap().is_empty() {
                         std::thread::park();
@@ -2038,6 +2150,11 @@ mod linux {
                         std::thread::sleep(Duration::from_millis(500));
                     }
                     reap(crate::session_epoch(), watch.missed());
+                    if looked.elapsed() >= GAME_SCAN {
+                        look_for_games();
+                        looked = Instant::now();
+                    }
+                    relight_kept(Instant::now());
                     arrange::recheck();
                 }
             }) {
@@ -2144,13 +2261,102 @@ mod linux {
     /// Tear down the kept displays whose linger ran out or whose session epoch ended. `missed`
     /// is real time since the last call that their deadlines did not count.
     fn reap(cur_epoch: u64, missed: Duration) {
-        let expired = {
+        let now = Instant::now();
+        let game_over = {
             let mut es = reg().entries.lock().unwrap();
-            let now = Instant::now();
             es.iter_mut().for_each(|e| e.life.age(now, missed));
-            take_expired(&mut es, now, cur_epoch)
+            (es.iter()).any(|e| kept_for_game(e) && { e.life }.poll_expiry(now))
         };
+        // The last look can be [`GAME_SCAN`] old, and a game can have started since.
+        if game_over {
+            look_for_games();
+        }
+        let expired = take_expired(&mut reg().entries.lock().unwrap(), now, cur_epoch);
         expired.finish("linger expired — torn down");
+    }
+
+    /// Between two scans for a running game. Each reads every process of this account.
+    const GAME_SCAN: Duration = Duration::from_secs(2);
+
+    /// A game runs in the compositor `pid`. Reads processes, so never under the pool lock.
+    fn has_game(pid: Option<u32>) -> bool {
+        let Some(hooks) = crate::GAME_HOOKS.get() else {
+            return false;
+        };
+        pid.is_some_and(hooks.runs_in)
+    }
+
+    /// A session that leaves `generation` now leaves a game running in it: the display is a
+    /// compositor this host spawned, a game runs there, the settings leave it, and its device may
+    /// still play here. A stop leaves none while the box's own Game Mode waits: that comes back at
+    /// once. Two sessions of one display can leave at once, so this never asks which is the last.
+    fn leaves_game(generation: u64, stopped: bool, access: &lifecycle::Access) -> bool {
+        if !crate::GAME_HOOKS.get().is_some_and(|h| (h.leaves)(stopped))
+            || !access.open()
+            || (stopped && crate::gamescope::box_session_waits())
+        {
+            return false;
+        }
+        let spawned = |e: &&Entry| {
+            e.generation == generation && e.ownership == crate::DisplayOwnership::Spawned
+        };
+        let pid = (reg().entries.lock().unwrap().iter().find(spawned)).and_then(|e| e.pid);
+        has_game(pid)
+    }
+
+    /// Look at every display left to its game ([`keep_for_game`]), and close the ones whose device
+    /// may no longer play here.
+    fn look_for_games() {
+        let kept: Vec<_> = (reg().entries.lock().unwrap().iter())
+            .filter(|e| kept_for_game(e))
+            .filter_map(|e| Some((e.generation, e.pid, e.for_game.as_ref()?.access.clone())))
+            .collect();
+        if kept.is_empty() {
+            return;
+        }
+        let mut looked = Vec::new();
+        for (generation, pid, access) in kept {
+            if access.open() {
+                looked.push((generation, has_game(pid)));
+            } else {
+                release_kept(
+                    Some(generation),
+                    "closed (its device may no longer play here)",
+                );
+            }
+        }
+        keep_for_game(&mut reg().entries.lock().unwrap(), Instant::now(), &looked);
+    }
+
+    /// Give the monitors back while nobody streams a display left to its game.
+    fn relight_kept(now: Instant) {
+        let due: Vec<Restore> = (reg().entries.lock().unwrap().iter_mut())
+            .filter(|e| kept_for_game(e) && e.for_game.as_ref().is_some_and(|g| g.relight <= now))
+            .filter_map(|e| e.topology_restore.take())
+            .collect();
+        // Outside the pool lock: a compositor can take seconds.
+        due.into_iter().for_each(|restore| restore());
+    }
+
+    /// The monitors of a display `vd` took back from its game follow this session's topology: the
+    /// display was made under another session's, and they may have come back on since.
+    fn retopology(vd: &mut dyn VirtualDisplay, generation: u64, held: Option<Restore>) {
+        let restore = vd.retopology(held);
+        let mut es = reg().entries.lock().unwrap();
+        // This session holds the display, so it is still in the pool.
+        if let Some(e) = es.iter_mut().find(|e| e.generation == generation) {
+            (e.topology, e.topology_restore) = (vd.topology(), restore);
+        }
+    }
+
+    /// [`super::holds_game`].
+    pub(super) fn holds_game() -> bool {
+        let Some(r) = REG.get() else { return false };
+        let holds = |e: &Entry| {
+            e.ownership == crate::DisplayOwnership::Spawned
+                && (kept_for_game(e) || matches!(e.life, lifecycle::State::Active { .. }))
+        };
+        r.entries.lock().unwrap().iter().any(holds)
     }
 
     /// `park` marks what this acquire creates as pre-warmed: it is a display with no session
@@ -2165,12 +2371,13 @@ mod linux {
         let mode = screen.mode();
         ensure_timer();
         let backend = vd.name();
-        // Reuse keys: isolation must match; epoch is current. The launch command is deliberately
-        // NOT one — a kept spawn serves any title and the session launches into it. Keying on it
-        // would spawn a second compositor per game, which breaks the socket lock and Steam.
+        // Reuse keys: isolation must match; epoch is current. The launch command is not one, only
+        // the `--steam` a Steam launch needs: a kept spawn serves any other title. Keyed on it,
+        // each game would spawn a second compositor, which breaks the socket lock and Steam.
         let isolation = vd.isolation_key();
         let cur_epoch = crate::session_epoch();
         let r = reg();
+        let _held = vd.hold_through_create();
         reap(cur_epoch, Duration::ZERO);
 
         // Before linger reuse: admission named a live session, so share its display.
@@ -2257,9 +2464,9 @@ mod linux {
     /// Reuse a kept display that matches this acquire and that the backend accepts (who may take
     /// it is [`VirtualDisplay::accepts_kept`]'s answer), resizing it in place when the mode is
     /// the only mismatch. `None` means create: nothing matched, the kept one refused the mode,
-    /// was made under another topology (retired here, so its group's restore gives the monitors
-    /// back first), its compositor was dead (torn down here, restore handed on), or the recast
-    /// failed.
+    /// can't run this Steam launch ([`VirtualDisplay::needs_steam_mode`]), was made under another
+    /// topology (retired here, so its group's restore gives the monitors back first), its
+    /// compositor was dead (torn down here, restore handed on), or the recast failed.
     ///
     /// Liveness and resize may block (`pw-dump`, the compositor), so they run outside the pool
     /// lock: snapshot the candidate, probe, then re-find it by generation. A concurrent reuse
@@ -2282,12 +2489,12 @@ mod linux {
         let r = reg();
         let claimant_slot = vd.last_identity_slot();
         let topology = vd.topology();
-        let (cand_gen, node_id, pid, cand_mode, cand_seat, cand_topology, name) = {
+        let (cand_gen, node_id, pid, cand_mode, cand_seat, fits, name) = {
             let es = r.entries.lock().unwrap();
             es.iter()
                 .filter(|e| takes(&**vd, e, isolation, mode, vd.hdr(), cur_epoch))
                 // One made under this acquire's topology first.
-                .min_by_key(|e| e.topology != topology)
+                .min_by_key(|e| !topology_fits(e, topology))
                 .map(|e| {
                     let seat = e.seat.clone();
                     let name = e.output_name.clone();
@@ -2297,12 +2504,12 @@ mod linux {
                         e.pid,
                         e.mode,
                         seat,
-                        e.topology,
+                        topology_fits(e, topology),
                         name,
                     )
                 })
         }?;
-        if cand_topology != topology {
+        if !fits {
             release_kept(Some(cand_gen), "retired (made under another topology)");
             return None;
         }
@@ -2336,6 +2543,8 @@ mod linux {
             match (idx, kept_verdict(alive, resized)) {
                 (Some(idx), Kept::Reuse) => {
                     let generation = r.generation.fetch_add(1, Ordering::Relaxed);
+                    let left = es[idx].for_game.take();
+                    let held = left.map(|_| es[idx].topology_restore.take());
                     let out = claim_kept(
                         &mut es[idx],
                         generation,
@@ -2345,7 +2554,7 @@ mod linux {
                         (claimant_slot, vd.client_identity()),
                         quit,
                     );
-                    ReuseOutcome::Reused(out, es[idx].group())
+                    ReuseOutcome::Reused(out, es[idx].group(), held)
                 }
                 (Some(idx), Kept::Dead) => {
                     let g = es[idx].generation;
@@ -2356,9 +2565,12 @@ mod linux {
             }
         };
         match reuse {
-            ReuseOutcome::Reused(out, group) => {
+            ReuseOutcome::Reused(out, group, held) => {
                 arrange::arrange(&mut **vd, &group, None, None);
                 let pool_gen = out.pool_gen;
+                if let (Some(held), Some(g)) = (held, pool_gen) {
+                    retopology(&mut **vd, g, held);
+                }
                 match attach_session_cast(vd, out) {
                     Ok(out) => return Some(out),
                     Err(e) => {
@@ -2388,9 +2600,16 @@ mod linux {
         )
     }
 
+    /// Whether kept entry `e` serves an acquire under `topology`. One left to its game always does,
+    /// and takes that topology on ([`retopology`]): a new display would end the game.
+    fn topology_fits(e: &Entry, topology: Option<policy::Topology>) -> bool {
+        e.for_game.is_some() || e.topology == topology
+    }
+
     /// Whether an acquire of `vd` in the range `hdr` may take the kept entry `e`. A backend that
     /// can move a kept display to another mode is offered one whose only mismatch is the mode;
-    /// every other key has to match exactly.
+    /// every other key has to match exactly. A Steam launch also needs a gamescope made for Steam,
+    /// with the `--steam` it asks for.
     fn takes(
         vd: &dyn VirtualDisplay,
         e: &Entry,
@@ -2411,6 +2630,9 @@ mod linux {
                 vd.can_resize_kept(),
             )
             && pin_current(e)
+            && vd
+                .needs_steam_mode()
+                .is_none_or(|on| e.steam_mode == Some(on))
             && vd.accepts_kept(e.identity_slot, e.output_name.as_deref())
     }
 
@@ -2434,7 +2656,7 @@ mod linux {
         let es = REG.get()?.entries.lock().unwrap();
         es.iter()
             .filter(|e| takes(vd, e, isolation, mode, e.hdr, epoch))
-            .find(|e| e.topology == vd.topology() && e.pid.is_none_or(crate::proc::pid_alive))
+            .find(|e| topology_fits(e, vd.topology()) && e.pid.is_none_or(crate::proc::pid_alive))
             .map(|e| super::KeptCompositor {
                 hdr: e.hdr,
                 pid: e.pid,
@@ -2602,6 +2824,8 @@ mod linux {
             hw_cursor: vd.hw_cursor(),
             hdr: vd.hdr(),
             ends_with_app: vd.ends_with_app(),
+            steam_mode: vd.steam_mode(),
+            for_game: None,
             parked: park,
         };
 
@@ -2753,12 +2977,20 @@ mod linux {
     }
 
     /// [`DisplayLease`] drop: lifecycle decides linger / pin / teardown. A seat's own Game Mode
-    /// display is kept like a parked one unless the client quit on purpose. `slept` is how long
-    /// the box slept under this lease.
+    /// display is kept like a parked one unless the client quit on purpose. One left to its game
+    /// is pinned until [`look_for_games`] finds that game over. The monitors come back at once
+    /// after a stop, and after a drop once a reconnect had its time. `slept` is how long the box
+    /// slept under this lease.
     /// Torn-down keepalive drops after the lock is released.
-    fn release(generation: u64, force_immediate: bool, slept: Duration) {
+    fn release(
+        generation: u64,
+        force_immediate: bool,
+        access: &lifecycle::Access,
+        slept: Duration,
+    ) {
         let Some(r) = REG.get() else { return };
         let mut undo = Vec::new();
+        let game = leaves_game(generation, force_immediate, access);
         let (torn_down, restore, idle) = {
             let mut es = r.entries.lock().unwrap();
             let Some(idx) = es.iter().position(|e| e.generation == generation) else {
@@ -2769,14 +3001,28 @@ mod linux {
                 && is_seat_game_mode(&es[idx], super::SEAT_GAME_MODE.load(Ordering::Relaxed));
             // Resolved here, not before the lookup: the answer belongs to the display's
             // OWNER, and the entry is what names it.
-            let linger = lifecycle::after_sleep(
-                release_linger(
-                    es[idx].parked || seat_keeps,
-                    force_immediate,
-                    linger_for(es[idx].identity_slot),
-                ),
-                slept,
+            let linger = release_linger(
+                es[idx].parked || seat_keeps,
+                force_immediate,
+                linger_for(es[idx].identity_slot),
             );
+            let left = game_window(linger).filter(|_| game).map(|window| {
+                let wait = if force_immediate {
+                    Duration::ZERO
+                } else {
+                    window
+                };
+                ForGame {
+                    window,
+                    relight: Instant::now() + wait.saturating_sub(slept),
+                    access: access.clone(),
+                }
+            });
+            es[idx].for_game = left;
+            let linger = match es[idx].for_game {
+                Some(_) => Linger::Forever,
+                None => lifecycle::after_sleep(linger, slept),
+            };
             let (torn_down, restore) = match es[idx].life.release(Instant::now(), linger) {
                 Release::Teardown => {
                     let mut e = es.remove(idx);
@@ -2810,7 +3056,9 @@ mod linux {
                 Release::Pin => {
                     tracing::info!(
                         backend = es[idx].backend,
-                        "virtual display: last session left — pinned (keep-alive forever)"
+                        for_game = es[idx].for_game.is_some(),
+                        "virtual display: last session left — pinned (keep-alive forever, or its \
+                         game runs)"
                     );
                     (None, None)
                 }
@@ -2947,6 +3195,14 @@ mod linux {
             .and_then(|e| e.seat.clone())
     }
 
+    pub(super) fn steam_mode_for(pool_gen: u64) -> bool {
+        let Some(r) = REG.get() else { return true };
+        let es = r.entries.lock().unwrap();
+        es.iter()
+            .find(|e| e.generation == pool_gen)
+            .is_none_or(|e| e.steam_mode == Some(true))
+    }
+
     pub(super) fn compositor_pid_for(pool_gen: u64) -> Option<u32> {
         let r = REG.get()?;
         let es = r.entries.lock().unwrap();
@@ -2980,7 +3236,10 @@ mod linux {
             (es.iter().filter_map(|e| Some((e.generation, e.pid?)))).collect()
         };
         for (g, _) in pids.into_iter().filter(|&(_, pid)| ends(pid)) {
-            release_kept(Some(g), "retired (the box's own session needs its Steam)");
+            release_kept(
+                Some(g),
+                "retired (the session about to start needs its Steam)",
+            );
         }
     }
 
@@ -3092,7 +3351,8 @@ mod linux {
     impl Drop for DisplayLease {
         fn drop(&mut self) {
             let slept = crate::suspend::slept_since(self.slept_at);
-            release(self.generation, self.quit.stops(self.reused), slept);
+            let stopped = self.quit.stops(self.reused);
+            release(self.generation, stopped, self.quit.access(), slept);
         }
     }
 

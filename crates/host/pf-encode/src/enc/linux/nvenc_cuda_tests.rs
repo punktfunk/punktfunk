@@ -73,7 +73,7 @@ mod stub {
     /// A retrieve thread that has every access unit at once.
     fn instant(_: usize, jobs: mpsc::Receiver<RetrieveJob>, done: DoneTx) {
         for job in jobs {
-            let result = Ok((vec![0; 4], false));
+            let result = Ok((vec![0; 4], false, 29));
             let _ = done.send(RetrieveDone { bs: job.bs, result });
         }
     }
@@ -137,6 +137,7 @@ fn a_full_pipeline_refuses_the_next_submit() {
         std::thread::yield_now();
     }
     assert!(enc.can_submit(), "an access unit left");
+    assert_eq!(enc.last_avg_qp(), Some(29), "its quantizer came with it");
     stub::close(&mut enc);
 }
 
@@ -4466,4 +4467,85 @@ fn nvenc_cuda_range_switches_keep_the_helpers() {
 #[ignore = "requires an NVIDIA GPU, and punktfunk-encode-worker"]
 fn pyrowave_range_switches_keep_the_worker() {
     range_switches(Codec::PyroWave, 1_000_000_000);
+}
+
+/// Hardware: log raw `NV_ENC_LOCK_BITSTREAM::frameAvgQP` (as `u32` and `i32`) across H.264,
+/// HEVC (8-bit and 10-bit), and AV1 (8-bit and 10-bit) at high and starved bitrates, and write
+/// the bitstreams under `PUNKTFUNK_SMOKE_DIR` when set so the coded slice/frame QP can be
+/// checked beside the reported value.
+///
+/// `cargo test -p pf-encode --features nvenc --lib nvenc_cuda_frame_avg_qp_scale -- --ignored --nocapture`
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver — run manually on an NVIDIA host"]
+fn nvenc_cuda_frame_avg_qp_scale() {
+    const W: u32 = 1280;
+    const H: u32 = 720;
+    let dir = std::env::var("PUNKTFUNK_SMOKE_DIR").ok();
+    let frame = |flat: bool, i: u32| CapturedFrame {
+        provenance: Default::default(),
+        width: W,
+        height: H,
+        pts_ns: u64::from(i) * 16_666_667,
+        format: PixelFormat::Bgra,
+        payload: FramePayload::Cpu(if flat {
+            vec![0u8; (W * H * 4) as usize]
+        } else {
+            crate::smoke_pattern::scroll_pattern(W as usize, H as usize, i as usize)
+        }),
+        cursor: None,
+    };
+    let cases = [
+        (Codec::H264, 8u8, "h264-8", "h264"),
+        (Codec::H265, 8u8, "hevc-8", "h265"),
+        (Codec::H265, 10u8, "hevc-10", "h265"),
+        (Codec::Av1, 8u8, "av1-8", "obu"),
+        (Codec::Av1, 10u8, "av1-10", "obu"),
+    ];
+    for (codec, depth, tag, ext) in cases {
+        for (label, bps, flat) in [
+            ("flat-high", 100_000_000u64, true),
+            ("scroll-high", 50_000_000, false),
+            ("scroll-low", 500_000, false),
+        ] {
+            pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
+            let Ok(mut enc) = NvencCudaEncoder::open(
+                codec,
+                PixelFormat::Bgra,
+                W,
+                H,
+                60,
+                bps,
+                true,
+                depth,
+                false,
+                ChromaFormat::Yuv420,
+                false,
+                1,
+                true,
+                &Knobs::from_env(),
+            ) else {
+                println!("{tag} {label}: skipped (open unsupported on this GPU)");
+                continue;
+            };
+            let mut qps = Vec::new();
+            let mut stream = Vec::new();
+            for i in 0..8u32 {
+                enc.submit_indexed(&frame(flat, i), i).expect("submit");
+                while let Some(au) = enc.poll().expect("poll") {
+                    if let Some(qp) = enc.last_avg_qp() {
+                        qps.push(qp);
+                    }
+                    stream.extend_from_slice(&au.data);
+                }
+            }
+            enc.flush().ok();
+            let signed: Vec<i32> = qps.iter().map(|&q| q as i32).collect();
+            println!("{tag:7} {label:11} bps={bps:<9} raw_u32={qps:?} as_i32={signed:?}");
+            assert!(!qps.is_empty(), "{tag} {label}: no QPs reported");
+            if let Some(dir) = &dir {
+                let path = format!("{dir}/qp-{tag}-{label}.{ext}");
+                std::fs::write(&path, &stream).expect("write bitstream");
+            }
+        }
+    }
 }

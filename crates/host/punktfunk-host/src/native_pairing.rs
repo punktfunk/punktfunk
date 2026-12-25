@@ -380,6 +380,16 @@ impl NativePairing {
         (!expired || spared).then(|| stored_grants(&record))
     }
 
+    /// Whether `fp_hex` may still play here ([`Self::effective`]), for a game it left running. A
+    /// store that can't be read now says nothing.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "Linux keeps games")
+    )]
+    pub fn still_admits(&self, fp_hex: &str) -> bool {
+        self.effective(fp_hex, crate::clock::unix_secs()).is_some() || !self.store.readable()
+    }
+
     /// Whether `fp_hex` holds a live session, or left its last one less than
     /// [`RECONNECT_GRACE`] ago.
     pub fn in_session(&self, fp_hex: &str) -> bool {

@@ -46,7 +46,10 @@ fn in_child(test: &str, env: &[(&str, &str)], body: fn()) {
 }
 
 fn acquire(fake: &FakeDisplay, mode: Mode, quit_now: bool) -> VirtualOutput {
-    let quit = Arc::new(AtomicBool::new(quit_now));
+    acquire_with(fake, mode, Arc::new(AtomicBool::new(quit_now)))
+}
+
+fn acquire_with(fake: &FakeDisplay, mode: Mode, quit: impl Into<QuitFlag>) -> VirtualOutput {
     registry::acquire(
         &mut fake.boxed(),
         mode,
@@ -78,11 +81,7 @@ fn modes() -> Vec<Mode> {
 /// A `kwin` fake serving device `n`, reporting the identity slot that device resolves to.
 fn owned_by(n: u8) -> FakeDisplay {
     let fake = FakeDisplay::new("kwin");
-    let slot = crate::identity::resolve_slot(
-        Some([n; 32]),
-        (MODE.width, MODE.height),
-        crate::policy::Identity::PerClient,
-    );
+    let slot = crate::identity::resolve_slot(Some([n; 32]), (MODE.width, MODE.height));
     assert!(slot.is_some(), "device {n} has a slot");
     fake.script(|s| {
         s.identity_slot = slot;
@@ -577,11 +576,7 @@ fn a_stacked_further_screen_goes_where_the_client_has_it() {
         let fake = owned_by(1);
         kwin_head(&fake, "Virtual-a", (0, 0));
         let first = acquire(&fake, MODE, false);
-        let slot = crate::identity::resolve_slot(
-            Some(screen_1),
-            (MODE.width, MODE.height),
-            crate::policy::Identity::PerClient,
-        );
+        let slot = crate::identity::resolve_slot(Some(screen_1), (MODE.width, MODE.height));
         fake.script(|s| {
             s.identity_slot = slot;
             s.client_fp = Some(screen_1);
@@ -599,11 +594,8 @@ fn a_stacked_further_screen_goes_where_the_client_has_it() {
             if let Some(b) = b {
                 (b.x, b.y) = (0, 1080);
             }
-            s.identity_slot = crate::identity::resolve_slot(
-                Some([2; 32]),
-                (MODE.width, MODE.height),
-                crate::policy::Identity::PerClient,
-            );
+            s.identity_slot =
+                crate::identity::resolve_slot(Some([2; 32]), (MODE.width, MODE.height));
             s.client_fp = Some([2; 32]);
         });
         kwin_head(&fake, "Virtual-c", (1920, 0));
@@ -614,11 +606,8 @@ fn a_stacked_further_screen_goes_where_the_client_has_it() {
 
         drop((first, second));
         fake.script(|s| {
-            s.identity_slot = crate::identity::resolve_slot(
-                Some([1; 32]),
-                (MODE.width, MODE.height),
-                crate::policy::Identity::PerClient,
-            );
+            s.identity_slot =
+                crate::identity::resolve_slot(Some([1; 32]), (MODE.width, MODE.height));
             s.client_fp = Some([1; 32]);
         });
         let _first = acquire(&fake, MODE, false);
@@ -1037,6 +1026,49 @@ fn a_reconnect_in_the_other_range_keeps_a_gamescope_a_game_runs_in() {
     });
 }
 
+/// A launch that needs `--steam` retires a kept gamescope without it, one that needs none
+/// retires a kept gamescope with it, both retire one with no Steam in it, and each gets one made
+/// for it. Every other launch takes the kept one as it runs, and the pool says how that is.
+#[test]
+fn a_launch_retires_a_kept_gamescope_in_the_other_steam_mode() {
+    let name = "a_launch_retires_a_kept_gamescope_in_the_other_steam_mode";
+    in_child(name, KEPT, || {
+        for (made, needs, reused) in [
+            (Some(false), Some(true), false),
+            (Some(true), Some(false), false),
+            (Some(true), Some(true), true),
+            (Some(false), Some(false), true),
+            (Some(false), None, true),
+            (Some(true), None, true),
+            (None, Some(true), false),
+            (None, Some(false), false),
+            (None, None, true),
+        ] {
+            let case = format!("made with --steam {made:?}, needs {needs:?}");
+            let made_with = made == Some(true);
+            let fake = spawning("gamescope");
+            fake.script(|s| (s.sole_instance, s.steam_mode) = (true, made));
+            drop(acquire(&fake, MODE, false));
+            fake.take_calls();
+
+            fake.script(|s| (s.needs_steam_mode, s.steam_mode) = (needs, Some(!made_with)));
+            let out = acquire(&fake, MODE, false);
+            assert_eq!(out.reused_gen.is_some(), reused, "{case}");
+            let calls = fake.take_calls();
+            assert_eq!(
+                calls.contains(&Call::KeepaliveDropped(1)),
+                !reused,
+                "{case}"
+            );
+            let runs = registry::steam_mode_for(out.pool_gen.expect("a pooled display"));
+            assert_eq!(runs, made_with == reused, "{case}");
+            drop(out);
+            assert_eq!(registry::release(None), 1, "{case}");
+        }
+        assert!(registry::steam_mode_for(u64::MAX), "not in the pool");
+    });
+}
+
 /// Only a compositor that an acquire in its own range takes counts as kept: one that streams, is
 /// dead, or differs in another reuse key does not, nor does a desktop's display.
 #[test]
@@ -1161,6 +1193,182 @@ fn the_cap_holds_with_one_client() {
         let (owner, _owner) = crate::admission::admit(Some([1; 32]), (2560, 1440, 60), stop());
         assert!(matches!(owner, crate::admission::Admission::Separate));
     });
+}
+
+/// A dedicated gamescope stays for the game a release leaves running, whatever keep-alive says,
+/// and goes after it. A reconnect finds it. With no game, or where the settings close the game,
+/// keep-alive alone decides. A desktop's display never waits for a game.
+#[test]
+fn a_gamescope_stays_for_the_game_its_stream_leaves() {
+    let name = "a_gamescope_stays_for_the_game_its_stream_leaves";
+    in_child(name, &[], || {
+        static GAME: AtomicBool = AtomicBool::new(true);
+        static LEAVES: AtomicBool = AtomicBool::new(true);
+        let set = crate::GAME_HOOKS.set(crate::GameHooks {
+            leaves: |stopped| stopped && LEAVES.load(Ordering::SeqCst),
+            runs_in: |_| GAME.load(Ordering::SeqCst),
+        });
+        assert!(set.is_ok(), "one per child");
+        let pid = Some(std::process::id());
+        let fake = spawning("gamescope");
+        fake.script(|s| s.pid = pid);
+        let lingers = || matches!(pool()[..], [(_, lifecycle::State::Lingering { .. })]);
+        let pinned = || matches!(pool()[..], [(_, lifecycle::State::Pinned)]);
+        let within = |what: &str, is: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(8);
+            while !is() {
+                assert!(Instant::now() < end, "{what}: {:?}", pool());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+
+        drop(acquire(&fake, MODE, true));
+        assert!(pinned(), "keep-alive is off, and the game runs");
+        assert!(registry::holds_game(), "Game Mode waits for it");
+        let again = acquire(&fake, MODE, true);
+        assert!(again.reused_gen.is_some());
+        drop(again);
+        fake.script(|s| {
+            s.topology = Some(crate::policy::Topology::Exclusive);
+            s.sole_instance = true;
+        });
+        let kept = super::kept_compositor(&*fake.boxed(), &None, MODE);
+        assert!(kept.is_some(), "the connect takes its range");
+        let again = acquire(&fake, MODE, true);
+        assert!(again.reused_gen.is_some(), "another topology ends no game");
+        drop(again);
+        fake.script(|s| (s.topology, s.sole_instance) = (None, false));
+        GAME.store(false, Ordering::SeqCst);
+        within("the linger thread looks", &lingers);
+        GAME.store(true, Ordering::SeqCst);
+        within("the game is back", &pinned);
+        reg().entries.lock().unwrap()[0].life = lifecycle::State::Lingering {
+            until: Instant::now(),
+        };
+        reap(crate::session_epoch(), Duration::ZERO);
+        assert!(pinned(), "it started after the last look");
+        assert_eq!(registry::release(None), 1);
+        assert!(!registry::holds_game());
+
+        drop(acquire(&fake, MODE, false));
+        assert_eq!(pool(), [], "the settings close it");
+        LEAVES.store(false, Ordering::SeqCst);
+        drop(acquire(&fake, MODE, true));
+        assert_eq!(pool(), [], "the settings close it");
+        LEAVES.store(true, Ordering::SeqCst);
+        let desktop = FakeDisplay::new("kwin");
+        desktop.script(|s| s.pid = pid);
+        drop(acquire(&desktop, MODE, true));
+        assert_eq!(pool(), [], "the desktop runs its game");
+
+        GAME.store(false, Ordering::SeqCst);
+        drop(acquire(&fake, MODE, true));
+        assert_eq!(pool(), [], "no game");
+    });
+}
+
+/// The monitors a game's screen darkened come back while nobody streams it: at once after a stop,
+/// after the reconnect window on a drop. Whoever takes the screen back has its own answer.
+#[test]
+fn the_monitors_come_back_while_nobody_streams_the_game() {
+    let name = "the_monitors_come_back_while_nobody_streams_the_game";
+    in_child(name, &[], || {
+        game_runs(|_| true);
+        let fake = spawning("gamescope");
+        let dark = Some(crate::policy::Topology::Exclusive);
+        fake.script(|s| {
+            (s.restore, s.topology) = (true, dark);
+            s.pid = Some(std::process::id());
+        });
+        let monitors = || -> Vec<Call> {
+            let mut calls = fake.take_calls();
+            calls.retain(|c| matches!(c, Call::RestoreRan(_) | Call::Retopology(_)));
+            calls
+        };
+        let relit = |node| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while monitors() != [Call::RestoreRan(node)] {
+                assert!(Instant::now() < end, "the monitors stay dark");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let kept = || assert!(matches!(pool()[..], [(_, lifecycle::State::Pinned)]));
+
+        drop(acquire(&fake, MODE, true));
+        relit(1);
+        kept();
+        drop(acquire(&fake, MODE, false));
+        assert_eq!(monitors(), [Call::Retopology(false)], "dark for the stream");
+        relight_kept(Instant::now() + Duration::from_secs(9));
+        assert_eq!(monitors(), [], "it may only have dropped");
+        drop(acquire(&fake, MODE, false));
+        assert_eq!(monitors(), [Call::Retopology(true)], "back in time");
+        relight_kept(Instant::now() + Duration::from_secs(11));
+        assert_eq!(monitors(), [Call::RestoreRan(0)]);
+        kept();
+
+        let again = acquire(&fake, MODE, false);
+        fake.take_calls();
+        drop(again);
+        fake.script(|s| s.topology = None);
+        let lit = acquire(&fake, MODE, true);
+        let want = [Call::Retopology(true), Call::RestoreRan(0)];
+        assert_eq!(monitors(), want, "this one leaves the monitors on");
+        drop(lit);
+        relight_kept(Instant::now());
+        assert_eq!(registry::release(None), 1);
+        assert_eq!(monitors(), [], "nothing left to give back");
+    });
+}
+
+/// A stop on a box whose Game Mode waits closes the game, so that Game Mode comes back. A dropped
+/// connection keeps it there too.
+#[test]
+fn a_stop_gives_the_box_its_game_mode_back() {
+    in_child("a_stop_gives_the_box_its_game_mode_back", &[], || {
+        game_runs(|_| true);
+        let fake = spawning("gamescope");
+        fake.script(|s| s.pid = Some(std::process::id()));
+        drop(acquire(&fake, MODE, true));
+        assert_eq!(pool(), [("gamescope", lifecycle::State::Pinned)]);
+        crate::gamescope::hold_box_session();
+        drop(acquire(&fake, MODE, false));
+        assert_eq!(pool(), [("gamescope", lifecycle::State::Pinned)]);
+        drop(acquire(&fake, MODE, true));
+        assert_eq!(pool(), []);
+    });
+}
+
+/// A game does not outlive its device's access: it closes with the session that ends for it, and
+/// while nobody streams.
+#[test]
+fn a_game_closes_with_its_devices_access() {
+    in_child("a_game_closes_with_its_devices_access", &[], || {
+        static MAY: AtomicBool = AtomicBool::new(true);
+        game_runs(|_| true);
+        let fake = spawning("gamescope");
+        fake.script(|s| s.pid = Some(std::process::id()));
+        let quit = |stopped| {
+            let access = lifecycle::Access::new(|| MAY.load(Ordering::SeqCst));
+            QuitFlag::from(Arc::new(AtomicBool::new(stopped))).with_access(access)
+        };
+        drop(acquire_with(&fake, MODE, quit(true)));
+        assert_eq!(pool(), [("gamescope", lifecycle::State::Pinned)]);
+        look_for_games();
+        assert_eq!(pool().len(), 1, "it may still play");
+        MAY.store(false, Ordering::SeqCst);
+        look_for_games();
+        assert_eq!(pool(), [], "unpaired while nobody streams");
+        drop(acquire_with(&fake, MODE, quit(true)));
+        assert_eq!(pool(), [], "ended for it");
+    });
+}
+
+/// Every game stays after its stream, and `runs` says where one runs. Once per child.
+fn game_runs(runs_in: fn(u32) -> bool) {
+    let leaves = |_| true;
+    let set = crate::GAME_HOOKS.set(crate::GameHooks { leaves, runs_in });
+    assert!(set.is_ok(), "one per child");
 }
 
 fn stop() -> Arc<AtomicBool> {
@@ -1312,7 +1520,7 @@ fn every_pooled_backend_reuses_by_owner() {
     in_child("every_pooled_backend_reuses_by_owner", &[], || {
         let slot = |n: u8| {
             let mode = (MODE.width, MODE.height);
-            crate::identity::resolve_slot(Some([n; 32]), mode, crate::policy::Identity::PerClient)
+            crate::identity::resolve_slot(Some([n; 32]), mode)
         };
         let (own, theirs) = (slot(1), slot(2));
         let backends: [Box<dyn VirtualDisplay>; 5] = [
@@ -1331,7 +1539,7 @@ fn every_pooled_backend_reuses_by_owner() {
 }
 
 /// KWin and Mutter report a session's slot before its first create resolves it: a reuse
-/// stamps it and the same-client retire keys on it. Their own default is shared.
+/// stamps it and the same-client retire keys on it. A host with nothing saved has one per device.
 #[test]
 fn kwin_and_mutter_report_the_slot_before_the_create() {
     in_child(
@@ -1339,11 +1547,7 @@ fn kwin_and_mutter_report_the_slot_before_the_create() {
         &[],
         || {
             let mode = (MODE.width, MODE.height);
-            let own = crate::identity::resolve_slot(
-                Some([1; 32]),
-                mode,
-                crate::policy::Identity::PerClient,
-            );
+            let own = crate::identity::resolve_slot(Some([1; 32]), mode);
             assert!(own.is_some());
             let pending = |fp: Option<[u8; 32]>| {
                 let backends: [Box<dyn VirtualDisplay>; 2] = [
@@ -1355,16 +1559,6 @@ fn kwin_and_mutter_report_the_slot_before_the_create() {
                     vd.last_identity_slot()
                 })
             };
-            assert_eq!(
-                pending(Some([1; 32])),
-                [None, None],
-                "an unconfigured host is shared"
-            );
-            let per_client = |p: &mut crate::policy::DisplayPolicy| {
-                p.identity = crate::policy::Identity::PerClient;
-                true
-            };
-            crate::policy::prefs().update(per_client).unwrap();
             assert_eq!(pending(Some([1; 32])), [own, own]);
             assert_eq!(
                 pending(Some([2; 32])),
@@ -1372,6 +1566,12 @@ fn kwin_and_mutter_report_the_slot_before_the_create() {
                 "no slot until a create takes one"
             );
             assert_eq!(pending(None), [None, None]);
+            let shared = |p: &mut crate::policy::DisplayPolicy| {
+                p.identity = crate::policy::Identity::Shared;
+                true
+            };
+            crate::policy::prefs().update(shared).unwrap();
+            assert_eq!(pending(Some([1; 32])), [None, None]);
         },
     );
 }
@@ -1675,13 +1875,7 @@ fn serve_screen(fake: &FakeDisplay, k: u8, shared: bool) {
         crate::identity::remember_screen_of(fp, [1; 32], k);
     }
     let slot = (!shared)
-        .then(|| {
-            crate::identity::resolve_slot(
-                Some(fp),
-                (MODE.width, MODE.height),
-                crate::policy::Identity::PerClient,
-            )
-        })
+        .then(|| crate::identity::resolve_slot(Some(fp), (MODE.width, MODE.height)))
         .flatten();
     fake.script(|s| {
         s.identity_slot = slot;

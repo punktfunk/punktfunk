@@ -53,6 +53,10 @@ When you stop the stream on the device, the host skips the **Keep for** time and
 at once. When the connection drops instead, the host notices after the **Disconnect timeout**
 (8 seconds, an advanced setting under **Host**), and then the **Keep for** time starts.
 
+On gamescope, a game that [you leave running](/docs/when-a-game-ends) keeps its screen whatever you
+pick here. Once the game is over, the screen goes after the **Keep for** time, or after 10 seconds
+if you pressed **Stop**.
+
 The **Keep for** time keeps running while the host sleeps. If the host sleeps longer than that, it
 removes the screen a few seconds after it wakes, unless the device reconnects first. On gamescope,
 the game keeps running for as long as its screen stays. A screen kept until released stays through
@@ -63,7 +67,8 @@ A Mac host doesn't keep screens: it removes a device's screen when its stream en
 ask this question.
 
 > **Keeping a screen with Turn off keeps your monitors dark after you disconnect**, until the time
-> runs out or you release the screen. On a PC you also use in person, pick **Desk PC**.
+> runs out or you release the screen. A game you [leave running](/docs/when-a-game-ends) on
+> gamescope keeps them dark no longer than that. On a PC you also use in person, pick **Desk PC**.
 
 ### Your monitors while streaming [#topology]
 
@@ -118,9 +123,11 @@ start.
 
 ### Remember display settings
 
-**Per device**, **Per device and resolution**, or **Shared**. This decides when your desktop
-recognises a streamed screen as one it has seen before, so it can restore settings such as
-scaling: see [Persistent scaling](#persistent-scaling).
+**Per device** (the default), **Per device and resolution**, or **Shared**. This decides when your
+desktop recognises a streamed screen as one it has seen before, so it can restore settings such as
+scaling: see [Persistent scaling](#persistent-scaling). On Hyprland, niri, Umbriel and mango it also
+decides the screen's name: `PF-1`, `PF-2` and so on, one for each device, or `PF-0` for all of them
+under **Shared**.
 
 ### Up to this many screens at once
 
@@ -131,6 +138,9 @@ at once, except on mango, which places its own outputs. A Mac host places stream
 and doesn't follow the map. Once you have placed screens by hand, **Arrange automatically** under
 **Advanced** places them again: devices side by side, and each device's screens arranged like its
 monitors.
+
+A screen that stays only for [a game you left running](/docs/when-a-game-ends) doesn't count against
+this limit when another device connects.
 
 A device that streams several screens gets them side by side, arranged like its own monitors. On
 KDE Plasma, screens you rearrange in System Settings stay where you put them until the device's
@@ -187,12 +197,17 @@ To show every device one of your real monitors instead of a virtual screen, see
 
 - **Dedicated** (the default): each game launched from the library gets its own headless gamescope
   at the device's resolution and refresh rate, with only the game inside. On KDE and GNOME, this is
-  how a game streams in HDR. With keep-alive on, the game keeps running when you disconnect.
+  how a game streams in HDR. By default the game keeps running when you disconnect.
 - **Auto**: a game launched from the library runs in whatever session the box is in: Steam Game
   Mode, a gamescope session, or your desktop.
 
 On a box in Steam Game Mode, a dedicated Steam launch borrows Game Mode's Steam and hands it back
-when the session ends. Games launched from Moonlight follow the same choice.
+when the session ends, or when the game you left running is over. Games launched from Moonlight
+follow the same choice.
+
+Beside a desktop, a dedicated Steam launch closes the desktop's Steam and any game it runs. If that
+Steam starts with your desktop, and the host can stream that desktop, the host starts it again when
+the screen ends.
 
 What happens to a game when it or its session ends is covered in
 [When a game ends](/docs/when-a-game-ends).

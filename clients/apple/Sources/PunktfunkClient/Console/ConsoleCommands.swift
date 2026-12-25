@@ -604,9 +604,7 @@ extension ConsoleModel {
     private func bindPreset(key: String, game: String?, preset: String?) {
         guard var host = host(key: key) else { return }
         if let game {
-            var bound = host.gamePresets ?? [:]
-            bound[game] = preset
-            host.gamePresets = bound.isEmpty ? nil : bound
+            host.bindGamePreset(game, presetID: preset)
         } else {
             host.presetID = preset
         }

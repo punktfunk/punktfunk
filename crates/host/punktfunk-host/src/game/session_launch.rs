@@ -106,6 +106,21 @@ impl SessionLaunch {
         self.target.as_ref()?.command.as_deref()
     }
 
+    /// Whether [`kept_range`] finds a game, asked as this session's display opens. Since the
+    /// connect asked, another session can have let go of its gamescope, or the game can have quit.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn finds_a_kept_game(
+        &self,
+        compositor: crate::vdisplay::Compositor,
+        route: Option<&crate::vdisplay::GamescopeRoute>,
+        isolation: Option<String>,
+        mode: punktfunk_core::Mode,
+    ) -> bool {
+        let fingerprint = self.owner.fingerprint.as_deref();
+        crate::vdisplay::registry::kept_compositor(compositor, route.cloned(), isolation, mode)
+            .is_some_and(|kept| keeps_a_game(kept, fingerprint, self.target.as_ref()))
+    }
+
     /// The label the launch, the lease and the stats name this session by.
     pub(crate) fn client(&self) -> &str {
         &self.owner.client
@@ -114,8 +129,8 @@ impl SessionLaunch {
     /// Once capture is live on the display `at`; once per session. Starts the title unless the
     /// claim adopted it, tells the verdict on `extras`' channel, then ties the game to the
     /// session: its exit ends the session, unless it went down with the box's session or the
-    /// host keeps the stream up. A dedicated Steam title, where `extras` says so, ends on
-    /// gamescope's atoms instead. Nothing without a title.
+    /// host keeps the stream up. A dedicated Steam title, where `extras` says so, ends on the
+    /// atoms of a gamescope that runs with `--steam` instead. Nothing without a title.
     pub(crate) fn start(self, at: &Landed, extras: LeaseExtras) -> Started {
         let (owner, claim) = (&self.owner, self.claim);
         let spawned = spawn(
@@ -139,11 +154,12 @@ impl SessionLaunch {
         let _ = extras.outcome.as_ref().map(|tx| tx.send(verdict));
         #[cfg(target_os = "linux")]
         let command = target.command.as_deref();
-        // A dedicated Steam session ends on gamescope's own root atoms, never on process shape:
+        // With `--steam` the session ends on gamescope's own root atoms, not on process shape:
         // Steam wraps its pre-launch work in the same `SteamLaunch AppId=` reaper the game gets,
-        // so a scan reads that work's exit as the game's, seconds before the game starts.
+        // so a scan can read that work's exit as the game's, seconds before the game starts.
+        // Without `--steam` gamescope sets no such atom, and the scan decides.
         #[cfg(target_os = "linux")]
-        let steam = (command.filter(|_| extras.steam_exit && at.nests))
+        let steam = (command.filter(|_| extras.steam_exit && at.nests && at.names_steam_game))
             .and_then(crate::vdisplay::steam_appid_from_launch);
         // The box session the game lands in; one in its own gamescope spawn has none.
         #[cfg(target_os = "linux")]
@@ -151,12 +167,14 @@ impl SessionLaunch {
         // Two seats can play the same title and Steam's reaper looks the same in both, so
         // recognition narrows to this session's gamescope where it may.
         #[cfg(target_os = "linux")]
+        let beside = (at.seat.as_deref()).is_some_and(crate::vdisplay::steam_runs_beside);
+        #[cfg(target_os = "linux")]
         let scope_pid = (extras.scoped).then(|| {
-            let steam = command.is_some_and(crate::vdisplay::launch_is_steam);
+            let steam = !beside && command.is_some_and(crate::vdisplay::launch_is_steam);
             crate::gamelease::scan_scope(at.nests && at.spawned_here, steam, at.pid)
         });
         #[cfg(not(target_os = "linux"))]
-        let (steam, box_session, scope_pid) = (None::<u32>, None, None);
+        let (steam, box_session, scope_pid, beside) = (None::<u32>, None, None, false);
         let (life, after_exit) = (self.life.clone(), self.after_exit);
         let end = end_on_game_exit(box_session, move || {
             tracing::info!("the launched game exited — ending the session");
@@ -172,7 +190,9 @@ impl SessionLaunch {
             }),
             None => Box::new(end.clone()),
         };
-        let window = (extras.window).then(|| {
+        // Gamescope names the app it shows only with `--steam`. A gamescope with a Steam beside it
+        // runs without: a wait for the window would keep the client's cover over the game.
+        let window = (extras.window && !beside).then(|| {
             window_source(
                 #[cfg(target_os = "linux")]
                 at.compositor,
@@ -180,7 +200,7 @@ impl SessionLaunch {
                 extras.head,
                 #[cfg(target_os = "linux")]
                 at.seat.clone(),
-                target.detect.steam_appid,
+                target.detect.steam_appid.filter(|_| at.names_steam_game),
                 target.on_window,
             )
         });
@@ -487,8 +507,9 @@ impl SpawnAt<'static> {
 }
 
 /// What the gamescope a disconnect left running for this session is lit in, `true` for HDR,
-/// while a game that outlives this session's launch runs in it. The session then streams what
-/// that display gives: a gamescope lit otherwise is a new one, which ends every game in the old.
+/// while a game that outlives this session's launch runs in it. The session then takes that
+/// display as it runs: a gamescope lit otherwise, or one a Steam launch needs in place of it, is
+/// a new one, which ends every game in the old.
 /// `None` where none is kept for it, or no such game runs there. `starts` is the title the
 /// client `fingerprint` launches now. Blocking: reads `/proc` and the library.
 #[cfg(target_os = "linux")]
@@ -534,6 +555,13 @@ fn keeps_a_game(
         || crate::procscan::steam_game_runs(kept.pid, &ended)
 }
 
+/// Whether a game runs in the compositor process `pid`: one this host launched there, or one
+/// Steam started. For the display pool ([`crate::vdisplay::GameHooks::runs_in`]).
+#[cfg(target_os = "linux")]
+pub(crate) fn game_runs_in(pid: u32) -> bool {
+    crate::launchreg::plays_in(pid) || crate::procscan::steam_game_runs(Some(pid), &[])
+}
+
 /// Where a session's display came up, read off that display once it is open.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux nests"))]
 pub(crate) struct Landed {
@@ -546,6 +574,9 @@ pub(crate) struct Landed {
     /// The display's gamescope seat and process, from the display pool. `None` outside it.
     seat: Option<String>,
     pid: Option<u32>,
+    /// The display's gamescope names the Steam game in focus. Only one that runs with `--steam`
+    /// does. `true` outside the display pool.
+    names_steam_game: bool,
     /// The session asked to show another device's head. Asked, as some backends keep no record.
     joined: bool,
 }
@@ -566,14 +597,17 @@ impl Landed {
             pool_gen.and_then(crate::vdisplay::registry::seat_for),
             pool_gen.and_then(crate::vdisplay::registry::compositor_pid_for),
         );
+        #[cfg(target_os = "linux")]
+        let names_steam_game = pool_gen.is_none_or(crate::vdisplay::registry::steam_mode_for);
         #[cfg(not(target_os = "linux"))]
-        let (nests, seat, pid) = (false, None, None);
+        let (nests, seat, pid, names_steam_game) = (false, None, None, true);
         Landed {
             compositor,
             nests,
             spawned_here: vd.nested_launch_started(),
             seat,
             pid,
+            names_steam_game,
             joined,
         }
     }
@@ -830,11 +864,19 @@ pub(in crate::game) fn spawn(
         None => {}
     }
     if let Some(c) = claim {
-        if out.now {
-            #[cfg(target_os = "linux")]
+        // A new gamescope runs the title even when the claim adopted it. The record moves there
+        // once the old one is gone: a copy that still runs keeps its screen by that record.
+        #[cfg(target_os = "linux")]
+        if out.now
+            || at.nested_spawn && (c.procs()).is_some_and(|p| crate::launchreg::lost_compositor(&p))
+        {
             if let Some(p) = at.compositor_pid.and_then(crate::procscan::resolve) {
-                c.nested_in(p);
+                // Gamescope ends with the app it was started around. Steam outlives its games.
+                let own = |cmd: &str| at.nested_spawn && !crate::vdisplay::launch_is_steam(cmd);
+                c.nested_in(p, t.command.as_deref().is_some_and(own));
             }
+        }
+        if out.now {
             c.launched();
             if let Some(id) = c.credits() {
                 crate::library::record_launch(id, owner.profile.as_ref().map(|p| p.id.as_str()));
@@ -867,7 +909,8 @@ pub(crate) struct LeaseExtras {
     pub head: Option<crate::session_status::StreamedHead>,
     /// Recognize the game only under this session's gamescope ([`crate::gamelease::scan_scope`]).
     pub scoped: bool,
-    /// A dedicated Steam title in this session's gamescope ends on gamescope's atoms.
+    /// A dedicated Steam title in this session's gamescope ends on gamescope's atoms, where it
+    /// sets them.
     pub steam_exit: bool,
 }
 
@@ -1059,6 +1102,64 @@ mod tests {
         }
     }
 
+    /// A relaunch the claim adopts, in a new gamescope: the record follows the title there, but
+    /// not away from a gamescope that is still up.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_adopted_launch_plays_in_the_gamescope_it_got() {
+        // A launch is counted in the config dir.
+        let _config = crate::identity::CONFIG_DIR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let sleeps = || {
+            std::process::Command::new("sleep")
+                .arg("60")
+                .spawn()
+                .expect("a process of its own")
+        };
+        let (mut old, mut fresh) = (sleeps(), sleeps());
+        let (fp, id) = ("fp-moved", "custom:moved");
+        let game = crate::procscan::resolve(old.id()).expect("the old gamescope");
+        let first = crate::launchreg::claim(Some(fp), Some(id), false, None);
+        first.nested_in(game, true);
+        first.launched();
+        first.procs().expect("a record").lock().unwrap().push(game);
+        drop(first);
+        let claim = crate::launchreg::claim(Some(fp), Some(id), false, None);
+        assert!(!claim.must_spawn(), "adopted");
+        let mut title = target(id);
+        title.command = Some("sleep 60".into());
+        let start = || {
+            let mut at = SpawnAt::desk(crate::vdisplay::Compositor::Gamescope);
+            (at.nested_spawn, at.compositor_pid) = (true, Some(fresh.id()));
+            let _ = spawn(Some(&title), &owner(fp), Some(&claim), at);
+        };
+        start();
+        assert!(crate::launchreg::plays_in(old.id()), "it still runs there");
+        assert!(!crate::launchreg::plays_in(fresh.id()));
+        let _ = old.kill();
+        let _ = old.wait();
+        start();
+        assert!(
+            crate::launchreg::plays_in(fresh.id()),
+            "the old one is gone"
+        );
+        claim.abandon();
+
+        let claim = crate::launchreg::claim(Some(fp), Some(id), false, None);
+        title.command = Some("steam steam://rungameid/570".into());
+        let mut at = SpawnAt::desk(crate::vdisplay::Compositor::Gamescope);
+        (at.nested_spawn, at.compositor_pid) = (true, Some(fresh.id()));
+        let _ = spawn(Some(&title), &owner(fp), Some(&claim), at);
+        assert!(
+            !crate::launchreg::plays_in(fresh.id()),
+            "Steam with no game yet"
+        );
+        claim.abandon();
+        let _ = fresh.kill();
+        let _ = fresh.wait();
+    }
+
     /// A client starts another title while its game A runs in the kept gamescope. Set to end A,
     /// the launch leaves the display free to be lit anew, Steam's reaper around A and A as the
     /// gamescope's own app included. Any game the launch leaves alone still holds the display.
@@ -1103,7 +1204,10 @@ mod tests {
         };
         let launched = |fp, id, host: u32, procs: &[crate::procscan::ProcRef]| {
             let c = crate::launchreg::claim(Some(fp), Some(id), false, None);
-            c.nested_in(crate::procscan::resolve(host).expect("the gamescope"));
+            c.nested_in(
+                crate::procscan::resolve(host).expect("the gamescope"),
+                false,
+            );
             c.launched();
             *c.procs().expect("a record").lock().unwrap() = procs.to_vec();
         };
@@ -1113,6 +1217,7 @@ mod tests {
         launched("fp-a", "steam:570", one.id(), &reapers);
         let holds = |starts| keeps_a_game(kept(one.id(), false), Some("fp-a"), starts);
         assert!(holds(Some(&b)), "the default keeps A");
+        assert!(game_runs_in(one.id()), "and the display pool sees it");
         end_others(GameOnNewLaunch::End);
         assert!(!holds(Some(&b)), "A ends for B");
         assert!(holds(Some(&a)), "A is resumed");
@@ -1140,6 +1245,68 @@ mod tests {
                 .status();
         }
         let _ = (one.kill(), two.kill(), one.wait(), two.wait());
+    }
+
+    /// A session leaves its gamescope with a game in it after the next one's connect asked. The
+    /// next session finds the game when its display opens.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_gamescope_let_go_after_the_connect_still_shows_its_game() {
+        use crate::vdisplay::{Compositor, DisplayKind, DisplayOwnership, VirtualOutput};
+        const TEST: &str = "a_gamescope_let_go_after_the_connect_still_shows_its_game";
+        let kept = [("PUNKTFUNK_MONITOR_LINGER_MS", "60000")];
+        if !launch_rows::in_scratch_child_with(module_path!(), TEST, &kept) {
+            return;
+        }
+        struct Spawn(u32);
+        impl crate::vdisplay::VirtualDisplay for Spawn {
+            fn kind(&self) -> DisplayKind {
+                DisplayKind::Own(Compositor::Gamescope)
+            }
+            fn ownership(&self) -> DisplayOwnership {
+                DisplayOwnership::Spawned
+            }
+            fn ends_with_app(&self) -> bool {
+                true
+            }
+            fn create(
+                &mut self,
+                screen: &crate::vdisplay::Screen,
+            ) -> anyhow::Result<VirtualOutput> {
+                let mode = screen.mode();
+                let at = Some((mode.width, mode.height, mode.refresh_hz));
+                let mut out = VirtualOutput::owned(1, at, Box::new(()));
+                (out.ownership, out.pid) = (DisplayOwnership::Spawned, Some(self.0));
+                Ok(out)
+            }
+        }
+        let mode = punktfunk_core::Mode {
+            width: 1280,
+            height: 720,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        };
+        let launch = SessionLaunch {
+            owner: owner("fp-next"),
+            target: Some(target("steam:730")),
+            claim: None,
+            stamp: None,
+            life: crate::lifecycle::Lifecycle::new(),
+            after_exit: Arc::new(|| {}),
+        };
+        let route = Some(&crate::vdisplay::GamescopeRoute::Spawn);
+        let finds = || launch.finds_a_kept_game(Compositor::Gamescope, route, None, mode);
+        let mut other: Box<dyn crate::vdisplay::VirtualDisplay> =
+            Box::new(Spawn(std::process::id()));
+        let quit = Arc::<std::sync::atomic::AtomicBool>::default();
+        let glass = Default::default();
+        let shown =
+            crate::vdisplay::registry::acquire(&mut other, mode, None, glass, quit, None).unwrap();
+        assert!(!finds(), "the other session still shows it");
+        drop(shown);
+        assert!(finds());
+        crate::vdisplay::registry::release(None);
+        assert!(!finds(), "gone");
     }
 
     /// A reconnect adopts the running launch and spawns nothing, so its lease gets no pid
@@ -1225,6 +1392,61 @@ mod tests {
         drop(second);
         // The registry is process-wide: leave it as it was.
         claim.abandon();
+    }
+
+    /// A gamescope without `--steam` never names the game in focus, so a Steam title launched
+    /// there waits for no window, and the end of its process ends the session.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_steam_title_without_steam_mode_ends_on_its_process() {
+        const TEST: &str = "a_steam_title_without_steam_mode_ends_on_its_process";
+        if !launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        launch_rows::settings(true);
+        let start = |names_steam_game| {
+            // No real title has this appid, so the lease finds no process of the box's.
+            let mut target = target("steam:4294967295");
+            target.detect.steam_appid = Some(u32::MAX);
+            target.command = Some("steam steam://rungameid/4294967295".into());
+            let life = crate::lifecycle::Lifecycle::new();
+            let launch = SessionLaunch {
+                owner: owner("fp-steam-mode"),
+                target: Some(target),
+                claim: None,
+                stamp: None,
+                life: life.clone(),
+                after_exit: Arc::new(|| {}),
+            };
+            let at = Landed {
+                compositor: crate::vdisplay::Compositor::Gamescope,
+                nests: true,
+                // The display's own spawn ran the command, so the test starts no Steam.
+                spawned_here: true,
+                seat: None,
+                pid: None,
+                names_steam_game,
+                joined: false,
+            };
+            let extras = LeaseExtras {
+                window: true,
+                steam_exit: true,
+                ..LeaseExtras::default()
+            };
+            seen::take();
+            let _game = launch.start(&at, extras);
+            let window = seen::take().into_iter().find_map(|step| match step {
+                seen::Step::Lease { window, .. } => Some(window),
+                _ => None,
+            });
+            seen::fire_exit();
+            let ended = life.reason();
+            life.stop_flag().store(true, Ordering::SeqCst);
+            (window.expect("a lease was opened"), ended)
+        };
+        assert_eq!(start(true), (Some("gamescope"), None));
+        let exited = Some(crate::events::SessionEndReason::GameExited);
+        assert_eq!(start(false), (None, exited));
     }
 }
 

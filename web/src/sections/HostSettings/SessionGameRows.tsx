@@ -94,12 +94,7 @@ export const SessionGameRows: FC = () => {
 					order={1}
 					label={m.session_game_end_game()}
 					hint={m.session_game_end_game_help()}
-					// On a nested gamescope launch the game IS inside the streamed display, so the
-					// display's own keep-alive outranks this; worded so other hosts read past it.
-					notes={[
-						end === "always" ? m.session_game_always_warning() : null,
-						m.session_game_nested_note(),
-					]}
+					notes={[end === "always" ? m.session_game_always_warning() : null]}
 				>
 					<Segmented
 						busy={busy}

@@ -402,6 +402,10 @@ pub fn detect_active_session() -> ActiveSession {
             winning_scroll = comm == "scroll";
         }
     }
+    #[cfg(test)]
+    if let Some(shown) = crate::fake::shown_kind() {
+        (kind, winning_pid, winning_scroll) = (shown, None, false);
+    }
 
     let lookups = lookups_for(kind);
     let wayland_display = if lookups.wayland {

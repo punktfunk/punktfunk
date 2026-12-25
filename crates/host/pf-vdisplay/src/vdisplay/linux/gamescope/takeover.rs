@@ -424,6 +424,10 @@ const RESTORE_DEBOUNCE: Duration = Duration::from_secs(5);
 /// SteamOS hand-back with no panel connected: how soon to look for one again.
 const NO_PANEL_RECHECK: Duration = Duration::from_secs(30);
 
+/// Between two looks whether the game a stream left running still holds its gamescope
+/// ([`crate::registry::holds_game`]). The box stays dark for up to this long after it.
+const GAME_RECHECK: Duration = Duration::from_secs(5);
+
 /// A dead host's takeover waits this long after host start, so a client reconnecting right
 /// after the restart keeps the box instead of watching its Game Mode bounce.
 const ADOPT_GRACE: Duration = Duration::from_secs(15);
@@ -1591,12 +1595,25 @@ pub(super) fn launch_tracked<T>(create: impl FnOnce() -> Result<T>) -> Result<T>
 pub struct HeldTakeover {
     /// The managed session's `(width, height, refresh_hz)`, when one is tracked.
     pub mode: Option<(u32, u32, u32)>,
-    /// Time left before the hand-back runs; `None` = held until released.
+    /// Time left before the hand-back runs; `None` = held until released, or until the game left
+    /// running is over.
     pub restore_in: Option<Duration>,
+}
+
+/// The box's own Game Mode is held off and comes back once its streams are over.
+pub(crate) fn box_session_waits() -> bool {
+    takeover().live()
+}
+
+/// Leaves the box's Game Mode held off, as a takeover does. Call it in a child process.
+#[cfg(test)]
+pub(crate) fn hold_box_session() {
+    takeover().owe(TakeoverStep::StopSession);
 }
 
 /// What is held now. Also `Some` mid-session; the caller knows whether one is live.
 pub fn held_takeover() -> Option<HeldTakeover> {
+    let waits = crate::registry::holds_game();
     let t = takeover();
     if !t.live() {
         return None;
@@ -1606,7 +1623,7 @@ pub fn held_takeover() -> Option<HeldTakeover> {
             .managed
             .as_ref()
             .map(|s| (s.width, s.height, s.refresh_hz)),
-        restore_in: t.hand_back.due_in(Instant::now()),
+        restore_in: (t.hand_back.due_in(Instant::now())).filter(|_| !waits),
     })
 }
 
@@ -2157,7 +2174,13 @@ pub fn start_restore_worker() -> std::sync::Arc<()> {
                     }
                     t.hand_back.pop(now)
                 };
-                if due {
+                if due && crate::registry::holds_game() {
+                    // Not a [`HandBackRun`]: a connect would wait for a session nobody starts.
+                    let mut t = takeover();
+                    (t.hand_back).schedule(Some(Instant::now() + GAME_RECHECK));
+                    t.hand_back.finish();
+                    WAKE.notify_all();
+                } else if due {
                     let _end = HandBackRun;
                     do_restore_tv_session(true);
                 }

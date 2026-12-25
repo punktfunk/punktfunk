@@ -440,9 +440,9 @@ pub(crate) async fn serve(
             require = opts.require_pairing,
             "pairing armed — enter the PIN printed on stderr to pair a client"
         );
-        // Shared secret: print to the operator's terminal, not tracing — GET /api/v1/logs
-        // ships the DEBUG ring.
-        eprintln!("[punktfunk] pairing PIN: {pin}  (enter this on the client to pair)");
+        // A shared secret: `GET /logs` answers with every traced line. A service's stderr is a
+        // log too, so a diagnostics export leaves this line out by its mark.
+        eprintln!("{PIN_MARK} {pin}  (enter this on the client to pair)");
     }
     let opts = Arc::new(opts);
     if np.follows_box() {
@@ -722,6 +722,9 @@ async fn serve_connection(
 /// 90 s `TimeoutStopSec`.
 #[cfg_attr(windows, allow(dead_code, reason = "the signal handler is Unix only"))]
 const SHUTDOWN_RESTORE_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Marks the line a host armed from the command line prints its pairing PIN on.
+pub(crate) const PIN_MARK: &str = "[punktfunk] pairing PIN:";
 
 /// A stop asked from inside: `host.restart` on a host its unit, runner or login agent starts over.
 static STOP: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -1667,6 +1670,12 @@ pub(crate) async fn run_admitted(
     };
     // Born before the handshake, so a Welcome-time display prep aborts if the client vanishes.
     let life = crate::lifecycle::Lifecycle::new();
+    life.plays_while(access::device_access(
+        (&host.np, &host.profiles),
+        who.fp_hex.clone(),
+        resolved.id.clone(),
+        who.access_watch.is_some(),
+    ));
     let mut scope = SessionScope::new(life, conn);
     // Held first, so the slot comes back last.
     scope.hold(permit);

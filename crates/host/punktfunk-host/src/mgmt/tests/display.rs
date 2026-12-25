@@ -113,11 +113,83 @@ async fn diagnostics_require_the_operator_token() {
         axum::http::Request::post("/api/v1/diagnostics/refresh")
             .body(Body::empty())
             .unwrap(),
+        get_req("/api/v1/diagnostics/export"),
     ] {
         let (status, body) = send(&app, req).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(body["error"].as_str().unwrap().contains("bearer"));
     }
+}
+
+/// The export names its session, holds that device's log alone, and refuses an unknown session.
+#[tokio::test]
+async fn an_export_is_one_zip_about_the_session() {
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
+    let live = fake_session_with_flags("aabbccddeeff").0;
+    let id = live.id;
+    drop(live);
+    let dir = test_client_logs_dir();
+    let logs = crate::client_logs::ClientLogStore::new(dir.clone());
+    logs.save("aabbccddeeff0011", "Deck", b"the deck's lines")
+        .unwrap();
+    logs.save("ffeeddccbbaa0011", "TV", b"the tv's lines")
+        .unwrap();
+    let app = from_loopback(crate::mgmt::app(
+        test_state(),
+        Some("test-secret".to_string()),
+        None,
+        shared_plugin_tokens(test_plugin_tokens()),
+        None,
+        DEFAULT_PORT,
+        None,
+        test_stats(),
+        dir,
+        test_access_dir(),
+        false,
+        None,
+        false,
+        false,
+        None,
+        None,
+    ));
+
+    let (status, zip) = send_raw(
+        &app,
+        get_req(&format!("/api/v1/diagnostics/export?session={id}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+    let names = zip.file_names().map(|name| name.unwrap().into_owned());
+    let names: Vec<String> = names.collect();
+    for name in [
+        "about.txt",
+        "host.json",
+        "session.json",
+        "sessions.json",
+        "host-debug.log",
+    ] {
+        assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
+    }
+    let sent: Vec<_> = names
+        .iter()
+        .filter(|n| n.starts_with("device-logs/"))
+        .collect();
+    assert!(
+        sent.len() == 1 && sent[0].ends_with("_Deck.log"),
+        "{sent:?}"
+    );
+    let host: serde_json::Value =
+        serde_json::from_reader(zip.by_name("host.json").unwrap()).unwrap();
+    for (route, answer) in host.as_object().unwrap() {
+        assert!(
+            !answer.is_null() && answer.get("error").is_none(),
+            "{route}: {answer}"
+        );
+    }
+
+    let gone = get_req("/api/v1/diagnostics/export?session=18446744073709551615");
+    assert_eq!(send(&app, gone).await.0, StatusCode::NOT_FOUND);
 }
 
 /// Worst-first list; every registered check appears, including `ok` and `inapplicable`.
@@ -415,6 +487,34 @@ async fn display_client_overlay_is_served_beside_the_policy_never_inside_it() {
             "{field} is offered per-device but this build does not act on it at all"
         );
     }
+}
+
+/// A contract seat clears host-wide enforcement and advertises per-device identity only on
+/// platforms where seats take display identity from the box.
+#[test]
+fn a_contract_seat_narrows_client_enforced_to_its_contract() {
+    let mut enforced = vec!["keep_alive".into(), "identity".into()];
+    let mut client_enforced = vec![
+        "keep_alive".into(),
+        "mode_conflict".into(),
+        "identity".into(),
+        "max_mode".into(),
+        "topology".into(),
+        "scale".into(),
+        "screen".into(),
+    ];
+    crate::mgmt::display::apply_seat_contract(&mut enforced, &mut client_enforced);
+    assert!(enforced.is_empty());
+    assert!(client_enforced.iter().any(|f| f == "max_mode"));
+    assert!(client_enforced.iter().any(|f| f == "scale"));
+    assert!(client_enforced.iter().any(|f| f == "mode_conflict"));
+    assert!(!client_enforced.iter().any(|f| f == "keep_alive"));
+    assert!(!client_enforced.iter().any(|f| f == "topology"));
+    assert!(!client_enforced.iter().any(|f| f == "screen"));
+    assert_eq!(
+        client_enforced.iter().any(|f| f == "identity"),
+        crate::vdisplay::policy::IDENTITY_FOLLOWS_A_SEAT
+    );
 }
 
 /// The host-wide PUT's body laid onto `stored`, as the route stores it.

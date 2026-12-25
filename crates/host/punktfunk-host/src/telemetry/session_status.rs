@@ -316,6 +316,9 @@ pub struct SessionCounters {
     /// Per-minute link health ([`crate::link_health`]). Drained by the control task, not by
     /// the summary: these are window deltas, the rest of this block is session totals.
     pub link: crate::link_health::LinkCounters,
+    /// Per-minute encoder quantizer histogram ([`crate::telemetry::encoder_qp`]). Drained by
+    /// the control task beside `link`.
+    pub encoder_qp: crate::telemetry::encoder_qp::QpCounters,
     /// What the shared-path governor reads and writes for this session.
     pub share: AbrShare,
 }
@@ -333,6 +336,7 @@ impl SessionCounters {
         ] {
             c.store(0, Ordering::Relaxed);
         }
+        self.encoder_qp.reset();
     }
 
     /// One motion arrival. `stalled` is [`crate::native::motion_cadence`]'s own verdict, so

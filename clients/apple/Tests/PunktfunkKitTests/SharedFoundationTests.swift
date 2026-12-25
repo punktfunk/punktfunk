@@ -898,6 +898,35 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertEqual(plain.presetName, "Work")
     }
 
+    /// Binding a title touches that title only, and clearing the last binding drops the key from
+    /// the saved JSON.
+    func testBindGamePresetAddsReplacesAndClears() throws {
+        let catalog = PresetCatalog(presets: [
+            StreamPreset(name: "Game", id: "111111111111"),
+            StreamPreset(name: "Work", id: "222222222222"),
+        ])
+        var host = StoredHost(name: "Desk", address: "10.0.0.1")
+        host.presetID = "111111111111"
+        host.bindGamePreset("halo", presetID: nil)
+        XCTAssertNil(host.gamePresets, "clearing an unbound title stores nothing")
+
+        host.bindGamePreset("halo", presetID: "111111111111")
+        host.bindGamePreset("halo", presetID: "222222222222")
+        host.bindGamePreset("doom", presetID: "111111111111")
+        XCTAssertEqual(host.gamePresets, ["halo": "222222222222", "doom": "111111111111"])
+        XCTAssertEqual(
+            EffectiveSettings.resolve(host: host, launch: "halo", catalog: catalog).presetName, "Work")
+
+        host.bindGamePreset("halo", presetID: nil)
+        XCTAssertEqual(host.gamePresets, ["doom": "111111111111"])
+        XCTAssertEqual(
+            EffectiveSettings.resolve(host: host, launch: "halo", catalog: catalog).presetName, "Game",
+            "a cleared title streams with the host's preset")
+        host.bindGamePreset("doom", presetID: nil)
+        let json = String(decoding: try JSONEncoder().encode(host), as: UTF8.self)
+        XCTAssertFalse(json.contains("gamePresets"))
+    }
+
     /// The accent is a plain `#RRGGBB` string in the catalog — the palette is what this client
     /// OFFERS, not what it accepts, so a colour another platform wrote still renders and a
     /// malformed one falls back to the brand tint rather than to black.

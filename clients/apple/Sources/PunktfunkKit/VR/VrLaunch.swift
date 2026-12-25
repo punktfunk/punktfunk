@@ -1,35 +1,11 @@
-// What the Mac app needs around a VR stream: whether this build may read the headset, what this
-// Mac sees of a headset and when a started stream may open it, the connect a VR stream dials, how
-// each end reads, and the VR lines of the stats overlay. `VrStreamDriver` ties them to the app.
+// What the Mac app needs around a VR stream: what this Mac sees of a headset and when a started
+// stream may open it, the connect a VR stream dials, how each end reads, and the VR lines of the
+// stats overlay. `VrStreamDriver` ties them to the app.
 
 #if os(macOS)
 import AppKit
 import Foundation
 import PunktfunkCore
-import Security
-
-/// Whether this process may open the headset's USB interfaces. IOUSBHost opens them through
-/// `userClient`, which the app sandbox allows only by a temporary exception. Only the Developer
-/// ID build carries it (`.gitea/workflows/apple.yml`), so the App Store build offers no VR.
-enum VrUsbAccess {
-    static let userClient = "AppleUSBHostFrameworkInterfaceClient"
-    static let exceptionKey = "com.apple.security.temporary-exception.iokit-user-client-class"
-
-    static func allowed(sandboxed: Bool, userClients: [String]) -> Bool {
-        !sandboxed || userClients.contains(userClient)
-    }
-
-    /// This process's own entitlements, read once.
-    static let current: Bool = {
-        guard let task = SecTaskCreateFromSelf(nil) else { return false }
-        func value(_ key: String) -> CFTypeRef? {
-            SecTaskCopyValueForEntitlement(task, key as CFString, nil)
-        }
-        return allowed(
-            sandboxed: value("com.apple.security.app-sandbox") as? Bool ?? false,
-            userClients: value(exceptionKey) as? [String] ?? [])
-    }()
-}
 
 /// What this Mac sees of a PS VR2.
 struct VrHeadsetFacts: Equatable {

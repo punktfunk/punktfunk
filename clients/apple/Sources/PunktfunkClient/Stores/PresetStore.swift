@@ -129,6 +129,11 @@ final class PresetStore: ObservableObject {
         )
     }
 
+    /// Whether a game on any host streams with this preset.
+    func usedByGame(_ id: String) -> Bool {
+        Self.savedHosts().contains { $0.gamePresets?.values.contains(id) == true }
+    }
+
     /// Saved hosts straight from the shared store. The settings surface owns no `HostStore` — it
     /// only needs to COUNT what a delete is about to change, and reading the same App-Group blob
     /// the widget reads beats threading a store through a separate macOS Settings scene.

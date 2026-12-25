@@ -458,6 +458,12 @@ final class HostStore: ObservableObject {
         hosts[i].presetID = presetID
     }
 
+    /// Bind one title on this host to a settings preset, or to the host's own (nil).
+    func setGamePreset(_ hostID: UUID, game: String, presetID: String?) {
+        guard let i = hosts.firstIndex(where: { $0.id == hostID }) else { return }
+        hosts[i].bindGamePreset(game, presetID: presetID)
+    }
+
     /// Save the host profile this device plays as on this host, or forget it (nil). No-op when
     /// unchanged, so an unchanged pick doesn't churn UserDefaults.
     func setProfile(_ hostID: UUID, _ pick: ProfilePick?) {

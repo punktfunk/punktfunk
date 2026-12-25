@@ -18,6 +18,8 @@ use utoipa::ToSchema;
 
 /// Ring capacity — bounds memory at a few MB worst case ([`MAX_MSG`]-sized entries).
 const CAPACITY: usize = 4096;
+/// First entries kept for [`LogRing::text`]: what the host found at its start.
+const HEAD: usize = 400;
 /// Per-entry message cap; log lines are short, anything longer is a payload dump we truncate.
 const MAX_MSG: usize = 2048;
 /// Hard cap on entries returned per poll (the client immediately re-polls to drain a backlog).
@@ -49,6 +51,8 @@ pub struct LogRing {
 }
 
 struct Inner {
+    /// The first [`HEAD`] entries. They are in `entries` as well until it evicts them.
+    head: Vec<LogEntry>,
     entries: VecDeque<LogEntry>,
     next_seq: u64,
 }
@@ -57,6 +61,7 @@ impl LogRing {
     fn new() -> Self {
         Self {
             inner: Mutex::new(Inner {
+                head: Vec::new(),
                 entries: VecDeque::with_capacity(CAPACITY),
                 next_seq: 1,
             }),
@@ -89,13 +94,36 @@ impl LogRing {
         if inner.entries.len() == CAPACITY {
             inner.entries.pop_front();
         }
-        inner.entries.push_back(LogEntry {
+        let entry = LogEntry {
             seq,
             ts_ms,
             level,
             target,
             msg,
-        });
+        };
+        if inner.head.len() < HEAD {
+            inner.head.push(entry.clone());
+        }
+        inner.entries.push_back(entry);
+    }
+
+    /// The host's first lines and its newest ones, a line each, with a count of those between
+    /// them that are gone.
+    pub fn text(&self) -> String {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let first_seq = inner.entries.front().map_or(inner.next_seq, |e| e.seq);
+        let gone = first_seq.saturating_sub(inner.head.len() as u64 + 1);
+        let line = |e: &LogEntry| {
+            let at = punktfunk_core::time::utc_rfc3339(e.ts_ms, true);
+            format!("{at} {:5} {} {}\n", e.level, e.target, e.msg)
+        };
+        let head = inner.head.iter().filter(|e| e.seq < first_seq);
+        let mut out: String = head.map(line).collect();
+        if gone > 0 {
+            out.push_str(&format!("... {gone} lines are gone ...\n"));
+        }
+        out.extend(inner.entries.iter().map(line));
+        out
     }
 
     pub fn since(&self, after: u64, limit: usize) -> LogPage {
@@ -329,6 +357,24 @@ mod tests {
         let head = ring.since(page.next, 5);
         assert!(!head.dropped);
         assert_eq!(head.entries.first().map(|e| e.seq), Some(page.next + 1));
+    }
+
+    /// A long run keeps the host's start: its first lines, a count of the gap, its newest lines.
+    #[test]
+    fn the_text_has_the_first_lines_and_the_newest() {
+        let ring = LogRing::new();
+        for i in 1..=(CAPACITY + HEAD + 7) {
+            ring.push(&tracing::Level::INFO, "t", format!("line {i}"));
+            if i == 3 {
+                assert_eq!(ring.text().lines().count(), 3, "nothing twice");
+            }
+        }
+        let text = ring.text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), HEAD + 1 + CAPACITY);
+        assert!(lines[0].ends_with(" INFO  t line 1"), "{}", lines[0]);
+        assert_eq!(lines[HEAD], "... 7 lines are gone ...");
+        assert!(lines[HEAD + 1].ends_with(&format!("line {}", HEAD + 8)));
     }
 
     /// The singleton ring is process-wide — tests find its current tail first (parallel tests

@@ -319,6 +319,29 @@ fn mac_240_pyrowave() {
     }
 }
 
+/// The link stands still more than three times a second. The rate comes back after each stall, so
+/// the stalls cost late pictures and no more.
+#[test]
+fn ipad_120_stalls() {
+    let p = profile!("ios-2752x2064-120-hevc");
+    let mut sc = on_its_link(on_devices("D-ipad-120-stalls", &p, f64::INFINITY), &p);
+    for seed in 6..=9 {
+        sc.seed = seed;
+        let low = share_of(between(&run(&sc)[0], 12.0, 40.0), |d| d.rate_bps < 16e6);
+        assert!(low < 0.1, "{seed}: {low}");
+        let seen = seen(&sc);
+        assert!(near(seen.rate, 32.7, 0.03), "{seed}: {seen:?}");
+        assert!(
+            seen.usual_ms < 18.0 && seen.late_ms < 125.0,
+            "{seed}: {seen:?}"
+        );
+        assert!(
+            seen.skipped == 0.0 && seen.flushes == 0.0 && seen.binds == 0.0 && seen.named == 0.0,
+            "{seed}: {seen:?}"
+        );
+    }
+}
+
 /// The session behind this profile sent frames of 413 KB, and 205 to 220 of them a second.
 #[test]
 fn a_fixed_rate_gives_the_measured_frame_rate() {

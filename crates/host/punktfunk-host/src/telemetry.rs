@@ -3,6 +3,11 @@
 
 // Client log bundles uploaded over the management API.
 pub(crate) mod client_logs;
+// The encoder's quantizer a minute at a time, beside the link health line.
+#[forbid(unsafe_code)]
+pub(crate) mod encoder_qp;
+// The zip of `GET /diagnostics/export`.
+pub(crate) mod export;
 // Who else holds an NVENC session (NVML); names the neighbour when a stream falls behind.
 pub(crate) mod encoder_sessions;
 #[forbid(unsafe_code)]

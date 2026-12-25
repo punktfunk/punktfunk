@@ -25,8 +25,8 @@ use super::*;
 use crate::native::bitrate::{pyrowave_mode_kbps, EncDerive};
 use crate::session_status::pack_mode;
 
-/// (capture_ns, submit_ns) per frame handed to the encoder and not yet polled.
-pub(super) type Inflight = std::collections::VecDeque<(u64, u64)>;
+/// (capture_ns, submit_ns, repeat) per frame handed to the encoder and not yet polled.
+pub(super) type Inflight = std::collections::VecDeque<(u64, u64, bool)>;
 
 /// What one tick's capture phase hands to its encode phase.
 #[derive(Clone, Copy)]
@@ -530,6 +530,7 @@ impl StreamState {
             send,
             tell,
             wire: self.shared.screen_wire.clone(),
+            counters: self.facts.counters.clone(),
             life: self.facts.life.clone(),
             desk: self.vr.as_ref().map(super::vr::VrSession::desk),
         };
@@ -1125,6 +1126,17 @@ fn display_request(
     if let Some(fp) = ctx.conn.peer_fingerprint().filter(|_| !vr) {
         super::screens::note_screens(fp, ctx.screens.as_deref().unwrap_or_default());
     }
+    let game_kept = terms.kept_hdr.is_some();
+    // With a launch only this look counts: the game the connect found can have quit since.
+    #[cfg(target_os = "linux")]
+    let game_kept = match ctx.launch.command() {
+        Some(_) => {
+            let isolation = ctx.isolation.as_ref().map(|i| i.key());
+            let (route, mode) = (terms.gamescope_route.as_ref(), terms.intent.mode());
+            (ctx.launch).finds_a_kept_game(compositor, route, isolation, mode)
+        }
+        None => game_kept,
+    };
     let params = crate::vdisplay::SessionParams {
         screen: terms.wanted.clone(),
         topology: terms.topology,
@@ -1138,6 +1150,7 @@ fn display_request(
         join_live: terms.tenure.join_live(),
         quit: ctx.common.life.lease_quit(),
         launch: ctx.launch.command().map(str::to_owned),
+        game_kept,
         route: terms.gamescope_route.clone(),
         #[cfg(target_os = "linux")]
         isolation: ctx.isolation.clone(),
@@ -1589,8 +1602,8 @@ fn register_session(
 /// Start the session's launch on the display it just opened (generation `cur_display_gen`): the
 /// verdict goes to the client's launch channel `outcome`, the lease watches the game's window on
 /// the head capture published and looks for it under this session's gamescope, and a dedicated
-/// Steam title ends on gamescope's atoms. Returns the lease's shared view for the registry and
-/// the guard that ends it with the session.
+/// Steam title ends on gamescope's atoms where gamescope sets them. Returns the lease's shared
+/// view for the registry and the guard that ends it with the session.
 fn start_launch(
     launch: crate::session_launch::SessionLaunch,
     display: &DisplayRequest,
@@ -2225,7 +2238,8 @@ mod tests {
     }
 
     /// U14: a seat's session opens on the route its handshake picked, the seat's own gamescope
-    /// in Game Mode or its KWin desktop, and a joiner of the seat's screen asks to join. The
+    /// in Game Mode or its KWin desktop, a joiner of the seat's screen asks to join, and a game
+    /// that runs in the kept gamescope is told to the display. The
     /// pick (`session_switch::connect_route`) reads the host's role and sets the input backend,
     /// and a joiner takes the owner's route inside the handshake: neither runs here.
     #[test]
@@ -2245,22 +2259,82 @@ mod tests {
             Tenure::of(None, false),
             Tenure::of(Some((Default::default(), (1920, 1080))), false),
         );
-        for (compositor, route, tenure) in [
-            (Gamescope, Some(Spawn), own),
-            (Kwin, None, own),
-            (Gamescope, Some(Spawn), joiner),
+        for (compositor, route, tenure, kept_hdr) in [
+            (Gamescope, Some(Spawn), own, None),
+            (Gamescope, Some(Spawn), own, Some(false)),
+            (Kwin, None, own, None),
+            (Gamescope, Some(Spawn), joiner, None),
         ] {
             let f = super::super::swap::tests::fake();
             let mut ctx = context(&f, w, &[]);
             let terms = Arc::get_mut(&mut ctx.terms).expect("the context's own terms");
             (terms.compositor, terms.gamescope_route) = (Some(compositor), route.clone());
-            terms.tenure = tenure;
+            (terms.tenure, terms.kept_hdr) = (tenure, kept_hdr);
             let plan = session_plan(&ctx, compositor, false);
             let (_, params) = display_request(&ctx, &plan, compositor, false);
-            let opens = (params.route, params.join_live);
-            let want = (route, tenure.join_live());
+            let opens = (params.route, params.join_live, params.game_kept);
+            let want = (route, tenure.join_live(), kept_hdr.is_some());
             assert_eq!(opens, want, "{compositor:?} ({verdict:?})");
         }
+    }
+
+    /// The game a connect found in the kept gamescope quits before the display opens. A launch
+    /// then gets a display of its own kind. A session without one keeps the connect's answer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_looks_for_the_kept_game_again() {
+        let f = super::super::swap::tests::fake();
+        let w = Welcomed {
+            mode: mode(1920, 1080, 60),
+            kbps: 20_000,
+            codec: crate::encode::Codec::H265,
+            auto: true,
+            view: None,
+        };
+        let mut ctx = context(&f, w, &[]);
+        let gamescope = crate::vdisplay::Compositor::Gamescope;
+        let terms = Arc::get_mut(&mut ctx.terms).expect("the context's own terms");
+        terms.compositor = Some(gamescope);
+        terms.gamescope_route = Some(crate::vdisplay::GamescopeRoute::Spawn);
+        terms.kept_hdr = Some(false);
+        let plan = session_plan(&ctx, gamescope, false);
+        let game_kept = |ctx: &SessionContext| {
+            let (_, params) = display_request(ctx, &plan, gamescope, false);
+            params.game_kept
+        };
+        assert!(game_kept(&ctx), "it launches nothing");
+        let target = crate::library::LaunchTarget {
+            game: crate::gamelease::GameRef {
+                id: None,
+                store: None,
+                title: "Steam".into(),
+            },
+            launcher: true,
+            detect: Default::default(),
+            command: Some("steam steam://open/main".into()),
+            own_workspace: false,
+            on_window: Default::default(),
+        };
+        let (launch, ..) = crate::session_launch::SessionLaunch::prepare(
+            crate::session_launch::LaunchAsk {
+                target: Some(target),
+                client: String::new(),
+                plane: crate::events::Plane::Native,
+                pads: crate::session_launch::PadsAsk::Fixed(Default::default()),
+                screen: hermir::Size {
+                    width: w.mode.width,
+                    height: w.mode.height,
+                },
+                prep: Vec::new(),
+                prep_env: Vec::new(),
+            },
+            &ctx.common.controls,
+            &ctx.common.life,
+            &|| false,
+            Arc::new(|| {}),
+        );
+        ctx.launch = launch;
+        assert!(!game_kept(&ctx), "no gamescope is kept any more");
     }
 
     /// A seat's session as it starts to follow the seat's switches, built on `built`: whether

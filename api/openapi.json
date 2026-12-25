@@ -945,6 +945,68 @@
         "x-scope": "host"
       }
     },
+    "/api/v1/diagnostics/export": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Export a session's diagnostics",
+        "description": "One zip to attach to a bug report, under 10 MB: the host's debug log, its log files and the\nsystem's, gamescope's, the logs the device sent since the session began, the session's\nbitrate record and performance recording, the checks and the settings. `about.txt` in it says\nwhat was cut or unreadable. The file names devices, addresses and games.\n\n`session` is an `id` from `GET /session/last`. Without one the zip is about the host.",
+        "operationId": "exportDiagnostics",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "A finished session's id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The zip",
+            "content": {
+              "application/zip": {}
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No finished session with that id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Couldn't put the export together",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "host"
+      }
+    },
     "/api/v1/diagnostics/refresh": {
       "post": {
         "tags": [
@@ -10607,7 +10669,7 @@
           "session"
         ],
         "summary": "Recently finished sessions",
-        "description": "What each session came to — mode, codec, bitrate, frames, bring-up, and why it ended\n— newest first, at most the last eight. This is the whole of what the host knows, so\nthe answer is what a bug report should carry.\n\nA host that has not streamed since it started answers with an empty list.",
+        "description": "What each session came to — mode, codec, bitrate, frames, bring-up, and why it ended\n— newest first, at most the last eight. `GET /diagnostics/export` with a session's `id`\nanswers with its logs and its bitrate record.\n\nA host that has not streamed since it started answers with an empty list.",
         "operationId": "getRecentSessions",
         "responses": {
           "200": {
@@ -22130,7 +22192,7 @@
       },
       "SessionSummary": {
         "type": "object",
-        "description": "Everything the host knows about one finished session.\n\nThe `session.ended` payload AND the body of `GET /api/v1/session/last`: one struct,\nso a screenshot of the console card is the API answer a bug report would have carried.\nA number the host does not accumulate per session is absent rather than zero.",
+        "description": "Everything the host knows about one finished session.\n\nThe `session.ended` payload, a row of `GET /api/v1/session/last` and the `session.json` of\na diagnostics export.\nA number the host does not accumulate per session is absent rather than zero.",
         "required": [
           "id",
           "client",

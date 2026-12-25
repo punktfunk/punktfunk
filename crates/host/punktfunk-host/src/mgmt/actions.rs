@@ -636,9 +636,9 @@ fn drain_plan<'a>(displays: impl Iterator<Item = (&'a str, u64)>) -> (Vec<u64>, 
 /// [`crate::vdisplay::registry::release`] refuses ACTIVE displays, so the poll is the wait:
 /// each tick sweeps `lingering`, and we return once nothing but pinned displays is left.
 ///
-/// A pinned display stays. `KeepAlive::Forever` means until host shutdown or
-/// `POST /display/release`; force-releasing it here would kill the nested gamescope session
-/// and its game on every sleep — the thing the operator pinned it to avoid.
+/// A pinned display stays: `KeepAlive::Forever` means until host shutdown or
+/// `POST /display/release`, and a gamescope is pinned while a game left running runs in it.
+/// Force-releasing it here would kill that game on every sleep.
 async fn drain_displays() {
     let deadline = std::time::Instant::now() + DISPLAY_DRAIN_BUDGET;
     loop {
@@ -651,7 +651,8 @@ async fn drain_displays() {
                 tracing::info!(
                     pinned,
                     "pinned display(s) left standing across the power action (keep-alive is \
-                     `forever`) — free them with POST /display/release if a wake lands dark"
+                     `forever`, or a game runs) — free them with POST /display/release if a \
+                     wake lands dark"
                 );
             }
             return;

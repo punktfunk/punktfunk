@@ -770,6 +770,7 @@
 	"controls_show_osk": "Bildschirmtastatur einblenden",
 	"controls_right_mouse_button": "Rechte Maustaste",
 	"controls_escape_on_host": "Escape an den Host senden",
+	"controls_send_button_to_host": "{button} an den Host senden",
 	"controls_open_disconnect_dialog": "Stream nach Bestätigung beenden",
 	"controls_tv_home": "Zum Startbildschirm des Fernsehers",
 	"controls_disconnect": "Stream beenden",

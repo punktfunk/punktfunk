@@ -438,13 +438,15 @@ impl ClientOverlay {
         *self == ClientOverlay::default()
     }
 
-    /// What follows this device onto a seat: its cap, its scale, and whether it shares an
-    /// occupied screen (`on_a_seat`).
+    /// What follows this device onto a seat: its cap, its scale, whether it shares an occupied
+    /// screen (`on_a_seat`), and its display identity where a seat has one to choose
+    /// ([`IDENTITY_FOLLOWS_A_SEAT`]).
     pub fn seat_part(self) -> ClientOverlay {
         ClientOverlay {
             max_mode: self.max_mode,
             scale: self.scale,
             mode_conflict: self.mode_conflict.map(on_a_seat),
+            identity: self.identity.filter(|_| IDENTITY_FOLLOWS_A_SEAT),
             ..ClientOverlay::default()
         }
     }
@@ -938,6 +940,7 @@ pub struct DisplayPolicyStore {
 /// box's file when its mtime moves, so a change made there applies to the seat's next connect.
 struct BoxOverlays {
     path: PathBuf,
+    /// The file's mtime at the last read, and the policy that was there.
     cache: Mutex<(Option<std::time::SystemTime>, DisplayPolicy)>,
 }
 
@@ -1031,6 +1034,14 @@ impl DisplayPolicyStore {
         self
     }
 
+    /// A contract seat's store: its own `file`, and the box's policy at `box_file`.
+    #[cfg(test)]
+    pub(crate) fn contract_seat(file: PathBuf, box_file: PathBuf) -> Self {
+        Self::load_from(file)
+            .with_box_overlays(Some(box_file))
+            .with_contract(true)
+    }
+
     /// The contract with what follows a device from the box ([`ClientOverlay::seat_part`]). The
     /// box's own second-device rule applies to a device with none, so a device the door refuses
     /// for an occupied seat is refused here too, when it dials the seat itself.
@@ -1071,8 +1082,8 @@ impl DisplayPolicyStore {
     ///   would hand governance to leftover explicit fields (`exclusive` +
     ///   `forever` + `steal`). An unreadable preset name refuses the file.
     /// * Salvaging *nothing* must not report configured. `configured()` is the
-    ///   console-has-configured gate; an empty document is `PerClient` identity
-    ///   and a 10 s keep-alive, while unconfigured Linux uses `Shared` and none.
+    ///   console-has-configured gate; an empty document has a 10 s keep-alive,
+    ///   an unconfigured host none.
     ///   Judge "nothing" on the result (dropped something and landed on what `{}`
     ///   loads as), not surviving keys — serde ignores unknowns, and `version`
     ///   names no axis.
@@ -1148,8 +1159,8 @@ impl DisplayPolicyStore {
                 match serde_json::from_value::<DisplayPolicy>(serde_json::Value::Object(obj)) {
                     // Dropped everything → not configured. Test the result,
                     // not the key list (unknown members and `version` survive
-                    // without teaching us an axis). `Some` would flip Linux
-                    // identity Shared → PerClient and turn a 10 s linger on.
+                    // without teaching us an axis). `Some` would turn a 10 s
+                    // linger on.
                     Ok(p) => {
                         let p = p.sanitized();
                         let nothing = serde_json::from_str::<DisplayPolicy>("{}")
@@ -1193,8 +1204,8 @@ impl DisplayPolicyStore {
     }
 
     /// Console-configured policy, or `None` if no file. `None` ⇒ leave
-    /// historical env/default behavior, which is what a contract seat keeps for linger,
-    /// topology and identity.
+    /// historical env/default behavior, which is what a contract seat keeps for linger and
+    /// topology. A seat's identity comes from [`Self::identity_for`].
     pub fn configured(&self) -> Option<DisplayPolicy> {
         if self.contract {
             return None;
@@ -1222,8 +1233,19 @@ impl DisplayPolicyStore {
     }
 
     /// The display identity for device `fp`: its own overlay's identity, else the configured
-    /// policy's identity. `None` on a contract seat and while nothing is configured.
+    /// policy's identity. A contract seat takes only the device's own identity from the box
+    /// ([`IDENTITY_FOLLOWS_A_SEAT`]), never the box's host-wide one. `None` is the default,
+    /// per device.
     pub fn identity_for(&self, fp: Option<&str>) -> Option<Identity> {
+        if self.contract {
+            if !IDENTITY_FOLLOWS_A_SEAT {
+                return None;
+            }
+            return self
+                .contract_policy()
+                .overlay_for(fp)
+                .and_then(|o| o.identity);
+        }
         self.configured().map(|p| p.effective_for(fp).identity)
     }
 
@@ -1312,6 +1334,10 @@ impl DisplayPolicyStore {
     }
 }
 
+/// Whether a device's own display identity follows it onto a seat. A Windows seat's one display
+/// keeps the seat's fixed slot, so its identity would only change the scale's key.
+pub const IDENTITY_FOLLOWS_A_SEAT: bool = !cfg!(windows);
+
 /// Process-wide store, loaded once. Same global-accessor shape as
 /// `pf_gpu::prefs`: display setup sits deep in capture/vdisplay with no
 /// app state threaded through.
@@ -1350,8 +1376,9 @@ fn on_a_seat(conflict: ModeConflict) -> ModeConflict {
 /// A seat's desktop (`design/web-console-structure-2026-10.md` §2.1): one virtual screen, the
 /// seat's own. It never mirrors, keeps lit or powers off a real monitor, and never routes a game
 /// to a session of its own. A second device shares the occupant's screen when the box would let
-/// it join, and is refused otherwise (`contract_policy`). Linger, topology
-/// and identity stay the unconfigured host's ([`DisplayPolicyStore::configured`] is `None`).
+/// it join, and is refused otherwise (`contract_policy`). Linger, topology and the box's
+/// host-wide identity stay at the unconfigured host's defaults ([`DisplayPolicyStore::configured`]
+/// is `None`); a device's own identity still follows it onto a seat ([`IDENTITY_FOLLOWS_A_SEAT`]).
 pub fn seat_contract() -> DisplayPolicy {
     DisplayPolicy {
         mode_conflict: ModeConflict::Join,
@@ -2098,9 +2125,9 @@ mod tests {
         assert_eq!(stored, serde_json::json!({ "joins_desk": true }));
     }
 
-    /// A contract seat never reads its own file, takes only a device's cap, scale and
-    /// second-device rule from the box, refuses every write, and stays unconfigured for linger,
-    /// topology and identity.
+    /// A contract seat never reads its own file, takes only a device's cap, scale, identity and
+    /// second-device rule from the box, refuses every write, and stays unconfigured for linger
+    /// and topology.
     #[test]
     fn a_contract_seat_ignores_its_file_and_the_owners_policy() {
         let dir = std::env::temp_dir().join(format!("pf-disp-contract-{}", std::process::id()));
@@ -2141,6 +2168,100 @@ mod tests {
         assert!(seat.configured().is_none());
         assert!(seat.set(DisplayPolicy::default()).is_err());
         assert!(seat.update(|_| true).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A seat takes each device's own identity from the box, while ignoring the box's host-wide
+    /// identity (and preset) so devices without an override keep the seat's default. A Windows
+    /// seat keeps its default for every device ([`IDENTITY_FOLLOWS_A_SEAT`]).
+    #[test]
+    fn a_contract_seat_takes_a_device_s_identity() {
+        let dir = std::env::temp_dir().join(format!("pf-disp-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let box_file = dir.join("box.json");
+        let seat = DisplayPolicyStore::contract_seat(dir.join("seat.json"), box_file.clone());
+        assert_eq!(seat.identity_for(Some("aa")), None, "no box file");
+        let broken = dir.join("broken.json");
+        std::fs::write(&broken, b"not json").unwrap();
+        let broken = DisplayPolicyStore::contract_seat(dir.join("seat.json"), broken);
+        assert_eq!(
+            broken.identity_for(Some("aa")),
+            None,
+            "nothing in the file parses"
+        );
+
+        let mut boxed = DisplayPolicy {
+            identity: Identity::PerClientMode,
+            ..DisplayPolicy::default()
+        };
+        boxed.clients.insert(
+            "bb".into(),
+            ClientOverlay {
+                identity: Some(Identity::PerClientMode),
+                ..ClientOverlay::default()
+            },
+        );
+        boxed.clients.insert(
+            "cc".into(),
+            ClientOverlay {
+                identity: Some(Identity::Shared),
+                ..ClientOverlay::default()
+            },
+        );
+        boxed.clients.insert(
+            "dd".into(),
+            ClientOverlay {
+                max_mode: Some("1920x1080@60".into()),
+                ..ClientOverlay::default()
+            },
+        );
+        std::fs::write(&box_file, serde_json::to_vec(&boxed).unwrap()).unwrap();
+        let follows = |id| IDENTITY_FOLLOWS_A_SEAT.then_some(id);
+        assert_eq!(
+            seat.identity_for(Some("aa")),
+            None,
+            "host-wide identity stays off seats"
+        );
+        assert_eq!(seat.identity_for(None), None);
+        assert_eq!(
+            seat.identity_for(Some("dd")),
+            None,
+            "a device's other settings bring no identity"
+        );
+        assert_eq!(
+            seat.identity_for(Some("bb")),
+            follows(Identity::PerClientMode)
+        );
+        assert_eq!(seat.identity_for(Some("cc")), follows(Identity::Shared));
+        if IDENTITY_FOLLOWS_A_SEAT {
+            let shown = seat.get();
+            assert_eq!(shown.identity, seat_contract().identity);
+            assert_eq!(
+                shown.overlay_for(Some("bb")).and_then(|o| o.identity),
+                Some(Identity::PerClientMode)
+            );
+            assert_eq!(
+                shown.overlay_for(Some("cc")).and_then(|o| o.identity),
+                Some(Identity::Shared)
+            );
+        }
+        assert!(
+            seat.configured().is_none(),
+            "the rest of the contract stays"
+        );
+
+        // Even with a built-in preset on the box, only per-device overrides carry over.
+        boxed.preset = Preset::Default;
+        let preset_file = dir.join("preset.json");
+        std::fs::write(&preset_file, serde_json::to_vec(&boxed).unwrap()).unwrap();
+        let seat = DisplayPolicyStore::contract_seat(dir.join("seat.json"), preset_file);
+        assert_eq!(seat.identity_for(Some("aa")), None);
+        assert_eq!(
+            seat.identity_for(Some("bb")),
+            follows(Identity::PerClientMode)
+        );
+        assert_eq!(seat.identity_for(Some("cc")), follows(Identity::Shared));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2624,8 +2745,7 @@ mod tests {
 
     #[test]
     fn a_document_we_understood_nothing_of_is_unconfigured_not_default() {
-        // `None` is the historical-default gate. `Some(default)` is PerClient
-        // identity; unconfigured Linux is Shared — that rename drops KDE config.
+        // `None` tears a display down at once. `{}` keeps it 10 s.
         let doc = br#"{ "topology": "hologram", "identity": "perclient" }"#;
         assert!(DisplayPolicyStore::parse(std::path::Path::new("t.json"), doc).is_none());
         // `version` and unknown keys are not axes; they cannot mark configured.

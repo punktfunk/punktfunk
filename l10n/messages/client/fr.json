@@ -754,6 +754,7 @@
 	"controls_show_osk": "Afficher le clavier à l’écran",
 	"controls_right_mouse_button": "Bouton droit de la souris",
 	"controls_escape_on_host": "Envoyer Échap à l’hôte",
+	"controls_send_button_to_host": "Envoyer {button} à l’hôte",
 	"controls_open_disconnect_dialog": "Terminer le streaming après confirmation",
 	"controls_tv_home": "Aller à l’écran d’accueil du téléviseur",
 	"controls_disconnect": "Terminer le streaming",

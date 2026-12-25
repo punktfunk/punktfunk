@@ -11,12 +11,8 @@ const SCALE_FILE: &str = "display-scale.json";
 /// Scale-map key: [`identity_key`], or `"shared"` for Shared/anonymous, under the device's
 /// own identity policy. A shared further screen keys by its index, `"shared-s<index>"`: screen 1
 /// of every device alike. Neither collides with an identity key, which is 64 hex chars.
-pub(super) fn scale_key(
-    fp: Option<[u8; 32]>,
-    mode: (u32, u32),
-    default: crate::policy::Identity,
-) -> String {
-    let key = scale_key_for(identity_policy_for(fp, default), fp, mode);
+pub(super) fn scale_key(fp: Option<[u8; 32]>, mode: (u32, u32)) -> String {
+    let key = scale_key_for(identity_policy_for(fp), fp, mode);
     match screen_of(crate::policy::fp_hex(fp)) {
         Some((_, k)) if k != 0 && key == "shared" => format!("shared-s{k}"),
         _ => key,
@@ -40,12 +36,8 @@ fn scale_key_for(
 /// The scale-map key of a Windows host: the device and the size of its display. Windows keeps
 /// a scale per display size already, and the host only stops it being forgotten. `None` for
 /// a device with no identity of its own, whose display other devices use too.
-pub(super) fn sized_scale_key(
-    fp: Option<[u8; 32]>,
-    mode: (u32, u32),
-    default: crate::policy::Identity,
-) -> Option<String> {
-    sized_scale_key_for(identity_policy_for(fp, default), fp, mode)
+pub(super) fn sized_scale_key(fp: Option<[u8; 32]>, mode: (u32, u32)) -> Option<String> {
+    sized_scale_key_for(identity_policy_for(fp), fp, mode)
 }
 
 /// [`sized_scale_key`] with policy already resolved (no global prefs).
@@ -186,7 +178,7 @@ mod tests {
                     r#"{{"identity":"shared","clients":{{"{hex}":{{"identity":"per-client"}}}}}}"#
                 );
                 std::fs::write(pf_paths::config_dir().join("display-settings.json"), doc).unwrap();
-                let key = scale_key(Some(fp), (1920, 1080), crate::policy::Identity::Shared);
+                let key = scale_key(Some(fp), (1920, 1080));
                 assert_eq!(
                     key,
                     scale_key_for(crate::policy::Identity::PerClient, Some(fp), (1920, 1080))
@@ -211,14 +203,13 @@ mod tests {
                 std::fs::write(pf_paths::config_dir().join("display-settings.json"), doc).unwrap();
                 crate::identity::remember_screen_of(fp(9), fp(7), 1);
                 crate::identity::remember_screen_of(fp(5), fp(4), 2);
-                let shared = crate::policy::Identity::Shared;
                 let mode = (1920, 1080);
                 assert_eq!(
-                    scale_key(Some(fp(9)), mode, shared),
+                    scale_key(Some(fp(9)), mode),
                     identity_key(fp(9), mode, false)
                 );
-                assert_eq!(scale_key(Some(fp(5)), mode, shared), "shared-s2");
-                assert_eq!(scale_key(Some(fp(4)), mode, shared), "shared");
+                assert_eq!(scale_key(Some(fp(5)), mode), "shared-s2");
+                assert_eq!(scale_key(Some(fp(4)), mode), "shared");
             },
         );
     }

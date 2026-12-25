@@ -304,6 +304,12 @@ pub(crate) fn upper_kbps(mode: Mode, format: VideoFormat) -> Option<u32> {
     (kbps != u32::MAX).then_some(kbps)
 }
 
+/// The record files of one session, by its client's label and its start in unix milliseconds, or
+/// of every session. Newest first.
+pub(crate) fn record_files(session: Option<(&str, u64)>) -> Vec<std::path::PathBuf> {
+    Store::host().find(session)
+}
+
 /// Starts the host's one thread for facts, and the one that writes them unless
 /// `PUNKTFUNK_ABR_RECORD=0`. Both queues live as long as the host. A test writes no file here.
 fn start_host() -> Option<SyncSender<Fact>> {

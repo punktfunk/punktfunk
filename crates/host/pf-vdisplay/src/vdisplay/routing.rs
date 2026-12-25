@@ -342,6 +342,13 @@ pub fn launch_into_gamescope_session(cmd: &str, seat: Option<&str>) -> Result<st
     gamescope::launch_into_session(cmd, seat)
 }
 
+/// Whether a launch started Steam on the gamescope spawn `seat` after that spawn. Its games then
+/// run beside gamescope, not below its process.
+#[cfg(target_os = "linux")]
+pub fn steam_runs_beside(seat: &str) -> bool {
+    gamescope::steam_runs_beside(seat)
+}
+
 /// Put compositor focus on streamed head `name` so a window mapping now lands
 /// where the client is looking.
 ///
@@ -704,7 +711,7 @@ pub fn dedicated_game_exited(_node_id: u32) -> bool {
 }
 
 /// Does this launch go through Steam? Steam owns what it starts, so the game lands under
-/// whichever gamescope that Steam runs in, reuse included.
+/// whichever gamescope that Steam runs in, reuse included. [`steam_runs_beside`] is the exception.
 #[cfg(target_os = "linux")]
 pub fn launch_is_steam(cmd: &str) -> bool {
     gamescope::is_steam_launch(cmd)

@@ -39,6 +39,19 @@ pub(crate) fn emit_display_event(ev: DisplayEvent) {
     }
 }
 
+/// What the display pool asks the host about games. Unset, keep-alive alone keeps a display.
+#[cfg(target_os = "linux")]
+pub static GAME_HOOKS: std::sync::OnceLock<GameHooks> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "linux")]
+pub struct GameHooks {
+    /// The settings leave a game running after its stream: one the client stopped (`true`), or one
+    /// whose connection dropped. Asked under no lock.
+    pub leaves: fn(stopped: bool) -> bool,
+    /// A game the host can follow runs in this compositor process. Reads processes.
+    pub runs_in: fn(u32) -> bool,
+}
+
 /// Backend contract: [`DisplayOwnership`], [`VirtualOutput`], [`VirtualDisplay`].
 /// Re-exported so `crate::VirtualDisplay` stays the public name.
 #[path = "vdisplay/backend.rs"]
@@ -109,7 +122,7 @@ pub use routing::{
     launch_is_steam, log_silent_gamescope, pin_tablet_to_streamed_head,
     point_injector_at_game_mode, point_injector_at_managed_session, release_managed_session,
     steam_appid_from_launch, steam_in_managed_session, steam_in_spawned_gamescope, steam_owns_desk,
-    watch_steam_game_exit, GamescopeHdrContent, TabletIdentity, WorkspaceClaim,
+    steam_runs_beside, watch_steam_game_exit, GamescopeHdrContent, TabletIdentity, WorkspaceClaim,
 };
 
 /// Each compositor's facts and how the host picks the one it drives.
@@ -498,7 +511,7 @@ mod macos_virtual;
 // Pure lifecycle state machine (refcount + linger + pin). Registry executes the transitions.
 #[path = "vdisplay/lifecycle.rs"]
 pub(crate) mod lifecycle;
-pub use lifecycle::QuitFlag;
+pub use lifecycle::{Access, QuitFlag};
 
 // What a suspend did to the keep-alive windows. Read by the lifecycle owners' linger ticks.
 #[path = "vdisplay/suspend.rs"]
@@ -648,7 +661,7 @@ fn unconfigured_topology() -> policy::Topology {
 #[path = "vdisplay/linux/gamescope.rs"]
 mod gamescope;
 #[cfg(target_os = "linux")]
-pub use gamescope::{GpuNeedsReset, NoVulkanDriver};
+pub use gamescope::{logs as gamescope_logs, GpuNeedsReset, NoVulkanDriver};
 
 /// The SteamOS takeover's restart verdict. Unconditional so its table runs without systemd.
 #[path = "vdisplay/linux/gamescope/launch.rs"]
@@ -656,11 +669,11 @@ mod gamescope_launch;
 
 /// Hidden `gamescope-splash` subcommand: X11 client backgrounded beside the
 /// nested app so the compositor composites (and PipeWire delivers) before
-/// Steam paints. Blocks for the session; gamescope's reaper tears it down.
-/// `vdisplay/linux/gamescope/splash.rs`.
+/// Steam paints. `args` follow the subcommand. Blocks for the session;
+/// gamescope's reaper tears it down. `vdisplay/linux/gamescope/splash.rs`.
 #[cfg(target_os = "linux")]
-pub fn gamescope_splash_client() -> anyhow::Result<()> {
-    gamescope::splash_run()
+pub fn gamescope_splash_client(args: &[String]) -> anyhow::Result<()> {
+    gamescope::splash_run(args)
 }
 
 /// Can a gamescope session on this host stream 10-bit BT.2020 PQ?

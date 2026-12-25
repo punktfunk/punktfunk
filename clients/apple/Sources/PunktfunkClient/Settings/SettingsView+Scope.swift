@@ -561,12 +561,16 @@ extension SettingsView {
             set: { if !$0 { presetPendingDelete = nil } })
     }
 
+    /// The hosts and cards a delete changes. A preset only games use gets no line: it is not
+    /// unused, and the count leaves games out.
     private func deleteWarning(for preset: StreamPreset) -> String {
         let (bound, pinned) = presets.usage(of: preset.id)
         var parts: [String] = []
         if bound > 0 { parts.append(L10n.presetDeleteHosts(count: bound)) }
         if pinned > 0 { parts.append(L10n.presetDeleteCards(count: pinned)) }
-        guard !parts.isEmpty else { return String(localized: L10n.presetDeleteUnused) }
+        guard !parts.isEmpty else {
+            return presets.usedByGame(preset.id) ? "" : String(localized: L10n.presetDeleteUnused)
+        }
         return parts.joined(separator: " ")
     }
 

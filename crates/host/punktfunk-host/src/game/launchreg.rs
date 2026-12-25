@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 pub(crate) const IN_FLIGHT_WINDOW: Duration = Duration::from_secs(90);
 
 /// Bound so the registry cannot grow across a long host uptime. Idle
-/// this long, a still-running game is started again.
+/// this long, a still-running game is started again, except in a compositor of its own.
 const MAX_RECORD_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Processes this launch's watcher adopted. Survives the session so the
@@ -120,6 +120,8 @@ struct Record {
     /// The compositor the session spawned for this launch ([`Claim::nested_in`]). The game
     /// goes down with it.
     compositor: Option<crate::procscan::ProcRef>,
+    /// `compositor` was started around this launch and ends with it.
+    ends_compositor: bool,
 }
 
 impl Record {
@@ -141,6 +143,7 @@ impl Record {
             up: false,
             bindings: None,
             compositor: None,
+            ends_compositor: false,
         }
     }
 }
@@ -169,13 +172,16 @@ fn covers(rec: &Record, live: Liveness, now: Instant, window: Duration) -> bool 
 }
 
 /// [`liveness`] as a claim reads it: a launch whose compositor is gone is [`Liveness::Gone`],
-/// whatever its processes say, because a new gamescope runs the launch command itself. Exit
-/// detection and the end paths never read the compositor.
+/// whatever its processes say, because a new gamescope runs the launch command itself. One with
+/// no process to go by runs for as long as the compositor started around it. Exit detection and
+/// the end paths never read the compositor.
 fn claim_liveness(rec: &Record) -> Liveness {
     if compositor_gone(rec) {
-        Liveness::Gone
-    } else {
-        liveness(rec)
+        return Liveness::Gone;
+    }
+    match liveness(rec) {
+        Liveness::Unknown if rec.ends_compositor => Liveness::Running,
+        live => live,
     }
 }
 
@@ -257,8 +263,9 @@ fn alive_count(procs: &[crate::procscan::ProcRef]) -> Option<usize> {
 }
 
 /// Drop unheld never-launched records and unheld ones idle past
-/// [`MAX_RECORD_AGE`]. No process scan: runs under the registry lock on
-/// the only path that touches it (a session deciding its launch).
+/// [`MAX_RECORD_AGE`], but not one still running in a compositor of its own: the display pool
+/// closes that compositor once no record plays in it ([`plays_in`]). Runs under the registry lock
+/// on the only path that touches it (a session deciding its launch).
 fn sweep(recs: &mut Vec<Record>, now: Instant) {
     recs.retain(|r| {
         if r.holders > 0 {
@@ -267,7 +274,8 @@ fn sweep(recs: &mut Vec<Record>, now: Instant) {
         let idle = r
             .released_at
             .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
-        r.launched && idle < MAX_RECORD_AGE
+        let plays = || r.compositor.is_some() && claim_liveness(r) == Liveness::Running;
+        r.launched && (idle < MAX_RECORD_AGE || plays())
     });
 }
 
@@ -354,6 +362,16 @@ pub fn runs_in(pid: Option<u32>, ends: &[StillRunning]) -> bool {
         .filter(|r| r.compositor.map(|c| c.pid) == pid)
         .filter(|r| !ends.iter().any(|e| Arc::ptr_eq(&e.slot, &r.procs)))
         .any(|r| covers(r, claim_liveness(r), now, IN_FLIGHT_WINDOW))
+}
+
+/// A launch of any client is known to run in the compositor process `pid`. Unlike [`runs_in`],
+/// one the host has not seen start does not count.
+#[cfg(target_os = "linux")]
+pub fn plays_in(pid: u32) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    (recs.iter())
+        .filter(|r| r.launched && !r.ending && r.compositor.is_some_and(|c| c.pid == pid))
+        .any(|r| matches!(claim_liveness(r), Liveness::Running))
 }
 
 /// Whether a [`claim`] of the same title by this client would adopt its running copy.
@@ -598,6 +616,7 @@ pub fn claim(
         rec.workspace = None;
         rec.bindings = None;
         rec.compositor = None;
+        rec.ends_compositor = false;
         rec.holders += 1;
         rec.released_at = None;
         rec.claim = id;
@@ -733,12 +752,17 @@ impl Claim {
         });
     }
 
-    /// Record the compositor this launch runs in. Same claim check as [`Claim::launched`].
+    /// Record the compositor this launch runs in, and whether that one was started around the
+    /// launch and `ends` with it. Same claim check as [`Claim::launched`].
     #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux nests"))]
-    pub fn nested_in(&self, compositor: crate::procscan::ProcRef) {
+    pub fn nested_in(&self, compositor: crate::procscan::ProcRef, ends: bool) {
         self.with_record(|r| {
             if r.claim == self.id {
-                r.compositor = Some(compositor);
+                // The processes found so far went down with the compositor they ran in.
+                if compositor_gone(r) {
+                    r.procs.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                }
+                (r.compositor, r.ends_compositor) = (Some(compositor), ends);
             }
         });
     }
@@ -813,6 +837,7 @@ mod tests {
             up: false,
             bindings: None,
             compositor: None,
+            ends_compositor: false,
         }
     }
 
@@ -1018,7 +1043,7 @@ mod tests {
             (Some("custom:nested-gone"), gone, true),
         ] {
             let first = claim(fp, app, false, Some(100.0));
-            first.nested_in(compositor);
+            first.nested_in(compositor, false);
             first.launched();
             drop(first);
             let back = claim(fp, app, false, Some(900.0));
@@ -1046,11 +1071,11 @@ mod tests {
             (c, procs)
         };
         let (first, procs) = launch("fp-can-start");
-        first.nested_in(me);
+        first.nested_in(me, false);
         assert!(can_start(&procs));
-        first.nested_in(gone);
+        first.nested_in(gone, false);
         assert!(!can_start(&procs), "its compositor exited");
-        first.nested_in(me);
+        first.nested_in(me, false);
         let (other, others) = launch("fp-can-start-other");
         assert!(
             !can_start(&procs),
@@ -1077,7 +1102,7 @@ mod tests {
         let pid = Some(host.pid);
         assert!(!runs_in(pid, &[]), "nothing launched there");
         let c = claim(Some("fp-runs-in"), Some("custom:runs-in"), false, None);
-        c.nested_in(host);
+        c.nested_in(host, false);
         assert!(!runs_in(pid, &[]), "not launched yet");
         c.launched();
         assert!(runs_in(pid, &[]));
@@ -1092,12 +1117,58 @@ mod tests {
         assert!(!runs_in(pid, &[]), "the host is ending it");
         let c = claim(Some("fp-runs-in"), Some("custom:runs-in"), false, None);
         c.launched();
-        c.nested_in(crate::procscan::ProcRef {
-            start: host.start + 1,
-            ..host
-        });
+        c.nested_in(
+            crate::procscan::ProcRef {
+                start: host.start + 1,
+                ..host
+            },
+            true,
+        );
         assert!(!runs_in(pid, &[]), "the pid is another process's now");
+        assert!(!plays_in(host.pid), "the pid is another process's now");
         c.abandon();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// A launch plays in its compositor while its processes run. With none found it plays there
+    /// only as the app the compositor was started around, and a relaunch then adopts it however
+    /// late it comes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_plays_where_the_host_can_follow_it() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("a process of its own");
+        let host = crate::procscan::resolve(child.id()).expect("the child is resolvable");
+        let me = crate::procscan::resolve(std::process::id()).expect("so is this process");
+        let gone = crate::procscan::ProcRef {
+            start: me.start + 1,
+            ..me
+        };
+        let late = Instant::now() + IN_FLIGHT_WINDOW * 2;
+        for (ends, found, plays, kept) in [
+            (false, None, false, false),
+            (true, None, true, true),
+            (false, Some(me), true, true),
+            (true, Some(me), true, true),
+            (true, Some(gone), false, false),
+        ] {
+            let c = claim(Some("fp-plays"), Some("custom:plays"), false, None);
+            c.nested_in(host, ends);
+            assert!(!plays_in(host.pid), "not launched yet");
+            c.launched();
+            c.procs().expect("a record").lock().unwrap().extend(found);
+            assert_eq!(plays_in(host.pid), plays, "{ends} {found:?}");
+            assert!(!plays_in(me.pid), "another compositor");
+            let mut r = rec(true, 0, Some(Instant::now()));
+            (r.compositor, r.ends_compositor) = (Some(host), ends);
+            r.procs.lock().unwrap().extend(found);
+            let adopts = covers(&r, claim_liveness(&r), late, IN_FLIGHT_WINDOW);
+            assert_eq!(adopts, kept, "{ends} {found:?}");
+            c.abandon();
+        }
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -1115,6 +1186,15 @@ mod tests {
         let mut recs = vec![rec(true, 0, Some(t0))];
         sweep(&mut recs, t0 + MAX_RECORD_AGE + Duration::from_secs(1));
         assert!(recs.is_empty());
+        #[cfg(target_os = "linux")]
+        for (ends, kept) in [(true, 1), (false, 0)] {
+            let mut left = rec(true, 0, Some(t0));
+            left.compositor = crate::procscan::resolve(std::process::id());
+            left.ends_compositor = ends;
+            let mut recs = vec![left];
+            sweep(&mut recs, t0 + MAX_RECORD_AGE + Duration::from_secs(1));
+            assert_eq!(recs.len(), kept, "it still runs there: {ends}");
+        }
     }
 
     /// A reconnect inside the window adopts the running launch: no second

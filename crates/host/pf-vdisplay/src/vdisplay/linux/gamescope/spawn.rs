@@ -178,7 +178,7 @@ fn cursor_args() -> Vec<String> {
 /// The box's own MangoHud config, starting hidden: its `toggle_hud` key shows it.
 const MANGOAPP_HIDDEN: &str = "read_cfg,no_display";
 
-/// `MANGOHUD_CONFIG` for a spawn's mangoapp, or `None` to leave the env alone. A Steam spawn
+/// `MANGOHUD_CONFIG` for a spawn's mangoapp, or `None` to leave the env alone. With `--steam` it
 /// reads a file instead ([`mangoapp_file_wanted`]). A `MANGOHUD_CONFIG` the box already sets stands.
 fn mangoapp_config(
     mangoapp: bool,
@@ -188,13 +188,13 @@ fn mangoapp_config(
     (mangoapp && !steam_mode && box_config.is_none_or(str::is_empty)).then_some(MANGOAPP_HIDDEN)
 }
 
-/// What a Steam spawn's mangoapp reads first. Steam's performance overlay slider, which Steam
-/// shows only with `-steamos3`, rewrites it.
+/// What the mangoapp of a `--steam` spawn reads first. Steam's performance overlay slider, which
+/// Steam shows only with `-steamos3`, rewrites it.
 const MANGOAPP_FILE_HIDDEN: &str = "no_display\n";
 
-/// Whether a Steam spawn gets [`MANGOAPP_FILE_HIDDEN`] as its `MANGOHUD_CONFIGFILE`. Gamescope's
-/// own file ends in a NUL that MangoHud cannot parse, so mangoapp would start shown. A file the
-/// box names stands.
+/// Whether a `--steam` spawn gets [`MANGOAPP_FILE_HIDDEN`] as its `MANGOHUD_CONFIGFILE`.
+/// Gamescope's own file ends in a NUL that MangoHud cannot parse, so mangoapp would start shown.
+/// A file the box names stands.
 fn mangoapp_file_wanted(mangoapp: bool, steam_mode: bool, box_file: Option<&str>) -> bool {
     mangoapp && steam_mode && box_file.is_none_or(str::is_empty)
 }
@@ -305,8 +305,7 @@ pub(super) fn refresh_rate_list(session_hz: u32, configured: &[u32]) -> String {
         .join(",")
 }
 
-/// Same answer `create` gates Steam-free on and `spawn` turns into `--steam`. Blank cmd falls
-/// through to env.
+/// The app `create` frees Steam for and `spawn` runs. Blank cmd falls through to env.
 pub(super) fn resolved_spawn_app(cmd: Option<&str>) -> Option<String> {
     cmd.map(str::to_string)
         .filter(|s| !s.trim().is_empty())
@@ -314,18 +313,20 @@ pub(super) fn resolved_spawn_app(cmd: Option<&str>) -> Option<String> {
         // `set_var` of the same key.
         .or_else(|| crate::with_env_lock(|| std::env::var("PUNKTFUNK_GAMESCOPE_APP").ok()))
         .filter(|s| !s.trim().is_empty())
+        // Bazzite's Big Picture shortcut is a Steam launch too, and `create` frees the box's Steam.
+        .map(|s| without_steam_restart(&s).to_string())
 }
 
-/// `None` app is `sleep infinity`. A Steam app gets [`shape_dedicated_command`]'s Game Mode form on
+/// `None` app is `sleep infinity`. Big Picture gets [`shape_dedicated_command`]'s Game Mode form on
 /// a box with a Game Mode session and on a seat in Game Mode. The wrapper relays `LIBEI_SOCKET`,
 /// applies the nested environment, and runs the launch value as the shell command its source
 /// promises.
 /// The WSI layer stays out of gamescope's own Vulkan process. Every launch gets [`GDK_X11`]. Only
 /// a direct flatpak launch sees gamescope's Wayland socket ([`shape_flatpak_command`]); a nested
 /// Steam sees no Wayland at all ([`steam_runtime_dir_script`]). An installed mangoapp
-/// runs hidden ([`mangoapp_config`], [`mangoapp_file_wanted`]); gamescope tells a nested Steam
-/// it is there. Gamescope and the game write to
-/// [`spawn_log_path`] of `inst`, kept under [`LOG_CAP`]. Gamescope starts unraised
+/// runs hidden ([`mangoapp_config`], [`mangoapp_file_wanted`]); with `--steam`
+/// ([`wants_steam_mode`]) gamescope tells the nested Steam it is there. Gamescope and the game
+/// write to [`spawn_log_path`] of `inst`, kept under [`LOG_CAP`]. Gamescope starts unraised
 /// ([`pf_frame::thread_qos::unraised`]): the nested game is its child and takes its nice.
 pub(super) fn spawn(
     gpu: Option<&pf_gpu::session::SessionGpu>,
@@ -341,8 +342,7 @@ pub(super) fn spawn(
     // Real app vs `sleep infinity` keep-alive: scopes the game-only cursor-grab flag below.
     let game_launch = app.is_some();
     let app = app.unwrap_or_else(|| "sleep infinity".to_string());
-    let game_mode = managed_session_available() || crate::registry::seat_game_mode();
-    let app = shape_dedicated_command(&app, game_mode);
+    let app = shape_dedicated_command(&app, steam_in_game_mode());
     // A shortcut's launch never rides Steam's command line ([`deferred_shortcut_uri`]).
     let deferred = deferred_shortcut_uri(&app);
     let app = match deferred.as_deref() {
@@ -354,7 +354,7 @@ pub(super) fn spawn(
         .map(|i| i.ei_relay.clone())
         .unwrap_or_else(ei_socket_file);
     let _ = std::fs::remove_file(&relay); // stale socket path from a previous session
-    let steam_mode = is_steam_launch(&app);
+    let steam_mode = wants_steam_mode(&app);
     // Default off: forces relative mode, which would break absolute-pointer games/menus.
     let grab_cursor = game_launch && pf_host_config::config().gamescope_grab_cursor;
     // Without a painting client gamescope pushes no capture buffers.
@@ -408,11 +408,11 @@ pub(super) fn spawn(
     let steam_dir = is_steam_launch(&app).then(|| steam_runtime_dir(inst));
     let mut script = nested_wrapper_script(
         &relay,
-        splash_exe.is_some(),
+        splash_exe.is_some().then_some(steam_mode),
         &nested_env,
         steam_dir.as_deref(),
     );
-    // Off Steam only mangoapp starts hidden: a game's own MangoHud keeps the box's config.
+    // Without `--steam` only mangoapp starts hidden: a game's own MangoHud keeps the box's config.
     if mangoapp_env.is_some() {
         script.insert_str(0, "unset MANGOHUD_CONFIG; ");
     }
@@ -503,13 +503,52 @@ fn cap_log_while_it_exists(log: std::path::PathBuf) {
     }
 }
 
+/// Ended spawns whose logs stay in [`ended_logs_dir`], for a bug report made after the session.
+const ENDED_LOGS: usize = 5;
+
+fn ended_logs_dir() -> std::path::PathBuf {
+    pf_paths::config_dir().join("logs").join("gamescope")
+}
+
+/// Copy an ended spawn's `log` from the runtime tmpfs into `dir`, and drop the oldest there past
+/// [`ENDED_LOGS`]. The names sort by age.
+fn keep_log(log: &std::path::Path, dir: &std::path::Path) -> std::io::Result<()> {
+    pf_paths::create_private_dir(dir)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let ended_ms = now.map_or(0, |d| d.as_millis());
+    let name = log.file_name().unwrap_or_default().to_string_lossy();
+    std::fs::copy(log, dir.join(format!("{ended_ms:013}-{name}")))?;
+    let kept = logs_in(dir);
+    for old in kept.iter().take(kept.len().saturating_sub(ENDED_LOGS)) {
+        std::fs::remove_file(old)?;
+    }
+    Ok(())
+}
+
+/// The files in `dir`, oldest first.
+fn logs_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut files: Vec<_> = files.map(|f| f.path()).collect();
+    files.sort();
+    files
+}
+
+/// The logs of the last spawns that ended, then those of the live ones.
+pub fn logs() -> Vec<std::path::PathBuf> {
+    let mut logs = logs_in(&ended_logs_dir());
+    let live = LIVE_SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+    logs.extend(live.iter().map(|spawn| spawn.log.clone()));
+    logs
+}
+
 /// Builds the nested wrapper. Its first remaining argument is one shell command,
 /// kept intact until the inner shell parses quoting and operators. `steam_dir` gives the launch
 /// alone a runtime dir without Wayland ([`steam_runtime_dir_script`]); the splash and the relay
-/// write keep the session's.
+/// write keep the session's. `splash` is `None` for no splash, else whether gamescope runs with
+/// `--steam`: without it the splash gets [`splash::NO_APP_LIST`].
 fn nested_wrapper_script(
     relay: &std::path::Path,
-    with_splash: bool,
+    splash: Option<bool>,
     nested_env: &[(&'static str, String)],
     steam_dir: Option<&std::path::Path>,
 ) -> String {
@@ -525,13 +564,21 @@ fn nested_wrapper_script(
         run.push_str(&format!(" env {env_kv}"));
     }
     run.push_str(" sh -c \"$1\"");
-    if with_splash {
-        let splash = if env_kv.is_empty() {
-            "\"$1\" gamescope-splash &".to_string()
+    if let Some(steam_mode) = splash {
+        let env = if env_kv.is_empty() {
+            String::new()
         } else {
-            format!("env {env_kv} \"$1\" gamescope-splash &")
+            format!("env {env_kv} ")
         };
-        format!("printf %s \"$LIBEI_SOCKET\" > {relay}; {splash} shift; {run}")
+        let flag = if steam_mode {
+            String::new()
+        } else {
+            format!(" {}", splash::NO_APP_LIST)
+        };
+        format!(
+            "printf %s \"$LIBEI_SOCKET\" > {relay}; \
+             {env}\"$1\" gamescope-splash{flag} & shift; {run}"
+        )
     } else {
         format!("printf %s \"$LIBEI_SOCKET\" > {relay}; {run}")
     }
@@ -545,7 +592,7 @@ fn nested_wrapper_script(
 /// flatpak mounts onto `.dbus-proxy`, so that one stays real. `.flatpak` and `app` exist first so
 /// flatpak's instance records land where its portals read them. A `discord-ipc-N` link waits for
 /// a Discord that starts later. If `dir` cannot be made, Steam keeps the real one.
-fn steam_runtime_dir_script(dir: &std::path::Path) -> String {
+pub(super) fn steam_runtime_dir_script(dir: &std::path::Path) -> String {
     let dir = shell_word(&dir.to_string_lossy());
     format!(
         "real=$XDG_RUNTIME_DIR; rt={dir}; rm -rf \"$rt\"; \
@@ -575,8 +622,8 @@ pub(super) struct GamescopeProc {
     pub(super) steam_home: Option<std::path::PathBuf>,
     /// That Steam's [`steam_runtime_dir`], removed at teardown.
     pub(super) steam_dir: Option<std::path::PathBuf>,
-    /// This spawn asked the desktop's Steam to quit, so teardown starts it again.
-    pub(super) freed_desktop_steam: bool,
+    /// Held while this spawn's Steam runs, so the desktop's Steam does not start beside it.
+    pub(super) desktop_steam: Option<std::sync::Arc<DesktopSteamAway>>,
     pub(super) started: Instant,
 }
 
@@ -587,26 +634,87 @@ const EARLY_END: Duration = Duration::from_secs(60);
 /// of a tail are the ones that matter, so the tail fits with room for the event's other fields.
 const LOG_TAIL_BYTES: u64 = 1800;
 
-/// Every live spawn's log, by the pid its output carries. An entry leaves with its
-/// [`GamescopeProc`], whose unreaped child keeps the pid from being reused.
-static LIVE_LOGS: std::sync::Mutex<Vec<(u32, std::path::PathBuf)>> =
-    std::sync::Mutex::new(Vec::new());
+/// A gamescope this host spawned, still live.
+#[derive(Clone, Default)]
+pub(super) struct LiveSpawn {
+    pub(super) pid: u32,
+    pub(super) log: std::path::PathBuf,
+    /// Its Wayland socket's name.
+    pub(super) seat: Option<String>,
+    /// Held once the desktop's Steam quit for a launch into this display, as
+    /// [`GamescopeProc::desktop_steam`].
+    pub(super) desktop_steam: Option<std::sync::Arc<DesktopSteamAway>>,
+    /// Gamescope was started around Steam, which can still be starting.
+    nests_steam: bool,
+    /// The launch that started Steam on this display after the spawn, by pid and start time. That
+    /// Steam runs below this launch, not below gamescope.
+    pub(super) steam_launch: Option<(u32, Option<u64>)>,
+    /// That Steam's [`steam_runtime_dir`], removed at teardown.
+    steam_dir: Option<std::path::PathBuf>,
+}
+
+impl LiveSpawn {
+    /// The runtime dir of a Steam that starts on this display after the spawn.
+    pub(super) fn late_steam_dir(&mut self) -> std::path::PathBuf {
+        let next = || SPAWN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = self
+            .steam_dir
+            .get_or_insert_with(|| steam_runtime_dir(next()));
+        dir.clone()
+    }
+
+    /// `launch` starts Steam on this display. A second launch, made before the first was recorded,
+    /// hands over to the first one's Steam and exits, so the first stays recorded while it lives.
+    pub(super) fn starts_steam(&mut self, launch: u32) {
+        if !self.has_steam() {
+            self.steam_launch = Some((launch, crate::proc::start_ticks(launch)));
+        }
+    }
+
+    /// The pid of [`Self::steam_launch`], unless another process has it by now.
+    fn late_steam(&self) -> Option<u32> {
+        let (pid, started) = self.steam_launch?;
+        (crate::proc::start_ticks(pid) == started).then_some(pid)
+    }
+
+    /// Whether Steam runs on this display, or is starting there.
+    pub(super) fn has_steam(&self) -> bool {
+        self.nests_steam || self.late_steam().is_some_and(crate::proc::pid_alive)
+    }
+
+    /// Does `pid` run inside this gamescope?
+    fn holds(&self, pid: u32) -> bool {
+        let mut roots = [Some(self.pid), self.late_steam()].into_iter().flatten();
+        roots.any(|root| descends_from(pid, root))
+    }
+}
+
+/// Every live spawn. An entry leaves with its [`GamescopeProc`], whose unreaped child keeps the
+/// pid from being reused.
+static LIVE_SPAWNS: std::sync::Mutex<Vec<LiveSpawn>> = std::sync::Mutex::new(Vec::new());
+
+/// Run `f` on the live spawn whose socket is `seat`. `None` when no spawn has it. A gamescope that
+/// exited stays listed until its drop, and a newer one can have its socket name.
+pub(super) fn on_live_spawn<T>(seat: &str, f: impl FnOnce(&mut LiveSpawn) -> T) -> Option<T> {
+    let mut spawns = LIVE_SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut on_seat = (spawns.iter_mut()).filter(|s| s.seat.as_deref() == Some(seat));
+    on_seat.find(|s| crate::proc::pid_alive(s.pid)).map(f)
+}
 
 /// The gamescope this host spawned, still live, that `pid` runs inside.
 pub(super) fn live_spawn_of(pid: u32) -> Option<u32> {
-    let logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut spawns = logs.iter().map(|(spawn, _)| *spawn);
-    spawns.find(|&spawn| descends_from(pid, spawn))
+    let spawns = LIVE_SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+    spawns.iter().find(|s| s.holds(pid)).map(|s| s.pid)
 }
 
 /// Put the end of the log of the spawn `pid` into the host log, then what its processes do. The
 /// file goes with the session. The processes are watched on a thread: the caller is the encode loop.
 pub(crate) fn log_silent_spawn(pid: u32) {
-    let logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((_, log)) = logs.iter().find(|(p, _)| *p == pid) else {
+    let spawns = LIVE_SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(spawn) = spawns.iter().find(|s| s.pid == pid) else {
         return;
     };
-    tracing::info!(pid, tail = %log_tail(log), "gamescope capture went silent");
+    tracing::info!(pid, tail = %log_tail(&spawn.log), "gamescope capture went silent");
     let watch = std::thread::Builder::new().name("gamescope-silent".into());
     let _ = watch.spawn(move || {
         let processes = tree_activity(pid);
@@ -650,10 +758,16 @@ fn tree_activity(root: u32) -> String {
 }
 
 impl GamescopeProc {
-    /// Keep this spawn's log findable by its pid until the drop.
-    pub(super) fn list_log(&self) {
-        let mut logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
-        logs.push((self.child.id(), self.log.clone()));
+    /// Keep this spawn findable by its pid and its `seat` until the drop.
+    pub(super) fn list(&self, seat: Option<String>) {
+        let mut spawns = LIVE_SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+        spawns.push(LiveSpawn {
+            pid: self.child.id(),
+            log: self.log.clone(),
+            seat,
+            nests_steam: self.steam_home.is_some(),
+            ..LiveSpawn::default()
+        });
     }
 }
 
@@ -742,9 +856,23 @@ impl GpuNeedsReset {
     }
 }
 
+/// SIGKILL every process of this account at or below `root`, then wait up to a second for them.
+fn kill_tree(root: u32) {
+    use rustix::process::{kill_process, Pid, Signal};
+    let pids = crate::proc::own_pids().map(|(pid, _)| pid);
+    let tree: Vec<u32> = pids.filter(|pid| descends_from(*pid, root)).collect();
+    for pid in tree.iter().filter_map(|pid| Pid::from_raw(*pid as i32)) {
+        let _ = kill_process(pid, Signal::KILL);
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while tree.iter().any(|pid| crate::proc::pid_alive(*pid)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 impl Drop for GamescopeProc {
     fn drop(&mut self) {
-        // The log is about to go, and a launch that died at once left its reason only there.
+        // A launch that died at once left its reason only in this log.
         if self.started.elapsed() < EARLY_END {
             tracing::warn!(
                 exited = ?self.child.try_wait().ok().flatten(),
@@ -752,30 +880,44 @@ impl Drop for GamescopeProc {
                 "gamescope session ended within a minute of its spawn"
             );
         }
+        let pid = self.child.id();
+        let spawns = || LIVE_SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+        let listed = spawns().iter().find(|s| s.pid == pid).cloned();
+        // One that never published its node is not listed.
+        let mut listed = listed.unwrap_or(LiveSpawn {
+            pid,
+            ..LiveSpawn::default()
+        });
+        let home = self.steam_home.clone().or_else(|| {
+            listed.steam_launch?;
+            Some(std::env::var_os("HOME")?.into())
+        });
         // A Steam that loses its compositor dies mid-write; ask it to quit first.
-        if let Some(home) = &self.steam_home {
-            let nested = home_steam_pid(home).filter(|&pid| descends_from(pid, self.child.id()));
-            if let Some(pid) = nested {
-                shut_steam_down(pid, STEAM_STOP_WAIT);
+        if let Some(steam) = home.as_deref().and_then(home_steam_pid) {
+            if listed.holds(steam) {
+                shut_steam_down(steam, STEAM_STOP_WAIT);
             }
         }
-        let pid = self.child.id();
-        let mut logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
-        logs.retain(|(p, _)| *p != pid);
-        drop(logs);
+        // A Steam started after the spawn is not gamescope's child, so gamescope's end does not stop
+        // it. One without a `steam.pid` yet was not asked to quit above.
+        if let Some(launch) = listed.late_steam() {
+            kill_tree(launch);
+        }
+        spawns().retain(|s| s.pid != pid);
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if self.freed_desktop_steam {
-            give_desktop_steam_back();
-        }
+        drop((self.desktop_steam.take(), listed.desktop_steam.take()));
         // Clear the relayed EIS socket name so an injector can't reconnect to this now-dead
         // session's socket between sessions (the stale path is the "Connection refused").
         let _ = std::fs::remove_file(&self.relay);
+        if let Err(error) = keep_log(&self.log, &ended_logs_dir()) {
+            tracing::warn!(%error, "gamescope log not kept");
+        }
         // Drop this spawn's per-instance log and mangoapp file so `$XDG_RUNTIME_DIR` doesn't
         // accumulate them.
         let _ = std::fs::remove_file(&self.log);
         let _ = std::fs::remove_file(mangoapp_file(&self.log));
-        if let Some(dir) = &self.steam_dir {
+        for dir in [&self.steam_dir, &listed.steam_dir].into_iter().flatten() {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -795,6 +937,98 @@ fn exe_for_children(exe: std::path::PathBuf) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Steam that started on the display after the spawn does not run under gamescope. The display
+    /// takes it along, children included, also before `steam.pid` names it, and also after a second
+    /// launch.
+    #[test]
+    fn a_display_takes_a_late_steam_with_it() {
+        let seat = "pf-test-late-steam";
+        let spawned = |seat: &str, steam_home: Option<&str>| {
+            let spawn = GamescopeProc {
+                child: Command::new("sleep").arg("60").spawn().unwrap(),
+                log: std::path::PathBuf::from("/nonexistent/log"),
+                relay: std::path::PathBuf::from("/nonexistent/relay"),
+                steam_home: steam_home.map(Into::into),
+                steam_dir: None,
+                desktop_steam: None,
+                started: Instant::now(),
+            };
+            spawn.list(Some(seat.into()));
+            spawn
+        };
+        // A gamescope started around Steam has it from the start, before `steam.pid` says so.
+        let around_steam = spawned("pf-test-around-steam", Some("/nonexistent"));
+        let has = |seat| on_live_spawn(seat, |spawn| spawn.has_steam());
+        assert_eq!(has("pf-test-around-steam"), Some(true));
+        drop(around_steam);
+        let kept = spawned(seat, None);
+        assert_eq!(has(seat), Some(false));
+        let mut launch = Command::new("sh")
+            .args(["-c", "sleep 60 & echo $!; wait"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let out = launch.stdout.take().unwrap();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut line).unwrap();
+        let below: u32 = line.trim().parse().unwrap();
+        let has_steam = |started: Option<u64>| {
+            let steam_launch = Some((launch.id(), started));
+            let spawn = LiveSpawn {
+                steam_launch,
+                ..LiveSpawn::default()
+            };
+            spawn.has_steam()
+        };
+        assert!(has_steam(crate::proc::start_ticks(launch.id())));
+        assert!(!has_steam(Some(1)), "another process has the pid by now");
+        let mut second = Command::new("sleep").arg("60").spawn().unwrap();
+        for pid in [launch.id(), second.id()] {
+            on_live_spawn(seat, |spawn| spawn.starts_steam(pid)).unwrap();
+        }
+        drop(kept);
+        assert!(!crate::proc::pid_alive(launch.id()));
+        assert!(!crate::proc::pid_alive(below));
+        assert!(crate::proc::pid_alive(second.id()));
+        launch.wait().unwrap();
+        second.kill().unwrap();
+        second.wait().unwrap();
+    }
+
+    /// Bazzite's Big Picture shortcut spawns as the Steam launch its script ends in, so the
+    /// desktop's Steam is freed first. Any other command stays as written.
+    #[test]
+    fn bazzites_big_picture_spawns_as_a_steam_launch() {
+        let app = resolved_spawn_app(Some("/usr/bin/bazzite-steam-bpm")).unwrap();
+        assert_eq!(app, "steam -gamepadui steam://open/bigpicture");
+        assert!(is_steam_launch(&app));
+        for other in ["/usr/bin/bazzite-steam", "/usr/bin/bazzite-steam-bpm --x"] {
+            assert_eq!(resolved_spawn_app(Some(other)).as_deref(), Some(other));
+        }
+    }
+
+    #[test]
+    fn only_the_last_ended_spawns_keep_their_logs() {
+        let root = std::env::temp_dir().join(format!("pf-gs-logs-{}", std::process::id()));
+        let kept = root.join("kept");
+        std::fs::create_dir_all(&root).unwrap();
+        for i in 0..ENDED_LOGS + 2 {
+            let log = root.join(format!("punktfunk-gamescope-{i}.log"));
+            std::fs::write(&log, format!("spawn {i}")).unwrap();
+            keep_log(&log, &kept).unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let texts: Vec<_> = logs_in(&kept)
+            .iter()
+            .map(|log| std::fs::read_to_string(log).unwrap())
+            .collect();
+        assert_eq!(
+            texts,
+            ["spawn 2", "spawn 3", "spawn 4", "spawn 5", "spawn 6"]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// Steam counts as in a spawned gamescope only below one that still lives: a Steam this host
     /// started on a desktop is its child too. The gamescope is a shell here, its Steam a script.
@@ -824,9 +1058,12 @@ mod tests {
             let out = spawn.stdout.take().unwrap();
             std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut said).unwrap();
             let live = |on: bool| {
-                let mut logs = LIVE_LOGS.lock().unwrap();
-                logs.clear();
-                logs.extend(on.then(|| (spawn.id(), home.join("log"))));
+                let mut spawns = LIVE_SPAWNS.lock().unwrap();
+                spawns.clear();
+                spawns.extend(on.then(|| LiveSpawn {
+                    pid: spawn.id(),
+                    ..LiveSpawn::default()
+                }));
             };
             live(true);
             assert!(!super::super::steam_in_spawned_gamescope(), "none runs");
@@ -1093,17 +1330,20 @@ mod tests {
     fn nested_wrapper_script_shapes() {
         let relay = std::path::Path::new("/run/user/1000/pf-ei");
         // Plain: relay + shell command, no splash machinery.
-        let plain = nested_wrapper_script(relay, false, &[], None);
+        let plain = nested_wrapper_script(relay, None, &[], None);
         assert!(plain.contains("/run/user/1000/pf-ei"));
         assert!(plain.ends_with("exec sh -c \"$1\""));
         assert!(!plain.contains("gamescope-splash"));
         // Splash shifts its executable, leaving the command in `$1`.
-        let splash = nested_wrapper_script(relay, true, &[], None);
+        let splash = nested_wrapper_script(relay, Some(true), &[], None);
         assert!(splash.contains("\"$1\" gamescope-splash &"));
         assert!(splash.contains("shift; exec sh -c \"$1\""));
+        // Without `--steam`, a list the splash seeds would hide menus that name no parent window.
+        let no_steam = nested_wrapper_script(relay, Some(false), &[], None);
+        assert!(no_steam.contains("\"$1\" gamescope-splash --no-app-list & shift; "));
         let wsi = nested_wrapper_script(
             relay,
-            false,
+            None,
             &[("PUNKTFUNK_GAMESCOPE_WSI", "1".to_string())],
             None,
         );
@@ -1112,7 +1352,7 @@ mod tests {
 
         let env = [("GDK_BACKEND", "x11".to_string())];
         assert_eq!(
-            nested_wrapper_script(relay, true, &env, None),
+            nested_wrapper_script(relay, Some(true), &env, None),
             "printf %s \"$LIBEI_SOCKET\" > '/run/user/1000/pf-ei'; \
              env 'GDK_BACKEND=x11' \"$1\" gamescope-splash & \
              shift; exec env 'GDK_BACKEND=x11' sh -c \"$1\""
@@ -1120,7 +1360,7 @@ mod tests {
         // Steam's runtime dir is the launch's alone: the splash starts before it is exported.
         let steam = nested_wrapper_script(
             relay,
-            true,
+            Some(true),
             &env,
             Some(std::path::Path::new("/run/user/1000/punktfunk-steam-7")),
         );
@@ -1136,7 +1376,7 @@ mod tests {
         let out = std::process::Command::new("sh")
             .args([
                 "-c",
-                &nested_wrapper_script(std::path::Path::new("/dev/null"), false, &[], None),
+                &nested_wrapper_script(std::path::Path::new("/dev/null"), None, &[], None),
                 "sh",
             ])
             .arg("printf '%s' 'quoted command stays whole'")
@@ -1168,7 +1408,7 @@ mod tests {
         let dir = real.join("punktfunk-steam-2");
         let run = |runtime: &std::path::Path| {
             let script =
-                nested_wrapper_script(std::path::Path::new("/dev/null"), false, &[], Some(&dir));
+                nested_wrapper_script(std::path::Path::new("/dev/null"), None, &[], Some(&dir));
             std::process::Command::new("sh")
                 .args(["-c", &script, "sh"])
                 .arg("printf '%s\\n' \"$XDG_RUNTIME_DIR\"; ls -A \"$XDG_RUNTIME_DIR\" || true")

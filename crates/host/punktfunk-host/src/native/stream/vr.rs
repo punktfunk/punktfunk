@@ -4304,7 +4304,7 @@ mod imp {
             let mut enc = Echo::default();
             enc.au(9);
             f.st.live.enc = Box::new(enc);
-            f.st.clock.inflight = [(0, 0)].into();
+            f.st.clock.inflight = [(0, 0, false)].into();
             let mut vr = session(dir.path());
             vr.held = Some(pose_of(9));
             vr.submitted(9);

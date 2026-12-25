@@ -754,6 +754,7 @@
 	"controls_show_osk": "Mostra la tastiera su schermo",
 	"controls_right_mouse_button": "Pulsante destro del mouse",
 	"controls_escape_on_host": "Invia Esc all’host",
+	"controls_send_button_to_host": "Invia {button} all’host",
 	"controls_open_disconnect_dialog": "Termina lo streaming dopo la conferma",
 	"controls_tv_home": "Vai alla schermata Home della TV",
 	"controls_disconnect": "Termina lo streaming",
