@@ -1087,26 +1087,18 @@ fn submit_captured_dmabuf(
 }
 
 impl Encoder for NativeVaapiEncoder {
-    /// A mirrored head or crop may scale down, but cannot be smaller or change shape.
+    /// A mirrored head or crop may scale down ([`source_fits`]).
     /// Tiled dmabuf rejection marks its capture for a LINEAR rebuild before returning.
     fn submit(&mut self, frame: &CapturedFrame) -> Result<()> {
-        let [cx, cy, cw, ch] = self
-            .crop
-            .unwrap_or([0, 0, frame.width, frame.height])
-            .map(u64::from);
-        let (fw, fh) = (cw, ch);
-        let (ew, eh) = (u64::from(self.params.width), u64::from(self.params.height));
+        let out = (self.params.width, self.params.height);
         ensure!(
-            cx + cw <= u64::from(frame.width)
-                && cy + ch <= u64::from(frame.height)
-                && fw >= ew
-                && fh >= eh
-                && (fw * eh).abs_diff(fh * ew) < 2 * fw.max(fh),
-            "captured frame {}x{} (encoding {cw}x{ch} at {cx},{cy}) does not fit encoder {}x{}",
+            source_fits((frame.width, frame.height), self.crop, out),
+            "captured frame {}x{} (crop {:?}) does not fit encoder {}x{}",
             frame.width,
             frame.height,
-            self.params.width,
-            self.params.height
+            self.crop,
+            out.0,
+            out.1
         );
         self.reopen_if_due()?;
         if self.session.is_none() {
@@ -1408,6 +1400,13 @@ impl Encoder for NativeVaapiEncoder {
     }
 
     fn set_input_crop(&mut self, rect: [u32; 4]) -> Result<()> {
+        let [_, _, w, h] = rect;
+        ensure!(
+            w >= self.params.width && h >= self.params.height,
+            "vaapi: a {w}x{h} crop would upscale into the {}x{} session",
+            self.params.width,
+            self.params.height
+        );
         self.crop = Some(rect);
         if let Some(session) = self.session.as_mut() {
             session.set_source_crop(self.crop);
@@ -1426,6 +1425,19 @@ impl Drop for NativeVaapiEncoder {
         // into `self.session`.
         drop(self.done_waiter.take());
     }
+}
+
+/// Whether an `out`-sized session takes `crop` (`x, y, width, height`) of a `frame`, or all of
+/// it: never enlarged. A crop's shape is the host's plan, which rounds to even sizes and has a
+/// least height. A whole frame of another shape is a capture this session wasn't opened for.
+fn source_fits(frame: (u32, u32), crop: Option<[u32; 4]>, out: (u32, u32)) -> bool {
+    let [x, y, w, h] = crop.unwrap_or([0, 0, frame.0, frame.1]).map(u64::from);
+    let (ew, eh) = (u64::from(out.0), u64::from(out.1));
+    x + w <= u64::from(frame.0)
+        && y + h <= u64::from(frame.1)
+        && w >= ew
+        && h >= eh
+        && (crop.is_some() || (w * eh).abs_diff(h * ew) < 2 * w.max(h))
 }
 
 /// The rate a VA-API session can actually ask for.
@@ -1524,6 +1536,27 @@ mod tests {
             ..waves
         };
         assert_eq!(lose(Some(34), 9, off), None);
+    }
+
+    /// Every crop and size the host plans for a client's view fits, the shapes that miss by a
+    /// rounding or by the least height included. An enlarged crop, one outside the frame and a
+    /// whole frame of another shape don't.
+    #[test]
+    fn every_planned_crop_fits() {
+        use punktfunk_core::video_fit::{Reframe, VideoFit};
+        for head in [(2560, 1440), (1920, 1080), (5120, 1440), (1080, 1920)] {
+            for view in [(960, 542), (640, 362), (640, 360), (1280, 800), (500, 1600)] {
+                for fit in [VideoFit::Fit, VideoFit::Crop, VideoFit::Stretch] {
+                    let r = Reframe::plan(fit, head, view);
+                    assert!(source_fits(head, Some(r.crop), r.out), "{fit:?} {r:?}");
+                }
+            }
+        }
+        let (head, whole) = ((1920, 1080), [0, 0, 1920, 1080]);
+        assert!(source_fits(head, None, (1280, 720)));
+        assert!(!source_fits(head, None, (1280, 800)));
+        assert!(!source_fits(head, Some(whole), (2560, 1440)));
+        assert!(!source_fits(head, Some([2, 0, 1920, 1080]), (1280, 720)));
     }
 
     /// A probe that could not ask leaves the cache empty, so the next caller asks again. An
