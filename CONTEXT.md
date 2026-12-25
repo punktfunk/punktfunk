@@ -332,3 +332,11 @@ toast and the controller chip are pills.
 on as a button.
 
 **Card state**: how a card stands: live, held for someone who is away, resting, or offered.
+
+**Cue**: something that happened in a console menu that hands can feel: a step, a press, a
+refused move, a launch. The console raises it. It carries no motor numbers.
+
+**Beat**: one event of a cue's pattern: a click or a held buzz, with a strength and a sharpness.
+
+**Feel**: a cue on its way to an actuator: the cue, where it plays (the controller that acted, or
+the device under a finger), in which hand, and how strongly.
