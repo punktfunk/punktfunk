@@ -287,16 +287,17 @@ impl EncDerive {
         at(self.parity_pct(at(0)))
     }
 
-    /// Read-back in the request's truncated terms. The roundtrip deflates, so a read-back
-    /// that lost only truncation is the full ask. Only a genuine driver short-apply reports
-    /// short.
+    /// The budget the applied encoder rate comes to. It is the full ask when the encoder runs at or
+    /// over the rate asked of it, or lost only truncation. The rates are compared first: parity is
+    /// a whole percent, so a higher rate can price at a smaller budget.
     pub(super) fn applied_budget_kbps(
         &self,
         requested_budget_kbps: u32,
         applied_enc_kbps: u32,
     ) -> u32 {
+        let asked = self.enc_kbps(requested_budget_kbps);
         let b = self.budget_kbps(applied_enc_kbps);
-        if b >= self.budget_kbps(self.enc_kbps(requested_budget_kbps)) {
+        if applied_enc_kbps >= asked || b >= self.budget_kbps(asked) {
             requested_budget_kbps
         } else {
             b
@@ -548,6 +549,35 @@ mod tests {
         let asked_enc = ed.enc_kbps(1_010_000);
         let short = ed.applied_budget_kbps(1_010_000, asked_enc * 3 / 4);
         assert!(short < ed.budget_kbps(ed.enc_kbps(1_010_000)));
+    }
+
+    /// PyroWave prices parity in whole percents of the frame's shards, so a rate a little over the
+    /// ask can price at a percent less parity, and a smaller budget. An encoder at its smallest
+    /// frame runs over the ask and took all of it.
+    #[test]
+    fn an_encoder_over_the_asked_rate_took_the_whole_ask() {
+        // Stereo Opus to an IPv6 client on a lossy link: one screen, 65,536-byte frames at 60 Hz.
+        let alone = EncDerive {
+            audio_kbps: 128,
+            shard_payload: 1388,
+            fec_target: 5 | FEC_WHOLE_FRAME,
+            pyrowave_hz: Some(60),
+            share_permille: SHARE_ALL,
+        };
+        // One of two equal screens through a 1280-byte tunnel at 50 % parity: 29,127-byte frames.
+        let split = EncDerive {
+            shard_payload: 1206,
+            fec_target: 50 | FEC_WHOLE_FRAME,
+            share_permille: SHARE_ALL / 2,
+            ..alone
+        };
+        for (ed, budget, smallest) in [(alone, 37_469, 31_457), (split, 44_607, 13_980)] {
+            let asked = ed.enc_kbps(budget);
+            assert!(asked < smallest, "the smallest frame runs over the ask");
+            assert!(ed.budget_kbps(smallest) < ed.budget_kbps(asked));
+            assert_eq!(ed.applied_budget_kbps(budget, smallest), budget);
+            assert!(ed.applied_budget_kbps(budget, asked * 3 / 4) < budget);
+        }
     }
 
     /// One short apply is a ceiling, not a life sentence: it holds for its wait,
