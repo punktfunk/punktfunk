@@ -629,14 +629,35 @@ pub(crate) fn trust_page(
     )
 }
 
+/// The "waiting for approval" screen. Its state is whether the code was copied.
+pub(crate) struct WaitingPage {
+    copied: bool,
+}
+
+impl Component for WaitingPage {
+    type Input = Svc;
+    /// The code was copied.
+    type Message = ();
+
+    fn create(_props: &Svc, _cx: &ComponentContext<Self>) -> Self {
+        WaitingPage { copied: false }
+    }
+
+    fn update(&mut self, _copied: (), _cx: &ComponentContext<Self>) {
+        self.copied = true;
+    }
+
+    fn view(&self, props: &Svc, cx: &mut ViewContext<Self>) -> View {
+        waiting_page(props, self.copied, cx.forward())
+    }
+}
+
 /// The cancelable "waiting for approval" screen: a spinner and guidance while the host's operator
 /// decides, and the code that operator sees beside this device. It is a small check for an
-/// operator at hand, and large for one who sent an invite, who has to be sent it.
-pub(crate) fn request_access_page(
-    pal: &Palette,
-    ctx: &Arc<AppCtx>,
-    set_screen: &AsyncSetState<Screen>,
-) -> View {
+/// operator at hand, and large with a Copy button for one who sent an invite, who has to be sent
+/// it. `on_copied` hears that the button put the code on the clipboard.
+fn waiting_page(svc: &Svc, copied: bool, on_copied: Callback<()>) -> View {
+    let (pal, ctx) = (&svc.pal, &svc.ctx);
     let host = ctx.shared.target.lock().unwrap().host.clone();
     let code = trust::approval_code(&host, &ctx.identity);
     let shown = |s: &str, size: f64| {
@@ -645,28 +666,53 @@ pub(crate) fn request_access_page(
             .font_weight(FontWeight::SEMI_BOLD)
             .horizontal_alignment(HorizontalAlignment::Center)
     };
-    let (headline, detail, code): (_, _, Option<View>) = match &host.invite {
-        Some(invite) => (
-            client::pair_waiting_for_approval().to_string(),
-            invite.join_words(&host.name).send_code.to_string(),
-            code.map(|code| {
-                shown(&code, 40.0)
-                    .is_text_selection_enabled(true)
-                    .automation_name(client::pair_device_code(&code))
-                    .into()
-            }),
-        ),
-        None => (
-            match host.name.is_empty() {
+    let mut extra: Vec<View> = Vec::new();
+    let (headline, detail) = match &host.invite {
+        Some(invite) => {
+            let words = invite.join_words(&host.name);
+            extra.push(
+                muted(pal, words.starts_itself)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .horizontal_alignment(HorizontalAlignment::Center)
+                    .into(),
+            );
+            if let Some(code) = code {
+                extra.push(
+                    shown(&code, 40.0)
+                        .is_text_selection_enabled(true)
+                        .automation_name(client::pair_device_code(&code))
+                        .into(),
+                );
+                // The status line is on Home, so the button itself says that it copied.
+                let label = match copied {
+                    true => words.code_copied,
+                    false => words.copy_code,
+                };
+                let copy = icon_button("copy", label).on_click(move || {
+                    pf_client_core::clipboard::set_text(&code);
+                    on_copied.call(());
+                });
+                extra.push(
+                    copy.style(ButtonStyle::Accent)
+                        .horizontal_alignment(HorizontalAlignment::Center)
+                        .into(),
+                );
+            }
+            (
+                client::pair_waiting_for_approval().to_string(),
+                words.send_code.to_string(),
+            )
+        }
+        None => {
+            extra.extend(code.map(|c| shown(&client::pair_device_code(&c), 16.0).into()));
+            let headline = match host.name.is_empty() {
                 true => client::pair_waiting_for_approval().to_string(),
                 false => desktop::desktop_pair_waiting_for_host(&host.name),
-            },
-            client::dial_approve_no_pin(&host.name),
-            code.map(|code| shown(&client::pair_device_code(&code), 16.0).into()),
-        ),
+            };
+            (headline, client::dial_approve_no_pin(&host.name))
+        }
     };
-    let cancel = cancel_wait(ctx, set_screen);
-    let extra = code.into_iter().chain([cancel]).collect();
+    extra.push(cancel_wait(ctx, &svc.set_screen));
     busy_page(pal, &headline, &detail, extra)
 }
 
