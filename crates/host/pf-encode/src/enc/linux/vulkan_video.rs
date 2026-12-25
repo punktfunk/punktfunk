@@ -1537,15 +1537,13 @@ pub struct VulkanVideoEncoder {
     /// A cursor-blend session that may run on EFC while no cursor reaches it
     /// ([`Self::switch_for_cursor`]). False pins whatever `open` chose.
     cursor_switch: bool,
-    /// This mode passed the EFC probe; without it a switch to EFC would reopen for nothing.
+    /// This mode passed the EFC probe; without it a switch to EFC would build for nothing.
     rgb_capable: bool,
-    /// First cursorless submit since the CSC last blended; EFC after [`EFC_AFTER_CURSORLESS`].
+    /// First submit without a cursor since one was last visible.
     cursorless_since: Option<std::time::Instant>,
+    /// The session of the pair that is not encoding, on the EFC when this one is on the CSC.
+    other: OtherSession,
 }
-
-/// How long a CSC session must see no cursor before it reopens on EFC. A pointer that blinks
-/// or hides for a moment must not cost an IDR each way.
-const EFC_AFTER_CURSORLESS: std::time::Duration = std::time::Duration::from_secs(2);
 
 // SAFETY: the encoder moves to the encode thread once and is used only there. The fence waiter
 // shares the device and slot fences but only waits; `Drop` joins it first. Every other Vulkan
@@ -1626,80 +1624,7 @@ impl VulkanVideoEncoder {
         Ok(enc)
     }
 
-    /// Move a cursor-blend session between the CSC (which blends) and EFC (which cannot) by
-    /// what this frame carries: a visible cursor needs the CSC now; EFC returns after
-    /// [`EFC_AFTER_CURSORLESS`] without one. Each move reopens the session: one IDR.
-    fn switch_for_cursor(&mut self, frame: &CapturedFrame) -> Result<()> {
-        if !self.cursor_switch || self.reframe.is_some() {
-            return Ok(());
-        }
-        let cursor = frame.cursor.as_ref().is_some_and(|c| c.visible);
-        if cursor {
-            self.cursorless_since = None;
-            if self.rgb.is_some() {
-                self.reopen(false)?;
-            }
-            return Ok(());
-        }
-        if self.rgb.is_some() {
-            return Ok(());
-        }
-        let since = *self
-            .cursorless_since
-            .get_or_insert_with(std::time::Instant::now);
-        if since.elapsed() >= EFC_AFTER_CURSORLESS {
-            self.cursorless_since = None;
-            self.reopen(true)?;
-        }
-        Ok(())
-    }
-
-    /// Reopen the session on EFC (`rgb`) or the CSC, keeping what the caller already set.
-    /// Finished AUs carry over; the new session starts on an IDR. A reopen that fails (video
-    /// memory while sessions overlap) keeps the current session and stops switching.
-    fn reopen(&mut self, rgb: bool) -> Result<()> {
-        self.flush()?;
-        let t0 = std::time::Instant::now();
-        let opened = Self::open_opts_inner(self.respec(rgb));
-        let mut next = match opened {
-            Ok(next) => next,
-            Err(e) => {
-                tracing::warn!(
-                    efc = rgb,
-                    error = %format!("{e:#}"),
-                    "vulkan-encode: cursor switch could not reopen the session — staying on the \
-                     current one for the rest of it"
-                );
-                self.cursor_switch = false;
-                return Ok(());
-            }
-        };
-        if rgb && next.rgb.is_none() {
-            // The probe refused EFC on this mode: stay on the CSC for good.
-            self.cursor_switch = false;
-            return Ok(());
-        }
-        next.pending = std::mem::take(&mut self.pending);
-        next.auto_wire = self.auto_wire;
-        next.hdr_meta = self.hdr_meta.take();
-        next.pipelined = self.pipelined;
-        next.au_wake = self.au_wake.clone();
-        next.cursor_switch = true;
-        tracing::info!(
-            efc = rgb,
-            cost_ms = t0.elapsed().as_millis() as u64,
-            "vulkan-encode: {} — reopened the session, one IDR",
-            if rgb {
-                "no cursor to blend, back on EFC"
-            } else {
-                "a cursor to blend, moving to the compute CSC"
-            }
-        );
-        *self = next;
-        Ok(())
-    }
-
-    /// This session's spec for a reopen on EFC (`want_rgb`) or the CSC, at the rate it runs now.
+    /// This session's spec for one on the EFC (`want_rgb`) or the CSC, at the rate it runs now.
     fn respec(&self, want_rgb: bool) -> OpenSpec {
         OpenSpec {
             want_rgb,
@@ -2350,6 +2275,9 @@ impl VulkanVideoEncoder {
             cursor_switch: false,
             rgb_capable: rgb_probe.is_ok(),
             cursorless_since: None,
+            other: OtherSession::Unbuilt {
+                after: std::time::Instant::now(),
+            },
             pipelined: false,
             au_wake: Default::default(),
             fence_waiter: None,
@@ -3484,12 +3412,15 @@ mod record;
 mod build;
 #[path = "vk_level.rs"]
 mod level;
+#[path = "vk_switch.rs"]
+mod switch;
 use self::build::{
     align_up, av1_chroma_position, av1_coded_frame, build_parameters_av1, build_parameters_h265,
     compute_family, compute_priorities, ensure_within_caps, h265_block_log2, h265_slice_cut,
     h265_source_size, make_frame, make_video_image, probe_rgb_direct, probe_yuv_storage_planes,
     rate_controlled, rc_plan, rgb_model_for, rgb_range_for,
 };
+use self::switch::OtherSession;
 
 #[cfg(test)]
 #[path = "vulkan_video_tests.rs"]

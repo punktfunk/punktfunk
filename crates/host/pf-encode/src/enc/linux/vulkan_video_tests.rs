@@ -1178,7 +1178,9 @@ fn vulkan_smoke_10bit_sdr_av1() {
 #[test]
 #[ignore = "needs VK_VALVE_video_encode_rgb_conversion (RADV >= Mesa 26.0 on EFC hardware)"]
 fn vulkan_encode_cursor_switch_follows_the_cursor() {
-    let (w, h) = (256, 256);
+    use std::time::{Duration, Instant};
+    // Within every VCN's size limits, and whole 64x16 blocks.
+    let (w, h) = (640, 384);
     let mut enc = VulkanVideoEncoder::open(
         &crate::vk_util::box_node(),
         Codec::Av1,
@@ -1195,12 +1197,18 @@ fn vulkan_encode_cursor_switch_follows_the_cursor() {
         &Knobs::from_env(),
     )
     .expect("open");
-    assert!(
-        enc.rgb.is_none() && enc.cursor_switch,
-        "a blend session opens on the CSC"
-    );
-    let cursor = |mut f: CapturedFrame| {
-        f.cursor = Some(pf_frame::CursorOverlay {
+    assert!(enc.rgb.is_none(), "a blend session opens on the CSC");
+    if !enc.cursor_switch {
+        eprintln!("cursor switch: RGB-direct unavailable on this driver — skipping");
+        return;
+    }
+    let mut pts = 0;
+    let mut aus: Vec<crate::EncodedFrame> = Vec::new();
+    // The frames that must be IDRs: the first, and the first on each session.
+    let mut idrs = Vec::new();
+    let mut submit = |enc: &mut VulkanVideoEncoder, cursor: bool| {
+        let mut f = cpu_frame(w, h, pts, [40, (pts * 16) as u8, 200, 255]);
+        f.cursor = cursor.then(|| pf_frame::CursorOverlay {
             x: 10,
             y: 10,
             w: 8,
@@ -1211,42 +1219,49 @@ fn vulkan_encode_cursor_switch_follows_the_cursor() {
             hot_y: 0,
             visible: true,
         });
-        f
-    };
-    let mut aus = Vec::new();
-    let drain = |enc: &mut VulkanVideoEncoder, aus: &mut Vec<crate::EncodedFrame>| {
+        let on_efc = enc.rgb.is_some();
+        enc.submit(&f).expect("submit");
+        idrs.push(pts == 0 || enc.rgb.is_some() != on_efc);
+        pts += 1;
         while let Some(au) = enc.poll().expect("poll") {
             aus.push(au);
         }
     };
-    enc.submit(&cpu_frame(w, h, 0, [40, 40, 200, 255])).unwrap();
-    enc.cursorless_since = Some(std::time::Instant::now() - super::EFC_AFTER_CURSORLESS);
-    enc.submit(&cpu_frame(w, h, 1, [40, 200, 40, 255])).unwrap();
-    if !enc.cursor_switch {
-        eprintln!("cursor switch: RGB-direct unavailable on this driver — skipping");
-        return;
+    let calm = |enc: &mut VulkanVideoEncoder| {
+        enc.cursorless_since = Some(Instant::now() - super::switch::EFC_AFTER_CURSORLESS);
+    };
+    submit(&mut enc, false);
+    calm(&mut enc);
+    // The stream stays on the CSC while the EFC session builds beside it.
+    let t0 = Instant::now();
+    while enc.rgb.is_none() && t0.elapsed() < Duration::from_secs(10) {
+        submit(&mut enc, false);
+        std::thread::sleep(Duration::from_millis(5));
     }
     assert!(
         enc.rgb.is_some(),
         "no cursor for the hysteresis window: EFC"
     );
-    enc.submit(&cpu_frame(w, h, 2, [200, 40, 40, 255])).unwrap();
-    drain(&mut enc, &mut aus);
-    enc.submit(&cursor(cpu_frame(w, h, 3, [200, 200, 40, 255])))
-        .unwrap();
+    submit(&mut enc, false);
+    submit(&mut enc, true);
     assert!(
         enc.rgb.is_none(),
-        "a visible cursor moves the session to the CSC"
+        "the first visible cursor finds a CSC session ready"
     );
-    enc.submit(&cursor(cpu_frame(w, h, 4, [40, 200, 200, 255])))
-        .unwrap();
-    enc.flush().unwrap();
-    drain(&mut enc, &mut aus);
-    let kf: Vec<bool> = aus.iter().map(|a| a.keyframe).collect();
+    submit(&mut enc, true);
+    submit(&mut enc, false);
+    assert!(enc.rgb.is_none(), "a cursor that just hid moves nothing");
+    calm(&mut enc);
+    submit(&mut enc, false);
+    assert!(enc.rgb.is_some(), "the kept EFC session takes over at once");
+    enc.flush().expect("flush");
+    while let Some(au) = enc.poll().expect("poll") {
+        aus.push(au);
+    }
+    let keyframes: Vec<bool> = aus.iter().map(|a| a.keyframe).collect();
     assert_eq!(
-        kf,
-        [true, true, false, true, false],
-        "an IDR opens each session"
+        keyframes, idrs,
+        "an IDR opens each session, and nothing else"
     );
 }
 
