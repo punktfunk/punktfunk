@@ -1592,6 +1592,33 @@ fn vulkan_reset_keeps_the_declared_rate_control_state() {
     eprintln!("done — under validation layers this run must report ZERO VUID errors");
 }
 
+/// A wedged device is left to a thread and the session goes on: the next frame is an IDR on a
+/// fresh device, on the wire index the host counts. The wedge is set by hand, so this runs on a
+/// healthy card.
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h265 device (run on the RADV host, not the build box)"]
+fn vulkan_reset_replaces_a_wedged_device() {
+    let (w, h) = (256u32, 256u32);
+    let mut enc =
+        VulkanVideoEncoder::open_opts(Codec::H265, w, h, 60, 10_000_000, false).expect("open");
+    let frame = |i: u32| cpu_frame(w, h, u64::from(i) * 16_666_667, [40, 40, 200, 255]);
+    for i in 0..3 {
+        enc.submit_indexed(&frame(i), i).expect("submit");
+        enc.poll().expect("poll").expect("one AU per frame");
+    }
+    enc.submit_indexed(&frame(3), 3).expect("submit");
+    let old = enc.device.handle();
+    enc.wedged = true;
+    assert!(enc.reset(), "a fresh device opens beside the wedged one");
+    assert!(!enc.wedged && enc.device.handle() != old);
+    for i in 4..8 {
+        enc.submit_indexed(&frame(i), i)
+            .expect("submit after reset");
+        let au = enc.poll().expect("poll").expect("one AU per frame");
+        assert_eq!(au.keyframe, i == 4, "frame {i}");
+    }
+}
+
 /// A stall warns once a second; the window reports its maxima, then starts over.
 #[test]
 fn phase_stats_warn_once_a_second_then_report_the_window() {

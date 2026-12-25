@@ -1421,6 +1421,8 @@ pub struct VulkanVideoEncoder {
     /// Waits each pipelined slot's fence and rings `au_wake`. Spawned by the first pipelined
     /// submit; `Drop` joins it before the device goes.
     fence_waiter: Option<crate::DoneWaiter<vk::Fence>>,
+    /// A fence outlived its bounded wait: `Drop` leaves the teardown to a thread.
+    wedged: bool,
     bs_size: u64,
     /// `nonCoherentAtomSize`: `read_slot` rounds a non-coherent invalidate up to it.
     bs_atom: u64,
@@ -2291,6 +2293,7 @@ impl VulkanVideoEncoder {
             pipelined: false,
             au_wake: Default::default(),
             fence_waiter: None,
+            wedged: false,
         })
     }
 }
@@ -2928,6 +2931,61 @@ impl VulkanVideoEncoder {
             unspent.restart();
         }
     }
+
+    /// Waits every fence the ring still owes, for at most [`ENCODE_FENCE_TIMEOUT_NS`]. A timeout
+    /// marks the encoder wedged, and the next call answers at once.
+    fn settle(&mut self) -> Result<(), vk::Result> {
+        if self.wedged {
+            return Err(vk::Result::TIMEOUT);
+        }
+        for act in self.ring.step(Observation::Reset) {
+            let Action::WaitAll(slots) = act else {
+                unreachable!("vulkan-encode ring: {act:?} for a reset");
+            };
+            let fences: Vec<vk::Fence> = slots.iter().map(|&s| self.frames[s].fence).collect();
+            // SAFETY: every in-flight fence was submitted with its batch; we hold `&mut self`.
+            let answer = unsafe {
+                self.device
+                    .wait_for_fences(&fences, true, ENCODE_FENCE_TIMEOUT_NS)
+            };
+            self.wedged = answer == Err(vk::Result::TIMEOUT);
+            answer?;
+        }
+        Ok(())
+    }
+
+    /// Open this session again on a fresh device, once the old one is lost or wedged: a kernel
+    /// ring reset takes the device and leaves the card usable. The frames in flight are
+    /// forfeited and the next one is an IDR. `false`: the session has no encoder left.
+    fn replace_device(&mut self) -> bool {
+        if self.reframe.is_some() {
+            tracing::error!("vulkan-encode: a cropping session has no in-place rebuild");
+            return false;
+        }
+        let t0 = std::time::Instant::now();
+        let mut next = match Self::open_opts_inner(self.respec(self.rgb.is_some())) {
+            Ok(next) => next,
+            Err(e) => {
+                tracing::error!(
+                    error = %format!("{e:#}"),
+                    "vulkan-encode: no fresh device after the old one was lost"
+                );
+                return false;
+            }
+        };
+        next.auto_wire = self.auto_wire;
+        next.hdr_meta = self.hdr_meta.take();
+        next.wave_heals = self.wave_heals;
+        next.pipelined = self.pipelined;
+        next.au_wake = self.au_wake.clone();
+        next.cursor_switch = self.cursor_switch;
+        *self = next;
+        tracing::info!(
+            cost_ms = t0.elapsed().as_millis() as u64,
+            "vulkan-encode: session reopened on a fresh device"
+        );
+        true
+    }
 }
 
 impl Encoder for VulkanVideoEncoder {
@@ -3067,32 +3125,19 @@ impl Encoder for VulkanVideoEncoder {
     }
 
     fn reset(&mut self) -> bool {
-        // Bounded wait: `reset()` runs because something looks wedged; an untimed idle would
-        // park recovery. Timeout ⇒ no in-place rebuild. (`Drop` still waits unbounded.)
-        for act in self.ring.step(Observation::Reset) {
-            let Action::WaitAll(slots) = act else {
-                unreachable!("vulkan-encode ring: {act:?} for a reset");
-            };
-            let fences: Vec<vk::Fence> = slots.iter().map(|&s| self.frames[s].fence).collect();
-            // SAFETY: every in-flight fence was submitted with its batch; we hold `&mut self`.
-            if let Err(e) = unsafe {
-                self.device
-                    .wait_for_fences(&fences, true, ENCODE_FENCE_TIMEOUT_NS)
-            } {
-                tracing::error!(
-                    error = ?e,
-                    "vulkan-encode: in-flight work did not go idle within {} ms — GPU or \
-                     driver wedged; in-place rebuild abandoned",
-                    ENCODE_FENCE_TIMEOUT_NS / 1_000_000
-                );
-                return false;
-            }
-        }
-        // Fences cover encode; each encode waited `csc_sem`. Residual is a compute batch whose
-        // encode submit failed (never fenced). Error here is a lost device: no rebuild.
-        // SAFETY: waiting this encoder's own device idle under `&mut self`.
-        if unsafe { self.device.device_wait_idle() }.is_err() {
-            return false;
+        // Bounded first: `reset()` runs because something looks wedged, and an untimed idle
+        // would park recovery. Fences cover encode; each encode waited `csc_sem`. Residual is a
+        // compute batch whose encode submit failed (never fenced).
+        let idle = self.settle().and_then(|()| {
+            // SAFETY: waiting this encoder's own device idle under `&mut self`.
+            unsafe { self.device.device_wait_idle() }
+        });
+        if let Err(e) = idle {
+            tracing::error!(
+                error = ?e,
+                "vulkan-encode: the device is lost or wedged — opening a fresh one"
+            );
+            return self.replace_device();
         }
         // Only safe point outside teardown to drop the import cache (device idle).
         // SAFETY: device idle (waits above); each entry is owned by the cache, destroyed once.
@@ -3211,6 +3256,7 @@ struct VkTeardown {
     vq_dev: Option<ash::khr::video_queue::Device>,
     import_cache: ImportCache,
     words: WordsCache,
+    reframe: Option<Reframe>,
     frames: Vec<Frame>,
     compute_pool: vk::CommandPool,
     cmd_pool: vk::CommandPool,
@@ -3228,6 +3274,10 @@ struct VkTeardown {
     session_mem: Vec<vk::DeviceMemory>,
 }
 
+// SAFETY: a teardown owns every handle, mapping and source hold in it, and only `Drop` uses
+// them, once, on the thread that holds it by then. The holds are `Send`.
+unsafe impl Send for VkTeardown {}
+
 impl VkTeardown {
     /// Guard owning only the instance. Field-by-field: struct-update is not allowed on a `Drop` type.
     fn new(instance: ash::Instance) -> Self {
@@ -3237,6 +3287,7 @@ impl VkTeardown {
             vq_dev: None,
             import_cache: ImportCache::default(),
             words: WordsCache::default(),
+            reframe: None,
             frames: Vec::new(),
             compute_pool: vk::CommandPool::null(),
             cmd_pool: vk::CommandPool::null(),
@@ -3265,6 +3316,9 @@ impl Drop for VkTeardown {
                 let _ = device.device_wait_idle();
                 self.import_cache.clear(&device);
                 self.words.destroy(&device);
+                if let Some(mut stage) = self.reframe.take() {
+                    stage.destroy(&device);
+                }
                 for f in std::mem::take(&mut self.frames) {
                     device.destroy_semaphore(f.csc_sem, None);
                     device.destroy_fence(f.fence, None);
@@ -3324,20 +3378,14 @@ impl Drop for VulkanVideoEncoder {
     fn drop(&mut self) {
         // Joined first: its wait must not outlive the fences or the device.
         drop(self.fence_waiter.take());
-        if let Some(mut stage) = self.reframe.take() {
-            // SAFETY: the device is live until VkTeardown below; waiting out every submission
-            // first means no queued command still reads the stage's images.
-            unsafe {
-                let _ = self.device.device_wait_idle();
-                stage.destroy(&self.device);
-            }
-        }
-        drop(VkTeardown {
+        let wedged = self.settle() == Err(vk::Result::TIMEOUT);
+        let teardown = VkTeardown {
             instance: Some(self.instance.clone()),
             device: Some(self.device.clone()),
             vq_dev: Some(self.vq_dev.clone()),
             import_cache: std::mem::take(&mut self.import_cache),
             words: std::mem::take(&mut self.words),
+            reframe: self.reframe.take(),
             frames: std::mem::take(&mut self.frames),
             compute_pool: self.compute_pool,
             cmd_pool: self.cmd_pool,
@@ -3352,7 +3400,20 @@ impl Drop for VulkanVideoEncoder {
             params: self.params,
             session: self.session,
             session_mem: std::mem::take(&mut self.session_mem),
-        });
+        };
+        if !wedged {
+            return;
+        }
+        // The teardown idles the device first, which on a wedged one lasts as long as the driver
+        // does. The entry goes along and drops last: it keeps the loader's library mapped.
+        let owed = (teardown, self._entry.clone());
+        tracing::warn!("vulkan-encode: the device is wedged — a thread tears it down");
+        let reaper = std::thread::Builder::new()
+            .name("pf-vk-enc-reap".into())
+            .spawn(move || drop(owed));
+        if let Err(e) = reaper {
+            tracing::error!(error = %e, "vulkan-encode: teardown thread did not start");
+        }
     }
 }
 
