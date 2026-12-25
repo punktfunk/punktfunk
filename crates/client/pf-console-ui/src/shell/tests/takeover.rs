@@ -768,3 +768,28 @@ fn a_kept_ground_follows_the_palette() {
     fresh.device.platform = crate::platform::Platform::Kodi;
     assert_eq!(graphite, ground(&mut fresh, "graphite"));
 }
+
+/// A friend who joins can't open the host's Devices page: their wait asks them to send the code.
+/// Every other wait names that page.
+#[test]
+fn only_a_joins_wait_asks_for_the_code_to_be_sent() {
+    let wait = |invite_ended| {
+        let (mut s, console, _bus, row) = super::unlock_gate::shell_for(None, true);
+        console.set_device_code("1234".into());
+        s.sync();
+        let row = HostRow {
+            invite_ended,
+            paired: false,
+            ..row
+        };
+        s.start_connect(ConnectIntent::to_host(&row, None));
+        s.session_awaiting_approval();
+        s.card().expect("the connect card").1.body
+    };
+    use pf_l10n::client as l;
+    let code = l::pair_device_code("1234");
+    let (send, starts) = (l::join_send_code_hint(), l::join_starts_itself());
+    assert_eq!(wait(Some(false)), format!("{send}\n{starts}\n{code}"));
+    let approve = l::dial_approve_no_pin(HOST);
+    assert_eq!(wait(None), format!("{approve}\n{code}"));
+}

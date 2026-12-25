@@ -71,12 +71,22 @@ impl std::fmt::Debug for HostInvite {
     }
 }
 
+impl JoinWords {
+    /// `send_code` and `starts_itself`, for a wait that knows it is a join and not through which
+    /// invite.
+    pub fn wait() -> [&'static str; 2] {
+        use pf_l10n::client as m;
+        [m::join_send_code_hint(), m::join_starts_itself()]
+    }
+}
+
 impl HostInvite {
     /// What the screens that join `host` through this invite say.
     pub fn join_words(&self, host: &str) -> JoinWords {
         use pf_l10n::client as m;
         let name = self.server.strip_suffix(":9770").unwrap_or(&self.server);
         let ours = name.eq_ignore_ascii_case(PUNKTFUNK_INVITE_SERVER);
+        let [send_code, starts_itself] = JoinWords::wait();
         JoinWords {
             title: m::join_title(host),
             approval: m::join_approval_hint(),
@@ -86,8 +96,8 @@ impl HostInvite {
             },
             privacy_policy: ours.then(m::join_privacy_policy),
             join: m::join_action(),
-            send_code: m::join_send_code_hint(),
-            starts_itself: m::join_starts_itself(),
+            send_code,
+            starts_itself,
             copy_code: m::join_copy_code(),
             code_copied: m::join_code_copied(),
         }
