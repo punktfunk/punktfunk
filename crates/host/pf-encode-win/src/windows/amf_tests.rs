@@ -757,6 +757,88 @@ fn amf_encode_live_smoke() {
     }
 }
 
+/// The session resets on the encode thread after a failed poll, with frames in flight and the
+/// retrieve thread gone. The reset is quick, and what follows is a whole new stream: an IDR
+/// with its parameter sets, a fresh LTR mirror and count, and a signal that fires.
+#[test]
+#[ignore = "needs an AMD GPU with AMF"]
+fn amf_resets_after_its_retrieve_thread_failed_live() {
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::WaitForSingleObject;
+    let Some(device) = amd_d3d11_device() else {
+        eprintln!("skipping: no AMD adapter on this box");
+        return;
+    };
+    let (w, h) = (640u32, 480u32);
+    let tex = nv12_texture(&device, w, h, None, BIND_SR);
+    for codec in [Codec::H264, Codec::H265] {
+        let mut enc = AmfEncoder::open(
+            codec,
+            PixelFormat::Nv12,
+            w,
+            h,
+            60,
+            2_000_000,
+            8,
+            ChromaFormat::Yuv420,
+            false,
+            None,
+        )
+        .expect("open");
+        let submit = |enc: &mut AmfEncoder, wire: u32| {
+            let frame = CapturedFrame {
+                provenance: Default::default(),
+                width: w,
+                height: h,
+                pts_ns: wire.into(),
+                format: PixelFormat::Nv12,
+                payload: FramePayload::D3d11(pf_frame::dxgi::D3d11Frame {
+                    texture: tex.clone(),
+                    device: device.clone(),
+                    pyro: None,
+                }),
+                cursor: None,
+            };
+            enc.submit_indexed(&frame, wire).expect("submit");
+        };
+        submit(&mut enc, 0);
+        submit(&mut enc, 1);
+        // What a failed QueryOutput leaves behind.
+        let retrieve = &mut enc.inner.as_mut().expect("open").retrieve;
+        retrieve.thread.stop_and_join();
+        retrieve
+            .q
+            .fail(&mut retrieve.q.lock(), || "test failure".into());
+        while enc.poll().is_ok() {}
+
+        let started = std::time::Instant::now();
+        assert!(enc.reset(), "{codec:?}: reset");
+        let took = started.elapsed();
+        eprintln!("{codec:?}: reset took {took:?}");
+        assert!(took < std::time::Duration::from_secs(1), "{codec:?}");
+        let live = &enc.inner.as_ref().expect("rebuilt in place").live;
+        assert!(live.ltr.slots.iter().all(Option::is_none), "{codec:?}");
+        assert!(live.unspent.is_none_or(|u| u.bits() == 0), "{codec:?}");
+
+        submit(&mut enc, 2);
+        let ready = HANDLE(enc.ready_event().expect("ready event") as *mut c_void);
+        // SAFETY: the event lives in `enc`, which outlives this wait.
+        let signalled = unsafe { WaitForSingleObject(ready, 1000) };
+        assert_eq!(signalled, WAIT_OBJECT_0, "{codec:?}: no completion signal");
+        let au = enc.poll().expect("poll").expect("an AU after the reset");
+        assert_eq!((au.pts_ns, au.keyframe), (2, true), "{codec:?}");
+        let planned = match codec {
+            Codec::H264 => pf_bitstream::h264::H264Planner::new()
+                .plan_au(&au.data)
+                .is_ok(),
+            _ => pf_bitstream::h265::H265Planner::new()
+                .plan_au(&au.data)
+                .is_ok(),
+        };
+        assert!(planned, "{codec:?}: the IDR carries no parameter sets");
+    }
+}
+
 /// A submit refused after the LTR decision — surface creation, a property set — must not
 /// leave the mirror claiming a mark the hardware never made, nor eat a queued force: the
 /// next frame is an IDR, which resets both. Refuses one mark frame and one recovery frame.

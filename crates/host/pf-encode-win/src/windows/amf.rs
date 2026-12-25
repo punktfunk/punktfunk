@@ -1017,6 +1017,10 @@ impl Retrieve {
 /// Block in `QueryOutput` and hand finished AUs to the encode thread. With no submit pending and
 /// no Drain open the thread parks until `try_submit` or `flush` wakes it. `QueryOutput` is the
 /// only call this thread makes on `comp`; its clone drops when the loop exits.
+///
+/// The first failed `QueryOutput` ends the thread. The call may have dropped an AU, and AUs pair
+/// with submits by order alone, so a retry could hand every later AU the wrong frame's pts.
+/// [`AmfEncoder::reset`] starts a new thread, at the price of one IDR.
 fn retrieve_loop(
     comp: Arc<Component>,
     output_data_type: &'static HSTRING,
@@ -2279,9 +2283,10 @@ impl Encoder for AmfEncoder {
         );
     }
 
-    /// Stall recovery: a re-Init on the same context ([`AmfEncoder::reinit`]), or the context
-    /// torn down when [`Stall::reset`] says reopen. Owed AUs forfeited; next frame is a forced
-    /// IDR.
+    /// Start over after a stall or a failed call, with frames in flight or none: a re-Init on the
+    /// same context ([`AmfEncoder::reinit`]), or the context torn down when [`Stall::reset`] says
+    /// reopen. Owed and finished AUs are forfeited, [`Encoder::ready_event`] is a new handle, and
+    /// the next frame is a forced IDR with its parameter sets.
     fn reset(&mut self) -> bool {
         self.force_kf = true;
         let (stall, rebuild) = self.stall.reset();
