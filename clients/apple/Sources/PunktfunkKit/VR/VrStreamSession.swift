@@ -66,7 +66,7 @@ public enum VrStreamEnd: Sendable, Equatable {
 /// What a VR stream has counted since it started, for a HUD.
 public struct VrStreamStats: Equatable {
     public var state: VrStreamState = .openingHeadset
-    /// Each eye's render size as the host answered; zero before a VR answer.
+    /// The size of an eye in the stream, as the host answered; zero before a VR answer.
     public var eyeWidth: UInt32 = 0
     public var eyeHeight: UInt32 = 0
     public var codec: VideoCodec?

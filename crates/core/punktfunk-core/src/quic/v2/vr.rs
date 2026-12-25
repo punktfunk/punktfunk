@@ -32,6 +32,26 @@ fn finite(v: &[f32]) -> bool {
     v.iter().all(|x| x.is_finite())
 }
 
+/// How strongly a picture is squeezed towards its rim, along x and along y: 0 is flat, 1 follows
+/// the headset's lens. `pf-vr-proto`'s `shape` module has the curve.
+pub type Shape = [f32; 2];
+
+/// The picture as the game drew it, even in tangents.
+pub const FLAT: Shape = [0.0; 2];
+
+/// Whether both numbers lie in 0..=1. One that is not finite does not.
+pub fn is_shape(v: &Shape) -> bool {
+    v.iter().all(|k| (0.0..=1.0).contains(k))
+}
+
+/// `v`, or [`FLAT`] when it is no shape.
+fn shape(v: Shape) -> Shape {
+    match is_shape(&v) {
+        true => v,
+        false => FLAT,
+    }
+}
+
 /// Reads little-endian values off the front of a slice the caller sized first.
 struct Take<'a>(&'a [u8]);
 
@@ -743,7 +763,8 @@ pub enum DynamicRange {
 /// 0..12   f32×3 position          28..36  u64 predicted_ns, session clock, a video pts's form
 /// 12..28  f32×4 orientation       36      u8  range: 0 SDR, 1 PQ
 ///                                 37      u8  bit 0: gaze wanted
-///                                 38..55  reserved, written zero
+///                                 38..46  f32×2 shape
+///                                 46..55  reserved, written zero
 /// 55      u8    version           56..60  "PFVR"        60..64  u32 CRC-32 of bytes 0..60
 /// ```
 ///
@@ -759,6 +780,10 @@ pub struct FrameTrailer {
     /// The host asks for the player's gaze in the [`State`]s that follow. False from a host that
     /// has no use for it.
     pub gaze_wanted: bool,
+    /// How the frame's picture is squeezed, two numbers from 0 to 1. Bytes that hold no shape read
+    /// as [`FLAT`]. [`FrameTrailer::decode`] does not compare it with the
+    /// [`VrHeadset::strongest_shape`]: a reader takes a frame over that on either axis as flat.
+    pub shape: Shape,
 }
 
 impl FrameTrailer {
@@ -769,6 +794,7 @@ impl FrameTrailer {
         b.extend_from_slice(&self.predicted_ns.to_le_bytes());
         b.push(self.range as u8);
         b.push(u8::from(self.gaze_wanted));
+        put_f32s(&mut b, &self.shape);
         b.resize(FOOTER, 0);
         b.push(TRAILER_VERSION);
         b.extend_from_slice(&TRAILER_MARK);
@@ -800,6 +826,7 @@ impl FrameTrailer {
             predicted_ns,
             range,
             gaze_wanted: r.u8() & 1 != 0,
+            shape: shape(r.f32s()),
         })
     }
 }
@@ -835,6 +862,7 @@ pub const REFRESH_RATES_MAX: usize = 8;
 /// | 3 | n × u32: refresh rates the panel offers, mHz, at most [`REFRESH_RATES_MAX`] |
 /// | 4 | f32: the panel's peak over SDR white while the client shows HDR; absent reads 1 |
 /// | 5 | u8: bit 0 gaze |
+/// | 6 | 2 × f32: the strongest shape the client reads; absent is none |
 ///
 /// A host sends no [`DynamicRange::Pq`] to a peak of 1 or less, whatever the capability bits say.
 /// The peak is what the panel reaches in HDR, not its state at the dial.
@@ -849,6 +877,8 @@ pub struct VrHeadset {
     pub refresh_mhz: Vec<u32>,
     pub peak_over_sdr_white: f32,
     pub gaze: bool,
+    /// The strongest shape the client reads, two numbers from 0 to 1. [`FLAT`] is none.
+    pub strongest_shape: Shape,
 }
 
 /// Decoding refuses a float that is not finite, so equality is total on what crosses the wire.
@@ -873,14 +903,20 @@ impl VrHeadset {
             .when(!rates.is_empty(), |f| f.bytes(3, &rates))
             .bytes(4, &self.peak_over_sdr_white.to_le_bytes())
             .u8(5, u8::from(self.gaze))
+            .when(self.strongest_shape != FLAT, |f| {
+                let mut strongest = Vec::with_capacity(8);
+                put_f32s(&mut strongest, &self.strongest_shape);
+                f.bytes(6, &strongest)
+            })
     }
 
     /// `None` when the projection or the offsets are missing, a field is torn (rates included:
     /// a length that is not a multiple of 4), or a float is not finite. A client without a
-    /// usable description gets no VR, never a failed handshake.
+    /// usable description gets no VR, never a failed handshake. A strongest shape that does not
+    /// read is none, and the rest holds.
     pub(super) fn from_value(v: &[u8]) -> Option<VrHeadset> {
         let (mut proj, mut eyes, mut rates) = (None, None, Vec::new());
-        let (mut peak, mut devices) = (1.0f32, 0u8);
+        let (mut peak, mut devices, mut strongest) = (1.0f32, 0u8, FLAT);
         let mut r = FieldReader::new(v);
         while let Some((tag, v)) = r.next_field().ok()? {
             match tag {
@@ -897,6 +933,7 @@ impl VrHeadset {
                 }
                 4 => peak = f32::from_le_bytes(v.try_into().ok()?),
                 5 => devices = v.first().copied().unwrap_or(0),
+                6 => strongest = <[u8; 8]>::try_from(v).map_or(FLAT, |b| shape(Take(&b).f32s())),
                 _ => {}
             }
         }
@@ -908,13 +945,15 @@ impl VrHeadset {
             refresh_mhz: rates,
             peak_over_sdr_white: peak,
             gaze: devices & 1 != 0,
+            strongest_shape: strongest,
         })
     }
 }
 
-/// The host's answer to a [`VrHeadset`]: `ServerHello` tag 33, nested fields, tag 1 the size
-/// SteamVR renders each eye at (`width u32 ‖ height u32`). The refresh rate the host took is
-/// `Welcome::mode`'s, the video stream's own; it is not repeated here.
+/// The host's answer to a [`VrHeadset`]: `ServerHello` tag 33, nested fields, tag 1 the size of
+/// an eye in the stream (`width u32 ‖ height u32`). The size a game draws at is SteamVR's to
+/// choose and crosses no wire. The refresh rate the host took is `Welcome::mode`'s, the video
+/// stream's own; it is not repeated here.
 ///
 /// Only [`VrAnswer::new`] makes one, so a host cannot send an answer a client refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -932,7 +971,7 @@ impl VrAnswer {
         })
     }
 
-    /// The size SteamVR renders each eye at: width, height.
+    /// The size of an eye in the stream: width, height.
     pub fn eye_render(&self) -> (u32, u32) {
         self.eye_render
     }
@@ -942,7 +981,7 @@ impl VrAnswer {
         Fields::new().bytes(1, &[w.to_le_bytes(), h.to_le_bytes()].concat())
     }
 
-    /// `None` without a render size, with a torn one, or with one [`VrAnswer::new`] refuses.
+    /// `None` without the size of an eye, with a torn one, or with one [`VrAnswer::new`] refuses.
     pub(super) fn from_value(v: &[u8]) -> Option<VrAnswer> {
         let mut size = None;
         let mut r = FieldReader::new(v);
@@ -1635,6 +1674,7 @@ mod tests {
             predicted_ns: 1_700_000_000_500_000_000,
             range: DynamicRange::Pq,
             gaze_wanted: false,
+            shape: FLAT,
         }
     }
 
@@ -1697,14 +1737,14 @@ mod tests {
         assert_eq!(split_trailer(&sent[3000..]), (&[][..], Some(trailer())));
     }
 
-    /// Version 1 reads past bytes 38..55 and the upper bits of byte 37: a trailer that fills
+    /// Version 1 reads past bytes 46..55 and the upper bits of byte 37: a trailer that fills
     /// them, with a CRC over them, gives the same pose, and that pose encodes to the zero-filled
     /// form and back.
     #[test]
     fn a_trailer_with_filled_reserved_bytes_reads_the_same() {
         let filled = changed(trailer(), |t| {
             t[37] = 0xFE;
-            t[38..FOOTER].fill(0xA5);
+            t[46..FOOTER].fill(0xA5);
         });
         let read = FrameTrailer::decode(&filled).unwrap();
         assert_eq!(read, trailer());
@@ -1730,15 +1770,81 @@ mod tests {
         }
     }
 
-    /// A host without the flag writes zeros from byte 37 on, which asks for no gaze.
+    /// A host without the flag writes zeros from byte 37 on, which asks for no gaze, and one
+    /// without shapes from byte 38 on, which is a flat picture.
     #[test]
-    fn an_older_hosts_trailer_wants_no_gaze() {
-        let wanted = FrameTrailer {
+    fn an_older_hosts_trailer_wants_no_gaze_and_is_flat() {
+        let newest = FrameTrailer {
             gaze_wanted: true,
+            shape: [0.5, 1.0],
             ..trailer()
         };
-        let older = changed(wanted, |t| t[37..FOOTER].fill(0));
-        assert_eq!(FrameTrailer::decode(&older), Some(trailer()));
+        let no_shape = changed(newest, |t| t[38..FOOTER].fill(0));
+        let read = FrameTrailer::decode(&no_shape).unwrap();
+        assert_eq!((read.gaze_wanted, read.shape), (true, FLAT));
+        let no_gaze = changed(newest, |t| t[37..FOOTER].fill(0));
+        assert_eq!(FrameTrailer::decode(&no_gaze), Some(trailer()));
+    }
+
+    /// Bytes 38..46 are the frame's shape, x first, and nothing else moves: a client that reads
+    /// past them finds the pose it always found. The version stays 1.
+    #[test]
+    fn a_frames_shape_rides_in_bytes_38_to_45() {
+        let shaped = FrameTrailer {
+            shape: [0.487, 1.0],
+            ..trailer()
+        };
+        assert_eq!(FrameTrailer::decode(&shaped.encode()), Some(shaped));
+        let (mut b, flat) = (shaped.encode(), trailer().encode());
+        assert_eq!(b[38..42], 0.487f32.to_le_bytes());
+        assert_eq!(b[42..46], 1.0f32.to_le_bytes());
+        b[38..46].fill(0);
+        assert_eq!(b[..60], flat[..60]);
+    }
+
+    /// What is no shape on one axis is none on both, in a trailer and in a hello, and it takes
+    /// nothing else with it.
+    #[test]
+    fn a_number_that_is_no_shape_reads_as_flat() {
+        let (inf, over) = (f32::INFINITY, 1.0f32.next_up());
+        for bad in [f32::NAN, inf, -inf, -0.01, over] {
+            for shape in [[bad, 0.5], [0.5, bad]] {
+                let t = FrameTrailer { shape, ..trailer() };
+                assert_eq!(FrameTrailer::decode(&t.encode()), Some(trailer()));
+                let h = VrHeadset {
+                    strongest_shape: shape,
+                    ..headset()
+                };
+                let read = VrHeadset::from_value(&h.fields().into_body()).unwrap();
+                assert_eq!(read.strongest_shape, FLAT);
+                assert_eq!(read.projection, headset().projection);
+            }
+        }
+    }
+
+    /// Tag 6 follows what a hello without it holds, so a client that reads no shape sends the
+    /// bytes it always sent, and a host that skips the tag reads the same headset.
+    #[test]
+    fn the_strongest_shape_is_a_field_of_its_own() {
+        let none = VrHeadset {
+            strongest_shape: FLAT,
+            ..headset()
+        };
+        let (with, without) = (headset().fields(), none.fields());
+        let (with, without) = (with.into_body(), without.into_body());
+        let six = [&[6, 8][..], &1.0f32.to_le_bytes(), &0.8f32.to_le_bytes()].concat();
+        assert_eq!(with, [&without[..], &six].concat());
+        assert_eq!(VrHeadset::from_value(&without), Some(none.clone()));
+        assert_eq!(VrHeadset::from_value(&with), Some(headset()));
+        // A field this build does not know is skipped wherever it stands.
+        let later = Fields::new().bytes(7, &[1, 2, 3]).into_body();
+        let later = [&later[..], &with].concat();
+        assert_eq!(VrHeadset::from_value(&later), Some(headset()));
+        for torn in [&[][..], &[0; 4], &[0x3F; 7], &[0; 12]] {
+            let torn = Fields::new().bytes(6, torn).into_body();
+            let read = VrHeadset::from_value(&[&without[..], &torn].concat());
+            assert_eq!(read, Some(none.clone()));
+        }
     }
 
     fn headset() -> VrHeadset {
@@ -1748,6 +1854,7 @@ mod tests {
             refresh_mhz: vec![90_000, 120_000],
             peak_over_sdr_white: 4.0,
             gaze: true,
+            strongest_shape: [1.0, 0.8],
         }
     }
 
@@ -1883,6 +1990,7 @@ mod tests {
         assert_eq!(v.peak_over_sdr_white, 1.0);
         assert_eq!(v.refresh_mhz, (1..=8).map(|r| r * 1000).collect::<Vec<_>>());
         assert!(!v.gaze);
+        assert_eq!(v.strongest_shape, FLAT);
 
         let answer = |v: &[u8]| {
             let body = Fields::new().bytes(1, &[0; 16]).bytes(33, v).into_body();

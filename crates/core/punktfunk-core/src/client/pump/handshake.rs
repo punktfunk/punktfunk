@@ -1377,6 +1377,7 @@ mod tests {
             refresh_mhz: vec![90_000, 120_000],
             peak_over_sdr_white: 1.0,
             gaze: true,
+            strongest_shape: [1.0, 0.8],
         };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in_rt = rt.enter();
@@ -1406,6 +1407,7 @@ mod tests {
             refresh_mhz: vec![90_000],
             peak_over_sdr_white: 1.0,
             gaze: false,
+            strongest_shape: crate::quic::v2::vr::FLAT,
         }
     }
 
@@ -1639,6 +1641,7 @@ mod tests {
             predicted_ns: 1_234_567,
             range: crate::quic::v2::vr::DynamicRange::Sdr,
             gaze_wanted: true,
+            shape: [0.487, 0.565],
         }
     }
 

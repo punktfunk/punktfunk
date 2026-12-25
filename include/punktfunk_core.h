@@ -649,7 +649,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 107
+#define PUNKTFUNK_ABI_VERSION 108
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -2323,6 +2323,10 @@ typedef struct {
     // The 16-byte token [`punktfunk_connection_joined`] gave at the last connect to this host,
     // or null. The host lets a device that has it in without asking its operator.
     const uint8_t *invite_rejoin;
+    // The strongest shape this caller reads, for [`PunktfunkVrRenderPose::shape`]: along x and
+    // along y, each from 0 to 1, else the connect fails with `INVALID_ARG`. Zero, which a
+    // shorter prefix defaults to, asks for flat pictures. Read only with `vr_headset`.
+    float vr_strongest_shape[2];
 } PunktfunkConnectOpts;
 #endif
 
@@ -2770,6 +2774,12 @@ typedef struct {
     uint8_t gaze_wanted;
     // Zero.
     uint8_t reserved[2];
+    // How strongly the frame's picture is squeezed towards its rim, along x and along y, each
+    // from 0 to 1. 0 is flat: even in tangents from one edge of the eye's window to the other. A
+    // tangent x lies in the picture where `x / sqrt(1 + shape² · x²)` lies between its values at
+    // the two edges. The library does not compare it with the connect's `vr_strongest_shape`:
+    // a caller takes a frame over that on either axis as flat.
+    float shape[2];
 } PunktfunkVrRenderPose;
 #endif
 
@@ -5491,7 +5501,7 @@ void punktfunk_library_watch_close(PunktfunkLibraryWatch *w);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// The size each eye is rendered at, as the host answered the headset; `0`/`0` in a session
+// The size of an eye in the stream, as the host answered the headset; `0`/`0` in a session
 // without VR. Read once after the connect.
 //
 // # Safety

@@ -225,7 +225,7 @@ mod imp {
     use punktfunk_core::quic::v2::clock::SessionClock;
     use punktfunk_core::quic::v2::vr::{
         append_trailer, Controller, DynamicRange, FrameTrailer, Hand, NewestState, Power, State,
-        VrAnswer, VrHeadset, TRAILER_LEN,
+        VrAnswer, VrHeadset, FLAT, TRAILER_LEN,
     };
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -2070,6 +2070,7 @@ mod imp {
             predicted_ns: mono_to_wire(clock, m.target_ns),
             range,
             gaze_wanted: m.vr_pid != 0,
+            shape: FLAT,
         })
     }
 
@@ -2879,6 +2880,7 @@ mod imp {
                 predicted_ns: 7,
                 range: DynamicRange::Sdr,
                 gaze_wanted: false,
+                shape: FLAT,
             }
         }
 
@@ -4077,6 +4079,7 @@ mod imp {
                 refresh_mhz: vec![90_000],
                 peak_over_sdr_white: 1.0,
                 gaze: false,
+                strongest_shape: FLAT,
             };
             let mode = punktfunk_core::Mode {
                 width: 128,
@@ -4351,6 +4354,7 @@ mod imp {
                 refresh_mhz: vec![90_000],
                 peak_over_sdr_white: 1.0,
                 gaze: false,
+                strongest_shape: FLAT,
             };
             let open = |stop: &Arc<AtomicBool>| {
                 let holder = VrHolder {
@@ -4577,6 +4581,7 @@ mod imp {
                 refresh_mhz: vec![90_000],
                 peak_over_sdr_white: 1.0,
                 gaze: false,
+                strongest_shape: FLAT,
             };
             let open = || {
                 let holder = VrHolder {
