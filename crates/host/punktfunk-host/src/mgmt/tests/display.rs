@@ -417,6 +417,34 @@ async fn display_client_overlay_is_served_beside_the_policy_never_inside_it() {
     }
 }
 
+/// A contract seat clears host-wide enforcement and advertises per-device identity only on
+/// platforms where seats take display identity from the box.
+#[test]
+fn a_contract_seat_narrows_client_enforced_to_its_contract() {
+    let mut enforced = vec!["keep_alive".into(), "identity".into()];
+    let mut client_enforced = vec![
+        "keep_alive".into(),
+        "mode_conflict".into(),
+        "identity".into(),
+        "max_mode".into(),
+        "topology".into(),
+        "scale".into(),
+        "screen".into(),
+    ];
+    crate::mgmt::display::apply_seat_contract(&mut enforced, &mut client_enforced);
+    assert!(enforced.is_empty());
+    assert!(client_enforced.iter().any(|f| f == "max_mode"));
+    assert!(client_enforced.iter().any(|f| f == "scale"));
+    assert!(client_enforced.iter().any(|f| f == "mode_conflict"));
+    assert!(!client_enforced.iter().any(|f| f == "keep_alive"));
+    assert!(!client_enforced.iter().any(|f| f == "topology"));
+    assert!(!client_enforced.iter().any(|f| f == "screen"));
+    assert_eq!(
+        client_enforced.iter().any(|f| f == "identity"),
+        crate::vdisplay::policy::IDENTITY_FOLLOWS_A_SEAT
+    );
+}
+
 /// The host-wide PUT's body laid onto `stored`, as the route stores it.
 fn put_onto(
     stored: &crate::vdisplay::policy::DisplayPolicy,

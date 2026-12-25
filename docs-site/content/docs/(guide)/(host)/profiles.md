@@ -206,8 +206,9 @@ the **Screen** section a client shows for the host offers only **Own screen**, w
 device's access. A second device on the same seat shares the screen when its **A second device connects**
 is **Shares the screen**; otherwise it is told the seat is busy. Only the owner's desktop follows
 **Displays**. Of a device's own display settings, only **Largest screen this device gets**, the
-scale and **A second device connects** carry over to a seat. With **Browser streaming** on, a
-browser plays on its profile's seat too, on the seat's own [port](/docs/ports).
+scale, **A second device connects** and (on Linux) **Remember display settings** carry over to a
+seat. With **Browser streaming** on, a browser plays on its profile's seat too, on the seat's own
+[port](/docs/ports).
 
 All seats share one set of **Seats** settings on **Host**, shown while seats are on:
 

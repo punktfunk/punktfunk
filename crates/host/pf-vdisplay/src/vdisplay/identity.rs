@@ -356,8 +356,8 @@ pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8], what: &str) {
     }
 }
 
-/// Process-wide map, loaded once. Seat processes bypass it; the one console
-/// owner is the only process that writes `display-identity.json`.
+/// Process-wide map, loaded once. Windows seat processes bypass it; on Linux each seat writes
+/// `display-identity.json` in its own config directory.
 pub(crate) fn global() -> &'static Mutex<DisplayIdentityMap> {
     static MAP: OnceLock<Mutex<DisplayIdentityMap>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(DisplayIdentityMap::load()))
@@ -1068,5 +1068,48 @@ mod tests {
                 assert_eq!(resolve_slot(Some(fp(5)), mode, shared), None);
             },
         );
+    }
+
+    /// A seat's slot follows a device's own identity from the box, while ignoring the box's
+    /// host-wide identity so unconfigured devices stay on the backend's default.
+    #[test]
+    fn a_seat_s_slot_follows_a_device_s_identity() {
+        let trust = std::env::temp_dir().join(format!("pf-seat-slot-trust-{}", std::process::id()));
+        let own_trust = std::env::var_os("PUNKTFUNK_TRUST_DIR").is_none();
+        if own_trust {
+            let _ = std::fs::remove_dir_all(&trust);
+            std::fs::create_dir_all(&trust).unwrap();
+        }
+        let trust_s = trust.to_string_lossy().into_owned();
+        crate::fake::in_child(
+            module_path!(),
+            "a_seat_s_slot_follows_a_device_s_identity",
+            &[
+                ("PUNKTFUNK_SEAT_SESSION", "1"),
+                ("PUNKTFUNK_TRUST_DIR", &trust_s),
+            ],
+            || {
+                let trust = pf_paths::seat::trust_dir().expect("seat trust dir");
+                let shared = crate::policy::Identity::Shared;
+                let mode = (1920, 1080);
+                assert_eq!(resolve_slot(Some(fp(7)), mode, shared), None);
+                // Host-wide identity stays off seats; only a device's own override follows it.
+                let hex = crate::policy::fp_hex(Some(fp(7))).unwrap();
+                let doc = format!(
+                    r#"{{"identity":"per-client","clients":{{"{hex}":{{"identity":"per-client"}}}}}}"#
+                );
+                std::fs::write(trust.join("display-settings.json"), doc).unwrap();
+                assert_eq!(
+                    resolve_slot(Some(fp(8)), mode, shared),
+                    None,
+                    "host-wide identity stays off seats"
+                );
+                let slot = resolve_slot(Some(fp(7)), mode, shared);
+                assert_eq!(slot.is_some(), crate::policy::IDENTITY_FOLLOWS_A_SEAT);
+            },
+        );
+        if own_trust {
+            let _ = std::fs::remove_dir_all(&trust);
+        }
     }
 }

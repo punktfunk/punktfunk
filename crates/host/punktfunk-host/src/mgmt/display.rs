@@ -246,10 +246,9 @@ pub(crate) fn display_settings_state() -> DisplaySettingsState {
         client_enforced.push("screen".into());
     }
     // A contract seat has nothing to set: the contract fixes its desktop, and only a device's
-    // cap, scale and second-device rule follow the device here.
+    // cap, scale, second-device rule and (where seats pick a slot) identity follow the device.
     if store.follows_contract() {
-        enforced.clear();
-        client_enforced.retain(|f| matches!(f.as_str(), "max_mode" | "scale" | "mode_conflict"));
+        apply_seat_contract(&mut enforced, &mut client_enforced);
     }
     // Overlays ride their own field, never `settings`. The console PUTs `settings`
     // back whole, and the PUT refuses a body carrying `clients` — so leaving them
@@ -357,6 +356,16 @@ async fn arrange_live(fresh: bool) {
     if let Err(e) = done.await {
         tracing::warn!(error = %e, "display layout not applied to live screens");
     }
+}
+
+/// Narrow `GET /display/settings` enforcement lists to the seat contract: nothing host-wide,
+/// and per device only the fields that carry over from the box.
+pub(super) fn apply_seat_contract(enforced: &mut Vec<String>, client_enforced: &mut Vec<String>) {
+    enforced.clear();
+    client_enforced.retain(|f| {
+        matches!(f.as_str(), "max_mode" | "scale" | "mode_conflict")
+            || (crate::vdisplay::policy::IDENTITY_FOLLOWS_A_SEAT && f == "identity")
+    });
 }
 
 /// A contract seat has no display settings of its own: every write is the box's to make.
