@@ -1495,17 +1495,17 @@ impl QsvEncoder {
     }
 
     /// This frame's LTR mark and force ([`LtrMirror::step`]), the mark also noted in the
-    /// runtime's numbers. Confirmed references are AVC and HEVC only.
+    /// runtime's numbers. The runtime keeps a long-term picture until its slot is marked again
+    /// or an IDR, so a force costs the other slot nothing.
     fn ltr_step(&mut self, forced: bool, cur_idx: i64) -> LtrStep {
         if !self.ltr_active {
             return LtrStep::default();
         }
-        let floor = self.reference_floor.filter(|_| self.codec != Codec::Av1);
-        let interval = self.ltr_mark_interval;
+        let (interval, floor) = (self.ltr_mark_interval, self.reference_floor);
         let confirmed = self.confirmed.as_ref();
         let step = self
             .ltr
-            .step(forced, cur_idx, interval, confirmed, floor, false, false);
+            .step(forced, cur_idx, interval, confirmed, floor, true, false);
         if let Some(slot) = step.mark_slot {
             self.frames.slots[slot] = self.frames.taken;
         }
@@ -2355,6 +2355,37 @@ mod tests {
             let c = decide(&mut enc, base + 4).expect("the recovery frame");
             assert_eq!(c.reflist.PreferredRefList[0].FrameOrder, 0, "base {base}");
             assert_eq!(rejected(&c), [3, 2], "base {base}");
+        }
+    }
+
+    /// Confirmations three frames late, on every codec: each frame leans on a picture at most
+    /// two round trips old, because the slot awaiting its confirmation is neither marked over
+    /// nor rejected.
+    #[test]
+    fn confirmed_references_advance_at_a_three_frame_lag() {
+        for codec in [Codec::H264, Codec::H265, Codec::Av1] {
+            let mut enc = ltr_encoder();
+            enc.codec = codec;
+            for i in 0..60u32 {
+                enc.reference_floor = i.checked_sub(3).map(|last| crate::Acked {
+                    last: 1000 + i64::from(last),
+                    mask: 0xffff,
+                });
+                let ctrl = decide(&mut enc, 1000 + i64::from(i));
+                if i < 3 {
+                    continue;
+                }
+                let c = ctrl.expect("a confirmed slot to lean on");
+                let anchor = c.reflist.PreferredRefList[0].FrameOrder;
+                assert!(anchor <= i - 3, "{codec:?} frame {i}: {anchor} unconfirmed");
+                assert!(i - anchor <= 6, "{codec:?} frame {i}: {anchor} is stale");
+                assert_eq!(c.reflist.NumRefIdxL0Active, 1);
+                let held = enc.frames.slots;
+                assert!(
+                    rejected(&c).iter().all(|n| !held.contains(n)),
+                    "{codec:?} frame {i} rejects one of {held:?}"
+                );
+            }
         }
     }
 
