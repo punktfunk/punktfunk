@@ -898,55 +898,74 @@ impl VideoConverter {
         }
     }
 
-    /// `input` (BGRA, or the FP16 of the gate probe) → `output` (NV12 or P010) in the colour spaces the
-    /// constructor set. Views are per call so the input texture can vary frame to frame.
-    pub fn convert(&self, input: &ID3D11Texture2D, output: &ID3D11Texture2D) -> Result<()> {
-        // SAFETY: both view creations are `?`-checked calls on `self.vdev` with fully-initialized
-        // stack descriptors and live out-params. `stream.pInputSurface` is a `ManuallyDrop` of the
-        // input view just created: `VideoProcessorBlt` only BORROWS it (a COM in-param never transfers
-        // ownership), and the explicit `into_inner` drop below releases that reference exactly once on
-        // both the success and the failure path. `slice::from_ref(&stream)` borrows the live local.
+    /// The view [`Self::blt`] reads `input` through. It keeps `input` alive, so a view of a
+    /// surface the caller does not own must go with the pass.
+    pub fn input_view(&self, input: &ID3D11Texture2D) -> Result<ID3D11VideoProcessorInputView> {
+        let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            FourCC: 0,
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_VPIV {
+                    MipSlice: 0,
+                    ArraySlice: 0,
+                },
+            },
+        };
+        let mut view = None;
+        // SAFETY: `desc` is a fully-initialized local and `view` a live out-param, both only for
+        // the duration of the call on the live video device.
         unsafe {
-            let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                FourCC: 0,
-                ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                    Texture2D: D3D11_TEX2D_VPIV {
-                        MipSlice: 0,
-                        ArraySlice: 0,
-                    },
-                },
-            };
-            let mut in_view: Option<ID3D11VideoProcessorInputView> = None;
             self.vdev
-                .CreateVideoProcessorInputView(input, &self.enumr, &in_desc, Some(&mut in_view))
+                .CreateVideoProcessorInputView(input, &self.enumr, &desc, Some(&mut view))
                 .context("CreateVideoProcessorInputView")?;
-
-            let out_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                    Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
-                },
-            };
-            let mut out_view: Option<ID3D11VideoProcessorOutputView> = None;
-            self.vdev
-                .CreateVideoProcessorOutputView(output, &self.enumr, &out_desc, Some(&mut out_view))
-                .context("CreateVideoProcessorOutputView")?;
-            let out_view = out_view.context("null output view")?;
-
-            let stream = D3D11_VIDEO_PROCESSOR_STREAM {
-                Enable: true.into(),
-                pInputSurface: std::mem::ManuallyDrop::new(in_view),
-                ..Default::default()
-            };
-            let blt =
-                self.vctx
-                    .VideoProcessorBlt(&self.vp, &out_view, 0, std::slice::from_ref(&stream));
-            // Blt only borrows the input view; `ManuallyDrop` suppressed Drop.
-            // Release once on both paths — skipping it leaks one view per frame.
-            drop(std::mem::ManuallyDrop::into_inner(stream.pInputSurface));
-            blt.context("VideoProcessorBlt")
         }
+        view.context("null input view")
+    }
+
+    /// The view [`Self::blt`] writes `output` through. Once per pool slot, never per frame.
+    pub fn output_view(&self, output: &ID3D11Texture2D) -> Result<ID3D11VideoProcessorOutputView> {
+        let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+            },
+        };
+        let mut view = None;
+        // SAFETY: as `input_view`.
+        unsafe {
+            self.vdev
+                .CreateVideoProcessorOutputView(output, &self.enumr, &desc, Some(&mut view))
+                .context("CreateVideoProcessorOutputView")?;
+        }
+        view.context("null output view")
+    }
+
+    /// `input` → `output` in the colour spaces the constructor set.
+    pub fn blt(
+        &self,
+        input: &ID3D11VideoProcessorInputView,
+        output: &ID3D11VideoProcessorOutputView,
+    ) -> Result<()> {
+        let stream = D3D11_VIDEO_PROCESSOR_STREAM {
+            Enable: true.into(),
+            pInputSurface: std::mem::ManuallyDrop::new(Some(input.clone())),
+            ..Default::default()
+        };
+        // SAFETY: `slice::from_ref(&stream)` borrows a live local whose view the call only borrows
+        // (a COM in-param never transfers ownership).
+        let blt = unsafe {
+            self.vctx
+                .VideoProcessorBlt(&self.vp, output, 0, std::slice::from_ref(&stream))
+        };
+        // `ManuallyDrop` suppressed the clone's release: once here, on both paths.
+        drop(std::mem::ManuallyDrop::into_inner(stream.pInputSurface));
+        blt.context("VideoProcessorBlt")
+    }
+
+    /// [`Self::blt`] over views made for this one call, for the backends' own tests.
+    #[cfg(test)]
+    pub(crate) fn convert(&self, input: &ID3D11Texture2D, output: &ID3D11Texture2D) -> Result<()> {
+        self.blt(&self.input_view(input)?, &self.output_view(output)?)
     }
 }
 
