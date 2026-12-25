@@ -43,8 +43,8 @@ if ($SelfCheck) {
     # Outside: DWM presented nothing and DxgKrnl brackets a display DDI.
     '2026-09-03T10:02:30.0Z DEBUG pf_capture::windows::idd_push::stall: IDD-push capture stall - x gap_ms=3000 verdict=compose-silence (the pool took no frame) etw=QueryChildStatus*2(max 900ms) etw_presents=0 etw_queue_adds=0 cursor_moved_px_during_gap=70 flow_dwm_only=false max_heartbeat_age_ms=6'
     '2026-09-03T10:01:31.0Z  INFO punktfunk_host::native::control: pipeline rebuilt in place - telling the client the stream had a gap gap_ms=120'
-    '2026-09-03T10:01:32.0Z  WARN pf_capture::windows::idd_push::health: IDD push: recovery stage stage=PresentationReset outcome=Applied'
-    '2026-09-03T10:01:33.0Z  INFO pf_capture::windows::idd_push::health: IDD push: recovery episode closed outage_ms=900'
+    '2026-09-03T10:01:32.0Z  WARN pf_capture::windows::idd_push::health: recovery stage stage=PresentationReset outcome=Applied'
+    '2026-09-03T10:01:33.0Z  INFO pf_capture::windows::idd_push::health: recovery episode closed outage_ms=900'
     '2026-09-03T10:01:34.0Z  INFO punktfunk_host::bringup: session-transition trace kind=reassert-recover total_ms=556 stages=display_resized+423'
   ) | Set-Content (Join-Path $d "hostsc.log")
   @(
@@ -184,7 +184,7 @@ else {
 
 Emit ''
 Emit '-- 3. every rung cost less than the gap it closed; PresentationReset under 1 s'
-$stages = $hl | Where-Object { $_ -match 'IDD push: recovery stage' } | ForEach-Object {
+$stages = $hl | Where-Object { $_ -match 'recovery stage' } | ForEach-Object {
   "  $(($_ -split ' ')[0]) stage=$(Field $_ 'stage') outcome=$(Field $_ 'outcome')"
 }
 $closed = $hl | Where-Object { $_ -match 'recovery episode closed' } | ForEach-Object {

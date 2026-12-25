@@ -168,6 +168,28 @@ impl StudioAsk {
             hdr: features.has(FEATURE_STUDIO_RANGE_HDR),
         }
     }
+
+    /// The part of the ask a display of this host's own can stream. The answer goes into the
+    /// Welcome, so the first ask opens the driver to learn its protocol.
+    pub fn on_own_display(self) -> Self {
+        #[cfg(target_os = "windows")]
+        if self != Self::default() {
+            use crate::vdisplay::manager::{driver_protocol, hw_cursor_capable};
+            hw_cursor_capable();
+            return self.under_driver(driver_protocol());
+        }
+        self
+    }
+
+    /// Nothing under a driver that may ignore the flag and write full range beside a stream
+    /// announced as studio. `None` is no driver, which streams nothing either way.
+    #[cfg(target_os = "windows")]
+    fn under_driver(self, protocol: Option<u32>) -> Self {
+        match protocol {
+            Some(v) if v < pf_driver_proto::STUDIO_RANGE_SINCE => Self::default(),
+            _ => self,
+        }
+    }
 }
 
 /// The range a `codec` session at `hdr` and `bit_depth` encodes and advertises. Studio where the
@@ -2056,6 +2078,19 @@ pub(crate) mod tests {
         for other in [Nvenc, Qsv, PlatformAuto] {
             assert!(full_range(other, full, none, H264, false, 8), "{other:?}");
         }
+    }
+
+    /// Studio range is announced only over a driver that is sure to encode it.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn an_older_driver_gets_no_studio_ask() {
+        let asked = StudioAsk {
+            sdr: true,
+            hdr: true,
+        };
+        assert_eq!(asked.under_driver(Some(10)), StudioAsk::default());
+        assert_eq!(asked.under_driver(Some(11)), asked);
+        assert_eq!(asked.under_driver(None), asked);
     }
 
     /// Each colour goes studio on every backend only where the client asked for that colour;

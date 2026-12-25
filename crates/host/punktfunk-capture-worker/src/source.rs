@@ -30,7 +30,8 @@ use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -87,7 +88,7 @@ fn find_output(gdi: &str) -> Result<(IDXGIAdapter1, HMONITOR), Refusal> {
     Err((proto::SOURCE_NOT_FOUND, 0, "output"))
 }
 
-/// How often the captured monitor is checked for still being there.
+/// How often the captured monitor and the capture device are checked for still being there.
 const PRESENCE_EVERY: Duration = Duration::from_millis(250);
 
 /// Whether `monitor` is still the display named `gdi`. A removed monitor's handle stops
@@ -130,23 +131,34 @@ fn refresh_hz(gdi: &[u16; 32]) -> u32 {
     }
 }
 
+/// The capture's and the encoder's device. Media Foundation refuses a device manager on one
+/// without video support; an adapter that refuses the flag still captures for every other
+/// backend.
 fn make_device(
     adapter: &IDXGIAdapter1,
 ) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
     let (mut device, mut context) = (None, None);
-    // SAFETY: `adapter` is live for the call; the out-params are local `Option`s checked below.
-    unsafe {
-        D3D11CreateDevice(
-            adapter,
-            D3D_DRIVER_TYPE_UNKNOWN,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            Some(&[D3D_FEATURE_LEVEL_11_0]),
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )?;
+    let mut create = |flags: D3D11_CREATE_DEVICE_FLAG| {
+        // SAFETY: `adapter` is live for the call; the out-params are local `Option`s checked
+        // below.
+        unsafe {
+            D3D11CreateDevice(
+                adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                flags,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        }
+    };
+    let base = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    if let Err(e) = create(base | D3D11_CREATE_DEVICE_VIDEO_SUPPORT) {
+        tracing::warn!(error = %e, "capture device has no video support");
+        create(base)?;
     }
     let (Some(device), Some(context)) = (device, context) else {
         return Err(windows::core::Error::empty());
@@ -201,6 +213,8 @@ unsafe impl Sync for CaptureDevice {}
 /// What the handler needs besides the feed: the pieces a resize rebuilds the buffers from.
 struct Shared {
     feed: Mutex<Feed>,
+    /// The capture's device, which the encoder shares.
+    device: ID3D11Device,
     d3d: CaptureDevice,
     format: DirectXPixelFormat,
     /// QPC ticks per second, for the frames' 100 ns stamps.
@@ -235,14 +249,20 @@ impl Shared {
         true
     }
 
-    /// The watch for a source that went quiet: a removed monitor sends no last frame to
-    /// notice it on.
+    /// The watch for a source that went quiet: a removed monitor or a removed device sends no
+    /// last frame to notice it on. Nothing here outlives the device, so the process ends and
+    /// the host starts another.
     fn watch(shared: Weak<Self>) {
         loop {
             std::thread::sleep(PRESENCE_EVERY);
             let Some(shared) = shared.upgrade() else {
                 return;
             };
+            // SAFETY: a plain status query on the live device.
+            if let Err(e) = unsafe { shared.device.GetDeviceRemovedReason() } {
+                tracing::error!(error = %e, "capture device removed");
+                std::process::exit(crate::EXIT_DEVICE_LOST);
+            }
             if shared.gone(&mut lock(&shared.feed)) {
                 return;
             }
@@ -395,6 +415,7 @@ impl Source {
                 size: (size.Width, size.Height),
                 ..Feed::default()
             }),
+            device: device.clone(),
             d3d: CaptureDevice(d3d),
             format,
             qpc_hz: qpc_frequency(),

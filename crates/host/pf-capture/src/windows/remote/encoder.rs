@@ -333,8 +333,7 @@ pub struct EncoderProxy {
     caps: EncoderCaps,
     /// The rectangle of each surface `SET_ENCODE` asked for.
     crop: [u32; 4],
-    /// The rate this side last asked for. It stands until the driver has published past
-    /// [`Self::retarget_after`], because its stamp until then describes the rate before the ask.
+    /// The rate this side last asked for. It stands until [`Self::stamp_answers`].
     applied_bps: u64,
     /// `published_total` when the last bitrate ctl was queued.
     retarget_after: u64,
@@ -407,6 +406,13 @@ impl EncoderProxy {
                 false
             }
         }
+    }
+
+    /// Whether `h`'s rate stamp answers the last bitrate ask. The driver's encode thread takes
+    /// the ask between two access units, so the first one after it may still carry the rate
+    /// before; the second never does.
+    fn stamp_answers(&self, h: &au::AuHeader) -> bool {
+        h.published_total > self.retarget_after + 1
     }
 
     /// The header telemetry the driver keeps (`encoder_state`, `detached`, `last_au_qpc`,
@@ -669,8 +675,9 @@ impl Encoder for EncoderProxy {
             return false;
         }
         self.au.reader.rebase(base);
-        // The fresh encoder starts waves again until told.
+        // The fresh encoder starts waves again and holds the open's HDR metadata until told.
         self.wave_heals = self.wave_heals.map(|_| true);
+        (self.hdr_meta, self.hdr_meta_retry) = (None, None);
         true
     }
 
@@ -693,20 +700,19 @@ impl Encoder for EncoderProxy {
         false
     }
 
-    /// The driver has published an access unit past the last ask, so its stamp is the answer.
+    /// The driver's stamp is the answer to the last ask.
     fn retarget_settled(&self) -> bool {
-        self.snapshot().published_total > self.retarget_after
+        self.stamp_answers(&self.snapshot())
     }
 
     /// What the driver's backend is encoding at.
     ///
     /// The ctl is queued for the driver's encode thread and has no reply, so the ask stands
-    /// until that thread has published an access unit past it — only then does the header
-    /// stamp describe the new rate. `0` is a driver that predates the stamp, whose declines
-    /// stay invisible.
+    /// until the header's stamp describes it. `0` is a driver that predates the stamp, whose
+    /// declines stay invisible.
     fn applied_bitrate_bps(&self) -> Option<u64> {
         let h = self.snapshot();
-        if h.applied_bitrate_kbps == 0 || h.published_total <= self.retarget_after {
+        if h.applied_bitrate_kbps == 0 || !self.stamp_answers(&h) {
             return Some(self.applied_bps);
         }
         Some(u64::from(h.applied_bitrate_kbps) * 1000)
@@ -848,6 +854,48 @@ mod tests {
         assert!(heap > au::heap_bytes_for(20_000, 60));
         let req = far.lock().unwrap().set_encodes[0];
         assert_eq!(req.section_bytes, au::section_bytes(heap));
+    }
+
+    /// The access unit in flight at a bitrate ask still carries the old rate, which is no
+    /// refusal: the ask stands until the second unit, and then the stamp does, clamped or not.
+    #[test]
+    fn a_rate_stamp_from_before_the_ask_is_no_refusal() {
+        let (t, far) = fake::transport(EncoderSite::Driver);
+        let params = fake::params(1920, 1080, false, 0);
+        let mut enc = open(&t, &params, fake::clock::CLOCKS, &Poke::default()).expect("an encoder");
+        let publish = |kbps: u32| {
+            let mut far = far.lock().unwrap();
+            far.applies(kbps);
+            far.frame(false);
+        };
+        publish(20_000);
+        assert!(enc.reconfigure_bitrate(60_000_000));
+        publish(20_000);
+        assert!(!enc.retarget_settled());
+        assert_eq!(enc.applied_bitrate_bps(), Some(60_000_000));
+        publish(45_000);
+        assert!(enc.retarget_settled());
+        assert_eq!(enc.applied_bitrate_bps(), Some(45_000_000));
+    }
+
+    /// A reset encoder holds the open's HDR metadata again, so the same metadata is sent again.
+    #[test]
+    fn a_reset_sends_the_hdr_metadata_again() {
+        let (t, far) = fake::transport(EncoderSite::Driver);
+        let params = fake::params(3840, 2160, true, 0);
+        let mut enc = open(&t, &params, fake::clock::CLOCKS, &Poke::default()).expect("an encoder");
+        let sent = || {
+            let far = far.lock().unwrap();
+            let is_meta = |c: &&EncodeCtlRequest| c.op == encode::ENCODE_CTL_SET_HDR_META;
+            far.ctls.iter().filter(is_meta).count()
+        };
+        let panel = Some(pf_frame::hdr::generic_hdr10());
+        enc.set_hdr_meta(panel);
+        enc.set_hdr_meta(panel);
+        assert_eq!(sent(), 1);
+        assert!(enc.reset());
+        enc.set_hdr_meta(panel);
+        assert_eq!(sent(), 2);
     }
 
     /// A poke ends the loop's access-unit wait at once with nothing owed, and is taken; with
