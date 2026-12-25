@@ -1,9 +1,10 @@
-//! The one stage a CPU frame (`FramePayload::Cpu`) passes before a Linux backend copies it to
-//! the device: 4-byte pixels in the channel order the backend asks for, rows `width * 4` apart.
+//! The one stage a CPU frame (`FramePayload::Cpu`) passes before a Linux or macOS backend copies
+//! it to the device: 4-byte pixels in the channel order the backend asks for, rows `width * 4`
+//! apart.
 //!
 //! Pure: no `ash`, no CUDA, so the table below runs on every target. NVENC's `upload_cpu`,
-//! VAAPI's packed upload, Vulkan Video's `stage_cpu` and PyroWave's `ensure_cpu_rgb` each hold
-//! a [`CpuIngest`] and keep only their device copy. [`CpuIngest::stage`] borrows the payload
+//! VAAPI's packed upload, Vulkan Video's `stage_cpu`, PyroWave's `ensure_cpu_rgb` and
+//! `VtEncoder` each hold a [`CpuIngest`] and keep only their device copy. [`CpuIngest::stage`] borrows the payload
 //! when it already fits and otherwise writes into a scratch buffer reused across frames, so a
 //! CPU frame allocates only when it outgrows the last one. 24-bit pixels gain an opaque pad
 //! byte; formats the stage does not lay out (10-bit packed, YUV) pass through for the backend
