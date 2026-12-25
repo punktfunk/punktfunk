@@ -1478,7 +1478,7 @@ mod tests {
                     && crate::session_plan::sdr10_for(
                         on,
                         route.as_ref(),
-                        false,
+                        cfg!(windows) && mirrored.is_some(),
                         widen,
                         codec,
                         &encoder,
