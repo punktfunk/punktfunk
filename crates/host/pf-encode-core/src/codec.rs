@@ -144,7 +144,8 @@ pub fn supports_10bit(codec: Codec) -> bool {
 pub struct EncoderCaps {
     /// [`invalidate_ref_frames`](Encoder::invalidate_ref_frames) can return `true`.
     /// When `false` the caller skips the call and keyframes on loss. Direct
-    /// NVENC, AMF, QSV, Vulkan Video and the native VAAPI session implement it.
+    /// NVENC, AMF, QSV, Vulkan Video, the native VAAPI session and VideoToolbox's HEVC
+    /// implement it.
     pub supports_rfi: bool,
     /// Opened encoder is producing `chroma_format_idc = 3`. Post-open
     /// cross-check against `Welcome::chroma_format` from the pre-open probe.

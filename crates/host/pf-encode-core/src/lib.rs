@@ -86,8 +86,8 @@ impl std::error::Error for TerminalEncoderError {}
 
 /// Marker in a `poll` error's `anyhow` chain: the encoder dropped the oldest frame it owes. No
 /// later frame refers to it, so the loop forgets it and rebuilds nothing. Frames already
-/// submitted then go out one wire index lower than `submit_indexed` named, so an encoder that
-/// invalidates references by index never returns it.
+/// submitted then go out one wire index lower than `submit_indexed` named, and an encoder that
+/// keeps those indices lowers them.
 #[derive(Clone, Copy, Debug)]
 pub struct FrameDropped;
 

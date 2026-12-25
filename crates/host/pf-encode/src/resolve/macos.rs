@@ -69,7 +69,7 @@ pub(crate) fn sdr10(_: &Resolved, codec: Codec) -> bool {
     codec == Codec::H265
 }
 
-/// The session keeps no long-term reference, so a loss is a keyframe.
+/// VideoToolbox refers a frame only to a picture the client confirmed.
 pub(crate) fn anchors_a_loss(_: &Resolved, _codec: Codec) -> bool {
     false
 }
@@ -203,6 +203,7 @@ mod tests {
             full_range: false,
         };
         let enc = crate::open_video(&r, params).expect("open_video");
-        assert_eq!(enc.caps().supports_rfi, r.anchors_a_loss(Codec::H265));
+        assert!(enc.caps().supports_rfi, "HEVC keeps long-term references");
+        assert!(!r.anchors_a_loss(Codec::H265), "not without confirmations");
     }
 }

@@ -388,9 +388,10 @@ impl Resolved {
     }
 
     /// Whether the backend can answer a lost frame of `codec` with one that references an older
-    /// picture, so the client needs no keyframe: what `EncoderCaps::supports_rfi` says once the
-    /// encoder runs, asked before it opens. PyroWave is all intra and has nothing to answer. A
-    /// probe that could not ask is `false` for this call.
+    /// picture, so a client that confirms no frame needs no keyframe. Asked before the encoder
+    /// opens; `EncoderCaps::supports_rfi` also covers a backend that needs the confirmations.
+    /// PyroWave is all intra and has nothing to answer. A probe that could not ask is `false`
+    /// for this call.
     pub fn anchors_a_loss(&self, codec: Codec) -> bool {
         codec != Codec::PyroWave && imp::anchors_a_loss(self, codec)
     }
