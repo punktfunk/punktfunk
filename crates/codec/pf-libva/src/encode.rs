@@ -837,7 +837,19 @@ impl Encoder {
 
         let mut owned: Vec<VaBufferId> = Vec::new();
         let result = match self.codec {
-            Codec::H264 => self.render_picture(&mut owned, &sps, &pps, recon, coded, slice, stripe),
+            Codec::H264 => {
+                let owns_source = direct.is_none();
+                self.render_picture(
+                    &mut owned,
+                    &sps,
+                    &pps,
+                    recon,
+                    coded,
+                    slice,
+                    stripe,
+                    owns_source,
+                )
+            }
             Codec::Hevc(hevc) => {
                 self.render_picture_hevc(&mut owned, &hevc, recon, coded, poc, slice, stripe)
             }
@@ -1044,7 +1056,7 @@ impl Encoder {
     /// Build and hand over every buffer this picture needs, in the order the
     /// drivers parse them: sequence, packed parameter sets, picture, then each slice
     /// with its packed header — which Mesa reads against the sequence and picture
-    /// state the earlier buffers set.
+    /// state the earlier buffers set. `owns_source` is false for a producer's own picture.
     #[allow(clippy::too_many_arguments)]
     fn render_picture(
         &self,
@@ -1055,10 +1067,17 @@ impl Encoder {
         coded: VaBufferId,
         slice: PictureSlice,
         stripe: Option<Stripe>,
+        owns_source: bool,
     ) -> Result<()> {
         let is_idr = slice.is_idr;
         self.render_preset(owned)?;
-        let seq = self.params.va_sequence(sps);
+        let mut seq = self.params.va_sequence(sps);
+        // For a cropped picture VDEnc's driver writes the rows up to the 16-row grid into the
+        // surface it encodes. A producer's buffer may end before them. The decoder's crop is in
+        // the packed SPS either way.
+        if self.vdenc && !owns_source {
+            seq.frame_cropping_flag = 0;
+        }
         self.render(owned, vah::VA_ENC_SEQUENCE_PARAMETER_BUFFER_TYPE, &seq)?;
         let (rc, hrd, frame_rate) = self.params.rate_control();
         self.render_misc(owned, vah::VA_ENC_MISC_PARAMETER_TYPE_RATE_CONTROL, &rc)?;

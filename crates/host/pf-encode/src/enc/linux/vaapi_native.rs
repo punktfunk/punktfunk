@@ -2135,9 +2135,9 @@ mod tests {
         (out.stdout, String::from_utf8_lossy(&out.stderr).into())
     }
 
-    /// The PSNR of the worst band of 16 rows in a decoded picture's `luma`, against the BT.709
+    /// The PSNR of each band of 16 rows in a decoded picture's `luma`, against the BT.709
     /// studio luma of [`scroll_frame`] `i`.
-    fn worst_band_db(luma: &[u8], w: u32, h: u32, i: u32) -> f64 {
+    fn bands_db(luma: &[u8], w: u32, h: u32, i: u32) -> Vec<f64> {
         let bgrx = crate::smoke_pattern::scroll_pattern(w as usize, h as usize, i as usize);
         let band = w as usize * 16;
         luma.chunks(band)
@@ -2154,7 +2154,13 @@ mod tests {
                     .sum();
                 10.0 * (255.0 * 255.0 / (err / got.len() as f64).max(1e-6)).log10()
             })
-            .fold(f64::INFINITY, f64::min)
+            .collect()
+    }
+
+    /// The worst of [`bands_db`].
+    fn worst_band_db(luma: &[u8], w: u32, h: u32, i: u32) -> f64 {
+        let bands = bands_db(luma, w, h, i);
+        bands.into_iter().fold(f64::INFINITY, f64::min)
     }
 
     /// A 640x352 session for the tests that decode [`scroll_frame`]s back, at studio range.
@@ -2519,6 +2525,103 @@ mod tests {
                 near(got_u, want_u) && near(got_v, want_v),
                 "{name}: chroma row {row} is ({got_u}, {got_v}), want ({want_u}, {want_v})"
             );
+        }
+    }
+
+    /// The encoder only reads a producer's own LINEAR NV12, at a height off the 16-row grid, with
+    /// the chroma plane right below the picture or on the grid. Each picture decodes whole, down
+    /// to its last row. A second look at the last buffer, its chroma plane taken four rows lower,
+    /// shows what lies below that plane: what the producer left there.
+    #[cfg(any(feature = "nvenc", feature = "vulkan-encode"))]
+    #[test]
+    #[ignore = "needs a VAAPI device that reads LINEAR in place, and ffmpeg"]
+    fn a_linear_producer_picture_is_only_read() {
+        const CHROMA: [u8; 2] = [100, 150];
+        const BELOW: [u8; 2] = [180, 80];
+        const PICTURES: usize = 6;
+        let (w, h) = (1920u32, 1080u32);
+        let (row, luma) = (w as usize, (w * h) as usize);
+        let node = box_node();
+        let vendor = pf_gpu::enumerate()
+            .iter()
+            .find(|g| g.handle.render_node.as_deref() == Some(node.as_path()))
+            .map(|g| g.vendor_id)
+            .expect("the render node's GPU");
+        for (codec, demuxer, chroma_row) in [
+            (Codec::H264, "h264", 1088),
+            (Codec::H264, "h264", 1080),
+            (Codec::H265, "hevc", 1080),
+        ] {
+            let mut enc = NativeVaapiEncoder::open(
+                &node,
+                codec,
+                w,
+                h,
+                60,
+                60_000_000,
+                8,
+                ChromaFormat::Yuv420,
+                false,
+                false,
+                test_slices(),
+                &Knobs::from_env(),
+            )
+            .expect("open");
+            let mut stream = Vec::new();
+            for i in 0..PICTURES {
+                let bgrx = crate::smoke_pattern::scroll_pattern(row, h as usize, i);
+                let mut nv12: Vec<u8> = bgrx
+                    .chunks_exact(4)
+                    .map(|px| {
+                        let [b, g, r] = [px[0], px[1], px[2]].map(f64::from);
+                        (16.5 + (0.0722 * b + 0.7152 * g + 0.2126 * r) * 219.0 / 255.0) as u8
+                    })
+                    .collect();
+                nv12.resize(row * chroma_row, 235);
+                nv12.extend(CHROMA.repeat(luma / 4));
+                nv12.extend(BELOW.repeat(row * 8));
+                let buffer = crate::test_dmabuf::LinearDmabuf::on(vendor, &nv12);
+                for lower in if i + 1 == PICTURES { 0..=1 } else { 0..=0 } {
+                    let chroma = (row * (chroma_row + 4 * lower)) as u32;
+                    let nv12 = PixelFormat::Nv12;
+                    let frame = buffer.planar_frame(nv12, b"NV12", (w, h), w, chroma);
+                    enc.submit(&frame).expect("submit");
+                    stream.extend(enc.poll().expect("poll").expect("an AU per submit").data);
+                }
+            }
+            let name = format!("{codec:?} chroma at row {chroma_row}");
+            let (yuv, log) = decode_all(&stream, &format!("pf-linear-{codec:?}"), demuxer);
+            assert!(log.is_empty(), "{name}: {log}");
+            assert_eq!(
+                yuv.len(),
+                (PICTURES + 1) * luma * 3 / 2,
+                "{name}: 1920x1080"
+            );
+            for (i, yuv) in yuv.chunks_exact(luma * 3 / 2).enumerate() {
+                let bands = bands_db(&yuv[..luma], w, h, i.min(PICTURES - 1) as u32);
+                let whole = bands.iter().copied().fold(f64::INFINITY, f64::min);
+                let last = &bands[bands.len() - 2..];
+                println!("{name}, picture {i}: worst band {whole:.1} dB, last two {last:.1?}");
+                assert!(
+                    whole > 30.0,
+                    "{name}, picture {i}: worst band {whole:.1} dB"
+                );
+                let planes = yuv[luma..].chunks_exact(luma / 4);
+                for (plane, (chroma, below)) in planes.zip(CHROMA.into_iter().zip(BELOW)) {
+                    let at = |r: usize| plane[r * row / 2 + row / 4];
+                    let near = |got: u8, want: u8| got.abs_diff(want) <= 8;
+                    let own = [0, 4, 200, 530].map(at);
+                    assert!(
+                        own.iter().all(|&c| near(c, chroma)),
+                        "{name}, picture {i}: chroma {own:?}, want {chroma}"
+                    );
+                    let (lowest, want) = (at(538), if i < PICTURES { chroma } else { below });
+                    assert!(
+                        near(lowest, want),
+                        "{name}, picture {i}: chroma row 538 is {lowest}, want {want}"
+                    );
+                }
+            }
         }
     }
 
