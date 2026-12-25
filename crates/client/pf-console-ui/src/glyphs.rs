@@ -238,12 +238,6 @@ pub const HINT_PAD: f64 = 13.0;
 const HINT_GAP: f64 = 18.0;
 const GLYPH_GAP: f64 = 7.0;
 
-pub struct HintBar {
-    pub size: (f64, f64),
-    /// Pointers have no face buttons, so this is the button bar.
-    pub rects: Vec<(HintKey, Rect)>,
-}
-
 /// The width and height [`hint_row`] takes for `hints` in `style`, px, without drawing it.
 /// A hint the style has no glyph for takes no room; with none left the row is empty.
 pub fn hint_row_size(fonts: &Fonts, hints: &[Hint], style: GlyphStyle, k: f64) -> (f64, f64) {
@@ -315,9 +309,9 @@ pub fn hint_bar_mid(bottom: f64, k: f64) -> f64 {
     bottom - (BADGE_D / 2.0 + HINT_PAD) * k
 }
 
-/// Draws the bar with its bottom-left at `(x, bottom)`, px, its words in `room` px, and returns
-/// its size and each hint's box. Its body is a pill on the resting wash, with a [`hint_row`]
-/// for each row the hints wrap onto.
+/// Draws the bar: its capsule in `rect`, px, and in it the hints with the pad before the first at
+/// `x`, a [`hint_row`] for each row that they wrap onto in `room` px. The last one stands on the
+/// capsule's foot.
 #[allow(clippy::too_many_arguments)]
 pub fn hint_bar(
     canvas: &Canvas,
@@ -325,35 +319,21 @@ pub fn hint_bar(
     fonts: &Fonts,
     hints: &[Hint],
     style: GlyphStyle,
+    rect: Rect,
     x: f64,
-    bottom: f64,
     room: f64,
     k: f64,
-) -> HintBar {
-    let (w, h) = hint_bar_size(fonts, hints, style, room, k);
-    if w == 0.0 {
-        return HintBar {
-            size: (0.0, 0.0),
-            rects: Vec::new(),
-        };
-    }
-    let rect = Rect::from_xywh((x) as f32, (bottom - h) as f32, w as f32, h as f32);
+) {
     // The wash separates the bar from the aurora under it; the outline alone does not.
     let size = Size::Own(BADGE_D + 2.0 * HINT_PAD);
     let body = Pill::new(size, Look::Fill(ui.shade(FLOAT_REST)), "");
     body.capsule(canvas, ui, rect, k);
-    let pad = HINT_PAD * k;
+    let (pad, bottom) = (HINT_PAD * k, f64::from(rect.bottom));
     let rows = hint_lines(fonts, hints, style, room, k);
     let n = rows.len();
-    let rects = (rows.into_iter().enumerate())
-        .flat_map(|(i, row)| {
-            let foot = bottom - pad - (n - 1 - i) as f64 * line_pitch(k);
-            hint_row(canvas, ui, fonts, row, style, x + pad, foot, k)
-        })
-        .collect();
-    HintBar {
-        size: (w, h),
-        rects,
+    for (i, row) in rows.into_iter().enumerate() {
+        let foot = bottom - pad - (n - 1 - i) as f64 * line_pitch(k);
+        hint_row(canvas, ui, fonts, row, style, x + pad, foot, k);
     }
 }
 
@@ -1035,31 +1015,32 @@ mod tests {
         let (x, room) = (ui.edge(k) - HINT_PAD * k, w - 2.0 * ui.edge(k));
         crate::textprobe::begin();
         let style = GlyphStyle::Letters;
-        let bar = hint_bar(
+        let (wide, high) = hint_bar_size(&fonts, &hints, style, room, k);
+        let rect = Rect::from_ltrb(x as f32, 440.0 - high as f32, (x + wide) as f32, 440.0);
+        hint_bar(
             surface.canvas(),
             &ui,
             &fonts,
             &hints,
             style,
+            rect,
             x,
-            440.0,
             room,
             k,
         );
         let runs = crate::textprobe::end();
-        let right = x + bar.size.0;
+        let right = x + wide;
         assert!(
             right <= w - x + 0.01,
             "the bar ends at {right}, past {}",
             w - x
         );
-        assert_eq!(bar.rects.len(), hints.len(), "every hint shows");
         for h in &hints {
             let run = runs.iter().find(|r| r.text == h.label).expect("drawn");
             assert!(f64::from(run.x1) <= right, "{} runs past {right}", h.label);
         }
         assert!(
-            bar.size.1 > (BADGE_D + 2.0 * HINT_PAD) * k,
+            high > (BADGE_D + 2.0 * HINT_PAD) * k,
             "it wraps onto a second row"
         );
     }

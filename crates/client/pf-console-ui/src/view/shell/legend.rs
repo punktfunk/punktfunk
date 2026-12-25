@@ -75,19 +75,9 @@ impl Painter for Bar {
         if shown < 1.0 {
             save_layer_alpha(canvas, None, shown);
         }
-        let (x, foot, room) = (look.room.left, rect.bottom, self.room * k);
+        let (x, room) = (look.room.left.into(), self.room * k);
         let (hints, style) = (&self.hints, self.style);
-        hint_bar(
-            canvas,
-            ui,
-            fonts,
-            hints,
-            style,
-            x.into(),
-            foot.into(),
-            room,
-            k,
-        );
+        hint_bar(canvas, ui, fonts, hints, style, rect, x, room, k);
         if shown < 1.0 {
             canvas.restore();
         }

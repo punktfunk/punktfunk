@@ -120,11 +120,11 @@ impl Painter for Words {
         crate::textprobe::part("over");
         let (tint, mark) = self.kind.look(ui);
         let paint = |c: &Canvas, cx: f64, cy: f64| draw_mark(c, mark, cx, cy, k, tint);
-        let (pill, at) = (self.pill(&paint), Rect { ..look.room });
-        let Some(cut) = self.lay(fonts, k).1 else {
-            return pill.paint(canvas, ui, fonts, at, k);
-        };
+        let (pill, at) = (self.pill(&paint), look.room);
         pill.capsule(canvas, ui, rect, k);
+        let Some(cut) = self.lay(fonts, k).1 else {
+            return pill.content(canvas, ui, fonts, at, k);
+        };
         let (one, two) = self.halves(cut);
         let row = |by: f64| {
             let (high, mid) = (TOAST_H * k, f64::from(at.center_y()) + by);

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::motionprobe::{Broken, Rules, DT};
+use crate::theme::shapes;
 
 use skia_safe::PictureRecorder;
 use std::collections::BTreeMap;
@@ -214,6 +215,34 @@ fn a_frame_of_an_unchanged_console_does_no_work() {
             assert_eq!((done.edits, done.layouts), (0, 0), "after act {at}");
         }
     }
+}
+
+/// The capsules of the hint bars, the chip and a toast stand on whole pixels at rest, also at a broken
+/// scale and round two lines.
+#[test]
+fn what_rests_is_drawn_on_whole_pixels() {
+    let scenes: [fn(&mut Shell); 4] = [
+        |_| {},
+        toast,
+        |s| s.show_toast("Living Room PC is not reachable. ".repeat(5)),
+        |s| s.set_connecting(Some("Living Room PC".into())),
+    ];
+    let mut off = Vec::new();
+    for k in [0.9, 1.0, 1.25, 1.6] {
+        for (at, scene) in scenes.into_iter().enumerate() {
+            let mut w = Walk::new(k, false);
+            scene(&mut w.s);
+            w.s.fake_clock = Some((200.0, 1.0 / 60.0));
+            (0..90).for_each(|_| _ = w.frame(k));
+            shapes::begin();
+            w.frame(k);
+            let sides = |r: Rect| [r.left, r.top, r.right, r.bottom];
+            let whole = |r: Rect| sides(r).iter().all(|v| (v - v.round()).abs() < 0.01);
+            let all = shapes::end().into_iter().map(|s| s.rect);
+            off.extend(all.filter(|r| !whole(*r)).map(|r| (k, at, r)));
+        }
+    }
+    assert!(off.is_empty(), "{off:?}");
 }
 
 /// The rules see a screen that is cut.
