@@ -30,7 +30,8 @@ use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -130,23 +131,34 @@ fn refresh_hz(gdi: &[u16; 32]) -> u32 {
     }
 }
 
+/// The capture's and the encoder's device. Media Foundation refuses a device manager on one
+/// without video support; an adapter that refuses the flag still captures for every other
+/// backend.
 fn make_device(
     adapter: &IDXGIAdapter1,
 ) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
     let (mut device, mut context) = (None, None);
-    // SAFETY: `adapter` is live for the call; the out-params are local `Option`s checked below.
-    unsafe {
-        D3D11CreateDevice(
-            adapter,
-            D3D_DRIVER_TYPE_UNKNOWN,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            Some(&[D3D_FEATURE_LEVEL_11_0]),
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )?;
+    let mut create = |flags: D3D11_CREATE_DEVICE_FLAG| {
+        // SAFETY: `adapter` is live for the call; the out-params are local `Option`s checked
+        // below.
+        unsafe {
+            D3D11CreateDevice(
+                adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                flags,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        }
+    };
+    let base = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    if let Err(e) = create(base | D3D11_CREATE_DEVICE_VIDEO_SUPPORT) {
+        tracing::warn!(error = %e, "capture device has no video support");
+        create(base)?;
     }
     let (Some(device), Some(context)) = (device, context) else {
         return Err(windows::core::Error::empty());
