@@ -136,6 +136,8 @@
 	"apierr_host_settings_not_saved": "Impossible d’enregistrer les paramètres de l’hôte",
 	"apierr_invite_no_server": "Choisissez d’abord un serveur d’invitations dans les paramètres de l’hôte.",
 	"apierr_invite_knock_gone": "Cet appareil ne demande plus à se connecter. Votre ami peut rouvrir le lien.",
+	"apierr_invite_path_no_answer": "Le serveur d’invitations n’a pas répondu à l’hôte de ce poste",
+	"apierr_invite_path_not_seat": "Seul l’hôte d’un poste ouvre le chemin à un appareil invité",
 	"apierr_invite_pairing_off": "Cet hôte accepte les appareils sans association et ne peut donc pas créer d’invitations. Réactivez d’abord l’association.",
 	"apierr_invite_seats": "Les invitations ne fonctionnent pas sur un hôte qui a des postes.",
 	"apierr_invite_server_invalid": "Ce n’est pas l’adresse d’un serveur d’invitations. Saisissez son nom et, si nécessaire, son port après deux-points.",
