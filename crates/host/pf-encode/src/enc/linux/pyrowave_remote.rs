@@ -840,8 +840,9 @@ impl Encoder for RemotePyroWave {
     }
 
     fn complete_at_submit(&self) -> bool {
-        // The worker finishes each submission synchronously.
-        true
+        // The worker answers a frame with its access unit. The in-process encoder only queues the
+        // GPU work, and `poll` waits for it.
+        self.link.is_some()
     }
 
     fn set_au_wake(&mut self, _wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
@@ -1401,6 +1402,16 @@ mod tests {
             assert!(format!("{err:#}").contains("went away"), "{err:#}");
             assert!(proxy.inline.is_none() && !proxy.respawn_used);
         }
+    }
+
+    /// Only the worker has the access unit ready when `submit` returns.
+    #[test]
+    fn an_access_unit_is_complete_at_submit_only_from_the_worker() {
+        let (host, _peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        assert!(proxy.complete_at_submit());
+        proxy.pin_inline("test");
+        assert!(!proxy.complete_at_submit());
     }
 
     /// A worker that refuses a rate, answers out of step or is gone leaves the proxy at the old
