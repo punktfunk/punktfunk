@@ -499,6 +499,12 @@ impl Targets {
         matches!(self.planes, Planes::Composed(_)) && self.scale.is_none()
     }
 
+    /// Whether slot `i` has a picture a pointer can be drawn on: it is its own scratch, or its
+    /// pass kept a copy before the converter.
+    pub fn plated(&self, i: usize) -> bool {
+        self.slot_is_scratch() || self.scratch_holds_frame[i]
+    }
+
     /// The picture slot `i`'s pointer is drawn on: the slot when it is its own scratch, else
     /// its RGB scratch.
     fn blend_target(&self, i: usize) -> Option<(Tex, Rtv)> {
@@ -532,12 +538,10 @@ impl Targets {
     /// pointer-free picture instead of piling onto the old one. Nothing saved means nothing to
     /// put back — a slot no blend has touched is already clean.
     ///
-    /// `Err` when a slot that is not its own scratch has no frame in its RGB scratch: blending
-    /// began after the pass that filled the slot, so there is nothing to re-blend until the
-    /// next compose. An unframed composed slot is its own scratch and is always restorable.
+    /// `Err` when the slot has no picture to blend on ([`Self::plated`]).
     pub fn restore_under(&mut self, i: usize) -> Result<(), Fail> {
         let converter = !self.slot_is_scratch();
-        if converter && !self.scratch_holds_frame[i] {
+        if !self.plated(i) {
             return Err((-2, "scratch"));
         }
         let _pass = PassLock::enter(&self.mt);
@@ -1051,6 +1055,23 @@ mod tests {
         }
         t.restore_under(0).expect("restore");
         assert_eq!(read_back(&t, &ctx, w, h), clean, "restore left the pointer");
+    }
+
+    /// A pass with no pointer to draw keeps no copy, and the slot says so.
+    #[test]
+    fn only_a_deferred_pass_leaves_a_picture_to_draw_on() {
+        let Some((dev, ctx)) = device() else {
+            eprintln!("no D3D11 device (not even WARP) — skipping");
+            return;
+        };
+        let (kind, size) = (InputKind::Rgb10, (64u32, 64u32));
+        let mut t = Targets::new(kind, &dev, &ctx, size, 1, true).expect("targets");
+        let src = bands(&dev, kind, size);
+        t.pass(&src, 0, false).expect("pass");
+        assert!(!t.plated(0) && t.restore_under(0).is_err());
+        assert!(t.rgb[0].is_none(), "a hidden pointer costs no copy");
+        t.pass(&src, 0, true).expect("pass");
+        assert!(t.plated(0) && t.restore_under(0).is_ok());
     }
 
     /// A pointer hanging off the edge saves only the part the blend can write, and the restore
