@@ -136,6 +136,40 @@ fn a_full_pipeline_refuses_the_next_submit() {
     stub::close(enc);
 }
 
+/// A pass that never lands fails the poll before the bitstream lock, within the session's stall
+/// window, and its capture leaves the raw lane. A frame's pass is waited for once.
+#[test]
+fn a_pass_that_never_lands_fails_the_poll() {
+    const TILED: u64 = 0x0300_0000_0000_0014;
+    let mut enc = stub::closed(session_facts(8, false));
+    let latch = |id| Latch {
+        health: pf_zerocopy::zero_copy_health(id),
+        modifier: TILED,
+        rebuild: Default::default(),
+    };
+    let lost = latch(0x5005);
+    let rebuild = lost.rebuild.clone();
+    enc.pass_due = Some(lost);
+    let mut given = None;
+    let missed = enc.await_pass(|limit| {
+        given = Some(limit);
+        bail!("never signalled")
+    });
+    assert!(missed.is_err());
+    assert!(given.is_some_and(|l| l <= std::time::Duration::from_secs(2)));
+    assert!(
+        rebuild.load(std::sync::atomic::Ordering::Relaxed),
+        "one lost tiled pass takes the capture off the raw lane"
+    );
+    assert!(enc.await_pass(|_| bail!("no pass is due")).is_ok());
+
+    let landed = latch(0x5006);
+    let rebuild = landed.rebuild.clone();
+    enc.pass_due = Some(landed);
+    assert!(enc.await_pass(|_| Ok(())).is_ok());
+    assert!(!rebuild.load(std::sync::atomic::Ordering::Relaxed));
+}
+
 #[test]
 fn raw_source_hold_is_cloned_for_the_pending_encode() {
     let hold: pf_frame::FrameHold = std::sync::Arc::new(());
@@ -2563,8 +2597,8 @@ fn wedge_copy_stream(enc: &mut NvencCudaEncoder) {
 }
 
 /// Hardware: a stuck fused-pass wait on the stream NVENC is bound to. Releasing the
-/// semaphore retires the worker and frees the stream; the session keeps encoding, and a
-/// teardown over a second stuck wait returns.
+/// semaphore retires the worker and frees the stream; the session keeps encoding. A poll over
+/// an encode behind a second stuck wait fails in time, and a teardown over a third returns.
 #[test]
 #[ignore = "requires an NVIDIA GPU + driver — run manually on the RTX box (.21)"]
 fn nvenc_cuda_stuck_fused_wait_releases() {
@@ -2615,6 +2649,25 @@ fn nvenc_cuda_stuck_fused_wait_releases() {
             .expect("submit after release");
         enc.poll().expect("poll").expect("AU after release");
     }
+
+    wedge_copy_stream(&mut enc);
+    enc.pass_due = Some(Latch {
+        health: pf_zerocopy::zero_copy_health(0x5007),
+        modifier: 0,
+        rebuild: Default::default(),
+    });
+    enc.submit_indexed(&nv12_frame(W, H, 5), 5)
+        .expect("submit behind the stuck wait");
+    let t = std::time::Instant::now();
+    assert!(enc.poll().is_err(), "the pass never lands");
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(4),
+        "poll must not hang"
+    );
+    assert!(enc.reset(), "the session rebuilds");
+    enc.submit_indexed(&nv12_frame(W, H, 6), 6)
+        .expect("submit after the reset");
+    enc.poll().expect("poll").expect("AU after the reset");
 
     wedge_copy_stream(&mut enc);
     let t = std::time::Instant::now();

@@ -269,6 +269,36 @@ fn load_api() -> std::result::Result<EncodeApi, String> {
 /// deaths trip the raw lane's degrade latch, and the next session negotiates the import path.
 const WORKER_RESPAWN_BACKOFF: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How long the worker's pass may hold the copy stream, which is NVENC's input stream. Its value
+/// comes from another process, so a lost signal must cost a frame, not the encode thread. Far
+/// above a slow 4K pass under load, and no longer than the session's stall window.
+const PASS_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The capture a raw frame came from, for a verdict that falls after its submit returned.
+struct Latch {
+    health: pf_zerocopy::ZeroCopyHealth,
+    modifier: u64,
+    rebuild: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Latch {
+    fn of(d: &DmabufFrame) -> Self {
+        Self {
+            health: d.health.clone(),
+            modifier: d.modifier,
+            rebuild: d.rebuild.clone(),
+        }
+    }
+
+    /// [`super::vk_util::reject_dmabuf`] for a frame that is gone.
+    fn reject(&self, reason: &str) {
+        if self.health.note_raw_import_failure(self.modifier, reason) {
+            self.rebuild
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 /// The raw frame the fused pass last converted, and the ring slot holding the result.
 /// `cursor` is what the pass baked in — see [`cursor_mark`].
 #[derive(Clone, Copy)]
@@ -740,6 +770,9 @@ pub struct NvencCudaEncoder {
     convert_sem: Option<cuda::ExternalSemaphore>,
     /// Highest value waited on `convert_sem`: what a stuck copy stream is queued behind.
     convert_waited: u64,
+    /// The encode in flight reads a pass nobody has seen land yet: [`Self::await_pass`] bounds
+    /// it. `None` when the submit itself waited, or no pass is under the encode.
+    pass_due: Option<Latch>,
     /// Earliest the lane may spawn another convert worker ([`WORKER_RESPAWN_BACKOFF`]).
     worker_retry_at: Option<std::time::Instant>,
     /// One-shot [`diagnose_failed_open`](Self::diagnose_failed_open) — a reset burst logs once.
@@ -843,6 +876,7 @@ impl NvencCudaEncoder {
             last_raw: None,
             convert_sem: None,
             convert_waited: 0,
+            pass_due: None,
             worker_retry_at: None,
             diagnosed: false,
             io_stream: ptr::null_mut(),
@@ -960,6 +994,7 @@ impl NvencCudaEncoder {
         }
         // An encode queued behind a fused-pass wait still reads the inputs the session unmaps.
         self.release_convert_sem();
+        self.pass_due = None;
         // Join the retrieve thread, then unmap. An in-flight lock returns in ≤ a frame; after
         // join no other thread can touch the session destroyed below.
         if !self.s.stop_within(RETRIEVE_STOP_LIMIT) {
@@ -1461,8 +1496,8 @@ impl NvencCudaEncoder {
             bail!("NVENC (Linux): the convert worker died before its pass could be waited on");
         }
         // The pass lands on the GPU; its value gates the copy stream, which is NVENC's input
-        // stream. An unordered submit, or a reframe reading the staging slot on another queue,
-        // waits here instead.
+        // stream, and `poll` bounds the wait. An unordered submit, or a reframe reading the
+        // staging slot on another queue, waits here instead.
         self.convert_sem
             .as_ref()
             .ok_or_else(|| anyhow!("convert timeline not imported"))?
@@ -1470,13 +1505,13 @@ impl NvencCudaEncoder {
             .context("NVENC (Linux): wait the fused pass")?;
         self.convert_waited = value;
         if !ordered || self.reframe.is_some() {
-            // Bounded: the value came from another process, so a lost signal must cost this
-            // frame, not the encode thread. Generous against a slow 4K pass under load. A
-            // stall retires the worker and frees the stream for the next frame.
-            if let Err(e) = cuda::copy_stream_sync_deadline(std::time::Duration::from_secs(2)) {
-                self.stalled(d);
+            if let Err(e) = cuda::copy_stream_sync_deadline(PASS_LIMIT) {
+                self.stalled(&Latch::of(d));
                 return Err(e).context("NVENC (Linux): sync the fused pass");
             }
+        } else {
+            cuda::copy_stream_mark().context("NVENC (Linux): mark the fused pass")?;
+            self.pass_due = Some(Latch::of(d));
         }
         if let Some(r) = &self.reframe {
             let (crop, out) = (r.crop, r.out);
@@ -1490,12 +1525,27 @@ impl NvencCudaEncoder {
         Ok(())
     }
 
-    /// The fused pass missed its bound: reject the dmabuf, and free the copy stream queued
-    /// behind its wait.
-    fn stalled(&mut self, d: &DmabufFrame) {
+    /// Wait until the pass under the encode in flight has landed. The bitstream lock that
+    /// follows has no bound of its own, and a lost signal would hold the encode thread in it.
+    /// `reached` waits the copy stream's mark for the time it is given.
+    fn await_pass(
+        &mut self,
+        reached: impl FnOnce(std::time::Duration) -> Result<()>,
+    ) -> Result<()> {
+        let Some(latch) = self.pass_due.take() else {
+            return Ok(());
+        };
+        reached(PASS_LIMIT)
+            .inspect_err(|_| self.stalled(&latch))
+            .context("NVENC (Linux): the fused pass under the encode in flight")
+    }
+
+    /// The fused pass missed its bound: reject its frame's capture, and retire the worker, which
+    /// frees the copy stream queued behind the wait.
+    fn stalled(&mut self, latch: &Latch) {
         for action in self.step(Observation::Stalled) {
             match action {
-                Action::Reject(why) => super::vk_util::reject_dmabuf(d, why),
+                Action::Reject(why) => latch.reject(why),
                 Action::ReleaseConvert => self.release_convert_sem(),
                 other => unreachable!("{other:?} on a stalled pass"),
             }
@@ -2280,6 +2330,7 @@ impl Encoder for NvencCudaEncoder {
     }
 
     fn poll(&mut self) -> Result<Option<EncodedFrame>> {
+        self.await_pass(cuda::copy_stream_reach_mark)?;
         if self.held_to_one {
             self.s.wait_below(1)?;
         }
@@ -2291,6 +2342,7 @@ impl Encoder for NvencCudaEncoder {
     }
 
     fn poll_chunk(&mut self) -> Result<Option<AuChunk>> {
+        self.await_pass(cuda::copy_stream_reach_mark)?;
         self.s.poll_chunk()
     }
 
