@@ -26,8 +26,8 @@ pub use pf_driver_proto::encode::backend::NAMES as BACKEND_NAMES;
 /// environment, the capture worker from its own.
 pub type Knob<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// The adapter a session's device sits on, as the backends want it named: the LUID for
-/// NVENC/AMF/QSV/Media Foundation, the PCI ids for PyroWave (LUIDs are invalid in session 0).
+/// The adapter a session's device sits on. NVENC, AMF, QSV and Media Foundation open by its
+/// LUID; PyroWave reads the device itself.
 #[derive(Clone, Copy, Debug)]
 pub struct AdapterId {
     pub luid: LUID,
@@ -300,6 +300,7 @@ pub fn open_backend(
         backend::PYROWAVE => {
             // The process environment carries `VULKAN_LAYER_SWITCHES` (module doc).
             pf_encode_win::pyrowave::PyroWaveEncoder::open(
+                device,
                 w,
                 h,
                 fps,
@@ -307,8 +308,6 @@ pub fn open_backend(
                 chroma,
                 plane_depth(spec.kind),
                 hdr,
-                adapter.vendor_id,
-                adapter.device_id,
             )
             .map(|e| Box::new(e) as Box<dyn Encoder>)
         }
