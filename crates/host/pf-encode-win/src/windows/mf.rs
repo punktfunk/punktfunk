@@ -23,6 +23,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use std::mem::ManuallyDrop;
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use windows::core::{implement, Interface, GUID};
@@ -53,10 +54,10 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
     MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
     MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MF_E_NOTACCEPTING,
-    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
-    MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_SA_D3D11_AWARE,
-    MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
+    MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
+    MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES,
+    MF_MT_YUV_MATRIX, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 use windows::Win32::System::Variant::VARIANT;
@@ -240,8 +241,9 @@ fn is_supported(api: &ICodecAPI, key: &GUID) -> bool {
     hr == S_OK
 }
 
-/// Both rate-control knobs in one place: the open path and `reconfigure_bitrate` must not
-/// drift. `false` = the MFT refused the mean rate, so the caller rebuilds instead.
+/// The rate and its buffer in one place: the open path, a stream change and
+/// `reconfigure_bitrate` must not drift. `false` = the MFT refused the mean rate, so the caller
+/// rebuilds instead.
 fn apply_bitrate(api: &ICodecAPI, cfg: &EncodeConfig) -> bool {
     let bps = cfg.bitrate_u32();
     let mean = set_advisory(api, &CODECAPI_AVEncCommonMeanBitRate, "MeanBitRate", bps);
@@ -327,13 +329,12 @@ fn tag_bt709(t: &IMFMediaType, cfg: &EncodeConfig) -> Result<()> {
     Ok(())
 }
 
-/// Output (bitstream) media type. Set before the input type — the MFT derives what input
-/// it will accept from it.
-fn output_type(cfg: &EncodeConfig) -> Result<IMFMediaType> {
-    // SAFETY: `MFCreateMediaType` hands back an owned empty type; every setter below is a
-    // plain attribute write on it with static GUID keys.
+/// Write this session's output (bitstream) type onto `t`: an empty type at the open, the type the
+/// MFT offers at a stream change. The output type is set before the input type, since the MFT
+/// derives what input it will accept from it.
+fn describe_output(t: &IMFMediaType, cfg: &EncodeConfig) -> Result<()> {
+    // SAFETY: plain attribute writes with static GUID keys on a live media type.
     unsafe {
-        let t = MFCreateMediaType().context("MFCreateMediaType (output)")?;
         t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         t.SetGUID(&MF_MT_SUBTYPE, &subtype(cfg.codec)?)?;
         t.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate_u32())?;
@@ -344,14 +345,13 @@ fn output_type(cfg: &EncodeConfig) -> Result<IMFMediaType> {
         if cfg.codec == Codec::H264 {
             t.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
         }
-        tag_bt709(&t, cfg)?;
-        Ok(t)
     }
+    tag_bt709(t, cfg)
 }
 
 /// Input (NV12) media type. 8-bit 4:2:0 is the whole input surface of this backend.
 fn input_type(cfg: &EncodeConfig) -> Result<IMFMediaType> {
-    // SAFETY: as `output_type` — owned empty media type, plain attribute writes.
+    // SAFETY: as `describe_output`, on an owned empty media type.
     unsafe {
         let t = MFCreateMediaType().context("MFCreateMediaType (input)")?;
         t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -393,7 +393,12 @@ struct MfState {
 struct Shared {
     mft: IMFTransform,
     events: IMFMediaEventGenerator,
-    codec: Codec,
+    /// `None` when the MFT exposes no `ICodecAPI` — then bitrate and GOP are whatever the
+    /// output media type carried, and `reconfigure_bitrate` declines.
+    codec_api: Option<ICodecAPI>,
+    /// As the MFT was opened; `bitrate_bps` below is the live rate.
+    cfg: EncodeConfig,
+    bitrate_bps: AtomicU64,
     /// Set once the sink has seen [`OLD_STREAM_OVER`].
     old_stream_over: Ready,
     q: AuQueue<PendingMeta, MfState>,
@@ -401,7 +406,8 @@ struct Shared {
 
 // SAFETY: the MFT and its event generator are the free-threaded objects the async MFT model
 // requires — that model is precisely "ProcessInput on the caller's thread, ProcessOutput from the
-// event callback". Everything mutable is behind `q` or an OS event.
+// event callback", and `ICodecAPI` is an interface of that same object. Everything mutable is
+// behind `q`, an atomic or an OS event.
 unsafe impl Send for Shared {}
 // SAFETY: as above — every field is immutable, behind the mutex, or synchronized by itself.
 unsafe impl Sync for Shared {}
@@ -435,7 +441,8 @@ impl IMFAsyncCallback_Impl for EventSink_Impl {
             shared.q.lock().extra.need_input += 1;
         } else if kind == METransformHaveOutput.0 {
             match process_output(shared) {
-                Ok(au) => shared.q.publish(&mut shared.q.lock(), au),
+                Ok(Some(au)) => shared.q.publish(&mut shared.q.lock(), au),
+                Ok(None) => {}
                 Err(e) => shared.q.fail(&mut shared.q.lock(), || format!("{e:#}")),
             }
         } else if kind == MEExtendedType.0 {
@@ -460,12 +467,15 @@ impl IMFAsyncCallback_Impl for EventSink_Impl {
 fn arm(
     mft: IMFTransform,
     events: IMFMediaEventGenerator,
-    codec: Codec,
+    codec_api: Option<ICodecAPI>,
+    cfg: EncodeConfig,
 ) -> Result<(Arc<Shared>, IMFAsyncCallback)> {
     let shared = Arc::new(Shared {
         mft,
         events,
-        codec,
+        codec_api,
+        cfg,
+        bitrate_bps: AtomicU64::new(cfg.bitrate_bps),
         old_stream_over: Ready::new().context("CreateEvent (stream restart)")?,
         q: AuQueue::new("Media Foundation")?,
     });
@@ -487,9 +497,6 @@ struct Inner {
     mft: IMFTransform,
     /// The activation object that created `mft`: it owns the shutdown, so it outlives it.
     activate: IMFActivate,
-    /// `None` when the MFT exposes no `ICodecAPI` — then bitrate and GOP are whatever the
-    /// output media type carried, and `reconfigure_bitrate` declines.
-    codec_api: Option<ICodecAPI>,
     /// Held for the MFT's D3D binding; the transform AddRefs it, this keeps our own claim.
     _manager: Option<IMFDXGIDeviceManager>,
     _device: ID3D11Device,
@@ -560,8 +567,9 @@ impl Drop for Inner {
 }
 
 /// Drain one `METransformHaveOutput`: `ProcessOutput`, copy the bitstream out, pair it with
-/// the oldest submitted frame.
-fn process_output(shared: &Shared) -> Result<EncodedFrame> {
+/// the oldest submitted frame. `None` when the MFT changed its output type instead: that frame's
+/// unit follows under an event of its own.
+fn process_output(shared: &Shared) -> Result<Option<EncodedFrame>> {
     let mut out = [MFT_OUTPUT_DATA_BUFFER {
         dwStreamID: 0,
         pSample: ManuallyDrop::new(None),
@@ -577,6 +585,10 @@ fn process_output(shared: &Shared) -> Result<EncodedFrame> {
     let [out] = out;
     let sample: Option<IMFSample> = ManuallyDrop::into_inner(out.pSample);
     drop(ManuallyDrop::into_inner(out.pEvents));
+    if matches!(&call, Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE) {
+        accept_stream_change(shared)?;
+        return Ok(None);
+    }
     // The MFT has handed this frame over, so its entry is spent whatever the payload turns
     // out to be — a failed ProcessOutput included. Popping only on the success path would pair
     // every later AU with the wrong frame's timestamp for the rest of the session.
@@ -611,7 +623,7 @@ fn process_output(shared: &Shared) -> Result<EncodedFrame> {
     } else {
         data
     };
-    Ok(EncodedFrame {
+    Ok(Some(EncodedFrame {
         data,
         pts_ns: meta.map_or(0, |m| m.pts_ns),
         keyframe,
@@ -619,7 +631,34 @@ fn process_output(shared: &Shared) -> Result<EncodedFrame> {
         recovery_point: false,
         recovery_close: false,
         chunk_aligned: false,
-    })
+    }))
+}
+
+/// Set the output type the MFT now offers, with this session's attributes and live rate on it.
+/// The MFT gives nothing more until it is set.
+fn accept_stream_change(shared: &Shared) -> Result<()> {
+    let cfg = EncodeConfig {
+        bitrate_bps: shared.bitrate_bps.load(Ordering::Relaxed),
+        ..shared.cfg
+    };
+    // SAFETY: the MFT is live on this thread and hands back an owned type; both calls are
+    // synchronous and the MFT AddRefs the type it keeps.
+    unsafe {
+        let offered = shared
+            .mft
+            .GetOutputAvailableType(0, 0)
+            .context("IMFTransform::GetOutputAvailableType")?;
+        describe_output(&offered, &cfg)?;
+        shared
+            .mft
+            .SetOutputType(0, &offered, 0)
+            .context("IMFTransform::SetOutputType (stream change)")?;
+    }
+    if let Some(api) = shared.codec_api.as_ref() {
+        apply_bitrate(api, &cfg);
+    }
+    tracing::info!("the MFT changed its output type, set again");
+    Ok(())
 }
 
 /// Cache the first IDR's parameter-set run and re-attach it to any later IDR that arrives
@@ -627,7 +666,7 @@ fn process_output(shared: &Shared) -> Result<EncodedFrame> {
 fn repeat_parameter_sets(shared: &Shared, au: Vec<u8>) -> Vec<u8> {
     let mut g = shared.q.lock();
     let g = &mut g.extra;
-    if let Some(prefix) = parameter_set_prefix(shared.codec, &au) {
+    if let Some(prefix) = parameter_set_prefix(shared.cfg.codec, &au) {
         if g.param_sets != prefix {
             g.param_sets = prefix.to_vec();
         }
@@ -814,7 +853,9 @@ impl MfEncoder {
                 if let Some(api) = codec_api.as_ref() {
                     apply_static_properties(api, &cfg, force_idr_ok);
                 }
-                mft.SetOutputType(0, &output_type(&cfg)?, 0)
+                let output = MFCreateMediaType().context("MFCreateMediaType (output)")?;
+                describe_output(&output, &cfg)?;
+                mft.SetOutputType(0, &output, 0)
                     .context("IMFTransform::SetOutputType")?;
                 mft.SetInputType(0, &input_type(&cfg)?, 0)
                     .context("IMFTransform::SetInputType")?;
@@ -900,7 +941,7 @@ impl MfEncoder {
         );
         // Until the `Inner` below exists nothing shuts the MFT down, so a failure here gets the
         // same `ShutdownObject` the activation arm above does.
-        let (shared, sink) = match arm(mft.clone(), events, self.codec) {
+        let (shared, sink) = match arm(mft.clone(), events, codec_api, cfg) {
             Ok(pair) => pair,
             Err(e) => {
                 // SAFETY: the activation object is live; this is its last use on this path.
@@ -915,7 +956,6 @@ impl MfEncoder {
             _sink: sink,
             mft,
             activate,
-            codec_api,
             _manager: manager,
             _device: device.clone(),
             dctx,
@@ -994,7 +1034,7 @@ impl MfEncoder {
             sample.SetSampleTime((captured.pts_ns / 100) as i64)?;
             sample.SetSampleDuration(HNS_PER_SEC / i64::from(fps))?;
             if forced {
-                if let Some(api) = inner.codec_api.as_ref() {
+                if let Some(api) = inner.shared.codec_api.as_ref() {
                     set_advisory(
                         api,
                         &CODECAPI_AVEncVideoForceKeyFrame,
@@ -1131,11 +1171,12 @@ impl Encoder for MfEncoder {
         let Some(inner) = self.inner.as_ref() else {
             return true; // Not open yet: the next bring-up carries the new rate.
         };
-        let Some(api) = inner.codec_api.as_ref() else {
+        let Some(api) = inner.shared.codec_api.as_ref() else {
             self.bitrate_bps = old;
             return false;
         };
         if apply_bitrate(api, &cfg) {
+            inner.shared.bitrate_bps.store(bps, Ordering::Relaxed);
             return true;
         }
         tracing::warn!(
@@ -1493,8 +1534,12 @@ mod tests {
         opening: bool,
         /// Answer the next `ProcessInput` with this.
         refuse: Option<HRESULT>,
+        /// Answer the next `ProcessOutput` with a stream change.
+        change_type: bool,
         /// Keep every `ProcessOutput` inside the call until a flush.
         hold_output: bool,
+        /// Frame size and range of the output type as last set.
+        output: Option<(u64, u32)>,
     }
 
     /// An async MFT that keeps Microsoft's event rules: a request for input at the start of a
@@ -1579,8 +1624,13 @@ mod tests {
             out: *mut MFT_OUTPUT_DATA_BUFFER,
             _: *mut u32,
         ) -> windows::core::Result<()> {
-            let unit = self.script.lock().unwrap().units.pop_front();
-            let key = unit.ok_or(E_UNEXPECTED)?;
+            let key = {
+                let mut s = self.script.lock().unwrap();
+                if s.change_type {
+                    return Err(MF_E_TRANSFORM_STREAM_CHANGE.into());
+                }
+                s.units.pop_front().ok_or(E_UNEXPECTED)?
+            };
             while self.script.lock().unwrap().hold_output {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -1602,10 +1652,27 @@ mod tests {
             Ok(())
         }
         fn GetOutputAvailableType(&self, _: u32, _: u32) -> windows::core::Result<IMFMediaType> {
-            Err(E_NOTIMPL.into())
+            // SAFETY: a new empty type.
+            unsafe { MFCreateMediaType() }
         }
-        fn SetOutputType(&self, _: u32, _: Ref<IMFMediaType>, _: u32) -> windows::core::Result<()> {
-            Err(E_NOTIMPL.into())
+        fn SetOutputType(
+            &self,
+            _: u32,
+            output: Ref<IMFMediaType>,
+            _: u32,
+        ) -> windows::core::Result<()> {
+            let mut s = self.script.lock().unwrap();
+            // SAFETY: attribute reads on the caller's live type.
+            s.output = output.as_ref().and_then(|t| unsafe {
+                Some((
+                    t.GetUINT64(&MF_MT_FRAME_SIZE).ok()?,
+                    t.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).ok()?,
+                ))
+            });
+            if std::mem::take(&mut s.change_type) {
+                self.announce(METransformHaveOutput)?;
+            }
+            Ok(())
         }
         fn GetOutputCurrentType(&self, _: u32) -> windows::core::Result<IMFMediaType> {
             Err(E_NOTIMPL.into())
@@ -1738,14 +1805,14 @@ mod tests {
                 (mft, activate, device.GetImmediateContext().expect("dctx"))
             };
             let events = mft.cast().expect("generator");
-            let (shared, sink) = arm(mft.clone(), events, enc.codec).expect("arm the sink");
+            let (shared, sink) =
+                arm(mft.clone(), events, None, enc.encode_config()).expect("arm the sink");
             enc.bound_device = device.as_raw() as isize;
             enc.inner = Some(Inner {
                 shared,
                 _sink: sink,
                 mft,
                 activate,
-                codec_api: None,
                 _manager: None,
                 _device: device.clone(),
                 dctx,
@@ -1802,6 +1869,21 @@ mod tests {
             let shared = &self.enc.inner.as_ref().expect("a live MFT").shared;
             shared.q.lock().extra.need_input
         }
+    }
+
+    #[test]
+    fn a_stream_change_keeps_the_frame_it_interrupts() {
+        let mut rig = Rig::new(Script {
+            change_type: true,
+            ..Script::default()
+        });
+        for pts in [700, 1400] {
+            rig.submit(pts).expect("submit");
+            assert_eq!(rig.next().expect("unit").pts_ns, pts);
+        }
+        let output = rig.script.lock().unwrap().output;
+        let range = MFNominalRange_0_255.0 as u32;
+        assert_eq!(output, Some((pack2(64, 64), range)));
     }
 
     /// Two frames are in flight at the reset: the sink is inside `ProcessOutput` for the first,
