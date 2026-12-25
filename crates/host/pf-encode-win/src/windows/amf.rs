@@ -1144,7 +1144,7 @@ struct Live {
     /// wraps, so this keeps it alive; in-flight is never more than `RING`, so the last `RING`
     /// entries always cover whatever the hardware is on. Dropped only after Terminate.
     held: VecDeque<ID3D11Texture2D>,
-    /// Last `*InHDRMetadata` pushed to this `Init`; pushed again on a change.
+    /// The `*InHDRMetadata` this `Init` holds; pushed again on a change.
     hdr_pushed: Option<pf_frame::HdrMeta>,
     /// Driver accepted intra-refresh — gates [`EncoderCaps::intra_refresh`].
     ir_active: bool,
@@ -1195,7 +1195,7 @@ pub struct AmfEncoder {
     due_bits: u64,
     frame_idx: i64,
     force_kf: bool,
-    /// Static HDR mastering metadata; pushed as `*InHDRMetadata` when it changes.
+    /// HDR mastering metadata; `*InHDRMetadata` at the open, and again when it changes.
     hdr_meta: Option<pf_frame::HdrMeta>,
     ltr_mark_interval: i64,
     /// The newest frame the client confirmed, while the host holds confirmed references.
@@ -1326,7 +1326,7 @@ impl AmfEncoder {
     /// Static encoder config, before `Init` and again on `reset()` re-`Init` (Terminate does not
     /// keep properties on every driver). Returns the [`Live`] state of the `Init` that follows,
     /// with the intra-refresh and LTR the driver accepted: never both — see [`Self::ltr_wanted`].
-    fn apply_static_props(&self, comp: &Component) -> Result<Live> {
+    fn apply_static_props(&self, ctx: &Ctx, comp: &Component) -> Result<Live> {
         let p = &self.props;
         // Usage first: it fully configures the parameter set; everything after is an override.
         comp.set_prop(
@@ -1560,10 +1560,17 @@ impl AmfEncoder {
             comp.set_prop(p.in_transfer, AmfVariant::from_i64(TRANSFER_LINEAR), false)?;
             comp.set_prop(p.in_primaries, AmfVariant::from_i64(PRIMARIES_BT709), false)?;
         }
+        // Before `Init`: AV1 takes it at no other time, and the first key frame carries it. Refused
+        // here, the first submit asks once more.
+        let hdr_pushed = self.hdr_meta.filter(|meta| {
+            self.hdr
+                && p.hdr_metadata
+                    .is_some_and(|name| push_hdr_metadata(ctx, comp, name, meta))
+        });
         Ok(Live {
             next: 0,
             held: VecDeque::new(),
-            hdr_pushed: None,
+            hdr_pushed,
             ir_active,
             ltr_active,
             ltr_keep,
@@ -1616,7 +1623,7 @@ impl AmfEncoder {
             unspent_due_bits(self.codec, d.VendorId, d.DeviceId)
         });
         let mut comp = lib.create_component(&ctx, self.props.component)?;
-        let live = self.apply_static_props(&comp)?;
+        let live = self.apply_static_props(&ctx, &comp)?;
         let blocking = set_query_timeout(&comp, self.props.query_timeout);
         let (fmt, _) = input_formats(self.input).context("AMF input format")?;
         let init = comp.init(fmt, self.width as i32, self.height as i32);
@@ -1686,9 +1693,32 @@ impl AmfEncoder {
     }
 }
 
-/// Push HDR mastering metadata as `*InHDRMetadata` (dynamic). Units match [`HdrMeta`]; primary
-/// order is the trap: ST.2086 wire is G,B,R → labeled R/G/B fields.
+/// Attach HDR mastering metadata as `name` (`*InHDRMetadata`), for the key frames to carry.
+/// `false` is logged and costs only that: the client still gets the values beside the stream.
 fn push_hdr_metadata(
+    ctx: &Ctx,
+    comp: &Component,
+    name: &HSTRING,
+    meta: &pf_frame::HdrMeta,
+) -> bool {
+    match try_push_hdr_metadata(ctx, comp, name, meta) {
+        Ok(()) => {
+            tracing::debug!("AMF HDR mastering metadata attached (in-band on keyframes)");
+            true
+        }
+        Err(e) => {
+            tracing::warn!(
+                error = %format!("{e:#}"),
+                "AMF rejected the HDR mastering metadata — no in-band SEI/OBU"
+            );
+            false
+        }
+    }
+}
+
+/// [`push_hdr_metadata`]'s calls. Units match [`HdrMeta`]; primary order is the trap: ST.2086
+/// wire is G,B,R → labeled R/G/B fields.
+fn try_push_hdr_metadata(
     ctx: &Ctx,
     comp: &Component,
     name: &HSTRING,
@@ -1976,22 +2006,13 @@ impl AmfEncoder {
         if self.fail_submit_at == Some(cur_idx) {
             bail!("test hook: frame {cur_idx} refused after the LTR decision");
         }
-        // Re-push HDR metadata on change or rebuild. Best-effort: reject leaves the 0xCE datagram.
-        if let Some(name) = self.props.hdr_metadata {
-            if self.hdr && live.hdr_pushed != self.hdr_meta {
-                if let Some(m) = self.hdr_meta {
-                    match push_hdr_metadata(&inner.ctx, &inner.comp, name, &m) {
-                        Ok(()) => tracing::debug!(
-                            "AMF HDR mastering metadata attached (in-band on keyframes)"
-                        ),
-                        Err(e) => tracing::warn!(
-                            error = %format!("{e:#}"),
-                            "AMF rejected the HDR mastering metadata — no in-band SEI/OBU"
-                        ),
-                    }
-                }
-                live.hdr_pushed = self.hdr_meta;
+        // A change since the open, or metadata the open could not attach.
+        let meta = self.hdr_meta.filter(|_| self.hdr);
+        if live.hdr_pushed != meta {
+            if let (Some(name), Some(meta)) = (self.props.hdr_metadata, &meta) {
+                push_hdr_metadata(&inner.ctx, &inner.comp, name, meta);
             }
+            live.hdr_pushed = meta;
         }
         // Bound in-flight below RING before reuse: AMF keeps reading a slot until its AU is
         // retrieved. Wait for the retrieve thread to drain finished AUs into `ready` rather than
@@ -2157,7 +2178,7 @@ impl AmfEncoder {
                 // Legal on a wedge; results ignored.
                 comp.flush();
                 comp.terminate();
-                match (self.apply_static_props(comp), fmt) {
+                match (self.apply_static_props(&inner.ctx, comp), fmt) {
                     (Ok(live), Some(fmt)) => {
                         blocking = set_query_timeout(comp, self.props.query_timeout);
                         let init = comp.init(fmt, self.width as i32, self.height as i32);
