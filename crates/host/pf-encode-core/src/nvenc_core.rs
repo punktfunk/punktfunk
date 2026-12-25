@@ -1507,8 +1507,8 @@ mod range_policy_tests {
 }
 
 /// Per-session knobs both backends feed [`apply_low_latency_config`].
-/// `full_chroma_input` / `av1_input_depth_minus8` are the CUDA vs D3D11
-/// input-format divergence; everything else is identical across platforms.
+/// `full_chroma_input` is where CUDA and D3D11 input differ; everything else is identical across
+/// platforms.
 #[derive(Clone, Copy)]
 pub struct LowLatencyConfig {
     pub codec: Codec,
