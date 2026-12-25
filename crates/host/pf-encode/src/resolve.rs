@@ -75,6 +75,10 @@ mod imp {
         false
     }
 
+    pub(crate) fn anchors_a_loss(_: &Resolved, _codec: Codec) -> bool {
+        false
+    }
+
     pub(crate) fn rgb_full_range(_: &Resolved, _codec: Codec) -> RgbFullRange {
         RgbFullRange::BOTH
     }
@@ -381,6 +385,14 @@ impl Resolved {
                 supported
             })
         })
+    }
+
+    /// Whether the backend can answer a lost frame of `codec` with one that references an older
+    /// picture, so the client needs no keyframe: what `EncoderCaps::supports_rfi` says once the
+    /// encoder runs, asked before it opens. PyroWave is all intra and has nothing to answer. A
+    /// probe that could not ask is `false` for this call.
+    pub fn anchors_a_loss(&self, codec: Codec) -> bool {
+        codec != Codec::PyroWave && imp::anchors_a_loss(self, codec)
     }
 
     /// GPU-resident frames (software is the only CPU path). Single source for

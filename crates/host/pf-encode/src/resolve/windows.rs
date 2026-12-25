@@ -26,6 +26,18 @@ pub(crate) struct Probes {
     pub(crate) ten_bit: [Probed<bool>; 2],
     /// The largest picture as `(width, height)`: H.264, HEVC, AV1.
     pub(crate) max_size: [Probed<(u32, u32)>; 3],
+    /// Whether a loss gets an anchor: H.264, HEVC, AV1.
+    pub(crate) anchors: [Probed<bool>; 3],
+}
+
+/// `codec`'s cell of a three-codec probe; `None` for PyroWave, which none holds.
+fn gpu_codec_slot(codec: Codec) -> Option<usize> {
+    match codec {
+        Codec::H264 => Some(0),
+        Codec::H265 => Some(1),
+        Codec::Av1 => Some(2),
+        Codec::PyroWave => None,
+    }
 }
 
 /// A Windows encoder runs in another process, the pf-vdisplay driver's WUDFHost (IDD-push) or a
@@ -111,19 +123,32 @@ pub(crate) fn ten_bit(r: &Resolved, codec: Codec) -> Option<bool> {
 /// The largest `codec` picture the GPU names, as `(width, height)`. NVENC and AMF name one;
 /// `None` on every other backend, and while the probe could not ask.
 pub(crate) fn max_size(r: &Resolved, codec: Codec) -> Option<(u32, u32)> {
-    let cell = match codec {
-        Codec::H264 => 0,
-        Codec::H265 => 1,
-        Codec::Av1 => 2,
-        Codec::PyroWave => return None,
-    };
     let on = r.inputs.adapter_luid();
-    r.probes.max_size[cell].ask(|| match r.backend() {
+    r.probes.max_size[gpu_codec_slot(codec)?].ask(|| match r.backend() {
         #[cfg(feature = "nvenc")]
         WindowsBackend::Nvenc => nvenc::probe_max_size(codec, on),
         WindowsBackend::Amf => amf::probe_max_size(codec, on),
         _ => None,
     })
+}
+
+/// [`Resolved::anchors_a_loss`] on Windows: NVENC invalidates references, AMF and QSV force a
+/// long-term one, each by what its driver takes. Media Foundation does neither.
+pub(crate) fn anchors_a_loss(r: &Resolved, codec: Codec) -> bool {
+    let Some(slot) = gpu_codec_slot(codec) else {
+        return false;
+    };
+    let cell = &r.probes.anchors[slot];
+    let on = r.inputs.adapter_luid();
+    let answer = match r.backend() {
+        #[cfg(feature = "nvenc")]
+        WindowsBackend::Nvenc => cell.ask(|| nvenc::probe_can_anchor(codec, on)),
+        WindowsBackend::Amf => cell.ask(|| amf::probe_can_anchor(codec, on)),
+        #[cfg(feature = "qsv")]
+        WindowsBackend::Qsv => cell.ask(|| qsv::probe_can_anchor(codec, on)),
+        _ => None,
+    };
+    answer.unwrap_or(false)
 }
 
 /// [`Resolved::is_gpu`] on Windows.
@@ -368,6 +393,19 @@ mod tests {
             (r.ten_bit[0].get(), r.ten_bit[1].get()),
             (None, Some(&false))
         );
+    }
+
+    /// A loss gets an anchor where the GPU's own probe says so, codec by codec. A probe that could
+    /// not ask, PyroWave and a box with no encoder say no.
+    #[test]
+    fn a_loss_is_anchored_by_the_gpus_own_probe() {
+        let r = on(Some(pf_gpu::VENDOR_AMD), FULL);
+        r.probes.anchors[0].fill(true);
+        r.probes.anchors[1].fill(false);
+        r.probes.anchors[2].miss();
+        assert!(r.anchors_a_loss(Codec::H264) && !r.anchors_a_loss(Codec::H265));
+        assert!(!r.anchors_a_loss(Codec::Av1) && !r.anchors_a_loss(Codec::PyroWave));
+        assert!(!on(None, FULL).anchors_a_loss(Codec::H264));
     }
 
     /// The GPU's own limit narrows the codec's, on either axis; a GPU that names none leaves it.

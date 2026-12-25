@@ -533,9 +533,9 @@ fn usage_from_knobs(codec: Codec) -> i64 {
 
 /// LTR loss recovery is on unless `PUNKTFUNK_NO_AMF_LTR=1` or `PUNKTFUNK_INTRA_REFRESH` asked
 /// for intra-refresh instead: AMF has no constrained-intra property, so the two exclude each
-/// other and the operator's pick wins, as on QSV.
-fn ltr_disabled() -> bool {
-    crate::knobs::get().no_amf_ltr != 0
+/// other and the operator's pick wins, as on QSV. `Live::ltr_active` says what the driver took.
+fn ltr_wanted() -> bool {
+    crate::knobs::get().no_amf_ltr == 0 && !intra_refresh_requested()
 }
 
 /// Frames between LTR marks while the client sends no confirmations. Default `fps/2` (~0.5 s);
@@ -1327,7 +1327,7 @@ struct Live {
     /// Driver accepted intra-refresh — gates [`EncoderCaps::intra_refresh`].
     ir_active: bool,
     /// Driver accepted LTR. Mutually exclusive with intra-refresh; a requested intra-refresh
-    /// wins ([`AmfEncoder::ltr_wanted`]).
+    /// wins ([`ltr_wanted`]).
     ltr_active: bool,
     /// The driver keeps the slots a force leaves out (`LTRMode` 1): a mark awaiting the
     /// client's confirmation survives the forces before it.
@@ -1489,12 +1489,6 @@ impl AmfEncoder {
         self.slices = slices.clamp(1, 32);
     }
 
-    /// Attempt LTR-RFI unless `PUNKTFUNK_NO_AMF_LTR` or the periodic wave asked otherwise. Driver
-    /// accept is `ltr_active`.
-    fn ltr_wanted(&self) -> bool {
-        !ltr_disabled() && !super::policy::intra_refresh_requested()
-    }
-
     /// VBV/HRD buffer (bits) at `bps`: ~1 frame interval, `PUNKTFUNK_VBV_FRAMES`-scaled.
     fn vbv_bits(&self, bps: u64) -> i64 {
         ((bps as f64 / self.fps.max(1) as f64) * crate::vbv_frames_env())
@@ -1503,7 +1497,7 @@ impl AmfEncoder {
 
     /// Static encoder config, before `Init` and again on `reset()` re-`Init` (Terminate does not
     /// keep properties on every driver). Returns the [`Live`] state of the `Init` that follows,
-    /// with the intra-refresh and LTR the driver accepted: never both — see [`Self::ltr_wanted`].
+    /// with the intra-refresh and LTR the driver accepted: never both — see [`ltr_wanted`].
     fn apply_static_props(&self, ctx: &Ctx, comp: &Component) -> Result<Live> {
         let p = &self.props;
         // Usage first: it fully configures the parameter set; everything after is an override.
@@ -1574,7 +1568,7 @@ impl AmfEncoder {
         let mut ir_active = false;
         let mut ltr_active = false;
         let mut ltr_keep = false;
-        if let Some(ltr) = p.ltr.as_ref().filter(|_| self.ltr_wanted()) {
+        if let Some(ltr) = p.ltr.as_ref().filter(|_| ltr_wanted()) {
             // LTR needs >1 ref frames and is mutually exclusive with intra-refresh.
             let ref_ok = comp.set_prop(
                 ltr.max_num_ref_frames,
@@ -1994,6 +1988,33 @@ pub fn probe_can_encode_10bit(codec: Codec, adapter_luid: Option<LUID>) -> Optio
     }
     let device = pf_frame::dxgi::probe_device(adapter_luid, Default::default())?;
     probe_open_on(&device, codec, true)
+}
+
+/// Whether this GPU takes the long-term slots a session answers a loss with: the two properties
+/// [`AmfEncoder::apply_static_props`] sets, which need no `Init`. `None` when AMF could not be
+/// asked.
+pub fn probe_can_anchor(codec: Codec, adapter_luid: Option<LUID>) -> Option<bool> {
+    let props = codec_props(codec);
+    let Some(ltr) = props.ltr.filter(|_| ltr_wanted()) else {
+        return Some(false);
+    };
+    let device = pf_frame::dxgi::probe_device(adapter_luid, Default::default())?;
+    let lib = try_factory().ok()?;
+    let ctx = lib.create_context().ok()?;
+    // SAFETY: `device` lives to the end of this call, and `ctx`, declared after it, drops first.
+    if unsafe { ctx.init_dx11(Some(&device)) } != sys::AMF_OK {
+        return None;
+    }
+    let Ok(comp) = lib.create_component(&ctx, props.component) else {
+        return Some(false);
+    };
+    let slots = NUM_LTR_SLOTS as i64;
+    let took = |name, value| comp.set_property(name, AmfVariant::from_i64(value)) == sys::AMF_OK;
+    Some(
+        took(props.usage, usage_from_knobs(codec))
+            && took(ltr.max_num_ref_frames, slots)
+            && took(ltr.max_ltr_frames, slots),
+    )
 }
 
 /// The largest `codec` picture this GPU's encoder takes, as `(width, height)`: the component's

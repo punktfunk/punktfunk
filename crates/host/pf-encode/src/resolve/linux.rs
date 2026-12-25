@@ -42,13 +42,14 @@ pub(crate) struct Probes {
     pub(crate) pyrowave_missed: OnceLock<()>,
 }
 
-/// The direct SDK's answers. Codecs fail open (all-`false` is unanswered); 4:4:4 and 10-bit
-/// fail closed.
+/// The direct SDK's answers. Codecs fail open (all-`false` is unanswered); the rest fail closed.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NvencFacts {
     pub(crate) codecs: CodecSupport,
     pub(crate) hevc_444: bool,
     pub(crate) ten_bit: CodecSupport,
+    /// The driver takes a reference out of this codec's chain (`REF_PIC_INVALIDATION`).
+    pub(crate) rfi: CodecSupport,
 }
 
 /// Vulkan Video encode for one codec: an encode queue, and the profile at each depth. A device
@@ -168,6 +169,21 @@ pub(crate) fn sdr10(r: &Resolved, codec: Codec) -> bool {
         }
         _ => false,
     }
+}
+
+/// [`Resolved::anchors_a_loss`] on Linux. NVENC asks the driver's `REF_PIC_INVALIDATION` cap.
+/// Vulkan Video and VAAPI place their own references, so they anchor every codec they encode;
+/// software anchors none.
+pub(crate) fn anchors_a_loss(r: &Resolved, codec: Codec) -> bool {
+    if !r.hdr_cuda_ok() {
+        return r.zero_copy_is_vaapi();
+    }
+    r.nvenc().is_some_and(|f| match codec {
+        Codec::H264 => f.rfi.h264,
+        Codec::H265 => f.rfi.h265,
+        Codec::Av1 => f.rfi.av1,
+        Codec::PyroWave => false,
+    })
 }
 
 /// openh264 rate-control misconfigures if handed a hardware-session bitrate.
@@ -869,6 +885,7 @@ fn probe_nvenc() -> NvencFacts {
             codecs: probed.codecs,
             hevc_444: probed.hevc_444,
             ten_bit: probed.ten_bit,
+            rfi: probed.rfi,
         }
     }
     #[cfg(not(feature = "nvenc"))]
@@ -882,6 +899,7 @@ fn probe_nvenc() -> NvencFacts {
             codecs: none,
             hevc_444: false,
             ten_bit: none,
+            rfi: none,
         }
     }
 }
@@ -1333,7 +1351,7 @@ mod tests {
         });
         let (enc, backend) = open(&auto, &p, &Knobs::from_env()).expect("open");
         assert_eq!(backend, "vaapi-native");
-        assert!(enc.caps().supports_rfi);
+        assert!(enc.caps().supports_rfi && auto.anchors_a_loss(p.codec));
     }
 
     // The resolution table: hand-filled cells, no GPU, no config.
@@ -1387,6 +1405,7 @@ mod tests {
                 h265: ten_bit,
                 av1: ten_bit,
             },
+            rfi: CodecSupport { av1: false, ..ALL },
         }
     }
 
@@ -1552,6 +1571,35 @@ mod tests {
             assert!(!r.native_nv12_ok(Codec::H264, 8, false, false, false, false));
             assert!(r.probes.auto_is_vaapi.get().is_none());
         }
+    }
+
+    /// Which sessions get an anchor for a loss, codec by codec: what the driver says for NVENC,
+    /// every codec on the AMD/Intel plane, none on software or for PyroWave. A probe that could
+    /// not ask says no, and so does a build without the direct SDK.
+    #[test]
+    fn a_loss_is_anchored_by_the_backend_that_opens() {
+        let anchors = |r: &Resolved| {
+            [Codec::H264, Codec::H265, Codec::Av1, Codec::PyroWave].map(|c| r.anchors_a_loss(c))
+        };
+        let nv = Resolved::new(inputs("nvenc", FULL));
+        nv.probes.nvenc.fill(nvenc(false, false));
+        assert_eq!(anchors(&nv), [true, true, false, false]);
+        let unasked = Resolved::new(inputs("nvenc", FULL));
+        unasked.probes.nvenc.miss();
+        assert_eq!(anchors(&unasked), [false; 4]);
+        let no_sdk = Features {
+            nvenc: false,
+            ..FULL
+        };
+        assert_eq!(anchors(&Resolved::new(inputs("nvenc", no_sdk))), [false; 4]);
+        for pref in ["vaapi", "vulkan"] {
+            let r = Resolved::new(inputs(pref, FULL));
+            assert_eq!(anchors(&r), [true, true, true, false], "{pref}");
+        }
+        assert_eq!(
+            anchors(&Resolved::new(inputs("software", FULL))),
+            [false; 4]
+        );
     }
 
     /// Two-pair VCN converts BT.709 at studio range only, so an SDR session there is planned

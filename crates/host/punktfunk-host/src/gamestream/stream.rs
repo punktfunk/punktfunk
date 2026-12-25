@@ -1599,8 +1599,23 @@ fn instant_of(pts_ns: u64) -> Option<Instant> {
     Instant::now().checked_sub(Duration::from_nanos(age))
 }
 
-/// The access units' side of the Moonlight wire: frame numbering, units in flight and the IDR
-/// gate. Apart from the encoder, so a reset hook can borrow it while the encoder is borrowed.
+/// Frames an encoder may have under way when a repair is asked of it: the Windows driver holds
+/// two and has units the host has not read. The repair goes out at most this many frames later.
+const REPAIR_LAG: i64 = 4;
+
+/// The last frame that repairs a loss: an IDR, or the anchor of a reference invalidation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Repair {
+    /// The first lost frame it repairs: 0 for an IDR, which repairs every loss before it.
+    from: i64,
+    /// Its wire frameIndex. Until it goes out, the latest index it can take.
+    at: i64,
+    idr: bool,
+}
+
+/// The access units' side of the Moonlight wire: frame numbering, units in flight, the IDR
+/// gate and the last repair. Apart from the encoder, so a reset hook can borrow it while the
+/// encoder is borrowed.
 struct GsWire {
     /// Wire frameIndex after the last unit's, which the next one takes unless its encoder
     /// numbers its own and skipped some. Kept across encoder rebuilds, so RFI stays 1:1 with
@@ -1611,6 +1626,8 @@ struct GsWire {
     /// Without RFI each request is a full IDR. One IDR resolves pending loss; a reference
     /// invalidate is never rate-limited.
     keyframes: KeyframeGate,
+    /// `None` before the opening IDR.
+    repair: Option<Repair>,
 }
 
 impl GsWire {
@@ -1618,6 +1635,38 @@ impl GsWire {
     fn after_reset(&mut self) {
         self.inflight = 0;
         self.keyframes.emitted(Instant::now());
+        self.asked_repair(0, true);
+    }
+
+    /// The encoder was asked for the repair of every loss from `from` on.
+    fn asked_repair(&mut self, from: i64, idr: bool) {
+        let next = self.au_seq.wrapping_add(self.inflight);
+        let at = i64::from(next) + REPAIR_LAG;
+        self.repair = Some(Repair { from, at, idr });
+    }
+
+    /// An IDR or an anchor went out as `index`. An anchor sent while an IDR is the last repair
+    /// asked for changes nothing.
+    fn sent_repair(&mut self, index: u32, idr: bool) {
+        let at = i64::from(index);
+        if idr {
+            self.repair = Some(Repair { from: 0, at, idr });
+        } else if let Some(anchor) = self.repair.as_mut().filter(|r| !r.idr) {
+            anchor.at = at;
+        }
+    }
+
+    /// Whether the last repair, sent or still to come, covers the lost `first..=last`. Moonlight
+    /// names its first lost frame again with each frame it gets until the repair arrives.
+    fn repairs(&self, first: i64, last: i64) -> bool {
+        self.repair.is_some_and(|r| r.from <= first && last < r.at)
+    }
+
+    /// Whether the last IDR is among the lost `first..=last`. It flushed every older picture, so
+    /// nothing is left to anchor on.
+    fn lost_idr(&self, first: i64, last: i64) -> bool {
+        self.repair
+            .is_some_and(|r| r.idr && (first..=last).contains(&r.at))
     }
 }
 
@@ -1652,6 +1701,7 @@ impl GsEncoder {
                 au_seq,
                 inflight: 0,
                 keyframes,
+                repair: None,
             },
             watchdog: EncoderWatchdog::new(),
         })
@@ -2363,9 +2413,11 @@ impl GsLoop<'_> {
         }
     }
 
-    /// Fold this tick's keyframe asks — a client RFI range, a forced IDR, a torn reference —
-    /// through the gate. Whether the encoder takes a range is asked at each loss: NVENC on Linux
-    /// knows it only once its first frame has opened the session.
+    /// Answer the client's lost range with an anchor, and fold this tick's keyframe asks — a range
+    /// no anchor covers, a forced IDR, a torn reference — through the gate. A range the last
+    /// repair covers asks for nothing: a second answer would cost a second keyframe. Whether the
+    /// encoder takes a range is asked at each loss: NVENC on Linux knows it only once its first
+    /// frame has opened the session.
     fn request_keyframes(&mut self) {
         let mut want_keyframe = false;
         if let Some((first, last)) = self
@@ -2380,10 +2432,16 @@ impl GsLoop<'_> {
             // a loss with no anchor is a keyframe. Said at each loss, because a reset encoder
             // starts waves again.
             self.video.enc.set_wave_heals(false);
-            if width > punktfunk_core::packet::RFI_MAX_RANGE
-                || !(self.video.enc.caps().supports_rfi
-                    && self.video.enc.invalidate_ref_frames(first, last))
+            if self.video.wire.repairs(first, last) {
+                tracing::debug!(first, last, "video: lost range already repaired");
+            } else if width <= punktfunk_core::packet::RFI_MAX_RANGE
+                && !self.video.wire.lost_idr(first, last)
+                && self.video.enc.caps().supports_rfi
+                && self.video.enc.invalidate_ref_frames(first, last)
             {
+                self.video.wire.asked_repair(first, false);
+                tracing::debug!(first, last, "video: lost range answered with an anchor");
+            } else {
                 want_keyframe = true;
             }
         }
@@ -2396,6 +2454,7 @@ impl GsLoop<'_> {
         }
         if self.video.wire.keyframes.due(want_keyframe, Instant::now()) {
             self.video.enc.request_keyframe();
+            self.video.wire.asked_repair(0, true);
         } else if want_keyframe {
             tracing::debug!("video: keyframe request held (IDR still in flight)");
         }
@@ -2437,10 +2496,10 @@ impl GsLoop<'_> {
             };
             let counted = self.video.wire.au_seq.wrapping_add(aus.len() as u32);
             let idx = self.video.enc.wire_index().unwrap_or(counted);
-            let ft = if au.keyframe {
-                FrameType::Idr
-            } else {
-                FrameType::P
+            let ft = match (au.keyframe, au.recovery_anchor) {
+                (true, _) => FrameType::Idr,
+                (false, true) => FrameType::Recovery,
+                (false, false) => FrameType::P,
             };
             let from = match driver.then(|| instant_of(au.pts_ns)).flatten() {
                 Some(present) => present.min(tick_start),
@@ -2457,19 +2516,28 @@ impl GsLoop<'_> {
 
     /// Hand one tick's access units to the packetizer. Never blocks: a full queue drops the
     /// batch and owes an IDR, so encode is never capped. An IDR that goes out starts the
-    /// keyframe window, asked for or made by the encoder itself. `false` once the packetizer
-    /// is gone.
+    /// keyframe window, asked for or made by the encoder itself. It or an anchor is the last
+    /// repair ([`GsWire::repairs`]). `false` once the packetizer is gone.
     fn enqueue(&mut self, aus: AuBatch, ts: u32) -> bool {
         let Some(&(_, _, last, _)) = aus.last() else {
             return true;
         };
         let next = last.wrapping_add(1);
-        let has_idr = aus.iter().any(|(_, ft, ..)| *ft == FrameType::Idr);
+        let repairs: Vec<(FrameType, u32)> = aus
+            .iter()
+            .filter(|(_, ft, ..)| *ft != FrameType::P)
+            .map(|&(_, ft, index, _)| (ft, index))
+            .collect();
         match self.raw_tx.try_send(RawFrame { aus, ts }) {
             Ok(()) => {
                 self.sent_batches += 1;
-                if has_idr {
-                    self.video.wire.keyframes.emitted(Instant::now());
+                for (ft, index) in repairs {
+                    let idr = ft == FrameType::Idr;
+                    if idr {
+                        self.video.wire.keyframes.emitted(Instant::now());
+                    }
+                    self.video.wire.sent_repair(index, idr);
+                    tracing::debug!(index, ?ft, "video: repair frame queued");
                 }
                 self.video.wire.au_seq = next;
             }
@@ -3256,6 +3324,7 @@ mod tests {
                             au_seq: 1,
                             inflight: owed,
                             keyframes,
+                            repair: None,
                         },
                         watchdog: EncoderWatchdog::new(),
                     },
@@ -3685,6 +3754,206 @@ mod tests {
             }
         }
 
+        /// An encoder that answers a loss with an anchor, or with none. It holds `lag` units
+        /// back, and logs each range it is given.
+        struct Repairs {
+            anchors: bool,
+            lag: usize,
+            keyframe: bool,
+            anchor: bool,
+            out: std::collections::VecDeque<encode::EncodedFrame>,
+            ranges: Arc<Mutex<Vec<(i64, i64)>>>,
+            asked: Arc<Mutex<Asked>>,
+        }
+
+        impl encode::Encoder for Repairs {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> Result<()> {
+                self.out.push_back(encode::EncodedFrame {
+                    data: vec![0; 4],
+                    pts_ns: 0,
+                    keyframe: std::mem::take(&mut self.keyframe),
+                    recovery_anchor: std::mem::take(&mut self.anchor),
+                    recovery_point: false,
+                    recovery_close: false,
+                    chunk_aligned: false,
+                });
+                Ok(())
+            }
+            fn caps(&self) -> encode::EncoderCaps {
+                encode::EncoderCaps {
+                    supports_rfi: true,
+                    ..Default::default()
+                }
+            }
+            fn invalidate_ref_frames(&mut self, first: i64, last: i64) -> bool {
+                self.ranges.lock().unwrap().push((first, last));
+                self.anchor = self.anchors;
+                self.anchors
+            }
+            fn poll(&mut self) -> Result<Option<encode::EncodedFrame>> {
+                Ok((self.out.len() > self.lag)
+                    .then(|| self.out.pop_front())
+                    .flatten())
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn request_keyframe(&mut self) {
+                self.keyframe = true;
+                self.asked.lock().unwrap().keyframes += 1;
+            }
+        }
+
+        /// A stream on [`Repairs`] whose first frame, index 0, is an IDR. Each entry of `script`
+        /// is a tick with what the client reported before it, [`IDR`] for an IDR request. The
+        /// keyframe window has passed at each tick in `past_window`. Returns each frame's type
+        /// in wire order, the ranges the encoder got and the keyframes it was asked for.
+        fn repaired(
+            (anchors, lag): (bool, usize),
+            script: &[Option<(i64, i64)>],
+            past_window: &[usize],
+        ) -> (Vec<FrameType>, Vec<(i64, i64)>, u32) {
+            let mut rig = Rig::new();
+            let (asked, ranges) = (rig.asked.clone(), Arc::<Mutex<Vec<_>>>::default());
+            let mut lp = rig.gs_loop(true, 0);
+            // A window no test run outlasts.
+            lp.video.wire.keyframes = KeyframeGate::new(Duration::from_secs(600));
+            lp.video.wire.au_seq = 0;
+            lp.video.enc = Box::new(Repairs {
+                anchors,
+                lag,
+                keyframe: true,
+                anchor: false,
+                out: Default::default(),
+                ranges: ranges.clone(),
+                asked: asked.clone(),
+            });
+            let (raw_tx, raw_rx) = std::sync::mpsc::sync_channel(64);
+            lp.raw_tx = raw_tx;
+            for (tick, lost) in script.iter().enumerate() {
+                if past_window.contains(&tick) {
+                    lp.video.wire.keyframes.last = None;
+                }
+                if *lost == IDR {
+                    lp.force_idr.store(true, Ordering::SeqCst);
+                } else {
+                    *lp.rfi_range.lock().unwrap() = *lost;
+                }
+                let tick = GsTick {
+                    start: Instant::now(),
+                    fresh: true,
+                    t_cap: Duration::ZERO,
+                    measure: false,
+                };
+                assert!(matches!(lp.encode_and_send(&tick), Ok(GsFlow::Next)));
+            }
+            let sent = (raw_rx.try_iter())
+                .flat_map(|raw| raw.aus.into_iter().map(|(_, ft, ..)| ft))
+                .collect();
+            let ranges = ranges.lock().unwrap().clone();
+            let keyframes = asked.lock().unwrap().keyframes;
+            (sent, ranges, keyframes)
+        }
+
+        /// An IDR request in a [`repaired`] script.
+        const IDR: Option<(i64, i64)> = Some((-1, -1));
+
+        /// Frame 1 is lost and the client names it again with each frame until the anchor comes.
+        /// The encoder is asked once, the anchor goes out marked, and no keyframe follows.
+        #[test]
+        fn a_lost_range_the_client_repeats_gets_one_anchor() {
+            use FrameType::{Idr, Recovery, P};
+            let script = [None, None, None, Some((1, 2)), None, None, None];
+            let (sent, ranges, keyframes) = repaired((true, 0), &script, &[]);
+            assert_eq!(sent, [Idr, P, P, Recovery, P, P, P]);
+            assert_eq!((ranges, keyframes), (vec![(1, 2)], 0));
+
+            // Two frames were under way when the loss was reported, so the anchor is frame 5.
+            let mut script = [None; 10];
+            for (tick, last) in [(5, 2), (6, 3), (7, 4), (8, 4)] {
+                script[tick] = Some((1, last));
+            }
+            let (sent, ranges, keyframes) = repaired((true, 2), &script, &[5, 6, 7, 8]);
+            assert_eq!(sent, [Idr, P, P, P, P, Recovery, P, P]);
+            assert_eq!((ranges, keyframes), (vec![(1, 2)], 0));
+        }
+
+        /// The anchor is lost too: the range that names it gets a new one.
+        #[test]
+        fn a_lost_anchor_is_repaired_again() {
+            use FrameType::{Idr, Recovery, P};
+            let script = [None, None, Some((1, 1)), None, Some((1, 3)), None];
+            let (sent, ranges, keyframes) = repaired((true, 0), &script, &[]);
+            assert_eq!(sent, [Idr, P, Recovery, P, Recovery, P]);
+            assert_eq!((ranges, keyframes), (vec![(1, 1), (1, 3)], 0));
+        }
+
+        /// A loss the encoder has no anchor for gets one keyframe, however often the client names
+        /// the range, inside the keyframe window and after it.
+        #[test]
+        fn a_range_no_anchor_covers_gets_one_keyframe() {
+            use FrameType::{Idr, P};
+            let mut script = [None; 10];
+            for (tick, last) in [(5, 2), (6, 3), (7, 4), (8, 4)] {
+                script[tick] = Some((1, last));
+            }
+            for past_window in [&[5][..], &[5, 6, 7, 8]] {
+                let (sent, ranges, keyframes) = repaired((false, 2), &script, past_window);
+                assert_eq!(sent, [Idr, P, P, P, P, Idr, P, P]);
+                assert_eq!((ranges, keyframes), (vec![(1, 2)], 1));
+            }
+        }
+
+        /// The IDR itself is lost. Nothing is left to anchor on, so the encoder is asked for a
+        /// keyframe and never for an anchor.
+        #[test]
+        fn a_lost_idr_is_repaired_by_a_keyframe() {
+            use FrameType::{Idr, P};
+            let script = [None, None, Some((0, 1)), None];
+            let (sent, ranges, keyframes) = repaired((true, 0), &script, &[2]);
+            assert_eq!(sent, [Idr, P, Idr, P]);
+            assert_eq!((ranges, keyframes), (vec![], 1));
+        }
+
+        /// A client that asks for IDRs gets one per window and never sees a recovery frame.
+        #[test]
+        fn a_client_that_asks_for_idrs_gets_no_recovery_frame() {
+            use FrameType::{Idr, P};
+            let script = [None, None, IDR, IDR, None, IDR];
+            let (sent, ranges, keyframes) = repaired((true, 0), &script, &[2, 5]);
+            assert_eq!(sent, [Idr, P, Idr, P, P, Idr]);
+            assert_eq!((ranges, keyframes), (vec![], 2));
+        }
+
+        /// An IDR the encoder also calls an anchor is an IDR on the wire.
+        #[test]
+        fn an_idr_that_is_an_anchor_stays_an_idr() {
+            use FrameType::{Idr, P};
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 0);
+            let unit = |keyframe, recovery_anchor| encode::EncodedFrame {
+                data: vec![0; 4],
+                pts_ns: 0,
+                keyframe,
+                recovery_anchor,
+                recovery_point: false,
+                recovery_close: false,
+                chunk_aligned: false,
+            };
+            lp.video.enc = Box::new(Repairs {
+                anchors: true,
+                lag: 0,
+                keyframe: false,
+                anchor: false,
+                out: [unit(true, true), unit(false, true), unit(false, false)].into(),
+                ranges: Default::default(),
+                asked: Default::default(),
+            });
+            let (aus, _) = lp.poll_aus(Instant::now(), false);
+            let types: Vec<_> = aus.iter().map(|(_, ft, ..)| *ft).collect();
+            assert_eq!(types, [Idr, FrameType::Recovery, P]);
+        }
+
         /// A full encoder is polled before it gets a frame and gets none while it stays full. A
         /// frame it dropped is forgotten, with no reset and no keyframe.
         #[test]
@@ -3696,6 +3965,7 @@ mod tests {
                 au_seq: 0,
                 inflight: 0,
                 keyframes: KeyframeGate::new(Duration::from_millis(100)),
+                repair: None,
             };
             let (enc, asks) = TwoSlots::new(&FULL_THEN_DROPPED, Default::default());
             lp.video.enc = Box::new(enc);

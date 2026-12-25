@@ -24,7 +24,9 @@
 // would add a SAFETY that only restates the prototype. Exit: delete the empty markers.
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use super::nvenc_core::{CreateInstance, EncodeApi, GetMaxSupportedVersion, NvStatusExt};
+use super::nvenc_core::{
+    encode_cap, CreateInstance, EncodeApi, GetMaxSupportedVersion, NvStatusExt,
+};
 use super::nvenc_session::{
     async_inflight_cap, async_retrieve_requested, async_retrieve_vetoed, full_chroma_input,
     lock_copy, open_session, DoneTx, EncodeInput, EncodeTimes, NvSession, OpenTarget, RetrieveDone,
@@ -76,8 +78,8 @@ fn api() -> &'static EncodeApi {
     try_api().expect("NVENC call before a successful try_api() gate")
 }
 
-/// Codec / 4:4:4 / 10-bit caps from one throwaway session. Per-field fail direction is on the
-/// fields: codecs fail open, 4:4:4 and 10-bit fail closed.
+/// Codec, 4:4:4, 10-bit and reference invalidation caps from one throwaway session. The codecs
+/// fail open, the rest fail closed.
 #[derive(Clone, Copy)]
 pub(crate) struct ProbedSupport {
     /// Encode GUIDs this chip lists. All-`false` = unanswered; [`crate::codec_support_wire_mask`]
@@ -88,6 +90,9 @@ pub(crate) struct ProbedSupport {
     pub hevc_444: bool,
     /// 10-bit encode per listed codec. `false` when unanswered (fail closed).
     pub ten_bit: crate::CodecSupport,
+    /// `REF_PIC_INVALIDATION` per listed codec: the cap `NvSession::rfi_supported` reads at the
+    /// open. `false` when unanswered (fail closed).
+    pub rfi: crate::CodecSupport,
 }
 
 /// A probe that could not ask. The first miss warns with its cause; a repeat stays at debug,
@@ -107,26 +112,25 @@ fn probe_missed(what: &str, error: &str) {
     }
 }
 
-/// Ask this GPU's driver which codecs it encodes, plus HEVC 4:4:4 / 10-bit. Each call opens a
-/// session: [`crate::Resolved`] keeps the answer and bounds how often it asks.
+/// Ask this GPU's driver which codecs it encodes, plus HEVC 4:4:4, 10-bit and reference
+/// invalidation. Each call opens a session: [`crate::Resolved`] keeps the answer and bounds how
+/// often it asks.
 ///
 /// Same client and shared CUDA context as the live sessions: a second NVENC client in this
 /// process wedges later opens (`NV_ENC_ERR_INVALID_VERSION`). A probe that could not ask (no
 /// CUDA context, no session, no GUID list) returns "nothing probed"; per-field fail direction
 /// is on [`ProbedSupport`].
 pub(crate) fn probe_support() -> ProbedSupport {
+    let none = crate::CodecSupport {
+        h264: false,
+        h265: false,
+        av1: false,
+    };
     let unknown = ProbedSupport {
-        codecs: crate::CodecSupport {
-            h264: false,
-            h265: false,
-            av1: false,
-        },
+        codecs: none,
         hevc_444: false,
-        ten_bit: crate::CodecSupport {
-            h264: false,
-            h265: false,
-            av1: false,
-        },
+        ten_bit: none,
+        rfi: none,
     };
     let Ok(api) = try_api() else {
         return unknown;
@@ -165,46 +169,26 @@ pub(crate) fn probe_support() -> ProbedSupport {
                 .nv_ok()
                 .is_ok();
         guids.truncate(written as usize);
-        // Cap query for an absent codec is undefined — only against a listed HEVC GUID.
-        let mut hevc_444 = false;
-        if listed && guids.contains(&nv::NV_ENC_CODEC_HEVC_GUID) {
-            let mut param = nv::NV_ENC_CAPS_PARAM {
-                version: nv::NV_ENC_CAPS_PARAM_VER,
-                capsToQuery: nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_YUV444_ENCODE,
-                reserved: [0; 62],
-            };
-            let mut val: core::ffi::c_int = 0;
-            hevc_444 = (api.get_encode_caps)(enc, nv::NV_ENC_CODEC_HEVC_GUID, &mut param, &mut val)
-                .nv_ok()
-                .is_ok()
-                && val != 0;
-        }
-        // Same still-open session; skip unlisted GUIDs (cap query for an absent codec is undefined).
-        let mut ten_bit = crate::CodecSupport {
+        use nv::NV_ENC_CAPS as C;
+        let (h264, hevc, av1) = (
+            nv::NV_ENC_CODEC_H264_GUID,
+            nv::NV_ENC_CODEC_HEVC_GUID,
+            nv::NV_ENC_CODEC_AV1_GUID,
+        );
+        // A cap query for a codec the driver does not list is undefined.
+        let has =
+            |codec, cap| listed && guids.contains(&codec) && encode_cap(api, enc, codec, cap) != 0;
+        let hevc_444 = has(hevc, C::NV_ENC_CAPS_SUPPORT_YUV444_ENCODE);
+        let ten_bit = crate::CodecSupport {
             h264: false,
-            h265: false,
-            av1: false,
+            h265: has(hevc, C::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE),
+            av1: has(av1, C::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE),
         };
-        if listed {
-            for (guid, slot) in [
-                (nv::NV_ENC_CODEC_HEVC_GUID, &mut ten_bit.h265),
-                (nv::NV_ENC_CODEC_AV1_GUID, &mut ten_bit.av1),
-            ] {
-                if !guids.contains(&guid) {
-                    continue;
-                }
-                let mut param = nv::NV_ENC_CAPS_PARAM {
-                    version: nv::NV_ENC_CAPS_PARAM_VER,
-                    capsToQuery: nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE,
-                    reserved: [0; 62],
-                };
-                let mut val: core::ffi::c_int = 0;
-                *slot = (api.get_encode_caps)(enc, guid, &mut param, &mut val)
-                    .nv_ok()
-                    .is_ok()
-                    && val != 0;
-            }
-        }
+        let rfi = crate::CodecSupport {
+            h264: has(h264, C::NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION),
+            h265: has(hevc, C::NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION),
+            av1: has(av1, C::NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION),
+        };
         let _ = (api.destroy_encoder)(enc);
         if !listed {
             probe_missed("no encode GUIDs listed", "");
@@ -212,12 +196,13 @@ pub(crate) fn probe_support() -> ProbedSupport {
         }
         ProbedSupport {
             codecs: crate::CodecSupport {
-                h264: guids.contains(&nv::NV_ENC_CODEC_H264_GUID),
-                h265: guids.contains(&nv::NV_ENC_CODEC_HEVC_GUID),
-                av1: guids.contains(&nv::NV_ENC_CODEC_AV1_GUID),
+                h264: guids.contains(&h264),
+                h265: guids.contains(&hevc),
+                av1: guids.contains(&av1),
             },
             hevc_444,
             ten_bit,
+            rfi,
         }
     }
 }

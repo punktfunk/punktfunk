@@ -69,6 +69,11 @@ pub(crate) fn sdr10(_: &Resolved, codec: Codec) -> bool {
     codec == Codec::H265
 }
 
+/// The session keeps no long-term reference, so a loss is a keyframe.
+pub(crate) fn anchors_a_loss(_: &Resolved, _codec: Codec) -> bool {
+    false
+}
+
 /// VideoToolbox converts BGRA to studio range whatever the session asks
 /// (`the_stream_signals_the_buffer_range_and_session_colour` pins it).
 pub(crate) fn rgb_full_range(_: &Resolved, _codec: Codec) -> RgbFullRange {
@@ -198,6 +203,6 @@ mod tests {
             full_range: false,
         };
         let enc = crate::open_video(&r, params).expect("open_video");
-        assert!(!enc.caps().supports_rfi, "loss recovery is a keyframe");
+        assert_eq!(enc.caps().supports_rfi, r.anchors_a_loss(Codec::H265));
     }
 }
