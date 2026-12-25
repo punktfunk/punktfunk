@@ -10,20 +10,24 @@
 
 use crate::mgmt::shared::Code;
 use crate::native_pairing::{Access, NativePairing};
+use crate::seats::hosts::{LiveSeats, Seats};
 use crate::vdisplay::policy::DisplayPolicyStore;
 use pf_invite::seal::Answer;
 use pf_invite::Addrs;
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 
 #[cfg(test)]
 pub(crate) mod knock_tests;
 pub(crate) mod knocks;
+#[cfg(test)]
+mod path_tests;
 pub(crate) mod server;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -65,7 +69,7 @@ pub(crate) struct Grant {
     /// The access lasts as long as the invite. `secs` and `until_disconnect` are unset beside it.
     pub(crate) with_invite: bool,
     /// The device joins the stream that is live, and never turns the operator's monitors off
-    /// ([`knocks::share_screen`]). Unset, it gets a screen by the host's own rules.
+    /// ([`Invites::share_screen`]). Unset, it gets a screen by the host's own rules.
     pub(crate) shares_screen: bool,
 }
 
@@ -191,6 +195,9 @@ struct State {
     seen_at: Addrs,
     /// The port of the socket this host serves QUIC on.
     port: u16,
+    /// The IPv4 address the invite server's name resolved to, while the host is in contact with
+    /// it.
+    server_addr: Option<SocketAddr>,
 }
 
 /// The file, as it is read. [`Invites::save`] writes the same two lists.
@@ -246,9 +253,14 @@ pub(crate) struct Invites {
     np: Arc<NativePairing>,
     /// The display settings each device let in gets a row of its own in.
     displays: &'static DisplayPolicyStore,
+    /// Set on a door, whose `displays` is a copy: the seats, through which the owner's host
+    /// writes that row.
+    door: Option<Arc<dyn Seats>>,
     state: Mutex<State>,
     /// Wakes [`server::run`]: an invite was made or closed, or the server setting changed.
     changed: Notify,
+    /// The way of [`Self::open_path`] to [`server::run`]. `None` until that runs.
+    asks: Mutex<Option<mpsc::Sender<server::Ask>>>,
 }
 
 impl Invites {
@@ -278,7 +290,12 @@ impl Invites {
             host_name: host.name.to_string(),
             np,
             displays,
+            door: match pf_paths::seat::role().is_door() {
+                true => Some(Arc::new(LiveSeats)),
+                false => None,
+            },
             changed: Notify::new(),
+            asks: Mutex::default(),
         };
         invites.sweep(&mut invites.state());
         SHARING_UNTIL.store(invites.state().sharing_until(), Ordering::Relaxed);

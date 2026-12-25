@@ -142,6 +142,8 @@ pub(crate) const SCOPES: &[(&str, &str, Scope)] = &[
     ("GET", "/api/v1/invites", Scope::Box),
     ("POST", "/api/v1/invites", Scope::Box),
     ("DELETE", "/api/v1/invites/{id}", Scope::Box),
+    // The box's host calls it on a seat's host with that host's admin token.
+    ("POST", "/api/v1/invites/path", Scope::Box),
     (
         "POST",
         "/api/v1/invites/{id}/knocks/{knock}/approve",

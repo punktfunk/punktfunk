@@ -204,6 +204,46 @@ The box keeps a copy of the list so it can show these titles too:
 `?as=` and the door's answer to a device list those rows, marked `own`, with no launch. The box
 refuses to start one, with the same sentence a title gets that this desktop can't start.
 
+## A path for an invited device
+
+A friend's device reaches the box through an
+[invite](/docs/how-it-works#a-friend-outside-your-network): both routers are open for the box's
+port and for nothing else. A seat host answers on a port of its own. So before the box's host
+redirects such a device, it has the seat host open a path.
+
+```mermaid The seat host opens a path, then the box's host redirects
+sequenceDiagram
+  participant D as Friend's device
+  participant B as Box host
+  participant S as Seat host
+  participant I as Invite server
+  D->>B: ClientHello, a profile with a seat
+  B->>S: POST invites/path
+  S->>I: Hello
+  I-->>S: Cookie, with the seat host's public address
+  S->>D: Punch, for 5 seconds
+  S-->>B: that address
+  B-->>D: Redirect to that address
+  D->>S: ClientHello, from the socket that reached the box
+```
+
+- The box's host asks only for a device whose certificate it approved or let in through an
+  invite, and whose connection comes from a public IPv4 address. Every other device gets the
+  plain `Redirect`. A browser is never asked for.
+- The ask is `POST /api/v1/invites/path` on the seat host's loopback API. Its body names the
+  invite server's address (`server`), the device's address (`device`) and the punch tag of the
+  device's knock (`tag`). The answer's `addr` is the seat host's public address. Any other host
+  answers `invite_path_not_seat`.
+- The seat host sends `Hello` from the socket it serves QUIC on and reads its address from the
+  `Cookie`. It registers nothing at the invite server. Without a `Cookie` within 2 seconds it
+  answers `invite_path_no_answer`.
+- The box's host asks again every 500 ms, for 8 seconds, or 15 when this connect started the
+  seat. Without a path by then it refuses the connect as it does for a seat that is unavailable:
+  a redirect to a closed port would only time out.
+- The `Redirect` carries that address and port. The client dials it on the socket its join
+  opened and doesn't join again.
+- A seat host makes no invites of its own: making one answers `invite_seats`.
+
 ## Not a host of its own to clients
 
 A seat host never advertises over mDNS, whatever `PUNKTFUNK_MDNS` says. Its `Welcome` carries

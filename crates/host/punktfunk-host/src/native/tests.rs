@@ -3,6 +3,7 @@ use punktfunk_core::quic::v2::msg::V2Message;
 
 #[cfg(target_os = "linux")]
 mod invite;
+mod invite_seat;
 #[cfg(target_os = "linux")]
 mod vr;
 #[cfg(target_os = "linux")]
@@ -2504,6 +2505,38 @@ fn spawn_logged_host(
     })
 }
 
+/// What the threads of a [`spawn_logged_host`] log, as text.
+#[derive(Clone, Default)]
+struct Lines(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Lines {
+    /// The logger that writes here what is at `level` or above.
+    fn logger(&self, level: tracing::Level) -> tracing::Dispatch {
+        let writer = self.clone();
+        tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_max_level(level)
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        )
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
 /// Paired-store temp path; the shared-`np` hosts persist through it.
 fn access_store_path(tag: &str) -> std::path::PathBuf {
     crate::test_support::scratch().join(format!("pf-access-{tag}.json"))
@@ -4089,7 +4122,11 @@ enum Sends {
 /// a `Pending`.
 #[derive(Debug, PartialEq)]
 enum Heard {
-    Redirect { port: u16, pin: String },
+    Redirect {
+        addr: String,
+        port: u16,
+        pin: String,
+    },
     Played,
     Closed(punktfunk_core::reject::RejectReason, String, Option<String>),
     Held,
@@ -4189,8 +4226,8 @@ async fn dial_until(
         );
         let to = msg::decode::<msg::Redirect>(ty, &body).unwrap();
         left(conn, ep).await;
-        let (port, pin) = (to.port, to.pin);
-        return (pendings, Heard::Redirect { port, pin });
+        let (addr, port, pin) = (to.addr, to.port, to.pin);
+        return (pendings, Heard::Redirect { addr, port, pin });
     }
     let ac = match conn.closed().await {
         quinn::ConnectionError::ApplicationClosed(ac) => ac,
@@ -4309,6 +4346,7 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
         })
     };
     let to = |port| Heard::Redirect {
+        addr: String::new(),
         port,
         pin: "5eed".repeat(16),
     };
@@ -4549,26 +4587,8 @@ fn a_wrong_password_never_reaches_a_log_or_an_error() {
     use punktfunk_core::quic::v2::features::FeatureSet;
     use punktfunk_core::quic::v2::registry::{FEATURE_PROFILES, FEATURE_PROFILE_UNLOCK};
 
-    #[derive(Clone, Default)]
-    struct Lines(Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for Lines {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     let lines = Lines::default();
-    let writer = lines.clone();
-    let logs = tracing::Dispatch::new(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish(),
-    );
+    let logs = lines.logger(tracing::Level::TRACE);
     let secret = "Pf-n0t-H1s-pa55word";
     let store = access_store_path("person-logs");
     let _ = std::fs::remove_file(&store);
@@ -4597,7 +4617,7 @@ fn a_wrong_password_never_reaches_a_log_or_an_error() {
     host.join().unwrap().unwrap();
     let _ = std::fs::remove_file(&store);
 
-    let said = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    let said = lines.text();
     assert!(
         said.contains("profile unlock answered"),
         "the log was captured: {said}"
@@ -4712,6 +4732,7 @@ fn dial_host(
 /// The kid's seat as a redirect from `port` names it.
 fn kid_seat(port: u16) -> Heard {
     Heard::Redirect {
+        addr: String::new(),
         port: port + 1000,
         pin: "5eed".repeat(16),
     }

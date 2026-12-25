@@ -15,7 +15,10 @@
 # Needs Docker, and in PF_RIG_BIN (default target-linux/debug) Linux builds of `punktfunk-host`,
 # `punktfunk` and `punktfunk-invite-server`, the last from its own repository. PF_RIG_IMAGE is an
 # image they run in, with curl and python3. It also needs `ip` and `nft`: in the image, or as
-# programs in PF_RIG_TOOLS (default target-linux/rig-tools/bin).
+# programs in PF_RIG_TOOLS (default target-linux/rig-tools/bin). PF_RIG_NAME names the container.
+#
+# Case 10 puts a box with a seat behind router A: a door, and its owner's host on a port of its own.
+# scripts/invite-rig-seats.py starts that host and stands in for the seat supervisor.
 #
 # Each case leaves the output of the host and of the CLI in target-linux/rig-logs/case-<n>/. Exits
 # 1 when a case ends another way than expected. A privileged container, so never a CI gate.
@@ -28,8 +31,8 @@ if [ "${PF_RIG_INSIDE:-}" != 1 ]; then
   REPO=$(cd "$(dirname "$0")/.." && pwd)
   OUT=$REPO/target-linux/rig-logs
   mkdir -p "$OUT"
-  exec docker run --rm --pull never --privileged --network none \
-    -v "$REPO/scripts/invite-rig.sh":/rig.sh:ro \
+  exec docker run --rm --name "${PF_RIG_NAME:-pf-invite-rig}" --pull never --privileged --network none \
+    -v "$REPO/scripts/invite-rig.sh":/rig.sh:ro -v "$REPO/scripts/invite-rig-seats.py":/seats.py:ro \
     -v "${PF_RIG_BIN:-$REPO/target-linux/debug}":/bins:ro \
     -v "${PF_RIG_TOOLS:-$REPO/target-linux/rig-tools}":/tools:ro \
     -v "$OUT":/out -e PF_RIG_INSIDE=1 \
@@ -147,12 +150,13 @@ start_server() {
 }
 
 # A join opens no screen, but the host turns every connect away while it finds no desktop. Pinned
-# to gamescope, which it starts itself for a stream, it needs none. start_host [compositor]
+# to gamescope, which it starts itself for a stream, it needs none. start_host [VAR=value ...],
+# as a door with DOOR=--door
 start_host() {
   mkdir -p /tmp/host
   ip netns exec host env -i PATH="$PATH" HOME=/tmp/host PUNKTFUNK_MGMT_TOKEN=rig NO_COLOR=1 \
-    PUNKTFUNK_COMPOSITOR="${1-gamescope}" RUST_LOG=info,punktfunk_host::invites=debug \
-    punktfunk-host serve --no-mdns >> /out/host.log 2>&1 &
+    PUNKTFUNK_COMPOSITOR=gamescope RUST_LOG=info,punktfunk_host::invites=debug "$@" \
+    punktfunk-host serve --no-mdns ${DOOR:-} >> /out/host.log 2>&1 &
   HOST=$!
   for _ in $(seq 60); do
     if api GET /invites >/dev/null 2>&1; then return; fi
@@ -161,6 +165,8 @@ start_host() {
   done
   say "the host's management API does not answer"; tail -40 /out/host.log; exit 1
 }
+stop_host() { kill $HOST; wait $HOST || true; }
+use_server() { api PATCH /host/settings "{\"invite_server\":\"33.0.0.7:$PORT\"}" >/dev/null; }
 
 # api <method> <path> [body]
 api() {
@@ -266,18 +272,64 @@ case_8() { # the friend moves to another network
 }
 
 case_9() { # the host lets the friend in, then refuses the session: it has no desktop
-  kill $HOST; wait $HOST || true
-  start_host ""
+  stop_host
+  start_host PUNKTFUNK_COMPOSITOR=
   new_invite; asks first; decide approve; ends
   check "the session is refused" says '"reject":"setup-failed"'
   join second; ends
   check "refused again" says '"reject":"setup-failed"'
   if says '"waiting"'; then bad "without an approval"; else ok "without an approval"; fi
-  kill $HOST; wait $HOST || true
+  stop_host
   start_host
 }
 
-cleanup() { kill ${HOST:-} ${SERVER:-} 2>/dev/null || true; }
+# drop_at_a <nft match>: router A drops the packets that match. A second call replaces the first.
+drop_at_a() {
+  in_ns routerA nft -f - <<RULES
+add table ip drops
+delete table ip drops
+table ip drops {
+  chain forward { type filter hook forward priority 1; policy accept;
+    $1 drop; }
+}
+RULES
+}
+
+case_10() { # a box with a seat: its door lets the friend in, then sends them to the seat's host
+  local seat=/out/$CASE/seat.log at
+  stop_host
+  ip netns exec host python3 /seats.py > "$seat" 2>&1 &
+  SEATS=$!
+  until_ok 60 "the seat's host is up" [ -S /run/punktfunk/seats.sock ] || return
+  DOOR=--door start_host PUNKTFUNK_COMPOSITOR= PUNKTFUNK_CONFIG_DIR=/var/lib/punktfunk \
+    PUNKTFUNK_LIBRARY_DIR=/var/lib/punktfunk-seats/library
+  use_server
+
+  new_invite; gets_in
+  at=$(sed -n 's/.*client connected peer=\(32\.0\.0\.2:[0-9]*\)$/\1/p' /out/host.log | tail -1)
+  note "the door saw the friend at $at"
+  check "the seat's host opened a path to it" \
+    grep -q "path opened for an invited device device=$at addr=31.0.0.2:9779" "$seat"
+  check "the friend was sent there" says "redirected to another host.* addr=31.0.0.2 port=9779"
+  check "the seat's host saw the friend at the same address" \
+    grep -q "client connected peer=$at" "$seat"
+
+  # The seat's host learns its outer port, but router A never sees it send to the friend.
+  drop_at_a "udp sport 9779 ip daddr 32.0.0.2 ct state new"
+  join unpunched; ends
+  check "without its packets the friend times out" says '"kind":"timeout"'
+  check "the seat's host never saw it" [ "$(grep -c "client connected" "$seat")" = 1 ]
+
+  # The seat's host can't learn its outer port.
+  drop_at_a "udp sport 9779 ip daddr 33.0.0.7"
+  join no-path; ends
+  check "without a path the seat is unavailable" says '"reject":"seat-unavailable"'
+
+  stop_host; kill $SEATS; wait $SEATS || true
+  start_host
+}
+
+cleanup() { kill ${HOST:-} ${SERVER:-} ${SEATS:-} 2>/dev/null || true; }
 trap cleanup EXIT
 
 ip netns add rig-check && ip netns del rig-check && nft --version >/dev/null
@@ -285,9 +337,9 @@ mkdir -p /out/probe; : > /out/probe/result.txt; : > /out/server.log; : > /out/ho
 network
 say "routers"; verify_routers
 start_server; start_host
-api PATCH /host/settings "{\"invite_server\":\"33.0.0.7:$PORT\"}" >/dev/null
+use_server
 
-for n in ${*:-1 2 3 4 5 6 7 8 9}; do
+for n in ${*:-1 2 3 4 5 6 7 8 9 10}; do
   CASE=case-$n; mkdir -p "/out/$CASE"; : > "/out/$CASE/result.txt"
   from=$(wc -l < /out/host.log)
   nat routerA ordinary; nat routerB ordinary; plug friend routerB 2 10

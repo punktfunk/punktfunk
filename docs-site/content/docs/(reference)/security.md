@@ -103,6 +103,9 @@ You pick the server: Punktfunk's, or [one you run](/docs/run-an-invite-server).
 | A random invite id | Device names and certificate fingerprints: they pass through encrypted with a key from the secret |
 | When an invite opened and when a device asked to join | Whether you let the device in |
 
+On a host with seats, the host of the seat a friend plays on also asks the server for its public
+address, once per connect. The server answers that packet and keeps nothing of it.
+
 It keeps this in memory only, for 60 seconds after the last message, and writes no address to a
 log. An attacker who takes the server over can refuse service and learn which addresses met and
 when. They can't read or change a stream, and they can't let anyone into your host.

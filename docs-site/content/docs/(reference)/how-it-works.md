@@ -110,6 +110,12 @@ What the two ends tell each other through the server is encrypted with a key fro
 which the server never gets. The opening lasts as long as the connection, so each later connect
 goes through the same steps; your approval is only needed once while the device's access lasts.
 
+On a host with [seats](/docs/profiles#what-a-seat-can-do), a friend who picks a seat's profile is
+sent on to that seat's host, which answers on a port of its own. Before the host sends them there,
+the seat's host asks the server for its public address and sends to the friend's device, so the
+routers open for that port too. The device then connects to the seat from the same port it reached
+the host from.
+
 This works over IPv4 through ordinary home routers. A router or carrier that picks a new port for
 every destination breaks step 3, and there is no relay to fall back on. How to invite someone:
 [Friends over the internet](/docs/friends-over-the-internet).

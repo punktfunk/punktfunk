@@ -141,6 +141,7 @@ fn every_route_is_classified_for_the_plugin_and_cert_lanes() {
         ("GET", "/api/v1/invites", false, false),
         ("POST", "/api/v1/invites", false, false),
         ("DELETE", "/api/v1/invites/{id}", false, false),
+        ("POST", "/api/v1/invites/path", false, false),
         (
             "POST",
             "/api/v1/invites/{id}/knocks/{knock}/approve",
@@ -801,6 +802,7 @@ fn every_route_has_a_side_on_the_door() {
         ("GET", "/api/v1/invites", true),
         ("POST", "/api/v1/invites", true),
         ("DELETE", "/api/v1/invites/{id}", true),
+        ("POST", "/api/v1/invites/path", true),
         ("POST", "/api/v1/invites/{id}/knocks/{knock}/approve", true),
         ("POST", "/api/v1/invites/{id}/knocks/{knock}/deny", true),
         ("GET", "/api/v1/profiles", true),

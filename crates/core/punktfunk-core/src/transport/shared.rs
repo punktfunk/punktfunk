@@ -245,6 +245,8 @@ pub struct ClientMedia {
     qos: Mutex<Option<super::QosFlow>>,
     /// The demux queue's sending end, for [`Self::waker`].
     wake: SyncSender<RecvBatch>,
+    /// The thread that owns every read, for [`Self::release`].
+    reader: std::thread::JoinHandle<()>,
 }
 
 /// Connect the socket to its host again on a fresh route, so XNU picks the source address for
@@ -335,6 +337,26 @@ impl ClientMedia {
         move || stats.reconnect_soon()
     }
 
+    /// Frees the socket for another endpoint toward another host, on a clone the caller holds.
+    /// The reader has ended when this returns, after [`WAIT`] at most: quinn may still hold its
+    /// side to drain a connection, and reads nothing more. On Apple this undoes the connect of
+    /// [`Self::set_host`], which every clone shares.
+    pub(crate) fn release(self) {
+        self.stats.stop.store(true, Ordering::Relaxed);
+        let _ = self.reader.join();
+        #[cfg(target_vendor = "apple")]
+        {
+            let mut peer = self.peer.lock().unwrap_or_else(|e| e.into_inner());
+            *peer = None;
+            // A datagram socket disconnects on a null address, and the call returns an error
+            // all the same (connect(2)).
+            let _ = self.socket.connect((std::net::Ipv4Addr::UNSPECIFIED, 0));
+            if self.socket.peer_addr().is_ok() {
+                tracing::warn!("shared socket stays connected");
+            }
+        }
+    }
+
     /// The shared socket, for its buffer and drop figures. Never read from it: the demux
     /// thread owns its receive side.
     pub fn try_clone_socket(&self) -> std::io::Result<UdpSocket> {
@@ -382,7 +404,7 @@ pub(crate) fn client_socket_on(
         peer: peer.clone(),
     };
     // As urgent as the pump it feeds: a descheduled reader is socket drops the link never had.
-    std::thread::Builder::new()
+    let reader = std::thread::Builder::new()
         .name("punktfunk-demux".into())
         .spawn(move || {
             crate::client::pin_thread_user_interactive();
@@ -404,6 +426,7 @@ pub(crate) fn client_socket_on(
             peer,
             qos: Mutex::new(None),
             wake: tx,
+            reader,
         },
     ))
 }
@@ -1705,6 +1728,40 @@ mod tests {
         // A connected socket's kernel drops them before the demux counts them.
         let counted = if cfg!(target_vendor = "apple") { 0 } else { 10 };
         assert_eq!(media.stats().foreign.load(Ordering::Relaxed), counted);
+    }
+
+    /// A released socket has no reader left, though the endpoint and its connection live on: its
+    /// clone reads what a stranger sends and answers it, also where the socket was connected.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_released_socket_serves_another_host() {
+        let (_server, _socket, _client, media, _host_conn, _client_conn) = pair().await;
+        let clone = media.try_clone_socket().unwrap();
+        let at = ("127.0.0.1", clone.local_addr().unwrap().port());
+        tokio::task::spawn_blocking(|| media.release())
+            .await
+            .unwrap();
+        assert!(clone.peer_addr().is_err(), "still connected");
+        let stranger = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let me = stranger.local_addr().unwrap();
+        let two = Some(Duration::from_secs(2));
+        clone.set_nonblocking(false).unwrap();
+        clone.set_read_timeout(two).unwrap();
+        stranger.set_read_timeout(two).unwrap();
+        let mut buf = [0; 2048];
+        for i in 0..20u8 {
+            stranger.send_to(&[i], at).unwrap();
+            // What the old host still sends comes in between.
+            let got = loop {
+                let (n, from) = clone.recv_from(&mut buf).unwrap();
+                if from == me {
+                    break buf[..n].to_vec();
+                }
+            };
+            assert_eq!(got, [i], "another reader took a datagram");
+            clone.send_to(&got, me).unwrap();
+            let (n, from) = stranger.recv_from(&mut buf).unwrap();
+            assert_eq!((&buf[..n], from.port()), (&[i][..], at.1));
+        }
     }
 
     /// A NAT between client and host whose outside address changes on [`Self::rebind`]. The

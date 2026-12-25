@@ -2,8 +2,8 @@
 //!
 //! On one IPv4 socket the device sends its knock through the invite server, waits for the
 //! host's answer, then both ends punch. The routers' openings belong to that socket, so the
-//! QUIC endpoint is built on it. Every connect joins again; the rejoin token of an earlier one
-//! spares the operator a second approval.
+//! QUIC endpoint is built on it, and so is the one a redirect to a seat host needs. Every
+//! connect joins again; the rejoin token of an earlier one spares the operator a second approval.
 //!
 //! The server sees both ends' addresses and a sealed knock it can't read. Whoever holds the
 //! link can answer in the host's place, so nothing here proves the host: the pinned dial does.
@@ -92,6 +92,17 @@ pub(super) struct Path {
     pub(super) socket: std::net::UdpSocket,
     pub(super) host: SocketAddr,
     pub(super) joined: Joined,
+}
+
+impl Path {
+    /// The same path once more: both sockets are one, so only one of them may be read.
+    pub(super) fn try_clone(&self) -> std::io::Result<Path> {
+        Ok(Path {
+            socket: self.socket.try_clone()?,
+            host: self.host,
+            joined: self.joined.clone(),
+        })
+    }
 }
 
 /// Joins the host of `invite` as the device `p` describes. The host's first answer is due by

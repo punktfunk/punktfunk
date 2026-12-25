@@ -542,12 +542,12 @@ pub struct ConnectParams {
     pub host: String,
     pub port: u16,
     /// Reach the host through this invite: join first, then dial the address the join found,
-    /// never `host` and `port`. Needs a host pin in `pq`, which names the host in
-    /// [`NativeClient::host_fingerprint`], and runs on the ML-DSA-87 certificates alone: `pin` is
-    /// not read. `on_pending` reports the operator's decision, which may take 10
-    /// minutes; `timeout` covers the way to the host's first answer, then the dial. A server
-    /// that doesn't know the invite has 30 s to learn it. [`NativeClient::joined`] has what to
-    /// keep.
+    /// never `host` and `port`. A redirect to a seat host is dialed from the same socket. Needs
+    /// a host pin in `pq`, which names the host in [`NativeClient::host_fingerprint`], and runs
+    /// on the ML-DSA-87 certificates alone: `pin` is not read. `on_pending` reports the
+    /// operator's decision, which may take 10 minutes; `timeout` covers the way to the host's
+    /// first answer, then each dial. A server that doesn't know the invite has 30 s to learn it.
+    /// [`NativeClient::joined`] has what to keep.
     pub invite: Option<Invite>,
     /// Asked-for size; the host answers in [`NativeClient::mode`].
     pub mode: Mode,
