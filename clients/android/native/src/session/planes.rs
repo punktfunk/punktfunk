@@ -954,7 +954,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadCue<'loc
     env.with_env(|env| -> jni::errors::Result<jboolean> {
         let speaker = speaker_percent.clamp(0, 100) as f32 / 100.0;
         Ok(
-            crate::feel::parse(&key.try_to_string(env)?).is_some_and(|feel| {
+            pf_client_core::haptics::Feel::from_key(&key.try_to_string(env)?).is_some_and(|feel| {
                 crate::pad_audio::play_cue(crate::feel::pad_pcm(&feel, coils, speaker))
             }),
         )

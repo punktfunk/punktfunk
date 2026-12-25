@@ -265,7 +265,8 @@ const SHELL_MOTOR_FLOOR_MS: u16 = 20;
 /// A cue for a shell that plays haptics itself: `cue` is [`MenuPulse::name`], `hands` is
 /// `"pad"` or `"body"`, `pan` runs from -1 (left hand) to 1. `beats` are for a player that
 /// takes a strength `i` and a sharpness `s`; `motors` are the same cue for one that drives a
-/// heavy `low` and a light `high` motor. Times are ms, levels 0..=1.
+/// heavy `low` and a light `high` motor. Times are ms, levels 0..=1. `key` is [`Feel::key`],
+/// for a player that asks for the cue's PCM.
 ///
 /// [`MenuPulse::name`]: pf_client_core::menu_nav::MenuPulse::name
 fn feel_json(feel: &Feel) -> String {
@@ -296,10 +297,11 @@ fn feel_json(feel: &Feel) -> String {
         Hands::Body => "body",
     };
     format!(
-        r#"{{"feel":{{"cue":"{}","hands":"{}","pan":{:.1},"beats":[{}],"motors":[{}]}}}}"#,
+        r#"{{"feel":{{"cue":"{}","hands":"{}","pan":{:.1},"key":"{}","beats":[{}],"motors":[{}]}}}}"#,
         feel.cue.name(),
         hands,
         feel.pan,
+        feel.key(),
         beats.join(","),
         motors.join(",")
     )
@@ -978,7 +980,7 @@ mod tests {
         assert_eq!(
             Event::Feel(step).to_json(),
             concat!(
-                r#"{"feel":{"cue":"move","hands":"pad","pan":-1.0,"#,
+                r#"{"feel":{"cue":"move","hands":"pad","pan":-1.0,"key":"move 0 -1 1","#,
                 r#""beats":[{"at":0,"len":0,"i":0.450,"s":0.750}],"#,
                 r#""motors":[{"at":0,"ms":30,"low":0.000,"high":0.202}]}}"#
             )

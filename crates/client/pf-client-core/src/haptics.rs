@@ -56,6 +56,35 @@ impl Feel {
             gain: 1.0,
         }
     }
+
+    /// The feel in one word per field: the cue, an adjusted value's percent, the pan, the gain.
+    /// A shell in another language gets it with each cue and hands it back for the PCM or the
+    /// pulses only this module renders.
+    pub fn key(&self) -> String {
+        let percent = match self.cue {
+            MenuPulse::Adjust(percent) => percent,
+            _ => 0,
+        };
+        format!("{} {percent} {} {}", self.cue.name(), self.pan, self.gain)
+    }
+
+    /// The feel a [`Feel::key`] names. The shell picked an actuator of the controller, so
+    /// `hands` is always the pad.
+    pub fn from_key(key: &str) -> Option<Feel> {
+        let mut words = key.split(' ');
+        let name = words.next()?;
+        let percent = words.next()?.parse().ok()?;
+        let cue = match MenuPulse::ALL.into_iter().find(|c| c.name() == name)? {
+            MenuPulse::Adjust(_) => MenuPulse::Adjust(percent),
+            cue => cue,
+        };
+        Some(Feel {
+            cue,
+            hands: Hands::Pad,
+            pan: words.next()?.parse().ok()?,
+            gain: words.next()?.parse().ok()?,
+        })
+    }
 }
 
 const fn click(at_ms: u16, intensity: f32, sharpness: f32) -> Beat {
@@ -476,6 +505,21 @@ mod tests {
     fn peak(pcm: &[f32], channel: usize) -> f32 {
         let side = pcm.iter().skip(channel).step_by(2);
         side.fold(0.0, |top, s| top.max(s.abs()))
+    }
+
+    /// Every cue comes back from its key as it went, whatever its pan and gain.
+    #[test]
+    fn a_key_names_its_cue() {
+        for cue in MenuPulse::ALL {
+            let feel = Feel {
+                gain: 0.6,
+                ..left(cue)
+            };
+            assert_eq!(Feel::from_key(&feel.key()), Some(feel));
+        }
+        assert_eq!(Feel::pad(MenuPulse::Move).key(), "move 0 0 1");
+        assert_eq!(Feel::from_key(""), None);
+        assert_eq!(Feel::from_key("wobble 0 0 1"), None);
     }
 
     /// Every cue has beats in time order, inside the scales, done within 400 ms.
