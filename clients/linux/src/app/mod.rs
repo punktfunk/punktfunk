@@ -690,13 +690,8 @@ impl SimpleComponent for AppModel {
                         match c.on_pending() {
                             Pending::Starting => {
                                 let line = starting_line(&host.name);
-                                gate::present_wait(
-                                    &self.window,
-                                    &flight.waiting,
-                                    &line,
-                                    None,
-                                    cancel,
-                                );
+                                let dialog = adw::AlertDialog::new(Some(&line), None);
+                                gate::present_wait(&self.window, &flight.waiting, dialog, cancel);
                             }
                             Pending::Approval => {
                                 gate::present_waiting(

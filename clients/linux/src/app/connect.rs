@@ -416,13 +416,11 @@ impl AppModel {
                 // A host joined for the first time has no card to show the connect on.
                 if let Some(name) = joining {
                     let child = child.clone();
-                    gate::present_wait(
-                        &self.window,
-                        &flight.waiting,
-                        &client::dial_connecting_to(&name),
-                        None,
-                        move || child.terminate(DISCONNECT_GRACE),
-                    );
+                    let line = client::dial_connecting_to(&name);
+                    let dialog = adw::AlertDialog::new(Some(&line), None);
+                    gate::present_wait(&self.window, &flight.waiting, dialog, move || {
+                        child.terminate(DISCONNECT_GRACE)
+                    });
                 }
                 flight.slot = Slot::Session(child, None);
                 flight.connect = Some(connect);

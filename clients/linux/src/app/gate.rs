@@ -348,50 +348,63 @@ fn present_leading(window: &adw::ApplicationWindow, dialog: &adw::AlertDialog, l
 /// The "Waiting for approval" dialog over `window`, filed in `waiting_slot`; its Cancel runs
 /// `on_cancel`. `close()` emits the close response, so whoever closes it disconnects the
 /// handler first ([`super::connect::Flight::close_waiting`]). It shows the code the host's
-/// operator sees beside this device: a small check for one who is at hand, and large for one
-/// who sent an invite, who has to be sent it.
-pub(super) fn present_waiting(
+/// operator sees beside this device: a small check for one who is at hand, and large with a Copy
+/// button for one who sent an invite, who has to be sent it.
+pub fn present_waiting(
     window: &adw::ApplicationWindow,
     waiting_slot: &WaitingSlot,
     host: &HostTarget,
     identity: &(String, String),
     on_cancel: impl Fn() + 'static,
 ) -> adw::AlertDialog {
-    let send = (host.invite.as_ref()).map(|i| i.join_words(&host.name).send_code.to_string());
-    let invited = send.is_some();
-    let body = send.unwrap_or_else(|| client::dial_approve_no_pin(&host.name));
-    let waiting = present_wait(
-        window,
-        waiting_slot,
-        client::pair_waiting_for_approval(),
-        Some(&body),
-        on_cancel,
-    );
+    let words = (host.invite.as_ref()).map(|i| i.join_words(&host.name));
+    let body = match &words {
+        Some(w) => format!("{}\n\n{}", w.send_code, w.starts_itself),
+        None => client::dial_approve_no_pin(&host.name),
+    };
+    let waiting = adw::AlertDialog::new(Some(client::pair_waiting_for_approval()), Some(&body));
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    waiting.set_extra_child(Some(&content));
     if let Some(code) = trust::approval_code(host, identity) {
         let said = client::pair_device_code(&code);
-        let label = gtk::Label::new(Some(if invited { &code } else { &said }));
-        label.add_css_class("monospace");
-        label.set_halign(gtk::Align::Center);
-        if invited {
-            label.add_css_class("title-1");
+        let label = gtk::Label::new(Some(&said));
+        content.append(&label);
+        if let Some(words) = words {
+            label.set_text(&code);
+            label.set_css_classes(&["title-1", "numeric"]);
             label.set_selectable(true);
             label.update_property(&[gtk::accessible::Property::Label(&said)]);
+            let copy = gtk::Button::builder()
+                .label(words.copy_code)
+                .halign(gtk::Align::Center)
+                .css_classes(["pill"])
+                .build();
+            // The dialog dims the window's toasts, so the button itself says that it copied.
+            copy.connect_clicked(move |b| {
+                b.clipboard().set_text(&code);
+                b.set_label(words.code_copied);
+            });
+            content.append(&copy);
+            // The selectable code takes the focus otherwise, and Enter there is Cancel.
+            waiting.set_focus(Some(&copy));
+        } else {
+            label.add_css_class("monospace");
         }
-        waiting.set_extra_child(Some(&label));
     }
-    waiting
+    let spinner = adw::Spinner::new();
+    spinner.set_size_request(32, 32);
+    content.append(&spinner);
+    present_wait(window, waiting_slot, waiting, on_cancel)
 }
 
-/// A wait dialog with `heading`, `body` and Cancel, filed in `waiting_slot` as
-/// [`present_waiting`] files its own.
+/// Gives the wait dialog `waiting` its Cancel, files it in `waiting_slot` as [`present_waiting`]
+/// says, and presents it.
 pub(super) fn present_wait(
     window: &adw::ApplicationWindow,
     waiting_slot: &WaitingSlot,
-    heading: &str,
-    body: Option<&str>,
+    waiting: adw::AlertDialog,
     on_cancel: impl Fn() + 'static,
 ) -> adw::AlertDialog {
-    let waiting = adw::AlertDialog::new(Some(heading), body);
     waiting.add_responses(&[("cancel", common::common_cancel())]);
     waiting.set_close_response("cancel");
     let handler = waiting.connect_response(Some("cancel"), move |_, _| on_cancel());
@@ -463,4 +476,58 @@ fn request_access(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::connect::Flight;
+
+    /// The wait on an invite follows the "Connecting…" one. It puts the focus on its Copy button,
+    /// so Enter copies the code exactly as it is displayed and the button says so.
+    #[test]
+    #[ignore = "needs a Wayland/X display"]
+    fn the_join_code_copies_as_displayed() {
+        assert!(gtk::init().is_ok() && adw::init().is_ok(), "no display");
+        // A dialog takes its focus a few frames after it is presented.
+        let settle = || {
+            for _ in 0..50 {
+                while glib::MainContext::default().iteration(false) {}
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let content = gtk::Button::with_label("a host");
+        let window = adw::ApplicationWindow::builder().content(&content).build();
+        window.present();
+        settle();
+        let mut host = HostTarget::typed("Desk".into(), "10.0.0.2".into(), 9777);
+        host.invite = Some(Box::new(trust::HostInvite {
+            server: "a.example".into(),
+            secret: [0; 10],
+            pq: [0; 32],
+            rejoin: None,
+            ended: false,
+        }));
+        let identity = (String::new(), String::new());
+        let flight = Flight::default();
+        let connecting = adw::AlertDialog::new(Some("Connecting"), None);
+        present_wait(&window, &flight.waiting, connecting, || {});
+        settle();
+        flight.close_waiting();
+        let waiting = present_waiting(&window, &flight.waiting, &host, &identity, || {});
+        settle();
+
+        let button = gtk::prelude::RootExt::focus(&window)
+            .and_downcast::<gtk::Button>()
+            .expect("a button has the focus");
+        assert_eq!(button.label().as_deref(), Some(client::join_copy_code()));
+        button.emit_clicked();
+        assert_eq!(button.label().as_deref(), Some(client::join_code_copied()));
+        let copied = button.clipboard().content().expect("a copied text");
+        let copied = copied.value(glib::Type::STRING).unwrap();
+        let shown = (waiting.extra_child().unwrap().first_child())
+            .and_downcast::<gtk::Label>()
+            .expect("the code's label");
+        assert_eq!(copied.get::<String>().unwrap(), shown.text().as_str());
+    }
 }
