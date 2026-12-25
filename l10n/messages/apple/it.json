@@ -304,6 +304,10 @@
 	"apple_vr_headset_left": "Lo streaming VR è terminato — il visore è stato scollegato",
 	"apple_vr_display_unavailable": "Impossibile mostrare lo streaming nel visore. Controlla che il suo display sia acceso e non duplicato.",
 	"apple_vr_host_plain": "{host} non ha avviato lo streaming VR",
+	"apple_vr_gaze_title": "Condividere con i giochi dove guardi?",
+	"apple_vr_gaze_body": "Un gioco VR può mostrare più nitida la zona che guardi. Mentre un gioco è in esecuzione, il tuo Mac invia all’host la direzione del tuo sguardo. I programmi su quel computer possono leggerla. Punktfunk non la memorizza.",
+	"apple_vr_gaze_share": "Condividi",
+	"apple_vr_gaze_dont_share": "Non condividere",
 	"apple_overlay_vr_missed": "aggiornamenti persi {value}",
 	"apple_overlay_vr_held": "fotogrammi trattenuti {value}",
 	"apple_overlay_vr_no_pose": "fotogrammi senza posa {value}"

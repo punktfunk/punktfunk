@@ -11,6 +11,7 @@
 //! valid but that is not finite, or a direction far from unit length, reads as `None`.
 
 use crate::psvr2::protocol::ParseError;
+use std::fmt;
 
 /// Size of one gaze report.
 pub const GAZE_REPORT_SIZE: usize = 0x148;
@@ -20,7 +21,7 @@ const RIGHT: usize = 164;
 const COMBINED: usize = 236;
 
 /// One eye as the headset measures it. `None` where the headset marks the value invalid.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Eye {
     /// Unit gaze direction in the tracking axes: +x right, +y up, -z forward.
     pub direction: Option<[f32; 3]>,
@@ -32,8 +33,20 @@ pub struct Eye {
     pub blink: Option<bool>,
 }
 
+/// Which values are there. A gaze is personal, so no value reaches a log.
+impl fmt::Debug for Eye {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Eye")
+            .field("direction", &self.direction.map(drop))
+            .field("origin_mm", &self.origin_mm.map(drop))
+            .field("pupil_diameter_mm", &self.pupil_diameter_mm.map(drop))
+            .field("blink", &self.blink.map(drop))
+            .finish()
+    }
+}
+
 /// A parsed gaze report.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Gaze {
     pub left: Eye,
     pub right: Eye,
@@ -43,8 +56,21 @@ pub struct Gaze {
     /// as a hint, not as the validity of the whole sample.
     pub valid: bool,
     /// Byte 272: Monado's `combined.timestamp`, a `u32` it reads as microseconds; GAV's low half
-    /// of an `int64` timestamp. Its relation to the pose clock is unknown.
+    /// of an `int64` timestamp. It runs on the clock of the headset's motion samples.
     pub timestamp_us: u32,
+}
+
+/// Which values are there, as in [`Eye`].
+impl fmt::Debug for Gaze {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Gaze")
+            .field("left", &self.left)
+            .field("right", &self.right)
+            .field("combined_direction", &self.combined_direction.map(drop))
+            .field("valid", &self.valid)
+            .field("timestamp_us", &self.timestamp_us)
+            .finish()
+    }
 }
 
 /// Parses one gaze report. Refuses a short packet or one without the `GS` signature.
@@ -154,6 +180,35 @@ mod tests {
         assert_eq!(g.timestamp_us, 1234);
     }
 
+    /// `Debug` of a whole report says which values are there and prints none, nor whether an eye
+    /// is closed.
+    #[test]
+    fn the_debug_of_a_gaze_report_holds_no_value() {
+        let eye = Eye {
+            direction: Some([0.123456, -0.234567, 0.345678]),
+            origin_mm: Some([31.456789, 2.567891, -9.678912]),
+            pupil_diameter_mm: Some(3.789123),
+            blink: Some(true),
+        };
+        let gaze = |blink| Gaze {
+            left: Eye { blink, ..eye },
+            right: eye,
+            combined_direction: Some([0.891234, 0.912345, -0.135791]),
+            valid: true,
+            timestamp_us: 7,
+        };
+        let (closed, open) = (gaze(Some(true)), gaze(Some(false)));
+        let said = format!("{eye:?} {closed:?} {eye:#?} {closed:#?}");
+        for digits in [
+            "123456", "234567", "345678", "456789", "567891", "678912", "789123", "891234",
+            "912345", "135791",
+        ] {
+            assert!(!said.contains(digits), "{digits}");
+        }
+        assert!(said.contains("combined_direction: Some(())"));
+        assert_eq!(format!("{closed:?}"), format!("{open:?}"));
+    }
+
     #[test]
     fn a_direction_near_unit_length_is_made_unit() {
         let mut b = report();
@@ -190,11 +245,15 @@ mod tests {
         }
     }
 
+    /// Sub-command 1 starts the stream and 2 stops it (`psvr2_protocol.h`). The Mac app sends these
+    /// bytes itself (`Psvr2Request` in `Psvr2Device.swift`).
     #[test]
-    fn the_gaze_enable_request_is_the_one_the_spike_sent() {
+    fn the_two_gaze_requests_are_these_bytes() {
         use crate::psvr2::protocol::{encode_control, report};
-        let bytes = encode_control(report::SET_GAZE_STREAM, 1, &[]).unwrap();
-        assert_eq!(bytes, [0x0C, 0, 1, 0, 0, 0, 0, 0]);
+        let request =
+            |subcommand| encode_control(report::SET_GAZE_STREAM, subcommand, &[]).unwrap();
+        assert_eq!(request(1), [0x0C, 0, 1, 0, 0, 0, 0, 0]);
+        assert_eq!(request(2), [0x0C, 0, 2, 0, 0, 0, 0, 0]);
     }
 
     #[test]

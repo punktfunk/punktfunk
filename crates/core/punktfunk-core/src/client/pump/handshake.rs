@@ -1601,6 +1601,7 @@ mod tests {
             orientation: [0.92, 0.0, 0.38, 0.0],
             predicted_ns: 1_234_567,
             range: crate::quic::v2::vr::DynamicRange::Sdr,
+            gaze_wanted: true,
         }
     }
 

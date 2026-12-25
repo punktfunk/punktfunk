@@ -16,8 +16,9 @@ pub mod speed;
 use crate::discovery::{self, Adverts, DiscoveryEvent};
 use crate::store::{Changed, Store};
 use crate::trust::{self, HostEdit, KnownHost, KnownHosts, Settings};
+use crate::widgets::lucide;
 use adw::prelude::*;
-pub(crate) use card::os_icon_name;
+pub(crate) use card::{host_face, os_icon_name};
 use gtk::{gio, glib};
 pub use model::Phase;
 use model::{Band, CardModel, Live, Preset, Status};
@@ -219,13 +220,8 @@ impl SimpleComponent for HostsPage {
             views,
             narrow,
         } = init;
-        let heading = |text: &str| {
-            let l = gtk::Label::new(Some(text));
-            l.add_css_class("heading");
-            l.set_halign(gtk::Align::Start);
-            l
-        };
-        let disc_heading = heading(client::hosts_section_discovered());
+        let disc_heading = section_heading(client::hosts_section_discovered());
+        disc_heading.set_margin_top(SECTION_GAP);
         // Bands of saved cards, redrawn as a whole when the models change.
         let saved = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let discovered = card_grid();
@@ -233,14 +229,15 @@ impl SimpleComponent for HostsPage {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
         content.set_margin_top(24);
         content.set_margin_bottom(24);
-        content.set_margin_start(12);
-        content.set_margin_end(12);
+        content.set_margin_start(9);
+        content.set_margin_end(9);
         content.append(&saved);
         content.append(&disc_heading);
         content.append(&discovered);
 
         let clamp = adw::Clamp::builder()
             .maximum_size(1200)
+            .tightening_threshold(1200)
             .child(&content)
             .build();
         let scrolled = gtk::ScrolledWindow::builder()
@@ -250,7 +247,7 @@ impl SimpleComponent for HostsPage {
 
         // No saved hosts AND nothing on the network → the whole page is the empty state.
         let empty = adw::StatusPage::builder()
-            .icon_name("network-workgroup-symbolic")
+            .icon_name(lucide::icon_name("monitor"))
             .title(client::hosts_empty_title())
             .description(client::hosts_empty_body())
             .build();
@@ -284,11 +281,11 @@ impl SimpleComponent for HostsPage {
         );
 
         let (header, bar) = crate::widgets::chrome::destination_header(&views, &narrow);
-        let add_host_btn = crate::widgets::lucide::button("plus");
+        let add_host_btn = lucide::button("plus");
         add_host_btn.set_tooltip_text(Some(client::hosts_add()));
         add_host_btn.set_action_name(Some("win.add-host"));
         header.pack_start(&add_host_btn);
-        let rescan_btn = crate::widgets::lucide::button("refresh-cw");
+        let rescan_btn = lucide::button("refresh-cw");
         rescan_btn.set_tooltip_text(Some(client::hosts_rescan_hint()));
         {
             let sender = sender.clone();
@@ -300,7 +297,7 @@ impl SimpleComponent for HostsPage {
         header.pack_end(&crate::widgets::chrome::primary_menu());
         if cfg!(feature = "console") {
             // The couch UI's front door, beside the page's other actions.
-            let console_btn = crate::widgets::lucide::button("gamepad-2");
+            let console_btn = lucide::button("tv");
             console_btn.set_tooltip_text(Some(desktop::desktop_console_ui_hint()));
             console_btn.set_action_name(Some("win.console"));
             header.pack_end(&console_btn);
@@ -431,6 +428,19 @@ impl SimpleComponent for HostsPage {
     }
 }
 
+/// The extra space above a section that follows another one.
+const SECTION_GAP: i32 = 12;
+
+/// A band's title, on the cards' left edge: a card sits 3px inside its FlowBoxChild.
+fn section_heading(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .css_classes(["heading"])
+        .halign(gtk::Align::Start)
+        .margin_start(3)
+        .build()
+}
+
 /// A FlowBox of cards. Clicks and Enter reach each child's own `activate` through the guarded
 /// bridge (bare, the two signals recurse until the stack overflows).
 fn card_grid() -> gtk::FlowBox {
@@ -500,7 +510,8 @@ fn arrange_menu(store: &Rc<Store>) -> (gtk::MenuButton, gio::SimpleAction, gio::
         menu.append_section(Some(title), &section);
     }
     let button = gtk::MenuButton::builder()
-        .child(&crate::widgets::lucide::row_icon("arrow-up-down"))
+        .child(&lucide::row_icon("arrow-up-down"))
+        .css_classes([lucide::IMAGE_BUTTON])
         .menu_model(&menu)
         .tooltip_text(client::hosts_arrange())
         .build();
@@ -570,25 +581,28 @@ impl HostsPage {
         while let Some(child) = w.saved.first_child() {
             w.saved.remove(&child);
         }
-        for band in bands {
-            let heading = gtk::Label::new(Some(
-                band.title
-                    .as_deref()
-                    .unwrap_or(client::hosts_section_saved()),
-            ));
-            heading.add_css_class("heading");
-            heading.set_halign(gtk::Align::Start);
+        // A grid fits its columns to its own widest card. One size for every card on the page
+        // gives all the grids the same columns.
+        let same = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        let build = |m: &CardModel| {
+            let card = card::build(m, presets, &self.identity, &self.sender);
+            same.add_widget(&card);
+            card
+        };
+        for (i, band) in bands.iter().enumerate() {
+            let title = band.title.as_deref();
+            let heading = section_heading(title.unwrap_or(client::hosts_section_saved()));
+            heading.set_margin_top(if i > 0 { SECTION_GAP } else { 0 });
             w.saved.append(&heading);
             let grid = card_grid();
             for m in &band.cards {
-                grid.append(&card::build(m, presets, &self.identity, &self.sender));
+                grid.append(&build(m));
             }
             w.saved.append(&grid);
         }
         w.discovered.remove_all();
         for m in discovered {
-            w.discovered
-                .append(&card::build(m, presets, &self.identity, &self.sender));
+            w.discovered.append(&build(m));
         }
         let (have_saved, have_disc) = (!bands.is_empty(), !discovered.is_empty());
         w.disc_heading.set_visible(have_disc);

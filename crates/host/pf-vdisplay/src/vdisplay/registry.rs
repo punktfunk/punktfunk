@@ -215,6 +215,12 @@ pub fn set_seat_game_mode(on: bool) {
     SEAT_GAME_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether this host serves a seat that is in Game Mode.
+#[cfg(target_os = "linux")]
+pub(crate) fn seat_game_mode() -> bool {
+    SEAT_GAME_MODE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The switch to the desktop: tear down the Game Mode display a disconnect left kept.
 #[cfg(target_os = "linux")]
 pub fn release_seat_game_mode() -> usize {

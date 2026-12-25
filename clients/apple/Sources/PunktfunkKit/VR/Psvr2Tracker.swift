@@ -167,6 +167,19 @@ public struct Psvr2Eye: Sendable, Equatable {
     }
 }
 
+/// Which values are there. A gaze is personal, so no value reaches a log.
+extension Psvr2Eye: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String {
+        let there = [
+            ("direction", direction != nil), ("originMM", originMM != nil),
+            ("pupilDiameterMM", pupilDiameterMM != nil), ("blink", blink != nil),
+        ]
+        return "Psvr2Eye(has: \(there.filter(\.1).map(\.0)))"
+    }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
 /// One gaze report.
 public struct Psvr2Gaze: Sendable, Equatable {
     public var left: Psvr2Eye
@@ -175,8 +188,38 @@ public struct Psvr2Gaze: Sendable, Equatable {
     public var combinedDirection: SIMD3<Float>?
     /// The headset's convergence flag: a hint, not the validity of the whole sample.
     public var valid: Bool
-    /// The headset's own microsecond stamp; its relation to the pose clock is unknown.
+    /// The headset's own microsecond stamp, on the clock of its motion samples.
     public var timestampUs: UInt32
+}
+
+/// Swift prints every field of a C struct too.
+extension PunktfunkPsvr2Eye: @retroactive CustomStringConvertible,
+    @retroactive CustomDebugStringConvertible, @retroactive CustomReflectable
+{
+    public var description: String { "PunktfunkPsvr2Eye(valid: \(valid))" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+/// As `PunktfunkPsvr2Eye`.
+extension PunktfunkPsvr2Gaze: @retroactive CustomStringConvertible,
+    @retroactive CustomDebugStringConvertible, @retroactive CustomReflectable
+{
+    public var description: String {
+        "PunktfunkPsvr2Gaze(left: \(left), right: \(right), combined_valid: \(combined_valid))"
+    }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+/// Which values are there, as in `Psvr2Eye`.
+extension Psvr2Gaze: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String {
+        "Psvr2Gaze(left: \(left), right: \(right), combined: \(combinedDirection != nil), "
+            + "valid: \(valid), timestampUs: \(timestampUs))"
+    }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
 }
 
 /// The headset's lens calibration: Monado's parameters, per eye an x and y offset, then per eye

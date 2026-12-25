@@ -52,8 +52,9 @@ pub(crate) fn here(account: &crate::profiles::OsAccount) -> bool {
     plays_here(pf_paths::seat::role(), ledger_seat(account).is_some())
 }
 
-/// Where `profile` plays for `asker`, one that isn't [`here`], by the ledger `snap`. Blocking
-/// (the seat's loopback API): call it off the async workers.
+/// Where `profile` plays for `asker`, one that isn't [`here`], by the ledger `snap`. `plane` is
+/// what [`browser_plane`] answered for a browser's running seat, and a browser without one is
+/// refused. Blocking (the seat's loopback API): call it off the async workers.
 ///
 /// A door streams nothing itself, so it places every profile: the owner and a profile that
 /// shares the owner's desktop on the owner's row, a full seat on its own. A profile no row
@@ -64,6 +65,7 @@ pub(crate) fn place(
     profile: &crate::profiles::Resolved,
     asker: &Asker,
     snap: &super::Snapshot,
+    plane: Option<serde_json::Value>,
 ) -> Placement {
     let Some(seat_id) = snap.row_of(&profile.os_account) else {
         return Placement::Refuse(RejectReason::SeatUnavailable);
@@ -74,9 +76,6 @@ pub(crate) fn place(
     let occupants = running
         .and_then(|(seat, _)| super::occupants(seat))
         .unwrap_or_default();
-    let plane = running
-        .filter(|_| asker.browser)
-        .and_then(|(seat, _)| browser_plane(seat));
     let mut held = RESERVED.lock().unwrap_or_else(|e| e.into_inner());
     let now = Instant::now();
     let held_by = live_holder(&mut held, seat_id, now).map(str::to_owned);
@@ -167,12 +166,66 @@ fn watch_landing(seat: Seat) {
 
 /// `seat`'s browser plane as its host's `/webtransport` answers, `None` when it doesn't within
 /// [`super::STATUS_TIMEOUT`]: the dial holds a session permit while it asks. Blocking.
-fn browser_plane(seat: &Seat) -> Option<serde_json::Value> {
+pub(crate) fn browser_plane(seat: &Seat) -> Option<serde_json::Value> {
+    #[cfg(test)]
+    if let Some(answer) = plane_fake::answer(seat) {
+        return answer;
+    }
     let call = super::hosts::Forwarded::get("webtransport".into());
     match super::forward_within(seat, call, super::STATUS_TIMEOUT) {
         Some(super::hosts::Answer::Reply(200, _, body)) => serde_json::from_slice(&body).ok(),
         _ => None,
     }
+}
+
+#[cfg(test)]
+pub(crate) mod plane_fake {
+    use super::*;
+    use std::sync::Arc;
+    type PlaneFn = Arc<dyn Fn(&Seat) -> Option<serde_json::Value> + Send + Sync>;
+    static ARMED: Mutex<Vec<(String, PlaneFn)>> = Mutex::new(Vec::new());
+
+    pub(super) fn answer(seat: &Seat) -> Option<Option<serde_json::Value>> {
+        let f = ARMED
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(id, _)| id == seat.id.as_str())
+            .map(|(_, f)| Arc::clone(f))?;
+        Some(f(seat))
+    }
+
+    pub(crate) struct ArmedPlane(String);
+
+    impl Drop for ArmedPlane {
+        fn drop(&mut self) {
+            let mut list = ARMED.lock().unwrap();
+            if let Some(pos) = list.iter().rposition(|(id, _)| id == &self.0) {
+                list.remove(pos);
+            }
+        }
+    }
+
+    /// Arms a fake `/api/v1/webtransport` responder for `seat_id` while the guard lives.
+    pub(crate) fn arm(
+        seat_id: &str,
+        f: impl Fn(&Seat) -> Option<serde_json::Value> + Send + Sync + 'static,
+    ) -> ArmedPlane {
+        ARMED
+            .lock()
+            .unwrap()
+            .push((seat_id.to_owned(), Arc::new(f)));
+        ArmedPlane(seat_id.to_owned())
+    }
+}
+
+/// Whether `plane` advertises a certificate hash on `seat`'s browser port.
+pub(crate) fn browser_plane_matches(plane: &serde_json::Value, seat: &Seat) -> bool {
+    let Some(port) = seat.browser_port() else {
+        return false;
+    };
+    plane["port"].as_u64() == Some(u64::from(port)) && plane["cert_hash_sha256"].as_str().is_some()
 }
 
 /// `to` with the certificate hash its seat's browser `plane` serves under, which the browser
@@ -450,6 +503,13 @@ mod tests {
         let refused = Placement::Refuse(RejectReason::SeatUnavailable);
         assert_eq!(with_browser_plane(to.clone(), plane(9784)), refused);
         assert_eq!(with_browser_plane(to, None), refused);
+
+        // `browser_plane_matches` compares against `seat.browser_port()`, not `seat.native_port`.
+        let mut with_browser = seat(RuntimeState::Running);
+        with_browser.native_port = 9780;
+        assert_eq!(with_browser.browser_port(), Some(9784));
+        assert!(browser_plane_matches(&plane(9784).unwrap(), &with_browser));
+        assert!(!browser_plane_matches(&plane(9780).unwrap(), &with_browser));
     }
 
     fn on(seat: &Seat) -> Option<(&Seat, u8)> {

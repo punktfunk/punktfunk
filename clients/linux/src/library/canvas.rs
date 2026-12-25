@@ -122,11 +122,46 @@ mod imp {
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             self.lay_out(width, height);
         }
+
+        /// Only the keyboard moves focus this way. A click must not scroll: the tile would
+        /// leave the pointer before the button is released.
+        fn focus(&self, direction: gtk::DirectionType) -> bool {
+            let moved = self.parent_focus(direction);
+            if moved {
+                self.show_focused_row();
+            }
+            moved
+        }
     }
 
     impl ScrollableImpl for Canvas {}
 
     impl Canvas {
+        /// Scrolls the row that holds the focus into view, with the heading right above it.
+        fn show_focused_row(&self) {
+            let Some(focused) = self.obj().focus_child() else {
+                return;
+            };
+            let row = self
+                .live
+                .borrow()
+                .iter()
+                .find(|(_, h)| h.upcast_ref::<gtk::Widget>() == &focused)
+                .map(|(&k, _)| k);
+            let (Some(row), Some(adj)) = (row, self.vadj.borrow().clone()) else {
+                return;
+            };
+            let from = match row.checked_sub(1) {
+                Some(above) if matches!(self.rows.borrow()[above], Row::Heading(_)) => above,
+                _ => row,
+            };
+            let (top, bottom) = {
+                let tops = self.tops.borrow();
+                (f64::from(tops[from]), f64::from(tops[row + 1]))
+            };
+            adj.clamp_page(top, bottom);
+        }
+
         fn set_vadjustment(&self, adj: Option<gtk::Adjustment>) {
             if let Some((old, id)) = self.watch.take() {
                 old.disconnect(id);
@@ -295,10 +330,10 @@ mod imp {
                 return h;
             }
             let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            holder.set_margin_start(8);
-            holder.set_margin_end(8);
-            holder.set_margin_top(6);
-            holder.set_margin_bottom(6);
+            // A row that scrolls sideways has its margins inside its scroller.
+            if matches!(k, Kind::Heading | Kind::Posters) {
+                tile::inset(&holder);
+            }
             holder.set_child_visible(false);
             holder.set_parent(&*self.obj());
             holder

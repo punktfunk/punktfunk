@@ -735,7 +735,7 @@ pub(crate) mod tests {
     fn the_frozen_records_keep_their_bytes() {
         let mut out = [0u8; MAX_MSG];
         let n = Msg::Hello(Hello::ours()).encode(&mut out);
-        assert_eq!(&out[..n], b"\x01\0\0\0\0\0\0\0PFVR\x05\0\0\0");
+        assert_eq!(&out[..n], b"\x01\0\0\0\0\0\0\0PFVR\x06\0\0\0");
         let refuse = Msg::Refuse(Refuse {
             reason: refuse::BUSY,
             host_version: 7,

@@ -447,6 +447,23 @@ final class WindowSides: ObservableObject {
     }
 }
 
+extension RingNav {
+    /// This press as the map of the sides takes it, or nil.
+    var mapEvent: ConsoleBridge.Menu? {
+        switch self {
+        case .up: .up
+        case .down: .down
+        case .left: .left
+        case .right: .right
+        case .confirm: .confirm
+        case .back: .back
+        // X arms the focused side's close, and the next X closes it, as on the console.
+        case .tertiary: .tertiary
+        case .centre, .sector: nil
+        }
+    }
+}
+
 /// The map alone over the picture: over a side that streams, or the compact map of a
 /// controller with no side. Its console draws nothing else and lives while the map is open.
 @MainActor
@@ -500,18 +517,7 @@ final class MapOverlay: ConsoleViewDelegate {
             nil
         }
         guard compactPad == nil, who.hears(press: pad, index: index) else { return }
-        let event: ConsoleBridge.Menu
-        switch nav {
-        case .up: event = .up
-        case .down: event = .down
-        case .left: event = .left
-        case .right: event = .right
-        case .confirm: event = .confirm
-        case .back: event = .back
-        // X arms the focused side's close, and the next X closes it, as on the console.
-        case .tertiary: event = .tertiary
-        case .centre, .sector: return
-        }
+        guard let event = nav.mapEvent else { return }
         bridge.menu(event, from: .pad)
     }
 

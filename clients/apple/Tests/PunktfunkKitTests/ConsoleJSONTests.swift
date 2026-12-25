@@ -210,6 +210,57 @@ final class ConsoleJSONTests: XCTestCase {
         XCTAssertEqual(try read(nil, true)["leave"] as? Bool, true)
     }
 
+    /// The launch hold over a stream that captured a Steam Controller 2 names that controller,
+    /// whatever else is connected, until the stream lets go of it. Another side's console keeps
+    /// its own.
+    func testTheLegendNamesTheCapturedSteamController() throws {
+        let ds = ConsoleJSON.Pad(
+            name: "DualSense", key: "DualSense|Gamepad", pref: 2, detail: "Gamepad",
+            forwarded: true, rumble: true, battery: nil, charging: false)
+        let (here, beside) = (UUID(), UUID())
+        func pref(_ hold: GamepadManager.Sc2Hold?, active: ConsoleJSON.Pad?, on side: UUID) throws -> Int? {
+            let json = ConsoleJSON.pads([], active: active, captured: hold?.kind(on: side))
+            let doc = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+            return doc?["pref"] as? Int
+        }
+        let steam = Int(PunktfunkConnection.GamepadType.steamController2.rawValue)
+        var hold = GamepadManager.Sc2Hold(side: here, kind: .steamController2)
+        XCTAssertEqual(try pref(hold, active: nil, on: here), steam)
+        XCTAssertEqual(try pref(hold, active: ds, on: here), steam)
+        XCTAssertNil(try pref(hold, active: nil, on: beside))
+        XCTAssertEqual(try pref(hold, active: ds, on: beside), 2)
+        hold.kind = nil // it powered off
+        XCTAssertNil(try pref(hold, active: nil, on: here))
+        XCTAssertEqual(try pref(hold, active: ds, on: here), 2)
+        XCTAssertEqual(try pref(nil, active: ds, on: here), 2, "the stream ended")
+    }
+
+    /// The manager keeps the capture's pad for its own side, from the claim to the power-off or
+    /// the stream's end. A hold that ends unclaimed still tells the console to push its legend.
+    @MainActor
+    func testTheManagerNamesTheCaptureOnItsSideOnly() {
+        let manager = GamepadManager.shared
+        let (here, beside) = (UUID(), UUID())
+        defer { manager.claimSc2(0, kind: nil); manager.holdSc2Hardware(for: nil) }
+        manager.holdSc2Hardware(for: here)
+        var pushes = 0
+        let watching = manager.objectWillChange.sink { pushes += 1 }
+        manager.holdSc2Hardware(for: nil)
+        XCTAssertGreaterThan(pushes, 0, "it ended unclaimed")
+        watching.cancel()
+
+        manager.holdSc2Hardware(for: here)
+        manager.claimSc2(1, kind: .steamController2)
+        XCTAssertEqual(manager.steamController2Claims, 1)
+        XCTAssertEqual(manager.capturedSc2Kind(on: here), .steamController2)
+        XCTAssertNil(manager.capturedSc2Kind(on: beside))
+        manager.claimSc2(0, kind: nil)
+        XCTAssertNil(manager.capturedSc2Kind(on: here), "it powered off")
+        manager.claimSc2(1, kind: .steamController)
+        manager.holdSc2Hardware(for: nil)
+        XCTAssertNil(manager.capturedSc2Kind(on: here), "the stream ended")
+    }
+
     /// The iOS SC2 menu pad's input test: the GameController path's names and signs.
     func testSc2PadTestUsesTheGameControllerNames() throws {
         var s = Sc2Device.State()
