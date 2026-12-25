@@ -22,14 +22,12 @@ use windows::Win32::System::Threading::{
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
-const WORKER_EXE: &str = "punktfunk-capture-worker.exe";
-
 /// The worker's image: beside this one, where the installer puts both. The directory is one
 /// the user cannot write, which is what makes running it with their token safe.
 fn worker_exe() -> Result<PathBuf> {
     let exe = std::env::current_exe()
         .context("locate the host executable")?
-        .with_file_name(WORKER_EXE);
+        .with_file_name(pf_driver_proto::worker::WORKER_EXE);
     anyhow::ensure!(exe.is_file(), "{} is not installed", exe.display());
     Ok(exe)
 }

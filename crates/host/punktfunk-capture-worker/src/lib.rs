@@ -17,6 +17,7 @@
 
 mod control;
 mod pool;
+mod probe;
 mod session;
 mod source;
 mod view;
@@ -25,6 +26,7 @@ use std::fs::File;
 use std::os::windows::io::{FromRawHandle, RawHandle};
 
 use anyhow::{Context, Result};
+use pf_driver_proto::worker::PROBE_PYROWAVE;
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -56,8 +58,13 @@ fn pipes(args: &[String]) -> Result<(File, File)> {
     Ok((handle(rx)?, handle(tx)?))
 }
 
-/// Serve one host until it closes the control pipe.
+/// Serve one host until it closes the control pipe, or answer its one question about PyroWave.
 pub fn run(args: &[String]) -> Result<()> {
+    if let [flag, luid] = args
+        && flag == PROBE_PYROWAVE
+    {
+        return probe::pyrowave(luid.parse().context("--probe-pyrowave adapter LUID")?);
+    }
     let (rx, tx) = pipes(args)?;
     // SAFETY: both calls take scalars and report only through their return value. The
     // awareness makes the capture item and the output agree on pixels.

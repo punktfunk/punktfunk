@@ -291,6 +291,14 @@ impl Slots {
         spend_mark().then_some(slot)
     }
 
+    /// Whether a changed pointer has nothing to be drawn on: the stash is the newest picture and
+    /// `plated` says it has no pointer-free copy. [`DIRECT`] never has one.
+    #[must_use]
+    pub fn wants_plate(&self, plated: impl FnOnce(usize) -> bool) -> bool {
+        self.full.is_empty()
+            && (self.stash).is_some_and(|(slot, ..)| slot == DIRECT || !plated(slot))
+    }
+
     /// The encoder takes the idle `slot`: out of `free`, its AU owed.
     pub fn hand_out(&mut self, slot: usize) {
         self.free.retain(|&s| s != slot);
@@ -636,6 +644,29 @@ mod tests {
         );
         assert_eq!(s.republish(), None);
         conserved(&s);
+    }
+
+    // Pins "perf(vdisplay/driver): skip the pointer's copy while it is hidden": the drain worker
+    // is asked for a copy only while the picture the pointer belongs on is the newest one.
+    #[test]
+    fn a_pointer_wants_a_plate_only_for_the_newest_picture() {
+        let mut s = live();
+        assert!(!s.wants_plate(|_| false), "no picture yet");
+        compose(&mut s, false, 1);
+        assert!(!s.wants_plate(|_| false), "the queued frame comes first");
+        let (Some((slot, ..)), ..) = s.take_within(1) else {
+            panic!("a queued frame");
+        };
+        assert!(s.wants_plate(|_| false), "even with its AU still owed");
+        assert!(!s.wants_plate(|asked| asked == slot), "it has one");
+        s.release(slot);
+        compose(&mut s, true, 2);
+        s.take_within(1);
+        assert!(s.wants_plate(|_| true), "the surface itself is never one");
+        let still = s.still_slot().expect("a free slot beside the held surface");
+        s.retained(still, 2);
+        assert!(!s.wants_plate(|asked| asked == still));
+        assert!(s.republish().is_some(), "and the pointer can be drawn");
     }
 
     // Pins "fix(encode/windows): close the Windows encode sweep findings" and "fix(vdisplay/

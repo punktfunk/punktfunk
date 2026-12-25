@@ -4069,6 +4069,7 @@ dependencies = [
  "openh264",
  "pf-bitstream",
  "pf-dmabuf",
+ "pf-driver-proto",
  "pf-encode-core",
  "pf-encode-win",
  "pf-frame",

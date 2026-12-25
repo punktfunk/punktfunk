@@ -19,12 +19,13 @@ use std::mem::offset_of;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use pf_driver_proto::drain::Surface;
 use pf_driver_proto::encode as wire;
 use pf_driver_proto::encode::Framing;
 use pf_driver_proto::encode::au::{AuHeader, ENCODER_WEDGED};
 use pf_encode_session::drive::{FrameSource, Slot};
 use pf_frame::CapturedFrame;
-use windows::Win32::Foundation::WAIT_OBJECT_0;
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_DEFAULT, ID3D11Texture2D,
@@ -55,9 +56,9 @@ const BYPASS_HOLD_MS: u32 = 100;
 
 /// What [`Pool::offer`] did with a surface.
 pub enum Offer {
-    /// In a slot; the frame's source sequence, and the new drop total when the slot was
-    /// recycled from under a live consumer.
-    Taken(u64, Option<u64>),
+    /// In a slot; the frame's source sequence, the new drop total when the slot was recycled
+    /// from under a live consumer, and whether a pointer that shows later can be drawn on it.
+    Taken(u64, Option<u64>, bool),
     /// The surface is the encoder's input; its source sequence. The caller owes the hold.
     Direct(u64),
     /// Counted; the new drop total.
@@ -188,6 +189,9 @@ pub struct Pool {
     bypass: bool,
     /// Bypass only: auto-reset, signalled when the encoder gives the held surface back.
     release_event: Option<OwnedHandle>,
+    /// Auto-reset, signalled when a pointer shows over a stash that has no pointer-free copy:
+    /// the drain worker, holding that surface, passes it to [`Self::retain`].
+    ask_event: OwnedHandle,
 }
 
 impl Pool {
@@ -208,6 +212,7 @@ impl Pool {
         let targets = Targets::new(kind, &dev62, &ctx62, framing.encode, SLOTS, full_range)?
             .framed(&framing)?;
         let event = OwnedHandle::event(false).ok_or((-2, "event"))?;
+        let ask_event = OwnedHandle::event(false).ok_or((-2, "event"))?;
         // Without a release event there is nothing to wait on, so the pool copies every frame.
         let release_event = bypass.then(|| OwnedHandle::event(false)).flatten();
         let bypass = release_event.is_some();
@@ -227,6 +232,7 @@ impl Pool {
             cursor,
             bypass,
             release_event,
+            ask_event,
         });
         // The cursor worker wakes this pool's encode thread when a blended pointer moves over a
         // desktop that composed nothing. `Weak`, so the cell never keeps a retired pool alive.
@@ -289,9 +295,13 @@ impl Pool {
             return refused;
         }
         let mut st = lock(&self.state);
-        // A hidden pointer is no blend: a game under a captured mouse keeps the bypass.
-        let may_bypass = || self.bypass && self.cursor.to_blend().is_none();
-        let (slot, recycled) = match st.slots.offer(may_bypass) {
+        // Only a visible pointer needs a copy to be drawn on: a game under a captured mouse keeps
+        // the bypass, or the converter without that copy. One that shows later asks for it.
+        let blend = self.cursor.to_blend().is_some();
+        // SAFETY: our own auto-reset event, alive as long as `self`. An ask up to here was for
+        // the picture this one replaces.
+        let _ = unsafe { ResetEvent(self.ask_event.as_raw()) };
+        let (slot, recycled) = match st.slots.offer(|| self.bypass && !blend) {
             Place::Drop(n) => return Offer::Dropped(n),
             Place::Direct => {
                 let Ok(src) = bridge::<d3d::ID3D11Texture2D>(tex) else {
@@ -309,9 +319,7 @@ impl Pool {
                 slot,
                 recycled_drop,
             } => {
-                // Only a blend needs the plate: a flip over a still desktop re-blends the stash
-                // `retain` plated, and one over a moving desktop draws on its next compose.
-                if st.pass(tex, slot, self.cursor.blends()).is_err() {
+                if st.pass(tex, slot, blend).is_err() {
                     return Offer::Dropped(st.slots.pass_failed(slot));
                 }
                 (slot, recycled_drop)
@@ -319,33 +327,44 @@ impl Pool {
         };
         let seq = self.next_seq();
         st.slots.queue(slot, qpc, seq);
+        let drawable = slot != DIRECT && (!self.may_blend() || st.targets.plated(slot));
         drop(st);
         self.wake();
         if slot == DIRECT {
             return Offer::Direct(seq);
         }
-        Offer::Taken(seq, recycled)
+        Offer::Taken(seq, recycled, drawable)
     }
 
-    /// The drain worker's copy of `tex`, the surface the encoder last read in place, once the
-    /// desktop went still: the still slot becomes the stash, which is what a keyframe request
-    /// or a pointer move re-encodes.
-    pub fn retain(&self, device: &Direct3DDevice, tex: &ID3D11Texture2D) {
+    /// Whether this monitor's pointer is the pool's to draw, now or after a change of render
+    /// model: a still picture then keeps a pointer-free copy.
+    fn may_blend(&self) -> bool {
+        self.cursor.blends() || self.cursor.armed()
+    }
+
+    /// The drain worker's pass of `tex`, the last surface it acquired, once the desktop went
+    /// still or a pointer asked for it: the still slot becomes the stash, which is what a keyframe
+    /// request or a pointer change re-encodes. `false`: no slot was free for it yet.
+    pub fn retain(&self, device: &Direct3DDevice, tex: &ID3D11Texture2D) -> bool {
         if self.refusal(device, tex).is_some() {
-            return;
+            return true;
         }
         let mut st = lock(&self.state);
         let Some(slot) = st.slots.still_slot() else {
-            return;
+            return false;
         };
-        let plate = self.cursor.blends() || self.cursor.armed();
-        if st.pass(tex, slot, plate).is_err() {
-            return;
+        if st.pass(tex, slot, self.may_blend()).is_err() {
+            return true;
         }
         let seq = self.source_seq.load(Ordering::Relaxed);
         st.slots.retained(slot, seq);
         drop(st);
+        // The surface was taken with no pointer showing, so one that shows now is in no frame.
+        if self.cursor.to_blend().is_some() {
+            self.cursor.mark_dirty();
+        }
         self.wake();
+        true
     }
 
     /// The frame a new session opens on, as its source sequence: the newest queued one, else
@@ -357,8 +376,7 @@ impl Pool {
         }
         let tex = seed.take(self.device_epoch, self.framing.source, self.source_format)?;
         let slot = st.slots.still_slot()?;
-        let plate = self.cursor.blends() || self.cursor.armed();
-        st.pass(&tex, slot, plate).ok()?;
+        st.pass(&tex, slot, self.may_blend()).ok()?;
         let seq = self.next_seq();
         // QPC 0: the drive stamps it with now, not a present that predates the session.
         st.slots.queue(slot, 0, seq);
@@ -428,13 +446,14 @@ impl FrameSource for Pool {
         taken
     }
 
-    /// The last blend is lifted off the stash first: `frame` re-draws a blended pointer, and
-    /// one the client took back must not ride the keyframe. Without a blend the slot is clean.
+    /// The last blend is lifted off the stash first: `frame` re-draws a visible pointer, and one
+    /// the client took back must not ride the keyframe. A slot with nothing to restore has no
+    /// pointer in it, so only a visible one waits for [`Self::retain`].
     fn republish(&self) -> Option<Slot> {
         let mut st = lock(&self.state);
         let stash = st.slots.republish()?;
         let restored = st.targets.restore_under(stash.0);
-        if self.cursor.blends() {
+        if self.cursor.to_blend().is_some() {
             restored.ok()?;
         }
         st.slots.hand_out(stash.0);
@@ -442,9 +461,24 @@ impl FrameSource for Pool {
     }
 
     /// A peek that leaves the mark, so the drive loop can rate-limit to the refresh. A stash
-    /// whose AU is still owed is not pending: the loop parks on that AU instead of a timer.
+    /// whose AU is still owed is not pending: the loop parks on that AU instead of a timer. Over
+    /// a stash with no pointer-free copy the mark is spent on asking the drain worker for one, and
+    /// [`Self::retain`] sets it again.
     fn cursor_pending(&self) -> bool {
-        self.cursor.is_dirty() && lock(&self.state).slots.republish().is_some()
+        if !self.cursor.is_dirty() {
+            return false;
+        }
+        let st = lock(&self.state);
+        if !st.slots.wants_plate(|slot| st.targets.plated(slot)) {
+            return st.slots.republish().is_some();
+        }
+        // Spent before the read: a pointer that shows between the two marks and wakes again.
+        let _ = self.cursor.take_dirty();
+        if self.cursor.to_blend().is_some() {
+            // SAFETY: our own auto-reset event, alive as long as `self`.
+            let _ = unsafe { SetEvent(self.ask_event.as_raw()) };
+        }
+        false
     }
 
     /// DWM composes nothing for a cursor move, so the move itself is the frame: the stash's
@@ -456,8 +490,7 @@ impl FrameSource for Pool {
         let mut st = lock(&self.state);
         let spend_mark = || self.cursor.take_dirty();
         let slot = st.slots.cursor_republish_slot(spend_mark)?;
-        // A slot with no clean plate has nothing to re-blend until the next compose, which
-        // carries the pointer itself; the mark is spent so the loop does not spin on it.
+        // `cursor_pending` let no slot without a pointer-free copy through.
         st.targets.restore_under(slot).ok()?;
         st.slots.hand_out(slot);
         let seq = self.next_seq();
@@ -483,10 +516,13 @@ impl FrameSource for Pool {
             return Ok(st.targets.direct_frame(&src, pts_ns));
         }
         // A blend draws the pointer where it is now, so it spends the move mark first: a move
-        // landing between the two is re-encoded once more, never drawn now and forgotten.
-        let _ = self.cursor.take_dirty();
-        let cursor = self.cursor.to_blend();
-        st.targets.frame(slot, pts_ns, cursor)
+        // landing between the two is re-encoded once more, never drawn now and forgotten. A slot
+        // nothing can be drawn on leaves the mark for `cursor_pending`.
+        let cursor = st.targets.plated(slot).then(|| {
+            let _ = self.cursor.take_dirty();
+            self.cursor.to_blend()
+        });
+        st.targets.frame(slot, pts_ns, cursor.flatten())
     }
 
     fn release(&self, slot: usize) {
@@ -556,9 +592,14 @@ impl Attached {
     /// The hook, per acquired surface (see [`Pool::offer`]). With no pool, or one that cannot
     /// take the surface, it becomes the seed the next pool opens on. A seat placeholder keeps no
     /// seed. A refusal is logged once per session, and one over a replaced device also marks the
-    /// encoder wedged. `true` means the encoder reads the surface itself, so the caller owes
-    /// [`Self::wait_release`] before its next acquire.
-    pub fn offer(&self, device: &Direct3DDevice, tex: &ID3D11Texture2D, display_qpc: u64) -> bool {
+    /// encoder wedged. [`Surface::Lent`] means the encoder reads the surface itself, so the
+    /// caller owes [`Self::wait_release`] before its next acquire.
+    pub fn offer(
+        &self,
+        device: &Direct3DDevice,
+        tex: &ID3D11Texture2D,
+        display_qpc: u64,
+    ) -> Surface {
         let Some(pool) = &self.pool else {
             if let Some(seed) = &self.seed {
                 seed.keep(device, tex);
@@ -568,7 +609,7 @@ impl Attached {
                     );
                 }
             }
-            return false;
+            return Surface::Done;
         };
         match pool.offer(device, tex, display_qpc) {
             Offer::Dropped(n) => {
@@ -580,14 +621,19 @@ impl Attached {
                         "[pf-vd] pool: no free slot - dropped {n} surfaces (encoder not draining)"
                     );
                 }
+                // The newest picture, in no slot: the still picture if the desktop stops here.
+                return Surface::Kept;
             }
             Offer::Direct(seq) => {
                 self.stamp(offset_of!(AuHeader, source_seq), Some(seq));
-                return true;
+                return Surface::Lent;
             }
-            Offer::Taken(seq, recycled) => {
+            Offer::Taken(seq, recycled, drawable) => {
                 self.stamp(offset_of!(AuHeader, source_seq), Some(seq));
                 self.stamp(offset_of!(AuHeader, dropped_total), recycled);
+                if !drawable {
+                    return Surface::Kept;
+                }
             }
             Offer::Refused {
                 got: (gw, gh, gf),
@@ -597,7 +643,7 @@ impl Attached {
                     seed.keep(device, tex);
                 }
                 let Some(s) = &self.session else {
-                    return false;
+                    return Surface::Done;
                 };
                 let (epoch, pool_epoch) = (device.epoch(), pool.device_epoch);
                 // Only the host's reset builds a pool on the new device, and this word asks for
@@ -614,7 +660,7 @@ impl Attached {
                 }
             }
         }
-        false
+        Surface::Done
     }
 
     /// Store `v` into the session's header at `at`; nothing without a session or a value.
@@ -635,11 +681,14 @@ impl Attached {
         }
     }
 
-    /// Keep `tex` as the pool's still picture ([`Pool::retain`]).
-    pub fn retain(&self, device: &Direct3DDevice, tex: &ID3D11Texture2D) {
-        if let Some(pool) = &self.pool {
-            pool.retain(device, tex);
-        }
+    /// Keep `tex` as the pool's still picture ([`Pool::retain`]); `false` to try again later.
+    pub fn retain(&self, device: &Direct3DDevice, tex: &ID3D11Texture2D) -> bool {
+        (self.pool.as_ref()).is_none_or(|pool| pool.retain(device, tex))
+    }
+
+    /// Signalled when the pool wants the held surface now, alive as long as this pool is.
+    pub fn ask_event(&self) -> Option<HANDLE> {
+        self.pool.as_ref().map(|pool| pool.ask_event.as_raw())
     }
 
     /// The drain heartbeat, stamped after `FinishedProcessingFrame` — never inside the window.
@@ -659,5 +708,172 @@ impl Attached {
         let fps = self.session.as_ref().map_or(0, |s| s.request.fps);
         let bypass = self.pool.as_ref().is_some_and(|p| p.bypass());
         self.cadence.note(frame, fps, bypass);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pf_driver_proto::cursor::{CursorShm, ShapeRgba};
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+
+    use super::*;
+
+    const SIZE: (u32, u32) = (64, 64);
+
+    /// The first adapter's device; WARP on a box with no GPU.
+    fn device() -> Direct3DDevice {
+        // SAFETY: plain factory and adapter queries, each checked.
+        let desc = unsafe {
+            CreateDXGIFactory1::<IDXGIFactory1>()
+                .and_then(|f| f.EnumAdapters1(0))
+                .and_then(|a| a.GetDesc1())
+        };
+        Direct3DDevice::init(desc.expect("a DXGI adapter").AdapterLuid).expect("a D3D11 device")
+    }
+
+    /// What DWM composes for an HDR desktop.
+    fn surface(device: &Direct3DDevice) -> ID3D11Texture2D {
+        let mut desc = D3D11_TEXTURE2D_DESC {
+            Width: SIZE.0,
+            Height: SIZE.1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT(source_format(InputKind::Rgb10).0),
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            ..Default::default()
+        };
+        desc.SampleDesc.Count = 1;
+        let mut tex = None;
+        // SAFETY: `desc` is a fully-initialized local and `tex` a valid out-param.
+        unsafe { device.device.CreateTexture2D(&desc, None, Some(&mut tex)) }.expect("texture");
+        tex.expect("texture")
+    }
+
+    /// A pool that draws a 2×2 pointer, and a closure that shows, moves or hides it.
+    fn blending(device: &Direct3DDevice, bypass: bool) -> (Arc<Pool>, impl FnMut(i32, bool)) {
+        let cell = Arc::new(CursorCell::default());
+        cell.set_blend(true);
+        let framing = Framing {
+            source: SIZE,
+            crop: [0, 0, SIZE.0, SIZE.1],
+            encode: SIZE,
+        };
+        let seq = Arc::new(AtomicU64::new(0));
+        let kind = InputKind::Rgb10;
+        let pool = Pool::build(device, kind, framing, true, seq, cell.clone(), bypass);
+        let Ok(pool) = pool else { panic!("a pool") };
+        let mut image = None;
+        let point = move |x, visible| {
+            let mut hdr: CursorShm = bytemuck::Zeroable::zeroed();
+            (hdr.x, hdr.shape_id) = (x, 1);
+            let shape = ShapeRgba {
+                rgba: vec![255; 16],
+                invert: Vec::new(),
+                w: 2,
+                h: 2,
+                hot_x: 0,
+                hot_y: 0,
+            };
+            cell.publish(&mut image, &hdr, Some(shape), visible);
+        };
+        (pool, point)
+    }
+
+    /// Whether the pool asked the drain worker for the held surface since the last look.
+    fn asked(pool: &Pool) -> bool {
+        // SAFETY: the pool's own event, alive for the call.
+        unsafe { WaitForSingleObject(pool.ask_event.as_raw(), 0) == WAIT_OBJECT_0 }
+    }
+
+    fn encode(pool: &Pool) -> usize {
+        let (slot, ..) = pool.take_within(1).0.expect("a queued frame");
+        assert!(pool.frame(slot, 0).is_ok());
+        slot
+    }
+
+    /// A hidden pointer costs no copy, and one that then shows over a still desktop is drawn
+    /// from the surface the drain worker held, at once and only once.
+    #[test]
+    fn a_pointer_that_shows_over_a_still_desktop_asks_for_its_copy() {
+        let device = device();
+        let (tex, (pool, mut point)) = (surface(&device), blending(&device, false));
+        pool.set_live(true);
+        point(10, false);
+        let taken = pool.offer(&device, &tex, 1);
+        assert!(matches!(taken, Offer::Taken(1, None, false)), "kept");
+        let first = encode(&pool);
+        assert!(!pool.cursor_pending() && !asked(&pool), "nothing shows");
+
+        point(10, true);
+        assert!(!pool.cursor_pending(), "nothing to draw it on yet");
+        assert!(asked(&pool));
+        assert!(pool.retain(&device, &tex));
+        assert!(pool.cursor_pending());
+        let (second, ..) = pool.cursor_republish().expect("the pointer's frame");
+        assert_ne!(second, first, "the encoder may still read the first");
+        assert!(pool.frame(second, 0).is_ok());
+        assert!(!pool.cursor_pending() && !asked(&pool), "drawn once");
+
+        // Every later move finds the copy.
+        pool.release(first);
+        pool.release(second);
+        point(11, true);
+        assert!(pool.cursor_pending() && !asked(&pool));
+    }
+
+    /// The same over a frame the encoder read in place: the pointer's frame needs no idle wait,
+    /// and a copied frame follows while the pointer shows.
+    #[test]
+    fn a_pointer_that_shows_over_a_surface_read_in_place_asks_for_a_copy() {
+        let device = device();
+        let (tex, (pool, mut point)) = (surface(&device), blending(&device, true));
+        pool.set_live(true);
+        point(10, false);
+        assert!(matches!(pool.offer(&device, &tex, 1), Offer::Direct(1)));
+        assert_eq!(encode(&pool), DIRECT);
+        pool.release(DIRECT);
+        assert!(pool.wait_release().is_none(), "given back");
+
+        point(10, true);
+        assert!(!pool.cursor_pending() && asked(&pool));
+        assert!(pool.retain(&device, &tex));
+        assert!(pool.cursor_pending());
+        let (slot, ..) = pool.cursor_republish().expect("the pointer's frame");
+        assert!(slot != DIRECT && pool.frame(slot, 0).is_ok());
+        let taken = pool.offer(&device, &tex, 2);
+        assert!(matches!(taken, Offer::Taken(_, None, true)));
+    }
+
+    /// A pointer that shows after the pass and before the encode is in neither: it stays owed.
+    #[test]
+    fn a_pointer_that_shows_before_the_encode_is_not_lost() {
+        let device = device();
+        let (tex, (pool, mut point)) = (surface(&device), blending(&device, false));
+        pool.set_live(true);
+        point(10, false);
+        pool.offer(&device, &tex, 1);
+        point(10, true);
+        assert!(!pool.cursor_pending() && !asked(&pool), "a frame is queued");
+        encode(&pool);
+        assert!(!pool.cursor_pending() && asked(&pool));
+        // A frame composed meanwhile carries the pointer, so the ask is over.
+        let taken = pool.offer(&device, &tex, 2);
+        assert!(matches!(taken, Offer::Taken(2, None, true)), "copied");
+        encode(&pool);
+        assert!(!pool.cursor_pending() && !asked(&pool));
+    }
+
+    /// A key frame over a still desktop needs no copy while no pointer shows.
+    #[test]
+    fn a_hidden_pointer_never_holds_back_a_key_frame() {
+        let device = device();
+        let (tex, (pool, mut point)) = (surface(&device), blending(&device, false));
+        pool.set_live(true);
+        point(10, false);
+        pool.offer(&device, &tex, 1);
+        let slot = encode(&pool);
+        pool.release(slot);
+        assert_eq!(pool.republish().map(|f| f.0), Some(slot));
     }
 }

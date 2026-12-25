@@ -1,7 +1,8 @@
 //! Windows helper spawned by `punktfunk-host` for one mirror or shared-screen session. The
 //! host hands it two pipe ends (`--control`); the run loop is [`punktfunk_capture_worker::run`].
 //!
-//! It runs as the signed-in user. Never start it as SYSTEM: the capture does not activate.
+//! A session's worker runs as the signed-in user: as SYSTEM the capture does not activate. The
+//! host starts one as itself only to ask about PyroWave (`--probe-pyrowave`).
 
 fn main() -> std::process::ExitCode {
     // Stderr is a pipe the host relays into its own log, so no colour and no timestamps of ours.

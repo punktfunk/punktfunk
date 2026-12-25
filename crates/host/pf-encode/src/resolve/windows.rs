@@ -6,6 +6,10 @@
 use super::*;
 use crate::env_knobs::Knobs;
 use ::windows::Win32::Foundation::LUID;
+use anyhow::Context;
+use pf_driver_proto::encode::VULKAN_LAYER_SWITCHES;
+use pf_driver_proto::worker;
+use std::io::Read;
 
 /// What resolution found on Windows. Each cell is filled the first time an answer needs it.
 #[derive(Debug, Default)]
@@ -28,6 +32,8 @@ pub(crate) struct Probes {
     pub(crate) max_size: [Probed<(u32, u32)>; 3],
     /// Whether a loss gets an anchor: H.264, HEVC, AV1.
     pub(crate) anchors: [Probed<bool>; 3],
+    /// Whether the adapter opens PyroWave ([`probe_pyrowave`]).
+    pub(crate) pyrowave: Probed<bool>,
 }
 
 /// `codec`'s cell of a three-codec probe; `None` for PyroWave, which none holds.
@@ -67,10 +73,9 @@ pub(crate) fn wire_caps(r: &Resolved) -> u8 {
     if backend == WindowsBackend::Software {
         return 0;
     }
-    // PyroWave: its own Vulkan device by render-GPU id; the H.26x backend is irrelevant.
-    // Encoder open confirms the plane and fence imports (`pf-encode-win` `refused_import`); a
-    // refusal ends the session.
-    let pyro = if r.inputs.features.pyrowave {
+    // PyroWave opens its own Vulkan device on the adapter, whatever the H.26x backend is. A
+    // refusal at the session's open ends the session, so the adapter is asked first.
+    let pyro = if r.inputs.features.pyrowave && r.opens_pyrowave() {
         punktfunk_core::quic::CODEC_PYROWAVE
     } else {
         0
@@ -245,6 +250,13 @@ impl Resolved {
         }
     }
 
+    /// Whether the adapter opens PyroWave. The answer is kept: an adapter whose driver restarts
+    /// has another LUID, and so another resolution.
+    fn opens_pyrowave(&self) -> bool {
+        let probe = || self.inputs.adapter.map(|a| probe_pyrowave(a.luid));
+        self.probes.pyrowave.ask(probe).unwrap_or(true)
+    }
+
     /// The resolved backend's codec probe. Ask only when [`Self::is_probed`]. AV1 and HEVC must
     /// be probed, not assumed. `None` while the probe finds nothing; it runs again after
     /// [`RETRY_AFTER`].
@@ -265,6 +277,84 @@ impl ResolveInputs {
             HighPart: (a.luid >> 32) as i32,
         })
     }
+}
+
+/// How long a PyroWave probe may take. Opening the device takes well under a second.
+const PYROWAVE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Whether the adapter with `luid` opens PyroWave, asked in a process of its own
+/// ([`worker::PROBE_PYROWAVE`]) under the display driver's Vulkan environment. A probe that
+/// could not ask is a `true`: the session's own open then decides.
+fn probe_pyrowave(luid: i64) -> bool {
+    let (verdict, said) = match run_pyrowave_probe(luid) {
+        Ok((ended, said)) => (pyrowave_verdict(ended, &said), said),
+        Err(e) => (None, format!("{e:#}")),
+    };
+    let detail = said.trim_start_matches(worker::PROBE_ASKED).trim();
+    match verdict {
+        Some(true) => tracing::info!("PyroWave probed: the GPU opens it"),
+        Some(false) => tracing::warn!(
+            detail,
+            "the GPU doesn't open PyroWave: this host doesn't offer it"
+        ),
+        None => tracing::warn!(
+            detail,
+            "the PyroWave probe did not answer: it stays offered"
+        ),
+    }
+    verdict.unwrap_or(true)
+}
+
+/// What a probe's end says. `ended` is whether it exited with success, `None` past the time
+/// limit. A refusal, or a crash inside the open, is a no; an end before the open, or none at all,
+/// says nothing about the GPU.
+fn pyrowave_verdict(ended: Option<bool>, said: &str) -> Option<bool> {
+    match ended {
+        Some(true) => Some(true),
+        Some(false) if said.starts_with(worker::PROBE_ASKED) => Some(false),
+        _ => None,
+    }
+}
+
+/// Run the probe; whether it exited with success (`None` if it was ended at
+/// [`PYROWAVE_PROBE_TIMEOUT`]) and what it wrote.
+fn run_pyrowave_probe(luid: i64) -> Result<(Option<bool>, String)> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let exe = std::env::current_exe()
+        .context("locate the host executable")?
+        .with_file_name(worker::WORKER_EXE);
+    let mut child = Command::new(&exe)
+        .args([worker::PROBE_PYROWAVE, &luid.to_string()])
+        .envs(VULKAN_LAYER_SWITCHES.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .with_context(|| format!("start {}", exe.display()))?;
+    let started = Instant::now();
+    let ended = loop {
+        if let Some(status) = child.try_wait().context("wait for the PyroWave probe")? {
+            break Some(status.success());
+        }
+        if started.elapsed() >= PYROWAVE_PROBE_TIMEOUT {
+            child.kill().context("end the PyroWave probe")?;
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    // Two short lines at most, which the pipe holds until here.
+    let mut said = String::new();
+    if ended.is_some()
+        && let Some(mut out) = child.stdout.take()
+    {
+        out.read_to_string(&mut said)
+            .context("read the PyroWave probe")?;
+    }
+    Ok((ended, said))
 }
 
 /// Explicit `PUNKTFUNK_ENCODER` pin. `None` for `auto`, unset, and unknown.
@@ -359,6 +449,7 @@ mod tests {
             h265: true,
             av1: false,
         });
+        amf.probes.pyrowave.fill(true);
         assert_eq!(amf.wire_caps(), CODEC_H264 | CODEC_HEVC | CODEC_PYROWAVE);
         let bare = Features {
             qsv: false,
@@ -368,6 +459,34 @@ mod tests {
         let qsv = on(Some(pf_gpu::VENDOR_INTEL), bare);
         assert_eq!(qsv.wire_caps(), CODEC_H264 | CODEC_HEVC | CODEC_AV1);
         assert!(qsv.advertised().is_none());
+    }
+
+    /// An adapter that refuses PyroWave keeps its other codecs.
+    #[test]
+    fn a_refused_pyrowave_is_not_offered() {
+        let r = on(Some(pf_gpu::VENDOR_INTEL), Features { qsv: false, ..FULL });
+        r.probes.pyrowave.fill(false);
+        assert_eq!(r.wire_caps(), CODEC_H264 | CODEC_HEVC | CODEC_AV1);
+    }
+
+    /// Only a probe that got as far as the open can say no. One that never started, had no such
+    /// adapter or ran out of time leaves PyroWave offered.
+    #[test]
+    fn only_a_probe_that_asked_refuses_pyrowave() {
+        assert_eq!(pyrowave_verdict(Some(true), "asked\r\n"), Some(true));
+        assert_eq!(
+            pyrowave_verdict(Some(false), "asked\r\nno device"),
+            Some(false)
+        );
+        assert_eq!(
+            pyrowave_verdict(Some(false), "asked\r\n"),
+            Some(false),
+            "a crash"
+        );
+        assert_eq!(pyrowave_verdict(Some(false), ""), None);
+        assert_eq!(pyrowave_verdict(None, ""), None);
+        // This test binary has no worker beside it.
+        assert!(run_pyrowave_probe(-1).is_err() && probe_pyrowave(-1));
     }
 
     /// An adapter whose encoder is not found is asked again: the miss is not kept as an answer.
