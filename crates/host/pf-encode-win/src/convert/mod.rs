@@ -2,8 +2,8 @@
 //! ([`HdrP010Converter`]) and → packed 10-bit ([`HdrRgb10Converter`]), BGRA →
 //! PyroWave planes ([`BgraToYuvPlanes`]), the video-engine CSC
 //! ([`VideoConverter`]), the cursor blend ([`CursorBlendPass`]), and the scale pass a
-//! framed session runs before them ([`ReframePass`]). HLSL is compiled at first use
-//! through [`compile_shader`]. [`hdr_p010_selftest_at`] and [`reframe_selftest_at`]
+//! framed session runs before them ([`ReframePass`]). HLSL is compiled at first use, once
+//! per process, through [`compile_shader`]. [`hdr_p010_selftest_at`] and [`reframe_selftest_at`]
 //! check the P010 converter and the scale pass on a real GPU.
 
 mod cursor_blend;
@@ -14,7 +14,9 @@ mod selftest;
 pub use selftest::{hdr_p010_convert_bars_on_luid, hdr_p010_selftest_at, reframe_selftest_at};
 
 use anyhow::{bail, ensure, Context, Result};
-use std::ffi::c_void;
+use std::collections::BTreeMap;
+use std::ffi::{c_void, CStr};
+use std::sync::{Arc, Mutex, PoisonError};
 use windows::core::{s, Interface, PCSTR};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
@@ -28,19 +30,26 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R10G10B10A2_UNORM};
 
-/// Compile one HLSL entry point to bytecode.
-///
-/// # Safety
-/// `entry` and `target` must be valid NUL-terminated ASCII (`s!()` at every
-/// call site); `src` is a live `&str` for the duration of the call.
-pub unsafe fn compile_shader(src: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
+/// A shader's source and profile.
+type ShaderKey = (String, &'static CStr);
+
+/// Compiled bytecode. Every source is a constant of this module, so the map stays small, and an
+/// encoder that opens again compiles nothing while its stream waits.
+static SHADERS: Mutex<BTreeMap<ShaderKey, Arc<[u8]>>> = Mutex::new(BTreeMap::new());
+
+/// The bytecode of `src`'s `main` for `profile` (`vs_5_0`, `ps_5_0`), compiled once per process.
+fn compile_shader(src: &str, profile: &'static CStr) -> Result<Arc<[u8]>> {
+    let mut shaders = SHADERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let key = (src.to_owned(), profile);
+    if let Some(code) = shaders.get(&key) {
+        return Ok(code.clone());
+    }
     // SAFETY: `D3DCompile` reads `src.as_ptr()` for exactly `src.len()` bytes (a live `&str` that
-    // outlives the synchronous call) plus the two caller-supplied NUL-terminated `PCSTR`s (per the
-    // contract above); `&mut blob` / `Some(&mut errs)` are live out-params. Both
-    // `slice::from_raw_parts` calls pair a blob's OWN `GetBufferPointer` with its OWN
-    // `GetBufferSize` while that blob is still alive, and the slice is copied
-    // (`to_string` / `to_vec`) before it goes out of scope.
-    unsafe {
+    // outlives the synchronous call) plus two NUL-terminated strings, a literal and a `CStr`;
+    // `&mut blob` / `Some(&mut errs)` are live out-params. Both `slice::from_raw_parts` calls pair
+    // a blob's OWN `GetBufferPointer` with its OWN `GetBufferSize` while that blob is still alive,
+    // and the slice is copied (`to_string` / `into`) before it goes out of scope.
+    let code: Arc<[u8]> = unsafe {
         let mut blob: Option<ID3DBlob> = None;
         let mut errs: Option<ID3DBlob> = None;
         let r = D3DCompile(
@@ -49,8 +58,8 @@ pub unsafe fn compile_shader(src: &str, entry: PCSTR, target: PCSTR) -> Result<V
             PCSTR::null(),
             None,
             None,
-            entry,
-            target,
+            s!("main"),
+            PCSTR(profile.as_ptr().cast()),
             0,
             0,
             &mut blob,
@@ -65,17 +74,19 @@ pub unsafe fn compile_shader(src: &str, entry: PCSTR, target: PCSTR) -> Result<V
                         .to_string()
                 })
                 .unwrap_or_default();
-            bail!("D3DCompile failed: {msg}");
+            bail!("D3DCompile: {msg}");
         }
         let blob = blob.context("no shader blob")?;
         let p = blob.GetBufferPointer() as *const u8;
-        Ok(std::slice::from_raw_parts(p, blob.GetBufferSize()).to_vec())
-    }
+        std::slice::from_raw_parts(p, blob.GetBufferSize()).into()
+    };
+    shaders.insert(key, code.clone());
+    Ok(code)
 }
 
 /// Fullscreen-triangle vertex shader every pass in `convert` draws with (3 verts, no input
 /// layout).
-pub const HDR_VS: &str = r"
+const HDR_VS: &str = r"
 struct VOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 VOut main(uint vid : SV_VertexID) {
     float2 uv = float2((vid << 1) & 2, vid & 2);
@@ -249,12 +260,11 @@ impl HdrRgb10Converter {
 
     fn from_ps(device: &ID3D11Device, src: String) -> Result<Self> {
         // SAFETY: every call is a `?`-checked D3D11 method on the live `device` borrow, over
-        // fully-initialized stack descriptors and live `Option` out-params; `compile_shader`
-        // receives `s!()` literals (its contract). Each created COM interface owns its own
-        // reference, and no raw pointer outlives the call that produced it.
+        // fully-initialized stack descriptors and live `Option` out-params. Each created COM
+        // interface owns its own reference, and no raw pointer outlives the call that produced it.
         unsafe {
-            let vsb = compile_shader(HDR_VS, s!("main"), s!("vs_5_0"))?;
-            let psb = compile_shader(&src, s!("main"), s!("ps_5_0"))?;
+            let vsb = compile_shader(HDR_VS, c"vs_5_0")?;
+            let psb = compile_shader(&src, c"ps_5_0")?;
             let mut vs = None;
             device.CreateVertexShader(&vsb, None, Some(&mut vs))?;
             let mut ps = None;
@@ -377,16 +387,15 @@ impl HdrP010Converter {
 
     fn with(device: &ID3D11Device, w: u32, h: u32, curve: &str, csc: &str) -> Result<Self> {
         // SAFETY: every call is a `?`-checked D3D11 method on the live `device` borrow, over
-        // fully-initialized stack descriptors and live `Option` out-params; `compile_shader` receives
-        // `s!()` literals (its contract). Each created COM interface owns its own reference, and no
-        // raw pointer outlives the call that produced it.
+        // fully-initialized stack descriptors and live `Option` out-params. Each created COM
+        // interface owns its own reference, and no raw pointer outlives the call that produced it.
         unsafe {
             let common = [P010_COMMON, csc].concat();
             let y_src = with_curve(HDR_P010_Y_PS, curve, &common);
             let uv_src = with_curve(HDR_P010_UV_PS, curve, &common);
-            let vsb = compile_shader(HDR_VS, s!("main"), s!("vs_5_0"))?;
-            let yb = compile_shader(&y_src, s!("main"), s!("ps_5_0"))?;
-            let uvb = compile_shader(&uv_src, s!("main"), s!("ps_5_0"))?;
+            let vsb = compile_shader(HDR_VS, c"vs_5_0")?;
+            let yb = compile_shader(&y_src, c"ps_5_0")?;
+            let uvb = compile_shader(&uv_src, c"ps_5_0")?;
             let mut vs = None;
             device.CreateVertexShader(&vsb, None, Some(&mut vs))?;
             let mut ps_y = None;
@@ -641,7 +650,7 @@ impl BgraToYuvPlanes {
     /// neither reads 8-bit BGRA. `hdr` wins if both are set.
     pub fn new(device: &ID3D11Device, hdr: bool, wcg: bool, chroma444: bool) -> Result<Self> {
         // SAFETY: as `HdrP010Converter::with` — `?`-checked D3D11 shader creation on the live
-        // `device` borrow, with `s!()` literals into `compile_shader` and live out-params.
+        // `device` borrow, with live out-params.
         unsafe {
             let curve = if hdr { CURVE_PQ2020 } else { CURVE_SRGB709 };
             let fp16 = |pass| with_curve(pass, curve, PYRO_FP16_COMMON);
@@ -651,9 +660,9 @@ impl BgraToYuvPlanes {
                 (true, false) => (fp16(PYRO_HDR_Y_PS), fp16(PYRO_HDR_UV_PS)),
                 (true, true) => (fp16(PYRO_HDR_Y_PS), fp16(PYRO_HDR_UV444_PS)),
             };
-            let vsb = compile_shader(HDR_VS, s!("main"), s!("vs_5_0"))?;
-            let yb = compile_shader(&y_src, s!("main"), s!("ps_5_0"))?;
-            let uvb = compile_shader(&uv_src, s!("main"), s!("ps_5_0"))?;
+            let vsb = compile_shader(HDR_VS, c"vs_5_0")?;
+            let yb = compile_shader(&y_src, c"ps_5_0")?;
+            let uvb = compile_shader(&uv_src, c"ps_5_0")?;
             let mut vs = None;
             device.CreateVertexShader(&vsb, None, Some(&mut vs))?;
             let mut ps_y = None;
@@ -938,5 +947,17 @@ impl VideoConverter {
             drop(std::mem::ManuallyDrop::into_inner(stream.pInputSurface));
             blt.context("VideoProcessorBlt")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shader_compiles_once_per_process() {
+        let first = compile_shader(HDR_VS, c"vs_5_0").expect("compile");
+        let second = compile_shader(HDR_VS, c"vs_5_0").expect("compile");
+        assert!(Arc::ptr_eq(&first, &second));
     }
 }

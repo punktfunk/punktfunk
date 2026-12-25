@@ -7,7 +7,6 @@
 
 use super::{compile_shader, HDR_VS};
 use anyhow::{ensure, Context, Result};
-use windows::core::s;
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView,
@@ -120,10 +119,10 @@ impl ReframePass {
         let y = consts([0, 0], [ow, ch], ch as f32 / oh as f32, 1);
         // SAFETY: `?`-checked D3D11 creation on the live `device` borrow, over fully-initialized
         // stack descriptors; each `pSysMem` points at an 8-word local that outlives its
-        // synchronous `CreateBuffer`. `compile_shader` receives `s!()` literals (its contract).
+        // synchronous `CreateBuffer`.
         unsafe {
-            let vsb = compile_shader(HDR_VS, s!("main"), s!("vs_5_0"))?;
-            let psb = compile_shader(REFRAME_PS, s!("main"), s!("ps_5_0"))?;
+            let vsb = compile_shader(HDR_VS, c"vs_5_0")?;
+            let psb = compile_shader(REFRAME_PS, c"ps_5_0")?;
             let mut vs = None;
             device.CreateVertexShader(&vsb, None, Some(&mut vs))?;
             let mut ps = None;
