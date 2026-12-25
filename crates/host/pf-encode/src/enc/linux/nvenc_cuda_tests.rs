@@ -136,6 +136,33 @@ fn a_full_pipeline_refuses_the_next_submit() {
     stub::close(enc);
 }
 
+/// Each worker start that fails counts once against the capture, however many frames pass before
+/// the next start. The third moves the capture off the raw lane, to one that draws the pointer.
+#[test]
+fn a_worker_that_never_starts_ends_the_raw_lane() {
+    let mut enc = stub::closed(session_facts(8, false));
+    let d = DmabufFrame {
+        fd: std::fs::File::open("/dev/null").expect("a file").into(),
+        fourcc: u32::from_le_bytes(*b"XR24"),
+        modifier: 0,
+        plane1: None,
+        offset: 0,
+        stride: 512,
+        hold: None,
+        health: pf_zerocopy::zero_copy_health(0x500c),
+        rebuild: Default::default(),
+    };
+    for start in 1..=3 {
+        enc.starting = Some(Err(anyhow!("no importer")));
+        for _ in 0..4 {
+            assert!(!enc.worker_up(&d));
+        }
+        let rebuild = d.rebuild.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(rebuild, start == 3, "after {start} failed starts");
+    }
+    assert!(!d.health.ladder().nvenc_raw_ok());
+}
+
 /// A session that scales refuses a producer's P010 for good and keeps its raw lane: the capture
 /// comes back with packed 10-bit RGB, not on the slower import.
 #[test]

@@ -770,8 +770,9 @@ pub struct NvencCudaEncoder {
     /// The fused convert's worker: it writes held dmabufs straight into the ring.
     /// `worker_slots` are the ring ids it has imported.
     worker: Option<pf_zerocopy::Importer>,
-    /// A convert worker on its way up ([`Self::start_worker`]).
-    starting: Option<std::thread::JoinHandle<Result<pf_zerocopy::Importer>>>,
+    /// A convert worker on its way up ([`Self::start_worker`]), or why its start did not begin:
+    /// [`Self::adopt_worker`] takes either in.
+    starting: Option<Result<std::thread::JoinHandle<Result<pf_zerocopy::Importer>>>>,
     worker_slots: HashSet<usize>,
     worker_cursor: CursorCache,
     /// The last raw frame the worker converted, and the slot that holds the last picture. `None`
@@ -1632,22 +1633,22 @@ impl NvencCudaEncoder {
     }
 
     /// Start a convert worker on a thread of its own, up to its built convert pipeline:
-    /// [`Self::adopt_worker`] takes it in. One at a time, and none within
-    /// [`WORKER_RESPAWN_BACKOFF`] of the last.
-    fn start_worker(&mut self) -> Result<()> {
-        if self.starting.is_some() {
-            return Ok(());
-        }
+    /// [`Self::adopt_worker`] takes it in, or the reason it did not start. One at a time, and
+    /// none within [`WORKER_RESPAWN_BACKOFF`] of the last.
+    fn start_worker(&mut self) {
         let now = std::time::Instant::now();
-        if self.worker_retry_at.is_some_and(|at| now < at) {
-            bail!("NVENC (Linux): the convert worker is restarting");
+        if self.starting.is_some() || self.worker_retry_at.is_some_and(|at| now < at) {
+            return;
         }
         self.worker_retry_at = Some(now + WORKER_RESPAWN_BACKOFF);
         let full_range = self.s.full_range;
         // In-process, its GL context stays on the thread that made it.
         if pf_zerocopy::imports_in_process() {
-            self.worker = Some(pf_zerocopy::Importer::new_for_capture(full_range)?);
-            return Ok(());
+            match pf_zerocopy::Importer::new_for_capture(full_range) {
+                Ok(worker) => self.worker = Some(worker),
+                Err(e) => self.starting = Some(Err(e)),
+            }
+            return;
         }
         let start = move || {
             let mut worker = pf_zerocopy::Importer::new_for_capture(full_range)?;
@@ -1658,19 +1659,24 @@ impl NvencCudaEncoder {
             std::thread::Builder::new()
                 .name("pf-nvenc-worker".into())
                 .spawn(start)
-                .context("spawn the convert worker's start thread")?,
+                .context("spawn the convert worker's start thread"),
         );
-        Ok(())
     }
 
-    /// Take in the worker whose start has finished; `wait` waits for it. No start is no error.
+    /// Take in the worker whose start has finished; `wait` waits for it. No start is no error,
+    /// and a failed one is an error once.
     fn adopt_worker(&mut self, wait: bool) -> Result<()> {
-        let Some(start) = self.starting.take_if(|t| wait || t.is_finished()) else {
+        let over = |start: &mut Result<std::thread::JoinHandle<_>>| match start {
+            Ok(thread) => wait || thread.is_finished(),
+            Err(_) => true,
+        };
+        let Some(start) = self.starting.take_if(over) else {
             return Ok(());
         };
-        let started = start
-            .join()
-            .unwrap_or_else(|_| Err(anyhow!("its start thread panicked")));
+        let started = start.and_then(|thread| {
+            let panicked = |_| Err(anyhow!("its start thread panicked"));
+            thread.join().unwrap_or_else(panicked)
+        });
         self.worker = Some(started.context("start the convert worker")?);
         Ok(())
     }
@@ -1687,7 +1693,7 @@ impl NvencCudaEncoder {
         worker_cursor: bool,
     ) -> Result<u64> {
         if self.worker.is_none() {
-            self.start_worker()?;
+            self.start_worker();
             self.adopt_worker(true)?;
         }
         let vk = self
@@ -1697,7 +1703,7 @@ impl NvencCudaEncoder {
         let worker = self
             .worker
             .as_mut()
-            .ok_or_else(|| anyhow!("no convert worker"))?;
+            .ok_or_else(|| anyhow!("the convert worker is restarting"))?;
         if self.convert_sem.is_none() {
             let fd = worker
                 .convert_timeline()
@@ -1868,12 +1874,8 @@ impl NvencCudaEncoder {
         for action in self.step(Observation::Frame(frame)) {
             match (action, src) {
                 (Action::Sweep, _) => self.sweep_direct(),
-                (Action::StartWorker, _) => {
-                    // The next frame with a pointer asks again.
-                    if let Err(e) = self.start_worker() {
-                        tracing::debug!(error = %format!("{e:#}"), "convert worker not started");
-                    }
-                }
+                // `worker_up` takes the outcome in with a later frame, which asks again.
+                (Action::StartWorker, _) => self.start_worker(),
                 (Action::Log(Note::InPlaceRefused), Source::Dmabuf(d)) => log_refusal(captured, d),
                 (Action::Encode(l), _) => lane = l,
                 (Action::Reject(why), _) => reject = Some(why),
