@@ -1799,16 +1799,16 @@ impl NvencCudaEncoder {
             _ if nv12 => cuda::DeviceBuffer::alloc(cuda::PlaneLayout::Nv12, w, h)?,
             _ => cuda::DeviceBuffer::alloc(cuda::PlaneLayout::Packed32, w, h)?,
         };
-        let (w, h) = (w as usize, h as usize);
         if nv12 {
-            let (uv_ptr, uv_pitch) = buf
-                .uv()
-                .context("NV12 device buffer without a chroma plane")?;
-            // SAFETY: `buf` is a live NV12 allocation of `w`×`h` (checked or allocated above), Y
-            // at `pitch` and UV at `uv_pitch` with `h/2` rows; the context is current (above).
-            unsafe {
-                cuda::write_plane_from_host(buf.ptr, buf.pitch, pixels, w, h)?;
-                cuda::write_plane_from_host(uv_ptr, uv_pitch, &pixels[w * h..], w, h / 2)?;
+            let mut at = 0;
+            for ((ptr, pitch), (row_bytes, rows)) in buf.plane_spans() {
+                let plane = pixels
+                    .get(at..)
+                    .context("CPU NV12 frame shorter than its planes")?;
+                // SAFETY: `buf` is a live NV12 allocation (checked or allocated above) and this
+                // is one of its planes, `rows` rows of `row_bytes`; the context is current (above).
+                unsafe { cuda::write_plane_from_host(ptr, pitch, plane, row_bytes, rows)? };
+                at += row_bytes * rows;
             }
             return Ok(buf);
         }
@@ -1819,7 +1819,9 @@ impl NvencCudaEncoder {
         }
         // SAFETY: `buf` is a live 4-byte allocation of `w`×`h` at `pitch` (checked or allocated
         // above); the context is current (above).
-        unsafe { cuda::write_plane_from_host(buf.ptr, buf.pitch, staged.bytes, staged.row, h)? };
+        unsafe {
+            cuda::write_plane_from_host(buf.ptr, buf.pitch, staged.bytes, staged.row, h as usize)?
+        };
         Ok(buf)
     }
 

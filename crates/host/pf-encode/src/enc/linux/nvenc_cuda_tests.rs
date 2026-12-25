@@ -1224,6 +1224,31 @@ fn nvenc_cuda_cpu_frame_blends_the_cursor() {
     );
 }
 
+/// Hardware: a CPU NV12 frame of odd size uploads whole, its last chroma row and column too.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver — run on the RTX box (.21)"]
+fn nvenc_cuda_cpu_nv12_uploads_every_chroma_row() {
+    const W: u32 = 129;
+    const H: u32 = 65;
+    let mut enc = stub::closed(session_facts(8, false));
+    let bytes: Vec<u8> = (0..W * H + 130 * 33).map(|i| (i % 251) as u8).collect();
+    let frame = CapturedFrame {
+        provenance: Default::default(),
+        width: W,
+        height: H,
+        pts_ns: 0,
+        format: PixelFormat::Nv12,
+        payload: FramePayload::Cpu(Vec::new()),
+        cursor: None,
+    };
+    let buf = enc.upload_cpu(&frame, &bytes).expect("upload");
+    let mut got = Vec::new();
+    for ((ptr, pitch), (row, rows)) in buf.plane_spans() {
+        got.extend(cuda::read_plane_to_host(ptr, pitch, row, rows).expect("read back"));
+    }
+    assert!(got == bytes, "a plane came back different");
+}
+
 /// Hardware: cursor blend on a 10-bit packed slot. An 8-bit fallback would tint the
 /// pointer. Blend correctness is display-referred — not asserted here.
 #[test]
