@@ -476,9 +476,17 @@ impl PyroWaveEncoder {
     /// layout and the AU buffer reuse the last frame's memory. An error drops the Vulkan side:
     /// only [`Encoder::reset`] makes the encoder usable again.
     ///
+    /// The decoder takes a unit 4 to 7 sequence numbers past the last one it saw, modulo 8, for
+    /// an old one. Stamped from `wire_index`, an encoder opened mid-stream goes on from the one
+    /// before it. `None` counts this encoder's own frames.
+    ///
     /// # Safety
     /// Encode thread only; every pyrowave call takes handles this struct owns.
-    unsafe fn encode_frame(&mut self, frame: &CapturedFrame) -> Result<()> {
+    unsafe fn encode_frame(
+        &mut self,
+        frame: &CapturedFrame,
+        wire_index: Option<u32>,
+    ) -> Result<()> {
         let Picture {
             width: w,
             height: h,
@@ -613,6 +621,12 @@ impl PyroWaveEncoder {
         let rc = pw::pyrowave_rate_control {
             maximum_bitstream_size: self.budget.rate_control(self.stream.wire_chunk.is_some()),
         };
+        if let Some(index) = wire_index {
+            pw_check(
+                pw::pyrowave_encoder_set_next_sequence(gpu.enc, index & pw::PYROWAVE_SEQUENCE_MASK),
+                "set_next_sequence",
+            )?;
+        }
         pw_check(
             pw::pyrowave_encoder_encode_gpu(gpu.enc, &acquire, &release, &buffers, &rc),
             "encode_gpu",
@@ -653,7 +667,12 @@ impl Encoder for PyroWaveEncoder {
     fn submit(&mut self, frame: &CapturedFrame) -> Result<()> {
         // SAFETY: encode thread only; `encode_frame` uses handles this struct owns
         // and pyrowave waits its own fence before packetize returns.
-        unsafe { self.encode_frame(frame) }
+        unsafe { self.encode_frame(frame, None) }
+    }
+
+    fn submit_indexed(&mut self, frame: &CapturedFrame, wire_index: u32) -> Result<()> {
+        // SAFETY: as in `submit`.
+        unsafe { self.encode_frame(frame, Some(wire_index)) }
     }
 
     fn caps(&self) -> EncoderCaps {
@@ -935,6 +954,40 @@ mod tests {
         }
         let planes = oracle::decode_planes(w, h, &[&au.data], chroma444);
         oracle::plane_means(&planes[0])
+    }
+
+    /// A stream goes on over a rebuilt encoder: the client's decoder shows the first unit after
+    /// it. A new encoder counts from 0, which after index 3 reads as an old unit.
+    #[test]
+    #[ignore = "needs a real D3D11 + Vulkan-1.3 GPU (run on the Windows host, not the build box)"]
+    fn the_first_unit_after_a_reset_decodes() {
+        let d3d = d3d11(D3D_DRIVER_TYPE_HARDWARE);
+        let (w, h) = (1280, 720);
+        let mut enc = PyroWaveEncoder::open(
+            &d3d.0,
+            w,
+            h,
+            60,
+            100_000_000,
+            crate::ChromaFormat::Yuv420,
+            8,
+            false,
+        )
+        .expect("PyroWaveEncoder::open");
+        let mut aus = Vec::new();
+        for (index, luma) in [(3, 60), (4, 200)] {
+            // SAFETY: the context is the device's own, both made above on the real GPU.
+            let frame = unsafe { solid_frame(&d3d, w, h, false, false, [luma, 128, 128]) };
+            enc.submit_indexed(&frame, index).expect("submit_indexed");
+            aus.push(enc.poll().expect("poll").expect("one AU per frame").data);
+            assert!(enc.reset(), "the encoder rebuilds in place");
+        }
+        // SAFETY: both AUs are whole dense units of this mode.
+        let planes = unsafe { oracle::decode_planes(w, h, &[&aus[0], &aus[1]], false) };
+        for (planes, luma) in planes.iter().zip([60.0, 200.0]) {
+            let (y, ..) = oracle::plane_means(planes);
+            assert!((y - luma).abs() < 6.0, "luma {y:.1}, filled {luma}");
+        }
     }
 
     /// End-to-end on a real GPU. `#[ignore]`d; build anywhere, run on the GPU host:
