@@ -382,13 +382,13 @@ impl SimpleComponent for AppModel {
             hosts.widget(),
             Some("hosts"),
             client::hosts_tab(),
-            "computer-symbolic",
+            &crate::widgets::lucide::icon_name("monitor"),
         );
         views.add_titled_with_icon(
             library.widget(),
             Some("library"),
             client::hosts_tab_library(),
-            "applications-games-symbolic",
+            &crate::widgets::lucide::icon_name("gamepad-2"),
         );
         let pages = [hosts.widget().clone(), library.widget().clone()];
         store_health_banner(&pages, &store);

@@ -8,7 +8,7 @@ use adw::prelude::*;
 use pf_l10n::{client, desktop};
 
 pub fn controllers(b: &mut Build) {
-    let mut p = b.page(Page::Controllers, "input-gaming-symbolic");
+    let mut p = b.page(Page::Controllers, "gamepad-2");
     let g = p.group("", "");
     // The pads plugged into this device: the device's, so preset scope leaves them out.
     let pads = b.gamepads.pads();

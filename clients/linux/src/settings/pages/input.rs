@@ -11,7 +11,7 @@ use adw::prelude::*;
 use pf_l10n::{client, desktop};
 
 pub fn input(b: &mut Build) {
-    let mut p = b.page(Page::Input, "input-keyboard-symbolic");
+    let mut p = b.page(Page::Input, "keyboard");
     let touch = p.group(client::prefs_group_touch_pointer(), "");
     let row = b.choice(&spec::TOUCH, &touch_mode_labels());
     caption_follows(&row, TOUCH_MODE_CAPTIONS);

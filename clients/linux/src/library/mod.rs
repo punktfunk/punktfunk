@@ -13,6 +13,7 @@ mod tile;
 
 use crate::hosts::{ConnectRequest, HostRef};
 use crate::store::Store;
+use crate::widgets::lucide;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pf_client_core::collate::{GroupBy, SortKey};
@@ -269,7 +270,7 @@ impl SimpleComponent for LibraryPage {
         stack.add_named(&scrolled, Some("rows"));
         stack.add_named(&loading_page(), Some("loading"));
         let error = adw::StatusPage::builder()
-            .icon_name("dialog-error-symbolic")
+            .icon_name(lucide::icon_name("triangle-alert"))
             .title(client::lib_load_failed())
             .build();
         let pill = |label: &str, msg: fn() -> LibraryMsg| {
@@ -294,7 +295,7 @@ impl SimpleComponent for LibraryPage {
         stack.add_named(&error, Some("error"));
         stack.add_named(
             &status_page(
-                "applications-games-symbolic",
+                "gamepad-2",
                 client::lib_no_host_title(),
                 Some(client::lib_no_host_body()),
                 (client::lib_no_host_show_hosts(), {
@@ -307,12 +308,12 @@ impl SimpleComponent for LibraryPage {
             Some("nohost"),
         );
         let none_hidden = adw::StatusPage::builder()
-            .icon_name("view-conceal-symbolic")
+            .icon_name(lucide::icon_name("eye-off"))
             .build();
         stack.add_named(&none_hidden, Some("nohidden"));
 
         let (header, bar) = crate::widgets::chrome::destination_header(&views, &narrow);
-        let reload = crate::widgets::lucide::button("refresh-cw");
+        let reload = lucide::button("refresh-cw");
         reload.set_tooltip_text(Some(client::lib_reload()));
         {
             let sender = sender.clone();
@@ -331,7 +332,8 @@ impl SimpleComponent for LibraryPage {
             }),
         );
         let hidden = gtk::ToggleButton::builder()
-            .child(&crate::widgets::lucide::row_icon("eye-off"))
+            .child(&lucide::row_icon("eye-off"))
+            .css_classes([lucide::IMAGE_BUTTON])
             .visible(false)
             .build();
         {
@@ -339,7 +341,8 @@ impl SimpleComponent for LibraryPage {
             hidden.connect_toggled(move |b| sender.input(LibraryMsg::ShowHidden(b.is_active())));
         }
         let customize = gtk::MenuButton::builder()
-            .child(&crate::widgets::lucide::row_icon("sliders-horizontal"))
+            .child(&lucide::row_icon("sliders-horizontal"))
+            .css_classes([lucide::IMAGE_BUTTON])
             .popover(&customize::popover(&store))
             .tooltip_text(client::lib_customize())
             .build();
@@ -364,7 +367,8 @@ impl SimpleComponent for LibraryPage {
         // Typing anywhere on the Library starts a search.
         search_bar.set_key_capture_widget(Some(&root));
         let search_toggle = gtk::ToggleButton::builder()
-            .child(&crate::widgets::lucide::row_icon("search"))
+            .child(&lucide::row_icon("search"))
+            .css_classes([lucide::IMAGE_BUTTON])
             .tooltip_text(client::lib_search_titles())
             .build();
         search_bar
@@ -717,13 +721,13 @@ fn failure(e: &LibraryError, host: &str) -> glib::GString {
 }
 
 fn status_page(
-    icon: &str,
+    mark: &str,
     title: &str,
     description: Option<&str>,
     (label, pressed): (&str, impl Fn() + 'static),
 ) -> adw::StatusPage {
     let page = adw::StatusPage::builder()
-        .icon_name(icon)
+        .icon_name(lucide::icon_name(mark))
         .title(title)
         .build();
     page.set_description(description);
@@ -825,7 +829,8 @@ fn arrange_menu(
         ),
     );
     let button = gtk::MenuButton::builder()
-        .child(&crate::widgets::lucide::row_icon("arrow-up-down"))
+        .child(&lucide::row_icon("arrow-up-down"))
+        .css_classes([lucide::IMAGE_BUTTON])
         .menu_model(&menu)
         .tooltip_text(client::lib_sort_group())
         .build();

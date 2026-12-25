@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- The shell's stylesheet and embedded icon assets: the host-card OS marks (derived from the
-     assets/os-icons masters) and the library's launcher-tile brand marks (from the
-     assets/launcher-icons masters). See each directory's README for provenance/licensing.
+     assets/os-icons masters), the library's launcher-tile brand marks (from the
+     assets/launcher-icons masters) and the tab and status-page marks (pf-ui-*, from the
+     assets/lucide masters). See each directory's README for provenance/licensing.
      Registered under the hicolor-style layout IconTheme::add_resource_path expects. -->
 <gresources>
   <gresource prefix="/io/unom/punktfunk">
@@ -29,5 +30,12 @@
     <file>icons/scalable/actions/pf-os-cachyos-symbolic.svg</file>
     <file>icons/scalable/actions/pf-os-nobara-symbolic.svg</file>
     <file>icons/scalable/actions/pf-os-omarchy-symbolic.svg</file>
+    <file>icons/scalable/actions/pf-ui-eye-off-symbolic.svg</file>
+    <file>icons/scalable/actions/pf-ui-gamepad-2-symbolic.svg</file>
+    <file>icons/scalable/actions/pf-ui-keyboard-symbolic.svg</file>
+    <file>icons/scalable/actions/pf-ui-monitor-symbolic.svg</file>
+    <file>icons/scalable/actions/pf-ui-settings-symbolic.svg</file>
+    <file>icons/scalable/actions/pf-ui-triangle-alert-symbolic.svg</file>
+    <file>icons/scalable/actions/pf-ui-volume-2-symbolic.svg</file>
   </gresource>
 </gresources>
