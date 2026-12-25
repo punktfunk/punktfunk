@@ -37,12 +37,13 @@ use crate::glyphs::Hint;
 use crate::library::LibraryShared;
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::Pointer;
-use crate::theme::{Fonts, Frame};
-use crate::widgets::{field_key, type_text, Entry, Keyboard, MenuList, ROW_H};
+use crate::theme::Fonts;
+use crate::view::shell::Foot;
+use crate::view::Hosted;
 use pf_client_core::console::OverlayAction;
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::{menu_nav::PadInfo, trust};
-use skia_safe::{Canvas, Rect};
+use skia_safe::Rect;
 use std::borrow::Cow;
 
 /// Backdrop the shell crossfades on push/pop.
@@ -212,6 +213,8 @@ pub struct Ctx<'a> {
     pub hosts: &'a [HostRow],
     /// Live library slot; the top screen owns it.
     pub library: &'a LibraryShared,
+    /// What the host last said of its other input devices and of the Bluetooth adapter.
+    pub(crate) console: &'a crate::model::ConsoleShared,
     pub settings: &'a mut trust::Settings,
     /// Persistence for `settings` and the preset catalog. A settings change goes through
     /// [`Ctx::write`].
@@ -219,6 +222,10 @@ pub struct Ctx<'a> {
     pub pads: &'a [PadInfo],
     /// A session streams from this process. Player numbers hold still until it ends.
     pub streaming: bool,
+    /// This app's Bluetooth access is refused, as its host last said.
+    pub(crate) bluetooth_off: bool,
+    /// A keyboard is attached, as its host last said. One can come while a screen is up.
+    pub(crate) keyboard: bool,
     pub device: &'a Device,
     /// Shell clock in seconds (spinners, pulses).
     pub t: f64,
@@ -272,10 +279,13 @@ impl<'a> Ctx<'a> {
         Ctx {
             hosts: &[],
             library,
+            console: Box::leak(Box::default()),
             settings,
             store: crate::store::file_store(),
             pads: &[],
             streaming: false,
+            bluetooth_off: false,
+            keyboard: false,
             device: &DESKTOP,
             t: 0.0,
             profiles: &profiles::NO_PROFILES,
@@ -312,37 +322,14 @@ pub struct EditField {
     pub secure: bool,
 }
 
-impl EditField {
-    fn new(label: &str, text: &str, digits: bool) -> Option<EditField> {
-        Some(EditField {
-            label: label.into(),
-            text: text.into(),
-            digits,
-            secure: false,
-        })
-    }
-
-    /// A password field. What it holds stays with the screen.
-    fn secret(label: &str) -> Option<EditField> {
-        Some(EditField {
-            secure: true,
-            ..EditField::new(label, "", false)?
-        })
-    }
-}
-
 /// Whether a text field takes a character after the text it holds.
 pub(crate) type Admits = fn(&str, char) -> bool;
 
-/// The keyboard of a screen's text field. Where the device's own keyboard types
-/// ([`Device::system_keyboard`]) the tray never rises and the pad only confirms or closes;
-/// each method applies that rule, so a screen keeps only what its field's [`Entry`] means.
-/// A password always types on the tray ([`TextEntry::secret`]).
+/// Which keyboard types into a screen's text field, and what the legend says of it: the device's own
+/// ([`Device::system_keyboard`]), beside which the pad only confirms or closes, or the console's. A
+/// password always has the console's ([`TextEntry::secret`]).
 #[derive(Default)]
 pub(crate) struct TextEntry {
-    keyboard: Keyboard,
-    /// How far the tray is up, 0..1, as the last frame left it.
-    seat: f64,
     secret: bool,
 }
 
@@ -350,109 +337,12 @@ impl TextEntry {
     /// The keyboard of a password field. Steam's keyboard has no password mode, and the tray
     /// types into the screen's one wiping buffer, with no copy in the host's text widget.
     pub(crate) fn secret() -> TextEntry {
-        TextEntry {
-            secret: true,
-            ..TextEntry::default()
-        }
-    }
-
-    /// [`Self::secret`] for a PIN: the tray is a number pad.
-    pub(crate) fn secret_digits() -> TextEntry {
-        TextEntry {
-            keyboard: Keyboard::pad(),
-            ..TextEntry::secret()
-        }
+        TextEntry { secret: true }
     }
 
     /// The device's own keyboard types into this field.
     fn system(&self, device: &Device) -> bool {
         device.system_keyboard && !self.secret
-    }
-
-    /// A pad or remote event for the open field over `text`, typing through `admits`.
-    pub(crate) fn menu(
-        &mut self,
-        ev: MenuEvent,
-        device: &Device,
-        text: &mut String,
-        admits: impl Fn(&str, char) -> bool,
-    ) -> (Entry, Option<MenuPulse>) {
-        let system = self.system(device);
-        (self.keyboard).edit_menu(ev, system, text, admits)
-    }
-
-    /// A pointer while a field is open over `text`. `None` when the device's keyboard types:
-    /// no tray, so the screen's rows take it. The raised tray is modal: a press outside it
-    /// closes the field, and a hover outside is `Some(None)`, which nothing takes. `cue` is
-    /// what the press plays ([`Outbox::cue`]).
-    pub(crate) fn pointer(
-        &mut self,
-        p: Pointer,
-        device: &Device,
-        text: &mut String,
-        admits: impl Fn(&str, char) -> bool,
-        cue: &mut Option<MenuPulse>,
-    ) -> Option<Option<Entry>> {
-        (!self.system(device)).then(|| {
-            let (entry, pulse) = self.keyboard.edit_pointer(p, text, admits)?;
-            *cue = pulse;
-            Some(entry)
-        })
-    }
-
-    /// Steps the tray toward up while a field is `open`, down otherwise. Once a frame.
-    pub(crate) fn seat(&mut self, open: bool, ctx: &Ctx, dt: f64) {
-        let shown = open && !self.system(ctx.device);
-        self.seat = self.keyboard.seat(shown, ctx.ui.reduce_motion, dt);
-    }
-
-    /// How far the tray is up, as [`Self::seat`] last left it.
-    pub(crate) fn seated(&self) -> f64 {
-        self.seat
-    }
-
-    /// The height the tray takes from the bottom of the screen: the keys, and the open
-    /// field's slot over them, each with its gap.
-    pub(crate) fn reserve(&self, k: f64) -> f64 {
-        (self.keyboard.tray_height() + 12.0 + ROW_H + 12.0) * k * self.seat
-    }
-
-    /// Seats the tray and the open field's slot over it in `rect`, with the screen's line
-    /// over them ending at `line`, px. Where the whole tray misses the room under the line,
-    /// the line gives way first and the keys shrink only by what is still missing. Returns how
-    /// much of the line shows, 0–1: it fades as the tray rises.
-    pub(crate) fn fit_under(&mut self, line: f32, rect: Rect, k: f64) -> f64 {
-        let slot = 12.0 + ROW_H + 12.0;
-        let room = |top: f32| f64::from(rect.bottom - top) / k - slot;
-        self.keyboard.fit(room(line));
-        if self.keyboard.is_full() {
-            return 1.0;
-        }
-        self.keyboard.fit(room(rect.top));
-        1.0 - self.seat.min(1.0)
-    }
-
-    /// The open field's slot for [`crate::widgets::MenuList::lift`]: its top, riding the
-    /// tray just over the keys, and how far the tray is up. `None` while it is down.
-    pub(crate) fn lift(&self, rect: Rect, k: f64) -> Option<(f32, f64)> {
-        let tray = self.keyboard.tray_height();
-        let top = f64::from(rect.bottom) - (tray + 12.0 + ROW_H) * k * self.seat;
-        (self.seat > 0.0).then_some((top as f32, self.seat.min(1.0)))
-    }
-
-    /// Draws the tray rising from the bottom of `rect`, while it is up at all.
-    pub(crate) fn render(
-        &mut self,
-        canvas: &Canvas,
-        ui: &Frame,
-        fonts: &Fonts,
-        rect: Rect,
-        k: f64,
-    ) {
-        if self.seat > 0.0 {
-            let (w, bottom) = (f64::from(rect.width()), f64::from(rect.bottom));
-            (self.keyboard).render(canvas, ui, fonts, w, bottom, self.seat, k);
-        }
     }
 
     /// The legend while a field is open. Where the device's keyboard types, the pad only
@@ -598,6 +488,20 @@ pub(crate) struct Outbox {
     pub quit: bool,
     /// Everyone on this side moves to this side, and this side closes.
     pub join: Option<pf_client_core::sides::SideId>,
+    /// Where focus is to go in this [`Hosted`] screen, before its next input or frame.
+    pub focus: Option<Focus>,
+}
+
+/// Where a step sends focus that no direction leads to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Focus {
+    /// To the node with this id.
+    On(String),
+    /// To the one of these that shows nearest across from what has focus, as a step between two
+    /// lines goes. With none of them on screen, or nothing in focus there, to `or`.
+    Nearest { of: Vec<String>, or: String },
+    /// Nowhere: the step finds nothing that way, and what has focus recoils from it.
+    Refused(MenuDir),
 }
 
 impl Outbox {
@@ -617,7 +521,7 @@ impl Outbox {
     /// ([`card_menu::CardMenu::for_host`], [`card_menu::CardMenu::for_game`]);
     /// the menu owns the verbs.
     pub(crate) fn options(&mut self, menu: card_menu::CardMenu) {
-        self.push(Screen::CardMenu(menu));
+        self.push(Screen::CardMenu(Hosted::of(menu)));
     }
 }
 
@@ -654,63 +558,140 @@ pub(crate) fn host_link(store: &dyn crate::store::SettingsStore, row: &HostRow) 
     )
 }
 
-pub(crate) enum Screen {
-    Home(home::HomeScreen),
-    Library(library::LibraryScreen),
-    Settings(settings::SettingsScreen),
-    AddHost(add_host::AddHostScreen),
-    Pair(pair::PairScreen),
-    PinHosts(pin_hosts::PinHostsScreen),
-    /// Which preset the host's primary tile connects with.
-    BindPreset(bind_preset::BindPresetScreen),
-    /// The Controllers tab: attached pads, and the platform's grants and tests.
-    Players(players::PlayersScreen),
-    /// In-stream ring, editing mode. Raised by the Quick actions settings row.
-    RingEditor(Box<ring_editor::RingEditorScreen>),
-    KeyComboEditor(key_combo_editor::KeyComboEditorScreen),
-    CardMenu(card_menu::CardMenu),
-    /// The Games tab's sections: order and switches.
-    Customize(library::CustomizeScreen),
-    /// The Background row's cards. Raised by the Interface section.
-    Palette(palette::PaletteScreen),
-    /// Every cue by name, for a developer. Raised by Secondary on About's version row.
-    Feel(feel::FeelScreen),
-    /// Controller grants and tests. Raised by the Controllers tab's last card.
-    Grants(grants::GrantsScreen),
-    /// A pad's test and rumble rows. Raised by OK or a hold on its Controllers card.
-    PadMenu(pad_menu::PadMenuScreen),
-    /// A question the app asks through the console ([`prompt::Prompt`]).
-    Prompt(prompt::PromptScreen),
-    /// The in-stream shortcuts. Raised by the Shortcuts settings row.
-    Shortcuts(shortcuts::ShortcutsScreen),
-    /// One shortcut: its action, buttons or keys, press or hold. Raised by a Shortcuts row.
-    ShortcutRow(Box<shortcuts::ShortcutRowScreen>),
-    /// Open-source licences. Raised by the About section.
-    Licenses(licenses::LicensesScreen),
-    /// This app's update on offer. Raised by the About section's Update row and the home tile.
-    Update(update::UpdateScreen),
-    /// A title search over one host's shelf. Raised by the shelf's Search pill.
-    Search(search::SearchScreen),
-    /// A preset's menu: edit, rename, pin, delete. Raised by its Presets row.
-    PresetMenu(preset::PresetMenu),
-    /// Where a new preset starts: empty, or a starter. Raised by New preset.
-    PresetStarter(preset::PresetStarter),
-    /// A preset's name, new or renamed.
-    PresetName(preset::PresetName),
-    /// A preset's settings over the global ones.
-    PresetEdit(preset::PresetEdit),
-    /// The live controller test. Raised from a pad's menu on the Controllers tab.
-    InputTest(input_test::InputTestScreen),
-    /// Every controller presses in turn to take the next number. Raised from a pad's menu.
-    ChangeOrder(change_order::ChangeOrderScreen),
-    /// Who plays on a host. Raised by Switch profile, and by a connect that needs a pick.
-    Profiles(profiles::ProfilesScreen),
-    /// A locked profile's password. Raised by a connect to one, and by the host's refusal.
-    Unlock(unlock::UnlockScreen),
+/// Declares [`Screen`], and has each variant answer as a [`ScreenView`]. A new screen is one line.
+macro_rules! screens {
+    ($($(#[$note:meta])* $name:ident($screen:ty)),* $(,)?) => {
+        pub(crate) enum Screen {
+            $($(#[$note])* $name($screen)),*
+        }
+
+        #[allow(unused_doc_comments)] // A variant's notes stand on its arm too, for a `cfg`.
+        impl Screen {
+            pub(crate) fn view(&self) -> &dyn ScreenView {
+                match self {
+                    $($(#[$note])* Screen::$name(s) => s),*
+                }
+            }
+
+            pub(crate) fn view_mut(&mut self) -> &mut dyn ScreenView {
+                match self {
+                    $($(#[$note])* Screen::$name(s) => s),*
+                }
+            }
+        }
+    };
 }
 
-/// What every screen answers. The shell reaches the top screen's through [`Screen::view`]
-/// and [`Screen::view_mut`]; the optional ones default to "nothing here".
+screens! {
+    Home(home::HomeScreen),
+    Library(library::LibraryScreen),
+    Settings(Hosted<settings::SettingsScreen>),
+    AddHost(Hosted<add_host::AddHost>),
+    Pair(Hosted<pair::Pair>),
+    PinHosts(Hosted<pin_hosts::PinHosts>),
+    /// Which preset the host's primary tile connects with.
+    BindPreset(Hosted<bind_preset::BindPreset>),
+    /// The Controllers tab: attached pads, and the platform's grants and tests.
+    Players(Hosted<players::PlayersScreen>),
+    /// What the slots of the in-stream ring hold. Raised by the Quick actions settings row.
+    RingEditor(Hosted<ring_editor::RingEditorScreen>),
+    KeyComboEditor(Hosted<key_combo_editor::KeyComboEditorScreen>),
+    CardMenu(Hosted<card_menu::CardMenu>),
+    /// The Games tab's sections: order and switches.
+    Customize(Hosted<library::Customize>),
+    /// The Background row's cards. Raised by the Interface section.
+    Palette(Hosted<palette::PaletteScreen>),
+    /// Every cue by its name, for a developer. Raised by Secondary on About's version row.
+    Feel(Hosted<feel::FeelScreen>),
+    /// Controller grants and tests. Raised by the Controllers tab's last card.
+    Grants(Hosted<grants::Grants>),
+    /// A pad's test and rumble rows. Raised by OK or a hold on its Controllers card.
+    PadMenu(Hosted<pad_menu::PadMenuScreen>),
+    /// A question the app asks through the console ([`prompt::Prompt`]).
+    Prompt(Hosted<prompt::Question>),
+    /// The in-stream shortcuts. Raised by the Shortcuts settings row.
+    Shortcuts(Hosted<shortcuts::ShortcutsScreen>),
+    /// One shortcut: its action, buttons or keys, press or hold. Raised by a Shortcuts row.
+    ShortcutRow(Hosted<shortcuts::ShortcutRowScreen>),
+    /// Open-source licences. Raised by the About section.
+    Licenses(Hosted<licenses::LicensesScreen>),
+    /// This app's update on offer. Raised by the About section's Update row and the home tile.
+    Update(Hosted<update::UpdateScreen>),
+    /// A title search over one host's shelf. Raised by the shelf's Search pill.
+    Search(Hosted<search::Search>),
+    /// A preset's menu: edit, rename, pin, delete. Raised by its Presets row.
+    PresetMenu(Hosted<preset::PresetMenu>),
+    /// Where a new preset starts: empty, or a starter. Raised by New preset.
+    PresetStarter(Hosted<preset::PresetStarter>),
+    /// A preset's name, new or renamed.
+    PresetName(Hosted<preset::PresetName>),
+    /// A preset's settings over the global ones.
+    PresetEdit(Hosted<preset::PresetEdit>),
+    /// The live controller test. Raised from a pad's menu on the Controllers tab.
+    InputTest(Hosted<input_test::InputTestScreen>),
+    /// Every controller presses in turn to take the next number. Raised from a pad's menu.
+    ChangeOrder(Hosted<change_order::ChangeOrderScreen>),
+    /// Who plays on a host. Raised by Switch profile, and by a connect that needs a pick.
+    Profiles(Hosted<profiles::ProfilesScreen>),
+    /// A locked profile's password. Raised by a connect to one, and by the host's refusal.
+    Unlock(Hosted<unlock::Unlock>),
+    /// The list screen that [`crate::testbed`] tries a console with.
+    #[cfg(test)]
+    Names(Hosted<crate::testbed::Names>),
+}
+
+/// What a [`Hosted`] screen knows and does. Its `step` is the only code that changes it or asks the
+/// shell for something; how it looks is [`crate::view::Drawn`]'s. It names no canvas, no node and
+/// no component. The optional methods are [`ScreenView`]'s of the same name.
+pub(crate) trait ScreenState: 'static {
+    /// What a component of this screen sends when a person acts on it.
+    type Msg: 'static;
+
+    /// Takes a message. The pulse of an input is its last message's.
+    fn step(&mut self, msg: Self::Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse>;
+
+    fn title(&self) -> String;
+
+    fn title_tag(&self, _ctx: &Ctx) -> Option<crate::widgets::Tag> {
+        None
+    }
+
+    fn title_line(&self, _ctx: &Ctx) -> Option<String> {
+        None
+    }
+
+    fn hints(&self, ctx: &Ctx) -> Vec<Hint>;
+
+    fn names_every_key(&self) -> bool {
+        false
+    }
+
+    fn foot(&self, _ctx: &Ctx) -> Option<Cow<'static, str>> {
+        None
+    }
+
+    /// `None` where the label of the node that has focus says it.
+    fn announcement(&self, _ctx: &Ctx) -> Option<String> {
+        None
+    }
+}
+
+/// An input that is no menu event, no mouse and no tap.
+#[derive(Clone, Copy)]
+pub(crate) enum Raw<'a> {
+    /// A finger held still or dragged: [`PointerKind::LongPress`](crate::pointer::PointerKind),
+    /// `PanStart`, `Pan` and `Fling`.
+    Finger(Pointer),
+    /// Committed text for the open field.
+    Text(&'a str),
+    /// A key of a keyboard while a field is open.
+    Key(crate::input::Key),
+    /// An input method's text in progress, in place of the last. Empty ends it.
+    Preedit(&'a str),
+}
+
+/// A [`Hosted`] screen as the shell has it, whatever its state is. The shell reaches the top one
+/// through [`Screen::view`] and [`Screen::view_mut`].
 pub(crate) trait ScreenView {
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse>;
 
@@ -719,181 +700,70 @@ pub(crate) trait ScreenView {
     /// `false` only for the empty backdrop.
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool;
 
+    /// An input beside [`Self::menu`] and [`Self::pointer`]. `false` leaves it to the shell: a hold
+    /// is the pad's Secondary then, a drag scrolls by ticks, a key steps the drawn keyboard.
+    fn raw(&mut self, input: Raw, ctx: &mut Ctx, fx: &mut Outbox) -> bool;
+
+    /// OK went down on a remote: what has focus dips now, before the release acts on it.
+    fn press(&mut self);
+
+    /// The console's data moved on. A screen that goes by one of its hosts finds that again, before
+    /// the shell asks for it.
+    fn catch_up(&mut self, ctx: &mut Ctx, fx: &mut Outbox);
+
     fn hints(&self, ctx: &Ctx) -> Vec<Hint>;
 
-    #[allow(clippy::too_many_arguments)]
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    );
+    /// The legend keeps OK, the directions and Back, which elsewhere the focus plate and the
+    /// pad say alone: on a screen with no plate to say them, or whose rows step sideways.
+    fn names_every_key(&self) -> bool;
 
     fn title(&self) -> String;
 
     /// A player's tag before the title, where the screen is one controller's.
-    fn title_tag(&self, _ctx: &Ctx) -> Option<crate::widgets::Tag> {
-        None
-    }
+    fn title_tag(&self, ctx: &Ctx) -> Option<crate::widgets::Tag>;
 
     /// One line of facts under the title, where the screen has them.
-    fn title_line(&self, _ctx: &Ctx) -> Option<String> {
-        None
-    }
+    fn title_line(&self, ctx: &Ctx) -> Option<String>;
 
-    /// The legend keeps OK, the directions and Back, which elsewhere the focus plate and the
-    /// pad say alone: on a screen with no plate to say them, or whose rows step sideways.
-    fn names_every_key(&self) -> bool {
-        false
-    }
+    /// One explainer line under the list, painted on the shell's bottom tray.
+    fn foot(&self, ctx: &Ctx) -> Option<Cow<'static, str>>;
 
-    /// The menu list this screen steps through now, when it has one.
-    fn list(&self) -> Option<&MenuList> {
-        None
-    }
+    /// What a screen reader should speak for whatever this screen has focused. `None` where a screen
+    /// does not answer: silence beats naming the wrong row.
+    fn announcement(&self, ctx: &Ctx) -> Option<String>;
 
-    /// OK went down on a remote: what has focus dips now, before the release acts on it.
-    fn press(&mut self) {
-        if let Some(list) = self.list() {
-            list.dip();
-        }
-    }
+    /// From here on the screen is drawn in a scope of `tree`, the console's.
+    fn join(&mut self, tree: &crate::view::SharedTree);
 
-    /// A finger drag, offered to what the screen scrolls: its menu list, or the library
-    /// grid. `false` scrolls it by ticks, as on the carousels or over a keyboard tray.
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list().is_some_and(|list| list.pan(p))
-    }
+    /// That scope.
+    fn scope(&self) -> crate::render::ScopeKey;
 
-    /// The open text field's text, and which character it takes after the text so far.
-    fn field(&mut self) -> Option<(&mut String, Admits)> {
-        None
-    }
+    /// The first part of a frame, `dt` seconds after the last one: the screen is laid out in `rect`,
+    /// at scale `k`, and what moves in it goes on. The console's tree then paints it.
+    fn lay(&mut self, rect: Rect, k: f64, dt: f64, fonts: &Fonts, ctx: &mut Ctx);
 
-    /// A hardware key closed the open field: what closing means here, from committing it to
-    /// moving on to the row that acts. Takes `ctx` because settings commits a typed bitrate.
-    fn closed(&mut self, _ctx: &mut Ctx) {}
+    /// The last part, once it is painted.
+    fn rested(&mut self, ctx: &mut Ctx);
 
-    /// SDL `TextInput` (hardware keyboards; Steam's keyboard under gamescope).
-    fn text_input(&mut self, typed: &str) {
-        if let Some((text, admits)) = self.field() {
-            type_text(text, typed, admits);
-        }
-    }
+    /// What this screen asked for while it drew, for the shell to take once the frame is drawn.
+    fn asked(&mut self) -> &mut Outbox;
 
-    /// Raw key while a field is open: Backspace deletes, Return and Escape close it.
-    fn edit_key(&mut self, key: crate::input::Key, ctx: &mut Ctx) -> bool {
-        let Some((text, _)) = self.field() else {
-            return false;
-        };
-        let Some(entry) = field_key(key, text) else {
-            return false;
-        };
-        if entry != Entry::Stay {
-            self.closed(ctx);
-        }
-        true
-    }
+    /// Another frame would differ from the last though nobody acts.
+    fn moves(&self) -> bool;
+
+    /// The text field open on this screen, as a host's own keyboard sees it.
+    fn edit_field(&self) -> Option<EditField>;
 
     /// A text field is open — the run loop keeps SDL text input started.
     fn editing(&self) -> bool {
         self.edit_field().is_some()
     }
-
-    /// The text field open on this screen, as a host's own keyboard sees it.
-    fn edit_field(&self) -> Option<EditField> {
-        None
-    }
-
-    /// One explainer line under the list, painted on the shell's bottom tray.
-    fn foot(&self, _ctx: &Ctx) -> Option<Cow<'static, str>> {
-        None
-    }
-
-    /// What a screen reader should speak for whatever this screen has focused: by default its
-    /// list's focused row. `None` where a screen does not answer: silence beats naming the
-    /// wrong row.
-    fn announcement(&self, _ctx: &Ctx) -> Option<String> {
-        self.list()?.spoken().map(str::to_owned)
-    }
 }
 
 impl Screen {
-    pub(crate) fn view(&self) -> &dyn ScreenView {
-        match self {
-            Screen::Home(s) => s,
-            Screen::Library(s) => s,
-            Screen::Settings(s) => s,
-            Screen::AddHost(s) => s,
-            Screen::Pair(s) => s,
-            Screen::PinHosts(s) => s,
-            Screen::BindPreset(s) => s,
-            Screen::Players(s) => s,
-            Screen::RingEditor(s) => &**s,
-            Screen::KeyComboEditor(s) => s,
-            Screen::CardMenu(s) => s,
-            Screen::Customize(s) => s,
-            Screen::Palette(s) => s,
-            Screen::Feel(s) => s,
-            Screen::Grants(s) => s,
-            Screen::PadMenu(s) => s,
-            Screen::Prompt(s) => s,
-            Screen::Shortcuts(s) => s,
-            Screen::ShortcutRow(s) => &**s,
-            Screen::Licenses(s) => s,
-            Screen::Update(s) => s,
-            Screen::Search(s) => s,
-            Screen::PresetMenu(s) => s,
-            Screen::PresetStarter(s) => s,
-            Screen::PresetName(s) => s,
-            Screen::PresetEdit(s) => s,
-            Screen::InputTest(s) => s,
-            Screen::ChangeOrder(s) => s,
-            Screen::Profiles(s) => s,
-            Screen::Unlock(s) => s,
-        }
-    }
-
-    pub(crate) fn view_mut(&mut self) -> &mut dyn ScreenView {
-        match self {
-            Screen::Home(s) => s,
-            Screen::Library(s) => s,
-            Screen::Settings(s) => s,
-            Screen::AddHost(s) => s,
-            Screen::Pair(s) => s,
-            Screen::PinHosts(s) => s,
-            Screen::BindPreset(s) => s,
-            Screen::Players(s) => s,
-            Screen::RingEditor(s) => &mut **s,
-            Screen::KeyComboEditor(s) => s,
-            Screen::CardMenu(s) => s,
-            Screen::Customize(s) => s,
-            Screen::Palette(s) => s,
-            Screen::Feel(s) => s,
-            Screen::Grants(s) => s,
-            Screen::PadMenu(s) => s,
-            Screen::Prompt(s) => s,
-            Screen::Shortcuts(s) => s,
-            Screen::ShortcutRow(s) => &mut **s,
-            Screen::Licenses(s) => s,
-            Screen::Update(s) => s,
-            Screen::Search(s) => s,
-            Screen::PresetMenu(s) => s,
-            Screen::PresetStarter(s) => s,
-            Screen::PresetName(s) => s,
-            Screen::PresetEdit(s) => s,
-            Screen::InputTest(s) => s,
-            Screen::ChangeOrder(s) => s,
-            Screen::Profiles(s) => s,
-            Screen::Unlock(s) => s,
-        }
-    }
-
-    /// The shelf a launch leaves from: the Games tab's, or the games under the Hosts row.
-    pub(crate) fn shelf(&self) -> Option<&library::LibraryScreen> {
+    /// The shelf a launch leaves from: the Games tab's, or the games under the hosts while focus is
+    /// in them.
+    pub(crate) fn shelf(&self) -> Option<&library::Library> {
         match self {
             Screen::Library(l) => Some(l),
             Screen::Home(h) => h.shelf(),
@@ -901,67 +771,60 @@ impl Screen {
         }
     }
 
-    /// A finger drag, offered to what the screen scrolls; never while a field is open, where
-    /// it scrolls by ticks over the keyboard tray.
-    pub(crate) fn pan(&mut self, p: Pointer) -> bool {
-        !self.view().editing() && self.view_mut().pan(p)
+    /// The games this screen holds, wherever focus is, for what the shell does to their covers.
+    pub(crate) fn games_mut(&mut self) -> Option<&mut library::Library> {
+        match self {
+            Screen::Library(l) => Some(l.state_mut()),
+            Screen::Home(h) => h.state_mut().games_mut(),
+            _ => None,
+        }
+    }
+
+    /// Where [`Self::shelf`] drew title `id`, for a launch hold to grow out of. Empty where it did
+    /// not.
+    pub(crate) fn tile_rect(&self, id: &str) -> Rect {
+        let tree = match self {
+            Screen::Library(l) => l.peek(),
+            Screen::Home(h) => h.peek(),
+            _ => return Rect::new_empty(),
+        };
+        let drawn = self.shelf().map(|lib| lib.tile_rect(id, &tree));
+        drawn.unwrap_or_else(Rect::new_empty)
+    }
+
+    /// [`ScreenView::raw`], but a finger never moves what is under an open field: it scrolls by
+    /// ticks over the keyboard tray.
+    pub(crate) fn raw(&mut self, input: Raw, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
+        let under = matches!(input, Raw::Finger(_)) && self.view().editing();
+        !under && self.view_mut().raw(input, ctx, fx)
     }
 
     /// Focus arrives from the shell's tabs above: a screen with its own strip lands there,
     /// the next thing down.
     pub(crate) fn enter_from_top(&mut self) {
         if let Screen::Settings(s) = self {
-            s.enter_from_top();
+            s.state_mut().enter_from_top();
         }
     }
 
-    /// How far past the content's top and bottom edges the shell's trays reach in, px:
-    /// the depth of a screen's own pinned chrome, so one ramp covers it with the band's.
-    pub(crate) fn pinned(&self, k: f64, ctx: &Ctx) -> (f32, f32) {
+    /// What the shell writes at the screen's foot, over its tray.
+    pub(crate) fn foot(&self, ctx: &Ctx) -> Option<Foot> {
         match self {
-            Screen::Library(s) => s.pinned(k),
-            Screen::Settings(s) => s.pinned(k),
-            _ if self.view().foot(ctx).is_some() => {
-                (0.0, (crate::widgets::FOOT_DETAIL_H * k) as f32)
-            }
+            Screen::Library(s) => s.foot_title(ctx),
+            _ => self.view().foot(ctx).map(|detail| Foot {
+                high: crate::widgets::FOOT_DETAIL_H,
+                detail: Some(detail.into_owned()),
+                ..Foot::default()
+            }),
+        }
+    }
+
+    /// How far past the shell's bands at the top and at the foot its trays reach in, px, beside what
+    /// it writes there itself.
+    pub(crate) fn trays(&self) -> (f32, f32) {
+        match self {
+            Screen::Settings(s) => s.trays(),
             _ => (0.0, 0.0),
-        }
-    }
-
-    /// A screen's own pinned chrome, drawn by the shell over its trays after [`ScreenView::render`].
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render_pinned(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &Ctx,
-    ) {
-        let ui = ctx.ui;
-        match self {
-            Screen::Library(s) => s.render_pinned(canvas, rect, k, fonts, ctx),
-            Screen::Settings(s) => s.render_pinned(canvas, rect, k, dt, fonts, ctx),
-            _ => {
-                let Some(detail) = self.view().foot(ctx) else {
-                    return;
-                };
-                let h = (crate::widgets::FOOT_DETAIL_H * k) as f32;
-                let edge = ui.edge(k);
-                crate::widgets::Foot {
-                    detail: Some(&detail),
-                    ..Default::default()
-                }
-                .paint(
-                    canvas,
-                    ui,
-                    fonts,
-                    Rect::from_ltrb(rect.left, rect.bottom - h, rect.right, rect.bottom),
-                    (f64::from(rect.left) + edge, f64::from(rect.right) - edge),
-                    k,
-                );
-            }
         }
     }
 
@@ -978,39 +841,6 @@ mod tests {
     use super::*;
     use crate::glyphs::HintKey;
     use crate::platform::Platform;
-
-    /// In a side too short for the whole tray under the screen's line, the line gives way first
-    /// and the keys shrink only by what is still missing: the open field stands under the
-    /// title. Where the tray fits under the line, the line stays and the keys keep their height.
-    #[test]
-    fn the_line_gives_way_before_the_keys_shrink() {
-        let k = 0.9;
-        for mut entry in [TextEntry::default(), TextEntry::secret_digits()] {
-            entry.seat = 1.0;
-            let full = entry.keyboard.tray_height();
-            // The Deck's quartered side: content 270 dp under the bands, a line on top.
-            let rect = Rect::from_ltrb(0.0, (88.0 * k) as f32, 711.0, (358.0 * k) as f32);
-            let line = rect.top + (38.0 * k) as f32;
-            assert_eq!(entry.fit_under(line, rect, k), 0.0, "the line gives way");
-            let (top, _) = entry.lift(rect, k).expect("the tray is up");
-            assert!(top >= rect.top, "the field rises over the title: {top}");
-            // The field's slot keeps its 12 dp of air under the title.
-            let air = f64::from(top - rect.top) / k;
-            assert!((air - 12.0).abs() < 0.01, "and takes all the room: {air}");
-            assert!(entry.keyboard.tray_height() < full);
-            let tall = Rect::from_ltrb(0.0, 88.0, 1280.0, 714.0);
-            assert_eq!(
-                entry.fit_under(tall.top + 38.0, tall, 1.0),
-                1.0,
-                "the line stays"
-            );
-            assert_eq!(
-                entry.keyboard.tray_height(),
-                full,
-                "room for the whole tray"
-            );
-        }
-    }
 
     /// A field's legend names Steam's chord on a Steam Deck only: an Apple TV's own
     /// keyboard is not Steam's, and the tray's legend types and deletes.

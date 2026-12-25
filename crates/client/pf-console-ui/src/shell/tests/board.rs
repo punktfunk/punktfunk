@@ -8,6 +8,7 @@ use crate::screens::home::HomeScreen;
 use crate::screens::Screen;
 use crate::shell::{Shell, Tab};
 use crate::textprobe::Run;
+use crate::view::Hosted;
 use pf_client_core::menu_nav::{MenuEvent, PadBattery, PadInfo, PadLink};
 use punktfunk_core::config::GamepadPref;
 
@@ -180,7 +181,7 @@ fn change_order_lays_out_at_every_size() {
     for size in SIZES {
         let (mut s, _console, _library) = shell(vec![
             Screen::Home(HomeScreen::new()),
-            Screen::ChangeOrder(ChangeOrderScreen::new()),
+            Screen::ChangeOrder(Hosted::of(ChangeOrderScreen)),
         ]);
         let runs = runs_at(&mut s, size, &pads);
         let (w, h) = (size.0 as f32, size.1 as f32);
@@ -241,7 +242,7 @@ fn change_order_starts_on_top_and_ends_when_it_leaves() {
     ] {
         let (mut s, _console, _library) = shell(vec![
             Screen::Home(HomeScreen::new()),
-            Screen::ChangeOrder(ChangeOrderScreen::new()),
+            Screen::ChangeOrder(Hosted::of(ChangeOrderScreen)),
         ]);
         let pad_actions = |s: &Shell| -> Vec<ConsoleCmd> {
             let cmds = s.bus.drain().into_iter();
@@ -269,7 +270,7 @@ fn a_press_on_a_change_order_button_presses_it() {
     for (keep, sent) in [(false, "order_done"), (true, "order_back")] {
         let (mut s, _console, _library) = shell(vec![
             Screen::Home(HomeScreen::new()),
-            Screen::ChangeOrder(ChangeOrderScreen::new()),
+            Screen::ChangeOrder(Hosted::of(ChangeOrderScreen)),
         ]);
         let runs = runs_at(&mut s, SIZES[0], &pads);
         let (done, keep_run) = buttons(&runs);
@@ -298,7 +299,7 @@ fn a_press_on_a_change_order_button_presses_it() {
 fn the_workers_end_closes_change_order() {
     let (mut s, _console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::ChangeOrder(ChangeOrderScreen::new()),
+        Screen::ChangeOrder(Hosted::of(ChangeOrderScreen)),
     ]);
     let waiting = [PadInfo {
         waits_on: Some(1),
@@ -321,7 +322,7 @@ fn a_controllers_menu_leads_its_title_with_the_tag() {
         ..pads[1].clone()
     };
     for (pad, tagged) in [(&pads[1], true), (&resting, false)] {
-        let menu = PadMenuScreen::new(pad, vec![Row::Identify]);
+        let menu = Hosted::of(PadMenuScreen::new(pad, vec![Row::Identify]));
         let (mut s, _console, _library) =
             shell(vec![Screen::Home(HomeScreen::new()), Screen::PadMenu(menu)]);
         s.fake_clock = Some((100.0, 0.5));
@@ -461,7 +462,7 @@ fn a_click_on_the_legends_menu_asks_for_the_map() {
     let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
     s.fake_clock = Some((100.0, 0.5));
     let menu = |s: &Shell| {
-        (s.hint_rects.iter())
+        (s.hint_rects().iter())
             .find(|(key, _)| *key == crate::glyphs::HintKey::Menu)
             .map(|(_, rect)| *rect)
     };
@@ -594,7 +595,7 @@ fn the_row_of_tags_never_cuts_a_name() {
                     let rows = vec![Row::Player, Row::Identify, Row::Forget];
                     let (mut s, _c, _l) = shell(vec![
                         Screen::Home(HomeScreen::new()),
-                        Screen::PadMenu(PadMenuScreen::new(focused, rows)),
+                        Screen::PadMenu(Hosted::of(PadMenuScreen::new(focused, rows))),
                     ]);
                     let runs = runs_at(&mut s, size, pads);
                     let at = format!("{lang} {size:?} {} players", pads.len());
@@ -624,7 +625,7 @@ fn the_places_hold_still_and_share_a_row() {
         });
         let (mut s, _c, _l) = shell(vec![
             Screen::Home(HomeScreen::new()),
-            Screen::ChangeOrder(ChangeOrderScreen::new()),
+            Screen::ChangeOrder(Hosted::of(ChangeOrderScreen)),
         ]);
         let runs = runs_at(&mut s, size, &pads);
         ["1", "2", "3"].map(|n| {

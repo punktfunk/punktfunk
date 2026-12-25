@@ -1,0 +1,348 @@
+//! The speed test while it measures and once it has: the live figure, the burst's throughput over
+//! time, and the words under it.
+//!
+//! Samples land a few times a second. [`SpeedView`] is the chart between them, and the shell steps it
+//! once a frame.
+
+use crate::anim::approach;
+use crate::model::SpeedStatus;
+use crate::render::{Look, Painter};
+use crate::theme::{fade, fill, Fonts, Frame, Tone, Type, W};
+use skia_safe::{gradient, Canvas, PathBuilder, Point, Rect, TileMode};
+
+/// The page, over a takeover's ground.
+#[derive(Clone, PartialEq)]
+pub(crate) struct SpeedPage {
+    /// The line over the figure.
+    pub(crate) caption: String,
+    /// Under the chart.
+    pub(crate) body: String,
+    pub(crate) trace: Vec<(f32, u32)>,
+    /// The recommendation, once there is an answer.
+    pub(crate) rec: Option<u32>,
+    pub(crate) measured: bool,
+    pub(crate) view: SpeedView,
+}
+
+impl Painter for SpeedPage {
+    /// It takes the room it is given.
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    /// The head of the line pulses while more samples are coming, and a spinner turns before the
+    /// first.
+    fn reads_clock(&self, _: bool) -> bool {
+        self.rec.is_none()
+    }
+
+    /// Caption, figure, chart and body, centred as one block.
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let (w, h) = (f64::from(rect.width()), f64::from(rect.height()));
+        let cx = f64::from(rect.center_x());
+        let cw = (620.0 * k).min(w - 2.0 * ui.edge(k));
+        let ch = (180.0 * k).min(h * 0.34);
+        let top = f64::from(rect.top) + (h - (96.0 * k + ch + 64.0 * k)) / 2.0;
+        let line = |style: Type, text: &str, tone: Tone, y: f64| {
+            let at = fonts.at(style, k);
+            at.centered(canvas, text, ui.ink(tone), cx, y, cw);
+        };
+        line(Type::CONTROL, &self.caption, Tone::SECOND, top);
+        let figure = match !self.measured && self.trace.is_empty() {
+            true => "\u{2014}".into(),
+            false => mbps(self.view.figure.round() as u32),
+        };
+        line(FIGURE, &figure, Tone::FULL, top + 22.0 * k);
+        let left = (cx - cw / 2.0) as f32;
+        let chart = Rect::from_xywh(left, (top + 96.0 * k) as f32, cw as f32, ch as f32);
+        let (trace, rec, view) = (&self.trace, self.rec, &self.view);
+        speed_chart(canvas, ui, fonts, chart, trace, rec, view, k, look.t);
+        let foot = f64::from(chart.bottom) + 34.0 * k;
+        line(Type::BODY, &self.body, Tone::THIRD, foot);
+    }
+}
+
+/// A rate as people read it: tenths under 10 Mbit/s, whole megabits above, gigabits past
+/// 1000. A readout: the same figures in every language.
+pub(crate) fn mbps(kbps: u32) -> String {
+    match kbps {
+        0..10_000 => format!("{:.1} Mbit/s", f64::from(kbps) / 1_000.0),
+        10_000..1_000_000 => format!("{} Mbit/s", kbps / 1_000),
+        _ => format!("{:.1} Gbit/s", f64::from(kbps) / 1_000_000.0),
+    }
+}
+
+/// Past its last sample, a live line runs on at most this long: a late poll holds it, it does
+/// not run away.
+const RUN_ON_S: f64 = 0.4;
+
+/// The speed chart as drawn this frame. Samples land a few times a second, so the line runs
+/// on to now, its head glides onto each new sample, and the scales and figure ease.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct SpeedView {
+    /// The test this view follows; another starts it over.
+    key: Option<String>,
+    samples: usize,
+    /// Seconds since measuring began that the line reaches.
+    now: f64,
+    /// The rate at the head of the line, and the headline figure, kbps.
+    head: f64,
+    pub(crate) figure: f64,
+    x_max: f64,
+    y_max: f64,
+    /// The round scale the gridlines are labelled with.
+    y_round: u32,
+}
+
+impl SpeedView {
+    /// Chase `sp` by `dt`; `done` is the measured rate, `rec` the recommendation.
+    pub(crate) fn step(&mut self, sp: &SpeedStatus, done: Option<u32>, rec: Option<u32>, dt: f64) {
+        if self.key.as_deref() != Some(sp.key.as_str()) || sp.trace.len() < self.samples {
+            let (x, y) = chart_scale(&[], 0);
+            *self = SpeedView {
+                key: Some(sp.key.clone()),
+                x_max: f64::from(x),
+                y_max: f64::from(y),
+                y_round: y,
+                ..SpeedView::default()
+            };
+        }
+        self.samples = sp.trace.len();
+        let (last_s, last) = sp
+            .trace
+            .last()
+            .map_or((0.0, 0), |&(s, v)| (f64::from(s), v));
+        let to = match (done, sp.trace_start) {
+            (None, Some(t0)) => t0.elapsed().as_secs_f64().clamp(last_s, last_s + RUN_ON_S),
+            _ => last_s,
+        };
+        self.now = approach(self.now, to, dt, fade::STATE);
+        self.head = approach(self.head, f64::from(last), dt, fade::APPEAR);
+        self.figure = approach(
+            self.figure,
+            f64::from(done.unwrap_or(last)),
+            dt,
+            fade::APPEAR,
+        );
+        let peak = sp.trace.iter().map(|p| p.1).chain(rec).max().unwrap_or(0);
+        let (_, y) = chart_scale(&sp.trace, peak);
+        self.y_round = y;
+        self.x_max = approach(self.x_max, self.now.max(2.0).ceil(), dt, fade::FIELD);
+        self.y_max = approach(self.y_max, f64::from(y), dt, fade::FIELD);
+    }
+
+    /// The samples as drawn: the last one at the head's rate, the line run on to now.
+    fn points(&self, trace: &[(f32, u32)]) -> Vec<(f32, u32)> {
+        let mut out = trace.to_vec();
+        let head = self.head.round() as u32;
+        if let Some(last) = out.last_mut() {
+            last.1 = head;
+            if self.now > f64::from(last.0) {
+                out.push((self.now as f32, head));
+            }
+        }
+        out
+    }
+}
+
+/// The chart's reach: whole seconds, at least two, and a round rate over the peak with room
+/// above it, so the gridline labels read as round numbers.
+fn chart_scale(trace: &[(f32, u32)], peak: u32) -> (f32, u32) {
+    let x_max = trace.last().map_or(2.0, |p| p.0).max(2.0).ceil();
+    let want = f64::from(peak.max(1_000)) * 1.05;
+    let mag = 10f64.powf(want.log10().floor());
+    let step = [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0]
+        .into_iter()
+        .map(|m| m * mag)
+        .find(|v| *v >= want)
+        .unwrap_or(10.0 * mag);
+    (x_max, step as u32)
+}
+
+/// Trace points in `r`, from the origin: measuring starts at nothing.
+fn chart_points(trace: &[(f32, u32)], r: Rect, x_max: f32, y_max: f32) -> Vec<Point> {
+    let at = |(s, kbps): (f32, u32)| {
+        let y = r.bottom - r.height() * (kbps as f32 / y_max).min(1.0);
+        Point::new(r.left + r.width() * (s / x_max).min(1.0), y)
+    };
+    std::iter::once((0.0, 0))
+        .chain(trace.iter().copied())
+        .map(at)
+        .collect()
+}
+
+/// The speed test is a picture: the foreground's strength in its gridlines, under its line
+/// from top to foot, in its line, its head and the head's halo; its line's and its rule's
+/// widths, dp; the figure over it.
+const GRID: f32 = 0.16;
+const FILL: [f32; 2] = [0.30, 0.0];
+const LINE: f32 = 0.95;
+const HEAD: f32 = 1.0;
+const HALO: f32 = 0.5;
+const LINE_W: f32 = 2.5;
+const RULE_W: f32 = 1.5;
+pub(crate) const FIGURE: Type = Type {
+    size: 44.0,
+    weight: W::Bold,
+};
+
+/// The burst's throughput over time in `r`, as `view` has it this frame: a smoothed line
+/// over a fading fill, a faint grid at round rates that slides as the scale eases, and once
+/// measured the recommendation as a dashed green rule. While it measures, the head pulses.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn speed_chart(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    r: Rect,
+    trace: &[(f32, u32)],
+    rec: Option<u32>,
+    view: &SpeedView,
+    k: f64,
+    t: f64,
+) {
+    let kf = k as f32;
+    let (x_max, y_max) = (view.x_max as f32, view.y_max as f32);
+    let grid = crate::theme::stroke(ui.fg(GRID), kf);
+    let (axis_label, axis_ink) = (fonts.at(Type::BADGE, k), ui.ink(Tone::THIRD));
+    for i in 0..=2u32 {
+        let value = view.y_round / 2 * i;
+        let y = r.bottom - r.height() * value as f32 / y_max;
+        if y < r.top - 1.0 {
+            continue;
+        }
+        canvas.draw_line((r.left, y), (r.right, y), &grid);
+        if i > 0 {
+            let base = f64::from(y) - 6.0 * k;
+            axis_label.draw(canvas, &mbps(value), f64::from(r.left), base, axis_ink);
+        }
+    }
+    let axis = f64::from(r.bottom) + 18.0 * k;
+    axis_label.draw(canvas, "0 s", f64::from(r.left), axis, axis_ink);
+    let end = format!("{:.0} s", view.x_max.round());
+    let end_x = f64::from(r.right) - f64::from(axis_label.measure(&end));
+    axis_label.draw(canvas, &end, end_x, axis, axis_ink);
+    if trace.is_empty() {
+        if rec.is_none() {
+            crate::theme::spinner(
+                canvas,
+                ui,
+                f64::from(r.center_x()),
+                f64::from(r.center_y()),
+                18.0 * k,
+                t,
+            );
+        }
+        return;
+    }
+    let pts = chart_points(&view.points(trace), r, x_max, y_max);
+    // Through the midpoints, so the line bends where the samples turn and never overshoots.
+    let curve = |path: &mut PathBuilder| {
+        path.move_to(pts[0]);
+        for pair in pts.windows(2).skip(1) {
+            let mid = Point::new((pair[0].x + pair[1].x) / 2.0, (pair[0].y + pair[1].y) / 2.0);
+            path.quad_to(pair[0], mid);
+        }
+        path.line_to(*pts.last().expect("the origin at least"));
+    };
+    let last = *pts.last().expect("the origin at least");
+    let mut area = PathBuilder::new();
+    curve(&mut area);
+    area.line_to((last.x, r.bottom));
+    area.line_to((pts[0].x, r.bottom));
+    area.close();
+    let mut fade = crate::theme::shaded();
+    fade.set_shader(gradient::shaders::linear_gradient(
+        (Point::new(0.0, r.top), Point::new(0.0, r.bottom)),
+        &gradient::Gradient::new(
+            gradient::Colors::new_evenly_spaced(&FILL.map(|a| ui.fg(a)), TileMode::Clamp, None),
+            gradient::Interpolation::default(),
+        ),
+        None,
+    ));
+    canvas.draw_path(&area.detach(), &fade);
+    let mut line = PathBuilder::new();
+    curve(&mut line);
+    let mut ink = crate::theme::stroke(ui.fg(LINE), LINE_W * kf);
+    ink.set_stroke_cap(skia_safe::paint::Cap::Round);
+    ink.set_stroke_join(skia_safe::paint::Join::Round);
+    canvas.draw_path(&line.detach(), &ink);
+    match rec {
+        Some(rec) => {
+            let y = r.bottom - r.height() * (rec as f32 / y_max).min(1.0);
+            let mut rule = crate::theme::stroke(crate::theme::ONLINE_GREEN, RULE_W * kf);
+            rule.set_path_effect(skia_safe::PathEffect::dash(&[6.0 * kf, 4.0 * kf], 0.0));
+            canvas.draw_line((r.left, y), (r.right, y), &rule);
+            let label = pf_l10n::client::speedtest_chart_recommended(mbps(rec));
+            let legend = fonts.at(Type::LEGEND, k);
+            let lw = f64::from(legend.measure(&label));
+            let (x, base) = (f64::from(r.right) - lw, f64::from(y) - 6.0 * k);
+            legend.draw(canvas, &label, x, base, crate::theme::ONLINE_GREEN);
+        }
+        None => {
+            // The newest sample breathes while more are coming.
+            let pulse = (t * 1.4).fract() as f32;
+            let halo = ui.fg(HALO * (1.0 - pulse));
+            canvas.draw_circle(last, (4.0 + 10.0 * pulse) * kf, &fill(halo));
+            canvas.draw_circle(last, 4.0 * kf, &fill(ui.fg(HEAD)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A new sample glides the head up rather than jumping to it, the scale eases toward its
+    /// round step, and once measured the view rests exactly on the samples.
+    #[test]
+    fn the_speed_chart_eases_onto_each_sample() {
+        let mut sp = SpeedStatus::new("aa11".into(), "Box".into());
+        sp.trace = vec![(0.25, 100_000)];
+        let mut view = SpeedView::default();
+        for _ in 0..60 {
+            view.step(&sp, None, None, 1.0 / 60.0);
+        }
+        sp.trace.push((0.5, 400_000));
+        view.step(&sp, None, None, 1.0 / 60.0);
+        assert!(
+            view.head > 100_000.0 && view.head < 400_000.0,
+            "glides: {}",
+            view.head
+        );
+        assert!(view.y_max < 450_000.0, "the scale eases: {}", view.y_max);
+        let (done, rec) = (Some(400_000), Some(280_000));
+        for _ in 0..240 {
+            view.step(&sp, done, rec, 1.0 / 60.0);
+        }
+        assert!((view.head - 400_000.0).abs() < 1.0);
+        assert!((view.figure - 400_000.0).abs() < 1.0);
+        assert_eq!(
+            view.points(&sp.trace),
+            sp.trace,
+            "measured, the line is the samples"
+        );
+    }
+
+    /// Rates read as people say them, and the chart's scale lands on round numbers over the
+    /// peak, starting from the origin.
+    #[test]
+    fn the_speed_chart_scales_to_round_numbers() {
+        assert_eq!(mbps(8_500), "8.5 Mbit/s");
+        assert_eq!(mbps(876_000), "876 Mbit/s");
+        assert_eq!(mbps(1_250_000), "1.2 Gbit/s");
+        let trace = [(0.5, 300_000), (1.0, 850_000), (2.4, 870_000)];
+        let (x_max, y_max) = chart_scale(&trace, 870_000);
+        assert_eq!((x_max, y_max), (3.0, 1_000_000));
+        assert_eq!(chart_scale(&[], 0), (2.0, 1_500));
+        let r = Rect::from_xywh(0.0, 0.0, 300.0, 100.0);
+        let pts = chart_points(&trace, r, x_max, y_max as f32);
+        assert_eq!(pts.len(), 4);
+        assert_eq!(pts[0], Point::new(0.0, 100.0));
+        assert!(
+            (pts[2].y - 15.0).abs() < 0.01,
+            "850 of 1000 Mbit/s: {}",
+            pts[2].y
+        );
+    }
+}

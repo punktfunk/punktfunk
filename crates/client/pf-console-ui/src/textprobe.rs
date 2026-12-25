@@ -34,6 +34,7 @@ thread_local! {
     static LAYER: Cell<u32> = const { Cell::new(0) };
     static BARE: Cell<bool> = const { Cell::new(false) };
     static CUT: Cell<bool> = const { Cell::new(false) };
+    static PART: Cell<&str> = const { Cell::new("") };
 }
 
 /// The next run [`run`] records is text the kit cut to its box.
@@ -54,6 +55,7 @@ pub(crate) fn bare() -> bool {
 /// Starts recording on this thread.
 pub(crate) fn begin() {
     LAYER.with(|l| l.set(0));
+    PART.with(|p| p.set(""));
     RUNS.with(|r| *r.borrow_mut() = Some(Vec::new()));
 }
 
@@ -66,6 +68,14 @@ pub(crate) fn end() -> Vec<Run> {
 /// Runs of different layers may overlap.
 pub(crate) fn layer() {
     LAYER.with(|l| l.set(l.get() + 1));
+}
+
+/// What is drawn from here on is `part` of the picture, over the one before it: a new [`layer`]
+/// where that is another one.
+pub(crate) fn part(part: &'static str) {
+    if PART.with(|p| p.replace(part)) != part {
+        layer();
+    }
 }
 
 /// A run of `width` from `x` between the rows `y`, `missing` when a char of it drew as a box.

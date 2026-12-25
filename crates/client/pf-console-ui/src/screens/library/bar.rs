@@ -2,24 +2,27 @@
 //! on the trailing behind an eye, and Search last as a magnifier: it opens a screen rather
 //! than applying a state.
 //!
-//! A line of focus targets in the screen's own tree, so the plate walks onto it from the
-//! line below: Left and Right move between pills and OK applies the focused one. Each
-//! group's accent capsule slides to the pill it applies. The settings are the state, so
-//! this row and Settings never disagree. A window too narrow for the row scrolls it
-//! sideways, and the screen keeps the focused pill in view.
+//! OK applies the focused one. Under each group lies an accent capsule that slides to the pill
+//! it applies. The settings are the state, so this row and Settings never disagree. A window
+//! too narrow for the row scrolls it sideways.
 
-use crate::anim::Spring;
+use super::games::Zone;
+use super::view::LINE_PAST;
+use super::Msg;
+use crate::anim::springs;
 use crate::collate::SortKey;
-use crate::el::{Axis, El, Id};
 use crate::icons::{self, Icon};
 use crate::library::LibraryView;
+use crate::render::{Look, Painted, Painter};
 use crate::theme::{Fonts, Frame, Tone, ACCENT_FILL};
-use crate::widgets::{Lead, Look, Pill, Size};
-use skia_safe::Rect;
+use crate::view::kit;
+use crate::view::prelude::*;
+use crate::widgets::{self, Pill, Size};
+use pf_client_core::lucide;
+use skia_safe::{Canvas, Rect};
 
 /// Row height, design units: a pill and its air.
-pub(crate) const BAR_H: f64 = 48.0;
-const PILL_H: f64 = Size::Filter.h();
+pub(super) const BAR_H: f64 = 48.0;
 const PILL_GAP: f64 = 6.0;
 /// A group's mark.
 const MARK: f64 = 18.0;
@@ -37,13 +40,11 @@ pub(crate) enum Choice {
 }
 
 impl Choice {
-    /// Every choice in row order; `views` adds the VIEW group and Search, the shelf's own.
-    pub(crate) fn all(views: bool) -> Vec<Choice> {
+    /// Every choice in row order.
+    pub(crate) fn all() -> Vec<Choice> {
         let sorts = SortKey::ALL.iter().map(|&s| Choice::Sort(s));
-        let rest = (LibraryView::ALL.iter().map(|&v| Choice::View(v)))
-            .chain([Choice::Search])
-            .filter(|_| views);
-        sorts.chain(rest).collect()
+        let views = LibraryView::ALL.iter().map(|&v| Choice::View(v));
+        sorts.chain(views).chain([Choice::Search]).collect()
     }
 
     pub(crate) fn label(self) -> &'static str {
@@ -53,222 +54,181 @@ impl Choice {
             Choice::Search => pf_l10n::client::lib_search(),
         }
     }
-
-    /// The filter pill it is drawn as: its label, or Search's magnifier alone.
-    fn pill(self) -> Pill<'static> {
-        match self {
-            Choice::Search => Pill::new(Size::Filter, Look::Quiet, "")
-                .lead(Lead::Icon(Icon(pf_client_core::lucide::SEARCH))),
-            p => Pill::new(Size::Filter, Look::Quiet, p.label()),
-        }
-    }
 }
 
-pub(crate) fn pill_id(i: usize) -> Id {
-    Id::new("library-pill", i)
-}
-
-/// The row's own sideways scroll.
-pub(crate) fn bar_id() -> Id {
-    Id::new("library-bar", 0)
-}
-
-/// Pill rects and each group mark's left edge, bar-local px, and whether the row fits its
-/// width.
-struct Layout {
-    pills: Vec<Rect>,
-    marks: Vec<(f64, Icon)>,
-    fits: bool,
-}
-
-fn layout(fonts: &Fonts, k: f64, width: f64, views: bool) -> Layout {
-    let pills = Choice::all(views);
-    let widths: Vec<f64> = (pills.iter()).map(|p| p.pill().measure(fonts, k)).collect();
-    let run = |r: std::ops::Range<usize>| {
-        let n = r.len();
-        widths[r].iter().sum::<f64>() + PILL_GAP * k * n.saturating_sub(1) as f64
-    };
-    let top = (BAR_H - PILL_H) / 2.0 * k;
-    let mut out = Layout {
-        pills: Vec::new(),
-        marks: Vec::new(),
-        fits: true,
-    };
-    let lead = (MARK + MARK_GAP) * k;
-    let mut place = |x0: f64, r: std::ops::Range<usize>, mark: Icon| {
-        out.marks.push((x0, mark));
-        let mut x = x0 + lead;
-        for w in &widths[r] {
-            out.pills.push(Rect::from_xywh(
-                x as f32,
-                top as f32,
-                *w as f32,
-                (PILL_H * k) as f32,
-            ));
-            x += w + PILL_GAP * k;
-        }
-    };
-    let sorts = SortKey::ALL.len();
-    let sort_w = lead + run(0..sorts);
-    place(0.0, 0..sorts, Icon(pf_client_core::lucide::ARROW_UP_DOWN));
-    let mut fits = sort_w <= width;
-    if views {
-        let search = pills.len() - 1;
-        let search_w = widths[search];
-        let view_w = lead + run(sorts..search);
-        let room = width - search_w - GROUP_GAP * k - view_w;
-        fits = room >= sort_w + GROUP_GAP * k;
-        // A narrow window crowds the groups rather than pushing SORT off the leading edge.
-        let x = room.max(sort_w + GROUP_GAP * k);
-        place(x, sorts..search, Icon(pf_client_core::lucide::EYE));
-        let x = (width - search_w).max(x + view_w + GROUP_GAP * k);
-        out.pills.push(Rect::from_xywh(
-            x as f32,
-            top as f32,
-            search_w as f32,
-            (PILL_H * k) as f32,
-        ));
-    }
-    out.fits = fits;
-    out
-}
-
-/// The capsules' travel: each group's left and right edge, bar-local px.
-#[derive(Default)]
-pub(crate) struct Bar {
-    caps: [Option<[Spring; 2]>; 2],
-}
-
-impl Bar {
-    /// Chase each group's capsule toward its applied pill, `applied[g]` in row order.
-    /// `snap` seats it: a caller under reduced motion passes it.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn step(
-        &mut self,
-        fonts: &Fonts,
-        k: f64,
-        width: f64,
-        views: bool,
-        applied: [usize; 2],
-        dt: f64,
-        snap: bool,
-    ) {
-        let l = layout(fonts, k, width, views);
-        for (g, cap) in self
-            .caps
-            .iter_mut()
-            .enumerate()
-            .take(1 + usize::from(views))
-        {
-            let Some(r) = l.pills.get(applied[g]) else {
-                continue;
+/// The row. `applied` are the places in it of the sort's pill and the arrangement's, and `on` that
+/// of the one with focus.
+#[component]
+pub(super) fn Bar(applied: [usize; 2], on: Option<usize>) -> Element {
+    let all = Choice::all();
+    let (sorts, search) = (SortKey::ALL.len(), all.len() - 1);
+    let pills = |from: usize, to: usize| {
+        let all = all.clone();
+        (from..to).map(move |i| {
+            // The magnifier says it alone.
+            let (label, lead) = match all[i] {
+                Choice::Search => ("", Some(kit::Lead::Icon(Icon(lucide::SEARCH)))),
+                choice => (choice.label(), None),
             };
-            let goal = [f64::from(r.left), f64::from(r.right)];
-            let springs = cap.get_or_insert(goal.map(Spring::rest));
-            for (s, want) in springs.iter_mut().zip(goal) {
-                if snap {
-                    *s = Spring::rest(want);
-                } else {
-                    s.step_spec(want, crate::anim::springs::FOCUS, dt);
-                    s.settle(want, 0.25, 4.0);
+            rsx! {
+                kit::Pill {
+                    key: "{i}",
+                    id: "pill {i}",
+                    size: Size::Filter,
+                    label,
+                    lead,
+                    chosen: applied.contains(&i),
+                    autofocus: on == Some(i),
+                    onpress: |()| send(Msg::Open),
+                    onfocus: move |()| send(Msg::Reached(Zone::Bar(i), 0)),
                 }
             }
+        })
+    };
+    let group = |mark, from: usize, to: usize, at: usize| {
+        let labels = all[from..to].iter().map(|c| c.label()).collect();
+        rsx! {
+            row {
+                height: BAR_H,
+                center: true,
+                gap: PILL_GAP,
+                paint {
+                    pin: Pin { x: Align::Fill, y: Align::Fill, air: 0.0 },
+                    painter: Painted::new(Under { mark: Icon(mark), labels }),
+                    number: To((at - from) as f64, springs::FOCUS.kc()),
+                }
+                column { width: MARK + MARK_GAP - PILL_GAP }
+                {pills(from, to)}
+            }
+        }
+    };
+    rsx! {
+        scroll {
+            sideways: true,
+            follow: Follow::Current,
+            beyond: LINE_PAST,
+            center: true,
+            height: BAR_H,
+            {group(lucide::ARROW_UP_DOWN, 0, sorts, applied[0])}
+            column { grow: true, least: GROUP_GAP }
+            {group(lucide::EYE, sorts, search, applied[1])}
+            column { width: GROUP_GAP }
+            {pills(search, search + 1)}
         }
     }
+}
 
-    /// The row `width` px wide: group marks and capsules under the pills, each pill a focus
-    /// target, in a sideways scroll when the pills run past `width`. `seen` hears each pill's
-    /// rect as it is painted.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn el<'a>(
-        &'a self,
-        ui: &'a Frame,
-        fonts: &'a Fonts,
-        k: f64,
-        width: f64,
-        views: bool,
-        applied: [usize; 2],
-        focus: Option<usize>,
-        seen: &'a dyn Fn(usize, Rect),
-    ) -> El<'a> {
-        let l = layout(fonts, k, width, views);
-        let h = (BAR_H * k) as f32;
-        // A row too wide scrolls, with room round it for the plate's outset: a scroll clips
-        // what it draws. A row that fits stands where it is.
-        let (air, span) = match l.fits {
-            true => (0.0, width as f32),
-            false => {
-                let span = l.pills.last().map_or(0.0, |r| r.right);
-                ((super::PLATE_AIR * k) as f32, span)
-            }
+/// What lies under a group: its mark, and the capsule at the applied one of its pills, or on the
+/// way there past the ones between.
+#[derive(PartialEq)]
+struct Under {
+    mark: Icon,
+    labels: Vec<&'static str>,
+}
+
+impl Under {
+    /// The left and right side of pill `i`, px from the group's left.
+    fn span(&self, fonts: &Fonts, k: f64, i: usize) -> (f64, f64) {
+        let wide = |label: &&'static str| {
+            Pill::new(Size::Filter, widgets::Look::Quiet, label).measure(fonts, k)
         };
-        let marks = l.marks;
-        let pill_top = (BAR_H - PILL_H) / 2.0 * k;
-        let under = El::paint(move |canvas, r| {
-            let cy = r.top + (BAR_H / 2.0 * k) as f32;
-            for &(x, mark) in &marks {
-                let cx = r.left + (x + MARK / 2.0 * k) as f32;
-                let size = (MARK * k) as f32;
-                icons::draw_icon(canvas, mark, cx, cy, size, k as f32, ui.ink(Tone::THIRD));
-            }
-            let chosen = Pill::new(Size::Filter, Look::Fill(ui.accent(ACCENT_FILL)), "");
-            for [left, right] in self.caps.iter().flatten() {
-                let pill = Rect::from_xywh(
-                    r.left + left.pos as f32,
-                    r.top + pill_top as f32,
-                    (right.pos - left.pos) as f32,
-                    (PILL_H * k) as f32,
-                );
-                chosen.capsule(canvas, ui, pill, k);
-            }
-        })
-        .place(Rect::from_xywh(air, air, span, h));
-        let mut row = El::column()
-            .size(span + 2.0 * air, h + 2.0 * air)
-            .child(under);
-        for (i, (choice, r)) in Choice::all(views).into_iter().zip(l.pills).enumerate() {
-            let ink = match (applied.contains(&i), focus == Some(i)) {
-                (true, _) => ui.on_accent(),
-                (false, true) => ui.ink(Tone::FULL),
-                (false, false) => ui.ink(Tone::SECOND),
+        let before: f64 = self
+            .labels
+            .iter()
+            .take(i)
+            .map(|l| wide(l) + PILL_GAP * k)
+            .sum();
+        let left = (MARK + MARK_GAP) * k + before;
+        (left, left + self.labels.get(i).map_or(0.0, wide))
+    }
+
+    /// The capsule's left and right side `at` pills on from the first, as [`Self::span`] has them.
+    /// Each is a curve through the pills, so that no side jolts where a wider one begins.
+    fn capsule(&self, fonts: &Fonts, k: f64, at: f64) -> [f64; 2] {
+        let last = self.labels.len() - 1;
+        let sides: Vec<[f64; 2]> = (0..=last).map(|i| self.span(fonts, k, i).into()).collect();
+        let i = (at.max(0.0) as usize).min(last.saturating_sub(1));
+        let (next, w) = ((i + 1).min(last), at - i as f64);
+        [0, 1].map(|side| {
+            let p = |i: usize| sides[i][side];
+            let slope = |i: usize| {
+                let (a, b) = (i.saturating_sub(1), (i + 1).min(last));
+                (p(b) - p(a)) / (b - a).max(1) as f64
             };
-            let shown = choice.pill().ink(ink);
-            row = row.child(
-                El::paint(move |canvas, r| {
-                    seen(i, r);
-                    shown.content(canvas, ui, fonts, r, k);
-                })
-                .id(pill_id(i))
-                .focusable((PILL_H * k / 2.0) as f32)
-                .place(r.with_offset((air, air))),
-            );
-        }
-        if l.fits {
-            return row;
-        }
-        let view = Rect::from_xywh(-air, -air, width as f32 + 2.0 * air, h + 2.0 * air);
-        let scroll = El::scroll(bar_id(), Axis::Horizontal)
-            .child(row)
-            .place(view);
-        El::column().size(width as f32, h).child(scroll)
+            let way = p(next) - p(i);
+            let (bend, turn) = (slope(i), slope(i) + slope(next) - 2.0 * way);
+            p(i) + w * (bend + w * ((way - bend - turn) + w * turn))
+        })
+    }
+}
+
+impl Painter for Under {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let (x, cy) = (f64::from(look.room.left), rect.center_y());
+        let size = (MARK * k) as f32;
+        let ink = ui.ink(Tone::THIRD);
+        icons::draw_icon(
+            canvas,
+            self.mark,
+            x as f32 + size / 2.0,
+            cy,
+            size,
+            k as f32,
+            ink,
+        );
+        let sides = self.capsule(fonts, k, look.number.unwrap_or(0.0));
+        let [left, right] = sides.map(|side| (x + side) as f32);
+        let high = (Size::Filter.h() * k) as f32;
+        let capsule = Rect::from_xywh(left, cy - high / 2.0, right - left, high);
+        Pill::new(
+            Size::Filter,
+            widgets::Look::Fill(ui.accent(ACCENT_FILL)),
+            "",
+        )
+        .capsule(canvas, ui, capsule, k);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::Spring;
+    use crate::motionprobe::{Rules, DT};
 
-    /// SORT leads at the margin; Search ends on the trailing edge, VIEW before it; no pill
-    /// overlaps another.
+    /// The capsule slides from pill to pill, past the ones between, and nothing on its way jolts.
+    /// It lands where a drawn pill stands, a little past it at first. A press on another pill on the
+    /// way takes it there from where it is.
     #[test]
-    fn the_groups_sit_on_both_edges_without_touching() {
-        let fonts = crate::theme::build_fonts().unwrap();
-        let l = layout(&fonts, 1.0, 1200.0, true);
-        assert_eq!(l.pills.len(), 9);
-        assert_eq!(l.marks[0].0, 0.0);
-        assert!((f64::from(l.pills[8].right) - 1200.0).abs() < 0.5);
-        assert!(l.pills.windows(2).all(|w| w[0].right < w[1].left));
-        let narrow = layout(&fonts, 1.0, 400.0, true);
-        assert!(narrow.pills.windows(2).all(|w| w[0].right < w[1].left));
+    fn the_capsule_slides_to_the_pill_that_applies() {
+        let (fonts, k) = (crate::theme::test_fonts(&[]), 1.35);
+        let labels: Vec<_> = SortKey::ALL.iter().map(|s| s.label()).collect();
+        let last = labels.len() - 1;
+        let under = Under {
+            mark: Icon(lucide::EYE),
+            labels,
+        };
+        for i in 0..=last {
+            let (left, right) = under.span(&fonts, k, i);
+            let [a, b] = under.capsule(&fonts, k, i as f64);
+            assert!((a - left).abs() + (b - right).abs() < 0.001, "at pill {i}");
+        }
+        let (mut spring, mut rules) = (Spring::rest(0.0), Rules::new(k, false, 0.5));
+        let mut far = 0.0f64;
+        for (to, frames) in [(last, 60), (1, 40), (last, 700)] {
+            for _ in 0..frames {
+                spring.step_spec(to as f64, springs::FOCUS, DT);
+                let [left, right] = under.capsule(&fonts, k, spring.pos);
+                let at = Rect::from_ltrb(left as f32, 0.0, right as f32, 32.0);
+                let broken = rules.frame([("capsule".to_string(), at, 1.0)]);
+                assert!(broken.is_empty(), "{broken:?} at {}", spring.pos);
+                far = far.max(right);
+            }
+        }
+        let end = under.span(&fonts, k, last).1;
+        assert!(far > end + 1.0, "{far} px, and the last pill ends at {end}");
     }
 }

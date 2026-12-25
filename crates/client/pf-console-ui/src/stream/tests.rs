@@ -1,0 +1,680 @@
+//! The stream's UI, driven frame by frame on the CPU.
+
+use super::*;
+use pf_client_core::menu_nav::{MenuDir, MenuEvent};
+use skia_safe::Contains as _;
+
+/// Draws `stream` as it stands `secs` after `facts`, having drawn each 60th of a second up to there.
+pub(crate) fn play(
+    stream: &mut StreamUi,
+    facts: &StreamFacts,
+    secs: f64,
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+) {
+    let mut off = skia_safe::surfaces::raster_n32_premul((8, 8)).unwrap();
+    let last = (secs * 60.0) as u32;
+    for i in 0..=last {
+        let now = facts.now + Duration::from_secs_f64(f64::from(i) / 60.0);
+        let draws = stream.set(&StreamFacts { now, ..*facts }, None, ui, fonts);
+        if draws && i < last {
+            stream.frame(off.canvas(), None, ui, fonts);
+        }
+    }
+    stream.frame(canvas, None, ui, fonts);
+}
+
+const SIZE: (u32, u32) = (1280, 720);
+
+/// A stream's UI over a clear canvas, one 60th of a second after the other.
+struct Rig {
+    stream: StreamUi,
+    now: Instant,
+    ui: Frame,
+    fonts: Fonts,
+    surface: skia_safe::Surface,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        Rig {
+            stream: StreamUi::default(),
+            now: Instant::now(),
+            ui: Frame::default(),
+            fonts: crate::theme::test_fonts(&[]),
+            surface: skia_safe::surfaces::raster_n32_premul((SIZE.0 as i32, SIZE.1 as i32))
+                .unwrap(),
+        }
+    }
+
+    /// The next frame. Answers what it drew on, or `None` where nothing asked for one.
+    fn step(&mut self, facts: &StreamFacts) -> Option<Vec<IRect>> {
+        self.now += Duration::from_nanos(1_000_000_000 / 60);
+        let (now, size) = (self.now, SIZE);
+        let facts = StreamFacts {
+            now,
+            size,
+            ..*facts
+        };
+        if !self.stream.set(&facts, None, &self.ui, &self.fonts) {
+            return None;
+        }
+        let canvas = self.surface.canvas();
+        canvas.clear(skia_safe::Color::TRANSPARENT);
+        match self.stream.frame(canvas, None, &self.ui, &self.fonts) {
+            Painted::Rects(on) => Some(on.to_vec()),
+            Painted::Whole => panic!("no map is up"),
+        }
+    }
+
+    /// The canvas's strongest pixel, `secs` later, and the most it changed by from one frame to the
+    /// next on the way.
+    fn after(&mut self, facts: &StreamFacts, secs: f64) -> (u8, u8) {
+        let (mut last, mut most) = (self.strength(), 0);
+        for _ in 0..(secs * 60.0).round() as u32 {
+            self.step(facts);
+            let now = self.strength();
+            most = most.max(now.abs_diff(last));
+            last = now;
+        }
+        (last, most)
+    }
+
+    /// Checks each frame up to `secs` after `since`: the canvas's strongest pixel is `full` times what
+    /// `share` says for that time.
+    fn follow(
+        &mut self,
+        facts: &StreamFacts,
+        (since, secs): (Instant, f64),
+        full: u8,
+        share: fn(f64) -> f64,
+    ) {
+        loop {
+            self.step(facts);
+            let t = (self.now - since).as_secs_f64();
+            let (is, want) = (f64::from(self.strength()), share(t) * f64::from(full));
+            assert!((is - want).abs() < 2.0, "{t:.3} s: {is} and not {want:.1}");
+            if t >= secs {
+                return;
+            }
+        }
+    }
+
+    /// Checks each of the next `frames`: it draws on `place`, and there the picture `whole` with the
+    /// share of its strength that `share` says for the time since the first of them set out. Answers the
+    /// last share.
+    fn fades(
+        &mut self,
+        facts: &StreamFacts,
+        frames: u32,
+        place: &[IRect],
+        whole: &[u8],
+        share: impl Fn(f64) -> f64,
+    ) -> f64 {
+        let mut last = 1.0;
+        for n in 1..=frames {
+            assert_eq!(self.step(facts).as_deref(), Some(place), "frame {n}");
+            assert!(self.stream.shows());
+            last = share(f64::from(n) / 60.0);
+            let off = |(now, all): (u8, &u8)| (f64::from(now) - f64::from(*all) * last).abs();
+            let off = self.alphas().into_iter().zip(whole).map(off);
+            let off = off.fold(0.0, f64::max);
+            assert!(off < 3.0, "frame {n} is {off} off {last:.3} of the whole");
+        }
+        last
+    }
+
+    /// Frames until nothing asks for one. Answers what the last of them drew on.
+    fn rest(&mut self, facts: &StreamFacts) -> Option<Vec<IRect>> {
+        (0..240).map_while(|_| self.step(facts)).last()
+    }
+
+    fn strength(&mut self) -> u8 {
+        self.alphas().into_iter().max().unwrap_or(0)
+    }
+
+    fn alphas(&mut self) -> Vec<u8> {
+        let pixels = self.surface.peek_pixels().expect("a raster");
+        let bytes = pixels.bytes().expect("its bytes");
+        bytes.chunks_exact(4).map(|p| p[3]).collect()
+    }
+}
+
+fn line(text: &str) -> HudLine {
+    HudLine::new(punktfunk_core::hud::Role::Primary, text.into())
+}
+
+/// The same facts again ask for no frame: nothing is edited, laid out, painted or named. A frame
+/// that is drawn all the same edits and lays out nothing, and names what the last one did.
+#[test]
+fn an_unchanged_stream_asks_for_nothing() {
+    let mut rig = Rig::new();
+    let lines = [line("120 fps")];
+    let facts = StreamFacts {
+        stats: Some(&lines),
+        exit: Some("Hold Back to leave"),
+        access: Some("Guest"),
+        mic: Some(true),
+        mute: Some("Muted by the host"),
+        held: &[(2, 272)],
+        split: true,
+        ..StreamFacts::new(SIZE, 1.0, rig.now)
+    };
+    rig.stream.begin(rig.now);
+    rig.stream.players(&[1], rig.now);
+    assert_eq!(rig.step(&facts).expect("the first frame").len(), 7);
+    while rig.step(&facts).is_some() {}
+    let (mut frames, mut named) = (0, 0);
+    for _ in 0..60 {
+        let drew = rig.step(&facts);
+        frames += usize::from(drew.is_some());
+        named += drew.map_or(0, |on| on.len());
+    }
+    assert_eq!((frames, named), (0, 0));
+
+    let was = rig.stream.chrome.painted().to_vec();
+    let canvas = rig.surface.canvas();
+    let painted = rig.stream.frame(canvas, None, &rig.ui, &rig.fonts);
+    assert_eq!(painted, Painted::Rects(&was));
+    assert_eq!(rig.stream.chrome.work(), (0, 0), "edits, layouts");
+
+    // The look is one of the facts: the console's palette may change under a stream.
+    rig.ui.ink = crate::theme::Ink::of(crate::palette::palette("paper"));
+    assert!(rig.step(&facts).is_some(), "another palette");
+    assert!(rig.step(&facts).is_none(), "the same one");
+}
+
+/// The line that says how to leave is there at once and whole for 5.4 seconds, and fades out evenly
+/// over the 0.6 after that. What the host has to say takes its place, and its time runs on under that.
+#[test]
+fn the_exit_hint_shows_for_six_seconds() {
+    let mut rig = Rig::new();
+    let quiet = StreamFacts {
+        exit: Some("Hold Back to leave"),
+        ..StreamFacts::new(SIZE, 1.0, rig.now)
+    };
+    let notice = StreamFacts {
+        notice: Some("Player 2 joined, and this line is longer"),
+        ..quiet
+    };
+    assert_eq!(rig.after(&quiet, 0.5).0, 0, "no stream yet");
+    let since = rig.now;
+    rig.stream.begin(since);
+    let line = rig.step(&quiet).expect("the line")[0];
+    let (full, _) = rig.after(&quiet, 1.0);
+    let wide = rig.step(&notice).expect("the notice")[0];
+    assert!(wide.width() > line.width());
+    rig.after(&notice, 1.0);
+    assert_eq!(rig.step(&quiet).expect("the line again")[0], line);
+    let share = |t: f64| ((6.0 - t) / 0.6).clamp(0.0, 1.0);
+    rig.follow(&quiet, (since, 6.0), full, share);
+    rig.step(&quiet);
+    assert!(!rig.stream.shows() && !rig.stream.says_exit());
+    assert!(rig.step(&quiet).is_none(), "and at rest");
+
+    // A notice that finds it fading stands whole at once. The line is over then, and does not come
+    // back as the notice goes.
+    let since = rig.now;
+    rig.stream.begin(since);
+    rig.follow(&quiet, (since, 5.7), full, share);
+    rig.step(&notice);
+    assert!(rig.strength() >= full, "{} of {full}", rig.strength());
+    rig.step(&quiet);
+    assert!(!rig.stream.says_exit());
+    assert_eq!(
+        rig.rest(&quiet),
+        Some(Vec::new()),
+        "the last frame clears it"
+    );
+    assert!(rig.step(&quiet).is_none() && !rig.stream.shows());
+}
+
+/// How much of a thing that comes is there after so many seconds. Of one that goes the rest is left.
+fn come(secs: f64) -> f64 {
+    1.0 - (-secs / fade::FIELD).exp()
+}
+
+/// The stats panel fades in as the stats go on, and out with its last lines as they go off. Turned
+/// round on its way it goes on from where it is. Other lines stand at once. Each frame of a fade names
+/// the panel's place, the last ones clear it, and then nothing asks for one.
+#[test]
+fn the_stats_panel_fades_in_and_out() {
+    for reduced in [false, true] {
+        let mut rig = Rig::new();
+        rig.ui.reduce_motion = reduced;
+        let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
+        let of = |lines| StreamFacts {
+            stats: Some(lines),
+            ..quiet
+        };
+        let (lines, other) = ([line("120 fps")], [line("119 fps")]);
+        let on = of(&lines);
+        rig.after(&on, 2.0);
+        let whole = rig.alphas();
+        let place = rig.stream.chrome.painted().to_vec();
+        assert_eq!(place.len(), 1);
+        assert!(rig.step(&on).is_none(), "at rest");
+        assert!(rig.step(&of(&other)).is_some());
+        assert_eq!(Some(&rig.strength()), whole.iter().max());
+        assert!(rig.step(&of(&other)).is_none(), "other lines do not fade");
+        rig.step(&on);
+
+        rig.fades(&quiet, 40, &place, &whole, |t| 1.0 - come(t));
+        assert_eq!(rig.rest(&quiet), Some(Vec::new()));
+        assert!((0..60).all(|_| rig.step(&quiet).is_none()));
+        assert!(!rig.stream.shows() && rig.strength() == 0);
+        assert!(rig.stream.chrome.stand().is_empty());
+        rig.fades(&on, 6, &place, &whole, come);
+        let there = come(0.1);
+        let left = rig.fades(&quiet, 6, &place, &whole, |t| there * (1.0 - come(t)));
+        rig.fades(&on, 30, &place, &whole, |t| left + (1.0 - left) * come(t));
+    }
+}
+
+/// A notice, or a hint, is whole at once. It fades out with its last words as its host ends it, and one
+/// that comes back meanwhile goes on from where it is. Other words take its place at once, whole,
+/// whether it stands or fades.
+#[test]
+fn a_notice_fades_out_where_its_host_ends_it() {
+    let quiet = StreamFacts::new(SIZE, 1.0, Instant::now());
+    let notice = |says| StreamFacts {
+        notice: Some(says),
+        ..quiet
+    };
+    let hint = StreamFacts {
+        hint: Some("Click to capture"),
+        ..quiet
+    };
+    for on in [notice("Player 2 joined"), hint] {
+        let mut rig = Rig::new();
+        let place = rig.step(&on).expect("it comes");
+        let whole = rig.alphas();
+        assert!(place.len() == 1 && rig.step(&on).is_none(), "whole at once");
+        rig.fades(&quiet, 40, &place, &whole, |t| 1.0 - come(t));
+        assert_eq!(
+            rig.rest(&quiet),
+            Some(Vec::new()),
+            "the last frame clears it"
+        );
+        assert!((0..60).all(|_| rig.step(&quiet).is_none()));
+        assert!(!rig.stream.shows() && rig.stream.chrome.stand().is_empty());
+
+        assert_eq!(rig.step(&on), Some(place.clone()));
+        rig.fades(&quiet, 6, &place, &whole, |t| 1.0 - come(t));
+        let left = 1.0 - come(0.1);
+        rig.fades(&on, 30, &place, &whole, |t| left + (1.0 - left) * come(t));
+        rig.rest(&on);
+
+        let other = notice("The stream runs at 4K now, and this line is longer");
+        let wide = rig.step(&other).expect("other words");
+        let longer = rig.alphas();
+        assert!(wide.len() == 1 && wide[0].width() > place[0].width());
+        assert!(rig.step(&other).is_none(), "whole at once");
+        rig.step(&on);
+        assert!(rig.alphas() == whole && rig.step(&on).is_none());
+        rig.fades(&quiet, 6, &place, &whole, |t| 1.0 - come(t));
+        assert_eq!(
+            rig.step(&other),
+            Some(wide),
+            "in the place of one that fades"
+        );
+        assert!(rig.alphas() == longer);
+        rig.rest(&other);
+        assert_eq!(rig.stream.chrome.stand().len(), 1);
+    }
+}
+
+/// The panel and the pill come, go and turn round on their way by the rules of motion, under Reduce
+/// Motion too. The scrim's spinner has every step drawn, so that none is as long as the first after a
+/// rest.
+#[test]
+fn the_chrome_fades_by_the_rules() {
+    use crate::motionprobe::{Rules, DT};
+    crate::textprobe::set_bare(true);
+    let lines = [line("120 fps"), line("lost 0.1 %")];
+    let step = |rig: &mut Rig, rules: &mut Rules, (stats, says): (bool, bool), k: f32| {
+        crate::render::frame_begins();
+        rig.now += Duration::from_secs_f64(DT);
+        let facts = StreamFacts {
+            stats: stats.then_some(&lines),
+            notice: says.then_some("Player 2 joined"),
+            resizing: true,
+            ..StreamFacts::new(SIZE, k, rig.now)
+        };
+        assert!(rig.stream.set(&facts, None, &rig.ui, &rig.fonts));
+        let mut off = skia_safe::surfaces::raster_n32_premul((8, 8)).unwrap();
+        rig.stream.frame(off.canvas(), None, &rig.ui, &rig.fonts);
+        let broken = rules.frame(rig.stream.chrome.stand());
+        assert!(broken.is_empty(), "{broken:?}");
+    };
+    for (k, reduced) in [(1.35, false), (0.9, false), (1.0, true)] {
+        for ms in [50, 100, 200, 300] {
+            let mut rig = Rig::new();
+            rig.ui.reduce_motion = reduced;
+            let mut rules = Rules::new(f64::from(k), reduced, 0.0);
+            let mut go = |ms: u32, stats: bool, says: bool| {
+                (0..ms).for_each(|_| step(&mut rig, &mut rules, (stats, says), k));
+                rig.stream.chrome.stand().len()
+            };
+            go(ms, true, true);
+            go(ms, false, true);
+            go(ms, true, false);
+            go(ms, false, true);
+            go(ms, false, false);
+            go(ms, true, true);
+            assert_eq!(go(ms, false, false), 3, "the scrim, and two that fade");
+            assert_eq!(go(1000, true, true), 3);
+            assert_eq!(go(1000, false, false), 1);
+        }
+    }
+    crate::textprobe::set_bare(false);
+}
+
+/// The players' tags come in on a change, fast and then slower, fade out evenly over the last 0.6 of
+/// their four seconds, and turn round where another change finds them on the way out. The loss card
+/// takes their place at once, and the next stream has nothing of them.
+#[test]
+fn the_players_tags_come_and_go() {
+    let mut rig = Rig::new();
+    let facts = StreamFacts {
+        split: true,
+        ..StreamFacts::new(SIZE, 1.0, rig.now)
+    };
+    let share = |t: f64| (1.0 - (-t / 0.08).exp()).min((4.0 - t) / 0.6).max(0.0);
+    rig.stream.players(&[1], rig.now);
+    let (full, _) = rig.after(&facts, 3.0);
+    assert!(full > 0);
+    assert_eq!(rig.after(&facts, 2.0).0, 0);
+    let since = rig.now;
+    rig.stream.players(&[1, 2], since);
+    rig.follow(&facts, (since, 4.1), full, share);
+    let since = rig.now;
+    rig.stream.players(&[1], since);
+    rig.follow(&facts, (since, 3.7), full, share);
+    let left = rig.strength();
+    assert!(left > 0 && left < full, "{left} of {full}");
+    rig.stream.players(&[1, 2], rig.now);
+    let (again, jump) = rig.after(&facts, 1.0);
+    assert_eq!(again, full);
+    assert!(jump < full / 2, "no jump back: {jump} of {full}");
+    assert_eq!(rig.after(&facts, 4.0).0, 0, "gone");
+
+    rig.stream.players(&[1], rig.now);
+    rig.after(&facts, 1.0);
+    rig.stream.players(&[], rig.now);
+    assert_eq!(rig.step(&facts).expect("the card").len(), 1);
+
+    rig.stream.players(&[1], rig.now);
+    rig.after(&facts, 1.0);
+    rig.stream.end();
+    rig.stream.begin(rig.now);
+    let on = rig.step(&facts).expect("another picture");
+    assert!(on.is_empty(), "the next stream starts clear: {on:?}");
+}
+
+/// While the stream takes another size its scrim covers the picture, and the spinner on it asks for
+/// every frame, under Reduce Motion too. Then nothing is left.
+#[test]
+fn the_resize_scrim_covers_the_picture_while_it_lasts() {
+    let mut rig = Rig::new();
+    rig.ui.reduce_motion = true;
+    let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
+    let resizing = StreamFacts {
+        resizing: true,
+        ..quiet
+    };
+    let whole = IRect::from_wh(SIZE.0 as i32, SIZE.1 as i32);
+    for _ in 0..30 {
+        let on = rig.step(&resizing).expect("the spinner turns");
+        assert!(on[0].contains(whole), "{on:?}");
+    }
+    assert_eq!(rig.step(&quiet), Some(Vec::new()));
+    assert!(rig.step(&quiet).is_none() && !rig.stream.shows());
+}
+
+/// The ring asks for frames while it opens and closes, and for none at rest. What it drew counts to
+/// what the frame did, also in the frame after it is gone, which draws nothing.
+#[test]
+fn the_ring_asks_for_frames_only_while_it_moves() {
+    let mut rig = Rig::new();
+    let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
+    let whole = IRect::from_wh(SIZE.0 as i32, SIZE.1 as i32);
+    rig.step(&quiet);
+    assert!(rig.step(&quiet).is_none() && !rig.stream.shows());
+    rig.stream
+        .ring
+        .input(RingInput::Toggle { x: 300.0, y: 200.0 });
+    let on = rig.step(&quiet).expect("the ring opens");
+    assert!(on.iter().any(|r| r.contains(whole)), "its scrim: {on:?}");
+    let opening = (0..600).take_while(|_| rig.step(&quiet).is_some()).count();
+    assert!((20..200).contains(&opening), "{opening} frames");
+    assert!(rig.stream.shows() && rig.strength() > 0);
+    assert!((0..60).all(|_| rig.step(&quiet).is_none()), "at rest");
+
+    rig.stream.ring.menu(MenuEvent::Move(MenuDir::Right));
+    assert!(rig.step(&quiet).is_some(), "another disc is lit");
+    rig.stream.ring.input(RingInput::Cancel);
+    let mut last = None;
+    while let Some(on) = rig.step(&quiet) {
+        last = Some(on);
+    }
+    assert_eq!(last, Some(Vec::new()), "the last frame clears it");
+    assert!(!rig.stream.shows() && rig.strength() == 0);
+}
+
+/// The ring closes once nobody has touched it for eight seconds of the frames' time, however long the
+/// frames themselves take.
+#[test]
+fn an_idle_ring_closes_by_the_time_of_the_frames() {
+    let mut rig = Rig::new();
+    rig.stream
+        .ring
+        .input(RingInput::Toggle { x: 300.0, y: 200.0 });
+    let mut open = |secs: f64| {
+        let now = rig.now + Duration::from_secs_f64(secs);
+        let facts = StreamFacts::new(SIZE, 1.0, now);
+        rig.stream.set(&facts, None, &rig.ui, &rig.fonts);
+        rig.stream.ring.open()
+    };
+    assert!(open(0.0) && open(7.9));
+    assert!(!open(8.1));
+}
+
+/// Where the key at this place of the keyboard was last drawn, px.
+fn key(stream: &StreamUi, row: usize, col: usize) -> skia_safe::Rect {
+    let id = format!("key {row} {col}");
+    let all = stream.keys.tree().stand();
+    all.iter().find(|n| n.1 == id).expect("a key").2
+}
+
+fn typed(stream: &mut StreamUi) -> Vec<KeyMsg> {
+    std::iter::from_fn(|| stream.take_key()).collect()
+}
+
+/// The keyboard takes a controller's presses from the ring's place on, and hands the host what they
+/// type. The Done key is a Return, and Y, Back and the host put the keyboard away without one. It comes
+/// back on its last key, on the layer it had and with Shift as it was.
+#[test]
+fn a_controller_types_on_the_keyboard() {
+    use KeyMsg::{Backspace, Done, Type};
+    use MenuDir::{Down, Left, Right, Up};
+    use MenuEvent::{Back, Confirm, Move, Secondary, Tertiary};
+    let mut rig = Rig::new();
+    let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
+    let mut says = |acts: &[MenuEvent], what: &[KeyMsg], up: bool| {
+        for ev in acts {
+            assert!(rig.stream.menu(*ev).is_some(), "{ev:?}");
+        }
+        assert_eq!(typed(&mut rig.stream), what, "{acts:?}");
+        assert_eq!(rig.stream.typing(), up, "{acts:?}");
+        while rig.step(&quiet).is_some() {}
+        assert_eq!(rig.stream.shows(), up);
+        rig.stream.keyboard(true);
+    };
+    assert!(!StreamUi::default().typing());
+    says(&[], &[], false);
+    says(
+        &[Confirm, Move(Right), Confirm, Tertiary],
+        &[Type('q'), Type('w'), Backspace],
+        true,
+    );
+    says(
+        &[Move(Down), Move(Down), Move(Down), Confirm, Back],
+        &[],
+        false,
+    );
+    says(&[Move(Up), Confirm], &[Type('|')], true);
+    let shift = [Move(Down), Confirm, Move(Right), Confirm, Secondary];
+    says(&shift, &[], false);
+    says(&[Move(Up), Confirm], &[Type('C')], true);
+    let done = [Move(Down), Move(Right), Move(Right), Move(Right), Confirm];
+    says(&done, &[Done], false);
+    says(&[Confirm], &[Done], false);
+
+    rig.stream.keyboard(false);
+    let pulse = rig.stream.menu(Confirm);
+    assert!(pulse.is_none(), "neither it nor the ring is up");
+    rig.stream.keyboard(true);
+    rig.stream.menu(Move(Left));
+    rig.stream.menu(Confirm);
+    rig.stream.end();
+    assert!(!rig.stream.typing() && typed(&mut rig.stream).is_empty());
+}
+
+/// A press of the mouse types the key under it, a finger types as it lifts, one between two keys does
+/// nothing, and one beside the keyboard puts it away. All of it is the keyboard's, even over an open
+/// ring.
+#[test]
+fn a_pointer_types_on_the_keyboard() {
+    use pf_client_core::console::PointerButton::{Primary, Secondary};
+    let mut rig = Rig::new();
+    let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
+    let toggle = RingInput::Toggle { x: 640.0, y: 360.0 };
+    rig.stream.ring.input(toggle);
+    rig.stream.keyboard(true);
+    while rig.step(&quiet).is_some() {}
+    let press = |stream: &mut StreamUi, x: f32, y: f32, button, touch| {
+        stream.pointer(PointerInput::Down {
+            x,
+            y,
+            button,
+            touch,
+        })
+    };
+    let at = key(&rig.stream, 1, 2);
+    let (x, y) = (at.center_x(), at.center_y());
+    assert!(press(&mut rig.stream, x, y, Primary, false));
+    assert_eq!(typed(&mut rig.stream), [KeyMsg::Type('e')]);
+    assert!(press(&mut rig.stream, x, y, Primary, true));
+    assert!(typed(&mut rig.stream).is_empty(), "the finger is down");
+    let button = Primary;
+    rig.stream.pointer(PointerInput::Up { x, y, button });
+    assert_eq!(typed(&mut rig.stream), [KeyMsg::Type('e')]);
+    assert!(press(&mut rig.stream, at.right + 3.5, y, Primary, false));
+    assert!(typed(&mut rig.stream).is_empty() && rig.stream.typing());
+
+    assert!(press(&mut rig.stream, x, 40.0, Primary, false));
+    assert!(typed(&mut rig.stream).is_empty() && !rig.stream.typing());
+    assert!(rig.stream.ring.open(), "the press was not the ring's");
+    rig.stream.keyboard(true);
+    assert!(press(&mut rig.stream, x, y, Secondary, false));
+    assert!(!rig.stream.typing() && rig.stream.ring.open());
+}
+
+/// The keyboard asks for frames while it moves and for none at rest, names what it draws on, and its
+/// last frame clears it.
+#[test]
+fn the_keyboard_asks_for_frames_only_while_it_moves() {
+    let mut rig = Rig::new();
+    let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
+    rig.step(&quiet);
+    assert!(rig.step(&quiet).is_none() && !rig.stream.shows());
+    rig.stream.keyboard(true);
+    let rising = (0..600).take_while(|_| rig.step(&quiet).is_some()).count();
+    assert!((20..200).contains(&rising), "{rising} frames");
+    assert!(rig.stream.shows() && rig.strength() > 0);
+    rig.stream.menu(MenuEvent::Move(MenuDir::Right));
+    let on = rig.step(&quiet).expect("another key has the plate");
+    let tray = IRect::new(360, 454, 920, 720);
+    assert!(on.iter().any(|r| r.contains(tray)), "{on:?}");
+    rig.stream.keyboard(false);
+    let mut last = None;
+    while let Some(on) = rig.step(&quiet) {
+        last = Some(on);
+    }
+    assert_eq!(last, Some(Vec::new()), "the last frame clears it");
+    assert!(!rig.stream.shows() && rig.strength() == 0);
+}
+
+/// The tray comes from under the picture and goes back there, the plate goes from key to key, and each
+/// turns round on its way, by the rules of motion and under Reduce Motion too.
+#[test]
+fn the_keyboard_moves_by_the_rules() {
+    use crate::motionprobe::{Rules, DT};
+    use MenuDir::{Down, Left, Right, Up};
+    crate::textprobe::set_bare(true);
+    let step = |rig: &mut Rig, rules: &mut Rules, k: f32| {
+        crate::render::frame_begins();
+        rig.now += Duration::from_secs_f64(DT);
+        let facts = StreamFacts::new(SIZE, k, rig.now);
+        if !rig.stream.set(&facts, None, &rig.ui, &rig.fonts) {
+            return false;
+        }
+        let mut off = skia_safe::surfaces::raster_n32_premul((8, 8)).unwrap();
+        rig.stream.frame(off.canvas(), None, &rig.ui, &rig.fonts);
+        let tree = rig.stream.keys.tree();
+        let stands = tree.stand().into_iter();
+        let mut broken = rules.frame(stands.map(|(n, id, rect, o)| (format!("{id} {n}"), rect, o)));
+        let on = tree.focused().filter(|_| tree.has_plate());
+        broken.extend(rules.plate(on, tree.plate_busy()));
+        assert!(broken.is_empty(), "{broken:?}");
+        true
+    };
+    for (k, reduced) in [(1.35, false), (0.9, false), (1.0, true)] {
+        for ms in [50, 100, 200, 300] {
+            let mut rig = Rig::new();
+            rig.ui.reduce_motion = reduced;
+            let mut rules = Rules::new(f64::from(k), reduced, 0.5);
+            let act = |rig: &mut Rig, rules: &mut Rules, up: bool, ev: Option<MenuDir>| {
+                rules.acted();
+                match ev {
+                    Some(dir) => _ = rig.stream.menu(MenuEvent::Move(dir)),
+                    None => rig.stream.keyboard(up),
+                }
+                (0..ms).for_each(|_| _ = step(rig, rules, k));
+            };
+            act(&mut rig, &mut rules, true, None);
+            for dir in [Right, Down, Down, Left, Down, Right, Up] {
+                act(&mut rig, &mut rules, true, Some(dir));
+            }
+            for up in [false, true, false, true] {
+                act(&mut rig, &mut rules, up, None);
+            }
+            while step(&mut rig, &mut rules, k) {}
+            let broken = rules.rest(|n| !n.starts_with("plate"));
+            assert!(broken.is_empty(), "{broken:?}");
+        }
+    }
+    crate::textprobe::set_bare(false);
+}
+
+/// The pill at the foot of the picture has the air under it that the host asks for, on whole pixels.
+/// The rectangle it names reaches 2 px further.
+#[test]
+fn the_host_says_how_much_air_is_under_a_notice() {
+    let mut rig = Rig::new();
+    let mut under = |air: Option<f32>, scale: f32| {
+        let facts = StreamFacts::new(SIZE, scale, rig.now);
+        let facts = StreamFacts {
+            notice: Some("This device can only watch."),
+            pill_air: air.unwrap_or(facts.pill_air),
+            ..facts
+        };
+        let on = rig.step(&facts).expect("a notice");
+        SIZE.1 as i32 - (on[0].bottom - 2)
+    };
+    assert_eq!(under(None, 1.0), 24);
+    assert_eq!(under(Some(48.0), 1.0), 48);
+    assert_eq!(under(Some(48.0), 1.35), 65);
+}

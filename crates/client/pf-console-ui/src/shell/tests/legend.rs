@@ -1,8 +1,9 @@
 //! A sentence names a button as the pad in hand engraves it, or as the hint bar draws the key.
 
 use crate::glyphs::GlyphStyle;
-use crate::screens::{Ctx, ScreenView};
+use crate::screens::Ctx;
 use crate::theme::{Fonts, Frame};
+use crate::view::Hosted;
 use pf_client_core::menu_nav::PadInfo;
 use pf_l10n::console as c;
 use punktfunk_core::config::GamepadPref;
@@ -46,9 +47,8 @@ fn the_input_test_names_the_button_it_ends_on() {
     ] {
         // The pad under test decides, whatever drives the legend.
         let text = drawn(GlyphStyle::Keyboard, |canvas, page, fonts, ctx| {
-            let mut test = crate::screens::input_test::InputTestScreen::new(None);
-            test.pref = Some(pref);
-            test.render(canvas, page, 1.0, 0.0, fonts, ctx);
+            let test = crate::screens::input_test::InputTestScreen::new("7", pref);
+            crate::view::Hosted::of(test).render(canvas, page, 1.0, 0.0, fonts, ctx);
         });
         let line = c::console_pad_test_finish_hold(name);
         assert!(text.iter().any(|t| t.contains(&line)), "{pref:?}: {text:?}");
@@ -66,13 +66,14 @@ fn the_input_test_names_the_last_pressed_button_as_engraved() {
         (GamepadPref::DualSense, "B", "B"),
     ] {
         let text = drawn(GlyphStyle::Letters, |canvas, page, fonts, ctx| {
-            let mut test = crate::screens::input_test::InputTestScreen::new(None);
-            test.pref = Some(pref);
+            let test = crate::screens::input_test::InputTestScreen::new("7", pref);
+            let mut test = crate::view::Hosted::of(test);
             let state = crate::model::PadTestState {
                 held: vec![pressed.into()],
                 ..Default::default()
             };
-            test.set_state(state, 0.0);
+            let read = crate::screens::input_test::Frame(Some(state));
+            test.tell(read, ctx, &mut Default::default());
             test.render(canvas, page, 1.0, 0.0, fonts, ctx);
         });
         let line = c::console_pad_test_last_pressed(name);
@@ -120,31 +121,19 @@ fn a_settings_hint_names_the_confirm_button_in_the_legend() {
 /// The ring editor's lead and an empty slot's line name the buttons as the hint bar draws them.
 #[test]
 fn the_ring_editor_names_its_buttons_in_the_legend() {
-    use pf_client_core::overlay_actions::{OverlayConfig, RingPlatform};
     for (glyphs, confirm, lift) in [
         (GlyphStyle::Nintendo, "B", "X"),
         (GlyphStyle::Shapes, "Cross", "Triangle"),
         (GlyphStyle::Letters, "A", "Y"),
     ] {
         let text = drawn(glyphs, |canvas, page, fonts, ctx| {
-            let mut editor =
-                crate::screens::ring_editor::RingEditorScreen::new(ctx, Default::default());
-            editor.render(canvas, page, 1.0, 0.0, fonts, ctx);
+            ctx.settings.overlay_actions =
+                r#"{"v":2,"ring":[null,"stats","mic","keyboard","guide","qam"]}"#.into();
+            let editor = crate::screens::ring_editor::RingEditorScreen::new(Default::default());
+            Hosted::of(editor).render(canvas, page, 1.0, 0.0, fonts, ctx);
         });
         let lead = c::console_ring_editor_hint(confirm, lift);
         assert!(text.contains(&lead), "{glyphs:?}: {text:?}");
-
-        let text = drawn(glyphs, |canvas, _, fonts, ctx| {
-            let mut cfg = OverlayConfig::platform_default(RingPlatform::Desktop);
-            cfg.ring[0] = None;
-            let mut ring = crate::ring::Ring::new();
-            ring.set_facts(&pf_client_core::ring::RingFacts {
-                overlay_actions: cfg.to_json(),
-                ..Default::default()
-            });
-            ring.edit_at(640.0, 400.0);
-            ring.render(canvas, ctx.ui, 1280, 800, 1.0, fonts, 1.0);
-        });
         let empty = c::console_ring_slot_empty_edit(confirm);
         assert!(text.contains(&empty), "{glyphs:?}: {text:?}");
     }

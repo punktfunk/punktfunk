@@ -700,12 +700,22 @@ impl ConsoleShared {
         self.common.lock().unwrap().other_devices.clone()
     }
 
+    /// One of them is a keyboard.
+    pub(crate) fn keyboard(&self) -> bool {
+        let common = self.common.lock().unwrap();
+        common.other_devices.iter().any(|d| d.kind == "keyboard")
+    }
+
     pub fn set_bluetooth(&self, view: BluetoothView) {
         self.common.lock().unwrap().bluetooth = view;
     }
 
     pub(crate) fn bluetooth(&self) -> BluetoothView {
         self.common.lock().unwrap().bluetooth.clone()
+    }
+
+    pub(crate) fn bluetooth_adapter(&self) -> BtAdapter {
+        self.common.lock().unwrap().bluetooth.adapter
     }
 
     pub fn set_bluetooth_off(&self, off: bool) {
@@ -733,12 +743,15 @@ impl ConsoleShared {
         self.own.lock().unwrap().pair.clone()
     }
 
-    /// The shell has shown `req`'s answer. A newer ceremony's phase stays.
-    pub(crate) fn settle_pair(&self, req: &RequestKey) {
-        let mut s = self.own.lock().unwrap();
-        if s.pair.req == *req {
-            s.pair.phase = PairPhase::Idle;
+    /// The answer to the last pairing, once: its phase is `Idle` from now on.
+    pub(crate) fn take_pair_answer(&self) -> Option<PairStatus> {
+        let pair = &mut self.own.lock().unwrap().pair;
+        if matches!(pair.phase, PairPhase::Idle | PairPhase::Busy) {
+            return None;
         }
+        let req = pair.req.clone();
+        let phase = std::mem::take(&mut pair.phase);
+        Some(PairStatus { req, phase })
     }
 
     /// A producer's wake status, or `None` when its wake ended. A status lands on its own
@@ -764,6 +777,18 @@ impl ConsoleShared {
     /// This console's wake card, while one is up.
     pub fn wake(&self) -> Option<WakeStatus> {
         self.own.lock().unwrap().wake.clone()
+    }
+
+    /// The wake card, unless it is the one in `seen`.
+    pub(crate) fn wake_unless(&self, seen: &Option<WakeStatus>) -> Option<Option<WakeStatus>> {
+        let s = self.own.lock().unwrap();
+        (s.wake != *seen).then(|| s.wake.clone())
+    }
+
+    /// The speed test, unless it stands as in `seen`.
+    pub(crate) fn speed_unless(&self, seen: &Option<SpeedStatus>) -> Option<Option<SpeedStatus>> {
+        let s = self.own.lock().unwrap();
+        (s.speed != *seen).then(|| s.speed.clone())
     }
 
     /// `None` closes the takeover. The shell also clears it when the player dismisses, so
@@ -812,6 +837,17 @@ impl ConsoleShared {
 
     pub(crate) fn take_profiles(&self, fp_hex: &str) -> Option<ProfilesAnswer> {
         self.own.lock().unwrap().profiles.remove(fp_hex)
+    }
+
+    /// The answers of the hosts whose fingerprint is `wanted`, taken.
+    pub(crate) fn take_wanted_profiles(
+        &self,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Vec<(String, ProfilesAnswer)> {
+        let held = &mut self.own.lock().unwrap().profiles;
+        let fps: Vec<String> = held.keys().filter(|fp| wanted(fp)).cloned().collect();
+        let take = |fp: String| held.remove(&fp).map(|answer| (fp, answer));
+        fps.into_iter().filter_map(take).collect()
     }
 
     /// The wake of profile `id`'s seat on the host pinned as `fp_hex` did not start it. A
@@ -868,8 +904,11 @@ impl ConsoleShared {
         (s.notice, s.answered) = (Some(text), Some(done));
     }
 
-    pub(crate) fn take_answered(&self) -> Option<bool> {
-        self.own.lock().unwrap().answered.take()
+    /// [`Self::take_notice`], with how it went where the notice is a host's answer.
+    pub(crate) fn take_said(&self) -> Option<(String, Option<bool>)> {
+        let mut s = self.own.lock().unwrap();
+        let answered = s.answered.take();
+        s.notice.take().map(|text| (text, answered))
     }
 
     pub(crate) fn take_notice(&self) -> Option<String> {

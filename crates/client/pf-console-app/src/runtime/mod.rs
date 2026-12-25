@@ -8,13 +8,13 @@
 
 mod connect;
 mod cues;
-mod hud;
 mod keys;
 mod menu;
 mod motion;
 pub mod pads;
 mod rich;
 mod rumble;
+mod stats;
 mod stream;
 pub mod testrun;
 mod touch;

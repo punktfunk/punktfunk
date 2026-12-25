@@ -2,6 +2,7 @@ use super::backdrop::{build_mesh_os, FIELD_STEP};
 use super::*;
 use crate::dump::Dump;
 use crate::screens::ScreenView;
+use crate::view::Hosted;
 
 #[test]
 fn the_os_field_compiles_for_both_modes() {
@@ -26,7 +27,9 @@ fn the_os_field_compiles_for_both_modes() {
 use crate::model::WakeStatus;
 use crate::screens::home::HomeScreen;
 use crate::screens::library::LibraryScreen;
+use crate::screens::settings::rows::Section;
 use punktfunk_core::config::GamepadPref;
+use skia_safe::Rect;
 
 /// The `#[ignore]` screenshot harnesses and their art.
 mod shots;
@@ -39,8 +42,10 @@ mod dump_sides_board;
 mod dump_sides_map;
 mod dump_sides_window;
 mod feel;
+mod guards;
 mod launch_hold;
 mod legend;
+mod moving;
 mod plates;
 mod profile_gate;
 mod pseudo;
@@ -192,6 +197,20 @@ fn shell(stack: Vec<Screen>) -> (Shell, ConsoleShared, LibraryShared) {
     let bus = ConsoleBus::default();
     let shell = Shell::new(console.clone(), library.clone(), bus, test_options(), stack).unwrap();
     (shell, console, library)
+}
+
+/// A screen that is up reads of a keyboard that comes, and a mouse is none.
+#[test]
+fn a_screen_reads_whether_a_keyboard_is_attached() {
+    let (mut shell, console, _) = shell(vec![Screen::Home(HomeScreen::new())]);
+    for (kind, keyboard) in [("mouse", false), ("keyboard", true)] {
+        console.set_other_devices(vec![crate::model::OtherDevice {
+            name: "Desk".into(),
+            kind: kind.into(),
+            detail: String::new(),
+        }]);
+        assert_eq!(shell.ctx_and_top().0.keyboard, keyboard, "{kind}");
+    }
 }
 
 /// A tab switch slides the content only: mid-flight the strip's pixels match the settled
@@ -384,9 +403,9 @@ fn rumble_off_silences_menu_pulses() {
 /// Up that a root screen bumps reaches its tab.
 #[test]
 fn a_bumped_up_at_a_root_reaches_the_strip() {
-    let (mut s, _console, _library) = shell(vec![Screen::Players(
-        crate::screens::players::PlayersScreen::new(),
-    )]);
+    let (mut s, _console, _library) = shell(vec![Screen::Players(Hosted::of(
+        crate::screens::players::PlayersScreen::default(),
+    ))]);
     frame(&mut s);
     s.sync();
     assert!(!s.strip_focus);
@@ -414,7 +433,7 @@ fn a_held_ok_opens_the_card_menu() {
     s.set_connecting(None);
     s.ok(true);
     s.fake_clock = Some((10.8, 0.0));
-    s.tick_ok();
+    s.sync();
     assert!(matches!(s.stack.last(), Some(Screen::CardMenu(_))));
     s.ok(false);
     assert!(
@@ -528,6 +547,50 @@ fn finish_motion(s: &mut Shell) {
     s.finish_nav();
 }
 
+/// What a screen asks the host for in a frame that it leaves in is sent, and what it says is shown.
+/// Where it then wants to go is no matter any more: the player has gone elsewhere.
+#[test]
+fn a_leaving_screen_loses_no_command() {
+    let cmd = crate::screens::players::PadAction::OrderDone.command("");
+    for replaced in [false, true] {
+        let home = Screen::Home(HomeScreen::new());
+        let (mut s, _console, _library) = shell(vec![home, searching()]);
+        frame(&mut s);
+        s.apply_nav(match replaced {
+            true => Nav::Replace(Box::new(searching())),
+            false => Nav::Pop,
+        });
+        frame(&mut s);
+        s.bus.drain();
+        let Motion::Nav { leaving, .. } = &mut s.motion else {
+            panic!("no transition");
+        };
+        let left = leaving.as_mut().expect("a screen that leaves").view_mut();
+        let asked = left.asked();
+        asked.cmds.push(cmd.clone());
+        (asked.toast, asked.tab) = (Some("Saved".into()), Some(Tab::Players));
+        frame(&mut s);
+        assert!(s.bus.drain().contains(&cmd), "{replaced}: no command");
+        assert!(s.toast.is_some(), "{replaced}: no toast");
+        assert_eq!(s.tab, Tab::Hosts, "{replaced}: it takes nobody along");
+    }
+}
+
+/// The search on the first host, its field open.
+fn searching() -> Screen {
+    use crate::screens::search::Search;
+    let device = crate::screens::Device::test();
+    let search = Search::new(&hosts()[0], &Default::default(), &device);
+    Screen::Search(crate::view::Hosted::of(search))
+}
+
+/// One frame. A component knows its open field, its rows and its keys from its first one on.
+fn draw(s: &mut Shell) {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
+}
+
 /// Step at a fixed `dt` until settle. Bound so a spring that never settles fails
 /// instead of hanging.
 fn run_motion(s: &mut Shell) -> Vec<f64> {
@@ -617,7 +680,7 @@ fn a_fetch_clears_the_previous_hosts_list() {
 /// back lands, and nothing later in the press moves the model off that fetch.
 #[test]
 fn a_games_root_fetch_is_open_before_it_goes_out() {
-    let players = crate::screens::players::PlayersScreen::new();
+    let players = Hosted::of(crate::screens::players::PlayersScreen::default());
     let (mut s, _console, library) = shell(vec![Screen::Players(players)]);
     s.handle_menu(MenuEvent::JumpBack);
     let req = (s.bus.drain().into_iter())
@@ -665,18 +728,19 @@ fn a_woken_host_connects_once() {
 }
 
 /// A pairing result belongs to the Pair screen that sent its request: another host's Pair
-/// screen on top neither shows it nor closes on it.
+/// screen on top neither shows it nor closes on it. A failure leaves its own screen up, and the
+/// screen can ask again.
 #[test]
 fn a_pairing_result_stays_with_its_own_host() {
     let rows = hosts();
     let (a, b) = (rows[0].clone(), rows[1].clone());
     let (mut s, console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::Pair(crate::screens::pair::PairScreen::new(
+        Screen::Pair(crate::view::Hosted::of(crate::screens::pair::Pair::new(
             &b,
             "deck",
             crate::screens::pair::Offer::Any,
-        )),
+        ))),
     ]);
     let paired = |req, key: &str| PairStatus {
         req,
@@ -689,20 +753,79 @@ fn a_pairing_result_stays_with_its_own_host() {
         matches!(s.stack.last(), Some(Screen::Pair(_))),
         "B's screen stays"
     );
-    // Request access is B's first row.
-    s.handle_menu(MenuEvent::Confirm);
-    let asked = (s.bus.drain().into_iter())
-        .find_map(|c| match c {
+    // Request access is B's first row. It sends nothing while it waits for an answer.
+    let ask = |s: &mut Shell| {
+        s.handle_menu(MenuEvent::Confirm);
+        let sent = s.bus.drain().into_iter().find_map(|c| match c {
             ConsoleCmd::RequestAccess { req, .. } => Some(req),
             _ => None,
-        })
-        .expect("B's screen sent its request");
+        });
+        sent.expect("B's screen sent its request")
+    };
+    let failed = PairStatus {
+        req: ask(&mut s),
+        phase: PairPhase::Failed("No.".into()),
+    };
+    console.set_pair(failed);
+    s.sync();
+    let asked = ask(&mut s);
     console.set_pair(paired(asked, &b.key));
     s.sync();
     assert!(
         !matches!(s.stack.last(), Some(Screen::Pair(_))),
         "its own result closes it"
     );
+}
+
+/// A shell whose Pair screen, over the root `under`, has sent the request that the console then
+/// answers with a pairing. Nothing has read the answer yet.
+fn paired_over(under: Screen, root_targets: Option<usize>) -> Shell {
+    let rows = hosts();
+    let pair = crate::screens::pair::Pair::new(&rows[1], "deck", crate::screens::pair::Offer::Any);
+    let stack = vec![under, Screen::Pair(crate::view::Hosted::of(pair))];
+    let (mut s, console, _library) = shell(stack);
+    s.sync();
+    s.handle_menu(MenuEvent::Confirm);
+    let mut sent = s.bus.drain().into_iter();
+    let req = sent.find_map(|c| match c {
+        ConsoleCmd::RequestAccess { req, .. } => Some(req),
+        _ => None,
+    });
+    s.root_targets = root_targets;
+    console.set_pair(PairStatus {
+        req: req.expect("the screen sent its request"),
+        phase: PairPhase::Paired {
+            key: rows[1].key.clone(),
+        },
+    });
+    s
+}
+
+/// The pairing that closes its screen has Home ask for its games before the next frame.
+#[test]
+fn home_asks_for_its_games_in_the_call_that_closes_the_pair_screen() {
+    let mut s = paired_over(Screen::Home(HomeScreen::new()), None);
+    s.sync();
+    assert!(matches!(s.stack.as_slice(), [Screen::Home(_)]));
+    let sent = s.bus.drain();
+    let games = |c: &&ConsoleCmd| matches!(c, ConsoleCmd::FetchLibrary { .. });
+    assert_eq!(sent.iter().filter(games).count(), 1);
+}
+
+/// A root that shows again has its focus settled before the next frame: on the strip with nothing
+/// to focus, and back in the root with something.
+#[test]
+fn focus_settles_in_the_call_that_brings_the_root_back() {
+    let players = || Screen::Players(Hosted::of(crate::screens::players::PlayersScreen::default()));
+    let mut s = paired_over(players(), Some(0));
+    s.sync();
+    assert!(matches!(s.stack.as_slice(), [Screen::Players(_)]));
+    assert!(s.strip_focus, "nothing to focus");
+    let mut s = paired_over(players(), Some(3));
+    (s.strip_focus, s.strip_parked) = (true, true);
+    s.sync();
+    assert!(matches!(s.stack.as_slice(), [Screen::Players(_)]));
+    assert!(!s.strip_focus, "three targets take it back");
 }
 
 /// Y on a pinned card must carry that preset into the library. Falling back to the
@@ -796,7 +919,7 @@ fn wake_gates_input_in_the_same_press() {
     s.handle_menu(MenuEvent::Confirm);
     let w = s
         .wake
-        .as_ref()
+        .card()
         .expect("Waking card raised in the SAME call as the A press");
     assert_eq!(w.name, "Office Tower");
     assert!(!w.online);
@@ -804,11 +927,11 @@ fn wake_gates_input_in_the_same_press() {
     // placeholder before the service thread reports a real status.
     assert!(s.handle_menu(MenuEvent::Move(MenuDir::Right)).is_none());
     assert!(
-        s.wake.is_some(),
+        s.wake.card().is_some(),
         "optimistic card survived a sync with no service status"
     );
     s.handle_menu(MenuEvent::Back);
-    assert!(s.wake.is_none());
+    assert!(s.wake.card().is_none());
     assert!(s.handle_menu(MenuEvent::Move(MenuDir::Left)).is_some());
 }
 
@@ -855,7 +978,7 @@ fn a_sleeping_hosts_game_wakes_it_and_then_starts() {
     play(&mut s);
     s.handle_menu(MenuEvent::Back);
     s.sync();
-    assert!(s.waking.is_none() && console.wake().is_none());
+    assert!(s.wake.card().is_none() && console.wake().is_none());
 }
 
 /// The library's Desktop tile wakes a sleeping host as the host's own card does.
@@ -881,7 +1004,7 @@ fn ok_on_a_sleeping_host_dials_with_auto_wake_off() {
     s.sync();
     s.handle_menu(MenuEvent::Move(MenuDir::Right));
     s.handle_menu(MenuEvent::Confirm);
-    assert!(s.wake.is_none(), "no wake card");
+    assert!(s.wake.card().is_none(), "no wake card");
     assert!(matches!(
         s.take_action(),
         Some(OverlayAction::Launch { launch: None, .. })
@@ -914,12 +1037,12 @@ fn a_on_a_takeover_leaves_the_screen_under_it_still() {
         s.handle_menu(MenuEvent::Confirm),
         Some(MenuPulse::Confirm)
     ));
-    assert!(!s.strip.plate_busy(), "the tab under the card stays still");
+    assert!(!s.tab_plate_busy(), "the tab under the card stays still");
     console.set_wake(None);
     s.sync();
     assert_eq!(s.takeover(), None);
     s.handle_menu(MenuEvent::Confirm);
-    assert!(s.strip.plate_busy(), "with the card gone, A dips the tab");
+    assert!(s.tab_plate_busy(), "with the card gone, A dips the tab");
 }
 
 /// Tab / Shift+Tab walk the console's tabs, the keyboard's L1/R1.
@@ -1070,11 +1193,12 @@ fn the_licences_page_through_a_hosts_notices() {
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
     let mut fx = crate::screens::Outbox::default();
-    let licenses = crate::screens::licenses::LicensesScreen::new(&mut fx);
+    let licenses = Hosted::of(crate::screens::licenses::LicensesScreen::new(&mut fx));
     let (mut s, console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
         Screen::Licenses(licenses),
     ]);
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
     let notices: String = (0..12_000)
         .map(|i| format!("crate-{i} 1.0.0 — MIT OR Apache-2.0 — https://example.com/{i}\n"))
         .collect();
@@ -1091,11 +1215,12 @@ fn the_licences_page_through_a_hosts_notices() {
     for _ in 0..3 {
         s.handle_menu(MenuEvent::Move(MenuDir::Right));
     }
-    frame(&mut s);
-    let Some(Screen::Licenses(l)) = s.stack.last() else {
+    (0..60).for_each(|_| frame(&mut s));
+    let Some(Screen::Licenses(l)) = s.stack.last_mut() else {
         panic!("paging stays on the licences");
     };
-    assert!(l.scrolled() > 1000.0, "three pages down: {}", l.scrolled());
+    let top = l.tree().stand()[0].2.top;
+    assert!(top < -1000.0, "three pages down: {top}");
     s.handle_menu(MenuEvent::Back);
     finish_motion(&mut s);
     assert!(matches!(s.stack.last(), Some(Screen::Home(_))));
@@ -1112,7 +1237,7 @@ fn the_shortcuts_page_draws_and_a_pad_leaves_it() {
     let page = crate::screens::shortcuts::ShortcutsScreen::new(&ctx, Default::default());
     let (mut s, _console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::Shortcuts(page),
+        Screen::Shortcuts(Hosted::of(page)),
     ]);
     s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
     let Some(Screen::Shortcuts(p)) = s.stack.last() else {
@@ -1141,7 +1266,7 @@ fn a_recording_shortcut_takes_the_pad_and_saves_its_chord() {
     row.start_recording();
     let (mut s, console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::ShortcutRow(Box::new(row)),
+        Screen::ShortcutRow(Hosted::of(row)),
     ]);
     let mut frame = |s: &mut Shell| s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
     frame(&mut s);
@@ -1182,11 +1307,10 @@ fn the_input_test_turns_the_hosts_test_mode_on_and_off() {
     use punktfunk_core::config::GamepadPref;
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let deck = Some(("7", GamepadPref::SteamDeck));
-    let test = crate::screens::input_test::InputTestScreen::new(deck);
+    let test = crate::screens::input_test::InputTestScreen::new("7", GamepadPref::SteamDeck);
     let (mut s, console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::InputTest(test),
+        Screen::InputTest(Hosted::of(test)),
     ]);
     s.fake_clock = Some((100.0, 1.0 / 60.0));
     // Another controller drives the console: the test still draws the one it names.
@@ -1199,7 +1323,7 @@ fn the_input_test_turns_the_hosts_test_mode_on_and_off() {
         pad: Some("7".into()),
     }));
     let drawn = match s.stack.last() {
-        Some(Screen::InputTest(test)) => test.pref,
+        Some(Screen::InputTest(test)) => Some(test.drawn_as()),
         _ => None,
     };
     assert_eq!(drawn, Some(GamepadPref::SteamDeck));
@@ -1295,7 +1419,7 @@ fn a_preset_editor_rasters_and_saves_over_the_global() {
         crate::screens::preset::PresetEdit::new("p1".into(), "Couch".into(), Default::default());
     let (mut s, _console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::PresetEdit(edit),
+        Screen::PresetEdit(Hosted::of(edit)),
     ]);
     let mut frame = |s: &mut Shell| s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
     frame(&mut s);
@@ -1336,12 +1460,7 @@ fn a_grouped_host_row_rasters_in_its_new_order() {
 fn a_search_and_its_empty_result_raster() {
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let host = hosts().remove(0);
-    let search = crate::screens::search::SearchScreen::new(&host, &Default::default());
-    let (mut s, _console, library) = shell(vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::Search(search),
-    ]);
+    let (mut s, _console, library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
     library.set_games(&library.req(), Vec::new());
     library.set_phase(&library.req(), crate::library::LibraryPhase::Ready);
     let mut frame = |s: &mut Shell| s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
@@ -1364,12 +1483,8 @@ fn a_search_and_its_empty_result_raster() {
 /// keyboard's focused key.
 #[test]
 fn a_hardware_space_types_one_space() {
-    let host = hosts().remove(0);
-    let search = crate::screens::search::SearchScreen::new(&host, &Default::default());
-    let (mut s, _console, _library) = shell(vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::Search(search),
-    ]);
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
+    draw(&mut s);
     s.text_input("hollow");
     s.key(crate::input::Key::Space, false, false);
     s.text_input(" ");
@@ -1385,13 +1500,9 @@ fn text_in_progress_stays_out_of_the_value() {
     use crate::input::Key;
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let host = hosts().remove(0);
-    let search = crate::screens::search::SearchScreen::new(&host, &Default::default());
-    let (mut s, _console, _library) = shell(vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::Search(search),
-    ]);
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
     let typed = |s: &Shell| s.edit_field().map(|f| f.text).unwrap_or_default();
+    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
     s.text_input("ff");
     s.preedit("にほん");
     assert_eq!(typed(&s), "ff");
@@ -1447,6 +1558,16 @@ fn every_settings_tab_rasters() {
     s.render(surface.canvas(), 640, 400, &fonts, None, None, &pads);
 }
 
+/// Where row `i` of the section that Settings shows stands.
+fn settings_row(s: &mut Shell, i: usize) -> skia_safe::Rect {
+    let (ctx, top) = s.ctx_and_top();
+    let Screen::Settings(st) = top else {
+        panic!("settings is not on top");
+    };
+    let id = format!("{:?}", st.row_ids(&ctx)[i]);
+    st.tree().rect(&id).expect("the list drew its rows")
+}
+
 /// One rendered frame so the rows have real rects to press.
 /// Settings open on Display, whose first rows are Aspect ratio, Resolution, Refresh rate and
 /// Bitrate.
@@ -1459,10 +1580,7 @@ fn rendered_settings() -> (Shell, skia_safe::Rect) {
     next_section(&mut s);
     finish_motion(&mut s);
     s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
-    let row = match s.stack.last() {
-        Some(Screen::Settings(scr)) => scr.row_rect_for_test(0).expect("the list drew its rows"),
-        _ => panic!("settings is not on top"),
-    };
+    let row = settings_row(&mut s, 0);
     (s, row)
 }
 
@@ -1549,19 +1667,12 @@ fn a_finger_pans_and_flings_the_settings_list() {
     frame(&mut s);
     frame(&mut s);
     // Row 3 stays on screen across the whole scroll range.
-    let top = |s: &Shell| match s.stack.last() {
-        Some(Screen::Settings(scr)) => scr.row_rect_for_test(3).map_or(f32::NAN, |r| r.top),
-        _ => panic!("settings is not on top"),
-    };
-    let before = (top(&s), s.settings.clone());
-    let (x, y) = match s.stack.last() {
-        Some(Screen::Settings(scr)) => {
-            assert_eq!(scr.tab_for_test(), 0, "General, the longest tab");
-            let r = scr.row_rect_for_test(2).expect("row 2 drew");
-            (r.center_x(), r.center_y())
-        }
-        _ => unreachable!(),
-    };
+    let top = |s: &mut Shell| settings_row(s, 3).top;
+    let before = (top(&mut s), s.settings.clone());
+    let general = |s: &Shell| matches!(s.stack.last(), Some(Screen::Settings(st)) if st.section_for_test() == Section::General);
+    assert!(general(&s), "the longest tab");
+    let r = settings_row(&mut s, 2);
+    let (x, y) = (r.center_x(), r.center_y());
     s.pointer_input(PointerInput::Down {
         x,
         y,
@@ -1576,7 +1687,7 @@ fn a_finger_pans_and_flings_the_settings_list() {
         });
         frame(&mut s);
     }
-    let panned = top(&s);
+    let panned = top(&mut s);
     assert!(
         (before.0 - 60.0 - panned).abs() < 0.01,
         "{} → {panned}",
@@ -1591,13 +1702,13 @@ fn a_finger_pans_and_flings_the_settings_list() {
     for _ in 0..180 {
         frame(&mut s);
     }
-    let flung = top(&s);
+    let flung = top(&mut s);
     assert!(
         flung < panned - 30.0,
         "the fling carried on: {panned} → {flung}"
     );
     frame(&mut s);
-    assert_eq!(top(&s), flung, "and came to rest");
+    assert_eq!(top(&mut s), flung, "and came to rest");
     assert_eq!(s.settings, before.1, "a drag's lift changes nothing");
 }
 
@@ -1607,10 +1718,7 @@ fn a_finger_pans_and_flings_the_settings_list() {
 fn a_long_press_is_secondary_on_the_row_under_the_finger() {
     use pf_client_core::console::{PointerButton, PointerInput};
     let (mut s, _) = rendered_settings();
-    let bitrate = match s.stack.last() {
-        Some(Screen::Settings(scr)) => scr.row_rect_for_test(5).expect("Bitrate drew"),
-        _ => panic!("settings is not on top"),
-    };
+    let bitrate = settings_row(&mut s, 5);
     let (x, y) = (bitrate.center_x(), bitrate.center_y());
     s.fake_clock = Some((10.0, 0.0));
     s.pointer_input(PointerInput::Down {
@@ -1676,12 +1784,12 @@ fn a_horizontal_drag_steps_the_home_carousel() {
     // Second host is offline with a stored MAC: Confirm raises wake. That proves
     // the drag moved the cursor and the lift itself pressed nothing.
     assert!(
-        s.wake.is_none(),
+        s.wake.card().is_none(),
         "the drag itself must not activate anything"
     );
     s.handle_menu(MenuEvent::Confirm);
     assert!(
-        s.wake.is_some(),
+        s.wake.card().is_some(),
         "Confirm after a one-tick drag lands on the second host's wake"
     );
 }
@@ -1820,7 +1928,7 @@ fn a_completed_pop_frees_its_screen_and_republishes_hints() {
     );
     s.render(surface.canvas(), w, h, &fonts, None, None, &pads);
     assert!(
-        s.hint_rects.is_empty(),
+        s.hint_rects().is_empty(),
         "mid-transition the drawn rects are slid and scaled, so none are published"
     );
 
@@ -1828,13 +1936,75 @@ fn a_completed_pop_frees_its_screen_and_republishes_hints() {
     assert!(matches!(s.motion, Motion::None));
     s.render(surface.canvas(), w, h, &fonts, None, None, &pads);
     assert!(
-        !s.hint_rects.is_empty(),
+        !s.hint_rects().is_empty(),
         "settled, the legend is clickable again"
     );
 }
 
 /// One small frame. A freshly pushed screen adopts the shared model on its first
 /// sync; asserting on content before that is asking before the answer exists.
+/// What a test reads of the last frame.
+impl Shell {
+    /// The boxes of the legend that a press finds, px: none during a transition, and none while a
+    /// toast has the bar's place.
+    fn hint_rects(&self) -> Vec<(crate::glyphs::HintKey, Rect)> {
+        let over = self.takeover().is_some();
+        let bar = matches!(self.motion, Motion::None) && self.toast_on_bar(self.t()) < 0.999;
+        let last = self.picture.legends().pop().filter(|_| over || bar);
+        last.unwrap_or_default()
+    }
+
+    /// Where the chip was drawn, px.
+    fn chip_rect(&self) -> Option<Rect> {
+        let drawn = self.picture.around().heard("chip").pop();
+        drawn.map(|(rect, _)| rect)
+    }
+
+    /// The plate on the tabs is on its way.
+    fn tab_plate_busy(&self) -> bool {
+        self.picture.around().plate_busy()
+    }
+
+    /// The surface as the painters under and over the screens share it.
+    fn scene(&self) -> crate::view::shell::Scene {
+        crate::view::shell::Scene {
+            backdrop: self.backdrop.clone(),
+            detail: self.field_detail(),
+            insets: [0.0; 4],
+            foot: BOTTOM_BAND,
+            reach: self.reach.clone(),
+        }
+    }
+
+    /// The time the field and a takeover's ground draw themselves by at `t`.
+    fn field_clock(&self, t: f64) -> f64 {
+        use crate::render::Painter;
+        use crate::view::shell::{Field, Ground};
+        let still = self.reduce_motion();
+        let moves = Field(self.scene()).reads_clock(still);
+        assert_eq!(moves, Ground(self.scene()).reads_clock(still));
+        f64::from(u8::from(moves)) * t
+    }
+
+    /// The cards the last frame drew, the lowest first, each with its legend's boxes.
+    fn drawn_cards(&self) -> takeover::Drawn {
+        use crate::view::shell::Page;
+        use takeover::Shape;
+        let shown = self.picture.shown();
+        let shown = shown.as_ref().expect("a frame was drawn");
+        let card = shown.card.as_ref().map(|c| match c.page {
+            Page::Words { spinner, .. } => (Shape::Plain { spinner }, !c.keys.is_empty()),
+            Page::Speed(_) => (Shape::Chart, !c.keys.is_empty()),
+        });
+        let hold = (shown.hold.as_ref()).map(|c| (Shape::Hold, !c.keys.is_empty()));
+        let mut legends = self.picture.legends().into_iter();
+        let mut own = |keyed: bool| keyed.then(|| legends.next()).flatten();
+        let all = card.into_iter().chain(hold);
+        all.map(|(shape, keyed)| (shape, own(keyed).unwrap_or_default()))
+            .collect()
+    }
+}
+
 fn frame(s: &mut Shell) {
     let fonts = crate::theme::build_fonts().unwrap();
     let pads: Vec<PadInfo> = Vec::new();
@@ -2012,8 +2182,8 @@ fn toast_kinds_are_visually_distinct() {
     );
 }
 
-/// Reduced motion freezes `field_clock` and shortens the spring. Asserted on the
-/// clock, not pixels: `draw_aurora` and the takeover's ground both read the time through it.
+/// Reduced motion freezes the field's clock and shortens the spring. Asserted on the clock, not
+/// pixels: the field and the takeover's ground both read the time through it.
 #[test]
 fn reduce_motion_freezes_the_field_and_shortens_the_transition() {
     let fonts = crate::theme::build_fonts().unwrap();
@@ -2082,7 +2252,12 @@ fn the_backdrop_caches_its_field() {
     let mut frame = |s: &mut Shell, t: f64| {
         s.fake_clock = Some((t, 0.0));
         s.render(surface.canvas(), 1280, 800, &fonts, None, None, &pads);
-        s.backdrop.field.borrow().as_ref().map(|c| (c.size, c.t))
+        s.backdrop
+            .borrow()
+            .field
+            .borrow()
+            .as_ref()
+            .map(|c| (c.size, c.t))
     };
 
     assert_eq!(frame(&mut s, 0.0), Some(((192, 120), 0.0)));
@@ -2099,7 +2274,7 @@ fn the_backdrop_caches_its_field() {
     s.fake_clock = Some((2.0, 0.0));
     s.render(small.canvas(), 480, 300, &fonts, None, None, &pads);
     assert_eq!(
-        s.backdrop.field.borrow().as_ref().map(|c| c.size),
+        s.backdrop.borrow().field.borrow().as_ref().map(|c| c.size),
         Some((192, 120))
     );
 
@@ -2110,7 +2285,7 @@ fn the_backdrop_caches_its_field() {
     s.fake_clock = Some((3.0, 0.0));
     s.render(surface.canvas(), 1280, 800, &fonts, None, None, &pads);
     assert_eq!(
-        s.backdrop.field.borrow().as_ref().map(|c| c.size),
+        s.backdrop.borrow().field.borrow().as_ref().map(|c| c.size),
         Some((512, 320))
     );
 }
@@ -2278,13 +2453,11 @@ fn a_shaded_paint_is_opaque_enough_to_draw() {
 }
 
 /// Code lines in the crate's source, files whose path ends in an entry of `skip` aside, that
-/// carry one of `needles`. Comments are not code.
+/// carry one of `needles`, each after its file's path in `src/`. Comments are not code.
 fn source_offenders(needles: &[&str], skip: &[&str]) -> Vec<String> {
     let mut offenders = Vec::new();
-    let mut stack = vec![std::path::PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src"
-    ))];
+    let src = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+    let mut stack = vec![src.to_path_buf()];
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).expect("the crate's own src is readable") {
             let path = entry.expect("dir entry").path();
@@ -2305,7 +2478,7 @@ fn source_offenders(needles: &[&str], skip: &[&str]) -> Vec<String> {
                     continue;
                 }
                 if needles.iter().any(|needle| code.contains(needle)) {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let name = path.strip_prefix(src).expect("a file of src").display();
                     offenders.push(format!("{name}:{}: {code}", n + 1));
                 }
             }
@@ -2648,9 +2821,9 @@ fn the_announcement_carries_a_settings_value() {
 /// say nothing. Drawn, Add host names its focused field and the value in it.
 #[test]
 fn the_announcement_stays_quiet_where_it_cannot_name_the_focus() {
-    let (mut s, _console, _library) = shell(vec![Screen::AddHost(
-        crate::screens::add_host::AddHostScreen::new(),
-    )]);
+    let (mut s, _console, _library) = shell(vec![Screen::AddHost(crate::view::Hosted::of(
+        crate::screens::add_host::AddHost::new(),
+    ))]);
     s.sync();
     assert!(s.focus_announcement().is_none());
     let fonts = crate::theme::build_fonts().unwrap();
@@ -2704,6 +2877,7 @@ fn variant(s: &Screen) -> &'static str {
         Screen::ChangeOrder(_) => "ChangeOrder",
         Screen::Profiles(_) => "Profiles",
         Screen::Unlock(_) => "Unlock",
+        Screen::Names(_) => "Names",
     }
 }
 
@@ -2755,76 +2929,83 @@ fn every_screen_speaks_its_focus() {
     let screens = vec![
         Screen::Home(HomeScreen::new()),
         Screen::Library(LibraryScreen::new(&host)),
-        Screen::Settings(sc::settings::SettingsScreen::new(ctx.store)),
-        Screen::AddHost(sc::add_host::AddHostScreen::new()),
-        Screen::Pair(sc::pair::PairScreen::new(
+        Screen::Settings(Hosted::of(sc::settings::SettingsScreen::new(ctx.store))),
+        Screen::AddHost(crate::view::Hosted::of(sc::add_host::AddHost::new())),
+        Screen::Pair(crate::view::Hosted::of(sc::pair::Pair::new(
             &hosts()[2],
             "deck",
             sc::pair::Offer::Any,
-        )),
-        Screen::PinHosts(sc::pin_hosts::PinHostsScreen::new(
+        ))),
+        Screen::PinHosts(crate::view::Hosted::of(sc::pin_hosts::PinHosts::new(
             "p1".into(),
             "Couch".into(),
-        )),
-        Screen::BindPreset(sc::bind_preset::BindPresetScreen::new(
+        ))),
+        Screen::BindPreset(crate::view::Hosted::of(sc::bind_preset::BindPreset::new(
             host.key.clone(),
             host.name.clone(),
             vec![crate::store::PresetEntry::named("p1", "Couch")],
-        )),
-        Screen::Players(sc::players::PlayersScreen::new()),
-        Screen::RingEditor(Box::new(sc::ring_editor::RingEditorScreen::new(
+        ))),
+        Screen::Players(Hosted::of(sc::players::PlayersScreen::default())),
+        Screen::RingEditor(Hosted::of(sc::ring_editor::RingEditorScreen::new(
+            Default::default(),
+        ))),
+        Screen::KeyComboEditor(Hosted::of(sc::key_combo_editor::KeyComboEditorScreen::new(
+            None,
+            Default::default(),
+        ))),
+        Screen::CardMenu(Hosted::of(sc::card_menu::CardMenu::connect_with(&host))),
+        Screen::Customize(crate::view::Hosted::of(sc::library::Customize::default())),
+        Screen::Palette(Hosted::of(sc::palette::PaletteScreen)),
+        Screen::Feel(Hosted::of(sc::feel::FeelScreen)),
+        Screen::Grants(crate::view::Hosted::of(sc::grants::Grants::default())),
+        Screen::PadMenu(Hosted::of(sc::pad_menu::PadMenuScreen::new(
+            &pad,
+            sc::pad_menu::Row::ALL.to_vec(),
+        ))),
+        Screen::Prompt(crate::view::Hosted::of(sc::prompt::Question::new(prompt))),
+        Screen::Shortcuts(Hosted::of(sc::shortcuts::ShortcutsScreen::new(
             &ctx,
             Default::default(),
         ))),
-        Screen::KeyComboEditor(sc::key_combo_editor::KeyComboEditorScreen::new(
-            &ctx,
-            None,
-            Default::default(),
-        )),
-        Screen::CardMenu(sc::card_menu::CardMenu::connect_with(&host)),
-        Screen::Customize(sc::library::CustomizeScreen::new()),
-        Screen::Palette(sc::palette::PaletteScreen::new("violet")),
-        Screen::Feel(sc::feel::FeelScreen::new()),
-        Screen::Grants(sc::grants::GrantsScreen::new()),
-        Screen::PadMenu(sc::pad_menu::PadMenuScreen::new(
-            &pad,
-            sc::pad_menu::Row::ALL.to_vec(),
-        )),
-        Screen::Prompt(sc::prompt::PromptScreen::new(prompt)),
-        Screen::Shortcuts(sc::shortcuts::ShortcutsScreen::new(
-            &ctx,
-            Default::default(),
-        )),
-        Screen::ShortcutRow(Box::new(sc::shortcuts::ShortcutRowScreen::edit(
+        Screen::ShortcutRow(Hosted::of(sc::shortcuts::ShortcutRowScreen::edit(
             &ctx,
             Default::default(),
             sc::shortcuts::client(ctx.device.platform),
             0,
         ))),
-        Screen::Licenses(sc::licenses::LicensesScreen::new(&mut fx)),
-        Screen::Update(sc::update::UpdateScreen::new("1.2.0")),
-        Screen::Search(sc::search::SearchScreen::new(&host, &Default::default())),
-        Screen::PresetMenu(sc::preset::PresetMenu::new("p1".into(), "Couch".into())),
-        Screen::PresetStarter(sc::preset::PresetStarter::new()),
-        Screen::PresetName(sc::preset::PresetName::new()),
-        Screen::PresetEdit(sc::preset::PresetEdit::new(
+        Screen::Licenses(Hosted::of(sc::licenses::LicensesScreen::new(&mut fx))),
+        Screen::Update(Hosted::of(sc::update::UpdateScreen::new("1.2.0"))),
+        Screen::Search(crate::view::Hosted::of(sc::search::Search::new(
+            &host,
+            &Default::default(),
+            ctx.device,
+        ))),
+        Screen::PresetMenu(Hosted::of(sc::preset::PresetMenu::new(
+            "p1".into(),
+            "Couch".into(),
+        ))),
+        Screen::PresetStarter(Hosted::of(sc::preset::PresetStarter)),
+        Screen::PresetName(Hosted::of(sc::preset::PresetName::new(ctx.device))),
+        Screen::PresetEdit(Hosted::of(sc::preset::PresetEdit::new(
             "p1".into(),
             "Couch".into(),
             Default::default(),
-        )),
-        Screen::InputTest(sc::input_test::InputTestScreen::new(None)),
-        Screen::ChangeOrder(sc::change_order::ChangeOrderScreen::new()),
-        Screen::Profiles(sc::profiles::ProfilesScreen::games(
+        ))),
+        Screen::InputTest(Hosted::of(sc::input_test::InputTestScreen::new(
+            &pad.id, pad.pref,
+        ))),
+        Screen::ChangeOrder(Hosted::of(sc::change_order::ChangeOrderScreen)),
+        Screen::Profiles(Hosted::of(sc::profiles::ProfilesScreen::games(
             &host,
             &hosts(),
             &sc::profiles::NO_PROFILES,
-        )),
-        Screen::Unlock(sc::unlock::UnlockScreen::new(
+        ))),
+        Screen::Unlock(crate::view::Hosted::of(sc::unlock::Unlock::new(
             unlock,
             ("Ben".into(), host.name.clone()),
             false,
             None,
-        )),
+        ))),
     ];
     let names: std::collections::BTreeSet<_> = screens.iter().map(variant).collect();
     assert_eq!(names.len(), 30, "one of each variant");
@@ -3136,9 +3317,9 @@ fn dump_device_marks() {
         pad("Pro Controller", "057E:2009", GamepadPref::SwitchPro),
     ];
     for (i, chip) in pads.iter().enumerate() {
-        let (mut s, _console, _library) = shell(vec![Screen::Players(
-            crate::screens::players::PlayersScreen::new(),
-        )]);
+        let (mut s, _console, _library) = shell(vec![Screen::Players(Hosted::of(
+            crate::screens::players::PlayersScreen::default(),
+        ))]);
         s.fake_clock = Some((0.0, 1.0 / 60.0));
         let mut surface = d.surface();
         for _ in 0..60 {
@@ -3218,7 +3399,7 @@ fn a_pinned_plate_lands_in_device_space_under_an_inset() {
         for _ in 0..frames {
             s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
         }
-        let drawn: Vec<skia_safe::Rect> = crate::el::drawn().iter().map(|d| d.rect).collect();
+        let drawn: Vec<skia_safe::Rect> = crate::render::drawn().iter().map(|d| d.rect).collect();
         assert_eq!(drawn.len(), 1, "one plate at rest: {drawn:?}");
         drawn[0]
     };
@@ -3250,16 +3431,18 @@ fn an_explainer_reaches_the_shells_tray_in() {
         ..crate::screens::Ctx::test(&mut settings, &library)
     };
     let band = (0.0, crate::widgets::FOOT_DETAIL_H as f32);
-    let grants = Screen::Grants(crate::screens::grants::GrantsScreen::new());
+    let pinned = |s: &Screen| (0.0, s.foot(&ctx).map_or(0.0, |f| f.high as f32));
+    let grants = Screen::Grants(crate::view::Hosted::of(
+        crate::screens::grants::Grants::default(),
+    ));
     assert!(grants.view().foot(&ctx).is_some());
-    assert_eq!(grants.pinned(1.0, &ctx), band);
+    assert_eq!(pinned(&grants), band);
     // No saved host to pin to: the screen says so mid-list and explains nothing below.
-    let pin = Screen::PinHosts(crate::screens::pin_hosts::PinHostsScreen::new(
-        "p1".into(),
-        "Work".into(),
+    let pin = Screen::PinHosts(crate::view::Hosted::of(
+        crate::screens::pin_hosts::PinHosts::new("p1".into(), "Work".into()),
     ));
     assert_eq!(pin.view().foot(&ctx), None);
-    assert_eq!(pin.pinned(1.0, &ctx), (0.0, 0.0));
+    assert_eq!(pinned(&pin), (0.0, 0.0));
 }
 
 /// On a phone the root tabs need the controller chip's room: the chip gives way to the pad's
@@ -3440,7 +3623,7 @@ fn menu_on_a_one_stream_device_opens_the_map_that_says_so() {
         .iter()
         .any(|t| t == pf_l10n::console::console_map_new_side()));
     assert!(s
-        .hint_rects
+        .hint_rects()
         .iter()
         .all(|(k, _)| *k != crate::glyphs::HintKey::Menu));
     s.handle_menu(MenuEvent::Back);

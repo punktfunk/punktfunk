@@ -4,7 +4,7 @@
 use super::*;
 use crate::platform::Platform;
 use crate::screens::players::{can_rumble, can_test, targets, Target};
-use crate::screens::{Device, Pairs};
+use crate::screens::{Device, Pairs, TextEntry};
 use pf_client_core::settings::Label;
 use pf_l10n::client as m;
 
@@ -143,7 +143,7 @@ fn every_platform_answers_as_pinned() {
                 ..Ctx::test(&mut stored, &library)
             };
             let mut s = SettingsScreen::with_presets(Vec::new());
-            s.typing = Some((Typing::Height(800), "602".into()));
+            s.typing = Some((Field::Height(800), "602".into()));
             s.commit_field(&mut ctx);
             yes(!extra_bool(
                 ctx.settings,

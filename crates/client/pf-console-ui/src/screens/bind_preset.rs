@@ -4,16 +4,18 @@
 //! Choosing emits [`ConsoleCmd::BindPreset`]; the checkmark is read back from
 //! the host row, never stored here. Pinning is the sibling (`pin_hosts.rs`):
 //! a pin adds a card, this changes what the primary tile itself does.
+//!
+//! [`BindPreset`] is the screen's state, and [`BindPreset::step`] the one place it acts.
+//! [`view`] is what it looks like.
 
 use crate::glyphs::{Hint, HintKey};
 use crate::model::ConsoleCmd;
-use crate::pointer::Pointer;
-use crate::screens::{Ctx, Outbox, ScreenView};
+use crate::screens::{Ctx, Outbox, ScreenState};
 use crate::store::PresetEntry;
-use crate::theme::Fonts;
-use crate::widgets::{ListMsg, MenuList, RowSpec, FOOT_DETAIL_H};
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
-use skia_safe::{Canvas, Rect};
+use pf_client_core::menu_nav::MenuPulse;
+use std::borrow::Cow;
+
+mod view;
 
 /// The title this screen binds for. Absent = the host's own default.
 pub(crate) struct GameSubject {
@@ -21,7 +23,7 @@ pub(crate) struct GameSubject {
     pub title: String,
 }
 
-pub(crate) struct BindPresetScreen {
+pub(crate) struct BindPreset {
     /// Host primary key (fingerprint or `addr:port`), never a pinned-card composite.
     host_key: String,
     host_name: String,
@@ -30,21 +32,24 @@ pub(crate) struct BindPresetScreen {
     /// Set when the menu was raised on a title rather than the host tile. Same catalog
     /// and same radio behaviour either way — only the binding it writes differs.
     game: Option<GameSubject>,
-    list: MenuList,
 }
 
-impl BindPresetScreen {
+pub(crate) enum Msg {
+    /// OK on a row: 0 is no preset, the rest are the catalog's.
+    Choose(usize),
+}
+
+impl BindPreset {
     pub(crate) fn new(
         host_key: String,
         host_name: String,
         presets: Vec<PresetEntry>,
-    ) -> BindPresetScreen {
-        BindPresetScreen {
+    ) -> BindPreset {
+        BindPreset {
             host_key,
             host_name,
             presets,
             game: None,
-            list: MenuList::new(),
         }
     }
 
@@ -54,10 +59,10 @@ impl BindPresetScreen {
         host_name: String,
         game: GameSubject,
         presets: Vec<PresetEntry>,
-    ) -> BindPresetScreen {
-        BindPresetScreen {
+    ) -> BindPreset {
+        BindPreset {
             game: Some(game),
-            ..BindPresetScreen::new(host_key, host_name, presets)
+            ..BindPreset::new(host_key, host_name, presets)
         }
     }
 
@@ -74,73 +79,32 @@ impl BindPresetScreen {
             None => row.bound_preset.as_ref().map(|p| p.id.clone()),
         }
     }
-
-    fn choice(&self, i: usize) -> Option<Option<&str>> {
-        if i == 0 {
-            Some(None)
-        } else {
-            self.presets.get(i - 1).map(|p| Some(p.id.as_str()))
-        }
-    }
-
-    fn len(&self) -> usize {
-        self.presets.len() + 1
-    }
-
-    /// Radio, not toggle: re-selecting the bound row is a boundary; ◀/▶ do nothing.
-    fn choose(
-        &mut self,
-        msg: ListMsg,
-        pulse: Option<MenuPulse>,
-        ctx: &mut Ctx,
-        fx: &mut Outbox,
-    ) -> Option<MenuPulse> {
-        let Some(choice) = self.choice(self.list.cursor) else {
-            return pulse;
-        };
-        match msg {
-            ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
-            ListMsg::None => pulse,
-            ListMsg::Activate => {
-                let current = self.bound(ctx);
-                if current.as_deref() == choice {
-                    return Some(MenuPulse::Boundary);
-                }
-                fx.cmds.push(ConsoleCmd::BindPreset {
-                    key: self.host_key.clone(),
-                    game: self.game.as_ref().map(|g| g.id.clone()),
-                    preset_id: choice.map(str::to_owned),
-                });
-                Some(MenuPulse::Confirm)
-            }
-        }
-    }
 }
 
-impl ScreenView for BindPresetScreen {
+impl ScreenState for BindPreset {
+    type Msg = Msg;
+
+    /// Radio, not toggle: re-selecting the bound row is a boundary.
+    fn step(&mut self, msg: Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let Msg::Choose(i) = msg;
+        let choice = i.checked_sub(1).map(|i| self.presets[i].id.clone());
+        if self.bound(ctx) == choice {
+            return Some(MenuPulse::Boundary);
+        }
+        fx.cmds.push(ConsoleCmd::BindPreset {
+            key: self.host_key.clone(),
+            game: self.game.as_ref().map(|g| g.id.clone()),
+            preset_id: choice,
+        });
+        Some(MenuPulse::Confirm)
+    }
+
     /// Stack title: the subject the user picked is the one named.
     fn title(&self) -> String {
         match &self.game {
             Some(g) => pf_l10n::console::console_preset_bind_title_game(&g.title),
             None => pf_l10n::console::console_preset_bind_title_host(self.host_name()),
         }
-    }
-
-    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        if ev == MenuEvent::Back {
-            fx.pop();
-            return None;
-        }
-        let (msg, pulse) = self.list.menu(ev, self.len());
-        self.choose(msg, pulse, ctx, fx)
-    }
-
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let Some((msg, pulse)) = self.list.taken(p, self.len()) else {
-            return false;
-        };
-        fx.cue = self.choose(msg, pulse, ctx, fx);
-        true
     }
 
     fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
@@ -153,68 +117,8 @@ impl ScreenView for BindPresetScreen {
         vec![Hint::new(HintKey::Confirm, verb), done]
     }
 
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        let ui = ctx.ui;
-        let list_rect = Rect::from_ltrb(
-            rect.left,
-            rect.top,
-            rect.right,
-            rect.bottom - (FOOT_DETAIL_H * k) as f32,
-        );
-        // A preset that is gone launches as no binding does, so the first row is marked. OK there
-        // still clears it.
-        let bound = (self.bound(ctx)).filter(|id| self.presets.iter().any(|p| p.id == *id));
-        let rows: Vec<RowSpec> = (0..self.len())
-            .map(|i| {
-                let (label, id) = if i == 0 {
-                    // Row 0 is what "no binding" MEANS here: globals for a host, the
-                    // host's own default for a title. Naming the fallback beats "None".
-                    let none = if self.game.is_some() {
-                        pf_l10n::console::console_preset_bind_host_default()
-                    } else {
-                        pf_l10n::console::console_preset_bind_none()
-                    };
-                    (none.to_string(), None)
-                } else {
-                    let PresetEntry { id, name, .. } = &self.presets[i - 1];
-                    (name.clone(), Some(id.as_str()))
-                };
-                let current = bound.as_deref() == id;
-                let marker = if self.game.is_some() {
-                    pf_l10n::console::console_preset_bind_in_use()
-                } else {
-                    pf_l10n::console::console_preset_bind_default()
-                };
-                RowSpec {
-                    header: None,
-                    label,
-                    value: Some(if current {
-                        marker.into()
-                    } else {
-                        String::new()
-                    }),
-                    value_dim: !current,
-                    caret: false,
-                    adjustable: false,
-                    enabled: true,
-                    ..RowSpec::default()
-                }
-            })
-            .collect();
-        self.list
-            .render(canvas, ui, list_rect, &rows, fonts, k, dt, true);
-    }
-
     /// The explainer under the list; with no presets, where to make one.
-    fn foot(&self, _ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
+    fn foot(&self, _ctx: &Ctx) -> Option<Cow<'static, str>> {
         Some(if self.presets.is_empty() {
             pf_l10n::console::console_preset_bind_empty().into()
         } else if self.game.is_some() {
@@ -223,18 +127,17 @@ impl ScreenView for BindPresetScreen {
             pf_l10n::client::preset_bind_host_hint().into()
         })
     }
-
-    fn list(&self) -> Option<&MenuList> {
-        Some(&self.list)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{HostRow, PresetChip};
-    use pf_client_core::menu_nav::MenuDir;
-    use pf_client_core::trust::Settings;
+    use crate::render::Work;
+    use crate::screens::ScreenView;
+    use crate::testbed::Testbed;
+    use crate::view::Hosted;
+    use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 
     fn host(bound: Option<&str>) -> HostRow {
         HostRow {
@@ -249,33 +152,42 @@ mod tests {
         }
     }
 
-    fn screen() -> BindPresetScreen {
-        BindPresetScreen::new(
+    fn screen() -> Hosted<BindPreset> {
+        Hosted::of(BindPreset::new(
             "aa".into(),
             "Desk".into(),
             vec![
                 PresetEntry::named("p1", "Work"),
                 PresetEntry::named("p2", "Game"),
             ],
-        )
+        ))
+    }
+
+    /// The screen of [`screen`] for a host bound to `bound`.
+    fn bed(bound: Option<&str>) -> Testbed<Hosted<BindPreset>> {
+        Testbed::new(screen(), &[host(bound)])
+    }
+
+    /// Left and right are refused: a choice has nothing to step. No row moves for it.
+    #[test]
+    fn a_step_sideways_is_refused_in_place() {
+        let mut bed = bed(Some("p1"));
+        bed.settle();
+        for dir in [MenuDir::Left, MenuDir::Right] {
+            assert!(matches!(bed.go(dir), Some(MenuPulse::Boundary)));
+            assert!(!bed.screen.moves(), "{dir:?}");
+        }
+        assert!(bed.fx.cmds.is_empty());
     }
 
     #[test]
     fn choosing_a_preset_binds_and_no_default_clears() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let hosts = [host(Some("p1"))];
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = screen();
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
-        s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
-        let pulse = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        let mut bed = bed(Some("p1"));
+        bed.go(MenuDir::Down);
+        bed.go(MenuDir::Down);
+        let pulse = bed.pad(MenuEvent::Confirm);
         assert_eq!(
-            fx.cmds,
+            bed.fx.cmds,
             vec![ConsoleCmd::BindPreset {
                 key: "aa".into(),
                 game: None,
@@ -284,12 +196,12 @@ mod tests {
         );
         assert!(matches!(pulse, Some(MenuPulse::Confirm)));
 
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Move(MenuDir::Up), &mut ctx, &mut fx);
-        s.menu(MenuEvent::Move(MenuDir::Up), &mut ctx, &mut fx);
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        bed.fx = Outbox::default();
+        bed.go(MenuDir::Up);
+        bed.go(MenuDir::Up);
+        bed.pad(MenuEvent::Confirm);
         assert_eq!(
-            fx.cmds,
+            bed.fx.cmds,
             vec![ConsoleCmd::BindPreset {
                 key: "aa".into(),
                 game: None,
@@ -300,59 +212,28 @@ mod tests {
 
     #[test]
     fn re_choosing_the_current_binding_is_a_boundary_not_a_command() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let hosts = [host(Some("p1"))];
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = screen();
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
-        let pulse = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert!(fx.cmds.is_empty());
-        assert!(matches!(pulse, Some(MenuPulse::Boundary)));
-
-        let hosts = [host(None)];
-        let mut settings = Settings::default();
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = screen();
-        let mut fx = Outbox::default();
-        let pulse = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert!(fx.cmds.is_empty());
-        assert!(matches!(pulse, Some(MenuPulse::Boundary)));
+        let mut bound = bed(Some("p1"));
+        bound.go(MenuDir::Down);
+        for mut bed in [bound, bed(None)] {
+            let pulse = bed.pad(MenuEvent::Confirm);
+            assert!(bed.fx.cmds.is_empty());
+            assert!(matches!(pulse, Some(MenuPulse::Boundary)));
+        }
     }
 
     /// With no presets the list still shows its one row, so what OK does is on screen: a host
     /// bound to a preset that is gone has no default, and OK clears the binding.
     #[test]
     fn no_presets_still_shows_the_row_ok_acts_on() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let hosts = [host(Some("gone"))];
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = BindPresetScreen::new("aa".into(), "Desk".into(), Vec::new());
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((800, 600)).unwrap();
-        let rect = Rect::from_xywh(0.0, 0.0, 800.0, 600.0);
-        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
-        assert!(s.list.row_rect(0).is_some(), "the row is drawn");
-        let verbs = s.hints(&ctx);
-        assert!(
-            verbs.iter().any(|h| h.key == HintKey::Confirm),
-            "a verb for OK"
-        );
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        let s = Hosted::of(BindPreset::new("aa".into(), "Desk".into(), Vec::new()));
+        let mut bed = Testbed::new(s, &[host(Some("gone"))]);
+        bed.frames(1);
+        let row = bed.screen.tree().target_rect(0);
+        assert!(row.is_some(), "the row is drawn");
+        assert!(bed.hints().contains(&HintKey::Confirm), "a verb for OK");
+        bed.pad(MenuEvent::Confirm);
         assert_eq!(
-            fx.cmds,
+            bed.fx.cmds,
             vec![ConsoleCmd::BindPreset {
                 key: "aa".into(),
                 game: None,
@@ -361,100 +242,106 @@ mod tests {
         );
     }
 
-    /// A title bound to a preset that is gone launches with the host's default, so that row is
-    /// the one marked in use.
-    #[test]
-    fn a_title_whose_preset_is_gone_marks_the_hosts_default() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
+    /// The host "aa", bound to p1, and its title "halo" to `preset`.
+    fn title_bed(preset: &str) -> Testbed<Hosted<BindPreset>> {
         let mut row = host(Some("p1"));
-        row.game_presets.insert("halo".into(), "gone".into());
-        let hosts = [row];
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
+        row.game_presets.insert("halo".into(), preset.into());
         let game = GameSubject {
             id: "halo".into(),
             title: "Halo".into(),
         };
-        let mut s = BindPresetScreen {
-            game: Some(game),
-            ..screen()
-        };
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((800, 600)).unwrap();
-        let rect = Rect::from_xywh(0.0, 0.0, 800.0, 600.0);
-        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+        let presets = vec![
+            PresetEntry::named("p1", "Work"),
+            PresetEntry::named("p2", "Game"),
+        ];
+        let s = BindPreset::for_game("aa".into(), "Desk".into(), game, presets);
+        Testbed::new(Hosted::of(s), &[row])
+    }
+
+    /// A title bound to a preset that is gone launches with the host's default, so that row is
+    /// the one marked in use.
+    #[test]
+    fn a_title_whose_preset_is_gone_marks_the_hosts_default() {
+        let mut bed = title_bed("gone");
+        bed.frames(1);
         let marked = format!(
             "{}, {}",
             pf_l10n::console::console_preset_bind_host_default(),
             pf_l10n::console::console_preset_bind_in_use()
         );
-        assert_eq!(s.list.spoken(), Some(marked.as_str()));
+        assert_eq!(bed.spoken(), Some(marked));
     }
 
     /// Raised on a title: the command names the game, the checkmark comes from
     /// `game_presets` (not the host's chip), and re-choosing it is still a boundary.
     #[test]
     fn a_title_binds_its_own_preset_and_reads_its_own_checkmark() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
         // Host bound to p1, title already bound to p2 — the two must not be confused.
-        let mut row = host(Some("p1"));
-        row.game_presets
-            .insert("halo".to_string(), "p2".to_string());
-        let hosts = [row];
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = BindPresetScreen::for_game(
-            "aa".into(),
-            "Desk".into(),
-            GameSubject {
-                id: "halo".into(),
-                title: "Halo".into(),
-            },
-            vec![
-                PresetEntry::named("p1", "Work"),
-                PresetEntry::named("p2", "Game"),
-            ],
-        );
-        assert_eq!(s.title(), "Preset for Halo");
+        let mut bed = title_bed("p2");
+        assert_eq!(bed.screen.title(), "Preset for Halo");
 
         // Row 2 is p2, which this title already uses: a boundary, not a second write.
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
-        s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
-        let pulse = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert!(fx.cmds.is_empty());
+        bed.go(MenuDir::Down);
+        bed.go(MenuDir::Down);
+        let pulse = bed.pad(MenuEvent::Confirm);
+        assert!(bed.fx.cmds.is_empty());
         assert!(matches!(pulse, Some(MenuPulse::Boundary)));
 
-        // Row 1 is p1 — the host's default, but not this title's, so it binds.
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Move(MenuDir::Up), &mut ctx, &mut fx);
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert_eq!(
-            fx.cmds,
-            vec![ConsoleCmd::BindPreset {
-                key: "aa".into(),
-                game: Some("halo".into()),
-                preset_id: Some("p1".into()),
-            }]
-        );
+        // Row 1 is p1 — the host's default, but not this title's, so it binds. Row 0 clears the
+        // title's binding; it does not touch the host's.
+        for preset in [Some("p1"), None] {
+            bed.fx = Outbox::default();
+            bed.go(MenuDir::Up);
+            bed.pad(MenuEvent::Confirm);
+            assert_eq!(
+                bed.fx.cmds,
+                vec![ConsoleCmd::BindPreset {
+                    key: "aa".into(),
+                    game: Some("halo".into()),
+                    preset_id: preset.map(Into::into),
+                }]
+            );
+        }
+    }
 
-        // Row 0 clears the title's binding; it does not touch the host's.
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Move(MenuDir::Up), &mut ctx, &mut fx);
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert_eq!(
-            fx.cmds,
-            vec![ConsoleCmd::BindPreset {
-                key: "aa".into(),
-                game: Some("halo".into()),
-                preset_id: None,
-            }]
+    fn catalog(count: usize) -> Vec<PresetEntry> {
+        (1..=count)
+            .map(|i| PresetEntry::named(&format!("p{i}"), &format!("Preset {i}")))
+            .collect()
+    }
+
+    /// The host's binding moves from one preset to another: the two rows change, the rest are
+    /// left alone. Prints what each kind of frame costs.
+    #[test]
+    fn a_new_binding_edits_the_rows_it_changed() {
+        let s = Hosted::of(BindPreset::new("aa".into(), "Desk".into(), catalog(8)));
+        let mut bed = Testbed::new(s, &[]);
+        let mut frame = |bound: &str| {
+            bed.hosts = vec![host(Some(bound))];
+            let t = std::time::Instant::now();
+            bed.frames(1);
+            let drawn = t.elapsed();
+            let t = std::time::Instant::now();
+            bed.with(|s, ctx, fx| s.catch_up(ctx, fx));
+            (bed.screen.tree().last(), drawn, t.elapsed())
+        };
+        let (first, took, _) = frame("p1");
+        println!("first frame: {first:?}, {took:?}");
+        let (mut same, mut idle) = (Vec::new(), Vec::new());
+        for _ in 0..60 {
+            let (work, took, show) = frame("p1");
+            assert_eq!(work, Work::default());
+            same.push(took);
+            idle.push(show);
+        }
+        same.sort();
+        idle.sort();
+        println!(
+            "nothing changed: {:?}, {:?} of it before the tree",
+            same[30], idle[30]
         );
+        let (work, took, _) = frame("p2");
+        println!("a new binding: {work:?}, {took:?}");
+        assert_eq!(work.edits, 4, "the painter and the label of two rows");
     }
 }

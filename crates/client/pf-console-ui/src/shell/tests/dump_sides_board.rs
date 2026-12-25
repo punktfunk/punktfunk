@@ -736,7 +736,7 @@ fn change_order(rig: &Rig) {
     rig.scene("pn-menu-player", || {
         let pads = trio();
         let rows = vec![Row::Player, Row::Identify, Row::ChangeOrder, Row::Forget];
-        let menu = Screen::PadMenu(PadMenuScreen::new(&pads[1], rows));
+        let menu = Screen::PadMenu(crate::view::Hosted::of(PadMenuScreen::new(&pads[1], rows)));
         let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), menu]);
         rig.shot("pn-menu-player", &mut s, &pads, 60);
     });
@@ -758,7 +758,7 @@ fn change_order(rig: &Rig) {
             });
         }
         let rows = vec![Row::Player, Row::Identify, Row::ChangeOrder, Row::Forget];
-        let menu = Screen::PadMenu(PadMenuScreen::new(&pads[2], rows));
+        let menu = Screen::PadMenu(crate::view::Hosted::of(PadMenuScreen::new(&pads[2], rows)));
         let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), menu]);
         rig.shot("pn-menu-six", &mut s, &pads, 60);
     });
@@ -768,7 +768,7 @@ fn change_order(rig: &Rig) {
             ..p
         })
     };
-    let order = || Screen::ChangeOrder(ChangeOrderScreen::new());
+    let order = || Screen::ChangeOrder(crate::view::Hosted::of(ChangeOrderScreen));
     // Player 1 pressed; the worker waits on Player 2.
     rig.scene("pn-change-order", || {
         let pads = waiting(2);
@@ -1358,7 +1358,7 @@ fn least(scene: &'static str, s: &Shell, runs: Vec<crate::textprobe::Run>) -> Le
         scene,
         k: s.last_k,
         runs,
-        chip: s.chip_rect.map(|r| r.left),
+        chip: s.chip_rect().map(|r| r.left),
         own,
     }
 }

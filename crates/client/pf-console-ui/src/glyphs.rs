@@ -215,6 +215,7 @@ pub enum HintKey {
     Key(&'static str),
 }
 
+#[derive(Clone, PartialEq)]
 pub struct Hint {
     pub key: HintKey,
     pub label: String,
@@ -236,12 +237,6 @@ pub const HINT_PAD: f64 = 13.0;
 /// Between one hint and the next, and between a hint's glyph and its label, dp.
 const HINT_GAP: f64 = 18.0;
 const GLYPH_GAP: f64 = 7.0;
-
-pub struct HintBar {
-    pub size: (f64, f64),
-    /// Pointers have no face buttons, so this is the button bar.
-    pub rects: Vec<(HintKey, Rect)>,
-}
 
 /// The width and height [`hint_row`] takes for `hints` in `style`, px, without drawing it.
 /// A hint the style has no glyph for takes no room; with none left the row is empty.
@@ -314,9 +309,9 @@ pub fn hint_bar_mid(bottom: f64, k: f64) -> f64 {
     bottom - (BADGE_D / 2.0 + HINT_PAD) * k
 }
 
-/// Draws the bar with its bottom-left at `(x, bottom)`, px, its words in `room` px, and returns
-/// its size and each hint's box. Its body is a pill on the resting wash, with a [`hint_row`]
-/// for each row the hints wrap onto.
+/// Draws the bar: its capsule in `rect`, px, and in it the hints with the pad before the first at
+/// `x`, a [`hint_row`] for each row that they wrap onto in `room` px. The last one stands on the
+/// capsule's foot.
 #[allow(clippy::too_many_arguments)]
 pub fn hint_bar(
     canvas: &Canvas,
@@ -324,35 +319,21 @@ pub fn hint_bar(
     fonts: &Fonts,
     hints: &[Hint],
     style: GlyphStyle,
+    rect: Rect,
     x: f64,
-    bottom: f64,
     room: f64,
     k: f64,
-) -> HintBar {
-    let (w, h) = hint_bar_size(fonts, hints, style, room, k);
-    if w == 0.0 {
-        return HintBar {
-            size: (0.0, 0.0),
-            rects: Vec::new(),
-        };
-    }
-    let rect = Rect::from_xywh((x) as f32, (bottom - h) as f32, w as f32, h as f32);
+) {
     // The wash separates the bar from the aurora under it; the outline alone does not.
     let size = Size::Own(BADGE_D + 2.0 * HINT_PAD);
     let body = Pill::new(size, Look::Fill(ui.shade(FLOAT_REST)), "");
     body.capsule(canvas, ui, rect, k);
-    let pad = HINT_PAD * k;
+    let (pad, bottom) = (HINT_PAD * k, f64::from(rect.bottom));
     let rows = hint_lines(fonts, hints, style, room, k);
     let n = rows.len();
-    let rects = (rows.into_iter().enumerate())
-        .flat_map(|(i, row)| {
-            let foot = bottom - pad - (n - 1 - i) as f64 * line_pitch(k);
-            hint_row(canvas, ui, fonts, row, style, x + pad, foot, k)
-        })
-        .collect();
-    HintBar {
-        size: (w, h),
-        rects,
+    for (i, row) in rows.into_iter().enumerate() {
+        let foot = bottom - pad - (n - 1 - i) as f64 * line_pitch(k);
+        hint_row(canvas, ui, fonts, row, style, x + pad, foot, k);
     }
 }
 
@@ -369,33 +350,67 @@ pub fn hint_row(
     bottom: f64,
     k: f64,
 ) -> Vec<(HintKey, Rect)> {
-    let (gap_hint, gap_glyph) = (HINT_GAP * k, GLYPH_GAP * k);
     let label = fonts.at(Type::STRONG, k);
+    let cy = bottom - BADGE_D * k / 2.0;
+    let mut rects = Vec::with_capacity(hints.len());
+    for (hint, glyph, word, rect) in hint_places(fonts, hints, style, x, bottom, k) {
+        draw_glyph(canvas, ui, fonts, hint.key, style, glyph, cy, k);
+        label.mid(canvas, &hint.label, word, cy, ui.ink(Tone::TEXT));
+        rects.push((hint.key, rect));
+    }
+    rects
+}
+
+/// The box of each hint of a [`hint_bar`], px from the bar's corner: empty for one that the style has
+/// no glyph for.
+pub(crate) fn hint_boxes(
+    fonts: &Fonts,
+    hints: &[Hint],
+    style: GlyphStyle,
+    room: f64,
+    k: f64,
+) -> Vec<Rect> {
+    let pad = HINT_PAD * k;
+    let rows = hint_lines(fonts, hints, style, room, k);
+    let boxes = rows.into_iter().enumerate().flat_map(|(i, row)| {
+        let foot = pad + BADGE_D * k + i as f64 * line_pitch(k);
+        let mut places = hint_places(fonts, row, style, pad, foot, k).peekable();
+        let of = move |hint: &Hint| {
+            let here = places.next_if(|(on, ..)| std::ptr::eq(*on, hint));
+            here.map_or_else(Rect::new_empty, |(_, _, _, at)| at)
+        };
+        row.iter().map(of).collect::<Vec<_>>()
+    });
+    boxes.collect()
+}
+
+/// Each hint of a [`hint_row`] that the style has a glyph for: where its glyph and its word start,
+/// and its box, px. A box reaches half the gap to its neighbour, so none lies over another.
+pub(crate) fn hint_places<'h>(
+    fonts: &Fonts,
+    hints: &'h [Hint],
+    style: GlyphStyle,
+    x: f64,
+    bottom: f64,
+    k: f64,
+) -> impl Iterator<Item = (&'h Hint, f64, f64, Rect)> {
+    let (gap_hint, gap_glyph) = (HINT_GAP * k, GLYPH_GAP * k);
     let cy = bottom - BADGE_D * k / 2.0;
     let reach = (BADGE_D / 2.0 + HINT_PAD) * k;
     let mut pen = x;
-    let mut rects = Vec::with_capacity(hints.len());
-    for hint in hints {
-        let Some(gw) = glyph_width(fonts, hint.key, style, k) else {
-            continue;
-        };
-        let lw = f64::from(label.measure(&hint.label));
-        // Half the gap to the neighbour so the hit box is generous without overlapping.
-        rects.push((
-            hint.key,
-            Rect::from_xywh(
-                (pen - gap_glyph / 2.0) as f32,
-                (cy - reach) as f32,
-                (gw + gap_glyph + lw + gap_hint / 2.0) as f32,
-                (2.0 * reach) as f32,
-            ),
-        ));
-        draw_glyph(canvas, ui, fonts, hint.key, style, pen, cy, k);
-        pen += gw + gap_glyph;
-        label.mid(canvas, &hint.label, pen, cy, ui.ink(Tone::TEXT));
-        pen += lw + gap_hint;
-    }
-    rects
+    hints.iter().filter_map(move |hint| {
+        let gw = glyph_width(fonts, hint.key, style, k)?;
+        let lw = f64::from(fonts.at(Type::STRONG, k).measure(&hint.label));
+        let (glyph, word) = (pen, pen + gw + gap_glyph);
+        pen = word + lw + gap_hint;
+        let rect = Rect::from_xywh(
+            (glyph - gap_glyph / 2.0) as f32,
+            (cy - reach) as f32,
+            (gw + gap_glyph + lw + gap_hint / 2.0) as f32,
+            (2.0 * reach) as f32,
+        );
+        Some((hint, glyph, word, rect))
+    })
 }
 
 /// `None` when the style has no glyph; the hint takes no space.
@@ -1000,31 +1015,32 @@ mod tests {
         let (x, room) = (ui.edge(k) - HINT_PAD * k, w - 2.0 * ui.edge(k));
         crate::textprobe::begin();
         let style = GlyphStyle::Letters;
-        let bar = hint_bar(
+        let (wide, high) = hint_bar_size(&fonts, &hints, style, room, k);
+        let rect = Rect::from_ltrb(x as f32, 440.0 - high as f32, (x + wide) as f32, 440.0);
+        hint_bar(
             surface.canvas(),
             &ui,
             &fonts,
             &hints,
             style,
+            rect,
             x,
-            440.0,
             room,
             k,
         );
         let runs = crate::textprobe::end();
-        let right = x + bar.size.0;
+        let right = x + wide;
         assert!(
             right <= w - x + 0.01,
             "the bar ends at {right}, past {}",
             w - x
         );
-        assert_eq!(bar.rects.len(), hints.len(), "every hint shows");
         for h in &hints {
             let run = runs.iter().find(|r| r.text == h.label).expect("drawn");
             assert!(f64::from(run.x1) <= right, "{} runs past {right}", h.label);
         }
         assert!(
-            bar.size.1 > (BADGE_D + 2.0 * HINT_PAD) * k,
+            high > (BADGE_D + 2.0 * HINT_PAD) * k,
             "it wraps onto a second row"
         );
     }

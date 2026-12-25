@@ -3,10 +3,8 @@
 //! height, so a title or a line that wraps moves what follows it down.
 //!
 //! [`draw`] paints one and returns its buttons' rectangles, for a pointer; [`height`] measures
-//! it. [`el`] is the same notice as a leaf of an element tree, its buttons focusable. A
-//! [`Stand`] sets the spacing.
+//! it. [`draw_card`] paints one on a modal sheet. A [`Stand`] sets the spacing.
 
-use crate::el::{El, Id};
 use crate::icons::{draw_icon, Icon};
 use crate::theme::{space, spinner, Fonts, Frame, Tone, Type, W};
 use crate::widgets::{button, button_w, BUTTON_H};
@@ -24,7 +22,7 @@ pub(crate) const BUTTON_AIR: f64 = 18.0;
 const LIFT: f64 = 14.0;
 
 /// What leads a notice.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Lead {
     None,
     /// Something is under way.
@@ -42,7 +40,7 @@ pub struct Notice<'a> {
 }
 
 /// Where a notice stands.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Stand {
     /// Alone on a screen, a takeover: its title's top on the screen's centre line.
     Screen,
@@ -293,89 +291,9 @@ pub fn draw_card(canvas: &Canvas, ui: &Frame, fonts: &Fonts, n: &Notice, area: R
     canvas.restore();
 }
 
-/// `n` as a leaf of an element tree `w` × `h` px, standing in a region. Its buttons are
-/// focusable nodes with `ids` in order; `seen` hears each button's rectangle as it paints. The
-/// leaf keeps its own copy of `n`'s text, which a screen builds per frame and drops before the
-/// tree paints. A spinner's notice taller than `h` keeps the spinner alone: its words never
-/// run on past the region.
-#[allow(clippy::too_many_arguments)]
-pub fn el<'a>(
-    ui: &'a Frame,
-    fonts: &'a Fonts,
-    n: &Notice,
-    (w, h): (f64, f64),
-    k: f64,
-    t: f64,
-    ids: &[Id],
-    seen: impl Fn(usize, Rect) + Copy + 'a,
-) -> El<'a> {
-    let sp = &REGION;
-    let mut laid = lay(fonts, ui, n, sp, w, k);
-    let alone = matches!(n.lead, Lead::Spinner) && n.buttons.is_empty() && laid.height > h;
-    let (title, line) = match alone {
-        true => ("", ""),
-        false => (n.title, n.line),
-    };
-    if alone {
-        let n = Notice { title, line, ..*n };
-        laid = lay(fonts, ui, &n, sp, w, k);
-    }
-    let y0 = ((h - laid.height) / 2.0).max(0.0);
-    let (lead, title, line) = (n.lead, title.to_owned(), line.to_owned());
-    let copy = El::paint(move |canvas, r| {
-        let n = Notice {
-            lead,
-            title: &title,
-            line: &line,
-            buttons: &[],
-        };
-        let at = (f64::from(r.center_x()), f64::from(r.top) + y0);
-        copy(canvas, ui, fonts, &n, sp, &laid, at, k, t);
-    })
-    .place(Rect::from_xywh(0.0, 0.0, w as f32, h as f32));
-    let mut el = El::column().size(w as f32, h as f32).child(copy);
-    let rects = buttons(fonts, n, w / 2.0, y0 + laid.buttons, k);
-    let placed = n.buttons.iter().zip(rects.into_iter().flatten()).zip(ids);
-    for (i, ((label, r), id)) in placed.enumerate() {
-        let (label, corner) = (label.to_string(), (BUTTON_H * k / 2.0) as f32);
-        let node = El::paint(move |canvas, r| {
-            seen(i, r);
-            button(canvas, ui, fonts, &label, r, k);
-        });
-        el = el.child(node.id(*id).focusable(corner).place(r));
-    }
-    el
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A spinner's notice in a region shorter than its words keeps the spinner alone; with
-    /// room, its line stands under it.
-    #[test]
-    fn a_spinner_short_of_room_stands_alone() {
-        let fonts = crate::theme::build_fonts().unwrap();
-        let ui = &Frame::default();
-        let n = Notice {
-            lead: Lead::Spinner,
-            title: "",
-            line: "Loading library…",
-            buttons: &[],
-        };
-        let words = |h: f64| {
-            let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
-            let mut tree = crate::el::Tree::default();
-            let root = el(ui, &fonts, &n, (400.0, h), 1.0, 0.0, &[], |_, _| {});
-            let frame = tree.layout(root, Rect::from_wh(400.0, 300.0));
-            crate::textprobe::begin();
-            tree.paint_focus(surface.canvas(), ui, frame, 1.0, 0.0);
-            crate::textprobe::end().len()
-        };
-        let need = lay(&fonts, ui, &n, &REGION, 400.0, 1.0).height;
-        assert_eq!(words(need - 10.0), 0, "the line gives way");
-        assert_eq!(words(need + 10.0), 1, "the line stands");
-    }
 
     /// A line of one line keeps the region's spacing. A line that wraps moves the buttons
     /// under its last line, and the block grows by what it adds.

@@ -92,10 +92,7 @@ fn a_tap_plays_the_pads_cue_and_a_mouse_none() {
 #[test]
 fn a_long_press_plays_a_hold() {
     let (mut s, _) = rendered_settings();
-    let bitrate = match s.stack.last() {
-        Some(Screen::Settings(scr)) => scr.row_rect_for_test(5).expect("Bitrate drew"),
-        _ => panic!("settings is not on top"),
-    };
+    let bitrate = settings_row(&mut s, 5);
     let (x, y) = (bitrate.center_x(), bitrate.center_y());
     s.fake_clock = Some((10.0, 0.0));
     press(&mut s, x, y, true);
@@ -134,13 +131,8 @@ fn a_dragged_list_plays_its_end_once() {
     s.fake_clock = Some((100.0, 1.0 / 60.0));
     frame(&mut s);
     frame(&mut s);
-    let (x, y) = match s.stack.last() {
-        Some(Screen::Settings(scr)) => {
-            let r = scr.row_rect_for_test(2).expect("row 2 drew");
-            (r.center_x(), r.center_y())
-        }
-        _ => unreachable!(),
-    };
+    let r = settings_row(&mut s, 2);
+    let (x, y) = (r.center_x(), r.center_y());
     press(&mut s, x, y, true);
     s.pointer_input(PointerInput::Move { x, y: y - 20.0 });
     s.pointer_input(PointerInput::Move { x, y: y - 60.0 });
@@ -196,12 +188,9 @@ fn a_speed_test_plays_its_result_once() {
 #[test]
 fn a_refused_pairing_plays_a_failure() {
     let (mut s, console, _library) = home();
-    let pair = crate::screens::pair::PairScreen::new(
-        &hosts()[1],
-        "deck",
-        crate::screens::pair::Offer::Any,
-    );
-    s.apply_nav(Nav::Push(Box::new(Screen::Pair(pair))));
+    let pair =
+        crate::screens::pair::Pair::new(&hosts()[1], "deck", crate::screens::pair::Offer::Any);
+    s.apply_nav(Nav::Push(Box::new(Screen::Pair(Hosted::of(pair)))));
     finish_motion(&mut s);
     // Request access is the screen's first row.
     s.handle_menu(MenuEvent::Confirm);

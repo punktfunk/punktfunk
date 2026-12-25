@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::console::ConsoleHandles;
-use crate::screens::pair::{Offer, PairScreen};
+use crate::screens::pair::{Offer, Pair};
 use pf_client_core::sides::Rect as Part;
 
 fn console(handles: &ConsoleHandles, stack: Vec<Screen>) -> Shell {
@@ -38,7 +38,8 @@ fn two_consoles_pair_one_host_wake_another_and_keep_their_answers() {
         addr: "10.0.0.22".into(),
         ..rows[1].clone()
     };
-    let pair = Screen::Pair(PairScreen::new(&attic, "deck", Offer::Any));
+    let pair = crate::view::Hosted::of(Pair::new(&attic, "deck", Offer::Any));
+    let pair = Screen::Pair(pair);
     let mut a = console(&ha, vec![Screen::Home(HomeScreen::new()), pair]);
     let mut b = console(&hb, vec![Screen::Home(HomeScreen::new())]);
     a.sync();
@@ -95,7 +96,7 @@ fn two_consoles_pair_one_host_wake_another_and_keep_their_answers() {
     assert!(a.toast.is_some(), "A says it paired");
     assert!(b.toast.is_none(), "B shows no word of A's pairing");
     assert!(
-        a.wake.is_none() && a.take_action().is_none(),
+        a.wake.card().is_none() && a.take_action().is_none(),
         "A never woke"
     );
     let launches = std::iter::from_fn(|| b.take_action())
@@ -340,12 +341,13 @@ fn a_console_in_a_part_stays_inside_it() {
     assert_ne!(e1, e2, "the part draws its seam on its inner edge");
     assert_eq!(right.last_k, crate::theme::scale_for(f64::from(h)));
     assert_eq!(
-        right.hint_rects, alone.hint_rects,
+        right.hint_rects(),
+        alone.hint_rects(),
         "hit boxes in its own pixels"
     );
     for x in (0..w / 2).step_by(8) {
-        let at = |s: &Shell| s.pill_at(pointer_at(f64::from(x), 50.0));
-        assert_eq!(at(&right), at(&alone), "the strip at x {x}");
+        let at = |s: &mut Shell| s.picture.pointer(pointer_at(f64::from(x), 50.0)).1;
+        assert_eq!(at(&mut right), at(&mut alone), "the strip at x {x}");
     }
 
     let mut stacked = console(
@@ -391,7 +393,7 @@ fn a_sides_keyboard_and_toast_stay_inside_its_part() {
     ];
     let toast = "Dota 2 is hidden for Kid";
     for ((ww, wh), part, k) in rows {
-        let add = crate::screens::add_host::AddHostScreen::new();
+        let add = crate::view::Hosted::of(crate::screens::add_host::AddHost::new());
         let mut s = console(&ConsoleHandles::new(), vec![Screen::AddHost(add)]);
         let mut surface = marked(ww, wh);
         let mut frame = |s: &mut Shell| {
@@ -534,7 +536,7 @@ fn a_setting_saved_on_one_side_shows_on_the_other() {
 fn change_order_shows_on_every_console_side() {
     use crate::screens::change_order::ChangeOrderScreen;
     let (ha, hb) = two();
-    let order = || Screen::ChangeOrder(ChangeOrderScreen::new());
+    let order = || Screen::ChangeOrder(Hosted::of(ChangeOrderScreen));
     let mut a = console(&ha, vec![Screen::Home(HomeScreen::new()), order()]);
     let mut b = console(&hb, vec![Screen::Home(HomeScreen::new())]);
     let mut c = console(
@@ -613,7 +615,7 @@ fn change_order_shows_on_every_console_side() {
 fn a_change_order_left_at_once_stays_shut() {
     use crate::screens::change_order::ChangeOrderScreen;
     let h = ConsoleHandles::new();
-    let order = Screen::ChangeOrder(ChangeOrderScreen::new());
+    let order = Screen::ChangeOrder(Hosted::of(ChangeOrderScreen));
     let mut a = console(&h, vec![Screen::Home(HomeScreen::new()), order]);
     let pad = |waits_on| PadInfo {
         name: "Xbox".into(),
@@ -723,6 +725,10 @@ fn a_closed_sides_controllers_are_told_where_they_land() {
     assert_eq!(toast(&streaming), None, "a stream side says nothing");
     let (t, step) = s.fake_clock.unwrap();
     s.fake_clock = Some((t + crate::theme::fade::NOTICE_LIFE, step));
+    s.in_stream = true;
+    s.sync();
+    assert_eq!(toast(&s), None, "over a stream the next one waits");
+    s.in_stream = false;
     frame(&mut s);
     assert_eq!(toast(&s), said(3), "the next controller's notice follows");
 }

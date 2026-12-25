@@ -160,7 +160,7 @@ pub enum RowId {
     Controllers,
     /// Action row: opens `LicensesScreen`, which asks the host for its sections.
     Licenses,
-    /// Action row: the Games tab's sections, in `CustomizeScreen`.
+    /// Action row: the Games tab's sections, in `library::Customize`.
     LibrarySections,
     /// This build's version. Nothing to change.
     Version,
@@ -1489,10 +1489,13 @@ pub fn changed(ids: &[RowId], ctx: &Ctx) -> Vec<RowId> {
     let under = Ctx {
         hosts: ctx.hosts,
         library: ctx.library,
+        console: ctx.console,
         settings: &mut fresh,
         store: ctx.store,
         pads: ctx.pads,
         streaming: ctx.streaming,
+        bluetooth_off: ctx.bluetooth_off,
+        keyboard: ctx.keyboard,
         device: ctx.device,
         t: ctx.t,
         profiles: ctx.profiles,
@@ -1573,10 +1576,13 @@ pub fn row_spec(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
         let under = Ctx {
             hosts: ctx.hosts,
             library: ctx.library,
+            console: ctx.console,
             settings: &mut resolved,
             store: ctx.store,
             pads: ctx.pads,
             streaming: ctx.streaming,
+            bluetooth_off: ctx.bluetooth_off,
+            keyboard: ctx.keyboard,
             device: ctx.device,
             t: ctx.t,
             profiles: ctx.profiles,
@@ -2299,7 +2305,7 @@ fn audio_format_label(value: &str) -> &'static str {
 
 /// Step (`wrap=false`, clamp; `None` = boundary) or cycle (`wrap=true`).
 /// Toggles: left = off, right = on. A no-op is a boundary. An action row acts in
-/// `SettingsScreen::apply_row`, so here it is a boundary too.
+/// `SettingsScreen::act`, so here it is a boundary too.
 pub fn adjust(id: RowId, delta: i32, wrap: bool, ctx: &mut Ctx) -> bool {
     // The HDR yes comes through the question, never a step: `allow_hdr_without_headroom`.
     if !row_enabled(id, ctx.settings) || (id == RowId::Hdr && hdr_asks_first(ctx)) {

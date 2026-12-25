@@ -29,9 +29,9 @@ pub enum Platform {
     /// so it takes the desktop's glyphs and ring. The page binds core's [`Client::Web`]
     /// shortcuts, key chords included.
     Web,
-    /// The Apple clients' Metal host (`design/console-ui-element-layer.md` WP4): iPhone, iPad,
-    /// Mac and Apple TV behind one shell. Touch and pads like Android, but the OS answers for
-    /// motion and text, so those rows are not the shell's to offer.
+    /// The Apple clients' Metal host: iPhone, iPad, Mac and Apple TV behind one shell. Touch and
+    /// pads like Android, but the OS answers for motion and text, so those rows are not the shell's
+    /// to offer.
     Apple,
     /// The browser client packaged as a Samsung TV app (`design/tizen-client-implementation-plan.md`).
     /// The same page and the same rows as [`Platform::Web`], but held by a remote, so it takes

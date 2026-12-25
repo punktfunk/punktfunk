@@ -19,7 +19,7 @@ pub(super) const FIELD_STEP: f64 = 0.04;
 
 /// What the device can spend on the field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Detail {
+pub(crate) enum Detail {
     Full,
     /// A smaller buffer and one pass over the sphere.
     Reduced,
@@ -27,7 +27,7 @@ pub(super) enum Detail {
     Still,
 }
 
-pub(super) struct Backdrop {
+pub(crate) struct Backdrop {
     mesh: RuntimeEffect,
     /// Palette id baked into `mesh`. [`Self::sync`] recompiles when
     /// `settings.ui_palette` moves.
@@ -47,9 +47,9 @@ pub(super) struct Backdrop {
     pub(super) ink: crate::theme::Ink,
     /// 0 = launcher aurora, 1 = form field. Chased so the backdrop settles
     /// with the screen transition.
-    pub(super) bg_mix: f64,
-    /// The retained offscreen [`Self::draw`] renders into. A cell because the takeover chain
-    /// borrows overlay state while it draws, so `&mut self` never reaches here.
+    pub(crate) bg_mix: f64,
+    /// The retained offscreen [`Self::draw`] renders into. A cell: the field and a takeover's ground
+    /// both paint from this one.
     pub(super) field: RefCell<Option<FieldCache>>,
     /// The two pictures [`Detail::Still`] draws from.
     stills: RefCell<Option<Stills>>,
@@ -163,7 +163,7 @@ impl Backdrop {
     }
 
     /// The field over `w`×`h` at clock `t`, which [`Detail::Still`] ignores.
-    pub(super) fn draw(&self, canvas: &Canvas, w: f64, h: f64, t: f64, calm: f64, detail: Detail) {
+    pub(crate) fn draw(&self, canvas: &Canvas, w: f64, h: f64, t: f64, calm: f64, detail: Detail) {
         #[cfg(test)]
         if crate::textprobe::bare() {
             return;
@@ -215,7 +215,7 @@ impl Backdrop {
     /// two are drawn once and copied: a gradient over the surface costs a CPU canvas more than
     /// the screen in front of it.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_ground(
+    pub(crate) fn draw_ground(
         &self,
         canvas: &Canvas,
         w: f64,

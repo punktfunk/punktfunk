@@ -4,9 +4,9 @@
 //! player looks elsewhere, ringed where it lands; the dashed place for one; the keyboard's.
 //!
 //! A [`Pill`] is a value: a [`Size`], a [`Look`], a [`Lead`], a label and a [`Trail`]. It
-//! measures its width ([`Pill::measure`]), paints into a rectangle ([`Pill::paint`]) and makes a
-//! sized leaf for a tree screen ([`Pill::el`]). A pill whose capsule moves apart from its label
-//! paints the two apart: [`Pill::capsule`], [`Pill::content`].
+//! measures its width ([`Pill::measure`]) and paints into a rectangle ([`Pill::paint`]). A pill
+//! whose capsule moves apart from its label paints the two apart: [`Pill::capsule`],
+//! [`Pill::content`].
 //!
 //! Every number is a constant here, of a size, a look, a lead or a trail; a caller names them.
 //! A label alone is centred in its rectangle. With a lead or a trail it starts after the lead,
@@ -14,7 +14,6 @@
 //!
 //! The kit gallery (`gallery.rs`, `kit-pills`) draws each size, look, lead and trail.
 
-use crate::el::El;
 use crate::glyphs;
 use crate::icons::{self, Icon};
 use crate::theme::{
@@ -428,12 +427,6 @@ impl<'a> Pill<'a> {
         }
     }
 
-    /// A sized leaf for a tree screen: [`Pill::measure`] wide, [`Pill::height`] high.
-    pub fn el(self, ui: &'a Frame, fonts: &'a Fonts, k: f64) -> El<'a> {
-        let (w, h) = (self.measure(fonts, k), self.height(k));
-        El::paint(move |canvas, r| self.paint(canvas, ui, fonts, r, k)).size(w as f32, h as f32)
-    }
-
     fn look_ink(&self, ui: &Frame) -> Color4f {
         match (self.look, self.size) {
             (Look::Fill(c), _) => ui.on(c),
@@ -446,7 +439,11 @@ impl<'a> Pill<'a> {
     /// The capsule's corner, design units: half its height, or with a tag the tag's corner
     /// grown by the air round the tag, so the two curves share a centre.
     fn corner(&self, r: Rect, k: f64) -> f32 {
-        let h = f64::from(r.height()) / k;
+        self.corner_at(f64::from(r.height()) / k)
+    }
+
+    /// [`Pill::corner`] in a rectangle `h` design units high.
+    pub(crate) fn corner_at(&self, h: f64) -> f32 {
         if self.tagged() {
             let side = tag_side(h);
             return corner::nest(TAG_CORNER * side, (h - side) / 2.0) as f32;

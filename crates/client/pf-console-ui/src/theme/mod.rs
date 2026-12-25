@@ -40,6 +40,7 @@ pub use tokens::{
     SIDE_FLOOR,
 };
 
+pub(crate) use frame::Finish;
 pub(crate) use ink::{hex_rgb, luma, over, FAILURE_RED};
 pub(crate) use tokens::{SHEET_FILL, TRAY_FILL};
 

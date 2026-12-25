@@ -352,7 +352,173 @@ toast and the controller chip are pills.
 **Notice**: what a screen says where its content would be: loading, empty or failed, with the way
 on as a button.
 
+**Chrome**: what a client draws over a stream's picture besides the ring, the console's keyboard and
+the map: the stats panel, the pills in the corners and at the foot, the card of a side that lost its
+last controller, and the dark layer with a spinner while the stream takes another size.
+
+**Exit hint**: the pill at the foot of a stream that says how to leave it. It shows for the stream's
+first six seconds, where nothing else has that place.
+
+**Ring**: the wheel of quick actions that a person opens over a stream. Its settings page is the
+ring's editor.
+
+**Slot**: one of the ring's six places. It holds an action, or nothing. In the editor a person moves
+what a slot holds: lifts it with a controller, or carries it with a pointer.
+
+**Disc**: a circle of the ring: one for each slot, and one in the middle that opens the ring's sheet.
+
+**Dial**: the seven discs with the label under them, as the ring and its editor both show them.
+
 **Card state**: how a card stands: live, held for someone who is away, resting, or offered.
+
+**Shared slot**: a value that a client's service or the host leaves for a console to read. Some hold it
+until the next one, as the host list; others are emptied by the reader, as a notice.
+
+**Event**: what is new for the shell to act on, once per change: a shared slot has other content, or a
+deadline has come.
+
+**Deadline**: a time the shell waits for, armed when the wait begins. Whatever ends the wait early
+clears it, or finds it changes nothing.
+
+**Concern**: something the shell sees through over several events, such as one connect or the reads of a
+host's status. It has one state and one step.
+
+**Stage**: how far a console stands from its root screens: whether Home or the Games root shows with
+no screen over it, and whether a connect or a stream is up.
+
+**Effect**: something a step has the shell do: send a command, arm a deadline, open a screen.
+
+**Tree**: what the renderer keeps of a console between frames: its nodes and where they stand, the
+focus, how far each list is scrolled, and what is moving.
+
+**Scope**: a part of the tree that is laid out for itself and has a focus of its own: the shell, and
+each screen. A screen that another one covers keeps its scope, with its focus, for when it is back.
+
+**Mount**: the node of the shell in whose room a screen's scope is drawn.
+
+**Passage**: how one screen takes the place of another: where the one that comes is from, where the one
+that goes is off to, and which of the two lies over the other. A passage begun during another turns
+that one round, or goes on from where it is.
+
+**Component**: a function that says what a screen, or a part of one, holds, from the values it is
+given. It draws nothing: the tree lays out what it says, and painters draw it.
+
+**Message**: what a component sends when a person acts on it, such as that a row was chosen.
+
+**Step**: the one function that changes a screen's or a concern's state. It takes a message or an
+event.
+
+**Painter**: data, with the two functions that measure and draw it on a canvas. It keeps nothing
+from one frame to the next.
+
+**Look**: how one node of the tree stands in this frame: how far it has gone to its focused look,
+how far it has arrived, how far a refused move pushes it, and a number of its own, such as where
+a knob stands. For a painter that says it reads the clock, as a spinner does, also the time and how
+long the node has been there. A painter reads it.
+
+**Goal**: where a component wants a node's place, size, strength or number to be. A spring in the
+tree takes it there, and no component runs on the way.
+
+**Group**: a box whose focus targets a direction tries first, before what lies around the box. A step
+into it goes to the target that had focus last.
+
+**Line**: a row of targets that a step left or right does not leave: at its end the step is refused.
+
+**Lift**: a row is lifted when another node is drawn for it at another place: it goes there from the
+row's own place and later back. The row of an open text field is lifted over the keys.
+
+**Modal**: a node that lies over the rest of a screen and has the input to itself: focus stays in
+it, what lies under it takes no pointer, and a press outside of it means Back. Once it goes, focus is
+where it was before it came.
+
+**Dark plate**: a card that is dark on every palette, such as a sheet's. What stands on it is drawn
+with light ink.
+
+**Ground**: what the focus plate lies on: what a scroll holds, a dark plate, or the whole screen. The
+plate is drawn over the ground and under what stands on it.
+
+**Yield**: a line yields when it gives way before anything else on a screen that is too low for all of
+it, and fades out: what a person types into is worth more than the line over it.
+
+**Blurb**: the line in small print over a form's rows that says what the form is for. On a screen with
+a keyboard it yields.
+
+**Status line**: the line under a form's rows that says what the screen waits for, or why the last try
+was refused.
+
+**Open field**: the text field that what a person types goes to, wherever focus is, until it is closed.
+
+**Current**: the node a list or a row goes by: the one in it that has focus, or had it last.
+
+**Rest**: a list or a row has come to rest once its current node has less than a twentieth of a step
+to go. What is left of the glide then is too small to wait for. Home asks for a host's games then,
+not for every host it passes.
+
+**Window**: a list that knows how many items it has and how long each is, and holds only those in
+view and half a view more each way. A grid's items are its rows. It asks its owner for others as
+they come near.
+
+**Page**: a scroll that runs down and is drawn on past its own ends, to the ends of the canvas, under
+what the shell draws over it there. It goes only as far as it takes to show what has focus.
+
+**Led**: a page is led when focus follows a finger on it. The finger takes the page anywhere, and once
+that rests, focus that is out of view goes to something that shows, as on Home from the hosts to their
+games.
+
+**Carousel**: a row whose current item keeps its place while the row goes along under it, as the hosts
+do on Home and the covers on a shelf. It glides under Reduce Motion too: a jump would not say which
+way it went.
+
+**Hang**: a row hangs from the row before it when it belongs to that row's current node and stands
+under it, as a host's buttons stand under its card.
+
+**Pin**: a node is pinned when it stands at a corner or an edge of the node around it, over what
+else that holds, and takes no room there, as the stats panel does over a stream. A pinned node can
+clear the ones before it: it stands beside them, or under them where it would come too near.
+
+**Shell tray**: a band at the top or the bottom of the screen that blurs and darkens what a list runs
+on to there, so that words over it can be read. The shell draws it. The keys of a keyboard stand on a
+tray of their own.
+
+**Over**: a node stands over the shell trays when it is drawn after them, as the tabs over a list and
+the line under it are.
+
+**Run-up**: how far a shell tray starts before the words over it, so that they stand where the blur is
+under way.
+
+**Tight**: how a row of words makes room for what does not fit: the space beside the words gives way
+first, evenly and down to a least share, and only then does the row scroll. Its ends fade.
+
+**Recoil**: how a list or a row gives way and springs back when a move finds nothing that way.
+
+**Swap**: how a setting changes when OK or a direction on its node changed it: the new one comes in
+from the side the direction points to, and the former one goes. The tree keeps the former one until
+then.
+
+**Absent**: how a node stands while it is not there: under its place, smaller, or faded. It arrives
+from there.
+
+**Leave**: a node leaves when its component hides it or no longer holds it: it goes out by itself, to
+where it is absent, and is gone after 0.6 seconds at most, or the time its component gives it. On the
+way it takes no focus and no input. One that comes back before that turns round where it is.
+
+**Component**: a function that says what a screen, or a part of one, holds, from the screen's
+state. It draws nothing.
+
+**Kit**: the components that screens share, such as a list. A component of the kit keeps nothing
+between frames. It tells the screen's own component what a person did, through a handler.
+
+**Foot**: the line under a list that explains the row with focus, or the whole screen. The shell
+draws its words over the tray at the bottom, and the screen leaves room for them.
+
+**Message**: what a component sends when a person acts on it.
+
+**Step**: the function of a screen that takes a message, or of a concern that takes an event, and
+changes its state. Nothing else decides that state. A concern's step returns effects.
+
+**Hosted screen**: a screen that is written as a state, its step and a component, and nothing else.
+One piece of code hosts them all: it hands the component what the shell hands a screen, and each
+message to the step.
 
 **Cue**: something that happened in a console menu that hands can feel: a step, a press, a
 refused move, a launch. The console raises it. It carries no motor numbers.

@@ -11,11 +11,10 @@ use super::dump_sides_map::{
     console, picture, plays, plays_in, ring_open, world, Rig, World, CONSOLE_SETTLE, SETTLE, STEP,
 };
 use crate::shell::{Shell, Tab};
-use crate::stream_chrome::{draw_hud, Hud};
+use crate::stream::chrome::{draw_hud, Hud};
 use pf_client_core::menu_nav::PadInfo;
 use pf_client_core::sides::{Rect as Part, SideId, Who, SIDE_MIN};
 use punktfunk_core::config::GamepadPref;
-use punktfunk_core::hud::HudCorner;
 use skia_safe::{Canvas, Color, Image, Rect, Surface};
 
 /// What a stream side shows over its picture.
@@ -184,7 +183,8 @@ impl<'a> Win<'a> {
             }
         }
         if let Some(map) = &mut self.compact {
-            self.shells[0].draw_map(canvas, map, w, h, fonts, &self.pads, STEP);
+            let map = self.shells[0].over_window(map, (w, h), &self.pads);
+            map.draw(canvas, fonts, STEP);
         }
     }
 
@@ -197,9 +197,8 @@ impl<'a> Win<'a> {
     }
 }
 
-/// What a stream side draws over its picture: `Side::draw_chrome` (skia_overlay.rs), which builds
-/// only with the Vulkan overlay. The HUD with the loss card, the ring, then the side's own map,
-/// at the display's scale (1.0 at 100 %), clipped and moved to `part`.
+/// What a stream side draws over its picture, at rest: the chrome with the loss card, the ring, then
+/// the side's own map, at the display's scale (1.0 at 100 %), clipped and moved to `part`.
 fn chrome(
     rig: &Rig,
     s: &mut Shell,
@@ -224,25 +223,20 @@ fn chrome(
     canvas.translate((part.x as f32, part.y as f32));
     let size = (part.w, part.h);
     let hud = Hud {
-        stats: None,
-        stats_corner: HudCorner::TopRight,
-        stats_scale: 1.0,
-        mic_notice: None,
-        audio_mute: "",
-        access: None,
-        pill: None,
         held,
         tags,
-        tags_alpha: 1.0,
         pad: GamepadPref::Xbox360,
         lost: *lost,
+        ..Hud::EMPTY
     };
     draw_hud(canvas, &s.ui, &rig.fonts, &hud, size, 1.0);
     if let Some(sheet) = sheet {
         let image = ring.get_or_insert_with(|| ring_open(rig, &s.ui, size, (0.5, 0.5), *sheet));
         canvas.draw_image(&*image, (0, 0), None);
     }
-    s.draw_own_map(canvas, size, rig.d.h as u32, &rig.fonts, pads);
+    if let (_, Some(map)) = s.over_stream(size, rig.d.h as u32, pads) {
+        map.draw(canvas, &rig.fonts, STEP);
+    }
     canvas.restore();
 }
 

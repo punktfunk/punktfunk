@@ -1,47 +1,16 @@
 //! This app's update: the About row's words, and the screen the row and the home tile open.
 //! The screen shows how far an install got, what installing does, and what the version
-//! changes, and reads [`crate::Device::update`] each frame, so progress shows as it happens.
+//! changes, from [`crate::Device::update`], so progress shows as it happens. [`mod@view`] is what it
+//! looks like.
 
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{AppUpdate, ConsoleCmd, UpdateAsk, UpdateEnd, UpdateHow, UpdatePhase};
-use crate::pointer::Pointer;
-use crate::screens::licenses::wrap;
-use crate::screens::{Ctx, Outbox, Screen, ScreenView};
-use crate::theme::{Fonts, Tone, Type};
-use crate::widgets::{bleed_view, soft_scroll, Flick};
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use crate::screens::{Ctx, Outbox, Screen, ScreenState};
+use crate::view::Hosted;
+use pf_client_core::menu_nav::MenuPulse;
 use pf_l10n::{client as m, common, console};
-use skia_safe::{Canvas, Rect};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Style {
-    /// Where the install stands.
-    Status,
-    Body,
-    /// What installing does.
-    Fact,
-    /// A command or an address to type elsewhere.
-    Code,
-    /// Why an install failed.
-    Fine,
-    Heading,
-}
-
-impl Style {
-    fn look(self) -> (Type, Tone) {
-        match self {
-            Style::Status | Style::Heading => (Type::STRONG, Tone::FULL),
-            Style::Body => (Type::BODY, Tone::TEXT),
-            Style::Fact => (Type::BODY, Tone::SECOND),
-            Style::Code => (Type::VALUE, Tone::FULL),
-            Style::Fine => (Type::FINE, Tone::THIRD),
-        }
-    }
-
-    fn line_height(self, k: f64) -> f64 {
-        self.look().0.size * 1.45 * k
-    }
-}
+mod view;
 
 /// What a host with no updater, or none yet, reads as.
 static IDLE: AppUpdate = AppUpdate {
@@ -104,63 +73,8 @@ pub(crate) fn row_press(u: &AppUpdate) -> RowPress {
 /// The update screen over the version on offer, when there is one.
 pub(crate) fn open(u: &AppUpdate) -> Option<Screen> {
     let offer = u.offer.as_ref()?;
-    Some(Screen::Update(UpdateScreen::new(&offer.version)))
-}
-
-/// The screen's lines before wrapping: where an install stands, what installing does, then the
-/// notes.
-fn lines(u: &AppUpdate) -> Vec<(Style, String)> {
-    let mut out = Vec::new();
-    let Some(offer) = &u.offer else {
-        return out;
-    };
-    let v = &offer.version;
-    let mut push = |style: Style, text: String| out.push((style, text));
-    match &u.phase {
-        UpdatePhase::Installing(Some(p)) => push(Style::Status, m::appupdate_downloading(p)),
-        UpdatePhase::Installing(None) => push(Style::Status, m::appupdate_installing().into()),
-        UpdatePhase::Ended(UpdateEnd::Installed) => push(Style::Status, m::appupdate_installed(v)),
-        UpdatePhase::Ended(UpdateEnd::RestartComputer) => {
-            push(Style::Status, m::appupdate_restart_computer().into())
-        }
-        UpdatePhase::Ended(UpdateEnd::NotYetAvailable) => {
-            push(Style::Status, m::appupdate_not_yet(v))
-        }
-        UpdatePhase::Ended(UpdateEnd::Command(cmd)) => {
-            push(Style::Status, m::appupdate_run_command().into());
-            push(Style::Code, cmd.clone());
-        }
-        UpdatePhase::Ended(UpdateEnd::Failed(why)) => {
-            push(Style::Status, m::appupdate_failed().into());
-            push(Style::Fine, why.clone());
-        }
-        _ => {}
-    }
-    match &offer.how {
-        UpdateHow::Install => {
-            push(Style::Fact, m::appupdate_restarts_app().into());
-            if offer.restarts_host {
-                push(Style::Fact, m::appupdate_restarts_host().into());
-            }
-        }
-        UpdateHow::Command(cmd) => {
-            push(Style::Body, m::appupdate_run_command().into());
-            push(Style::Code, cmd.clone());
-        }
-        UpdateHow::Download(url) => {
-            push(Style::Body, console::console_update_download_page().into());
-            push(Style::Code, url.clone());
-        }
-        UpdateHow::Elsewhere => {}
-    }
-    if !offer.notes.is_empty() {
-        push(Style::Body, String::new());
-        push(Style::Heading, m::appupdate_notes().into());
-        for line in &offer.notes {
-            push(Style::Body, line.clone());
-        }
-    }
-    out
+    let screen = UpdateScreen::new(&offer.version);
+    Some(Screen::Update(Hosted::of(screen)))
 }
 
 /// The command this screen offers to copy: the one an install ended on, else the one the
@@ -195,85 +109,68 @@ fn says_later(u: &AppUpdate) -> bool {
 
 pub(crate) struct UpdateScreen {
     version: String,
-    /// What the lines were laid out from: the update, the width and the scale.
-    laid: Option<(AppUpdate, f32, f64)>,
-    lines: Vec<(Style, String)>,
-    /// Each line's top, plus the total height last, px.
-    tops: Vec<f64>,
-    flick: Flick,
     /// Update now was pressed and the updater has not answered: a second press does nothing.
     asked: bool,
+}
+
+pub(crate) enum Msg {
+    Install,
+    Copy,
+    Leave,
+    /// The updater went on.
+    Answered,
 }
 
 impl UpdateScreen {
     pub(crate) fn new(version: &str) -> UpdateScreen {
         UpdateScreen {
             version: version.into(),
-            laid: None,
-            lines: Vec::new(),
-            tops: Vec::new(),
-            flick: Flick::default(),
             asked: false,
         }
     }
 
-    fn layout(&mut self, u: &AppUpdate, fonts: &Fonts, width: f32, k: f64) {
-        self.lines.clear();
-        self.tops.clear();
-        let mut y = 0.0;
-        for (style, text) in lines(u) {
-            let text_at = fonts.at(style.look().0, k);
-            for piece in wrap(&text, width, |s| text_at.measure(s)) {
-                self.tops.push(y);
-                y += style.line_height(k);
-                self.lines.push((style, piece));
-            }
-        }
-        self.tops.push(y);
-        self.flick.content_h = y;
+    /// Update now does something.
+    fn can_install(&self, ctx: &Ctx) -> bool {
+        installs(view(ctx.device)) && !self.asked && !ctx.streaming
     }
 }
 
-impl ScreenView for UpdateScreen {
-    fn title(&self) -> String {
-        m::appupdate_title(&self.version)
-    }
+impl ScreenState for UpdateScreen {
+    type Msg = Msg;
 
-    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+    fn step(&mut self, msg: Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         let u = view(ctx.device);
-        match ev {
-            MenuEvent::Confirm if installs(u) && !self.asked && !ctx.streaming => {
+        match msg {
+            Msg::Install if self.can_install(ctx) => {
                 fx.cmds.push(ConsoleCmd::AppUpdate(UpdateAsk::Install));
                 self.asked = true;
                 Some(MenuPulse::Confirm)
             }
-            MenuEvent::Secondary => match command(u) {
-                Some(cmd) => {
-                    fx.copy = Some(cmd.into());
-                    fx.toast = Some(m::appupdate_copied().into());
-                    Some(MenuPulse::Confirm)
-                }
-                None => Some(MenuPulse::Boundary),
-            },
-            MenuEvent::Back => {
+            Msg::Install => Some(MenuPulse::Boundary),
+            Msg::Copy => {
+                let Some(cmd) = command(u) else {
+                    return Some(MenuPulse::Boundary);
+                };
+                fx.copy = Some(cmd.into());
+                fx.toast = Some(m::appupdate_copied().into());
+                Some(MenuPulse::Confirm)
+            }
+            Msg::Leave => {
                 if says_later(u) {
                     fx.cmds.push(ConsoleCmd::AppUpdate(UpdateAsk::Later));
                 }
                 fx.pop();
                 None
             }
-            MenuEvent::Confirm => Some(MenuPulse::Boundary),
-            _ => self.flick.menu(ev),
+            Msg::Answered => {
+                self.asked = false;
+                None
+            }
         }
     }
 
-    fn pointer(&mut self, p: Pointer, _ctx: &mut Ctx, _fx: &mut Outbox) -> bool {
-        self.flick.pointer(p);
-        true
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.flick.pan(p)
+    fn title(&self) -> String {
+        m::appupdate_title(&self.version)
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
@@ -282,7 +179,7 @@ impl ScreenView for UpdateScreen {
         if command(u).is_some() {
             hints.push(Hint::new(HintKey::Secondary, m::appupdate_copy()));
         }
-        if installs(u) && !self.asked && !ctx.streaming {
+        if self.can_install(ctx) {
             hints.push(Hint::new(HintKey::Confirm, m::appupdate_now()));
         }
         let back = match says_later(u) {
@@ -292,68 +189,14 @@ impl ScreenView for UpdateScreen {
         hints.push(Hint::new(HintKey::Back, back));
         hints
     }
-
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        let ui = ctx.ui;
-        let (left, right) = (
-            f64::from(rect.left) + ui.edge(k),
-            f64::from(rect.right) - ui.edge(k),
-        );
-        let width = (right - left) as f32;
-        let u = view(ctx.device);
-        let same = |(laid, w, s): &(AppUpdate, f32, f64)| laid == u && *w == width && *s == k;
-        if !self.laid.as_ref().is_some_and(same) {
-            if self.laid.as_ref().is_some_and(|(laid, ..)| laid != u) {
-                self.asked = false;
-            }
-            self.layout(u, fonts, width, k);
-            self.laid = Some((u.clone(), width, k));
-        }
-        self.flick.view_h = f64::from(rect.height());
-        self.flick.step = Style::Body.line_height(k);
-        self.flick.reduced = ui.reduce_motion;
-        if self.flick.tick(dt) {
-            ui.el.set_past_end();
-        }
-
-        // As on the licences: under the trays the text runs on and they blur it; without them
-        // it fades at its own edges.
-        let view = bleed_view(canvas, rect);
-        let paint = || {
-            let top = f64::from(rect.top) - self.flick.scroll;
-            for ((style, text), y) in self.lines.iter().zip(&self.tops) {
-                let y = top + y;
-                let lh = style.line_height(k);
-                if y + lh < f64::from(view.top) || y > f64::from(view.bottom) {
-                    continue;
-                }
-                let (look, tone) = style.look();
-                let baseline = y + lh * 0.72;
-                fonts
-                    .at(look, k)
-                    .draw(canvas, text, left, baseline, ui.ink(tone));
-            }
-        };
-        if crate::blur::active() {
-            paint();
-        } else {
-            soft_scroll(canvas, ui, view, view, self.flick.scrolled(), k, paint);
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::UpdateOffer;
+    use crate::testbed::Testbed;
+    use pf_client_core::menu_nav::MenuEvent;
 
     fn offered(how: UpdateHow, phase: UpdatePhase) -> AppUpdate {
         AppUpdate {
@@ -417,57 +260,52 @@ mod tests {
             UpdateHow::Install,
             UpdatePhase::Ended(UpdateEnd::Failed("disk full".into())),
         );
-        let got = lines(&u);
-        assert_eq!(got[0], (Style::Status, m::appupdate_failed().into()));
-        assert_eq!(got[1], (Style::Fine, "disk full".into()));
-        assert!(got.contains(&(Style::Body, "Faster pairing".into())));
+        let got = view::lines(&u);
+        assert_eq!(got[0].words, m::appupdate_failed());
+        assert_eq!(got[1].words, "disk full");
+        assert!(got.iter().any(|l| l.words == "Faster pairing"));
         assert!(!says_later(&u));
+    }
+
+    /// The screen over an update that stands like this.
+    fn screen(how: UpdateHow, phase: UpdatePhase) -> Testbed<Hosted<UpdateScreen>> {
+        let mut bed = Testbed::new(Hosted::of(UpdateScreen::new("1.2.0")), &[]);
+        bed.device.update = Some(offered(how, phase));
+        bed.frames(1);
+        bed
     }
 
     #[test]
     fn a_command_is_shown_and_copied() {
-        let u = offered(
-            UpdateHow::Command("sudo pacman -Syu".into()),
-            UpdatePhase::Idle,
-        );
-        assert!(lines(&u).contains(&(Style::Code, "sudo pacman -Syu".into())));
-        let mut settings = pf_client_core::trust::Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let device = crate::screens::Device {
-            update: Some(u),
-            ..crate::screens::Device::test()
-        };
-        let mut ctx = Ctx {
-            device: &device,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = UpdateScreen::new("1.2.0");
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Secondary, &mut ctx, &mut fx);
-        assert_eq!(fx.copy.as_deref(), Some("sudo pacman -Syu"));
+        let command = "sudo pacman -Syu";
+        let mut bed = screen(UpdateHow::Command(command.into()), UpdatePhase::Idle);
+        let shown = view::lines(view(&bed.device));
+        assert!(shown.iter().any(|l| l.words == command));
+        bed.pad(MenuEvent::Secondary);
+        assert_eq!(bed.fx.copy.as_deref(), Some(command));
         // Nothing installs here, so OK does nothing and Back sets the version aside.
-        let pulse = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        let pulse = bed.pad(MenuEvent::Confirm);
         assert!(matches!(pulse, Some(MenuPulse::Boundary)));
-        s.menu(MenuEvent::Back, &mut ctx, &mut fx);
-        assert_eq!(fx.cmds, vec![ConsoleCmd::AppUpdate(UpdateAsk::Later)]);
+        bed.pad(MenuEvent::Back);
+        let later = ConsoleCmd::AppUpdate(UpdateAsk::Later);
+        assert_eq!(bed.fx.cmds, [later]);
     }
 
+    /// Once, until the updater has gone on: a failed install can be tried again.
     #[test]
     fn update_now_asks_once() {
-        let mut settings = pf_client_core::trust::Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let device = crate::screens::Device {
-            update: Some(offered(UpdateHow::Install, UpdatePhase::Idle)),
-            ..crate::screens::Device::test()
-        };
-        let mut ctx = Ctx {
-            device: &device,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = UpdateScreen::new("1.2.0");
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert_eq!(fx.cmds, vec![ConsoleCmd::AppUpdate(UpdateAsk::Install)]);
+        let mut bed = screen(UpdateHow::Install, UpdatePhase::Idle);
+        let install = ConsoleCmd::AppUpdate(UpdateAsk::Install);
+        bed.pad(MenuEvent::Confirm);
+        bed.pad(MenuEvent::Confirm);
+        assert_eq!(bed.fx.cmds, std::slice::from_ref(&install));
+        assert!(!bed.hints().contains(&HintKey::Confirm));
+        let failed = UpdatePhase::Ended(UpdateEnd::Failed("disk full".into()));
+        for phase in [UpdatePhase::Installing(Some(4)), failed] {
+            bed.device.update = Some(offered(UpdateHow::Install, phase));
+            bed.frames(1);
+        }
+        bed.pad(MenuEvent::Confirm);
+        assert_eq!(bed.fx.cmds, [install.clone(), install]);
     }
 }

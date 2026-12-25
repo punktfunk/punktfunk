@@ -6,9 +6,11 @@
 //! knows a `VkImage`, an SDL event, or a JNI env.
 
 use crate::model::{ConsoleBus, ConsoleCmd, ConsoleShared, HostRow};
+use crate::screens::pair::{Offer, Pair};
 use crate::screens::Screen;
 use crate::shell::{ConsoleOptions, Shell};
 use crate::theme::Fonts;
+use crate::view::Hosted;
 use anyhow::Result;
 use pf_client_core::console::{OverlayAction, PointerInput, SessionPhase};
 use pf_client_core::haptics::Feel;
@@ -387,8 +389,8 @@ impl Console {
         pads: &[PadInfo],
         dt: f64,
     ) {
-        self.shell
-            .draw_map(canvas, map, w, h, &self.fonts, pads, dt);
+        let map = self.shell.over_window(map, (w, h), pads);
+        map.draw(canvas, &self.fonts, dt);
     }
 
     /// `compact`, else this console's open map, alone in a `w` × `h` canvas over whatever is
@@ -420,9 +422,10 @@ impl Console {
         self.shell.focus_announcement()
     }
 
-    /// No menu, pointer, key or text input for `IDLE_AFTER` (10 s).
+    /// No menu, pointer, key or text input for `IDLE_AFTER` (10 s), and the screen in front does not
+    /// move by itself.
     pub fn idle(&self) -> bool {
-        self.shell.idle()
+        self.shell.idle() && !self.shell.top().is_some_and(|s| s.view().moves())
     }
 
     /// Console is off screen; the shell keeps its stack for return.
@@ -452,8 +455,9 @@ impl Console {
     /// Ask the player something a system alert would put out of a pad's reach. The answer
     /// arrives as [`ConsoleCmd::PromptAnswer`].
     pub fn prompt(&mut self, prompt: crate::screens::prompt::Prompt) {
-        let screen = crate::screens::prompt::PromptScreen::new(prompt);
-        self.shell.push_screen(Screen::Prompt(screen));
+        let question = crate::screens::prompt::Question::new(prompt);
+        let screen = Screen::Prompt(crate::view::Hosted::of(question));
+        self.shell.push_screen(screen);
     }
 
     /// Skia resource-cache budget for the host `DirectContext`. The shell only carries it.
@@ -499,11 +503,7 @@ fn entry_stack(entry: ConsoleEntry, device_name: &str) -> Vec<Screen> {
         ConsoleEntry::Home => vec![Screen::Home(crate::screens::home::HomeScreen::new())],
         ConsoleEntry::Pair(host) => vec![
             Screen::Home(crate::screens::home::HomeScreen::new()),
-            Screen::Pair(crate::screens::pair::PairScreen::new(
-                &host,
-                device_name,
-                crate::screens::pair::Offer::Any,
-            )),
+            Screen::Pair(Hosted::of(Pair::new(&host, device_name, Offer::Any))),
         ],
         // The Games tab's root.
         ConsoleEntry::Library(host)
@@ -526,6 +526,7 @@ fn already_showing(top: Option<&Screen>, entry: &ConsoleEntry) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pf_client_core::menu_nav::MenuDir;
 
     #[test]
     fn frame_cost_closes_once_a_window() {
@@ -671,6 +672,44 @@ mod tests {
             None,
             &[],
         );
+    }
+
+    /// A screen drawn from a component moves until its tree stands, whatever set it going.
+    #[test]
+    fn a_screen_says_when_it_moves() {
+        crate::textprobe::set_bare(true);
+        let (handles, mut console) = at_home();
+        console.shell.fake_clock = Some((100.0, 1.0 / 60.0));
+        let now = |console: &Console| console.shell.top().is_some_and(|s| s.view().moves());
+        let stands = |console: &mut Console, what: &str| {
+            assert!(now(console), "{what}");
+            let frames = (0..200).find(|_| {
+                // Each host answers at once: a list on its way moves too.
+                for asked in fetches(&handles.bus) {
+                    handles.library.set_games(&asked, vec![title("a:1")]);
+                }
+                draw(console);
+                !now(console)
+            });
+            assert!(frames.is_some_and(|n| n > 2), "{what}: {frames:?} frames");
+        };
+        stands(&mut console, "the cards arrive");
+        draw(&mut console);
+        assert!(!now(&console), "a frame in which nothing changed");
+        console.menu(MenuEvent::Move(MenuDir::Right), InputSource::Pad);
+        stands(&mut console, "a step");
+        handles.console.set_hosts(vec![row()]);
+        draw(&mut console);
+        stands(&mut console, "a card leaves");
+        let presets = crate::screens::bind_preset::BindPreset::new(
+            "aa".into(),
+            "Desk".into(),
+            vec![crate::store::PresetEntry::named("p1", "Work")],
+        );
+        let presets = crate::view::Hosted::of(presets);
+        console.shell.push_screen(Screen::BindPreset(presets));
+        stands(&mut console, "the rows arrive");
+        crate::textprobe::set_bare(false);
     }
 
     /// The library fetches waiting on the bus, by key.

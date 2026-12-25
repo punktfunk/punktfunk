@@ -61,7 +61,7 @@ fn side(size: (i32, i32), scale: Option<f64>) -> Vec<Job> {
         }));
     }
     jobs.push(Box::new(move || {
-        crate::stream_chrome::tests::scenes(&Dump::blind(size, scale));
+        crate::stream::chrome::tests::scenes(&Dump::blind(size, scale));
     }));
     jobs
 }

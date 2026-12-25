@@ -89,8 +89,10 @@ pub(super) fn dump_walk(
     s.handle_menu(MenuEvent::Secondary);
     dump(&mut s, 40, 8, "01b-host-options", true);
     press_until(&mut s, MenuEvent::Move(MenuDir::Down), "Details", |s| {
-        let (ctx, top) = s.ctx_and_top();
-        matches!(top, Screen::CardMenu(m) if m.on_details_for_test(&ctx))
+        let Some(Screen::CardMenu(menu)) = s.stack.last_mut() else {
+            return false;
+        };
+        menu.tree().focused().is_some_and(|on| on.0 == "Details")
     });
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "01f-host-details", true);
@@ -339,16 +341,12 @@ pub(super) fn dump_walk(
         on_shelf(&mut s6, right, "Customize", |p| *p == Spot::Customize);
         s6.handle_menu(MenuEvent::Confirm);
         finish_motion(&mut s6);
-        // Customize lists the sections in the stored order.
-        let at = (crate::library::sections(&s6.settings.library_sections).iter())
-            .position(|(section, _)| *section == LibrarySection::Recent)
-            .expect("Customize lists Recently played");
-        let cursor = |s: &Shell| match s.stack.last() {
-            Some(Screen::Customize(c)) => c.list().map(|l| l.cursor),
-            _ => None,
-        };
+        let row = LibrarySection::Recent.id();
         press_until(&mut s6, down, "Recently played in Customize", |s| {
-            cursor(s) == Some(at)
+            let Some(Screen::Customize(c)) = s.stack.last_mut() else {
+                return false;
+            };
+            c.tree().focused().is_some_and(|(id, _)| id == row)
         });
         s6.handle_menu(MenuEvent::Confirm); // pick it up
         dump(&mut s6, 40, 8, "07h-customize", true);
@@ -429,7 +427,7 @@ pub(super) fn focus_tile(s: &mut Shell, key: Option<&str>) {
         (k.and_then(|k| s.hosts.iter().position(|h| h.key == k))).unwrap_or(s.hosts.len())
     };
     let focused = match s.stack.last() {
-        Some(Screen::Home(h)) => h.focused_key().map(str::to_owned),
+        Some(Screen::Home(h)) => h.key.as_deref().map(str::to_owned),
         _ => None,
     };
     let dir = if place(s, key) > place(s, focused.as_deref()) {
@@ -440,7 +438,7 @@ pub(super) fn focus_tile(s: &mut Shell, key: Option<&str>) {
     let target = key.unwrap_or("the Add Host tile");
     press_until(s, MenuEvent::Move(dir), target, |s| match s.stack.last() {
         Some(Screen::Home(h)) => {
-            key.map_or(h.on_add_tile_for_test(), |k| h.focused_key() == Some(k))
+            key.map_or(h.on_add_tile_for_test(), |k| h.key.as_deref() == Some(k))
         }
         _ => false,
     });
@@ -459,23 +457,21 @@ pub(super) fn focus_row(s: &mut Shell, section: Section, id: RowId) {
         next_section(s);
     }
     assert!(showing(s), "Settings never showed {section:?}");
-    let (ctx, top) = s.ctx_and_top();
-    let Screen::Settings(st) = top else {
-        unreachable!("Settings is on top")
+    // Where that row is in the section, and where the one with focus is.
+    let places = |s: &mut Shell| {
+        let (ctx, top) = s.ctx_and_top();
+        let Screen::Settings(st) = top else {
+            unreachable!("Settings is on top")
+        };
+        let (ids, on) = (st.row_ids(&ctx), st.row(&ctx));
+        [Some(id), on].map(|row| ids.iter().position(|r| Some(*r) == row))
     };
-    let row = (st.row_index_for_test(&ctx, id))
-        .unwrap_or_else(|| panic!("{section:?} shows no {id:?} row"));
-    let at = |s: &Shell| match s.stack.last() {
-        Some(Screen::Settings(st)) => st.list().map(|l| l.cursor),
-        _ => None,
-    };
-    let dir = if Some(row) > at(s) {
-        MenuDir::Down
-    } else {
-        MenuDir::Up
-    };
+    let [row, on] = places(s);
+    assert!(row.is_some(), "{section:?} shows no {id:?} row");
+    let dir = if row > on { MenuDir::Down } else { MenuDir::Up };
     press_until(s, MenuEvent::Move(dir), &format!("the {id:?} row"), |s| {
-        at(s) == Some(row)
+        let [row, on] = places(s);
+        row == on
     });
 }
 
@@ -488,8 +484,12 @@ fn focus_palette(
     target: &str,
     want: impl Fn(&crate::palette::Palette) -> bool,
 ) {
-    let focused = |s: &Shell| match s.stack.last() {
-        Some(Screen::Palette(p)) => p.focused_for_test(),
+    let focused = |s: &mut Shell| match s.stack.last_mut() {
+        Some(Screen::Palette(p)) => {
+            let on = p.tree().focused().expect("a card has focus").0;
+            let mut all = crate::palette::PALETTES.iter();
+            all.find(|p| p.id == on).expect("a palette's card")
+        }
         _ => panic!("the background cards are not on top"),
     };
     let press = |s: &mut Shell, dir: MenuDir| {
@@ -855,7 +855,7 @@ fn dump_hide_for_me() {
 #[test]
 #[ignore]
 fn dump_title_details() {
-    use crate::screens::card_menu::CardMenu;
+    use crate::screens::card_menu::{CardMenu, Cover};
     let d = Dump::from_env((1280, 800));
     let fonts = crate::theme::build_fonts().unwrap();
     let game = crate::library::LibraryGame {
@@ -869,8 +869,11 @@ fn dump_title_details() {
         ..Default::default()
     };
     let cover = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(&poster_png(1)));
-    let details = CardMenu::title_details_for_test(&hosts()[0], &game, cover);
-    let stack = vec![Screen::Home(HomeScreen::new()), Screen::CardMenu(details)];
+    let details = CardMenu::title_details_for_test(&hosts()[0], &game, cover.map(Cover));
+    let stack = vec![
+        Screen::Home(HomeScreen::new()),
+        Screen::CardMenu(crate::view::Hosted::of(details)),
+    ];
     let (mut s, _console, _library) = shell(stack);
     s.fake_clock = Some((0.0, 1.0 / 60.0));
     let mut surface = d.surface();
@@ -1116,7 +1119,7 @@ fn store_shots_in_language() {
     let mut s = rig.shell(
         vec![
             Screen::Home(HomeScreen::new()),
-            Screen::Players(crate::screens::players::PlayersScreen::new()),
+            Screen::Players(Hosted::of(crate::screens::players::PlayersScreen::default())),
         ],
         LibraryShared::default(),
     );
@@ -1137,7 +1140,9 @@ fn store_shots_in_language() {
     let mut s = rig.shell(
         vec![
             Screen::Home(HomeScreen::new()),
-            Screen::AddHost(crate::screens::add_host::AddHostScreen::new()),
+            Screen::AddHost(crate::view::Hosted::of(
+                crate::screens::add_host::AddHost::new(),
+            )),
         ],
         LibraryShared::default(),
     );
@@ -1155,11 +1160,11 @@ fn store_shots_in_language() {
     let mut s = rig.shell(
         vec![
             Screen::Home(HomeScreen::new()),
-            Screen::Pair(crate::screens::pair::PairScreen::new(
+            Screen::Pair(crate::view::Hosted::of(crate::screens::pair::Pair::new(
                 &studio,
                 "Living Room TV",
                 crate::screens::pair::Offer::Any,
-            )),
+            ))),
         ],
         LibraryShared::default(),
     );

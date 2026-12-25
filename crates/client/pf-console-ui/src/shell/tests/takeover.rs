@@ -3,14 +3,24 @@
 
 use super::launch_hold::{intent, on_shelf};
 use super::*;
+use crate::core::connect::Asking;
+use crate::core::seat::SeatWait;
 use crate::glyphs::HintKey;
 use crate::pointer::{Pointer, PointerKind};
-use crate::shell::connect::{Asking, SeatWait};
-use crate::shell::overlays::cardprobe::{self, Shape};
 use crate::theme::Fonts;
 use pf_client_core::library::{DownloadProgress, LaunchVerdict, LocalLaunch, RunningGame};
 
 type Raise = fn(&mut Shell);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Shape {
+    Plain { spinner: bool },
+    Chart,
+    Hold,
+}
+
+/// What the takeover drew: each drawing's shape and its legend, with each entry's box.
+pub(super) type Drawn = Vec<(Shape, Vec<(HintKey, Rect)>)>;
 
 const HOST: &str = "Living Room PC";
 const OTHER: &str = "Office Tower";
@@ -35,7 +45,6 @@ fn asking(s: &mut Shell) {
     let ask = Box::new(Asking {
         intent: ConnectIntent::to_host(h, None),
         ask: crate::screens::ProfileAsk::of(h).expect("a paired card asks"),
-        since: s.t(),
         relist: None,
     });
     s.connect = Connect::Asking { ask, card: None };
@@ -53,7 +62,6 @@ fn seat(s: &mut Shell) {
         id: "kid".into(),
         name: "Kid".into(),
         detail: None,
-        polled: s.t(),
         appear: 0.0,
     });
 }
@@ -266,12 +274,11 @@ fn build(raise: &[Raise]) -> (Shell, ConsoleBus) {
 }
 
 /// One still frame: what the takeover drew, each drawing with its legend's boxes.
-fn draw(s: &mut Shell, fonts: &Fonts) -> cardprobe::Drawn {
+fn draw(s: &mut Shell, fonts: &Fonts) -> Drawn {
     let (w, h) = SIZE;
     let mut surface = skia_safe::surfaces::raster_n32_premul((w as i32, h as i32)).unwrap();
-    cardprobe::begin();
     s.render(surface.canvas(), w, h, fonts, None, None, &[]);
-    cardprobe::end()
+    s.drawn_cards()
 }
 
 /// What a state shows: who owns the input, each drawing's shape, and the text the takeover
@@ -326,7 +333,7 @@ fn phase(s: &Shell) -> String {
         Connect::PlayingHere(_) => "here",
     };
     let beside = [
-        (s.wake.as_ref()).map(|w| if w.timed_out { "parked" } else { "waking" }),
+        (s.wake.card()).map(|w| if w.timed_out { "parked" } else { "waking" }),
         s.speed.as_ref().map(|_| "speed"),
         s.in_stream.then_some("stream"),
     ];
@@ -717,16 +724,12 @@ fn every_takeover_draws_its_card_and_takes_its_keys() {
 /// owns the input, and a host stops the text input it keeps up for an open field.
 #[test]
 fn a_field_under_a_takeover_takes_nothing_typed() {
-    let host = hosts().remove(0);
-    let search = crate::screens::search::SearchScreen::new(&host, &Default::default());
-    let (mut s, _console, _library) = shell(vec![
-        Screen::Home(HomeScreen::new()),
-        Screen::Search(search),
-    ]);
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new()), searching()]);
     let typed = |s: &Shell| {
         let field = s.stack.last().and_then(|top| top.view().edit_field());
         field.map(|f| f.text).unwrap_or_default()
     };
+    super::draw(&mut s);
     s.text_input("ab");
     parked(&mut s);
     s.text_input("c");
@@ -734,7 +737,7 @@ fn a_field_under_a_takeover_takes_nothing_typed() {
     assert!(!s.editing() && s.edit_field().is_none());
     s.key(crate::input::Key::Backspace, false, false);
     assert_eq!(typed(&s), "ab", "and so does the key");
-    assert!(s.wake.is_none(), "Backspace is the card's B");
+    assert!(s.wake.card().is_none(), "Backspace is the card's B");
     assert!(s.editing(), "the field is back once the card is gone");
 }
 
@@ -751,7 +754,9 @@ fn a_kept_ground_follows_the_palette() {
         s.sync();
         // One frame hands the takeover the surface's size and this palette's ink.
         s.render(surface.canvas(), 640, 360, &fonts, None, None, &[]);
-        s.draw_takeover_field(surface.canvas(), 640.0, 360.0, 0.0);
+        let (all, still) = (Rect::from_wh(640.0, 360.0), crate::render::Look::STILL);
+        let ground = crate::view::shell::Ground(s.scene());
+        crate::render::Painter::paint(&ground, surface.canvas(), &s.ui, &fonts, all, 1.0, &still);
         let pixels = surface.peek_pixels().unwrap();
         pixels.bytes().unwrap().to_vec()
     };

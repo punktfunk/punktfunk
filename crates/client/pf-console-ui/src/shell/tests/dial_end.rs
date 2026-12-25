@@ -3,8 +3,8 @@
 
 use super::profile_gate::listed;
 use super::*;
+use crate::core::seat::SEAT_POLL;
 use crate::model::ProfilesAnswer;
-use crate::shell::connect::SEAT_POLL;
 use pf_client_core::connect::ConnectOutcome as O;
 use pf_client_core::console::SessionPhase;
 use pf_client_core::profiles::SeatState;
@@ -188,6 +188,40 @@ fn a_dials_end_routes_by_its_kind() {
             Seen {
                 toast: failed("The host didn't answer."),
                 top: home(),
+                ..Seen::default()
+            },
+        ),
+        (
+            "a join that failed says what to do and nothing else",
+            {
+                let mut s = bare();
+                let msg = "Ask your friend for a new invite.".into();
+                let why = punktfunk_core::error::InviteError::Ended;
+                end(&mut s, O::JoinFailed { msg, why });
+                seen(&mut s)
+            },
+            Seen {
+                toast: error("Ask your friend for a new invite."),
+                top: home(),
+                ..Seen::default()
+            },
+        ),
+        (
+            "an invited host is asked for no profiles before the dial",
+            {
+                let (mut s, _console, bus, row) = super::unlock_gate::shell_for(None, true);
+                bus.drain();
+                let invited = HostRow {
+                    invite_ended: Some(false),
+                    ..row
+                };
+                s.start_connect(ConnectIntent::to_host(&invited, None));
+                seen(&mut s)
+            },
+            Seen {
+                dialed: Some(None),
+                top: home(),
+                takeover: Some(Takeover::Connecting),
                 ..Seen::default()
             },
         ),

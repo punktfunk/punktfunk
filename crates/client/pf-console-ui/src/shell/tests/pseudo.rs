@@ -579,7 +579,7 @@ fn settings(g: &mut Gate) {
     }
     g.resize(desk);
 
-    let background = crate::screens::palette::PaletteScreen::new("violet");
+    let background = Hosted::of(crate::screens::palette::PaletteScreen);
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
         Screen::Palette(background),
@@ -591,7 +591,9 @@ fn settings(g: &mut Gate) {
 fn forms(g: &mut Gate) {
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::AddHost(crate::screens::add_host::AddHostScreen::new()),
+        Screen::AddHost(crate::view::Hosted::of(
+            crate::screens::add_host::AddHost::new(),
+        )),
     ]);
     g.look(&mut s, "add host", false);
     press(&mut s, &[MenuEvent::Confirm]);
@@ -603,11 +605,11 @@ fn forms(g: &mut Gate) {
     let steambox = hosts()[2].clone();
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::Pair(crate::screens::pair::PairScreen::new(
+        Screen::Pair(crate::view::Hosted::of(crate::screens::pair::Pair::new(
             &steambox,
             "deck",
             crate::screens::pair::Offer::Any,
-        )),
+        ))),
     ]);
     g.look(&mut s, "pair", true);
     press(&mut s, &[MenuEvent::Confirm]);
@@ -776,33 +778,39 @@ fn pushed(g: &mut Gate) {
     let screens: Vec<(&str, Screen)> = vec![
         (
             "grants",
-            Screen::Grants(crate::screens::grants::GrantsScreen::new()),
+            Screen::Grants(crate::view::Hosted::of(
+                crate::screens::grants::Grants::default(),
+            )),
         ),
         (
             "pad menu",
-            Screen::PadMenu(crate::screens::pad_menu::PadMenuScreen::new(
+            Screen::PadMenu(Hosted::of(crate::screens::pad_menu::PadMenuScreen::new(
                 &pad,
                 crate::screens::pad_menu::Row::ALL.to_vec(),
-            )),
+            ))),
         ),
         (
             "input test",
-            Screen::InputTest(crate::screens::input_test::InputTestScreen::new(None)),
-        ),
-        (
-            "change order",
-            Screen::ChangeOrder(crate::screens::change_order::ChangeOrderScreen::new()),
-        ),
-        (
-            "shortcuts",
-            Screen::Shortcuts(crate::screens::shortcuts::ShortcutsScreen::new(
-                &ctx,
-                Default::default(),
+            Screen::InputTest(crate::view::Hosted::of(
+                crate::screens::input_test::InputTestScreen::new("7", GamepadPref::XboxOne),
             )),
         ),
         (
+            "change order",
+            Screen::ChangeOrder(crate::view::Hosted::of(
+                crate::screens::change_order::ChangeOrderScreen,
+            )),
+        ),
+        (
+            "shortcuts",
+            Screen::Shortcuts(Hosted::of(crate::screens::shortcuts::ShortcutsScreen::new(
+                &ctx,
+                Default::default(),
+            ))),
+        ),
+        (
             "shortcut",
-            Screen::ShortcutRow(Box::new(
+            Screen::ShortcutRow(Hosted::of(
                 crate::screens::shortcuts::ShortcutRowScreen::edit(
                     &ctx,
                     Default::default(),
@@ -813,82 +821,101 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "licenses",
-            Screen::Licenses(crate::screens::licenses::LicensesScreen::new(&mut fx)),
+            Screen::Licenses(crate::view::Hosted::of(
+                crate::screens::licenses::LicensesScreen::new(&mut fx),
+            )),
         ),
         (
             "pin hosts",
-            Screen::PinHosts(crate::screens::pin_hosts::PinHostsScreen::new(
-                "p1".into(),
-                "Gaming rig".into(),
+            Screen::PinHosts(crate::view::Hosted::of(
+                crate::screens::pin_hosts::PinHosts::new("p1".into(), "Gaming rig".into()),
             )),
         ),
         (
             "bind preset",
-            Screen::BindPreset(crate::screens::bind_preset::BindPresetScreen::new(
-                "aa11".into(),
-                "Living Room PC".into(),
-                vec![crate::store::PresetEntry::named("p1", "Gaming rig")],
+            Screen::BindPreset(crate::view::Hosted::of(
+                crate::screens::bind_preset::BindPreset::new(
+                    "aa11".into(),
+                    "Living Room PC".into(),
+                    vec![crate::store::PresetEntry::named("p1", "Gaming rig")],
+                ),
             )),
         ),
         (
             "card menu: game",
-            Screen::CardMenu(CardMenu::for_game(&host, &game(0, "Hades II"), None)),
+            Screen::CardMenu(Hosted::of(CardMenu::for_game(
+                &host,
+                &game(0, "Hades II"),
+                None,
+            ))),
         ),
         (
             "search",
-            Screen::Search(crate::screens::search::SearchScreen::new(
-                &host,
-                &Default::default(),
+            Screen::Search(crate::view::Hosted::of(
+                crate::screens::search::Search::new(&host, &Default::default(), ctx.device),
             )),
         ),
         (
             "card menu: connect with",
-            Screen::CardMenu(CardMenu::connect_with(&host)),
+            Screen::CardMenu(Hosted::of(CardMenu::connect_with(&host))),
         ),
         (
             "ring editor",
-            Screen::RingEditor(Box::new(
-                crate::screens::ring_editor::RingEditorScreen::new(&ctx, Default::default()),
+            Screen::RingEditor(Hosted::of(
+                crate::screens::ring_editor::RingEditorScreen::new(Default::default()),
             )),
         ),
         (
             "key combination editor",
-            Screen::KeyComboEditor(KeyComboEditorScreen::new(&ctx, None, Default::default())),
+            Screen::KeyComboEditor(Hosted::of(KeyComboEditorScreen::new(
+                None,
+                Default::default(),
+            ))),
         ),
         (
             "preset menu",
-            Screen::PresetMenu(PresetMenu::new("p1".into(), "Gaming rig".into())),
+            Screen::PresetMenu(Hosted::of(PresetMenu::new(
+                "p1".into(),
+                "Gaming rig".into(),
+            ))),
         ),
         (
             "preset starter",
-            Screen::PresetStarter(PresetStarter::new()),
+            Screen::PresetStarter(Hosted::of(PresetStarter)),
         ),
-        ("preset name", Screen::PresetName(PresetName::new())),
+        (
+            "preset name",
+            Screen::PresetName(Hosted::of(PresetName::new(ctx.device))),
+        ),
         (
             "preset",
-            Screen::PresetEdit(PresetEdit::new(
+            Screen::PresetEdit(Hosted::of(PresetEdit::new(
                 "p1".into(),
                 "Gaming rig".into(),
                 Default::default(),
-            )),
+            ))),
         ),
         (
             "unlock",
-            Screen::Unlock(crate::screens::unlock::UnlockScreen::new(
-                crate::screens::ConnectIntent::to_host(&host, None),
-                ("Ben".into(), host.name.clone()),
-                false,
-                None,
+            Screen::Unlock(crate::view::Hosted::of(
+                crate::screens::unlock::Unlock::new(
+                    crate::screens::ConnectIntent::to_host(&host, None),
+                    ("Ben".into(), host.name.clone()),
+                    false,
+                    None,
+                ),
             )),
         ),
         (
             "prompt",
-            Screen::Prompt(crate::screens::prompt::PromptScreen::new(crate::Prompt {
-                id: "q".into(),
-                title: "Delete preset".into(),
-                message: "This cannot be undone.".into(),
-                choices: vec!["Remove it".into(), "Keep".into()],
-            })),
+            Screen::Prompt(crate::view::Hosted::of(
+                crate::screens::prompt::Question::new(crate::Prompt {
+                    id: "q".into(),
+                    title: "Delete preset".into(),
+                    message: "This cannot be undone.".into(),
+                    choices: vec!["Remove it".into(), "Keep".into()],
+                }),
+            )),
         ),
     ];
     for (name, screen) in screens {
@@ -913,14 +940,14 @@ fn side_only(g: &mut Gate) {
     let details = CardMenu::title_details_for_test(&hosts()[0], &game, None);
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::CardMenu(details),
+        Screen::CardMenu(Hosted::of(details)),
     ]);
     g.look(&mut s, "title details", true);
 
     let mut settings = pf_client_core::trust::Settings::default();
     let library = LibraryShared::default();
     let ctx = crate::screens::Ctx::test(&mut settings, &library);
-    let editor = KeyComboEditorScreen::new(&ctx, None, Default::default());
+    let editor = Hosted::of(KeyComboEditorScreen::new(None, Default::default()));
     let (mut s, _console, _library) = g.shell(vec![
         Screen::Home(HomeScreen::new()),
         Screen::KeyComboEditor(editor),
@@ -944,7 +971,7 @@ fn side_only(g: &mut Gate) {
         let row = ShortcutRowScreen::edit(&ctx, Default::default(), client, at.unwrap());
         let (mut s, _console, _library) = g.shell(vec![
             Screen::Home(HomeScreen::new()),
-            Screen::ShortcutRow(Box::new(row)),
+            Screen::ShortcutRow(Hosted::of(row)),
         ]);
         press(&mut s, &[DOWN, MenuEvent::Confirm]);
         g.look(&mut s, scene, true);

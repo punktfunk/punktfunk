@@ -60,7 +60,7 @@ fn a_short_side_shows_the_focused_item_whole_and_no_band_over_it() {
         let Some(Screen::Library(l)) = s.stack.last() else {
             panic!("Games is on top");
         };
-        assert_eq!(l.pinned(k), (0.0, 0.0), "step {step}: the band gives way");
+        assert_eq!(s.reach.get(), (0.0, 0.0), "step {step}: the band gives way");
         let (plate, _) = l.plate_vs_focus().expect("focus rests on an item");
         assert!(
             plate.top >= top && plate.bottom <= foot,
@@ -69,10 +69,7 @@ fn a_short_side_shows_the_focused_item_whole_and_no_band_over_it() {
         s.handle_menu(MenuEvent::Move(MenuDir::Down));
     }
     frames(&mut s, &Viewport::plain(1280, 800), &[], 90);
-    let Some(Screen::Library(l)) = s.stack.last() else {
-        panic!("Games is on top");
-    };
-    assert_ne!(l.pinned(1.0), (0.0, 0.0), "a whole Deck keeps the band");
+    assert_ne!(s.reach.get(), (0.0, 0.0), "a whole Deck keeps the band");
 }
 
 /// The four root tabs' runs on the strip's line, and the chip's left edge: the side's right edge
@@ -87,7 +84,7 @@ fn strip_named(s: &crate::shell::Shell, runs: &[Run], k: f64, lang: &str) -> (Ve
     let line = |r: &&Run| r.y1 < (70.0 * k) as f32;
     let tab = |r: &&Run| names.contains(&r.text.as_str());
     let tabs = runs.iter().filter(line).filter(tab).cloned().collect();
-    (tabs, s.chip_rect.map_or(f32::MAX, |c| c.left))
+    (tabs, s.chip_rect().map_or(f32::MAX, |c| c.left))
 }
 
 /// Four players in the least quartered side (593 dp wide): the chip gives way, first its mark,
@@ -157,17 +154,20 @@ fn beside_a_title_the_chip_stays_whole() {
             .map(|n| player(&format!("Pro Controller {n}"), n))
             .collect();
         let screen = || match players {
-            6 => Screen::PadMenu(PadMenuScreen::new(&pads[2], vec![Row::Player, Row::Forget])),
-            _ => Screen::ChangeOrder(ChangeOrderScreen::new()),
+            6 => Screen::PadMenu(crate::view::Hosted::of(PadMenuScreen::new(
+                &pads[2],
+                vec![Row::Player, Row::Forget],
+            ))),
+            _ => Screen::ChangeOrder(crate::view::Hosted::of(ChangeOrderScreen)),
         };
         for (narrow, wide) in &sizes {
             let home = Screen::Home(crate::screens::home::HomeScreen::new());
             let (mut s, _console, _library) = shell(vec![home, screen()]);
             s.fake_clock = Some((100.0, 1.0 / 60.0));
             frames(&mut s, wide, &pads, 30);
-            let whole = s.chip_rect.expect("a chip").width();
+            let whole = s.chip_rect().expect("a chip").width();
             let runs = frames(&mut s, narrow, &pads, 30);
-            let chip = s.chip_rect.expect("a chip");
+            let chip = s.chip_rect().expect("a chip");
             let at = narrow.width;
             assert_eq!(
                 chip.width(),
@@ -295,15 +295,17 @@ fn a_remote_toast_lands_on_no_word() {
 fn a_title_band_hides_what_scrolls_under_it() {
     use crate::screens::palette::PaletteScreen;
     let fonts = crate::theme::build_fonts().unwrap();
-    let last = crate::palette::PALETTES.last().unwrap().id;
-    let band = |id: &str| {
-        let picker = Screen::Palette(PaletteScreen::new(id));
+    let band = |down: usize| {
+        let picker = Screen::Palette(crate::view::Hosted::of(PaletteScreen));
         let home = Screen::Home(crate::screens::home::HomeScreen::new());
         let (mut s, _console, _library) = shell(vec![home, picker]);
         s.settings.reduce_motion = true;
         s.fake_clock = Some((100.0, 1.0 / 60.0));
         let mut surface = skia_safe::surfaces::raster_n32_premul((640, 400)).unwrap();
-        for _ in 0..60 {
+        for step in 0..60 {
+            if (1..=down).contains(&step) {
+                s.handle_menu(MenuEvent::Move(MenuDir::Down));
+            }
             s.render_in(
                 surface.canvas(),
                 &side(640, 400),
@@ -320,7 +322,7 @@ fn a_title_band_hides_what_scrolls_under_it() {
         assert!(surface.read_pixels(&info, &mut px, 640 * 4, (0, 0)));
         px
     };
-    let (top, bottom) = (band(""), band(last));
+    let (top, bottom) = (band(0), band(crate::palette::PALETTES.len()));
     let differ = top
         .chunks(4)
         .zip(bottom.chunks(4))
@@ -344,16 +346,17 @@ fn a_long_title_beside_the_chip_is_never_cut() {
         let tag = tag.map(crate::widgets::Tag::player);
         crate::textprobe::begin();
         let k = crate::theme::SIDE_FLOOR;
-        super::super::render::screen_title(
-            surface.canvas(),
-            &ui,
-            &fonts,
-            title,
+        let drawn = crate::view::shell::Title {
+            words: title.into(),
             tag,
-            None,
-            max_w,
-            k,
+            line: None,
+            room: max_w / k,
+        };
+        let (all, still) = (
+            skia_safe::Rect::from_wh(640.0, 400.0),
+            crate::render::Look::STILL,
         );
+        crate::render::Painter::paint(&drawn, surface.canvas(), &ui, &fonts, all, k, &still);
         let runs = crate::textprobe::end();
         let right = (ui.edge(k) + max_w) as f32;
         assert!(!runs.is_empty());
@@ -428,10 +431,12 @@ fn a_short_side_keeps_each_explainer_whole() {
                 for step in 0..8 {
                     s.handle_menu(MenuEvent::Move(MenuDir::Down));
                     let runs = frames(&mut s, &side(w, h), &[], 30);
-                    let Some(Screen::Settings(st)) = s.stack.last() else {
+                    let (ctx, top) = s.ctx_and_top();
+                    let Screen::Settings(st) = top else {
                         panic!("Settings is on top");
                     };
-                    let detail = st.detail_for_test().to_owned();
+                    let on = st.row(&ctx).expect("a row has focus");
+                    let detail = crate::screens::settings::rows::detail(on, &ctx).into_owned();
                     let lines = said(&runs, &detail);
                     let wrong = match lines.is_empty() {
                         true if !detail.is_empty() => format!("{detail:?} is not drawn"),
@@ -541,6 +546,7 @@ fn title_and_the_rest(s: &mut crate::shell::Shell, vp: &Viewport) -> (f32, usize
 fn nothing_stands_beside_a_title() {
     use crate::model::ProfilesAnswer;
     use crate::screens::profiles::ProfilesScreen;
+    use crate::view::Hosted;
     use pf_client_core::profiles::{ListedProfile, ProfilePick};
     let tall_narrow = Viewport {
         scale: Some(1.125),
@@ -577,7 +583,7 @@ fn nothing_stands_beside_a_title() {
                     r.y1
                 );
             }
-            for d in crate::el::drawn() {
+            for d in crate::render::drawn() {
                 assert!(
                     d.plate.top >= foot,
                     "{}: a plate starts at {} against the title, which ends at {foot}",
@@ -600,14 +606,14 @@ fn nothing_stands_beside_a_title() {
         let ask = intent.ask.clone().unwrap();
         let gone = Some("Theo".to_string());
         let pick = ProfilesScreen::before(intent, ask, listed.clone(), gone, None);
-        s.stack.push(Screen::Profiles(pick));
+        s.stack.push(Screen::Profiles(Hosted::of(pick)));
         check(&mut s, "the connect picker");
         s.profiles.learn("aa11", &answer);
         let switch = ProfilesScreen::switch(&rows[0], &s.profiles).unwrap();
-        s.stack.push(Screen::Profiles(switch));
+        s.stack.push(Screen::Profiles(Hosted::of(switch)));
         check(&mut s, "the switch");
         let games = ProfilesScreen::games(&rows[0], &rows, &s.profiles);
-        s.stack.push(Screen::Profiles(games));
+        s.stack.push(Screen::Profiles(Hosted::of(games)));
         check(&mut s, "Host and profile");
     }
 }
@@ -658,7 +664,7 @@ fn the_tab_row_starts_on_the_margin_beside_any_chip() {
                 .filter(line)
                 .filter(|r| names.contains(&r.text.as_str()))
                 .collect();
-            let chip = s.chip_rect.map_or(vp.width as f32, |c| c.left);
+            let chip = s.chip_rect().map_or(vp.width as f32, |c| c.left);
             assert_eq!(tabs.len(), TABS.len(), "{at}: every tab shows: {tabs:?}");
             let first = tabs.iter().map(|r| r.x0).fold(f32::MAX, f32::min);
             let margin = s.ui.edge(k) as f32;
@@ -693,8 +699,8 @@ fn a_push_keeps_the_title_and_the_chip_in_shape() {
     named_frames(&mut s, &vp, &[], 30);
     let host = super::hosts()[2].clone();
     let offer = crate::screens::pair::Offer::Any;
-    let pair = crate::screens::pair::PairScreen::new(&host, "deck", offer);
-    s.push_screen(Screen::Pair(pair));
+    let pair = crate::screens::pair::Pair::new(&host, "deck", offer);
+    s.push_screen(Screen::Pair(crate::view::Hosted::of(pair)));
     let title = s.stack.last().unwrap().view().title();
     let x = s.ui.edge(1.125) as f32;
     let mut shapes = Vec::new();

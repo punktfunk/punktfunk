@@ -1,27 +1,208 @@
+//! What another module's test asks the games page, then the page's own tests: its lines and its
+//! field under the pad, the wheel, a pointer and a finger, the lists that come and go under a
+//! cursor, its covers, and its sizes.
+
+use super::view::{Form, Geom, BAND_HEAD, PAGE};
 use super::*;
+use crate::anim::EntranceAt;
 use crate::art::{
     art_cache_size, art_to_evict, decode_poster, decode_poster_off_thread, ART_CACHE_H,
     ART_CACHE_W, DECODE_QUEUE,
 };
-use crate::coverflow::POSTER_W;
-use crate::screens::Screen;
-use crate::theme::fill;
-use skia_safe::{Color4f, Point};
+use crate::coverflow::{POSTER_W, RECEDE_SCALE};
+use crate::glyphs::GlyphStyle;
+use crate::grid::{GRID_GAP, GRID_H, GRID_W};
+use crate::library::LibraryShared;
+use crate::pointer::PointerKind;
+use crate::screens::home::HomeScreen;
+use crate::screens::{Nav, Screen, ScreenView};
+use crate::testbed::Testbed;
+use crate::theme::{fill, space, Frame};
+use crate::view::Drawn;
+use pf_client_core::menu_nav::MenuEvent;
+use skia_safe::{Color4f, Image, Point, Rect};
+use std::collections::HashMap;
+use MenuDir::{Down, Left, Right, Up};
+use MenuEvent::{Back, Confirm, Secondary};
 
-#[test]
-fn a_cover_already_at_cache_size_decodes_here_with_mips() {
-    let mut surface = skia_safe::surfaces::raster_n32_premul((60, 90)).unwrap();
-    surface
-        .canvas()
-        .clear(skia_safe::Color::from_rgb(200, 40, 40));
-    let png = surface
-        .image_snapshot()
-        .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-        .unwrap();
-    let img = decode_poster(png.as_bytes(), 1.0).expect("decodes");
-    assert_eq!((img.width(), img.height()), (60, 90));
-    assert!(!img.is_lazy_generated());
-    assert!(img.has_mipmaps());
+/// What the D-pad stands on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Spot {
+    /// A sort or view pill.
+    Pill,
+    HostPill,
+    Customize,
+    Band(Section),
+    /// The field, on the title with this id.
+    Title(String),
+    /// Anything else, such as the hidden titles' chip.
+    Other,
+}
+
+impl LibraryScreen {
+    /// The plate's rect and the focused item's, as last painted.
+    pub(crate) fn plate_vs_focus(&self) -> Option<(Rect, Rect)> {
+        let (plate, _) = self.peek().plate_rect()?;
+        Some((plate, self.peek().focused()?.1))
+    }
+
+    /// How many titles the field has.
+    pub(crate) fn len_for_test(&self) -> usize {
+        self.last().map_or(0, |t| t.view.len())
+    }
+
+    pub(crate) fn spot_for_test(&self, ctx: &Ctx) -> Spot {
+        let s = self.stack(ctx);
+        match s.zone {
+            Zone::Bar(_) => Spot::Pill,
+            Zone::Chip(0) => Spot::HostPill,
+            Zone::Chip(1) => Spot::Customize,
+            Zone::Band { band, .. } => Spot::Band(s.bands[band].section),
+            Zone::Grid => {
+                (s.titles.game(self.cursor)).map_or(Spot::Other, |g| Spot::Title(g.id.clone()))
+            }
+            Zone::Chip(_) | Zone::State => Spot::Other,
+        }
+    }
+
+    /// A search that found nothing.
+    pub(crate) fn no_match(&self) -> bool {
+        self.last().is_some_and(|t| self.finds_nothing(&t))
+    }
+
+    /// A collection's shelf: the pills and the field, no rows.
+    fn plain(mut self) -> LibraryScreen {
+        self.state_mut().drilled = true;
+        self
+    }
+}
+
+type Bed = Testbed<LibraryScreen>;
+
+impl Bed {
+    /// `screen` in a window 1280 px wide, with the field in this arrangement. Its host's pill names
+    /// who plays there, and is the chip nearest to a row's first item.
+    fn of(screen: LibraryScreen, view: LibraryView) -> Bed {
+        crate::screens::settings::tests::fake_home();
+        let mut bed = Testbed::new(screen, &[kids(host())]);
+        bed.settings.library_view = view.id().to_string();
+        bed
+    }
+
+    /// The page once `list` stands in it.
+    fn list(mut self, list: Vec<LibraryGame>) -> Bed {
+        self.library.set_games(&self.library.req(), list);
+        self.frames(60);
+        self
+    }
+
+    /// In a window with room for three columns of cards.
+    fn narrow(mut self) -> Bed {
+        self.rect = Rect::from_wh(600.0, 800.0);
+        self
+    }
+
+    /// An input, and what the page asked the shell for.
+    fn press(&mut self, ev: MenuEvent) -> (Option<MenuPulse>, Outbox) {
+        self.fx = Outbox::default();
+        let pulse = self.pad(ev);
+        (pulse, std::mem::take(&mut self.fx))
+    }
+
+    /// One notch of the wheel over the page.
+    fn wheel(&mut self, up: bool) {
+        let at = self.rect.center();
+        self.point(at, PointerKind::Scroll { up });
+    }
+
+    /// Up to the pills, and on to the first of them.
+    fn first_pill(&mut self) {
+        let (pulse, _) = self.press(go(Up));
+        assert!(matches!(pulse, Some(MenuPulse::Move)));
+        assert!(matches!(self.zone(), Zone::Bar(_)), "{:?}", self.zone());
+        while self.zone() != Zone::Bar(0) {
+            self.press(go(Left));
+        }
+    }
+
+    fn zone(&mut self) -> Zone {
+        self.with(|s, ctx, _| s.stack(ctx).zone)
+    }
+
+    /// The zone, and the field's title.
+    fn at(&mut self) -> (Zone, usize) {
+        (self.zone(), self.screen.cursor)
+    }
+
+    /// Focus goes to title `i`, wherever the field has it.
+    fn go_to(&mut self, i: usize) {
+        self.with(|s, ctx, _| {
+            let mut fx = Outbox {
+                focus: Some(Focus::On(games::title_id(i))),
+                ..Outbox::default()
+            };
+            (s.state_mut().cursor, s.state_mut().column) = (i, None);
+            s.follow(ctx, &mut fx);
+        });
+        assert_eq!(self.at(), (Zone::Grid, i));
+    }
+
+    fn list_now(&mut self) -> Rc<Titles> {
+        self.with(|s, ctx, _| s.titles(ctx))
+    }
+
+    /// Title `i` of the field.
+    fn named(&mut self, i: usize) -> Option<String> {
+        self.list_now().game(i).map(|g| g.title.clone())
+    }
+
+    /// The title in focus: the field's, else a row's.
+    fn focused(&mut self) -> Option<String> {
+        let at = self.screen.cursor;
+        self.named(at)
+    }
+
+    /// Where in the field the title called `name` is.
+    fn find(&mut self, name: &str) -> usize {
+        let t = self.list_now();
+        let at = t.view.iter().position(|&g| t.games[g].title == name);
+        at.unwrap_or_else(|| panic!("{name} is not listed"))
+    }
+
+    /// The covers the page wants, best first, with the ones it holds left out.
+    fn wanted(&mut self) -> Vec<String> {
+        let t = self.list_now();
+        self.screen.covers.art_wanted(&t.games, &t.view)
+    }
+
+    /// The titles whose cards the last frame drew.
+    fn cards(&mut self) -> Vec<usize> {
+        let tree = self.screen.peek();
+        let cards = tree
+            .shows()
+            .filter_map(|id| id.strip_prefix("title ")?.parse().ok());
+        let mut cards: Vec<usize> = cards.collect();
+        cards.sort_unstable();
+        cards
+    }
+
+    /// Where the last frame drew the card of title `i`.
+    fn card(&self, i: usize) -> Option<Rect> {
+        self.screen.peek().drawn(&games::title_id(i))
+    }
+
+    fn scrolled(&self) -> f32 {
+        self.screen.peek().offset(PAGE).expect("the page")
+    }
+
+    /// The cards came, or are on their way.
+    fn arrives(&self) -> bool {
+        matches!(self.screen.arrival, Arrival::Began(..))
+    }
+}
+
+fn go(dir: MenuDir) -> MenuEvent {
+    MenuEvent::Move(dir)
 }
 
 fn host() -> HostRow {
@@ -32,140 +213,153 @@ fn host() -> HostRow {
     }
 }
 
-/// The coverflow arrangement, which these tests were written against.
-fn shelf_settings() -> pf_client_core::trust::Settings {
-    pf_client_core::trust::Settings {
-        library_view: LibraryView::Shelf.id().to_string(),
+/// `row`, where Kid plays.
+fn kids(row: HostRow) -> HostRow {
+    let kid = pf_client_core::profiles::ProfilePick {
+        id: "kid".into(),
+        display_name: "Kid".into(),
+        remember: true,
         ..Default::default()
+    };
+    HostRow {
+        profile: Some(kid),
+        ..row
     }
 }
 
-/// Live model + armed entrance, in the coverflow. `menu` re-syncs; a hand-built shelf
-/// is wiped. Titles are not A–Z, so a sort actually changes display order.
-fn live_shelf() -> (LibraryScreen, LibraryShared) {
-    // Bar steps save settings; point the store at a throwaway HOME first.
-    crate::screens::settings::tests::fake_home();
-    let library = LibraryShared::default();
-    library.set_games(
-        &library.req(),
-        ["Zeta", "Alpha", "Nimbus", "Bravo", "Kilo", "Delta"]
-            .iter()
-            .enumerate()
-            .map(|(i, t)| LibraryGame {
-                id: format!("g{i}"),
-                title: (*t).to_string(),
-                store: "steam".into(),
-                ..Default::default()
-            })
-            .collect(),
-    );
-    let mut s = LibraryScreen::new(&host());
-    s.view_mode = LibraryView::Shelf;
-    s.sync(&library);
-    s.entrance_armed = true;
-    (s, library)
-}
-
-fn press(
-    s: &mut LibraryScreen,
-    library: &LibraryShared,
-    settings: &mut pf_client_core::trust::Settings,
-    ev: MenuEvent,
-) -> (Option<MenuPulse>, Outbox) {
-    let mut fx = Outbox::default();
-    let pulse = s.menu(ev, &mut Ctx::test(settings, library), &mut fx);
-    (pulse, fx)
-}
-
-fn hint_keys(
-    s: &LibraryScreen,
-    library: &LibraryShared,
-    settings: &mut pf_client_core::trust::Settings,
-) -> Vec<HintKey> {
-    s.hints(&Ctx::test(settings, library))
-        .iter()
-        .map(|h| h.key)
+/// Platform-less Steam collates as store: `[None, None]` is one collection, `[Some, None]` two.
+fn games(spec: &[(&str, Option<&str>)]) -> Vec<LibraryGame> {
+    spec.iter()
+        .enumerate()
+        .map(|(i, (title, platform))| LibraryGame {
+            id: format!("g{i}"),
+            title: (*title).to_string(),
+            store: "steam".into(),
+            platform: platform.map(str::to_string),
+            ..Default::default()
+        })
         .collect()
 }
 
-/// A drilled shelf's coverflow: its pills, then its field.
-fn plain_shelf() -> (LibraryScreen, LibraryShared) {
-    let (mut s, library) = live_shelf();
-    s.all_titles();
-    (s, library)
+/// Six titles that are not A–Z, so a sort changes the order they show in.
+fn six() -> Vec<LibraryGame> {
+    games(&["Zeta", "Alpha", "Nimbus", "Bravo", "Kilo", "Delta"].map(|t| (t, None)))
+}
+
+/// The tab over [`six`], with three columns where it is a grid.
+fn tab(view: LibraryView) -> Bed {
+    Bed::of(LibraryScreen::new(&host()), view)
+        .narrow()
+        .list(six())
+}
+
+/// A drilled shelf's coverflow over [`six`]: its pills, then its field.
+fn plain_shelf() -> Bed {
+    Bed::of(LibraryScreen::new(&host()).plain(), LibraryView::Shelf).list(six())
+}
+
+fn many(n: usize) -> Vec<LibraryGame> {
+    let titles: Vec<String> = (0..n).map(|i| format!("Title {i:03}")).collect();
+    games(
+        &titles
+            .iter()
+            .map(|t| (t.as_str(), None))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// 200 titles in a drilled shelf's grid, the desktop tile leading them.
+fn long_grid() -> Bed {
+    Bed::of(LibraryScreen::new(&host()).plain(), LibraryView::Grid).list(many(200))
+}
+
+fn failed(body: &str) -> LibraryPhase {
+    LibraryPhase::Error {
+        title: "Couldn't load the library".into(),
+        body: body.into(),
+        can_retry: true,
+    }
+}
+
+/// This device's own, or another's.
+fn running(id: &str, own: bool) -> pf_client_core::library::RunningGame {
+    pf_client_core::library::RunningGame {
+        app_id: Some(id.into()),
+        title: String::new(),
+        state: "running".into(),
+        awaiting_window: false,
+        session_id: None,
+        endable: own,
+        plane: String::new(),
+        outcome: None,
+    }
+}
+
+/// A picture of one colour.
+fn poster() -> Image {
+    let mut surface = skia_safe::surfaces::raster_n32_premul((4, 6)).expect("a raster surface");
+    surface.image_snapshot()
+}
+
+/// Puts `img` with the covers the page holds, as a decode does.
+fn hold(bed: &mut Bed, id: &str, img: Image) {
+    Rc::make_mut(&mut bed.screen.state_mut().covers.art).insert(id.into(), img);
 }
 
 /// A query keeps the titles containing it, any case; one that matches nothing says so
 /// on the state line instead of an empty field.
 #[test]
 fn a_search_keeps_only_the_matching_titles() {
-    let (mut s, _library) = live_shelf();
-    s.set_query("A");
-    let titles: Vec<&str> = (0..s.len())
-        .filter_map(|i| s.game(i).map(|g| g.title.as_str()))
-        .collect();
+    let search = |query: &str| {
+        let mut s = LibraryScreen::new(&host());
+        s.set_query(query);
+        Bed::of(s, LibraryView::Shelf).list(six())
+    };
+    let mut bed = search("A");
+    let titles: Vec<String> = (0..).map_while(|i| bed.named(i)).collect();
     assert_eq!(titles.len(), 4, "{titles:?}");
     assert!(titles.iter().all(|t| t.to_lowercase().contains('a')));
-    assert!(!s.no_match());
+    assert!(!bed.screen.no_match());
 
     // A full-width query finds what its ASCII twin finds.
-    let (mut s, _library) = live_shelf();
-    s.set_query("Ａ");
-    assert_eq!(s.len(), 4);
+    assert_eq!(search("Ａ").screen.len_for_test(), 4);
 
-    let (mut s, _library) = live_shelf();
-    s.set_query("xyz");
-    assert!(s.no_match());
-    assert!(s.lines(&[], 0).contains(&Line::State));
-}
-
-fn up() -> MenuEvent {
-    MenuEvent::Move(MenuDir::Up)
-}
-
-fn down() -> MenuEvent {
-    MenuEvent::Move(MenuDir::Down)
-}
-
-fn right() -> MenuEvent {
-    MenuEvent::Move(MenuDir::Right)
+    let mut bed = search("xyz");
+    assert!(bed.screen.no_match());
+    assert!(bed.with(|s, ctx, _| s.stack(ctx).lines.contains(&Line::State)));
 }
 
 /// Up from the field reaches the pills like any line. OK on a pill writes the setting
-/// and never reaches `ready_action`; Up past the pills is the edge, Down returns.
+/// and launches nothing; Up past the pills is the edge, Down returns.
 #[test]
 fn the_pills_are_a_line_above_the_field() {
-    let (mut s, library) = plain_shelf();
-    let mut settings = shelf_settings();
-    press(&mut s, &library, &mut settings, right());
-    let (pulse, _) = press(&mut s, &library, &mut settings, up());
-    assert!(matches!(pulse, Some(MenuPulse::Move)));
-    assert_eq!(s.zone, Zone::Bar(0), "up from the shelf reaches the pills");
+    let mut bed = plain_shelf();
+    bed.press(go(Right));
+    bed.first_pill();
 
-    let (pulse, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+    let (pulse, fx) = bed.press(Confirm);
     assert!(
         matches!(pulse, Some(MenuPulse::Boundary)),
         "Default is applied"
     );
     assert!(fx.connect.is_none() && fx.nav.is_none());
-    press(&mut s, &library, &mut settings, right());
-    let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+    bed.press(go(Right));
+    let (_, fx) = bed.press(Confirm);
     assert!(fx.connect.is_none(), "OK on a pill launched a game");
     assert!(fx.nav.is_none(), "and pushed a screen");
-    assert_eq!(settings.library_sort, crate::collate::SortKey::Title.id());
-    assert_eq!(s.zone, Zone::Bar(1), "the pill keeps the pad");
+    assert_eq!(bed.settings.library_sort, SortKey::Title.id());
+    assert_eq!(bed.zone(), Zone::Bar(1), "the pill keeps the pad");
 
-    let (pulse, _) = press(&mut s, &library, &mut settings, up());
+    let (pulse, _) = bed.press(go(Up));
     assert!(
         matches!(pulse, Some(MenuPulse::Boundary)),
         "up past the pills is the edge the shell hands to the tabs"
     );
-    press(&mut s, &library, &mut settings, down());
-    assert_eq!(s.zone, Zone::Grid);
-    s.adopt_settings(&Ctx::test(&mut settings, &library));
-    assert_eq!(s.sort, crate::collate::SortKey::Title);
+    bed.press(go(Down));
+    assert_eq!(bed.zone(), Zone::Grid);
+    assert_eq!(bed.list_now().cut.sort, SortKey::Title);
     assert_eq!(
-        s.game(1).map(|g| g.title.as_str()),
+        bed.named(1).as_deref(),
         Some("Alpha"),
         "the display order follows the sort"
     );
@@ -175,207 +369,200 @@ fn the_pills_are_a_line_above_the_field() {
 /// opens the search.
 #[test]
 fn the_view_pills_swap_the_arrangement() {
-    let (mut s, library) = plain_shelf();
-    let mut settings = shelf_settings();
-    press(&mut s, &library, &mut settings, up());
+    let mut bed = plain_shelf();
+    bed.press(go(Up));
     for _ in 0..8 {
-        press(&mut s, &library, &mut settings, right());
+        bed.press(go(Right));
     }
-    assert_eq!(s.zone, Zone::Bar(8));
-    let (pulse, _) = press(&mut s, &library, &mut settings, right());
+    assert_eq!(bed.zone(), Zone::Bar(8));
+    let (pulse, _) = bed.press(go(Right));
     assert!(matches!(pulse, Some(MenuPulse::Boundary)), "the last pill");
-    let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+    let (_, fx) = bed.press(Confirm);
     assert!(
-        matches!(&fx.nav, Some(crate::screens::Nav::Push(b)) if matches!(**b, Screen::Search(_))),
+        matches!(&fx.nav, Some(Nav::Push(b)) if matches!(**b, Screen::Search(_))),
         "Search opens its screen"
     );
-    press(
-        &mut s,
-        &library,
-        &mut settings,
-        MenuEvent::Move(MenuDir::Left),
+    bed.press(go(Left));
+    assert_eq!(bed.zone(), Zone::Bar(7));
+    bed.press(Confirm);
+    assert_eq!(bed.settings.library_view, LibraryView::Grid.id());
+    assert_eq!(bed.with(|s, ctx, _| s.arrangement(ctx)), LibraryView::Grid);
+    bed.frames(1);
+    let first = (bed.scrolled(), bed.card(0));
+    assert!(first.1.is_some());
+    bed.settle();
+    assert_eq!(
+        (bed.scrolled(), bed.card(0)),
+        first,
+        "a new arrangement seats rather than glides"
     );
-    assert_eq!(s.zone, Zone::Bar(7));
-    press(&mut s, &library, &mut settings, MenuEvent::Confirm);
-    assert_eq!(settings.library_view, LibraryView::Grid.id());
-    s.adopt_settings(&Ctx::test(&mut settings, &library));
-    assert_eq!(s.view_mode, LibraryView::Grid);
-    assert!(s.snap_scroll, "a new arrangement seats rather than glides");
-    assert_eq!(s.applied(), [0, 7]);
+    assert_eq!(bed.with(|s, ctx, _| s.applied(ctx)), [0, 7]);
 }
 
 /// A screen reader hears the tile it stepped onto, then the pill and whether it is
 /// the one applied.
 #[test]
 fn the_announcement_names_the_tile_then_the_pill() {
-    let (mut s, library) = plain_shelf();
-    let mut settings = shelf_settings();
+    let mut bed = plain_shelf();
     // The leading tile is the desktop, and it speaks the caption it draws.
-    assert_eq!(
-        s.announcement(&Ctx::test(&mut settings, &library))
-            .as_deref(),
-        Some("Desktop")
-    );
-    press(&mut s, &library, &mut settings, right());
-    assert_eq!(
-        s.announcement(&Ctx::test(&mut settings, &library))
-            .as_deref(),
-        Some("Zeta")
-    );
-    press(&mut s, &library, &mut settings, up());
-    assert_eq!(
-        s.announcement(&Ctx::test(&mut settings, &library))
-            .as_deref(),
-        Some("Sort Default, selected")
-    );
-    press(&mut s, &library, &mut settings, right());
-    assert_eq!(
-        s.announcement(&Ctx::test(&mut settings, &library))
-            .as_deref(),
-        Some("Sort A–Z")
-    );
+    assert_eq!(bed.spoken().as_deref(), Some("Desktop"));
+    bed.press(go(Right));
+    assert_eq!(bed.spoken().as_deref(), Some("Zeta"));
+    bed.first_pill();
+    assert_eq!(bed.spoken().as_deref(), Some("Sort Default, selected"));
+    bed.press(go(Right));
+    assert_eq!(bed.spoken().as_deref(), Some("Sort A–Z"));
 }
 
 /// B on a pill leaves the screen, as it does from any other line.
 #[test]
 fn back_on_a_pill_leaves_like_any_line() {
-    let (mut s, library) = plain_shelf();
-    let mut settings = shelf_settings();
-    press(&mut s, &library, &mut settings, up());
-    let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Back);
-    assert!(matches!(fx.nav, Some(crate::screens::Nav::Pop)));
+    let mut bed = plain_shelf();
+    bed.press(go(Up));
+    let (_, fx) = bed.press(Back);
+    assert!(matches!(fx.nav, Some(Nav::Pop)));
 }
 
-/// A pointer leaves the Hosts shelf from any row. Quiet, the shelf rests on its top
-/// row in the same column, so it scrolls home instead of over the returning row.
+/// Home over the games of [`host`], in a window with room for three columns, with focus on title 10 in
+/// their fourth row.
+fn under_hosts() -> Testbed<HomeScreen> {
+    crate::screens::settings::tests::fake_home();
+    let mut bed = Testbed::new(HomeScreen::with_games(&host()), &[host()]);
+    bed.rect = Rect::from_wh(600.0, 800.0);
+    bed.library.set_games(&bed.library.req(), many(24));
+    bed.frames(60);
+    for dir in [Down, Down, Right, Down, Down, Down] {
+        bed.pad(go(dir));
+    }
+    bed.settle();
+    assert_eq!(bed.focus().as_deref(), Some("title 10"));
+    bed
+}
+
+/// A finger in the middle of the page goes `dy` px down.
+fn pull(bed: &mut Testbed<HomeScreen>, dy: f64) {
+    let at = bed.rect.center();
+    assert!(bed.point(at, PointerKind::PanStart { horizontal: false }));
+    assert!(bed.point(at, PointerKind::Pan { dx: 0.0, dy }));
+    assert!(bed.point(at, PointerKind::Fling { vx: 0.0, vy: 0.0 }));
+}
+
+/// A wheel turned between the games' covers while focus is on the hosts: its first notch counts from the
+/// games' top row, so it scrolls. Up from that row the hosts have focus again, and there it does no
+/// more. With one row it brings focus down.
 #[test]
-fn a_quiet_shelf_rests_on_its_top_row() {
-    let (_, library) = live_shelf();
-    let mut s = LibraryScreen::embedded(&host());
-    s.sync(&library);
-    s.grid_cols_last = Some(3);
-    s.cursor = 4;
-    s.seat_grid_col();
-    s.set_quiet(false);
-    assert!(!s.at_top());
-    s.follow = false;
-    s.set_quiet(true);
-    assert!(s.at_top(), "cursor {}", s.cursor);
-    assert_eq!(s.cursor, 1, "the column stays");
-    assert!(s.follow, "the scroll chases it");
+fn a_wheel_takes_focus_down_to_the_games_as_it_scrolls() {
+    for (titles, first, second) in [(24, "title 4", "title 7"), (2, "title 1", "title 1")] {
+        let mut bed = under_hosts();
+        bed.rect = Rect::from_wh(600.0, 700.0);
+        bed.library.set_games(&bed.library.req(), many(titles));
+        bed.pad(MenuEvent::Back);
+        bed.settle();
+        let offset = |bed: &Testbed<HomeScreen>| bed.screen.peek().offset(PAGE).unwrap();
+        assert!(bed.screen.shelf().is_none() && offset(&bed) == 0.0);
+        let top = bed.place("title 0");
+        let gap = Point::new(top.right + 8.0, top.center_y());
+        let mut notch = |up| {
+            bed.point(gap, PointerKind::Scroll { up });
+            bed.settle();
+            (bed.focus().unwrap(), offset(&bed))
+        };
+        assert_eq!(notch(true).0, "aa", "nothing above");
+        let went = notch(false);
+        assert_eq!(went.0, first);
+        assert_eq!(went.1 > 0.0, titles > 3);
+        assert_eq!(notch(false).0, second);
+        for _ in 0..3 {
+            notch(true);
+        }
+        assert_eq!(notch(true), ("aa".into(), 0.0));
+    }
+}
+
+/// A finger takes focus to the hosts from any row of the games under them. The way down leads to
+/// their top row then, in the column that focus left.
+#[test]
+fn games_that_focus_left_wait_on_their_top_row() {
+    let mut bed = under_hosts();
+    let offset = |bed: &Testbed<HomeScreen>| bed.screen.peek().offset(PAGE).unwrap();
+    assert!(offset(&bed) > 0.0);
+    pull(&mut bed, 2000.0);
+    bed.settle();
+    assert!(bed.screen.shelf().is_none(), "focus is on the hosts");
+    assert_eq!(offset(&bed), 0.0);
+    let games = bed.screen.state_mut().games_mut().expect("the games");
+    assert_eq!(games.cursor, 1, "the column stays");
+    bed.pad(go(Down));
+    bed.pad(go(Down));
+    assert_eq!(bed.focus().as_deref(), Some("title 1"));
 }
 
 /// Under the Hosts row, a finger that pulls the games down past their top hands focus back
-/// to the row at its lift. A pull the other way keeps it in the games. A trackpad's cursor
-/// resting on the games leaves the row its focus until it moves off them.
+/// to the row. A pull the other way keeps it in the games. A trackpad's cursor resting on the
+/// games leaves the row its focus until it moves off them.
 #[test]
 fn pulling_the_games_past_their_top_brings_the_hosts_row_back() {
-    use crate::screens::home::HomeScreen;
-    let (_, library) = live_shelf();
-    let mut settings = pf_client_core::trust::Settings::default();
-    let hosts = [host()];
-    let mut ctx = Ctx {
-        hosts: &hosts,
-        ..Ctx::test(&mut settings, &library)
-    };
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let rect = Rect::from_xywh(0.0, 0.0, 1280.0, 800.0);
-    let mut frames = |home: &mut HomeScreen, ctx: &mut Ctx, n: usize| {
-        for _ in 0..n {
-            ctx.t += 1.0 / 60.0;
-            home.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
-        }
-    };
-    let mut home = HomeScreen::new();
-    home.set_shelf(LibraryScreen::embedded(&host()));
-    frames(&mut home, &mut ctx, 60);
-    let mut fx = Outbox::default();
-    home.menu(down(), &mut ctx, &mut fx);
-    home.menu(down(), &mut ctx, &mut fx);
-    assert!(home.shelf().is_some(), "focus went down into the games");
-    frames(&mut home, &mut ctx, 60);
+    let mut bed = under_hosts();
+    pull(&mut bed, -40.0);
+    bed.settle();
+    assert!(bed.screen.shelf().is_some(), "a pull up stays in the games");
+    pull(&mut bed, 2000.0);
+    bed.settle();
+    assert!(bed.screen.shelf().is_none(), "the row has focus again");
 
-    let finger = |kind| Pointer {
-        x: 640.0,
-        y: 500.0,
-        kind,
-    };
-    let pull = |home: &mut HomeScreen, dy: f64| {
-        assert!(home.pan(finger(PointerKind::PanStart { horizontal: false })));
-        assert!(home.pan(finger(PointerKind::Pan { dx: 0.0, dy })));
-        assert!(home.pan(finger(PointerKind::Fling { vx: 0.0, vy: 0.0 })));
-    };
-    pull(&mut home, -40.0);
-    assert!(home.shelf().is_some(), "a pull up stays in the games");
-    frames(&mut home, &mut ctx, 60);
-    pull(&mut home, 80.0);
-    assert!(home.shelf().is_none(), "the row has focus again");
-
-    let hover = |x, y| Pointer {
-        x,
-        y,
-        kind: PointerKind::Move,
-    };
-    home.pointer(hover(640.0, 500.0), &mut ctx, &mut fx);
-    assert!(home.shelf().is_none(), "a cursor resting on the games");
-    frames(&mut home, &mut ctx, 60);
-    home.pointer(hover(200.0, 60.0), &mut ctx, &mut fx);
-    home.pointer(hover(640.0, 500.0), &mut ctx, &mut fx);
-    assert!(home.shelf().is_some(), "back onto the games from the row");
+    let on_games = bed.rect.center();
+    bed.point(on_games, PointerKind::Move);
+    assert!(
+        bed.screen.shelf().is_none(),
+        "a cursor resting on the games"
+    );
+    bed.frames(60);
+    bed.point(Point::new(200.0, 60.0), PointerKind::Move);
+    bed.point(on_games, PointerKind::Move);
+    assert!(
+        bed.screen.shelf().is_some(),
+        "back onto the games from the row"
+    );
 }
 
 /// A pointer reaches a sort pill short of its edge: the pill is 32 dp high and answers on 44,
 /// so a hover 4 dp above it focuses it.
 #[test]
 fn a_hover_just_above_a_pill_focuses_it() {
-    let (mut s, library) = live_shelf();
-    let mut settings = pf_client_core::trust::Settings {
-        library_view: LibraryView::Grid.id().to_string(),
-        ..Default::default()
-    };
-    grid_frames(&mut s, &library, &mut settings, 60, "pill-reach");
-    let pill = (s.hits.iter())
-        .find(|(z, _)| *z == Zone::Bar(1))
-        .expect("the pill is drawn")
-        .1;
-    let hover = Pointer {
-        x: f64::from(pill.center_x()),
-        y: f64::from(pill.top) - 4.0,
-        kind: PointerKind::Move,
-    };
-    let mut fx = Outbox::default();
-    s.pointer(hover, &mut Ctx::test(&mut settings, &library), &mut fx);
-    assert_eq!(s.zone, Zone::Bar(1));
+    let mut bed = tab(LibraryView::Grid);
+    let pill = bed.place("pill 1");
+    let hover = Point::new(pill.center_x(), pill.top - 4.0);
+    bed.point(hover, PointerKind::Move);
+    assert_eq!(bed.zone(), Zone::Bar(1));
 }
 
 /// On a plain grid, Up from row 0 reaches the pills; anywhere else it is a row move.
 #[test]
 fn up_reaches_the_pills_from_the_grids_top_row_only() {
-    let (mut s, library) = plain_shelf();
-    let mut settings = pf_client_core::trust::Settings {
-        library_view: LibraryView::Grid.id().to_string(),
-        ..Default::default()
-    };
-    // This test draws no frame; navigation reads the last drawn column count.
-    s.grid_cols_last = Some(3);
-    press(&mut s, &library, &mut settings, down());
-    assert_eq!(s.view_mode, LibraryView::Grid);
+    let page = LibraryScreen::new(&host()).plain();
+    let mut bed = Bed::of(page, LibraryView::Grid).narrow().list(six());
+    bed.press(go(Down));
     // The desktop tile is a one-tile lead band, so it owns row 0 and the games
     // section restarts at column 0 below it — the same split launchers get.
-    assert_eq!(s.cursor, 1, "down moved a row");
-    press(&mut s, &library, &mut settings, down());
-    assert_eq!(s.cursor, 4, "and a second row inside the games section");
+    assert_eq!(bed.screen.cursor, 1, "down moved a row");
+    bed.press(go(Down));
+    assert_eq!(
+        bed.screen.cursor, 4,
+        "and a second row inside the games section"
+    );
 
-    press(&mut s, &library, &mut settings, up());
-    let (pulse, _) = press(&mut s, &library, &mut settings, up());
+    bed.press(go(Up));
+    let (pulse, _) = bed.press(go(Up));
     assert!(matches!(pulse, Some(MenuPulse::Move)));
-    assert_eq!(s.zone, Zone::Grid, "up out of the second row is a row move");
-    assert_eq!(s.cursor, 0);
+    assert_eq!(
+        bed.at(),
+        (Zone::Grid, 0),
+        "up out of the second row is a row move"
+    );
 
-    press(&mut s, &library, &mut settings, up());
+    bed.press(go(Up));
     assert!(
-        matches!(s.zone, Zone::Bar(_)),
+        matches!(bed.zone(), Zone::Bar(_)),
         "…and from the top row it reaches the pills"
     );
 }
@@ -385,196 +572,152 @@ fn up_reaches_the_pills_from_the_grids_top_row_only() {
 /// the pills, then the edge. Every step is a direction.
 #[test]
 fn the_games_tab_walks_chips_bands_and_grid_as_lines() {
-    let (mut s, library) = live_shelf();
-    let mut settings = pf_client_core::trust::Settings {
-        library_view: LibraryView::Grid.id().to_string(),
-        ..Default::default()
-    };
-    s.grid_cols_last = Some(3);
-    press(&mut s, &library, &mut settings, down());
+    let mut bed = tab(LibraryView::Grid);
+    bed.press(go(Down));
     assert_eq!(
-        s.zone,
+        bed.zone(),
         Zone::Grid,
         "arrival on the Desktops band, Down into the grid"
     );
-    assert_eq!(s.focused().map(|g| g.title.as_str()), Some("Zeta"));
+    assert_eq!(bed.focused().as_deref(), Some("Zeta"));
+    let t = bed.list_now();
     assert!(
-        !s.view
-            .iter()
-            .any(|&i| s.games[i].id == crate::library::DESKTOP_ID),
+        !t.view.iter().any(|&i| t.games[i].id == DESKTOP_ID),
         "the desktop tile left the grid for its band"
     );
-    press(&mut s, &library, &mut settings, down());
-    assert_eq!(s.cursor, 3, "inside the grid, Down is a row");
-    press(&mut s, &library, &mut settings, up());
-    press(&mut s, &library, &mut settings, up());
+    bed.press(go(Down));
+    assert_eq!(bed.screen.cursor, 3, "inside the grid, Down is a row");
+    bed.press(go(Up));
+    bed.press(go(Up));
     assert_eq!(
-        s.zone,
+        bed.zone(),
         Zone::Band { band: 0, item: 0 },
         "the top row hands up"
     );
-    let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+    let (_, fx) = bed.press(Confirm);
     let desk = fx.connect.expect("OK on a desktop tile streams");
     assert_eq!(desk.launch, None, "and launches nothing");
-    press(&mut s, &library, &mut settings, up());
-    assert_eq!(s.zone, Zone::Chip(0));
-    press(&mut s, &library, &mut settings, up());
+    bed.press(go(Up));
+    assert_eq!(bed.zone(), Zone::Chip(0));
+    bed.press(go(Up));
     assert!(
-        matches!(s.zone, Zone::Bar(_)),
+        matches!(bed.zone(), Zone::Bar(_)),
         "Up from the chips reaches the pills"
     );
-    let (pulse, _) = press(&mut s, &library, &mut settings, up());
+    let (pulse, _) = bed.press(go(Up));
     assert!(matches!(pulse, Some(MenuPulse::Boundary)), "then the tabs");
-    press(&mut s, &library, &mut settings, down());
-    assert_eq!(s.zone, Zone::Chip(0), "and Down comes back");
+    bed.press(go(Down));
+    assert_eq!(bed.zone(), Zone::Chip(0), "and Down comes back");
     // The host pill opens Host and profile; Customize sits beside it.
-    let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+    let (_, fx) = bed.press(Confirm);
     assert!(matches!(
         fx.nav,
-        Some(crate::screens::Nav::Push(ref screen)) if matches!(**screen, Screen::Profiles(_))
+        Some(Nav::Push(ref screen)) if matches!(**screen, Screen::Profiles(_))
     ));
-    press(&mut s, &library, &mut settings, right());
-    let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+    bed.press(go(Right));
+    let (_, fx) = bed.press(Confirm);
     assert!(matches!(
         fx.nav,
-        Some(crate::screens::Nav::Push(ref screen)) if matches!(**screen, Screen::Customize(_))
+        Some(Nav::Push(ref screen)) if matches!(**screen, Screen::Customize(_))
     ));
-}
-
-/// One notch of the wheel over the screen.
-fn wheel(
-    s: &mut LibraryScreen,
-    library: &LibraryShared,
-    settings: &mut pf_client_core::trust::Settings,
-    up: bool,
-) {
-    let p = Pointer {
-        x: 640.0,
-        y: 400.0,
-        kind: PointerKind::Scroll { up },
-    };
-    s.pointer(p, &mut Ctx::test(settings, library), &mut Outbox::default());
 }
 
 /// The wheel goes where Up and Down go: from a band it moves the focus a line, inside the
 /// grid a row, and from the grid's top row back up to the band and the lines above it.
 #[test]
 fn the_wheel_follows_the_focus_across_the_lines() {
-    let (mut s, library) = live_shelf();
-    let mut settings = pf_client_core::trust::Settings {
-        library_view: LibraryView::Grid.id().to_string(),
-        ..Default::default()
-    };
-    s.view_mode = LibraryView::Grid;
-    s.grid_cols_last = Some(3);
-    s.place_zone(&Ctx::test(&mut settings, &library));
+    let mut bed = tab(LibraryView::Grid);
     let desktops = Zone::Band { band: 0, item: 0 };
-    assert_eq!(s.zone, desktops, "focus arrives on the Desktops band");
+    assert_eq!(bed.zone(), desktops, "focus arrives on the Desktops band");
 
-    wheel(&mut s, &library, &mut settings, false);
-    assert_eq!((s.zone, s.cursor), (Zone::Grid, 0), "down from the band");
-    wheel(&mut s, &library, &mut settings, false);
-    assert_eq!((s.zone, s.cursor), (Zone::Grid, 3), "down a row");
-    wheel(&mut s, &library, &mut settings, true);
-    wheel(&mut s, &library, &mut settings, true);
-    assert_eq!(s.zone, desktops, "up from the grid's top row");
-    wheel(&mut s, &library, &mut settings, true);
-    assert_eq!(s.zone, Zone::Chip(0), "up from the band");
+    bed.wheel(false);
+    assert_eq!(bed.at(), (Zone::Grid, 0), "down from the band");
+    bed.wheel(false);
+    assert_eq!(bed.at(), (Zone::Grid, 3), "down a row");
+    bed.wheel(true);
+    bed.wheel(true);
+    assert_eq!(bed.zone(), desktops, "up from the grid's top row");
+    bed.wheel(true);
+    assert_eq!(bed.zone(), Zone::Chip(0), "up from the band");
 }
 
 /// On the coverflow the wheel walks the covers, one a notch.
 #[test]
 fn the_wheel_walks_the_shelfs_covers() {
-    let (mut s, library) = plain_shelf();
-    let mut settings = shelf_settings();
-    s.place_zone(&Ctx::test(&mut settings, &library));
-    assert_eq!((s.zone, s.cursor), (Zone::Grid, 0));
-    wheel(&mut s, &library, &mut settings, false);
-    wheel(&mut s, &library, &mut settings, false);
-    wheel(&mut s, &library, &mut settings, true);
-    assert_eq!((s.zone, s.cursor), (Zone::Grid, 1));
+    let mut bed = plain_shelf();
+    assert_eq!(bed.at(), (Zone::Grid, 0));
+    bed.wheel(false);
+    bed.wheel(false);
+    bed.wheel(true);
+    assert_eq!(bed.at(), (Zone::Grid, 1));
 }
 
 /// The shelf is the Games section's other arrangement: the tab keeps its rows, and the
 /// coverflow is one line — Left and Right walk it, Up and Down leave it.
 #[test]
 fn the_shelf_is_one_line_among_the_tabs_rows() {
-    let (mut s, library) = live_shelf();
-    let mut settings = shelf_settings();
-    press(&mut s, &library, &mut settings, down());
+    let mut bed = tab(LibraryView::Shelf);
+    bed.press(go(Down));
     assert_eq!(
-        s.zone,
+        bed.zone(),
         Zone::Grid,
         "Down from the Desktops band enters the shelf"
     );
-    press(&mut s, &library, &mut settings, right());
-    assert_eq!(s.cursor, 1, "Right walks the covers");
-    let (pulse, _) = press(&mut s, &library, &mut settings, down());
+    bed.press(go(Right));
+    assert_eq!(bed.screen.cursor, 1, "Right walks the covers");
+    let (pulse, _) = bed.press(go(Down));
     assert!(
         matches!(pulse, Some(MenuPulse::Boundary)),
         "nothing below the shelf"
     );
-    press(&mut s, &library, &mut settings, up());
-    assert_eq!(s.zone, Zone::Band { band: 0, item: 0 });
-    assert_eq!(s.cursor, 1, "and the shelf keeps its place");
+    bed.press(go(Up));
+    assert_eq!(bed.zone(), Zone::Band { band: 0, item: 0 });
+    assert_eq!(bed.screen.cursor, 1, "and the shelf keeps its place");
 }
 
 /// A failed list keeps the chips and the Desktops row, with Retry where the field was.
 /// Focus lands on Retry; Up walks to the tabs. A drilled shelf has only the button.
 #[test]
 fn a_failed_list_offers_retry_and_a_way_up() {
-    crate::screens::settings::tests::fake_home();
-    let library = LibraryShared::default();
-    library.set_phase(
-        &library.req(),
-        LibraryPhase::Error {
-            title: "Couldn't load the library".into(),
-            body: "The host refused.".into(),
-            can_retry: true,
-        },
-    );
-    let mut settings = pf_client_core::trust::Settings::default();
-    let mut s = LibraryScreen::new(&host());
-    let (pulse, _) = press(&mut s, &library, &mut settings, right());
+    let fails = |s: LibraryScreen| {
+        let mut bed = Bed::of(s, LibraryView::Grid);
+        bed.library
+            .set_phase(&bed.library.req(), failed("The host refused."));
+        bed.frames(1);
+        bed
+    };
+    let mut bed = fails(LibraryScreen::new(&host()));
+    let (pulse, _) = bed.press(go(Right));
     assert!(matches!(pulse, Some(MenuPulse::Boundary)));
-    assert_eq!(s.zone, Zone::State, "focus lands on Retry");
-    assert!(hint_keys(&s, &library, &mut settings).contains(&HintKey::Confirm));
-    press(&mut s, &library, &mut settings, up());
+    assert_eq!(bed.zone(), Zone::State, "focus lands on Retry");
+    assert!(bed.hints().contains(&HintKey::Confirm));
+    bed.press(go(Up));
     assert_eq!(
-        s.zone,
+        bed.zone(),
         Zone::Band { band: 0, item: 0 },
         "the desk still streams"
     );
-    press(&mut s, &library, &mut settings, up());
-    assert_eq!(s.zone, Zone::Chip(0));
-    let (pulse, _) = press(&mut s, &library, &mut settings, up());
+    bed.press(go(Up));
+    assert_eq!(bed.zone(), Zone::Chip(0));
+    let (pulse, _) = bed.press(go(Up));
     assert!(
         matches!(pulse, Some(MenuPulse::Boundary)),
         "the tabs are one more Up"
     );
-    press(&mut s, &library, &mut settings, down());
-    press(&mut s, &library, &mut settings, down());
-    let (pulse, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+    bed.press(go(Down));
+    bed.press(go(Down));
+    let (pulse, fx) = bed.press(Confirm);
     assert!(matches!(pulse, Some(MenuPulse::Confirm)));
     assert!(
         matches!(fx.cmds.as_slice(), [ConsoleCmd::FetchLibrary { .. }]),
         "Retry fetches again"
     );
 
-    let mut s = LibraryScreen::new(&host());
-    s.all_titles();
-    library.set_phase(
-        &library.req(),
-        LibraryPhase::Error {
-            title: "Couldn't load the library".into(),
-            body: "The host refused.".into(),
-            can_retry: true,
-        },
-    );
-    let (pulse, _) = press(&mut s, &library, &mut settings, up());
+    let mut bed = fails(LibraryScreen::new(&host()).plain());
+    let (pulse, _) = bed.press(go(Up));
     assert!(matches!(pulse, Some(MenuPulse::Boundary)));
-    assert_eq!(s.zone, Zone::State);
-    let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+    assert_eq!(bed.zone(), Zone::State);
+    let (_, fx) = bed.press(Confirm);
     assert!(!fx.cmds.is_empty());
 }
 
@@ -582,42 +725,26 @@ fn a_failed_list_offers_retry_and_a_way_up() {
 /// button stands the same air for a line of two rows as for one, at 1280 and at 710 dp.
 #[test]
 fn a_wrapped_state_line_keeps_its_air_over_the_button() {
-    let fonts = crate::theme::build_fonts().unwrap();
     let short = "The host didn't answer.";
     let long = "The host didn't answer. Check that it is awake, on this network, and that \
                 nothing between the two blocks the ports it listens on.";
     // The line's height and the air under it to the button, px.
-    let laid = |body: &str, width: i32| -> (f32, f32) {
-        crate::screens::settings::tests::fake_home();
-        let library = LibraryShared::default();
-        let error = LibraryPhase::Error {
-            title: "Couldn't load the library".into(),
-            body: body.into(),
-            can_retry: true,
-        };
-        library.set_phase(&library.req(), error);
-        let mut settings = pf_client_core::trust::Settings::default();
-        let mut s = LibraryScreen::new(&host());
-        let mut surface = skia_safe::surfaces::raster_n32_premul((width, 800)).unwrap();
-        let rect = Rect::from_xywh(0.0, 0.0, width as f32, 800.0);
-        let mut frame = |s: &mut LibraryScreen| {
-            let ctx = &mut Ctx::test(&mut settings, &library);
-            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
-        };
-        for _ in 0..60 {
-            frame(&mut s);
-        }
+    let laid = |body: &str, width: f32| -> (f32, f32) {
+        let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid);
+        bed.rect = Rect::from_wh(width, 800.0);
+        bed.library.set_phase(&bed.library.req(), failed(body));
+        bed.frames(60);
         crate::textprobe::begin();
-        frame(&mut s);
+        bed.frames(1);
         let runs = crate::textprobe::end();
         let line = runs
             .iter()
             .find(|r| r.text == body)
             .expect("the line is drawn");
-        let button = s.grid.borrow().rect(games::state_id()).expect("Retry");
+        let button = bed.place("state");
         (line.y1 - line.y0, button.top - line.y1)
     };
-    for width in [1280, 710] {
+    for width in [1280.0, 710.0] {
         let (one, air) = laid(short, width);
         let (two, wrapped_air) = laid(long, width);
         assert!(
@@ -635,23 +762,31 @@ fn a_wrapped_state_line_keeps_its_air_over_the_button() {
 /// While the list loads the tab's Desktops row holds focus, and Up still leaves.
 #[test]
 fn a_loading_list_keeps_focus_on_the_desktops_row() {
-    crate::screens::settings::tests::fake_home();
-    let library = LibraryShared::default();
-    let mut settings = pf_client_core::trust::Settings::default();
-    let mut s = LibraryScreen::new(&host());
-    let (pulse, _) = press(&mut s, &library, &mut settings, down());
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid);
+    bed.frames(1);
+    let (pulse, _) = bed.press(go(Down));
     assert!(matches!(pulse, Some(MenuPulse::Boundary)));
-    assert_eq!(s.zone, Zone::Band { band: 0, item: 0 });
-    press(&mut s, &library, &mut settings, up());
-    let (pulse, _) = press(&mut s, &library, &mut settings, up());
+    assert_eq!(bed.zone(), Zone::Band { band: 0, item: 0 });
+    bed.press(go(Up));
+    let (pulse, _) = bed.press(go(Up));
     assert!(matches!(pulse, Some(MenuPulse::Boundary)));
-    assert_eq!(s.zone, Zone::Chip(0));
+    assert_eq!(bed.zone(), Zone::Chip(0));
 }
 
-/// One band, or a search's shelf.
-#[derive(Clone, Copy, Debug)]
+/// What a row holds of the list, by title.
+fn held(titles: &Titles, bands: &[games::Band], section: Section) -> Vec<String> {
+    let items = bands.iter().filter(|b| b.section == section);
+    let named = items.flat_map(|b| b.items.iter()).map(|it| match it {
+        games::Item::Game(i) => titles.games[*i].title.clone(),
+        games::Item::Desktop(h) => h.name.clone(),
+        games::Item::Collection(c) => titles.collections[*c].label.clone(),
+    });
+    named.collect()
+}
+
+#[derive(Debug)]
 enum Ask {
-    Band(crate::library::Section),
+    Band(Section),
     Search(&'static str),
 }
 
@@ -660,9 +795,6 @@ enum Ask {
 /// `pf_client_core::library_rows` keeps the same table for the desktop shells.
 #[test]
 fn each_band_holds_what_the_table_says() {
-    use crate::library::Section;
-    crate::screens::settings::tests::fake_home();
-    let library = LibraryShared::default();
     let mut list = games(&[
         ("Steam", None),
         ("Heroic", None),
@@ -679,7 +811,6 @@ fn each_band_holds_what_the_table_says() {
             ..Default::default()
         });
     }
-    library.set_games(&library.req(), list);
     // The sort, the Games row on, what is asked, the titles it holds.
     let table: [(&str, bool, Ask, &[&str]); 7] = [
         (
@@ -712,33 +843,24 @@ fn each_band_holds_what_the_table_says() {
     ];
     for (sort, games_on, ask, want) in table {
         let mut s = LibraryScreen::new(&host());
-        s.sync(&library);
-        let mut settings = pf_client_core::trust::Settings {
-            library_sort: sort.into(),
-            library_sections: if games_on { "" } else { "-games" }.into(),
-            ..Default::default()
-        };
-        for id in ["g0", "g1", "g2", "g5"] {
-            crate::library::toggle_favorite(&mut settings, &s.host.fp_hex, id);
+        if let Ask::Search(q) = ask {
+            s.set_query(q);
         }
-        s.adopt_settings(&Ctx::test(&mut settings, &library));
-        let held: Vec<usize> = match ask {
-            Ask::Band(section) => {
-                let (bands, _) = s.bands(&Ctx::test(&mut settings, &library));
-                (bands.into_iter().filter(|b| b.section == section))
-                    .flat_map(|b| b.items)
-                    .filter_map(|it| match it {
-                        games::Item::Game(i) => Some(i),
-                        _ => None,
-                    })
-                    .collect()
-            }
-            Ask::Search(q) => {
-                s.set_query(q);
-                s.view.clone()
+        let mut bed = Bed::of(s, LibraryView::Grid);
+        bed.library.set_games(&bed.library.req(), list.clone());
+        bed.settings.library_sort = sort.into();
+        bed.settings.library_sections = if games_on { "" } else { "-games" }.into();
+        for id in ["g0", "g1", "g2", "g5"] {
+            crate::library::toggle_favorite(&mut bed.settings, &host().fp_hex, id);
+        }
+        let s = bed.with(|s, ctx, _| s.stack(ctx));
+        let got: Vec<String> = match ask {
+            Ask::Band(section) => held(&s.titles, &s.bands, section),
+            Ask::Search(_) => {
+                let at = s.titles.view.iter();
+                at.map(|&i| s.titles.games[i].title.clone()).collect()
             }
         };
-        let got: Vec<&str> = held.iter().map(|&i| s.games[i].title.as_str()).collect();
         assert_eq!(got, want, "{sort}, Games row {games_on}, {ask:?}");
     }
 }
@@ -747,8 +869,6 @@ fn each_band_holds_what_the_table_says() {
 /// newest first and skips what was never played.
 #[test]
 fn a_band_holds_its_titles_out_of_the_grid_only_while_it_shows() {
-    crate::screens::settings::tests::fake_home();
-    let library = LibraryShared::default();
     let mut list = games(&[
         ("Steam", None),
         ("Old", None),
@@ -764,120 +884,85 @@ fn a_band_holds_its_titles_out_of_the_grid_only_while_it_shows() {
     };
     list[1].stats = played(5);
     list[2].stats = played(9);
-    library.set_games(&library.req(), list);
-    let mut s = LibraryScreen::new(&host());
-    s.sync(&library);
-    let mut settings = pf_client_core::trust::Settings::default();
-    let titles = |s: &LibraryScreen, band: &games::Band| -> Vec<String> {
-        (band.items.iter())
-            .map(|it| match it {
-                games::Item::Game(i) => s.games[*i].title.clone(),
-                games::Item::Desktop(h) => h.name.clone(),
-                games::Item::Collection(c) => s.collections[*c].label.clone(),
-            })
-            .collect()
-    };
-    s.adopt_settings(&Ctx::test(&mut settings, &library));
-    let (bands, before) = s.bands(&Ctx::test(&mut settings, &library));
-    let sections: Vec<_> = bands.iter().map(|b| b.section).collect();
-    use crate::library::Section;
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid);
+    bed.library.set_games(&bed.library.req(), list);
+    let s = bed.with(|s, ctx, _| s.stack(ctx));
+    let above = s.lines.iter().take_while(|l| **l != Line::Grid);
+    let above: Vec<Section> = above
+        .filter_map(|l| match l {
+            Line::Band(b) => Some(s.bands[*b].section),
+            _ => None,
+        })
+        .collect();
     assert_eq!(
-        sections,
-        vec![Section::Desktops, Section::Recent, Section::Launchers]
-    );
-    assert_eq!(
-        before, 3,
+        above,
+        [Section::Desktops, Section::Recent, Section::Launchers],
         "all three sit above the grid, favorites hidden empty"
     );
-    assert_eq!(titles(&s, &bands[1]), vec!["New", "Old"]);
-    assert!(!s.view.iter().any(|&i| s.games[i].launcher));
+    assert_eq!(s.bands.len(), 3);
+    assert_eq!(held(&s.titles, &s.bands, Section::Recent), ["New", "Old"]);
+    let leads = |t: &Titles| t.view.iter().any(|&i| t.games[i].leads());
+    assert!(!leads(&s.titles));
 
-    settings.library_sections = "-launchers,-desktops".into();
-    s.adopt_settings(&Ctx::test(&mut settings, &library));
-    let (bands, _) = s.bands(&Ctx::test(&mut settings, &library));
-    assert!(bands
-        .iter()
-        .all(|b| !matches!(b.section, Section::Launchers | Section::Desktops)));
+    bed.settings.library_sections = "-launchers,-desktops".into();
+    let s = bed.with(|s, ctx, _| s.stack(ctx));
+    let off = |b: &games::Band| matches!(b.section, Section::Launchers | Section::Desktops);
+    assert!(!s.bands.iter().any(off));
     assert!(
-        !s.view.iter().any(|&i| s.games[i].leads()),
+        !leads(&s.titles),
         "switched off, the launchers and the desktop stay off"
     );
-    assert!(!s.view.is_empty(), "the titles still fill the grid");
+    assert!(!s.titles.view.is_empty(), "the titles still fill the grid");
 }
 
 /// The Running row leads every stored order with this device's own games. It comes in above
 /// the focus without taking it, and hands the focus down when its game ends.
 #[test]
 fn the_running_row_leads_and_leaves_the_focus_where_it_is() {
-    use crate::library::Section;
-    crate::screens::settings::tests::fake_home();
-    let library = LibraryShared::default();
-    library.set_games(&library.req(), games(&[("Own", None), ("Other", None)]));
-    let mut s = LibraryScreen::new(&host());
-    let mut settings = pf_client_core::trust::Settings {
-        library_sections: "games,desktops".into(),
-        ..Default::default()
-    };
-    let up = |id: &str, endable| pf_client_core::library::RunningGame {
-        app_id: Some(id.into()),
-        title: String::new(),
-        state: "running".into(),
-        awaiting_window: false,
-        session_id: None,
-        endable,
-        plane: String::new(),
-        outcome: None,
-    };
-    let mut frame = |s: &mut LibraryScreen| {
-        let ctx = Ctx::test(&mut settings, &library);
-        s.sync(&library);
-        s.adopt_settings(&ctx);
-        let (bands, _) = s.place_zone(&ctx);
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid);
+    bed.settings.library_sections = "games,desktops".into();
+    let mut bed = bed.list(games(&[("Own", None), ("Other", None)]));
+    let up = |bed: &mut Bed, up: &[_]| {
+        bed.library.set_running(up);
+        bed.frames(1);
+        let s = bed.with(|s, ctx, _| s.stack(ctx));
         let on = match s.zone {
-            Zone::Band { band, .. } => Some(bands[band].section),
+            Zone::Band { band, .. } => Some(s.bands[band].section),
             _ => None,
         };
-        (bands, on)
+        let sections: Vec<_> = s.bands.iter().map(|b| b.section).collect();
+        (sections, held(&s.titles, &s.bands, Section::Running), on)
     };
-    let sections = |bands: &[games::Band]| bands.iter().map(|b| b.section).collect::<Vec<_>>();
+    let (sections, ..) = up(&mut bed, &[running("g1", false)]);
+    assert_eq!(sections, [Section::Desktops], "another device's game");
 
-    library.set_running(&[up("g1", false)]);
-    let (bands, _) = frame(&mut s);
-    assert_eq!(
-        sections(&bands),
-        [Section::Desktops],
-        "another device's game"
-    );
-
-    s.zone = Zone::Band { band: 0, item: 0 };
-    frame(&mut s);
-    library.set_running(&[up("g0", true), up("g1", false)]);
-    let (bands, on) = frame(&mut s);
-    assert_eq!(sections(&bands), [Section::Running, Section::Desktops]);
+    bed.press(go(Down));
+    let own = [running("g0", true), running("g1", false)];
+    let (sections, leads, on) = up(&mut bed, &own);
+    assert_eq!(sections, [Section::Running, Section::Desktops]);
     assert_eq!(on, Some(Section::Desktops), "the focus stays on its row");
-    assert!(matches!(bands[0].items[..], [games::Item::Game(i)] if s.games[i].id == "g0"));
+    assert_eq!(leads, ["Own"]);
 
-    s.zone = Zone::Band { band: 0, item: 0 };
-    frame(&mut s);
-    library.set_running(&[]);
-    let (bands, on) = frame(&mut s);
-    assert_eq!(sections(&bands), [Section::Desktops]);
+    bed.press(go(Up));
+    bed.press(go(Up));
+    assert_eq!(bed.zone(), Zone::Band { band: 0, item: 0 });
+    let (sections, _, on) = up(&mut bed, &[]);
+    assert_eq!(sections, [Section::Desktops]);
     assert_eq!(on, None, "the grid stood under it");
 }
 
 #[test]
 fn the_legend_swaps_with_the_focus() {
-    let (mut s, library) = plain_shelf();
-    let mut settings = shelf_settings();
-    let field = hint_keys(&s, &library, &mut settings);
+    let mut bed = plain_shelf();
+    let field = bed.hints();
     assert!(field.contains(&HintKey::Confirm) && field.contains(&HintKey::Secondary));
     assert!(
         !field.contains(&HintKey::Up),
         "the pills are in sight, not a hint"
     );
 
-    press(&mut s, &library, &mut settings, up());
-    let pills = hint_keys(&s, &library, &mut settings);
+    bed.press(go(Up));
+    let pills = bed.hints();
     assert!(pills.contains(&HintKey::Confirm) && pills.contains(&HintKey::Back));
     assert!(
         !pills.contains(&HintKey::Secondary),
@@ -890,69 +975,82 @@ fn the_legend_swaps_with_the_focus() {
     );
 }
 
-/// A plain shelf in its art wait draws a spinner, so it offers no pills to walk onto.
+/// A drilled shelf over [`six`] at 10 s, without art, its clock standing between frames.
+fn waiting_shelf() -> Bed {
+    let mut bed = Bed::of(LibraryScreen::new(&host()).plain(), LibraryView::Shelf);
+    bed.library.set_games(&bed.library.req(), six());
+    (bed.t, bed.dt) = (10.0, 0.0);
+    bed.frames(1);
+    bed
+}
+
+/// A plain shelf in its art wait draws a spinner, so it offers no pills to walk onto. OK plays the
+/// title it opens on.
 #[test]
 fn a_plain_shelf_offers_no_pills_until_its_field_shows() {
-    let (mut s, library) = plain_shelf();
-    s.entrance_armed = false;
-    let mut settings = shelf_settings();
-    let (pulse, _) = press(&mut s, &library, &mut settings, up());
+    let mut bed = waiting_shelf();
+    let (pulse, _) = bed.press(go(Up));
     assert!(matches!(pulse, Some(MenuPulse::Boundary)));
-    assert_eq!(s.zone, Zone::Grid);
+    assert_eq!(bed.zone(), Zone::Grid);
+    let (_, fx) = bed.press(Confirm);
+    assert!(fx.connect.is_some());
 }
 
-/// List landed, no art yet.
-fn waiting_shelf() -> LibraryScreen {
-    let mut s = LibraryScreen::new(&host());
-    s.phase = LibraryPhase::Ready;
-    s.games = std::sync::Arc::new(
-        (0..6)
-            .map(|i| LibraryGame {
-                id: format!("g{i}"),
-                title: format!("Game {i}"),
-                store: "steam".into(),
-                ..Default::default()
-            })
-            .collect(),
-    );
-    s.recollate();
-    s
-}
-
-/// Unarmed `None` is not settled. First draw is entrance frame 1 (fade 0).
+/// No card shows before the arrival begins, and in its first frame each is still unseen. Without
+/// art that is 400 ms after the list came.
 #[test]
 fn a_shelf_is_hidden_until_its_entrance_begins_not_settled() {
-    let mut s = waiting_shelf();
-    s.arm_entrance(10.0, false);
-    assert!(!s.entrance_armed, "armed with nothing to show");
-    for steps in 0..s.len() {
-        let at = s.entrance_at(steps, 10.0);
+    let mut bed = waiting_shelf();
+    let shown = |bed: &mut Bed, steps: usize| {
+        let cards = bed.with(|s, ctx, _| s.props(ctx).cards);
+        cards.arrived(steps, bed.t)
+    };
+    assert!(!bed.arrives(), "armed with nothing to show");
+    for steps in 0..bed.screen.len_for_test() {
+        let at = shown(&mut bed, steps);
         assert_eq!(
             (at.travel, at.fade),
             (0.0, 0.0),
             "card {steps} was drawn before the entrance began"
         );
     }
-    s.arm_entrance(10.39, false);
-    assert!(!s.entrance_armed, "the deadline is 400 ms");
+    bed.t = 10.39;
+    bed.frames(1);
+    assert!(!bed.arrives(), "the deadline is 400 ms");
 
-    s.arm_entrance(10.4, false);
-    assert!(s.entrance_armed);
-    assert_eq!(s.entrance_at(0, 10.4).fade, 0.0, "the shelf flashed");
+    bed.t = 10.4;
+    bed.frames(1);
+    assert!(bed.arrives());
+    assert_eq!(shown(&mut bed, 0).fade, 0.0, "the shelf flashed");
 
-    s.entrance = None;
-    assert_eq!(s.entrance_at(3, 99.0), EntranceAt::SETTLED);
+    bed.t = 99.0;
+    assert_eq!(shown(&mut bed, 3), EntranceAt::SETTLED);
 }
 
 #[test]
 fn decoded_art_arms_the_entrance_without_waiting_out_the_deadline() {
-    let mut s = waiting_shelf();
-    s.arm_entrance(4.0, false);
-    assert!(!s.entrance_armed);
-    let mut surface = skia_safe::surfaces::raster_n32_premul((2, 2)).expect("2×2 raster");
-    s.covers.art.insert("g1".into(), surface.image_snapshot());
-    s.arm_entrance(4.05, false);
-    assert!(s.entrance_armed, "a decoded poster is the whole point");
+    let mut bed = waiting_shelf();
+    assert!(!bed.arrives());
+    hold(&mut bed, "g1", poster());
+    bed.t = 10.05;
+    bed.frames(1);
+    assert!(bed.arrives(), "a decoded poster is the whole point");
+}
+
+#[test]
+fn a_cover_already_at_cache_size_decodes_here_with_mips() {
+    let mut surface = skia_safe::surfaces::raster_n32_premul((60, 90)).unwrap();
+    surface
+        .canvas()
+        .clear(skia_safe::Color::from_rgb(200, 40, 40));
+    let png = surface
+        .image_snapshot()
+        .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
+        .unwrap();
+    let img = decode_poster(png.as_bytes(), 1.0).expect("decodes");
+    assert_eq!((img.width(), img.height()), (60, 90));
+    assert!(!img.is_lazy_generated());
+    assert!(img.has_mipmaps());
 }
 
 /// Stamp after draw. Arrival-order LRU drops the neighbourhood the cursor is in.
@@ -1097,344 +1195,209 @@ fn never_drawn_posters_are_evicted_before_merely_old_ones() {
     assert!(dropped.contains(&"g9".to_string()));
 }
 
-/// 200 titles in the grid, the desktop tile leading them.
-fn long_grid() -> (
-    LibraryScreen,
-    LibraryShared,
-    pf_client_core::trust::Settings,
-) {
-    crate::screens::settings::tests::fake_home();
-    let library = LibraryShared::default();
-    let titles: Vec<String> = (0..200).map(|i| format!("Title {i:03}")).collect();
-    let spec: Vec<(&str, Option<&str>)> = titles.iter().map(|t| (t.as_str(), None)).collect();
-    library.set_games(&library.req(), games(&spec));
-    let mut s = LibraryScreen::new(&host());
-    // A drilled shelf's plain grid: no sections above.
-    s.all_titles();
-    s.sync(&library);
-    s.entrance_armed = true;
-    let settings = pf_client_core::trust::Settings {
-        library_view: LibraryView::Grid.id().to_string(),
-        ..Default::default()
-    };
-    (s, library, settings)
-}
-
-/// Frames at 60 Hz; the drawn cells' indices. `PF_GRID_DUMP=<dir>` also writes the frame.
-fn grid_frames(
-    s: &mut LibraryScreen,
-    library: &LibraryShared,
-    settings: &mut pf_client_core::trust::Settings,
-    frames: usize,
-    name: &str,
-) -> Vec<usize> {
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let rect = Rect::from_xywh(0.0, 0.0, 1280.0, 800.0);
-    for _ in 0..frames {
-        surface
-            .canvas()
-            .clear(skia_safe::Color4f::new(0.0, 0.0, 0.0, 1.0));
-        s.render(
-            surface.canvas(),
-            rect,
-            1.0,
-            1.0 / 60.0,
-            &fonts,
-            &mut Ctx::test(settings, library),
-        );
-    }
-    if let Ok(dir) = std::env::var("PF_GRID_DUMP") {
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, None)
-            .expect("png");
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).expect("write");
-    }
-    (0..s.geom.len())
-        .filter(|i| !s.geom[*i].is_empty())
-        .collect()
-}
-
 #[test]
 fn a_long_grid_draws_only_the_rows_in_view() {
-    let (mut s, library, mut settings) = long_grid();
-    let drawn = grid_frames(&mut s, &library, &mut settings, 60, "grid-top");
+    let mut bed = long_grid();
+    let drawn = bed.cards();
     assert_eq!(drawn.first(), Some(&0), "the desktop tile");
     assert!(drawn.len() < 40, "a screenful, not the library: {drawn:?}");
     assert!(!drawn.contains(&200));
 
-    s.cursor = 57;
-    s.seat_grid_col();
-    let drawn = grid_frames(&mut s, &library, &mut settings, 90, "grid-mid");
+    bed.go_to(57);
+    bed.settle();
+    let drawn = bed.cards();
     assert!(drawn.contains(&57) && !drawn.contains(&0), "{drawn:?}");
 
-    s.cursor = 200;
-    s.seat_grid_col();
-    let drawn = grid_frames(&mut s, &library, &mut settings, 90, "grid-end");
+    bed.go_to(200);
+    bed.settle();
+    let drawn = bed.cards();
     assert_eq!(drawn.last(), Some(&200), "the last title in view");
     assert!(drawn.len() < 40, "{drawn:?}");
 }
 
-/// With no band to run under, the grid stops at its rect: a card cut by the rect's top takes
+/// Where nothing blurs what lies under the tabs, the page stops at its top: a card cut there takes
 /// the pointer on its drawn part alone.
 #[test]
 fn a_card_cut_by_the_grid_top_takes_no_pointer_above_it() {
     crate::blur::set_style_override(Some(crate::blur::Style::Off));
-    let (mut s, library, mut settings) = long_grid();
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 1000)).unwrap();
-    let rect = Rect::from_xywh(0.0, 300.0, 1280.0, 600.0);
-    let mut frame = |s: &mut LibraryScreen, frames: usize| {
-        for _ in 0..frames {
-            let mut ctx = Ctx::test(&mut settings, &library);
-            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
-        }
-    };
-    s.cursor = 57;
-    s.seat_grid_col();
-    frame(&mut s, 90);
-    // Scroll the top row of whole cards half out over the rect's top.
-    let whole = (0..s.geom.len())
-        .filter(|&i| !s.geom[i].is_empty() && s.geom[i].top >= rect.top)
-        .min_by(|&a, &b| s.geom[a].top.total_cmp(&s.geom[b].top))
+    let mut bed = long_grid();
+    bed.rect = Rect::from_xywh(0.0, 300.0, 1280.0, 500.0);
+    bed.go_to(57);
+    bed.settle();
+    // Scroll the top row of whole cards half out over the page's top.
+    let cards = bed.cards().into_iter().map(|i| (i, bed.card(i).unwrap()));
+    let whole = cards.filter(|(_, r)| r.top >= bed.rect.top);
+    let (i, card) = whole
+        .min_by(|a, b| a.1.top.total_cmp(&b.1.top))
         .expect("a whole card");
-    let grid = Id::new(GRID, 0);
-    let shift = s.geom[whole].top - rect.top + s.geom[whole].height() / 2.0;
-    let offset = s.grid.get_mut().offset(grid) + shift;
-    s.follow = false;
-    s.grid.get_mut().set_offset(grid, offset);
-    frame(&mut s, 1);
+    let by = card.top - bed.rect.top + card.height() / 2.0;
+    let at = bed.rect.center();
+    bed.point(at, PointerKind::PanStart { horizontal: false });
+    let dy = -f64::from(by);
+    bed.point(at, PointerKind::Pan { dx: 0.0, dy });
+    bed.point(at, PointerKind::Fling { vx: 0.0, vy: 0.0 });
+    bed.frames(1);
     crate::blur::set_style_override(None);
-    let cut = s.geom[whole];
-    assert!(cut.top < rect.top && cut.bottom > rect.top, "{cut:?}");
-    let mut ctx = Ctx::test(&mut settings, &library);
-    let mut fx = Outbox::default();
+    let cut = bed.card(i).expect("half of it shows");
+    assert!(cut.top < 300.0 && cut.bottom > 300.0, "{cut:?}");
     for kind in [PointerKind::Move, PointerKind::Press] {
-        let p = Pointer {
-            x: f64::from(cut.center_x()),
-            y: f64::from(rect.top - 4.0),
-            kind,
-        };
-        assert!(!s.pointer(p, &mut ctx, &mut fx), "{kind:?}");
+        let above = Point::new(cut.center_x(), 296.0);
+        assert!(!bed.point(above, kind), "{kind:?}");
     }
-    assert_eq!(s.cursor, 57);
+    assert_eq!(bed.screen.cursor, 57);
 }
 
 /// The covers asked for from the frames' stamps are the ones a look at every title finds.
 #[test]
 fn the_stamps_ask_for_what_every_title_would() {
-    let (mut s, library, mut settings) = long_grid();
-    grid_frames(&mut s, &library, &mut settings, 10, "stamps-top");
-    s.cursor = 120;
-    s.seat_grid_col();
-    grid_frames(&mut s, &library, &mut settings, 2, "stamps-mid");
-    s.keep_cover("g7");
-    let stamped = s.covers.art_wanted(&s.games, &s.view);
+    fn agrees(bed: &mut Bed, when: &str) -> Vec<String> {
+        let stamped = bed.wanted();
+        let from = |bed: &mut Bed, at| {
+            let covers = &mut bed.screen.state_mut().covers;
+            std::mem::replace(&mut covers.stamps_from, at)
+        };
+        let had = from(bed, u64::MAX);
+        assert_eq!(stamped, bed.wanted(), "{when}");
+        from(bed, had);
+        stamped
+    }
+    let mut bed = long_grid();
+    bed.go_to(120);
+    bed.frames(2);
+    bed.screen.state_mut().keep_cover("g7");
+    let stamped = agrees(&mut bed, "on the way");
     assert!(stamped.contains(&"g7".to_string()), "{stamped:?}");
-    s.covers.stamps_from = u64::MAX;
-    assert_eq!(stamped, s.covers.art_wanted(&s.games, &s.view));
 
     // A title that starts leads the list, so every index moves. The frames after the re-sort
     // ask for the same covers as the full look, the ones with stamps from before it included.
-    library.set_running(&[pf_client_core::library::RunningGame {
-        app_id: Some("g150".into()),
-        title: String::new(),
-        state: "running".into(),
-        awaiting_window: false,
-        session_id: None,
-        endable: false,
-        plane: String::new(),
-        outcome: None,
-    }]);
-    s.sync(&library);
+    let had = bed.screen.covers.stamps_from;
+    bed.library.set_running(&[running("g150", false)]);
+    for after in 1..=4 {
+        bed.frames(1);
+        agrees(&mut bed, &format!("frame {after} after the re-sort"));
+    }
     assert!(
-        s.covers.stamps_from > s.covers.frame,
+        bed.screen.covers.stamps_from > had,
         "the re-sort restarted the stamps"
     );
-    for after in 1..=4 {
-        grid_frames(&mut s, &library, &mut settings, 1, "stamps-resort");
-        let stamped = s.covers.art_wanted(&s.games, &s.view);
-        let from = std::mem::replace(&mut s.covers.stamps_from, u64::MAX);
-        assert_eq!(
-            stamped,
-            s.covers.art_wanted(&s.games, &s.view),
-            "frame {after} after the re-sort"
-        );
-        s.covers.stamps_from = from;
-    }
 }
 
-/// Under Reduce Motion a jump lands at once, and the row it lands on is drawn in that frame:
-/// the reveal reads the layout, and a landing lays the field out again.
+/// Under Reduce Motion a jump lands at once, and the row it lands on is drawn in that frame.
 #[test]
 fn a_landing_jump_draws_its_row_in_the_same_frame() {
-    let (mut s, library, mut settings) = long_grid();
-    let ui = crate::theme::Frame {
+    let mut bed = long_grid();
+    bed.ui = Frame {
         reduce_motion: true,
         ..Default::default()
     };
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let rect = Rect::from_xywh(0.0, 0.0, 1280.0, 800.0);
-    let mut frame = |s: &mut LibraryScreen| {
-        let mut ctx = Ctx {
-            ui: &ui,
-            ..Ctx::test(&mut settings, &library)
-        };
-        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
-    };
-    for _ in 0..30 {
-        frame(&mut s);
-    }
-    assert!(s.geom[200].is_empty(), "the last row starts out of view");
-    s.cursor = 200;
-    s.seat_grid_col();
-    frame(&mut s);
-    assert!(!s.geom[200].is_empty(), "drawn in the frame it lands");
-    assert!(s.geom[0].is_empty(), "and the top is left behind");
+    bed.frames(30);
+    assert!(bed.card(200).is_none(), "the last row starts out of view");
+    bed.go_to(200);
+    bed.frames(1);
+    assert!(bed.card(200).is_some(), "drawn in the frame it lands");
+    assert!(bed.card(0).is_none(), "and the top is left behind");
 }
 
 /// A finger drags the grid one to one and a flick carries on; the pad's next move
 /// brings the focus row back into view.
 #[test]
 fn a_finger_pans_the_grid_until_the_pad_moves_focus() {
-    let (mut s, library, mut settings) = long_grid();
-    grid_frames(&mut s, &library, &mut settings, 30, "pan-0");
-    let offset = |s: &LibraryScreen| s.grid.borrow().offset(Id::new(GRID, 0));
+    let mut bed = long_grid();
     // Title 3 sits in the grid's second row, on screen.
-    let cell = s.geom[3];
-    assert!(!cell.is_empty());
-    let finger = |kind| Pointer {
-        x: f64::from(cell.center_x()),
-        y: f64::from(cell.center_y()),
-        kind,
-    };
-    assert!(s.pan(finger(PointerKind::PanStart { horizontal: false })));
-    assert!(s.pan(finger(PointerKind::Pan {
-        dx: 0.0,
-        dy: -120.0
-    })));
-    grid_frames(&mut s, &library, &mut settings, 1, "pan-1");
-    assert_eq!(offset(&s), 120.0);
-    assert_eq!(
-        s.geom[3].top,
-        cell.top - 120.0,
-        "the cards follow the finger"
-    );
+    let card = bed.card(3).expect("on screen");
+    let at = card.center();
+    assert!(bed.point(at, PointerKind::PanStart { horizontal: false }));
+    assert!(bed.point(
+        at,
+        PointerKind::Pan {
+            dx: 0.0,
+            dy: -120.0
+        }
+    ));
+    bed.frames(1);
+    assert_eq!(bed.scrolled(), 120.0);
+    let top = bed.card(3).expect("still on screen").top;
+    assert_eq!(top, card.top - 120.0, "the cards follow the finger");
 
-    assert!(s.pan(finger(PointerKind::Fling {
+    let up = PointerKind::Fling {
         vx: 0.0,
-        vy: -1500.0
-    })));
-    grid_frames(&mut s, &library, &mut settings, 120, "pan-2");
-    assert!(offset(&s) > 500.0, "the flick carried on: {}", offset(&s));
-    assert!(
-        s.geom[0].is_empty() || s.geom[0].bottom <= 0.0,
-        "the focus row is left behind"
-    );
+        vy: -1500.0,
+    };
+    assert!(bed.point(at, up));
+    bed.frames(120);
+    let offset = bed.scrolled();
+    assert!(offset > 500.0, "the flick carried on: {offset}");
+    assert!(bed.card(0).is_none(), "the focus row is left behind");
 
-    let mut fx = Outbox::default();
-    s.menu(
-        MenuEvent::Move(MenuDir::Down),
-        &mut Ctx::test(&mut settings, &library),
-        &mut fx,
-    );
-    grid_frames(&mut s, &library, &mut settings, 120, "pan-3");
-    let focus = s.cursor as usize;
-    assert!(!s.geom[focus].is_empty(), "focus {focus} back in view");
-}
-
-/// Platform-less Steam collates as store: `[None, None]` is one collection, `[Some, None]` two.
-fn games(spec: &[(&str, Option<&str>)]) -> Vec<LibraryGame> {
-    spec.iter()
-        .enumerate()
-        .map(|(i, (title, platform))| LibraryGame {
-            id: format!("g{i}"),
-            title: (*title).to_string(),
-            store: "steam".into(),
-            platform: platform.map(str::to_string),
-            ..Default::default()
-        })
-        .collect()
+    bed.press(go(Down));
+    bed.frames(120);
+    let focus = bed.screen.cursor;
+    assert!(bed.card(focus).is_some(), "focus {focus} back in view");
 }
 
 /// A title hidden in place is no new list: the next title takes its cell, no entrance replays,
 /// and one shown again leaves focus where it is.
 #[test]
 fn a_hidden_title_hands_focus_to_its_neighbour() {
-    let (mut s, library) = live_shelf();
-    let mut settings = pf_client_core::trust::Settings {
-        library_view: LibraryView::Grid.id().to_string(),
-        ..Default::default()
-    };
-    s.grid_cols_last = Some(3);
-    press(&mut s, &library, &mut settings, down());
-    press(&mut s, &library, &mut settings, right());
-    assert_eq!(s.focused().map(|g| g.title.as_str()), Some("Alpha"));
-    let entrance = s.entrance_armed;
-    let host = library.req().host;
-    let alpha = library.drop_title(&host, "g1").expect("on the shelf");
-    s.sync(&library);
-    s.place_zone(&Ctx::test(&mut settings, &library));
-    assert_eq!((s.zone, s.cursor), (Zone::Grid, 1));
-    assert_eq!(s.focused().map(|g| g.title.as_str()), Some("Nimbus"));
-    assert_eq!(
-        s.entrance_armed, entrance,
-        "the shelf does not arrive again"
-    );
+    let mut bed = tab(LibraryView::Grid);
+    bed.press(go(Down));
+    bed.press(go(Right));
+    assert_eq!(bed.focused().as_deref(), Some("Alpha"));
+    let host = bed.library.req().host;
+    let alpha = bed.library.drop_title(&host, "g1").expect("on the shelf");
+    bed.frames(1);
+    assert_eq!(bed.at(), (Zone::Grid, 1));
+    assert_eq!(bed.focused().as_deref(), Some("Nimbus"));
+    assert!(bed.arrives(), "the shelf does not arrive again");
+    assert!(bed.card(1).is_some());
 
-    library.put_title(&host, alpha);
-    s.sync(&library);
-    assert_eq!(s.focused().map(|g| g.title.as_str()), Some("Nimbus"));
+    bed.library.put_title(&host, alpha);
+    bed.frames(1);
+    assert_eq!(bed.focused().as_deref(), Some("Nimbus"));
+    let on = games::title_id(bed.screen.cursor);
+    assert_eq!(bed.focus(), Some(on));
 }
 
 /// A band its last title leaves hands focus to the line that takes its place, not the top.
 #[test]
 fn an_emptied_band_hands_focus_down_not_up() {
-    let (mut s, library) = live_shelf();
-    let mut settings = pf_client_core::trust::Settings {
-        library_view: LibraryView::Grid.id().to_string(),
-        ..Default::default()
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid).narrow();
+    crate::library::toggle_favorite(&mut bed.settings, &host().fp_hex, "g2");
+    let mut bed = bed.list(six());
+    bed.press(go(Down));
+    let Zone::Band { band, .. } = bed.zone() else {
+        panic!("Down from Desktops reaches Favorites: {:?}", bed.zone());
     };
-    crate::library::toggle_favorite(&mut settings, &s.host.fp_hex, "g2");
-    s.grid_cols_last = Some(3);
-    press(&mut s, &library, &mut settings, down());
-    let Zone::Band { band, .. } = s.zone else {
-        panic!("Down from Desktops reaches Favorites: {:?}", s.zone);
-    };
-    let (bands, _) = s.bands(&Ctx::test(&mut settings, &library));
-    assert_eq!(bands[band].section, crate::library::Section::Favorites);
+    let section = bed.with(|s, ctx, _| s.stack(ctx).bands[band].section);
+    assert_eq!(section, Section::Favorites);
     // A frame places the moved focus, as one always does before the host answers.
-    s.place_zone(&Ctx::test(&mut settings, &library));
+    bed.frames(1);
 
-    library.drop_title(&library.req().host, "g2");
-    s.sync(&library);
-    s.place_zone(&Ctx::test(&mut settings, &library));
-    assert_eq!(s.zone, Zone::Grid, "the grid took the band's place");
+    bed.library.drop_title(&bed.library.req().host, "g2");
+    bed.frames(1);
+    assert_eq!(bed.zone(), Zone::Grid, "the grid took the band's place");
 }
 
 /// A hidden shelf lists the host's answer; OK asks once to show the focused title, and once
 /// the host takes it the next one slides into its place.
 #[test]
 fn a_hidden_shelf_shows_a_title_again() {
-    crate::screens::settings::tests::fake_home();
-    let library = LibraryShared::default();
-    let mut s = LibraryScreen::hidden(&host(), "kid", "Kid");
-    s.sync(&library);
+    let page = LibraryScreen::hidden(&host(), "kid", "Kid");
+    let mut bed = Bed::of(page, LibraryView::Shelf);
+    bed.frames(1);
     assert!(matches!(
-        s.fetch_hidden(),
+        bed.screen.fetch_hidden(),
         Some(ConsoleCmd::FetchHidden { ref profile, .. }) if profile == "kid"
     ));
     let list = games(&[("Alpha", None), ("Bravo", None), ("Charlie", None)]);
-    s.set_hidden_list(crate::model::HiddenAnswer::Listed(list));
-    let mut settings = shelf_settings();
-    press(&mut s, &library, &mut settings, right());
-    assert_eq!(s.focused().map(|g| g.title.as_str()), Some("Bravo"));
-    let hints = s.hints(&Ctx::test(&mut settings, &library));
+    bed.screen.set_hidden_list(HiddenAnswer::Listed(list));
+    bed.frames(60);
+    bed.press(go(Right));
+    assert_eq!(bed.focused().as_deref(), Some("Bravo"));
+    let hints = bed.with(|s, ctx, _| s.hints(ctx));
     assert_eq!(hints[0].label, "Show for Kid");
 
-    let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+    let (_, fx) = bed.press(Confirm);
     match fx.cmds.as_slice() {
         [ConsoleCmd::SetHidden {
             profile,
@@ -1444,24 +1407,25 @@ fn a_hidden_shelf_shows_a_title_again() {
         }] => assert_eq!((profile.as_str(), app_id.as_str()), ("kid", "g1")),
         other => panic!("one show, got {other:?}"),
     }
-    let (pulse, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+    let (pulse, fx) = bed.press(Confirm);
     assert!(fx.cmds.is_empty(), "asked once until the host answers");
     assert!(matches!(pulse, Some(MenuPulse::Boundary)));
 
-    let back = s.drop_hidden("g1").expect("listed");
+    let back = bed.screen.drop_hidden("g1").expect("listed");
     assert_eq!(back.title, "Bravo");
-    assert_eq!(s.focused().map(|g| g.title.as_str()), Some("Charlie"));
-    let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Secondary);
+    bed.frames(1);
+    assert_eq!(bed.focused().as_deref(), Some("Charlie"));
+    let (_, fx) = bed.press(Secondary);
     assert!(
         matches!(fx.cmds.as_slice(), [ConsoleCmd::SetHidden { app_id, .. }] if app_id == "g2"),
         "Y, as the legend says, shows the focused title too"
     );
-    s.drop_hidden("g0");
-    s.drop_hidden("g2");
+    bed.screen.drop_hidden("g0");
+    bed.screen.drop_hidden("g2");
+    let s = bed.with(|s, ctx, _| s.stack(ctx));
     assert!(matches!(s.phase, LibraryPhase::Empty));
     assert_eq!(
-        s.state_action(),
-        None,
+        s.action, None,
         "nothing to stream from an empty hidden shelf"
     );
 }
@@ -1469,124 +1433,104 @@ fn a_hidden_shelf_shows_a_title_again() {
 /// Covers already held do not push the decode-ahead further down the library.
 #[test]
 fn decode_ahead_is_a_window_of_places() {
-    crate::screens::settings::tests::fake_home();
-    let library = LibraryShared::default();
-    let titles: Vec<String> = (0..300).map(|i| format!("Title {i:03}")).collect();
-    let spec: Vec<(&str, Option<&str>)> = titles.iter().map(|t| (t.as_str(), None)).collect();
-    library.set_games(&library.req(), games(&spec));
-    let mut s = LibraryScreen::new(&host());
-    s.all_titles();
-    s.sync(&library);
-    let poster = skia_safe::surfaces::raster_n32_premul((4, 6))
-        .expect("a raster surface")
-        .image_snapshot();
-    let held: Vec<String> = s
-        .view
-        .iter()
-        .take(48)
-        .map(|&g| s.games[g].id.clone())
-        .collect();
-    for id in held {
-        s.covers.art.insert(id, poster.clone());
+    let mut bed = Bed::of(LibraryScreen::new(&host()).plain(), LibraryView::Shelf);
+    bed.library.set_games(&bed.library.req(), many(300));
+    bed.frames(1);
+    let titles = bed.list_now();
+    for &g in titles.view.iter().take(48) {
+        hold(&mut bed, &titles.games[g].id, poster());
     }
-    assert_eq!(s.covers.art_wanted(&s.games, &s.view), Vec::<String>::new());
+    assert_eq!(bed.wanted(), Vec::<String>::new());
     // A launch hold's cover is wanted wherever its tile sits.
-    let far = s.games[s.view[299]].id.clone();
-    s.keep_cover(&far);
-    assert_eq!(s.covers.art_wanted(&s.games, &s.view).first(), Some(&far));
+    let far = &titles.game(299).expect("listed").id;
+    bed.screen.state_mut().keep_cover(far);
+    assert_eq!(bed.wanted().first(), Some(far));
 }
 
-/// First list is always "fresh" on an empty screen; adopted art must survive that, not a later one.
+/// The first list finds the covers another screen handed over, and a list from another host does
+/// not.
 #[test]
 fn handed_over_posters_survive_the_first_list_and_only_that_one() {
-    let poster = || {
-        skia_safe::surfaces::raster_n32_premul((4, 6))
-            .expect("a raster surface")
-            .image_snapshot()
-    };
-    let library = LibraryShared::default();
-    library.set_games(
-        &library.req(),
-        games(&[("Ico", Some("PS2")), ("Journey", None)]),
-    );
-    let mut s = LibraryScreen::new(&host());
-    s.adopt_art(HashMap::from([("g0".to_string(), poster())]));
-    s.sync(&library);
-    assert_eq!(
-        s.covers.art.len(),
-        1,
-        "the hand-over was wiped by the first list"
-    );
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid);
+    let covers = HashMap::from([("g0".to_string(), poster())]);
+    bed.screen.adopt_art(covers);
+    bed.frames(1);
+    let list = games(&[("Ico", Some("PS2")), ("Journey", None)]);
+    bed.library.set_games(&bed.library.req(), list);
+    bed.frames(1);
+    let art = &bed.screen.covers.art;
+    assert_eq!(art.len(), 1, "the hand-over was wiped by the first list");
 
-    library.begin(&crate::model::RequestKey::new("bb"));
-    library.set_games(&library.req(), games(&[("Rez", Some("PS2"))]));
-    s.sync(&library);
+    bed.library.begin(&crate::model::RequestKey::new("bb"));
+    let list = games(&[("Rez", Some("PS2"))]);
+    bed.library.set_games(&bed.library.req(), list);
+    bed.frames(1);
     assert!(
-        s.covers.art.is_empty(),
+        bed.screen.covers.art.is_empty(),
         "another host's library kept the old covers"
     );
-    assert_eq!(s.cursor, 0, "another host's library starts at the front");
+    let at = bed.screen.cursor;
+    assert_eq!(at, 0, "another host's library starts at the front");
+}
+
+/// `spec`'s titles, each with its id.
+fn listed(spec: &[(&str, &str)]) -> Vec<LibraryGame> {
+    let named: Vec<_> = spec.iter().map(|(_, title)| (*title, None)).collect();
+    let mut list = games(&named);
+    for (g, (id, _)) in list.iter_mut().zip(spec) {
+        g.id = (*id).into();
+    }
+    list
 }
 
 /// The same host's list again, with titles added and gone, is no new list: the focused title
 /// keeps the focus, its cover stays, and the shelf does not arrive again.
 #[test]
 fn a_refreshed_list_keeps_the_focused_title_and_the_covers() {
-    let (mut s, library) = plain_shelf();
-    let bravo = s.view.iter().position(|&i| s.games[i].title == "Bravo");
-    s.cursor = bravo.expect("Bravo is listed") as i32;
-    let poster = skia_safe::surfaces::raster_n32_premul((4, 6))
-        .expect("a raster surface")
-        .image_snapshot();
-    s.covers.art.insert("g3".into(), poster);
-    let entrance = s.entrance_armed;
+    let mut bed = plain_shelf();
+    let bravo = bed.find("Bravo");
+    bed.go_to(bravo);
+    hold(&mut bed, "g3", poster());
 
     // Zeta (g0) leaves, Echo joins ahead of Bravo in every order.
-    let mut list = games(&[
-        ("Alpha", None),
-        ("Nimbus", None),
-        ("Bravo", None),
-        ("Kilo", None),
-        ("Delta", None),
-        ("Echo", None),
+    let list = listed(&[
+        ("g1", "Alpha"),
+        ("g2", "Nimbus"),
+        ("g3", "Bravo"),
+        ("g4", "Kilo"),
+        ("g5", "Delta"),
+        ("g6", "Echo"),
     ]);
-    for (g, id) in list.iter_mut().zip(["g1", "g2", "g3", "g4", "g5", "g6"]) {
-        g.id = id.into();
-    }
-    library.set_games(&library.req(), list);
-    s.sync(&library);
+    bed.library.set_games(&bed.library.req(), list);
+    bed.frames(1);
 
-    assert_eq!(s.focused().map(|g| g.title.as_str()), Some("Bravo"));
+    assert_eq!(bed.focused().as_deref(), Some("Bravo"));
     assert!(
-        s.covers.art.contains_key("g3"),
+        bed.screen.covers.art.contains_key("g3"),
         "the focused title's cover was dropped"
     );
-    assert_eq!(s.entrance_armed, entrance, "the shelf arrived again");
+    assert!(bed.arrives(), "the shelf arrived again");
 }
 
 /// A refresh that drops the focused title hands the focus to the title now in its place.
 #[test]
 fn a_title_gone_from_a_refresh_hands_focus_to_its_neighbour() {
-    let (mut s, library) = plain_shelf();
-    let nimbus = s.view.iter().position(|&i| s.games[i].title == "Nimbus");
-    let at = nimbus.expect("Nimbus is listed") as i32;
-    s.cursor = at;
+    let mut bed = plain_shelf();
+    let at = bed.find("Nimbus");
+    bed.go_to(at);
 
-    let mut list = games(&[
-        ("Zeta", None),
-        ("Alpha", None),
-        ("Bravo", None),
-        ("Kilo", None),
-        ("Delta", None),
+    let list = listed(&[
+        ("g0", "Zeta"),
+        ("g1", "Alpha"),
+        ("g3", "Bravo"),
+        ("g4", "Kilo"),
+        ("g5", "Delta"),
     ]);
-    for (g, id) in list.iter_mut().zip(["g0", "g1", "g3", "g4", "g5"]) {
-        g.id = id.into();
-    }
-    library.set_games(&library.req(), list);
-    s.sync(&library);
+    bed.library.set_games(&bed.library.req(), list);
+    bed.frames(1);
 
-    assert_eq!(s.cursor, at, "the focus left its place");
-    assert!(s.focused().is_some_and(|g| g.title != "Nimbus"));
+    assert_eq!(bed.screen.cursor, at, "the focus left its place");
+    assert!(bed.focused().is_some_and(|t| t != "Nimbus"));
 }
 
 /// The tile is the host, not a title: Confirm streams it with no launch id, and Y
@@ -1594,22 +1538,23 @@ fn a_title_gone_from_a_refresh_hands_focus_to_its_neighbour() {
 /// binding for a title that does not exist.
 #[test]
 fn confirm_on_the_desktop_tile_launches_nothing() {
-    let (mut s, library) = plain_shelf();
-    let mut settings = shelf_settings();
+    let mut bed = plain_shelf();
+    let first = bed.list_now().game(0).map(|g| g.id.clone());
+    let at = (bed.screen.cursor, first.as_deref());
     assert_eq!(
-        s.focused().map(|g| g.id.as_str()),
-        Some(crate::library::DESKTOP_ID),
+        at,
+        (0, Some(DESKTOP_ID)),
         "the tile is where the cursor starts"
     );
 
-    let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+    let (_, fx) = bed.press(Confirm);
     let intent = fx.connect.expect("a connect intent");
     assert_eq!(intent.launch, None, "the desktop tile launched a title");
     assert_eq!(intent.title, "Desk", "the takeover names the host");
 
-    let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Secondary);
+    let (_, fx) = bed.press(Secondary);
     assert!(
-        matches!(fx.nav, Some(crate::screens::Nav::Push(_))),
+        matches!(fx.nav, Some(Nav::Push(_))),
         "Y on the tile opens the host's options"
     );
 }
@@ -1618,22 +1563,18 @@ fn confirm_on_the_desktop_tile_launches_nothing() {
 /// stands — the empty copy is what explains the missing shelf.
 #[test]
 fn an_empty_library_still_streams_the_desktop() {
-    crate::screens::settings::tests::fake_home();
-    let library = LibraryShared::default();
-    library.set_games(&library.req(), Vec::new());
-    let mut s = LibraryScreen::new(&host());
-    s.sync(&library);
-    s.entrance_armed = true;
-    assert!(matches!(s.phase, LibraryPhase::Empty));
+    let page = LibraryScreen::new(&host());
+    let mut bed = Bed::of(page, LibraryView::Shelf).list(Vec::new());
+    let phase = bed.with(|s, ctx, _| s.stack(ctx).phase);
+    assert!(matches!(phase, LibraryPhase::Empty));
 
-    let mut settings = shelf_settings();
-    let (pulse, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+    let (pulse, fx) = bed.press(Confirm);
     assert!(matches!(pulse, Some(MenuPulse::Confirm)));
     let intent = fx.connect.expect("a connect intent");
     assert_eq!(intent.launch, None);
     assert_eq!(intent.addr, "10.0.0.5");
     assert!(
-        hint_keys(&s, &library, &mut settings).contains(&HintKey::Confirm),
+        bed.hints().contains(&HintKey::Confirm),
         "the legend must offer the press that works"
     );
 }
@@ -1641,12 +1582,15 @@ fn an_empty_library_still_streams_the_desktop() {
 /// The desktop tile opens the desktop and says so, whatever game the host has up.
 #[test]
 fn the_desktop_tile_streams_the_desktop_while_a_game_runs() {
-    let (mut s, library) = plain_shelf();
-    let mut settings = shelf_settings();
-    s.host.running = "Elden Ring".into();
-    let hints = s.hints(&Ctx::test(&mut settings, &library));
+    let busy = HostRow {
+        running: "Elden Ring".into(),
+        ..host()
+    };
+    let page = LibraryScreen::new(&busy).plain();
+    let mut bed = Bed::of(page, LibraryView::Shelf).list(six());
+    let hints = bed.with(|s, ctx, _| s.hints(ctx));
     assert_eq!(hints[0].label, "Stream");
-    let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+    let (_, fx) = bed.press(Confirm);
     let intent = fx.connect.expect("a connect");
     assert_eq!((intent.launch, intent.title.as_str()), (None, "Desk"));
 }
@@ -1657,32 +1601,22 @@ fn the_desktop_tile_streams_the_desktop_while_a_game_runs() {
 #[test]
 fn ok_on_a_title_that_is_up_resumes_only_this_devices_own() {
     for (local, own) in [(false, true), (false, false), (true, false)] {
-        let (mut s, library) = plain_shelf();
-        let mut settings = shelf_settings();
-        s.host.local = local;
-        library.set_running(&[pf_client_core::library::RunningGame {
-            app_id: Some("g2".into()),
-            title: String::new(),
-            state: "running".into(),
-            awaiting_window: false,
-            session_id: None,
-            endable: own,
-            plane: String::new(),
-            outcome: None,
-        }]);
-        s.sync(&library);
-        let mut ok_on = |id: &str| {
-            let at = s.view.iter().position(|&i| s.games[i].id == id);
-            s.cursor = at.expect("the title is listed") as i32;
-            let label = (s.hints(&Ctx::test(&mut settings, &library)).into_iter())
-                .find(|h| h.key == HintKey::Confirm)
-                .map(|h| h.label);
-            let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+        let page = LibraryScreen::new(&HostRow { local, ..host() }).plain();
+        let mut bed = Bed::of(page, LibraryView::Shelf).list(six());
+        bed.library.set_running(&[running("g2", own)]);
+        bed.frames(1);
+        let mut ok_on = |title: &str| {
+            let at = bed.find(title);
+            bed.go_to(at);
+            let hints = bed.with(|s, ctx, _| s.hints(ctx));
+            let ok = hints.into_iter().find(|h| h.key == HintKey::Confirm);
+            let (_, fx) = bed.press(Confirm);
             let intent = fx.connect.expect("a connect");
-            (label.unwrap_or_default(), intent.launch, intent.title)
+            let label = ok.map(|h| h.label).unwrap_or_default();
+            (label, intent.launch, intent.title)
         };
-        let up = ok_on("g2");
-        let idle = ok_on("g1");
+        let up = ok_on("Nimbus");
+        let idle = ok_on("Alpha");
         let want = match local || own {
             true => ("Resume".into(), Some("g2".into()), "Nimbus".into()),
             false => ("Stream".into(), None, "Desk".into()),
@@ -1697,26 +1631,33 @@ fn ok_on_a_title_that_is_up_resumes_only_this_devices_own() {
     }
 }
 
+/// Two pages of one host over one library of one title.
+fn two_pages() -> [Bed; 2] {
+    let library = LibraryShared::default();
+    library.set_games(&library.req(), games(&[("Alpha", None)]));
+    [(); 2].map(|()| {
+        let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid);
+        bed.library = library.clone();
+        bed
+    })
+}
+
 /// A cover one screen took off the decoded queue still reaches a second screen: its bytes
 /// stay in the model, and the second screen decodes them for itself.
 #[test]
 fn a_cover_one_screen_took_reaches_another() {
-    let library = LibraryShared::default();
-    library.set_games(&library.req(), games(&[("Alpha", None)]));
-    let bytes = poster_png(1);
+    let [mut first, mut second] = two_pages();
+    let (library, bytes) = (first.library.clone(), poster_png(1));
     library.push_art("g0".into(), bytes.clone());
     library.push_decoded("g0".into(), decode_poster_off_thread(&bytes, 1.0).unwrap());
-    let mut first = LibraryScreen::new(&host());
-    let mut second = LibraryScreen::new(&host());
-    first.sync(&library);
+    first.frames(1);
     assert!(
-        first.covers.art.contains_key("g0"),
+        first.screen.covers.art.contains_key("g0"),
         "the first takes the decoded cover"
     );
-    second.sync(&library);
-    second.sync(&library);
+    second.frames(2);
     assert!(
-        second.covers.art.contains_key("g0"),
+        second.screen.covers.art.contains_key("g0"),
         "the second decodes the bytes"
     );
 }
@@ -1725,24 +1666,20 @@ fn a_cover_one_screen_took_reaches_another() {
 /// bytes to decode from and nothing sent to its decoder.
 #[test]
 fn screens_on_one_host_share_a_cover() {
-    let library = LibraryShared::default();
-    library.set_games(&library.req(), games(&[("Alpha", None)]));
+    let [mut first, mut second] = two_pages();
     let poster = decode_poster_off_thread(&poster_png(2), 1.0).unwrap();
-    library.push_decoded("g0".into(), poster);
-    let mut first = LibraryScreen::new(&host());
-    let mut second = LibraryScreen::new(&host());
-    first.sync(&library);
-    second.sync(&library);
-    assert!(second.covers.art.contains_key("g0"), "shared, not decoded");
-    assert!(!second.covers.decoder.pending("g0"));
+    first.library.push_decoded("g0".into(), poster);
+    first.frames(1);
+    second.frames(1);
+    let covers = &second.screen.covers;
+    assert!(covers.art.contains_key("g0"), "shared, not decoded");
+    assert!(!covers.decoder.pending("g0"));
 }
 
 /// The coverflow says what the grid says about a title's files: a title that is not
 /// installed wears the files badge on its cover, and one that is installed wears none.
 #[test]
 fn the_shelf_badges_a_title_that_is_not_installed() {
-    crate::screens::settings::tests::fake_home();
-    let library = LibraryShared::default();
     let missing = pf_client_core::library::TitleInstall {
         state: "missing".into(),
         size_bytes: Some(26_000_000_000),
@@ -1750,27 +1687,17 @@ fn the_shelf_badges_a_title_that_is_not_installed() {
     };
     let mut list = games(&[("Alpha", None), ("Bravo", None)]);
     list[1].install = Some(missing.clone().into());
-    library.set_games(&library.req(), list);
-    let mut s = LibraryScreen::new(&host());
-    s.all_titles();
-    s.sync(&library);
-    s.entrance_armed = true;
-    let mut settings = shelf_settings();
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let rect = Rect::from_xywh(0.0, 0.0, 1280.0, 800.0);
+    let page = LibraryScreen::new(&host()).plain();
+    let mut bed = Bed::of(page, LibraryView::Shelf).list(list);
     crate::textprobe::begin();
-    for _ in 0..30 {
-        let mut ctx = Ctx::test(&mut settings, &library);
-        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
-    }
+    bed.frames(1);
     let runs = crate::textprobe::end();
     let mark = crate::library::initials("Bravo");
     assert!(runs.iter().any(|r| r.text == mark), "the shelf drew Bravo");
     let badge = pf_client_core::library::TileBadge::for_title(Some(&missing), None);
     let badge = badge.expect("a title not installed has a badge").text;
     let drawn = runs.iter().filter(|r| r.text == badge).count();
-    assert!(drawn > 0, "no files badge on the shelf");
+    assert_eq!(drawn, 1, "the files badge of the one that is not installed");
 }
 
 /// The decoder has room for [`DECODE_QUEUE`] covers and then none until some finish, so a
@@ -1969,24 +1896,27 @@ fn dump_library() {
     let library = full();
     let mut s = games_tab(LibraryView::Grid, &library);
     dump(&mut s, 90, "L1-games-arrival");
-    menu(&mut s, &[down(), down(), down()]);
+    menu(&mut s, &[go(Down), go(Down), go(Down)]);
     dump(&mut s, 50, "L2-games-favorites");
-    menu(&mut s, &[down(), down(), right()]);
+    menu(&mut s, &[go(Down), go(Down), go(Right)]);
     dump(&mut s, 50, "L3-games-grid");
     // Under the Recent sort each card captions when it was played; a pale palette.
     let mut s = tab(LibraryView::Grid, "recent", "sky", &full());
     dump(&mut s, 60, "_settle");
-    menu(&mut s, &[down(), down(), down(), down()]);
+    menu(&mut s, &[go(Down), go(Down), go(Down), go(Down)]);
     dump(&mut s, 50, "L3b-games-recent-mint");
     let mut s = games_tab(LibraryView::Grid, &full());
     dump(&mut s, 60, "_settle");
-    menu(&mut s, &[up(), up(), right()]);
+    menu(&mut s, &[go(Up), go(Up), go(Right)]);
     dump(&mut s, 12, "L4-games-pills-travel");
     dump(&mut s, 50, "L4-games-pills");
 
     let mut s = games_tab(LibraryView::Shelf, &full());
     dump(&mut s, 60, "_settle");
-    menu(&mut s, &[down(), down(), down(), down(), right(), right()]);
+    menu(
+        &mut s,
+        &[go(Down), go(Down), go(Down), go(Down), go(Right), go(Right)],
+    );
     dump(&mut s, 60, "L5-games-shelf");
 
     for (name, phase) in [
@@ -2016,12 +1946,11 @@ fn dump_library() {
         library_view: LibraryView::Shelf.id().to_string(),
         ..Default::default()
     };
-    let mut drilled = LibraryScreen::new(&hosts()[0]);
-    drilled.all_titles();
+    let drilled = LibraryScreen::new(&hosts()[0]).plain();
     let root = Screen::Library(LibraryScreen::new(&hosts()[0]));
     let mut s = shell(settings, &full(), vec![root, Screen::Library(drilled)]);
     dump(&mut s, 60, "_settle");
-    menu(&mut s, &[right(), right(), right()]);
+    menu(&mut s, &[go(Right), go(Right), go(Right)]);
     dump(&mut s, 60, "L9-shelf-drilled");
 
     let mixed = LibraryShared::default();
@@ -2059,7 +1988,7 @@ fn dump_library() {
         phone_size.save(&mut surface, name);
     };
     phone(&mut s, 90, "LP1-phone-games");
-    menu(&mut s, &[down(), down(), down(), down()]);
+    menu(&mut s, &[go(Down), go(Down), go(Down), go(Down)]);
     phone(&mut s, 60, "LP2-phone-grid");
 }
 
@@ -2067,183 +1996,116 @@ fn dump_library() {
 /// who plays there, then Customize. The hosts themselves wait behind the pill.
 #[test]
 fn many_hosts_wait_behind_one_host_pill() {
-    let (mut s, library) = live_shelf();
-    let mut settings = pf_client_core::trust::Settings {
-        library_view: LibraryView::Grid.id().to_string(),
-        ..Default::default()
-    };
-    let mut hosts: Vec<HostRow> = (0..12)
-        .map(|i| HostRow::fixture(&format!("h{i}"), &format!("Living room host {i}")))
-        .collect();
-    hosts[0] = s.host.clone();
-    hosts[0].profile = Some(pf_client_core::profiles::ProfilePick {
-        id: "kid".into(),
-        display_name: "Kid".into(),
-        remember: true,
-        ..Default::default()
-    });
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let rect = Rect::from_xywh(0.0, 0.0, 1280.0, 800.0);
-    let mut frame = |s: &mut LibraryScreen, ev: Option<MenuEvent>| {
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut fx = Outbox::default();
-        let pulse = ev.and_then(|ev| s.menu(ev, &mut ctx, &mut fx));
-        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
-        let title = s.zone_title(&ctx);
-        (pulse, fx, title)
-    };
-    s.grid_cols_last = Some(3);
-    frame(&mut s, None);
-    let (_, _, title) = frame(&mut s, Some(up()));
-    assert_eq!(s.zone, Zone::Chip(0), "Up from the Desktops band");
-    assert_eq!(title, Some(format!("{} \u{b7} Kid", s.host.name)));
-    frame(&mut s, Some(right()));
-    let (pulse, _, _) = frame(&mut s, Some(right()));
-    assert_eq!(s.zone, Zone::Chip(1));
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid);
+    let named = |i| HostRow::fixture(&format!("h{i}"), &format!("Living room host {i}"));
+    bed.hosts = (0..12).map(named).collect();
+    bed.hosts[0] = kids(host());
+    let mut bed = bed.narrow().list(six());
+    bed.press(go(Up));
+    assert_eq!(bed.zone(), Zone::Chip(0), "Up from the Desktops band");
+    let title = bed.with(|s, ctx, _| s.zone_title(&s.stack(ctx), ctx));
+    assert_eq!(title.as_deref(), Some("Desk \u{b7} Kid"));
+    bed.press(go(Right));
+    let (pulse, _) = bed.press(go(Right));
+    assert_eq!(bed.zone(), Zone::Chip(1));
     assert!(
         matches!(pulse, Some(MenuPulse::Boundary)),
         "Customize ends it"
     );
 }
 
-/// A band wider than its line is a sideways scroll the tree follows: six covers in a 400 px
-/// line overflow, and a follow to the end brings the last one into view.
+/// A band wider than its line follows the focus: six covers overflow a 400 px page, and the way to
+/// the last one brings that into view. The plate's outset shows above the cover: a plate cut at the
+/// tile's edge reads as a second tile.
 #[test]
 fn a_wide_band_scrolls_its_focused_item_into_view() {
-    let ui = &crate::theme::Frame::default();
-    let (s, _library) = live_shelf();
-    let fonts = crate::theme::build_fonts().unwrap();
-    let band = games::Band {
-        section: crate::library::Section::Favorites,
-        items: (0..6).map(games::Item::Game).collect(),
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid);
+    bed.rect = Rect::from_wh(400.0, 800.0);
+    for i in 0..6 {
+        crate::library::toggle_favorite(&mut bed.settings, &host().fp_hex, &format!("g{i}"));
+    }
+    let mut bed = bed.list(six());
+    bed.press(go(Down));
+    let last = "favorites 5";
+    assert!(bed.place(last).left > 400.0, "six covers overflow the page");
+    for _ in 0..5 {
+        bed.press(go(Right));
+        bed.frames(1);
+    }
+    bed.settle();
+    assert_eq!(bed.focus().as_deref(), Some(last));
+    let at = bed.screen.peek().drawn(last).expect("and painted");
+    assert!(at.left >= -1.0 && at.right <= 401.0, "{at:?}");
+
+    let over = |bed: &mut Bed| {
+        let shot = bed.surface.image_snapshot();
+        let pixels = shot.peek_pixels().expect("a raster");
+        pixels.get_color((at.center_x() as i32, at.top as i32 - 4))
     };
-    let hits = std::cell::RefCell::new(Vec::new());
-    let mut tree = crate::el::Tree::new();
-    let view = Rect::from_xywh(0.0, 0.0, 400.0, 400.0);
-    let row = games::band_id(0);
-    let el = s.band_el(ui, &band, 0, &fonts, 400.0, (150.0, 200.0), 1.0, &hits);
-    let frame = tree.layout(el, view);
-    let (_, max) = frame.scroll(row).expect("the band's row is a scroll");
-    assert!(max > 0.0, "six covers overflow a 400 px line: {max}");
-    tree.follow(row, max, true);
-    let el = s.band_el(ui, &band, 0, &fonts, 400.0, (150.0, 200.0), 1.0, &hits);
-    let frame = tree.layout(el, view);
-    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 400)).unwrap();
-    tree.paint(surface.canvas(), ui, frame);
-    let last = tree
-        .rect(games::band_item_id(0, 5))
-        .expect("the last item is placed");
-    assert!(last.left >= -1.0 && last.right <= 401.0, "{last:?}");
-    // The row's viewport leaves the plate's outset room above and below: a plate cut at the
-    // tile's edge reads as a second tile.
-    let view = tree.rect(row).expect("the row is placed");
-    let first = tree
-        .rect(games::band_item_id(0, 0))
-        .expect("the first item is placed");
-    assert!(
-        first.top - view.top >= 7.0 && view.bottom - first.bottom >= 7.0,
-        "the plate's outset is clipped: tile {first:?} in {view:?}"
-    );
-    assert!(
-        hits.borrow()
-            .iter()
-            .any(|(z, _)| *z == Zone::Band { band: 0, item: 5 }),
-        "and painted"
-    );
+    let on = over(&mut bed);
+    bed.press(go(Up));
+    bed.settle();
+    assert_eq!(bed.screen.peek().drawn(last), Some(at), "the row stays");
+    assert_ne!(on, over(&mut bed), "the plate's outset is clipped");
 }
 
 /// The plate lands on the band item it rests on: same rect, scroll offsets and all. A band
 /// is a scroll inside the screen's scroll, and a plate in the wrong space sits a shift off.
 #[test]
 fn the_plate_lands_on_a_band_item() {
-    let (mut s, library) = live_shelf();
-    let mut settings = pf_client_core::trust::Settings {
-        library_view: LibraryView::Grid.id().to_string(),
-        ..Default::default()
-    };
-    s.grid_cols_last = Some(3);
-    grid_frames(&mut s, &library, &mut settings, 30, "plate-0");
-    assert_eq!(
-        s.zone,
-        Zone::Band { band: 0, item: 0 },
-        "arrival on Desktops"
-    );
-    grid_frames(&mut s, &library, &mut settings, 180, "plate-1");
-    let tree = s.grid.borrow();
-    let item = tree
-        .rect(games::band_item_id(0, 0))
-        .expect("the tile is placed");
-    let (plate, _) = tree.plate_rect().expect("the plate shows");
-    let off = (
+    let mut bed = tab(LibraryView::Grid);
+    let first = Zone::Band { band: 0, item: 0 };
+    assert_eq!(bed.zone(), first, "arrival on Desktops");
+    bed.frames(180);
+    let (plate, item) = bed.screen.plate_vs_focus().expect("the plate shows");
+    let off = [
         plate.left - item.left,
         plate.top - item.top,
         plate.right - item.right,
         plate.bottom - item.bottom,
-    );
+    ];
     assert!(
-        off.0.abs() < 1.0 && off.1.abs() < 1.0 && off.2.abs() < 1.0 && off.3.abs() < 1.0,
+        off.iter().all(|by| by.abs() < 1.0),
         "plate {plate:?} vs tile {item:?}: off by {off:?}"
     );
 }
 
-/// Once a move's glide lands, the grid rests: the offset and the focused card hold still. A
-/// reveal started from the moving offset aimed at the last frame's position and swapped
-/// between two offsets a fraction of a pixel apart, every frame, for as long as it showed.
+/// Once a move's glide lands, the grid rests: the offset and the focused card hold still.
 #[test]
 fn a_landed_grid_rests() {
-    let (mut s, library, mut settings) = long_grid();
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let rect = Rect::from_xywh(0.0, 0.0, 1280.0, 800.0);
+    let mut bed = long_grid();
     for step in 0..6 {
-        let mut fx = Outbox::default();
-        s.menu(
-            MenuEvent::Move(MenuDir::Down),
-            &mut Ctx::test(&mut settings, &library),
-            &mut fx,
-        );
-        let mut seen = Vec::new();
-        for f in 0..150 {
-            s.render(
-                surface.canvas(),
-                rect,
-                1.0,
-                1.0 / 60.0,
-                &fonts,
-                &mut Ctx::test(&mut settings, &library),
-            );
-            if f >= 120 {
-                let card = s.geom[s.cursor.max(0) as usize];
-                seen.push((s.grid.borrow().offset(Id::new(GRID, 0)), card));
-            }
-        }
-        assert!(
-            seen.iter().all(|f| *f == seen[0]),
-            "move {step} still moving after 2 s: {:?}",
-            &seen[..4]
-        );
+        bed.press(go(Down));
+        bed.frames(120);
+        let mut at = || {
+            bed.frames(1);
+            (bed.scrolled(), bed.card(bed.screen.cursor))
+        };
+        let first = at();
+        assert!(first.1.is_some());
+        let rests = (0..30).all(|_| at() == first);
+        assert!(rests, "move {step} still moving after 2 s: {first:?}");
     }
 }
 
-/// With no room for the title band the focused row has the field to itself: its cards shrink
-/// only by what the row, its heading and the plate's air still miss, and smaller cards fill the
-/// width with more columns. At the Steam Deck's whole height nothing shrinks.
-/// Under the Hosts row the covers keep their size where the row and its captions fit above
-/// the hint bar's band. At 600 dp (a quarter of a 1080p TV) they shrink, never under three
-/// quarters, keeping the whole cards' captions, and the captions end above the band. At 444
+/// The titles of a page `w` by `h` px of its own at scale `k`, and how those stand in it.
+fn geom((w, h): (f64, f64), k: f64, of: Form) -> Geom {
+    let edge = Frame::default().edge(k);
+    let titles = Form { len: 6, ..of };
+    Geom::new(((w - 2.0 * edge) / k, h / k), titles)
+}
+
+/// Under the hosts the covers keep their size where the row and its captions fit above
+/// the hint bar. At 600 dp (a quarter of a 1080p TV) they shrink, never under three
+/// quarters, keeping the whole cards' captions, and the captions end above the bar. At 444
 /// and 500 dp the row is short by more: the covers keep their size and the captions fall past
-/// the screen's foot. A phone 587 dp high keeps the row as main draws it.
+/// the screen's foot. A phone 587 dp high keeps the grid's columns.
 #[test]
 fn the_hosts_row_covers_end_above_the_bar() {
-    let mut s = LibraryScreen::embedded(&host());
-    use crate::glyphs::GlyphStyle::{Letters, Remote};
-    // (k, field top, band top, screen foot, shrinks, glyphs), dp. A remote's phone shows
-    // no bar, and its row stands as on main.
-    for (k, top, band, foot, shrinks, glyphs) in [
+    use GlyphStyle::{Letters, Remote};
+    // (k, page top, bar top, screen foot, shrinks, glyphs), dp. A remote's phone shows
+    // no bar.
+    for (k, top, bar, foot, shrinks, glyphs) in [
         (0.9, 274.0, 358.4, 445.6, false, Letters),
         (0.9, 274.0, 414.0, 501.1, false, Letters),
         (0.9, 274.0, 514.0, 601.1, true, Letters),
@@ -2251,75 +2113,261 @@ fn the_hosts_row_covers_end_above_the_bar() {
         (2.25, 274.0, 472.7, 587.1, false, Letters),
         (2.25, 274.0, 518.7, 587.1, false, Remote),
     ] {
-        let ui = Frame {
-            glyphs,
-            ..Frame::default()
+        let of = Form {
+            embedded: true,
+            barred: glyphs != Remote,
+            ..Form::default()
         };
-        let rect = Rect::from_ltrb(0.0, (top * k) as f32, 2868.0, (band * k) as f32);
-        let g = s.field_geom(&ui, rect, (foot * k) as f32, k);
-        let cover = g.ch / k;
-        assert!(cover >= 0.75 * GRID_H - 0.01, "{band}: {cover} dp covers");
-        assert_eq!(cover < GRID_H - 0.01, shrinks, "{band}: {cover} dp covers");
-        let (caption, end) = (top + g.heading_h / k + cover, g.card_h / k - cover);
-        let whole = caption + end <= band + 0.01;
+        let g = geom((2868.0, (bar - top) * k), k, of);
+        let cover = g.cover.1;
+        assert!(cover >= 0.75 * GRID_H - 0.01, "{bar}: {cover} dp covers");
+        assert_eq!(cover < GRID_H - 0.01, shrinks, "{bar}: {cover} dp covers");
+        let (caption, end) = (top + g.heading_h + cover, g.card_h - cover);
+        let whole = caption + end <= bar + 0.01;
         assert!(
             whole || caption >= foot - 0.01 || k > 2.0,
-            "{band}: a caption in view"
+            "{bar}: a caption in view"
         );
-        let caption_w = (g.caption_w / k).max(g.cw / k);
+        let caption_w = g.caption_w.max(g.cover.0);
         assert!(
             caption_w >= GRID_W - 0.01,
-            "{band}: captions {caption_w} dp wide"
+            "{bar}: captions {caption_w} dp wide"
         );
         if k > 2.0 {
             assert!(
-                (g.pitch_x - g.cw - GRID_GAP * k).abs() < 0.01,
+                (g.pitch - g.cover.0 - GRID_GAP).abs() < 0.01,
                 "the phone's columns"
             );
         }
     }
 }
 
+/// With no room for the title band the focused row has the field to itself: its cards shrink
+/// only by what the row, its heading and the plate's air still miss, and smaller cards fill the
+/// width with more columns. At the Steam Deck's whole height nothing shrinks.
 #[test]
 fn a_short_field_shrinks_cards_only_by_what_the_row_misses() {
-    let (mut s, _library) = live_shelf();
-    s.view_mode = LibraryView::Grid;
-    let ui = Frame::default();
-    let head = |s: &LibraryScreen| match s.sectioned() {
-        true => GRID_HEADING.max(games::BAND_HEAD),
-        false => GRID_HEADING,
+    let of = Form {
+        sectioned: true,
+        ..Form::default()
     };
     // The Deck's quartered side, 444 dp high at 0.9, and the least quartered, 500 dp.
     for (w, h, k) in [(640.0, 400.0, 0.9), (534.0, 450.0, 0.9)] {
-        let rect = Rect::from_ltrb(0.0, (88.0 * k) as f32, w, (h - 86.0 * k) as f32);
-        let g = s.field_geom(&ui, rect, rect.bottom, k);
+        let high = h - (86.0 + 88.0) * k;
+        let g = geom((w, high), k, of);
         assert!(g.short, "{h}: no band room");
-        let usable = f64::from(rect.height()) / k;
-        let want = usable - head(&s) - card::text_h() - 2.0 * space::ROW_GAP;
-        let cover = g.ch / k;
+        let want = high / k - BAND_HEAD - card::text_h() - 2.0 * space::ROW_GAP;
+        let cover = g.cover.1;
         assert!(
             (cover - want.min(GRID_H)).abs() < 0.01,
             "{h}: {cover} dp, want {want}"
         );
-        let cols = s.grid_cols_last.unwrap();
-        assert!(
-            g.grid_w + g.pitch_x > g.avail,
-            "{h}: {cols} columns leave a column's room"
-        );
+        let cols = g.shape.cols;
+        let more = (cols + 1) as f64 * g.pitch - (g.pitch - g.cover.0);
+        assert!(more > g.avail, "{h}: {cols} columns leave a column's room");
     }
-    let rect = Rect::from_ltrb(0.0, 88.0, 1280.0, 714.0);
-    let g = s.field_geom(&ui, rect, rect.bottom, 1.0);
+    let g = geom((1280.0, 626.0), 1.0, of);
     assert!(
-        !g.short && (g.ch - GRID_H).abs() < 0.01,
+        !g.short && (g.cover.1 - GRID_H).abs() < 0.01,
         "a whole Deck keeps its cards"
     );
     // The shelf's rows keep their cards whole in a short side: a caption cut there was whole.
-    s.view_mode = LibraryView::Shelf;
-    let k = 0.9;
-    let rect = Rect::from_ltrb(0.0, (88.0 * k) as f32, 640.0, (400.0 - 86.0 * k) as f32);
-    let g = s.field_geom(&ui, rect, rect.bottom, k);
+    let of = Form { shelf: true, ..of };
+    let g = geom((640.0, 400.0 - (86.0 + 88.0) * 0.9), 0.9, of);
     assert!(
-        g.short && (g.ch / k - GRID_H).abs() < 0.01,
+        g.short && (g.cover.1 - GRID_H).abs() < 0.01,
         "the shelf keeps its cards"
     );
+}
+
+/// Every poster band stands as tall as a grid card, Recently played's figure included.
+#[test]
+fn a_poster_band_is_one_card_tall() {
+    let g = geom((1280.0, 626.0), 1.0, Form::default());
+    for s in [Section::Recent, Section::Favorites, Section::Launchers] {
+        assert_eq!(g.item(s), (g.cover.0, GRID_H + card::text_h()), "{s:?}");
+    }
+}
+
+/// SORT leads at the margin behind its mark; Search ends on the trailing edge, VIEW before it; no
+/// pill overlaps another, in a page the row fits and in one it scrolls in.
+#[test]
+fn the_bars_groups_sit_on_both_edges_without_touching() {
+    let bar = |wide: f32| -> Vec<Rect> {
+        let mut bed = Bed::of(LibraryScreen::new(&host()).plain(), LibraryView::Grid);
+        bed.rect = Rect::from_wh(wide, 800.0);
+        let mut bed = bed.list(six());
+        let pills: Vec<Rect> = (0..9).map(|i| bed.place(&format!("pill {i}"))).collect();
+        assert!(pills.windows(2).all(|w| w[0].right < w[1].left));
+        pills
+    };
+    let margin = Frame::default().edge(1.0) as f32;
+    let pills = bar(1280.0);
+    assert_eq!(pills[0].left, margin + 28.0, "after the mark");
+    assert_eq!(pills[8].right, 1280.0 - margin);
+    bar(400.0);
+}
+
+/// A row that scrolled sideways is cut a little past the margins, wherever it stands: the item that
+/// passes there shows up to that line and no further.
+#[test]
+fn a_scrolled_row_is_cut_in_the_margin() {
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid);
+    bed.rect = Rect::from_wh(588.0, 800.0);
+    for i in 0..6 {
+        crate::library::toggle_favorite(&mut bed.settings, &host().fp_hex, &format!("g{i}"));
+    }
+    let mut bed = bed.list(six());
+    bed.press(go(Down));
+    bed.settle();
+    let y = bed.place("favorites 0").center_y() as i32;
+    let at = |bed: &mut Bed, x: i32| {
+        let shot = bed.surface.image_snapshot();
+        shot.peek_pixels().expect("a raster").get_color((x, y))
+    };
+    let (past, short) = (at(&mut bed, 4), at(&mut bed, 12));
+    for _ in 0..5 {
+        bed.press(go(Right));
+    }
+    bed.settle();
+    let card = bed.screen.peek().drawn("favorites 2").expect("in part");
+    assert!(card.left < 0.0 && card.right > 20.0, "{card:?}");
+    assert_ne!(at(&mut bed, 12), short, "it shows short of the line");
+    assert_eq!(at(&mut bed, 4), past, "and past it is only the page");
+}
+
+/// What a failed list says stands in the middle of what shows of its room, also while a finger has
+/// the page: where the page takes some of that room off the screen, the notice goes half as far.
+#[test]
+fn a_notice_stays_in_the_middle_of_what_shows() {
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid);
+    bed.rect = Rect::from_wh(1280.0, 480.0);
+    bed.library
+        .set_phase(&bed.library.req(), failed("The host refused."));
+    bed.settle();
+    let at = bed.rect.center();
+    bed.point(at, PointerKind::PanStart { horizontal: false });
+    // The first step takes the room's air off the screen, the next one part of the room.
+    let went = [0.0, 0.0].map(|_| {
+        let was = (bed.place("state").top, bed.scrolled());
+        bed.point(at, PointerKind::Pan { dx: 0.0, dy: 20.0 });
+        bed.frames(1);
+        assert_eq!(bed.scrolled(), was.1 - 20.0);
+        bed.place("state").top - was.0
+    });
+    let by = went[1];
+    assert!((by - 10.0).abs() <= 1.0, "the notice went {by} px");
+}
+
+/// A press on the shelf goes to the cover as it is drawn: one that is turned away stands taller than
+/// it would if it faced the screen.
+#[test]
+fn a_press_hits_a_turned_cover_where_it_is_drawn() {
+    let mut bed = plain_shelf();
+    bed.settle();
+    let [faces, turned] = [0, 1].map(|i| bed.card(i).expect("on screen"));
+    let unturned = faces.height() * (1.0 - RECEDE_SCALE as f32);
+    assert!(turned.height() > 1.1 * unturned, "{turned:?}");
+    for (y, on) in [(turned.top - 4.0, 0), (turned.top + 4.0, 1)] {
+        bed.point(Point::new(turned.center_x(), y), PointerKind::Press);
+        assert_eq!(bed.screen.cursor, on, "a press at {y}");
+    }
+}
+
+/// Under Reduce Motion the shelf still goes from cover to cover on its way: a jump would not say
+/// which way it went.
+#[test]
+fn a_shelf_glides_under_reduce_motion() {
+    let mut bed = plain_shelf();
+    bed.ui = Frame {
+        reduce_motion: true,
+        ..Default::default()
+    };
+    bed.settle();
+    let at = |bed: &Bed| bed.card(1).expect("on screen").center_x();
+    let from = at(&bed);
+    bed.press(go(Right));
+    bed.frames(2);
+    let way = at(&bed);
+    bed.settle();
+    let to = at(&bed);
+    assert!(to < way && way < from, "{from} {way} {to}");
+}
+
+/// Draws `bed` on a clear surface and answers with the pixels.
+fn pixels<S: Drawn>(bed: &mut Testbed<Hosted<S>>) -> Vec<u8> {
+    bed.surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 1.0));
+    bed.frames(1);
+    let shot = bed.surface.image_snapshot();
+    let shot = shot.peek_pixels().expect("a raster");
+    shot.bytes().expect("its pixels").to_vec()
+}
+
+/// Down on the last row is refused. In the tab and in a drilled shelf the grid holds still, and a page
+/// that a finger had scrolled shows focus again.
+#[test]
+fn the_last_row_refuses_down() {
+    let mut bed = Bed::of(LibraryScreen::new(&host()).plain(), LibraryView::Grid).list(many(60));
+    let last = bed.list_now().view.len() - 1;
+    bed.go_to(last);
+    bed.settle();
+    let (rests, drew) = (bed.card(last), pixels(&mut bed));
+    let (pulse, _) = bed.press(go(Down));
+    assert!(matches!(pulse, Some(MenuPulse::Boundary)));
+    bed.frames(2);
+    assert!(pixels(&mut bed) == drew, "it holds still");
+    bed.settle();
+
+    let at = bed.rect.center();
+    bed.point(at, PointerKind::PanStart { horizontal: false });
+    bed.point(at, PointerKind::Pan { dx: 0.0, dy: 900.0 });
+    bed.point(at, PointerKind::Fling { vx: 0.0, vy: 0.0 });
+    bed.settle();
+    assert_eq!(bed.card(last), None, "out of view");
+    bed.press(go(Down));
+    bed.settle();
+    assert_eq!(bed.card(last), rests, "and back");
+}
+
+/// Under the hosts the grid recoils from it, and focus goes along with a finger instead.
+#[test]
+fn the_last_row_under_the_hosts_recoils() {
+    let mut bed = under_hosts();
+    while !matches!(bed.pad(go(Down)), Some(MenuPulse::Boundary)) {}
+    bed.settle();
+    assert_eq!(bed.focus().as_deref(), Some("title 22"));
+    let drew = pixels(&mut bed);
+    bed.pad(go(Down));
+    bed.frames(2);
+    assert!(pixels(&mut bed) != drew, "it recoils");
+    bed.settle();
+    assert!(pixels(&mut bed) == drew, "and comes back");
+    pull(&mut bed, 900.0);
+    bed.settle();
+    let (on, at) = bed.screen.tree().focused().unwrap();
+    assert!(on != "title 22" && at.top >= bed.rect.top, "{on} at {at:?}");
+}
+
+/// Up from the shelf to a row that a finger scrolled out of view goes to the row's first item: none
+/// of them was drawn, so none is nearest across, and the shelf's own place says nothing there.
+#[test]
+fn up_from_the_shelf_to_a_row_out_of_view_goes_to_its_start() {
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Shelf);
+    bed.rect = Rect::from_wh(1280.0, 540.0);
+    for i in 0..4 {
+        crate::library::toggle_favorite(&mut bed.settings, &host().fp_hex, &format!("g{i}"));
+    }
+    let mut bed = bed.list(many(12));
+    bed.go_to(5);
+    bed.settle();
+    let at = bed.rect.center();
+    bed.point(at, PointerKind::PanStart { horizontal: false });
+    let dy = -400.0;
+    bed.point(at, PointerKind::Pan { dx: 0.0, dy });
+    bed.point(at, PointerKind::Fling { vx: 0.0, vy: 0.0 });
+    bed.settle();
+    assert_eq!(bed.screen.peek().drawn("favorites 0"), None);
+    bed.press(go(Up));
+    bed.settle();
+    assert_eq!(bed.focus().as_deref(), Some("favorites 0"));
 }

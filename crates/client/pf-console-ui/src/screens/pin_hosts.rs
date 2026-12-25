@@ -4,198 +4,108 @@
 //! A toggle emits [`ConsoleCmd::SetPin`]; pinned/off is read back from the
 //! host rows, never stored here. Binding is the sibling (`bind_preset.rs`):
 //! that changes what the primary tile does; this adds a card.
+//!
+//! [`PinHosts`] is the screen's state, and [`PinHosts::step`] the one place it acts. [`view`] is
+//! what it looks like.
 
 use crate::glyphs::{Hint, HintKey};
-use crate::model::ConsoleCmd;
-use crate::pointer::Pointer;
-use crate::screens::{Ctx, Outbox, ScreenView};
-use crate::theme::{Fonts, Tone, Type};
-use crate::widgets::{ListMsg, MenuList, RowSpec, FOOT_DETAIL_H};
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
-use skia_safe::{Canvas, Rect};
+use crate::model::{ConsoleCmd, HostRow};
+use crate::screens::{Ctx, Outbox, ScreenState};
+use pf_client_core::menu_nav::MenuPulse;
+use std::borrow::Cow;
 
-/// The widest the line in place of an empty list runs, as a share of the screen's width. The
-/// notice's share, 0.66, sets the line a fraction of a pixel aside and wraps it elsewhere.
-const EMPTY_SHARE: f64 = 0.7;
+mod view;
 
-pub(crate) struct PinHostsScreen {
+pub(crate) struct PinHosts {
     preset_id: String,
     preset_name: String,
-    list: MenuList,
+}
+
+pub(crate) enum Msg {
+    /// OK on a row: on where it is off, and off where it is on.
+    Flip(usize),
+    /// Left (off) or right (on) on a row.
+    Set(usize, bool),
 }
 
 /// Saved hosts, primary tiles only: a pinned card is this screen's output, not a row.
-fn host_indices(ctx: &Ctx) -> Vec<usize> {
-    ctx.hosts
-        .iter()
-        .enumerate()
-        .filter(|(_, h)| h.saved && h.pin.is_none())
-        .map(|(i, _)| i)
-        .collect()
+fn hosts<'a>(ctx: &Ctx<'a>) -> Vec<&'a HostRow> {
+    let all = ctx.hosts.iter();
+    all.filter(|h| h.saved && h.pin.is_none()).collect()
 }
 
-impl PinHostsScreen {
-    pub(crate) fn new(preset_id: String, preset_name: String) -> PinHostsScreen {
-        PinHostsScreen {
+impl PinHosts {
+    pub(crate) fn new(preset_id: String, preset_name: String) -> PinHosts {
+        PinHosts {
             preset_id,
             preset_name,
-            list: MenuList::new(),
         }
     }
 
-    pub(crate) fn preset_name(&self) -> &str {
-        &self.preset_name
-    }
-
-    /// Read from the model — the pinned card's row is the state, so the toggle cannot
+    /// Read from the model. The pinned card's row is the state, so the toggle cannot
     /// disagree with the carousel.
-    fn pinned(&self, ctx: &Ctx, host_idx: usize) -> bool {
+    fn pinned(&self, ctx: &Ctx, host: &HostRow) -> bool {
+        let pins = |r: &HostRow| r.pin.as_ref().is_some_and(|p| p.id == self.preset_id);
         // The host key, not the address: two OS installs of a dual-boot box are two hosts
         // at one address.
-        let key = ctx.hosts[host_idx].host_key();
-        ctx.hosts
-            .iter()
-            .any(|r| r.host_key() == key && r.pin.as_ref().is_some_and(|p| p.id == self.preset_id))
+        let mut rows = ctx.hosts.iter();
+        rows.any(|r| r.host_key() == host.host_key() && pins(r))
     }
+}
 
-    /// Shared by pad and pointer. Left unpins, right pins, A flips; already-in-state is a thud.
-    fn toggle(
-        &mut self,
-        msg: ListMsg,
-        pulse: Option<MenuPulse>,
-        indices: &[usize],
-        ctx: &mut Ctx,
-        fx: &mut Outbox,
-    ) -> Option<MenuPulse> {
-        let Some(&host_idx) = indices.get(self.list.cursor) else {
-            return pulse;
+impl ScreenState for PinHosts {
+    type Msg = Msg;
+
+    /// A host that is already as asked is a boundary.
+    fn step(&mut self, msg: Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let (Msg::Flip(i) | Msg::Set(i, _)) = msg;
+        let host = *hosts(ctx).get(i)?;
+        let pinned = self.pinned(ctx, host);
+        let pin = match msg {
+            Msg::Flip(_) => !pinned,
+            Msg::Set(_, on) => on,
         };
-        let target = match msg {
-            ListMsg::Adjust(delta) => delta > 0,
-            ListMsg::Activate => !self.pinned(ctx, host_idx),
-            ListMsg::None => return pulse,
-        };
-        if self.pinned(ctx, host_idx) == target {
+        if pin == pinned {
             return Some(MenuPulse::Boundary);
         }
         fx.cmds.push(ConsoleCmd::SetPin {
-            key: ctx.hosts[host_idx].key.clone(),
+            key: host.key.clone(),
             preset_id: self.preset_id.clone(),
-            pin: target,
+            pin,
         });
-        Some(MenuPulse::Toggle(target))
-    }
-}
-
-impl ScreenView for PinHostsScreen {
-    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        if ev == MenuEvent::Back {
-            fx.pop();
-            return None;
-        }
-        let indices = host_indices(ctx);
-        let (msg, pulse) = self.list.menu(ev, indices.len());
-        self.toggle(msg, pulse, &indices, ctx, fx)
+        Some(MenuPulse::Toggle(pin))
     }
 
-    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let indices = host_indices(ctx);
-        let Some((msg, pulse)) = self.list.taken(p, indices.len()) else {
-            return false;
-        };
-        fx.cue = self.toggle(msg, pulse, &indices, ctx, fx);
-        true
+    fn title(&self) -> String {
+        pf_l10n::console::console_preset_pin_title(&self.preset_name)
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
         let done = Hint::new(HintKey::Back, pf_l10n::common::common_done());
-        if host_indices(ctx).is_empty() {
+        if hosts(ctx).is_empty() {
             return vec![done];
         }
-        vec![
-            Hint::new(HintKey::Confirm, pf_l10n::console::console_hint_pin_unpin()),
-            done,
-        ]
-    }
-
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        let ui = ctx.ui;
-        let indices = host_indices(ctx);
-        let cx = f64::from(rect.left) + f64::from(rect.width()) / 2.0;
-        if indices.is_empty() {
-            let line = pf_l10n::console::console_preset_pin_empty();
-            let y = f64::from(rect.top) + f64::from(rect.height()) / 2.0;
-            let max_w = f64::from(rect.width()) * EMPTY_SHARE;
-            let body = fonts.at(Type::BODY, k);
-            body.centered(canvas, line, ui.ink(Tone::THIRD), cx, y, max_w);
-            return;
-        }
-        let list_rect = Rect::from_ltrb(
-            rect.left,
-            rect.top,
-            rect.right,
-            rect.bottom - (FOOT_DETAIL_H * k) as f32,
-        );
-        let rows: Vec<RowSpec> = indices
-            .iter()
-            .map(|&i| {
-                let h = &ctx.hosts[i];
-                let pinned = self.pinned(ctx, i);
-                RowSpec {
-                    header: None,
-                    // Two saved hosts can share a name, and a host comes or goes while this
-                    // is up.
-                    id: Some(h.host_key().to_string()),
-                    label: h.name.clone(),
-                    value: Some(if pinned {
-                        pf_l10n::console::console_preset_pin_on().into()
-                    } else {
-                        pf_l10n::console::console_preset_pin_off().into()
-                    }),
-                    value_dim: !pinned,
-                    caret: false,
-                    adjustable: true,
-                    enabled: true,
-                    ..RowSpec::default()
-                }
-            })
-            .collect();
-        self.list
-            .render(canvas, ui, list_rect, &rows, fonts, k, dt, true);
+        let verb = pf_l10n::console::console_hint_pin_unpin();
+        vec![Hint::new(HintKey::Confirm, verb), done]
     }
 
     /// The explainer under the list, once there is a list.
-    fn foot(&self, ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
-        (!host_indices(ctx).is_empty()).then_some(pf_l10n::client::preset_pin_hint().into())
-    }
-
-    fn title(&self) -> String {
-        pf_l10n::console::console_preset_pin_title(self.preset_name())
-    }
-
-    fn list(&self) -> Option<&MenuList> {
-        Some(&self.list)
+    fn foot(&self, ctx: &Ctx) -> Option<Cow<'static, str>> {
+        (!hosts(ctx).is_empty()).then_some(pf_l10n::client::preset_pin_hint().into())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{HostRow, PresetChip};
-    use crate::screens::Outbox;
-    use pf_client_core::trust::Settings;
+    use crate::model::PresetChip;
+    use crate::testbed::Testbed;
+    use crate::view::Hosted;
+    use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 
-    fn host(key: &str, saved: bool, pin: Option<&str>) -> HostRow {
+    fn host(key: &str, pin: Option<&str>) -> HostRow {
         HostRow {
-            saved,
+            saved: true,
             pin: pin.map(|id| PresetChip {
                 id: id.into(),
                 name: "Work".into(),
@@ -207,60 +117,61 @@ mod tests {
         }
     }
 
-    #[test]
-    fn toggling_sends_set_pin_for_the_focused_host() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let hosts = [host("aa", true, None), host("bb", true, None)];
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = PinHostsScreen::new("p1".into(), "Work".into());
-        let mut fx = Outbox::default();
-        let pulse = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert_eq!(pulse, Some(MenuPulse::Toggle(true)));
-        assert_eq!(
-            fx.cmds,
-            vec![ConsoleCmd::SetPin {
-                key: "aa".into(),
-                preset_id: "p1".into(),
-                pin: true,
-            }]
-        );
+    /// The hosts that preset p1 goes on.
+    fn bed(hosts: &[HostRow]) -> Testbed<Hosted<PinHosts>> {
+        let s = PinHosts::new("p1".into(), "Work".into());
+        Testbed::new(Hosted::of(s), hosts)
+    }
 
-        // Left on an unpinned host is already off: boundary, no command.
-        let mut fx = Outbox::default();
-        let pulse = s.menu(
-            MenuEvent::Move(pf_client_core::menu_nav::MenuDir::Left),
-            &mut ctx,
-            &mut fx,
-        );
-        assert!(fx.cmds.is_empty());
-        assert!(matches!(pulse, Some(MenuPulse::Boundary)));
+    fn set_pin(key: &str, pin: bool) -> Vec<ConsoleCmd> {
+        vec![ConsoleCmd::SetPin {
+            key: key.into(),
+            preset_id: "p1".into(),
+            pin,
+        }]
     }
 
     #[test]
+    fn toggling_sends_set_pin_for_the_focused_host() {
+        let mut bed = bed(&[host("aa", None), host("bb", None)]);
+        let pulse = bed.pad(MenuEvent::Confirm);
+        assert_eq!(pulse, Some(MenuPulse::Toggle(true)));
+        assert_eq!(bed.fx.cmds, set_pin("aa", true));
+
+        // Left on an unpinned host is already off: boundary, no command.
+        bed.fx = Outbox::default();
+        let pulse = bed.go(MenuDir::Left);
+        assert!(bed.fx.cmds.is_empty());
+        assert!(matches!(pulse, Some(MenuPulse::Boundary)));
+    }
+
+    /// Primary "aa" and a pinned card of it for p1: one row, and OK on it unpins.
+    #[test]
     fn state_reads_from_the_models_pinned_rows() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        // Primary "aa" plus a pinned-card row for p1: Confirm on the primary unpins.
-        let hosts = [host("aa", true, None), host("aa\0p1", true, Some("p1"))];
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = PinHostsScreen::new("p1".into(), "Work".into());
-        assert_eq!(host_indices(&ctx).len(), 1);
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert_eq!(
-            fx.cmds,
-            vec![ConsoleCmd::SetPin {
-                key: "aa".into(),
-                preset_id: "p1".into(),
-                pin: false,
-            }]
-        );
+        let mut bed = bed(&[host("aa", None), host("aa\0p1", Some("p1"))]);
+        bed.frames(1);
+        let row = |i| bed.screen.peek().target_rect(i);
+        assert!(row(0).is_some() && row(1).is_none());
+        bed.pad(MenuEvent::Confirm);
+        assert_eq!(bed.fx.cmds, set_pin("aa", false));
+    }
+
+    /// With no host saved a line stands where the rows would and only Back is named. The rows come
+    /// with the first host and go with the last.
+    #[test]
+    fn hosts_come_and_go_by_the_rules() {
+        let mut none = bed(&[]);
+        none.frames(1);
+        assert_eq!(none.hints(), [HintKey::Back]);
+        assert!(!none.painted().is_empty(), "the line");
+        assert_eq!(none.with(|s, ctx, _| s.foot(ctx)), None);
+        let steps: [fn(&mut Testbed<_>); 5] = [
+            |bed| bed.hosts = vec![host("aa", None), host("bb", None), host("cc", None)],
+            |bed| _ = bed.go(MenuDir::Down),
+            |bed| bed.hosts.push(host("bb\0p1", Some("p1"))),
+            |bed| drop(bed.hosts.remove(2)),
+            |bed| bed.hosts.clear(),
+        ];
+        Testbed::walk(|| bed(&[]), 400, &steps);
     }
 }

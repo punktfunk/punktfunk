@@ -8,38 +8,49 @@
 //! the layers disagree (aurora ↔ form). Paint recipes live in `render.rs`.
 
 use crate::anim::{springs, Spring};
+use crate::core::connect::Connect;
+use crate::core::games::{self, Games};
+use crate::core::hold::{self, Launching};
+use crate::core::order::{self, Order};
+use crate::core::pair::{self, Pair};
+use crate::core::status::{self, Status};
+use crate::core::wake::{self, Wake};
+use crate::core::{seat, Effect, Event, Events, Now, Stage, Timer};
+pub(crate) use crate::core::{Takeover, ToastKind};
 use crate::glyphs::GlyphStyle;
 use crate::library::LibraryShared;
 use crate::model::{
-    ConsoleBus, ConsoleCmd, ConsoleShared, HostRow, PairPhase, PairStatus, SpeedPhase, SpeedStatus,
-    WakeStatus,
+    BtAdapter, ConsoleBus, ConsoleCmd, ConsoleShared, HideAnswer, HostRow, PadTestState, PairPhase,
+    PairStatus, ProfilesAnswer, SpeedPhase, SpeedStatus, WakeStatus,
 };
 use crate::platform::Platform;
 #[cfg(test)]
 use crate::pointer::DRAG_TICK_DP;
 use crate::pointer::{Pointer, PointerKind, Touch};
-use crate::screens::home::HomeScreen;
+use crate::screens::home::{self, HomeScreen};
 use crate::screens::players::PadAction;
-use crate::screens::{Bg, ConnectIntent, Ctx, Device, Nav, Outbox, Screen};
+use crate::screens::{self, Bg, ConnectIntent, Ctx, Device, Nav, Outbox, Raw, Screen};
 use crate::store::SettingsStore;
+use crate::view::shell::{Hit, Picture};
 use anyhow::Result;
 use pf_client_core::console::OverlayAction;
 use pf_client_core::haptics::{Feel, Hands};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
 use pf_client_core::start;
 use pf_client_core::trust;
-use skia_safe::{Canvas, Color4f, Image, Rect};
+use skia_safe::{Canvas, Color4f, Image};
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-mod backdrop;
-mod connect;
+pub(crate) mod backdrop;
+pub(crate) mod connect;
 mod overlays;
 mod render;
 
 use backdrop::Backdrop;
-use connect::{Connect, Launching};
 
 /// Reduced-motion nav: 0.22 s, critically damped. `render.rs` draws it as a
 /// crossfade (no slide, no scale). Instant swap would drop the only spatial cue.
@@ -61,9 +72,9 @@ const NAV_REVEAL_ALPHA: f64 = 0.4;
 const NAV_INPUT_OPENS: f64 = 0.85;
 /// Chrome bands, design units: pinned title above, hints below.
 pub(crate) const TOP_BAND: f64 = 88.0;
-const BOTTOM_BAND: f64 = 86.0;
+pub(crate) const BOTTOM_BAND: f64 = 86.0;
 /// The hint bar's bottom over the window's foot, design units.
-const HINT_FOOT: f64 = 18.0;
+pub(crate) const HINT_FOOT: f64 = 18.0;
 /// A tab switch slides the new root this share of the width.
 pub(crate) const TAB_SLIDE: f64 = 0.25;
 /// Seconds OK stays down on a remote before it opens the focused card's menu instead.
@@ -168,16 +179,6 @@ enum Motion {
     },
 }
 
-/// Toast severity: mark plus hairline. Error is the one kind that must not
-/// take its colour from the palette.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToastKind {
-    Info,
-    Success,
-    /// Failure. Colour is fixed: a pale field's accent can be mint or orange.
-    Error,
-}
-
 /// Mark ahead of toast text. Geometric on purpose: glyph art is Skia paths
 /// that must read from 0.75× to 3× `k`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -205,25 +206,11 @@ struct Toast {
     kind: ToastKind,
     /// A player's number leads it in place of the kind's mark.
     tag: Option<u8>,
-    /// Slide-in 0 → 1 on `springs::MODAL`.
-    seat: Spring,
 }
-
-/// Seconds between `/status` reads while the shelf polls. Often enough that a download's
-/// percentage moves, rare enough that a long download is not a stream of requests.
-const STATUS_POLL: f64 = 2.0;
-
-/// Seconds after a console starts Change order in which the ask the pad list reports is its
-/// own. The pad worker answers a start within a frame or two.
-const OWN_ORDER: f64 = 1.0;
 
 /// Seconds between the renewals of the controller search. The adapter ends a search 5 s after
 /// its last renewal, so a console that stops renewing stops the search.
 const SCAN_BEAT: f64 = 2.0;
-
-/// Seconds after a stream ends that the shelf keeps reading `/status`. The host may still
-/// be closing the game when the stream ends, and its first answer still lists it.
-const AFTER_STREAM: f64 = 30.0;
 
 /// Host-supplied construction options.
 pub struct ConsoleOptions {
@@ -312,28 +299,13 @@ pub(crate) fn gpu_cache_budget(base: usize, ks: impl IntoIterator<Item = f64>) -
         .sum()
 }
 
-/// The full-screen card that owns input: the connect's phase, else the wake card, else the
-/// speed test. A woken host goes on to connect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Takeover {
-    Launching,
-    /// A title plays on this device: nothing to press until the card is up.
-    PlayingHere,
-    Asking,
-    SeatWait,
-    Connecting,
-    Wake,
-    Speed,
-}
-
 pub(crate) struct Shell {
     /// `stack[0]` is [`Self::tab`]'s root.
     stack: Vec<Screen>,
     tab: Tab,
     /// The other tabs' roots, kept while another tab is up. Indexed by [`Tab::index`].
     parked: [Option<Screen>; TABS.len()],
-    /// The host key the Games root was built for.
-    games_key: Option<String>,
+    games: Games,
     /// Focus is on the tab strip, not the screen.
     strip_focus: bool,
     /// The shell moved focus to the strip because the root had nothing to focus. It goes
@@ -341,40 +313,23 @@ pub(crate) struct Shell {
     strip_parked: bool,
     /// Focus targets the root placed when last painted; `None` until it paints.
     root_targets: Option<usize>,
-    /// The strip's pills and focus plate.
-    strip: crate::el::Tree,
-    /// OK down on a remote: when, and whether the hold already fired.
-    ok_down: Option<(f64, bool)>,
+    /// OK is down on a remote: whether the hold already fired.
+    ok_down: Option<bool>,
     motion: Motion,
     console: ConsoleShared,
     library: LibraryShared,
-    /// When [`Shell::tick_status`] last asked the host.
-    status_polled: f64,
-    /// Until when [`Shell::tick_status`] polls after a stream ended.
-    status_until: f64,
+    /// The shelf's reads of the host's status.
+    status: Status,
     bus: ConsoleBus,
     actions: VecDeque<OverlayAction>,
+    /// What is new in the slots the service and the host write.
+    events: Events,
     settings: trust::Settings,
     store: Arc<dyn SettingsStore>,
-    /// What this console last saw of `store`: another console's save reloads `settings`.
-    settings_seen: crate::store::Seen,
     /// This device. The overlay corrects `av1_ok` and `native_mode` in place.
     pub(crate) device: crate::screens::Device,
     hosts: Vec<HostRow>,
-    hosts_gen: u64,
-    /// The host was last told the input test is on.
-    pad_testing: bool,
-    /// Change order's screen was last seen on top: its leaving tells the pad worker.
-    ordering: bool,
-    /// The last pad list said Change order runs.
-    order_asks: bool,
-    /// When this console last started Change order itself, on the shell's clock.
-    order_own: Option<f64>,
-    /// When the host was last told to keep searching for controllers, while the Add card
-    /// wants it.
-    scan_beat: Option<f64>,
-    /// The `host_sort` / `host_grouping` values `hosts` was last arranged by.
-    hosts_order: (Option<serde_json::Value>, Option<serde_json::Value>),
+    order: Order,
     pub(crate) in_stream: bool,
     /// A Wi-Fi scan stalled the stream that runs or just ended; `session_over` asks on it.
     pub(crate) scan_stalled: bool,
@@ -400,26 +355,24 @@ pub(crate) struct Shell {
     /// How far a takeover's field was up in the last frame drawn, 0 with none. The next
     /// phase of a connect starts from it.
     field_up: f64,
-    /// The wake card, as the shared slot holds it. [`Self::send_cmd`] raises the slot with
-    /// the `Wake`, so input is gated in the same press.
-    wake: Option<WakeStatus>,
-    /// The connect that waits for the wake card's host ([`Self::connect_awake`]). `None` for a
-    /// wake sent by its row alone, whose connect is the host's own.
-    waking: Option<ConnectIntent>,
-    /// The speed-test takeover, as the shared slot holds it. [`Self::send_cmd`] seeds the slot,
-    /// so the service thread only ever advances the phase and `sync` can mirror the slot
-    /// verbatim — including the `None` a dismiss writes.
+    /// The wake under way, with its card and the connect it is for ([`Self::connect_awake`]).
+    wake: Wake,
+    /// The speed-test takeover. [`Self::send_cmd`] seeds the shared slot with it, so the service
+    /// thread only ever advances the phase.
     speed: Option<SpeedStatus>,
     /// The speed chart as drawn, chasing `speed` every frame.
-    speed_view: overlays::SpeedView,
+    speed_view: crate::view::shell::speed::SpeedView,
     toast: Option<Toast>,
     /// Notices about controllers that wait for the toast in front to go: text and number.
     pad_toasts: VecDeque<(String, u8)>,
-    /// Fingerprint of a first pairing whose shelf has not opened yet. See
-    /// [`Self::open_first_paired_library`].
-    first_pair: Option<String>,
+    pair: Pair,
     /// The field behind every screen and takeover.
-    backdrop: Backdrop,
+    backdrop: Rc<RefCell<Backdrop>>,
+    /// The console's tree, and how far the trays reach in it past the shell's bands, px.
+    picture: Picture,
+    reach: Rc<Cell<(f32, f32)>>,
+    /// The screens that nothing leads back to, until they have left the picture.
+    parting: Vec<Screen>,
     glyphs: GlyphStyle,
     /// Last input device (pad or keys), noted at [`Shell::note_input_source`]
     /// and [`Shell::key`]. `None` until anything drives: then the connected
@@ -433,8 +386,6 @@ pub(crate) struct Shell {
     /// Cues no input call returned: a finger's, and results that arrive later.
     feels: VecDeque<Feel>,
     chip: Option<String>,
-    /// The chip as last drawn, safe-area px. A click or a touch on it asks for the map.
-    chip_rect: Option<Rect>,
     /// The sides, once the host splits the screen ([`Self::set_sides`]): the hint tray offers
     /// the map and the board groups by side. `None` is a host with no sides.
     split: Option<crate::screens::map::Split>,
@@ -447,9 +398,6 @@ pub(crate) struct Shell {
     pads: Vec<PadInfo>,
     /// The notices the controller list gives.
     pad_watch: crate::screens::players::Watch,
-    /// Settled top screen's hint-bar hit boxes, from [`Shell::render`].
-    /// For a pointer, which has no face buttons, this *is* the button bar.
-    hint_rects: Vec<(crate::glyphs::HintKey, Rect)>,
     /// (left, top) inset of the last layout. Pointer coords arrive in surface
     /// pixels; hit boxes were published in this space.
     last_insets: (f32, f32),
@@ -515,31 +463,23 @@ impl Shell {
             tab: Tab::of(&stack[0]),
             stack,
             parked: [None, None, None, None],
-            games_key: None,
+            games: Games::default(),
             strip_focus: false,
             strip_parked: false,
             root_targets: None,
-            strip: crate::el::Tree::new(),
             ok_down: None,
             motion: Motion::None,
             console,
             library,
-            status_polled: f64::NEG_INFINITY,
-            status_until: f64::NEG_INFINITY,
+            status: Status::default(),
             bus,
             actions: VecDeque::new(),
+            events: Events::new(settings_seen),
             settings,
             store,
-            settings_seen,
             device: opts.device,
             hosts: Vec::new(),
-            hosts_gen: u64::MAX,
-            hosts_order: (None, None),
-            pad_testing: false,
-            ordering: false,
-            order_asks: false,
-            order_own: None,
-            scan_beat: None,
+            order: Order::default(),
             in_stream: false,
             scan_stalled: false,
             pictures: false,
@@ -551,28 +491,28 @@ impl Shell {
             profiles: crate::screens::profiles::ProfileBook::new(opts.profiles),
             last_connect_title: None,
             field_up: 0.0,
-            wake: None,
-            waking: None,
+            wake: Wake::default(),
             speed: None,
-            speed_view: overlays::SpeedView::default(),
+            speed_view: Default::default(),
             toast: None,
             pad_toasts: VecDeque::new(),
-            first_pair: None,
-            backdrop,
+            pair: Pair::default(),
+            backdrop: Rc::new(RefCell::new(backdrop)),
+            picture: Picture::default(),
+            reach: Rc::default(),
+            parting: Vec::new(),
             glyphs: GlyphStyle::Keyboard,
             input_source: None,
             hands: None,
             stepped: f64::NEG_INFINITY,
             feels: VecDeque::new(),
             chip: None,
-            chip_rect: None,
             split: None,
             map: None,
             map_actions: VecDeque::new(),
             map_asked: false,
             pads: Vec::new(),
             pad_watch: Default::default(),
-            hint_rects: Vec::new(),
             last_insets: (0.0, 0.0),
             last_full: (0.0, 0.0),
             last_k: 1.0,
@@ -614,8 +554,10 @@ impl Shell {
         self.strip_focus = false;
         self.root_targets = None;
         self.stack = stack;
+        self.events.restage();
         self.motion = Motion::None;
-        self.backdrop.bg_mix = match self.stack.last().expect("non-empty").background() {
+        self.backdrop.borrow_mut().bg_mix = match self.stack.last().expect("non-empty").background()
+        {
             Bg::Aurora => 0.0,
             Bg::Form => 1.0,
         };
@@ -697,7 +639,7 @@ impl Shell {
     pub(crate) fn takeover(&self) -> Option<Takeover> {
         self.connect
             .takeover()
-            .or(self.wake.as_ref().map(|_| Takeover::Wake))
+            .or(self.wake.card().map(|_| Takeover::Wake))
             .or(self.speed.as_ref().map(|_| Takeover::Speed))
     }
 
@@ -735,13 +677,19 @@ impl Shell {
     /// The top screen and a [`Ctx`] over the rest of the shell, borrowed apart.
     fn ctx_and_top(&mut self) -> (Ctx<'_>, &mut Screen) {
         let t = self.t();
+        // Joined to the console's tree before its first input.
+        let top = self.stack.last_mut().expect("non-empty stack");
+        top.view_mut().join(self.picture.tree());
         let ctx = Ctx {
             hosts: &self.hosts,
             library: &self.library,
+            console: &self.console,
             settings: &mut self.settings,
             store: &*self.store,
             pads: &self.pads,
             streaming: self.console.streaming(),
+            bluetooth_off: self.console.bluetooth_off(),
+            keyboard: self.console.keyboard(),
             device: &self.device,
             t,
             profiles: &self.profiles,
@@ -771,10 +719,7 @@ impl Shell {
     /// Focus left or came back. Only while a title plays here does it matter: back after
     /// leaving puts the card up, and leaving again takes it down.
     pub(crate) fn focus(&mut self, gained: bool) {
-        if let Some(p) = self.connect.playing_here_mut() {
-            p.card = gained && (p.left || p.card);
-            p.left = !gained;
-        }
+        self.hold_step(hold::Event::Focus(gained));
     }
 
     /// The person's interface size, `1.0` for automatic.
@@ -809,19 +754,22 @@ impl Shell {
         self.show_toast_kind(text, ToastKind::Info);
     }
 
-    /// A toast that says a result plays it too.
+    /// Takes the place of the toast in front, and is up for its whole time. One that says a result
+    /// plays it too.
     fn show_toast_kind(&mut self, text: String, kind: ToastKind) {
         match kind {
             ToastKind::Info => {}
             ToastKind::Success => self.cue(MenuPulse::Success),
             ToastKind::Error => self.cue(MenuPulse::Fail),
         }
+        let at = self.t();
+        self.events
+            .arm(Timer::Toast, at + crate::theme::fade::NOTICE_LIFE);
         self.toast = Some(Toast {
             text,
-            at: self.t(),
+            at,
             kind,
             tag: None,
-            seat: Spring::rest(0.0),
         });
     }
 
@@ -833,374 +781,442 @@ impl Shell {
         }
     }
 
-    /// What the service reported since the last frame, taken into the shell. A host that
-    /// draws no frame (a title playing here) calls it on its own.
+    /// Acts on what is new: what the service and the host left since the last call, and the
+    /// deadlines that have come. Every frame and every input begins with it, and a host that draws
+    /// no frame (a title playing here) calls it on its own. An event is handled the same whoever
+    /// called.
     pub(crate) fn sync(&mut self) {
-        self.backdrop.sync(&self.settings);
-        self.sync_hosts();
-        match self.console.take_answered() {
-            Some(true) => self.cue(MenuPulse::Success),
-            Some(false) => self.cue(MenuPulse::Fail),
-            None => {}
+        let mut events = std::mem::take(&mut self.events);
+        let scans = |adapter| self.scans(adapter);
+        let asked = self.profiles.asked();
+        let wanted = |fp: &str| self.waits_on_profiles(fp) || asked.iter().any(|f| f == fp);
+        events.sync(&self.now(), scans, wanted);
+        self.events = events;
+        // The order is the queue's, and it matters: hosts before what names one, a failed wake
+        // before the list its seat waits for, a slot before a deadline, so an answer beats its limit,
+        // and the stage last, so that the frame after this call shows what the events led to.
+        while let Some(event) = self.events.next(self.t(), self.stage()) {
+            self.on(event);
         }
-        if let Some(text) = self.console.take_notice() {
-            self.show_toast(text);
-        }
-        if let Some(code) = self.console.take_device_code() {
-            self.device.code = Some(code);
-        }
-        if let Some(update) = self.console.take_update() {
-            self.device.update = Some(update);
-        }
-        self.feed_top();
-        self.apply_hides();
-        self.sync_pair();
-        self.open_first_paired_library();
-        self.sync_wake();
-        self.tick_asking();
-        self.tick_seat_wait();
-        self.collect_profiles();
-        self.collect_pictures();
-        self.home_shelf();
-        self.games_follow_pick();
-        self.hold_once_listed();
-        self.tick_launch();
-        self.tick_status();
-        self.settle_focus();
     }
 
-    /// While the shelf on top shows a live download, or for [`AFTER_STREAM`] once a stream
-    /// ended, and no launch hold or watch polls already, re-read `/status` every
-    /// [`STATUS_POLL`]. A download's percentage moves, and a game the host has closed since
-    /// loses its Running badge.
-    fn tick_status(&mut self) {
-        let t = self.t();
-        let polls = matches!(self.connect, Connect::Launching(_) | Connect::Watching(_));
-        if polls || t - self.status_polled < STATUS_POLL {
-            return;
-        }
-        if t >= self.status_until && !self.library.any_live_download() {
-            return;
-        }
-        let Some(lib) = self.stack.last().and_then(Screen::shelf) else {
-            return;
+    /// The shell as [`Events::sync`] reads the slots for it. The raw test follows the test
+    /// screen or a shortcut being recorded, whatever took it off the top.
+    fn now(&self) -> Now<'_> {
+        let top = self.stack.last();
+        let testing = match top {
+            Some(Screen::InputTest(test)) => Some(Some(test.pad.as_str())),
+            Some(Screen::ShortcutRow(row)) if row.recording() => Some(None),
+            _ => None,
         };
-        self.status_polled = t;
-        self.bus.send(ConsoleCmd::RefreshRunning {
-            addr: lib.host_addr().to_string(),
-            mgmt: lib.host_mgmt_port(),
-            fp_hex: lib.host_fp_hex().to_string(),
-        });
-    }
-
-    /// The row's order is a setting too: re-arrange when either the list or it moves. The
-    /// stored order is copied only when it moved.
-    fn sync_hosts(&mut self) {
-        let extra = &self.settings.extra;
-        let order = (
-            extra.get(crate::screens::home::HOST_SORT_KEY),
-            extra.get(crate::screens::home::HOST_GROUPING_KEY),
-        );
-        let moved = order != (self.hosts_order.0.as_ref(), self.hosts_order.1.as_ref());
-        if self.console.hosts_gen() != self.hosts_gen || moved {
-            self.hosts_order = (order.0.cloned(), order.1.cloned());
-            (self.hosts, self.hosts_gen) = self.console.hosts_snapshot();
-            crate::screens::home::arrange(&mut self.hosts, &self.settings);
+        let hidden = match top {
+            Some(Screen::Library(l)) => l.hidden_profile().map(|p| (l.host_fp_hex(), p)),
+            _ => None,
+        };
+        Now {
+            console: &self.console,
+            library: &self.library,
+            store: &*self.store,
+            settings: &self.settings,
+            testing: testing.filter(|_| !self.in_stream),
+            ordering: matches!(top, Some(Screen::ChangeOrder(_))) && !self.in_stream,
+            readings: testing.is_some(),
+            licenses: matches!(top, Some(Screen::Licenses(l)) if l.waiting()),
+            shelf: top.is_some_and(|s| s.shelf().is_some()) && !self.launch_asks(),
+            unlisted: match &self.connect {
+                Connect::Connecting(c) => c.unlisted.as_ref().map(|host| host.id.as_str()),
+                _ => None,
+            },
+            title: (self.connect.asks_after()).map(|l| (l.host.id.as_str(), l.local)),
+            hidden,
         }
     }
 
-    /// The host searches for controllers while `scanning`: told every [`SCAN_BEAT`] seconds, and
-    /// once when it stops.
-    fn beat_scan(&mut self, scanning: bool) {
-        let t = self.t();
-        if !scanning {
-            if self.scan_beat.take().is_some() {
+    fn stage(&self) -> Stage {
+        Stage {
+            home: matches!(self.stack.as_slice(), [Screen::Home(_)]),
+            games: matches!(self.stack.as_slice(), [Screen::Library(_)]),
+            dialing: self.dialing(),
+            unsettled: self.wants_home_games()
+                || self.focus_goes().is_some()
+                || self.pad_toast_due(),
+        }
+    }
+
+    fn on(&mut self, event: Event) {
+        match event {
+            Event::Settings(settings) => self.settings = *settings,
+            Event::Look => self.backdrop.borrow_mut().sync(&self.settings),
+            Event::Hosts(hosts) => {
+                self.hosts = hosts;
+                home::arrange(&mut self.hosts, &self.settings);
+                self.catch_up();
+                self.ask_pictures();
+            }
+            Event::Notice { text, done } => {
+                match done {
+                    Some(true) => self.cue(MenuPulse::Success),
+                    Some(false) => self.cue(MenuPulse::Fail),
+                    None => {}
+                }
+                self.show_toast(text);
+            }
+            Event::DeviceCode(code) => self.device.code = Some(code),
+            Event::Update(update) => self.device.update = Some(*update),
+            Event::Testing { on, pad } => {
+                self.events.clear(Timer::TestLeave);
+                self.bus.send(ConsoleCmd::PadTest { on, pad });
+            }
+            Event::Ordering(on) => self.order_step(order::Event::Shown(on)),
+            Event::Scan(true) => self.beat_scan(),
+            Event::Scan(false) => {
+                self.events.clear(Timer::ScanBeat);
                 self.bus.send(PadAction::ScanStop.command(""));
             }
-        } else if self.scan_beat.is_none_or(|last| t - last >= SCAN_BEAT) {
-            self.scan_beat = Some(t);
-            self.bus.send(PadAction::Scan.command(""));
-        }
-    }
-
-    /// Change order acts on everyone, so a console that did not start it opens its screen when
-    /// the pad list says an ask began. That console sends no start of its own; its leaving
-    /// sends the Back, as the starter's does. A console over a stream shows nothing, and the
-    /// ask a console started itself is not another's: its screen stays shut once left.
-    fn follow_change_order(&mut self) {
-        let asks = self.pads.iter().any(|p| p.waits_on.is_some());
-        let began = asks && !self.order_asks;
-        self.order_asks = asks;
-        let own = began && (self.order_own.take()).is_some_and(|at| self.t() - at < OWN_ORDER);
-        let shown = matches!(self.stack.last(), Some(Screen::ChangeOrder(_)));
-        if began && !own && !shown && !self.in_stream {
-            self.ordering = true;
-            let order = crate::screens::change_order::ChangeOrderScreen::new();
-            self.push_screen(Screen::ChangeOrder(order));
-        }
-    }
-
-    /// Feeds the top screen what the service reported: pad test, other devices, Bluetooth,
-    /// licences, profiles and hidden titles.
-    /// The host's test mode follows the test screen or a recording shortcut, whatever took
-    /// it off the top. Change order runs while its screen is on top: a screen that leaves
-    /// without OK keeps the old order, and the worker's end closes the screen.
-    fn feed_top(&mut self) {
-        let (testing, pad) = match self.stack.last() {
-            Some(Screen::InputTest(test)) => (true, test.pad.clone()),
-            Some(Screen::ShortcutRow(r)) => (r.recording(), None),
-            _ => (false, None),
-        };
-        let testing = testing && !self.in_stream;
-        if testing != self.pad_testing {
-            self.pad_testing = testing;
-            let pad = pad.filter(|_| testing);
-            self.bus.send(ConsoleCmd::PadTest { on: testing, pad });
-        }
-        let ordering = matches!(self.stack.last(), Some(Screen::ChangeOrder(_))) && !self.in_stream;
-        if ordering != self.ordering {
-            use crate::screens::players::PadAction;
-            self.ordering = ordering;
-            if ordering {
-                self.order_own = Some(self.t());
-            }
-            let action = if ordering {
-                PadAction::OrderStart
-            } else {
-                PadAction::OrderBack
-            };
-            self.bus.send(ConsoleCmd::PadAction {
-                action: action.id().into(),
-                pad_key: String::new(),
-                pad: String::new(),
-                to: None,
-            });
-        }
-        if let Some(Screen::ChangeOrder(order)) = self.stack.last_mut() {
-            if order.ended(&self.pads) {
-                self.apply_nav(Nav::Pop);
-            }
-        }
-        let t = self.t();
-        if let Some(Screen::InputTest(test)) = self.stack.last_mut() {
-            if let Some(state) = self.console.take_pad_test() {
-                test.set_state(state, t);
-            }
-            test.tick(t);
-            if test.done {
-                self.apply_nav(Nav::Pop);
-            }
-        }
-        let scanning = match self.stack.last() {
-            Some(Screen::Players(p)) => p.scan_wanted() && !self.in_stream,
-            _ => false,
-        };
-        self.beat_scan(scanning);
-        if let Some(Screen::Players(p)) = self.stack.last_mut() {
-            p.others = self.console.other_devices();
-            p.bluetooth = self.console.bluetooth();
-        }
-        if let Some(Screen::Grants(g)) = self.stack.last_mut() {
-            g.bluetooth_off = self.console.bluetooth_off();
-        }
-        if testing && matches!(self.stack.last(), Some(Screen::ShortcutRow(_))) {
-            if let Some(state) = self.console.take_pad_test() {
-                let mut fx = crate::screens::Outbox::default();
-                if let (mut ctx, Screen::ShortcutRow(r)) = self.ctx_and_top() {
-                    r.pad_test(&state, &mut ctx, &mut fx);
+            Event::PadTest(read) => self.feed_pad(read),
+            Event::Licenses(notices) => {
+                let mut fx = Outbox::default();
+                if let (mut ctx, Screen::Licenses(l)) = self.ctx_and_top() {
+                    l.tell(crate::screens::licenses::Loaded(notices), &mut ctx, &mut fx);
                 }
                 self.apply(fx);
             }
-        }
-        if let Some(Screen::Shortcuts(p)) = self.stack.last_mut() {
-            let devices = self.console.other_devices();
-            p.set_keyboard(devices.iter().any(|d| d.kind == "keyboard"));
-        }
-        if let Some(Screen::Licenses(l)) = self.stack.last_mut() {
-            if l.waiting() {
-                if let Some(sections) = self.console.licenses() {
-                    l.set_host(sections.as_ref().clone());
+            Event::HiddenList(answer) => {
+                if let Some(Screen::Library(l)) = self.stack.last_mut() {
+                    l.set_hidden_list(answer);
                 }
             }
-        }
-        if let Some(Screen::Profiles(p)) = self.stack.last_mut() {
-            if p.waiting() {
-                if let Some(answer) = self.console.take_profiles(p.fp_hex()) {
-                    self.profiles.learn(p.fp_hex(), &answer);
-                    p.set_answer(answer);
+            Event::Hide(answer) => self.apply_hide(answer),
+            Event::Avatar { url, bytes } => crate::widgets::avatar::offer_picture(url, bytes),
+            Event::Pair(answer) => self.paired(answer),
+            Event::Wake(card) => self.wake_step(wake::Event::Slot(card)),
+            Event::Speed(speed) => {
+                let was = speed_cue(&self.speed);
+                self.speed = speed;
+                if let Some(cue) = speed_cue(&self.speed).filter(|cue| Some(*cue) != was) {
+                    self.cue(cue);
                 }
             }
+            Event::Woken { fp, id, answer } => {
+                self.seat_step(seat::Event::Woken { fp, id, answer });
+            }
+            Event::Profiles { fp, answer } => self.learn_profiles(&fp, answer),
+            Event::Stage => {
+                self.pair_moved();
+                self.home_games();
+                self.games_moved();
+                self.settle_focus();
+                if self.pad_toast_due() {
+                    self.next_pad_toast();
+                }
+            }
+            Event::TitleListed(game) => self.hold_listed(&game),
+            Event::LaunchRefused(why) => self.hold_step(hold::Event::Refused(why)),
+            Event::LocalLaunch(answer) => self.hold_step(hold::Event::Local(answer)),
+            Event::TitleStatus(read) => self.hold_step(hold::Event::Status(read)),
+            Event::Shelf => self.status_step(status::Event::Shelf),
+            Event::Downloads(some) => self.status_step(status::Event::Downloads(some)),
+            Event::Due(timer) => self.due(timer),
         }
-        if let Some(Screen::Library(l)) = self.stack.last_mut() {
-            let answer = (l.hidden_profile())
-                .and_then(|p| self.console.take_hidden_list(l.host_fp_hex(), p));
-            if let Some(answer) = answer {
-                l.set_hidden_list(answer);
+    }
+
+    fn due(&mut self, timer: Timer) {
+        match timer {
+            Timer::ScanBeat => self.beat_scan(),
+            Timer::OkHold => {
+                self.ok_down = Some(true);
+                self.hold();
+            }
+            Timer::TestLeave => self.tell_test(None),
+            Timer::OwnOrder => self.order_step(order::Event::OwnOver),
+            Timer::AskCard => self.connect_step(connect::Event::CardDue),
+            Timer::AskLimit => self.connect_step(connect::Event::Listed(None)),
+            Timer::LaunchPoll
+            | Timer::LaunchStall
+            | Timer::LaunchNoLease
+            | Timer::LaunchLimit
+            | Timer::LaunchGone => self.hold_step(hold::Event::Due(timer)),
+            Timer::SeatPoll => self.seat_step(seat::Event::PollDue),
+            Timer::StatusPoll => self.status_step(status::Event::RestOver),
+            Timer::StatusEnd => self.status_step(status::Event::EndOver),
+            Timer::Toast => self.toast = None,
+        }
+    }
+
+    /// Does what a step decided, in the order it said it.
+    fn carry_out(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            let order = matches!(self.stack.last(), Some(Screen::ChangeOrder(_)));
+            match effect {
+                Effect::Send(cmd) => self.send_cmd(cmd),
+                Effect::After(timer, secs) => self.events.arm(timer, self.t() + secs),
+                Effect::Toast(kind, text) => self.show_toast_kind(text, kind),
+                Effect::ClosePair => self.apply_nav(Nav::Pop),
+                Effect::Cue(pulse) => self.cue(pulse),
+                Effect::PairFailed(why) => {
+                    self.cue(MenuPulse::Fail);
+                    if let (mut ctx, Screen::Pair(p)) = self.ctx_and_top() {
+                        let failed = screens::pair::Msg::Failed(why);
+                        p.tell(failed, &mut ctx, &mut Outbox::default());
+                    }
+                }
+                Effect::OpenShelf(host) => {
+                    let root = self.shelf_root(&host);
+                    self.mount(Tab::Games, root);
+                }
+                Effect::RenewShelf(host) => self.stack[0] = self.shelf_root(&host),
+                Effect::PutWake(card) => self.console.put_wake(card),
+                Effect::Connect(intent) => self.start_connect(*intent),
+                Effect::Join(side) => self.join_side(side),
+                Effect::Pick(pick) => self.open_picker(*pick),
+                Effect::Seat(intent) => self.dial_when_seated(*intent),
+                Effect::LastTry => self.retry = true,
+                Effect::CancelDial => self.actions.push_back(OverlayAction::CancelConnect),
+                Effect::ShowStream => self.show_stream(),
+                Effect::ReadsFromNow => self.events.reads_from_now(&self.library),
+                Effect::Dial(intent) => self.dial(*intent, None),
+                Effect::Prompt(intent, error) => self.prompt_unlock(*intent, error),
+                Effect::DropSeatWake => self.events.drop_seat_wake(&self.console),
+                Effect::DropProfiles(fp) => self.events.drop_profiles(&self.console, &fp),
+                Effect::ShowOrder if !order => {
+                    let order = crate::screens::change_order::ChangeOrderScreen;
+                    self.push_screen(Screen::ChangeOrder(crate::view::Hosted::of(order)));
+                }
+                Effect::CloseOrder if order => self.apply_nav(Nav::Pop),
+                // An input of this frame has done it already.
+                Effect::ShowOrder | Effect::CloseOrder => {}
             }
         }
     }
 
-    /// What the host made of each hide or show: its line as a toast, and where it took one,
+    fn order_step(&mut self, event: order::Event) {
+        let effects = order::step(&mut self.order, event);
+        self.carry_out(effects);
+    }
+
+    /// The board's Add card is on screen and its search is worth renewing, with the adapter in
+    /// this state.
+    fn scans(&self, adapter: BtAdapter) -> bool {
+        let board = self.stack.last().filter(|_| !self.in_stream);
+        matches!(board, Some(Screen::Players(p)) if p.scan_wanted(adapter, self.t()))
+    }
+
+    fn status_step(&mut self, event: status::Event) {
+        let read = self.shelf_read();
+        let effects = status::step(&mut self.status, event, read);
+        self.carry_out(effects);
+    }
+
+    /// A launch held or watched asks the host after its title already.
+    fn launch_asks(&self) -> bool {
+        matches!(self.connect, Connect::Launching(_) | Connect::Watching(_))
+    }
+
+    /// Asks after what the host of the shelf on top has up.
+    fn shelf_read(&self) -> Option<ConsoleCmd> {
+        let lib = self.stack.last().and_then(Screen::shelf);
+        lib.filter(|_| !self.launch_asks())
+            .map(|lib| ConsoleCmd::RefreshRunning {
+                addr: lib.host_addr().to_string(),
+                mgmt: lib.host_mgmt_port(),
+                fp_hex: lib.host_fp_hex().to_string(),
+            })
+    }
+
+    /// Has the top screen find again what it goes by among the hosts, before anything asks it. A
+    /// screen under it does so once it is drawn.
+    fn catch_up(&mut self) {
+        let mut fx = Outbox::default();
+        let (mut ctx, top) = self.ctx_and_top();
+        top.view_mut().catch_up(&mut ctx, &mut fx);
+        self.apply(fx);
+    }
+
+    /// Has the host go on searching for controllers, and again every [`SCAN_BEAT`] seconds.
+    fn beat_scan(&mut self) {
+        self.bus.send(PadAction::Scan.command(""));
+        self.events.arm(Timer::ScanBeat, self.t() + SCAN_BEAT);
+    }
+
+    /// What the pad list of this frame says of Change order.
+    fn follow_change_order(&mut self) {
+        let on = self.pads.iter().any(|p| p.waits_on.is_some());
+        let streams = self.in_stream;
+        self.order_step(order::Event::Runs { on, streams });
+    }
+
+    /// A reading for the screen on top: the input test's, or a shortcut's that is recorded. The
+    /// test leaves on a B held long enough, and a pad held still sends no other reading, so the
+    /// end of that hold is a deadline of its own.
+    fn feed_pad(&mut self, read: PadTestState) {
+        if let (mut ctx, Screen::ShortcutRow(row)) = self.ctx_and_top() {
+            let mut fx = Outbox::default();
+            row.pad_test(&read, &mut ctx, &mut fx);
+            return self.apply(fx);
+        }
+        let b = read.leave || read.held.iter().any(|b| b == "B");
+        if !b {
+            self.events.clear(Timer::TestLeave);
+        } else if !self.events.armed(Timer::TestLeave) {
+            // A millisecond over: the test compares the times itself, and has to find it past.
+            let at = self.t() + crate::screens::input_test::HOLD_TO_LEAVE + 0.001;
+            self.events.arm(Timer::TestLeave, at);
+        }
+        self.tell_test(Some(read));
+    }
+
+    /// Tells the input test on top the time, with the reading that came, if one did.
+    fn tell_test(&mut self, read: Option<PadTestState>) {
+        let mut fx = Outbox::default();
+        if let (mut ctx, Screen::InputTest(test)) = self.ctx_and_top() {
+            let frame = crate::screens::input_test::Frame(read);
+            test.tell(frame, &mut ctx, &mut fx);
+        }
+        self.apply(fx);
+    }
+
+    /// A host's list of profiles goes into the book, and to whoever waits for it: the screen on
+    /// top first, then a connect. The list may show pictures nobody has asked for yet.
+    fn learn_profiles(&mut self, fp: &str, answer: ProfilesAnswer) {
+        self.profiles.learn(fp, &answer);
+        self.ask_pictures();
+        match self.stack.last() {
+            Some(Screen::Profiles(p)) if p.waiting() && p.fp_hex() == fp => {
+                let mut fx = Outbox::default();
+                if let (mut ctx, Screen::Profiles(p)) = self.ctx_and_top() {
+                    let answer = crate::screens::profiles::Msg::Answer(answer);
+                    p.tell(answer, &mut ctx, &mut fx);
+                }
+                self.apply(fx);
+            }
+            _ if !self.waits_on_profiles(fp) => {}
+            _ if self.connect.asking().is_some() => {
+                self.connect_step(connect::Event::Listed(Some(answer)));
+            }
+            _ => self.seat_step(seat::Event::Listed(answer)),
+        }
+    }
+
+    /// What the host made of one hide or show: its line as a toast, and where it took it,
     /// the title leaves that shelf or comes back to it, and leaves a hidden shelf it was on.
-    fn apply_hides(&mut self) {
-        for a in self.console.take_hide_answers() {
-            let kind = match a.done {
-                true => ToastKind::Success,
-                false => ToastKind::Error,
-            };
-            self.show_toast_kind(a.notice.clone(), kind);
-            let shelf = self.stack.iter_mut().rev().find_map(|s| match s {
-                Screen::Library(l) if l.host_fp_hex() == a.fp_hex => {
-                    (l.hidden_profile() == Some(a.profile.as_str())).then_some(l)
-                }
-                _ => None,
-            });
-            match (a.done, a.hidden, shelf) {
-                (false, _, Some(l)) => l.keep_hidden(&a.app_id),
-                (true, true, _) => drop(self.library.drop_title(&a.fp_hex, &a.app_id)),
-                (true, false, Some(l)) => {
-                    if let Some(game) = l.drop_hidden(&a.app_id) {
-                        self.library.put_title(&a.fp_hex, game);
-                    }
-                }
-                _ => {}
+    fn apply_hide(&mut self, a: HideAnswer) {
+        let kind = match a.done {
+            true => ToastKind::Success,
+            false => ToastKind::Error,
+        };
+        self.show_toast_kind(a.notice.clone(), kind);
+        let shelf = self.stack.iter_mut().rev().find_map(|s| match s {
+            Screen::Library(l) if l.host_fp_hex() == a.fp_hex => {
+                (l.hidden_profile() == Some(a.profile.as_str())).then_some(l)
             }
-        }
-    }
-
-    /// A pairing phase reaches the Pair screen on top only when that screen sent its request.
-    /// A success toasts wherever the player is and closes only the screen that asked.
-    fn sync_pair(&mut self) {
-        let PairStatus { req, phase } = self.console.pair();
-        let top_is_ours = matches!(self.stack.last(), Some(Screen::Pair(p)) if p.sent(&req));
-        match &phase {
-            PairPhase::Idle => {}
-            PairPhase::Paired { key } => {
-                let toast = self.hosts.iter().find(|h| &h.key == key).map_or_else(
-                    || pf_l10n::console::console_pair_paired_unnamed().into(),
-                    |h| pf_l10n::client::pair_paired(&h.name),
-                );
-                self.show_toast_kind(toast, ToastKind::Success);
-                self.console.settle_pair(&req);
-                if top_is_ours {
-                    self.apply_nav(Nav::Pop);
-                }
-                // The first pairing is where the default host comes into being, so show
-                // the user where the next launch will land. A later pairing resolves to
-                // no default and leaves the toast and the list exactly as they are.
-                if self.pairing_made_the_default(key) {
-                    self.first_pair = Some(key.clone());
-                }
-            }
-            phase => {
-                if let (true, Some(Screen::Pair(p))) = (top_is_ours, self.stack.last_mut()) {
-                    p.apply_phase(phase);
-                }
-                if matches!(phase, PairPhase::Failed(_)) {
-                    self.console.settle_pair(&req);
-                    if top_is_ours {
-                        self.cue(MenuPulse::Fail);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Mirrors the wake and speed slots. A woken host with `then_connect` goes straight into
-    /// its connect, once: the slot is cleared here, and a late status for that wake is dropped.
-    /// The connect is the one that waited, else the host's own. A result plays once, as it
-    /// lands.
-    fn sync_wake(&mut self) {
-        let before = self.card_result();
-        self.wake = self.console.wake();
-        self.speed = self.console.speed();
-        if let Some(result) = self.card_result().filter(|r| Some(*r) != before) {
-            self.cue(result);
-        }
-        let waiting = self.waking.take();
-        if let Some(w) = &self.wake {
-            if w.online {
-                let intent = w.then_connect.then(|| {
-                    waiting.or_else(|| {
-                        self.hosts
-                            .iter()
-                            .find(|h| h.key == w.key)
-                            .map(|h| ConnectIntent::to_host(h, None))
-                    })
-                });
-                self.bus.send(ConsoleCmd::CancelWake);
-                self.console.put_wake(None);
-                self.wake = None;
-                if let Some(Some(intent)) = intent {
-                    self.start_connect(intent);
-                }
-            } else {
-                self.waking = waiting;
-            }
-        }
-    }
-
-    /// The result the wake or the speed card shows: none while it still works.
-    fn card_result(&self) -> Option<MenuPulse> {
-        let speed = self.speed.as_ref().map(|s| &s.phase);
-        match (&self.wake, speed) {
-            (Some(w), _) if w.online => Some(MenuPulse::Success),
-            (Some(w), _) if w.timed_out => Some(MenuPulse::Fail),
-            (None, Some(SpeedPhase::Done { .. })) => Some(MenuPulse::Success),
-            (None, Some(SpeedPhase::Failed(_))) => Some(MenuPulse::Fail),
             _ => None,
-        }
-    }
-
-    /// A root with nothing to focus parks focus on the tab strip; once it has something
-    /// again, a parked focus goes back.
-    fn settle_focus(&mut self) {
-        if self.stack.len() > 1 {
-            return;
-        }
-        match self.root_targets {
-            Some(0) if !self.strip_focus => (self.strip_focus, self.strip_parked) = (true, true),
-            Some(n) if n > 0 && self.strip_parked => {
-                (self.strip_focus, self.strip_parked) = (false, false);
+        });
+        match (a.done, a.hidden, shelf) {
+            (false, _, Some(l)) => l.keep_hidden(&a.app_id),
+            (true, true, _) => drop(self.library.drop_title(&a.fp_hex, &a.app_id)),
+            (true, false, Some(l)) => {
+                if let Some(game) = l.drop_hidden(&a.app_id) {
+                    self.library.put_title(&a.fp_hex, game);
+                }
             }
             _ => {}
         }
     }
 
-    /// Fetch the games under the Hosts row once it rests on a host and no connect is up.
-    /// Lives here: a screen cannot send while it draws.
-    fn home_shelf(&mut self) {
+    /// A pairing ended. Its answer reaches the Pair screen on top only when that screen sent the
+    /// request.
+    fn paired(&mut self, answer: PairStatus) {
+        let req = &answer.req;
+        let asked = matches!(self.stack.last(), Some(Screen::Pair(p)) if p.sent(req));
+        self.pair_step(match answer.phase {
+            PairPhase::Idle | PairPhase::Busy => return,
+            PairPhase::Failed(why) => pair::Event::Failed { why, asked },
+            PairPhase::Paired { key } => pair::Event::Paired {
+                name: (self.hosts.iter())
+                    .find(|h| h.key == key)
+                    .map(|h| h.name.clone()),
+                default: self.pairing_made_the_default(&key),
+                key,
+                asked,
+            },
+        });
+        self.pair_moved();
+    }
+
+    fn pair_moved(&mut self) {
+        let row = (self.pair.opening()).and_then(|key| self.hosts.iter().find(|h| h.key == key));
+        let row = row.cloned().map(Box::new);
+        let home = matches!(self.stack.as_slice(), [Screen::Home(_)]);
+        self.pair_step(pair::Event::Moved { home, row });
+    }
+
+    fn pair_step(&mut self, event: pair::Event) {
+        let effects = pair::step(&mut self.pair, event);
+        self.carry_out(effects);
+    }
+
+    fn wake_step(&mut self, event: wake::Event) {
+        let effects = wake::step(&mut self.wake, event, &self.hosts);
+        self.carry_out(effects);
+    }
+
+    /// Where focus goes on its own: to the tab strip (`true`) over a root with nothing to focus, and
+    /// back once that has something, unless the strip was used meanwhile.
+    fn focus_goes(&self) -> Option<bool> {
+        match self.root_targets.filter(|_| self.stack.len() == 1)? {
+            0 => (!self.strip_focus).then_some(true),
+            _ => self.strip_parked.then_some(false),
+        }
+    }
+
+    fn settle_focus(&mut self) {
+        if let Some(strip) = self.focus_goes() {
+            (self.strip_focus, self.strip_parked) = (strip, strip);
+        }
+    }
+
+    /// Home rests on a host whose games are not under its row, and no connect is up.
+    fn wants_home_games(&self) -> bool {
+        let Some(Screen::Home(home)) = self.stack.last() else {
+            return false;
+        };
+        let fetched = Events::fetched_host(&self.library);
+        !self.dialing() && home.wants_shelf(&self.hosts, &fetched).is_some()
+    }
+
+    /// Fetches those games, and asks who plays there.
+    fn home_games(&mut self) {
         if self.dialing() {
             return;
         }
-        let Some(Screen::Home(home)) = self.stack.last_mut() else {
+        let (mut ctx, Screen::Home(home)) = self.ctx_and_top() else {
             return;
         };
-        let Some(host) = home.wants_shelf(&self.hosts, &self.library.req().host) else {
+        let mut fx = Outbox::default();
+        home.tell(home::Msg::Fetch, &mut ctx, &mut fx);
+        let asked = home.focused(ctx.hosts).filter(|_| !fx.cmds.is_empty());
+        let Some(host) = asked.cloned() else {
             return;
         };
-        let host = host.clone();
-        home.set_shelf(crate::screens::library::LibraryScreen::embedded(&host));
-        self.send_cmd(ConsoleCmd::fetch_library(&host));
+        self.apply(fx);
         self.ask_profiles(&host);
     }
 
-    /// A Games root whose card now remembers another profile is that profile's shelf.
-    fn games_follow_pick(&mut self) {
-        if self.dialing() {
-            return;
-        }
-        let [Screen::Library(l)] = self.stack.as_slice() else {
-            return;
+    fn games_moved(&mut self) {
+        let other = match self.stack.as_slice() {
+            [Screen::Library(l)] => (self.hosts.iter())
+                .find(|h| h.key == l.host_key())
+                .filter(|h| !l.shelf_of(h)),
+            _ => None,
         };
-        let Some(host) = self.hosts.iter().find(|h| h.key == l.host_key()) else {
-            return;
-        };
-        if !l.shelf_of(host) {
-            let host = host.clone();
-            let root = self.shelf_root(&host);
-            self.stack[0] = root;
-        }
+        let other = other.cloned().map(Box::new);
+        let dialing = self.dialing();
+        self.games_step(games::Event::Moved { other, dialing });
+    }
+
+    fn games_step(&mut self, event: games::Event) {
+        let effects = games::step(&mut self.games, event);
+        self.carry_out(effects);
     }
 
     /// A connect or a stream is up: the shelf under it stays the one the hold flies from.
@@ -1218,24 +1234,6 @@ impl Shell {
         let known = self.store.known_hosts();
         let paired = known.hosts.iter().position(|h| h.fp_hex == key);
         paired.is_some() && start::default_host(&self.settings, &known) == paired
-    }
-
-    /// Hand a completed first pairing to that host's shelf. Deferred by a frame or two:
-    /// the carousel row keyed by the new fingerprint arrives after the pairing does.
-    /// Dropped once the user navigates — this is a handoff, not a queued action.
-    fn open_first_paired_library(&mut self) {
-        let Some(key) = self.first_pair.take() else {
-            return;
-        };
-        if !matches!(self.stack.as_slice(), [Screen::Home(_)]) {
-            return;
-        }
-        let Some(row) = self.hosts.iter().find(|h| h.key == key).cloned() else {
-            self.first_pair = Some(key);
-            return;
-        };
-        let root = self.shelf_root(&row);
-        self.mount(Tab::Games, root);
     }
 
     /// The strip's share of a menu event: L1/R1 from anywhere but a text field, every
@@ -1297,21 +1295,21 @@ impl Shell {
         }
     }
 
-    /// `root` becomes the stack; the current root parks and a pushed screen is dropped.
+    /// `root` becomes the stack; the current root parks and a pushed screen leaves for good.
     /// What it can focus is unknown until it paints.
     fn mount(&mut self, to: Tab, root: Screen) {
-        self.stack.truncate(1);
+        self.parting.extend(self.stack.drain(1..));
         if let Some(Screen::Players(p)) = self.stack.first_mut() {
-            p.close_add();
+            p.state_mut().close_add();
         }
         self.parked[self.tab.index()] = self.stack.pop();
         self.stack.push(root);
         self.root_targets = None;
         let from = std::mem::replace(&mut self.tab, to);
-        self.motion = Motion::Tab {
+        self.set_motion(Motion::Tab {
             spring: Spring::rest(0.0),
             from,
-        };
+        });
     }
 
     /// `tab`'s parked root, or a fresh one. Games needs a paired host and follows the one
@@ -1320,27 +1318,23 @@ impl Shell {
         let parked = self.parked[tab.index()].take();
         match tab {
             Tab::Hosts => Some(parked.unwrap_or_else(|| Screen::Home(HomeScreen::new()))),
-            Tab::Players => {
-                Some(parked.unwrap_or_else(|| {
-                    Screen::Players(crate::screens::players::PlayersScreen::new())
-                }))
-            }
+            Tab::Players => Some(parked.unwrap_or_else(|| {
+                let board = crate::screens::players::PlayersScreen::default();
+                Screen::Players(crate::view::Hosted::of(board))
+            })),
             Tab::Settings => Some(parked.unwrap_or_else(|| {
-                Screen::Settings(crate::screens::settings::SettingsScreen::new(&*self.store))
+                let settings = crate::screens::settings::SettingsScreen::new(&*self.store);
+                Screen::Settings(crate::view::Hosted::of(settings))
             })),
             Tab::Games => {
                 let Some(host) = self.games_host().cloned() else {
                     self.parked[tab.index()] = parked;
                     return None;
                 };
-                // The shared list is one host's: a root whose host is not the last fetched,
-                // or whose card now remembers another profile, would show other games.
-                let mine = self.library.req().host == host.fp_hex
-                    && self.games_key.as_deref() == Some(host.key.as_str());
+                let fetched = Events::fetched_host(&self.library);
+                let shelf = |root: &Screen| root.shelf().is_none_or(|l| l.shelf_of(&host));
                 match parked {
-                    Some(root) if mine && root.shelf().is_none_or(|l| l.shelf_of(&host)) => {
-                        Some(root)
-                    }
+                    Some(root) if self.games.keeps(&host, shelf(&root), &fetched) => Some(root),
                     _ => Some(self.shelf_root(&host)),
                 }
             }
@@ -1364,20 +1358,18 @@ impl Shell {
         let stack = std::mem::replace(&mut self.stack, vec![Screen::Home(HomeScreen::new())]);
         let parked = std::mem::take(&mut self.parked);
         let motion = std::mem::replace(&mut self.motion, Motion::None);
+        let picture = std::mem::take(&mut self.picture);
         let strip_focus = std::mem::replace(&mut self.strip_focus, false);
-        let games_key = self.games_key.take();
+        let games = std::mem::take(&mut self.games);
         let bus = std::mem::take(&mut self.bus);
         let library = std::mem::take(&mut self.library);
         let profiles = std::mem::take(&mut self.profiles);
         // A host embedding this shell ticks its model after the warm-up, so no host is known
         // yet: without a stand-in, Games and its shelf would never draw here.
-        let hosts = (
-            std::mem::replace(&mut self.hosts, vec![stand_in_host()]),
-            self.hosts_gen,
-        );
-        self.hosts_gen = self.console.hosts_gen();
+        let hosts = std::mem::replace(&mut self.hosts, vec![stand_in_host()]);
+        let seen = self.events.skip_hosts(&self.console);
         self.library
-            .set_games(&self.library.req(), stand_in_games());
+            .set_games(&Default::default(), stand_in_games());
         let poster = stand_in_poster();
         let mut draw = |s: &mut Shell, frames: usize| {
             for _ in 0..frames {
@@ -1395,12 +1387,14 @@ impl Shell {
             }
         }
         (self.tab, self.stack, self.parked, self.motion) = (tab, stack, parked, motion);
+        self.parting.clear();
+        self.picture = picture;
         (self.strip_focus, self.bus, self.library) = (strip_focus, bus, library);
         self.profiles = profiles;
-        self.games_key = games_key;
-        // The saved generation, so a list published meanwhile is still taken on the next sync.
-        (self.hosts, self.hosts_gen) = hosts;
-        self.ui.el.forget_handoff();
+        self.games = games;
+        // A list published meanwhile is still taken on the next sync.
+        self.hosts = hosts;
+        self.events.resume_hosts(seen);
     }
 
     /// Warm-up only: every shelf drawn or parked shows the stand-in cover, entrance over.
@@ -1410,10 +1404,8 @@ impl Shell {
             .iter_mut()
             .chain(self.parked.iter_mut().flatten())
         {
-            match screen {
-                Screen::Library(l) => l.warm(poster),
-                Screen::Home(h) => h.shelf_mut().into_iter().for_each(|l| l.warm(poster)),
-                _ => {}
+            if let Some(games) = screen.games_mut() {
+                games.warm(poster);
             }
         }
     }
@@ -1431,8 +1423,7 @@ impl Shell {
                 _ => None,
             });
         let usable = |h: &&HostRow| h.answers() && h.saved;
-        home.and_then(HomeScreen::focused_key)
-            .and_then(|k| self.hosts.iter().find(|h| h.key == k))
+        home.and_then(|h| h.focused(&self.hosts))
             .filter(usable)
             .or_else(|| self.hosts.iter().find(usable))
     }
@@ -1441,7 +1432,7 @@ impl Shell {
     fn shelf_root(&mut self, host: &HostRow) -> Screen {
         self.send_cmd(ConsoleCmd::fetch_library(host));
         self.ask_profiles(host);
-        self.games_key = Some(host.key.clone());
+        self.games_step(games::Event::Built(host.key.clone()));
         Screen::Library(crate::screens::library::LibraryScreen::new(host))
     }
 
@@ -1467,18 +1458,18 @@ impl Shell {
     pub(crate) fn ok(&mut self, down: bool) -> Option<MenuPulse> {
         self.last_input = Instant::now();
         if self.editing() {
-            self.ok_down = None;
+            self.let_ok_go();
             return down.then(|| self.handle_menu(MenuEvent::Confirm)).flatten();
         }
-        let t = self.t();
         if down {
             // A fresh press restarts the hold, so a lost release cannot strand it.
-            self.ok_down = Some((t, false));
+            self.ok_down = Some(false);
+            self.events.arm(Timer::OkHold, self.t() + HOLD_S);
             self.dip();
             return None;
         }
-        match self.ok_down.take() {
-            Some((_, false)) => {
+        match self.let_ok_go() {
+            Some(false) => {
                 let pulse = self.menu_event(MenuEvent::Confirm);
                 self.felt(pulse)
             }
@@ -1548,20 +1539,16 @@ impl Shell {
             return;
         }
         if self.strip_focus && self.stack.len() == 1 {
-            self.strip.press();
+            self.picture.press();
         } else if let Some(s) = self.stack.last_mut() {
             s.view_mut().press();
         }
     }
 
-    /// Once a frame: an OK held long enough becomes the hold.
-    fn tick_ok(&mut self) {
-        if let Some((t0, false)) = self.ok_down {
-            if self.t() - t0 >= HOLD_S {
-                self.ok_down = Some((t0, true));
-                self.hold();
-            }
-        }
+    /// OK is up again, and no hold can come of it: whether one already had.
+    fn let_ok_go(&mut self) -> Option<bool> {
+        self.events.clear(Timer::OkHold);
+        self.ok_down.take()
     }
 
     /// A hold is the pad's Secondary. What it does plays as a hold; a refusal stays one.
@@ -1680,20 +1667,12 @@ impl Shell {
     /// once it gave up, A or B leaves it. The card over a title playing here has one action,
     /// End game.
     fn takeover_menu(&mut self, t: Takeover, ev: MenuEvent) -> Option<MenuPulse> {
-        // A hold on this device: whether it gave up.
-        let here = (self.connect.launching())
-            .filter(|l| l.local)
-            .map(|l| l.failed.is_some());
         match (t, ev) {
-            (Takeover::Launching, MenuEvent::Back) if here == Some(false) => {
-                if let Connect::Launching(l) = std::mem::take(&mut self.connect) {
-                    self.connect = Connect::Watching(l);
-                }
+            (Takeover::Launching, MenuEvent::Confirm | MenuEvent::Back)
+                if (self.connect.launching()).is_some_and(|l| l.leaves(ev == MenuEvent::Back)) =>
+            {
+                self.hold_step(hold::Event::Leave);
             }
-            (Takeover::Launching, MenuEvent::Confirm | MenuEvent::Back) if here == Some(true) => {
-                self.connect = Connect::Idle;
-            }
-            (Takeover::Launching, _) if here.is_some() => return None,
             (Takeover::PlayingHere, MenuEvent::Confirm) => {
                 let p = self.connect.playing_here().filter(|p| p.card)?;
                 let end = ConsoleCmd::EndGame {
@@ -1706,30 +1685,16 @@ impl Shell {
                 };
                 self.bus.send(end);
             }
-            (Takeover::Launching, MenuEvent::Confirm | MenuEvent::Back)
-                if self.connect.launching().is_some_and(|l| l.connected) =>
-            {
-                self.reveal_stream();
-            }
-            // Dropped here, not on the next `session_phase`: a dial blocked on the host
-            // never sends one. Hosts handle a dial that lands after the cancel.
-            (Takeover::Launching | Takeover::Connecting, MenuEvent::Back) => {
-                self.connect = Connect::Idle;
+            (
+                Takeover::Launching | Takeover::Connecting | Takeover::Asking | Takeover::SeatWait,
+                MenuEvent::Back,
+            ) => {
                 (self.dialed, self.retry) = (None, false);
-                self.actions.push_back(OverlayAction::CancelConnect);
+                self.connect_step(connect::Event::Back);
             }
-            // Nothing has dialed yet: no cancel to send.
-            (Takeover::Asking | Takeover::SeatWait, MenuEvent::Back) => {
-                self.connect = Connect::Idle;
-                (self.dialed, self.retry) = (None, false);
-            }
-            (Takeover::Wake, MenuEvent::Back) => {
-                self.bus.send(ConsoleCmd::CancelWake);
-                self.console.put_wake(None);
-                self.wake = None;
-            }
+            (Takeover::Wake, MenuEvent::Back) => self.wake_step(wake::Event::Back),
             (Takeover::Wake, MenuEvent::Confirm) => {
-                let w = self.wake.as_ref().filter(|w| w.timed_out)?;
+                let w = self.wake.card().filter(|w| w.timed_out)?;
                 let again = ConsoleCmd::wake(&w.key, w.then_connect);
                 self.send_cmd(again);
             }
@@ -1764,7 +1729,7 @@ impl Shell {
             kind: p.kind,
         };
         if let Some(map) = &mut self.map {
-            let action = map.pointer(p);
+            let action = map.point(p);
             if let Some(pulse) = self.map_did(action) {
                 self.cue(pulse);
             }
@@ -1777,8 +1742,10 @@ impl Shell {
             if p.kind == PointerKind::Back {
                 self.tap(MenuEvent::Back);
             } else if p.press() {
-                let entry = self.hint_rects.iter().find(|(_, r)| p.hits(*r));
-                let ev = entry.and_then(|(key, _)| hint_event(*key));
+                let ev = match self.picture.pointer(p).1 {
+                    Some(Hit::Key(key)) => hint_event(key),
+                    _ => None,
+                };
                 if let Some(ev) = ev.or_else(|| self.card().and_then(|(_, c)| c.tap)) {
                     self.tap(ev);
                 }
@@ -1797,8 +1764,12 @@ impl Shell {
             return true;
         }
         match p.kind {
-            // The pad's Secondary on whatever the finger rests on: hover it, then press.
+            // The screen's, or else the pad's Secondary on whatever the finger rests on: hover
+            // it, then press.
             PointerKind::LongPress => {
+                if self.raw(Raw::Finger(p)) {
+                    return true;
+                }
                 self.screen_pointer(Pointer {
                     kind: PointerKind::Move,
                     ..p
@@ -1809,32 +1780,34 @@ impl Shell {
             // A drag on a screen's menu list pans it; anywhere else it scrolls by ticks.
             PointerKind::PanStart { .. } | PointerKind::Pan { .. } | PointerKind::Fling { .. } => {
                 self.pull |= matches!(p.kind, PointerKind::PanStart { .. });
-                return self.stack.last_mut().is_some_and(|s| s.pan(p));
+                return self.raw(Raw::Finger(p));
             }
             _ => {}
         }
-        if p.press() {
-            if let Some(&(key, _)) = self.hint_rects.iter().find(|(_, r)| p.hits(*r)) {
+        let (taken, hit) = self.picture.pointer(p);
+        match hit {
+            // Under a toast the bar has left.
+            Some(Hit::Key(_)) if self.toast_on_bar(self.t()) > 0.999 => {}
+            Some(Hit::Key(key)) => {
                 if let Some(ev) = hint_event(key) {
                     self.tap(ev);
                 }
                 self.map_asked |= key == crate::glyphs::HintKey::Menu;
                 return true;
             }
-            let on_chip = self.chip_rect.is_some_and(|r| p.hits(r));
-            if on_chip && self.split.is_some() {
+            Some(Hit::Chip) if self.split.is_some() => {
                 self.map_asked = true;
                 return true;
             }
-        }
-        if let Some(tab) = self.pill_at(p) {
-            if p.press() {
+            Some(Hit::Tab(tab)) => {
                 self.strip_focus = false;
                 if self.switch_tab(tab) {
                     self.cue(MenuPulse::Tab);
                 }
+                return true;
             }
-            return true;
+            None if taken => return true,
+            _ => {}
         }
         if !p.press() {
             return self.screen_pointer(p);
@@ -1847,13 +1820,6 @@ impl Shell {
             self.dip();
         }
         used
-    }
-
-    /// The strip pill under `p`, when the strip is up.
-    fn pill_at(&self, p: Pointer) -> Option<Tab> {
-        let id = self.strip.hit(p.x as f32, p.y as f32)?;
-        (self.stack.len() == 1).then_some(())?;
-        TABS.into_iter().find(|t| render::pill_id(*t) == id)
     }
 
     /// The top screen's turn at a pointer already in safe-area space. A tap plays its cue; a
@@ -1872,6 +1838,17 @@ impl Shell {
             _ => {}
         }
         consumed
+    }
+
+    /// The top screen's turn at any other input.
+    fn raw(&mut self, input: Raw) -> bool {
+        let mut fx = Outbox::default();
+        let taken = {
+            let (mut ctx, top) = self.ctx_and_top();
+            top.raw(input, &mut ctx, &mut fx)
+        };
+        self.apply(fx);
+        taken
     }
 
     /// Record what is producing menu events. The hint legend follows it.
@@ -1893,12 +1870,9 @@ impl Shell {
         if editing && !self.preedit.is_empty() {
             return true;
         }
-        if editing {
-            let (mut ctx, top) = self.ctx_and_top();
-            if top.view_mut().edit_key(key, &mut ctx) {
-                return true;
-            }
-            // Editing consumed nothing: arrows still drive the OSK grid.
+        // What the field leaves goes on: arrows still drive the OSK grid.
+        if editing && self.raw(Raw::Key(key)) {
+            return true;
         }
         let editing = self.stack.last().is_some_and(|s| s.view().editing());
         let ev = match key {
@@ -1947,6 +1921,13 @@ impl Shell {
         if self.toast.is_none() {
             self.next_pad_toast();
         }
+    }
+
+    /// A notice about a controller waits, and no toast is in front. While this console draws no
+    /// frame it goes on waiting: nobody would see it.
+    fn pad_toast_due(&self) -> bool {
+        let drawn = !self.in_stream && !self.playing_here();
+        drawn && self.toast.is_none() && !self.pad_toasts.is_empty()
     }
 
     /// The next waiting notice about a controller, if any, takes the toast.
@@ -2051,11 +2032,8 @@ impl Shell {
     pub(crate) fn text_input(&mut self, text: &str) {
         self.last_input = Instant::now();
         self.preedit.clear();
-        if !self.editing() {
-            return;
-        }
-        if let Some(top) = self.stack.last_mut() {
-            top.view_mut().text_input(text);
+        if self.editing() {
+            self.raw(Raw::Text(text));
         }
     }
 
@@ -2066,6 +2044,7 @@ impl Shell {
         self.preedit.clear();
         if self.edit_field().is_some_and(|f| !f.secure) {
             self.preedit.push_str(text);
+            self.raw(Raw::Preedit(text));
         }
     }
 
@@ -2084,15 +2063,13 @@ impl Shell {
         }
         match &cmd {
             ConsoleCmd::FetchLibrary { req, .. } => self.library.begin(req),
-            // The card is up in the same press: the first status is ~100 ms–1 s away, and
-            // the input it gates would otherwise run on.
             ConsoleCmd::Wake {
                 key,
                 then_connect,
                 req,
             } => {
                 let row = self.hosts.iter().find(|h| &h.key == key);
-                self.console.put_wake(Some(WakeStatus {
+                self.wake_step(wake::Event::Raise(WakeStatus {
                     req: req.clone(),
                     key: key.clone(),
                     name: row.map(|h| h.name.clone()).unwrap_or_default(),
@@ -2101,15 +2078,14 @@ impl Shell {
                     online: false,
                     then_connect: *then_connect,
                 }));
-                self.wake = self.console.wake();
             }
             // The takeover must be up before the connect blocks, and seeding it on the side
             // that clears it is what makes a dismissed test's late report a no-op
             // (`ConsoleShared::advance_speed`).
             ConsoleCmd::SpeedTest { key, host_name, .. } => {
                 let status = SpeedStatus::new(key.clone(), host_name.clone());
-                self.console.set_speed(Some(status));
-                self.speed = self.console.speed();
+                self.console.set_speed(Some(status.clone()));
+                self.speed = Some(status);
             }
             _ => {}
         }
@@ -2177,13 +2153,13 @@ impl Shell {
             return self.start_connect(intent);
         };
         self.send_cmd(ConsoleCmd::wake(&key, true));
-        self.waking = Some(intent);
+        self.wake_step(wake::Event::Waits(Box::new(intent)));
     }
 
     fn apply(&mut self, fx: Outbox) {
         for cmd in fx.cmds {
             if let ConsoleCmd::FetchProfiles { fp_hex, .. } = &cmd {
-                self.console.take_profiles(fp_hex);
+                self.events.drop_profiles(&self.console, fp_hex);
                 self.profiles.ask(fp_hex);
             }
             self.send_cmd(cmd);
@@ -2220,9 +2196,13 @@ impl Shell {
             self.actions.push_back(OverlayAction::Quit);
         }
         if fx.browse {
-            let hosts = &self.hosts;
-            let below = match self.stack.first_mut() {
-                Some(Screen::Home(home)) => home.browse(hosts),
+            // The menu that asks for this has left by now, and Home stands under no other screen
+            // that raises one. All it asks for is where its focus goes, which it takes itself.
+            let below = match self.ctx_and_top() {
+                (mut ctx, Screen::Home(home)) => {
+                    let to = home::Msg::Browse;
+                    home.tell(to, &mut ctx, &mut Outbox::default()).is_some()
+                }
                 _ => false,
             };
             if !below {
@@ -2250,12 +2230,24 @@ impl Shell {
     }
 
     fn begin_nav(&mut self, kind: NavKind, leaving: Option<Box<Screen>>) {
-        self.motion = Motion::Nav {
+        self.set_motion(Motion::Nav {
             spring: Spring::rest(0.0),
             target: 1.0,
             kind,
             leaving,
-        };
+        });
+    }
+
+    /// Another transition begins, or none is under way any more. The screen that the last one saw out
+    /// goes on leaving beside it.
+    fn set_motion(&mut self, motion: Motion) {
+        if let Motion::Nav {
+            leaving: Some(left),
+            ..
+        } = std::mem::replace(&mut self.motion, motion)
+        {
+            self.parting.push(*left);
+        }
     }
 
     fn apply_nav(&mut self, nav: Nav) {
@@ -2294,7 +2286,7 @@ impl Shell {
         if !self.device.can_quit() {
             return Some(MenuPulse::Boundary);
         }
-        let exit = crate::screens::prompt::PromptScreen::exit();
+        let exit = crate::view::Hosted::of(crate::screens::prompt::Question::exit());
         self.apply_nav(Nav::Push(Box::new(Screen::Prompt(exit))));
         Some(MenuPulse::Open)
     }
@@ -2335,7 +2327,7 @@ impl Shell {
             // correct) and start the next one.
             NavKind::Pop => {
                 let _ = spring;
-                self.motion = Motion::None;
+                self.set_motion(Motion::None);
                 self.apply_nav(Nav::Pop);
                 true
             }
@@ -2379,7 +2371,7 @@ impl Shell {
             // Reversed push never happened: pop its screen. Length-guarded
             // because the root must stay; `nav_back` already refuses there.
             if *kind == NavKind::Push && *target == 0.0 && self.stack.len() > 1 {
-                self.stack.pop();
+                self.parting.extend(self.stack.pop());
                 // Reversed REPLACE restores what it swapped out. Undo means
                 // the menu that was on glass, not the parent one level out.
                 if let Some(back) = leaving.take() {
@@ -2387,24 +2379,7 @@ impl Shell {
                 }
             }
         }
-        // Dropping Nav drops a completed pop's `leaving` screen.
-        self.motion = Motion::None;
-    }
-
-    /// Backdrop shader clock. Reduced motion freezes the phase; the colour
-    /// is the picked palette and a still gradient is what an OLED can hold.
-    /// Calm mix is not frozen — that tracks which screen is up.
-    fn field_clock(&self, t: f64) -> f64 {
-        if self.reduce_motion() {
-            0.0
-        } else {
-            t
-        }
-    }
-
-    fn draw_aurora(&self, canvas: &Canvas, w: f64, h: f64, t: f64, calm: f64) {
-        let (t, detail) = (self.field_clock(t), self.field_detail());
-        self.backdrop.draw(canvas, w, h, t, calm, detail);
+        self.set_motion(Motion::None);
     }
 
     fn field_detail(&self) -> backdrop::Detail {
@@ -2415,6 +2390,15 @@ impl Shell {
         } else {
             backdrop::Detail::Full
         }
+    }
+}
+
+/// The result that the speed card shows. None while the test still runs.
+fn speed_cue(speed: &Option<SpeedStatus>) -> Option<MenuPulse> {
+    match speed.as_ref()?.phase {
+        SpeedPhase::Done { .. } => Some(MenuPulse::Success),
+        SpeedPhase::Failed(_) => Some(MenuPulse::Fail),
+        _ => None,
     }
 }
 

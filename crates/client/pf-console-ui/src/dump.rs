@@ -163,7 +163,7 @@ impl Dump {
                 .unwrap();
             std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
         }
-        for d in crate::el::cut_plates() {
+        for d in crate::render::cut_plates() {
             let (p, c) = (d.plate, d.clip);
             say(format!(
                 "dump: {name} at {}x{}: focus plate cut, plate {:?} px, clip {:?} px",
