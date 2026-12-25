@@ -967,6 +967,51 @@ fn pyrowave_streamed_chunks_reassemble_and_keep_the_picture() {
     }
 }
 
+/// At the lowest rate a host asks for, a small picture is coded in its floor: the frame is no
+/// larger, and the card is still there after decoding, in both chroma formats.
+#[test]
+#[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
+fn a_small_picture_encodes_at_its_floor() {
+    use crate::ChromaFormat::{Yuv420, Yuv444};
+    for (w, h, chroma) in [
+        (640u32, 360u32, Yuv420),
+        (640, 360, Yuv444),
+        (1280, 720, Yuv420),
+        (1280, 720, Yuv444),
+    ] {
+        let mut enc = PyroWaveEncoder::open(
+            &crate::vk_util::box_node(),
+            w,
+            h,
+            30,
+            500_000,
+            chroma,
+            8,
+            false,
+            &Knobs::from_env(),
+        )
+        .expect("open");
+        let floor = FrameBudget::floor_for(w, h);
+        assert_eq!(enc.budget.bytes, floor);
+        let frame = test_card(w, h, 7);
+        enc.submit(&frame).expect("submit");
+        let au = enc.poll().expect("poll").expect("AU").data;
+        assert!(au.len() <= floor, "{} of {floor} bytes", au.len());
+        // SAFETY: test-only FFI into the vendored decoder with locally-owned buffers.
+        let (y, _, _) = unsafe { decode_planes_chroma(w, h, &au, chroma.is_444()) };
+        let FramePayload::Cpu(src) = &frame.payload else {
+            panic!("test card is a CPU frame")
+        };
+        let psnr = luma_psnr(src, &y);
+        eprintln!(
+            "{w}x{h} {chroma:?}: {} of {floor} bytes, {psnr:.1} dB",
+            au.len()
+        );
+        // The card averaged over 32x32 pixels is 23 dB from itself, a grey picture 12.
+        assert!(psnr > 25.0, "{w}x{h} {chroma:?}: {psnr:.1} dB");
+    }
+}
+
 /// Two `pyrowave_encoder` objects each keep a 3-bit `sequence_count`, so alternating
 /// them emits 1,1,2,2… The decoder restarts only when the value changes, so a repeat
 /// is swallowed. Patch 0007 stamps one counter. Over 20 frames (past the wrap at 8):

@@ -1011,8 +1011,10 @@ impl Encoder for RemotePyroWave {
     }
 
     fn applied_bitrate_bps(&self) -> Option<u64> {
-        // Both halves size a frame from this rate and frame rate, so the worker need not be asked.
-        Some(FrameBudget::new(self.bitrate_bps, self.params.fps).applied_bitrate_bps())
+        // Both halves size a frame from these four, so the worker need not be asked.
+        let p = &self.params;
+        let budget = FrameBudget::new(self.bitrate_bps, p.fps, p.width, p.height);
+        Some(budget.applied_bitrate_bps())
     }
 
     fn set_wire_chunking(&mut self, shard_payload: usize) {
@@ -1438,17 +1440,19 @@ mod tests {
         }
     }
 
-    /// A frame never gets less than 64 KiB, so the proxy reports what that costs at its frame
-    /// rate once the rate asked for is lower. Another frame rate opens another proxy.
+    /// A frame never gets less than its picture's floor, so the proxy reports what that costs at
+    /// its frame rate once the rate asked for is lower. Another mode opens another proxy.
     #[test]
     fn the_proxy_reports_the_rate_the_frame_floor_produces() {
         let (host, peer) = ipc::socketpair_seqpacket().unwrap();
         let mut proxy = proxy(host);
         assert_eq!(proxy.applied_bitrate_bps(), Some(40_000_000));
         worker::send_eintr(peer.as_fd(), &FromWorker::Ack { ok: true }, &[]).unwrap();
-        assert!(proxy.reconfigure_bitrate(20_000_000));
-        assert_eq!(proxy.applied_bitrate_bps(), Some(31_457_280));
+        assert!(proxy.reconfigure_bitrate(5_000_000));
+        assert_eq!(proxy.applied_bitrate_bps(), Some(7_864_320));
         proxy.params.fps = 120;
+        assert_eq!(proxy.applied_bitrate_bps(), Some(15_728_640));
+        (proxy.params.width, proxy.params.height) = (3840, 2160);
         assert_eq!(proxy.applied_bitrate_bps(), Some(62_914_560));
     }
 
@@ -1966,11 +1970,11 @@ mod tests {
         let mut next = old.recoloured(&hdr()).expect("the encoder took the colour");
         assert!(old.inline.is_none() && next.inline.is_some());
         assert_eq!((next.params.bit_depth, next.params.hdr), (10, true));
-        assert!(next.reconfigure_bitrate(20_000_000));
+        assert!(next.reconfigure_bitrate(5_000_000));
         let inline = next.inline.as_ref().unwrap().applied_bitrate_bps();
         assert_eq!(
             (inline, next.applied_bitrate_bps()),
-            (Some(31_457_280), inline)
+            (Some(7_864_320), inline)
         );
         let f = crate::test_frames::cpu_frame(1920, 1080, 1, [90, 60, 30, 255]);
         next.submit(&f).expect("submit");
