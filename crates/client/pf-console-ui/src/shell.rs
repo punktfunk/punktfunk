@@ -890,7 +890,13 @@ impl Shell {
             Event::Avatar { url, bytes } => crate::widgets::avatar::offer_picture(url, bytes),
             Event::Pair(answer) => self.paired(answer),
             Event::Wake(card) => self.wake_step(wake::Event::Slot(card)),
-            Event::Speed(speed) => self.speed = speed,
+            Event::Speed(speed) => {
+                let was = speed_cue(&self.speed);
+                self.speed = speed;
+                if let Some(cue) = speed_cue(&self.speed).filter(|cue| Some(*cue) != was) {
+                    self.cue(cue);
+                }
+            }
             Event::Woken { fp, id, answer } => {
                 self.seat_step(seat::Event::Woken { fp, id, answer });
             }
@@ -946,7 +952,9 @@ impl Shell {
                 Effect::After(timer, secs) => self.events.arm(timer, self.t() + secs),
                 Effect::Toast(kind, text) => self.show_toast_kind(text, kind),
                 Effect::ClosePair => self.apply_nav(Nav::Pop),
+                Effect::Cue(pulse) => self.cue(pulse),
                 Effect::PairFailed(why) => {
+                    self.cue(MenuPulse::Fail);
                     if let (mut ctx, Screen::Pair(p)) = self.ctx_and_top() {
                         let failed = screens::pair::Msg::Failed(why);
                         p.tell(failed, &mut ctx, &mut Outbox::default());
@@ -2382,6 +2390,15 @@ impl Shell {
         } else {
             backdrop::Detail::Full
         }
+    }
+}
+
+/// The result that the speed card shows. None while the test still runs.
+fn speed_cue(speed: &Option<SpeedStatus>) -> Option<MenuPulse> {
+    match speed.as_ref()?.phase {
+        SpeedPhase::Done { .. } => Some(MenuPulse::Success),
+        SpeedPhase::Failed(_) => Some(MenuPulse::Fail),
+        _ => None,
     }
 }
 

@@ -199,8 +199,8 @@ impl Events {
         self.queue.extend(fresh.map(Box::new).map(Event::Settings));
         self.queue.extend(look.then_some(Event::Look));
         self.queue.extend(hosts.map(Event::Hosts));
-        let done = now.console.take_answered();
-        let said = (now.console.take_notice()).map(|text| Event::Notice { text, done });
+        let said = now.console.take_said();
+        let said = said.map(|(text, done)| Event::Notice { text, done });
         self.queue.extend(said);
         let code = now.console.take_device_code().map(Event::DeviceCode);
         self.queue.extend(code);

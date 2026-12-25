@@ -24,6 +24,7 @@ pub(crate) mod wake;
 
 use crate::model::{ConsoleCmd, HostRow, WakeStatus};
 use crate::screens::ConnectIntent;
+use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::sides::SideId;
 
 pub(crate) use sync::{Event, Events, Now, Stage};
@@ -34,6 +35,8 @@ pub(crate) use timers::Timer;
 pub(crate) enum Effect {
     Send(ConsoleCmd),
     Toast(ToastKind, String),
+    /// This plays in the hands of the person who waits for it.
+    Cue(MenuPulse),
     /// The timer ends this many seconds from now, whenever it was to end before.
     After(Timer, f64),
     /// Change order's screen opens over what shows, or closes.

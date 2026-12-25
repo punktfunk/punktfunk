@@ -904,8 +904,11 @@ impl ConsoleShared {
         (s.notice, s.answered) = (Some(text), Some(done));
     }
 
-    pub(crate) fn take_answered(&self) -> Option<bool> {
-        self.own.lock().unwrap().answered.take()
+    /// [`Self::take_notice`], with how it went where the notice is a host's answer.
+    pub(crate) fn take_said(&self) -> Option<(String, Option<bool>)> {
+        let mut s = self.own.lock().unwrap();
+        let answered = s.answered.take();
+        s.notice.take().map(|text| (text, answered))
     }
 
     pub(crate) fn take_notice(&self) -> Option<String> {

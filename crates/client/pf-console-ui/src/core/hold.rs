@@ -15,6 +15,7 @@ use crate::anim::Spring;
 use crate::library::LibraryGame;
 use crate::model::ConsoleCmd;
 use pf_client_core::library::{DownloadProgress, LaunchVerdict, LocalLaunch};
+use pf_client_core::menu_nav::MenuPulse;
 
 /// Seconds from one question after the title to the next, once the answer is there.
 pub(crate) const LAUNCH_POLL: f64 = 1.0;
@@ -414,7 +415,7 @@ pub(crate) fn step(connect: &mut Connect, event: Event) -> Vec<Effect> {
     match event {
         Event::Refused(why) if !l.local => {
             l.failed = Some(why);
-            return Vec::new();
+            return vec![Effect::Cue(MenuPulse::Fail)];
         }
         Event::Status(read) => {
             ask = l.poll == Poll::Late;
@@ -506,7 +507,7 @@ fn ended(connect: &mut Connect, end: End) -> Vec<Effect> {
                 failed: Some(why),
                 ..l
             });
-            Vec::new()
+            vec![Effect::Cue(MenuPulse::Fail)]
         }
         (_, End::Failed(why)) => vec![Effect::error(why)],
         (Connect::Launching(l), End::Up) if !l.local => vec![Effect::ShowStream],
@@ -655,6 +656,7 @@ mod tests {
 
     #[test]
     fn hold_steps() {
+        let fails = || vec![Effect::Cue(MenuPulse::Fail)];
         use Connect::{Idle, Launching as Held, Watching};
         let due = Event::Due;
         let over = |no_lease, longest| Over { no_lease, longest };
@@ -778,7 +780,7 @@ mod tests {
                 Held(stream(|l| {
                     (l.over, l.failed) = (over(false, true), Some(slow.clone()));
                 })),
-                vec![],
+                fails(),
             ),
             (
                 "a title the host does not list yet is waited for",
@@ -794,7 +796,7 @@ mod tests {
                 Held(stream(|l| {
                     (l.over, l.failed) = (over(true, false), Some(none.clone()));
                 })),
-                vec![],
+                fails(),
             ),
             (
                 "one that quit right away is said to",
@@ -803,7 +805,7 @@ mod tests {
                 Held(stream(|l| {
                     (l.poll, l.failed) = (Poll::Answered, Some(quits.clone()));
                 })),
-                vec![],
+                fails(),
             ),
             (
                 "files that stopped coming are why a title does not start",
@@ -812,14 +814,14 @@ mod tests {
                 Held(stream(|l| {
                     (l.poll, l.failed) = (Poll::Answered, Some(paused.clone()));
                 })),
-                vec![],
+                fails(),
             ),
             (
                 "the host's own word for not starting it",
                 Held(stream(|_| ())),
                 Event::Refused("Nope".into()),
                 Held(stream(failed("Nope".into()))),
-                vec![],
+                fails(),
             ),
             (
                 "a hold that gave up asks no more",
@@ -856,7 +858,7 @@ mod tests {
                     failed: Some("Nope".into()),
                     ..raised()
                 }),
-                vec![],
+                fails(),
             ),
             (
                 "with nothing waiting on it a refusal is a toast",
@@ -898,7 +900,7 @@ mod tests {
                     (l.poll, l.seen) = (Poll::Answered, true);
                     l.failed = Some(verdict.clone());
                 })),
-                vec![],
+                fails(),
             ),
             (
                 "a title gone from this device leaves the shelf, which reads the host",

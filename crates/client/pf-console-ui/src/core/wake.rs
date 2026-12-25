@@ -3,6 +3,7 @@
 use super::Effect;
 use crate::model::{ConsoleCmd, HostRow, WakeStatus};
 use crate::screens::ConnectIntent;
+use pf_client_core::menu_nav::MenuPulse;
 
 #[derive(Default)]
 pub(crate) enum Wake {
@@ -45,7 +46,8 @@ pub(crate) enum Event {
 }
 
 /// A host that is awake goes on to its connect once: the slot is cleared, and a late status for that
-/// wake is dropped. `hosts` are the rows a wake finds its host among.
+/// wake is dropped. A wake that worked or ran out plays that once. `hosts` are the rows a wake finds
+/// its host among.
 pub(crate) fn step(wake: &mut Wake, event: Event, hosts: &[HostRow]) -> Vec<Effect> {
     let ends = || vec![Effect::Send(ConsoleCmd::CancelWake), Effect::PutWake(None)];
     match (std::mem::take(wake), event) {
@@ -68,14 +70,17 @@ pub(crate) fn step(wake: &mut Wake, event: Event, hosts: &[HostRow]) -> Vec<Effe
                 Some(Box::new(ConnectIntent::to_host(row, None)))
             };
             let connect = (w.then_connect.then(|| was.waiting().or_else(own))).flatten();
-            let mut effects = ends();
+            let mut effects = vec![Effect::Cue(MenuPulse::Success)];
+            effects.extend(ends());
             effects.extend(connect.map(Effect::Connect));
             effects
         }
         (was, Event::Slot(Some(card))) => {
+            let gave_up = card.timed_out && !was.card().is_some_and(|w| w.timed_out);
             let waiting = was.waiting();
             *wake = Wake::Up { card, waiting };
-            Vec::new()
+            let cue = gave_up.then_some(Effect::Cue(MenuPulse::Fail));
+            cue.into_iter().collect()
         }
     }
 }
@@ -141,8 +146,10 @@ mod tests {
             timed_out: true,
             ..card()
         };
-        let ends = |connect: Option<Box<ConnectIntent>>| {
-            let mut all = vec![Effect::Send(ConsoleCmd::CancelWake), Effect::PutWake(None)];
+        let ends = || vec![Effect::Send(ConsoleCmd::CancelWake), Effect::PutWake(None)];
+        let awake = |connect: Option<Box<ConnectIntent>>| {
+            let mut all = vec![Effect::Cue(MenuPulse::Success)];
+            all.extend(ends());
             all.extend(connect.map(Effect::Connect));
             all
         };
@@ -180,6 +187,19 @@ mod tests {
                     card: late(),
                     waiting: Some(title()),
                 },
+                vec![Effect::Cue(MenuPulse::Fail)],
+            ),
+            (
+                "the silence plays once",
+                Wake::Up {
+                    card: late(),
+                    waiting: None,
+                },
+                Event::Slot(Some(late())),
+                Wake::Up {
+                    card: late(),
+                    waiting: None,
+                },
                 vec![],
             ),
             (
@@ -187,21 +207,21 @@ mod tests {
                 up(Some(title())),
                 online(true),
                 Wake::Down,
-                ends(Some(title())),
+                awake(Some(title())),
             ),
             (
                 "with none waiting the host itself is connected to",
                 up(None),
                 online(true),
                 Wake::Down,
-                ends(own()),
+                awake(own()),
             ),
             (
                 "a wake alone connects to nothing",
                 up(None),
                 online(false),
                 Wake::Down,
-                ends(None),
+                awake(None),
             ),
             (
                 "a wake the service began shows its card",
@@ -222,7 +242,7 @@ mod tests {
                 up(Some(title())),
                 Event::Back,
                 Wake::Down,
-                ends(None),
+                ends(),
             ),
             (
                 "with no wake under way nothing waits",
