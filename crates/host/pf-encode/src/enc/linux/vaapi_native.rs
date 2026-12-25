@@ -1148,8 +1148,9 @@ impl Encoder for NativeVaapiEncoder {
                 bail!("the VAAPI encoder needs pixels; got a pixel-less frame")
             }
         };
-        // The link loses packets: the newest picture the client confirmed, as an anchor.
-        // None resident keeps the chain.
+        // The link loses packets: the newest picture the client confirmed, as an anchor. On a
+        // long path the confirmations name only newer ones, and the kept pin is the one still
+        // held. None resident keeps the chain.
         let confirmed = self
             .reference_floor
             .filter(|_| self.anchor.is_none())
@@ -1159,7 +1160,9 @@ impl Encoder for NativeVaapiEncoder {
                     .into_iter()
                     .map(|(slot, wire)| (slot, wire + self.wire_offset))
                     .collect();
-                rfi::pick_acked(&refs, &acked).map(|(slot, _)| slot)
+                rfi::pick_acked(&refs, &acked)
+                    .or_else(|| self.kept.confirmed_pin(&refs))
+                    .map(|(slot, _)| slot)
             });
         let pending = Pending {
             idr: self.force_kf,
@@ -1287,6 +1290,7 @@ impl Encoder for NativeVaapiEncoder {
         }
         self.anchor = plan
             .anchor
+            .or_else(|| self.kept.confirmed_pin(&refs).filter(|&(_, w)| w < first))
             .map(|(slot, _)| slot)
             .filter(|_| self.distrusted.is_none());
         if self.anchor.is_some() {
@@ -2218,6 +2222,32 @@ mod tests {
             println!("{codec:?}: worst band per picture {db:.1?} dB");
             assert_eq!(db.len() as u32, PLAIN + 6, "{codec:?}: every picture");
             assert!(db.iter().all(|&d| d > 30.0), "{codec:?}: {db:.1?}");
+        }
+    }
+
+    /// At 32 frames of round trip the confirmations soon name only pictures newer than the pin.
+    /// Each picture still references a confirmed one, and so does the answer to a loss.
+    #[test]
+    #[ignore = "needs a real VAAPI device"]
+    fn a_long_round_trip_keeps_a_confirmed_reference() {
+        const TRIP: i64 = 32;
+        const END: i64 = 60;
+        for (codec, _) in SCROLL_DEMUXERS {
+            let mut enc = scroll_session(codec);
+            for i in 0..END {
+                let confirmed = Some(crate::Acked {
+                    last: i - TRIP,
+                    mask: u16::MAX,
+                });
+                enc.note_confirmed(confirmed);
+                enc.set_reference_floor(confirmed.filter(|_| i > TRIP));
+                enc.submit_indexed(&scroll_frame(640, 352, i as u32), i as u32)
+                    .expect("submit");
+                let au = enc.poll().expect("poll").expect("an AU per submit");
+                assert_eq!(au.recovery_anchor, i > TRIP, "{codec:?} picture {i}");
+            }
+            assert!(enc.invalidate_ref_frames(END - TRIP, END - 1));
+            assert!(enc.anchor.is_some(), "{codec:?}: a wave answered the loss");
         }
     }
 
