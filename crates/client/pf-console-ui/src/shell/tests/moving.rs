@@ -8,6 +8,8 @@ use crate::theme::shapes;
 
 use skia_safe::PictureRecorder;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use tracing::field::{Field, Visit};
 use MenuDir::{Down, Left, Right, Up};
 
 const SIZE: (u32, u32) = (1280, 800);
@@ -211,7 +213,7 @@ fn a_frame_of_an_unchanged_console_does_no_work() {
         (0..180).for_each(|_| _ = w.frame(1.0));
         for _ in 0..30 {
             w.frame(1.0);
-            let done = w.s.picture.tree().borrow_mut().last();
+            let done = w.s.picture.last();
             assert_eq!((done.edits, done.layouts), (0, 0), "after act {at}");
         }
     }
@@ -283,6 +285,87 @@ fn a_card_comes_as_one() {
     let off = all.map(|(i, c)| (f64::from(half[i][c]) - of(i, c)).abs());
     let most = off.fold(0.0, f64::max);
     assert!(most <= 2.0, "{most} of 255 off at {up}");
+}
+
+/// The names of the components that ran: the framework has a span for each run.
+#[derive(Clone, Default)]
+struct Ran(Arc<Mutex<Vec<String>>>);
+
+impl Visit for Ran {
+    fn record_debug(&mut self, _: &Field, name: &dyn std::fmt::Debug) {
+        let name = format!("{name:?}");
+        let last = name.rsplit("::").next().unwrap_or_default();
+        self.0.lock().unwrap().push(last.to_owned());
+    }
+}
+
+impl tracing::Subscriber for Ran {
+    fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
+        m.name() == "render" && m.is_span()
+    }
+    fn new_span(&self, of: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        of.record(&mut self.clone());
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The shell's own component runs where something that the shell shows changed, and of what it holds
+/// only what reads that, once a frame. What stood is not built again. The first frame of a takeover
+/// takes the screen's hints away and has hints of its own.
+#[test]
+fn a_change_runs_only_what_reads_it() {
+    let ran = Ran::default();
+    let _on = tracing::subscriber::set_default(ran.clone());
+    let mut w = Walk::new(1.0, false);
+    // Each root is built the first time that it shows.
+    for tab in [Tab::Players, Tab::Hosts] {
+        w.s.switch_tab(tab);
+        w.s.fake_clock = Some((200.0, 1.0 / 60.0));
+        (0..90).for_each(|_| _ = w.frame(1.0));
+    }
+    type Act = fn(&mut Shell);
+    let acts: [(&str, Act, &[&str]); 4] = [
+        ("nothing", |_| {}, &[]),
+        ("a toast", toast, &["root", "ToastLine"]),
+        (
+            "a tab change",
+            |s| _ = s.switch_tab(Tab::Players),
+            &["root", "Tabs", "Legend"],
+        ),
+        (
+            "a takeover",
+            |s| s.set_connecting(Some("Living Room PC".into())),
+            &["root", "Notice", "Keys", "Legend", "Legend"],
+        ),
+    ];
+    for (name, act, runs) in acts {
+        let card = name == "a takeover";
+        let painters = |s: &Shell| -> Vec<u64> {
+            let all = s.picture.around().stand().into_iter();
+            let all = all.filter(|(_, id, ..)| !card || id != "legend");
+            all.map(|(node, ..)| node).collect()
+        };
+        let stood = painters(&w.s);
+        act(&mut w.s);
+        for i in 0..60 {
+            ran.0.lock().unwrap().clear();
+            w.frame(1.0);
+            let all = ran.0.lock().unwrap().clone();
+            let of = |all: &[&str], name: &str| all.iter().filter(|n| **n == name).count();
+            let now: Vec<&str> = all.iter().map(String::as_str).collect();
+            let more = now.iter().find(|n| of(&now, n) > of(runs, n));
+            assert!(more.is_none(), "{all:?} in frame {i} of {name}");
+            if i == 0 {
+                let now = painters(&w.s);
+                assert!(stood.iter().all(|n| now.contains(n)), "{name}");
+            }
+        }
+    }
 }
 
 /// The rules see a screen that is cut.

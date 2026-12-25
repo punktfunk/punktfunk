@@ -167,7 +167,7 @@ fn ShellView(shows: Shows) -> Element {
     };
     rsx! {
         paint { pin: ALL, painter: Painted::new(field::Field(scene.clone())) }
-        Safe { insets,
+        {safe(insets, rsx! {
             for s in screens.iter() {
                 column { key: "{s.key:?}", pin: ALL,
                     column { height: s.top }
@@ -175,10 +175,10 @@ fn ShellView(shows: Shows) -> Element {
                     column { height: s.bottom }
                 }
             }
-        }
+        })}
         paint { pin: ALL, painter: Painted::new(field::Tray(scene.clone(), Toward::Top)) }
         paint { pin: ALL, painter: Painted::new(field::Tray(scene.clone(), Toward::Bottom)) }
-        Safe { insets,
+        {safe(insets, rsx! {
             for s in screens.iter() {
                 column { key: "{s.key:?}", pin: ALL, fades_as: FadesAs(vec![s.key]),
                     column { grow: true }
@@ -191,13 +191,13 @@ fn ShellView(shows: Shows) -> Element {
             for s in screens.iter() {
                 mount { key: "{s.key:?}", scope: Mounted::Over(s.key) }
             }
-        }
+        })}
         if !titled.is_empty() {
             column { pin: ALL, fades_as: FadesAs(titled),
                 paint { pin: ALL, painter: Painted::new(field::Cover(scene.clone())) }
             }
         }
-        Safe { insets,
+        {safe(insets, rsx! {
             if let Some(strip) = strip {
                 band::Tabs { strip }
             }
@@ -221,14 +221,14 @@ fn ShellView(shows: Shows) -> Element {
             if nobody {
                 paint { pin: ALL, painter: Painted::new(Nobody) }
             }
-        }
+        })}
         if let Some(card) = card {
             column {
                 pin: ALL,
                 held: (card.appear < 0.999).then_some(card.appear),
                 fades_whole: true,
                 paint { pin: ALL, painter: Painted::new(field::Ground(scene.clone())) }
-                Safe { insets,
+                {safe(insets, rsx! {
                     match card.page {
                         Page::Speed(page) => rsx! {
                             paint { pin: ALL, painter: Painted::new(page) }
@@ -246,36 +246,36 @@ fn ShellView(shows: Shows) -> Element {
                         },
                     }
                     Keys { hints: card.keys, style, room }
-                }
+                })}
             }
         }
         if let Some(HoldCard { ground, keys, hold }) = hold {
             column { pin: ALL, held: (ground < 0.999).then_some(ground),
                 paint { pin: ALL, painter: Painted::new(field::Ground(scene.clone())) }
             }
-            Safe { insets,
+            {safe(insets, rsx! {
                 paint { pin: ALL, painter: Painted::new(hold) }
                 Keys { hints: keys, style, room }
-            }
+            })}
         }
         if let Some(toast) = toast {
-            Safe { insets,
+            {safe(insets, rsx! {
                 toast::ToastLine { toast, room, still }
-            }
+            })}
         }
     }
 }
 
-/// The part of the surface that no cutout reaches into.
-#[component]
-fn Safe(insets: [f64; 4], children: Element) -> Element {
+/// `held` in the part of the surface that no cutout reaches into. No component: what one holds never
+/// compares as the same, so it would run with each run of the one around it.
+fn safe(insets: [f64; 4], held: Element) -> Element {
     let [left, top, right, bottom] = insets;
     rsx! {
         column { pin: ALL,
             column { height: top }
             row { grow: true,
                 column { width: left }
-                column { grow: true, {children} }
+                column { grow: true, {held} }
                 column { width: right }
             }
             column { height: bottom }

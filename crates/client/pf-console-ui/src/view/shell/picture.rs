@@ -3,9 +3,9 @@
 
 use super::{Hit, ShellView, Shows};
 use crate::pointer::{Pointer, PointerKind};
-#[cfg(test)]
-use crate::render::Tree;
 use crate::render::{Absent, ScopeKey};
+#[cfg(test)]
+use crate::render::{Tree, Work};
 use crate::theme::{Fonts, Frame};
 use crate::view::{Host, SharedTree};
 use skia_safe::{Canvas, Rect};
@@ -197,6 +197,18 @@ impl Picture {
 impl Picture {
     pub(crate) fn shown(&self) -> std::cell::Ref<'_, Option<Shows>> {
         self.host.shown()
+    }
+
+    /// What the last frame did in the shell's scope and in that of each screen that stands.
+    pub(crate) fn last(&self) -> Work {
+        let all = [self.host.scope()].into_iter().chain(self.standing.clone());
+        all.fold(Work::default(), |sum, key| {
+            let done = self.tree.borrow_mut().enter(key).last();
+            Work {
+                edits: sum.edits + done.edits,
+                layouts: sum.layouts + done.layouts,
+            }
+        })
     }
 
     /// The tree in the shell's scope, as the last frame left it.
