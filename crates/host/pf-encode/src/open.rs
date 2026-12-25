@@ -30,14 +30,17 @@ pub fn open_video(resolved: &Resolved, params: OpenParams) -> Result<Box<dyn Enc
 
 /// Tie `inner` to a `pf_gpu` live-session record labelled `backend` — the label of the
 /// branch that opened, not re-derived (Vulkan Video falls back to VAAPI, and a dispatch mirror
-/// would report the wrong one). GPU identity is [`pf_gpu::selected_gpu`]; dropping the returned
-/// encoder ends the record. Public for encoders opened outside [`open_video`] (the Windows
-/// driver proxy).
-pub fn track_session(inner: Box<dyn Encoder>, backend: &'static str) -> Box<dyn Encoder> {
-    track_on(inner, backend, pf_gpu::selected_gpu().map(|s| s.info))
+/// would report the wrong one) on the GPU of `resolved`. Dropping the returned encoder ends the
+/// record. Public for encoders opened outside [`open_video`] (the Windows driver proxy).
+pub fn track_session(
+    resolved: &Resolved,
+    inner: Box<dyn Encoder>,
+    backend: &'static str,
+) -> Box<dyn Encoder> {
+    track_on(inner, backend, resolved.gpu_info())
 }
 
-/// [`track_session`] on `gpu`, the GPU the encoder opened on.
+/// [`track_session`] on `gpu`.
 fn track_on(
     inner: Box<dyn Encoder>,
     backend: &'static str,

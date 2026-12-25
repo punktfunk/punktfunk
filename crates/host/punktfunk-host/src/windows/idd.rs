@@ -1,16 +1,47 @@
-//! The IDD-push display manager's touch points for a session: the connector-slot guard held
-//! across `create`, the topology re-assert generation the stream loop follows, the capture
-//! open over the manager's control device (a worker's for a display this host did not create),
-//! and the remote encoder. `main.rs` carries the no-op twin of the guard, the generation and
-//! the encoder for every other OS, so a session path reads the same on both; `crate::capture`
-//! re-exports the opens at its own paths.
+//! The IDD-push display manager's touch points for a session: the GPU its screen runs on, the
+//! connector-slot guard held across `create`, the topology re-assert generation the stream loop
+//! follows, the capture open over the manager's control device (a worker's for a display this
+//! host did not create), and the remote encoder. `main.rs` carries the no-op twin of the guard,
+//! the generation and the encoder for every other OS, so a session path reads the same on both;
+//! `crate::capture` re-exports the opens at its own paths.
 
 use crate::capture::{Capturer, OutputFormat, VirtualCaptureRequest};
+use crate::vdisplay::policy::DisplayTarget;
 use anyhow::{Context, Result};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 const REJECTED_SLOT: &str = "pf-vdisplay refused this process's connector slot; see the log for the PUNKTFUNK_SEAT_DISPLAY_SLOT or reservation problem";
+
+/// The resolution a session on `screen` encodes on. A mirrored monitor's worker encodes on the
+/// GPU that drives the monitor; a display of the session's own is made on the selected GPU, as is
+/// the one it gets while `screen` can't be mirrored. A monitor that is off names the GPU its
+/// connector hangs on.
+pub(crate) fn encoder_on(screen: &DisplayTarget) -> Arc<crate::encode::Resolved> {
+    let DisplayTarget::Monitor(connector) = screen else {
+        return crate::encode::resolve();
+    };
+    if !crate::vdisplay::mirrors(screen) {
+        return crate::encode::resolve();
+    }
+    let displays = pf_win_display::display_events::snapshot_or_query();
+    match crate::vdisplay::monitors::gpu_of(&displays.targets, connector) {
+        Some(gpu) => crate::encode::resolve_on_adapter(gpu),
+        None => crate::encode::resolve(),
+    }
+}
+
+/// [`encoder_on`] for a session that joins another client's live display at `mode`: the GPU that
+/// display was made on, which its worker captures and encodes on.
+pub(crate) fn encoder_on_joined(
+    client: Option<[u8; 32]>,
+    mode: punktfunk_core::Mode,
+) -> Arc<crate::encode::Resolved> {
+    match crate::vdisplay::manager::joined_gpu(client, mode) {
+        Some(gpu) => crate::encode::resolve_on_adapter(pf_frame::dxgi::pack_luid(gpu)),
+        None => crate::encode::resolve(),
+    }
+}
 
 /// Reserve this client's connector slot before `create`, so a prior session on the same slot
 /// is the only one preempted. A rejected slot means this host would drive a connector that
@@ -177,9 +208,9 @@ fn capture_external_output(
 }
 
 /// Open a remote-encoder source's encoder (the driver's, or a capture worker's) at the depth the
-/// display composes now, and record it under the name of what opened. The heap is sized for the
-/// most the client's ABR climbs to on this stream ([`SessionPlan::peak_kbps`]), so a later IDR
-/// still fits. `client_hdr`
+/// display composes now, and record it under the name of what opened and the GPU of `encoder`,
+/// the session's resolution. The heap is sized for the most the client's ABR climbs to on this
+/// stream ([`SessionPlan::peak_kbps`]), so a later IDR still fits. `client_hdr`
 /// replaces the capturer's HDR baseline, as the stream loop does, so the first IDR carries the
 /// client's panel.
 /// `framing` is the picture asked of each surface, sent with the open: a far side that frames
@@ -189,6 +220,7 @@ fn capture_external_output(
 /// [`SessionPlan::peak_kbps`]: crate::session_plan::SessionPlan::peak_kbps
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_driver_encoder(
+    encoder: &crate::encode::Resolved,
     plan: &crate::session_plan::SessionPlan,
     capturer: &dyn Capturer,
     framing: punktfunk_core::video_fit::Reframe,
@@ -238,7 +270,7 @@ pub(crate) fn open_driver_encoder(
     })?;
     let enc = remote.open(&params)?;
     let label = remote.site().label(enc.telemetry().map(|t| t.backend));
-    Ok(crate::encode::track_session(enc, label))
+    Ok(crate::encode::track_session(encoder, enc, label))
 }
 
 #[cfg(test)]

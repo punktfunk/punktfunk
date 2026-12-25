@@ -715,7 +715,8 @@ fn launch(q: &HashMap<String, String>, device: Option<[u8; 32]>) -> Result<Launc
             "game override applied"
         );
     }
-    makeable((width, height, fps)).context("client-requested mode")?;
+    makeable((width, height, fps), &super::encoder_for(fp.as_deref()))
+        .context("client-requested mode")?;
     Ok(LaunchSession {
         gcm_key,
         rikeyid,
@@ -730,11 +731,15 @@ fn launch(q: &HashMap<String, String>, device: Option<[u8; 32]>) -> Result<Launc
     })
 }
 
-/// The host's checks of a client's mode, asked before admission ends anybody's session. The
-/// size passes if any codec the host offers takes it: the client names its codec at ANNOUNCE.
-fn makeable((width, height, fps): (u32, u32, u32)) -> Result<()> {
+/// The host's checks of a client's mode on `encoder`, the launch's resolution, asked before
+/// admission ends anybody's session. The size passes if any codec the host offers takes it: the
+/// client names its codec at ANNOUNCE.
+fn makeable(
+    (width, height, fps): (u32, u32, u32),
+    encoder: &crate::encode::Resolved,
+) -> Result<()> {
     use super::{SCM_AV1_MAIN8, SCM_H264, SCM_HEVC, SCM_PYROWAVE};
-    use crate::encode::{validate_dimensions, validate_refresh, Codec};
+    use crate::encode::{validate_refresh, Codec};
     validate_refresh(fps)?;
     let offered = serverinfo::codec_mode_support();
     let taken = [
@@ -744,7 +749,9 @@ fn makeable((width, height, fps): (u32, u32, u32)) -> Result<()> {
         (SCM_PYROWAVE, Codec::PyroWave),
     ]
     .iter()
-    .any(|&(bit, codec)| offered & bit != 0 && validate_dimensions(codec, width, height).is_ok());
+    .any(|&(bit, codec)| {
+        offered & bit != 0 && encoder.validate_dimensions(codec, width, height).is_ok()
+    });
     anyhow::ensure!(taken, "no codec of this host takes {width}x{height}");
     Ok(())
 }

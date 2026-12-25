@@ -755,7 +755,7 @@ fn stream_config(
         };
     // Moonlight sets `dynamicRangeMode != 0` when it saw Main10 and the user enabled HDR.
     let hdr_requested = parse_u("x-nv-video[0].dynamicRangeMode").unwrap_or(0) != 0;
-    let encoder = crate::encode::resolve();
+    let encoder = super::encoder_for(fp.as_deref());
     let overrides = crate::library::Overrides::load(&crate::library::View::here());
     let game_hdr_off = app.is_some_and(|a| a.hdr_off(&overrides));
     // The game's lines and rate under the device's cap, as `/launch` applied them.

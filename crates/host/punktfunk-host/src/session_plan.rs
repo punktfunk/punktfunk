@@ -1232,6 +1232,7 @@ pub(crate) fn open_session_encoder_with(
             framing.filter(|_| driver && !plan.mirrored),
             |framing| {
                 crate::windows::idd::open_driver_encoder(
+                    encoder,
                     plan,
                     capturer,
                     framing,
