@@ -2114,6 +2114,10 @@ impl VulkanVideoEncoder {
                 ten_bit,
                 is_hdr,
                 full_range,
+                av1_chroma_position(
+                    rgb_cfg.as_ref().map(|c| (c.x_offset, c.y_offset)),
+                    native_nv12,
+                ),
             )?
         } else {
             let (p, hdr) = build_parameters_h265(
@@ -3481,10 +3485,10 @@ mod build;
 #[path = "vk_level.rs"]
 mod level;
 use self::build::{
-    align_up, av1_coded_frame, build_parameters_av1, build_parameters_h265, compute_family,
-    compute_priorities, ensure_within_caps, h265_block_log2, h265_slice_cut, h265_source_size,
-    make_frame, make_video_image, probe_rgb_direct, probe_yuv_storage_planes, rate_controlled,
-    rc_plan, rgb_model_for, rgb_range_for,
+    align_up, av1_chroma_position, av1_coded_frame, build_parameters_av1, build_parameters_h265,
+    compute_family, compute_priorities, ensure_within_caps, h265_block_log2, h265_slice_cut,
+    h265_source_size, make_frame, make_video_image, probe_rgb_direct, probe_yuv_storage_planes,
+    rate_controlled, rc_plan, rgb_model_for, rgb_range_for,
 };
 
 #[cfg(test)]

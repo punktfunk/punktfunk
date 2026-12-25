@@ -1191,6 +1191,29 @@ fn h265_vui(hdr: bool, full_range: bool) -> ash::vk::native::StdVideoH265Sequenc
     vui
 }
 
+/// The AV1 `chroma_sample_position` of the picture a session codes. The compute CSC averages
+/// chroma onto the left luma column, midway between two rows; `efc` is the siting the EFC was
+/// opened at. A producer's own planar picture (`native`) does not say.
+pub(super) fn av1_chroma_position(
+    efc: Option<(u32, u32)>,
+    native: bool,
+) -> ash::vk::native::StdVideoAV1ChromaSamplePosition {
+    use crate::vk_valve_rgb::{CHROMA_OFFSET_COSITED_EVEN as EVEN, CHROMA_OFFSET_MIDPOINT as MID};
+    use ash::vk::native as hh;
+    match efc {
+        None if native => {
+            hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_UNKNOWN
+        }
+        None | Some((EVEN, MID)) => {
+            hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_VERTICAL
+        }
+        Some((EVEN, EVEN)) => {
+            hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_COLOCATED
+        }
+        Some(_) => hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_UNKNOWN,
+    }
+}
+
 /// Bit-pack a `sequence_header_obu` (AV1 spec §5.5) into a size-delimited OBU. Field values
 /// MUST match the `StdVideoAV1SequenceHeader` in `build_parameters_av1` so driver-emitted
 /// frame OBUs parse against this header; the frame size is the driver's coded size
@@ -1208,6 +1231,7 @@ fn av1_sequence_header_obu(
     ten_bit: bool,
     hdr: bool,
     full_range: bool,
+    chroma_position: u32,
 ) -> Vec<u8> {
     let mut w = Av1BitWriter::new();
     w.put(0, 3); // seq_profile = MAIN
@@ -1254,7 +1278,7 @@ fn av1_sequence_header_obu(
     w.put(trc, 8); // transfer_characteristics (1 = BT.709, 16 = SMPTE 2084)
     w.put(mat, 8); // matrix_coefficients      (1 = BT.709, 9 = BT.2020 NCL)
     w.bit(u32::from(full_range)); // color_range (1 = full swing, 0 = studio)
-    w.put(0, 2); // chroma_sample_position = CSP_UNKNOWN (subsampling_x==subsampling_y==1 for profile 0)
+    w.put(chroma_position, 2); // chroma_sample_position (subsampling_x==subsampling_y==1 for profile 0)
     w.bit(0); // separate_uv_delta_q
     w.bit(0); // film_grain_params_present
 
@@ -1291,6 +1315,8 @@ pub(super) unsafe fn build_parameters_av1(
     hdr: bool,
     // The range the CSC or EFC writes; `false` is studio. The Std header and the OBU both carry it.
     full_range: bool,
+    // [`av1_chroma_position`], in the Std header and the OBU alike.
+    chroma_position: ash::vk::native::StdVideoAV1ChromaSamplePosition,
 ) -> Result<(vk::VideoSessionParametersKHR, Vec<u8>, Vec<u8>)> {
     use crate::vk_av1_encode as av1;
     use ash::vk::native as hh;
@@ -1326,8 +1352,7 @@ pub(super) unsafe fn build_parameters_av1(
     cc.color_primaries = prim;
     cc.transfer_characteristics = trc;
     cc.matrix_coefficients = mat;
-    cc.chroma_sample_position =
-        hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_UNKNOWN;
+    cc.chroma_sample_position = chroma_position;
 
     // Only order-hint and (per caps) 128×128 superblocks. Extra tools (CDEF, restoration,
     // filter-intra, warp/compound, superres) make the driver emit frame-header sections
@@ -1396,6 +1421,7 @@ pub(super) unsafe fn build_parameters_av1(
         ten_bit,
         hdr,
         full_range,
+        chroma_position,
     );
     let mut keyframe_prefix = td.clone();
     keyframe_prefix.extend_from_slice(&seq_obu);
@@ -1407,14 +1433,14 @@ mod tests {
     use super::*;
 
     /// Independent walk of a packed sequence header (spec §5.5.1 order) returning
-    /// `color_config()`. Not a mirror of the writer: a field-width or ordering change
+    /// `color_config()`, its chroma position last. Not a mirror of the writer: a field-width or ordering change
     /// upstream of `color_config` would make the colour bits parse at the wrong offset.
     fn read_color_config(
         obu: &[u8],
         fwb: u32,
         fhb: u32,
         seq_level_idx: u32,
-    ) -> (u8, u8, u8, u8, u8, u8) {
+    ) -> (u8, u8, u8, u8, u8, u8, u8) {
         // Payload starts after obu_header (1 byte) + leb128 size.
         assert_eq!(
             obu[0], 0x0a,
@@ -1485,11 +1511,11 @@ mod tests {
             (2, 2, 2) // CICP "unspecified"
         };
         let range = take(1) as u8;
-        take(2); // chroma_sample_position
+        let position = take(2) as u8;
         assert_eq!(take(1), 0, "separate_uv_delta_q");
         assert_eq!(take(1), 0, "film_grain_params_present");
         assert_eq!(take(1), 1, "trailing_one_bit");
-        (high_bitdepth, described, cp, tc, mc, range)
+        (high_bitdepth, described, cp, tc, mc, range, position)
     }
 
     /// An SPS whose size is not a multiple of 8 is not H.265: 1366 columns state 1368.
@@ -1567,8 +1593,10 @@ mod tests {
         // because it sits above color_config.
         for (sb128, level) in [(false, 8u32), (true, 5u32)] {
             let obu =
-                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, false, false, true);
-            let (depth10, described, cp, tc, mc, range) = read_color_config(&obu, 10, 10, level);
+                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, false, false, true, 1);
+            let (depth10, described, cp, tc, mc, range, position) =
+                read_color_config(&obu, 10, 10, level);
+            assert_eq!(position, 1, "chroma_sample_position = CSP_VERTICAL");
             assert_eq!(depth10, 0, "high_bitdepth (8-bit session)");
             assert_eq!(
                 described, 1,
@@ -1589,8 +1617,10 @@ mod tests {
     fn av1_sequence_header_signals_bt2020_pq_at_10_bit() {
         for (sb128, level) in [(false, 8u32), (true, 5u32)] {
             let obu =
-                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, true, true, true);
-            let (depth10, described, cp, tc, mc, range) = read_color_config(&obu, 10, 10, level);
+                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, true, true, true, 0);
+            let (depth10, described, cp, tc, mc, range, position) =
+                read_color_config(&obu, 10, 10, level);
+            assert_eq!(position, 0, "chroma_sample_position = CSP_UNKNOWN");
             assert_eq!(depth10, 1, "high_bitdepth (sb128={sb128})");
             assert_eq!(described, 1, "color_description_present_flag");
             assert_eq!(
@@ -1608,8 +1638,10 @@ mod tests {
     fn av1_sequence_header_signals_bt709_at_10_bit() {
         for (sb128, level) in [(false, 8u32), (true, 5u32)] {
             let obu =
-                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, true, false, true);
-            let (depth10, described, cp, tc, mc, range) = read_color_config(&obu, 10, 10, level);
+                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, true, false, true, 2);
+            let (depth10, described, cp, tc, mc, range, position) =
+                read_color_config(&obu, 10, 10, level);
+            assert_eq!(position, 2, "chroma_sample_position = CSP_COLOCATED");
             assert_eq!(depth10, 1, "high_bitdepth (sb128={sb128})");
             assert_eq!(described, 1, "color_description_present_flag");
             assert_eq!(
@@ -1626,8 +1658,9 @@ mod tests {
     #[test]
     fn a_studio_session_signals_studio_range() {
         for (ten_bit, hdr) in [(false, false), (true, false), (true, true)] {
-            let obu = av1_sequence_header_obu(false, 10, 10, 1919, 1079, 7, 8, ten_bit, hdr, false);
-            let (depth10, _, cp, tc, mc, range) = read_color_config(&obu, 10, 10, 8);
+            let obu =
+                av1_sequence_header_obu(false, 10, 10, 1919, 1079, 7, 8, ten_bit, hdr, false, 1);
+            let (depth10, _, cp, tc, mc, range, _) = read_color_config(&obu, 10, 10, 8);
             let cicp = if hdr { (9, 16, 9) } else { (1, 1, 1) };
             assert_eq!(
                 (depth10, cp, tc, mc),
@@ -1664,6 +1697,24 @@ mod tests {
             (M2020, FULL),
             EfcPairs::AsReported
         ));
+    }
+
+    /// AV1 names the siting of what our own conversion writes, and stays silent about a producer's
+    /// planar picture and an EFC siting it has no word for.
+    #[test]
+    fn av1_names_the_chroma_position_it_knows() {
+        use crate::vk_valve_rgb::{
+            CHROMA_OFFSET_COSITED_EVEN as EVEN, CHROMA_OFFSET_MIDPOINT as MID,
+        };
+        assert_eq!(
+            av1_chroma_position(None, false),
+            1,
+            "the CSC writes left-sited"
+        );
+        assert_eq!(av1_chroma_position(None, true), 0, "a producer's NV12");
+        assert_eq!(av1_chroma_position(Some((EVEN, MID)), false), 1);
+        assert_eq!(av1_chroma_position(Some((EVEN, EVEN)), false), 2);
+        assert_eq!(av1_chroma_position(Some((MID, MID)), false), 0);
     }
 
     /// The EFC is asked for the range the bitstream signals.
