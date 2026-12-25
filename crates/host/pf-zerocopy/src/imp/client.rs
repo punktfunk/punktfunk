@@ -125,11 +125,14 @@ impl RemoteImporter {
         Self::spawn_exe(&pinned.exec_path(), ipc::ENCODE_WORKER_BIN, full_range)
     }
 
-    /// Exec `exe` as the worker and handshake at `full_range`.
+    /// Exec `exe` as the worker and handshake at `full_range`. `--parent` is for the encode worker,
+    /// which does not run once this host is gone; the host's own image ignores it.
     fn spawn_exe(exe: &Path, argv0: &str, full_range: bool) -> Result<RemoteImporter> {
         // `exe` is normally `/proc/self/fd/<n>`; argv[0] is what `ps` shows.
-        let (host_end, child) = ipc::spawn_worker(exe, argv0, &["zerocopy-worker", "--fd", "3"])
-            .context("spawn zerocopy-worker")?;
+        let host = std::process::id().to_string();
+        let args = ["zerocopy-worker", "--fd", "3", "--parent", &host];
+        let (host_end, child) =
+            ipc::spawn_worker(exe, argv0, &args).context("spawn zerocopy-worker")?;
         Self::from_socket(host_end, Some(child), full_range)
     }
 

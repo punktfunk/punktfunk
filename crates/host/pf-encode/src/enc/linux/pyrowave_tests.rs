@@ -809,6 +809,26 @@ fn pyrowave_dump_bench_capture() {
     std::fs::write(format!("{out}.idx"), idx).expect("write index");
 }
 
+/// The offer's probe finds nothing missing on a device an open runs on.
+#[test]
+#[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
+fn the_probe_offers_a_device_that_opens() {
+    let node = crate::vk_util::box_node();
+    assert_eq!(probe(&node).expect("a device answers"), [""; 0]);
+    PyroWaveEncoder::open(
+        &node,
+        256,
+        256,
+        60,
+        40_000_000,
+        crate::ChromaFormat::Yuv420,
+        8,
+        false,
+        &Knobs::from_env(),
+    )
+    .expect("open");
+}
+
 /// The open plan spells its extension names itself; a typo enables an extension no driver has.
 #[test]
 fn the_open_plan_spells_extensions_as_ash_does() {
@@ -951,28 +971,36 @@ fn pyrowave_streamed_chunks_reassemble_and_keep_the_picture() {
 /// them emits 1,1,2,2… The decoder restarts only when the value changes, so a repeat
 /// is swallowed. Patch 0007 stamps one counter. Over 20 frames (past the wrap at 8):
 /// wire +1 mod 8 per AU; one persistent decoder reports ready every AU; consecutive
-/// pictures differ (`test_card` reseeded; flat fills hide a swallowed frame).
+/// pictures differ (`test_card` reseeded; flat fills hide a swallowed frame). Half-way another
+/// encoder goes on from the first one's number.
 #[test]
 #[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
 fn wire_sequence_increments_across_alternating_handles() {
     const FRAMES: u32 = 20;
     let (w, h) = (256u32, 256u32);
-    let mut enc = PyroWaveEncoder::open(
-        &crate::vk_util::box_node(),
-        w,
-        h,
-        60,
-        40_000_000,
-        crate::ChromaFormat::Yuv420,
-        8,
-        false,
-        &Knobs::from_env(),
-    )
-    .expect("open");
+    let open = || {
+        PyroWaveEncoder::open(
+            &crate::vk_util::box_node(),
+            w,
+            h,
+            60,
+            40_000_000,
+            crate::ChromaFormat::Yuv420,
+            8,
+            false,
+            &Knobs::from_env(),
+        )
+        .expect("open")
+    };
+    let mut enc = open();
     const { assert!(SLOTS >= 2) };
 
     let mut aus: Vec<Vec<u8>> = Vec::new();
     for i in 0..FRAMES {
+        if i == FRAMES / 2 {
+            enc = open();
+            enc.set_wire_seq((i % 8) as u8);
+        }
         // Content moves every frame. Odd seeds only: `test_card` starts its LCG at
         // `seed | 1`, so 2 and 3 produce a byte-identical card.
         enc.submit(&test_card(w, h, 2 * i + 1)).expect("submit");

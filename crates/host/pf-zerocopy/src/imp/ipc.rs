@@ -9,7 +9,8 @@
 //! - **Process rails.** Spawn on a pinned executable with the socket on fd 3,
 //!   `PR_SET_PDEATHSIG` so host death kills children, reap without blocking a
 //!   caller behind a driver ioctl. The signal follows the thread that forked, so one
-//!   process-lifetime thread forks every child.
+//!   process-lifetime thread forks every child. Linux drops it at the exec of a file
+//!   that carries a capability, so the encode worker asks for it again after its last.
 //!
 //! The zerocopy worker execs this process's own image ([`self_exe`]). The
 //! encode worker is a **separate file** — a shared inode would share the file

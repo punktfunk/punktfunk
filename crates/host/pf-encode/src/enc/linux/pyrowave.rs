@@ -34,8 +34,8 @@ use crate::cpu_ingest::{CpuIngest, Target};
 use crate::env_knobs::Knobs;
 use crate::pyrowave_ffi::{forward_log, packetize_to, pw_check, Packets};
 use crate::pyrowave_open::{
-    converts_to, plan_open, DeviceFacts, DeviceStep, Features, OpenStep, Plane, PlaneFormat,
-    Priority, Shader, EXT_FOREIGN, PROBED, SLOTS,
+    converts_to, missing, plan_open, DeviceFacts, DeviceStep, Features, OpenStep, Plane,
+    PlaneFormat, Priority, Shader, EXT_FOREIGN, PROBED, REQUIRED, SLOTS,
 };
 use crate::pyrowave_wire::{AuLayout, AuStream, FrameBudget};
 use crate::vk_util::ext_advertised;
@@ -47,7 +47,7 @@ use pf_frame::{CapturedFrame, FramePayload};
 use pf_zerocopy::vkdev::{MappedMemory, VkBufferAlloc, VkImageAlloc};
 use pyrowave_sys as pw;
 use std::collections::VecDeque;
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::raw::c_char;
 
@@ -67,6 +67,10 @@ const CSC444_10_709_SPV: &[u8] = include_bytes!("rgb2yuv444_10_709.spv");
 /// Headroom over the per-frame rate budget for block headers + meta; the rate
 /// controller itself never exceeds the budget.
 const BS_SLACK: usize = 256 * 1024;
+/// How long one frame may take on the GPU. An encode is 2–5 ms and a busy game stretches it to
+/// tens, so this is a hung GPU. The wait holds the stream's thread, hence under the 2 s after which
+/// the host resets an encoder that returns nothing.
+pub(crate) const ENCODE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// DRM modifiers the device on `node` can import as a SAMPLED packed-RGB image. Advertised
 /// to capture instead of VAAPI's LINEAR-only policy — tiled dmabufs import via
@@ -101,6 +105,46 @@ unsafe fn read_features(instance: &ash::Instance, pd: vk::PhysicalDevice) -> Fea
         memory_model: have12.vulkan_memory_model == vk::TRUE,
         memory_model_device_scope: have12.vulkan_memory_model_device_scope == vk::TRUE,
         maintenance4: have13.maintenance4 == vk::TRUE,
+    }
+}
+
+/// The extensions the open plan reads that `pd` advertises.
+///
+/// # Safety
+/// `instance` must be live; issues only a physical-device query.
+unsafe fn read_extensions(
+    instance: &ash::Instance,
+    pd: vk::PhysicalDevice,
+) -> ash::prelude::VkResult<Vec<CString>> {
+    let exts = instance.enumerate_device_extension_properties(pd)?;
+    Ok(REQUIRED
+        .into_iter()
+        .chain(PROBED)
+        .filter(|n| ext_advertised(&exts, n))
+        .map(CStr::to_owned)
+        .collect())
+}
+
+/// What an open on `node` requires and its Vulkan device lacks, read by the open's own pick and
+/// check; empty where PyroWave opens. `Err` when no loader, instance or device answers for the
+/// node, which is also what a driver still starting looks like.
+pub(crate) fn probe(node: &std::path::Path) -> Result<Vec<&'static str>> {
+    // SAFETY: a fresh instance and physical-device queries on it, destroyed before returning;
+    // the result borrows nothing of it.
+    unsafe {
+        let entry = ash::Entry::load().context("load vulkan loader")?;
+        let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
+        let ci = vk::InstanceCreateInfo::default().application_info(&app);
+        let instance = entry
+            .create_instance(&ci, None)
+            .context("create instance")?;
+        let lacks = select_physical_device(&instance, node).and_then(|picked| {
+            let extensions =
+                read_extensions(&instance, picked.pd).context("list device extensions")?;
+            Ok(missing(&read_features(&instance, picked.pd), &extensions))
+        });
+        instance.destroy_instance(None);
+        lacks
     }
 }
 
@@ -790,6 +834,12 @@ impl PyroWaveEncoder {
         self.arena_len.take()
     }
 
+    /// Number the next frame `seq` on the wire. A decoder that got frames from an encoder before
+    /// this one drops a frame numbered at or behind its last.
+    pub(crate) fn set_wire_seq(&mut self, seq: u8) {
+        self.wire_seq = u32::from(seq);
+    }
+
     pub(crate) fn device_name(&self) -> &str {
         &self.device_name
     }
@@ -935,17 +985,11 @@ impl PyroWaveEncoder {
             // The device `capture_modifiers` asks too, so the two never disagree.
             let picked = select_physical_device(&instance, node)?;
             log_pick(&picked, node);
-            let exts = instance
-                .enumerate_device_extension_properties(picked.pd)
-                .unwrap_or_default();
             let facts = DeviceFacts {
                 vendor_id: picked.vendor_id,
                 family: picked.family,
-                extensions: PROBED
-                    .into_iter()
-                    .filter(|n| ext_advertised(&exts, n))
-                    .map(CStr::to_owned)
-                    .collect(),
+                extensions: read_extensions(&instance, picked.pd)
+                    .context("list device extensions")?,
                 features: read_features(&instance, picked.pd),
                 perf: pf_host_config::config().perf,
                 intent,
@@ -1907,8 +1951,12 @@ impl PyroWaveEncoder {
             return Ok(());
         };
         let dev = self.device.clone();
-        dev.wait_for_fences(&[self.slots[fr.slot].fence], true, 5_000_000_000)
-            .context("pyrowave encode fence")?;
+        dev.wait_for_fences(
+            &[self.slots[fr.slot].fence],
+            true,
+            ENCODE_WAIT.as_nanos() as u64,
+        )
+        .context("pyrowave encode fence")?;
         let t_fence = mono_ns();
         // One-time submit: command buffer is INVALID; next `begin` may implicitly reset.
         self.inflight.pop_front();
@@ -2149,7 +2197,16 @@ impl Encoder for PyroWaveEncoder {
         // SAFETY: device idle for this encoder's work; pyrowave device outlives the encoder
         // being swapped.
         unsafe {
-            self.device.device_wait_idle().ok();
+            // Encoders rebuilt on a lost device would each fail their first frame.
+            if let Err(e) = self.device.device_wait_idle() {
+                tracing::error!(error = %e, "pyrowave: Vulkan device lost, in-place rebuild abandoned");
+                self.pending.clear();
+                return false;
+            }
+            // A buffer whose first frame failed before its submit is imported and was never
+            // acquired, and a replaced pool's buffers are of no more use.
+            self.import_cache.clear(&self.device);
+            self.words.clear(&self.device);
             let einfo = pw::pyrowave_encoder_create_info {
                 device: self.pw_dev,
                 width: self.width as i32,
