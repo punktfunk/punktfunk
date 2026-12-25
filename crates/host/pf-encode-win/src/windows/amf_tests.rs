@@ -892,6 +892,60 @@ fn amf_resets_after_its_retrieve_thread_failed_live() {
     }
 }
 
+/// The coded and render sizes VCN states for heights that are no multiple of 16. The render
+/// size must be the session's, or a decoder shows the padding.
+#[test]
+#[ignore = "needs an AMD GPU with AV1 encode"]
+fn amf_av1_states_the_sessions_size_live() {
+    let Some(device) = amd_d3d11_device() else {
+        eprintln!("skipping: no AMD adapter on this box");
+        return;
+    };
+    let mut wrong = Vec::new();
+    for (w, h) in [(1920u32, 1080u32), (2340, 1080)] {
+        let tex = nv12_texture(&device, w, h, None, BIND_SR);
+        let mut enc = AmfEncoder::open(
+            Codec::Av1,
+            PixelFormat::Nv12,
+            w,
+            h,
+            60,
+            10_000_000,
+            8,
+            ChromaFormat::Yuv420,
+            false,
+            None,
+        )
+        .expect("open");
+        enc.submit(&CapturedFrame {
+            provenance: Default::default(),
+            width: w,
+            height: h,
+            pts_ns: 1,
+            format: PixelFormat::Nv12,
+            payload: FramePayload::D3d11(pf_frame::dxgi::D3d11Frame {
+                texture: tex,
+                device: device.clone(),
+                pyro: None,
+            }),
+            cursor: None,
+        })
+        .expect("submit");
+        enc.flush().expect("flush");
+        let au = enc.poll().expect("poll").expect("a key frame");
+        let coded = pf_bitstream::av1::sequence_info(&au.data).map(|s| (s.max_width, s.max_height));
+        let render = pf_bitstream::av1::render_size(&au.data);
+        eprintln!("AV1 {w}x{h}: coded {coded:?}, render {render:?}");
+        if render != Some((w, h)) {
+            wrong.push(((w, h), render));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "render size is not the session's: {wrong:?}"
+    );
+}
+
 /// A submit refused after the LTR decision — surface creation, a property set — must not
 /// leave the mirror claiming a mark the hardware never made, nor eat a queued force: the
 /// next frame is an IDR, which resets both. Refuses one mark frame and one recovery frame.
