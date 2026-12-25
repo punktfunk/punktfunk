@@ -1,13 +1,14 @@
 //! `shaders/blend.frag` on a device, held to `footprint.rs`, its model on the processor. A
 //! software device does; `VK_DRIVER_FILES` picks one. SteamVR and a host are not needed:
-//! `cargo test -p punktfunk-vr-driver --lib -- --ignored on_gpu`.
+//! `cargo test -p punktfunk-vr-driver --lib -- --ignored on_gpu_`. [`how_long_a_copy_takes`]
+//! measures the pass and wants the card itself.
 
 use super::tests::{colour_range, run_once};
 use super::*;
 use crate::colour::{scrgb_to_pq, srgb_decode, srgb_encode};
 use crate::footprint::{self, light, Picture};
-use crate::squeeze::tests::view;
-use pf_vr_proto::shape::{frame_shape, FLAT};
+use crate::squeeze::tests::{shape_of, view, whole as whole_of};
+use pf_vr_proto::shape::FLAT;
 use pf_vr_proto::{XB24, XB30};
 
 const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -15,6 +16,8 @@ const SRGB: vk::Format = vk::Format::R8G8B8A8_SRGB;
 const CODES: vk::Format = vk::Format::R8G8B8A8_UNORM;
 /// A float texel of code 128 is light 1.0.
 const HALF: f32 = 128.0;
+/// The part of a texture by which a device may round the width of a footprint.
+const ROUNDS: f32 = 1e-6;
 
 /// A layer: for each eye its texture, the same picture for the model, and the region it shows.
 type Drawn = [(Arc<Texture>, Arc<Picture>, [f32; 4]); 2];
@@ -46,7 +49,20 @@ impl Rig {
         }
     }
 
-    /// An image with its memory and view.
+    /// The first memory type of `bits` that has `flags`.
+    fn memory_with(&self, bits: u32, flags: vk::MemoryPropertyFlags) -> u32 {
+        let gpu = &self.gpu;
+        // SAFETY: the instance and its device are live.
+        let props = unsafe { gpu.instance.get_physical_device_memory_properties(gpu.pdev) };
+        let has = |&i: &u32| {
+            let own = props.memory_types[i as usize].property_flags;
+            bits >> i & 1 == 1 && own.contains(flags)
+        };
+        (0..props.memory_type_count).find(has).unwrap()
+    }
+
+    /// An image with its memory and view. The memory is the card's own, as SteamVR's textures and
+    /// the host's buffers are: a card reads any other at a tenth of the speed.
     ///
     /// # Safety
     /// The caller owns what comes back.
@@ -69,13 +85,14 @@ impl Rig {
             .array_layers(1)
             .samples(vk::SampleCountFlags::TYPE_1)
             .usage(usage);
+        let card = vk::MemoryPropertyFlags::DEVICE_LOCAL;
         // SAFETY: the device is live; every object made goes to the caller.
         unsafe {
             let image = dev.create_image(&info, None).unwrap();
             let needs = dev.get_image_memory_requirements(image);
             let alloc = vk::MemoryAllocateInfo::default()
                 .allocation_size(needs.size)
-                .memory_type_index(memory_type(needs.memory_type_bits).unwrap());
+                .memory_type_index(self.memory_with(needs.memory_type_bits, card));
             let memory = dev.allocate_memory(&alloc, None).unwrap();
             dev.bind_image_memory(image, memory, 0).unwrap();
             let view = vk::ImageViewCreateInfo::default()
@@ -104,17 +121,9 @@ impl Rig {
         unsafe {
             let buffer = dev.create_buffer(&info, None).unwrap();
             let needs = dev.get_buffer_memory_requirements(buffer);
-            let props = self
-                .gpu
-                .instance
-                .get_physical_device_memory_properties(self.gpu.pdev);
-            let ty = (0..props.memory_type_count).find(|&i| {
-                needs.memory_type_bits >> i & 1 == 1
-                    && props.memory_types[i as usize].property_flags.contains(host)
-            });
             let alloc = vk::MemoryAllocateInfo::default()
                 .allocation_size(needs.size)
-                .memory_type_index(ty.unwrap());
+                .memory_type_index(self.memory_with(needs.memory_type_bits, host));
             let memory = dev.allocate_memory(&alloc, None).unwrap();
             dev.bind_buffer_memory(buffer, memory, 0).unwrap();
             let mapped = dev
@@ -191,9 +200,14 @@ impl Rig {
             texels: texels.collect(),
             codes: format == CODES,
         };
+        (self.upload(format, size, &bytes), Arc::new(picture))
+    }
+
+    /// A texture of `format` whose texels, row by row, are `bytes`.
+    fn upload(&self, format: vk::Format, size: [u32; 2], bytes: &[u8]) -> Arc<Texture> {
         // SAFETY: the texture below owns the image; the copy ends before the return.
         let (image, memory, view) = unsafe { self.image(format, size, TEXTURE_USAGE) };
-        self.with_buffer(&bytes, |cmd, buffer| {
+        self.with_buffer(bytes, |cmd, buffer| {
             let dst = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
             let ours = self.gpu.family;
             self.moves(cmd, image, (ours, vk::ImageLayout::UNDEFINED), dst);
@@ -206,7 +220,7 @@ impl Rig {
             self.moves(cmd, image, (ours, dst), vk::ImageLayout::GENERAL);
         });
         let handle = self.handles.fetch_add(1, Ordering::Relaxed);
-        let texture = Texture {
+        Arc::new(Texture {
             gpu: self.gpu.clone(),
             handle,
             pid: 1,
@@ -219,8 +233,7 @@ impl Rig {
             srgb_codes: format == CODES,
             steamvrs: false,
             wait: Mutex::new(Wait::Missing),
-        };
-        (Arc::new(texture), Arc::new(picture))
+        })
     }
 
     /// One texture that both eyes show the same `region` of.
@@ -235,13 +248,12 @@ impl Rig {
         [0, 1].map(|_| (texture.clone(), picture.clone(), region))
     }
 
-    /// What the driver's own copy writes into a lent buffer: per pixel of both eyes, side by side,
-    /// red, green and blue from 0 to 1.
-    fn draw(&self, fourcc: u32, view: View, s: &Squeeze, layers: &[Drawn]) -> Vec<[f32; 3]> {
+    /// A buffer for a frame of `view`, as the host lends one.
+    fn target(&self, fourcc: u32, view: View) -> Targets {
         let size = [view.stream[0] as u32 * 2, view.stream[1] as u32];
         let format = FORMATS.iter().find(|f| f.0 == fourcc).unwrap().1;
         let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC;
-        let targets = Targets {
+        Targets {
             gpu: self.gpu.clone(),
             view,
             generation: 1,
@@ -250,26 +262,44 @@ impl Rig {
             height: size[1],
             // SAFETY: the targets own the image.
             buffers: vec![unsafe { self.image(format, size, usage) }],
-        };
-        let eyes: Vec<Eyes> = layers
-            .iter()
-            .map(|l| [0, 1].map(|e| (l[e].0.clone(), l[e].2)))
-            .collect();
+        }
+    }
+
+    /// Runs the driver's own copy to its end, with what `before` and `after` hold around it.
+    fn copy(
+        &self,
+        targets: &Targets,
+        s: &Squeeze,
+        layers: &[Eyes],
+        [before, after]: [&[vk::CommandBuffer]; 2],
+    ) {
         let slot = lock(&self.frames.ring).slots[0].clone();
         let (dev, queue) = (&self.gpu.dev, *lock(&self.gpu.queue));
         // SAFETY: one test thread uses the slot, and it waits for the copy's fence.
         unsafe {
-            let pq = fourcc == XB30;
+            let pq = targets.fourcc == XB30;
             self.frames
-                .record(&slot, &targets, 0, &eyes, pq, s)
+                .record(&slot, targets, 0, layers, pq, s)
                 .unwrap();
-            let cmds = [slot.cmd];
+            let cmds = [before, &[slot.cmd], after].concat();
             let submit = vk::SubmitInfo::default().command_buffers(&cmds);
             dev.queue_submit(queue, &[submit], slot.fence).unwrap();
             dev.wait_for_fences(&[slot.fence], true, 120_000_000_000)
                 .unwrap();
         }
         free(&self.gpu, &slot);
+    }
+
+    /// What the driver's own copy writes into a lent buffer: per pixel of both eyes, side by side,
+    /// red, green and blue from 0 to 1.
+    fn draw(&self, fourcc: u32, view: View, s: &Squeeze, layers: &[Drawn]) -> Vec<[f32; 3]> {
+        let targets = self.target(fourcc, view);
+        let eyes: Vec<Eyes> = layers
+            .iter()
+            .map(|l| [0, 1].map(|e| (l[e].0.clone(), l[e].2)))
+            .collect();
+        self.copy(&targets, s, &eyes, [&[], &[]]);
+        let size = [targets.width, targets.height];
         let image = targets.buffers[0].0;
         let empty = vec![0; (size[0] * size[1] * 4) as usize];
         let got = self.with_buffer(&empty, |cmd, buffer| {
@@ -278,7 +308,11 @@ impl Rig {
             // As the host takes a lent buffer: out of the queue family it was released to.
             self.moves(cmd, image, (self.gpu.foreign, general), src);
             // SAFETY: `cmd` is recording; the buffer holds every pixel.
-            unsafe { dev.cmd_copy_image_to_buffer(cmd, image, src, buffer, &[whole(size)]) };
+            unsafe {
+                self.gpu
+                    .dev
+                    .cmd_copy_image_to_buffer(cmd, image, src, buffer, &[whole(size)]);
+            }
         });
         let words = got
             .chunks_exact(4)
@@ -290,7 +324,8 @@ impl Rig {
     }
 
     /// Draws `layers` and holds every `step`-th pixel to the model. A bilinear read places itself
-    /// to 1/256 of a texel, and the buffer rounds: a hundredth of white covers both.
+    /// to 1/256 of a texel, and the buffer rounds: a hundredth of white covers both. Where a
+    /// footprint is about one texel wide, the model's reading of either side will do.
     fn check(&self, what: &str, fourcc: u32, v: View, s: &Squeeze, layers: &[Drawn], step: usize) {
         let stream = v.stream.map(|p| p as u32);
         let got = self.draw(fourcc, v, s, layers);
@@ -307,13 +342,17 @@ impl Rig {
             let (x, y) = (at as u32 % (stream[0] * 2), at as u32 / (stream[0] * 2));
             let (eye, pixel) = ((x / stream[0]) as usize, [x % stream[0], y]);
             let own: Vec<_> = layers.iter().map(|l| (&*l[eye].1, l[eye].2)).collect();
-            let want = light(s, eye, &own, pixel);
-            let low = encode(want.map(|l| l - 0.01));
-            let high = encode(want.map(|l| l + 0.01));
-            let near = (0..3).all(|c| (low[c] - round..=high[c] + round).contains(&got[c]));
+            let near = |wider| {
+                let want = light(s, eye, &own, pixel, wider);
+                let low = encode(want.map(|l| l - 0.01));
+                let high = encode(want.map(|l| l + 0.01));
+                (0..3).all(|c| (low[c] - round..=high[c] + round).contains(&got[c]))
+            };
+            let sides = [-ROUNDS, ROUNDS];
             assert!(
-                near,
-                "{what}, eye {eye} pixel {pixel:?}: {got:?}, light {want:?}"
+                near([0.0; 2]) || sides.iter().any(|&x| sides.iter().any(|&y| near([x, y]))),
+                "{what}, eye {eye} pixel {pixel:?}: {got:?}, light {:?}",
+                light(s, eye, &own, pixel, [0.0; 2])
             );
         }
     }
@@ -361,21 +400,43 @@ fn on_gpu_the_shader_draws_its_model() {
         ([0.0, 1.0], [150, 415]),
         ([1.0; 2], [2000, 3000]),
         (FLAT, [200, 204]),
-        (FLAT, [240, 255]),
         (FLAT, [300, 260]),
+        (FLAT, [900, 700]),
+        ([0.0, 1.0], [300, 260]),
     ] {
         let v = small(strongest);
         for format in [SRGB, CODES, FLOAT] {
             for region in [WHOLE, PARTS] {
                 let scene = rig.layer(format, game, region, noise);
                 let over = rig.layer(format, [333, 200], [0.0, 1.0, 1.0, 0.0], |x, y| noise(y, x));
-                let px = pixels(game.map(|g| g as f32), region);
-                let shape = frame_shape(v.eyes, v.stream, [px; 2], strongest);
-                let s = v.squeeze(shape, v.once([px; 2]));
+                let shape = shape_of(v, Scene::of([(game.map(|g| g as f32), region); 2]));
+                let s = v.squeeze(shape);
                 let what = format!("{game:?} {format:?} {region:?} shape {shape:?}");
                 rig.check(&what, XB24, v, &s, std::slice::from_ref(&scene), 1);
                 rig.check(&format!("{what}, overlay"), XB30, v, &s, &[scene, over], 7);
             }
+        }
+    }
+}
+
+/// A process keeps the shape of its largest picture while it draws smaller ones. A pixel in the
+/// middle then shows less than one texel.
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn on_gpu_a_held_shape_draws_its_model() {
+    let rig = Rig::new();
+    let v = small([1.0; 2]);
+    let now = Instant::now();
+    let mut shapes = Shapes::default();
+    let (made, _) = shapes.of(v, 1, whole_of([436.0, 415.0]), now);
+    for game in [[356, 339], [200, 204], [90, 77]] {
+        let (shape, moved) = shapes.of(v, 1, whole_of(game.map(|g| g as f32)), now);
+        assert!(shape == made && !moved, "{game:?}: {shape:?}");
+        let s = v.squeeze(shape);
+        for format in [SRGB, CODES, FLOAT] {
+            let scene = rig.layer(format, game, WHOLE, noise);
+            let what = format!("{game:?} {format:?} held {shape:?}");
+            rig.check(&what, XB24, v, &s, &[scene], 1);
         }
     }
 }
@@ -386,8 +447,7 @@ fn on_gpu_the_shader_draws_its_model() {
 fn on_gpu_the_shader_draws_its_model_at_full_size() {
     let rig = Rig::new();
     let v = view([1.0; 2]);
-    let shape = frame_shape(v.eyes, v.stream, [[3561.0, 3390.0]; 2], v.strongest);
-    let s = v.squeeze(shape, false);
+    let s = v.squeeze(shape_of(v, whole_of([3561.0, 3390.0])));
     for format in [SRGB, FLOAT] {
         let (texture, picture) = rig.texture(format, [7122, 3390], noise);
         let eye = |region| (texture.clone(), picture.clone(), region);
@@ -408,8 +468,8 @@ fn on_gpu_a_thin_line_keeps_its_light() {
         stream: [200.0, GAME as f32],
         ..view([1.0, 0.0])
     };
-    let shape = frame_shape(v.eyes, v.stream, [[GAME as f32; 2]; 2], v.strongest);
-    let s = v.squeeze(shape, false);
+    let shape = shape_of(v, whole_of([GAME as f32; 2]));
+    let s = v.squeeze(shape);
     for eye in 0..2 {
         let prints: Vec<[f32; 2]> = (0..200)
             .map(|x| footprint::footprint(&s, eye, 0, [0.0, GAME as f32], x as f32))
@@ -456,12 +516,11 @@ fn on_gpu_reads_stay_in_their_own_eye() {
         ([1.0; 2], 712),
         ([0.8; 2], 624),
         ([1.0; 2], 9000),
-        (FLAT, 600),
+        ([0.0, 1.0], 600),
     ] {
         let v = small(strongest);
         let eye = [width as f32 / 2.0, 339.0];
-        let shape = frame_shape(v.eyes, v.stream, [eye; 2], strongest);
-        let s = v.squeeze(shape, false);
+        let s = v.squeeze(shape_of(v, whole_of(eye)));
         for format in [SRGB, CODES, FLOAT] {
             let bright = |x, _| [if x < width / 2 { 0 } else { 255 }; 4];
             let (texture, picture) = rig.texture(format, [width, 339], bright);
@@ -481,7 +540,7 @@ fn on_gpu_reads_stay_in_their_own_eye() {
 fn on_gpu_absurd_numbers_end() {
     let rig = Rig::new();
     let v = small([1.0; 2]);
-    let good = v.squeeze([1.0; 2], false);
+    let good = v.squeeze([1.0; 2]);
     let scene = rig.layer(SRGB, [356, 339], WHOLE, noise);
     for bad in [f32::NAN, f32::INFINITY, -1e38, 0.0] {
         for s in [
@@ -506,4 +565,102 @@ fn on_gpu_absurd_numbers_end() {
         }
     }
     rig.check("after them", XB24, v, &good, &[scene], 1);
+}
+
+/// The GPU's own time for the driver's copy of both eyes into a PS VR2's frame of 4000×2040, by
+/// timestamps before and after it. Each case runs a second to warm the card up, then 200 times.
+/// The pictures are noise, which no card can store smaller than it is. Prints a line per case.
+#[test]
+#[ignore = "a measurement, for the card itself"]
+fn how_long_a_copy_takes() {
+    let rig = Rig::new();
+    let (dev, pdev) = (&rig.gpu.dev, rig.gpu.pdev);
+    println!("queue class {:?}", rig.gpu.class);
+    let info = vk::QueryPoolCreateInfo::default()
+        .query_type(vk::QueryType::TIMESTAMP)
+        .query_count(2);
+    // SAFETY: the device is live. Slots 1 and 2 are idle through the test, so their command buffers
+    // are its own; the pool stays for the process.
+    let (queries, period, [before, after]) = unsafe {
+        let queries = dev.create_query_pool(&info, None).unwrap();
+        let limits = rig.gpu.instance.get_physical_device_properties(pdev).limits;
+        let cmds = [1, 2].map(|i| lock(&rig.frames.ring).slots[i].cmd);
+        for (at, cmd) in cmds.into_iter().enumerate() {
+            dev.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default())
+                .unwrap();
+            if at == 0 {
+                dev.cmd_reset_query_pool(cmd, queries, 0, 2);
+            }
+            let done = vk::PipelineStageFlags::BOTTOM_OF_PIPE;
+            dev.cmd_write_timestamp(cmd, done, queries, at as u32);
+            dev.end_command_buffer(cmd).unwrap();
+        }
+        (queries, limits.timestamp_period, cmds)
+    };
+    let gpu_us = || {
+        let mut ticks = [0u64; 2];
+        let flags = vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT;
+        // SAFETY: both queries were written by the copy that just ended.
+        unsafe { dev.get_query_pool_results(queries, 0, &mut ticks, flags) }.unwrap();
+        ((ticks[1] - ticks[0]) as f32 * period / 1000.0).round() as u32
+    };
+    // Bytes with no pattern. In a float picture each value stays under 2, so none is infinite.
+    let mut state = 1u64;
+    let codes: Vec<u8> = (0..4362 * 4152)
+        .flat_map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_ne_bytes()
+        })
+        .collect();
+    let floats: Vec<u8> = codes
+        .iter()
+        .enumerate()
+        .map(|(i, b)| if i % 2 == 1 { b & 0x3f } else { *b })
+        .collect();
+    let picture = |format, [width, height]: [u32; 2], shift: usize| {
+        let (bytes, texel) = match format {
+            FLOAT => (&floats, 8),
+            _ => (&codes, 4),
+        };
+        let bytes = &bytes[shift * texel..][..(width * height) as usize * texel - shift * texel];
+        let bytes = [bytes, &bytes[..shift * texel]].concat();
+        (rig.upload(format, [width, height], &bytes), WHOLE)
+    };
+    let over = [0, 1].map(|e| picture(SRGB, [1920, 1080], e));
+    for (format, fourcc) in [(SRGB, XB24), (CODES, XB24), (FLOAT, XB30)] {
+        for (strongest, game) in [
+            (FLAT, [2448, 2496]),
+            (FLAT, [3118, 2976]),
+            ([0.8; 2], [3118, 2976]),
+            ([1.0; 2], [3561, 3390]),
+            ([1.0; 2], [4362, 4152]),
+        ] {
+            let v = view(strongest);
+            let targets = rig.target(fourcc, v);
+            let scene = [0, 1].map(|e| picture(format, game, e));
+            let shape = shape_of(v, whole_of(game.map(|g| g as f32)));
+            let s = v.squeeze(shape);
+            for layers in [vec![scene.clone()], vec![scene.clone(), over.clone()]] {
+                let copy = || {
+                    rig.copy(&targets, &s, &layers, [&[before], &[after]]);
+                    gpu_us()
+                };
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(1) {
+                    copy();
+                }
+                let mut us: Vec<u32> = (0..200).map(|_| copy()).collect();
+                us.sort_unstable();
+                let [p50, p99, worst] = marks(&us);
+                let reads = if s.once == 1 { "one read" } else { "averaged" };
+                println!(
+                    "{format:?} {game:?} strongest {strongest:?} shape {shape:.3?} {reads}, {} \
+                     layers: p50 {p50} us, p99 {p99} us, worst {worst} us",
+                    layers.len()
+                );
+            }
+        }
+    }
 }

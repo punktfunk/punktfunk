@@ -118,13 +118,14 @@ pub fn named_size(eyes: [[f32; 4]; 2], stream: [u32; 2], strongest: Shape) -> [u
     })
 }
 
-/// The one shape for a frame of two pictures: `eyes` has each eye's window and `game` the pixels
-/// the game drew for it, in a stream of `stream` pixels an eye. It is [`shape_for`]'s, moved across
-/// by [`on_the_grid`].
+/// The one shape for a frame of two pictures, in a stream of `stream` pixels an eye. `eyes` has
+/// each eye's window, `game` the pixels the game drew for it, and `starts` the texel of the game's
+/// texture where these start, across: less than zero when they run from right to left.
 ///
 /// A headset's two windows are mirror images, which one shape fits alike. Where they are not, the
 /// eye that needs the weaker k picks, on each axis, so neither eye's middle is drawn larger than
-/// one for one, but for the small step onto the grid. That step is then exact for this eye alone.
+/// one for one. [`on_the_grid`] then moves the k across a little, either way and never over
+/// `strongest`. The pixels then line up for the eye that picked, and for its mirror image.
 ///
 /// Up and down a window is even, so no k moves the grids. They lie on each other when the two
 /// heights differ by an even number.
@@ -132,13 +133,20 @@ pub fn frame_shape(
     eyes: [[f32; 4]; 2],
     stream: [f32; 2],
     game: [[f32; 2]; 2],
+    starts: [f32; 2],
     strongest: Shape,
 ) -> Shape {
     let own = [0, 1].map(|e| shape_for(eyes[e], stream, game[e], strongest));
     let e = usize::from(own[1][0] < own[0][0]);
     let across = [eyes[e][0], eyes[e][1]];
     [
-        on_the_grid(across, stream[0], game[e][0], own[e][0], strongest[0]),
+        on_the_grid(
+            across,
+            stream[0],
+            [starts[e], game[e][0]],
+            own[e][0],
+            strongest[0],
+        ),
         own[0][1].min(own[1][1]),
     ]
 }
@@ -150,16 +158,26 @@ const NEAR_ONE_FOR_ONE: f32 = 0.01;
 
 /// `k`, moved so that the pixels of the game and of the stream lie on each other straight ahead,
 /// along the axis that shows `window`. Half a pixel apart, each pixel of the stream would mix two
-/// of the game's in the whole middle, although one is as large as the other.
+/// game pixels in the whole middle, although one is as large as the other. `game` is the texel
+/// where the game's picture starts, as in [`frame_shape`], and the picture's pixels.
 ///
-/// They lie on each other when straight ahead is a whole number of pixels further from the first
-/// edge in the game's picture than in the stream's. The nearest whole number decides, or its
-/// neighbour when the nearest needs more than `strongest`. `k` stays where neither can be had.
-fn on_the_grid(window: [f32; 2], stream: f32, game: f32, k: f32, strongest: f32) -> f32 {
+/// They lie on each other when straight ahead is a whole number of pixels further along in the
+/// game's texture than in the stream. The nearest whole number decides, or its neighbour when the
+/// nearest needs more than `strongest`. So k moves up or down, by less than a hundredth where it is
+/// over 0.1. It stays as it is where neither number can be had.
+fn on_the_grid(
+    window: [f32; 2],
+    stream: f32,
+    [start, game]: [f32; 2],
+    k: f32,
+    strongest: f32,
+) -> f32 {
     if k == 0.0 {
         return k;
     }
-    let apart = |k| game * place(0.0, window, 0.0) - stream * place(k, window, 0.0);
+    // Whole texels at the start change nothing, and small numbers keep their last digits.
+    let ahead = start.fract() + game * place(0.0, window, 0.0);
+    let apart = |k| ahead - stream * place(k, window, 0.0);
     let (flat, most) = (apart(0.0), apart(strongest));
     let near = apart(k).round();
     let other = near + (apart(k) - near).signum();
@@ -339,10 +357,11 @@ mod tests {
 
     const RIGHT: [f32; 4] = [-LEFT[1], -LEFT[0], LEFT[2], LEFT[3]];
 
-    /// How far apart the two grids lie straight ahead, in pixels, from 0 to a half.
-    fn off_the_grid(eye: [f32; 4], game: f32, k: f32) -> f32 {
+    /// How far apart the two grids lie straight ahead, in pixels, from 0 to a half, for a picture
+    /// of `game` pixels that starts at texel `start`.
+    fn off_the_grid(eye: [f32; 4], [start, game]: [f32; 2], k: f32) -> f32 {
         let window = [eye[0], eye[1]];
-        let apart = game * place(0.0, window, 0.0) - STREAM[0] * place(k, window, 0.0);
+        let apart = start + game * place(0.0, window, 0.0) - STREAM[0] * place(k, window, 0.0);
         (apart - apart.round()).abs()
     }
 
@@ -387,16 +406,42 @@ mod tests {
             (3564.0, 1.0, 0.9963),
             (3570.0, 1.0, 0.9965),
         ] {
-            let [k, _] = frame_shape([LEFT, RIGHT], STREAM, [[game, 2040.0]; 2], [strongest; 2]);
+            let [k, _] = frame_shape(
+                [LEFT, RIGHT],
+                STREAM,
+                [[game, 2040.0]; 2],
+                [0.0; 2],
+                [strongest; 2],
+            );
             assert!((k - want).abs() < 1e-4 && k <= strongest, "{game}: {k}");
             for eye in [LEFT, RIGHT] {
-                let off = off_the_grid(eye, game, k);
+                let off = off_the_grid(eye, [0.0, game], k);
                 assert!(off < 0.01, "{game}: {off} of a pixel off");
             }
         }
         // The k that is one for one alone is half a pixel off there.
         let alone = shape_for(LEFT, STREAM, [3561.0, 2040.0], [1.0; 2])[0];
-        assert!(off_the_grid(LEFT, 3561.0, alone) > 0.4);
+        assert!(off_the_grid(LEFT, [0.0, 3561.0], alone) > 0.4);
+    }
+
+    /// The part of a texture that fills the window may start inside a texel and end inside one, in
+    /// a game with its own field of view. The right eye's part is the left one's, mirrored in a
+    /// texture of 4000 texels, or the game draws both from right to left.
+    #[test]
+    fn the_grids_meet_in_a_part_of_a_texture() {
+        for start in [0.5, 0.25, 203.87, 441.3] {
+            for game in [2448.7, 3118.4, 3500.0] {
+                let right = 4000.0 - start - game;
+                for starts in [[start, right], [-start - game, -right - game]] {
+                    let game = [[game, 2040.0]; 2];
+                    let [k, _] = frame_shape([LEFT, RIGHT], STREAM, game, starts, [1.0; 2]);
+                    for (eye, start) in [LEFT, RIGHT].into_iter().zip(starts) {
+                        let off = off_the_grid(eye, [start, game[0][0]], k);
+                        assert!(off < 0.01, "{game:?} from {starts:?}: {off} of a pixel off");
+                    }
+                }
+            }
+        }
     }
 
     /// At every width from the stream's up, k stays at or under the strongest and moves by under a
@@ -411,7 +456,8 @@ mod tests {
             let full = STREAM[0] * middle(strongest, [LEFT[0], LEFT[1]]);
             for game in 2001..=4400 {
                 let game = game as f32;
-                let [k, _] = frame_shape(eyes, STREAM, [[game, 2040.0]; 2], [strongest; 2]);
+                let size = [[game, 2040.0]; 2];
+                let [k, _] = frame_shape(eyes, STREAM, size, [0.0; 2], [strongest; 2]);
                 let alone = shape_for(LEFT, STREAM, [game, 2040.0], [strongest; 2])[0];
                 assert!((0.0..=strongest).contains(&k), "{game}: {k}");
                 assert!(
@@ -419,12 +465,12 @@ mod tests {
                     "{game}: {k}"
                 );
                 for eye in eyes.iter().filter(|_| game < full * 1.005) {
-                    assert!(off_the_grid(*eye, game, k) < 0.01, "{game}: {k}");
+                    assert!(off_the_grid(*eye, [0.0, game], k) < 0.01, "{game}: {k}");
                 }
             }
         }
         // A much larger game is averaged anyway and keeps the strongest shape.
-        let of = |game| frame_shape([LEFT, RIGHT], STREAM, [game; 2], [1.0; 2]);
+        let of = |game| frame_shape([LEFT, RIGHT], STREAM, [game; 2], [0.0; 2], [1.0; 2]);
         assert_eq!(of([4362.0, 4152.0]), [1.0; 2]);
         assert_eq!(of(STREAM), FLAT);
     }
@@ -439,7 +485,7 @@ mod tests {
             ([other, LEFT], [[2500.0, 2550.0]; 2]),
             ([LEFT, RIGHT], [[3000.0, 2300.0], [2400.0, 3000.0]]),
         ] {
-            let got = frame_shape(eyes, STREAM, game, [1.0; 2]);
+            let got = frame_shape(eyes, STREAM, game, [0.0; 2], [1.0; 2]);
             let own = [0, 1].map(|e| shape_for(eyes[e], STREAM, game[e], [1.0; 2]));
             let weaker = [0, 1].map(|axis| own[0][axis].min(own[1][axis]));
             assert!((got[0] - weaker[0]).abs() < 0.01, "{got:?}, {own:?}");
@@ -447,7 +493,7 @@ mod tests {
         }
         let even = [-1.327, 1.327, -1.327, 1.327];
         for game in [2500.0, 2501.0] {
-            let got = frame_shape([even; 2], STREAM, [[game; 2]; 2], [1.0; 2]);
+            let got = frame_shape([even; 2], STREAM, [[game; 2]; 2], [0.0; 2], [1.0; 2]);
             let alone = shape_for(even, STREAM, [game; 2], [1.0; 2]);
             assert!((got[0] - alone[0]).abs() < 0.02, "{game}: {got:?}");
         }

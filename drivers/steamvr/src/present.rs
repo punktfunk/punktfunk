@@ -18,7 +18,7 @@ use crate::ffi::{self, LayerEye, SwapDesc, SwapSet};
 use crate::fov;
 use crate::gpu::{Gpu, FORMATS};
 use crate::link::{Events, Shared};
-use crate::squeeze::{pixels, Shapes, Squeeze, View};
+use crate::squeeze::{Scene, Shapes, Squeeze, View};
 use crate::sync::State;
 use ash::vk;
 use pf_vr_proto::msg::{range, semaphore, FormatModifier, FrameReady, Pool, SessionStart};
@@ -188,8 +188,8 @@ struct Semaphore {
 /// The lent pool, imported as colour attachments.
 struct Targets {
     gpu: Arc<Gpu>,
-    /// Of the session the pool was lent for. A frame takes its windows and its strongest shape from
-    /// here, so they are never those of another session than its buffer's.
+    /// The view of the session that lent the pool. A frame takes its windows and its strongest
+    /// shape from here, so they belong to the session that its buffer belongs to.
     view: View,
     generation: u32,
     fourcc: u32,
@@ -440,7 +440,7 @@ struct Counts {
     stuck: AtomicU64,
     /// `PostPresent` skipped its sleep because the compositor ran a frame ahead.
     resynced: AtomicU64,
-    /// The left eye's pixels of the last scene, and the shape its frame got.
+    /// The left eye's pixels of the last scene, and the shape that frame got.
     scene: Mutex<([f32; 2], Shape)>,
 }
 
@@ -954,9 +954,9 @@ impl Frames {
     fn squeeze(&self, view: &View, layers: &[Eyes], now: Instant) -> (Shape, Squeeze) {
         let eyes = &layers[0];
         let pid = eyes[0].0.pid;
-        let scene = [0, 1].map(|e| pixels(eyes[e].0.size, eyes[e].1));
+        let scene = Scene::of([0, 1].map(|e| (eyes[e].0.size, eyes[e].1)));
         let (shape, moved) = lock(&self.shapes).of(*view, pid, scene, now);
-        let [[width, height], _] = scene;
+        let [[width, height], _] = scene.pixels;
         if moved {
             ffi::log(&format!(
                 "process {pid} draws {width:.0}x{height:.0} for the left eye: shape {:.3} {:.3}",
@@ -964,7 +964,7 @@ impl Frames {
             ));
         }
         *lock(&self.counts.scene) = ([width, height], shape);
-        (shape, view.squeeze(shape, view.once(scene)))
+        (shape, view.squeeze(shape))
     }
 
     /// Undoes a copy that never reached the submit thread: its buffer goes back and its slot is

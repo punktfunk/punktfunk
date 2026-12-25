@@ -104,7 +104,15 @@ pub fn noise(x: usize, y: usize) -> [f32; 4] {
 /// One layer of a draw for one eye: its picture and its region (uMin, vMin, uMax, vMax).
 pub type Layer<'a> = (&'a Picture, [f32; 4]);
 
-fn mean(s: &Squeeze, eye: usize, n: usize, (picture, bounds): Layer, pixel: [f32; 2]) -> [f32; 4] {
+/// `wider`: see [`light`].
+fn mean(
+    s: &Squeeze,
+    eye: usize,
+    n: usize,
+    (picture, bounds): Layer,
+    pixel: [f32; 2],
+    wider: [f32; 2],
+) -> [f32; 4] {
     let size = picture.size.map(|v| v as f32);
     let both = if n > 0 || picture.codes { 1.0 } else { 2.0 };
     let axis = |a: usize| {
@@ -112,7 +120,7 @@ fn mean(s: &Squeeze, eye: usize, n: usize, (picture, bounds): Layer, pixel: [f32
         let [from, to] = footprint(s, eye, a, region, pixel[a]);
         let low = region[0].min(region[1]).floor() + INSET;
         let high = region[0].max(region[1]).ceil() - INSET;
-        let mut reads = takes(from, to, both);
+        let mut reads = takes(from, to + wider[a] * size[a], both);
         reads
             .iter_mut()
             .for_each(|r| r[0] = r[0].min(high).max(low));
@@ -138,12 +146,20 @@ fn mean(s: &Squeeze, eye: usize, n: usize, (picture, bounds): Layer, pixel: [f32
     [r, g, b, alpha / f32::max(whole, 1e-6)]
 }
 
-/// The light of pixel `pixel` of `eye`, every layer over the ones before it.
-pub fn light(s: &Squeeze, eye: usize, layers: &[Layer], pixel: [u32; 2]) -> [f32; 3] {
+/// The light of pixel `pixel` of `eye`, every layer over the ones before it. `wider` is what each
+/// footprint gets on top, across and down, as a part of the layer's texture. A GPU rounds a
+/// footprint of about one texel to either side of one, where codes are read in another way.
+pub fn light(
+    s: &Squeeze,
+    eye: usize,
+    layers: &[Layer],
+    pixel: [u32; 2],
+    wider: [f32; 2],
+) -> [f32; 3] {
     let pixel = pixel.map(|v| v as f32);
     let own = layers.iter().enumerate().map(|(n, &(picture, bounds))| {
         if s.once == 0 {
-            return mean(s, eye, n, (picture, bounds), pixel);
+            return mean(s, eye, n, (picture, bounds), pixel, wider);
         }
         let at = [0, 1].map(|a| {
             let u = (pixel[a] + 0.5) / s.stream[a];
@@ -157,17 +173,17 @@ pub fn light(s: &Squeeze, eye: usize, layers: &[Layer], pixel: [u32; 2]) -> [f32
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::squeeze::tests::view;
-    use crate::squeeze::View;
-    use pf_vr_proto::shape::{frame_shape, tangent, Shape, FLAT};
+    use crate::squeeze::tests::{shape_of, view, whole};
+    use crate::squeeze::{Scene, View};
+    use pf_vr_proto::shape::{tangent, Shape, FLAT};
 
     const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
     /// The shape of a game's picture of `game` pixels an eye, and the numbers that draw it.
     fn drawn(strongest: Shape, game: [f32; 2]) -> (View, Shape, Squeeze) {
         let v = view(strongest);
-        let shape = frame_shape(v.eyes, v.stream, [game; 2], strongest);
-        (v, shape, v.squeeze(shape, false))
+        let shape = shape_of(v, whole(game));
+        (v, shape, v.squeeze(shape))
     }
 
     /// The shader's way back is the shared curve's, for each pixel's edge of both eyes.
@@ -175,7 +191,7 @@ mod tests {
     fn the_way_back_is_the_shared_curves() {
         for shape in [FLAT, [0.487, 0.565], [0.799, 0.8], [1.0, 1.0], [0.0, 1.0]] {
             let v = view([1.0; 2]);
-            let s = v.squeeze(shape, false);
+            let s = v.squeeze(shape);
             for (eye, a) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
                 let window = [v.eyes[eye][2 * a], v.eyes[eye][2 * a + 1]];
                 for pixel in 0..=v.stream[a] as u32 {
@@ -231,7 +247,7 @@ mod tests {
                 ([0.8; 2], [3118.0, 2976.0]),
                 ([1.0; 2], [3561.0, 3390.0]),
                 ([1.0; 2], [4362.0, 4152.0]),
-                (FLAT, [2546.0, 3000.0]),
+                ([0.0, 1.0], [2546.0, 3000.0]),
             ] {
                 let (v, _, s) = drawn(strongest, game);
                 for (eye, a) in [(0, 0), (0, 1), (1, 0)] {
@@ -313,23 +329,29 @@ mod tests {
     }
 
     /// Straight ahead a pixel of the stream shows one pixel of the game and nothing of the next,
-    /// in both eyes. This is where the eye looks longest.
+    /// in both eyes. This is where the eye looks longest. The last game has its own field of view:
+    /// the part of its texture that fills the window starts inside a texel.
     #[test]
     fn straight_ahead_each_pixel_shows_one_of_the_games() {
-        for (strongest, game) in [
-            ([1.0; 2], [2448.0, 2496.0]),
-            ([0.8; 2], [3118.0, 2976.0]),
-            ([1.0; 2], [3561.0, 3390.0]),
-            ([1.0; 2], [3564.0, 3390.0]),
+        const ALL: [f32; 2] = [0.0, 1.0];
+        for (strongest, game, [first, last]) in [
+            ([1.0; 2], [2448.0, 2496.0], ALL),
+            ([0.8; 2], [3118.0, 2976.0], ALL),
+            ([1.0; 2], [3561.0, 3390.0], ALL),
+            ([1.0; 2], [3564.0, 3390.0], ALL),
+            ([1.0; 2], [4000.0, 3390.0], [0.1001, 0.9702]),
         ] {
-            let (v, _, s) = drawn(strongest, game);
+            let v = view(strongest);
+            let regions = [[first, 0.0, last, 1.0], [1.0 - last, 0.0, 1.0 - first, 1.0]];
+            let s = v.squeeze(shape_of(v, Scene::of(regions.map(|r| (game, r)))));
             for (eye, a) in [(0, 0), (0, 1), (1, 0)] {
+                let region = [regions[eye][a] * game[a], regions[eye][a + 2] * game[a]];
                 let window = [v.eyes[eye][2 * a], v.eyes[eye][2 * a + 1]];
                 let shape = s.k_squared[a].sqrt();
                 let ahead = pf_vr_proto::shape::place(shape, window, 0.0) * v.stream[a];
                 for pixel in -20..20 {
                     let pixel = ahead.floor() + pixel as f32;
-                    let [from, to] = footprint(&s, eye, a, [0.0, game[a]], pixel);
+                    let [from, to] = footprint(&s, eye, a, region, pixel);
                     let off = (from - from.round()).abs().max((to - to.round()).abs());
                     assert!(off < 0.1, "{game:?} {eye} {a}: {from} to {to}");
                 }
@@ -355,17 +377,16 @@ mod tests {
         }
     }
 
-    /// A flat session with a layer near the stream's size draws what `texture(layer,
-    /// mix(uMin vMin, uMax vMax, uv))` reads, to the last bit, in any region.
+    /// A flat session draws what `texture(layer, mix(uMin vMin, uMax vMax, uv))` reads, to the last
+    /// bit, in any region of a layer of any size.
     #[test]
     fn a_flat_session_draws_one_plain_read() {
         let v = small(view(FLAT));
-        for game in [[160, 163], [200, 204], [245, 250], [250, 255]] {
+        for game in [[160, 163], [200, 204], [245, 250], [436, 415], [900, 700]] {
             for codes in [false, true] {
                 let p = picture(game, codes, noise);
                 for region in [WHOLE, [0.0, 1.0, 1.0, 0.0], [0.1, 0.05, 0.93, 0.8]] {
-                    let px = crate::squeeze::pixels(game.map(|g| g as f32), region);
-                    let s = v.squeeze(FLAT, v.once([px; 2]));
+                    let s = v.squeeze(FLAT);
                     for pixel in (0..200).flat_map(|x| [[x, 3], [x, 101], [x, 203]]) {
                         let at = [0, 1].map(|a| {
                             let u = (pixel[a] as f32 + 0.5) / v.stream[a];
@@ -373,7 +394,8 @@ mod tests {
                         });
                         let t = p.read([0, 1].map(|a| at[a] * game[a] as f32));
                         let want = if codes { p.light(t) } else { t };
-                        assert_eq!(light(&s, 1, &[(&p, region)], pixel), want[..3], "{game:?}");
+                        let got = light(&s, 1, &[(&p, region)], pixel, [0.0; 2]);
+                        assert_eq!(got, want[..3], "{game:?}");
                     }
                 }
             }
@@ -388,11 +410,11 @@ mod tests {
                 let half = |x, _| if x < width / 2 { [0.0; 4] } else { [1.0; 4] };
                 let bright = picture([width, 339], codes, half);
                 let v = small(view([1.0; 2]));
-                let s = v.squeeze(shape, false);
+                let s = v.squeeze(shape);
                 for (eye, region) in [(0, [0.0, 0.0, 0.5, 1.0]), (1, [0.5, 0.0, 1.0, 1.0])] {
                     let layer = (&bright, region);
                     for x in 0..200 {
-                        let [l, ..] = light(&s, eye, &[layer], [x, 100]);
+                        let [l, ..] = light(&s, eye, &[layer], [x, 100], [0.0; 2]);
                         assert!((l - eye as f32).abs() < 1e-5, "{width} {eye} {x}: {l}");
                     }
                 }
@@ -408,11 +430,17 @@ mod tests {
         let stripes = |x: usize, _| [[1.0; 4], [1.0, 0.0, 0.0, 0.0]][x % 2];
         for codes in [false, true] {
             let over = picture([800, 816], codes, stripes);
-            let s = small(view([1.0; 2])).squeeze(FLAT, false);
-            let got = light(&s, 0, &[(&scene, WHOLE), (&over, WHOLE)], [77, 50]);
+            let s = small(view([1.0; 2])).squeeze(FLAT);
+            let got = light(
+                &s,
+                0,
+                &[(&scene, WHOLE), (&over, WHOLE)],
+                [77, 50],
+                [0.0; 2],
+            );
             assert!(got.iter().all(|c| (c - 0.5).abs() < 1e-5), "{got:?}");
             // The scene's own alpha says nothing.
-            let got = light(&s, 0, &[(&over, WHOLE)], [77, 50]);
+            let got = light(&s, 0, &[(&over, WHOLE)], [77, 50], [0.0; 2]);
             assert!(
                 (got[0] - 1.0).abs() < 1e-5 && (got[1] - 0.5).abs() < 1e-5,
                 "{got:?}"

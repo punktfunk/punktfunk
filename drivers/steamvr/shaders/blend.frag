@@ -74,10 +74,10 @@ vec4 texel_light(uint n, vec4 t) {
     return ((meta.z >> n) & 1u) != 0u ? vec4(srgb_decode(t.rgb), t.a) : t;
 }
 
-// Layer `n` over the stream pixel's footprint, the upright rectangle that the curve puts under
-// the pixel: the mean light, each texel by the part of it inside. An overlay's texels count by
-// their alpha too. sRGB codes and an overlay's texels are read one by one, as a bilinear read
-// would mix them before they are light, or before they are weighed.
+// Layer `n` over the stream pixel's footprint, the upright rectangle that the curve puts under the
+// pixel: the mean light, each texel by the part of it inside, an overlay's by its alpha too. sRGB
+// codes and an overlay's texels are read one by one, as a bilinear read mixes them before they are
+// light or weighed. Along an axis with at most one texel they still get one bilinear read.
 vec4 mean(uint n) {
     vec2 size = vec2(textureSize(layers[n * 2u + meta.w], 0));
     vec2 from = bounds[n].xy * size, to = bounds[n].zw * size;
