@@ -301,19 +301,23 @@ final class RumbleRenderer: @unchecked Sendable {
         low lowAmp: UInt16, high highAmp: UInt16, leftTrigger ltAmp: UInt16 = 0,
         rightTrigger rtAmp: UInt16 = 0
     ) {
-        queue.async {
-            let next = (lowAmp, highAmp, ltAmp, rtAmp)
-            let active = next != (0, 0, 0, 0)
-            if active != self.wasActive {
-                self.wasActive = active
-                log.debug(
-                    "rumble: \(active ? "active" : "stop", privacy: .public) low=\(lowAmp, privacy: .public) high=\(highAmp, privacy: .public) lt=\(ltAmp, privacy: .public) rt=\(rtAmp, privacy: .public)")
-            }
-            guard next != self.target else { return }
-            self.target = next
-            self.targetChangedAt = .now
-            self.render()
+        queue.async { self.take((lowAmp, highAmp, ltAmp, rtAmp)) }
+    }
+
+    /// Runs on `queue`: `next` is the target from here on.
+    private func take(
+        _ next: (low: UInt16, high: UInt16, leftTrigger: UInt16, rightTrigger: UInt16)
+    ) {
+        let active = next != (0, 0, 0, 0)
+        if active != wasActive {
+            wasActive = active
+            log.debug(
+                "rumble: \(active ? "active" : "stop", privacy: .public) low=\(next.low, privacy: .public) high=\(next.high, privacy: .public) lt=\(next.leftTrigger, privacy: .public) rt=\(next.rightTrigger, privacy: .public)")
         }
+        guard next != target else { return }
+        target = next
+        targetChangedAt = .now
+        render()
     }
 
     /// Play a menu cue in place of one still playing; no steps silence it.
@@ -324,11 +328,11 @@ final class RumbleRenderer: @unchecked Sendable {
         }
     }
 
-    /// Apply the first of `writes`, and the rest each at its time after `start`, until another
-    /// cue or `stop()`.
+    /// Runs on `queue`: take the first of `writes` before anything asked of the renderer since,
+    /// and the rest each at its time after `start`, until another cue or `stop()`.
     private func write(_ writes: ArraySlice<MotorWrite>, from start: DispatchTime, cue: Int) {
         guard cue == self.cue, let first = writes.first else { return }
-        apply(low: first.low, high: first.high)
+        take((first.low, first.high, 0, 0))
         let rest = writes.dropFirst()
         guard let next = rest.first else { return }
         queue.asyncAfter(deadline: start + next.at) { [weak self] in
