@@ -256,6 +256,23 @@ fn mac_175_steep() {
     assert!(seen.named == 0.0, "{seen:?}");
 }
 
+/// The encoder keeps up to about 600 Mbit/s. The first cut lands on a size that it only just
+/// carries, so the frames inside stay and the cut looks useless.
+#[test]
+#[ignore = "a cut to a size that fills the encoder is taken back, and the rate goes to the most"]
+fn mac_240_large() {
+    let p = profile!("macos-5120x1440-240-hevc-large");
+    for seed in 1..=10 {
+        let mut sc = on_devices("D-mac-240-large", &p, f64::INFINITY);
+        sc.seed = seed;
+        let seen = seen(&sc);
+        assert!(seen.rate > 340.0 && seen.rate < 700.0, "{seen:?}");
+        assert!(seen.usual_ms < 14.0 && seen.late_ms < 30.0, "{seen:?}");
+        assert!(seen.skipped < 60.0 && seen.flushes == 0.0, "{seen:?}");
+        assert!(seen.named == 0.0, "{seen:?}");
+    }
+}
+
 /// The session behind this profile sent frames of 413 KB, and 205 to 220 of them a second.
 #[test]
 fn a_fixed_rate_gives_the_measured_frame_rate() {
