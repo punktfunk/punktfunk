@@ -755,6 +755,9 @@ pub struct NvencCudaEncoder {
     cu_ctx: *mut c_void,
     /// What the encoder was opened with: depth, colour, the lanes and the blend it may use.
     facts: Facts,
+    /// 4:4:4 as negotiated, while the GPU has it. `s.chroma_444` is what the open session's input
+    /// lets it encode: a subsampled frame clears that one alone.
+    chroma_444_asked: bool,
     /// The in-place lane, the slot device and the retrieve, as [`nvenc_lane::step`] keeps them.
     lane: State,
     /// Device copy of the last CPU frame, reused while the size and layout hold.
@@ -883,6 +886,7 @@ impl NvencCudaEncoder {
     /// The encoder around a session that has not opened.
     fn around(s: NvSession, facts: Facts) -> Self {
         Self {
+            chroma_444_asked: s.chroma_444,
             s,
             cu_ctx: ptr::null_mut(),
             facts,
@@ -1162,6 +1166,7 @@ impl NvencCudaEncoder {
                 self.diagnose_failed_open();
                 return Err(e);
             }
+            self.chroma_444_asked &= self.s.yuv444_supported;
             let split_mode = self.s.resolve_shape();
             self.s.open(target, split_mode)?;
             let enc = self.s.handle();
@@ -1438,7 +1443,7 @@ impl NvencCudaEncoder {
         }
         raw_copy_format(
             captured.format,
-            self.s.chroma_444,
+            self.chroma_444_asked,
             &self.facts,
             pf_zerocopy::nv12_enabled(),
         )
@@ -1992,7 +1997,7 @@ impl NvencCudaEncoder {
             captured.format,
             pf_frame::PixelFormat::Nv12 | pf_frame::PixelFormat::P010
         );
-        if self.s.chroma_444 && planar {
+        if self.chroma_444_asked && planar {
             return None;
         }
         Some((direct_span(captured, d)?, fmt))
@@ -2184,8 +2189,22 @@ impl NvencCudaEncoder {
             r.src = input;
             (self.s.width, self.s.height) = r.out;
         }
+        self.take_input_format(captured, new_fmt);
+        // `init_session` publishes the handle before later fallible steps. A failure leaves
+        // a live session with `inited` false; the next submit would skip teardown and leak.
+        // `teardown` keys off the handle, so it cleans this half-built state.
+        if let Err(e) = self.init_session() {
+            // SAFETY: encode thread owns the session; failed init left nothing mid-encode.
+            unsafe { self.teardown() };
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Set what the next open encodes from its input `new_fmt`: layout, depth, colour and
+    /// chroma. Each follows what was negotiated, so a later input can bring it back.
+    fn take_input_format(&mut self, captured: &CapturedFrame, new_fmt: nv::NV_ENC_BUFFER_FORMAT) {
         self.s.buffer_fmt = new_fmt;
-        // Depth and colour follow the capture format.
         for action in self.step(Observation::Opening(input_of(new_fmt))) {
             match action {
                 Action::Log(Note::PlanarEightBit) => tracing::warn!(
@@ -2199,16 +2218,7 @@ impl NvencCudaEncoder {
             }
         }
         // FREXT needs full chroma in: planar YUV444, or packed RGB that NVENC converts itself.
-        self.s.chroma_444 = self.s.chroma_444 && full_chroma_input(new_fmt);
-        // `init_session` publishes the handle before later fallible steps. A failure leaves
-        // a live session with `inited` false; the next submit would skip teardown and leak.
-        // `teardown` keys off the handle, so it cleans this half-built state.
-        if let Err(e) = self.init_session() {
-            // SAFETY: encode thread owns the session; failed init left nothing mid-encode.
-            unsafe { self.teardown() };
-            return Err(e);
-        }
-        Ok(())
+        self.s.chroma_444 = self.chroma_444_asked && full_chroma_input(new_fmt);
     }
 
     /// Whether this frame's copy and cursor blend may enqueue ahead of the encode without a CPU

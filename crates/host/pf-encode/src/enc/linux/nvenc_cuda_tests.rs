@@ -177,6 +177,32 @@ fn a_reframing_session_turns_p010_away_without_closing_the_raw_lane() {
     assert!(d.rebuild.load(std::sync::atomic::Ordering::Relaxed));
 }
 
+/// A 4:4:4 session encodes 4:2:0 from a subsampled input and is back at 4:4:4 with the next
+/// full-chroma one.
+#[test]
+fn a_subsampled_input_does_not_end_the_444_ask() {
+    use nv::NV_ENC_BUFFER_FORMAT as N;
+    let mut enc = stub::closed(session_facts(8, false));
+    enc.chroma_444_asked = true;
+    let frame = CapturedFrame {
+        provenance: Default::default(),
+        width: 128,
+        height: 128,
+        pts_ns: 0,
+        format: PixelFormat::Nv12,
+        payload: FramePayload::Cpu(Vec::new()),
+        cursor: None,
+    };
+    for (fmt, full) in [
+        (N::NV_ENC_BUFFER_FORMAT_YUV444, true),
+        (N::NV_ENC_BUFFER_FORMAT_NV12, false),
+        (N::NV_ENC_BUFFER_FORMAT_ARGB, true),
+    ] {
+        enc.take_input_format(&frame, fmt);
+        assert_eq!(enc.caps().chroma_444, full, "{fmt:?}");
+    }
+}
+
 /// The encodes in flight at a rebuild inside a submit still reach the host, in order, once the
 /// session they ran on is gone. A reset drops them, as the host does with the frames it is owed.
 #[test]
