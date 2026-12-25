@@ -7,11 +7,13 @@
 //! on either side makes the other connect silently. `--pair - --connect host` runs the ceremony
 //! here, with no window and no toolkit, for machines that have only a shell.
 //!
-//! Stdout is the machine interface (the shell↔session contract): `{"ready":true}` after
-//! the first presented frame, `stats:` lines per 1 s window, one `{"error": …}` /
-//! `{"ended": …}` JSON line on the way out. Logs go to stderr. Exit codes: 0 clean end,
-//! 2 connect failed, 3 trust rejected / pairing required, 4 presenter init failed.
+//! Stdout is the machine interface (the shell↔session contract): one JSON message a line,
+//! each `{"name":{…}}`. `hello` comes first, `ready` after the first presented frame, `stats`
+//! once a second, one `error` or `ended` on the way out. Logs go to stderr. Exit codes:
+//! 0 clean end, 2 connect failed, 3 trust rejected / pairing required, 4 presenter init failed.
 //! `--unlock-stdin` reads one profile unlock frame from stdin before the dial, then EOF.
+//! `--ctl-stdin` reads commands from stdin for the session's whole life
+//! (`pf_client_core::session_control`), and stdin closing ends the session.
 // `deny`, not `forbid`: edition 2024 makes this bin's startup env writes unsafe, and they
 // sit under localized `#[allow(unsafe_code)]` with SAFETY comments. `forbid` cannot be
 // overridden there and refuses the file. Do not name the env APIs here — the unsafe-hygiene
@@ -153,6 +155,7 @@ mod session_main {
     use pf_client_core::gamepad::GamepadService;
     use pf_client_core::orchestrate::{self, emit, exit, ResolvedSpec, SessionLine};
     use pf_client_core::session::{Dial, Join, Probes, SessionParams};
+    use pf_client_core::session_control;
     use pf_client_core::sides::SideId;
     use pf_client_core::trust;
     use punktfunk_core::client::Joined;
@@ -1001,7 +1004,7 @@ mod session_main {
             (String::new(), pf_client_core::deeplink::DEFAULT_PORT)
         } else {
             eprintln!(
-                "usage: punktfunk-session --connect host[:port] [--fp HEX] [--launch id] [--preset REF] [--as PROFILE] [--fullscreen] [--all-screens]\n\
+                "usage: punktfunk-session --connect host[:port] [--fp HEX] [--launch id] [--preset REF] [--as PROFILE] [--fullscreen] [--all-screens] [--ctl-stdin]\n\
                  \x20      punktfunk-session --browse [host[:port]] [--mgmt PORT] [--fullscreen] [--all-screens] [--json-status] [--until-no-controller]\n\
                  \x20      punktfunk-session --pair - --connect host[:port] [--name LABEL]\n\
                  \n\
@@ -1012,11 +1015,52 @@ mod session_main {
                  and no stream is up. --preset picks a preset by id or name for this session\n\
                  only (\"\" = the global defaults); without it the host's own preset applies.\n\
                  --all-screens asks for a host screen per monitor, as the Screens setting does.\n\
+                 --ctl-stdin takes commands as JSON lines on stdin and ends the session when\n\
+                 stdin closes; the developer docs list them.\n\
                  --connect never dials a host it has no pinned fingerprint for —\n\
                  enrol with --pair (no display needed), in the console, or from the desktop\n\
                  client."
             );
             return exit::CONNECT_FAILED;
+        };
+
+        let controlled = arg_flag(session_control::STDIN_ARG);
+        emit(SessionLine::Hello {
+            version: crate::version::get(),
+            commands: match controlled {
+                true => session_control::COMMANDS,
+                false => &[],
+            },
+        });
+        // A secret on stdin ends with the end of stdin, which the control channel reads as quit.
+        let secrets = [orchestrate::INVITE_STDIN_ARG, orchestrate::UNLOCK_STDIN_ARG];
+        let control = match controlled {
+            false => None,
+            true if secrets.into_iter().any(arg_flag) => {
+                tracing::error!("--ctl-stdin given with another flag that reads stdin");
+                emit(SessionLine::Error {
+                    msg: pf_l10n::client::dial_stream_start_failed(),
+                    trust_rejected: None,
+                    refused: None,
+                });
+                return exit::CONNECT_FAILED;
+            }
+            true => {
+                let reject =
+                    |rejected: session_control::Rejected| emit(SessionLine::Rejected(&rejected));
+                match session_control::listen(std::io::stdin(), reject) {
+                    Ok(commands) => Some(commands),
+                    Err(e) => {
+                        tracing::error!(error = %e, "control thread did not start");
+                        emit(SessionLine::Error {
+                            msg: pf_l10n::client::dial_stream_start_failed(),
+                            trust_rejected: None,
+                            refused: None,
+                        });
+                        return exit::CONNECT_FAILED;
+                    }
+                }
+            }
         };
 
         let identity = match trust::load_or_create_identity() {
@@ -1170,6 +1214,7 @@ mod session_main {
             vsync: settings.vsync,
             allow_vrr: settings.allow_vrr,
             json_status: true,
+            control,
             on_connected: Some(Box::new(|fingerprint: [u8; 32], mgmt_port: u16| {
                 let fp = trust::hex(&fingerprint);
                 // The host list's "lastConnected" sort reads this stamp.

@@ -9,8 +9,8 @@ use std::io::Read as _;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// A refused loopback connect emits one `{"error"…}` line on stdout. Presenter
-/// initialization may fail first on a headless runner, but either path satisfies
+/// A refused loopback connect writes `hello` first and one `error` line on stdout.
+/// Presenter initialization may fail first on a headless runner, but either path satisfies
 /// the same contract before the deadline.
 #[test]
 fn a_failing_connect_still_speaks_the_contract() {
@@ -61,5 +61,10 @@ fn a_failing_connect_still_speaks_the_contract() {
         spoke,
         "no stdout-contract line — the wrong program may be wearing this binary's name. \
          stdout was:\n{out}"
+    );
+    let first = out.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with(r#"{"hello":{"version":"#),
+        "the first line is not hello: {first}"
     );
 }

@@ -138,6 +138,20 @@ impl StreamState {
         }
         self.handle.stop.store(true, Ordering::SeqCst);
     }
+
+    /// Ask the host for `mode` itself. A new size is shown at it, with no view. A rate change
+    /// keeps the size, and core keeps the view of it. Without a connection it asks nothing.
+    pub(super) fn ask_mode(&mut self, mode: Mode) -> Result<()> {
+        let Some(c) = &self.connector else {
+            return Ok(());
+        };
+        let live = c.mode();
+        c.request_mode(mode)?;
+        if (live.width, live.height) != (mode.width, mode.height) {
+            self.params.view = None;
+        }
+        Ok(())
+    }
 }
 
 /// Close a frame channel and drop what it still holds. A frame's release guard returns its
@@ -1542,29 +1556,20 @@ impl Shell {
                     cap.set_touch_mode(next);
                 }
             }
-            // The ring picks the host's mode itself: a new size is shown at it, with no view. A
-            // rate pick keeps the size, and core keeps its view.
+            // The ring's own rate is the one this session connected at, fraction and all;
+            // every other rate it offers is whole hertz.
             RingCommand::RequestMode {
                 width,
                 height,
                 refresh_hz,
             } => {
-                if let Some(c) = &st.connector {
-                    let live = c.mode();
-                    // The ring's own rate is the one this session connected at, fraction and
-                    // all; every other rate it offers is whole hertz.
-                    let mhz = if refresh_hz == st.native_mode.2 {
-                        st.native_mhz
-                    } else {
-                        refresh_hz.saturating_mul(1000)
-                    };
-                    let mode = punktfunk_core::config::Mode::exact(width, height, mhz);
-                    if let Err(e) = c.request_mode(mode) {
-                        tracing::warn!(error = %e, "ring: mode request");
-                    }
-                    if (live.width, live.height) != (width, height) {
-                        st.params.view = None;
-                    }
+                let mhz = if refresh_hz == st.native_mode.2 {
+                    st.native_mhz
+                } else {
+                    refresh_hz.saturating_mul(1000)
+                };
+                if let Err(e) = st.ask_mode(Mode::exact(width, height, mhz)) {
+                    tracing::warn!(error = %e, "ring: mode request");
                 }
             }
             RingCommand::Shortcut(keys) => {

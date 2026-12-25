@@ -674,19 +674,19 @@ impl ResolvedSpec {
     }
 }
 
-/// One event from the session child's stdout contract (`{"ready":true}`, `stats-json:`,
-/// `{"error":…}`, `{"ended":…}`, then EOF and an exit code). Parsed once so
-/// shells cannot disagree about what "ready" or "trust rejected" means.
+/// One event from the session child's stdout contract ([`SessionLine`]), then EOF and an
+/// exit code. Parsed once so shells cannot disagree about what "ready" or "trust rejected"
+/// means.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionEvent {
     /// First frame presented — the stream is up.
     Ready,
-    /// `{"awaiting_approval":true}`: the host parked the dial for its operator.
+    /// `{"awaiting_approval":{}}`: the host parked the dial for its operator.
     AwaitingApproval,
     /// `{"start":{"stage":…,"percent":…}}`: what the host waits on before the first picture
     /// ([`crate::connect::start_line`]).
     Start(punktfunk_core::quic::StartStatus),
-    /// One `stats-json:` window, once a second.
+    /// One `stats` window, once a second.
     Stats(Box<punktfunk_core::hud::StatsSnapshot>),
     Error(SessionError),
     Ended(String),
@@ -704,62 +704,61 @@ pub enum SessionEvent {
     Exited(i32),
 }
 
-/// Parse one stdout line of the session contract. `None` for the text `stats:` line, which
-/// is for a person reading a log, and for stray output.
+/// Parse one stdout line of the session contract: `{"name":{…}}`, whose one key names the
+/// event. `None` for a name this build does not read, a body without what its event needs,
+/// and stray output.
 pub fn parse_session_line(line: &str) -> Option<SessionEvent> {
-    if let Some(json) = line.strip_prefix("stats-json: ") {
-        return serde_json::from_str(json)
-            .ok()
-            .map(|s| SessionEvent::Stats(Box::new(s)));
+    fn text<'a>(body: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+        body.get(key).and_then(|v| v.as_str())
     }
-    let v: serde_json::Value = serde_json::from_str(line).ok()?;
-    if v.get("ready").and_then(|r| r.as_bool()) == Some(true) {
-        return Some(SessionEvent::Ready);
+    fn number(body: &serde_json::Value, key: &str) -> Option<u64> {
+        body.get(key).and_then(|v| v.as_u64())
     }
-    if v.get("awaiting_approval").and_then(|r| r.as_bool()) == Some(true) {
-        return Some(SessionEvent::AwaitingApproval);
+    let serde_json::Value::Object(message) = serde_json::from_str(line).ok()? else {
+        return None;
+    };
+    if message.len() != 1 {
+        return None;
     }
-    if let Some(start) = v.get("start") {
-        use punktfunk_core::quic::{StartStage, StartStatus};
-        let number = |k: &str| start.get(k).and_then(|n| n.as_u64());
-        let stage = number("stage").and_then(|s| u8::try_from(s).ok());
-        return Some(SessionEvent::Start(StartStatus {
-            stage: StartStage::from_u8(stage?),
-            percent: number("percent")
-                .and_then(|p| u8::try_from(p).ok())
-                .filter(|p| *p <= 100),
-        }));
-    }
-    if let Some(msg) = v.get("error").and_then(|m| m.as_str()) {
-        return Some(SessionEvent::Error(SessionError {
-            msg: msg.to_string(),
-            trust_rejected: v.get("trust_rejected").and_then(|t| t.as_bool()) == Some(true),
-            refused: v
-                .get("refused")
-                .and_then(|r| r.as_str())
-                .and_then(punktfunk_core::reject::RejectReason::from_token),
-            invite: v
-                .get("invite")
-                .and_then(|i| i.as_str())
-                .and_then(InviteError::from_token),
-        }));
-    }
-    if let Some(joined) = v.get("joined") {
-        return Some(SessionEvent::Joined(Joined {
-            rejoin: serde_json::from_value(joined.get("rejoin")?.clone()).ok()?,
-            host_name: joined.get("host_name")?.as_str()?.to_string(),
-        }));
-    }
-    if let Some(msg) = v.get("ended").and_then(|m| m.as_str()) {
-        return Some(SessionEvent::Ended(msg.to_string()));
-    }
-    if let Some(win) = v.get("window") {
-        let dim = |k: &str| win.get(k).and_then(|n| n.as_u64()).map(|n| n as u32);
-        if let (Some(w), Some(h)) = (dim("w"), dim("h")) {
-            return Some(SessionEvent::Window { w, h });
+    let (name, body) = message.into_iter().next()?;
+    match name.as_str() {
+        "ready" => Some(SessionEvent::Ready),
+        "awaiting_approval" => Some(SessionEvent::AwaitingApproval),
+        "start" => {
+            use punktfunk_core::quic::{StartStage, StartStatus};
+            let stage = number(&body, "stage").and_then(|s| u8::try_from(s).ok());
+            Some(SessionEvent::Start(StartStatus {
+                stage: StartStage::from_u8(stage?),
+                percent: number(&body, "percent")
+                    .and_then(|p| u8::try_from(p).ok())
+                    .filter(|p| *p <= 100),
+            }))
         }
+        "stats" => serde_json::from_value(body)
+            .ok()
+            .map(|s| SessionEvent::Stats(Box::new(s))),
+        "error" => Some(SessionEvent::Error(SessionError {
+            msg: text(&body, "message")?.to_string(),
+            trust_rejected: body.get("trust_rejected").and_then(|t| t.as_bool()) == Some(true),
+            refused: text(&body, "refused")
+                .and_then(punktfunk_core::reject::RejectReason::from_token),
+            invite: text(&body, "invite").and_then(InviteError::from_token),
+        })),
+        "joined" => Some(SessionEvent::Joined(Joined {
+            rejoin: serde_json::from_value(body.get("rejoin")?.clone()).ok()?,
+            host_name: text(&body, "host_name")?.to_string(),
+        })),
+        "ended" => Some(SessionEvent::Ended(text(&body, "message")?.to_string())),
+        // Half a size is no event: persisting it is worse than ignoring it.
+        "window" => {
+            let dim = |key| number(&body, key).map(|n| n as u32);
+            Some(SessionEvent::Window {
+                w: dim("w")?,
+                h: dim("h")?,
+            })
+        }
+        _ => None,
     }
-    None
 }
 
 /// The session's exit codes, beside its stdout lines. 0 is a clean end.
@@ -903,8 +902,16 @@ fn read_unlock(mut from: impl std::io::Read) -> std::io::Result<ProfileUnlock> {
     }
 }
 
-/// One line the session writes on stdout; [`parse_session_line`] reads each back.
+/// One line the session writes on stdout, each `{"name":{…}}`: the one key names the event
+/// and its body is an object, so a body can gain fields. [`parse_session_line`] reads each
+/// back. A reader skips a name or a field it does not know.
 pub enum SessionLine<'a> {
+    /// The first line: this build's version and the commands it reads on stdin
+    /// ([`crate::session_control::COMMANDS`]), none while the channel is off.
+    Hello {
+        version: &'a str,
+        commands: &'a [&'a str],
+    },
     Ready,
     AwaitingApproval,
     Start(punktfunk_core::quic::StartStatus),
@@ -925,52 +932,76 @@ pub enum SessionLine<'a> {
         w: u32,
         h: u32,
     },
-    /// `stats:` for a person reading a log, then `stats-json:` for a program. The text is
-    /// written as one line.
-    Stats {
-        text: &'a str,
-        snap: &'a punktfunk_core::hud::StatsSnapshot,
-    },
+    /// One window's figures, once a second.
+    Stats(&'a punktfunk_core::hud::StatsSnapshot),
+    /// What the stdin commands set, as it is now.
+    State(&'a crate::session_control::State),
+    /// The answer to a stdin line the session did not apply.
+    Rejected(&'a crate::session_control::Rejected),
 }
 
 impl SessionLine<'_> {
     fn render(&self) -> String {
         use serde_json::json;
-        match self {
-            SessionLine::Ready => json!({ "ready": true }).to_string(),
-            SessionLine::AwaitingApproval => json!({ "awaiting_approval": true }).to_string(),
+        // A body written by its type keeps its fields in their order; `json!` sorts them.
+        fn line(name: &str, body: &impl Serialize) -> String {
+            let body = serde_json::to_string(body).unwrap_or_else(|_| "{}".into());
+            format!(r#"{{"{name}":{body}}}"#)
+        }
+        #[derive(Serialize)]
+        struct Hello<'a> {
+            version: &'a str,
+            commands: &'a [&'a str],
+        }
+        #[derive(Serialize)]
+        struct Failure<'a> {
+            message: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            trust_rejected: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            refused: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            invite: Option<&'a str>,
+        }
+        match *self {
+            SessionLine::Hello { version, commands } => line("hello", &Hello { version, commands }),
+            SessionLine::Ready => line("ready", &json!({})),
+            SessionLine::AwaitingApproval => line("awaiting_approval", &json!({})),
             SessionLine::Start(s) => {
-                json!({ "start": { "stage": s.stage as u8, "percent": s.percent } }).to_string()
+                let body = json!({ "stage": s.stage as u8, "percent": s.percent });
+                line("start", &body)
             }
             SessionLine::Error {
                 msg,
                 trust_rejected,
                 refused,
             } => {
-                let mut line = json!({ "error": msg });
-                if let Some(t) = trust_rejected {
-                    line["trust_rejected"] = json!(t);
-                }
-                if let Some(r) = refused {
-                    line["refused"] = json!(r.as_str());
-                }
-                line.to_string()
+                let body = Failure {
+                    message: msg,
+                    trust_rejected,
+                    refused: refused.map(|r| r.as_str()),
+                    invite: None,
+                };
+                line("error", &body)
             }
             SessionLine::JoinFailed { msg, why } => {
-                json!({ "error": msg, "invite": why.as_str() }).to_string()
+                let body = Failure {
+                    message: msg,
+                    trust_rejected: None,
+                    refused: None,
+                    invite: Some(why.as_str()),
+                };
+                line("error", &body)
             }
-            SessionLine::Joined(j) => {
-                json!({ "joined": { "rejoin": j.rejoin, "host_name": j.host_name } }).to_string()
-            }
-            SessionLine::Ended(msg) => json!({ "ended": msg }).to_string(),
-            // Not `json!`: its map sorts keys, and this line is written `w` first.
-            SessionLine::Window { w, h } => format!(r#"{{"window":{{"w":{w},"h":{h}}}}}"#),
-            // Always exactly two lines: a line break in the text would start a contract line.
-            SessionLine::Stats { text, snap } => format!(
-                "stats: {}\nstats-json: {}",
-                text.replace(['\r', '\n'], " "),
-                serde_json::to_string(snap).unwrap_or_default()
+            SessionLine::Joined(j) => line(
+                "joined",
+                &json!({ "rejoin": j.rejoin, "host_name": j.host_name }),
             ),
+            SessionLine::Ended(msg) => line("ended", &json!({ "message": msg })),
+            SessionLine::Window { w, h } => format!(r#"{{"window":{{"w":{w},"h":{h}}}}}"#),
+            SessionLine::Stats(snap) => line("stats", snap),
+            SessionLine::State(state) => line("state", state),
+            SessionLine::Rejected(rejected) => line("rejected", rejected),
         }
     }
 }
@@ -2073,11 +2104,11 @@ mod tests {
     #[test]
     fn session_contract_lines() {
         assert_eq!(
-            parse_session_line(r#"{"ready":true}"#),
+            parse_session_line(r#"{"ready":{}}"#),
             Some(SessionEvent::Ready)
         );
         assert_eq!(
-            parse_session_line(r#"{"error":"no route","trust_rejected":false}"#),
+            parse_session_line(r#"{"error":{"message":"no route","trust_rejected":false}}"#),
             Some(SessionEvent::Error(SessionError {
                 msg: "no route".into(),
                 trust_rejected: false,
@@ -2086,7 +2117,7 @@ mod tests {
             }))
         );
         assert_eq!(
-            parse_session_line(r#"{"error":"pin","trust_rejected":true}"#),
+            parse_session_line(r#"{"error":{"message":"pin","trust_rejected":true}}"#),
             Some(SessionEvent::Error(SessionError {
                 msg: "pin".into(),
                 trust_rejected: true,
@@ -2096,7 +2127,7 @@ mod tests {
         );
         // A refusal names itself; a token from a newer session is an untyped failure.
         assert_eq!(
-            parse_session_line(r#"{"error":"gone","refused":"profile-unknown"}"#),
+            parse_session_line(r#"{"error":{"message":"gone","refused":"profile-unknown"}}"#),
             Some(SessionEvent::Error(SessionError {
                 msg: "gone".into(),
                 trust_rejected: false,
@@ -2105,13 +2136,12 @@ mod tests {
             }))
         );
         assert!(matches!(
-            parse_session_line(r#"{"error":"x","refused":"from-a-newer-session"}"#),
+            parse_session_line(r#"{"error":{"message":"x","refused":"from-a-newer-session"}}"#),
             Some(SessionEvent::Error(SessionError { refused: None, .. }))
         ));
         // A locked profile reaches the shell as a refusal with the host's sentence.
-        let Some(SessionEvent::Error(locked)) =
-            parse_session_line(r#"{"error":"Wrong password.","refused":"profile-locked"}"#)
-        else {
+        let locked = r#"{"error":{"message":"Wrong password.","refused":"profile-locked"}}"#;
+        let Some(SessionEvent::Error(locked)) = parse_session_line(locked) else {
             panic!("a refusal line");
         };
         assert_eq!(
@@ -2122,32 +2152,40 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_session_line(r#"{"ended":"Host ended the session"}"#),
+            parse_session_line(r#"{"ended":{"message":"Host ended the session"}}"#),
             Some(SessionEvent::Ended("Host ended the session".into()))
         );
         assert_eq!(
             parse_session_line(r#"{"window":{"w":1600,"h":900}}"#),
             Some(SessionEvent::Window { w: 1600, h: 900 })
         );
-        // Half a window line is not an event — persisting half a size is worse than
-        // ignoring it.
         assert_eq!(parse_session_line(r#"{"window":{"w":1600}}"#), None);
-        assert_eq!(parse_session_line("stats: 1280×800@60 · 60 fps"), None);
-        // The snapshot is an event; the text line is for a person reading a log.
-        match parse_session_line(r#"stats-json: {"width":1280,"received":60}"#) {
+        match parse_session_line(r#"{"stats":{"width":1280,"received":60}}"#) {
             Some(SessionEvent::Stats(s)) => assert_eq!((s.width, s.received), (1280, 60)),
             other => panic!("stats line parsed as {other:?}"),
         }
-        assert_eq!(parse_session_line(""), None);
-        assert_eq!(parse_session_line(r#"{"other":1}"#), None);
+        // Stray output, an event from a newer session, and an object that names two.
+        for skipped in [
+            "",
+            "1280×800@60 · 60 fps",
+            r#"{"other":{}}"#,
+            r#"{"error":{}}"#,
+            r#"{"ready":{},"ended":{"message":"x"}}"#,
+        ] {
+            assert_eq!(parse_session_line(skipped), None, "{skipped}");
+        }
     }
 
-    /// Every line the session writes parses back to the event it meant, byte for byte
-    /// where the wire form is pinned above.
+    /// Every line the session writes is one line, and parses back to the event it meant.
+    /// The shells read no `hello`, `state` or `rejected`: those are pinned byte for byte.
     #[test]
     fn emitted_lines_parse_back() {
-        let parse = |l: SessionLine| parse_session_line(&l.render());
-        assert_eq!(SessionLine::Ready.render(), r#"{"ready":true}"#);
+        let parse = |l: SessionLine| {
+            let line = l.render();
+            assert!(!line.contains('\n'), "{line}");
+            parse_session_line(&line)
+        };
+        assert_eq!(SessionLine::Ready.render(), r#"{"ready":{}}"#);
         assert_eq!(parse(SessionLine::Ready), Some(SessionEvent::Ready));
         assert_eq!(
             parse(SessionLine::AwaitingApproval),
@@ -2190,7 +2228,7 @@ mod tests {
             trust_rejected: None,
             refused: None,
         };
-        assert_eq!(bare.render(), r#"{"error":"no window"}"#);
+        assert_eq!(bare.render(), r#"{"error":{"message":"no window"}}"#);
         assert_eq!(
             parse(bare),
             Some(SessionEvent::Error(SessionError {
@@ -2235,6 +2273,10 @@ mod tests {
             Some(SessionEvent::Joined(joined))
         );
         assert_eq!(
+            SessionLine::Ended("Host ended").render(),
+            r#"{"ended":{"message":"Host ended"}}"#
+        );
+        assert_eq!(
             parse(SessionLine::Ended("Host ended")),
             Some(SessionEvent::Ended("Host ended".into()))
         );
@@ -2246,26 +2288,40 @@ mod tests {
             received: 60,
             ..Default::default()
         };
-        let stats = SessionLine::Stats {
-            text: "1280×800@60",
-            snap: &snap,
-        }
-        .render();
-        let mut lines = stats.lines();
-        assert_eq!(lines.next(), Some("stats: 1280×800@60"));
-        match lines.next().and_then(parse_session_line) {
+        match parse(SessionLine::Stats(&snap)) {
             Some(SessionEvent::Stats(s)) => assert_eq!((s.width, s.received), (1280, 60)),
-            other => panic!("stats-json parsed as {other:?}"),
+            other => panic!("stats parsed as {other:?}"),
         }
-        let forged = SessionLine::Stats {
-            text: "a\n{\"ready\":true}\r",
-            snap: &snap,
-        }
-        .render();
-        assert_eq!(forged.lines().count(), 2, "{forged}");
-        assert!(forged
-            .lines()
-            .all(|l| parse_session_line(l) != Some(SessionEvent::Ready)));
+
+        use crate::session_control::{ModeSpec, Reason, Rejected, State};
+        let hello = SessionLine::Hello {
+            version: "1.2.3",
+            commands: &["quit", "mute"],
+        };
+        assert_eq!(
+            hello.render(),
+            r#"{"hello":{"version":"1.2.3","commands":["quit","mute"]}}"#
+        );
+        let state = State {
+            mode: ModeSpec {
+                w: 1920,
+                h: 1080,
+                mhz: 60_000,
+            },
+            mute: false,
+            stats: StatsVerbosity::Off,
+            mouse: crate::settings::MouseMode::Capture,
+            fullscreen: true,
+        };
+        assert_eq!(
+            SessionLine::State(&state).render(),
+            r#"{"state":{"mode":{"w":1920,"h":1080,"hz":60},"mute":false,"stats":"off","mouse":"capture","fullscreen":true}}"#
+        );
+        let rejected = Rejected::new(r#"{"volume":3}"#, Reason::Unknown, "no such command");
+        assert_eq!(
+            SessionLine::Rejected(&rejected).render(),
+            r#"{"rejected":{"line":"{\"volume\":3}","reason":"unknown","detail":"no such command"}}"#
+        );
     }
 
     /// No GPU and no store. Host, launch, clipboard, timeout, bitrate, codec, the ring and

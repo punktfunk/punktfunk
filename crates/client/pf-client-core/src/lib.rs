@@ -114,6 +114,9 @@ pub mod connect;
 // Connect plans, the session spawn + stdout contract, the blocking wake (`design/client-architecture-split.md`). Re-exports `connect`.
 #[cfg(desktop)]
 pub mod orchestrate;
+// What a parent writes to a running session's stdin, and the session's answers.
+#[cfg(desktop)]
+pub mod session_control;
 // Session grant snapshot, overlay chip, and AccessUpdate toast (`design/per-client-access.md`).
 // Presentation only; Apple/Android mirror the rules.
 #[cfg(fetch)]

@@ -30,7 +30,7 @@ quic = ["tls", "pake", "dep:quinn", "dep:quinn-udp", "dep:tokio", "dep:rcgen", "
 # `client::mgmt::https`, the management port for shells whose own TLS has no ML-DSA-87.
 # Separate from `tls`: the browser client has no use for an HTTP stack.
 ureq-tls = ["tls", "dep:ureq"]
-# Serde derives on the stats-overlay snapshot (`hud`), for the desktop's `stats-json:` line.
+# Serde derives on the stats-overlay snapshot (`hud`), for the desktop's `stats` line.
 serde = ["dep:serde"]
 # The words a client shows from this crate: the stats overlay (`hud::format`, its labels)
 # and the mute notices (`audio::audio_mute_label`). Clients turn it on; the host never

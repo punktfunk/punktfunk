@@ -1,8 +1,8 @@
 //! The shell↔session handoff: every stream runs in the spawned `punktfunk-session`
 //! Vulkan binary. This module is the TRANSLATION: a connect's [`DialSpec`] becomes a
 //! `ConnectPlan`, and the session's typed lifecycle events become the [`AppMsg`]s the relm4
-//! app consumes — spinner until `{"ready":true}`, with the host's `{"start":…}` stage under
-//! it, banner from the `{"error"|"ended": …}` line, exit code 3 + `trust_rejected` routed to
+//! app consumes — spinner until the `ready` line, with the host's `start` stage under
+//! it, banner from the `error` or `ended` line, exit code 3 + `trust_rejected` routed to
 //! the re-pair PIN ceremony.
 //!
 //! Spawning, the argv, the stdout contract and the child handle live in
