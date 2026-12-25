@@ -17,7 +17,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_video::{
-    kCVImageBufferChromaLocationTopFieldKey, kCVImageBufferChromaLocation_Center,
+    kCVImageBufferChromaLocationTopFieldKey, kCVImageBufferChromaLocation_Left,
     kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020,
     kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
     kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, kCVPixelBufferHeightKey,
@@ -37,8 +37,9 @@ use objc2_metal::{
 
 use super::plan;
 
-/// One thread per chroma sample. The 4:2:0 kernel averages its 2x2 block; the 4:4:4 kernel
-/// writes each pixel's own chroma.
+/// One thread per chroma sample. A 4:2:0 sample sits on the left column of its block, the only
+/// place the clients draw it, whatever the stream names: weights 1 2 1 across the columns
+/// around it, over both rows. The 4:4:4 kernel writes each pixel's own chroma.
 const SHADER: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
@@ -67,18 +68,19 @@ kernel void lift(texture2d<float, access::read> src [[texture(0)]],
                  uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= chroma.get_width() || gid.y >= chroma.get_height()) { return; }
     const float3 k = float3(0.2627, 0.6780, 0.0593);
-    const uint2 last = uint2(src.get_width() - 1, src.get_height() - 1);
-    float3 sum = float3(0.0);
-    for (uint j = 0; j < 2; j++) {
-        for (uint i = 0; i < 2; i++) {
-            uint2 at = min(gid * 2 + uint2(i, j), last);
+    const int2 last = int2(src.get_width() - 1, src.get_height() - 1);
+    float3 mean = float3(0.0);
+    for (int j = 0; j < 2; j++) {
+        for (int i = -1; i < 2; i++) {
+            uint2 at = uint2(clamp(int2(gid) * 2 + int2(i, j), int2(0), last));
             float3 rgb = lifted(src, lut, at);
-            sum += rgb;
+            mean += rgb * (i == 0 ? 0.25 : 0.125);
+            if (i < 0) { continue; }
             float code = round(q.luma_offset + q.luma_scale * dot(rgb, k));
             luma.write(float4(code * 64.0 / 65535.0), at);
         }
     }
-    float2 code = chroma_codes(sum * 0.25, q);
+    float2 code = chroma_codes(mean, q);
     chroma.write(float4(code * 64.0 / 65535.0, 0.0, 0.0), gid);
 }
 
@@ -333,7 +335,7 @@ impl Lift {
             if matches!(&self.code.to_be_bytes(), b"x420" | b"xf20") {
                 out.set_attachment(
                     kCVImageBufferChromaLocationTopFieldKey,
-                    kCVImageBufferChromaLocation_Center,
+                    kCVImageBufferChromaLocation_Left,
                     CVAttachmentMode::ShouldPropagate,
                 );
             }
@@ -536,6 +538,36 @@ mod tests {
         let [y, cb, cr] = read(&out, 24, 8).map(i32::from);
         assert!((y - code).abs() <= 1, "white is {y}, want {code}");
         assert_eq!((cb, cr), (512, 512), "white has no colour");
+    }
+
+    /// A coloured column one pixel wide reaches the chroma samples beside it by its distance
+    /// from them: samples sit on the even columns.
+    #[test]
+    fn a_420_chroma_sample_sits_on_its_left_column() {
+        let Some(lift) = lift() else { return };
+        let colour = [640, 0, 0];
+        let full = expected(colour);
+        // The first sample's left neighbour is its own column again.
+        for (column, weights) in [
+            (0, [0.75, 0.0, 0.0]),
+            (2, [0.0, 0.5, 0.0]),
+            (3, [0.0, 0.25, 0.25]),
+        ] {
+            let paint = |x| if x == column { colour } else { [0; 3] };
+            let out = lift.convert(&source(16, 4, paint)).unwrap();
+            for (sample, weight) in weights.into_iter().enumerate() {
+                let got = read(&out, sample * 2, 1);
+                for plane in 1..3 {
+                    let want = 512.0 + weight * (full[plane] - 512.0);
+                    let off = (f64::from(got[plane]) - want).abs();
+                    assert!(
+                        off <= 1.0,
+                        "column {column}, sample {sample}, plane {plane}: {} vs {want}",
+                        got[plane]
+                    );
+                }
+            }
+        }
     }
 
     /// Adjacent pixels keep their different chroma samples instead of averaging them.
