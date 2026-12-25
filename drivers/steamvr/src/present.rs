@@ -1,5 +1,6 @@
 //! Direct mode: SteamVR's compositor hands each finished frame to the driver as layers in shared
-//! textures, and the driver blends them, both eyes side by side, into a buffer the host lent.
+//! textures, and the driver blends them, both eyes side by side, into a buffer the host lent. It
+//! squeezes them on the way there, with the shape that `squeeze.rs` picks.
 //!
 //! `Present` has 5 ms before the compositor gives up on it, so it only records the copy. A
 //! submit thread waits, bounded, for SteamVR's per-texture semaphores, then submits the copy with
@@ -17,11 +18,12 @@ use crate::ffi::{self, LayerEye, SwapDesc, SwapSet};
 use crate::fov;
 use crate::gpu::{Gpu, FORMATS};
 use crate::link::{Events, Shared};
+use crate::squeeze::{pixels, Shapes, Squeeze, View};
 use crate::sync::State;
 use ash::vk;
-use pf_vr_proto::msg::{range, semaphore, FormatModifier, FrameReady, Pool};
+use pf_vr_proto::msg::{range, semaphore, FormatModifier, FrameReady, Pool, SessionStart};
 use pf_vr_proto::pose::Pose;
-use pf_vr_proto::shape::FLAT;
+use pf_vr_proto::shape::Shape;
 use std::collections::{HashMap, HashSet};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -96,12 +98,17 @@ struct Texture {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    size: [f32; 2],
     format: vk::Format,
     srgb_codes: bool,
     /// Its process is SteamVR's own ([`steamvrs_own`]), and no VR game.
     steamvrs: bool,
     wait: Mutex<Wait>,
 }
+
+/// One layer of a frame: for each eye its texture and the region of it (uMin, vMin, uMax, vMax)
+/// that fills the eye's window.
+type Eyes = [(Arc<Texture>, [f32; 4]); 2];
 
 /// What ends SteamVR's writes into a texture, as far as the resolver thread got.
 #[derive(Debug, PartialEq)]
@@ -181,6 +188,9 @@ struct Semaphore {
 /// The lent pool, imported as colour attachments.
 struct Targets {
     gpu: Arc<Gpu>,
+    /// Of the session the pool was lent for. A frame takes its windows and its strongest shape from
+    /// here, so they are never those of another session than its buffer's.
+    view: View,
     generation: u32,
     fourcc: u32,
     width: u32,
@@ -430,6 +440,8 @@ struct Counts {
     stuck: AtomicU64,
     /// `PostPresent` skipped its sleep because the compositor ran a frame ahead.
     resynced: AtomicU64,
+    /// The left eye's pixels of the last scene, and the shape its frame got.
+    scene: Mutex<([f32; 2], Shape)>,
 }
 
 /// `PostPresent`'s pacing: the virtual vsync, when it last returned, how many presents in a row
@@ -481,6 +493,7 @@ pub struct Frames {
     submitted: Mutex<Submitted>,
     ring: Mutex<Ring>,
     held: Mutex<Option<Held>>,
+    shapes: Mutex<Shapes>,
     pace: Mutex<Pace>,
     frame: AtomicU64,
     counts: Arc<Counts>,
@@ -547,6 +560,7 @@ impl Frames {
             submitted: Mutex::default(),
             ring: Mutex::new(ring),
             held: Mutex::default(),
+            shapes: Mutex::default(),
             pace: Mutex::default(),
             frame: AtomicU64::new(0),
             counts,
@@ -633,6 +647,7 @@ impl Frames {
                     image,
                     memory,
                     view,
+                    size: [desc.width as f32, desc.height as f32],
                     format,
                     srgb_codes,
                     steamvrs,
@@ -810,14 +825,10 @@ impl Frames {
     /// `began`: when `Present` did. `marks`: when the buffer was taken, the waits found, the copy
     /// recorded.
     fn render(&self, frame: Submitted, began: Instant, marks: &mut [Instant; 3]) {
-        let headset = self.shared.state().session.as_ref().map(|s| s.projection);
-        let Some(headset) = headset.filter(|_| !frame.layers.is_empty()) else {
-            return;
-        };
         let Some(targets) = lock(&self.targets).clone() else {
             return;
         };
-        let layers = self.layers(&frame.layers, &headset);
+        let layers = self.layers(&frame.layers, &targets.view.eyes);
         let Some(scene) = layers.first().map(|eyes| eyes[0].0.format) else {
             return;
         };
@@ -888,9 +899,10 @@ impl Frames {
         }
         let pq = targets.fourcc == pf_vr_proto::XB30;
         marks[1] = Instant::now();
+        let (shape, squeeze) = self.squeeze(&targets.view, &layers, began);
         // SAFETY: the slot is idle, so this thread alone uses its command pool, which `free`
         // reset; every handle below is live and held by the job until the fence signals.
-        let recorded = unsafe { self.record(&slot, &targets, index, &layers, pq) };
+        let recorded = unsafe { self.record(&slot, &targets, index, &layers, pq, &squeeze) };
         if let Err(e) = recorded {
             ffi::log(&format!("frame copy: {e}"));
             self.abandon(&slot, generation, index);
@@ -917,7 +929,7 @@ impl Frames {
                 dashboard: self.shared.dashboard(),
                 vr_pid,
                 pose: frame.pose,
-                shape: FLAT,
+                shape,
             },
             waits: waits.iter().map(|w| (w.0, w.1)).collect(),
             submitted: None,
@@ -937,6 +949,24 @@ impl Frames {
         }
     }
 
+    /// The frame's shape, by the pixels its scene has in the headset's window, and what the shader
+    /// needs to draw it. `layers` is not empty.
+    fn squeeze(&self, view: &View, layers: &[Eyes], now: Instant) -> (Shape, Squeeze) {
+        let eyes = &layers[0];
+        let pid = eyes[0].0.pid;
+        let scene = [0, 1].map(|e| pixels(eyes[e].0.size, eyes[e].1));
+        let (shape, moved) = lock(&self.shapes).of(*view, pid, scene, now);
+        let [[width, height], _] = scene;
+        if moved {
+            ffi::log(&format!(
+                "process {pid} draws {width:.0}x{height:.0} for the left eye: shape {:.3} {:.3}",
+                shape[0], shape[1]
+            ));
+        }
+        *lock(&self.counts.scene) = ([width, height], shape);
+        (shape, view.squeeze(shape, view.once(scene)))
+    }
+
     /// Undoes a copy that never reached the submit thread: its buffer goes back and its slot is
     /// reset and freed.
     fn abandon(&self, slot: &Slot, generation: u32, index: u32) {
@@ -949,11 +979,7 @@ impl Frames {
     /// The layers whose textures are known and whose bounds are sane, each with the region to
     /// show; none without the scene. A game's scene is placed by its own field of view. SteamVR's
     /// own scene and every overlay are not: no public text says what their matrices describe.
-    fn layers(
-        &self,
-        submitted: &[[LayerEye; 2]],
-        headset: &[[f32; 4]; 2],
-    ) -> Vec<[(Arc<Texture>, [f32; 4]); 2]> {
+    fn layers(&self, submitted: &[[LayerEye; 2]], headset: &[[f32; 4]; 2]) -> Vec<Eyes> {
         let map = lock(&self.textures);
         let mut out = Vec::new();
         let mut lines = Vec::new();
@@ -1051,8 +1077,9 @@ impl Frames {
         slot: &Slot,
         targets: &Targets,
         index: u32,
-        layers: &[[(Arc<Texture>, [f32; 4]); 2]],
+        layers: &[Eyes],
         pq: bool,
+        squeeze: &Squeeze,
     ) -> Result<(), vk::Result> {
         let dev = &self.gpu.dev;
         let (family, foreign) = (self.gpu.family, self.gpu.foreign);
@@ -1116,10 +1143,20 @@ impl Frames {
                     .image_layout(read)
             })
             .collect();
-        let writes = [vk::WriteDescriptorSet::default()
-            .dst_set(slot.set)
-            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .image_info(&infos)];
+        let block = squeeze.bytes();
+        let mut inline = vk::WriteDescriptorSetInlineUniformBlock::default().data(&block);
+        let writes = [
+            vk::WriteDescriptorSet::default()
+                .dst_set(slot.set)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .image_info(&infos),
+            vk::WriteDescriptorSet::default()
+                .dst_set(slot.set)
+                .dst_binding(1)
+                .descriptor_type(vk::DescriptorType::INLINE_UNIFORM_BLOCK)
+                .descriptor_count(block.len() as u32)
+                .push_next(&mut inline),
+        ];
         let srgb_mask = layers
             .iter()
             .enumerate()
@@ -1241,8 +1278,12 @@ impl FrameEvents {
 
 impl Events for FrameEvents {
     fn pool(&mut self, pool: Pool, fds: Vec<OwnedFd>) {
-        // SAFETY: a fresh import on the live device; the result owns what it makes.
-        let targets = unsafe { import_pool(&self.0.gpu, &pool, fds) };
+        // The thread that calls this set the session, before its pool.
+        let session = self.0.shared.state().session;
+        let targets = session.ok_or("no session".into()).and_then(|s| {
+            // SAFETY: a fresh import on the live device; the result owns what it makes.
+            unsafe { import_pool(&self.0.gpu, &s, &pool, fds) }
+        });
         match targets {
             Ok(t) => {
                 ffi::log(&format!(
@@ -1515,16 +1556,18 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
 
 /// The frame counts and [`Runs::line`], every [`REPORT_EVERY`]. The presents, the worst and
 /// everything from `steamvr` on are since the last line; the other counts are since the driver
-/// started. Each line stays under 500 characters, the longest that is known to reach SteamVR's log
-/// whole.
+/// started. The scene is the last frame's, by its left eye. Each line stays under 500 characters,
+/// the longest that is known to reach SteamVR's log whole.
 fn report(shared: &Shared, counts: &Counts) {
     let times = |t: &Times| spread(&t.take());
     let copy = counts.copy.take();
+    let ([width, height], [across, down]) = *lock(&counts.scene);
     ffi::log(&format!(
         "frames: {} presents, worst {} us, {} over 5 ms, {} dropped, {} held out, \
          {} overwritten, {} unreached, {} stuck, {} resynced, semaphore waits {} of {}, \
          steamvr {}, writes {}, copy {}, {} of {} copies over half a refresh, \
-         submit {}, handover {}, postpresent {}",
+         submit {}, handover {}, postpresent {}, \
+         scene {width:.0}x{height:.0} shape {across:.3} {down:.3}",
         counts.presents.swap(0, Ordering::Relaxed),
         counts.worst_ns.swap(0, Ordering::Relaxed) / 1000,
         shared.stats.presents_late.load(Ordering::Relaxed),
@@ -1639,7 +1682,7 @@ fn steamvrs_own(proc: &Path, pid: u32) -> (Option<PathBuf>, bool) {
 }
 
 /// Each texture once, in layer order.
-fn unique(layers: &[[(Arc<Texture>, [f32; 4]); 2]]) -> Vec<Arc<Texture>> {
+fn unique(layers: &[Eyes]) -> Vec<Arc<Texture>> {
     let mut out: Vec<Arc<Texture>> = Vec::new();
     for t in layers.iter().flatten().map(|(t, _)| t) {
         if !out.iter().any(|o| o.handle == t.handle) {
@@ -1728,11 +1771,16 @@ unsafe fn import_texture(
     unsafe { bind_import(gpu, &info, fd, opaque, format, None) }
 }
 
-/// The lent pool's buffers as colour attachments, each from its dmabuf.
+/// The buffers of `session`'s lent pool as colour attachments, each from its dmabuf.
 ///
 /// # Safety
 /// The device is live; the caller owns what comes back.
-unsafe fn import_pool(gpu: &Arc<Gpu>, pool: &Pool, fds: Vec<OwnedFd>) -> Result<Targets, String> {
+unsafe fn import_pool(
+    gpu: &Arc<Gpu>,
+    session: &SessionStart,
+    pool: &Pool,
+    fds: Vec<OwnedFd>,
+) -> Result<Targets, String> {
     let sizes: Vec<u64> = fds
         .iter()
         .map(|fd| rustix::fs::seek(fd, rustix::fs::SeekFrom::End(0)).unwrap_or(0))
@@ -1742,6 +1790,7 @@ unsafe fn import_pool(gpu: &Arc<Gpu>, pool: &Pool, fds: Vec<OwnedFd>) -> Result<
     let format = pool_format(pool, &gpu.caps, &sizes, limits.max_image_dimension2_d)?;
     let mut targets = Targets {
         gpu: gpu.clone(),
+        view: View::of(session, [pool.width / 2, pool.height]),
         generation: pool.generation,
         fourcc: pool.fourcc,
         width: pool.width,
@@ -1995,10 +2044,20 @@ unsafe fn build(gpu: &Gpu) -> Result<(Blend, Ring), String> {
                 None,
             )
             .map_err(err("sampler"))?;
-        let bindings = [vk::DescriptorSetLayoutBinding::default()
-            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .descriptor_count(count)
-            .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
+        // An inline block's count is its bytes. It lives in the set, so the frame that writes the
+        // set writes it too, and there is no buffer to keep in step.
+        let block = Squeeze::SIZE as u32;
+        let bindings = [
+            vk::DescriptorSetLayoutBinding::default()
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(count)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(1)
+                .descriptor_type(vk::DescriptorType::INLINE_UNIFORM_BLOCK)
+                .descriptor_count(block)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+        ];
         let set_layout = dev
             .create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
@@ -2077,14 +2136,22 @@ unsafe fn build(gpu: &Gpu) -> Result<(Blend, Ring), String> {
         if let Some(e) = failed {
             return Err(format!("blend pipeline: {e}"));
         }
-        let sizes = [vk::DescriptorPoolSize::default()
-            .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .descriptor_count(count * SLOTS as u32)];
+        let sizes = [
+            vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(count * SLOTS as u32),
+            vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::INLINE_UNIFORM_BLOCK)
+                .descriptor_count(block * SLOTS as u32),
+        ];
+        let mut inline = vk::DescriptorPoolInlineUniformBlockCreateInfo::default()
+            .max_inline_uniform_block_bindings(SLOTS as u32);
         let descriptors = dev
             .create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
                     .max_sets(SLOTS as u32)
-                    .pool_sizes(&sizes),
+                    .pool_sizes(&sizes)
+                    .push_next(&mut inline),
                 None,
             )
             .map_err(err("descriptor pool"))?;
@@ -2140,8 +2207,12 @@ unsafe fn build(gpu: &Gpu) -> Result<(Blend, Ring), String> {
 }
 
 #[cfg(test)]
+mod on_gpu;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use pf_vr_proto::shape::FLAT;
 
     fn close(a: [f32; 4], b: [f32; 4]) -> bool {
         // q and -q are one rotation.
@@ -2680,6 +2751,7 @@ mod tests {
                     image,
                     memory,
                     view,
+                    size: [64.0, 32.0],
                     format,
                     srgb_codes,
                     wait: Mutex::new(Wait::Missing),
@@ -2744,7 +2816,7 @@ mod tests {
     ///
     /// # Safety
     /// The device is live; `record` records only into the buffer it is given.
-    unsafe fn run_once(gpu: &Gpu, record: impl FnOnce(vk::CommandBuffer)) {
+    pub unsafe fn run_once(gpu: &Gpu, record: impl FnOnce(vk::CommandBuffer)) {
         let dev = &gpu.dev;
         // SAFETY: per the contract; everything made here is destroyed before the return.
         unsafe {
@@ -2771,7 +2843,7 @@ mod tests {
         }
     }
 
-    fn colour_range() -> vk::ImageSubresourceRange {
+    pub fn colour_range() -> vk::ImageSubresourceRange {
         vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)

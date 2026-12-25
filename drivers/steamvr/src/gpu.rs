@@ -90,11 +90,14 @@ impl Gpu {
                 .iter()
                 .any(|e| e.extension_name_as_c_str() == Ok(name))
         };
-        if let Some(missing) = DEVICE_EXTENSIONS.iter().find(|n| !has(n)) {
+        // A software device in a test has no lent buffers; it blends without their extension.
+        let missing = DEVICE_EXTENSIONS.iter().find(|n| !has(n));
+        if let Some(missing) = missing.filter(|_| !cfg!(test)) {
             return Err(format!("vulkan device lacks {}", missing.to_string_lossy()));
         }
         let foreign = has(ash::ext::queue_family_foreign::NAME);
-        let mut names: Vec<_> = DEVICE_EXTENSIONS.iter().map(|n| n.as_ptr()).collect();
+        let there = DEVICE_EXTENSIONS.iter().filter(|n| has(n));
+        let mut names: Vec<_> = there.map(|n| n.as_ptr()).collect();
         if foreign {
             names.push(ash::ext::queue_family_foreign::NAME.as_ptr());
         }
@@ -127,7 +130,9 @@ impl Gpu {
             }
             let queues = [queue];
             let mut v12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
-            let mut v13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
+            let mut v13 = vk::PhysicalDeviceVulkan13Features::default()
+                .dynamic_rendering(true)
+                .inline_uniform_block(true);
             let features = vk::PhysicalDeviceFeatures::default()
                 .shader_sampled_image_array_dynamic_indexing(true);
             let names = if class.is_some() {
@@ -251,12 +256,13 @@ impl Drop for Gpu {
     }
 }
 
-/// How much a device type is worth: a discrete GPU first, never a software one.
+/// How much a device type is worth: a discrete GPU first, never a software one but in a test.
 fn rank(ty: vk::PhysicalDeviceType) -> Option<u8> {
     match ty {
         vk::PhysicalDeviceType::DISCRETE_GPU => Some(3),
         vk::PhysicalDeviceType::INTEGRATED_GPU => Some(2),
         vk::PhysicalDeviceType::VIRTUAL_GPU => Some(1),
+        vk::PhysicalDeviceType::CPU if cfg!(test) => Some(0),
         _ => None,
     }
 }

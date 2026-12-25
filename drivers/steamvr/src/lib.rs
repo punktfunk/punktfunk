@@ -12,6 +12,8 @@ mod controller;
 mod driver;
 #[cfg(target_os = "linux")]
 mod ffi;
+#[cfg(all(test, target_os = "linux"))]
+mod footprint;
 #[cfg(target_os = "linux")]
 mod fov;
 #[cfg(target_os = "linux")]
@@ -22,5 +24,7 @@ mod link;
 mod pose;
 #[cfg(target_os = "linux")]
 mod present;
+#[cfg(target_os = "linux")]
+mod squeeze;
 #[cfg(target_os = "linux")]
 mod sync;
