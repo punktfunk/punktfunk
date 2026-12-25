@@ -12,7 +12,7 @@ use super::timers::{Timer, Timers};
 use crate::library::LibraryShared;
 use crate::model::{
     AppUpdate, BtAdapter, ConsoleShared, HiddenAnswer, HideAnswer, HostRow, LicenseSection,
-    PadTestState,
+    PadTestState, ProfilesAnswer, SeatWake,
 };
 use crate::screens::home::{HOST_GROUPING_KEY, HOST_SORT_KEY};
 use crate::store::{Seen, SettingsStore};
@@ -46,6 +46,17 @@ pub(crate) enum Event {
     /// What the profile of the hidden shelf on top hides.
     HiddenList(HiddenAnswer),
     Hide(HideAnswer),
+    /// The wake of profile `id`'s seat on host `fp` did not start it.
+    Woken {
+        fp: String,
+        id: String,
+        answer: SeatWake,
+    },
+    /// What host `fp` lists of its profiles, for somebody who waits for it.
+    Profiles {
+        fp: String,
+        answer: ProfilesAnswer,
+    },
     /// A profile's picture, as the host at `url` encoded it.
     Avatar {
         url: String,
@@ -110,9 +121,15 @@ impl Events {
     }
 
     /// Reads every slot once. `scans` says whether the board's search is worth renewing with the
-    /// adapter in that state. The order is the one the shell acts in: the settings before the hosts
-    /// they arrange, the hosts before whatever is about one of them.
-    pub(crate) fn sync(&mut self, now: &Now, scans: impl FnOnce(BtAdapter) -> bool) {
+    /// adapter in that state, and `wanted` whether somebody waits for that host's profiles. The
+    /// order is the one the shell acts in: the settings before the hosts they arrange, the hosts
+    /// before whatever is about one of them.
+    pub(crate) fn sync(
+        &mut self,
+        now: &Now,
+        scans: impl FnOnce(BtAdapter) -> bool,
+        wanted: impl Fn(&str) -> bool,
+    ) {
         let fresh = now.store.load_if_changed(&mut self.settings);
         let settings = fresh.as_ref().unwrap_or(now.settings);
         let look = self.look_moved(settings);
@@ -133,6 +150,15 @@ impl Events {
         }
         let hides = now.console.take_hide_answers();
         self.queue.extend(hides.into_iter().map(Event::Hide));
+        // A wake that did not work ends the wait that a list would go on with.
+        let woken = now.console.take_seat_wake();
+        self.queue
+            .extend(woken.map(|(fp, id, answer)| Event::Woken { fp, id, answer }));
+        let listed = now.console.take_wanted_profiles(wanted).into_iter();
+        self.queue
+            .extend(listed.map(|(fp, answer)| Event::Profiles { fp, answer }));
+        // Pictures decoded since the last call are there for whoever draws them next.
+        crate::widgets::avatar::adopt_pictures();
         let pictures = now.console.take_avatars().into_iter();
         self.queue
             .extend(pictures.map(|(url, bytes)| Event::Avatar { url, bytes }));
@@ -163,6 +189,16 @@ impl Events {
 
     pub(crate) fn armed(&self, timer: Timer) -> bool {
         self.timers.armed(timer)
+    }
+
+    /// Drops the word on a seat that an earlier wake left, for a wait that begins now.
+    pub(crate) fn drop_seat_wake(&self, console: &ConsoleShared) {
+        console.take_seat_wake();
+    }
+
+    /// Drops the list of profiles that an earlier ask of host `fp` left, for one that begins now.
+    pub(crate) fn drop_profiles(&self, console: &ConsoleShared, fp: &str) {
+        console.take_profiles(fp);
     }
 
     /// Has the next [`Self::sync`] take the host list for read as it stands, and says what was read
@@ -274,7 +310,7 @@ mod tests {
                 ordering: self.waits,
             };
             let scans = |adapter| self.waits && adapter == BtAdapter::On;
-            self.events.sync(&now, scans);
+            self.events.sync(&now, scans, |fp| fp == "aa11");
             std::iter::from_fn(|| self.events.next(0.0))
                 .map(name)
                 .collect()
@@ -296,6 +332,8 @@ mod tests {
             Event::Licenses(_) => "Licenses",
             Event::HiddenList(_) => "HiddenList",
             Event::Hide(_) => "Hide",
+            Event::Woken { .. } => "Woken",
+            Event::Profiles { .. } => "Profiles",
             Event::Avatar { .. } => "Avatar",
             Event::Shelf => "Shelf",
             Event::Downloads(_) => "Downloads",
@@ -307,7 +345,7 @@ mod tests {
     #[test]
     fn a_slot_is_an_event_only_when_it_holds_something_new() {
         type Write = fn(&mut Bed);
-        let rows: [(&str, Write, &[&str]); 13] = [
+        let rows: [(&str, Write, &[&str]); 15] = [
             ("nothing new", |_| {}, &[]),
             (
                 "another host list",
@@ -361,6 +399,19 @@ mod tests {
                     b.console.set_avatar("/b", vec![2]);
                 },
                 &["Avatar", "Avatar"],
+            ),
+            (
+                "a seat that was not woken",
+                |b| b.console.set_seat_wake("aa11", "kid", SeatWake::Refused),
+                &["Woken"],
+            ),
+            (
+                "the profiles of the one host somebody asked",
+                |b| {
+                    b.console.set_profiles("aa11", ProfilesAnswer::NoProfiles);
+                    b.console.set_profiles("bb22", ProfilesAnswer::NoProfiles);
+                },
+                &["Profiles"],
             ),
             (
                 "a download",

@@ -3,8 +3,8 @@
 
 use super::profile_gate::listed;
 use super::*;
+use crate::core::seat::SEAT_POLL;
 use crate::model::ProfilesAnswer;
-use crate::shell::connect::SEAT_POLL;
 use pf_client_core::connect::ConnectOutcome as O;
 use pf_client_core::console::SessionPhase;
 use pf_client_core::profiles::SeatState;

@@ -10,12 +10,13 @@
 use crate::anim::{springs, Spring};
 use crate::core::order::{self, Order};
 use crate::core::status::{self, Status};
-use crate::core::{Effect, Event, Events, Now, Timer};
+pub(crate) use crate::core::ToastKind;
+use crate::core::{seat, Effect, Event, Events, Now, Timer};
 use crate::glyphs::GlyphStyle;
 use crate::library::LibraryShared;
 use crate::model::{
     BtAdapter, ConsoleBus, ConsoleCmd, ConsoleShared, HideAnswer, HostRow, PadTestState, PairPhase,
-    PairStatus, SpeedPhase, SpeedStatus, WakeStatus,
+    PairStatus, ProfilesAnswer, SpeedPhase, SpeedStatus, WakeStatus,
 };
 use crate::platform::Platform;
 #[cfg(test)]
@@ -40,7 +41,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub(crate) mod backdrop;
-mod connect;
+pub(crate) mod connect;
 mod overlays;
 mod render;
 
@@ -164,16 +165,6 @@ enum Motion {
         spring: Spring,
         from: Tab,
     },
-}
-
-/// Toast severity: mark plus hairline. Error is the one kind that must not
-/// take its colour from the palette.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToastKind {
-    Info,
-    Success,
-    /// Failure. Colour is fixed: a pale field's accent can be mint or orange.
-    Error,
 }
 
 /// Mark ahead of toast text. Geometric on purpose: glyph art is Skia paths
@@ -775,19 +766,18 @@ impl Shell {
     /// draws no frame (a title playing here) calls it on its own.
     pub(crate) fn sync(&mut self) {
         let mut events = std::mem::take(&mut self.events);
-        events.sync(&self.now(), |adapter| self.scans(adapter));
+        let scans = |adapter| self.scans(adapter);
+        let asked = self.profiles.asked();
+        let wanted = |fp: &str| self.waits_on_profiles(fp) || asked.iter().any(|f| f == fp);
+        events.sync(&self.now(), scans, wanted);
         self.events = events;
         while let Some(event) = self.events.next(self.t()) {
             self.on(event);
         }
-        self.feed_top();
         self.sync_pair();
         self.open_first_paired_library();
         self.sync_wake();
         self.tick_asking();
-        self.tick_seat_wait();
-        self.collect_profiles();
-        self.collect_pictures();
         self.home_shelf();
         self.games_follow_pick();
         self.hold_once_listed();
@@ -830,6 +820,7 @@ impl Shell {
                 self.hosts = hosts;
                 home::arrange(&mut self.hosts, &self.settings);
                 self.catch_up();
+                self.ask_pictures();
             }
             Event::Notice(text) => self.show_toast(text),
             Event::DeviceCode(code) => self.device.code = Some(code),
@@ -859,6 +850,10 @@ impl Shell {
             }
             Event::Hide(answer) => self.apply_hide(answer),
             Event::Avatar { url, bytes } => crate::widgets::avatar::offer_picture(url, bytes),
+            Event::Woken { fp, id, answer } => {
+                self.seat_step(seat::Event::Woken { fp, id, answer });
+            }
+            Event::Profiles { fp, answer } => self.learn_profiles(&fp, answer),
             Event::Shelf => self.status_step(status::Event::Shelf),
             Event::Downloads(some) => self.status_step(status::Event::Downloads(some)),
             Event::Due(timer) => self.due(timer),
@@ -874,6 +869,7 @@ impl Shell {
             }
             Timer::TestLeave => self.tell_test(None),
             Timer::OwnOrder => self.order_step(order::Event::OwnOver),
+            Timer::SeatPoll => self.seat_step(seat::Event::PollDue),
             Timer::StatusPoll => self.status_step(status::Event::RestOver),
             Timer::StatusEnd => self.status_step(status::Event::EndOver),
         }
@@ -886,6 +882,11 @@ impl Shell {
             match effect {
                 Effect::Send(cmd) => self.send_cmd(cmd),
                 Effect::After(timer, secs) => self.events.arm(timer, self.t() + secs),
+                Effect::Toast(kind, text) => self.show_toast_kind(text, kind),
+                Effect::Dial(intent) => self.dial(*intent, None),
+                Effect::Prompt(intent, error) => self.prompt_unlock(*intent, error),
+                Effect::DropSeatWake => self.events.drop_seat_wake(&self.console),
+                Effect::DropProfiles(fp) => self.events.drop_profiles(&self.console, &fp),
                 Effect::ShowOrder if !order => {
                     let order = crate::screens::change_order::ChangeOrderScreen;
                     self.push_screen(Screen::ChangeOrder(crate::view::Hosted::of(order)));
@@ -983,23 +984,23 @@ impl Shell {
         self.apply(fx);
     }
 
-    /// Gives the top screen the profiles it waits for.
-    fn feed_top(&mut self) {
-        let answer = match self.stack.last() {
-            Some(Screen::Profiles(p)) if p.waiting() => self.console.take_profiles(p.fp_hex()),
-            _ => None,
-        };
-        if let (Some(answer), Some(Screen::Profiles(p))) = (answer, self.stack.last()) {
-            self.profiles.learn(p.fp_hex(), &answer);
-            let mut fx = crate::screens::Outbox::default();
-            if let (mut ctx, Screen::Profiles(p)) = self.ctx_and_top() {
-                p.tell(
-                    crate::screens::profiles::Msg::Answer(answer),
-                    &mut ctx,
-                    &mut fx,
-                );
+    /// A host's list of profiles goes into the book, and to whoever waits for it: the screen on
+    /// top first, then a connect. The list may show pictures nobody has asked for yet.
+    fn learn_profiles(&mut self, fp: &str, answer: ProfilesAnswer) {
+        self.profiles.learn(fp, &answer);
+        self.ask_pictures();
+        match self.stack.last() {
+            Some(Screen::Profiles(p)) if p.waiting() && p.fp_hex() == fp => {
+                let mut fx = Outbox::default();
+                if let (mut ctx, Screen::Profiles(p)) = self.ctx_and_top() {
+                    let answer = crate::screens::profiles::Msg::Answer(answer);
+                    p.tell(answer, &mut ctx, &mut fx);
+                }
+                self.apply(fx);
             }
-            self.apply(fx);
+            _ if !self.waits_on_profiles(fp) => {}
+            _ if self.connect.asking().is_some() => self.asked(Some(answer)),
+            _ => self.seat_step(seat::Event::Listed(answer)),
         }
     }
 
@@ -1993,7 +1994,7 @@ impl Shell {
     fn apply(&mut self, fx: Outbox) {
         for cmd in fx.cmds {
             if let ConsoleCmd::FetchProfiles { fp_hex, .. } = &cmd {
-                self.console.take_profiles(fp_hex);
+                self.events.drop_profiles(&self.console, fp_hex);
                 self.profiles.ask(fp_hex);
             }
             self.send_cmd(cmd);

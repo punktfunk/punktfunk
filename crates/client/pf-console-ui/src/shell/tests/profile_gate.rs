@@ -1,8 +1,9 @@
 //! The profile check before a dial (`profiles-and-seats.md` §10.1), through the shell.
 
 use super::*;
+use crate::core::seat::SEAT_POLL;
 use crate::model::ProfilesAnswer;
-use crate::shell::connect::{ASKING_CARD_AFTER, PROFILES_WAIT, SEAT_POLL};
+use crate::shell::connect::{ASKING_CARD_AFTER, PROFILES_WAIT};
 use pf_client_core::profiles::{ListedProfile, ProfilePick, Seat, SeatState};
 
 pub(super) fn listed(ids: &[(&str, &str)]) -> ProfilesAnswer {
@@ -557,7 +558,7 @@ fn a_picture_is_asked_for_once_until_the_host_lists_again() {
     };
     rows[0].avatar = Some("/own?v=1".into());
     rows[1].avatar = Some("/kid?v=1".into());
-    s.profiles.learn("aa11", &ProfilesAnswer::Listed(rows));
+    console.set_profiles("aa11", ProfilesAnswer::Listed(rows));
     s.sync();
     let mut asked = pictures_asked(&bus);
     asked.sort();
@@ -565,7 +566,8 @@ fn a_picture_is_asked_for_once_until_the_host_lists_again() {
 
     console.set_avatar("/kid?v=1", vec![1, 2, 3]);
     s.sync();
-    s.profiles.learn("aa11", &listed(&[("own", "Ben")]));
+    s.profiles.ask("aa11");
+    console.set_profiles("aa11", listed(&[("own", "Ben")]));
     s.sync();
     assert!(pictures_asked(&bus).is_empty());
 }

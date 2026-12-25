@@ -3,14 +3,13 @@
 
 use super::{Shell, Takeover, ToastKind};
 use crate::anim::Spring;
-use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer, SeatWake};
+use crate::core::seat::{self, SeatWait};
+use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
 use crate::screens::{ConnectIntent, Nav, ProfileAsk, Screen, Seated};
 use pf_client_core::connect::{ConnectAttempt, ConnectOutcome, ExitRoute, HostTarget};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::library::LocalLaunch;
-use pf_client_core::profiles::{
-    self, seat_gate, Ask, ListedProfile, ProfilePick, Relisted, SeatGate, UnlockNeed,
-};
+use pf_client_core::profiles::{self, Ask, ListedProfile, ProfilePick, Relisted, UnlockNeed};
 use pf_client_core::trust::KnownHost;
 use pf_client_core::unlock::{self, Gate, Pending};
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
@@ -18,7 +17,7 @@ use skia_safe::Rect;
 
 /// One connect from the press to the stream, one phase at a time.
 #[derive(Default)]
-pub(super) enum Connect {
+pub(crate) enum Connect {
     #[default]
     Idle,
     /// Waiting on the box's profile list; `card` is the connect card a slow list puts up.
@@ -99,7 +98,7 @@ impl Connect {
         }
     }
 
-    pub(super) fn seat_wait(&self) -> Option<&SeatWait> {
+    pub(crate) fn seat_wait(&self) -> Option<&SeatWait> {
         match self {
             Connect::SeatWait(w) => Some(w),
             _ => None,
@@ -171,7 +170,7 @@ pub(super) struct Dialed {
 }
 
 /// A connect waiting on its box's profile list (§10.1) before it dials.
-pub(super) struct Asking {
+pub(crate) struct Asking {
     pub(super) intent: ConnectIntent,
     pub(super) ask: ProfileAsk,
     pub(super) since: f64,
@@ -186,26 +185,7 @@ pub(super) const PROFILES_WAIT: f64 = 3.0;
 /// A list slower than this puts the connect card up; a fast one shows nothing.
 pub(super) const ASKING_CARD_AFTER: f64 = 0.25;
 
-/// A connect waiting for its profile's seat to come up (§9.2). There is no timeout: Back is
-/// the way out.
-pub(super) struct SeatWait {
-    pub(super) intent: ConnectIntent,
-    pub(super) mgmt: u16,
-    /// The profile's id and name, for the poll and the title.
-    pub(super) id: String,
-    pub(super) name: String,
-    /// The progress line the host last gave.
-    pub(super) detail: Option<String>,
-    /// When the list was last asked for.
-    pub(super) polled: f64,
-    /// Takeover fade-in, 0 → 1.
-    pub(super) appear: f64,
-}
-
-/// [`pf_client_core::profiles::SEAT_POLL`] on this file's seconds clock.
-pub(super) const SEAT_POLL: f64 = pf_client_core::profiles::SEAT_POLL.as_secs_f64();
-
-pub(super) struct Connecting {
+pub(crate) struct Connecting {
     /// The host's name; `None` for a redial no connect raised, which the card words without it.
     pub(super) title: Option<String>,
     pub(super) appear: f64,
@@ -223,7 +203,7 @@ pub(super) struct Connecting {
 /// Where the launch hold asks after its title: the shelf's host, on the
 /// management lane the shelf already reads `/status` from.
 #[derive(Clone)]
-pub(super) struct LaunchHost {
+pub(crate) struct LaunchHost {
     pub(super) id: String,
     pub(super) addr: String,
     pub(super) mgmt: u16,
@@ -243,7 +223,7 @@ pub(super) struct LaunchHost {
 /// FROM — and holding from there means the launcher is never seen at all.
 /// Replaces the [`Connecting`] card for a game launch; the two would otherwise
 /// be two takeovers for one act.
-pub(super) struct Launching {
+pub(crate) struct Launching {
     pub(super) host: LaunchHost,
     pub(super) title: String,
     /// `PC · 2024 · Steam` — where the host filed it, in the order a player scans it.
@@ -314,7 +294,7 @@ impl Launching {
 /// until the title ends, or until focus comes back after leaving: then `card` offers End
 /// game, and the next focus loss lets go again. Focus alone decides nothing; under gamescope
 /// it never moves.
-pub(super) struct PlayingHere {
+pub(crate) struct PlayingHere {
     /// The hold it came from: the host and title it keeps asking after.
     pub(super) hold: Launching,
     /// Focus left the console while the title ran.
@@ -992,7 +972,7 @@ impl Shell {
             self.set_connecting(Some(intent.title.clone()));
         }
         // An answer left from an earlier ask is not this one's.
-        self.console.take_profiles(&intent.fp_hex);
+        self.events.drop_profiles(&self.console, &intent.fp_hex);
         self.send_cmd(ConsoleCmd::FetchProfiles {
             addr: intent.addr.clone(),
             mgmt: ask.mgmt,
@@ -1012,26 +992,30 @@ impl Shell {
         self.connect = Connect::Asking { ask, card };
     }
 
-    /// The asking connect, once its list lands or [`PROFILES_WAIT`] passes. A refused pick being
-    /// retried is read against the list first ([`profiles::relist`]). A host another side plays
-    /// on is joined unless the list offers a second seat ([`profiles::second_seat`]), and then
-    /// the picker opens with no pick applied. Otherwise who plays is core's [`profiles::ask`]
-    /// over the card's remembered pick: a late or failed list dials as that pick, and the picker
-    /// opens where the list leaves the choice open.
+    /// While a connect asks: its card after [`ASKING_CARD_AFTER`], and [`PROFILES_WAIT`] at most.
     pub(super) fn tick_asking(&mut self) {
         let t = self.t();
         let Connect::Asking { ask: a, card } = &self.connect else {
             return;
         };
-        let answer = self.console.take_profiles(&a.intent.fp_hex);
         let waited = t - a.since;
-        if answer.is_none() && waited < PROFILES_WAIT {
+        if waited < PROFILES_WAIT {
             if waited >= ASKING_CARD_AFTER && card.is_none() {
                 let title = a.intent.title.clone();
                 self.set_connecting(Some(title));
             }
             return;
         }
+        self.asked(None);
+    }
+
+    /// The asking connect, once its list is there or its time is over. A refused pick being
+    /// retried is read against the list first ([`profiles::relist`]). A host another side plays
+    /// on is joined unless the list offers a second seat ([`profiles::second_seat`]), and then
+    /// the picker opens with no pick applied. Otherwise who plays is core's [`profiles::ask`]
+    /// over the card's remembered pick: a late or failed list dials as that pick, and the picker
+    /// opens where the list leaves the choice open.
+    pub(super) fn asked(&mut self, answer: Option<ProfilesAnswer>) {
         let Connect::Asking { ask: a, .. } = std::mem::take(&mut self.connect) else {
             return;
         };
@@ -1041,9 +1025,6 @@ impl Shell {
             relist,
             ..
         } = *a;
-        if let Some(answer) = &answer {
-            self.profiles.learn(&intent.fp_hex, answer);
-        }
         let fetched = match answer {
             Some(ProfilesAnswer::Listed(l)) => Some(Some(l)),
             Some(ProfilesAnswer::NoProfiles) => Some(None),
@@ -1160,24 +1141,11 @@ impl Shell {
         }
     }
 
-    /// Answers to asks nothing waits on go into the book.
-    pub(super) fn collect_profiles(&mut self) {
-        for fp in self.profiles.asked().to_vec() {
-            if self.waits_on_profiles(&fp) {
-                continue;
-            }
-            if let Some(answer) = self.console.take_profiles(&fp) {
-                self.profiles.learn(&fp, &answer);
-            }
-        }
-    }
-
-    /// Shows the pictures decoded since, and asks for those a paired host shows and nobody has.
-    pub(super) fn collect_pictures(&mut self) {
+    /// Asks for the pictures that a paired host shows and nobody has asked for.
+    pub(super) fn ask_pictures(&mut self) {
         if !self.profiles.asks() {
             return;
         }
-        crate::widgets::avatar::adopt_pictures();
         for h in self.hosts.iter().filter(|h| h.paired) {
             for url in self.profiles.pictures_to_ask(h) {
                 self.bus.send(ConsoleCmd::FetchAvatar {
@@ -1191,7 +1159,7 @@ impl Shell {
     }
 
     /// A connect, a seat wait or the screen on top takes `fp`'s next answer.
-    fn waits_on_profiles(&self, fp: &str) -> bool {
+    pub(super) fn waits_on_profiles(&self, fp: &str) -> bool {
         self.connect.asking().is_some_and(|a| a.intent.fp_hex == fp)
             || self
                 .connect
@@ -1200,105 +1168,17 @@ impl Shell {
             || matches!(self.stack.last(), Some(Screen::Profiles(p)) if p.waiting() && p.fp_hex() == fp)
     }
 
-    /// The picked profile's seat decides the dial (§9.2): dial now, wake a stopped seat, or
-    /// wait for a starting one. An unavailable seat says why and does not dial. A locked
-    /// profile's password comes before its dial.
-    fn dial_when_seated(&mut self, mut intent: ConnectIntent) {
-        let Some(Seated { row, mgmt }) = intent.seat.take() else {
-            return self.dial(intent, None);
-        };
-        let detail = match seat_gate(&row) {
-            SeatGate::Dial => return self.dial_or_prompt(intent, Some(&row)),
-            SeatGate::Refuse(line) => return self.show_toast_kind(line, ToastKind::Error),
-            SeatGate::Wake => {
-                self.console.take_seat_wake();
-                self.send_cmd(ConsoleCmd::WakeProfile {
-                    addr: intent.addr.clone(),
-                    mgmt,
-                    fp_hex: intent.fp_hex.clone(),
-                    id: row.id.clone(),
-                });
-                None
-            }
-            SeatGate::Wait { detail } => detail,
-        };
-        // An answer left from an earlier ask is not this wait's.
-        self.console.take_profiles(&intent.fp_hex);
-        self.connect = Connect::SeatWait(SeatWait {
-            intent,
-            mgmt,
-            id: row.id,
-            name: row.display_name,
-            detail,
-            polled: self.t(),
-            appear: self.field_up,
+    /// Who plays is settled: the picked profile's seat decides the dial (`core/seat.rs`).
+    fn dial_when_seated(&mut self, intent: ConnectIntent) {
+        self.seat_step(seat::Event::Picked {
+            intent: Box::new(intent),
+            field_up: self.field_up,
         });
     }
 
-    /// While a seat comes up: read the profile list every [`SEAT_POLL`] seconds. `ready` or
-    /// `occupied` dials. `unavailable`, a wake that did not start the seat, or a list without
-    /// the profile says why and stops, as core's seat watch does; the card's pick stays. A failed
-    /// read waits for the next.
-    pub(super) fn tick_seat_wait(&mut self) {
-        if self.connect.seat_wait().is_none() {
-            return;
-        }
-        let Connect::SeatWait(mut w) = std::mem::take(&mut self.connect) else {
-            return;
-        };
-        let wake = (self.console.take_seat_wake())
-            .filter(|(fp, id, _)| *fp == w.intent.fp_hex && *id == w.id);
-        if let Some((.., wake)) = wake {
-            let line = match wake {
-                SeatWake::Refused => pf_l10n::host::apierr_device_not_allowed_to_wake_seat().into(),
-                SeatWake::Failed(why) => pf_l10n::client::profile_wake_failed(&w.name, why),
-            };
-            return self.show_toast_kind(line, ToastKind::Error);
-        }
-        let answer = self.console.take_profiles(&w.intent.fp_hex);
-        if let Some(answer) = &answer {
-            self.profiles.learn(&w.intent.fp_hex, answer);
-        }
-        let listed = match answer {
-            Some(ProfilesAnswer::Listed(listed)) => Some(listed),
-            Some(ProfilesAnswer::NoProfiles) => Some(Vec::new()),
-            Some(ProfilesAnswer::Failed(_)) | None => None,
-        };
-        if let Some(listed) = listed {
-            let Some(row) = listed.iter().find(|p| p.id == w.id) else {
-                let line = pf_l10n::client::profile_gone(&w.name);
-                return self.show_toast_kind(line, ToastKind::Error);
-            };
-            match seat_gate(row) {
-                SeatGate::Dial => return self.dial_or_prompt(w.intent, Some(row)),
-                SeatGate::Refuse(line) => return self.show_toast_kind(line, ToastKind::Error),
-                SeatGate::Wait { detail } => w.detail = detail,
-                SeatGate::Wake => {}
-            }
-        }
-        let now = self.t();
-        if now - w.polled >= SEAT_POLL {
-            w.polled = now;
-            self.send_cmd(ConsoleCmd::FetchProfiles {
-                addr: w.intent.addr.clone(),
-                mgmt: w.mgmt,
-                fp_hex: w.intent.fp_hex.clone(),
-            });
-        }
-        self.connect = Connect::SeatWait(w);
-    }
-
-    /// Dial `intent`, whose profile is `row` as the box listed it: first the password or PIN
-    /// prompt, where the profile needs one and this host carries it. The console holds no
-    /// device key.
-    fn dial_or_prompt(&mut self, intent: ConnectIntent, row: Option<&ListedProfile>) {
-        match row {
-            Some(row) if self.prompts_unlock => match unlock::before_dial(row.unlock, false) {
-                Gate::Prompt { error } => self.prompt_unlock(intent, error),
-                Gate::Dial | Gate::Key => self.dial(intent, None),
-            },
-            _ => self.dial(intent, None),
-        }
+    pub(super) fn seat_step(&mut self, event: seat::Event) {
+        let effects = seat::step(&mut self.connect, event, self.prompts_unlock);
+        self.carry_out(effects);
     }
 
     /// The prompt for `intent`'s profile, `error` under its field: its PIN where its box lists

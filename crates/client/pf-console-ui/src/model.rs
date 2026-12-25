@@ -812,6 +812,17 @@ impl ConsoleShared {
         self.own.lock().unwrap().profiles.remove(fp_hex)
     }
 
+    /// The answers of the hosts whose fingerprint is `wanted`, taken.
+    pub(crate) fn take_wanted_profiles(
+        &self,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Vec<(String, ProfilesAnswer)> {
+        let held = &mut self.own.lock().unwrap().profiles;
+        let fps: Vec<String> = held.keys().filter(|fp| wanted(fp)).cloned().collect();
+        let take = |fp: String| held.remove(&fp).map(|answer| (fp, answer));
+        fps.into_iter().filter_map(take).collect()
+    }
+
     /// The wake of profile `id`'s seat on the host pinned as `fp_hex` did not start it. A
     /// started seat sends nothing: the shell's poll sees it come up.
     pub fn set_seat_wake(&self, fp_hex: &str, id: &str, answer: SeatWake) {

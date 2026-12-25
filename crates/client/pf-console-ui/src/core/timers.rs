@@ -17,6 +17,8 @@ pub(crate) enum Timer {
     StatusPoll,
     /// The host has had time to close what the last stream played.
     StatusEnd,
+    /// The profiles are read again for a seat that comes up.
+    SeatPoll,
 }
 
 /// The waits that run, each with the time it ends at.

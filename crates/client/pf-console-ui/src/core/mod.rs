@@ -12,22 +12,56 @@
 //! `scripts/ci/check-console-layers.sh` fails on one that does.
 
 pub(crate) mod order;
+pub(crate) mod seat;
 pub(crate) mod status;
 mod sync;
 mod timers;
 
 use crate::model::ConsoleCmd;
+use crate::screens::ConnectIntent;
 
 pub(crate) use sync::{Event, Events, Now};
 pub(crate) use timers::Timer;
 
 /// What a step has the shell do.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) enum Effect {
     Send(ConsoleCmd),
+    Toast(ToastKind, String),
     /// The timer ends this many seconds from now, whenever it was to end before.
     After(Timer, f64),
     /// Change order's screen opens over what shows, or closes.
     ShowOrder,
     CloseOrder,
+    /// The connect dials as it stands.
+    Dial(Box<ConnectIntent>),
+    /// The password or PIN prompt for the connect's profile, with a line under its field.
+    Prompt(Box<ConnectIntent>, Option<String>),
+    /// What a wake of a seat, or an ask for this host's profiles, left untaken is dropped.
+    DropSeatWake,
+    DropProfiles(String),
+}
+
+impl Effect {
+    pub(crate) fn error(line: String) -> Effect {
+        Effect::Toast(ToastKind::Error, line)
+    }
+}
+
+/// By what they say of themselves: a [`ConnectIntent`] has no other equality.
+#[cfg(test)]
+impl PartialEq for Effect {
+    fn eq(&self, other: &Effect) -> bool {
+        format!("{self:?}") == format!("{other:?}")
+    }
+}
+
+/// Toast severity: mark plus hairline. Error is the one kind that must not
+/// take its colour from the palette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToastKind {
+    Info,
+    Success,
+    /// Failure. Colour is fixed: a pale field's accent can be mint or orange.
+    Error,
 }

@@ -3,9 +3,10 @@
 
 use super::launch_hold::{intent, on_shelf};
 use super::*;
+use crate::core::seat::SeatWait;
 use crate::glyphs::HintKey;
 use crate::pointer::{Pointer, PointerKind};
-use crate::shell::connect::{Asking, SeatWait};
+use crate::shell::connect::Asking;
 use crate::theme::Fonts;
 use pf_client_core::library::{DownloadProgress, LaunchVerdict, LocalLaunch, RunningGame};
 
@@ -62,7 +63,6 @@ fn seat(s: &mut Shell) {
         id: "kid".into(),
         name: "Kid".into(),
         detail: None,
-        polled: s.t(),
         appear: 0.0,
     });
 }
