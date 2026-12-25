@@ -23,6 +23,7 @@ mod typing;
 pub(crate) use blurb::Blurb;
 pub(crate) use foot::Foot;
 pub(crate) use key_tray::{named, KeyTray, Named};
+pub use keyboard::KeyMsg;
 pub(crate) use keyboard::Keyboard;
 pub(crate) use list::List;
 #[allow(unused_imports)] // No screen names the props.

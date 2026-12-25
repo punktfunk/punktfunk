@@ -7,6 +7,7 @@ use crate::el::{El, Id, Tree};
 use crate::pointer::Pointer;
 use crate::theme::{corner, fill, stroke, Fonts, Frame, PanelStroke, Tone, Type, W};
 use crate::theme::{ACCENT, TRAY_FILL};
+use crate::view::kit::KeyMsg;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Color4f, Paint, PathBuilder, RRect, Rect};
 
@@ -57,14 +58,6 @@ pub fn permits(charset: Charset, ch: char) -> bool {
         Charset::Hostname => !ch.is_whitespace(),
         Charset::Digits => ch.is_ascii_digit(),
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum KeyMsg {
-    None,
-    Type(char),
-    Backspace,
-    Done,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

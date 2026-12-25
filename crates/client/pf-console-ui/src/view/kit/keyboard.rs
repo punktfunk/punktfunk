@@ -14,13 +14,23 @@ use crate::render::{Look, Painted, Painter};
 use crate::theme::{corner, Fonts, Frame};
 use crate::view::prelude::*;
 use crate::widgets::{across, dot_gutter, draw_key, key_rows, plate, strike};
-use crate::widgets::{Key, KeyMsg, Layer, RowSpec};
+use crate::widgets::{Key, Layer, RowSpec};
 use crate::widgets::{FIT_FLOOR, KEY_GAP, KEY_H, PAD_W, ROW_MAX_W, TRAY_PAD, TRAY_SIDE, TRAY_W};
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Canvas, Rect};
 
 /// Between the list and the tray, and over and under a field's row there.
 pub(super) const SLOT_GAP: f64 = 12.0;
+
+/// What a key of the keyboard asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeyMsg {
+    /// Shift, or the key that swaps the layers.
+    None,
+    Type(char),
+    Backspace,
+    Done,
+}
 
 /// The keyboard and the field's row over it, last in the screen's column and under its list. It
 /// draws nothing while no field is open or the device's own keyboard types. Where no row has the
