@@ -2037,6 +2037,11 @@ impl FormatFacts {
         mirrored: Option<&str>,
     ) -> FormatFacts {
         let owner_format = owner.and_then(|d| d.format);
+        // A mirrored monitor is encoded by the capture worker, which ships with this host.
+        let studio_asked = match mirrored {
+            Some(_) => studio_asked,
+            None => studio_asked.on_own_display(),
+        };
         FormatFacts {
             video_caps: hello.video_caps,
             client_caps: hello.client_caps,

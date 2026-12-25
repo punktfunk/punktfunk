@@ -270,6 +270,7 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
             let app = super::apps::by_id(ls.appid);
             match stream_config(&map, app.as_ref(), ls.owner_fp) {
                 Some(mut cfg) => {
+                    cfg.studio_asked = cfg.studio_asked.on_own_display();
                     if let Err(e) = crate::encode::validate_refresh(cfg.fps) {
                         tracing::warn!(error = %format!("{e:#}"), "RTSP ANNOUNCE — refused maxFPS");
                         return response_status("400 Bad Request", &req.cseq, &[], None);
