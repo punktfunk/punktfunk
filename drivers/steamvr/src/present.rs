@@ -1485,7 +1485,7 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
         }
         if Instant::now() >= report_at {
             report_at = Instant::now() + REPORT_EVERY;
-            report(shared, counts);
+            report(shared, counts).iter().for_each(|l| ffi::log(l));
         }
         let job = match next {
             Ok(job) => job,
@@ -1554,20 +1554,20 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
     }
 }
 
-/// The frame counts and [`Runs::line`], every [`REPORT_EVERY`]. The presents, the worst and
-/// everything from `steamvr` on are since the last line; the other counts are since the driver
-/// started. The scene is the last frame's, by its left eye. Each line stays under 500 characters,
-/// the longest that is known to reach SteamVR's log whole.
-fn report(shared: &Shared, counts: &Counts) {
+/// What the log gets every [`REPORT_EVERY`]: the frame counts, the times of the frame path's own
+/// calls, and [`Runs::line`]. The presents, the scene, the worst and every time are since the last
+/// lines; the other counts are since the driver started. The scene is the last frame's, by its
+/// left eye, and 0x0 when none came. Each line stays under 500 characters, the longest that is
+/// known to reach SteamVR's log whole.
+fn report(shared: &Shared, counts: &Counts) -> [String; 3] {
     let times = |t: &Times| spread(&t.take());
     let copy = counts.copy.take();
-    let ([width, height], [across, down]) = *lock(&counts.scene);
-    ffi::log(&format!(
-        "frames: {} presents, worst {} us, {} over 5 ms, {} dropped, {} held out, \
+    let ([width, height], [across, down]) = std::mem::take(&mut *lock(&counts.scene));
+    let frames = format!(
+        "frames: {} presents, scene {width:.0}x{height:.0} shape {across:.3} {down:.3}, \
+         worst {} us, {} over 5 ms, {} dropped, {} held out, \
          {} overwritten, {} unreached, {} stuck, {} resynced, semaphore waits {} of {}, \
-         steamvr {}, writes {}, copy {}, {} of {} copies over half a refresh, \
-         submit {}, handover {}, postpresent {}, \
-         scene {width:.0}x{height:.0} shape {across:.3} {down:.3}",
+         steamvr {}, writes {}, copy {}, {} of {} copies over half a refresh",
         counts.presents.swap(0, Ordering::Relaxed),
         counts.worst_ns.swap(0, Ordering::Relaxed) / 1000,
         shared.stats.presents_late.load(Ordering::Relaxed),
@@ -1584,11 +1584,14 @@ fn report(shared: &Shared, counts: &Counts) {
         spread(&copy),
         long(&copy, refresh(shared)),
         copy.len(),
+    );
+    let calls = format!(
+        "frame calls: submit {}, handover {}, postpresent {}",
         times(&counts.submit),
         times(&counts.handover),
         times(&counts.post),
-    ));
-    ffi::log(&counts.runs.line());
+    );
+    [frames, calls, counts.runs.line()]
 }
 
 /// Hands a finished copy's buffer to the host and frees its slot.
@@ -2354,6 +2357,58 @@ mod tests {
             "run frame: 0 calls, gaps p50 0 p99 0 max 0 us, \
              new hand reports told within p50 0 p99 0 max 0 us, \
              scene pose predicted ahead p50 0 p99 0 max 0 us"
+        );
+    }
+
+    /// SteamVR's log takes each line whole, with times of 100 ms and more and the counts of weeks.
+    /// The scene stands near the front, and is gone once no frame came since the last lines.
+    #[test]
+    fn the_log_takes_each_line_whole() {
+        let (shared, counts) = (Shared::default(), Counts::default());
+        for n in [
+            &counts.waited,
+            &counts.held_out,
+            &counts.overwritten,
+            &counts.unreached,
+            &counts.stuck,
+            &counts.resynced,
+            &shared.stats.frames_dropped,
+        ] {
+            n.store(9_999_999, Ordering::Relaxed);
+        }
+        let late = &shared.stats.presents_late;
+        late.store(9_999_999, Ordering::Relaxed);
+        counts.presents.store(1440, Ordering::Relaxed);
+        counts.runs.calls.store(1440, Ordering::Relaxed);
+        counts.worst_ns.store(999_999_000, Ordering::Relaxed);
+        *lock(&counts.scene) = ([4362.0, 4152.0], [0.9964, 1.0]);
+        let Counts { runs, .. } = &counts;
+        for t in [
+            &counts.steamvr,
+            &counts.writes,
+            &counts.copy,
+            &counts.submit,
+            &counts.handover,
+            &counts.post,
+            &runs.gaps,
+            &runs.hands,
+            &runs.ahead,
+        ] {
+            (0..1440).for_each(|_| t.add(Duration::from_micros(999_999)));
+        }
+        let lines = report(&shared, &counts);
+        for line in &lines {
+            println!("{} characters: {line}", line.len());
+            assert!(line.len() < 500, "{line}");
+        }
+        let front = "frames: 1440 presents, scene 4362x4152 shape 0.996 1.000, worst 999999 us, ";
+        assert!(lines[0].starts_with(front), "{}", lines[0]);
+        let [frames, calls, _] = report(&shared, &counts);
+        assert!(frames.starts_with("frames: 0 presents, scene 0x0 shape 0.000 0.000, worst 0 us, "));
+        assert_eq!(
+            calls,
+            "frame calls: submit p50 0 p99 0 max 0 us, handover p50 0 p99 0 max 0 us, \
+             postpresent p50 0 p99 0 max 0 us"
         );
     }
 
