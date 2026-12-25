@@ -140,6 +140,11 @@ impl Art {
         }
     }
 
+    /// Whether a poster [`Self::show`] has not put up yet can still come.
+    pub fn may_arrive(&self, game: &GameEntry) -> bool {
+        !game.art.is_empty() && !self.missing.borrow().contains(&game.id)
+    }
+
     fn land(&self, id: String, decoded: Option<Decoded>) {
         self.asked.borrow_mut().remove(&id);
         let pics = self.waiting.borrow_mut().remove(&id).unwrap_or_default();

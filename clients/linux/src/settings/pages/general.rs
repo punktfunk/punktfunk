@@ -19,7 +19,7 @@ use punktfunk_core::hud::{STATS_SCALE_PCTS, UI_SCALE_PCTS};
 use std::rc::Rc;
 
 pub fn general(b: &mut Build, switcher: adw::PreferencesGroup, next: &NextScope) {
-    let mut p = b.page(Page::General, "preferences-system-symbolic");
+    let mut p = b.page(Page::General, "settings");
     // The scope switcher heads the first page: it is about which layer you edit.
     p.page.add(&switcher);
     session(b, &mut p);

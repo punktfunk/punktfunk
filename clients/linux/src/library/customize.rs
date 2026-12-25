@@ -81,12 +81,13 @@ fn fill(list: &gtk::ListBox, store: &Rc<Store>) {
         };
         let up = i.checked_sub(1).map(|j| shown[j].0);
         let down = shown.get(i + 1).map(|(s, _)| *s);
-        row.add_prefix(&mover("chevron-up", client::lib_sections_move_up(), up));
+        // Each prefix goes in front of the last one: up ends up left of down.
         row.add_prefix(&mover(
             "chevron-down",
             client::lib_sections_move_down(),
             down,
         ));
+        row.add_prefix(&mover("chevron-up", client::lib_sections_move_up(), up));
         {
             let store = store.clone();
             row.connect_active_notify(move |r| {

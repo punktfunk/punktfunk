@@ -10,9 +10,9 @@
 //! because `.pf-ring-disc` says so — no per-site colour and no light/dark variants to keep in
 //! step.
 //!
-//! Nothing is baked and nothing is registered: no gresource entry, no icon-theme lookup, no
-//! new dependency. Adding a mark is dropping one SVG in `assets/lucide` and re-running the
-//! script.
+//! A drawn mark is not baked or registered: adding one is dropping its SVG in `assets/lucide`
+//! and re-running the script. Only the marks libadwaita takes by icon name, a tab's and a
+//! status page's, are embedded as symbolic icons ([`icon_name`]).
 
 use gtk::cairo;
 use gtk::prelude::*;
@@ -72,11 +72,46 @@ pub fn row_icon(name: &str) -> gtk::DrawingArea {
 
 /// An icon-only button, the shape [`gtk::Button::from_icon_name`] gives.
 pub fn button(name: &str) -> gtk::Button {
-    gtk::Button::builder().child(&row_icon(name)).build()
+    let button = gtk::Button::builder().child(&row_icon(name)).build();
+    button.add_css_class(IMAGE_BUTTON);
+    button
+}
+
+/// The class that makes a header bar draw a button flat. GTK adds it to a button made from an
+/// icon name, never to one whose child is a drawn mark. Setting a child clears it, so it goes
+/// on after the child.
+pub const IMAGE_BUTTON: &str = "image-button";
+
+/// The marks embedded as symbolic icons (`data/icons`, `pf-ui-*`).
+const SYMBOLIC: &[&str] = &[
+    "eye-off",
+    "gamepad-2",
+    "keyboard",
+    "monitor",
+    "settings",
+    "triangle-alert",
+    "volume-2",
+];
+
+/// The icon name of an embedded mark, for a widget that takes nothing else. Never pass GTK a
+/// name from the desktop's icon theme: a theme without the symbolic version (Breeze has no
+/// `input-gaming-symbolic`) makes GTK draw its full-colour picture instead.
+pub fn icon_name(name: &str) -> String {
+    debug_assert!(SYMBOLIC.contains(&name), "'{name}' is not embedded");
+    format!("pf-ui-{name}-symbolic")
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_symbolic_mark_is_embedded() {
+        let bundle = include_str!("../../data/resources.gresource.xml");
+        for name in super::SYMBOLIC {
+            let file = format!("{}.svg", super::icon_name(name));
+            assert!(bundle.contains(&file), "the gresource does not list {file}");
+        }
+    }
+
     /// Each mark in this list ships. A typo would otherwise be an invisible icon on exactly
     /// one row, which is the kind of thing nobody notices for a release; the shared table's
     /// own test proves the path data itself draws.
@@ -89,6 +124,8 @@ mod tests {
             "gamepad-2",
             "plus",
             "ellipsis",
+            "triangle-alert",
+            "tv",
             pf_client_core::library::DESKTOP_ICON,
         ] {
             assert!(

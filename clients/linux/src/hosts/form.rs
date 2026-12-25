@@ -61,8 +61,9 @@ impl ConnectionRows {
         HostEdit::parse(&self.addr.text(), &self.port.text(), &self.macs.text()).ok()
     }
 
-    /// Re-check on every keystroke, enabling `response` only while the rows parse. The
-    /// handlers hold the widgets weakly: the rows live inside the dialog they re-check.
+    /// Re-check on every keystroke, enabling `response` only while the rows parse. A form
+    /// nobody has typed in shows no error. The handlers hold the widgets weakly: the rows live
+    /// inside the dialog they re-check.
     pub(super) fn enable_when_valid(&self, dialog: &adw::AlertDialog, response: &'static str) {
         let rows = [
             (HostField::Addr, self.addr.downgrade()),
@@ -70,12 +71,12 @@ impl ConnectionRows {
             (HostField::Macs, self.macs.downgrade()),
         ];
         let (problem, dialog) = (self.problem.downgrade(), dialog.downgrade());
-        let check = Rc::new(move || {
+        let check = Rc::new(move |typed: bool| {
             let text = |i: usize| rows[i].1.upgrade().map(|r| r.text()).unwrap_or_default();
             let result = HostEdit::parse(&text(0), &text(1), &text(2));
             for (field, row) in &rows {
                 if let Some(row) = row.upgrade() {
-                    if matches!(&result, Err(e) if e.field == *field) {
+                    if typed && matches!(&result, Err(e) if e.field == *field) {
                         row.add_css_class("error");
                     } else {
                         row.remove_css_class("error");
@@ -84,7 +85,7 @@ impl ConnectionRows {
             }
             if let Some(problem) = problem.upgrade() {
                 problem.set_label(result.as_ref().err().map_or("", |e| e.message.as_str()));
-                problem.set_visible(result.is_err());
+                problem.set_visible(typed && result.is_err());
             }
             if let Some(dialog) = dialog.upgrade() {
                 dialog.set_response_enabled(response, result.is_ok());
@@ -92,8 +93,8 @@ impl ConnectionRows {
         });
         for row in [&self.addr, &self.port, &self.macs] {
             let check = check.clone();
-            row.connect_changed(move |_| check());
+            row.connect_changed(move |_| check(true));
         }
-        check();
+        check(false);
     }
 }

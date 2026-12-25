@@ -71,6 +71,7 @@ pub fn push(
     findings.set_visible(false);
     let buttons = gtk::Box::builder()
         .spacing(12)
+        .margin_top(12)
         .halign(gtk::Align::Center)
         .build();
 
