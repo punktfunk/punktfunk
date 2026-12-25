@@ -271,34 +271,44 @@ fn serve(shared: &Shared, events: &mut impl Events) -> Option<LinkError> {
             Err(e) => return Some(LinkError::Io(e)),
         };
         drop(guard);
-        for event in got {
-            match event {
-                Event::SessionStart(s) => {
-                    log(&format!(
-                        "vr session {} started: {}x{} per eye at {} mHz",
-                        s.session, s.eye_width, s.eye_height, s.refresh_mhz
-                    ));
-                    events.gone();
-                    shared.state().session = Some(squeezable(s));
-                }
-                Event::Pool(_) => {}
-                Event::SessionEnd => {
-                    log("vr session ended");
-                    events.gone();
-                    shared.state().session = None;
-                }
-                Event::Quit => {
-                    log("vr host asks SteamVR to quit");
-                    shared.quit.store(true, Ordering::Relaxed);
-                }
-            }
-        }
-        // After the events: it is the newest pool, and `shared` holds its session by now.
-        if let Some((pool, fds)) = lent {
-            events.pool(pool, fds);
-        }
+        hand_over(shared, events, got, lent);
     }
     None
+}
+
+/// Acts on what one poll brought, in its order. `lent` is the newest pool of them, if any came.
+fn hand_over(
+    shared: &Shared,
+    events: &mut impl Events,
+    got: Vec<Event>,
+    lent: Option<(Pool, Vec<OwnedFd>)>,
+) {
+    for event in got {
+        match event {
+            Event::SessionStart(s) => {
+                log(&format!(
+                    "vr session {} started: {}x{} per eye at {} mHz",
+                    s.session, s.eye_width, s.eye_height, s.refresh_mhz
+                ));
+                events.gone();
+                shared.state().session = Some(squeezable(s));
+            }
+            Event::Pool(_) => {}
+            Event::SessionEnd => {
+                log("vr session ended");
+                events.gone();
+                shared.state().session = None;
+            }
+            Event::Quit => {
+                log("vr host asks SteamVR to quit");
+                shared.quit.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    // After the events: it is the newest pool, and `shared` holds its session by now.
+    if let Some((pool, fds)) = lent {
+        events.pool(pool, fds);
+    }
 }
 
 /// `s`, flat when the curve can't squeeze a window of its headset. The link takes any finite one.
@@ -439,41 +449,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A session that ends while the thread is busy leaves its messages among the next one's. The
-    /// next one's pool still comes in, and with its own session.
+    /// One poll may bring a session's end with the next session and both their pools. The pool that
+    /// is lent then comes in once, after its own session.
     #[test]
     fn a_pool_comes_with_its_own_session() {
-        struct Slow(Arc<Shared>, Arc<Mutex<Vec<[u32; 2]>>>);
-        impl Events for Slow {
+        struct Widths(Arc<Shared>, Vec<[u32; 2]>);
+        impl Events for Widths {
             fn pool(&mut self, pool: Pool, _: Vec<OwnedFd>) {
                 let session = self.0.state().session.unwrap();
-                let widths = [session.eye_width * 2, pool.width];
-                self.1.lock().unwrap().push(widths);
+                self.1.push([session.eye_width * 2, pool.width]);
             }
-            fn gone(&mut self) {
-                std::thread::sleep(Duration::from_millis(200));
-            }
+            fn gone(&mut self) {}
         }
-        let dir = std::env::temp_dir().join(format!("pf-vr-driver-pool-{}", std::process::id()));
-        let path = dir.join("vr.sock");
-        let server = VrServer::bind(&path).unwrap();
+        let of = |eye_width| {
+            let session = SessionStart {
+                eye_width,
+                ..spec().headset
+            };
+            let pool = Pool {
+                modifier: 0,
+                session: 0,
+                generation: 1,
+                count: 0,
+                width: eye_width * 2,
+                height: 32,
+                fourcc: XB24,
+                strides: [0; pf_vr_proto::MAX_POOL],
+                offsets: [0; pf_vr_proto::MAX_POOL],
+            };
+            (session, pool)
+        };
+        let ((first, old), (second, new)) = (of(64), of(32));
         let shared = Arc::new(Shared::default());
-        let got = Arc::<Mutex<Vec<_>>>::default();
-        let events = Slow(shared.clone(), got.clone());
-        let caps = vec![FormatModifier::new(XB24, 0)];
-        let thread = spawn(shared.clone(), path, caps, events).unwrap();
-        until("the driver", || server.driver_connected());
-        drop(server.open(spec()).unwrap());
-        let mut narrow = spec();
-        narrow.headset.eye_width = 32;
-        let _cap = server.open(narrow).unwrap();
-        until("the second pool", || {
-            got.lock().unwrap().last() == Some(&[64, 64])
-        });
-        assert!(got.lock().unwrap().iter().all(|[s, p]| s == p), "{got:?}");
-        shared.stop();
-        thread.join().unwrap();
-        let _ = std::fs::remove_dir_all(dir);
+        let mut events = Widths(shared.clone(), Vec::new());
+        let got = vec![
+            Event::SessionStart(first),
+            Event::Pool(old),
+            Event::SessionEnd,
+            Event::SessionStart(second),
+            Event::Pool(new),
+        ];
+        hand_over(&shared, &mut events, got, Some((new, Vec::new())));
+        assert_eq!(events.1, [[64, 64]]);
+        hand_over(&shared, &mut events, vec![Event::SessionEnd], None);
+        assert_eq!(events.1.len(), 1, "no pool came");
     }
 
     /// One bad window, of either eye, keeps the whole session flat.
