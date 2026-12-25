@@ -244,6 +244,31 @@ fn a_part_that_is_hidden_leaves() {
     assert!(tree.focus_on("key", &mut |_, _| false));
 }
 
+/// An owner hears that a part has left by the name it gave it: not on the way out, and not of one that
+/// is there, was removed or never was.
+#[test]
+fn an_owner_hears_that_a_part_has_left() {
+    let (mut tree, panel, key) = panelled(Some(Enter::From(BELOW)));
+    tree.set(panel, Attr::Id(Some("panel".into())));
+    settle(&mut tree);
+    assert!(!tree.has_left("panel") && !tree.has_left("nobody"));
+    tree.set(panel, Attr::Shown(false));
+    for _ in 0..GONE {
+        frame(&mut tree);
+        assert_eq!(tree.has_left("panel"), tree.node(panel).gone());
+    }
+    assert!(tree.has_left("panel") && !tree.has_left("key"));
+    tree.set(panel, Attr::Shown(true));
+    frame(&mut tree);
+    assert!(!tree.has_left("panel"));
+
+    settle(&mut tree);
+    tree.set(key, Attr::Exit(Some(BELOW)));
+    tree.remove(key);
+    settle(&mut tree);
+    assert!(!tree.has_left("key"));
+}
+
 /// What is hidden from the start is not there, and what is shown from the start is.
 #[test]
 fn a_part_starts_as_its_owner_has_it() {

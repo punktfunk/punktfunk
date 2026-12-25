@@ -43,7 +43,8 @@ pub(crate) struct Hud<'a> {
     /// The speakers' mute sentence; empty while none shows.
     pub audio_mute: &'a str,
     pub access: Option<&'a str>,
-    /// The pill at the foot, and whether it stays. One that does not fades out.
+    /// The pill at the foot, and whether it stays. One that does not fades out, and so does one that is
+    /// no more while nothing takes its place.
     pub pill: Option<&'a str>,
     pub pill_stays: bool,
     /// The air under it, design units.
@@ -132,7 +133,8 @@ impl HudView {
 
     /// Brings the view to `hud` over a part of `width`×`height` px at display `scale`, and
     /// answers whether it draws something else there than it last did. While nothing changed
-    /// this copies no text and runs no component.
+    /// this copies no text and runs no component. A stats panel that `hud` has no more is kept until
+    /// it has faded out, with its last lines.
     pub(crate) fn show(
         &mut self,
         ui: &Frame,
@@ -148,9 +150,14 @@ impl HudView {
             language: pf_l10n::language(),
         };
         self.part = Rect::from_wh(width as f32, height as f32);
-        let is = |shown: &ViewProps| shown.hud.is(hud, &room);
-        if !self.host.shown().as_ref().is_some_and(is) {
-            let hud = Rc::new(Shown::of(hud, fonts, room));
+        let next = {
+            let shown = self.host.shown();
+            let was = shown.as_ref().map(|s| &*s.hud);
+            let left = was.is_some_and(Shown::panel_leaves) && self.host.peek().has_left(STATS);
+            let same = !left && was.is_some_and(|s| s.is(hud, &room));
+            (!same).then(|| Shown::of(hud, fonts, room, was, left))
+        };
+        if let Some(hud) = next.map(Rc::new) {
             self.host.show(ViewProps { hud });
         }
         let k = self.k();
@@ -186,6 +193,13 @@ impl HudView {
         );
     }
 
+    /// What is drawn, by the name it has in the tree: where it is and its opacity.
+    #[cfg(test)]
+    pub(crate) fn stand(&self) -> Vec<(String, Rect, f32)> {
+        let stand = self.host.peek().stand().into_iter();
+        stand.map(|(_, id, at, there)| (id, at, there)).collect()
+    }
+
     /// What it last drew on, in the pixels of its surface: a rectangle each for the scrim, the loss
     /// card, the stats panel and every pill, in that order.
     pub(crate) fn painted(&self) -> Ref<'_, [IRect]> {
@@ -210,16 +224,29 @@ struct Room {
     language: &'static str,
 }
 
-/// A [`Hud`] that owns its texts, with what fits them to the part they stand in.
+/// The stats panel's name in the tree.
+const STATS: &str = "stats";
+/// The name of the pill at the foot.
+const PILL: &str = "pill";
+
+/// A [`Hud`] that owns its texts, with what fits them to the part they stand in, and what of the one
+/// before it is on its way out.
 #[derive(PartialEq)]
 struct Shown {
+    /// Also one that fades out: then `stats` is not set.
     panel: Option<Panel>,
+    stats: bool,
     corner: HudCorner,
     stats_scale: f32,
     mic_notice: Option<bool>,
     audio_mute: String,
     access: Option<String>,
     pill: Option<String>,
+    /// What the pill says, or said last.
+    last_pill: Option<String>,
+    /// It says what it said last. So it fades back in where it still fades out, and any other text
+    /// stands at once.
+    pill_again: bool,
     pill_stays: bool,
     pill_air: f32,
     /// The bottom pill's size over the display scale.
@@ -252,7 +279,8 @@ impl Row {
 }
 
 impl Shown {
-    fn of(hud: &Hud, fonts: &Fonts, room: Room) -> Shown {
+    /// `hud` after `was`. The panel of `was` stays on its way out, but for one that has `left`.
+    fn of(hud: &Hud, fonts: &Fonts, room: Room, was: Option<&Shown>, left: bool) -> Shown {
         let (width, scale) = (room.width as f32, room.scale);
         // The capture hint already fills most of a 1280 px window at 100 %; fit to the window
         // (4 % gutter) so 2× scale does not overrun both edges.
@@ -260,14 +288,22 @@ impl Shown {
             let w = Pill::new(Size::Chip, Look::Video, text).measure(fonts, f64::from(scale));
             fit_scale(scale, w as f32, width * 0.96) / scale
         });
+        let panel = match hud.stats {
+            Some(lines) => Some(Panel::fit(fonts, lines, hud, width, scale)),
+            None => was.filter(|_| !left).and_then(|s| s.panel.clone()),
+        };
+        let said = was.and_then(|s| s.last_pill.as_deref());
         Shown {
-            panel: (hud.stats).map(|lines| Panel::fit(fonts, lines, hud.stats_scale, width, scale)),
+            panel,
+            stats: hud.stats.is_some(),
             corner: hud.stats_corner,
             stats_scale: hud.stats_scale,
             mic_notice: hud.mic_notice,
             audio_mute: hud.audio_mute.to_owned(),
             access: hud.access.map(str::to_owned),
             pill: hud.pill.map(str::to_owned),
+            last_pill: hud.pill.or(said).map(str::to_owned),
+            pill_again: hud.pill == said,
             pill_stays: hud.pill_stays,
             pill_air: hud.pill_air,
             pill_size,
@@ -281,9 +317,10 @@ impl Shown {
         }
     }
 
+    /// What it was told to show, without what is on its way out.
     fn hud(&self) -> Hud<'_> {
         Hud {
-            stats: self.panel.as_ref().map(|p| &*p.lines),
+            stats: (self.panel.as_ref().filter(|_| self.stats)).map(|p| &*p.lines),
             stats_corner: self.corner,
             stats_scale: self.stats_scale,
             mic_notice: self.mic_notice,
@@ -299,6 +336,11 @@ impl Shown {
             lost: self.lost,
             resizing: self.resizing,
         }
+    }
+
+    /// The stats are off, and their panel may still be on its way out.
+    fn panel_leaves(&self) -> bool {
+        self.panel.is_some() && !self.stats
     }
 
     /// Whether `hud` in `room` looks as this does. A scale counts in percent: fine enough for every
@@ -362,27 +404,37 @@ impl Shown {
     }
 }
 
-/// How a part with a time of its own goes: it fades over the last of that ([`fade::NOTICE_TAIL`]).
-/// While it `stays`, what comes in its place takes it away at once.
-fn goes(stays: bool) -> Absent {
+/// A part that is not there is faded out where it stands, and comes and goes at `speed`.
+fn faded(speed: Speed) -> Absent {
     Absent {
-        speed: Speed::Over(if stays { 0.0 } else { fade::NOTICE_TAIL }),
+        speed,
         ..Absent::FADED
     }
 }
+
+/// How the players' tags go: they fade over the last of their time ([`fade::NOTICE_TAIL`]). While they
+/// `stay`, what comes in their place takes them away at once.
+fn goes(stay: bool) -> Absent {
+    faded(Speed::Over(if stay { 0.0 } else { fade::NOTICE_TAIL }))
+}
+
+/// How the stats panel comes and goes, and how the pill at the foot goes once its host ends it.
+const FADES: Speed = Speed::Eased(fade::FIELD);
 
 /// The chrome over one part: the scrim and the loss card under all, the stats panel in its corner,
 /// the pills in the two top corners, and one at the foot.
 ///
 /// The players stand top left and what is said top right. A panel in a top corner has it to
-/// itself: every pill goes to the other one, the players first, clear of the panel.
+/// itself until it has faded out: every pill goes to the other one, the players first, clear of the
+/// panel.
 #[component]
 fn View(hud: Rc<Shown>) -> Element {
     let (mut left, mut right) = (hud.players(), hud.said());
-    let top = hud.panel.is_some() && !hud.corner.bottom();
-    if top {
+    let top = hud.panel.as_ref().map(|panel| panel.corner);
+    let top = top.filter(|corner| !corner.bottom());
+    if let Some(corner) = top {
         left.append(&mut right);
-        if !hud.corner.right() {
+        if !corner.right() {
             std::mem::swap(&mut left, &mut right);
         }
     }
@@ -392,10 +444,14 @@ fn View(hud: Rc<Shown>) -> Element {
         air: base::OSD_MARGIN,
     };
     let columns = [(Align::Start, left), (Align::End, right)];
-    let comes = Enter::From(Absent {
-        speed: Speed::Eased(fade::APPEAR),
-        ..Absent::FADED
-    });
+    let comes = Enter::From(faded(Speed::Eased(fade::APPEAR)));
+    let at_once = Enter::From(faded(Speed::Over(0.0)));
+    // The line that says how to leave does not stay: it fades over the last of its own time.
+    let pill_goes = if hud.pill_stays {
+        FADES
+    } else {
+        Speed::Over(fade::NOTICE_TAIL)
+    };
     rsx! {
         if hud.resizing || hud.lost {
             // In a box of their own: what stands in a corner keeps clear of what is pinned beside it.
@@ -413,9 +469,12 @@ fn View(hud: Rc<Shown>) -> Element {
         }
         if let Some(panel) = hud.panel.clone() {
             paint {
+                id: STATS,
+                enter: Enter::From(faded(FADES)),
+                shown: hud.stats,
                 pin: Pin {
-                    x: if hud.corner.right() { Align::End } else { Align::Start },
-                    y: if hud.corner.bottom() { Align::End } else { Align::Start },
+                    x: if panel.corner.right() { Align::End } else { Align::Start },
+                    y: if panel.corner.bottom() { Align::End } else { Align::Start },
                     air: base::OSD_MARGIN * panel.size,
                 },
                 width: panel.w,
@@ -428,7 +487,7 @@ fn View(hud: Rc<Shown>) -> Element {
                 key: "{x:?}",
                 pin: corner(x),
                 gap: base::PILL_GAP,
-                clear: top.then_some(base::PILL_GAP),
+                clear: top.map(|_| base::PILL_GAP),
                 for Row { key, chip, fades } in pills {
                     paint {
                         key: "{key}",
@@ -442,12 +501,14 @@ fn View(hud: Rc<Shown>) -> Element {
         }
         if let Some(text) = &hud.pill {
             paint {
+                id: PILL,
                 pin: Pin {
                     x: Align::Middle,
                     y: Align::End,
                     air: hud.pill_air * hud.pill_size,
                 },
-                exit: goes(hud.pill_stays),
+                enter: (!hud.pill_again).then_some(at_once),
+                exit: faded(pill_goes),
                 shown: hud.pill_stays,
                 painter: Painted::new(Chip { size: hud.pill_size, ..Chip::of(text) }),
             }
@@ -459,6 +520,7 @@ fn View(hud: Rc<Shown>) -> Element {
 #[derive(Clone, PartialEq)]
 struct Panel {
     lines: Rc<[HudLine]>,
+    corner: HudCorner,
     /// Its size over the display scale.
     size: f32,
     /// Design units.
@@ -467,14 +529,14 @@ struct Panel {
 }
 
 impl Panel {
-    /// The panel of `lines` at `size` over display `scale`, smaller where its widest line and
-    /// the margins don't fit `width` px.
-    fn fit(fonts: &Fonts, lines: &[HudLine], size: f32, width: f32, scale: f32) -> Panel {
+    /// The panel of `lines` in the corner and at the size that `hud` names, over display `scale`. It is
+    /// smaller where its widest line and the margins don't fit `width` px.
+    fn fit(fonts: &Fonts, lines: &[HudLine], hud: &Hud, width: f32, scale: f32) -> Panel {
         let widest = |s: f32| {
             let widths = lines.iter().map(|l| chrome_w(fonts, &l.text, s));
             widths.fold(0.0f32, f32::max)
         };
-        let size = size.clamp(0.5, 4.0);
+        let size = hud.stats_scale.clamp(0.5, 4.0);
         // Width is linear in scale, so one measure finds the fit.
         let s = scale * size;
         let whole = widest(s) + 2.0 * (base::OSD_PAD_X + base::OSD_MARGIN) * s;
@@ -482,6 +544,7 @@ impl Panel {
         let (_, line) = Panel::line(fonts, s);
         Panel {
             lines: lines.into(),
+            corner: hud.stats_corner,
             size: s / scale,
             w: (widest(s) + 2.0 * base::OSD_PAD_X * s) / scale,
             h: (line * lines.len() as f32 + 2.0 * base::OSD_PAD_Y * s) / scale,
@@ -1032,6 +1095,47 @@ pub(crate) mod tests {
                 }
             }
         });
+    }
+
+    /// The pills keep their corner and stay clear of a stats panel that fades out, and go to their own
+    /// corners in the frame after it is gone. Nothing holds the panel or its lines from there on.
+    #[test]
+    fn the_pills_wait_for_the_panel_to_be_gone() {
+        let (ui, fonts) = (Frame::default(), test_fonts(&[]));
+        let lines = format(&snapshot(), StatsVerbosity::Normal, false);
+        for corner in [HudCorner::TopLeft, HudCorner::TopRight] {
+            let quiet = Hud {
+                access: Some("Guest"),
+                held: &[(2, 272)],
+                ..Hud::EMPTY
+            };
+            let on = Hud {
+                stats: Some(&lines),
+                stats_corner: corner,
+                ..quiet
+            };
+            let mut view = HudView::new();
+            let mut surface = skia_safe::surfaces::raster_n32_premul((640, 400)).unwrap();
+            let mut frames = |view: &mut HudView, hud: &Hud| -> Vec<Vec<IRect>> {
+                let mut frame = || {
+                    let asks = view.show(&ui, &fonts, hud, (640, 400), 1.0);
+                    asks.then(|| view.draw(surface.canvas(), &ui, &fonts, 1.0 / 60.0))?;
+                    Some(view.painted().to_vec())
+                };
+                (0..240).map_while(|_| frame()).collect()
+            };
+            let alone = frames(&mut view, &quiet).pop().expect("the pills");
+            let beside = frames(&mut view, &on).pop().expect("the panel");
+            assert_eq!((alone.len(), beside.len()), (2, 3));
+            assert_ne!(alone, beside[1..]);
+
+            let out = frames(&mut view, &quiet);
+            let (after, fading) = out.split_last().expect("a fade");
+            let (last, fading) = fading.split_last().expect("a fade");
+            assert!(fading.len() > 20 && fading.iter().all(|on| *on == beside));
+            assert_eq!((&last[..], after), (&beside[1..], &alone), "{corner:?}");
+            assert!((view.host.shown().as_ref()).is_some_and(|s| s.hud.panel.is_none()));
+        }
     }
 
     /// A held place stacks under the players' chip in the chip's corner, one row each, with the

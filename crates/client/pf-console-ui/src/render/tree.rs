@@ -1407,6 +1407,20 @@ impl Tree {
         self.node(self.root).gone()
     }
 
+    /// The node called `id` is not [`Attr::Shown`], and none of it is drawn any more. Until then its
+    /// owner keeps what stands beside it in place.
+    pub(crate) fn has_left(&self, id: &str) -> bool {
+        let mut nodes = vec![self.root];
+        while let Some(at) = nodes.pop() {
+            let n = self.node(at);
+            if n.id.as_deref() == Some(id) && !n.removed {
+                return n.gone();
+            }
+            nodes.extend((0..self.nodes.child_count(at)).map(|i| self.child(at, i)));
+        }
+        false
+    }
+
     /// From the corner of the node called `id` to the tree's far corner, as last drawn: where an
     /// owner draws what is no node of the tree.
     pub(crate) fn room_from(&self, id: &str) -> Option<Rect> {

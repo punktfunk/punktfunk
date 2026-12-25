@@ -101,10 +101,43 @@ impl Rig {
         }
     }
 
+    /// Checks each of the next `frames`: it draws on `place`, and there the picture `whole` with the
+    /// share of its strength that `share` says for the time since the first of them set out. Answers the
+    /// last share.
+    fn fades(
+        &mut self,
+        facts: &StreamFacts,
+        frames: u32,
+        place: &[IRect],
+        whole: &[u8],
+        share: impl Fn(f64) -> f64,
+    ) -> f64 {
+        let mut last = 1.0;
+        for n in 1..=frames {
+            assert_eq!(self.step(facts).as_deref(), Some(place), "frame {n}");
+            assert!(self.stream.shows());
+            last = share(f64::from(n) / 60.0);
+            let off = |(now, all): (u8, &u8)| (f64::from(now) - f64::from(*all) * last).abs();
+            let off = self.alphas().into_iter().zip(whole).map(off);
+            let off = off.fold(0.0, f64::max);
+            assert!(off < 3.0, "frame {n} is {off} off {last:.3} of the whole");
+        }
+        last
+    }
+
+    /// Frames until nothing asks for one. Answers what the last of them drew on.
+    fn rest(&mut self, facts: &StreamFacts) -> Option<Vec<IRect>> {
+        (0..240).map_while(|_| self.step(facts)).last()
+    }
+
     fn strength(&mut self) -> u8 {
+        self.alphas().into_iter().max().unwrap_or(0)
+    }
+
+    fn alphas(&mut self) -> Vec<u8> {
         let pixels = self.surface.peek_pixels().expect("a raster");
         let bytes = pixels.bytes().expect("its bytes");
-        bytes.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0)
+        bytes.chunks_exact(4).map(|p| p[3]).collect()
     }
 }
 
@@ -180,14 +213,162 @@ fn the_exit_hint_shows_for_six_seconds() {
     assert!(!rig.stream.shows() && !rig.stream.says_exit());
     assert!(rig.step(&quiet).is_none(), "and at rest");
 
-    // A notice that finds it fading stands whole at once, and goes at once. The line is over then.
+    // A notice that finds it fading stands whole at once. The line is over then, and does not come
+    // back as the notice goes.
     let since = rig.now;
     rig.stream.begin(since);
     rig.follow(&quiet, (since, 5.7), full, share);
     rig.step(&notice);
     assert!(rig.strength() >= full, "{} of {full}", rig.strength());
-    assert_eq!(rig.step(&quiet), Some(Vec::new()));
-    assert!(rig.step(&quiet).is_none() && !rig.stream.says_exit());
+    rig.step(&quiet);
+    assert!(!rig.stream.says_exit());
+    assert_eq!(
+        rig.rest(&quiet),
+        Some(Vec::new()),
+        "the last frame clears it"
+    );
+    assert!(rig.step(&quiet).is_none() && !rig.stream.shows());
+}
+
+/// How much of a thing that comes is there after so many seconds. Of one that goes the rest is left.
+fn come(secs: f64) -> f64 {
+    1.0 - (-secs / fade::FIELD).exp()
+}
+
+/// The stats panel fades in as the stats go on, and out with its last lines as they go off. Turned
+/// round on its way it goes on from where it is. Other lines stand at once. Each frame of a fade names
+/// the panel's place, the last ones clear it, and then nothing asks for one.
+#[test]
+fn the_stats_panel_fades_in_and_out() {
+    for reduced in [false, true] {
+        let mut rig = Rig::new();
+        rig.ui.reduce_motion = reduced;
+        let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
+        let of = |lines| StreamFacts {
+            stats: Some(lines),
+            ..quiet
+        };
+        let (lines, other) = ([line("120 fps")], [line("119 fps")]);
+        let on = of(&lines);
+        rig.after(&on, 2.0);
+        let whole = rig.alphas();
+        let place = rig.stream.chrome.painted().to_vec();
+        assert_eq!(place.len(), 1);
+        assert!(rig.step(&on).is_none(), "at rest");
+        assert!(rig.step(&of(&other)).is_some());
+        assert_eq!(Some(&rig.strength()), whole.iter().max());
+        assert!(rig.step(&of(&other)).is_none(), "other lines do not fade");
+        rig.step(&on);
+
+        rig.fades(&quiet, 40, &place, &whole, |t| 1.0 - come(t));
+        assert_eq!(rig.rest(&quiet), Some(Vec::new()));
+        assert!((0..60).all(|_| rig.step(&quiet).is_none()));
+        assert!(!rig.stream.shows() && rig.strength() == 0);
+        assert!(rig.stream.chrome.stand().is_empty());
+        rig.fades(&on, 6, &place, &whole, come);
+        let there = come(0.1);
+        let left = rig.fades(&quiet, 6, &place, &whole, |t| there * (1.0 - come(t)));
+        rig.fades(&on, 30, &place, &whole, |t| left + (1.0 - left) * come(t));
+    }
+}
+
+/// A notice, or a hint, is whole at once. It fades out with its last words as its host ends it, and one
+/// that comes back meanwhile goes on from where it is. Other words take its place at once, whole,
+/// whether it stands or fades.
+#[test]
+fn a_notice_fades_out_where_its_host_ends_it() {
+    let quiet = StreamFacts::new(SIZE, 1.0, Instant::now());
+    let notice = |says| StreamFacts {
+        notice: Some(says),
+        ..quiet
+    };
+    let hint = StreamFacts {
+        hint: Some("Click to capture"),
+        ..quiet
+    };
+    for on in [notice("Player 2 joined"), hint] {
+        let mut rig = Rig::new();
+        let place = rig.step(&on).expect("it comes");
+        let whole = rig.alphas();
+        assert!(place.len() == 1 && rig.step(&on).is_none(), "whole at once");
+        rig.fades(&quiet, 40, &place, &whole, |t| 1.0 - come(t));
+        assert_eq!(
+            rig.rest(&quiet),
+            Some(Vec::new()),
+            "the last frame clears it"
+        );
+        assert!((0..60).all(|_| rig.step(&quiet).is_none()));
+        assert!(!rig.stream.shows() && rig.stream.chrome.stand().is_empty());
+
+        assert_eq!(rig.step(&on), Some(place.clone()));
+        rig.fades(&quiet, 6, &place, &whole, |t| 1.0 - come(t));
+        let left = 1.0 - come(0.1);
+        rig.fades(&on, 30, &place, &whole, |t| left + (1.0 - left) * come(t));
+        rig.rest(&on);
+
+        let other = notice("The stream runs at 4K now, and this line is longer");
+        let wide = rig.step(&other).expect("other words");
+        let longer = rig.alphas();
+        assert!(wide.len() == 1 && wide[0].width() > place[0].width());
+        assert!(rig.step(&other).is_none(), "whole at once");
+        rig.step(&on);
+        assert!(rig.alphas() == whole && rig.step(&on).is_none());
+        rig.fades(&quiet, 6, &place, &whole, |t| 1.0 - come(t));
+        assert_eq!(
+            rig.step(&other),
+            Some(wide),
+            "in the place of one that fades"
+        );
+        assert!(rig.alphas() == longer);
+        rig.rest(&other);
+        assert_eq!(rig.stream.chrome.stand().len(), 1);
+    }
+}
+
+/// The panel and the pill come, go and turn round on their way by the rules of motion, under Reduce
+/// Motion too. The scrim's spinner has every step drawn, so that none is as long as the first after a
+/// rest.
+#[test]
+fn the_chrome_fades_by_the_rules() {
+    use crate::motionprobe::{Rules, DT};
+    crate::textprobe::set_bare(true);
+    let lines = [line("120 fps"), line("lost 0.1 %")];
+    let step = |rig: &mut Rig, rules: &mut Rules, (stats, says): (bool, bool), k: f32| {
+        crate::el::frame_begins();
+        rig.now += Duration::from_secs_f64(DT);
+        let facts = StreamFacts {
+            stats: stats.then_some(&lines),
+            notice: says.then_some("Player 2 joined"),
+            resizing: true,
+            ..StreamFacts::new(SIZE, k, rig.now)
+        };
+        assert!(rig.stream.set(&facts, None, &rig.ui, &rig.fonts));
+        let mut off = skia_safe::surfaces::raster_n32_premul((8, 8)).unwrap();
+        rig.stream.frame(off.canvas(), None, &rig.ui, &rig.fonts);
+        let broken = rules.frame(rig.stream.chrome.stand());
+        assert!(broken.is_empty(), "{broken:?}");
+    };
+    for (k, reduced) in [(1.35, false), (0.9, false), (1.0, true)] {
+        for ms in [50, 100, 200, 300] {
+            let mut rig = Rig::new();
+            rig.ui.reduce_motion = reduced;
+            let mut rules = Rules::new(f64::from(k), reduced, 0.0);
+            let mut go = |ms: u32, stats: bool, says: bool| {
+                (0..ms).for_each(|_| step(&mut rig, &mut rules, (stats, says), k));
+                rig.stream.chrome.stand().len()
+            };
+            go(ms, true, true);
+            go(ms, false, true);
+            go(ms, true, false);
+            go(ms, false, true);
+            go(ms, false, false);
+            go(ms, true, true);
+            assert_eq!(go(ms, false, false), 3, "the scrim, and two that fade");
+            assert_eq!(go(1000, true, true), 3);
+            assert_eq!(go(1000, false, false), 1);
+        }
+    }
+    crate::textprobe::set_bare(false);
 }
 
 /// The players' tags come in on a change, fast and then slower, fade out evenly over the last 0.6 of
