@@ -251,7 +251,7 @@ impl RuleFeed {
 
 #[cfg(test)]
 mod tests {
-    use super::super::frame_rule::{Decision, Stage, TRAIN_INDEX};
+    use super::super::frame_rule::{Decision, Stage, Why, TRAIN_INDEX};
     use super::super::frame_rule_sim::{run_with, scenario, settled, t4, Rng, Steps};
     use super::super::record::{self, Runs};
     use super::*;
@@ -354,36 +354,54 @@ mod tests {
         assert_eq!(sent(&mut feed, 1), Some(last + 2));
     }
 
+    /// The decisions on 60 frames of 0.45 of the 194 KB that the rule asks for, from an encoder
+    /// that applied `target_kbps`. Each stays in it `longer_us` longer than the one before.
+    fn at_applied(target_kbps: u32, longer_us: u32) -> Vec<Decision> {
+        let mut feed = RuleFeed::new(1, 0.0);
+        let mut host = Host::new(None);
+        let opening = Config {
+            opening_kbps: Some(93_300),
+            ..config()
+        };
+        let entries = (0..60).map(|index| {
+            let sent = Sent {
+                encode_us: Some(18_700),
+                encode_stay_us: Some(20_000 + longer_us * index),
+                target_kbps,
+                ..frame(index, &[(0, 1_000, 87_000)])
+            };
+            (300_000 + 18_700 * u64::from(index), Entry::Sent(sent))
+        });
+        let config = [(0, Entry::Config(opening))];
+        let steps = config
+            .into_iter()
+            .chain(entries)
+            .filter_map(|(at_us, entry)| {
+                let (next, decision) = feed.step(host.clone(), at_us, &entry);
+                host = next;
+                decision
+            });
+        steps.collect()
+    }
+
     /// The encoder applies half of what the rule asks, and frames near that half wait in it longer
     /// and longer. They are full frames, so a smaller size is tried.
     #[test]
     fn an_encoder_is_full_at_the_rate_it_applied() {
         let tried = |target_kbps| {
-            let mut feed = RuleFeed::new(1, 0.0);
-            let mut host = Host::new(None);
-            let opening = Config {
-                opening_kbps: Some(93_300),
-                ..config()
-            };
-            let entries = (0..60).map(|index| {
-                let sent = Sent {
-                    encode_us: Some(18_700),
-                    encode_stay_us: Some(20_000 + 2_000 * index),
-                    target_kbps,
-                    // 0.45 of the 194 KB that the rule asks for.
-                    ..frame(index, &[(0, 1_000, 87_000)])
-                };
-                (300_000 + 18_700 * u64::from(index), Entry::Sent(sent))
-            });
-            let config = [(0, Entry::Config(opening))];
-            config.into_iter().chain(entries).any(|(at_us, entry)| {
-                let (next, decision) = feed.step(host.clone(), at_us, &entry);
-                host = next;
-                decision.is_some_and(|d| d.stage == Stage::Encoder && d.target < 87_000.0)
-            })
+            let cut = |d: &Decision| d.stage == Stage::Encoder && d.target < 87_000.0;
+            at_applied(target_kbps, 2_000).iter().any(cut)
         };
         assert!(tried(46_650), "0.9 of what it applied");
         assert!(!tried(93_300), "far under what it applied");
+    }
+
+    /// Frames that fill what the encoder applied are no sign of a picture that needs less.
+    #[test]
+    fn a_picture_needs_more_than_the_encoder_applied() {
+        let why = |target_kbps| at_applied(target_kbps, 0).pop().unwrap().why;
+        assert_eq!(why(46_650), Why::Bound);
+        assert_eq!(why(93_300), Why::PictureNeedsNoMore);
     }
 
     /// Each entry steps the rule as its fact does, and the others step nothing.

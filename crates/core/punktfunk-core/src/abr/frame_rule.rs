@@ -840,7 +840,8 @@ struct Session {
     /// Last times of these facts, for the visible line.
     silent_us: f64,
     behind_us: f64,
-    /// Stamp and bytes of the last second's frames, and whether each took half its budget.
+    /// Stamp and bytes of the last second's frames, and whether each took half of
+    /// [`Clock::applied`].
     used: VecDeque<(f64, f64, bool)>,
     /// In the order of the reasons.
     shown: [Shown; 8],
@@ -1197,7 +1198,8 @@ impl Session {
                 let ready_us = sent.start_us() - delay_us;
                 self.encoder.finished(&c, done, ready_us, delay_us);
             }
-            self.used.push_back((now_us, bytes, at_least_half));
+            self.used
+                .push_back((now_us, bytes, bytes >= 0.5 * c.applied));
         }
         self.busy_until_us = busy_until_us.max(start_us) + bytes * cost;
         self.flight.push_back(InFlight {
