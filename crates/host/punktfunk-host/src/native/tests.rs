@@ -1508,12 +1508,16 @@ fn decided_session(port: u16, fill_pct: u32, link: &Arc<Link>) -> DecidedSession
     }
 }
 
-/// Between half of what the rule leaves the video, which is seven tenths of the link, and
-/// `most_pct` of the link.
+/// More than half of what the rule leaves the video, which is seven tenths of the link, and at most
+/// `share_pct` of the link. A frame may arrive later by the longest pause inside it before the rule
+/// takes the link for full, so that part of an interval comes on top.
 #[track_caller]
-fn fills_the_link(kbps: u32, most_pct: u32) {
-    println!("settled at {kbps} of {LINK_KBPS} kbps");
-    assert!(kbps * 100 <= LINK_KBPS * most_pct, "{kbps}");
+fn fills_the_link(s: &DecidedSession, kbps: u32, share_pct: u32) {
+    let mut pauses_us = s.decided.pauses_us.lock().unwrap().clone();
+    pauses_us.sort_unstable();
+    let pause_pct = pauses_us[pauses_us.len() / 2] * 60 / 10_000;
+    println!("settled at {kbps} of {LINK_KBPS} kbps, pauses are {pause_pct} % of an interval");
+    assert!(kbps * 100 <= LINK_KBPS * (share_pct + pause_pct), "{kbps}");
     assert!(kbps * 20 > LINK_KBPS * 7, "{kbps}");
 }
 
@@ -1529,7 +1533,7 @@ fn an_encoder_that_overshoots_leaves_the_link_its_share() {
     let (ask, line) = (s.decided.ask_kbps(), s.decided.line().unwrap());
     println!("asked {ask:?}, line {line:?}");
     // An ask stands while it is within a tenth, which is up to 77 % of the link.
-    fills_the_link(wire, 80);
+    fills_the_link(&s, wire, 77);
     assert!(ask.unwrap() * 11 < line.bitrate_kbps * 10);
     s.end();
 }
@@ -1553,8 +1557,7 @@ fn the_host_decides_the_rate_of_a_whole_session() {
     };
     s.run(3, || ());
     let settled = rates(3);
-    // A twentieth more, for how evenly this machine lets packets through.
-    fills_the_link(settled[settled.len() / 2], 75);
+    fills_the_link(&s, settled[settled.len() / 2], 70);
     assert_eq!(RATE_ASKS.load(Ordering::Relaxed), 0);
     // The client shows the rule's rate, which may just have moved. The encoder can be asked for less.
     assert!(wait_for(|| {
