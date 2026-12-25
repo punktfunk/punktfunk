@@ -660,7 +660,7 @@ pub(super) mod tests {
             plan: crate::session_plan::SessionPlan {
                 capture: crate::session_plan::CaptureBackend::Portal,
                 topology: crate::session_plan::SessionTopology::SingleProcess,
-                encoder: crate::session_plan::EncoderBackend::Software,
+                encoder: crate::session_plan::EncoderBackend::PlatformAuto,
                 bit_depth: 8,
                 hdr: false,
                 chroma: crate::encode::ChromaFormat::Yuv420,
