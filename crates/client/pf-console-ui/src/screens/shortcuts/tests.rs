@@ -630,17 +630,20 @@ fn dump_shortcuts() {
     let store = store();
     let device = desktop();
     let rect = Rect::from_xywh(0.0, 0.0, dump.w as f32, dump.h as f32);
-    let shoot = |name: &str, view: &mut dyn ScreenView| {
+    fn shoot<S: crate::view::Drawn>(name: &str, view: &mut Hosted<S>) {
+        let dump = crate::dump::Dump::from_env((1280, 800));
+        let fonts = crate::theme::build_fonts().unwrap();
+        let rect = Rect::from_xywh(0.0, 0.0, dump.w as f32, dump.h as f32);
         let mut surface = dump.surface();
         for _ in 0..30 {
             let canvas = surface.canvas();
             canvas.clear(skia_safe::Color::from_rgb(18, 20, 28));
-            with(&device, &store, |ctx| {
-                view.render(surface.canvas(), rect, dump.k(), 1.0 / 30.0, &fonts, ctx)
+            with(&desktop(), &self::store(), |ctx| {
+                view.render(canvas, rect, dump.k(), 1.0 / 30.0, &fonts, ctx)
             });
         }
         dump.save(&mut surface, name);
-    };
+    }
     let page = with(&device, &store, |ctx| {
         ShortcutsScreen::new(ctx, Scope::Global)
     });

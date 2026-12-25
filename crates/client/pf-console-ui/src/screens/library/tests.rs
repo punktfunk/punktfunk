@@ -2295,7 +2295,7 @@ fn a_shelf_glides_under_reduce_motion() {
 }
 
 /// Draws `bed` on a clear surface and answers with the pixels.
-fn pixels<S: ScreenView>(bed: &mut Testbed<S>) -> Vec<u8> {
+fn pixels<S: Drawn>(bed: &mut Testbed<Hosted<S>>) -> Vec<u8> {
     bed.surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 1.0));
     bed.frames(1);
     let shot = bed.surface.image_snapshot();

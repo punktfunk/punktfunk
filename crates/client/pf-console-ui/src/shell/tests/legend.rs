@@ -1,7 +1,7 @@
 //! A sentence names a button as the pad in hand engraves it, or as the hint bar draws the key.
 
 use crate::glyphs::GlyphStyle;
-use crate::screens::{Ctx, ScreenView};
+use crate::screens::Ctx;
 use crate::theme::{Fonts, Frame};
 use crate::view::Hosted;
 use pf_client_core::menu_nav::PadInfo;

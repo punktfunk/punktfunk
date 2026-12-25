@@ -590,7 +590,7 @@ impl Shell {
             _ => None,
         };
         let left = leaving.into_iter().chain(&mut self.parting);
-        let left = left.filter_map(|s| s.view_mut().asked().map(std::mem::take));
+        let left = left.map(|s| std::mem::take(s.view_mut().asked()));
         for asked in left.collect::<Vec<_>>() {
             self.apply(Outbox {
                 cmds: asked.cmds,
@@ -600,8 +600,8 @@ impl Shell {
                 ..Outbox::default()
             });
         }
-        let top = self.stack.last_mut().map(Screen::view_mut);
-        if let Some(asked) = top.and_then(|s| s.asked()).map(std::mem::take) {
+        if let Some(top) = self.stack.last_mut() {
+            let asked = std::mem::take(top.view_mut().asked());
             self.apply(asked);
         }
     }

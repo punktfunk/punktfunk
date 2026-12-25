@@ -564,7 +564,7 @@ fn a_leaving_screen_loses_no_command() {
             panic!("no transition");
         };
         let left = leaving.as_mut().expect("a screen that leaves").view_mut();
-        let asked = left.asked().expect("a hosted screen");
+        let asked = left.asked();
         asked.cmds.push(cmd.clone());
         (asked.toast, asked.tab) = (Some("Saved".into()), Some(Tab::Players));
         frame(&mut s);

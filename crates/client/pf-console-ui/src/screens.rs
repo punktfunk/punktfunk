@@ -42,8 +42,6 @@ use crate::view::Hosted;
 use pf_client_core::console::OverlayAction;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::{menu_nav::PadInfo, trust};
-#[cfg(test)]
-use skia_safe::Canvas;
 use skia_safe::Rect;
 use std::borrow::Cow;
 
@@ -566,13 +564,13 @@ macro_rules! screens {
         impl Screen {
             pub(crate) fn view(&self) -> &dyn ScreenView {
                 match self {
-                    $($(#[$note])* Screen::$name(s) => s.answers()),*
+                    $($(#[$note])* Screen::$name(s) => s),*
                 }
             }
 
             pub(crate) fn view_mut(&mut self) -> &mut dyn ScreenView {
                 match self {
-                    $($(#[$note])* Screen::$name(s) => s.answers_mut()),*
+                    $($(#[$note])* Screen::$name(s) => s),*
                 }
             }
         }
@@ -685,24 +683,9 @@ pub(crate) enum Raw<'a> {
     Preedit(&'a str),
 }
 
-/// What every screen answers. The shell reaches the top screen's through [`Screen::view`]
-/// and [`Screen::view_mut`]; the optional ones default to "nothing here".
+/// A [`Hosted`] screen as the shell has it, whatever its state is. The shell reaches the top one
+/// through [`Screen::view`] and [`Screen::view_mut`].
 pub(crate) trait ScreenView {
-    /// This screen, out of its box where it has one.
-    fn answers(&self) -> &dyn ScreenView
-    where
-        Self: Sized,
-    {
-        self
-    }
-
-    fn answers_mut(&mut self) -> &mut dyn ScreenView
-    where
-        Self: Sized,
-    {
-        self
-    }
-
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse>;
 
     /// Mouse/touch in device pixels. `true` if the point landed on this screen's
@@ -710,97 +693,63 @@ pub(crate) trait ScreenView {
     /// `false` only for the empty backdrop.
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool;
 
+    /// An input beside [`Self::menu`] and [`Self::pointer`]. `false` leaves it to the shell: a hold
+    /// is the pad's Secondary then, a drag scrolls by ticks, a key steps the drawn keyboard.
+    fn raw(&mut self, input: Raw, ctx: &mut Ctx, fx: &mut Outbox) -> bool;
+
+    /// OK went down on a remote: what has focus dips now, before the release acts on it.
+    fn press(&mut self);
+
+    /// The console's data moved on. A screen that goes by one of its hosts finds that again, before
+    /// the shell asks for it.
+    fn catch_up(&mut self, ctx: &mut Ctx, fx: &mut Outbox);
+
     fn hints(&self, ctx: &Ctx) -> Vec<Hint>;
 
-    /// The screen on its own, in one go.
-    #[cfg(test)]
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    );
+    /// The legend keeps OK, the directions and Back, which elsewhere the focus plate and the
+    /// pad say alone: on a screen with no plate to say them, or whose rows step sideways.
+    fn names_every_key(&self) -> bool;
 
     fn title(&self) -> String;
 
     /// A player's tag before the title, where the screen is one controller's.
-    fn title_tag(&self, _ctx: &Ctx) -> Option<crate::widgets::Tag> {
-        None
-    }
+    fn title_tag(&self, ctx: &Ctx) -> Option<crate::widgets::Tag>;
 
     /// One line of facts under the title, where the screen has them.
-    fn title_line(&self, _ctx: &Ctx) -> Option<String> {
-        None
-    }
+    fn title_line(&self, ctx: &Ctx) -> Option<String>;
 
-    /// The legend keeps OK, the directions and Back, which elsewhere the focus plate and the
-    /// pad say alone: on a screen with no plate to say them, or whose rows step sideways.
-    fn names_every_key(&self) -> bool {
-        false
-    }
+    /// One explainer line under the list, painted on the shell's bottom tray.
+    fn foot(&self, ctx: &Ctx) -> Option<Cow<'static, str>>;
 
-    /// The console's data moved on. A screen that goes by one of its hosts finds that again, before
-    /// the shell asks for it.
-    fn catch_up(&mut self, _ctx: &mut Ctx, _fx: &mut Outbox) {}
-
-    /// Another frame would differ from the last though nobody acts. Only a [`Hosted`] screen knows;
-    /// any other counts as still.
-    fn moves(&self) -> bool {
-        false
-    }
+    /// What a screen reader should speak for whatever this screen has focused. `None` where a screen
+    /// does not answer: silence beats naming the wrong row.
+    fn announcement(&self, ctx: &Ctx) -> Option<String>;
 
     /// From here on the screen is drawn in a scope of `tree`, the console's.
-    fn join(&mut self, _tree: &crate::view::SharedTree) {}
+    fn join(&mut self, tree: &crate::view::SharedTree);
 
     /// That scope.
-    fn scope(&self) -> crate::render::ScopeKey {
-        unreachable!("a screen that joins no tree")
-    }
+    fn scope(&self) -> crate::render::ScopeKey;
 
     /// The first part of a frame, `dt` seconds after the last one: the screen is laid out in `rect`,
     /// at scale `k`, and what moves in it goes on. The console's tree then paints it.
-    fn lay(&mut self, _rect: Rect, _k: f64, _dt: f64, _fonts: &Fonts, _ctx: &mut Ctx) {}
+    fn lay(&mut self, rect: Rect, k: f64, dt: f64, fonts: &Fonts, ctx: &mut Ctx);
 
     /// The last part, once it is painted.
-    fn rested(&mut self, _ctx: &mut Ctx) {}
+    fn rested(&mut self, ctx: &mut Ctx);
 
-    /// What this screen asked for while it drew, for the shell to take once the frame is drawn. Only
-    /// a [`Hosted`] screen asks then.
-    fn asked(&mut self) -> Option<&mut Outbox> {
-        None
-    }
+    /// What this screen asked for while it drew, for the shell to take once the frame is drawn.
+    fn asked(&mut self) -> &mut Outbox;
 
-    /// An input beside [`Self::menu`] and [`Self::pointer`]. `false` leaves it to the shell: a hold
-    /// is the pad's Secondary then, a drag scrolls by ticks, a key steps the drawn keyboard.
-    fn raw(&mut self, _input: Raw, _ctx: &mut Ctx, _fx: &mut Outbox) -> bool {
-        false
-    }
+    /// Another frame would differ from the last though nobody acts.
+    fn moves(&self) -> bool;
 
-    /// OK went down on a remote: what has focus dips now, before the release acts on it.
-    fn press(&mut self) {}
+    /// The text field open on this screen, as a host's own keyboard sees it.
+    fn edit_field(&self) -> Option<EditField>;
 
     /// A text field is open — the run loop keeps SDL text input started.
     fn editing(&self) -> bool {
         self.edit_field().is_some()
-    }
-
-    /// The text field open on this screen, as a host's own keyboard sees it.
-    fn edit_field(&self) -> Option<EditField> {
-        None
-    }
-
-    /// One explainer line under the list, painted on the shell's bottom tray.
-    fn foot(&self, _ctx: &Ctx) -> Option<Cow<'static, str>> {
-        None
-    }
-
-    /// What a screen reader should speak for whatever this screen has focused. `None` where a screen
-    /// does not answer: silence beats naming the wrong row.
-    fn announcement(&self, _ctx: &Ctx) -> Option<String> {
-        None
     }
 }
 

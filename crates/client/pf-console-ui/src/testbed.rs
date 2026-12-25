@@ -2,9 +2,9 @@
 //! goes on only when a frame is drawn, and hands it an input as the shell does.
 //!
 //! What a test wants to be another way it sets: the hosts, the store, the pads, the device. What the
-//! screen asks the shell for gathers in [`Testbed::fx`], and a test takes it from there. Of a
-//! screen that is drawn from a component it can also read where things stand, what has focus and
-//! what was drawn on, and hold each frame against the rules of motion ([`crate::motionprobe`]).
+//! screen asks the shell for gathers in [`Testbed::fx`], and a test takes it from there. It can
+//! also read where things stand, what has focus and what was drawn on, and hold each frame against
+//! the rules of motion ([`crate::motionprobe`]).
 
 use crate::glyphs::HintKey;
 use crate::input::Key;
@@ -67,9 +67,9 @@ pub(crate) struct Testbed<S> {
 /// Draws the part of a screen that stands over the shell's trays.
 pub(crate) type Over<S> = fn(&mut S, &skia_safe::Canvas, Rect, f64, f64, &Fonts, &Ctx);
 
-impl<S: ScreenView> Testbed<S> {
+impl<S: Drawn> Testbed<Hosted<S>> {
     /// `screen` over `hosts`, all of a surface of 1280 by 800 px at a scale of 1.
-    pub(crate) fn new(screen: S, hosts: &[HostRow]) -> Testbed<S> {
+    pub(crate) fn new(screen: Hosted<S>, hosts: &[HostRow]) -> Self {
         Testbed {
             screen,
             hosts: hosts.to_vec(),
@@ -97,7 +97,10 @@ impl<S: ScreenView> Testbed<S> {
     }
 
     /// Hands the screen something through `act`, with what the shell gives along.
-    pub(crate) fn with<T>(&mut self, act: impl FnOnce(&mut S, &mut Ctx, &mut Outbox) -> T) -> T {
+    pub(crate) fn with<T>(
+        &mut self,
+        act: impl FnOnce(&mut Hosted<S>, &mut Ctx, &mut Outbox) -> T,
+    ) -> T {
         let mut ctx = Ctx {
             hosts: &self.hosts,
             console: &self.console,
@@ -152,14 +155,9 @@ impl<S: ScreenView> Testbed<S> {
             let canvas = surface.canvas();
             self.with(|s, ctx, fx| {
                 // The screen adds to what the bed holds, and the bed has it back.
-                let swap = |s: &mut S, fx: &mut Outbox| {
-                    if let Some(asked) = s.asked() {
-                        std::mem::swap(asked, fx);
-                    }
-                };
-                swap(s, fx);
+                std::mem::swap(s.asked(), fx);
                 s.render(canvas, rect, k, dt, &fonts, ctx);
-                swap(s, fx);
+                std::mem::swap(s.asked(), fx);
                 over.iter()
                     .for_each(|over| over(s, canvas, rect, k, dt, &fonts, ctx));
             });
@@ -186,9 +184,7 @@ impl<S: ScreenView> Testbed<S> {
     pub(crate) fn spoken(&mut self) -> Option<String> {
         self.with(|s, ctx, _| s.announcement(ctx))
     }
-}
 
-impl<S: Drawn> Testbed<Hosted<S>> {
     /// Has every frame draw what stands over the shell's trays too.
     pub(crate) fn draw_over(&mut self) {
         self.over =

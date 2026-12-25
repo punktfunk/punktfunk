@@ -126,7 +126,23 @@ impl<S: Drawn> Hosted<S> {
         self.host.trays()
     }
 
-    /// Draws what stands over the shell's trays, over [`ScreenView::render`].
+    /// The screen on its own, in one go.
+    #[cfg(test)]
+    pub(crate) fn render(
+        &mut self,
+        canvas: &Canvas,
+        rect: Rect,
+        k: f64,
+        dt: f64,
+        fonts: &Fonts,
+        ctx: &mut Ctx,
+    ) {
+        self.lay(rect, k, dt, fonts, ctx);
+        self.tree().paint(canvas, ctx.ui, fonts, k, dt);
+        self.rested(ctx);
+    }
+
+    /// Draws what stands over the shell's trays, over [`Self::render`].
     #[cfg(test)]
     pub(crate) fn render_over(
         &mut self,
@@ -197,21 +213,6 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         }
     }
 
-    #[cfg(test)]
-    fn render(
-        &mut self,
-        canvas: &Canvas,
-        rect: Rect,
-        k: f64,
-        dt: f64,
-        fonts: &Fonts,
-        ctx: &mut Ctx,
-    ) {
-        self.lay(rect, k, dt, fonts, ctx);
-        self.tree().paint(canvas, ctx.ui, fonts, k, dt);
-        self.rested(ctx);
-    }
-
     fn join(&mut self, tree: &SharedTree) {
         self.host.join(tree);
     }
@@ -247,8 +248,8 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         self.asked = asked;
     }
 
-    fn asked(&mut self) -> Option<&mut Outbox> {
-        Some(&mut self.asked)
+    fn asked(&mut self) -> &mut Outbox {
+        &mut self.asked
     }
 
     fn moves(&self) -> bool {

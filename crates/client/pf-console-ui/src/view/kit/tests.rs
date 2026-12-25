@@ -172,7 +172,7 @@ struct Shot(Vec<u8>, usize);
 
 impl Shot {
     /// One more frame of `bed` over nothing.
-    fn of<S: ScreenView>(bed: &mut Testbed<S>) -> Shot {
+    fn of<S: Drawn>(bed: &mut Testbed<Hosted<S>>) -> Shot {
         bed.surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 0.0));
         bed.frames(1);
         Shot::read(&mut bed.surface)
