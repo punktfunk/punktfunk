@@ -392,8 +392,8 @@ impl SimpleComponent for LibraryPage {
         let chips = gtk::Box::new(gtk::Orientation::Vertical, 0);
         chips.set_margin_top(12);
         chips.set_margin_bottom(12);
-        chips.set_margin_start(8);
-        chips.set_margin_end(8);
+        chips.set_margin_start(tile::EDGE);
+        chips.set_margin_end(tile::EDGE);
         chips.set_visible(false);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.append(
@@ -653,11 +653,11 @@ fn hide_offer(host: &HostTarget, mgmt: u16, id: &(String, String), pick: &str) -
 }
 
 /// The grid on a list `width` wide: its column count, a column's width and the gap. A row's
-/// margins take 8 a side; n posters take n·`NATURAL_W` + (n−1)·`GAP` and stretch into what is
-/// left. A width that holds fewer than three is a phone's: three across from `MIN_W`, with
-/// `COMPACT_GAP`.
+/// margins take [`tile::EDGE`] a side; n posters take n·`NATURAL_W` + (n−1)·`GAP` and stretch
+/// into what is left. A width that holds fewer than three is a phone's: three across from
+/// `MIN_W`, with `COMPACT_GAP`.
 fn grid(width: i32) -> (usize, i32, i32) {
-    let usable = width - 16;
+    let usable = width - 2 * tile::EDGE;
     let fit = |min: i32, gap: i32| ((usable + gap) / (min + gap)).max(1);
     let (n, gap) = match fit(poster::NATURAL_W, tile::GAP) {
         n if n >= 3 => (n, tile::GAP),
@@ -1454,23 +1454,23 @@ mod tests {
         assert!(!said.contains('<'));
     }
 
-    /// A row of n tiles is n·150 plus n−1 gaps of 16 plus 8 each side, and must fit. Below
-    /// three of those, a phone's width holds three from 100 with gaps of 12.
+    /// A row of n tiles is n·150 plus n−1 gaps of 16 plus [`tile::EDGE`] each side, and must
+    /// fit. Below three of those, a phone's width holds three from 100 with gaps of 12.
     #[test]
     fn columns_fit_the_width() {
         for n in 3..12usize {
-            let need = (n * 150 + (n - 1) * 16 + 16) as i32;
+            let need = (n * 150 + (n - 1) * 16 + 24) as i32;
             assert_eq!(grid(need), (n, 150, 16));
             assert_eq!(grid(need - 1).0, (n - 1).max(3));
         }
-        assert_eq!(grid(360), (3, 106, 12), "three across the narrowest window");
-        assert_eq!(grid(340), (3, 100, 12));
-        assert_eq!(grid(339).0, 2);
-        for width in 340..2400 {
+        assert_eq!(grid(360), (3, 104, 12), "three across the narrowest window");
+        assert_eq!(grid(348), (3, 100, 12));
+        assert_eq!(grid(347).0, 2);
+        for width in 348..2400 {
             let (n, column, gap) = grid(width);
             let n = n as i32;
             assert!(
-                n * column + (n - 1) * gap <= width - 16,
+                n * column + (n - 1) * gap <= width - 24,
                 "{width} overflows"
             );
         }

@@ -75,10 +75,20 @@
 /* The Library's rows are plain rows, and a poster tile is its art: no padding, so a row of n
    tiles is n columns plus the gaps. */
 .pf-tile { padding: 0; }
+/* The pointer lights the cover's edge, as it does a host card's. A fill on the button would
+   show only behind the two lines under the cover. */
+.pf-tile:hover, .pf-tile:active { background: none; }
+.pf-tile .pf-poster { outline: 2px solid transparent; outline-offset: -2px;
+                      transition: outline-color 200ms; }
+.pf-tile:hover .pf-poster { outline-color: alpha(currentColor, 0.3); }
+.pf-tile:active .pf-poster { outline-color: alpha(currentColor, 0.5); }
 /* A title its profile hides, dimmed; it lifts under the pointer or focus. */
 .pf-hidden-title > * { opacity: 0.45; }
 .pf-hidden-title:hover > *, .pf-hidden-title:focus-visible > * { opacity: 0.8; }
-.pf-desktop-tile { padding: 12px; }
+/* A host's desktop, shaped like its card on the Hosts page: the tile's 8px plus 12px. */
+.pf-desktop-tile { padding: 12px 20px 12px 12px; border-radius: 20px; }
+/* The shelf picker's chips are filters, so they are smaller than a page's pill buttons. */
+.pf-chip.pill { padding: 6px 14px; }
 /* Launcher entries (design D4) open the launcher itself. They rarely have poster art, so an
    art-less one must not read as a game whose cover failed to load: accent face, and the
    launcher named instead of a title monogram. */

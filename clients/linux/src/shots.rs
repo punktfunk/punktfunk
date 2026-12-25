@@ -186,6 +186,17 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
                 .library
                 .send(crate::library::LibraryMsg::Mock(games, art));
         }
+        // The details of the mock title that has a poster.
+        "title" => {
+            let (games, art) = mock_library();
+            ctx.views.set_visible_child_name("library");
+            for msg in [
+                crate::library::LibraryMsg::Mock(games, art),
+                crate::library::LibraryMsg::Details("steam:570".into()),
+            ] {
+                let _ = ctx.library.send(msg);
+            }
+        }
         // A 10 000-title shelf scrolled top to bottom a page a frame; prints `PF_BENCH`.
         "library-bench" => {
             ctx.views.set_visible_child_name("library");

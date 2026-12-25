@@ -18,7 +18,7 @@ use crate::store::{Changed, Store};
 use crate::trust::{self, HostEdit, KnownHost, KnownHosts, Settings};
 use crate::widgets::lucide;
 use adw::prelude::*;
-pub(crate) use card::os_icon_name;
+pub(crate) use card::{host_face, os_icon_name};
 use gtk::{gio, glib};
 pub use model::Phase;
 use model::{Band, CardModel, Live, Preset, Status};
