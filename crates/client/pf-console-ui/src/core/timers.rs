@@ -13,6 +13,10 @@ pub(crate) enum Timer {
     TestLeave,
     /// The pad list has had time to report the change of order this console started.
     OwnOrder,
+    /// The shelf may read the host's status again.
+    StatusPoll,
+    /// The host has had time to close what the last stream played.
+    StatusEnd,
 }
 
 /// The waits that run, each with the time it ends at.

@@ -9,6 +9,7 @@
 
 use crate::anim::{springs, Spring};
 use crate::core::order::{self, Order};
+use crate::core::status::{self, Status};
 use crate::core::{Effect, Event, Events, Now, Timer};
 use crate::glyphs::GlyphStyle;
 use crate::library::LibraryShared;
@@ -204,17 +205,9 @@ struct Toast {
     tag: Option<u8>,
 }
 
-/// Seconds between `/status` reads while the shelf polls. Often enough that a download's
-/// percentage moves, rare enough that a long download is not a stream of requests.
-const STATUS_POLL: f64 = 2.0;
-
 /// Seconds between the renewals of the controller search. The adapter ends a search 5 s after
 /// its last renewal, so a console that stops renewing stops the search.
 const SCAN_BEAT: f64 = 2.0;
-
-/// Seconds after a stream ends that the shelf keeps reading `/status`. The host may still
-/// be closing the game when the stream ends, and its first answer still lists it.
-const AFTER_STREAM: f64 = 30.0;
 
 /// Host-supplied construction options.
 pub struct ConsoleOptions {
@@ -337,10 +330,8 @@ pub(crate) struct Shell {
     motion: Motion,
     console: ConsoleShared,
     library: LibraryShared,
-    /// When [`Shell::tick_status`] last asked the host.
-    status_polled: f64,
-    /// Until when [`Shell::tick_status`] polls after a stream ended.
-    status_until: f64,
+    /// The shelf's reads of the host's status.
+    status: Status,
     bus: ConsoleBus,
     actions: VecDeque<OverlayAction>,
     /// What is new in the slots the service and the host write.
@@ -490,8 +481,7 @@ impl Shell {
             motion: Motion::None,
             console,
             library,
-            status_polled: f64::NEG_INFINITY,
-            status_until: f64::NEG_INFINITY,
+            status: Status::default(),
             bus,
             actions: VecDeque::new(),
             events: Events::new(settings_seen),
@@ -802,7 +792,6 @@ impl Shell {
         self.games_follow_pick();
         self.hold_once_listed();
         self.tick_launch();
-        self.tick_status();
         self.settle_focus();
     }
 
@@ -821,12 +810,14 @@ impl Shell {
         };
         Now {
             console: &self.console,
+            library: &self.library,
             store: &*self.store,
             settings: &self.settings,
             testing: testing.filter(|_| !self.in_stream),
             ordering: matches!(top, Some(Screen::ChangeOrder(_))) && !self.in_stream,
             readings: testing.is_some(),
             licenses: matches!(top, Some(Screen::Licenses(l)) if l.waiting()),
+            shelf: top.is_some_and(|s| s.shelf().is_some()) && !self.launch_asks(),
             hidden,
         }
     }
@@ -868,6 +859,8 @@ impl Shell {
             }
             Event::Hide(answer) => self.apply_hide(answer),
             Event::Avatar { url, bytes } => crate::widgets::avatar::offer_picture(url, bytes),
+            Event::Shelf => self.status_step(status::Event::Shelf),
+            Event::Downloads(some) => self.status_step(status::Event::Downloads(some)),
             Event::Due(timer) => self.due(timer),
         }
     }
@@ -881,6 +874,8 @@ impl Shell {
             }
             Timer::TestLeave => self.tell_test(None),
             Timer::OwnOrder => self.order_step(order::Event::OwnOver),
+            Timer::StatusPoll => self.status_step(status::Event::RestOver),
+            Timer::StatusEnd => self.status_step(status::Event::EndOver),
         }
     }
 
@@ -914,28 +909,26 @@ impl Shell {
         matches!(board, Some(Screen::Players(p)) if p.scan_wanted(adapter, self.t()))
     }
 
-    /// While the shelf on top shows a live download, or for [`AFTER_STREAM`] once a stream
-    /// ended, and no launch hold or watch polls already, re-read `/status` every
-    /// [`STATUS_POLL`]. A download's percentage moves, and a game the host has closed since
-    /// loses its Running badge.
-    fn tick_status(&mut self) {
-        let t = self.t();
-        let polls = matches!(self.connect, Connect::Launching(_) | Connect::Watching(_));
-        if polls || t - self.status_polled < STATUS_POLL {
-            return;
-        }
-        if t >= self.status_until && !self.library.any_live_download() {
-            return;
-        }
-        let Some(lib) = self.stack.last().and_then(Screen::shelf) else {
-            return;
-        };
-        self.status_polled = t;
-        self.bus.send(ConsoleCmd::RefreshRunning {
-            addr: lib.host_addr().to_string(),
-            mgmt: lib.host_mgmt_port(),
-            fp_hex: lib.host_fp_hex().to_string(),
-        });
+    fn status_step(&mut self, event: status::Event) {
+        let read = self.shelf_read();
+        let effects = status::step(&mut self.status, event, read);
+        self.carry_out(effects);
+    }
+
+    /// A launch held or watched asks the host after its title already.
+    fn launch_asks(&self) -> bool {
+        matches!(self.connect, Connect::Launching(_) | Connect::Watching(_))
+    }
+
+    /// Asks after what the host of the shelf on top has up.
+    fn shelf_read(&self) -> Option<ConsoleCmd> {
+        let lib = self.stack.last().and_then(Screen::shelf);
+        lib.filter(|_| !self.launch_asks())
+            .map(|lib| ConsoleCmd::RefreshRunning {
+                addr: lib.host_addr().to_string(),
+                mgmt: lib.host_mgmt_port(),
+                fp_hex: lib.host_fp_hex().to_string(),
+            })
     }
 
     /// Has the top screen find again what it goes by among the hosts, before anything asks it. A

@@ -9,6 +9,7 @@
 //! screen waits for them ([`Now`]), so an answer stays in its slot until somebody takes it.
 
 use super::timers::{Timer, Timers};
+use crate::library::LibraryShared;
 use crate::model::{
     AppUpdate, BtAdapter, ConsoleShared, HiddenAnswer, HideAnswer, HostRow, LicenseSection,
     PadTestState,
@@ -50,6 +51,10 @@ pub(crate) enum Event {
         url: String,
         bytes: Arc<[u8]>,
     },
+    /// A shelf the host can be asked for came to the top, or left it.
+    Shelf,
+    /// Some title downloads, queues or installs, or none does any more.
+    Downloads(bool),
     /// A deadline has come.
     Due(Timer),
 }
@@ -57,6 +62,7 @@ pub(crate) enum Event {
 /// The shell as it stands: the slots to read, and which of them a screen on top waits for.
 pub(crate) struct Now<'a> {
     pub console: &'a ConsoleShared,
+    pub library: &'a LibraryShared,
     pub store: &'a dyn SettingsStore,
     pub settings: &'a Settings,
     /// The raw test runs: for the controller named, else for whichever is pressed.
@@ -65,6 +71,8 @@ pub(crate) struct Now<'a> {
     /// A screen takes the test's readings.
     pub readings: bool,
     pub licenses: bool,
+    /// A shelf is on top, and no launch asks its host already.
+    pub shelf: bool,
     /// The hidden shelf on top: its host's fingerprint, and the profile.
     pub hidden: Option<(&'a str, &'a str)>,
 }
@@ -81,6 +89,8 @@ pub(crate) struct Events {
     testing: bool,
     ordering: bool,
     scans: bool,
+    shelf: bool,
+    downloads: bool,
 }
 
 /// The host list as last read: its count of changes, and the two settings that order it.
@@ -126,6 +136,13 @@ impl Events {
         let pictures = now.console.take_avatars().into_iter();
         self.queue
             .extend(pictures.map(|(url, bytes)| Event::Avatar { url, bytes }));
+        if std::mem::replace(&mut self.shelf, now.shelf) != now.shelf {
+            self.queue.push_back(Event::Shelf);
+        }
+        let live = now.library.any_live_download();
+        if std::mem::replace(&mut self.downloads, live) != live {
+            self.queue.push_back(Event::Downloads(live));
+        }
     }
 
     /// The next event at the time `t`, or `None` once the shell has acted on all of them. What a
@@ -218,6 +235,7 @@ mod tests {
     /// A console with nobody drawing it.
     struct Bed {
         console: ConsoleShared,
+        library: LibraryShared,
         store: SnapshotStore,
         settings: Settings,
         testing: Option<Option<&'static str>>,
@@ -231,6 +249,7 @@ mod tests {
         let settings = store.load_if_changed(&mut seen).unwrap_or_default();
         Bed {
             console: ConsoleShared::default(),
+            library: LibraryShared::default(),
             store,
             settings,
             testing: None,
@@ -244,11 +263,13 @@ mod tests {
         fn sync(&mut self) -> Vec<&'static str> {
             let now = Now {
                 console: &self.console,
+                library: &self.library,
                 store: &self.store,
                 settings: &self.settings,
                 testing: self.testing,
                 readings: self.testing.is_some(),
                 licenses: self.waits,
+                shelf: self.waits,
                 hidden: self.waits.then_some(("aa11", "kid")),
                 ordering: self.waits,
             };
@@ -276,6 +297,8 @@ mod tests {
             Event::HiddenList(_) => "HiddenList",
             Event::Hide(_) => "Hide",
             Event::Avatar { .. } => "Avatar",
+            Event::Shelf => "Shelf",
+            Event::Downloads(_) => "Downloads",
             Event::Due(_) => "Due",
         }
     }
@@ -284,7 +307,7 @@ mod tests {
     #[test]
     fn a_slot_is_an_event_only_when_it_holds_something_new() {
         type Write = fn(&mut Bed);
-        let rows: [(&str, Write, &[&str]); 12] = [
+        let rows: [(&str, Write, &[&str]); 13] = [
             ("nothing new", |_| {}, &[]),
             (
                 "another host list",
@@ -340,6 +363,18 @@ mod tests {
                 &["Avatar", "Avatar"],
             ),
             (
+                "a download",
+                |b| {
+                    let d = pf_client_core::library::DownloadProgress {
+                        app_id: "steam:570".into(),
+                        state: "queued".into(),
+                        ..Default::default()
+                    };
+                    b.library.set_downloads(&[d], None);
+                },
+                &["Downloads"],
+            ),
+            (
                 "a reading no screen waits for stays in its slot",
                 |b| b.console.set_pad_test(PadTestState::default()),
                 &[],
@@ -376,9 +411,9 @@ mod tests {
         (b.testing, b.waits) = (Some(Some("7")), true);
         let slots = ["PadTest", "Licenses", "HiddenList"];
         let all = ["Testing", "Ordering"].into_iter().chain(slots);
-        assert_eq!(b.sync(), all.chain(["Scan"]).collect::<Vec<_>>());
+        assert_eq!(b.sync(), all.chain(["Scan", "Shelf"]).collect::<Vec<_>>());
         (b.testing, b.waits) = (None, false);
-        let ends = ["Testing", "Ordering", "Scan"];
+        let ends = ["Testing", "Ordering", "Scan", "Shelf"];
         assert_eq!(b.sync(), ends, "each ends with its screen");
         assert!(b.sync().is_empty());
     }

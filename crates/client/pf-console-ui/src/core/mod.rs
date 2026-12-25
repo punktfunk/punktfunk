@@ -12,6 +12,7 @@
 //! `scripts/ci/check-console-layers.sh` fails on one that does.
 
 pub(crate) mod order;
+pub(crate) mod status;
 mod sync;
 mod timers;
 

@@ -915,14 +915,12 @@ impl Shell {
         }
     }
 
-    /// The stream ended without a failure. The shelf re-reads the running set now and for
-    /// [`super::AFTER_STREAM`] after, because the host may still be closing the title they
-    /// quit. The catalog is left alone: a re-fetch would swap the shelf for a spinner.
+    /// The stream ended without a failure. The shelf re-reads the running set
+    /// (`core/status.rs`), because the host may still be closing the title they quit. The catalog is left alone: a re-fetch would swap the shelf for a spinner.
     fn session_over(&mut self, reason: Option<&str>) {
         self.connect.end_dial();
         self.in_stream = false;
-        self.status_polled = f64::NEG_INFINITY;
-        self.status_until = self.t() + super::AFTER_STREAM;
+        self.status_step(crate::core::status::Event::StreamEnded);
         if let Some(reason) = reason {
             self.show_toast(pf_l10n::client::ended_with_reason(reason));
         }
