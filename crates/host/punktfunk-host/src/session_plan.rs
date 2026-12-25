@@ -1320,9 +1320,16 @@ pub(crate) fn encoder_bps_for_budget(
 /// Whether an encoder that takes a rate later than it is asked now runs at or under `want_bps`,
 /// the rate new parity leaves room for. `None` until it has settled the last ask: parity waits
 /// for that answer, and stays where it is on `false`, or the wire carries more than the budget.
-pub(crate) fn settled_within(enc: &dyn crate::encode::Encoder, want_bps: u64) -> Option<bool> {
-    enc.retarget_settled()
-        .then(|| enc.applied_bitrate_bps().unwrap_or(want_bps) <= want_bps)
+/// PyroWave takes every rate; one it reports above the ask is its smallest frame, at any parity.
+pub(crate) fn settled_within(
+    enc: &dyn crate::encode::Encoder,
+    codec: crate::encode::Codec,
+    want_bps: u64,
+) -> Option<bool> {
+    enc.retarget_settled().then(|| {
+        codec == crate::encode::Codec::PyroWave
+            || enc.applied_bitrate_bps().unwrap_or(want_bps) <= want_bps
+    })
 }
 
 #[cfg(test)]
@@ -1658,7 +1665,8 @@ pub(crate) mod tests {
     }
 
     /// Parity waits for an unsettled encoder, follows one at or under the rate asked, and never
-    /// one that stayed above it. An encoder that reports no rate counts as running the asked one.
+    /// one that stayed above it. An encoder that reports no rate counts as running the asked one,
+    /// and PyroWave above the ask is at its smallest frame.
     #[test]
     fn parity_follows_an_encoder_settled_within_the_rate() {
         struct Settled(bool, Option<u64>);
@@ -1679,15 +1687,17 @@ pub(crate) mod tests {
                 self.1
             }
         }
-        for (settled, applied, want) in [
-            (false, Some(12_000_000), None),
-            (true, Some(12_000_000), Some(true)),
-            (true, Some(11_500_000), Some(true)),
-            (true, Some(13_000_000), Some(false)),
-            (true, None, Some(true)),
+        for (codec, settled, applied, want) in [
+            (Codec::H265, false, Some(12_000_000), None),
+            (Codec::H265, true, Some(12_000_000), Some(true)),
+            (Codec::H265, true, Some(11_500_000), Some(true)),
+            (Codec::H265, true, Some(13_000_000), Some(false)),
+            (Codec::H265, true, None, Some(true)),
+            (Codec::PyroWave, false, Some(31_457_000), None),
+            (Codec::PyroWave, true, Some(31_457_000), Some(true)),
         ] {
-            let got = settled_within(&Settled(settled, applied), 12_000_000);
-            assert_eq!(got, want, "{settled} {applied:?}");
+            let got = settled_within(&Settled(settled, applied), codec, 12_000_000);
+            assert_eq!(got, want, "{codec:?} {settled} {applied:?}");
         }
     }
 

@@ -23,7 +23,7 @@ impl StreamState {
         if let Some((fec, want)) = discarded {
             if fec == requested && want == self.enc_derive(fec).enc_kbps(self.live.bitrate_kbps) {
                 let want_bps = u64::from(want) * 1000;
-                let Some(fits) = settled_within(&*self.live.enc, want_bps) else {
+                let Some(fits) = settled_within(&*self.live.enc, self.plan.codec, want_bps) else {
                     self.fec.pending = Some((fec, want));
                     return;
                 };
