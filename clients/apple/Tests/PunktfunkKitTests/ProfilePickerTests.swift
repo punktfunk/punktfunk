@@ -65,6 +65,14 @@ final class ProfilePickerTests: XCTestCase {
         XCTAssertNil(InitialsInk("\u{1F3AE}", fontSize: 6.7), "an emoji has no outline")
     }
 
+    func testTilesSplitIntoBalancedRows() {
+        XCTAssertEqual(BalancedRows.split(4, across: 3), [2, 2])
+        XCTAssertEqual(BalancedRows.split(7, across: 3), [3, 2, 2])
+        XCTAssertEqual(BalancedRows.split(2, across: 5), [2])
+        XCTAssertEqual(BalancedRows.split(3, across: 0), [1, 1, 1], "a tile wider than the room")
+        XCTAssertEqual(BalancedRows.split(0, across: 3), [])
+    }
+
     func testAKeptPickFollowsItsProfilesNewPicture() {
         let old = ProfilePick(id: "kid", displayName: "Kid", avatar: "/kid?v=old", remember: true)
         let rows = [
