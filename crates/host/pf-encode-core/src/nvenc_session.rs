@@ -298,11 +298,11 @@ pub struct Opened<H> {
 /// the `cached` ceiling below it), then isolate a split rejection by retrying split-disabled,
 /// then bisect `[FLOOR, target]` to within 20 Mbps, then try the floor without split.
 ///
-/// Only a param/caps rejection means "above the ceiling"; any other error ends the search, so
-/// a transient failure never caches a bogus ceiling. The search holds the best session while it
-/// opens the next, so the session cap can end it: that returns the session in hand, with no
-/// ceiling, and the error only when nothing is held. A floor that opened only after dropping
-/// split proves nothing about the bitrate, so it caches none.
+/// Only a param/caps rejection means "no split" or "above the ceiling"; any other error ends the
+/// search, so a transient failure never drops the split or caches a bogus ceiling. The search
+/// holds the best session while it opens the next, so the session cap can end it: that returns
+/// the session in hand, with no ceiling, and the error only when nothing is held. A floor that
+/// opened only after dropping split proves nothing about the bitrate, so it caches none.
 pub fn open_at_ceiling<H>(
     requested: u64,
     split_mode: u32,
@@ -331,11 +331,11 @@ pub fn open_at_ceiling<H>(
     // AV1 can reject AUTO split as INVALID_PARAM, which reads like a bitrate cap and would
     // fail even at the floor.
     let mut used_split = split_mode;
-    if probe.is_err() && split_mode != DISABLE {
-        if let Ok(h) = open(target, DISABLE) {
+    if split_mode != DISABLE && matches!(&probe, Err(e) if nvenc_status::is_param_rejection(e)) {
+        probe = open(target, DISABLE);
+        if probe.is_ok() {
             tracing::warn!("NVENC: split-encode rejected by codec/config — disabled");
             used_split = DISABLE;
-            probe = Ok(h);
         }
     }
     match probe {
@@ -2142,6 +2142,28 @@ mod ladder_tests {
             (o.bps, o.split_mode, o.ceiling),
             (10_000_000, DISABLE, None)
         );
+    }
+
+    /// A failure that is not a rejection says nothing about the split: the open fails, and the
+    /// next one asks for the split again.
+    #[test]
+    fn a_transient_failure_does_not_cost_the_split() {
+        let asked = RefCell::new(Vec::new());
+        let res = open_at_ceiling(
+            300_000_000,
+            TWO,
+            None,
+            |bps, split| {
+                asked.borrow_mut().push((bps, split));
+                Err::<(), _>(call_err(
+                    "initialize_encoder",
+                    NVENCSTATUS::NV_ENC_ERR_OUT_OF_MEMORY,
+                ))
+            },
+            |()| {},
+        );
+        assert!(res.is_err());
+        assert_eq!(*asked.borrow(), [(300_000_000, TWO)], "no open without it");
     }
 
     /// The cache is advisory: a stale ceiling that no longer opens retries the request.
