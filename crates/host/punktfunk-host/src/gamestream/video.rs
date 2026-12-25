@@ -36,10 +36,14 @@ const FRAME_HEADER: usize = 8;
 /// do not sit on tens of MiB. Returned buffers past this drop.
 const POOL_MAX: usize = 4096;
 
+/// What the 8-byte frame header calls an access unit. Moonlight ends its wait after a loss on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameType {
     Idr,
     P,
+    /// The first frame after a reference invalidation: it references only pictures from before
+    /// the loss, so a client that asked for the invalidation decodes on from here.
+    Recovery,
 }
 
 pub struct VideoPacketizer {
@@ -406,6 +410,7 @@ fn short_frame_header(frame_type: FrameType, processing_100us: u16) -> [u8; 8] {
     h[3] = match frame_type {
         FrameType::Idr => 2,
         FrameType::P => 1,
+        FrameType::Recovery => 5,
     };
     // lastPayloadLen at [4..6] is stamped by the caller; [6..8] unknown = 0
     h
@@ -414,6 +419,17 @@ fn short_frame_header(frame_type: FrameType, processing_100us: u16) -> [u8; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Moonlight reads the frame type in byte 3 of the 8-byte header: 2 is an IDR, 5 the first
+    /// frame after a reference invalidation, 1 any other.
+    #[test]
+    fn the_header_names_the_frame_that_repairs_a_loss() {
+        let frame_type = |ft| short_frame_header(ft, 0)[3];
+        assert_eq!(
+            [FrameType::P, FrameType::Idr, FrameType::Recovery].map(frame_type),
+            [1, 2, 5]
+        );
+    }
 
     #[test]
     fn single_block_layout() {
