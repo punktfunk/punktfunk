@@ -539,7 +539,7 @@ pub(crate) fn idd_retry_hold(
     mode: punktfunk_core::Mode,
     who: Option<[u8; 32]>,
     glass: crate::vdisplay::Glass,
-    quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    quit: impl Into<crate::vdisplay::QuitFlag>,
 ) -> Result<Option<crate::vdisplay::VirtualOutput>> {
     if capture != crate::session_plan::CaptureBackend::IddPush {
         return Ok(None);

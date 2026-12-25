@@ -400,7 +400,7 @@ impl VirtualDisplay for FakeDisplay {
         self.answer(|s| s.join_live)
     }
 
-    fn set_quit_flag(&mut self, _quit: Arc<std::sync::atomic::AtomicBool>) {
+    fn set_quit_flag(&mut self, _quit: crate::QuitFlag) {
         self.log(Call::SetQuitFlag);
     }
 
@@ -774,7 +774,7 @@ mod tests {
             hdr: true,
             hw_cursor: true,
             join_live: true,
-            quit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            quit: Arc::new(std::sync::atomic::AtomicBool::new(false)).into(),
             launch: Some("steam".into()),
             route: Some(crate::GamescopeRoute::Spawn),
             isolation: Some(iso.clone()),

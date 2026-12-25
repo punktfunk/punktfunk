@@ -166,7 +166,7 @@ pub(super) fn plan_off_display(
 /// use. Windows-only by policy (`handshake.rs` never spawns it elsewhere), not by construction.
 pub(in crate::native) fn prepare_display(
     prep: DisplayPrep,
-    quit: &Arc<AtomicBool>,
+    quit: &crate::vdisplay::QuitFlag,
     stop: &Arc<AtomicBool>,
     trace: &crate::bringup::Trace,
 ) -> Result<PreparedDisplay> {
@@ -238,7 +238,7 @@ pub(in crate::native) fn prepare_display(
 /// spawn: bring-up then builds inline. Compiled on every host; only Windows calls it.
 pub(in crate::native) fn spawn_display_prep(
     prep: DisplayPrep,
-    quit: Arc<AtomicBool>,
+    quit: crate::vdisplay::QuitFlag,
     stop: Arc<AtomicBool>,
     trace: Arc<crate::bringup::Trace>,
     scope_done: std::sync::mpsc::SyncSender<()>,
@@ -290,7 +290,7 @@ pub(in crate::native) fn spawn_display_prep(
 pub(super) fn build_pipeline_with_retry(
     vd: &mut Box<dyn crate::vdisplay::VirtualDisplay>,
     req: &BuildRequest,
-    quit: &Arc<AtomicBool>,
+    quit: &crate::vdisplay::QuitFlag,
     stop: &Arc<AtomicBool>,
     supersedes: Option<u64>,
     attempts: std::ops::RangeInclusive<u32>,
@@ -428,7 +428,7 @@ fn report_achieved_hz(
 pub(super) fn build_pipeline(
     vd: &mut Box<dyn crate::vdisplay::VirtualDisplay>,
     req: &BuildRequest,
-    quit: &Arc<AtomicBool>,
+    quit: &crate::vdisplay::QuitFlag,
     supersedes: Option<u64>,
     first_frame_budget: Option<std::time::Duration>,
     trace: Option<&crate::bringup::Trace>,

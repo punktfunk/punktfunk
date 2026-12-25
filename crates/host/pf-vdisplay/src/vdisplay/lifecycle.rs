@@ -9,9 +9,47 @@
 //!
 //! Pin with the property test below. Design: `design/display-management.md`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::policy::Linger;
+
+/// A session's deliberate-quit flag, with whether a raised quit is sure to be a stop. Each lease
+/// of the session holds a clone and reads both when it drops.
+#[derive(Clone, Debug)]
+pub struct QuitFlag {
+    quit: Arc<AtomicBool>,
+    sure: Arc<AtomicBool>,
+}
+
+impl QuitFlag {
+    /// `quit` is raised when the session ends on purpose. `sure` is raised once that end can't
+    /// be a failed connect: the session sent a frame, or the host ended it.
+    pub fn new(quit: Arc<AtomicBool>, sure: Arc<AtomicBool>) -> Self {
+        Self { quit, sure }
+    }
+
+    /// A flag that is sure whenever it is raised: only a person's stop raises it.
+    pub fn always(quit: Arc<AtomicBool>) -> Self {
+        Self::new(quit, Arc::new(AtomicBool::new(true)))
+    }
+
+    /// Whether the session's end stops, for good, a display or a game it holds. `took_over`
+    /// says the session did not make it: it was kept for a reconnect, or it is another
+    /// session's. A client closes a failed connect with the quit code too, so a quit that is
+    /// not sure stops only what the session made.
+    pub fn stops(&self, took_over: bool) -> bool {
+        self.quit.load(Ordering::SeqCst) && (!took_over || self.sure.load(Ordering::SeqCst))
+    }
+}
+
+/// A bare flag is one that [always](QuitFlag::always) counts.
+impl From<Arc<AtomicBool>> for QuitFlag {
+    fn from(quit: Arc<AtomicBool>) -> Self {
+        Self::always(quit)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum State {
@@ -186,6 +224,32 @@ pub(crate) fn frees_monitor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A quit stops what the session made, sure or not. What the session took over outlives
+    /// a quit that is not sure.
+    #[test]
+    fn a_quit_that_is_not_sure_stops_only_what_the_session_made() {
+        let flag = |on| Arc::new(AtomicBool::new(on));
+        for (quit, sure, took_over, stops) in [
+            (false, true, false, false),
+            (false, true, true, false),
+            (true, false, false, true),
+            (true, false, true, false),
+            (true, true, false, true),
+            (true, true, true, true),
+        ] {
+            let q = QuitFlag::new(flag(quit), flag(sure));
+            assert_eq!(q.stops(took_over), stops, "{quit} {sure} {took_over}");
+        }
+        let (quit, sure) = (flag(false), flag(false));
+        let q = QuitFlag::new(quit.clone(), sure.clone());
+        quit.store(true, Ordering::SeqCst);
+        assert!(!q.stops(true), "a clone reads the session's flags");
+        sure.store(true, Ordering::SeqCst);
+        assert!(q.stops(true));
+        assert!(QuitFlag::always(flag(true)).stops(true));
+        assert!(!QuitFlag::always(flag(false)).stops(false));
+    }
 
     /// A device gets its monitor back from its own kept displays alone: not while a session uses
     /// one, not from another device's, and not where the group found the monitor already off.

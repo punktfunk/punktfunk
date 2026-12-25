@@ -48,10 +48,13 @@ impl Phase {
 pub struct Lifecycle {
     stop: Arc<AtomicBool>,
     /// Set with `stop` on a deliberate end: the display skips its keep-alive linger and the
-    /// game lease opens no reconnect window.
+    /// game lease opens no reconnect window, where the quit stops them ([`Self::lease_quit`]).
     quit: Arc<AtomicBool>,
-    /// Reached [`Phase::Streaming`], which `phase` forgets once it moves on.
+    /// The session sent a frame: its client had a picture.
     streamed: Arc<AtomicBool>,
+    /// A raised `quit` can't come from a failed connect: a frame was sent, or the host ended
+    /// the session.
+    sure: Arc<AtomicBool>,
     /// [`SessionEndReason`] as `u8`; 0 until `end`. The first writer wins.
     reason: Arc<AtomicU8>,
     phase: Arc<AtomicU8>,
@@ -75,6 +78,7 @@ impl Lifecycle {
             stop: Arc::new(AtomicBool::new(false)),
             quit,
             streamed: Arc::new(AtomicBool::new(false)),
+            sure: Arc::new(AtomicBool::new(false)),
             reason: Arc::new(AtomicU8::new(0)),
             phase: Arc::new(AtomicU8::new(Phase::Admitted as u8)),
         }
@@ -82,12 +86,16 @@ impl Lifecycle {
 
     /// End the session for `why`. The first reason wins, so the path that knows (a game
     /// exit, an operator stop, the peer's own close) calls before the generic close that
-    /// follows it. Every call raises `stop`; a deliberate `why` raises `quit` too.
+    /// follows it. Every call raises `stop`; a deliberate `why` raises `quit` too. Only the
+    /// client's own close can come from a failed connect: an end the host made is sure.
     pub fn end(&self, why: SessionEndReason) {
         let _ = self
             .reason
             .compare_exchange(0, why as u8, Ordering::SeqCst, Ordering::Relaxed);
         if why.deliberate() {
+            if why != SessionEndReason::Local {
+                self.sure.store(true, Ordering::SeqCst);
+            }
             self.quit.store(true, Ordering::SeqCst);
         }
         self.stop.store(true, Ordering::SeqCst);
@@ -96,10 +104,14 @@ impl Lifecycle {
 
     /// Move forward to `phase`. A later phase already reached stays.
     pub fn enter(&self, phase: Phase) {
-        if phase == Phase::Streaming {
-            self.streamed.store(true, Ordering::SeqCst);
-        }
         self.phase.fetch_max(phase as u8, Ordering::SeqCst);
+    }
+
+    /// The session sent its first frame. [`Phase::Streaming`] is entered before that, so the
+    /// phase does not say it.
+    pub fn first_frame(&self) {
+        self.streamed.store(true, Ordering::SeqCst);
+        self.sure.store(true, Ordering::SeqCst);
     }
 
     pub fn phase(&self) -> Phase {
@@ -123,9 +135,15 @@ impl Lifecycle {
         &self.quit
     }
 
+    /// The quit flag a display lease or a game lease reads when it drops. A quit that may
+    /// come from a failed connect stops only what this session made, never what it took over.
+    pub fn lease_quit(&self) -> crate::vdisplay::QuitFlag {
+        crate::vdisplay::QuitFlag::new(self.quit.clone(), self.sure.clone())
+    }
+
     /// Someone stopped this stream on purpose. A title that exited is deliberate too, but nobody
-    /// left: its client may start the next one. A session that never streamed held nothing: a
-    /// cancelled handshake and a network check close with the quit code as well.
+    /// left: its client may start the next one. A session that never sent a frame held nothing:
+    /// a cancelled handshake and a network check close with the quit code as well.
     pub fn stopped_on_purpose(&self) -> bool {
         self.streamed.load(Ordering::SeqCst)
             && self.quit.load(Ordering::SeqCst)
@@ -210,6 +228,37 @@ mod tests {
         }
     }
 
+    /// A client closes a failed connect with the quit code. Before the first frame that quit
+    /// ends what the session made and leaves what it took over, such as a display kept for a
+    /// reconnect. A game exit and an operator stop are ends the host made: they end both.
+    #[test]
+    fn a_quit_before_the_first_frame_leaves_what_the_session_took_over() {
+        for why in REASONS {
+            for streamed in [false, true] {
+                let life = Lifecycle::new();
+                life.enter(Phase::Streaming);
+                if streamed {
+                    life.first_frame();
+                }
+                life.end(why);
+                let quit = life.lease_quit();
+                let (deliberate, own) = (why.deliberate(), why != SessionEndReason::Local);
+                assert_eq!(quit.stops(false), deliberate, "{why:?} {streamed}");
+                assert_eq!(
+                    quit.stops(true),
+                    deliberate && (streamed || own),
+                    "{why:?} {streamed}"
+                );
+            }
+        }
+        // A lease takes its flag before the session streams and reads it when it drops.
+        let life = Lifecycle::new();
+        let quit = life.lease_quit();
+        life.first_frame();
+        life.end(SessionEndReason::Local);
+        assert!(quit.stops(true));
+    }
+
     /// Game Mode reads this for its hand-back: a client's or an operator's stop of a stream,
     /// not a title that exited. A plane that only raises the shared flag (`/cancel`) still
     /// counts.
@@ -218,6 +267,7 @@ mod tests {
         for why in REASONS {
             let life = Lifecycle::new();
             life.enter(Phase::Streaming);
+            life.first_frame();
             life.end(why);
             assert_eq!(
                 life.stopped_on_purpose(),
@@ -230,16 +280,23 @@ mod tests {
         }
         let shared = Lifecycle::new();
         shared.enter(Phase::Streaming);
+        shared.first_frame();
         assert!(!shared.stopped_on_purpose());
         shared.quit_flag().store(true, Ordering::SeqCst);
         assert!(shared.stopped_on_purpose());
     }
 
     /// A probe-only session and a cancelled handshake close with the quit code too. Neither
-    /// held the box, so neither ends a Game Mode session kept for someone else.
+    /// held the box, so neither ends a Game Mode session kept for someone else. A session in
+    /// its stream loop that sent no frame is the same.
     #[test]
     fn a_session_that_never_streamed_stops_nothing() {
-        for phase in [Phase::Admitted, Phase::Negotiating, Phase::BringUp] {
+        for phase in [
+            Phase::Admitted,
+            Phase::Negotiating,
+            Phase::BringUp,
+            Phase::Streaming,
+        ] {
             let life = Lifecycle::new();
             life.enter(phase);
             life.end(SessionEndReason::Local);

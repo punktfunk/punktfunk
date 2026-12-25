@@ -655,6 +655,14 @@ impl StreamState {
         self.check_encode_stall(poll_err)
     }
 
+    /// One more AU is with the send thread. The first one is the session's first frame.
+    fn count_sent(&mut self) {
+        if self.sent == 0 {
+            self.facts.life.first_frame();
+        }
+        self.sent += 1;
+    }
+
     /// Logs what the session's first AU settles: a chroma other than the client was told
     /// ([`check_chroma`](super::pipeline::check_chroma)), and on a codec with slices how many it
     /// was `cut` into beside the count the client asked for. A no-op after that AU.
@@ -834,7 +842,7 @@ impl StreamState {
                 self.log_first_au(slices_cut);
                 self.clock.inflight.pop_front();
                 self.clock.au_seq = self.clock.au_seq.wrapping_add(1);
-                self.sent += 1;
+                self.count_sent();
                 self.au_done_ns = now_ns();
                 if self.stages_sampled() {
                     push_stage(&mut self.diag.st_wait, wait_total_us, self.facts.perf);
@@ -920,7 +928,7 @@ impl StreamState {
             return Polled::SendGone;
         }
         self.clock.au_seq = self.clock.au_seq.wrapping_add(1);
-        self.sent += 1;
+        self.count_sent();
         Polled::Au
     }
 
@@ -1491,7 +1499,7 @@ impl StreamState {
                 break;
             }
             self.clock.au_seq = self.clock.au_seq.wrapping_add(1);
-            self.sent += 1;
+            self.count_sent();
         }
     }
 }

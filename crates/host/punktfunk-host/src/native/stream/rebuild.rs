@@ -69,7 +69,7 @@ impl CaptureLossRebuild for StreamState {
         build_pipeline_with_retry(
             &mut self.display.vd,
             &req,
-            self.facts.life.quit_flag(),
+            &self.facts.life.lease_quit(),
             self.facts.life.stop_flag(),
             self.live.cur_display_gen,
             // A later pass is attempt 2: the capturer's own first-frame wait, not the short one.
@@ -120,7 +120,7 @@ fn build_on(
     build: &Build,
     trace: Option<&crate::bringup::Trace>,
 ) -> Result<Pipeline> {
-    let quit = life.quit_flag();
+    let quit = &life.lease_quit();
     match build {
         Build::Retry(attempts) => build_pipeline_with_retry(
             vd,

@@ -240,6 +240,8 @@ pub fn start(
             // instead of only the host-wide one. `stop` is read by the loop below.
             let lifecycle = crate::lifecycle::Lifecycle::with_quit(life.quit.clone());
             lifecycle.enter(crate::lifecycle::Phase::Streaming);
+            // Only `/cancel` raises this plane's quit, on a person's word: it counts from here.
+            lifecycle.first_frame();
             let stop = lifecycle.stop_flag().clone();
             let live = LiveTelemetry {
                 bitrate_kbps: Arc::new(std::sync::atomic::AtomicU32::new(cfg.bitrate_kbps)),
@@ -1157,7 +1159,7 @@ fn open_gs_source_on(
         hw_cursor: host_composites_metadata_cursor(compositor, cfg, device.pointer_painted.get()),
         join_live: cfg.joined.is_some(),
         // Quit App / management stop / game exit skip linger; only a real drop lingers.
-        quit: life.quit.clone(),
+        quit: life.quit.clone().into(),
         launch: command.map(str::to_owned),
         route: gamescope_route.clone(),
         isolation: None,
@@ -4709,8 +4711,8 @@ mod tests {
             start_report: bool,
         }
 
-        /// What a display was handed, and the address of the quit flag it was handed.
-        type Held = Arc<Mutex<(Handed, Option<usize>)>>;
+        /// What a display was handed, and the quit flag it was handed.
+        type Held = Arc<Mutex<(Handed, Option<crate::vdisplay::QuitFlag>)>>;
 
         /// A display that holds what it is handed and never comes up. Its backend name is its
         /// own, so the registry keeps nothing of it for another test.
@@ -4751,8 +4753,8 @@ mod tests {
             fn set_join_live(&mut self, on: bool) {
                 self.1.lock().unwrap().0.join_live = on;
             }
-            fn set_quit_flag(&mut self, quit: Arc<AtomicBool>) {
-                self.1.lock().unwrap().1 = Some(Arc::as_ptr(&quit) as usize);
+            fn set_quit_flag(&mut self, quit: crate::vdisplay::QuitFlag) {
+                self.1.lock().unwrap().1 = Some(quit);
             }
             fn set_client_hdr(&mut self, hdr: Option<pf_frame::HdrMeta>) {
                 self.1.lock().unwrap().0.client_hdr = hdr;
@@ -4840,10 +4842,11 @@ mod tests {
             );
             assert!(opened.is_err(), "the recorder never comes up");
             let (handed, quit) = std::mem::take(&mut *held.lock().unwrap());
-            let session = Arc::as_ptr(&life.quit) as usize;
+            // The handed flag follows the session's, for a display the session took over too.
+            life.quit.store(true, Ordering::SeqCst);
             (
                 handed,
-                quit.map_or(cfg!(target_os = "linux"), |q| q == session),
+                quit.map_or(cfg!(target_os = "linux"), |q| q.stops(true)),
             )
         }
 

@@ -465,7 +465,7 @@ pub(super) mod tests {
         };
         let now = Instant::now();
         let life = crate::lifecycle::Lifecycle::new();
-        let quit = life.quit_flag().clone();
+        let quit = life.lease_quit();
         let live = frame(SMALL);
         let mut ceiling = EncoderCeiling::new();
         ceiling.note_applied(50_000, 30_000);

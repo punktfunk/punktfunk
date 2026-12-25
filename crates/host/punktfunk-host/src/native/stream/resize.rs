@@ -28,7 +28,7 @@ impl StreamState {
             display,
             params.client_fp,
             params.glass(),
-            self.facts.life.quit_flag().clone(),
+            self.facts.life.lease_quit(),
             None,
         ) {
             Ok(v) => v,

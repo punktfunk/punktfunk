@@ -76,8 +76,9 @@ pub fn topology_str() -> String {
 /// Windows calls `vd.create` through [`manager`](super::manager). Linux uses
 /// the pool below and splits Hyprland's ScreenCast from its named output.
 ///
-/// `quit` set means a deliberate stop — teardown now, skip linger. A network
-/// drop leaves it false.
+/// `quit` is the session's quit flag. Where it stops the display
+/// ([`QuitFlag::stops`](super::QuitFlag::stops)), the lease drop tears down now and skips the
+/// linger. A network drop leaves it unraised.
 ///
 /// `supersedes` is the pool generation this acquire replaces (create-before-drop
 /// on a mode switch). Without it the predecessor still counts as a live sibling
@@ -91,9 +92,10 @@ pub fn acquire(
     mode: super::Mode,
     who: Option<[u8; 32]>,
     glass: super::Glass,
-    quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    quit: impl Into<super::QuitFlag>,
     supersedes: Option<u64>,
 ) -> Result<super::VirtualOutput> {
+    let quit = quit.into();
     let screen = super::Screen::resolve(vd.kind(), mode, who, glass);
     #[cfg(target_os = "linux")]
     {
@@ -1811,7 +1813,7 @@ mod linux {
     use super::DisplayInfo;
     use crate::lifecycle::{self, Release};
     use crate::policy::{self, Layout, Linger};
-    use crate::{Mode, VirtualDisplay, VirtualOutput};
+    use crate::{Mode, QuitFlag, VirtualDisplay, VirtualOutput};
 
     enum ReuseOutcome {
         /// The output, and the display's group.
@@ -1939,7 +1941,8 @@ mod linux {
         };
         // A pre-warm is nobody's screen yet, and no client has said what glass it is on.
         let screen = crate::Screen::resolve(vd.kind(), mode, None, crate::Glass::default());
-        let out = acquire(vd, &screen, Arc::new(AtomicBool::new(false)), None, true)?;
+        let quit = QuitFlag::always(Arc::new(AtomicBool::new(false)));
+        let out = acquire(vd, &screen, quit, None, true)?;
         // Dropping the output releases the lease, which parks the entry; the compositor
         // keepalive stays in the pool.
         drop(out);
@@ -2110,7 +2113,7 @@ mod linux {
         (output_name, input_output): (Option<String>, Option<String>),
         (seat, pid, gpu): (Option<String>, Option<u32>, Option<std::path::PathBuf>),
         generation: u64,
-        quit: Arc<AtomicBool>,
+        quit: QuitFlag,
         reused: bool,
     ) -> VirtualOutput {
         let mut out = VirtualOutput::owned(
@@ -2119,6 +2122,7 @@ mod linux {
             Box::new(DisplayLease {
                 generation,
                 quit,
+                reused,
                 slept_at: crate::suspend::slept(),
             }),
         );
@@ -2154,7 +2158,7 @@ mod linux {
     pub(super) fn acquire(
         vd: &mut Box<dyn VirtualDisplay>,
         screen: &crate::Screen,
-        quit: Arc<AtomicBool>,
+        quit: QuitFlag,
         supersedes: Option<u64>,
         park: bool,
     ) -> Result<VirtualOutput> {
@@ -2266,7 +2270,7 @@ mod linux {
         isolation: &Option<String>,
         cur_epoch: u64,
         park: bool,
-        quit: &Arc<AtomicBool>,
+        quit: &QuitFlag,
     ) -> Option<VirtualOutput> {
         // Gamescope managed/attach shares the `"gamescope"` name with a bare spawn and must
         // not reuse it.
@@ -2448,7 +2452,7 @@ mod linux {
         park: bool,
         isolation: &Option<String>,
         (slot, client): (Option<u32>, Option<[u8; 32]>),
-        quit: &Arc<AtomicBool>,
+        quit: &QuitFlag,
     ) -> VirtualOutput {
         let (backend, node_id) = (e.backend, e.node_id);
         e.life.acquire();
@@ -2543,7 +2547,7 @@ mod linux {
         cur_epoch: u64,
         park: bool,
         supersedes: Option<u64>,
-        quit: Arc<AtomicBool>,
+        quit: QuitFlag,
         making: arrange::Making,
     ) -> Result<VirtualOutput> {
         let r = reg();
@@ -2637,7 +2641,7 @@ mod linux {
     }
 
     /// One more hold on `e`, as the output its lease gives back.
-    fn hold_entry(e: &mut Entry, quit: Arc<AtomicBool>) -> VirtualOutput {
+    fn hold_entry(e: &mut Entry, quit: QuitFlag) -> VirtualOutput {
         e.life.acquire();
         output_for(
             e.node_id,
@@ -2660,7 +2664,8 @@ mod linux {
         let joined = e.join_name.as_ref().and_then(|n| n.get()).cloned();
         let name = joined.or_else(|| e.output_name.clone())?;
         // Raised from the start: this hold never keeps the display past its owner's.
-        Some((hold_entry(e, Arc::new(AtomicBool::new(true))), name))
+        let quit = QuitFlag::always(Arc::new(AtomicBool::new(true)));
+        Some((hold_entry(e, quit), name))
     }
 
     /// `mode_conflict: join`: take a hold on the [`join_target`] and give this session its
@@ -2673,7 +2678,7 @@ mod linux {
         mode: Mode,
         isolation: &Option<String>,
         cur_epoch: u64,
-        quit: &Arc<AtomicBool>,
+        quit: &QuitFlag,
     ) -> Option<VirtualOutput> {
         let (out, name, node_id) = {
             let mut es = reg().entries.lock().unwrap();
@@ -3075,9 +3080,11 @@ mod linux {
     /// (reused + re-stamped, or torn down) is a no-op.
     struct DisplayLease {
         generation: u64,
-        /// Deliberate stop, not a network drop. Drop tears down immediately
-        /// when set; false on a bare disconnect → normal linger.
-        quit: Arc<AtomicBool>,
+        /// The session's quit flag. Where it stops the display, the drop tears down now;
+        /// a bare disconnect lingers.
+        quit: QuitFlag,
+        /// The lease took over a display it did not make: a kept one, or another session's.
+        reused: bool,
         /// [`crate::suspend::slept`] when the lease began.
         slept_at: Duration,
     }
@@ -3085,7 +3092,7 @@ mod linux {
     impl Drop for DisplayLease {
         fn drop(&mut self) {
             let slept = crate::suspend::slept_since(self.slept_at);
-            release(self.generation, self.quit.load(Ordering::SeqCst), slept);
+            release(self.generation, self.quit.stops(self.reused), slept);
         }
     }
 

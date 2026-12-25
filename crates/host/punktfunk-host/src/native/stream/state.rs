@@ -1136,7 +1136,7 @@ fn display_request(
         hdr: terms.verdict.display_hdr,
         hw_cursor: terms.caps.cursor_forward || metadata_composite,
         join_live: terms.tenure.join_live(),
-        quit: ctx.common.life.quit_flag().clone(),
+        quit: ctx.common.life.lease_quit(),
         launch: ctx.launch.command().map(str::to_owned),
         route: terms.gamescope_route.clone(),
         #[cfg(target_os = "linux")]
@@ -1369,7 +1369,7 @@ fn build_first(
     build_pipeline_with_retry(
         &mut display.vd,
         &req,
-        facts.life.quit_flag(),
+        &facts.life.lease_quit(),
         facts.life.stop_flag(),
         None,
         1..=8,

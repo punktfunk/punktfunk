@@ -1878,6 +1878,7 @@ async fn negotiate_session(
         frames: host.opts.frames,
         bringup: &who.bringup,
         quit: life.quit_flag(),
+        lease_quit: life.lease_quit(),
         stop: life.stop_flag(),
         prep_done,
         grants: who.grants,
