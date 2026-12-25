@@ -296,13 +296,13 @@ pub struct Opened<H> {
 
 /// NVENC rejects `initialize_encoder` above the codec level's bitrate. Open at `requested` (or
 /// the `cached` ceiling below it), then isolate a split rejection by retrying split-disabled,
-/// then bisect `[FLOOR, target]` to within 20 Mbps, then try the floor without split.
+/// then bisect `[FLOOR, target]` to within 20 Mbps. A driver that refuses the split even at the
+/// floor refuses it at every rate, so the search runs again without it.
 ///
 /// Only a param/caps rejection means "no split" or "above the ceiling"; any other error ends the
 /// search, so a transient failure never drops the split or caches a bogus ceiling. The search
 /// holds the best session while it opens the next, so the session cap can end it: that returns
-/// the session in hand, with no ceiling, and the error only when nothing is held. A floor that
-/// opened only after dropping split proves nothing about the bitrate, so it caches none.
+/// the session in hand, with no ceiling, and the error only when nothing is held.
 pub fn open_at_ceiling<H>(
     requested: u64,
     split_mode: u32,
@@ -350,47 +350,48 @@ pub fn open_at_ceiling<H>(
         Err(e) if !nvenc_status::is_param_rejection(&e) => return Err(e),
         Err(_) => {}
     }
-    // `lo` is the highest known-good rate (the floor assumed), `hi` the lowest rejected.
-    let (mut lo, mut hi) = (FLOOR_BPS, target);
-    let mut best: Option<(H, u64)> = None;
-    let mut proven = true;
-    while hi > lo + CLAMP_TOL_BPS {
-        let mid = lo + (hi - lo) / 2;
-        match open(mid, used_split) {
-            Ok(h) => {
-                if let Some((old, _)) = best.replace((h, mid)) {
-                    destroy(old);
+    // The best session at `split`, its rate, and whether that rate is a proven ceiling.
+    let mut search = |split: u32| -> Result<(H, u64, bool)> {
+        // `lo` is the highest known-good rate (the floor assumed), `hi` the lowest rejected.
+        let (mut lo, mut hi) = (FLOOR_BPS, target);
+        let mut best: Option<(H, u64)> = None;
+        while hi > lo + CLAMP_TOL_BPS {
+            let mid = lo + (hi - lo) / 2;
+            match open(mid, split) {
+                Ok(h) => {
+                    if let Some((old, _)) = best.replace((h, mid)) {
+                        destroy(old);
+                    }
+                    lo = mid;
                 }
-                lo = mid;
-            }
-            Err(e) if nvenc_status::is_param_rejection(&e) => hi = mid,
-            Err(e) => {
-                let Some((_, kept_bps)) = &best else {
-                    return Err(e);
-                };
-                tracing::warn!(
-                    error = %format!("{e:#}"),
-                    kept_mbps = kept_bps / 1_000_000,
-                    "NVENC bitrate search ended early — keeping the open session"
-                );
-                proven = false;
-                break;
+                Err(e) if nvenc_status::is_param_rejection(&e) => hi = mid,
+                Err(e) => {
+                    let Some((h, kept_bps)) = best else {
+                        return Err(e);
+                    };
+                    tracing::warn!(
+                        error = %format!("{e:#}"),
+                        kept_mbps = kept_bps / 1_000_000,
+                        "NVENC bitrate search ended early — keeping the open session"
+                    );
+                    return Ok((h, kept_bps, false));
+                }
             }
         }
-    }
-    let (handle, bps) = match best {
-        Some(b) => b,
-        None => match open(FLOOR_BPS, used_split) {
-            Ok(h) => (h, FLOOR_BPS),
-            Err(_) => {
-                let h = open(FLOOR_BPS, DISABLE)
-                    .context("NVENC initialize_encoder rejected even at the floor bitrate")?;
-                used_split = DISABLE;
-                proven = false;
-                (h, FLOOR_BPS)
-            }
-        },
+        if let Some((h, bps)) = best {
+            return Ok((h, bps, true));
+        }
+        let h = open(FLOOR_BPS, split)
+            .context("NVENC initialize_encoder rejected even at the floor bitrate")?;
+        Ok((h, FLOOR_BPS, true))
     };
+    let mut found = search(used_split);
+    if used_split != DISABLE && matches!(&found, Err(e) if nvenc_status::is_param_rejection(e)) {
+        tracing::warn!("NVENC: split-encode rejected at every bitrate — disabled");
+        used_split = DISABLE;
+        found = search(DISABLE);
+    }
+    let (handle, bps, proven) = found?;
     tracing::warn!(
         requested_mbps = requested / 1_000_000,
         clamped_mbps = bps / 1_000_000,
@@ -2133,15 +2134,17 @@ mod ladder_tests {
         );
     }
 
-    /// Dropping split is what opened the floor, so the floor says nothing about the bitrate
-    /// this GPU accepts: caching it would pin every later open of the key at 10 Mbps.
+    /// A driver that refuses the split refuses it at every rate, the floor included. The rate is
+    /// then searched without split, so the ceiling is the GPU's and not the floor.
     #[test]
-    fn a_split_fallback_at_the_floor_caches_no_ceiling() {
-        let o = run(10_000_000, false, 800_000_000, None);
-        assert_eq!(
-            (o.bps, o.split_mode, o.ceiling),
-            (10_000_000, DISABLE, None)
-        );
+    fn a_refused_split_does_not_hide_the_ceiling() {
+        let o = run(800_000_000, false, 1_000_000_000, None);
+        assert_eq!(o.split_mode, DISABLE);
+        assert!((780_000_000..=800_000_000).contains(&o.bps), "{}", o.bps);
+        assert_eq!(o.ceiling, Some(o.bps));
+
+        let floor = run(10_000_000, false, 800_000_000, None);
+        assert_eq!((floor.bps, floor.split_mode), (10_000_000, DISABLE));
     }
 
     /// A failure that is not a rejection says nothing about the split: the open fails, and the
