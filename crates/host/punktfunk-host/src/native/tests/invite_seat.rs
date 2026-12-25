@@ -4,9 +4,10 @@
 
 use super::*;
 use crate::invites::knock_tests::{ask, asking};
-use crate::invites::tests::{displays, eventually, in_an_hour, knows_server, FakeServer};
+use crate::invites::tests::{
+    displays, eventually, in_an_hour, knows_server, seat_refusal, FakeServer,
+};
 use crate::invites::{Grant, InviteState, Invites, LinkHost};
-use crate::mgmt::shared::Code;
 use crate::native::unlock::fake::{self, Fake};
 use crate::seats::placement::plane_fake;
 use punktfunk_core::client::{ConnectParams, Invite, NativeClient, PqPin, PqTrust};
@@ -214,14 +215,14 @@ fn a_friend_joins_onto_a_seat_and_comes_back() {
 
     // Two hosts, each with its own certificates and invites. The seat's host makes no invites, and
     // its file still holds one from a time without seats.
-    let host = |name: &str, refused: Option<Code>| {
+    let host = |name: &str, seat: bool| {
         let identity = crate::identity::ephemeral().unwrap();
         let pin = endpoint::fingerprint_of_pem(&identity.mldsa_cert_pem).unwrap();
         let addr = server.addr.to_string();
         let invites = Arc::new(Invites::open(
             dir.join(format!("invites of {name}.json")),
             move || addr.clone(),
-            move || refused,
+            move || seat.then(seat_refusal),
             LinkHost {
                 pq: &hex::encode(pin),
                 name,
@@ -232,8 +233,8 @@ fn a_friend_joins_onto_a_seat_and_comes_back() {
         let invite = invites.create(in_an_hour(), Grant::DEFAULT).unwrap();
         (identity, pin, invites, invite)
     };
-    let (box_identity, box_pin, invites, invite) = host("Tom's PC", None);
-    let (seat_identity, seat_pin, on_seat, _) = host("Kid's seat", Some(Code("invite_seats")));
+    let (box_identity, box_pin, invites, invite) = host("Tom's PC", false);
+    let (seat_identity, seat_pin, on_seat, _) = host("Kid's seat", true);
 
     // The seat's host knows the friend from the box's pairing store. A host with a seat's role
     // plays its own seat's profile. This process has no such role, so the profile names no seat
