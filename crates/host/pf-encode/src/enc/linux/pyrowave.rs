@@ -941,7 +941,7 @@ impl PyroWaveEncoder {
                 width,
                 height,
                 fps.max(1),
-                bitrate_bps.max(1_000_000),
+                bitrate_bps,
                 chroma444,
                 bit_depth,
                 hdr,
@@ -1070,7 +1070,7 @@ impl PyroWaveEncoder {
             pq,
             priority,
             device_name,
-            budget: FrameBudget::new(bitrate, fps),
+            budget: FrameBudget::new(bitrate, fps, w, h),
             perf_us: Vec::new(),
             perf_logged_at: None,
             gpu_timer: None,
@@ -1433,7 +1433,7 @@ impl PyroWaveEncoder {
                 r.destroy(&self.device);
             }
         }
-        self.budget.retarget(bitrate_bps.max(1_000_000));
+        self.budget.retarget(bitrate_bps);
         self.stream = AuStream::default();
         self.pending.clear();
         self.log_open();

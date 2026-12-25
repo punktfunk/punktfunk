@@ -451,7 +451,7 @@ impl PyroWaveEncoder {
             );
         }
         let gpu = Gpu::open(device, picture)?;
-        let budget = FrameBudget::new(bitrate_bps, fps.max(1));
+        let budget = FrameBudget::new(bitrate_bps, fps.max(1), width, height);
         tracing::info!(
             mode = %format!("{width}x{height}@{}", budget.fps),
             budget_kib = budget.bytes / 1024,

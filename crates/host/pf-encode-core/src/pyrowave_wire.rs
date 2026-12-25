@@ -134,39 +134,58 @@ impl WireBudget {
     }
 }
 
-/// Per-frame rate budget (hard CBR): `bitrate / (8 * fps)`, never below 64 KiB. Both local
-/// encoders size their bitstream from [`Self::bytes`] and hand [`Self::rate_control`] to
-/// pyrowave's rate control.
+/// Per-frame rate budget (hard CBR): `bitrate / (8 * fps)`, never below the picture's
+/// [`Self::floor_for`]. Both local encoders size their bitstream from [`Self::bytes`] and hand
+/// [`Self::rate_control`] to pyrowave's rate control.
 pub struct FrameBudget {
     pub fps: u32,
     /// The rate asked for, before the floor.
     bitrate_bps: u64,
     /// Bytes per frame the link allows.
     pub bytes: usize,
+    /// Bytes no frame of this picture goes under.
+    floor: usize,
     /// Windowing inflation → rate-budget deflation, so the pin holds on the wire.
     wire: WireBudget,
 }
 
 impl FrameBudget {
-    const FLOOR: usize = 64 * 1024;
-
-    pub fn new(bitrate_bps: u64, fps: u32) -> FrameBudget {
+    /// `width` x `height` is the coded picture.
+    pub fn new(bitrate_bps: u64, fps: u32, width: u32, height: u32) -> FrameBudget {
+        let floor = Self::floor_for(width, height);
         FrameBudget {
             fps,
             bitrate_bps,
-            bytes: Self::bytes_for(bitrate_bps, fps),
+            bytes: Self::bytes_for(bitrate_bps, fps, floor),
+            floor,
             wire: WireBudget::new(),
         }
     }
 
-    fn bytes_for(bitrate_bps: u64, fps: u32) -> usize {
-        ((bitrate_bps / (8 * u64::from(fps.max(1)))) as usize).max(Self::FLOOR)
+    /// The fewest bytes a frame of this picture is given: 64 KiB at 3840x2160 and above, the same
+    /// bits a pixel below that.
+    ///
+    /// pyrowave sets no floor of its own. It meets any target by leaving out bit planes and then
+    /// whole blocks, so too small a target costs the picture and never overshoots. What has to
+    /// fit is the coarsest band: the picture at 1/32 of its size, in three planes for 4:2:0 and
+    /// 4:4:4 alike. An 8x8 block of it covers 256x256 pixels, and 128 bytes hold its 12 bit
+    /// planes, its signs and its part of the headers. Above 4K the band can take more than
+    /// 64 KiB, and the frame still gets no more.
+    pub fn floor_for(width: u32, height: u32) -> usize {
+        const MOST: u64 = 64 * 1024;
+        let scaled = MOST * u64::from(width) * u64::from(height) / (3840 * 2160);
+        let blocks = u64::from(width.div_ceil(256)) * u64::from(height.div_ceil(256));
+        scaled.max(3 * 128 * blocks).min(MOST) as usize
+    }
+
+    fn bytes_for(bitrate_bps: u64, fps: u32, floor: usize) -> usize {
+        ((bitrate_bps / (8 * u64::from(fps.max(1)))) as usize).max(floor)
     }
 
     /// Retarget in place: free, since every frame is intra and nothing waits on the old rate.
     pub fn retarget(&mut self, bitrate_bps: u64) {
         self.bitrate_bps = bitrate_bps;
-        self.bytes = Self::bytes_for(bitrate_bps, self.fps);
+        self.bytes = Self::bytes_for(bitrate_bps, self.fps, self.floor);
         tracing::debug!(
             mbps = bitrate_bps / 1_000_000,
             budget_kib = self.bytes / 1024,
@@ -175,9 +194,9 @@ impl FrameBudget {
     }
 
     /// The rate the encoder runs at, for `Encoder::applied_bitrate_bps`: the rate asked for, or
-    /// what a 64 KiB frame costs at this frame rate when that is more.
+    /// what the smallest frame costs at this frame rate when that is more.
     pub fn applied_bitrate_bps(&self) -> u64 {
-        let floor = 8 * Self::FLOOR as u64 * u64::from(self.fps.max(1));
+        let floor = 8 * self.floor as u64 * u64::from(self.fps.max(1));
         self.bitrate_bps.max(floor)
     }
 
@@ -185,7 +204,7 @@ impl FrameBudget {
     /// windowing inflation when `chunked`, so the pin is the wire rather than the bitstream.
     pub fn rate_control(&self, chunked: bool) -> usize {
         if chunked {
-            self.wire.deflate(self.bytes).max(Self::FLOOR)
+            self.wire.deflate(self.bytes).max(self.floor)
         } else {
             self.bytes
         }
@@ -1106,12 +1125,50 @@ mod tests {
         assert!(unwindow(&packed, chunk).is_err(), "non-zero padding");
     }
 
-    /// The only floor is 64 KiB a frame: a low rate at a low frame rate is honoured.
+    /// The floor for 4:2:0 and 4:4:4 alike, in bytes. The last two rows are the coarsest band's:
+    /// their share of 64 KiB is less than that band can take.
     #[test]
-    fn frame_budget_floors_at_64_kib_a_frame() {
-        assert_eq!(FrameBudget::new(0, 60).bytes, 64 * 1024);
-        assert_eq!(FrameBudget::new(600_000, 1).bytes, 75_000);
-        let mut b = FrameBudget::new(400_000_000, 60);
+    fn the_frame_floor_follows_the_picture() {
+        for (width, height, floor) in [
+            (7680, 4320, 65_536),
+            (3840, 2160, 65_536),
+            (2560, 1440, 29_127),
+            (1920, 1080, 16_384),
+            (1280, 720, 7_281),
+            (640, 360, 2_304),
+            (128, 128, 384),
+        ] {
+            assert_eq!(
+                FrameBudget::floor_for(width, height),
+                floor,
+                "{width}x{height}"
+            );
+        }
+    }
+
+    /// No picture's floor is over 64 KiB, a larger picture never has a lower one, and up to 4K
+    /// there is room for the whole coarsest band: 107 bytes an 8x8 block, 8 a 32x32 block and 8
+    /// for the frame.
+    #[test]
+    fn the_frame_floor_holds_the_coarsest_band() {
+        let sides = || (128..=8192u32).step_by(62);
+        for (width, height) in sides().flat_map(|w| sides().map(move |h| (w, h))) {
+            let floor = FrameBudget::floor_for(width, height);
+            assert!(floor <= 64 * 1024, "{width}x{height}");
+            assert!(FrameBudget::floor_for(width + 2, height) >= floor);
+            assert!(FrameBudget::floor_for(width, height + 2) >= floor);
+            let (x, y) = (width.div_ceil(256), height.div_ceil(256));
+            let band = 8 + 3 * (107 * x * y + 8 * x.div_ceil(4) * y.div_ceil(4));
+            assert!(floor >= (band as usize).min(64 * 1024), "{width}x{height}");
+        }
+    }
+
+    /// The only floor is the picture's: a low rate at a low frame rate is honoured.
+    #[test]
+    fn frame_budget_never_goes_under_the_floor() {
+        assert_eq!(FrameBudget::new(0, 60, 3840, 2160).bytes, 64 * 1024);
+        assert_eq!(FrameBudget::new(600_000, 1, 3840, 2160).bytes, 75_000);
+        let mut b = FrameBudget::new(400_000_000, 60, 1920, 1080);
         assert_eq!(b.bytes, 833_333);
         assert_eq!(b.rate_control(false), 833_333);
         assert_eq!(
@@ -1120,20 +1177,20 @@ mod tests {
             "startup inflation prior"
         );
         b.retarget(0);
-        assert_eq!(b.rate_control(true), 64 * 1024);
+        assert_eq!(b.rate_control(true), 16 * 1024);
     }
 
     /// The rate reported is the rate asked for, and the floor's own where the floor is higher.
     #[test]
     fn frame_budget_reports_the_rate_the_floor_produces() {
-        // 720p60 at 0.5 bits a pixel asks 27.6 Mbit/s; 64 KiB a frame is 31.5.
-        let mut b = FrameBudget::new(27_648_000, 60);
-        assert_eq!(b.applied_bitrate_bps(), 31_457_280);
-        assert_eq!(b.applied_bitrate_bps(), b.bytes as u64 * 8 * 60);
+        // 1080p120 takes 20 Mbit/s as asked; the smallest frame there costs 15.7.
+        let mut b = FrameBudget::new(20_000_000, 120, 1920, 1080);
+        assert_eq!(b.applied_bitrate_bps(), 20_000_000);
         b.retarget(400_000_001);
         assert_eq!(b.applied_bitrate_bps(), 400_000_001);
         b.retarget(0);
-        assert_eq!(b.applied_bitrate_bps(), 31_457_280);
+        assert_eq!(b.applied_bitrate_bps(), 15_728_640);
+        assert_eq!(b.applied_bitrate_bps(), b.bytes as u64 * 8 * 120);
     }
 
     /// A boundary below the 64 B floor is ignored, never a switch back to dense.
