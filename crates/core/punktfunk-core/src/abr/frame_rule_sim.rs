@@ -2,12 +2,23 @@
 //! that drive it. `PUNKTFUNK_ABR_TIMELINE_DIR` names a folder for one CSV and one summary per
 //! session. Times are microseconds, sizes bytes, speeds bytes per microsecond.
 
+#![cfg_attr(not(feature = "quic"), allow(dead_code))]
+
 use super::frame_rule::{
     step, Config, Decision, Fact, HandIn, Host, Picture, Report, Run, Sent, Stage, Why, PACKET,
     TRAIN_INDEX, TRAIN_PACKETS, TRAIN_WAIT_US,
 };
+#[cfg(feature = "quic")]
+use crate::client::frame_channel::JumpToLive;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
+use std::rc::Rc;
+use std::time::Instant;
+
+#[cfg(feature = "quic")]
+mod devices;
+#[cfg(feature = "quic")]
+mod profile;
 
 /// Bytes per microsecond of 1 Mbit/s.
 const MBIT: f64 = 0.125;
@@ -18,6 +29,8 @@ const UNPACED: f64 = 20_000.0 * MBIT;
 const READ_PACKETS: usize = 32;
 /// The client reports an incomplete train this long after its first packet.
 const TRAIN_REPORT_US: f64 = 100e3;
+/// A stage's base time goes from its least to its most and back this often.
+const DRIFT_US: f64 = 20e6;
 /// Part of the queue a greedy flow holds.
 const GREEDY_QUEUE: f64 = 0.9;
 
@@ -56,6 +69,79 @@ fn value(spans: &Spans, t_us: f64) -> f64 {
     span(spans, t_us).map_or(0.0, |s| s.1)
 }
 
+/// Parts of all frames against the longest time of that part.
+type Curve = Vec<(f64, f64)>;
+
+/// A stage that takes the times a client's sessions measured.
+struct Model {
+    /// Frames it lets in before the next one waits outside.
+    takes: usize,
+    /// Least time from one way out to the next.
+    gap_us: f64,
+    /// KB of a frame, how many of that size it works on at once, and their times.
+    sizes: Vec<(f64, usize, Curve)>,
+    drift_us: (f64, f64),
+    /// Part of the frames that hitch, and how long those take.
+    hitches: f64,
+    hitch_us: Curve,
+    largest_kb: f64,
+    /// KB from which the time grows as the size does. With `f64::INFINITY` a frame larger than
+    /// any that was seen takes the time of the largest.
+    steep_kb: f64,
+}
+
+impl Model {
+    /// The time that `part` of the frames of this size stay under.
+    fn quantile_us(&self, bytes: f64, part: f64) -> f64 {
+        let kb = bytes / 1e3;
+        let at = self.sizes.partition_point(|s| s.0 < kb);
+        let around = &self.sizes[at.saturating_sub(1)..self.sizes.len().min(at + 1)];
+        let points = around.iter().map(|s| (s.0, between_points(&s.2, part)));
+        let points: Vec<(f64, f64)> = points.collect();
+        between_points(&points, kb) * (kb / self.steep_kb).max(1.0)
+    }
+
+    fn draw_us(&self, rng: &mut Rng, bytes: f64, t_us: f64) -> f64 {
+        let part = rng.unit();
+        if rng.unit() < self.hitches {
+            return between_points(&self.hitch_us, part);
+        }
+        let swing = (std::f64::consts::TAU * t_us / DRIFT_US).sin();
+        let (down_us, up_us) = self.drift_us;
+        let drift_us = if swing < 0.0 { -down_us } else { up_us } * swing;
+        self.quantile_us(bytes, part) + drift_us
+    }
+
+    /// When a frame that goes in at `into_us` is out, behind the ones that are out at `before`.
+    fn out_us(&self, bytes: f64, into_us: f64, before: &VecDeque<f64>, time_us: f64) -> f64 {
+        let at = self.sizes.partition_point(|s| s.0 < bytes / 1e3);
+        let at_once = self.sizes[at.min(self.sizes.len() - 1)].1;
+        let starts = before.len().checked_sub(at_once).map(|i| before[i]);
+        let last = before.back().copied().unwrap_or(0.0);
+        let gap_us = if at_once > 1 { self.gap_us } else { 0.0 };
+        (last + gap_us).max(starts.unwrap_or(0.0).max(into_us) + time_us)
+    }
+}
+
+/// The value at `x` on the line through `points`, level past its ends.
+fn between_points(points: &[(f64, f64)], x: f64) -> f64 {
+    let at = points.partition_point(|p| p.0 < x);
+    match (at.checked_sub(1).map(|i| points[i]), points.get(at)) {
+        (Some(low), Some(high)) => low.1 + (high.1 - low.1) * (x - low.0) / (high.0 - low.0),
+        (low, high) => low.or(high.copied()).map_or(0.0, |p| p.1),
+    }
+}
+
+/// A host and a client whose stages were measured.
+#[derive(Clone)]
+struct Stages {
+    encoder: Rc<Model>,
+    /// `None` for a client that never says when a picture is out.
+    decoder: Option<Rc<Model>>,
+    /// Every frame decodes alone, so the client goes on with the newest.
+    all_intra: bool,
+}
+
 #[derive(Clone)]
 struct Seat {
     join: f64,
@@ -82,6 +168,7 @@ const SEAT: Seat = Seat {
 #[derive(Clone)]
 pub(super) struct Scenario {
     id: &'static str,
+    seed: u64,
     fps: f64,
     upper_mbps: f64,
     /// The least the codec needs of this mode, Mbit/s.
@@ -147,6 +234,8 @@ pub(super) struct Scenario {
     decoder_latency_step: [f64; 3],
     /// Frames the decoder takes in before it makes the client wait.
     decoder_slots: usize,
+    /// In place of every number about the encoder and the decoder above.
+    measured: Option<Stages>,
     report_loss: f64,
     blackout: Spans,
     host_port_mbps: Option<f64>,
@@ -158,6 +247,7 @@ pub(super) struct Scenario {
 pub(super) fn scenario(id: &'static str, fps: f64, upper_mbps: f64, mbps: f64) -> Scenario {
     Scenario {
         id,
+        seed: 0x5EED,
         fps,
         upper_mbps,
         lower_mbps: 0.0,
@@ -200,6 +290,7 @@ pub(super) fn scenario(id: &'static str, fps: f64, upper_mbps: f64, mbps: f64) -
         decoder_latency_us: 0.0,
         decoder_latency_step: [0.0, 1.0, 0.0],
         decoder_slots: 1,
+        measured: None,
         report_loss: 0.0,
         blackout: vec![],
         host_port_mbps: None,
@@ -260,6 +351,9 @@ struct Sending {
     packets: u32,
     next: u32,
     jitter_us: f64,
+    /// The moment its picture was made, as if the encoder's usual time had not passed.
+    made_us: f64,
+    key: bool,
     /// Position and arrival of each packet.
     arrived: Vec<(u32, f64)>,
 }
@@ -291,6 +385,12 @@ pub(super) struct Row {
     encoder_us: f64,
     sample: Option<f64>,
     trouble: bool,
+    /// From the tick to the picture. `None` for a frame that never shows.
+    late_us: Option<f64>,
+    /// Ticks without a frame before this one: the encoder was full.
+    skipped: u32,
+    /// The client dropped what it held and asked for a keyframe.
+    flushed: bool,
 }
 
 struct Viewer {
@@ -307,10 +407,20 @@ struct Viewer {
     encoder_free: f64,
     /// When the frame before the encoder's last one came out.
     encoder_freed: f64,
+    /// Ways out of the frames inside a measured encoder.
+    encoding: VecDeque<f64>,
     /// End of the last hand-off that was late because of the encoder.
     held_until: f64,
     /// Pictures out of the frames inside the decoder.
     pictures: VecDeque<f64>,
+    /// Ways into the decoder of the frames that wait before it, and their indices.
+    waiting: VecDeque<(f64, u64)>,
+    #[cfg(feature = "quic")]
+    jump: JumpToLive,
+    /// When the client's ask for a keyframe is at the host.
+    asked_us: Option<f64>,
+    /// The client shows nothing until a keyframe comes.
+    awaits_key: bool,
     recent: VecDeque<Report>,
     /// The last frame's report while packets of it are missing.
     incomplete: Option<Report>,
@@ -325,6 +435,8 @@ enum Mail {
 
 struct World<'a> {
     sc: &'a Scenario,
+    /// The scenario's zero for the client's own clock.
+    zero: Instant,
     rng: Rng,
     /// Arrival at the host, viewer, content.
     mail: Vec<(f64, usize, Mail)>,
@@ -393,14 +505,78 @@ impl World<'_> {
         } else {
             let done = report.last_us;
             self.post_report(at, v, done, report);
-            if !train {
-                self.decode(at, v, done, s.sent.bytes());
+            match &sc.measured {
+                _ if train => {}
+                #[cfg(feature = "quic")]
+                Some(stages) => self.receive(at, v, done, &s.sent, (s.made_us, s.key), stages),
+                _ => self.decode(at, v, done, s.sent.bytes()),
             }
         }
     }
 
+    /// A whole frame at a client of measured stages: its pump's rule for a backlog, then the
+    /// decoder.
+    #[cfg(feature = "quic")]
+    fn receive(
+        &mut self,
+        at: usize,
+        v: &mut Viewer,
+        now_us: f64,
+        sent: &Sent,
+        (made_us, key): (f64, bool),
+        stages: &Stages,
+    ) {
+        let usual_us = stages.encoder.quantile_us(sent.bytes(), 0.5);
+        let delay_us = now_us - made_us + usual_us;
+        v.waiting.retain(|w| w.0 > now_us);
+        let depth = v.waiting.len();
+        let now = self.zero + std::time::Duration::from_micros(now_us as u64);
+        let trip = v.jump.observe(now, (delay_us * 1e3) as i128, true, depth);
+        if trip.is_some() || stages.all_intra {
+            for (_, index) in v.waiting.drain(..) {
+                v.pictures.pop_back();
+                self.mail.retain(|(_, a, mail)| {
+                    let of = match mail {
+                        Mail::Reports(_) => None,
+                        Mail::HandIn(h) => Some(h.index),
+                        Mail::Picture(p) => Some(p.index),
+                    };
+                    *a != at || of != Some(index)
+                });
+                let row = v.rows.iter_mut().rev().find(|r| r.index == index);
+                row.expect("a waiting frame has a row").late_us = None;
+            }
+        }
+        if let Some(trip) = trip {
+            v.jump.after_flush(trip, 0, depth);
+            v.rows.last_mut().expect("a frame has a row").flushed = true;
+            v.asked_us = Some(now_us + self.sc.round_trip_us / 2.0);
+            v.awaits_key = !stages.all_intra;
+            return;
+        }
+        v.awaits_key &= !key;
+        if v.awaits_key {
+            return;
+        }
+        if stages.decoder.is_some() {
+            self.decode(at, v, now_us, sent.bytes());
+        } else {
+            let hand_in = HandIn {
+                index: sent.index,
+                complete_us: Some(now_us),
+                hand_in_us: now_us,
+            };
+            self.post(at, now_us, Mail::HandIn(hand_in));
+        }
+        let row = v.rows.last_mut().expect("a frame has a row");
+        row.late_us = Some(delay_us + row.picture_us.unwrap_or(0.0));
+    }
+
     fn decode(&mut self, at: usize, v: &mut Viewer, complete_us: f64, bytes: f64) {
-        let slots = self.sc.decoder_slots;
+        let sc = self.sc;
+        let stages = sc.measured.as_ref();
+        let measured = stages.and_then(|stages| stages.decoder.as_ref());
+        let slots = measured.map_or(sc.decoder_slots, |m| m.takes);
         v.pictures.retain(|out| *out > complete_us);
         let inside = v.pictures.len();
         let hand_in_us = if inside >= slots {
@@ -408,20 +584,28 @@ impl World<'_> {
         } else {
             complete_us
         };
-        let work = self.sc.decode_floor_us + self.sc.decode_us_per_kb * bytes / 1e3;
         let free = v
             .pictures
             .back()
             .map_or(hand_in_us, |out| out.max(hand_in_us));
-        let (every, tail_us) = self.sc.decode_tail;
-        let tail = every > 0 && (v.index + 1).is_multiple_of(every);
-        let work = work * self.rng.five_percent() + if tail { tail_us } else { 0.0 };
-        let [from, to, most_us] = self.sc.decoder_latency_step;
-        let part = (bytes / 1e3 - from) / (to - from);
-        let latency_us = self.sc.decoder_latency_us + most_us * part.clamp(0.0, 1.0);
-        let out = (free + work).max(hand_in_us + latency_us);
+        let out = if let Some(m) = measured {
+            let work = m.draw_us(&mut self.rng, bytes, hand_in_us);
+            m.out_us(bytes, hand_in_us, &v.pictures, work)
+        } else {
+            let work = self.sc.decode_floor_us + self.sc.decode_us_per_kb * bytes / 1e3;
+            let (every, tail_us) = self.sc.decode_tail;
+            let tail = every > 0 && (v.index + 1).is_multiple_of(every);
+            let work = work * self.rng.five_percent() + if tail { tail_us } else { 0.0 };
+            let [from, to, most_us] = self.sc.decoder_latency_step;
+            let part = (bytes / 1e3 - from) / (to - from);
+            let latency_us = self.sc.decoder_latency_us + most_us * part.clamp(0.0, 1.0);
+            (free + work).max(hand_in_us + latency_us)
+        };
         v.pictures.push_back(out);
         let row = v.rows.last_mut().expect("a decoded frame has a row");
+        if hand_in_us > complete_us {
+            v.waiting.push_back((hand_in_us, row.index));
+        }
         row.decode_us = Some(out - free);
         row.picture_us = Some(out - complete_us);
         let index = row.index;
@@ -475,7 +659,8 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
     let t = SEC / sc.fps;
     let mut world = World {
         sc,
-        rng: Rng(0x5EED),
+        zero: Instant::now(),
+        rng: Rng(sc.seed),
         mail: vec![],
     };
     let mut paths: Vec<Path> = sc.paths.iter().map(|_| Path::default()).collect();
@@ -495,8 +680,14 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
             last_arrival: 0.0,
             encoder_free: 0.0,
             encoder_freed: 0.0,
+            encoding: VecDeque::new(),
             held_until: 0.0,
             pictures: VecDeque::new(),
+            waiting: VecDeque::new(),
+            #[cfg(feature = "quic")]
+            jump: JumpToLive::new(),
+            asked_us: None,
+            awaits_key: false,
             recent: VecDeque::new(),
             incomplete: None,
             rows: vec![],
@@ -603,10 +794,14 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
         let decision = host.step(v.id, now, Fact::Next);
         let decision = decision.expect("the session joined");
 
+        let key = !train && v.asked_us.is_some_and(|asked| now >= asked);
+        if key {
+            v.asked_us = None;
+        }
         let packets = if train {
             TRAIN_PACKETS
         } else {
-            let m = if sc.keyframe_every > 0 && v.index.is_multiple_of(sc.keyframe_every) {
+            let m = if key || sc.keyframe_every > 0 && v.index.is_multiple_of(sc.keyframe_every) {
                 6.0
             } else if sc.double_every > 0 && v.index.is_multiple_of(sc.double_every) {
                 2.0
@@ -621,8 +816,21 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
                 .max(1.0) as u32
         };
         let pace = decision.pace.filter(|_| !train).unwrap_or(UNPACED);
+        let stages = sc.measured.as_ref().filter(|_| !train);
+        let measured = stages.map(|stages| &stages.encoder);
+        let mut skipped = 0.0;
+        if let Some(m) = measured {
+            // A full encoder keeps the host waiting, and the host goes on with the newest tick.
+            v.encoding.retain(|out| *out > v.cadence);
+            let first_out = v.encoding.len().checked_sub(m.takes).map(|i| v.encoding[i]);
+            v.encoder_freed = first_out.unwrap_or(v.cadence);
+            skipped = ((v.encoder_freed - v.cadence) / t).floor();
+            v.cadence += skipped * t;
+        }
         let ready = if train {
             now
+        } else if measured.is_some() {
+            v.cadence
         } else {
             v.cadence.max(now.min(v.cadence + t))
         };
@@ -632,7 +840,16 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
         let work = work + sc.encode_knee.1 * (bytes / 1e3 - sc.encode_knee.0).max(0.0);
         let work_us = work * world.rng.five_percent() + value(&sc.encoder_hitch_us, ready);
         let done = v.encoder_free.max(ready) + work_us;
+        let measured = measured.map(|m| {
+            let into = v.encoder_freed.max(ready);
+            let work = m.draw_us(&mut world.rng, bytes, ready);
+            let done = m.out_us(bytes, into, &v.encoding, work);
+            v.encoding.push_back(done);
+            // What the usual time leaves of the way through: the timeline runs without it.
+            (into, done, ready.max(done - m.quantile_us(bytes, 0.5)))
+        });
         let (into, done) = match sc.encoder_latency_us {
+            _ if let Some((into, done, _)) = measured => (into, done),
             _ if sc.encoder_pair => {
                 let into = v.encoder_freed.max(ready);
                 (into, v.encoder_free.max(into + work_us))
@@ -652,6 +869,8 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
         // A frame leaves as much later as the ones before it kept it from the encoder's work.
         let out = if train {
             now
+        } else if let Some((_, _, out)) = measured {
+            out
         } else {
             done - work_us.max(sc.encoder_latency_us)
         };
@@ -707,6 +926,9 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
                     false => encode_stay_us,
                 },
                 sample: None,
+                late_us: None,
+                skipped: skipped as u32,
+                flushed: false,
             });
             let calm = span(&sc.calm, v.cadence).is_some();
             let part = span(&sc.fps_part, v.cadence).map_or(1.0, |s| s.1);
@@ -719,6 +941,8 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
             packets,
             next: 0,
             jitter_us,
+            made_us: ready,
+            key,
             arrived: vec![],
         });
         v.index += 1;
@@ -875,14 +1099,15 @@ fn write(sc: &Scenario, sessions: &[Vec<Row>]) {
         let Some(dir) = &dir else { continue };
         let mut csv = String::from(
             "t_s,index,bytes,budget,asked,rate_mbps,pace_mbps,factor,cost_mbps,sample_mbps,\
-             arrival_share,encoder_us,decode_us,picture_us,lost_bytes,trouble,stage,reason\n",
+             arrival_share,encoder_us,decode_us,picture_us,lost_bytes,trouble,stage,reason,\
+             late_us,skipped,flushed\n",
         );
         let or_empty = |x: Option<f64>| x.map_or(String::new(), |x| format!("{x:.2}"));
         for r in rows {
             let d = &r.decision;
             let _ = writeln!(
                 csv,
-                "{:.5},{},{:.0},{:.0},{:.0},{:.3},{},{},{},{},{:.3},{:.0},{},{},{:.0},{},{:?},{:?}",
+                "{:.5},{},{:.0},{:.0},{:.0},{:.3},{},{},{},{},{:.3},{:.0},{},{},{:.0},{},{:?},{:?},{},{},{}",
                 r.t / SEC,
                 r.index,
                 r.bytes,
@@ -901,6 +1126,9 @@ fn write(sc: &Scenario, sessions: &[Vec<Row>]) {
                 u8::from(r.trouble),
                 d.stage,
                 d.why,
+                or_empty(r.late_us),
+                r.skipped,
+                u8::from(r.flushed),
             );
         }
         let dir = std::path::Path::new(dir);
@@ -2339,26 +2567,28 @@ const STALL_GAP_MS: [(f64, f64); 9] = [
     (1.0, 793.0),
 ];
 
+/// Times of `secs` seconds in which a link stands still for longer than `over_us`, drawn from
+/// microseconds between stalls and of stalls.
+fn stalls(secs: f64, over_us: f64, between_us: &Curve, stall_us: &Curve) -> Spans {
+    let mut rng = Rng(0x5EED);
+    let (mut from_us, mut spans) = (0.0, vec![]);
+    while from_us < secs * SEC {
+        from_us += between_points(between_us, rng.unit());
+        let us = between_points(stall_us, rng.unit());
+        if us > over_us {
+            spans.push((from_us / SEC, (from_us + us) / SEC, 0.0));
+        }
+        from_us += us;
+    }
+    spans
+}
+
 /// A link of 320 Mbit/s that stands still as that phone's did, in stalls longer than `over_ms`.
 fn stalling_link(id: &'static str, over_ms: f64) -> Scenario {
-    let mut rng = Rng(0x5EED);
-    let mut draw = |of: &[(f64, f64)]| {
-        let part = rng.unit();
-        let at = of.partition_point(|x| x.0 <= part);
-        let (low, high) = (of[at - 1], of[at]);
-        low.1 + (high.1 - low.1) * (part - low.0) / (high.0 - low.0)
-    };
     let mut sc = instant_decoder(scenario(id, 120.0, 500.0, 320.0));
     (sc.depth_us, sc.secs) = (2e6, 60.0);
-    let mut from = 0.0;
-    while from < sc.secs {
-        from += draw(&STALL_GAP_MS) / 1e3;
-        let ms = draw(&STALL_MS);
-        if ms > over_ms {
-            sc.pauses.push((from, from + ms / 1e3, 0.0));
-        }
-        from += ms / 1e3;
-    }
+    let us = |ms: &[(f64, f64)]| ms.iter().map(|m| (m.0, m.1 * 1e3)).collect();
+    sc.pauses = stalls(sc.secs, over_ms * 1e3, &us(&STALL_GAP_MS), &us(&STALL_MS));
     sc
 }
 
