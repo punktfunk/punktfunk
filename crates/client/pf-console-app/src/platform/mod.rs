@@ -285,6 +285,16 @@ pub trait AudioOut: Send + Sync {
     fn open_haptics(&self, _slot: u8) -> Result<Box<dyn AudioPort>> {
         anyhow::bail!("no pad here has voice coils")
     }
+
+    /// Pads here have a speaker a port can play on. Only the menu's cues use it.
+    fn speaker(&self) -> bool {
+        false
+    }
+
+    /// A 48 kHz stereo port on the speaker of the pad in `slot`.
+    fn open_speaker(&self, _slot: u8) -> Result<Box<dyn AudioPort>> {
+        anyhow::bail!("no pad here has a speaker")
+    }
 }
 
 /// One open output port. Interleaved f32 at the opened rate and width.

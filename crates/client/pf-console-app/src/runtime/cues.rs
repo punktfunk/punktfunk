@@ -2,9 +2,10 @@
 //!
 //! One cue plays at a time, the newest. A Switch pad plays it as frequency bands and any other
 //! pad as motor levels: steps the menu loop's tick writes as they fall due. A `DualSense` on a
-//! platform with ports on the voice coils plays PCM, from a thread, since a port's write blocks.
-//! A port opens at a pad's first cue, which plays on the motors, and closes after
-//! [`COIL_IDLE`]. [`Cues::stop`] ends all of it: a stream owns the pads.
+//! platform with ports on the voice coils plays PCM, and where its speaker has a port too, a
+//! sound beside it. Each port has a thread, since its write blocks. A port opens at a pad's
+//! first cue, which plays on the motors and has no sound, and closes after [`PORT_IDLE`].
+//! [`Cues::stop`] ends all of it: a stream owns the pads.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -13,19 +14,29 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use pf_client_core::haptics::{self, Feel, Hands};
+use pf_client_core::settings::Settings;
 use pf_client_core::switch_rumble;
 
-use super::pads::SLOTS;
+use super::pads::{pad_id, SLOTS};
 use super::rumble::plays_reports;
-use crate::platform::{AudioOut, PadFeedback, PadKind, PadSample, Pads};
+use crate::platform::{AudioOut, AudioPort, PadFeedback, PadKind, PadSample, Pads};
 use crate::services::join::{join_with_timeout, SHUTDOWN_JOIN_TIMEOUT};
 
 /// The shortest run of a motor, in ms. The menu's tick rounds it up to whole frames.
 const MOTOR_FLOOR_MS: u16 = 20;
-/// The rate of an [`AudioOut::open_haptics`] port, in Hz.
-const COIL_RATE: u32 = 48_000;
-/// How long a coil port stays open, or a failed one is left alone, after the last cue.
-const COIL_IDLE: Duration = Duration::from_secs(5);
+/// The rate of a pad's ports, in Hz.
+const PORT_RATE: u32 = 48_000;
+/// How long a port stays open, or a failed one is left alone, after the last cue.
+const PORT_IDLE: Duration = Duration::from_secs(5);
+
+/// The gain of `pad`'s speaker for a cue: the player's volume for the pad, or 0 while they have
+/// controller speakers off.
+pub(super) fn speaker_gain(settings: &Settings, pad: &PadSample) -> f32 {
+    match settings.pad_speaker.as_str() {
+        "pad" => f32::from(settings.pad_speaker_volume(&pad_id(pad))) / 100.0,
+        _ => 0.0,
+    }
+}
 
 /// One stretch of a cue at a constant feedback.
 struct Step {
@@ -101,27 +112,43 @@ impl Playing {
     }
 }
 
-/// The thread that plays cues on one pad's voice coils. It ends when `cues` drops.
-struct Coils {
+/// What a pad plays PCM on.
+#[derive(Clone, Copy, Debug)]
+enum Actuator {
+    Coils,
+    Speaker,
+}
+
+impl Actuator {
+    fn open(self, audio: &dyn AudioOut, slot: u8) -> anyhow::Result<Box<dyn AudioPort>> {
+        match self {
+            Actuator::Coils => audio.open_haptics(slot),
+            Actuator::Speaker => audio.open_speaker(slot),
+        }
+    }
+}
+
+/// The thread that plays cues on one pad's voice coils or speaker. It ends when `cues` drops.
+struct CuePort {
     /// Each cue's PCM. A new one replaces the one playing.
     cues: Sender<Vec<f32>>,
     thread: JoinHandle<()>,
     /// Set once the port is open.
     open: Arc<AtomicBool>,
-    /// The pad is switched from its motors' rumble to the port.
+    /// The port has taken a cue. A pad whose coils have is switched from its motors' rumble.
     driving: bool,
     used: Instant,
 }
 
-impl Coils {
-    fn start(audio: Arc<dyn AudioOut>, slot: u8, now: Instant) -> Option<Self> {
+impl CuePort {
+    fn start(audio: Arc<dyn AudioOut>, actuator: Actuator, slot: u8, now: Instant) -> Option<Self> {
         let (cues, rx) = mpsc::channel();
         let open = Arc::new(AtomicBool::new(false));
         let opened = open.clone();
         let thread = std::thread::Builder::new()
             .name("pf-cues".into())
-            .spawn(move || coil_loop(audio.as_ref(), slot, &rx, &opened))
-            .map_err(|e| tracing::warn!("menu haptics: no thread for pad {slot}: {e}"))
+            .spawn(move || port_loop(audio.as_ref(), actuator, slot, &rx, &opened))
+            .map_err(|e| tracing::warn!("menu cues: no {actuator:?} thread for pad {slot}: {e}"))
             .ok()?;
         Some(Self {
             cues,
@@ -131,13 +158,35 @@ impl Coils {
             used: now,
         })
     }
+
+    /// The port in `held` once it is open. A pad's first cue only starts opening it.
+    fn ready<'a>(
+        held: &'a mut Option<Self>,
+        audio: &Arc<dyn AudioOut>,
+        actuator: Actuator,
+        slot: u8,
+        now: Instant,
+    ) -> Option<&'a mut Self> {
+        let Some(port) = held else {
+            *held = Self::start(audio.clone(), actuator, slot, now);
+            return None;
+        };
+        port.used = now;
+        Some(port).filter(|p| p.open.load(Ordering::Relaxed))
+    }
 }
 
-fn coil_loop(audio: &dyn AudioOut, slot: u8, cues: &Receiver<Vec<f32>>, open: &AtomicBool) {
-    let mut port = match audio.open_haptics(slot) {
+fn port_loop(
+    audio: &dyn AudioOut,
+    actuator: Actuator,
+    slot: u8,
+    cues: &Receiver<Vec<f32>>,
+    open: &AtomicBool,
+) {
+    let mut port = match actuator.open(audio, slot) {
         Ok(port) => port,
         Err(e) => {
-            tracing::warn!("menu haptics: no port on pad {slot}: {e:#}");
+            tracing::warn!("menu cues: no {actuator:?} port on pad {slot}: {e:#}");
             return;
         }
     };
@@ -150,7 +199,7 @@ fn coil_loop(audio: &dyn AudioOut, slot: u8, cues: &Receiver<Vec<f32>>, open: &A
         let mut newer = Err(TryRecvError::Empty);
         for part in pcm.chunks_exact(grain) {
             if let Err(e) = port.write(part) {
-                tracing::warn!("menu haptics: port on pad {slot} ended: {e:#}");
+                tracing::warn!("menu cues: {actuator:?} port on pad {slot} ended: {e:#}");
                 return;
             }
             newer = cues.try_recv();
@@ -167,11 +216,17 @@ fn coil_loop(audio: &dyn AudioOut, slot: u8, cues: &Receiver<Vec<f32>>, open: &A
     }
 }
 
+/// Whether the pad has voice coils and a speaker.
+fn dualsense(pad: &PadSample) -> bool {
+    matches!(pad.kind, PadKind::DualSense | PadKind::DualSenseEdge)
+}
+
 /// Plays the menu's cues.
 pub(super) struct Cues {
     audio: Arc<dyn AudioOut>,
     playing: Option<Playing>,
-    coils: [Option<Coils>; SLOTS],
+    coils: [Option<CuePort>; SLOTS],
+    speakers: [Option<CuePort>; SLOTS],
 }
 
 impl Cues {
@@ -180,22 +235,26 @@ impl Cues {
             audio,
             playing: None,
             coils: Default::default(),
+            speakers: Default::default(),
         }
     }
 
-    /// `feel` on `pad`, in place of what plays now. A cue for the device under a finger is
-    /// dropped: no console here has an actuator in its own body.
+    /// `feel` on `pad`, in place of what plays now, with `speaker` as the gain of the pad's
+    /// speaker ([`speaker_gain`]). A cue for the device under a finger is dropped: no console
+    /// here has an actuator in its own body.
     pub(super) fn play(
         &mut self,
         pads: &mut dyn Pads,
         pad: Option<&PadSample>,
         feel: &Feel,
+        speaker: f32,
         now: Instant,
     ) {
         let Some(pad) = pad.filter(|_| feel.hands == Hands::Pad) else {
             return;
         };
         self.hush(pads);
+        self.on_speaker(pad, feel, speaker, now);
         if !self.on_coils(pads, pad, feel, now) {
             let mut playing = Playing::new(pad, feel, now);
             playing.tick(pads, now);
@@ -203,29 +262,37 @@ impl Cues {
         }
     }
 
-    /// Once a frame: the playing cue's next step, and ports nothing has used for [`COIL_IDLE`].
+    /// Once a frame: the playing cue's next step, and ports nothing has used for [`PORT_IDLE`].
     pub(super) fn tick(&mut self, pads: &mut dyn Pads, now: Instant) {
         if self.playing.as_mut().is_some_and(|p| !p.tick(pads, now)) {
             self.playing = None;
         }
+        let idle = |p: &mut CuePort| now.duration_since(p.used) >= PORT_IDLE;
         for (slot, coils) in (0u8..).zip(&mut self.coils) {
-            let idle = coils.take_if(|c| now.duration_since(c.used) >= COIL_IDLE);
-            if idle.is_some_and(|c| c.driving) {
+            if coils.take_if(idle).is_some_and(|c| c.driving) {
                 pads.feedback(slot, &PadFeedback::Haptics(false));
             }
         }
+        for speaker in &mut self.speakers {
+            speaker.take_if(idle);
+        }
     }
 
-    /// Leaves every pad silent, on its motors and with its port closed, for the stream that
+    /// Leaves every pad silent, on its motors and with its ports closed, for the stream that
     /// takes them.
     pub(super) fn stop(mut self, pads: &mut dyn Pads) {
         self.hush(pads);
+        // The session opens a port on the same pad, so these close first.
+        let close = |port: CuePort| {
+            drop(port.cues);
+            join_with_timeout(port.thread, SHUTDOWN_JOIN_TIMEOUT, "menu cues", || ());
+        };
+        self.speakers.into_iter().flatten().for_each(close);
         for (slot, coils) in (0u8..).zip(self.coils) {
             let Some(coils) = coils else { continue };
-            drop(coils.cues);
-            // The session opens a port on the same pad, so this one closes first.
-            join_with_timeout(coils.thread, SHUTDOWN_JOIN_TIMEOUT, "menu haptics", || ());
-            if coils.driving {
+            let driving = coils.driving;
+            close(coils);
+            if driving {
                 pads.feedback(slot, &PadFeedback::Haptics(false));
             }
         }
@@ -236,9 +303,26 @@ impl Cues {
         if let Some(mut playing) = self.playing.take() {
             playing.silence(pads);
         }
-        for coils in self.coils.iter().flatten().filter(|c| c.driving) {
+        let ports = self.coils.iter().chain(&self.speakers).flatten();
+        for port in ports.filter(|p| p.driving) {
             // A thread whose port failed is gone, and plays nothing.
-            let _ = coils.cues.send(Vec::new());
+            let _ = port.cues.send(Vec::new());
+        }
+    }
+
+    /// Plays the cue's sound on the pad's speaker, beside whatever the hands feel. A speaker
+    /// with no open port stays silent, and the coils and motors never wait for it.
+    fn on_speaker(&mut self, pad: &PadSample, feel: &Feel, gain: f32, now: Instant) {
+        if gain <= 0.0 || !dualsense(pad) || !self.audio.speaker() {
+            return;
+        }
+        let Some(held) = self.speakers.get_mut(usize::from(pad.slot)) else {
+            return;
+        };
+        if let Some(port) = CuePort::ready(held, &self.audio, Actuator::Speaker, pad.slot, now) {
+            let mut pcm = haptics::speaker(feel, PORT_RATE);
+            pcm.iter_mut().for_each(|s| *s *= gain);
+            port.driving = port.cues.send(pcm).is_ok();
         }
     }
 
@@ -251,25 +335,19 @@ impl Cues {
         feel: &Feel,
         now: Instant,
     ) -> bool {
-        let coiled = matches!(pad.kind, PadKind::DualSense | PadKind::DualSenseEdge);
-        if !coiled || !self.audio.haptics() {
+        if !dualsense(pad) || !self.audio.haptics() {
             return false;
         }
-        let Some(coils) = self.coils.get_mut(usize::from(pad.slot)) else {
+        let Some(held) = self.coils.get_mut(usize::from(pad.slot)) else {
             return false;
         };
-        let Some(coils) = coils else {
-            *coils = Coils::start(self.audio.clone(), pad.slot, now);
+        let Some(coils) = CuePort::ready(held, &self.audio, Actuator::Coils, pad.slot, now) else {
             return false;
         };
-        coils.used = now;
-        if !coils.open.load(Ordering::Relaxed) {
-            return false;
-        }
         if !std::mem::replace(&mut coils.driving, true) {
             pads.feedback(pad.slot, &PadFeedback::Haptics(true));
         }
-        let sent = coils.cues.send(haptics::coils(feel, COIL_RATE)).is_ok();
+        let sent = coils.cues.send(haptics::coils(feel, PORT_RATE)).is_ok();
         if !sent {
             // The port failed, so the motors take the pad back.
             coils.open.store(false, Ordering::Relaxed);
@@ -285,8 +363,7 @@ mod tests {
     use pf_client_core::menu_nav::MenuPulse;
 
     use super::*;
-    use crate::platform::fake::{FakeAudio, FakePads};
-    use crate::platform::AudioPort;
+    use crate::platform::fake::{FakeAudio, FakePads, Grains};
 
     /// A menu frame at 60 Hz.
     const FRAME: Duration = Duration::from_millis(16);
@@ -318,9 +395,39 @@ mod tests {
         std::mem::take(&mut *pads.feedback.lock().unwrap())
     }
 
+    /// Waits until the port's thread has it open.
+    fn opened(port: &Option<CuePort>) {
+        let port = port.as_ref().expect("a port's thread");
+        while !port.open.load(Ordering::Relaxed) {
+            std::thread::yield_now();
+        }
+    }
+
+    /// Waits until the port played `pcm`, and returns it in whole grains.
+    fn played(grains: &Grains, mut pcm: Vec<f32>) -> Vec<f32> {
+        let whole = pcm.len().div_ceil(512);
+        while grains.lock().unwrap().len() < whole {
+            std::thread::yield_now();
+        }
+        pcm.resize(whole * 512, 0.0);
+        pcm
+    }
+
+    /// The port played `want` and then silence.
+    fn assert_ends_silent(grains: &Grains, want: &[f32]) {
+        let all = grains.lock().unwrap().concat();
+        let (cue, tail) = all.split_at(want.len());
+        assert_eq!(cue, want);
+        assert!(
+            !tail.is_empty() && tail.iter().all(|s| *s == 0.0),
+            "a silent grain ends it"
+        );
+    }
+
     struct Rig {
         pads: FakePads,
         cues: Cues,
+        settings: Settings,
         now: Instant,
     }
 
@@ -329,12 +436,14 @@ mod tests {
             Rig {
                 pads: FakePads::default(),
                 cues: Cues::new(Arc::new(audio)),
+                settings: Settings::default(),
                 now: Instant::now(),
             }
         }
 
         fn play(&mut self, pad: PadSample, feel: Feel) {
-            (self.cues).play(&mut self.pads, Some(&pad), &feel, self.now);
+            let speaker = speaker_gain(&self.settings, &pad);
+            (self.cues).play(&mut self.pads, Some(&pad), &feel, speaker, self.now);
         }
 
         fn tick(&mut self, after: Duration) {
@@ -346,14 +455,6 @@ mod tests {
         fn run(&mut self) -> Vec<(u8, PadFeedback)> {
             (0..32).for_each(|_| self.tick(FRAME));
             given(&self.pads)
-        }
-
-        /// Waits for the port of slot 0, which its thread opens.
-        fn opened(&self) {
-            let coils = self.cues.coils[0].as_ref().expect("a coil thread");
-            while !coils.open.load(Ordering::Relaxed) {
-                std::thread::yield_now();
-            }
         }
     }
 
@@ -430,7 +531,7 @@ mod tests {
         };
         r.play(pad(0, PadKind::Other), body);
         let feel = Feel::pad(MenuPulse::Confirm);
-        r.cues.play(&mut r.pads, None, &feel, r.now);
+        r.cues.play(&mut r.pads, None, &feel, 1.0, r.now);
         assert_eq!(r.run(), []);
         r.play(pad(0, PadKind::Other), feel);
         r.play(pad(0, PadKind::Other), body);
@@ -466,28 +567,64 @@ mod tests {
         let (mut r, feel) = (Rig::new(audio), Feel::pad(MenuPulse::Confirm));
         r.play(pad(0, PadKind::DualSense), feel);
         assert_eq!(given(&r.pads), [(0, motors(MenuPulse::Confirm).remove(0))]);
-        r.opened();
+        opened(&r.cues.coils[0]);
         r.play(pad(0, PadKind::DualSense), feel);
         assert_eq!(
             r.run(),
             [(0, STILL), (0, PadFeedback::Haptics(true))],
             "no motor beside the coils"
         );
-        let mut want = haptics::coils(&feel, COIL_RATE);
-        let whole = want.len().div_ceil(512);
-        while grains.lock().unwrap().len() < whole {
-            std::thread::yield_now();
-        }
+        let want = played(&grains, haptics::coils(&feel, PORT_RATE));
         r.cues.stop(&mut r.pads);
         assert_eq!(given(&r.pads), [(0, PadFeedback::Haptics(false))]);
-        want.resize(whole * 512, 0.0);
-        let played = grains.lock().unwrap().concat();
-        assert_eq!(played[..want.len()], want);
-        let tail = &played[want.len()..];
-        assert!(
-            !tail.is_empty() && tail.iter().all(|s| *s == 0.0),
-            "a silent grain ends it"
-        );
+        assert_ends_silent(&grains, &want);
+    }
+
+    /// The speaker plays the cue's sound at the pad's volume, while the coils play what they
+    /// play without it.
+    #[test]
+    fn a_dualsense_ticks_on_its_speaker_beside_the_coils() {
+        let audio = FakeAudio {
+            coils: true,
+            speaker: true,
+            ..FakeAudio::default()
+        };
+        let (grains, spoken) = (audio.grains.clone(), audio.spoken.clone());
+        let (mut r, feel) = (Rig::new(audio), Feel::pad(MenuPulse::Confirm));
+        r.settings.set_pad_speaker_volume("slot0", 50);
+        r.play(pad(0, PadKind::DualSense), feel);
+        opened(&r.cues.coils[0]);
+        opened(&r.cues.speakers[0]);
+        assert!(spoken.lock().unwrap().is_empty(), "the first cue opens it");
+        r.play(pad(0, PadKind::DualSense), feel);
+        let mut half = haptics::speaker(&feel, PORT_RATE);
+        half.iter_mut().for_each(|s| *s *= 0.5);
+        let sound = played(&spoken, half);
+        let felt = played(&grains, haptics::coils(&feel, PORT_RATE));
+        r.cues.stop(&mut r.pads);
+        assert_ends_silent(&spoken, &sound);
+        assert_ends_silent(&grains, &felt);
+    }
+
+    /// Controller speaker off, or a pad with no speaker: no speaker port opens. Every cue is
+    /// felt as before.
+    #[test]
+    fn no_speaker_port_opens_where_none_may_play() {
+        let step = Feel::pad(MenuPulse::Move);
+        for (stored, kind) in [
+            ("off", PadKind::DualSense),
+            ("mix", PadKind::DualSense),
+            ("pad", PadKind::SwitchPro),
+        ] {
+            let mut r = Rig::new(FakeAudio {
+                speaker: true,
+                ..FakeAudio::default()
+            });
+            r.settings.pad_speaker = stored.into();
+            r.play(pad(0, kind), step);
+            assert!(r.cues.speakers.iter().all(Option::is_none), "{stored}");
+            assert_eq!(r.run().len(), 2, "{stored}: a beat and its end");
+        }
     }
 
     /// An unused port closes, which gives the pad back to its motors, and the next cue opens
@@ -496,23 +633,25 @@ mod tests {
     fn an_idle_port_closes() {
         let mut r = Rig::new(FakeAudio {
             coils: true,
+            speaker: true,
             ..FakeAudio::default()
         });
         let step = Feel::pad(MenuPulse::Move);
         r.play(pad(0, PadKind::DualSenseEdge), step);
-        r.opened();
+        opened(&r.cues.coils[0]);
         r.play(pad(0, PadKind::DualSenseEdge), step);
-        r.tick(COIL_IDLE - FRAME);
+        r.tick(PORT_IDLE - FRAME);
         given(&r.pads);
+        assert!(r.cues.speakers[0].is_some());
         r.tick(FRAME);
         assert_eq!(given(&r.pads), [(0, PadFeedback::Haptics(false))]);
-        assert!(r.cues.coils[0].is_none());
+        assert!(r.cues.coils[0].is_none() && r.cues.speakers[0].is_none());
         r.play(pad(0, PadKind::DualSenseEdge), step);
         assert_eq!(given(&r.pads), [(0, motors(MenuPulse::Move).remove(0))]);
-        r.opened();
+        opened(&r.cues.coils[0]);
     }
 
-    /// Voice coils whose port does not open, or fails at its first grain.
+    /// Voice coils and a speaker whose ports do not open, or fail at their first grain.
     struct Broken {
         opens: bool,
     }
@@ -528,7 +667,15 @@ mod tests {
         }
 
         fn open_haptics(&self, _: u8) -> anyhow::Result<Box<dyn AudioPort>> {
-            self.open(2, COIL_RATE)
+            self.open(2, PORT_RATE)
+        }
+
+        fn speaker(&self) -> bool {
+            true
+        }
+
+        fn open_speaker(&self, _: u8) -> anyhow::Result<Box<dyn AudioPort>> {
+            self.open(2, PORT_RATE)
         }
     }
 
@@ -553,7 +700,7 @@ mod tests {
             let step = Feel::pad(MenuPulse::Move);
             r.play(pad(0, PadKind::DualSense), step);
             if opens {
-                r.opened();
+                opened(&r.cues.coils[0]);
                 r.play(pad(0, PadKind::DualSense), step);
             }
             let coils = r.cues.coils[0].as_ref().unwrap();

@@ -13,7 +13,7 @@ use pf_console_ui::{
 use punktfunk_core::config::{GamepadPref, Mode};
 
 use super::connect::{self, ConnectOutcome, Launch, Started};
-use super::cues::Cues;
+use super::cues::{speaker_gain, Cues};
 use super::keys::MenuKeys;
 use super::pads::{pad_id, resolve_kind, MenuPads};
 use super::{testrun, App, UiOutcome, SUSPENDED};
@@ -162,6 +162,8 @@ pub(super) fn run(
     let mut menu_pads = MenuPads::new(app.title.face);
     let mut menu_keys = MenuKeys::default();
     let mut cues = Cues::new(app.media.audio.clone());
+    let speaker =
+        |pad: Option<&PadSample>| pad.map_or(0.0, |p| store.with(|s| speaker_gain(&s.settings, p)));
     let mut batch: Vec<PadSample> = Vec::new();
     let mut keys: Vec<KeyMouse> = Vec::new();
     let mut infos: Vec<PadInfo> = Vec::new();
@@ -202,7 +204,7 @@ pub(super) fn run(
             let feel = console.menu(ev, InputSource::Pad);
             if let (Some(feel), Some(pads)) = (feel, app.pads.as_mut()) {
                 let pad = menu_pads.acted(&batch);
-                cues.play(pads.as_mut(), pad, &feel, Instant::now());
+                cues.play(pads.as_mut(), pad, &feel, speaker(pad), Instant::now());
             }
         }
         for ev in keys.drain(..) {
@@ -214,7 +216,7 @@ pub(super) fn run(
         if let Some(pads) = app.pads.as_mut() {
             while let Some(feel) = console.take_feel() {
                 let pad = menu_pads.acted(&batch);
-                cues.play(pads.as_mut(), pad, &feel, Instant::now());
+                cues.play(pads.as_mut(), pad, &feel, speaker(pad), Instant::now());
             }
             cues.tick(pads.as_mut(), Instant::now());
         }
