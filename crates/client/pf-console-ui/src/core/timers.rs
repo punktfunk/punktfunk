@@ -21,6 +21,16 @@ pub(crate) enum Timer {
     AskCard,
     /// A connect waits no longer for the list of profiles.
     AskLimit,
+    /// The host may be asked after a launched title again.
+    LaunchPoll,
+    /// The last answer about it is lost.
+    LaunchStall,
+    /// The host should have listed the title by now.
+    LaunchNoLease,
+    /// The title should be up by now.
+    LaunchLimit,
+    /// The host has listed the title no more for long enough.
+    LaunchGone,
     /// The profiles are read again for a seat that comes up.
     SeatPoll,
 }

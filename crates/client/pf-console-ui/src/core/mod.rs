@@ -12,6 +12,7 @@
 //! `scripts/ci/check-console-layers.sh` fails on one that does.
 
 pub(crate) mod connect;
+pub(crate) mod hold;
 pub(crate) mod order;
 pub(crate) mod seat;
 pub(crate) mod status;
@@ -45,6 +46,10 @@ pub(crate) enum Effect {
     LastTry,
     /// A dial that is out is taken back.
     CancelDial,
+    /// The stream shows, with the console off it.
+    ShowStream,
+    /// What the host's status said until now is about another launch.
+    ReadsFromNow,
     /// The connect dials as it stands.
     Dial(Box<ConnectIntent>),
     /// The password or PIN prompt for the connect's profile, with a line under its field.

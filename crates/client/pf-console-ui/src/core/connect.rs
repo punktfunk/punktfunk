@@ -1,13 +1,14 @@
 //! One connect, from the press to the stream, one phase at a time.
 //!
 //! This file asks who plays: it reads the host's list of profiles, and joins the side that plays
-//! there, opens the picker, or hands the connect to the seat (`seat.rs`).
+//! there, opens the picker, or hands the connect to the seat (`seat.rs`). `hold.rs` keeps a launched
+//! title's screen up until the title is.
 
+use super::hold::{LaunchHost, Launching, PlayingHere};
 use super::seat::SeatWait;
 use super::{Effect, Takeover, Timer};
 use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
 use crate::screens::{ConnectIntent, ProfileAsk, Seated};
-use crate::shell::connect::{LaunchHost, Launching, PlayingHere};
 use pf_client_core::profiles::{self, Ask, ListedProfile, ProfilePick, Relisted};
 use pf_client_core::sides::SideId;
 use pf_client_core::trust::KnownHost;
@@ -55,9 +56,9 @@ pub(crate) struct Connecting {
     /// The host holds a dial that carries an unlock while the profile's desktop starts: this
     /// progress line instead of the approval wait.
     pub(crate) starting: Option<String>,
-    /// The title this card dials for while its shelf does not list it, and the catalog
-    /// generation last read: once listed, the title's hold takes the card's place.
-    pub(crate) unlisted: Option<(LaunchHost, u64)>,
+    /// The title this card dials for, which its shelf does not list yet: once it does, the
+    /// title's hold takes the card's place.
+    pub(crate) unlisted: Option<LaunchHost>,
 }
 
 impl Connecting {
@@ -134,6 +135,18 @@ impl Connect {
             Connect::PlayingHere(p) => Some(p),
             _ => None,
         }
+    }
+
+    /// The hold that asks the host after its title: up, watched, or behind a title playing here.
+    /// One that gave up asks no more.
+    pub(crate) fn asks_after(&self) -> Option<&Launching> {
+        let (Connect::Launching(l)
+        | Connect::Watching(l)
+        | Connect::PlayingHere(PlayingHere { hold: l, .. })) = self
+        else {
+            return None;
+        };
+        Some(l).filter(|l| l.failed.is_none())
     }
 
     /// A connect waits on the list of profiles of the host pinned `fp`.

@@ -1,10 +1,10 @@
 //! The launch hold, from the press on a title to its window.
 
 use super::*;
-use crate::library::LibraryGame;
-use crate::shell::connect::{
-    launch_gave_up, LAUNCH_HOLD_MAX, LAUNCH_NO_LEASE, LAUNCH_POLL_STALL, LOCAL_GONE,
+use crate::core::hold::{
+    launch_gave_up, Over, LAUNCH_HOLD_MAX, LAUNCH_NO_LEASE, LAUNCH_POLL_STALL, LOCAL_GONE,
 };
+use crate::library::LibraryGame;
 use pf_client_core::library::{LocalLaunch, RunningGame};
 
 fn game(id: &str, title: &str, launcher: bool) -> LibraryGame {
@@ -242,17 +242,21 @@ fn the_hosts_refusal_is_the_holds_sentence_at_once() {
 /// `launchGaveUp` answers the same way; a report quotes one line either way.
 #[test]
 fn the_hold_gives_up_on_the_states_that_produced_no_game() {
-    let long = LAUNCH_HOLD_MAX + 1.0;
+    let soon = Over::default();
+    let long = Over {
+        no_lease: true,
+        longest: true,
+    };
     assert_eq!(
-        launch_gave_up("Eden", Some("exited"), 0.5).as_deref(),
+        launch_gave_up("Eden", Some("exited"), soon).as_deref(),
         Some("Eden exited right after starting.")
     );
     assert_eq!(
         launch_gave_up("Eden", Some("launching"), long).as_deref(),
         Some("Eden is still starting after 2 minutes.")
     );
-    assert!(launch_gave_up("Eden", Some("launching"), 1.0).is_none());
-    assert!(launch_gave_up("Eden", None, 1.0).is_none());
+    assert!(launch_gave_up("Eden", Some("launching"), soon).is_none());
+    assert!(launch_gave_up("Eden", None, soon).is_none());
     // A launch that worked never produces a sentence, whatever it is doing.
     for word in ["running", "window", "untracked", "grace"] {
         assert!(
@@ -765,7 +769,10 @@ fn a_connect_no_press_raised_never_shows_the_shelf() {
     s.sync();
     let hold = s.connect.launching().expect("listed, it gets its hold");
     assert_eq!(hold.ground, 1.0, "the field stays up under the hold");
-    assert!(hold.from.is_empty(), "no tile shows for the cover to leave");
+    assert!(
+        Rect::from(hold.from).is_empty(),
+        "no tile shows for the cover to leave"
+    );
     assert!(s.holds_stream());
 }
 
@@ -815,7 +822,9 @@ fn a_coverless_card_keeps_its_rounded_corners_in_the_hold() {
     let (mut s, _library, _bus) = on_shelf();
     frame(&mut s);
     s.start_connect(intent("steam:570"));
-    let hold = s.connect.launching_mut().expect("a hold");
+    let Connect::Launching(hold) = &mut s.connect else {
+        panic!("a hold");
+    };
     (hold.flight.pos, hold.flight.vel, hold.appear) = (1.0, 0.0, 1.0);
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
@@ -881,7 +890,9 @@ fn under_reduce_motion_the_cover_stands_and_fades_in() {
         px.get_color(((card.left + 24.0) as i32, (card.top + 24.0) as i32))
     };
     let hidden = face(&mut s);
-    let hold = s.connect.launching_mut().expect("a hold");
+    let Connect::Launching(hold) = &mut s.connect else {
+        panic!("a hold");
+    };
     assert_eq!(hold.flight.pos, 1.0, "the cover stands where it settles");
     hold.appear = 1.0;
     assert_ne!(face(&mut s), hidden, "the cover fades in where it stands");

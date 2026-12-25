@@ -303,7 +303,7 @@ impl Shell {
                     failed: l.failed.clone(),
                     // On this device the download follows the answer.
                     download: l.download.clone().filter(|_| !l.connected || l.local),
-                    from: l.from,
+                    from: l.from.into(),
                     poster: poster.cloned().map(Poster),
                     game: shelf.and_then(|lib| lib.listed(&l.host.id)),
                     appear: l.appear,

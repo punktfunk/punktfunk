@@ -8,14 +8,16 @@
 //! What a slot last held is kept here and nowhere in the shell. Some slots are read only while a
 //! screen waits for them ([`Now`]), so an answer stays in its slot until somebody takes it.
 
+use super::hold::TitleStatus;
 use super::timers::{Timer, Timers};
-use crate::library::LibraryShared;
+use crate::library::{LibraryGame, LibraryShared};
 use crate::model::{
     AppUpdate, BtAdapter, ConsoleShared, HiddenAnswer, HideAnswer, HostRow, LicenseSection,
     PadTestState, ProfilesAnswer, SeatWake,
 };
 use crate::screens::home::{HOST_GROUPING_KEY, HOST_SORT_KEY};
 use crate::store::{Seen, SettingsStore};
+use pf_client_core::library::LocalLaunch;
 use pf_client_core::trust::Settings;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -62,6 +64,14 @@ pub(crate) enum Event {
         url: String,
         bytes: Arc<[u8]>,
     },
+    /// The title a connect dials for, now that its shelf lists it.
+    TitleListed(Box<LibraryGame>),
+    /// The host's own sentence for not starting the title of a stream.
+    LaunchRefused(String),
+    /// What this device's host said to a launch on its own screen.
+    LocalLaunch(LocalLaunch),
+    /// A read of the host's status, as far as it is about the launched title.
+    TitleStatus(TitleStatus),
     /// A shelf the host can be asked for came to the top, or left it.
     Shelf,
     /// Some title downloads, queues or installs, or none does any more.
@@ -84,6 +94,10 @@ pub(crate) struct Now<'a> {
     pub licenses: bool,
     /// A shelf is on top, and no launch asks its host already.
     pub shelf: bool,
+    /// The title a connect dials for that its shelf does not list yet.
+    pub unlisted: Option<&'a str>,
+    /// The launched title the host is asked after, and whether it is on the host's own screen.
+    pub title: Option<(&'a str, bool)>,
     /// The hidden shelf on top: its host's fingerprint, and the profile.
     pub hidden: Option<(&'a str, &'a str)>,
 }
@@ -102,6 +116,9 @@ pub(crate) struct Events {
     scans: bool,
     shelf: bool,
     downloads: bool,
+    /// The catalog's count of changes, and the status reads that landed.
+    catalog: u64,
+    reads: u64,
 }
 
 /// The host list as last read: its count of changes, and the two settings that order it.
@@ -162,6 +179,7 @@ impl Events {
         let pictures = now.console.take_avatars().into_iter();
         self.queue
             .extend(pictures.map(|(url, bytes)| Event::Avatar { url, bytes }));
+        self.read_launch(now);
         if std::mem::replace(&mut self.shelf, now.shelf) != now.shelf {
             self.queue.push_back(Event::Shelf);
         }
@@ -189,6 +207,22 @@ impl Events {
 
     pub(crate) fn armed(&self, timer: Timer) -> bool {
         self.timers.armed(timer)
+    }
+
+    /// The title `id` as the shelf lists it.
+    pub(crate) fn title(library: &LibraryShared, id: &str) -> Option<LibraryGame> {
+        let shelf = library.snapshot();
+        shelf.games.iter().find(|g| g.id == id).cloned()
+    }
+
+    /// The status reads that landed until now are not news to a launch that begins.
+    pub(crate) fn reads_from_now(&mut self, library: &LibraryShared) {
+        self.reads = library.status_gen();
+    }
+
+    /// Drops the answer that an earlier launch on this device left, for one that begins now.
+    pub(crate) fn drop_local_launch(&self, console: &ConsoleShared) {
+        console.take_local_launch();
     }
 
     /// Drops the word on a seat that an earlier wake left, for a wait that begins now.
@@ -241,6 +275,33 @@ impl Events {
             order: order.map(|value| value.cloned()),
         };
         Some(hosts)
+    }
+
+    /// What a launch waits for. Both answers are taken with no launch waiting too, so that a late
+    /// one never lands on the next. A read that landed with this device's answer is from before it.
+    fn read_launch(&mut self, now: &Now) {
+        if let Some(id) = now.unlisted {
+            let count = now.library.generation();
+            if std::mem::replace(&mut self.catalog, count) != count {
+                let title = Self::title(now.library, id).map(Box::new);
+                self.queue.extend(title.map(Event::TitleListed));
+            }
+        }
+        let refused = now.console.take_launch_refused();
+        self.queue.extend(refused.map(Event::LaunchRefused));
+        let answer = now.console.take_local_launch();
+        let answered = answer.is_some();
+        self.queue.extend(answer.map(Event::LocalLaunch));
+        if let Some((id, local)) = now.title {
+            let reads = now.library.status_gen();
+            if std::mem::replace(&mut self.reads, reads) != reads && !answered {
+                self.queue.push_back(Event::TitleStatus(TitleStatus {
+                    row: now.library.launch_state(id, local),
+                    outcome: now.library.launch_outcome(id),
+                    download: now.library.launch_download(id),
+                }));
+            }
+        }
     }
 
     /// The slots that only a screen on top waits for.
@@ -306,6 +367,8 @@ mod tests {
                 readings: self.testing.is_some(),
                 licenses: self.waits,
                 shelf: self.waits,
+                unlisted: self.waits.then_some("steam:570"),
+                title: self.waits.then_some(("steam:570", false)),
                 hidden: self.waits.then_some(("aa11", "kid")),
                 ordering: self.waits,
             };
@@ -335,6 +398,10 @@ mod tests {
             Event::Woken { .. } => "Woken",
             Event::Profiles { .. } => "Profiles",
             Event::Avatar { .. } => "Avatar",
+            Event::TitleListed(_) => "TitleListed",
+            Event::LaunchRefused(_) => "LaunchRefused",
+            Event::LocalLaunch(_) => "LocalLaunch",
+            Event::TitleStatus(_) => "TitleStatus",
             Event::Shelf => "Shelf",
             Event::Downloads(_) => "Downloads",
             Event::Due(_) => "Due",
@@ -345,7 +412,7 @@ mod tests {
     #[test]
     fn a_slot_is_an_event_only_when_it_holds_something_new() {
         type Write = fn(&mut Bed);
-        let rows: [(&str, Write, &[&str]); 15] = [
+        let rows: [(&str, Write, &[&str]); 18] = [
             ("nothing new", |_| {}, &[]),
             (
                 "another host list",
@@ -414,6 +481,21 @@ mod tests {
                 &["Profiles"],
             ),
             (
+                "the host's word for not starting a title",
+                |b| b.console.set_launch_refused("Nope".into()),
+                &["LaunchRefused"],
+            ),
+            (
+                "this device's answer to a launch",
+                |b| b.console.set_local_launch(LocalLaunch::Started),
+                &["LocalLaunch"],
+            ),
+            (
+                "a status read nobody waits for",
+                |b| b.library.set_running(&[]),
+                &[],
+            ),
+            (
                 "a download",
                 |b| {
                     let d = pf_client_core::library::DownloadProgress {
@@ -466,6 +548,22 @@ mod tests {
         (b.testing, b.waits) = (None, false);
         let ends = ["Testing", "Ordering", "Scan", "Shelf"];
         assert_eq!(b.sync(), ends, "each ends with its screen");
+        assert!(b.sync().is_empty());
+    }
+
+    /// A launch hears of the reads that land after it began, one by one.
+    #[test]
+    fn a_launch_hears_only_of_the_reads_after_it() {
+        let mut b = bed();
+        b.library.set_running(&[]);
+        b.waits = true;
+        b.events.reads_from_now(&b.library);
+        assert!(!b.sync().contains(&"TitleStatus"));
+        b.library.set_running(&[]);
+        assert_eq!(b.sync(), ["TitleStatus"]);
+        b.library.set_running(&[]);
+        b.console.set_local_launch(LocalLaunch::Started);
+        assert_eq!(b.sync(), ["LocalLaunch"], "a read from before the answer");
         assert!(b.sync().is_empty());
     }
 

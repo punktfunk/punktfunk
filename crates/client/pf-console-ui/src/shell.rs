@@ -9,6 +9,7 @@
 
 use crate::anim::{springs, Spring};
 use crate::core::connect::Connect;
+use crate::core::hold::{self, Launching};
 use crate::core::order::{self, Order};
 use crate::core::status::{self, Status};
 use crate::core::{seat, Effect, Event, Events, Now, Timer};
@@ -47,7 +48,6 @@ mod overlays;
 mod render;
 
 use backdrop::Backdrop;
-use connect::Launching;
 
 /// Reduced-motion nav: 0.22 s, critically damped. `render.rs` draws it as a
 /// crossfade (no slide, no scale). Instant swap would drop the only spatial cue.
@@ -694,10 +694,7 @@ impl Shell {
     /// Focus left or came back. Only while a title plays here does it matter: back after
     /// leaving puts the card up, and leaving again takes it down.
     pub(crate) fn focus(&mut self, gained: bool) {
-        if let Some(p) = self.connect.playing_here_mut() {
-            p.card = gained && (p.left || p.card);
-            p.left = !gained;
-        }
+        self.hold_step(hold::Event::Focus(gained));
     }
 
     /// The person's interface size, `1.0` for automatic.
@@ -766,8 +763,6 @@ impl Shell {
         self.sync_wake();
         self.home_shelf();
         self.games_follow_pick();
-        self.hold_once_listed();
-        self.tick_launch();
         self.settle_focus();
     }
 
@@ -794,6 +789,11 @@ impl Shell {
             readings: testing.is_some(),
             licenses: matches!(top, Some(Screen::Licenses(l)) if l.waiting()),
             shelf: top.is_some_and(|s| s.shelf().is_some()) && !self.launch_asks(),
+            unlisted: match &self.connect {
+                Connect::Connecting(c) => c.unlisted.as_ref().map(|host| host.id.as_str()),
+                _ => None,
+            },
+            title: (self.connect.asks_after()).map(|l| (l.host.id.as_str(), l.local)),
             hidden,
         }
     }
@@ -840,6 +840,10 @@ impl Shell {
                 self.seat_step(seat::Event::Woken { fp, id, answer });
             }
             Event::Profiles { fp, answer } => self.learn_profiles(&fp, answer),
+            Event::TitleListed(game) => self.hold_listed(&game),
+            Event::LaunchRefused(why) => self.hold_step(hold::Event::Refused(why)),
+            Event::LocalLaunch(answer) => self.hold_step(hold::Event::Local(answer)),
+            Event::TitleStatus(read) => self.hold_step(hold::Event::Status(read)),
             Event::Shelf => self.status_step(status::Event::Shelf),
             Event::Downloads(some) => self.status_step(status::Event::Downloads(some)),
             Event::Due(timer) => self.due(timer),
@@ -857,6 +861,11 @@ impl Shell {
             Timer::OwnOrder => self.order_step(order::Event::OwnOver),
             Timer::AskCard => self.connect_step(connect::Event::CardDue),
             Timer::AskLimit => self.connect_step(connect::Event::Listed(None)),
+            Timer::LaunchPoll
+            | Timer::LaunchStall
+            | Timer::LaunchNoLease
+            | Timer::LaunchLimit
+            | Timer::LaunchGone => self.hold_step(hold::Event::Due(timer)),
             Timer::SeatPoll => self.seat_step(seat::Event::PollDue),
             Timer::StatusPoll => self.status_step(status::Event::RestOver),
             Timer::StatusEnd => self.status_step(status::Event::EndOver),
@@ -876,6 +885,8 @@ impl Shell {
                 Effect::Seat(intent) => self.dial_when_seated(*intent),
                 Effect::LastTry => self.retry = true,
                 Effect::CancelDial => self.actions.push_back(OverlayAction::CancelConnect),
+                Effect::ShowStream => self.show_stream(),
+                Effect::ReadsFromNow => self.events.reads_from_now(&self.library),
                 Effect::Dial(intent) => self.dial(*intent, None),
                 Effect::Prompt(intent, error) => self.prompt_unlock(*intent, error),
                 Effect::DropSeatWake => self.events.drop_seat_wake(&self.console),
@@ -1512,20 +1523,12 @@ impl Shell {
     /// once it gave up, A or B leaves it. The card over a title playing here has one action,
     /// End game.
     fn takeover_menu(&mut self, t: Takeover, ev: MenuEvent) -> Option<MenuPulse> {
-        // A hold on this device: whether it gave up.
-        let here = (self.connect.launching())
-            .filter(|l| l.local)
-            .map(|l| l.failed.is_some());
         match (t, ev) {
-            (Takeover::Launching, MenuEvent::Back) if here == Some(false) => {
-                if let Connect::Launching(l) = std::mem::take(&mut self.connect) {
-                    self.connect = Connect::Watching(l);
-                }
+            (Takeover::Launching, MenuEvent::Confirm | MenuEvent::Back)
+                if (self.connect.launching()).is_some_and(|l| l.leaves(ev == MenuEvent::Back)) =>
+            {
+                self.hold_step(hold::Event::Leave);
             }
-            (Takeover::Launching, MenuEvent::Confirm | MenuEvent::Back) if here == Some(true) => {
-                self.connect = Connect::Idle;
-            }
-            (Takeover::Launching, _) if here.is_some() => return None,
             (Takeover::PlayingHere, MenuEvent::Confirm) => {
                 let p = self.connect.playing_here().filter(|p| p.card)?;
                 let end = ConsoleCmd::EndGame {
@@ -1537,11 +1540,6 @@ impl Shell {
                     profile: None,
                 };
                 self.bus.send(end);
-            }
-            (Takeover::Launching, MenuEvent::Confirm | MenuEvent::Back)
-                if self.connect.launching().is_some_and(|l| l.connected) =>
-            {
-                self.reveal_stream();
             }
             (
                 Takeover::Launching | Takeover::Connecting | Takeover::Asking | Takeover::SeatWait,
