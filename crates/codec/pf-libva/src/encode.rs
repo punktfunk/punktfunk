@@ -191,6 +191,8 @@ pub struct Encoder {
     /// `VAEntrypointEncSliceLP` where the driver has it: Intel's fixed-function
     /// VDEnc, the only path under the frame budget there. AMD has only `EncSlice`.
     entrypoint: c_int,
+    /// The session runs on Intel's VDEnc, whatever entrypoint leads there ([`runs_vdenc`]).
+    vdenc: bool,
     /// The preset every picture asks for; `None` keeps the driver's default.
     quality_level: Option<u32>,
     /// The driver codes an intra stripe of rows ([`refreshes_rows`]).
@@ -275,6 +277,7 @@ impl Encoder {
             rt_format,
             entrypoint,
             vendor,
+            vdenc,
             rate_control,
             packed,
             probe,
@@ -408,6 +411,7 @@ impl Encoder {
             display,
             codec,
             entrypoint,
+            vdenc,
             quality_level,
             row_refresh: refreshes_rows(probe[9].value),
             hdr: None,
@@ -466,17 +470,16 @@ impl Encoder {
         self.entrypoint == vah::VA_ENTRYPOINT_ENC_SLICE_LP
     }
 
-    /// Picture height in the driver's intra refresh row unit: macroblock rows for H.264;
-    /// for HEVC 32-px rows on Intel's VDEnc (`ceil(height / 32)` in the driver) and CTB rows
-    /// on AMD, whose firmware takes the stripe in CTBs. `None` where the driver refreshes no
-    /// rows: it ignores the stripe or places it elsewhere, so a wave there heals nothing.
+    /// Picture height in the driver's intra refresh row unit ([`refresh_row_px`]). `None` where
+    /// the driver refreshes no rows: it ignores the stripe or places it elsewhere, so a wave
+    /// there heals nothing.
     pub fn wave_rows(&self) -> Option<u32> {
-        let h = self.params.height;
-        self.row_refresh.then(|| match self.codec {
-            Codec::H264 => h.div_ceil(16),
-            Codec::Hevc(_) if self.low_power() => h.div_ceil(32),
-            Codec::Hevc(hevc) => h.div_ceil(8u32 << hevc.features.log2_ctb_minus3),
-        })
+        let ctb = match self.codec {
+            Codec::H264 => None,
+            Codec::Hevc(hevc) => Some(8u32 << hevc.features.log2_ctb_minus3),
+        };
+        let unit = refresh_row_px(ctb, self.vdenc);
+        self.row_refresh.then(|| self.params.height.div_ceil(unit))
     }
 
     /// The anchor candidates, as `(slot, wire)` — what `rfi::plan_slot_recovery`
@@ -1484,6 +1487,7 @@ struct Offer {
     rt_format: u32,
     entrypoint: c_int,
     vendor: Option<u32>,
+    vdenc: bool,
     rate_control: u32,
     packed: u32,
     /// The driver's answers, in the order [`offer`] asks.
@@ -1540,6 +1544,14 @@ fn offer(display: &Display, codec: CodecParams) -> Result<Offer> {
     display.config_attributes(profile, entrypoint, &mut probe)?;
 
     let vendor = crate::node_vendor_id(std::path::Path::new(&display.path));
+    let vdenc = runs_vdenc(vendor, entrypoint, || {
+        let mut refresh = [attribute(vah::VA_CONFIG_ATTRIB_ENC_INTRA_REFRESH)];
+        let (profile, full) = (vahevc::VA_PROFILE_HEVC_MAIN, vah::VA_ENTRYPOINT_ENC_SLICE);
+        display
+            .config_attributes(profile, full, &mut refresh)
+            .is_ok()
+            && refreshes_rows(refresh[0].value)
+    });
     let hevc = matches!(codec, CodecParams::Hevc { .. });
     let Some(rate_control) = rate_control_mode(hevc, vendor, probe[1].value) else {
         bail!("this driver offers no CBR rate control for profile {profile}");
@@ -1560,6 +1572,7 @@ fn offer(display: &Display, codec: CodecParams) -> Result<Offer> {
         rt_format,
         entrypoint,
         vendor,
+        vdenc,
         rate_control,
         packed,
         probe,
@@ -1592,6 +1605,30 @@ fn pick_entrypoint(offered: &[c_int], lp_rate_controls: impl FnOnce() -> bool) -
 fn refreshes_rows(attribute: u32) -> bool {
     attribute != vahevc::VA_ATTRIB_NOT_SUPPORTED
         && attribute & vah::VA_ENC_INTRA_REFRESH_ROLLING_ROW != 0
+}
+
+/// Whether a session on `entrypoint` runs on Intel's fixed-function encoder, VDEnc. Low power
+/// always leads there. From Meteor Lake on the driver has no low-power entrypoint and no shader
+/// encoder, and the full one is VDEnc too. `full_hevc_refreshes_rows` tells the two full ones
+/// apart: VDEnc refreshes HEVC in rows, the shader encoder never does.
+fn runs_vdenc(
+    vendor: Option<u32>,
+    entrypoint: c_int,
+    full_hevc_refreshes_rows: impl FnOnce() -> bool,
+) -> bool {
+    vendor == Some(PCI_VENDOR_INTEL)
+        && (entrypoint == vah::VA_ENTRYPOINT_ENC_SLICE_LP || full_hevc_refreshes_rows())
+}
+
+/// The height in pixels of the row a driver counts an intra stripe in: a macroblock for H.264
+/// (no `hevc_ctb`), 32 for HEVC on Intel's VDEnc whatever its CTB, and the CTB on AMD, whose
+/// firmware takes the stripe in CTBs.
+fn refresh_row_px(hevc_ctb: Option<u32>, vdenc: bool) -> u32 {
+    match hevc_ctb {
+        None => 16,
+        Some(_) if vdenc => 32,
+        Some(ctb) => ctb,
+    }
 }
 
 /// The preset a session asks for, given the driver's `range`: the fastest, on Intel's full HEVC
@@ -1738,6 +1775,27 @@ mod direct_ingest_tests {
         assert!(!refreshes_rows(column));
         assert!(!refreshes_rows(0));
         assert!(!refreshes_rows(vahevc::VA_ATTRIB_NOT_SUPPORTED));
+    }
+
+    /// Low power is VDEnc on every Intel part. The full entrypoint is VDEnc only where it
+    /// refreshes HEVC in rows, and then the stripe counts 32-px rows under a 64-px CTB.
+    #[test]
+    fn a_full_entrypoint_on_vdenc_counts_its_rows() {
+        let (full, lp) = (
+            vah::VA_ENTRYPOINT_ENC_SLICE,
+            vah::VA_ENTRYPOINT_ENC_SLICE_LP,
+        );
+        let intel = Some(PCI_VENDOR_INTEL);
+        assert!(runs_vdenc(intel, lp, || false));
+        assert!(runs_vdenc(intel, full, || true));
+        assert!(!runs_vdenc(intel, full, || false));
+        assert!(!runs_vdenc(Some(0x1002), full, || true));
+        assert!(!runs_vdenc(None, full, || true));
+
+        assert_eq!(1080u32.div_ceil(refresh_row_px(Some(64), true)), 34);
+        assert_eq!(1080u32.div_ceil(refresh_row_px(Some(64), false)), 17);
+        assert_eq!(1080u32.div_ceil(refresh_row_px(None, true)), 68);
+        assert_eq!(1080u32.div_ceil(refresh_row_px(None, false)), 68);
     }
 
     #[test]
