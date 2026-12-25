@@ -195,8 +195,30 @@ impl super::state::Pipelining {
     }
 }
 
-/// The wire flags for one access unit: picture, keyframe, and the recovery marks the client
-/// lifts its post-loss freeze on.
+/// The wire flags of one access unit from what its encoder marked on it: picture, keyframe, the
+/// recovery marks the client lifts its post-loss freeze on, and the shard-aligned layout, without
+/// which a PyroWave client refuses the unit. Every screen of a session takes its flags here.
+pub(super) fn unit_flags(
+    keyframe: bool,
+    recovery_point: bool,
+    recovery_close: bool,
+    recovery_anchor: bool,
+    chunk_aligned: bool,
+) -> u32 {
+    use punktfunk_core::packet as wire;
+    let marks = [
+        (keyframe, u32::from(FLAG_SOF)),
+        (recovery_point, wire::USER_FLAG_RECOVERY_POINT),
+        (recovery_close, wire::USER_FLAG_RECOVERY_CLOSE),
+        (recovery_anchor, wire::USER_FLAG_RECOVERY_ANCHOR),
+        (chunk_aligned, wire::USER_FLAG_CHUNK_ALIGNED),
+    ];
+    let set = marks.iter().filter(|(on, _)| *on);
+    set.fold(u32::from(FLAG_PIC), |flags, (_, bit)| flags | bit)
+}
+
+/// The first screen's [`unit_flags`], and its own recovery-wave state with them: the mark at each
+/// boundary of the host's periodic refresh, and `wave_open`.
 ///
 /// The single point where the encoder's answer to an RFI is visible, so the per-minute link
 /// line is counted here: a clean anchor P, or the start of a wave (`recovery_point` without
@@ -217,30 +239,16 @@ fn au_flags(
 ) -> u32 {
     link.note_recovery_au(recovery_anchor, acked, recovery_point && !recovery_close);
     *wave_open = !keyframe && !recovery_close && (*wave_open || recovery_point);
-    let mut flags = if keyframe {
-        (FLAG_PIC | FLAG_SOF) as u32
-    } else {
-        FLAG_PIC as u32
-    };
-    if caps.intra_refresh_recovery
+    let boundary = caps.intra_refresh_recovery
         && caps.intra_refresh_period > 0
-        && mark_recovery_boundary(ir_wave_pos, keyframe, caps.intra_refresh_period)
-    {
-        flags |= punktfunk_core::packet::USER_FLAG_RECOVERY_POINT;
-    }
-    if recovery_point {
-        flags |= punktfunk_core::packet::USER_FLAG_RECOVERY_POINT;
-    }
-    if recovery_close {
-        flags |= punktfunk_core::packet::USER_FLAG_RECOVERY_CLOSE;
-    }
-    if recovery_anchor {
-        flags |= punktfunk_core::packet::USER_FLAG_RECOVERY_ANCHOR;
-    }
-    if chunk_aligned {
-        flags |= punktfunk_core::packet::USER_FLAG_CHUNK_ALIGNED;
-    }
-    flags
+        && mark_recovery_boundary(ir_wave_pos, keyframe, caps.intra_refresh_period);
+    unit_flags(
+        keyframe,
+        recovery_point || boundary,
+        recovery_close,
+        recovery_anchor,
+        chunk_aligned,
+    )
 }
 
 /// Source stamps on a display faster than the stream, moved onto the content's cadence
@@ -1444,11 +1452,13 @@ impl StreamState {
                 break;
             };
             self.follow_wire_index();
-            let flags = if au.keyframe {
-                (FLAG_PIC | FLAG_SOF) as u32
-            } else {
-                FLAG_PIC as u32
-            };
+            let flags = unit_flags(
+                au.keyframe,
+                au.recovery_point,
+                au.recovery_close,
+                au.recovery_anchor,
+                au.chunk_aligned,
+            );
             let encode_us = (now_ns().saturating_sub(sub_ns) / 1000) as u32;
             let msg = FrameMsg {
                 data: self.au_tail(au.data, au.pts_ns),
@@ -2203,6 +2213,50 @@ mod tests {
         fn flush(&mut self) -> anyhow::Result<()> {
             Ok(())
         }
+    }
+
+    /// The units polled after the loop keep the marks and the index their encoder gave them, as
+    /// those before them do.
+    #[test]
+    fn the_tail_of_a_session_keeps_its_units_marks() {
+        struct Marks;
+        impl crate::encode::Encoder for Marks {
+            fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> anyhow::Result<Option<crate::encode::EncodedFrame>> {
+                Ok(Some(crate::encode::EncodedFrame {
+                    data: vec![0; 8],
+                    pts_ns: 0,
+                    keyframe: true,
+                    recovery_anchor: true,
+                    recovery_point: true,
+                    recovery_close: true,
+                    chunk_aligned: true,
+                }))
+            }
+            fn wire_index(&self) -> Option<u32> {
+                Some(44)
+            }
+            fn flush(&mut self) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+        let mut f = super::super::swap::tests::fake();
+        let sent = sink(&mut f.st);
+        f.st.live.enc = Box::new(Marks);
+        f.st.clock.inflight = [(1, 1)].into();
+        f.st.drain();
+        let Ok(super::super::send::SendMsg::Frame(unit)) = sent.try_recv() else {
+            panic!("no unit left");
+        };
+        use punktfunk_core::packet as wire;
+        let marks = wire::USER_FLAG_RECOVERY_POINT
+            | wire::USER_FLAG_RECOVERY_CLOSE
+            | wire::USER_FLAG_RECOVERY_ANCHOR
+            | wire::USER_FLAG_CHUNK_ALIGNED;
+        assert_eq!(unit.meta.flags, u32::from(FLAG_PIC | FLAG_SOF) | marks);
+        assert_eq!(unit.meta.frame_index, 44);
     }
 
     /// An encoder that puts out a P-frame, then keyframes nobody asked for.

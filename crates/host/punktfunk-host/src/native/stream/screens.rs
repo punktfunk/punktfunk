@@ -1243,11 +1243,13 @@ fn stream_screen(
                         } else {
                             cap
                         },
-                        flags: if au.keyframe {
-                            (FLAG_PIC | FLAG_SOF) as u32
-                        } else {
-                            FLAG_PIC as u32
-                        },
+                        flags: super::encode::unit_flags(
+                            au.keyframe,
+                            au.recovery_point,
+                            au.recovery_close,
+                            au.recovery_anchor,
+                            au.chunk_aligned,
+                        ),
                         epoch,
                         stream: run.stream,
                         frame_index: *au_seq,
@@ -2557,6 +2559,100 @@ mod tests {
             })
             .collect();
         assert_eq!(sent, [(0, true, false), (1, false, true)]);
+    }
+
+    /// An encoder that cuts its units to the wire's shards once it knows their size, as
+    /// PyroWave's does. Its second unit ends the loop.
+    struct Sharded {
+        shard: Option<usize>,
+        owed: usize,
+        sent: usize,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl crate::encode::Encoder for Sharded {
+        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> Result<()> {
+            self.owed += 1;
+            Ok(())
+        }
+        fn poll(&mut self) -> Result<Option<crate::encode::EncodedFrame>> {
+            if self.owed == 0 {
+                return Ok(None);
+            }
+            self.owed -= 1;
+            self.sent += 1;
+            self.stop.store(self.sent == 2, Ordering::SeqCst);
+            Ok(Some(crate::encode::EncodedFrame {
+                data: vec![0; 8],
+                pts_ns: 0,
+                keyframe: true,
+                recovery_anchor: false,
+                recovery_point: false,
+                recovery_close: false,
+                chunk_aligned: self.shard.is_some(),
+            }))
+        }
+        fn flush(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn set_wire_chunking(&mut self, shard_payload: usize) {
+            self.shard = Some(shard_payload);
+        }
+    }
+
+    /// A PyroWave session's further screen tells the client that its units are cut to the wire's
+    /// shards, as the first screen does. The client refuses a unit that does not say so.
+    #[test]
+    fn a_further_pyrowave_screen_marks_its_units_shard_aligned() {
+        use punktfunk_core::packet::USER_FLAG_CHUNK_ALIGNED;
+        let picture = u32::from(FLAG_PIC | FLAG_SOF);
+        for (shard, flags) in [
+            (None, picture),
+            (Some(1408), picture | USER_FLAG_CHUNK_ALIGNED),
+        ] {
+            let (mut base, _frames, _told, _wire) = kwin_base();
+            let (send, sent) = std::sync::mpsc::sync_channel(64);
+            base.send = Arc::new(send);
+            let mut run = screen_run();
+            let plan = crate::session_plan::SessionPlan {
+                codec: crate::encode::Codec::PyroWave,
+                wire_chunk: shard,
+                ..base.plan
+            };
+            let mut pipe = pipeline(quick_source(), super::super::swap::tests::NullEnc);
+            let stop = run.stop.clone();
+            let (enc, _) = crate::session_plan::open_session_encoder_with(
+                &base.terms.encoder,
+                &plan,
+                &*pipe.capturer,
+                &pipe.frame,
+                None,
+                60,
+                |_| 20_000_000,
+                8,
+                None,
+                0,
+                |_, _| {
+                    Ok(Box::new(Sharded {
+                        shard: None,
+                        owed: 0,
+                        sent: 0,
+                        stop: stop.clone(),
+                    }))
+                },
+            )
+            .expect("the encoder opens");
+            pipe.enc = enc;
+            let mut vd = DownDisplay::default();
+            stream_screen(&base, &mut run, &mut vd, &mut pipe, 0, &mut 0, &mut 0);
+            let sent: Vec<_> = (sent.try_iter())
+                .filter_map(|m| match m {
+                    SendMsg::Frame(f) => Some(f.meta.flags),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sent, [flags; 2], "wire shards of {shard:?} bytes");
+        }
     }
 
     /// A still desktop: a source that delivers nothing, so each wait runs to its deadline.
