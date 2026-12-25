@@ -830,7 +830,6 @@ struct Session {
     /// Last times of these facts, for the visible line.
     silent_us: f64,
     behind_us: f64,
-    queued_us: f64,
     /// Stamp and bytes of the last second's frames, and whether each took half its budget.
     used: VecDeque<(f64, f64, bool)>,
     /// In the order of the reasons.
@@ -1185,9 +1184,6 @@ impl Session {
                 self.encoder.finished(&c, done, ready_us, delay_us);
             }
             self.used.push_back((now_us, bytes, at_least_half));
-            if sent.queued {
-                self.queued_us = now_us;
-            }
         }
         self.busy_until_us = busy_until_us.max(start_us) + bytes * cost;
         self.flight.push_back(InFlight {
@@ -1306,7 +1302,6 @@ impl Host {
             before_silence: None,
             silent_us: f64::NEG_INFINITY,
             behind_us: f64::NEG_INFINITY,
-            queued_us: f64::NEG_INFINITY,
             used: VecDeque::new(),
             shown: Default::default(),
             encoder: Work::new(opening),
@@ -1509,10 +1504,14 @@ impl Host {
         let lost: f64 = s.seen.iter().map(|x| f64::from(x.lost)).sum();
         let packets: f64 = s.seen.iter().map(|x| f64::from(x.packets)).sum();
         let small = s.used.iter().filter(|u| !u.2).count();
+        // A frame that came early waits for the one before it. The host is late where most do.
+        let half = s.clock(now_us).half;
+        let newest = s.flight.iter().rev().take(half);
+        let queued = newest.filter(|f| f.sent.queued).count();
         let why = [
             (s.silent_us == now_us, Why::NoReports),
-            (s.too_slow(s.clock(now_us).half), Why::LinkTooSlow),
-            (s.queued_us == now_us, Why::HostLate),
+            (s.too_slow(half), Why::LinkTooSlow),
+            (2 * queued > half, Why::HostLate),
             (s.behind_us == now_us, Why::LinkBehind),
             (lost > LOSS_SHOWN * packets, Why::LinkLoss),
             (s.encoder.slow, Why::EncoderSlow),
@@ -1707,6 +1706,24 @@ mod tests {
         // The link catches up in the pause, and too little comes after it to tell.
         let tail = [(720e3, 0.0), (6e3, 1e3)];
         assert_eq!(cost_after(&tail, |_| 0.0), KNOWN_COST);
+    }
+
+    #[test]
+    fn the_host_is_late_where_most_frames_wait() {
+        for (one_in, late) in [(1, true), (2, false), (8, false)] {
+            let mut host = settled(0.004).0;
+            let mut why = Why::Bound;
+            for index in 240..360 {
+                let now_us = index as f64 * T;
+                let mut sent = host.sessions[0].flight.back().unwrap().sent.clone();
+                (sent.index, sent.queued) = (index, index % one_in == 0);
+                sent.runs[0].start_us = now_us;
+                let (next, decision) = step(host, ID, now_us, Fact::Sent(&sent));
+                (host, why) = (next, decision.unwrap().why);
+                host.sessions[0].flight.back_mut().unwrap().reported = true;
+            }
+            assert_eq!(why == Why::HostLate, late, "one in {one_in}: {why:?}");
+        }
     }
 
     #[test]
