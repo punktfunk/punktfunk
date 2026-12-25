@@ -136,6 +136,28 @@ fn a_full_pipeline_refuses_the_next_submit() {
     stub::close(enc);
 }
 
+/// The encodes in flight at a rebuild inside a submit still reach the host, in order, once the
+/// session they ran on is gone. A reset drops them, as the host does with the frames it is owed.
+#[test]
+fn a_rebuild_keeps_the_encodes_in_flight() {
+    for reset in [false, true] {
+        let mut enc = stub::pipelined();
+        stub::encode(&mut enc, 7);
+        stub::encode(&mut enc, 8);
+        enc.finish_in_flight().expect("finish on the stub");
+        assert!(enc.s.pending().is_empty(), "nothing is in flight");
+        enc.s.close(|_| {});
+        if reset {
+            assert!(enc.reset());
+        }
+        let mut pts = Vec::new();
+        while let Some(au) = enc.poll().expect("poll") {
+            pts.push(au.pts_ns);
+        }
+        assert_eq!(pts, if reset { vec![] } else { vec![7, 8] });
+    }
+}
+
 /// A pass that never lands fails the poll before the bitstream lock, within the session's stall
 /// window, and its capture leaves the raw lane. A frame's pass is waited for once.
 #[test]
@@ -2677,6 +2699,41 @@ fn nvenc_cuda_stuck_fused_wait_releases() {
         "teardown must not hang"
     );
     remove_env("PUNKTFUNK_ZEROCOPY_INPROC");
+}
+
+/// Hardware: another input format under a pipelined session with two encodes in flight. The
+/// submit that rebuilds the session loses neither: three frames in, three access units out.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver — run manually on the RTX box (.21)"]
+fn nvenc_cuda_a_format_change_keeps_the_encodes_in_flight() {
+    const W: u32 = 1280;
+    const H: u32 = 720;
+    pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
+    if async_retrieve_vetoed() {
+        println!("skipped: pipelined retrieve vetoed by env");
+        return;
+    }
+    let mut enc = open_h265();
+    enc.set_pipelined(true);
+    for i in 0..2 {
+        enc.submit_indexed(&nv12_frame(W, H, i), i).expect("submit");
+    }
+    let mut packed = nv12_frame(W, H, 2);
+    packed.format = PixelFormat::Bgrx;
+    packed.payload = FramePayload::Cuda(
+        DeviceBuffer::alloc(PlaneLayout::Packed32, W, H).expect("alloc a packed buffer"),
+    );
+    enc.submit_indexed(&packed, 2).expect("submit packed RGB");
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut pts = Vec::new();
+    while pts.len() < 3 {
+        assert!(std::time::Instant::now() < limit, "access units: {pts:?}");
+        match enc.poll().expect("poll") {
+            Some(au) => pts.push(au.pts_ns),
+            None => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
+    }
+    assert_eq!(pts, [0, 16_666_667, 33_333_334]);
 }
 
 /// Hardware: cursor frames stay on the stream-ordered path (`blend_ref_ordered`, ticket

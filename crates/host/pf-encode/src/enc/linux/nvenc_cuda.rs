@@ -43,7 +43,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use pf_frame::{CapturedFrame, DmabufFrame, FramePayload};
 use pf_zerocopy::cuda::{self, InputSurface};
 use pf_zerocopy::vkslot::{SlotFormat, VkSlotBlend, VkSlotRef};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::os::fd::{AsFd, AsRawFd};
 use std::ptr;
@@ -796,6 +796,9 @@ pub struct NvencCudaEncoder {
     encoded: u64,
     /// A pipelined `poll` waits every in-flight encode out ([`Encoder::hold_to_one`]).
     held_to_one: bool,
+    /// Access units a rebuild inside a submit finished ([`Self::finish_in_flight`]); `poll`
+    /// hands them out first.
+    carried: VecDeque<EncodedFrame>,
     /// The last fused convert's worker round trip, for the sampled submit split.
     rpc_us: u64,
 }
@@ -886,6 +889,7 @@ impl NvencCudaEncoder {
             direct: None,
             encoded: 0,
             held_to_one: false,
+            carried: VecDeque::new(),
             rpc_us: 0,
         }
     }
@@ -1970,6 +1974,18 @@ impl NvencCudaEncoder {
         Ok(rr.registeredResource)
     }
 
+    /// Take every encode in flight to its access unit, for a rebuild between two frames. The
+    /// host numbers a frame by the access units it had and the submits still owed one, so a
+    /// dropped encode would shift every later number.
+    fn finish_in_flight(&mut self) -> Result<()> {
+        self.await_pass(cuda::copy_stream_reach_mark)?;
+        self.s.wait_below(1)?;
+        while let Some(au) = self.s.poll()? {
+            self.carried.push_back(au);
+        }
+        Ok(())
+    }
+
     /// Open the session for this capture, first rebuilding one whose size or format
     /// (NV12↔YUV444) no longer matches. Depth, HDR and 4:4:4 follow the capture format.
     fn ensure_session(&mut self, captured: &CapturedFrame, src: Source<'_>) -> Result<()> {
@@ -1992,8 +2008,10 @@ impl NvencCudaEncoder {
                 new = format!("{}x{}", captured.width, captured.height),
                 "NVENC (Linux): capture size/format changed — re-initializing session"
             );
-            // SAFETY: encode thread, the session open, previous frame already polled — nothing
-            // mid-encode. Cached ring/bitstreams/pending belong to this session.
+            self.finish_in_flight()
+                .context("NVENC (Linux): finish the encodes in flight")?;
+            // SAFETY: encode thread, the session open and no encode in flight. Cached
+            // ring/bitstreams belong to this session.
             unsafe { self.act(Observation::Changed) };
         }
         if self.s.inited() {
@@ -2330,6 +2348,9 @@ impl Encoder for NvencCudaEncoder {
     }
 
     fn poll(&mut self) -> Result<Option<EncodedFrame>> {
+        if let Some(au) = self.carried.pop_front() {
+            return Ok(Some(au));
+        }
         self.await_pass(cuda::copy_stream_reach_mark)?;
         if self.held_to_one {
             self.s.wait_below(1)?;
@@ -2342,12 +2363,17 @@ impl Encoder for NvencCudaEncoder {
     }
 
     fn poll_chunk(&mut self) -> Result<Option<AuChunk>> {
+        if let Some(au) = self.carried.pop_front() {
+            return Ok(Some(AuChunk::whole(au)));
+        }
         self.await_pass(cuda::copy_stream_reach_mark)?;
         self.s.poll_chunk()
     }
 
-    /// `false` when the retrieve thread is stuck in the driver: no rebuild in place.
+    /// Every access unit the host is owed goes with the session. `false` when the retrieve
+    /// thread is stuck in the driver: no rebuild in place.
     fn reset(&mut self) -> bool {
+        self.carried.clear();
         // SAFETY: encode thread, between submit/poll. `teardown` no-ops a closed session.
         unsafe { self.act(Observation::Reset) }
     }
