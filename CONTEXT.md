@@ -379,6 +379,14 @@ each screen. A screen that another one covers keeps its scope, with its focus, f
 that goes is off to, and which of the two lies over the other. A passage begun during another turns
 that one round, or goes on from where it is.
 
+**Component**: a function that says what a screen, or a part of one, holds, from the values it is
+given. It draws nothing: the tree lays out what it says, and painters draw it.
+
+**Message**: what a component sends when a person acts on it, such as that a row was chosen.
+
+**Step**: the one function that changes a screen's or a concern's state. It takes a message or an
+event.
+
 **Painter**: data, with the two functions that measure and draw it on a canvas. It keeps nothing
 from one frame to the next.
 

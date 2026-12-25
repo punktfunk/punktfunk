@@ -4,9 +4,9 @@
 //! player looks elsewhere, ringed where it lands; the dashed place for one; the keyboard's.
 //!
 //! A [`Pill`] is a value: a [`Size`], a [`Look`], a [`Lead`], a label and a [`Trail`]. It
-//! measures its width ([`Pill::measure`]), paints into a rectangle ([`Pill::paint`]) and makes a
-//! sized leaf for a tree screen ([`Pill::el`]). A pill whose capsule moves apart from its label
-//! paints the two apart: [`Pill::capsule`], [`Pill::content`].
+//! measures its width ([`Pill::measure`]) and paints into a rectangle ([`Pill::paint`]). A pill
+//! whose capsule moves apart from its label paints the two apart: [`Pill::capsule`],
+//! [`Pill::content`].
 //!
 //! Every number is a constant here, of a size, a look, a lead or a trail; a caller names them.
 //! A label alone is centred in its rectangle. With a lead or a trail it starts after the lead,
