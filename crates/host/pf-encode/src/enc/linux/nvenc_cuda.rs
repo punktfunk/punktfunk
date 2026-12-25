@@ -393,8 +393,22 @@ fn driver_planes(captured: &CapturedFrame) -> Option<Planes> {
     Some(planes)
 }
 
+/// This frame's capture stops offering planar frames and rebuilds on packed RGB of the same
+/// depth. Its raw lane stays. `why` is logged once per capture.
+fn refuse_planar(captured: &CapturedFrame, d: &DmabufFrame, why: &str) {
+    if d.health.refuse(pf_zerocopy::Refusal::Planar) {
+        tracing::warn!(
+            width = captured.width,
+            height = captured.height,
+            why,
+            "planar frames refused — their capture rebuilds on packed RGB"
+        );
+    }
+    d.rebuild.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A planar frame that came as one block while the driver gives no layout for it: its chroma
-/// offset would be a guess. Its capture stops offering planar frames and rebuilds on packed RGB.
+/// offset would be a guess, so its capture's planar offer goes ([`refuse_planar`]).
 /// `true` = this frame is dropped. A frame that arrives after the refusal is dropped unasked.
 fn chroma_unknown(captured: &CapturedFrame, d: &DmabufFrame) -> bool {
     use pf_frame::PixelFormat::{Nv12, P010};
@@ -405,15 +419,8 @@ fn chroma_unknown(captured: &CapturedFrame, d: &DmabufFrame) -> bool {
     if !d.health.ladder().refused(Planar) && driver_planes(captured).is_some() {
         return false;
     }
-    if d.health.refuse(Planar) {
-        tracing::warn!(
-            width = captured.width,
-            height = captured.height,
-            "a planar frame came as one block and the driver gave no layout for it — \
-             its capture rebuilds on packed RGB"
-        );
-    }
-    d.rebuild.store(true, std::sync::atomic::Ordering::Relaxed);
+    let why = "a frame came as one block and the driver gave no layout for it";
+    refuse_planar(captured, d, why);
     true
 }
 
@@ -2125,7 +2132,8 @@ impl NvencCudaEncoder {
     }
 
     /// Open the session for this capture, first rebuilding one whose size or format
-    /// (NV12↔YUV444) no longer matches. Depth, HDR and 4:4:4 follow the capture format.
+    /// (NV12↔YUV444) no longer matches. Depth, HDR and 4:4:4 follow the capture format. A
+    /// session that reframes refuses a producer's P010.
     fn ensure_session(&mut self, captured: &CapturedFrame, src: Source<'_>) -> Result<()> {
         let new_fmt = match src {
             Source::Cuda(b) => buffer_format(b, captured.format),
@@ -2157,8 +2165,8 @@ impl NvencCudaEncoder {
         }
         if let (Some(_), Source::Dmabuf(d)) = (&self.reframe, src) {
             if new_fmt == nv::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_YUV420_10BIT {
-                // This latches the whole raw lane for the identity; a P010 reframe pass keeps it.
-                super::vk_util::reject_dmabuf(d, "a reframing session has no P010 path");
+                // The reframe pass scales packed 10-bit RGB, which the capture has as well.
+                refuse_planar(captured, d, "the session's reframe has no P010 pass");
                 bail!("NVENC (Linux): a reframing session cannot take a producer's P010");
             }
         }

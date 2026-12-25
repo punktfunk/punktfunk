@@ -136,6 +136,47 @@ fn a_full_pipeline_refuses_the_next_submit() {
     stub::close(enc);
 }
 
+/// A session that scales refuses a producer's P010 for good and keeps its raw lane: the capture
+/// comes back with packed 10-bit RGB, not on the slower import.
+#[test]
+fn a_reframing_session_turns_p010_away_without_closing_the_raw_lane() {
+    let mut enc = stub::closed(Facts {
+        raw_wanted: true,
+        ..session_facts(10, true)
+    });
+    enc.reframe = Some(NvReframe {
+        crop: [0, 0, 256, 256],
+        out: (128, 128),
+        src: (0, 0),
+        staging: Vec::new(),
+    });
+    let d = DmabufFrame {
+        fd: std::fs::File::open("/dev/null").expect("a file").into(),
+        fourcc: u32::from_le_bytes(*b"P010"),
+        modifier: 0,
+        plane1: Some((512 * 256, 512)),
+        offset: 0,
+        stride: 512,
+        hold: None,
+        health: pf_zerocopy::zero_copy_health(0x5008),
+        rebuild: Default::default(),
+    };
+    let frame = CapturedFrame {
+        provenance: Default::default(),
+        width: 256,
+        height: 256,
+        pts_ns: 0,
+        format: PixelFormat::P010,
+        payload: FramePayload::Cpu(Vec::new()),
+        cursor: None,
+    };
+    assert!(enc.ensure_session(&frame, Source::Dmabuf(&d)).is_err());
+    let ladder = d.health.ladder();
+    assert!(ladder.refused(pf_zerocopy::Refusal::Planar));
+    assert!(ladder.nvenc_raw_ok(), "the raw lane stays");
+    assert!(d.rebuild.load(std::sync::atomic::Ordering::Relaxed));
+}
+
 /// The encodes in flight at a rebuild inside a submit still reach the host, in order, once the
 /// session they ran on is gone. A reset drops them, as the host does with the frames it is owed.
 #[test]
