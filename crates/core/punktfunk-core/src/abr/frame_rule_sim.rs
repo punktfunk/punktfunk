@@ -76,8 +76,8 @@ type Curve = Vec<(f64, f64)>;
 struct Model {
     /// Frames it lets in before the next one waits outside.
     takes: usize,
-    /// Least time from one way out to the next.
-    gap_us: f64,
+    /// Least time from one way out to the next, by KB of the frame.
+    gap_us: Curve,
     /// KB of a frame, how many of that size it works on at once, and their times.
     sizes: Vec<(f64, usize, Curve)>,
     drift_us: (f64, f64),
@@ -118,7 +118,10 @@ impl Model {
         let at_once = self.sizes[at.min(self.sizes.len() - 1)].1;
         let starts = before.len().checked_sub(at_once).map(|i| before[i]);
         let last = before.back().copied().unwrap_or(0.0);
-        let gap_us = if at_once > 1 { self.gap_us } else { 0.0 };
+        let gap_us = match at_once {
+            1 => 0.0,
+            _ => between_points(&self.gap_us, bytes / 1e3),
+        };
         (last + gap_us).max(starts.unwrap_or(0.0).max(into_us) + time_us)
     }
 }
@@ -1975,12 +1978,13 @@ fn h6_an_encoder_that_only_tells_a_long_time_keeps_the_rate() {
     }
 }
 
+/// The game's frames stay under half the limit, so no smaller size is tried and nothing is named.
 #[test]
-fn h6_an_encoder_that_falls_behind_at_any_size_says_so() {
+fn h6_an_encoder_that_falls_behind_on_small_frames_keeps_the_rate() {
     for (id, slow_s) in [("H6-works-later", 12.0), ("H6-works-at-once", 10.0)] {
         let (low, named) = h6(id, slow_s, true);
         assert!(low >= 100.0, "{id}: {low}");
-        assert!(named > 0.95, "{id}: {named}");
+        assert_eq!(named, 0.0, "{id}");
     }
 }
 

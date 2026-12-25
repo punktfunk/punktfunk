@@ -27,6 +27,9 @@ const HOLDING: f64 = 1.0;
 const HOLD_MAX_US: f64 = 64e6;
 /// Packets after the first read that make an arrival worth timing.
 const TIMED_PACKETS: f64 = 2.0;
+/// Frames that waited this part of what a link of the known cost would make them wait came over
+/// that link. The cost then rests within a twentieth of the real one.
+const KNOWN: f64 = 0.75;
 /// Loss in a frame's last quarter that means the pace overran a queue: packets, and part of them.
 const BACK_LOSS_PACKETS: u32 = 4;
 const BACK_LOSS_PART: f64 = 0.125;
@@ -57,7 +60,7 @@ const CARRIED_REACH: f64 = 2.0;
 /// The carried size of the newest frames: an encoder that stays at half its target still has some
 /// that are bigger.
 const CARRIED_PERCENTILE: f64 = 0.9;
-/// How long cuts that did not help wait for the next one, so that their dip is rare.
+/// How long the first cut that did not help waits for the next one, so that their dip is rare.
 const RETRY_US: f64 = 10e6;
 /// Budget away from the encoder's target before a new target is worth its cost.
 const TARGET_BAND: f64 = 0.1;
@@ -186,6 +189,13 @@ impl Sent {
 
     fn end_us(&self) -> f64 {
         self.runs.last().map_or(0.0, Run::end_us)
+    }
+
+    /// How long after the frame's hand-off its last byte is through a link of this `cost`. The link
+    /// catches up in the pauses between runs.
+    fn behind_us(&self, cost: f64) -> f64 {
+        let through = |free_us: f64, run: &Run| free_us.max(run.start_us) + run.bytes * cost;
+        self.runs.iter().fold(f64::MIN, through) - self.end_us()
     }
 
     /// Of the bytes from `offset` on: the time the socket was fed with them, and the time from the
@@ -461,6 +471,8 @@ struct Work {
     /// Until here the cap takes no step up, and how long that is.
     hold_end_us: f64,
     hold_us: f64,
+    /// How long the next try waits if this one does not help.
+    retry_us: f64,
     limit: f64,
 }
 
@@ -479,6 +491,7 @@ impl Work {
             trial: None,
             hold_end_us: f64::NEG_INFINITY,
             hold_us: 0.0,
+            retry_us: RETRY_US,
             limit: opening,
         }
     }
@@ -530,7 +543,6 @@ impl Work {
         if let Some(trial) = self.trial.clone() {
             self.judge(c, trial, backlog_us, grows);
         } else if grows {
-            self.mark(backlog_us);
             self.back_up(c, backlog_us);
         } else if keeps_up {
             self.step_up(c);
@@ -582,18 +594,18 @@ impl Work {
         }
     }
 
-    /// Frames back up. Ones far under the limit are not what makes them.
+    /// Frames back up. While they are far under the limit no smaller size is tried, and without
+    /// that try nothing says that the stage is slow. The first bigger ones start it.
     fn back_up(&mut self, c: &Clock, backlog_us: f64) {
         if c.now_us < self.hold_end_us && self.slow {
             return;
         }
         let newest = || self.recent.iter().rev().take(c.half);
         let bytes = median(newest(), |f| f.bytes);
-        if bytes < 0.5 * self.limit.min(c.budget) {
-            self.slow |= self.mark_us >= c.interval_us;
-            return;
+        if bytes >= 0.5 * self.limit.min(c.budget) {
+            self.mark(backlog_us);
+            self.shrink(c, backlog_us, self.cap, self.carried, false);
         }
-        self.shrink(c, backlog_us, self.cap, self.carried, false);
     }
 
     /// The newest frames' mean time. In a stage that works on several at once they come out in
@@ -658,6 +670,7 @@ impl Work {
             (true, true) => {
                 self.trial = None;
                 self.cap = stands;
+                self.retry_us = RETRY_US;
                 self.hold(c, 2.0);
             }
             // One long frame made the others wait, and that passes at any size.
@@ -667,7 +680,8 @@ impl Work {
             (false, false) => {
                 self.end_trial();
                 self.slow = true;
-                self.hold_end_us = c.now_us + RETRY_US;
+                self.hold_end_us = c.now_us + self.retry_us;
+                self.retry_us = (2.0 * self.retry_us).min(HOLD_MAX_US);
             }
         }
     }
@@ -775,6 +789,9 @@ struct Seen {
     packets: u32,
     lost: u32,
     back_loss: bool,
+    /// How much longer than its hand-off the frame took, and would have on a link of the known
+    /// cost.
+    waits: (f64, f64),
 }
 
 /// What held before a silence cut the rate. The reports after it tell a link that stood still from
@@ -818,7 +835,6 @@ struct Session {
     /// Last times of these facts, for the visible line.
     silent_us: f64,
     behind_us: f64,
-    queued_us: f64,
     /// Stamp and bytes of the last second's frames, and whether each took half its budget.
     used: VecDeque<(f64, f64, bool)>,
     /// In the order of the reasons.
@@ -918,6 +934,7 @@ impl Session {
             packets: 0,
             lost: 0,
             back_loss: false,
+            waits: (0.0, 0.0),
         };
         self.seen = std::iter::repeat_n(seen, 2 * self.clock(now_us).half).collect();
     }
@@ -1000,12 +1017,13 @@ impl Session {
         (self.hold_end_us, self.wait_us) = (before.hold_end_us, before.wait_us);
     }
 
-    /// Cost of a byte from one frame, and whether the link stretched its arrival.
-    fn sample(&self, sent: &Sent, r: &Report) -> (f64, bool) {
+    /// Cost of a byte from one frame, whether the link stretched its arrival, and by how much. The
+    /// last is none where the arrival's own gaps hide it.
+    fn sample(&self, sent: &Sent, r: &Report) -> (f64, bool, Option<f64>) {
         let bytes = sent.bytes();
         let recv_us = r.last_us - r.first_us.unwrap_or(r.last_us);
         if r.after_first < 1.0 {
-            return (sent.hand_off(0.0).0 / bytes, false);
+            return (sent.hand_off(0.0).0 / bytes, false, None);
         }
         let first_read = f64::from(r.packets) * sent.packet() - r.after_first;
         let (fed_us, span_us) = sent.hand_off(first_read);
@@ -1027,7 +1045,12 @@ impl Session {
         let stretched = r.after_first >= TIMED_PACKETS * sent.packet()
             && excess > self.cfg.stamp_error_us.max(gap_us);
         let queued = if stretched { excess / late } else { 0.0 };
-        (fed_us / r.after_first + queued, stretched)
+        let told = gap_us <= self.cfg.stamp_error_us;
+        (
+            fed_us / r.after_first + queued,
+            stretched,
+            told.then_some(excess),
+        )
     }
 
     fn in_flight(&self, index: u64) -> Option<usize> {
@@ -1045,10 +1068,18 @@ impl Session {
         }
         let f = self.flight[at].clone();
         let c = self.clock(now_us);
-        let (mut sample, stretched) = self.sample(&f.sent, r);
-        let timed = r.after_first >= TIMED_PACKETS * f.sent.packet();
         // After a silence the known speed is the one from before it.
         let known = self.before_silence.map_or(f.cost, |b| b.cost.min(f.cost));
+        let (mut sample, stretched, excess) = self.sample(&f.sent, r);
+        let waits = excess.map_or((0.0, 0.0), |us| (us, f.sent.behind_us(known)));
+        let newest = self.seen.iter().rev().take(c.half - 1).map(|s| s.waits);
+        let (waited, would) = newest.fold(waits, |sum, w| (sum.0 + w.0, sum.1 + w.1));
+        // The stretch of one frame can be within the stamps' error. That of half a window's frames
+        // together is not.
+        if excess.is_some() && !stretched && waited > KNOWN * would - self.cfg.stamp_error_us {
+            sample = sample.max(known);
+        }
+        let timed = r.after_first >= TIMED_PACKETS * f.sent.packet();
         let slower = timed.then_some(sample > known / LINK_SHARE);
         self.last_report_us = Some(now_us);
         self.silences = 0;
@@ -1090,6 +1121,7 @@ impl Session {
             packets,
             lost: packets - r.packets.min(packets),
             back_loss,
+            waits,
         });
         c.trim(&mut self.seen, |s| s.at_us);
         self.cost = percentile(self.seen.iter().map(|s| s.cost), COST_PERCENTILE)
@@ -1157,9 +1189,6 @@ impl Session {
                 self.encoder.finished(&c, done, ready_us, delay_us);
             }
             self.used.push_back((now_us, bytes, at_least_half));
-            if sent.queued {
-                self.queued_us = now_us;
-            }
         }
         self.busy_until_us = busy_until_us.max(start_us) + bytes * cost;
         self.flight.push_back(InFlight {
@@ -1278,7 +1307,6 @@ impl Host {
             before_silence: None,
             silent_us: f64::NEG_INFINITY,
             behind_us: f64::NEG_INFINITY,
-            queued_us: f64::NEG_INFINITY,
             used: VecDeque::new(),
             shown: Default::default(),
             encoder: Work::new(opening),
@@ -1481,10 +1509,14 @@ impl Host {
         let lost: f64 = s.seen.iter().map(|x| f64::from(x.lost)).sum();
         let packets: f64 = s.seen.iter().map(|x| f64::from(x.packets)).sum();
         let small = s.used.iter().filter(|u| !u.2).count();
+        // A frame that came early waits for the one before it. The host is late where most do.
+        let half = s.clock(now_us).half;
+        let newest = s.flight.iter().rev().take(half);
+        let queued = newest.filter(|f| f.sent.queued).count();
         let why = [
             (s.silent_us == now_us, Why::NoReports),
-            (s.too_slow(s.clock(now_us).half), Why::LinkTooSlow),
-            (s.queued_us == now_us, Why::HostLate),
+            (s.too_slow(half), Why::LinkTooSlow),
+            (2 * queued > half, Why::HostLate),
             (s.behind_us == now_us, Why::LinkBehind),
             (lost > LOSS_SHOWN * packets, Why::LinkLoss),
             (s.encoder.slow, Why::EncoderSlow),
@@ -1623,10 +1655,86 @@ mod tests {
         (work.cap, work.slow)
     }
 
+    /// The cost after 60 frames of these runs, each its bytes and the pause before it. They leave at
+    /// 1.25 of the known speed, and the last byte comes `late_us` later than their way out says.
+    fn cost_after(runs: &[(f64, f64)], late_us: fn(u64) -> f64) -> f64 {
+        let cfg = Config {
+            interval_us: 1e6 / 240.0,
+            upper: 1e6,
+            opening: 1e6,
+            stamp_error_us: 380.0,
+            ..config()
+        };
+        let mut host = Host::new(None).join(ID, cfg, 0.0);
+        host.sessions[0].start_at(0.0, KNOWN_COST);
+        let pace = PROBING / KNOWN_COST;
+        for index in 1..=60 {
+            let mut at_us = index as f64 * 1e6 / 240.0;
+            let first_us = at_us + PACKET / pace;
+            let runs = runs.iter().map(|&(bytes, pause_us)| {
+                let start_us = at_us + pause_us;
+                at_us = start_us + bytes / pace;
+                Run {
+                    start_us,
+                    bytes,
+                    pace,
+                }
+            });
+            let mut sent = settled(0.004).0.sessions[0].flight[0].sent.clone();
+            (sent.index, sent.runs) = (index, runs.collect());
+            sent.packets = (sent.bytes() / PACKET) as u32;
+            let report = Report {
+                index,
+                first_us: Some(first_us),
+                last_us: at_us + late_us(index),
+                after_first: sent.bytes() - PACKET,
+                gap_us: 0.0,
+                packets: sent.packets,
+                last_quarter: None,
+            };
+            host = step(host, ID, at_us, Fact::Sent(&sent)).0;
+            host = step(host, ID, at_us + 1e3, Fact::Report(&report)).0;
+        }
+        host.sessions[0].cost.unwrap()
+    }
+
+    const KNOWN_COST: f64 = 0.0028;
+
+    /// The link stretches 720 KB by 400 us, about as much as the stamps err. Half of such frames
+    /// read as stretched, and the others are no sign of a faster link.
+    #[test]
+    fn a_stretch_within_the_stamps_error_is_the_known_link() {
+        let whole = [(720e3, 0.0)];
+        let of_two = |index| if index % 2 == 0 { 360.0 } else { 400.0 };
+        assert!(near(cost_after(&whole, of_two), KNOWN_COST));
+        assert!(cost_after(&whole, |_| 50.0) < 0.9 * KNOWN_COST);
+        // The link catches up in the pause, and too little comes after it to tell.
+        let tail = [(720e3, 0.0), (6e3, 1e3)];
+        assert_eq!(cost_after(&tail, |_| 0.0), KNOWN_COST);
+    }
+
+    #[test]
+    fn the_host_is_late_where_most_frames_wait() {
+        for (one_in, late) in [(1, true), (2, false), (8, false)] {
+            let mut host = settled(0.004).0;
+            let mut why = Why::Bound;
+            for index in 240..360 {
+                let now_us = index as f64 * T;
+                let mut sent = host.sessions[0].flight.back().unwrap().sent.clone();
+                (sent.index, sent.queued) = (index, index % one_in == 0);
+                sent.runs[0].start_us = now_us;
+                let (next, decision) = step(host, ID, now_us, Fact::Sent(&sent));
+                (host, why) = (next, decision.unwrap().why);
+                host.sessions[0].flight.back_mut().unwrap().reported = true;
+            }
+            assert_eq!(why == Why::HostLate, late, "one in {one_in}: {why:?}");
+        }
+    }
+
     #[test]
     fn a_backlog_of_tiny_frames_leaves_the_limit() {
         assert!(after_a_backlog(1.0).0 < 40.0 * T, "full frames are cut");
-        assert_eq!(after_a_backlog(0.05), (f64::INFINITY, true), "tiny frames");
+        assert_eq!(after_a_backlog(0.05), (f64::INFINITY, false), "tiny frames");
     }
 
     /// A stage that takes a little over an interval at every size. Three intervals of work wait in
@@ -1636,7 +1744,7 @@ mod tests {
         let mut work = Work::new(40.0 * T);
         let (mut ready_us, mut out_us) = (0.0, 0.0);
         let (mut tries, mut before) = (vec![], false);
-        for _ in 0..60 * 30 {
+        for _ in 0..60 * 90 {
             ready_us += T;
             let skips = out_us - ready_us > 3.0 * T;
             ready_us += if skips { T } else { 0.0 };
@@ -1664,8 +1772,13 @@ mod tests {
             let restored = work.slow && work.cap == f64::INFINITY;
             assert!(tries.is_empty() || on_trial || restored);
         }
-        assert_eq!(tries.len(), 3, "{tries:?}");
-        assert!(tries.windows(2).all(|t| t[1] - t[0] > RETRY_US));
+        let waits: Vec<f64> = tries.windows(2).map(|t| (t[1] - t[0]) / RETRY_US).collect();
+        assert_eq!(waits.len(), 3, "{waits:?}");
+        let doubles = waits.iter().zip([1.0, 2.0, 4.0]);
+        assert!(
+            doubles.into_iter().all(|(w, n)| (n..n + 0.5).contains(w)),
+            "{waits:?}"
+        );
     }
 
     /// Frames `from..to`, big and small in turn, over a link that takes `cost` per byte, through a
