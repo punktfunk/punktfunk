@@ -530,7 +530,6 @@ impl Work {
         if let Some(trial) = self.trial.clone() {
             self.judge(c, trial, backlog_us, grows);
         } else if grows {
-            self.mark(backlog_us);
             self.back_up(c, backlog_us);
         } else if keeps_up {
             self.step_up(c);
@@ -582,18 +581,18 @@ impl Work {
         }
     }
 
-    /// Frames back up. Ones far under the limit are not what makes them.
+    /// Frames back up. While they are far under the limit no smaller size is tried, and without
+    /// that try nothing says that the stage is slow. The first bigger ones start it.
     fn back_up(&mut self, c: &Clock, backlog_us: f64) {
         if c.now_us < self.hold_end_us && self.slow {
             return;
         }
         let newest = || self.recent.iter().rev().take(c.half);
         let bytes = median(newest(), |f| f.bytes);
-        if bytes < 0.5 * self.limit.min(c.budget) {
-            self.slow |= self.mark_us >= c.interval_us;
-            return;
+        if bytes >= 0.5 * self.limit.min(c.budget) {
+            self.mark(backlog_us);
+            self.shrink(c, backlog_us, self.cap, self.carried, false);
         }
-        self.shrink(c, backlog_us, self.cap, self.carried, false);
     }
 
     /// The newest frames' mean time. In a stage that works on several at once they come out in
@@ -1626,7 +1625,7 @@ mod tests {
     #[test]
     fn a_backlog_of_tiny_frames_leaves_the_limit() {
         assert!(after_a_backlog(1.0).0 < 40.0 * T, "full frames are cut");
-        assert_eq!(after_a_backlog(0.05), (f64::INFINITY, true), "tiny frames");
+        assert_eq!(after_a_backlog(0.05), (f64::INFINITY, false), "tiny frames");
     }
 
     /// A stage that takes a little over an interval at every size. Three intervals of work wait in
