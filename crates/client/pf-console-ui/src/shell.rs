@@ -740,8 +740,10 @@ impl Shell {
         }
     }
 
-    /// What the service reported since the last call, taken into the shell. A host that
-    /// draws no frame (a title playing here) calls it on its own.
+    /// Acts on what is new: what the service and the host left since the last call, and the
+    /// deadlines that have come. Every frame and every input begins with it, and a host that draws
+    /// no frame (a title playing here) calls it on its own. An event is handled the same whoever
+    /// called.
     pub(crate) fn sync(&mut self) {
         let mut events = std::mem::take(&mut self.events);
         let scans = |adapter| self.scans(adapter);
@@ -749,6 +751,9 @@ impl Shell {
         let wanted = |fp: &str| self.waits_on_profiles(fp) || asked.iter().any(|f| f == fp);
         events.sync(&self.now(), scans, wanted);
         self.events = events;
+        // The order is the queue's, and it matters: the hosts before what names one of them, a
+        // wake that failed before the list its seat waits for, a wake that dials before the games
+        // under it are fetched, and a deadline after every slot, so an answer beats its limit.
         while let Some(event) = self.events.next(self.t()) {
             self.on(event);
         }

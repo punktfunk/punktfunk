@@ -262,7 +262,7 @@ impl Shell {
     }
 
     /// The card in front, and the launch hold's over it: one raised under the hold shows through the
-    /// hold's fade. A connect can follow a wake (`sync_wake`), so the two share the ground and never
+    /// hold's fade. A connect can follow a wake (`core/wake.rs`), so the two share the ground and never
     /// blink between.
     fn raised(&self) -> (Option<Card>, Option<Card>) {
         match self.card() {

@@ -359,8 +359,11 @@ deadline has come.
 **Deadline**: a time the shell waits for, armed when the wait begins. Whatever ends the wait early
 clears it, or finds it changes nothing.
 
-**Step**: the function that takes a concern of the shell, such as the reads of a host's status, from
-one state to the next on an event. It returns effects.
+**Concern**: something the shell sees through over several events, such as one connect or the reads of a
+host's status. It has one state and one step.
+
+**Stage**: how far a console stands from its root screens: whether Home or the Games root shows with
+no screen over it, and whether a connect or a stream is up.
 
 **Effect**: something a step has the shell do: send a command, arm a deadline, open a screen.
 
@@ -481,8 +484,8 @@ draws its words over the tray at the bottom, and the screen leaves room for them
 
 **Message**: what a component sends when a person acts on it.
 
-**Step**: the function of a screen that takes a message and changes the screen's state. Nothing else
-changes it.
+**Step**: the function of a screen that takes a message, or of a concern that takes an event, and
+changes its state. Nothing else decides that state. A concern's step returns effects.
 
 **Hosted screen**: a screen that is written as a state, its step and a component, and nothing else.
 One piece of code hosts them all: it hands the component what the shell hands a screen, and each
