@@ -7,7 +7,7 @@
 //! check the P010 converter and the scale pass on a real GPU.
 
 mod cursor_blend;
-pub use cursor_blend::CursorBlendPass;
+pub use cursor_blend::{CursorBlendPass, Inversion};
 mod reframe;
 pub use reframe::ReframePass;
 pub(crate) mod selftest;
