@@ -1170,6 +1170,17 @@ impl RefSlots {
             self.distrusted = None;
         }
     }
+
+    /// The POCs an HEVC slice header names, -1 for a slot it leaves out: the reference and every
+    /// trusted picture. A strict decoder refuses a frame whose set names a picture it never got.
+    fn listed_pocs(&self, ref_slot: usize) -> Vec<i32> {
+        let listed = |s: usize| s == ref_slot || self.wire[s] >= 0;
+        self.poc
+            .iter()
+            .enumerate()
+            .map(|(s, &poc)| if listed(s) { poc } else { -1 })
+            .collect()
+    }
 }
 
 /// The trusted `(slot, wire)` pairs of [`RefSlots::wire`], for [`crate::rfi`]. Leaving -1 out is
@@ -1197,10 +1208,10 @@ fn setup_slot(
         .expect("a DPB larger than the reference and the two kept pictures")
 }
 
-/// S0 (past-reference) half of an HEVC short-term RPS that retains every resident DPB picture,
-/// not just the active reference. HEVC 8.3.2: any DPB picture absent from the current RPS is
-/// marked unused and reclaimed — an RPS naming only the active ref lets the decoder evict the
-/// rest, so an RFI anchor then references a picture the client already discarded.
+/// S0 (past-reference) half of an HEVC short-term RPS that retains every picture in `slot_poc`
+/// ([`RefSlots::listed_pocs`]), not just the active reference. HEVC 8.3.2: any DPB picture absent
+/// from the current RPS is marked unused and reclaimed — an RPS naming only the active ref lets
+/// the decoder evict the rest, so an RFI anchor then references a picture it already discarded.
 /// `used_by_curr_pic` is set only for the real reference. `setup_idx` is excluded: its old
 /// occupant dies with this frame, which also keeps retained count at `DPB_SLOTS - 1` + current
 /// = the SPS `max_dec_pic_buffering` budget.
@@ -2930,8 +2941,6 @@ impl Encoder for VulkanVideoEncoder {
         if first_frame < 0 || first_frame > last_frame {
             return false;
         }
-        // Distrust = blank `slots.wire` only. `slots.poc` must keep naming every physically
-        // resident DPB picture for `build_h265_rps_s0`, or a conforming decoder evicts them.
         // "Resident and older than this loss" is not "the client decoded it" — after an earlier
         // loss recovered at wire r, wires in [a, r-1] stay candidates until the ring rolls them.
         let plan = crate::rfi::plan_slot_recovery(
@@ -2983,8 +2992,8 @@ impl Encoder for VulkanVideoEncoder {
     }
 
     /// Withdraw anchor trust from every resident reference and from the chain that goes on
-    /// from them. Prediction and the RPS are unaffected. Leave `pending_loss` armed: a stale arm
-    /// re-resolves at frame-build, to a wave or the IDR.
+    /// from them. Prediction is unaffected. Leave `pending_loss` armed: a stale arm re-resolves
+    /// at frame-build, to a wave or the IDR.
     fn distrust_references(&mut self) {
         self.slots.taint(u32::MAX);
         self.slots.distrust_chain();

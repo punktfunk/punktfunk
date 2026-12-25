@@ -375,6 +375,33 @@ fn h265_rps_retains_all_residents() {
     assert_eq!(used, 1 << 1, "POC 6 is the 2nd-newest → S0 index 1");
 }
 
+/// Frames 8 and 9 are lost: the anchor's slice header names frames 3 to 7 and neither lost one.
+/// With every picture distrusted the next frame still names the one it predicts from.
+#[test]
+fn h265_rps_drops_a_lost_picture() {
+    let mut dpb = Dpb::coded(10);
+    let refs = trusted_refs(&dpb.slots.wire);
+    let plan = crate::rfi::plan_slot_recovery(&refs, 8, None);
+    dpb.slots.taint(plan.tainted);
+    let (anchor, wire) = plan.anchor.expect("frame 7 is resident");
+    assert_eq!(wire, 7);
+    let setup = setup_slot(10, anchor, &dpb.slots.wire, &dpb.kept);
+    let rps = |dpb: &Dpb, ref_slot: usize, ref_poc| {
+        build_h265_rps_s0(&dpb.slots.listed_pocs(ref_slot), setup, ref_poc, 10)
+    };
+    let (n, deltas, used) = rps(&dpb, anchor, 7);
+    assert_eq!((n, used), (5, 1), "frame 2's slot takes the new picture");
+    assert_eq!(
+        deltas[..5],
+        [2, 0, 0, 0, 0],
+        "10 - 7 - 1, then one back each"
+    );
+
+    dpb.slots.taint(u32::MAX);
+    let (n, deltas, used) = rps(&dpb, dpb.prev, 9);
+    assert_eq!((n, deltas[0], used), (1, 0, 1), "frame 9 alone");
+}
+
 /// The tile counts at the format's limits, and the counts AV1 5.9.15 derives as the least for
 /// every size a session may take: a header coded in fewer cannot be parsed.
 #[test]

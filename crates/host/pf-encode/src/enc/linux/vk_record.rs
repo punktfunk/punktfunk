@@ -1287,8 +1287,8 @@ impl VulkanVideoEncoder {
     }
 
     /// HEVC Std structs, then [`Self::record_coding_common`]. A recovery anchor is an ordinary
-    /// P whose `RefPicList0` names the known-good slot; the full short-term RPS
-    /// ([`build_h265_rps_s0`]) keeps all resident DPB pictures alive.
+    /// P whose `RefPicList0` names the known-good slot; the short-term RPS
+    /// ([`build_h265_rps_s0`]) keeps every trusted picture alive and drops a lost one.
     #[allow(clippy::too_many_arguments)]
     unsafe fn record_coding_h265(
         &self,
@@ -1322,7 +1322,8 @@ impl VulkanVideoEncoder {
             h::StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_P
         };
         std_pic.PicOrderCntVal = poc;
-        let (num_neg, deltas, used) = build_h265_rps_s0(&self.slots.poc, setup_idx, ref_poc, poc);
+        let listed = self.slots.listed_pocs(ref_slot);
+        let (num_neg, deltas, used) = build_h265_rps_s0(&listed, setup_idx, ref_poc, poc);
         // `ref_slot` is always resident and never the setup slot; a miss means DPB desynced.
         debug_assert!(is_idr || used != 0, "reference POC missing from the RPS");
         let mut rps: h::StdVideoH265ShortTermRefPicSet = std::mem::zeroed();
